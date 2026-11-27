@@ -121,6 +121,7 @@ mod fmt_roundtrip_255;
 mod formatter_088_macro_preservation;
 mod formatter_data_loss_regression;
 mod formatter_issue_60;
+mod bare_println_param_255;
 mod fstring_param_255;
 mod fstring_println_param_343;
 mod fuzz_pattern_match;
