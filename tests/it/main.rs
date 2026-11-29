@@ -285,6 +285,7 @@ mod perf_002_phase4_pgo_automation;
 mod perf_002_profile_optimization;
 mod perf_002b_constant_propagation;
 mod perf_002c_dead_code_elimination;
+mod println_string_param_347;
 mod priority_3_eval_control_flow;
 mod probar_wasm_modules;
 mod probar_wasm_qa;
