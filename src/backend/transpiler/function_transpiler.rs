@@ -11,6 +11,18 @@ use quote::{format_ident, quote};
 use super::Transpiler;
 
 impl Transpiler {
+    /// Format string for a single non-literal print argument (ruchy#347).
+    /// A String parameter prints with `{}`; everything else keeps `{:?}`,
+    /// so BTreeMap Debug output stays deterministic (DEFECT-DICT-DETERMINISM).
+    pub(super) fn single_arg_format(&self, arg: &Expr) -> &'static str {
+        let is_string_param = matches!(&arg.kind, ExprKind::Identifier(n) if self.string_param_names.borrow().contains(n.as_str()));
+        if is_string_param {
+            "{}"
+        } else {
+            "{:?}"
+        }
+    }
+
     /// Transpile function definition
     /// EXTREME TDD Round 81: Extracted from statements.rs
     pub fn transpile_function_impl(
@@ -40,10 +52,18 @@ impl Transpiler {
         // TRANSPILER-004 FIX: Track String-typed parameters for proper concat transpilation
         // Before processing function body, register all String parameters in string_vars
         // This enables is_definitely_string() to detect them for `a + b` → `format!()` or `a + &b`
+        // ruchy#347: remember this function's String params for bare println, and
+        // restore the outer function's set once this body is done.
+        let outer_string_params = self
+            .string_param_names
+            .replace(std::collections::HashSet::new());
         for param in params {
             if let TypeKind::Named(type_name) = &param.ty.kind {
                 if type_name == "String" {
                     self.string_vars.borrow_mut().insert(param.name().clone());
+                    self.string_param_names
+                        .borrow_mut()
+                        .insert(param.name().clone());
                 }
             }
         }
@@ -94,6 +114,7 @@ impl Transpiler {
 
         // TRANSPILER-007: Clear current function return type after body transpilation
         self.current_function_return_type.replace(None);
+        self.string_param_names.replace(outer_string_params);
 
         let return_type_tokens = if needs_lifetime {
             self.generate_return_type_tokens_with_lifetime(name, effective_return_type, body)?
