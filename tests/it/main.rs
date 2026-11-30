@@ -421,8 +421,10 @@ mod systematic_tool_validation;
 mod test_issue_140_time_micros_compile;
 mod test_transpiler_type_infer_from_params;
 mod testrun_1_ruchy_test_runs_tests;
-mod tool_defect_001_enum_struct_recognition_RED;
-mod tool_feature_001_ruchy_publish_RED;
+#[path = "tool_defect_001_enum_struct_recognition_RED.rs"]
+mod tool_defect_001_enum_struct_recognition_red;
+#[path = "tool_feature_001_ruchy_publish_RED.rs"]
+mod tool_feature_001_ruchy_publish_red;
 mod tooling_002_renacer_integration;
 mod transpilecmp_1_comparison_parens;
 mod transpilenot_1_unary_not_parens;
@@ -446,16 +448,26 @@ mod transpiler_defect_005_namespaced_types;
 mod transpiler_defect_008_enum_scoping;
 mod transpiler_defect_010_mutable_string_inference;
 mod transpiler_defect_011_pattern_trait;
-mod transpiler_defect_012_string_return_GREEN;
-mod transpiler_defect_013_vec_index_string_GREEN;
-mod transpiler_defect_014_ownership_clone_GREEN;
-mod transpiler_defect_015_mutable_string_function_scope_GREEN;
-mod transpiler_defect_016_b_function_call_string_GREEN;
-mod transpiler_defect_016_c_match_arm_string_GREEN;
-mod transpiler_defect_016_string_field_borrowing_GREEN;
-mod transpiler_defect_017_array_to_vec_GREEN;
-mod transpiler_defect_018_moved_value_loop_GREEN;
-mod transpiler_defect_018_nested_loop_ownership_GREEN;
+#[path = "transpiler_defect_012_string_return_GREEN.rs"]
+mod transpiler_defect_012_string_return_green;
+#[path = "transpiler_defect_013_vec_index_string_GREEN.rs"]
+mod transpiler_defect_013_vec_index_string_green;
+#[path = "transpiler_defect_014_ownership_clone_GREEN.rs"]
+mod transpiler_defect_014_ownership_clone_green;
+#[path = "transpiler_defect_015_mutable_string_function_scope_GREEN.rs"]
+mod transpiler_defect_015_mutable_string_function_scope_green;
+#[path = "transpiler_defect_016_b_function_call_string_GREEN.rs"]
+mod transpiler_defect_016_b_function_call_string_green;
+#[path = "transpiler_defect_016_c_match_arm_string_GREEN.rs"]
+mod transpiler_defect_016_c_match_arm_string_green;
+#[path = "transpiler_defect_016_string_field_borrowing_GREEN.rs"]
+mod transpiler_defect_016_string_field_borrowing_green;
+#[path = "transpiler_defect_017_array_to_vec_GREEN.rs"]
+mod transpiler_defect_017_array_to_vec_green;
+#[path = "transpiler_defect_018_moved_value_loop_GREEN.rs"]
+mod transpiler_defect_018_moved_value_loop_green;
+#[path = "transpiler_defect_018_nested_loop_ownership_GREEN.rs"]
+mod transpiler_defect_018_nested_loop_ownership_green;
 mod transpiler_defect_df_001_dataframe_transpilation;
 mod transpiler_empty_array_type_inference;
 mod transpiler_global_let_mut;
