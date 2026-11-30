@@ -69,6 +69,31 @@ impl Transpiler {
         })
     }
 
+    /// Single-argument println/print: string interpolation, or a non-literal
+    /// value with its format chosen by `single_arg_format` (ruchy#347).
+    fn transpile_print_single_arg(
+        &self,
+        func_tokens: &TokenStream,
+        base_name: &str,
+        args: &[Expr],
+    ) -> Result<Option<TokenStream>> {
+        if !((base_name == "println" || base_name == "print") && args.len() == 1) {
+            return Ok(None);
+        }
+        if let ExprKind::StringInterpolation { parts } = &args[0].kind {
+            return Ok(Some(
+                self.transpile_print_with_interpolation(base_name, parts)?,
+            ));
+        }
+        if matches!(&args[0].kind, ExprKind::Literal(Literal::String(_))) {
+            return Ok(None);
+        }
+        let arg_tokens = self.transpile_expr(&args[0])?;
+        // DEFECT-DICT-DETERMINISM: Debug for everything but String params (ruchy#347)
+        let format_str = self.single_arg_format(&args[0]);
+        Ok(Some(quote! { #func_tokens!(#format_str, #arg_tokens) }))
+    }
+
     /// Try to transpile print/println/dbg/panic macros
     ///
     /// # Examples
@@ -98,21 +123,9 @@ impl Transpiler {
         {
             return Ok(None);
         }
-        // Handle single argument with string interpolation
-        if (base_name == "println" || base_name == "print") && args.len() == 1 {
-            if let ExprKind::StringInterpolation { parts } = &args[0].kind {
-                return Ok(Some(
-                    self.transpile_print_with_interpolation(base_name, parts)?,
-                ));
-            }
-            // For single non-string arguments, add smart format string
-            if !matches!(&args[0].kind, ExprKind::Literal(Literal::String(_))) {
-                let arg_tokens = self.transpile_expr(&args[0])?;
-                // DEFECT-DICT-DETERMINISM FIX: Use Debug format with BTreeMap (deterministic)
-                // BTreeMap Debug format is sorted, so {:?} is safe and deterministic
-                let format_str = "{:?}";
-                return Ok(Some(quote! { #func_tokens!(#format_str, #arg_tokens) }));
-            }
+        // Single println/print argument: interpolation or a non-literal value
+        if let Some(tokens) = self.transpile_print_single_arg(func_tokens, base_name, args)? {
+            return Ok(Some(tokens));
         }
         // Handle multiple arguments
         if args.len() > 1 {

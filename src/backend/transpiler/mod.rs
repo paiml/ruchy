@@ -187,6 +187,9 @@ pub struct Transpiler {
     /// Used to distinguish string concatenation from numeric addition.
     /// Uses `RefCell` for interior mutability since transpiler methods take &self.
     pub string_vars: std::cell::RefCell<std::collections::HashSet<String>>,
+    /// `String`-annotated parameters of the function being transpiled (ruchy#347).
+    /// A bare `println(p)` of one of these uses `{}`, so it prints without quotes.
+    pub string_param_names: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Current function return type (TRANSPILER-007 fix).
     ///
     /// Tracks the return type of the function currently being transpiled.
@@ -245,6 +248,7 @@ impl Clone for Transpiler {
             function_signatures: self.function_signatures.clone(),
             module_names: self.module_names.clone(),
             string_vars: std::cell::RefCell::new(self.string_vars.borrow().clone()),
+            string_param_names: std::cell::RefCell::new(self.string_param_names.borrow().clone()),
             current_function_return_type: std::cell::RefCell::new(
                 self.current_function_return_type.borrow().clone(),
             ),
@@ -293,6 +297,7 @@ impl Transpiler {
             function_signatures: std::collections::HashMap::new(),
             module_names: std::collections::HashSet::new(),
             string_vars: std::cell::RefCell::new(std::collections::HashSet::new()),
+            string_param_names: std::cell::RefCell::new(std::collections::HashSet::new()),
             current_function_return_type: std::cell::RefCell::new(None),
             global_vars: std::sync::RwLock::new(std::collections::HashSet::new()),
             global_i32_vars: std::sync::RwLock::new(std::collections::HashSet::new()),
