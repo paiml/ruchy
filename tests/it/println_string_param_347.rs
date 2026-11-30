@@ -41,6 +41,6 @@ fn build_and_run(source: &str) -> String {
 }
 
 #[test]
-fn test_DEPYLER_347_println_string_param_prints_unquoted() {
+fn test_ruchy_347_println_string_param_prints_unquoted() {
     assert_eq!(build_and_run(GREET), "Ruchy\n");
 }
