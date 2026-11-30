@@ -1103,10 +1103,13 @@ mod tests {
 }
 
 /// Type forced by a print-call usage, if any. An f-string interpolated into
-/// `println`/`print` is `String` (ruchy#343); other print usage stays `&str`.
+/// `println`/`print` is `String` (ruchy#343, ruchy#346); other print usage stays `&str`.
 fn print_usage_type(param_name: &str, body: &Expr) -> Option<TokenStream> {
+    use super::param_usage_analysis::is_param_used_as_bare_print_arg;
     use super::type_inference::{is_param_used_in_fstring_print, is_param_used_in_print_macro};
-    if is_param_used_in_fstring_print(param_name, body) {
+    if is_param_used_in_fstring_print(param_name, body)
+        || is_param_used_as_bare_print_arg(param_name, body)
+    {
         return Some(quote! { String });
     }
     is_param_used_in_print_macro(param_name, body).then(|| quote! { &str })
