@@ -26,6 +26,12 @@ The repo caps open tickets at 50. Every new ticket is filed complete, in the sam
 3. **At 50 open,** a new ticket is filed only by folding or closing another.
 4. **Review follow-ups, CI reds and flake reports** go into the existing master as a checklist line, unless a PR will close them on its own.
 
+File with the helper, which refuses without a parent and at the cap:
+
+```bash
+scripts/file-ticket.sh --parent <N> --title "..." --body-file body.md [--dry-run]
+```
+
 ## Pull Requests
 
 - All tests must pass (16,102+ tests)
