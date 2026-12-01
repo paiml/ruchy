@@ -1717,3 +1717,42 @@ fn test_param_in_print_macro() {
         }
     }
 }
+
+/// ruchy#346: parse `fun test(<param>) { <body> }` and return the body.
+#[cfg(test)]
+fn bare_print_body(body_src: &str) -> Expr {
+    let code = format!("fun test(who) {{ {body_src} }}");
+    let ast = Parser::new(&code).parse().expect("Failed to parse");
+    let func = match &ast.kind {
+        ExprKind::Block(exprs) => &exprs[0],
+        _ => &ast,
+    };
+    match &func.kind {
+        ExprKind::Function { body, .. } => (**body).clone(),
+        other => panic!("expected a function, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_ruchy_346_bare_println_param_is_text() {
+    let body = bare_print_body("println(who);");
+    assert!(is_param_used_as_bare_print_arg("who", &body));
+}
+
+#[test]
+fn test_ruchy_346_bare_println_of_other_value_is_not_param_use() {
+    let body = bare_print_body("println(\"hi\");");
+    assert!(!is_param_used_as_bare_print_arg("who", &body));
+}
+
+#[test]
+fn test_ruchy_346_param_inside_print_expression_is_not_bare() {
+    let body = bare_print_body("println(who + 1);");
+    assert!(!is_param_used_as_bare_print_arg("who", &body));
+}
+
+#[test]
+fn test_ruchy_346_mixed_statements_keep_default() {
+    let body = bare_print_body("let y = 1; println(who);");
+    assert!(!is_param_used_as_bare_print_arg("who", &body));
+}
