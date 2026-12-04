@@ -1106,7 +1106,9 @@ mod tests {
 /// `println`/`print` is `String` (ruchy#343); other print usage stays `&str`.
 fn print_usage_type(param_name: &str, body: &Expr) -> Option<TokenStream> {
     use super::type_inference::{is_param_used_in_fstring_print, is_param_used_in_print_macro};
-    if is_param_used_in_fstring_print(param_name, body) {
+    if is_param_used_in_fstring_print(param_name, body)
+        || super::param_usage_analysis::is_param_used_as_bare_print_arg(param_name, body)
+    {
         return Some(quote! { String });
     }
     is_param_used_in_print_macro(param_name, body).then(|| quote! { &str })

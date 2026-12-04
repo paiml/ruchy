@@ -2,6 +2,7 @@
 //! Run one old test file with: cargo test --test it <module_name>::
 
 mod array_each_method;
+mod bare_println_param_255;
 mod book_compat_001_lifetime_annotations;
 mod bug_003_array_index_assignment;
 mod bug_004_recursion_depth_50;
@@ -121,7 +122,6 @@ mod fmt_roundtrip_255;
 mod formatter_088_macro_preservation;
 mod formatter_data_loss_regression;
 mod formatter_issue_60;
-mod bare_println_param_255;
 mod fstring_param_255;
 mod fstring_println_param_343;
 mod fuzz_pattern_match;

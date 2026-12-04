@@ -515,6 +515,44 @@ fn fstring_part_text_use(param_name: &str, part: &StringPart) -> Option<bool> {
     }
 }
 
+/// ruchy#346: a parameter whose only uses are bare `println(param)` arguments,
+/// with every statement a print call. `println(x)` parses as a plain `Call`, so
+/// the macro check misses it and, with no call site, the default would be `i32`.
+#[must_use]
+pub fn is_param_used_as_bare_print_arg(param_name: &str, expr: &Expr) -> bool {
+    let stmts: &[Expr] = match &expr.kind {
+        ExprKind::Block(stmts) => stmts,
+        _ => std::slice::from_ref(expr),
+    };
+    let uses: Option<Vec<bool>> = stmts
+        .iter()
+        .map(|stmt| bare_print_statement_use(param_name, stmt))
+        .collect();
+    uses.is_some_and(|u| u.iter().any(|&bare| bare))
+}
+
+/// For one statement: `Some(true)` if it is a single-argument print call that
+/// passes the parameter bare, `Some(false)` if its one argument does not mention
+/// the parameter, `None` for any other shape (multi-argument, or the parameter
+/// used inside an expression).
+fn bare_print_statement_use(param_name: &str, stmt: &Expr) -> Option<bool> {
+    let args = match &stmt.kind {
+        ExprKind::Call { func, args } if is_print_callee(func) => args,
+        ExprKind::MacroInvocation { name, args } if is_print_macro_name(name) => args,
+        _ => return None,
+    };
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    if is_identifier(param_name, arg) {
+        Some(true)
+    } else if contains_param(param_name, arg) {
+        None
+    } else {
+        Some(false)
+    }
+}
+
 fn is_print_callee(func: &Expr) -> bool {
     matches!(&func.kind, ExprKind::Identifier(name) if is_print_macro_name(name))
 }
