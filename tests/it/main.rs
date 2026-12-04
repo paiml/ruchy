@@ -2,6 +2,7 @@
 //! Run one old test file with: cargo test --test it <module_name>::
 
 mod array_each_method;
+mod bare_println_param_255;
 mod book_compat_001_lifetime_annotations;
 mod bug_003_array_index_assignment;
 mod bug_004_recursion_depth_50;
