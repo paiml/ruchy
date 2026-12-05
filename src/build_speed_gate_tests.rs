@@ -50,3 +50,44 @@ fn test_build_rs_does_not_unconditionally_watch_missing_binding_yaml() {
         "build.rs emits rerun-if-changed on a missing binding.yaml path, forcing cargo to re-run build.rs on every warm build"
     );
 }
+
+#[allow(dead_code)]
+mod build_rs {
+    include!("../build.rs");
+
+    #[test]
+    fn test_resolve_build_timestamp_is_deterministic() {
+        assert_eq!(resolve_build_timestamp(None), "0");
+        assert_eq!(
+            resolve_build_timestamp(Some("1700000000".to_string())),
+            "1700000000"
+        );
+    }
+
+    #[test]
+    fn test_binding_watch_path_skips_missing_and_watches_existing_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir
+            .path()
+            .join("provable-contracts/contracts/ruchy/binding.yaml");
+        assert_eq!(binding_watch_path(&missing), None);
+
+        let existing = dir.path().join("binding.yaml");
+        std::fs::write(&existing, "version: \"1\"\nbindings: []\n").expect("write");
+        assert_eq!(binding_watch_path(&existing), Some(existing.as_path()));
+    }
+
+    #[test]
+    fn test_rhl_parser_is_fresh_tracks_file_presence() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let grammar = dir.path().join("grammar.lalrpop");
+        let build_script = dir.path().join("build.rs");
+        let generated = dir.path().join("grammar.rs");
+        std::fs::write(&grammar, "grammar;").expect("write grammar");
+        std::fs::write(&build_script, "fn main() {}").expect("write build.rs");
+        assert!(!rhl_parser_is_fresh(&generated, &grammar, &build_script));
+
+        std::fs::write(&generated, "// generated").expect("write generated");
+        assert!(rhl_parser_is_fresh(&generated, &grammar, &build_script));
+    }
+}

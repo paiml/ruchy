@@ -11,16 +11,39 @@ fn main() {
         println!("cargo:rustc-env=RUCHY_VERSION={version}");
     }
 
-    // Record build timestamp (UTC) for diagnostics
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    println!("cargo:rustc-env=RUCHY_BUILD_TIMESTAMP={now}");
+    // Deterministic build timestamp (reproducible builds; avoids busting rustc cache)
+    println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    let build_ts = resolve_build_timestamp(std::env::var("SOURCE_DATE_EPOCH").ok());
+    println!("cargo:rustc-env=RUCHY_BUILD_TIMESTAMP={build_ts}");
 
     emit_simd_cfgs();
     enforce_contract_bindings();
     generate_rhl_parser();
+}
+
+/// Resolve `RUCHY_BUILD_TIMESTAMP` deterministically from `SOURCE_DATE_EPOCH`,
+/// defaulting to `"0"` when unset so warm builds stay cache-clean.
+fn resolve_build_timestamp(source_date_epoch: Option<String>) -> String {
+    source_date_epoch.unwrap_or_else(|| "0".to_string())
+}
+
+/// Return `true` when `out_file` already exists and is at least as new as
+/// both the grammar source and `build.rs`.
+fn rhl_parser_is_fresh(
+    out_file: &std::path::Path,
+    grammar: &std::path::Path,
+    build_script: &std::path::Path,
+) -> bool {
+    let Ok(out_mtime) = std::fs::metadata(out_file).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(grammar_mtime) = std::fs::metadata(grammar).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let Ok(build_mtime) = std::fs::metadata(build_script).and_then(|m| m.modified()) else {
+        return false;
+    };
+    out_mtime >= grammar_mtime && out_mtime >= build_mtime
 }
 
 /// The RHL production grammar (RHL-1, spec RHL-001 plan D1).
@@ -35,10 +58,19 @@ fn generate_rhl_parser() {
     let Some(out_dir) = std::env::var_os("OUT_DIR") else {
         panic!("RHL-1: cargo did not set OUT_DIR for the build script");
     };
+    let rhl_out_dir = std::path::Path::new(&out_dir).join("rhl");
+    let generated_file = rhl_out_dir.join("grammar.rs");
+    if rhl_parser_is_fresh(
+        &generated_file,
+        std::path::Path::new(RHL_GRAMMAR),
+        std::path::Path::new("build.rs"),
+    ) {
+        return;
+    }
     // `process_file` rejects an in_dir (so no `use_cargo_dir_conventions()`),
     // and writes `<file stem>.rs` directly into the out dir it is given.
     if let Err(e) = lalrpop::Configuration::new()
-        .set_out_dir(std::path::Path::new(&out_dir).join("rhl"))
+        .set_out_dir(rhl_out_dir)
         .emit_rerun_directives(false)
         .process_file(RHL_GRAMMAR)
     {
@@ -99,6 +131,13 @@ fn binding_env_var(b: &Binding) -> String {
     )
 }
 
+/// Return `Some(binding_path)` only when `binding.yaml` exists so Cargo does
+/// not treat a missing path as permanently dirty (forcing a rebuild on every
+/// warm build) and never recursively walks a parent workspace directory.
+fn binding_watch_path(binding_path: &std::path::Path) -> Option<&std::path::Path> {
+    binding_path.exists().then_some(binding_path)
+}
+
 /// provable-contracts binding enforcement (AllImplemented).
 ///
 /// With the sibling checkout present, every binding is exported as a `CONTRACT_*`
@@ -107,7 +146,9 @@ fn binding_env_var(b: &Binding) -> String {
 /// because a gate that cannot run must never look like a gate that passed.
 fn enforce_contract_bindings() {
     let binding_path = binding_manifest_path();
-    println!("cargo:rerun-if-changed={}", binding_path.display());
+    if let Some(watch_path) = binding_watch_path(&binding_path) {
+        println!("cargo:rerun-if-changed={}", watch_path.display());
+    }
 
     if !binding_path.exists() {
         println!(

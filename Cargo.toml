@@ -548,6 +548,7 @@ debug = false
 
 [profile.test.package."*"]
 opt-level = 0              # No optimization for dependencies in tests
+debug = false              # Match [profile.dev.package."*"] to share dep artifacts & skip dep DWARF
 
 # ⚡ [PERF-001] DEFAULT CHANGED: Speed-first optimization (BREAKING CHANGE v3.174.0)
 # Was: opt="z" (size) → Now: opt=3 (speed) - 28% faster!
