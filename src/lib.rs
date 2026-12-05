@@ -206,6 +206,9 @@ mod advisory_ignore_bound;
 // Test-only; lives in src/ because CI runs `cargo test --lib`.
 #[cfg(test)]
 mod readme_contract;
+// Build/test compilation speed invariant tests.
+#[cfg(test)]
+mod build_speed_gate_tests;
 #[cfg(test)]
 mod test_config {
     use std::sync::Once;
