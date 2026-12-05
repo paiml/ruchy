@@ -302,6 +302,10 @@ fn test_pmat_254_examples_match_files_and_evaluate() {
         .filter(|f| f.lang == "ruchy")
         .collect();
     let mut cited: Vec<String> = values_of(&fresh_claims(), "examples");
+    assert!(
+        !fenced.is_empty(),
+        "FALSIFY-RUCHY-README-003: no ruchy fences in README (vacuous)"
+    );
     assert_eq!(
         cited.len(),
         fenced.len(),
@@ -331,7 +335,12 @@ fn test_pmat_254_examples_match_files_and_evaluate() {
 
 #[test]
 fn test_pmat_254_links_resolve() {
-    for link in values_of(&committed_claims(), "links") {
+    let links = values_of(&committed_claims(), "links");
+    assert!(
+        !links.is_empty(),
+        "FALSIFY-RUCHY-README-004: no links claimed (vacuous)"
+    );
+    for link in links {
         assert!(
             root().join(&link).exists(),
             "FALSIFY-RUCHY-README-004: README links {link}, which does not exist"

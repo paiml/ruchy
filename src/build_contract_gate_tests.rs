@@ -33,4 +33,47 @@ mod build_rs {
             "build.rs silently swallows malformed binding.yaml instead of panicking"
         );
     }
+
+    #[test]
+    #[should_panic(expected = "failed to parse")]
+    fn test_build_rs_malformed_binding_yaml_panics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binding.yaml");
+        std::fs::write(&path, "version: [\nunterminated").expect("write malformed yaml");
+        enforce_contract_bindings_at(&path);
+    }
+
+    #[test]
+    #[should_panic(expected = "no bindings")]
+    fn test_build_rs_empty_binding_yaml_list_panics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binding.yaml");
+        std::fs::write(&path, "version: \"1.0.0\"\nbindings: []\n").expect("write empty list");
+        enforce_contract_bindings_at(&path);
+    }
+
+    #[test]
+    #[should_panic(expected = "1 gap(s)")]
+    fn test_build_rs_unimplemented_binding_panics() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binding.yaml");
+        std::fs::write(
+            &path,
+            "version: \"1.0.0\"\nbindings:\n  - contract: parser-v1.yaml\n    equation: parse\n    status: partial\n",
+        )
+        .expect("write partial binding");
+        enforce_contract_bindings_at(&path);
+    }
+
+    #[test]
+    fn test_build_rs_all_implemented_binding_passes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("binding.yaml");
+        std::fs::write(
+            &path,
+            "version: \"1.0.0\"\nbindings:\n  - contract: parser-v1.yaml\n    equation: parse\n    status: implemented\n",
+        )
+        .expect("write valid binding");
+        enforce_contract_bindings_at(&path);
+    }
 }

@@ -91,6 +91,8 @@ reach_files() {
 }
 
 # A publish line: matches PUBLISH_RE, is not a comment, and is not a --dry-run.
+# Inline comments (`# ...`) are stripped before checking `--dry-run`, so
+# `cargo publish # --dry-run` cannot bypass the gate.
 publish_lines() {
     awk -v re="$PUBLISH_RE" '
         {
@@ -98,6 +100,7 @@ publish_lines() {
             sub(/^[^:]*:[0-9]+:/, "", rest)
             sub(/^[ \t]+/, "", rest)
             if (rest ~ /^#/) next
+            sub(/[ \t]+#.*$/, "", rest)
             if (rest !~ re) next
             if (rest ~ /--dry-run/) next
             match($0, /^[^:]*:[0-9]+:/)
@@ -245,7 +248,7 @@ receipts_complete() {
 }
 
 self_test_publish() {
-    local rc=0
+    local rc=0 tmp_inline
     expect_red "no-publish-in-ci on a workflow that publishes" \
         gate_no_publish_in_ci "$FIXTURES/with-publish" || rc=1
     expect_green "no-publish-in-ci on a workflow that only builds" \
@@ -258,6 +261,22 @@ self_test_publish() {
         gate_no_publish_in_ci "$FIXTURES/with-publish-in-script" || rc=1
     expect_red "no-publish-in-ci on a publish inside a make target the workflow calls" \
         gate_no_publish_in_ci "$FIXTURES/with-publish-via-make" || rc=1
+    tmp_inline=$(mktemp -d)
+    mkdir -p "$tmp_inline/.github/workflows"
+    printf 'jobs:\n  p:\n    steps:\n      - run: cargo publish # --dry-run\n' \
+        >"$tmp_inline/.github/workflows/pub.yml"
+    expect_red "no-publish-in-ci on cargo publish with # --dry-run comment" \
+        gate_no_publish_in_ci "$tmp_inline" || rc=1
+    rm -rf "${tmp_inline:?}"
+    return "$rc"
+}
+
+self_test_cli() {
+    local rc=0
+    expect_red "--only with unknown gate name" \
+        bash "$0" --only nonexistent-gate || rc=1
+    expect_red "--only receipts-at-tag without --tag" \
+        bash "$0" --only receipts-at-tag || rc=1
     return "$rc"
 }
 
@@ -280,6 +299,7 @@ self_test() {
     self_test_publish || rc=1
     self_test_secret || rc=1
     self_test_receipts || rc=1
+    self_test_cli || rc=1
     if [ "$rc" -eq 0 ]; then
         pass "self-test"
     else
@@ -327,18 +347,40 @@ parse_args() {
     done
 }
 
+validate_only() {
+    case "$ONLY" in
+    "" | no-publish-in-ci | no-registry-secret | receipts-at-tag) ;;
+    *)
+        fail "release-policy" "unknown --only gate '$ONLY'"
+        return 1
+        ;;
+    esac
+    if [ "$ONLY" = "receipts-at-tag" ] && [ -z "$TAG" ]; then
+        fail "receipts-at-tag" "--only receipts-at-tag requires --tag <tag>"
+        return 1
+    fi
+}
+
 wants_gate() { [ -z "$ONLY" ] || [ "$ONLY" = "$1" ]; }
 
 run_gates() {
-    local rc=0
+    local rc=0 ran=0
+    validate_only || return 1
     if wants_gate no-publish-in-ci; then
+        ran=$((ran + 1))
         gate_no_publish_in_ci "${GATES_DIR:-$ROOT}" || rc=1
     fi
     if wants_gate no-registry-secret; then
+        ran=$((ran + 1))
         gate_no_registry_secret || rc=1
     fi
     if [ -n "$TAG" ] && wants_gate receipts-at-tag; then
+        ran=$((ran + 1))
         gate_receipts_at_tag "$TAG" || rc=1
+    fi
+    if [ "$ran" -eq 0 ]; then
+        fail "release-policy" "no gates ran (vacuous run)"
+        return 1
     fi
     return "$rc"
 }

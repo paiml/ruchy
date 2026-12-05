@@ -83,6 +83,10 @@ fn check_compiled(dir: &Path, args: &[String]) {
     let out = std::process::Command::new(dir.join(bin))
         .output()
         .expect("run compiled binary");
+    assert!(
+        out.status.success(),
+        "FALSIFY-RUCHY-README-008: compiled {src} exited non-zero: {out:?}"
+    );
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         expected,
@@ -99,7 +103,12 @@ fn test_pmat_254_quick_start_and_commands_run() {
         let e = e.expect("entry");
         std::fs::copy(e.path(), dst.join(e.file_name())).expect("copy example");
     }
-    for line in list("shell_commands") {
+    let shell_commands = list("shell_commands");
+    assert!(
+        !shell_commands.is_empty(),
+        "FALSIFY-RUCHY-README-008: no shell_commands claimed (vacuous)"
+    );
+    for line in shell_commands {
         let args: Vec<String> = argv(&line).into_iter().skip(1).collect();
         let out = ruchy(dir.path()).args(&args).output().expect("spawn ruchy");
         assert!(
@@ -115,7 +124,12 @@ fn test_pmat_254_quick_start_and_commands_run() {
         .output()
         .expect("ruchy --help");
     let help = String::from_utf8_lossy(&help.stdout).to_string();
-    for cmd in list("commands") {
+    let commands = list("commands");
+    assert!(
+        !commands.is_empty(),
+        "FALSIFY-RUCHY-README-008: no commands claimed (vacuous)"
+    );
+    for cmd in commands {
         let listed = help
             .lines()
             .any(|l| l.split_whitespace().next() == Some(cmd.as_str()));

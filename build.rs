@@ -99,26 +99,9 @@ fn binding_env_var(b: &Binding) -> String {
     )
 }
 
-/// provable-contracts binding enforcement (AllImplemented).
-///
-/// With the sibling checkout present, every binding is exported as a `CONTRACT_*`
-/// env var and any binding that is not `implemented` fails the build. Without it
-/// the check is skipped *visibly* — a `cargo:warning` names the missing path —
-/// because a gate that cannot run must never look like a gate that passed.
-fn enforce_contract_bindings() {
-    let binding_path = binding_manifest_path();
-    println!("cargo:rerun-if-changed={}", binding_path.display());
-
-    if !binding_path.exists() {
-        println!(
-            "cargo:warning=[contract] {} not found; AllImplemented binding check skipped (no sibling provable-contracts checkout)",
-            binding_path.display()
-        );
-        return;
-    }
-    let Ok(yaml) = std::fs::read_to_string(&binding_path) else {
-        return;
-    };
+/// Parse `binding.yaml` with `serde-saphyr`; panic loudly on malformed YAML so
+/// a corrupt manifest never fails open.
+fn parse_binding_yaml(yaml: &str, binding_path: &std::path::Path) -> BindingFile {
     // SEC-2 (#259): serde-saphyr, read as `src/yaml_io.rs` reads (YAML 1.2
     // booleans, `<<` an ordinary key), so the build reads what the crate reads.
     let opts = serde_saphyr::options! {
@@ -126,9 +109,34 @@ fn enforce_contract_bindings() {
         merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
         with_snippet: false,
     };
-    let Ok(bf) = serde_saphyr::from_str_with_options::<BindingFile>(&yaml, opts) else {
+    serde_saphyr::from_str_with_options::<BindingFile>(yaml, opts)
+        .unwrap_or_else(|e| panic!("[contract] failed to parse {}: {e}", binding_path.display()))
+}
+
+/// provable-contracts binding enforcement (AllImplemented).
+///
+/// With the sibling checkout present, every binding is exported as a `CONTRACT_*`
+/// env var and any unreadable, malformed, empty, or non-`implemented` manifest
+/// fails the build. Without the sibling checkout the check is skipped *visibly*
+/// — a `cargo:warning` names the missing path — because a gate that cannot run
+/// must never look like a gate that passed.
+fn enforce_contract_bindings() {
+    let binding_path = binding_manifest_path();
+    println!("cargo:rerun-if-changed={}", binding_path.display());
+    enforce_contract_bindings_at(&binding_path);
+}
+
+fn enforce_contract_bindings_at(binding_path: &std::path::Path) {
+    if !binding_path.exists() {
+        println!(
+            "cargo:warning=[contract] {} not found; AllImplemented binding check skipped (no sibling provable-contracts checkout)",
+            binding_path.display()
+        );
         return;
-    };
+    }
+    let yaml = std::fs::read_to_string(binding_path)
+        .unwrap_or_else(|e| panic!("[contract] failed to read {}: {e}", binding_path.display()));
+    let bf = parse_binding_yaml(&yaml, binding_path);
     let (implemented, gaps) = export_bindings(&bf.bindings);
     report_gaps(implemented, bf.bindings.len() as u32, &gaps);
 }
@@ -149,8 +157,12 @@ fn export_bindings(bindings: &[Binding]) -> (u32, Vec<String>) {
     (implemented, gaps)
 }
 
-/// Print the AllImplemented summary and fail the build on any gap.
+/// Print the AllImplemented summary and fail the build on empty bindings or any gap.
 fn report_gaps(implemented: u32, total: u32, gaps: &[String]) {
+    assert!(
+        total > 0,
+        "[contract] AllImplemented: binding.yaml declared no bindings (vacuous gate)"
+    );
     println!(
         "cargo:warning=[contract] AllImplemented: {implemented}/{total} implemented, {} gaps",
         gaps.len()

@@ -11,12 +11,13 @@
 # Usage:
 #   bash scripts/book-corpus.sh            # build (or $RUCHY_BIN) and check every file
 #   bash scripts/book-corpus.sh --dry-run  # list the files and corpora, build nothing
+#   bash scripts/book-corpus.sh --self-test # assert failure modes turn RED against fixtures
 #
 # Environment:
 #   RUCHY_BIN         path to the binary to exercise (else cargo build --release)
 #   CARGO_TARGET_DIR  honoured when locating the built binary
 #
-# Exit: 1 if any file under examples/ fails `check` (or the build fails), else 0.
+# Exit: 1 if examples/ is missing/empty, binary is invalid, or any file under examples/ fails `check`, else 0.
 
 set -u -o pipefail
 
@@ -27,7 +28,7 @@ MISSING=""
 PRESENT=""
 
 usage() {
-    echo "usage: bash scripts/book-corpus.sh [--dry-run]" >&2
+    echo "usage: bash scripts/book-corpus.sh [--dry-run|--self-test] [--root <dir>]" >&2
 }
 
 # Print every *.ruchy file under a directory, sorted; nothing if it is absent.
@@ -57,11 +58,19 @@ scan_siblings() {
 resolve_bin() {
     local target_dir
     if [ -n "${RUCHY_BIN:-}" ]; then
+        if [ ! -x "$RUCHY_BIN" ]; then
+            echo "FAIL RUCHY_BIN is not executable: $RUCHY_BIN" >&2
+            return 1
+        fi
         echo "$RUCHY_BIN"
         return 0
     fi
     target_dir=${CARGO_TARGET_DIR:-$ROOT/target}
     (cd "$ROOT" && cargo build --release) >&2 || return 1
+    if [ ! -x "$target_dir/release/ruchy" ]; then
+        echo "FAIL built binary not executable: $target_dir/release/ruchy" >&2
+        return 1
+    fi
     echo "$target_dir/release/ruchy"
 }
 
@@ -102,12 +111,22 @@ dry_run() {
 }
 
 full_run() {
-    local bin dir counts examples_fail total_pass=0 total_fail=0 files=0
+    local bin dir counts examples_pass examples_fail examples_total total_pass=0 total_fail=0 files=0
     bin=$(resolve_bin) || { echo "FAIL cannot build or locate the ruchy binary"; exit 1; }
+    if [ ! -d "$ROOT/examples" ]; then
+        echo "FAIL examples/ directory missing under $ROOT (vacuous gate)" >&2
+        exit 1
+    fi
     scan_siblings
     counts=$(corpus_files "$ROOT/examples" | check_files "$bin" examples)
+    examples_pass=$(echo "$counts" | cut -d' ' -f1)
     examples_fail=$(echo "$counts" | cut -d' ' -f2)
-    total_pass=$(echo "$counts" | cut -d' ' -f1)
+    examples_total=$((examples_pass + examples_fail))
+    if [ "$examples_total" -lt 1 ]; then
+        echo "FAIL no *.ruchy files found under $ROOT/examples (vacuous gate)" >&2
+        exit 1
+    fi
+    total_pass=$examples_pass
     total_fail=$examples_fail
     for dir in $PRESENT; do
         counts=$(corpus_files "$dir" | check_files "$bin" "$(basename "$dir")")
@@ -120,8 +139,64 @@ full_run() {
     exit 0
 }
 
-case ${1:-run} in
-    --dry-run) dry_run ;;
-    run) full_run ;;
-    *) usage; exit 2 ;;
-esac
+self_test() {
+    local tmp rc=0
+    tmp=$(mktemp -d)
+
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/pass-bin"
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/fail-bin"
+    chmod +x "$tmp/pass-bin" "$tmp/fail-bin"
+
+    mkdir -p "$tmp/empty/examples" "$tmp/missing" "$tmp/valid/examples"
+    printf 'let x = 1\n' >"$tmp/valid/examples/sample.ruchy"
+
+    if RUCHY_BIN="$tmp/pass-bin" bash "$0" --root "$tmp/empty" >/dev/null 2>&1; then
+        echo "FAIL self-test: empty examples/ did not turn RED" >&2
+        rc=1
+    fi
+    if RUCHY_BIN="$tmp/pass-bin" bash "$0" --root "$tmp/missing" >/dev/null 2>&1; then
+        echo "FAIL self-test: missing examples/ did not turn RED" >&2
+        rc=1
+    fi
+    if RUCHY_BIN="$tmp/no-such-bin" bash "$0" --root "$tmp/valid" >/dev/null 2>&1; then
+        echo "FAIL self-test: non-executable RUCHY_BIN did not turn RED" >&2
+        rc=1
+    fi
+    if RUCHY_BIN="$tmp/fail-bin" bash "$0" --root "$tmp/valid" >/dev/null 2>&1; then
+        echo "FAIL self-test: failing example check did not turn RED" >&2
+        rc=1
+    fi
+    if ! RUCHY_BIN="$tmp/pass-bin" bash "$0" --root "$tmp/valid" >/dev/null 2>&1; then
+        echo "FAIL self-test: valid examples/ did not stay GREEN" >&2
+        rc=1
+    fi
+    rm -rf "${tmp:?}"
+    if [ "$rc" -eq 0 ]; then
+        echo "PASS self-test"
+    fi
+    return "$rc"
+}
+
+main() {
+    local mode=run
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dry-run) mode=dry_run; shift ;;
+            --self-test) mode=self_test; shift ;;
+            --root)
+                ROOT=${2:-}
+                [ -n "$ROOT" ] || { usage; exit 2; }
+                shift 2
+                ;;
+            run) mode=run; shift ;;
+            *) usage; exit 2 ;;
+        esac
+    done
+    case "$mode" in
+        dry_run) dry_run ;;
+        self_test) self_test ;;
+        run) full_run ;;
+    esac
+}
+
+main "$@"

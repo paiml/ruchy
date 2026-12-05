@@ -27,21 +27,28 @@ ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 MANIFEST="$ROOT/Cargo.toml"
 
 usage() {
-    echo "usage: bash scripts/dogfood-gates.sh [--list] [--manifest <Cargo.toml>]" >&2
+    echo "usage: bash scripts/dogfood-gates.sh [--list|--self-test] [--manifest <Cargo.toml>]" >&2
 }
 
 # Print the strings of the `gates` array in [package.metadata.dogfood], one per line.
 # Comments are dropped first: a `]` or a quoted name inside a comment must neither end
 # the array early nor become a phantom gate (quorum on #220).
+# Rejects empty string elements (`""`) so a malformed entry is never silently dropped.
 extract_gates() {
-    awk '
+    local raw
+    raw=$(awk '
         { sub(/#.*$/, "") }
         /^[[:space:]]*\[/ { in_table = ($0 ~ /^[[:space:]]*\[package\.metadata\.dogfood\]/); next }
         !in_table { next }
         /^[[:space:]]*gates[[:space:]]*=/ { collecting = 1 }
         collecting { buf = buf $0; if ($0 ~ /\]/) { collecting = 0 } }
         END { print buf }
-    ' "$MANIFEST" | grep -o '"[^"]*"' | sed 's/"//g'
+    ' "$MANIFEST")
+    if printf '%s\n' "$raw" | grep -q '""'; then
+        echo "FAIL empty gate entry in [package.metadata.dogfood].gates" >&2
+        return 1
+    fi
+    printf '%s\n' "$raw" | grep -o '"[^"]*"' | sed 's/"//g'
 }
 
 # Run one gate. Prints its row; returns 0 on PASS, 1 on FAIL.
@@ -65,18 +72,77 @@ run_gate() {
     return 1
 }
 
+self_test() {
+    local tmp rc=0
+    tmp=$(mktemp -d)
+
+    mkdir -p "$tmp/scripts"
+    cp "$0" "$tmp/scripts/dogfood-gates.sh"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$tmp/scripts/ok.sh"
+    printf '#!/usr/bin/env bash\nexit 1\n' >"$tmp/scripts/bad.sh"
+    chmod +x "$tmp/scripts/ok.sh" "$tmp/scripts/bad.sh"
+
+    printf '[package.metadata.dogfood]\ngates = []\n' >"$tmp/empty.toml"
+    if bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/empty.toml" >/dev/null 2>&1; then
+        echo "FAIL self-test: empty gates array did not turn RED" >&2
+        rc=1
+    fi
+
+    printf '[package]\nname = "x"\n' >"$tmp/absent.toml"
+    if bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/absent.toml" >/dev/null 2>&1; then
+        echo "FAIL self-test: absent dogfood table did not turn RED" >&2
+        rc=1
+    fi
+
+    printf '[package.metadata.dogfood]\ngates = ["scripts/ok.sh", ""]\n' >"$tmp/blank.toml"
+    if bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/blank.toml" --list >/dev/null 2>&1; then
+        echo "FAIL self-test: empty string gate entry did not turn RED" >&2
+        rc=1
+    fi
+
+    printf '[package.metadata.dogfood]\ngates = ["scripts/missing.sh"]\n' >"$tmp/missing.toml"
+    if bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/missing.toml" >/dev/null 2>&1; then
+        echo "FAIL self-test: missing gate file did not turn RED" >&2
+        rc=1
+    fi
+
+    printf '[package.metadata.dogfood]\ngates = ["scripts/bad.sh"]\n' >"$tmp/fail.toml"
+    if bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/fail.toml" >/dev/null 2>&1; then
+        echo "FAIL self-test: failing gate script did not turn RED" >&2
+        rc=1
+    fi
+
+    printf '[package.metadata.dogfood]\ngates = ["scripts/ok.sh"]\n' >"$tmp/ok.toml"
+    if ! bash "$tmp/scripts/dogfood-gates.sh" --manifest "$tmp/ok.toml" >/dev/null 2>&1; then
+        echo "FAIL self-test: passing gate script did not stay GREEN" >&2
+        rc=1
+    fi
+
+    rm -rf "${tmp:?}"
+    if [ "$rc" -eq 0 ]; then
+        echo "PASS self-test"
+    fi
+    return "$rc"
+}
+
 main() {
     local mode=run gates failed gate
     while [ $# -gt 0 ]; do
         case "$1" in
             --list) mode="list"; shift ;;
+            --self-test) mode="self_test"; shift ;;
             --manifest) MANIFEST=${2:-}; [ -n "$MANIFEST" ] || { usage; exit 2; }; shift 2 ;;
             run) shift ;;
             *) usage; exit 2 ;;
         esac
     done
 
-    gates=$(extract_gates)
+    if [ "$mode" = "self_test" ]; then
+        self_test
+        exit $?
+    fi
+
+    gates=$(extract_gates) || exit 1
     if [ -z "$gates" ]; then
         echo "FAIL no gates declared"
         exit 1
