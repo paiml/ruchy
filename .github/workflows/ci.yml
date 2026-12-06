@@ -68,11 +68,23 @@ jobs:
       - name: README contract against the built binary
         run: cargo test --test readme_contract
 
+  # R297: ensure stale nightly binary release publishing does not return.
+  no-nightly-binary:
+    name: no-nightly-binary
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify no stale nightly binary publishing (R297)
+        run: |
+          bash scripts/lint-no-nightly-binary.sh --self-test
+          bash scripts/lint-no-nightly-binary.sh
+
   gate:
     name: gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [ci, readme-contract]
+    needs: [ci, readme-contract, no-nightly-binary]
     steps:
       - name: Check called workflow result
         run: |
@@ -84,4 +96,8 @@ jobs:
             echo "::error::readme-contract did not succeed (result: ${{ needs.readme-contract.result }})"
             exit 1
           fi
-          echo "sovereign-ci and readme-contract succeeded"
+          if [ "${{ needs.no-nightly-binary.result }}" != "success" ]; then
+            echo "::error::no-nightly-binary did not succeed (result: ${{ needs.no-nightly-binary.result }})"
+            exit 1
+          fi
+          echo "sovereign-ci, readme-contract, and no-nightly-binary succeeded"
