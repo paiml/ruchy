@@ -152,20 +152,25 @@ fn test_pmat_254_bare_ruchy_starts_repl() {
 #[cfg(unix)]
 #[test]
 fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     let orig_path = std::env::var("PATH").unwrap_or_default();
-    let make_bin = std::env::split_paths(&orig_path)
-        .map(|d| d.join("make"))
-        .find(|p| p.is_file())
-        .expect("`make` must be available in PATH");
-    let sys_path = std::env::split_paths(&orig_path)
-        .filter(|d| !d.join("pv").is_file())
-        .map(|d| d.to_string_lossy().into_owned())
-        .collect::<Vec<_>>()
-        .join(":");
+    let find_tool = |name: &str| {
+        std::env::split_paths(&orig_path)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("`{name}` must be available in PATH"))
+    };
+    let make_bin = find_tool("make");
 
     let tmp = tempfile::tempdir().expect("tempdir");
+    let tool_dir = tmp.path().join("sys-tools");
+    std::fs::create_dir(&tool_dir).unwrap();
+    for tool in ["sh", "bash", "awk", "test", "echo"] {
+        symlink(find_tool(tool), tool_dir.join(tool)).unwrap();
+    }
+    let sys_path = tool_dir.to_string_lossy().into_owned();
+
     let makefile = root().join("Makefile");
     let write_stub = |dir: &Path, body: &str| {
         std::fs::create_dir(dir).unwrap();
