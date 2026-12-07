@@ -104,16 +104,28 @@ fn check_contract_applies_to(name: &str, yaml: &str) -> Result<usize, String> {
 
 fn collect_yaml_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_dir() {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let ft = entry
+            .file_type()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if ft.is_symlink() {
+            return Err(format!(
+                "{}: symlink not allowed under contracts/",
+                path.display()
+            ));
+        }
+        if ft.is_dir() {
             if path.file_name().and_then(|n| n.to_str()) == Some(".pv") {
                 continue;
             }
             collect_yaml_files_recursive(&path, out)?;
-        } else if matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("yaml" | "yml")
-        ) {
+        } else if ft.is_file()
+            && matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("yaml" | "yml")
+            )
+        {
             out.push(path);
         }
     }
@@ -235,4 +247,15 @@ fn applies_to_validator_rejects_malformed_and_unknown_targets_mutant_kill() {
     for (name, yaml) in cases {
         assert!(check_contract_applies_to(name, yaml).is_err(), "{name}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn collect_yaml_files_rejects_symlink_loop_fail_closed() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    std::os::unix::fs::symlink(tmp.path(), tmp.path().join("loop")).expect("symlink");
+    let mut out = Vec::new();
+    let err = collect_yaml_files_recursive(tmp.path(), &mut out)
+        .expect_err("symlink loop must fail closed with Err");
+    assert!(err.contains("symlink not allowed"), "err: {err}");
 }

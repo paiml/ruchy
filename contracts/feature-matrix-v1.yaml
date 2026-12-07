@@ -21,7 +21,7 @@ equations:
       - "ChunkedArray iteration yields Option<T>; a null never becomes a default value"
 
   dataframe_csv_roundtrip:
-    formula: "∀ df ∈ DataFrame: read_csv(write_csv(df)) = df on shape and column names"
+    formula: "∀ df ∈ TwoRowPrimitiveDataFrame: read_csv(write_csv(df)) = df on shape and column names"
     domain: "two-row DataFrames over primitive columns"
     invariants:
       - "CSV serialization followed by parsing preserves row count, column count, and column names"
