@@ -154,9 +154,19 @@ fn test_pmat_254_bare_ruchy_starts_repl() {
 fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
     use std::os::unix::fs::PermissionsExt;
 
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let make_bin = std::env::split_paths(&orig_path)
+        .map(|d| d.join("make"))
+        .find(|p| p.is_file())
+        .expect("`make` must be available in PATH");
+    let sys_path = std::env::split_paths(&orig_path)
+        .filter(|d| !d.join("pv").is_file())
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(":");
+
     let tmp = tempfile::tempdir().expect("tempdir");
     let makefile = root().join("Makefile");
-    let sys_path = "/usr/bin:/bin";
     let write_stub = |dir: &Path, body: &str| {
         std::fs::create_dir(dir).unwrap();
         let pv = dir.join("pv");
@@ -164,7 +174,7 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
         std::fs::set_permissions(&pv, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
     let run_make = |path_env: &str| {
-        std::process::Command::new("/usr/bin/make")
+        std::process::Command::new(&make_bin)
             .arg("-f")
             .arg(&makefile)
             .arg("contracts")
@@ -174,40 +184,87 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
             .expect("spawn make")
     };
 
-    let missing_out = run_make("/nonexistent");
+    // 1. Missing pv -> fails with explicit install error
+    let missing_out = run_make(&sys_path);
     assert!(!missing_out.status.success(), "missing pv");
-    assert!(String::from_utf8_lossy(&missing_out.stderr).contains("pv not installed"));
-
-    let pipe_dir = tmp.path().join("bin-pipe");
-    write_stub(&pipe_dir, "#!/bin/sh\necho 'pv 1.6.6 - Andrew Wood'\n");
-    let pipe_out = run_make(&format!("{}:{sys_path}", pipe_dir.display()));
-    assert!(!pipe_out.status.success(), "pipe viewer pv(1) rejected");
-
-    let old_dir = tmp.path().join("bin-old");
-    write_stub(
-        &old_dir,
-        "#!/bin/sh\necho 'pv 0.75.0 (provable-contracts verifier)'\n",
-    );
     assert!(
-        !run_make(&format!("{}:{sys_path}", old_dir.display()))
-            .status
-            .success(),
-        "pv 0.75.0 rejected"
+        String::from_utf8_lossy(&missing_out.stderr).contains("pv not installed"),
+        "stderr: {}",
+        String::from_utf8_lossy(&missing_out.stderr)
     );
 
+    // 2. Valid pv 0.76.0 but missing contracts/ dir -> fails dir guard
+    let args_log = tmp.path().join("pv-args.log");
     let ok_dir = tmp.path().join("bin-ok");
     write_stub(
         &ok_dir,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0 (aprender provable-contracts verifier)'; exit 0; fi\nexit 1\n",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0 (aprender provable-contracts verifier)'; exit 0; fi\nprintf '%s\\n' \"$*\" > '{}'\nexit 0\n",
+            args_log.display()
+        ),
     );
     let no_dir = run_make(&format!("{}:{sys_path}", ok_dir.display()));
     assert!(!no_dir.status.success(), "missing contracts/ rejected");
-
-    std::fs::create_dir(tmp.path().join("contracts")).unwrap();
     assert!(
-        !run_make(&format!("{}:{sys_path}", ok_dir.display()))
-            .status
-            .success(),
-        "pv lint non-zero exit propagates"
+        String::from_utf8_lossy(&no_dir.stderr).contains("contracts/ directory not found"),
+        "stderr: {}",
+        String::from_utf8_lossy(&no_dir.stderr)
+    );
+
+    // Create contracts/ BEFORE identity, version, lint-fail, and success tests
+    std::fs::create_dir(tmp.path().join("contracts")).unwrap();
+
+    // 3. Pipe Viewer pv(1) stub (whose lint would succeed) -> rejected by identity guard
+    let pipe_dir = tmp.path().join("bin-pipe");
+    write_stub(
+        &pipe_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 1.6.6 - Andrew Wood'; fi\nexit 0\n",
+    );
+    let pipe_out = run_make(&format!("{}:{sys_path}", pipe_dir.display()));
+    assert!(!pipe_out.status.success(), "pipe viewer pv(1) rejected");
+    assert!(
+        String::from_utf8_lossy(&pipe_out.stderr).contains("provable-contracts-cli >= 0.76"),
+        "stderr: {}",
+        String::from_utf8_lossy(&pipe_out.stderr)
+    );
+
+    // 4. Old provable-contracts pv 0.75.0 (whose lint would succeed) -> rejected by version guard
+    let old_dir = tmp.path().join("bin-old");
+    write_stub(
+        &old_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.75.0 (provable-contracts verifier)'; fi\nexit 0\n",
+    );
+    let old_out = run_make(&format!("{}:{sys_path}", old_dir.display()));
+    assert!(!old_out.status.success(), "pv 0.75.0 rejected");
+    assert!(
+        String::from_utf8_lossy(&old_out.stderr).contains("provable-contracts-cli >= 0.76"),
+        "stderr: {}",
+        String::from_utf8_lossy(&old_out.stderr)
+    );
+
+    // 5. Valid pv 0.76.0 + contracts/ dir, pv lint fails -> propagates sentinel failure
+    let fail_dir = tmp.path().join("bin-fail");
+    write_stub(
+        &fail_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0 (aprender provable-contracts verifier)'; exit 0; fi\necho 'STUB_LINT_FAIL' >&2\nexit 1\n",
+    );
+    let fail_out = run_make(&format!("{}:{sys_path}", fail_dir.display()));
+    assert!(!fail_out.status.success(), "pv lint failure propagates");
+    assert!(
+        String::from_utf8_lossy(&fail_out.stderr).contains("STUB_LINT_FAIL"),
+        "stderr: {}",
+        String::from_utf8_lossy(&fail_out.stderr)
+    );
+
+    // 6. Success path: valid pv 0.76.0 + contracts/ dir + passing pv lint -> exit 0 with exact args
+    let ok_out = run_make(&format!("{}:{sys_path}", ok_dir.display()));
+    assert!(
+        ok_out.status.success(),
+        "valid pv 0.76.0 must succeed: {}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&args_log).unwrap().trim(),
+        "lint contracts"
     );
 }
