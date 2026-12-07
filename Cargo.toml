@@ -524,29 +524,29 @@ harness = false
 # name = "shared_session_performance"
 # harness = false
 
-# ⚡ [BUILD-TIME-002] Dev Profile Optimization (same strategy as test profile)
-# CRITICAL: Reduces cargo build from slow to fast with parallel compilation
+# Dev/test RAM diet (CB-2130..CB-2132): cap codegen-units at 16 (down from 256)
+# and disable incremental caches (`incremental = false`) to eliminate concurrent
+# LLVM IR fan-out and dep-graph RAM bloat while keeping `line-tables-only`
+# file:line panic backtraces for workspace crates and zero DWARF for dependencies.
 [profile.dev]
 debug = "line-tables-only"
 opt-level = 0              # No optimization for dev builds (faster compile)
 lto = false                # Disable link-time optimization (faster linking)
-codegen-units = 256        # ← CRITICAL: Maximum parallelization!
-incremental = true         # ← CRITICAL: Reuse previous builds!
+codegen-units = 16         # Balanced parallel codegen without 256-CGU LLVM RAM spike
+incremental = false        # Avoid incremental dep-graph RAM/disk bloat
 
-# ⚡ [BUILD-TIME-001] Test Profile Optimization (copied from paiml-mcp-agent-toolkit)
-# CRITICAL: Reduces test compilation from 10+ minutes to ~1-2 minutes
-# Strategy: Maximum parallelization + incremental compilation
 [profile.test]
 debug = "line-tables-only"
 opt-level = 0              # No optimization for test code (faster compile)
 lto = false                # Disable link-time optimization (faster linking)
-codegen-units = 256        # ← CRITICAL: Maximum parallelization!
-incremental = true         # ← CRITICAL: Reuse previous builds!
+codegen-units = 16         # Balanced parallel codegen without 256-CGU LLVM RAM spike
+incremental = false        # Avoid incremental dep-graph RAM/disk bloat
 
 [profile.dev.package."*"]
 debug = false
 
 [profile.test.package."*"]
+debug = false
 opt-level = 0              # No optimization for dependencies in tests
 
 # ⚡ [PERF-001] DEFAULT CHANGED: Speed-first optimization (BREAKING CHANGE v3.174.0)
