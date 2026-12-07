@@ -37,7 +37,6 @@ jobs:
       # paiml/aprender#3676): the shared build pool stops paying for coverage on
       # every PR and main push. paiml/.github#74 added the input.
       coverage_on: tag
-      runs_on: '["self-hosted","clean-room","X64"]'
     secrets: inherit
 
 
