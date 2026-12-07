@@ -80,7 +80,7 @@ scan_file() {
       }
       # Upstream Rust toolchain archives are not our binaries.
       names = low
-      gsub(/(^|[\/ \t"\047=])(rust|rustc|cargo|rust-std|clippy|rustfmt|miri)-nightly-(x86_64|aarch64)-(unknown|apple|pc)-/, " ", names)
+      gsub(/(^|[\/ \t"\047=])(rust|rustc|cargo|rust-std|clippy|rustfmt|miri)-nightly-(x86_64|aarch64)-(unknown|apple|pc)-/, " -", names)
       if (low !~ /^[ \t]*(restore-)?keys?:/ && names ~ /(-|\/)nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) {
         printf "FAIL %s:%d: nightly binary artifact naming is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
@@ -317,7 +317,8 @@ EOF
     '  - run: curl -O u/releases/download/nightly-2026-12-07/x' \
     '  - run: cp x dist/nightly-linux-x86_64.tar.gz' \
     '          release_tag_name: nightly' '  - run: cp x dist/cargo-nightly-linux' \
-    '  - run: cp x myapp-rust-nightly-x86_64-unknown-linux-gnu'; do
+    '  - run: cp x myapp-rust-nightly-x86_64-unknown-linux-gnu' \
+    '  - run: cp x dist/rust-nightly-x86_64-unknown-nightly-linux'; do
     n=$((n + 1))
     mkdir -p "$SELF_TEST_TMP/form$n/.github/workflows"
     printf '%s\n' "$line" > "$SELF_TEST_TMP/form$n/.github/workflows/r.yml"
