@@ -199,14 +199,10 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
     );
 
     // 2. Valid pv 0.76.0 (minimal clap banner) but missing contracts/ dir -> fails dir guard
-    let args_log = tmp.path().join("pv-args.log");
     let ok_dir = tmp.path().join("bin-ok");
     write_stub(
         &ok_dir,
-        &format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then exit 0; fi\nprintf '%s\\n' \"$*\" > '{}'\nexit 0\n",
-            args_log.display()
-        ),
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nexit 0\n",
     );
     let no_dir = run_make(&format!("{}:{sys_path}", ok_dir.display()));
     assert!(!no_dir.status.success(), "missing contracts/ rejected");
@@ -219,11 +215,11 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
     // Create contracts/ BEFORE identity, version, lint-fail, and success tests
     std::fs::create_dir(tmp.path().join("contracts")).unwrap();
 
-    // 3. Pipe Viewer pv(1) stub (fails `pv lint --help`, exits 0 otherwise) -> rejected by identity guard
+    // 3. Pipe Viewer pv(1) stub (exits 0 on `pv lint --help` with Pipe Viewer usage) -> rejected by identity guard
     let pipe_dir = tmp.path().join("bin-pipe");
     write_stub(
         &pipe_dir,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 1.6.6 - Andrew Wood'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then exit 1; fi\nexit 0\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 1.6.6 - Andrew Wood'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv [OPTION]... [FILE]...'; exit 0; fi\nexit 0\n",
     );
     let pipe_out = run_make(&format!("{}:{sys_path}", pipe_dir.display()));
     assert!(!pipe_out.status.success(), "pipe viewer pv(1) rejected");
@@ -237,7 +233,7 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
     let old_dir = tmp.path().join("bin-old");
     write_stub(
         &old_dir,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.75.0'; exit 0; fi\nexit 0\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.75.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nexit 0\n",
     );
     let old_out = run_make(&format!("{}:{sys_path}", old_dir.display()));
     assert!(!old_out.status.success(), "pv 0.75.0 rejected");
@@ -251,7 +247,7 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
     let fail_dir = tmp.path().join("bin-fail");
     write_stub(
         &fail_dir,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then exit 0; fi\necho 'STUB_LINT_FAIL' >&2\nexit 1\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\necho 'STUB_LINT_FAIL' >&2\nexit 1\n",
     );
     let fail_out = run_make(&format!("{}:{sys_path}", fail_dir.display()));
     assert!(!fail_out.status.success(), "pv lint failure propagates");
@@ -263,12 +259,13 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
 
     // 6. Success paths: 0.76.0 (minimal banner), 0.100.0, and 1.0.0 all pass with exact args
     for (label, ver) in [("076", "0.76.0"), ("0100", "0.100.0"), ("100", "1.0.0")] {
+        let iter_log = tmp.path().join(format!("pv-args-{label}.log"));
         let dir = tmp.path().join(format!("bin-ok-{label}"));
         write_stub(
             &dir,
             &format!(
-                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv {ver}'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then exit 0; fi\nprintf '%s\\n' \"$*\" > '{}'\nexit 0\n",
-                args_log.display()
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv {ver}'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nprintf '%s\\n' \"$*\" > '{}'\nexit 0\n",
+                iter_log.display()
             ),
         );
         let ok_out = run_make(&format!("{}:{sys_path}", dir.display()));
@@ -278,7 +275,7 @@ fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
             String::from_utf8_lossy(&ok_out.stderr)
         );
         assert_eq!(
-            std::fs::read_to_string(&args_log).unwrap().trim(),
+            std::fs::read_to_string(&iter_log).unwrap().trim(),
             "lint contracts"
         );
     }
