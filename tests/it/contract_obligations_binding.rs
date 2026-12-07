@@ -49,8 +49,15 @@ fn check_obligation_applies_to(
     ob: &serde_yaml_ng::Value,
     equations: &HashSet<&str>,
 ) -> Result<(), String> {
-    let Some(val) = ob.get("applies_to") else {
-        return Ok(());
+    let Some(map) = ob.as_mapping() else {
+        return Err(format!(
+            "{name}: proof_obligations[{idx}] must be a mapping, got {ob:?}"
+        ));
+    };
+    let Some(val) = map.get(serde_yaml_ng::Value::String("applies_to".to_string())) else {
+        return Err(format!(
+            "{name}: proof_obligations[{idx}] is missing required `applies_to` binding"
+        ));
     };
     if let Some(target) = val.as_str() {
         return check_target(name, idx, target, equations);
@@ -76,23 +83,23 @@ fn check_obligation_applies_to(
     Ok(())
 }
 
-fn check_contract_applies_to(name: &str, yaml: &str) -> Result<(), String> {
+fn check_contract_applies_to(name: &str, yaml: &str) -> Result<usize, String> {
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| format!("{name}: YAML parse error: {e}"))?;
     let Some(ob_val) = doc.get("proof_obligations") else {
-        return Ok(());
+        return Ok(0);
     };
     let Some(obligations) = ob_val.as_sequence() else {
         return Err(format!("{name}: `proof_obligations` must be a sequence"));
     };
     if obligations.is_empty() {
-        return Ok(());
+        return Err(format!("{name}: `proof_obligations` must not be empty"));
     }
     let equations = parse_equations(name, &doc)?;
     for (idx, ob) in obligations.iter().enumerate() {
         check_obligation_applies_to(name, idx, ob, &equations)?;
     }
-    Ok(())
+    Ok(obligations.len())
 }
 
 fn collect_yaml_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -119,14 +126,15 @@ fn all_contracts_applies_to_resolve_to_defined_equations() -> Result<(), String>
     let mut files = Vec::new();
     collect_yaml_files_recursive(&dir, &mut files)?;
     files.sort();
+    let mut validated_obligations = 0usize;
     for path in &files {
         let name = path.display().to_string();
         let yaml = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
-        check_contract_applies_to(&name, &yaml)?;
+        validated_obligations += check_contract_applies_to(&name, &yaml)?;
     }
     assert!(
-        !files.is_empty(),
-        "anti-vacuity: expected >= 1 contract YAML under contracts/"
+        !files.is_empty() && validated_obligations > 0,
+        "anti-vacuity: expected >= 1 contract YAML and >= 1 validated obligation under contracts/"
     );
     Ok(())
 }
@@ -137,18 +145,30 @@ fn applies_to_validator_accepts_valid_synthetic_contracts() {
         (
             "single-eq",
             "equations:\n  eq_a:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: eq_a\n",
+            1usize,
         ),
         (
             "list-eq",
             "equations:\n  eq_a:\n    formula: x\n  eq_b:\n    formula: y\nproof_obligations:\n  - type: safety\n    applies_to: [eq_a, eq_b]\n",
+            1usize,
         ),
         (
             "all-eq",
             "equations:\n  eq_a:\n    formula: x\nproof_obligations:\n  - type: completeness\n    applies_to: all\n",
+            1usize,
+        ),
+        (
+            "no-obligations-contract",
+            "metadata:\n  version: 1.0.0\n",
+            0usize,
         ),
     ];
-    for (name, yaml) in valid_cases {
-        assert!(check_contract_applies_to(name, yaml).is_ok(), "{name}");
+    for (name, yaml, expected_count) in valid_cases {
+        assert_eq!(
+            check_contract_applies_to(name, yaml),
+            Ok(expected_count),
+            "{name}"
+        );
     }
 }
 
@@ -166,6 +186,26 @@ fn applies_to_validator_rejects_malformed_and_unknown_targets_mutant_kill() {
         (
             "empty-seq",
             "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: []\n",
+        ),
+        (
+            "missing-applies-to",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n",
+        ),
+        (
+            "non-mapping-obligation-scalar",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - \"applies_to: eq_typo\"\n",
+        ),
+        (
+            "non-mapping-obligation-null",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - null\n",
+        ),
+        (
+            "non-mapping-obligation-seq",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - [eq_real]\n",
+        ),
+        (
+            "empty-obligations-list",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations: []\n",
         ),
         (
             "null-target",
