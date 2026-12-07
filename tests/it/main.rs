@@ -76,6 +76,7 @@ mod cli_unify_005_example_validation;
 mod compiler_cargo_target_dir;
 mod compilerace_1_no_output_in_repo;
 mod comprehensive_class_styles;
+mod contract_obligations_binding;
 mod contract_traits;
 mod critical_regressions;
 mod critical_repl_features;

@@ -41,13 +41,17 @@ equations:
 
 proof_obligations:
   - type: safety
-    property: "No release can proceed while CI can publish or holds a registry credential"
-    formal: "no_publish_in_ci ∧ no_registry_secret"
+    property: "No release can proceed while any workflow can publish a crate"
+    formal: "no_publish_in_ci"
     applies_to: no_publish_in_ci
+  - type: safety
+    property: "No release can proceed while CI holds a registry credential"
+    formal: "no_registry_secret"
+    applies_to: no_registry_secret
   - type: completeness
     property: "Every gate terminates in PASS or FAIL; a gate that cannot measure reports FAIL"
     formal: "no_publish_in_ci ∧ no_registry_secret ∧ receipts_at_tag"
-    applies_to: no_registry_secret
+    applies_to: all
   - type: classification
     property: "The receipts required at a tag are exactly the three kinds, matched against the tag's SHA"
     formal: "receipts_at_tag"
