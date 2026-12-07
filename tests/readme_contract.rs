@@ -148,3 +148,66 @@ fn test_pmat_254_bare_ruchy_starts_repl() {
         "REPL did not evaluate 1 + 1: {out:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let makefile = root().join("Makefile");
+    let sys_path = "/usr/bin:/bin";
+    let write_stub = |dir: &Path, body: &str| {
+        std::fs::create_dir(dir).unwrap();
+        let pv = dir.join("pv");
+        std::fs::write(&pv, body).unwrap();
+        std::fs::set_permissions(&pv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let run_make = |path_env: &str| {
+        std::process::Command::new("/usr/bin/make")
+            .arg("-f")
+            .arg(&makefile)
+            .arg("contracts")
+            .current_dir(tmp.path())
+            .env("PATH", path_env)
+            .output()
+            .expect("spawn make")
+    };
+
+    let missing_out = run_make("/nonexistent");
+    assert!(!missing_out.status.success(), "missing pv");
+    assert!(String::from_utf8_lossy(&missing_out.stderr).contains("pv not installed"));
+
+    let pipe_dir = tmp.path().join("bin-pipe");
+    write_stub(&pipe_dir, "#!/bin/sh\necho 'pv 1.6.6 - Andrew Wood'\n");
+    let pipe_out = run_make(&format!("{}:{sys_path}", pipe_dir.display()));
+    assert!(!pipe_out.status.success(), "pipe viewer pv(1) rejected");
+
+    let old_dir = tmp.path().join("bin-old");
+    write_stub(
+        &old_dir,
+        "#!/bin/sh\necho 'pv 0.75.0 (provable-contracts verifier)'\n",
+    );
+    assert!(
+        !run_make(&format!("{}:{sys_path}", old_dir.display()))
+            .status
+            .success(),
+        "pv 0.75.0 rejected"
+    );
+
+    let ok_dir = tmp.path().join("bin-ok");
+    write_stub(
+        &ok_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0 (aprender provable-contracts verifier)'; exit 0; fi\nexit 1\n",
+    );
+    let no_dir = run_make(&format!("{}:{sys_path}", ok_dir.display()));
+    assert!(!no_dir.status.success(), "missing contracts/ rejected");
+
+    std::fs::create_dir(tmp.path().join("contracts")).unwrap();
+    assert!(
+        !run_make(&format!("{}:{sys_path}", ok_dir.display()))
+            .status
+            .success(),
+        "pv lint non-zero exit propagates"
+    );
+}
