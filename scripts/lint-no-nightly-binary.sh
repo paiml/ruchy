@@ -58,18 +58,19 @@ scan_file() {
       if (low ~ /^[ \t]*#/) {
         next
       }
-      if (low ~ /tag_name:[ \t]*["\047]?nightly([-_.$"\047 \t#]|$)/) {
+      if (low ~ /(^|[ \t{,"\047])(tag_name|automatic_release_tag|tag)["\047]?[ \t]*[:=][ \t]*["\047]?nightly([-_.$"\047 \t#,}]|$)/ ||
+          low ~ /git[ \t]+tag[ \t](.*[ \t])?["\047]?nightly([-_.$"\047 \t]|$)/) {
         printf "FAIL %s:%d: nightly release tag_name is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
       # Release prose (--notes/--title) may say "nightly"; a tag argument may not.
       args = low
-      gsub(/[ \t](--notes|--title|-n|-t)[ \t=]+("[^"]*"|\047[^\047]*\047|[^ \t]+)/, " ", args)
+      gsub(/[ \t](--notes-file|--notes|--title|-f|-n|-t)[ \t=]+("[^"]*"|\047[^\047]*\047|[^ \t]+)/, " ", args)
       if (args ~ /gh[ \t]+release[ \t]+(create|upload|edit|delete)[ \t](.*[ \t])?["\047]?nightly([-_.$"\047 \t]|$)/) {
         printf "FAIL %s:%d: nightly binary gh release command is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
-      if (low ~ /releases\/(tags|download)\/nightly([\/"'\'' \t]|$)/) {
+      if (low ~ /releases\/(tags|download)\/nightly([-_.\/"'\'' \t]|$)/) {
         printf "FAIL %s:%d: nightly release URL/API path is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
@@ -80,7 +81,7 @@ scan_file() {
       # Upstream Rust toolchain archives are not our binaries.
       names = low
       gsub(/(rust|rustc|cargo|rust-std|clippy|rustfmt|miri)-nightly-/, " ", names)
-      if (names ~ /-nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) {
+      if (low !~ /^[ \t]*(restore-)?keys?:/ && names ~ /(-|\/)nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) {
         printf "FAIL %s:%d: nightly binary artifact naming is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
@@ -308,6 +309,25 @@ EOF
     > "$SELF_TEST_TMP/prose/.github/workflows/r.yml"
   assert_case "prose-and-toolchain-archive-pass" 0 "$SELF_TEST_TMP/prose"
 
+  # 17-23. Other ordinary publish forms -> exit 1 each
+  local n=0 line=""
+  for line in '          tag: nightly' '          automatic_release_tag: "nightly"' \
+    '  - run: gh api repos/o/r/releases -f tag_name=nightly' \
+    "  - run: curl -d '{\"tag_name\":\"nightly\"}' u" '  - run: git tag -f nightly' \
+    '  - run: curl -O u/releases/download/nightly-2026-12-07/x' \
+    '  - run: cp x dist/nightly-linux-x86_64.tar.gz'; do
+    n=$((n + 1))
+    mkdir -p "$SELF_TEST_TMP/form$n/.github/workflows"
+    printf '%s\n' "$line" > "$SELF_TEST_TMP/form$n/.github/workflows/r.yml"
+    assert_case "bad-publish-form-$n" 1 "$SELF_TEST_TMP/form$n"
+  done
+
+  # 24. Notes files and cache keys -> exit 0
+  mkdir -p "$SELF_TEST_TMP/notes/.github/workflows"
+  printf '  - run: gh release create v1.0.0 -F nightly.md\n  - run: gh release create v1.0.1 --notes-file nightly.md\n          key: toolchain-nightly-linux-x86\n' \
+    > "$SELF_TEST_TMP/notes/.github/workflows/r.yml"
+  assert_case "notes-file-and-cache-key-pass" 0 "$SELF_TEST_TMP/notes"
+
   cleanup_self_test
   trap - EXIT
 
@@ -315,7 +335,7 @@ EOF
     echo "lint-no-nightly-binary: self-test FAILED ($failures case(s))" >&2
     return 1
   fi
-  echo "lint-no-nightly-binary: all 16 self-test cases passed"
+  echo "lint-no-nightly-binary: all self-test cases passed"
   return 0
 }
 
