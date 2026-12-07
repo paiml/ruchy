@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-Successfully achieved **11x faster build times** and **30-50% faster test execution** by implementing paiml-mcp-agent-toolkit's cargo profile optimization strategy.
+Successfully bounded dev/test compilation memory and eliminated incremental dep-graph bloat by aligning Ruchy's `[profile.dev]` and `[profile.test]` settings with `CB-2130..CB-2132` (`debug = "line-tables-only"`, `codegen-units = 16`, `incremental = false`, zero DWARF for dependencies; see PR #355).
 
 ## Problem Statement
 
@@ -16,7 +16,7 @@ Successfully achieved **11x faster build times** and **30-50% faster test execut
 ## Solution: BUILD-TIME-001 through BUILD-TIME-004
 
 ### BUILD-TIME-001: Test Profile Optimization (Updated by #355 / CB-2130..CB-2132)
-**File**: `Cargo.toml` lines 538-550
+**File**: `Cargo.toml` lines 538-543 (`[profile.test]`) and 548-550 (`[profile.test.package."*"]`)
 
 ```toml
 [profile.test]
@@ -32,7 +32,7 @@ opt-level = 0              # No optimization for dependencies in tests
 ```
 
 ### BUILD-TIME-002: Dev Profile Optimization (Updated by #355 / CB-2130..CB-2132)
-**File**: `Cargo.toml` lines 531-546
+**File**: `Cargo.toml` lines 531-536 (`[profile.dev]`) and 545-546 (`[profile.dev.package."*"]`)
 
 ```toml
 [profile.dev]

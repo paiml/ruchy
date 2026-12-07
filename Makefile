@@ -27,6 +27,7 @@ help:
 	@echo "  make lint        - Run clippy linter"
 	@echo "  make lint-bashrs - Lint shell scripts and Makefile with bashrs"
 	@echo "  make lint-scripts - Lint shell scripts with bashrs"
+	@echo "  make contracts    - Lint provable contracts with pv"
 	@echo "  make lint-make   - Lint Makefile with bashrs"
 	@echo "  make format      - Format code with rustfmt"
 	@echo "  make clean       - Clean build artifacts"
@@ -463,6 +464,8 @@ lint-no-nightly-binary:
 
 # Lint provable contracts (pv 0.76+, TIER2-DIET-CD-PV-001)
 contracts:
+	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli >= 0.76)" >&2; exit 1; }
+	@test -d contracts || { echo "ERROR: contracts/ directory not found" >&2; exit 1; }
 	@pv lint contracts
 
 # Lint Makefile with bashrs
