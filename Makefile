@@ -1,4 +1,4 @@
-.PHONY: help all build test lint lint-fast lint-check lint-scripts lint-make lint-bashrs lint-no-nightly-binary format format-check clean clean-coverage coverage coverage-quick coverage-full coverage-wasm-notebook prompt-coverage examples bench install doc ci prepare-publish quality-gate quick-validate validate test-examples test-fuzz test-fuzz-quick tdg-dashboard tdg-stop tdg-status tdg-restart e2e-install e2e-install-deps wasm-build test-e2e test-e2e-ui test-e2e-debug test-e2e-headed wasm-quality-gate test-e2e-quick clean-e2e validate-book tier1-on-save tier1-watch tier2-on-commit tier3-nightly certeza-help renacer-profile renacer-baseline renacer-anomaly test-with-profiling
+.PHONY: help all build test lint lint-fast lint-check lint-scripts lint-make lint-bashrs lint-no-nightly-binary contracts format format-check clean clean-coverage coverage coverage-quick coverage-full coverage-wasm-notebook prompt-coverage examples bench install doc ci prepare-publish quality-gate quick-validate validate test-examples test-fuzz test-fuzz-quick tdg-dashboard tdg-stop tdg-status tdg-restart e2e-install e2e-install-deps wasm-build test-e2e test-e2e-ui test-e2e-debug test-e2e-headed wasm-quality-gate test-e2e-quick clean-e2e validate-book tier1-on-save tier1-watch tier2-on-commit tier3-nightly certeza-help renacer-profile renacer-baseline renacer-anomaly test-with-profiling
 
 # Default target
 help:
@@ -27,6 +27,7 @@ help:
 	@echo "  make lint        - Run clippy linter"
 	@echo "  make lint-bashrs - Lint shell scripts and Makefile with bashrs"
 	@echo "  make lint-scripts - Lint shell scripts with bashrs"
+	@echo "  make contracts    - Lint provable contracts with pv"
 	@echo "  make lint-make   - Lint Makefile with bashrs"
 	@echo "  make format      - Format code with rustfmt"
 	@echo "  make clean       - Clean build artifacts"
@@ -460,6 +461,14 @@ lint-scripts:
 lint-no-nightly-binary:
 	@bash scripts/lint-no-nightly-binary.sh --self-test
 	@bash scripts/lint-no-nightly-binary.sh
+
+# Lint provable contracts (pv >= 0.76, TIER2-DIET-CD-PV-001)
+contracts:
+	@command -v pv >/dev/null 2>&1 || { echo "ERROR: pv not installed (install provable-contracts-cli >= 0.76)" >&2; exit 1; }
+	@pv lint --help 2>&1 | awk 'BEGIN { ok = 0 } /Usage: pv lint/ { ok = 1; exit } END { exit (ok ? 0 : 1) }' || { echo "ERROR: pv must be provable-contracts-cli >= 0.76 (not pipe viewer)" >&2; exit 1; }
+	@pv --version 2>&1 | awk 'BEGIN { ok = 0 } { if (match($$0, /[0-9]+\.[0-9]+/)) { split(substr($$0, RSTART, RLENGTH), v, "."); if (v[1] + 0 > 0 || v[2] + 0 >= 76) ok = 1; exit } } END { exit (ok ? 0 : 1) }' || { echo "ERROR: pv must be provable-contracts-cli >= 0.76 (not pipe viewer or older pv)" >&2; exit 1; }
+	@test -d contracts || { echo "ERROR: contracts/ directory not found" >&2; exit 1; }
+	@pv lint contracts
 
 # Lint Makefile with bashrs
 lint-make:

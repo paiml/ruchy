@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-Successfully achieved **11x faster build times** and **30-50% faster test execution** by implementing paiml-mcp-agent-toolkit's cargo profile optimization strategy.
+Successfully bounded dev/test compilation memory and eliminated incremental dep-graph bloat by aligning Ruchy's `[profile.dev]` and `[profile.test]` settings with `CB-2130..CB-2132` (`debug = "line-tables-only"`, `codegen-units = 16`, `incremental = false`, zero DWARF for dependencies; see PR #355).
 
 ## Problem Statement
 
@@ -15,37 +15,36 @@ Successfully achieved **11x faster build times** and **30-50% faster test execut
 
 ## Solution: BUILD-TIME-001 through BUILD-TIME-004
 
-### BUILD-TIME-001: Test Profile Optimization
-**File**: `Cargo.toml` lines 441-448
+### BUILD-TIME-001: Test Profile Optimization (Updated by #355 / CB-2130..CB-2132)
+**File**: `Cargo.toml` (`[profile.test]` and `[profile.test.package."*"]`)
 
 ```toml
-# ⚡ [BUILD-TIME-001] Test Profile Optimization (copied from paiml-mcp-agent-toolkit)
-# CRITICAL: Reduces test compilation from 10+ minutes to ~1-2 minutes
 [profile.test]
+debug = "line-tables-only"
 opt-level = 0              # No optimization for test code (faster compile)
 lto = false                # Disable link-time optimization (faster linking)
-codegen-units = 256        # ← CRITICAL: Maximum parallelization!
-incremental = true         # ← CRITICAL: Reuse previous builds!
+codegen-units = 16         # Balanced parallel codegen without 256-CGU LLVM RAM spike
+incremental = false        # Avoid incremental dep-graph RAM/disk bloat
 
 [profile.test.package."*"]
+debug = false
 opt-level = 0              # No optimization for dependencies in tests
 ```
 
-**Impact**: 11x faster test compilation
-
-### BUILD-TIME-002: Dev Profile Optimization
-**File**: `Cargo.toml` lines 432-436
+### BUILD-TIME-002: Dev Profile Optimization (Updated by #355 / CB-2130..CB-2132)
+**File**: `Cargo.toml` (`[profile.dev]` and `[profile.dev.package."*"]`)
 
 ```toml
-# ⚡ [BUILD-TIME-002] Dev Profile Optimization (same strategy as test profile)
 [profile.dev]
+debug = "line-tables-only"
 opt-level = 0              # No optimization for dev builds (faster compile)
 lto = false                # Disable link-time optimization (faster linking)
-codegen-units = 256        # ← CRITICAL: Maximum parallelization!
-incremental = true         # ← CRITICAL: Reuse previous builds!
-```
+codegen-units = 16         # Balanced parallel codegen without 256-CGU LLVM RAM spike
+incremental = false        # Avoid incremental dep-graph RAM/disk bloat
 
-**Impact**: 11x faster development builds
+[profile.dev.package."*"]
+debug = false
+```
 
 ### BUILD-TIME-003: Metrics Tracking System
 **Files**:
@@ -122,8 +121,8 @@ EOF
 
 ### Key Optimizations
 
-1. **codegen-units = 256**: Maximum parallelization across all CPU cores
-2. **incremental = true**: Reuse previous build artifacts (11x speedup)
+1. **codegen-units = 16**: Balanced parallel codegen without 256-CGU LLVM RAM spikes (#355, CB-2131)
+2. **incremental = false**: Avoids multi-GB incremental dep-graph RAM/disk bloat (#355, CB-2132)
 3. **opt-level = 0**: No optimization during test compilation (faster)
 4. **lto = false**: No link-time optimization (faster linking)
 

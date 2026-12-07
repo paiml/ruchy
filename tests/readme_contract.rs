@@ -148,3 +148,135 @@ fn test_pmat_254_bare_ruchy_starts_repl() {
         "REPL did not evaluate 1 + 1: {out:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_make_contracts_enforces_pv_identity_version_dir_and_lint_exit() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let find_tool = |name: &str| {
+        std::env::split_paths(&orig_path)
+            .map(|d| d.join(name))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("`{name}` must be available in PATH"))
+    };
+    let make_bin = find_tool("make");
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let tool_dir = tmp.path().join("sys-tools");
+    std::fs::create_dir(&tool_dir).unwrap();
+    for tool in ["sh", "bash", "awk", "test", "echo"] {
+        symlink(find_tool(tool), tool_dir.join(tool)).unwrap();
+    }
+    let sys_path = tool_dir.to_string_lossy().into_owned();
+
+    let makefile = root().join("Makefile");
+    let write_stub = |dir: &Path, body: &str| {
+        std::fs::create_dir(dir).unwrap();
+        let pv = dir.join("pv");
+        std::fs::write(&pv, body).unwrap();
+        std::fs::set_permissions(&pv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let run_make = |path_env: &str| {
+        std::process::Command::new(&make_bin)
+            .arg("-f")
+            .arg(&makefile)
+            .arg("contracts")
+            .current_dir(tmp.path())
+            .env("PATH", path_env)
+            .output()
+            .expect("spawn make")
+    };
+
+    // 1. Missing pv -> fails with explicit install error
+    let missing_out = run_make(&sys_path);
+    assert!(!missing_out.status.success(), "missing pv");
+    assert!(
+        String::from_utf8_lossy(&missing_out.stderr).contains("pv not installed"),
+        "stderr: {}",
+        String::from_utf8_lossy(&missing_out.stderr)
+    );
+
+    // 2. Valid pv 0.76.0 (minimal clap banner) but missing contracts/ dir -> fails dir guard
+    let ok_dir = tmp.path().join("bin-ok");
+    write_stub(
+        &ok_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nexit 0\n",
+    );
+    let no_dir = run_make(&format!("{}:{sys_path}", ok_dir.display()));
+    assert!(!no_dir.status.success(), "missing contracts/ rejected");
+    assert!(
+        String::from_utf8_lossy(&no_dir.stderr).contains("contracts/ directory not found"),
+        "stderr: {}",
+        String::from_utf8_lossy(&no_dir.stderr)
+    );
+
+    // Create contracts/ BEFORE identity, version, lint-fail, and success tests
+    std::fs::create_dir(tmp.path().join("contracts")).unwrap();
+
+    // 3. Pipe Viewer pv(1) stub (exits 0 on `pv lint --help` with Pipe Viewer usage) -> rejected by identity guard
+    let pipe_dir = tmp.path().join("bin-pipe");
+    write_stub(
+        &pipe_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 1.6.6 - Andrew Wood'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv [OPTION]... [FILE]...'; exit 0; fi\nexit 0\n",
+    );
+    let pipe_out = run_make(&format!("{}:{sys_path}", pipe_dir.display()));
+    assert!(!pipe_out.status.success(), "pipe viewer pv(1) rejected");
+    assert!(
+        String::from_utf8_lossy(&pipe_out.stderr).contains("provable-contracts-cli >= 0.76"),
+        "stderr: {}",
+        String::from_utf8_lossy(&pipe_out.stderr)
+    );
+
+    // 4. Old provable-contracts pv 0.75.0 -> rejected by version guard
+    let old_dir = tmp.path().join("bin-old");
+    write_stub(
+        &old_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.75.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nexit 0\n",
+    );
+    let old_out = run_make(&format!("{}:{sys_path}", old_dir.display()));
+    assert!(!old_out.status.success(), "pv 0.75.0 rejected");
+    assert!(
+        String::from_utf8_lossy(&old_out.stderr).contains("provable-contracts-cli >= 0.76"),
+        "stderr: {}",
+        String::from_utf8_lossy(&old_out.stderr)
+    );
+
+    // 5. Valid pv 0.76.0 + contracts/ dir, pv lint fails -> propagates sentinel failure
+    let fail_dir = tmp.path().join("bin-fail");
+    write_stub(
+        &fail_dir,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv 0.76.0'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\necho 'STUB_LINT_FAIL' >&2\nexit 1\n",
+    );
+    let fail_out = run_make(&format!("{}:{sys_path}", fail_dir.display()));
+    assert!(!fail_out.status.success(), "pv lint failure propagates");
+    assert!(
+        String::from_utf8_lossy(&fail_out.stderr).contains("STUB_LINT_FAIL"),
+        "stderr: {}",
+        String::from_utf8_lossy(&fail_out.stderr)
+    );
+
+    // 6. Success paths: 0.76.0 (minimal banner), 0.100.0, and 1.0.0 all pass with exact args
+    for (label, ver) in [("076", "0.76.0"), ("0100", "0.100.0"), ("100", "1.0.0")] {
+        let iter_log = tmp.path().join(format!("pv-args-{label}.log"));
+        let dir = tmp.path().join(format!("bin-ok-{label}"));
+        write_stub(
+            &dir,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'pv {ver}'; exit 0; fi\nif [ \"$1\" = lint ] && [ \"$2\" = --help ]; then echo 'Usage: pv lint [OPTIONS] [CONTRACT_DIR]'; exit 0; fi\nprintf '%s\\n' \"$*\" > '{}'\nexit 0\n",
+                iter_log.display()
+            ),
+        );
+        let ok_out = run_make(&format!("{}:{sys_path}", dir.display()));
+        assert!(
+            ok_out.status.success(),
+            "pv {ver} must succeed: {}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(&iter_log).unwrap().trim(),
+            "lint contracts"
+        );
+    }
+}
