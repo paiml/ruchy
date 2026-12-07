@@ -1,10 +1,10 @@
-//! Validates that every declared `proof_obligations[*].applies_to` in
-//! `contracts/*.{yaml,yml}` resolves to `"all"` or a key defined in that
-//! contract's `equations` map (fail-closed on non-string / unknown targets).
+//! Validates that every `proof_obligations[*].applies_to` in
+//! `contracts/**/*.{yaml,yml}` resolves to `"all"` or a key defined in that
+//! contract's `equations` map (fail-closed on malformed structure or unknown targets).
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn check_target(
     name: &str,
@@ -20,41 +20,94 @@ fn check_target(
     Ok(())
 }
 
+fn parse_equations<'a>(
+    name: &str,
+    doc: &'a serde_yaml_ng::Value,
+) -> Result<HashSet<&'a str>, String> {
+    let Some(eq_val) = doc.get("equations") else {
+        return Err(format!("{name}: missing `equations` mapping"));
+    };
+    let Some(map) = eq_val.as_mapping() else {
+        return Err(format!("{name}: `equations` must be a mapping"));
+    };
+    let mut names = HashSet::new();
+    for k in map.keys() {
+        let Some(s) = k.as_str() else {
+            return Err(format!("{name}: non-string key in `equations`: {k:?}"));
+        };
+        names.insert(s);
+    }
+    if names.is_empty() {
+        return Err(format!("{name}: `equations` mapping is empty"));
+    }
+    Ok(names)
+}
+
+fn check_obligation_applies_to(
+    name: &str,
+    idx: usize,
+    ob: &serde_yaml_ng::Value,
+    equations: &HashSet<&str>,
+) -> Result<(), String> {
+    let Some(val) = ob.get("applies_to") else {
+        return Ok(());
+    };
+    if let Some(target) = val.as_str() {
+        return check_target(name, idx, target, equations);
+    }
+    let Some(seq) = val.as_sequence() else {
+        return Err(format!(
+            "{name}: proof_obligations[{idx}].applies_to must be string or string list, got {val:?}"
+        ));
+    };
+    if seq.is_empty() {
+        return Err(format!(
+            "{name}: proof_obligations[{idx}].applies_to is empty sequence"
+        ));
+    }
+    for item in seq {
+        let Some(s) = item.as_str() else {
+            return Err(format!(
+                "{name}: proof_obligations[{idx}].applies_to contains non-string {item:?}"
+            ));
+        };
+        check_target(name, idx, s, equations)?;
+    }
+    Ok(())
+}
+
 fn check_contract_applies_to(name: &str, yaml: &str) -> Result<(), String> {
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| format!("{name}: YAML parse error: {e}"))?;
-    let equations: HashSet<&str> = doc
-        .get("equations")
-        .and_then(|v| v.as_mapping())
-        .map(|m| m.keys().filter_map(|k| k.as_str()).collect())
-        .unwrap_or_default();
-    let Some(obligations) = doc.get("proof_obligations").and_then(|v| v.as_sequence()) else {
+    let Some(ob_val) = doc.get("proof_obligations") else {
         return Ok(());
     };
+    let Some(obligations) = ob_val.as_sequence() else {
+        return Err(format!("{name}: `proof_obligations` must be a sequence"));
+    };
+    if obligations.is_empty() {
+        return Ok(());
+    }
+    let equations = parse_equations(name, &doc)?;
     for (idx, ob) in obligations.iter().enumerate() {
-        let Some(val) = ob.get("applies_to") else {
-            continue;
-        };
-        if let Some(target) = val.as_str() {
-            check_target(name, idx, target, &equations)?;
-        } else if let Some(seq) = val.as_sequence() {
-            if seq.is_empty() {
-                return Err(format!(
-                    "{name}: proof_obligations[{idx}].applies_to is empty sequence"
-                ));
+        check_obligation_applies_to(name, idx, ob, &equations)?;
+    }
+    Ok(())
+}
+
+fn collect_yaml_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            if path.file_name().and_then(|n| n.to_str()) == Some(".pv") {
+                continue;
             }
-            for item in seq {
-                let Some(s) = item.as_str() else {
-                    return Err(format!(
-                        "{name}: proof_obligations[{idx}].applies_to contains non-string {item:?}"
-                    ));
-                };
-                check_target(name, idx, s, &equations)?;
-            }
-        } else {
-            return Err(format!(
-                "{name}: proof_obligations[{idx}].applies_to must be string or string list, got {val:?}"
-            ));
+            collect_yaml_files_recursive(&path, out)?;
+        } else if matches!(
+            path.extension().and_then(|e| e.to_str()),
+            Some("yaml" | "yml")
+        ) {
+            out.push(path);
         }
     }
     Ok(())
@@ -63,36 +116,81 @@ fn check_contract_applies_to(name: &str, yaml: &str) -> Result<(), String> {
 #[test]
 fn all_contracts_applies_to_resolve_to_defined_equations() -> Result<(), String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts");
-    let mut count = 0usize;
-    for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if !matches!(
-            path.extension().and_then(|e| e.to_str()),
-            Some("yaml" | "yml")
-        ) {
-            continue;
-        }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
-        let yaml = fs::read_to_string(&path).map_err(|e| format!("{name}: {e}"))?;
-        check_contract_applies_to(name, &yaml)?;
-        count += 1;
+    let mut files = Vec::new();
+    collect_yaml_files_recursive(&dir, &mut files)?;
+    files.sort();
+    for path in &files {
+        let name = path.display().to_string();
+        let yaml = fs::read_to_string(path).map_err(|e| format!("{name}: {e}"))?;
+        check_contract_applies_to(&name, &yaml)?;
     }
     assert!(
-        count > 0,
-        "anti-vacuity: expected >= 1 contract YAML in contracts/"
+        !files.is_empty(),
+        "anti-vacuity: expected >= 1 contract YAML under contracts/"
     );
     Ok(())
 }
 
 #[test]
-fn applies_to_validator_rejects_unknown_and_non_string_targets_mutant_kill() {
+fn applies_to_validator_accepts_valid_synthetic_contracts() {
+    let valid_cases = [
+        (
+            "single-eq",
+            "equations:\n  eq_a:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: eq_a\n",
+        ),
+        (
+            "list-eq",
+            "equations:\n  eq_a:\n    formula: x\n  eq_b:\n    formula: y\nproof_obligations:\n  - type: safety\n    applies_to: [eq_a, eq_b]\n",
+        ),
+        (
+            "all-eq",
+            "equations:\n  eq_a:\n    formula: x\nproof_obligations:\n  - type: completeness\n    applies_to: all\n",
+        ),
+    ];
+    for (name, yaml) in valid_cases {
+        assert!(check_contract_applies_to(name, yaml).is_ok(), "{name}");
+    }
+}
+
+#[test]
+fn applies_to_validator_rejects_malformed_and_unknown_targets_mutant_kill() {
     let cases = [
-        ("unknown-str", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: eq_typo\n"),
-        ("unknown-seq", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: [eq_typo]\n"),
-        ("empty-seq", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: []\n"),
-        ("null-target", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: null\n"),
-        ("int-target", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: 42\n"),
-        ("map-target", "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: { k: v }\n"),
+        (
+            "unknown-str",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: eq_typo\n",
+        ),
+        (
+            "unknown-seq",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: [eq_typo]\n",
+        ),
+        (
+            "empty-seq",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: []\n",
+        ),
+        (
+            "null-target",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: null\n",
+        ),
+        (
+            "int-target",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: 42\n",
+        ),
+        (
+            "map-target",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: { k: v }\n",
+        ),
+        (
+            "non-seq-obligations",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  ob1:\n    applies_to: eq_typo\n",
+        ),
+        (
+            "missing-equations-for-all",
+            "proof_obligations:\n  - type: completeness\n    applies_to: all\n",
+        ),
+        (
+            "non-string-equation-key",
+            "equations:\n  123:\n    formula: x\nproof_obligations:\n  - type: completeness\n    applies_to: all\n",
+        ),
     ];
     for (name, yaml) in cases {
         assert!(check_contract_applies_to(name, yaml).is_err(), "{name}");
