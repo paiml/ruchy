@@ -58,11 +58,14 @@ scan_file() {
       if (low ~ /^[ \t]*#/) {
         next
       }
-      if (low ~ /tag_name:[ \t]*["\047]?nightly["\047]?([ \t]|$|#)/) {
+      if (low ~ /tag_name:[ \t]*["\047]?nightly([-_.$"\047 \t#]|$)/) {
         printf "FAIL %s:%d: nightly release tag_name is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
-      if (low ~ /gh[ \t]+release[ \t]+(create|upload|edit|delete)([ \t]|$).*nightly/) {
+      # Release prose (--notes/--title) may say "nightly"; a tag argument may not.
+      args = low
+      gsub(/[ \t](--notes|--title|-n|-t)[ \t=]+("[^"]*"|\047[^\047]*\047|[^ \t]+)/, " ", args)
+      if (args ~ /gh[ \t]+release[ \t]+(create|upload|edit|delete)[ \t](.*[ \t])?["\047]?nightly([-_.$"\047 \t]|$)/) {
         printf "FAIL %s:%d: nightly binary gh release command is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
@@ -74,7 +77,10 @@ scan_file() {
         printf "FAIL %s:%d: nightly git tag ref manipulation is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
-      if (low ~ /-nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) {
+      # Upstream Rust toolchain archives are not our binaries.
+      names = low
+      gsub(/(rust|rustc|cargo|rust-std|clippy|rustfmt|miri)-nightly-/, " ", names)
+      if (names ~ /-nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) {
         printf "FAIL %s:%d: nightly binary artifact naming is banned (R297)\n", file, NR > "/dev/stderr"
         bad = 1
       }
@@ -114,6 +120,20 @@ scan_root() {
   if [ "$wf_scanned" -eq 0 ]; then
     echo "lint-no-nightly-binary: anti-vacuity failure: 0 workflow files found in $wf_dir" >&2
     return 2
+  fi
+
+  # Composite actions can publish releases too.
+  if [ -d "$root/.github/actions" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      rc=0
+      scan_file "$f" || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        return 2
+      elif [ "$rc" -ne 0 ]; then
+        violations=$((violations + 1))
+      fi
+    done < <(find "$root/.github/actions" -type f | LC_ALL=C sort)
   fi
 
   if [ -d "$scripts_dir" ]; then
@@ -265,6 +285,29 @@ EOF
   mkdir -p "$SELF_TEST_TMP/missing"
   assert_case "missing-workflows-dir" 2 "$SELF_TEST_TMP/missing"
 
+  # 13-15. Suffixed tags and composite actions -> exit 1
+  mkdir -p "$SELF_TEST_TMP/bad-suffix/.github/workflows"
+  printf '          tag_name: nightly-${{ github.run_number }}\n' \
+    > "$SELF_TEST_TMP/bad-suffix/.github/workflows/r.yml"
+  assert_case "bad-suffixed-tag-name" 1 "$SELF_TEST_TMP/bad-suffix"
+
+  mkdir -p "$SELF_TEST_TMP/bad-flag/.github/workflows"
+  printf '      - run: gh release create --prerelease "nightly-latest" bin\n' \
+    > "$SELF_TEST_TMP/bad-flag/.github/workflows/r.yml"
+  assert_case "bad-flag-before-tag" 1 "$SELF_TEST_TMP/bad-flag"
+
+  mkdir -p "$SELF_TEST_TMP/bad-action/.github/workflows" "$SELF_TEST_TMP/bad-action/.github/actions/pub"
+  printf 'name: CI\non: push\n' > "$SELF_TEST_TMP/bad-action/.github/workflows/ci.yml"
+  printf '    - run: gh release upload nightly bin\n' \
+    > "$SELF_TEST_TMP/bad-action/.github/actions/pub/action.yml"
+  assert_case "bad-composite-action" 1 "$SELF_TEST_TMP/bad-action"
+
+  # 16. Release prose and Rust toolchain archives -> exit 0
+  mkdir -p "$SELF_TEST_TMP/prose/.github/workflows"
+  printf '      - run: gh release create v1.0.0 --notes "replaces nightly builds"\n      - run: curl -O https://static.rust-lang.org/dist/rust-nightly-x86_64-unknown-linux-gnu.tar.xz\n' \
+    > "$SELF_TEST_TMP/prose/.github/workflows/r.yml"
+  assert_case "prose-and-toolchain-archive-pass" 0 "$SELF_TEST_TMP/prose"
+
   cleanup_self_test
   trap - EXIT
 
@@ -272,7 +315,7 @@ EOF
     echo "lint-no-nightly-binary: self-test FAILED ($failures case(s))" >&2
     return 1
   fi
-  echo "lint-no-nightly-binary: all 12 self-test cases passed"
+  echo "lint-no-nightly-binary: all 16 self-test cases passed"
   return 0
 }
 
