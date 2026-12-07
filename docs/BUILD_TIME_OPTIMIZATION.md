@@ -16,7 +16,7 @@ Successfully bounded dev/test compilation memory and eliminated incremental dep-
 ## Solution: BUILD-TIME-001 through BUILD-TIME-004
 
 ### BUILD-TIME-001: Test Profile Optimization (Updated by #355 / CB-2130..CB-2132)
-**File**: `Cargo.toml` lines 538-543 (`[profile.test]`) and 548-550 (`[profile.test.package."*"]`)
+**File**: `Cargo.toml` (`[profile.test]` and `[profile.test.package."*"]`)
 
 ```toml
 [profile.test]
@@ -32,7 +32,7 @@ opt-level = 0              # No optimization for dependencies in tests
 ```
 
 ### BUILD-TIME-002: Dev Profile Optimization (Updated by #355 / CB-2130..CB-2132)
-**File**: `Cargo.toml` lines 531-536 (`[profile.dev]`) and 545-546 (`[profile.dev.package."*"]`)
+**File**: `Cargo.toml` (`[profile.dev]` and `[profile.dev.package."*"]`)
 
 ```toml
 [profile.dev]
