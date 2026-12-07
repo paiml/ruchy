@@ -1,4 +1,4 @@
-.PHONY: help all build test lint lint-fast lint-check lint-scripts lint-make lint-bashrs lint-no-nightly-binary format format-check clean clean-coverage coverage coverage-quick coverage-full coverage-wasm-notebook prompt-coverage examples bench install doc ci prepare-publish quality-gate quick-validate validate test-examples test-fuzz test-fuzz-quick tdg-dashboard tdg-stop tdg-status tdg-restart e2e-install e2e-install-deps wasm-build test-e2e test-e2e-ui test-e2e-debug test-e2e-headed wasm-quality-gate test-e2e-quick clean-e2e validate-book tier1-on-save tier1-watch tier2-on-commit tier3-nightly certeza-help renacer-profile renacer-baseline renacer-anomaly test-with-profiling
+.PHONY: help all build test lint lint-fast lint-check lint-scripts lint-make lint-bashrs lint-no-nightly-binary contracts format format-check clean clean-coverage coverage coverage-quick coverage-full coverage-wasm-notebook prompt-coverage examples bench install doc ci prepare-publish quality-gate quick-validate validate test-examples test-fuzz test-fuzz-quick tdg-dashboard tdg-stop tdg-status tdg-restart e2e-install e2e-install-deps wasm-build test-e2e test-e2e-ui test-e2e-debug test-e2e-headed wasm-quality-gate test-e2e-quick clean-e2e validate-book tier1-on-save tier1-watch tier2-on-commit tier3-nightly certeza-help renacer-profile renacer-baseline renacer-anomaly test-with-profiling
 
 # Default target
 help:
@@ -460,6 +460,10 @@ lint-scripts:
 lint-no-nightly-binary:
 	@bash scripts/lint-no-nightly-binary.sh --self-test
 	@bash scripts/lint-no-nightly-binary.sh
+
+# Lint provable contracts (pv 0.76+, TIER2-DIET-CD-PV-001)
+contracts:
+	@pv lint contracts
 
 # Lint Makefile with bashrs
 lint-make:
