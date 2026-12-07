@@ -4,7 +4,7 @@ name: Nightly Bench
 
 on:
   schedule:
-    - cron: "30 5 * * *"  # 05:30 UTC (after nightly builds at 04:00)
+    - cron: "30 5 * * *"  # 05:30 UTC
   workflow_dispatch:
 
 concurrency:
