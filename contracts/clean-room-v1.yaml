@@ -28,15 +28,15 @@ proof_obligations:
   - type: safety
     property: "No dependency escapes the workspace directory"
     formal: "no_sibling_paths"
-    applies_to: manifest
+    applies_to: no_sibling_paths
   - type: safety
     property: "No deprecated aprender facade is in the dependency graph"
     formal: "no_deprecated_facades"
-    applies_to: manifest
+    applies_to: no_deprecated_facades
   - type: completeness
     property: "The declared MSRV covers the whole resolved graph"
     formal: "msrv_honest"
-    applies_to: manifest
+    applies_to: msrv_honest
 
 falsification_tests:
   - id: FALSIFY-CLEANROOM-001

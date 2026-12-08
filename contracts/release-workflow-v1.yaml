@@ -40,15 +40,15 @@ proof_obligations:
   - type: safety
     property: "No workflow can push a crate to the registry"
     formal: "publish_not_in_ci"
-    applies_to: workflows
+    applies_to: publish_not_in_ci
   - type: ordering
     property: "The policy gate is the last word on a release"
     formal: "policy_gate_after_builds"
-    applies_to: workflows
+    applies_to: policy_gate_after_builds
   - type: completeness
     property: "Every release presents itself honestly and nothing is masked"
     formal: "prerelease_from_tag"
-    applies_to: workflows
+    applies_to: prerelease_from_tag
 
 falsification_tests:
   - id: FALSIFY-RELEASE-WORKFLOW-001

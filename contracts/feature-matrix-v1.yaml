@@ -20,6 +20,12 @@ equations:
     invariants:
       - "ChunkedArray iteration yields Option<T>; a null never becomes a default value"
 
+  dataframe_csv_roundtrip:
+    formula: "∀ df ∈ TwoRowPrimitiveDataFrame: read_csv(write_csv(df)) = df on shape and column names"
+    domain: "two-row DataFrames over primitive columns"
+    invariants:
+      - "CSV serialization followed by parsing preserves row count, column count, and column names"
+
 proof_obligations:
   - type: completeness
     property: "Every advertised feature set compiles"
@@ -29,12 +35,12 @@ proof_obligations:
   - type: roundtrip
     property: "Polars → Arrow → Polars preserves values and nulls"
     formal: "arrow_to_dataframe ∘ dataframe_to_arrow = id"
-    applies_to: "src/backend/arrow_integration.rs"
+    applies_to: dataframe_null_preservation
 
   - type: roundtrip
     property: "CSV write then read preserves a two-row frame"
     formal: "read_csv ∘ write_csv = id on shape and column names"
-    applies_to: "src/stdlib/dataframe.rs"
+    applies_to: dataframe_csv_roundtrip
 
 falsification_tests:
   - id: FALSIFY-FEATMATRIX-001
