@@ -86,8 +86,9 @@ fn check_obligation_applies_to(
 fn check_contract_applies_to(name: &str, yaml: &str) -> Result<usize, String> {
     let doc: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| format!("{name}: YAML parse error: {e}"))?;
+    // Every contract must carry the key: otherwise a misspelling skips the gate.
     let Some(ob_val) = doc.get("proof_obligations") else {
-        return Ok(0);
+        return Err(format!("{name}: missing `proof_obligations`"));
     };
     let Some(obligations) = ob_val.as_sequence() else {
         return Err(format!("{name}: `proof_obligations` must be a sequence"));
@@ -116,9 +117,6 @@ fn collect_yaml_files_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()
             ));
         }
         if ft.is_dir() {
-            if path.file_name().and_then(|n| n.to_str()) == Some(".pv") {
-                continue;
-            }
             collect_yaml_files_recursive(&path, out)?;
         } else if ft.is_file()
             && matches!(
@@ -169,11 +167,6 @@ fn applies_to_validator_accepts_valid_synthetic_contracts() {
             "equations:\n  eq_a:\n    formula: x\nproof_obligations:\n  - type: completeness\n    applies_to: all\n",
             1usize,
         ),
-        (
-            "no-obligations-contract",
-            "metadata:\n  version: 1.0.0\n",
-            0usize,
-        ),
     ];
     for (name, yaml, expected_count) in valid_cases {
         assert_eq!(
@@ -187,6 +180,11 @@ fn applies_to_validator_accepts_valid_synthetic_contracts() {
 #[test]
 fn applies_to_validator_rejects_malformed_and_unknown_targets_mutant_kill() {
     let cases = [
+        ("no-obligations-key", "metadata:\n  version: 1.0.0\n"),
+        (
+            "misspelled-obligations-key",
+            "equations:\n  eq_real:\n    formula: x\nproof_obligation:\n  - type: safety\n    applies_to: eq_typo\n",
+        ),
         (
             "unknown-str",
             "equations:\n  eq_real:\n    formula: x\nproof_obligations:\n  - type: safety\n    applies_to: eq_typo\n",
@@ -258,4 +256,15 @@ fn collect_yaml_files_rejects_symlink_loop_fail_closed() {
     let err = collect_yaml_files_recursive(tmp.path(), &mut out)
         .expect_err("symlink loop must fail closed with Err");
     assert!(err.contains("symlink not allowed"), "err: {err}");
+}
+
+#[test]
+fn collect_yaml_files_does_not_skip_the_pv_cache_dir() {
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let hidden = tmp.path().join(".pv").join("hidden.yaml");
+    fs::create_dir(tmp.path().join(".pv")).expect("mkdir");
+    fs::write(&hidden, "metadata: {}\n").expect("write");
+    let mut out = Vec::new();
+    collect_yaml_files_recursive(tmp.path(), &mut out).expect("walk");
+    assert_eq!(out, [hidden]);
 }
