@@ -671,6 +671,18 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
             );
             assert_all_tagged(&mut raw, &mut root, "ruchy");
 
+            // Exercise the `from_arg_matches` error-formatting path used by `main()`.
+            let mut err_cmd = command_with_paiml_help();
+            let err_matches = err_cmd
+                .try_get_matches_from_mut(["ruchy", "--vm-mode", "invalid-mode-350"])
+                .expect_err("invalid --vm-mode must fail parsing");
+            let rendered_err = err_matches.format(&mut err_cmd).to_string();
+            assert!(
+                rendered_err.contains("invalid-mode-350")
+                    && rendered_err.contains("For more information, try '--help'"),
+                "formatted clap error must include offending value and help hint:\n{rendered_err}"
+            );
+
             // Also verify pre-existing `after_help` and `after_long_help` text are preserved
             // and that `tag_with_paiml_help` is idempotent across repeated invocations.
             let mut with_footer = tag_with_paiml_help(tag_with_paiml_help(

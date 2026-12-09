@@ -712,7 +712,7 @@ stage_clean_room() {
     local bin_version="" bin_present=false
     if [ -x "$src/target/release/ruchy" ]; then
         bin_present=true
-        bin_version=$("$src/target/release/ruchy" --version 2>&1 | awk '{print $NF}')
+        bin_version=$("$src/target/release/ruchy" --version 2>&1 | awk 'NR==1 {print $NF}')
         say "  clean-room binary reports version: $bin_version"
     else
         say "  clean-room --locked build left no binary at $src/target/release/ruchy"
@@ -736,7 +736,7 @@ stage_clean_room() {
     local bin_version2="" bin_present2=false
     if [ -x "$src2/target/release/ruchy" ]; then
         bin_present2=true
-        bin_version2=$("$src2/target/release/ruchy" --version 2>&1 | awk '{print $NF}')
+        bin_version2=$("$src2/target/release/ruchy" --version 2>&1 | awk 'NR==1 {print $NF}')
         say "  clean-room unlocked binary reports version: $bin_version2"
     else
         say "  clean-room unlocked build left no binary at $src2/target/release/ruchy"

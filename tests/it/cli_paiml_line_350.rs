@@ -84,47 +84,50 @@ fn parse_declared_subcommands(help_output: &str) -> Vec<String> {
         .collect()
 }
 
-fn assert_ruchy_paiml_ok(args: &[&str]) {
+fn assert_ruchy_paiml_ok(args: &[&str]) -> String {
     let (stdout, err) = run_ruchy(args);
     assert!(err.is_empty(), "{args:?}: unexpected stderr: {err:?}");
     let label = args.join(" ");
     if let Err(msg) = validate_one_paiml_line(&stdout, &label) {
         panic!("{msg}\n--- stdout ---\n{stdout}");
     }
+    stdout
+}
+
+fn crawl_subcommand_tree(prefix: &[String], visited: &mut usize, nested_visited: &mut usize) {
+    let mut help_args: Vec<&str> = prefix.iter().map(String::as_str).collect();
+    help_args.push("--help");
+    let help_out = assert_ruchy_paiml_ok(&help_args);
+
+    let mut short_args: Vec<&str> = prefix.iter().map(String::as_str).collect();
+    short_args.push("-h");
+    assert_ruchy_paiml_ok(&short_args);
+
+    for sub in parse_declared_subcommands(&help_out) {
+        *visited += 1;
+        if !prefix.is_empty() {
+            *nested_visited += 1;
+        }
+        let mut child = prefix.to_vec();
+        child.push(sub);
+        crawl_subcommand_tree(&child, visited, nested_visited);
+    }
 }
 
 #[test]
 fn test_c1_subcommand_help_ends_with_paiml_line_350() {
-    let (root_help, stderr) = run_ruchy(&["--help"]);
+    // Recursively crawl every visible subcommand at every depth from `ruchy --help`,
+    // exercising BOTH `--help` and `-h` through real CLI argument parsing.
+    let mut visited = 0usize;
+    let mut nested_visited = 0usize;
+    crawl_subcommand_tree(&[], &mut visited, &mut nested_visited);
     assert!(
-        stderr.is_empty(),
-        "root --help unexpected stderr: {stderr:?}"
-    );
-    let subcommands = parse_declared_subcommands(&root_help);
-    assert!(
-        subcommands.len() >= 20,
-        "expected >= 20 declared top-level subcommands from `ruchy --help`, found {}: {subcommands:?}",
-        subcommands.len()
+        visited >= 25 && nested_visited >= 10,
+        "expected >= 25 total and >= 10 nested subcommands crawled, got total={visited} nested={nested_visited}"
     );
 
-    // Exercise every declared top-level subcommand end-to-end with BOTH `--help` and `-h`.
-    for sub in &subcommands {
-        assert_ruchy_paiml_ok(&[sub.as_str(), "--help"]);
-        assert_ruchy_paiml_ok(&[sub.as_str(), "-h"]);
-    }
-
-    // Exercise nested subcommands and `help` dispatch forms.
-    for args in [
-        &["help"][..],
-        &["help", "run"][..],
-        &["vocab", "help"][..],
-        &["vocab", "list", "--help"][..],
-        &["vocab", "list", "-h"][..],
-        &["vocab", "show", "--help"][..],
-        &["vocab", "show", "-h"][..],
-        &["vocab", "validate", "--help"][..],
-        &["vocab", "validate", "-h"][..],
-    ] {
+    // Exercise `help` dispatch forms.
+    for args in [&["help"][..], &["help", "run"][..], &["vocab", "help"][..]] {
         assert_ruchy_paiml_ok(args);
     }
 
@@ -140,6 +143,29 @@ fn test_c1_subcommand_help_ends_with_paiml_line_350() {
         !help_help.contains("\nCommands:\n"),
         "help help must not expand into a Commands list:\n{help_help}"
     );
+}
+
+#[test]
+fn test_c1_invalid_cli_args_render_error_cleanly_350() {
+    for bad_args in [
+        &["--unknown-flag-350"][..],
+        &["--vm-mode", "not-a-valid-vm-mode-350"][..],
+    ] {
+        let out = Command::new(ruchy_bin())
+            .args(bad_args)
+            .output()
+            .expect("invoke ruchy binary with invalid args");
+        assert!(
+            !out.status.success(),
+            "ruchy {bad_args:?} should fail on invalid CLI arguments"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("error:")
+                && (stderr.contains("Usage:") || stderr.contains("For more information")),
+            "ruchy {bad_args:?} should render clap error to stderr, got:\n{stderr}"
+        );
+    }
 }
 
 #[test]
