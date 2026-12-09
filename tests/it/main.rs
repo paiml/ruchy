@@ -65,6 +65,7 @@ mod cli_contract_transpile;
 mod cli_contract_wasm;
 mod cli_eval_flags_comprehensive;
 mod cli_interactive_validation;
+mod cli_paiml_line_350;
 mod cli_testing_tools;
 mod cli_tier_command;
 mod cli_trace_flag;
