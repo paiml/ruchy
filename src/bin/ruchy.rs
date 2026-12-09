@@ -50,15 +50,24 @@ impl Default for FormatConfig {
         }
     }
 }
+fn tag_with_paiml_help(cmd: clap::Command) -> clap::Command {
+    let tagged = match cmd.get_after_help() {
+        Some(existing) if !existing.to_string().is_empty() => {
+            let merged = format!("{}\n\npaiml.com", existing.to_string().trim_end());
+            cmd.after_help(merged)
+        }
+        _ => cmd.after_help("paiml.com"),
+    };
+    tagged.mut_subcommands(tag_with_paiml_help)
+}
+
 /// The command tree with `paiml.com` as the last line of every command's `--help` (#350).
 /// Subcommands do not inherit `after_help`, so the tag is applied to each one recursively
 /// without calling `build()` prematurely (preserving argv[0] usage names and clap's
-/// default `help` subcommand shape).
+/// default `help` subcommand shape). Appends to any existing `after_help` text rather
+/// than overwriting it.
 fn command_with_paiml_help() -> clap::Command {
-    fn tag(cmd: clap::Command) -> clap::Command {
-        cmd.after_help("paiml.com").mut_subcommands(tag)
-    }
-    tag(<Cli as clap::CommandFactory>::command())
+    tag_with_paiml_help(<Cli as clap::CommandFactory>::command())
 }
 
 #[derive(Parser)]

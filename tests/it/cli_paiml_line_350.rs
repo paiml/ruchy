@@ -123,58 +123,60 @@ fn test_c1_normal_and_json_output_omit_paiml_line_350() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_c2_help_and_version_make_no_network_calls_350() {
-    let mut ran_sandbox = false;
-    // Probe actual ptrace permission (not just `strace --version`), because
-    // containers with seccomp/Yama may ship strace while blocking ptrace.
-    let can_strace = Command::new("strace")
+    // C2 requires failing on ANY socket attempt; `unshare -rn` alone cannot catch
+    // a swallowed ENETUNREACH, so require live `strace` syscall tracing here
+    // (probing ptrace permission first for a clear diagnostic if ptrace is blocked).
+    let strace_probe = Command::new("strace")
         .args(["-f", "-e", "trace=socket", "--", "true"])
         .output()
-        .is_ok_and(|o| o.status.success());
+        .expect("strace must be installed to enforce C2 zero-socket contract");
+    assert!(
+        strace_probe.status.success(),
+        "C2 requires working strace ptrace tracing (cannot fall back to unshare-only): {}",
+        String::from_utf8_lossy(&strace_probe.stderr)
+    );
 
-    if can_strace {
-        ran_sandbox = true;
-        for flag in ["--help", "--version"] {
-            let out = Command::new("strace")
-                .args([
-                    "-f",
-                    "-e",
-                    "trace=socket,connect,sendto,recvfrom,bind",
-                    "--",
-                    ruchy_bin(),
-                    flag,
-                ])
-                .output()
-                .expect("run strace on ruchy");
-            assert!(out.status.success(), "strace ruchy {flag} failed");
-            let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
-            let trace = String::from_utf8_lossy(&out.stderr);
-            if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
-                panic!("{msg}\n--- stdout ---\n{stdout}");
-            }
-            let net_calls: Vec<&str> = trace
-                .lines()
-                .filter(|l| {
-                    l.contains("socket(")
-                        || l.contains("connect(")
-                        || l.contains("sendto(")
-                        || l.contains("recvfrom(")
-                        || l.contains("bind(")
-                })
-                .collect();
-            assert!(
-                net_calls.is_empty(),
-                "C2 violation: ruchy {flag} attempted network syscall(s): {net_calls:?}"
-            );
+    for flag in ["--help", "--version"] {
+        let out = Command::new("strace")
+            .args([
+                "-f",
+                "-e",
+                "trace=socket,connect,sendto,recvfrom,bind",
+                "--",
+                ruchy_bin(),
+                flag,
+            ])
+            .output()
+            .expect("run strace on ruchy");
+        assert!(out.status.success(), "strace ruchy {flag} failed");
+        let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+        let trace = String::from_utf8_lossy(&out.stderr);
+        if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
+            panic!("{msg}\n--- stdout ---\n{stdout}");
         }
+        let net_calls: Vec<&str> = trace
+            .lines()
+            .filter(|l| {
+                l.contains("socket(")
+                    || l.contains("connect(")
+                    || l.contains("sendto(")
+                    || l.contains("recvfrom(")
+                    || l.contains("bind(")
+            })
+            .collect();
+        assert!(
+            net_calls.is_empty(),
+            "C2 violation: ruchy {flag} attempted network syscall(s): {net_calls:?}"
+        );
     }
 
+    // Additionally verify offline execution inside an isolated network namespace when available.
     let has_unshare_rn = Command::new("unshare")
         .args(["-rn", "true"])
         .output()
         .is_ok_and(|o| o.status.success());
 
     if has_unshare_rn {
-        ran_sandbox = true;
         for flag in ["--help", "--version"] {
             let out = Command::new("unshare")
                 .args(["-rn", "--", ruchy_bin(), flag])
@@ -191,9 +193,4 @@ fn test_c2_help_and_version_make_no_network_calls_350() {
             }
         }
     }
-
-    assert!(
-        ran_sandbox,
-        "C2 no-network sandbox did not run: neither strace nor unshare -rn is available"
-    );
 }

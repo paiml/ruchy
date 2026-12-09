@@ -595,12 +595,20 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
         .name("paiml-help-check".to_string())
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
-            fn assert_all_tagged(cmd: &mut clap::Command, path: &str) {
-                for (label, rendered) in [
-                    ("short", cmd.render_help().to_string()),
-                    ("long", cmd.render_long_help().to_string()),
+            fn assert_all_tagged(raw: &mut clap::Command, tagged: &mut clap::Command, path: &str) {
+                for (label, before, after) in [
+                    (
+                        "short",
+                        raw.render_help().to_string(),
+                        tagged.render_help().to_string(),
+                    ),
+                    (
+                        "long",
+                        raw.render_long_help().to_string(),
+                        tagged.render_long_help().to_string(),
+                    ),
                 ] {
-                    let last = rendered
+                    let last = after
                         .lines()
                         .rev()
                         .find(|l| !l.trim().is_empty())
@@ -609,21 +617,42 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
                         last, "paiml.com",
                         "{path} ({label}) help must end with paiml.com, got {last:?}"
                     );
-                    let count = rendered.lines().filter(|l| *l == "paiml.com").count();
+                    let count = after.lines().filter(|l| *l == "paiml.com").count();
                     assert_eq!(
                         count, 1,
                         "{path} ({label}) help must contain exactly one paiml.com line, got {count}"
                     );
+                    let body = after
+                        .trim_end()
+                        .strip_suffix("paiml.com")
+                        .expect("ends with paiml.com")
+                        .trim_end();
+                    assert_eq!(
+                        body,
+                        before.trim_end(),
+                        "{path} ({label}) help body changed outside trailing paiml.com line"
+                    );
                 }
-                for sub in cmd.get_subcommands_mut() {
-                    if sub.get_name() == "help" {
-                        continue;
-                    }
-                    let child_path = format!("{path} {}", sub.get_name());
-                    assert_all_tagged(sub, &child_path);
+                let raw_subs: Vec<String> = raw
+                    .get_subcommands()
+                    .map(|s| s.get_name().to_string())
+                    .filter(|n| n != "help")
+                    .collect();
+                let tagged_subs: Vec<String> = tagged
+                    .get_subcommands()
+                    .map(|s| s.get_name().to_string())
+                    .filter(|n| n != "help")
+                    .collect();
+                assert_eq!(raw_subs, tagged_subs, "{path}: subcommand list changed");
+                for name in &raw_subs {
+                    let raw_sub = raw.find_subcommand_mut(name).expect("raw sub");
+                    let tagged_sub = tagged.find_subcommand_mut(name).expect("tagged sub");
+                    let child_path = format!("{path} {name}");
+                    assert_all_tagged(raw_sub, tagged_sub, &child_path);
                 }
             }
 
+            let mut raw = <Cli as clap::CommandFactory>::command();
             let mut root = command_with_paiml_help();
             let version = root.render_version();
             assert_eq!(
@@ -640,7 +669,16 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
                 1,
                 "version must contain exactly one paiml.com line: {version:?}"
             );
-            assert_all_tagged(&mut root, "ruchy");
+            assert_all_tagged(&mut raw, &mut root, "ruchy");
+
+            // Also verify pre-existing `after_help` text is preserved when appending `paiml.com`.
+            let mut with_footer =
+                tag_with_paiml_help(clap::Command::new("demo").after_help("Existing footer."));
+            let rendered = with_footer.render_help().to_string();
+            assert!(
+                rendered.contains("Existing footer.\n\npaiml.com"),
+                "existing after_help must be preserved before paiml.com:\n{rendered}"
+            );
         })
         .expect("spawn paiml help check thread");
     handle.join().expect("paiml help check thread panicked");
