@@ -588,3 +588,57 @@ fn test_handle_advanced_command_add_routes_outside_project_to_error() {
         "Add outside a Cargo project must be routed to the handler and fail"
     );
 }
+
+#[test]
+fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
+    let handle = std::thread::Builder::new()
+        .name("paiml-help-check".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            fn assert_all_tagged(cmd: &mut clap::Command, path: &str) {
+                for (label, rendered) in [
+                    ("short", cmd.render_help().to_string()),
+                    ("long", cmd.render_long_help().to_string()),
+                ] {
+                    let last = rendered
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("");
+                    assert_eq!(
+                        last, "paiml.com",
+                        "{path} ({label}) help must end with paiml.com, got {last:?}"
+                    );
+                    let count = rendered.lines().filter(|l| *l == "paiml.com").count();
+                    assert_eq!(
+                        count, 1,
+                        "{path} ({label}) help must contain exactly one paiml.com line, got {count}"
+                    );
+                }
+                for sub in cmd.get_subcommands_mut() {
+                    let child_path = format!("{path} {}", sub.get_name());
+                    assert_all_tagged(sub, &child_path);
+                }
+            }
+
+            let mut root = command_with_paiml_help();
+            let version = root.render_version();
+            assert_eq!(
+                version
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(""),
+                "paiml.com",
+                "version must end with bare paiml.com line: {version:?}"
+            );
+            assert_eq!(
+                version.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "version must contain exactly one paiml.com line: {version:?}"
+            );
+            assert_all_tagged(&mut root, "ruchy");
+        })
+        .expect("spawn paiml help check thread");
+    handle.join().expect("paiml help check thread panicked");
+}

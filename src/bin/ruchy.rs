@@ -50,9 +50,26 @@ impl Default for FormatConfig {
         }
     }
 }
+/// The command tree with `paiml.com` as the last line of every command's `--help` (#350).
+/// Subcommands (including clap's auto-generated `help` subcommands) do not inherit
+/// `after_help`, so we build the tree first and tag every node recursively.
+fn command_with_paiml_help() -> clap::Command {
+    fn tag(cmd: clap::Command) -> clap::Command {
+        cmd.after_help("paiml.com").mut_subcommands(tag)
+    }
+    let mut cmd = <Cli as clap::CommandFactory>::command();
+    cmd.build();
+    tag(cmd)
+}
+
 #[derive(Parser)]
 #[command(name = "ruchy")]
-#[command(author, version, about = "The Ruchy programming language", long_about = None)]
+#[command(
+    author,
+    version = concat!(env!("CARGO_PKG_VERSION"), "\npaiml.com"),
+    about = "The Ruchy programming language",
+    long_about = None
+)]
 struct Cli {
     /// Evaluate a one-liner expression
     #[arg(short = 'e', long = "eval", value_name = "EXPR")]
@@ -1393,7 +1410,9 @@ fn main() -> Result<()> {
         return handle_repl_command(None, 100);
     }
 
-    let cli = Cli::parse();
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&command_with_paiml_help().get_matches())
+            .unwrap_or_else(|e| e.exit());
     // Try to handle direct evaluation first
     if let Some(result) = try_handle_direct_evaluation(&cli) {
         return result;

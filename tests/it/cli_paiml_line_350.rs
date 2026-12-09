@@ -74,12 +74,16 @@ fn test_c1_root_help_and_version_end_with_paiml_line_350() {
 #[test]
 fn test_c1_subcommand_help_ends_with_paiml_line_350() {
     for args in [
+        &["help"][..],
+        &["help", "help"][..],
+        &["help", "run"][..],
         &["run", "--help"][..],
         &["check", "--help"][..],
         &["compile", "--help"][..],
         &["test", "--help"][..],
         &["repl", "--help"][..],
         &["vocab", "--help"][..],
+        &["vocab", "help"][..],
         &["vocab", "list", "--help"][..],
     ] {
         let (stdout, stderr) = run_ruchy(args);
@@ -107,12 +111,14 @@ fn test_c1_normal_and_json_output_omit_paiml_line_350() {
 
 #[test]
 fn test_c2_help_and_version_make_no_network_calls_350() {
+    let mut ran_sandbox = false;
     let has_strace = Command::new("strace")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success());
 
     if has_strace {
+        ran_sandbox = true;
         for flag in ["--help", "--version"] {
             let out = Command::new("strace")
                 .args([
@@ -154,6 +160,7 @@ fn test_c2_help_and_version_make_no_network_calls_350() {
         .is_ok_and(|o| o.status.success());
 
     if has_unshare_rn {
+        ran_sandbox = true;
         for flag in ["--help", "--version"] {
             let out = Command::new("unshare")
                 .args(["-rn", "--", ruchy_bin(), flag])
@@ -170,4 +177,9 @@ fn test_c2_help_and_version_make_no_network_calls_350() {
             }
         }
     }
+
+    assert!(
+        ran_sandbox,
+        "C2 no-network sandbox did not run: neither strace nor unshare -rn is available"
+    );
 }
