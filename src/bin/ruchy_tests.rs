@@ -588,3 +588,129 @@ fn test_handle_advanced_command_add_routes_outside_project_to_error() {
         "Add outside a Cargo project must be routed to the handler and fail"
     );
 }
+
+#[test]
+fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
+    let handle = std::thread::Builder::new()
+        .name("paiml-help-check".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            fn assert_all_tagged(raw: &mut clap::Command, tagged: &mut clap::Command, path: &str) {
+                for (label, before, after) in [
+                    (
+                        "short",
+                        raw.render_help().to_string(),
+                        tagged.render_help().to_string(),
+                    ),
+                    (
+                        "long",
+                        raw.render_long_help().to_string(),
+                        tagged.render_long_help().to_string(),
+                    ),
+                ] {
+                    let last = after
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("");
+                    assert_eq!(
+                        last, "paiml.com",
+                        "{path} ({label}) help must end with paiml.com, got {last:?}"
+                    );
+                    let count = after.lines().filter(|l| *l == "paiml.com").count();
+                    assert_eq!(
+                        count, 1,
+                        "{path} ({label}) help must contain exactly one paiml.com line, got {count}"
+                    );
+                    let body = after
+                        .trim_end()
+                        .strip_suffix("paiml.com")
+                        .expect("ends with paiml.com")
+                        .trim_end();
+                    assert_eq!(
+                        body,
+                        before.trim_end(),
+                        "{path} ({label}) help body changed outside trailing paiml.com line"
+                    );
+                }
+                let raw_subs: Vec<String> = raw
+                    .get_subcommands()
+                    .map(|s| s.get_name().to_string())
+                    .filter(|n| n != "help")
+                    .collect();
+                let tagged_subs: Vec<String> = tagged
+                    .get_subcommands()
+                    .map(|s| s.get_name().to_string())
+                    .filter(|n| n != "help")
+                    .collect();
+                assert_eq!(raw_subs, tagged_subs, "{path}: subcommand list changed");
+                for name in &raw_subs {
+                    let raw_sub = raw.find_subcommand_mut(name).expect("raw sub");
+                    let tagged_sub = tagged.find_subcommand_mut(name).expect("tagged sub");
+                    let child_path = format!("{path} {name}");
+                    assert_all_tagged(raw_sub, tagged_sub, &child_path);
+                }
+            }
+
+            let mut raw = <Cli as clap::CommandFactory>::command();
+            let mut root = command_with_paiml_help();
+            let version = root.render_version();
+            assert_eq!(
+                version
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(""),
+                "paiml.com",
+                "version must end with bare paiml.com line: {version:?}"
+            );
+            assert_eq!(
+                version.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "version must contain exactly one paiml.com line: {version:?}"
+            );
+            assert_all_tagged(&mut raw, &mut root, "ruchy");
+
+            // Exercise the `from_arg_matches` error-formatting path used by `main()`.
+            let mut err_cmd = command_with_paiml_help();
+            let err_matches = err_cmd
+                .try_get_matches_from_mut(["ruchy", "--vm-mode", "invalid-mode-350"])
+                .expect_err("invalid --vm-mode must fail parsing");
+            let rendered_err = err_matches.format(&mut err_cmd).to_string();
+            assert!(
+                rendered_err.contains("invalid-mode-350")
+                    && rendered_err.contains("For more information, try '--help'"),
+                "formatted clap error must include offending value and help hint:\n{rendered_err}"
+            );
+
+            // Also verify pre-existing `after_help` and `after_long_help` text are preserved
+            // and that `tag_with_paiml_help` is idempotent across repeated invocations.
+            let mut with_footer = tag_with_paiml_help(tag_with_paiml_help(
+                clap::Command::new("demo")
+                    .after_help("Existing short footer.")
+                    .after_long_help("Existing long footer."),
+            ));
+            let short_rendered = with_footer.render_help().to_string();
+            assert!(
+                short_rendered.contains("Existing short footer.\n\npaiml.com"),
+                "existing after_help must be preserved before paiml.com:\n{short_rendered}"
+            );
+            assert_eq!(
+                short_rendered.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "tag_with_paiml_help must be idempotent for short help:\n{short_rendered}"
+            );
+            let long_rendered = with_footer.render_long_help().to_string();
+            assert!(
+                long_rendered.contains("Existing long footer.\n\npaiml.com"),
+                "existing after_long_help must be preserved before paiml.com:\n{long_rendered}"
+            );
+            assert_eq!(
+                long_rendered.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "tag_with_paiml_help must be idempotent for long help:\n{long_rendered}"
+            );
+        })
+        .expect("spawn paiml help check thread");
+    handle.join().expect("paiml help check thread panicked");
+}

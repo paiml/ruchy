@@ -50,9 +50,60 @@ impl Default for FormatConfig {
         }
     }
 }
+fn append_paiml_footer(existing: Option<&clap::builder::StyledStr>) -> String {
+    match existing {
+        Some(text) => {
+            let trimmed = text.to_string();
+            let trimmed = trimmed.trim_end();
+            if trimmed.is_empty() {
+                "paiml.com".to_string()
+            } else if trimmed
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l == "paiml.com")
+            {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}\n\npaiml.com")
+            }
+        }
+        None => "paiml.com".to_string(),
+    }
+}
+
+fn tag_with_paiml_help(cmd: clap::Command) -> clap::Command {
+    let after = append_paiml_footer(cmd.get_after_help());
+    let after_long = cmd
+        .get_after_long_help()
+        .filter(|s| !s.to_string().trim().is_empty())
+        .map(|s| append_paiml_footer(Some(s)));
+    let mut tagged = cmd.after_help(after);
+    if let Some(long) = after_long {
+        tagged = tagged.after_long_help(long);
+    }
+    tagged.mut_subcommands(tag_with_paiml_help)
+}
+
+/// The command tree with `paiml.com` as the last line of the root command and every
+/// declared subcommand's `-h` and `--help` output (#350).
+/// Subcommands do not inherit `after_help`, so the tag is applied recursively without
+/// calling `build()` prematurely (preserving argv[0] usage names and clap's
+/// auto-generated `help` meta-command `[COMMAND]...` shape; `ruchy help help` is
+/// intentionally not tagged because clap synthesizes `help` during parsing).
+/// Preserves and appends to any existing `after_help` / `after_long_help` idempotently.
+fn command_with_paiml_help() -> clap::Command {
+    tag_with_paiml_help(<Cli as clap::CommandFactory>::command())
+}
+
 #[derive(Parser)]
 #[command(name = "ruchy")]
-#[command(author, version, about = "The Ruchy programming language", long_about = None)]
+#[command(
+    author,
+    version = concat!(env!("CARGO_PKG_VERSION"), "\npaiml.com"),
+    about = "The Ruchy programming language",
+    long_about = None
+)]
 struct Cli {
     /// Evaluate a one-liner expression
     #[arg(short = 'e', long = "eval", value_name = "EXPR")]
@@ -1393,7 +1444,10 @@ fn main() -> Result<()> {
         return handle_repl_command(None, 100);
     }
 
-    let cli = Cli::parse();
+    let mut cmd = command_with_paiml_help();
+    let matches = cmd.get_matches_mut();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+        .unwrap_or_else(|e| e.format(&mut cmd).exit());
     // Try to handle direct evaluation first
     if let Some(result) = try_handle_direct_evaluation(&cli) {
         return result;
