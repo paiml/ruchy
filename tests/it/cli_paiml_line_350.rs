@@ -75,7 +75,6 @@ fn test_c1_root_help_and_version_end_with_paiml_line_350() {
 fn test_c1_subcommand_help_ends_with_paiml_line_350() {
     for args in [
         &["help"][..],
-        &["help", "help"][..],
         &["help", "run"][..],
         &["run", "--help"][..],
         &["check", "--help"][..],
@@ -93,6 +92,18 @@ fn test_c1_subcommand_help_ends_with_paiml_line_350() {
             panic!("{msg}\n--- stdout ---\n{stdout}");
         }
     }
+
+    // Verify `help help` keeps clap's default `[COMMAND]...` shape (no premature build() expansion).
+    let (help_help, stderr) = run_ruchy(&["help", "help"]);
+    assert!(stderr.is_empty(), "help help unexpected stderr: {stderr:?}");
+    assert!(
+        help_help.contains("[COMMAND]..."),
+        "help help must preserve clap's [COMMAND]... argument shape:\n{help_help}"
+    );
+    assert!(
+        !help_help.contains("\nCommands:\n"),
+        "help help must not expand into a Commands list:\n{help_help}"
+    );
 }
 
 #[test]
@@ -109,15 +120,18 @@ fn test_c1_normal_and_json_output_omit_paiml_line_350() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn test_c2_help_and_version_make_no_network_calls_350() {
     let mut ran_sandbox = false;
-    let has_strace = Command::new("strace")
-        .arg("--version")
+    // Probe actual ptrace permission (not just `strace --version`), because
+    // containers with seccomp/Yama may ship strace while blocking ptrace.
+    let can_strace = Command::new("strace")
+        .args(["-f", "-e", "trace=socket", "--", "true"])
         .output()
         .is_ok_and(|o| o.status.success());
 
-    if has_strace {
+    if can_strace {
         ran_sandbox = true;
         for flag in ["--help", "--version"] {
             let out = Command::new("strace")

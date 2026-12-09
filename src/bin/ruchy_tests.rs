@@ -616,6 +616,9 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
                     );
                 }
                 for sub in cmd.get_subcommands_mut() {
+                    if sub.get_name() == "help" {
+                        continue;
+                    }
                     let child_path = format!("{path} {}", sub.get_name());
                     assert_all_tagged(sub, &child_path);
                 }

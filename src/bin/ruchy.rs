@@ -51,15 +51,14 @@ impl Default for FormatConfig {
     }
 }
 /// The command tree with `paiml.com` as the last line of every command's `--help` (#350).
-/// Subcommands (including clap's auto-generated `help` subcommands) do not inherit
-/// `after_help`, so we build the tree first and tag every node recursively.
+/// Subcommands do not inherit `after_help`, so the tag is applied to each one recursively
+/// without calling `build()` prematurely (preserving argv[0] usage names and clap's
+/// default `help` subcommand shape).
 fn command_with_paiml_help() -> clap::Command {
     fn tag(cmd: clap::Command) -> clap::Command {
         cmd.after_help("paiml.com").mut_subcommands(tag)
     }
-    let mut cmd = <Cli as clap::CommandFactory>::command();
-    cmd.build();
-    tag(cmd)
+    tag(<Cli as clap::CommandFactory>::command())
 }
 
 #[derive(Parser)]
@@ -1410,9 +1409,10 @@ fn main() -> Result<()> {
         return handle_repl_command(None, 100);
     }
 
-    let cli =
-        <Cli as clap::FromArgMatches>::from_arg_matches(&command_with_paiml_help().get_matches())
-            .unwrap_or_else(|e| e.exit());
+    let mut cmd = command_with_paiml_help();
+    let matches = cmd.get_matches_mut();
+    let cli = <Cli as clap::FromArgMatches>::from_arg_matches(&matches)
+        .unwrap_or_else(|e| e.format(&mut cmd).exit());
     // Try to handle direct evaluation first
     if let Some(result) = try_handle_direct_evaluation(&cli) {
         return result;
