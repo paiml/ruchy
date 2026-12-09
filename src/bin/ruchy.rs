@@ -50,22 +50,48 @@ impl Default for FormatConfig {
         }
     }
 }
-fn tag_with_paiml_help(cmd: clap::Command) -> clap::Command {
-    let tagged = match cmd.get_after_help() {
-        Some(existing) if !existing.to_string().is_empty() => {
-            let merged = format!("{}\n\npaiml.com", existing.to_string().trim_end());
-            cmd.after_help(merged)
+fn append_paiml_footer(existing: Option<&clap::builder::StyledStr>) -> String {
+    match existing {
+        Some(text) => {
+            let trimmed = text.to_string();
+            let trimmed = trimmed.trim_end();
+            if trimmed.is_empty() {
+                "paiml.com".to_string()
+            } else if trimmed
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .is_some_and(|l| l == "paiml.com")
+            {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}\n\npaiml.com")
+            }
         }
-        _ => cmd.after_help("paiml.com"),
-    };
+        None => "paiml.com".to_string(),
+    }
+}
+
+fn tag_with_paiml_help(cmd: clap::Command) -> clap::Command {
+    let after = append_paiml_footer(cmd.get_after_help());
+    let after_long = cmd
+        .get_after_long_help()
+        .filter(|s| !s.to_string().trim().is_empty())
+        .map(|s| append_paiml_footer(Some(s)));
+    let mut tagged = cmd.after_help(after);
+    if let Some(long) = after_long {
+        tagged = tagged.after_long_help(long);
+    }
     tagged.mut_subcommands(tag_with_paiml_help)
 }
 
-/// The command tree with `paiml.com` as the last line of every command's `--help` (#350).
-/// Subcommands do not inherit `after_help`, so the tag is applied to each one recursively
-/// without calling `build()` prematurely (preserving argv[0] usage names and clap's
-/// default `help` subcommand shape). Appends to any existing `after_help` text rather
-/// than overwriting it.
+/// The command tree with `paiml.com` as the last line of the root command and every
+/// declared subcommand's `-h` and `--help` output (#350).
+/// Subcommands do not inherit `after_help`, so the tag is applied recursively without
+/// calling `build()` prematurely (preserving argv[0] usage names and clap's
+/// auto-generated `help` meta-command `[COMMAND]...` shape; `ruchy help help` is
+/// intentionally not tagged because clap synthesizes `help` during parsing).
+/// Preserves and appends to any existing `after_help` / `after_long_help` idempotently.
 fn command_with_paiml_help() -> clap::Command {
     tag_with_paiml_help(<Cli as clap::CommandFactory>::command())
 }

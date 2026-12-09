@@ -71,31 +71,67 @@ fn test_c1_root_help_and_version_end_with_paiml_line_350() {
     );
 }
 
+fn parse_declared_subcommands(help_output: &str) -> Vec<String> {
+    help_output
+        .lines()
+        .skip_while(|l| *l != "Commands:")
+        .skip(1)
+        .take_while(|l| !l.is_empty() && l.starts_with(' '))
+        .filter(|l| l.starts_with("  ") && !l.starts_with("   "))
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .map(str::to_string)
+        .collect()
+}
+
+fn assert_ruchy_paiml_ok(args: &[&str]) {
+    let (stdout, err) = run_ruchy(args);
+    assert!(err.is_empty(), "{args:?}: unexpected stderr: {err:?}");
+    let label = args.join(" ");
+    if let Err(msg) = validate_one_paiml_line(&stdout, &label) {
+        panic!("{msg}\n--- stdout ---\n{stdout}");
+    }
+}
+
 #[test]
 fn test_c1_subcommand_help_ends_with_paiml_line_350() {
+    let (root_help, stderr) = run_ruchy(&["--help"]);
+    assert!(
+        stderr.is_empty(),
+        "root --help unexpected stderr: {stderr:?}"
+    );
+    let subcommands = parse_declared_subcommands(&root_help);
+    assert!(
+        subcommands.len() >= 20,
+        "expected >= 20 declared top-level subcommands from `ruchy --help`, found {}: {subcommands:?}",
+        subcommands.len()
+    );
+
+    // Exercise every declared top-level subcommand end-to-end with BOTH `--help` and `-h`.
+    for sub in &subcommands {
+        assert_ruchy_paiml_ok(&[sub.as_str(), "--help"]);
+        assert_ruchy_paiml_ok(&[sub.as_str(), "-h"]);
+    }
+
+    // Exercise nested subcommands and `help` dispatch forms.
     for args in [
         &["help"][..],
         &["help", "run"][..],
-        &["run", "--help"][..],
-        &["check", "--help"][..],
-        &["compile", "--help"][..],
-        &["test", "--help"][..],
-        &["repl", "--help"][..],
-        &["vocab", "--help"][..],
         &["vocab", "help"][..],
         &["vocab", "list", "--help"][..],
+        &["vocab", "list", "-h"][..],
+        &["vocab", "show", "--help"][..],
+        &["vocab", "show", "-h"][..],
+        &["vocab", "validate", "--help"][..],
+        &["vocab", "validate", "-h"][..],
     ] {
-        let (stdout, stderr) = run_ruchy(args);
-        assert!(stderr.is_empty(), "{args:?}: unexpected stderr: {stderr:?}");
-        let label = args.join(" ");
-        if let Err(msg) = validate_one_paiml_line(&stdout, &label) {
-            panic!("{msg}\n--- stdout ---\n{stdout}");
-        }
+        assert_ruchy_paiml_ok(args);
     }
 
-    // Verify `help help` keeps clap's default `[COMMAND]...` shape (no premature build() expansion).
-    let (help_help, stderr) = run_ruchy(&["help", "help"]);
-    assert!(stderr.is_empty(), "help help unexpected stderr: {stderr:?}");
+    // Verify `help help` keeps clap's default `[COMMAND]...` shape (clap auto-generates
+    // the meta-command `help` during parsing, so it is intentionally untagged).
+    let (help_help, err) = run_ruchy(&["help", "help"]);
+    assert!(err.is_empty(), "help help unexpected stderr: {err:?}");
     assert!(
         help_help.contains("[COMMAND]..."),
         "help help must preserve clap's [COMMAND]... argument shape:\n{help_help}"
@@ -121,76 +157,72 @@ fn test_c1_normal_and_json_output_omit_paiml_line_350() {
 }
 
 #[cfg(target_os = "linux")]
+fn assert_strace_zero_network(flag: &str) {
+    let out = Command::new("strace")
+        .args(["-f", "-e", "trace=%network", "--", ruchy_bin(), flag])
+        .output()
+        .expect("run strace on ruchy");
+    assert!(out.status.success(), "strace ruchy {flag} failed");
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    let trace = String::from_utf8_lossy(&out.stderr);
+    if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
+        panic!("{msg}\n--- stdout ---\n{stdout}");
+    }
+    // Under `-e trace=%network`, every traced syscall line contains `(`;
+    // process lifecycle lines (`+++ exited with 0 +++`, `--- SIG... ---`) do not.
+    let net_calls: Vec<&str> = trace.lines().filter(|l| l.contains('(')).collect();
+    assert!(
+        net_calls.is_empty(),
+        "C2 violation: ruchy {flag} attempted network syscall(s): {net_calls:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn assert_unshare_offline_ok(flag: &str) {
+    let out = Command::new("unshare")
+        .args(["-rn", "--", ruchy_bin(), flag])
+        .output()
+        .expect("run ruchy in no-network namespace");
+    assert!(
+        out.status.success(),
+        "unshare -rn ruchy {flag} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
+    if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
+        panic!("{msg}\n--- stdout ---\n{stdout}");
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn test_c2_help_and_version_make_no_network_calls_350() {
-    // C2 requires failing on ANY socket attempt; `unshare -rn` alone cannot catch
-    // a swallowed ENETUNREACH, so require live `strace` syscall tracing here
-    // (probing ptrace permission first for a clear diagnostic if ptrace is blocked).
+    // C2 requires failing on ANY network syscall (`trace=%network` covers socket,
+    // connect, sendto, sendmsg, sendmmsg, recvfrom, recvmsg, recvmmsg, bind, etc.).
+    // `unshare -rn` alone cannot catch a swallowed ENETUNREACH, so require live
+    // `strace` syscall tracing here.
     let strace_probe = Command::new("strace")
-        .args(["-f", "-e", "trace=socket", "--", "true"])
+        .args(["-f", "-e", "trace=%network", "--", "true"])
         .output()
-        .expect("strace must be installed to enforce C2 zero-socket contract");
+        .expect("strace must be installed to enforce C2 zero-network-syscall contract");
     assert!(
         strace_probe.status.success(),
         "C2 requires working strace ptrace tracing (cannot fall back to unshare-only): {}",
         String::from_utf8_lossy(&strace_probe.stderr)
     );
 
-    for flag in ["--help", "--version"] {
-        let out = Command::new("strace")
-            .args([
-                "-f",
-                "-e",
-                "trace=socket,connect,sendto,recvfrom,bind",
-                "--",
-                ruchy_bin(),
-                flag,
-            ])
-            .output()
-            .expect("run strace on ruchy");
-        assert!(out.status.success(), "strace ruchy {flag} failed");
-        let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
-        let trace = String::from_utf8_lossy(&out.stderr);
-        if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
-            panic!("{msg}\n--- stdout ---\n{stdout}");
-        }
-        let net_calls: Vec<&str> = trace
-            .lines()
-            .filter(|l| {
-                l.contains("socket(")
-                    || l.contains("connect(")
-                    || l.contains("sendto(")
-                    || l.contains("recvfrom(")
-                    || l.contains("bind(")
-            })
-            .collect();
-        assert!(
-            net_calls.is_empty(),
-            "C2 violation: ruchy {flag} attempted network syscall(s): {net_calls:?}"
-        );
+    for flag in ["--help", "-h", "--version", "-V"] {
+        assert_strace_zero_network(flag);
     }
 
     // Additionally verify offline execution inside an isolated network namespace when available.
-    let has_unshare_rn = Command::new("unshare")
+    if Command::new("unshare")
         .args(["-rn", "true"])
         .output()
-        .is_ok_and(|o| o.status.success());
-
-    if has_unshare_rn {
-        for flag in ["--help", "--version"] {
-            let out = Command::new("unshare")
-                .args(["-rn", "--", ruchy_bin(), flag])
-                .output()
-                .expect("run ruchy in no-network namespace");
-            assert!(
-                out.status.success(),
-                "unshare -rn ruchy {flag} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let stdout = String::from_utf8(out.stdout).expect("utf8 stdout");
-            if let Err(msg) = validate_one_paiml_line(&stdout, flag) {
-                panic!("{msg}\n--- stdout ---\n{stdout}");
-            }
+        .is_ok_and(|o| o.status.success())
+    {
+        for flag in ["--help", "-h", "--version", "-V"] {
+            assert_unshare_offline_ok(flag);
         }
     }
 }

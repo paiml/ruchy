@@ -671,13 +671,32 @@ fn test_command_with_paiml_help_tags_root_version_and_all_subcommands_350() {
             );
             assert_all_tagged(&mut raw, &mut root, "ruchy");
 
-            // Also verify pre-existing `after_help` text is preserved when appending `paiml.com`.
-            let mut with_footer =
-                tag_with_paiml_help(clap::Command::new("demo").after_help("Existing footer."));
-            let rendered = with_footer.render_help().to_string();
+            // Also verify pre-existing `after_help` and `after_long_help` text are preserved
+            // and that `tag_with_paiml_help` is idempotent across repeated invocations.
+            let mut with_footer = tag_with_paiml_help(tag_with_paiml_help(
+                clap::Command::new("demo")
+                    .after_help("Existing short footer.")
+                    .after_long_help("Existing long footer."),
+            ));
+            let short_rendered = with_footer.render_help().to_string();
             assert!(
-                rendered.contains("Existing footer.\n\npaiml.com"),
-                "existing after_help must be preserved before paiml.com:\n{rendered}"
+                short_rendered.contains("Existing short footer.\n\npaiml.com"),
+                "existing after_help must be preserved before paiml.com:\n{short_rendered}"
+            );
+            assert_eq!(
+                short_rendered.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "tag_with_paiml_help must be idempotent for short help:\n{short_rendered}"
+            );
+            let long_rendered = with_footer.render_long_help().to_string();
+            assert!(
+                long_rendered.contains("Existing long footer.\n\npaiml.com"),
+                "existing after_long_help must be preserved before paiml.com:\n{long_rendered}"
+            );
+            assert_eq!(
+                long_rendered.lines().filter(|l| *l == "paiml.com").count(),
+                1,
+                "tag_with_paiml_help must be idempotent for long help:\n{long_rendered}"
             );
         })
         .expect("spawn paiml help check thread");
