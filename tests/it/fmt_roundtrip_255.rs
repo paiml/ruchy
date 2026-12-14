@@ -46,6 +46,29 @@ fn item3_trailing_newline_kept() {
 }
 
 #[test]
+fn item3_single_expr_cli_keeps_trailing_newline() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, src) in [
+        ("single_fn.ruchy", "fun main() {\n    println(\"hi\")\n}\n"),
+        ("single_let.ruchy", "let mut counter = 0\n"),
+    ] {
+        let file = dir.path().join(name);
+        std::fs::write(&file, src).expect("write");
+        assert_cmd::cargo::cargo_bin_cmd!("ruchy")
+            .arg("fmt")
+            .arg(&file)
+            .assert()
+            .success();
+        let out = std::fs::read_to_string(&file).expect("read");
+        assert!(
+            out.ends_with('\n'),
+            "{name}: trailing newline dropped: {out:?}"
+        );
+        assert_reparses(&out);
+    }
+}
+
+#[test]
 fn fmt_is_idempotent_on_item_inputs() {
     let src = "fun main() {\n    let mut c = 0\n    println(f\"{c:?}\")\n}\n";
     let once = fmt(src);

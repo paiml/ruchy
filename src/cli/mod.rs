@@ -583,7 +583,7 @@ fn check_format(
     // Set source for ignore directives
     formatter.set_source(&source);
     let formatted_code = formatter
-        .format(&ast)
+        .format_file(&ast)
         .map_err(|e| format!("Format error: {e}"))?;
 
     if formatted_code.trim() == source.trim() {
@@ -607,7 +607,7 @@ fn apply_format(
     // Set source for ignore directives
     formatter.set_source(&source);
     let formatted_code = formatter
-        .format(&ast)
+        .format_file(&ast)
         .map_err(|e| format!("Format error: {e}"))?;
 
     std::fs::write(path, formatted_code).map_err(|e| format!("Failed to write file: {e}"))?;

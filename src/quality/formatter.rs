@@ -145,6 +145,11 @@ impl Formatter {
             Ok(self.format_expr(ast, 0))
         }
     }
+
+    /// Format a parsed AST as a complete file ending with a trailing newline (#255 item 3).
+    pub fn format_file(&self, ast: &Expr) -> Result<String> {
+        self.format(ast).map(ensure_trailing_newline)
+    }
     fn format_type(ty_kind: &crate::frontend::ast::TypeKind) -> String {
         use crate::frontend::ast::TypeKind;
 

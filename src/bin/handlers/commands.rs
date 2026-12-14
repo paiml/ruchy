@@ -160,7 +160,7 @@ fn read_and_format_file(path: &Path) -> Result<(String, String)> {
     let ast = parser.parse()?;
     let mut formatter = Formatter::new();
     formatter.set_source(source.clone());
-    let formatted_code = formatter.format(&ast)?;
+    let formatted_code = formatter.format_file(&ast)?;
     Ok((source, formatted_code))
 }
 fn handle_fmt_output(
