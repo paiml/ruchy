@@ -30,7 +30,7 @@
 # release; refreshing the index showed one. The ledger exists for exemptions that
 # are genuinely unavoidable, and this was not one.
 
-ignores:
+ignores: []
   # ---------------------------------------------------------------------------
   # INHERITED from deny.toml, which carried these with a reason but no expiry.
   # They are recorded here so the gate can enforce rule 1, NOT because they have
@@ -56,39 +56,3 @@ ignores:
   # never reaches. The decisive test is to REMOVE the ignore and see whether
   # cargo-deny flips to FAILED. Measured on all three survivors: instant LIVE,
   # bincode LIVE, paste exit 0 — suppressing nothing. Two remain.
-  # ---------------------------------------------------------------------------
-  - id: RUSTSEC-2024-0384
-    crate: instant
-    class: unmaintained
-    source: deny
-    owner_ticket: "paiml/ruchy#275 (SEC-7 master; no open upstream ticket exists for notify 7 -> instant)"
-    owner: noah
-    removed_by: "2026-12-09"
-    reason: "RENEWED 2026-11-13 by quorum Q1 (degraded: same-family), once, no second plain renewal without a fresh quorum. No fixed release: instant 0.1.13 is unmaintained upstream. Path in THIS Cargo.lock (cargo tree -i instant): instant <- notify-types 1.0.1 <- notify 7.0.0 <- jugar-probar 1.0.4 [dev-dependencies of ruchy]. Dev-only edge; blocked on jugar-probar moving to notify 8. Removal test re-run 2026-11-13 on this lock (head dcf6cc8e): ignore removed -> cargo deny check advisories FAILED (exit 1), LIVE."
-  - id: RUSTSEC-2025-0141
-    crate: bincode
-    class: unmaintained
-    source: deny
-    owner_ticket: "paiml/ruchy#275 (SEC-7 master; no open upstream ticket exists for bincode 1.x; paiml/aprender#6592 is closed)"
-    owner: noah
-    removed_by: "2026-12-09"
-    reason: "RENEWED 2026-11-13 by quorum Q1 (degraded: same-family), once, no second plain renewal without a fresh quorum. No fixed release: bincode 1.3.3 is the final 1.x line, unmaintained. Paths in THIS Cargo.lock (cargo tree -i bincode): bincode <- apr-format 0.65.2 <- aprender-core 0.65.2 <- aprender 0.65.2 <- ruchy (normal dep); bincode <- aprender-core 0.65.2 (direct); bincode <- jugar-probar 1.0.4 [dev-dependencies]. The aprender 0.65 -> 0.72 bump was tried and dropped (pulls aprender-contracts -> serde_yaml, failed the sec_4 bound test). Removal test re-run 2026-11-13 on this lock (head dcf6cc8e): ignore removed -> cargo deny check advisories FAILED (exit 1), LIVE."
-  # ---------------------------------------------------------------------------
-  # SEC-4 (PMAT-260), 2026-10-15. unsafe-libyaml has no fixed release, and SEC-2
-  # already removed every ruchy runtime edge to it. It stays in Cargo.lock through
-  # published crates: serde_yaml_ng is a NON-optional build-dependency of
-  # aprender-compute and aprender-core through 0.71.4, and serde_yaml arrives via
-  # provable-contracts (0.4.0 keeps it, PMAT-262 measured). Removal is PMAT-263,
-  # blocked on paiml/aprender#5205 and jugar-probar. `unmaintained` gets the 30-day
-  # window. src/advisory_ignore_bound.rs goes red if the crate leaves the lock
-  # with the ignore still here, if a new crate links it, or if ruchy gains a
-  # non-dev edge to serde_yaml / serde_yaml_ng.
-  # ---------------------------------------------------------------------------
-  - id: RUSTSEC-2024-0449
-    crate: unsafe-libyaml
-    class: unmaintained
-    source: deny
-    owner_ticket: "PMAT-263 = paiml/ruchy#263 (open)"
-    owner: noah
-    removed_by: "2026-12-09"
-    reason: "RE-REVIEWED 2026-11-13 by quorum Q1; renewed once. No fixed release (unsafe-libyaml unmaintained). Paths in THIS Cargo.lock (cargo tree -i unsafe-libyaml): serde_yaml 0.9.34 <- provable-contracts 0.3.1 (dev + build-dep of ruchy); serde_yaml_ng 0.10.0 <- jugar-probar 1.0.4 (dev), aprender-compute 0.65.2 and aprender-core 0.65.2 (build-deps), ruchy (dev). Bounded by src/advisory_ignore_bound.rs. Removal test re-run 2026-11-13 on this lock (head dcf6cc8e): ignore removed -> cargo deny check advisories FAILED (exit 1), LIVE. No second plain renewal without a fresh quorum. Upstream owner ticket named by ruchy#263: aprender#5205."

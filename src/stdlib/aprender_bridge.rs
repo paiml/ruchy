@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn test_signing_key_reexport() {
         // Verify SigningKey and VerifyingKey types are accessible
-        let signing_key = SigningKey::generate(&mut rand::rngs::OsRng);
+        let signing_key = SigningKey::from_bytes(&[7u8; 32]);
         let verifying_key = signing_key.verifying_key();
 
         // Verify key sizes

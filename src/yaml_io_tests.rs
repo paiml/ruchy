@@ -1,5 +1,5 @@
-//! SEC-2 (#259): the differential test. `serde_yaml_ng` 0.10 (the library
-//! ruchy read and wrote YAML with, here a dev-only oracle) and `yaml_io` must
+//! SEC-2 (#259): the differential test. `serde_norway` 0.9 (a dev-only oracle;
+//! ruchy read and wrote YAML with `serde_yaml_ng` before SEC-2) and `yaml_io` must
 //! agree on every YAML file the repo commits: both read it, into the same
 //! typeless value, or both refuse it. A typed call site deserializes the same
 //! events into a struct, so agreement here is agreement there; the RHL
@@ -35,7 +35,7 @@ fn committed_yaml() -> Vec<PathBuf> {
 
 /// The oracle's reading, as the call sites made it.
 fn oracle(text: &str) -> Result<Value, String> {
-    serde_yaml_ng::from_str::<Value>(text).map_err(|e| e.to_string())
+    serde_norway::from_str::<Value>(text).map_err(|e| e.to_string())
 }
 
 fn ours(text: &str) -> Result<Value, String> {
@@ -324,7 +324,7 @@ fn test_sec2_writer_is_byte_identical_to_the_oracle() {
         json!({}),
     ];
     for v in &values {
-        let want = serde_yaml_ng::to_string(v).expect("oracle writes");
+        let want = serde_norway::to_string(v).expect("oracle writes");
         let got = to_string(v).expect("ours writes");
         assert_eq!(got, want, "SEC-2: writer differs for {v}");
     }
@@ -401,7 +401,7 @@ proptest::proptest! {
             json!({"k": s, "list": [s.clone(), [s.clone()]], k.clone(): {"n": [s.clone(), k.clone()]}}),
             json!([{"a": s}, [k.clone()]]),
         ] {
-            let want = serde_yaml_ng::to_string(&v).expect("oracle writes");
+            let want = serde_norway::to_string(&v).expect("oracle writes");
             proptest::prop_assert_eq!(to_string(&v).expect("ours writes"), want, "{}", v);
         }
     }
@@ -416,11 +416,11 @@ fn test_sec2_an_empty_node_reads_into_a_string_as_the_oracle_reads_it() {
     use std::collections::BTreeMap;
     type Typed = BTreeMap<String, String>;
     for text in ["d:\n", "d:\ne: x\n", "d: ~\n", "d: ''\n", "d:"] {
-        let theirs = serde_yaml_ng::from_str::<Typed>(text).map_err(|e| e.to_string());
+        let theirs = serde_norway::from_str::<Typed>(text).map_err(|e| e.to_string());
         let ours = from_str::<Typed>(text).map_err(|e| e.to_string());
         assert_eq!(ours.ok(), theirs.ok(), "PMAT-264: {text:?}");
     }
-    let seq = serde_yaml_ng::from_str::<Vec<String>>("- \n- x\n").ok();
+    let seq = serde_norway::from_str::<Vec<String>>("- \n- x\n").ok();
     assert_eq!(
         from_str::<Vec<String>>("- \n- x\n").ok(),
         seq,

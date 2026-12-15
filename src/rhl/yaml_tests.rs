@@ -475,8 +475,8 @@ proptest! {
 mod oracle {
     use crate::rhl::tree::{Decl, Program};
     use serde::{Deserialize, Serialize};
-    use serde_yaml_ng::with::singleton_map_recursive;
-    use serde_yaml_ng::Value;
+    use serde_norway::with::singleton_map_recursive;
+    use serde_norway::Value;
 
     #[derive(Serialize)]
     struct DocOut<'a> {
@@ -498,7 +498,7 @@ mod oracle {
             rhl: super::super::SCHEMA,
             decls: &program.decls,
         };
-        serde_yaml_ng::to_string(&doc).expect("oracle writes")
+        serde_norway::to_string(&doc).expect("oracle writes")
     }
 
     fn find_tag(value: &Value) -> bool {
@@ -513,8 +513,8 @@ mod oracle {
     /// The old reader's verdict before the grammar check: the tree, or None.
     /// The grammar check (`grammatical`) is library-free and shared.
     pub fn read(source: &str) -> Option<Program> {
-        let doc: DocIn = serde_yaml_ng::from_str(source).ok()?;
-        let value: Value = serde_yaml_ng::from_str(source).ok()?;
+        let doc: DocIn = serde_norway::from_str(source).ok()?;
+        let value: Value = serde_norway::from_str(source).ok()?;
         if find_tag(&value) || doc.rhl != super::super::SCHEMA {
             return None;
         }
@@ -600,7 +600,7 @@ fn test_sec2_a_read_error_is_placed_where_the_oracle_placed_it() {
     // the line the malformed-YAML test asserts on, measured against the oracle
     let text = "rhl: 1\ndecls: [\n  - {unit: \n";
     let e = refused(text);
-    let o = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).expect_err("oracle refuses");
+    let o = serde_norway::from_str::<serde_norway::Value>(text).expect_err("oracle refuses");
     let ol = o.location().map(|l| l.line()).unwrap_or(0);
     assert!(e.line >= 2 && ol >= 2, "SEC-2: ours {} oracle {ol}", e.line);
 }
@@ -649,7 +649,7 @@ fn test_sec2_control_the_writer_differential_sees_a_planted_difference() {
     #[derive(serde::Serialize)]
     struct Doc<'a> {
         rhl: u32,
-        #[serde(with = "serde_yaml_ng::with::singleton_map_recursive")]
+        #[serde(with = "serde_norway::with::singleton_map_recursive")]
         decls: &'a Vec<crate::rhl::tree::Decl>,
     }
     let p = parse(&spec_example()).expect("§3.2 parses");
