@@ -6053,6 +6053,7 @@ dependencies = [
  "anyhow",
  "aprender",
  "aprender-compute",
+ "aprender-contracts",
  "aprender-core",
  "aprender-simulate",
  "aprender-test-lib",

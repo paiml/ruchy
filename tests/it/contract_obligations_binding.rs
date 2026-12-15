@@ -22,7 +22,7 @@ fn check_target(
 
 fn parse_equations<'a>(
     name: &str,
-    doc: &'a serde_yaml_ng::Value,
+    doc: &'a serde_norway::Value,
 ) -> Result<HashSet<&'a str>, String> {
     let Some(eq_val) = doc.get("equations") else {
         return Err(format!("{name}: missing `equations` mapping"));
@@ -46,7 +46,7 @@ fn parse_equations<'a>(
 fn check_obligation_applies_to(
     name: &str,
     idx: usize,
-    ob: &serde_yaml_ng::Value,
+    ob: &serde_norway::Value,
     equations: &HashSet<&str>,
 ) -> Result<(), String> {
     let Some(map) = ob.as_mapping() else {
@@ -54,7 +54,7 @@ fn check_obligation_applies_to(
             "{name}: proof_obligations[{idx}] must be a mapping, got {ob:?}"
         ));
     };
-    let Some(val) = map.get(serde_yaml_ng::Value::String("applies_to".to_string())) else {
+    let Some(val) = map.get(serde_norway::Value::String("applies_to".to_string())) else {
         return Err(format!(
             "{name}: proof_obligations[{idx}] is missing required `applies_to` binding"
         ));
@@ -84,8 +84,8 @@ fn check_obligation_applies_to(
 }
 
 fn check_contract_applies_to(name: &str, yaml: &str) -> Result<usize, String> {
-    let doc: serde_yaml_ng::Value =
-        serde_yaml_ng::from_str(yaml).map_err(|e| format!("{name}: YAML parse error: {e}"))?;
+    let doc: serde_norway::Value =
+        serde_norway::from_str(yaml).map_err(|e| format!("{name}: YAML parse error: {e}"))?;
     // Every contract must carry the key: otherwise a misspelling skips the gate.
     let Some(ob_val) = doc.get("proof_obligations") else {
         return Err(format!("{name}: missing `proof_obligations`"));

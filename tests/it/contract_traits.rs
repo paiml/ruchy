@@ -8,7 +8,7 @@
 //!
 //! Run with: `cargo test --test contract_traits`
 
-use provable_contracts::traits::{
+use aprender_contracts::traits::{
     ActivationKernelV1, AdamwKernelV1, AttentionKernelV1, CrossEntropyKernelV1, FlashAttentionV1,
     GqaKernelV1, LayernormKernelV1, MatmulKernelV1, RmsnormKernelV1, RopeKernelV1, SiluKernelV1,
     SoftmaxKernelV1, SwigluKernelV1,
