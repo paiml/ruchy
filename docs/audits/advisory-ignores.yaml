@@ -30,7 +30,7 @@
 # release; refreshing the index showed one. The ledger exists for exemptions that
 # are genuinely unavoidable, and this was not one.
 
-ignores:
+ignores: []
   # ---------------------------------------------------------------------------
   # INHERITED from deny.toml, which carried these with a reason but no expiry.
   # They are recorded here so the gate can enforce rule 1, NOT because they have
@@ -56,23 +56,3 @@ ignores:
   # never reaches. The decisive test is to REMOVE the ignore and see whether
   # cargo-deny flips to FAILED. Measured on all three survivors: instant LIVE,
   # bincode LIVE, paste exit 0 — suppressing nothing. Two remain.
-  # ---------------------------------------------------------------------------
-  # ---------------------------------------------------------------------------
-  # SEC-4 (PMAT-260), 2026-10-15. unsafe-libyaml has no fixed release, and SEC-2
-  # already removed every ruchy runtime edge to it. It stays in Cargo.lock through
-  # published crates: serde_yaml_ng is a NON-optional build-dependency of
-  # aprender-compute and aprender-core through 0.71.4, and serde_yaml arrives via
-  # provable-contracts (0.4.0 keeps it, PMAT-262 measured). Removal is PMAT-263,
-  # blocked on paiml/aprender#5205 and jugar-probar. `unmaintained` gets the 30-day
-  # window. src/advisory_ignore_bound.rs goes red if the crate leaves the lock
-  # with the ignore still here, if a new crate links it, or if ruchy gains a
-  # non-dev edge to serde_yaml / serde_yaml_ng.
-  # ---------------------------------------------------------------------------
-  - id: RUSTSEC-2024-0449
-    crate: unsafe-libyaml
-    class: unmaintained
-    source: deny
-    owner_ticket: "PMAT-263 = paiml/ruchy#263 (open)"
-    owner: noah
-    removed_by: "2026-12-09"
-    reason: "RE-REVIEWED 2026-11-13 by quorum Q1; renewed once. No fixed release (unsafe-libyaml unmaintained). Paths in THIS Cargo.lock (cargo tree -i unsafe-libyaml): serde_yaml 0.9.34 <- provable-contracts 0.3.1 (dev + build-dep of ruchy); serde_yaml_ng 0.10.0 <- jugar-probar 1.0.4 (dev), aprender-compute 0.65.2 and aprender-core 0.65.2 (build-deps), ruchy (dev). Bounded by src/advisory_ignore_bound.rs. Removal test re-run 2026-11-13 on this lock (head dcf6cc8e): ignore removed -> cargo deny check advisories FAILED (exit 1), LIVE. No second plain renewal without a fresh quorum. Upstream owner ticket named by ruchy#263: aprender#5205."

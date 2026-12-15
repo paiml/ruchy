@@ -440,7 +440,6 @@ web-sys = { version = "0.3", features = ["CanvasRenderingContext2d"] }
 tokio = { version = "1.47", features = ["macros", "rt", "time"], optional = true }
 
 [dev-dependencies]
-provable-contracts = "0.3.1"
 # RHL-0 (RHL-001 F1): the parser generator whose OWN conflict report is the
 # evidence that grammar/rhl.lalrpop is conflict-free. Used only by the
 # #[cfg(test)] pre-registration gate in src/rhl_pre_registration/; no RHL
@@ -455,8 +454,9 @@ reqwest = { version = "0.12", features = ["json", "blocking"] }
 serde_json = "1.0"
 # SEC-2 (#259): the ORACLE of the differential test in src/yaml_io_tests.rs
 # only: it holds that serde-saphyr reads and writes what this crate did. Dev
-# edge only; it never reaches a consumer.
-serde_yaml_ng = "0.10"
+# edge only; it never reaches a consumer. serde_norway is the oracle: it has no
+# unsafe-libyaml edge, so the RUSTSEC-2024-0449 exemption is no longer needed.
+serde_norway = "0.9.42"
 assert_cmd = "2.0"
 predicates = "3.1"
 rexpect = "0.7"
