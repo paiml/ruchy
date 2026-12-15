@@ -457,8 +457,9 @@ serde_json = "1.0"
 # edge only; it never reaches a consumer. serde_norway is the oracle: it has no
 # unsafe-libyaml edge, so the RUSTSEC-2024-0449 exemption is no longer needed.
 serde_norway = "0.9.42"
-# Contract trait tests (tests/it/contract_traits.rs): replaces the renamed
-# provable-contracts crate with identical paths; no unsafe-libyaml edge.
+# Contract trait tests (tests/it/contract_traits.rs): the package's library is
+# named provable_contracts (see its [lib] name), so the tests keep their import
+# path; no unsafe-libyaml edge.
 aprender-contracts = "0.76.1"
 assert_cmd = "2.0"
 predicates = "3.1"
