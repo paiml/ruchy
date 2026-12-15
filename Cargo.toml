@@ -329,18 +329,18 @@ rand = "0.8"
 # `trueno-viz` are deprecated facades of the aprender monorepo; the live crates are
 # `aprender-compute`, `aprender-simulate` and `aprender-viz`. The
 # dependency KEYS are kept so `trueno::` paths keep compiling.
-trueno = { package = "aprender-compute", version = "0.65", default-features = false }  # Pillar 1: CPU SIMD only (no gpu/cuda)
-aprender = { version = "0.65", default-features = false }  # Pillar 4: ML
+trueno = { package = "aprender-compute", version = "0.76.1", default-features = false }  # Pillar 1: CPU SIMD only (no gpu/cuda)
+aprender = { version = "0.76.1", default-features = false }  # Pillar 4: ML
 # `aprender-core`'s [lib] name is `aprender` (same as the facade), so the key must be a
 # real rename or rustc sees two `--extern aprender` candidates (E0464).
-aprender_core = { package = "aprender-core", version = "0.65", default-features = false, features = ["format-quantize", "format-signing"] }  # quantization + signing (the aprender facade cannot turn these on)
+aprender_core = { package = "aprender-core", version = "0.76.1", default-features = false, features = ["format-quantize", "format-signing"] }  # quantization + signing (the aprender facade cannot turn these on)
 # Optional sovereign stack extensions (enabled via `sovereign-stack` feature)
 alimentar = { version = "0.4", optional = true }        # Pillar 2: Data loading
-trueno-viz = { package = "aprender-viz", version = "0.65", optional = true }  # Pillar 5: Visualization
+trueno-viz = { package = "aprender-viz", version = "0.76.1", optional = true }  # Pillar 5: Visualization
 presentar = { version = "0.3.4", optional = true }      # Pillar 6: Notebook widgets
 # Ruchy 5.0 Sovereign Platform pillars (optional)
 forjar = { version = "1.25", default-features = false, optional = true }  # Pillar 3: Infrastructure as Code
-simular = { package = "aprender-simulate", version = "0.65", default-features = false, optional = true } # Pillar 7: Simulation engine
+simular = { package = "aprender-simulate", version = "0.76.1", default-features = false, optional = true } # Pillar 7: Simulation engine
 bashrs = { version = "7.0", default-features = false, optional = true } # Pillar 4: Shell transpilation
 wasm-encoder = "0.207.0"
 glob = "0.3"
@@ -470,7 +470,7 @@ axum = { version = "0.8", features = ["macros"] }
 tower = { version = "0.4", features = ["util"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # Probar: GUI coverage, Playwright-compatible testing, WASM worker harness
-jugar-probar = "1.0.4"
+jugar-probar = { package = "aprender-test-lib", version = "0.76.1", default-features = false, features = ["tui"] }
 
 # WASM QA Framework dependencies (following spec)
 wasm-bindgen-test = "0.3"
