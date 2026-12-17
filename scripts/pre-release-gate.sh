@@ -324,12 +324,14 @@ stage_verbs() {
     local wd="$WORK/verbwork"
     mkdir -p "$wd"
     cp -r "$GOLDEN_DIR" "$wd/golden"
+    # RHL verbs resolve vocab/ and its contract templates from the working directory
+    cp -r "$ROOT/vocab" "$ROOT/contracts" "$wd/"
 
     local entries="$WORK/verbs.jsonl"
     : > "$entries"
     local total=0 npass=0 nwarn=0 nfail=0
 
-    local v res e sha reason inputs inp vstatus
+    local v res e sha reason inputs inp vstatus vargs label
     for v in $verbs; do
         total=$((total + 1))
         if is_help_only "$v"; then
@@ -350,24 +352,34 @@ stage_verbs() {
             *) inputs=$(verb_input "$v") ;;
         esac
 
+        # args_<verb> replaces the default single file argument
+        vargs=$(cfg_str verbs "args_$(printf '%s' "$v" | tr ':-' '__')")
+        [ -n "$vargs" ] && inputs=@args
         vstatus=PASS
         for inp in $inputs; do
-            res=$(run_verb "$wd" "$v" golden "golden/$inp")
+            if [ "$inp" = @args ]; then
+                label=$vargs
+                # shellcheck disable=SC2086
+                res=$(run_verb "$wd" "$v" golden $vargs)
+            else
+                label="golden/$inp"
+                res=$(run_verb "$wd" "$v" golden "golden/$inp")
+            fi
             e=${res%% *}; sha=${res##* }
             local istatus=PASS ireason=""
             if [ "$e" -ne 0 ]; then
                 if is_expect_nonzero "$v"; then
                     istatus=WARN
                     ireason=$(expect_nonzero_reason "$v")
-                    add_warn "verbs: $v exits $e on golden/$inp by declaration ($ireason)"
+                    add_warn "verbs: $v exits $e on $label by declaration ($ireason)"
                     [ "$vstatus" = PASS ] && vstatus=WARN
                 else
                     istatus=FAIL
-                    ireason="exit $e on golden/$inp with no [verbs].expect_nonzero entry"
+                    ireason="exit $e on $label with no [verbs].expect_nonzero entry"
                     vstatus=FAIL
                 fi
             fi
-            jq -nc --arg v "$v" --arg i "golden/$inp" --argjson e "$e" --arg sha "$sha" \
+            jq -nc --arg v "$v" --arg i "$label" --argjson e "$e" --arg sha "$sha" \
                 --arg s "$istatus" --arg r "$ireason" \
                 '{verb: $v, mode: "golden", input: $i, exit: $e, stdout_sha256: $sha,
                   status: $s, reason: (if $r == "" then null else $r end)}' >> "$entries"

@@ -14,6 +14,7 @@ Includes everything merged since 5.0.0-beta.2, listed below.
 ### Security
 
 - pmcp 1.x to 2.27 (the `mcp` feature). pmcp 2.27.0 is a security release: https://github.com/paiml/rust-mcp-sdk/releases/tag/v2.27.0
+- wasmtime 48.0.10 to 48.0.11, which clears the 14 RustSec advisories `cargo audit` reported against it.
 
 ### Fixed — TRANSPILER-155 (#155): casts keep their parentheses; `use std::time::Instant` is emitted
 
