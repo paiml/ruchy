@@ -29,7 +29,7 @@ examples/24_math_science.ruchy PMAT-095 reserved-word collision: 4.2.1 parses it
 ../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_ops_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_simple_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
-../rosetta-ruchy/examples/data-science/002-statistical-analysis/implementations/ruchy/statistical_analysis_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/002-statistical-analysis/implementations/ruchy/statistical_analysis_v193.ruchy UNDEFCALL-1 #237: main() calls linear_regression, which the file does not define; 4.2.1 skipped the call silently and failed later (different error)
 ../rosetta-ruchy/examples/data-science/002-statistical-analysis/implementations/ruchy/statistical_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../rosetta-ruchy/examples/data-science/003-hypothesis-testing/implementations/ruchy/hypothesis_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../rosetta-ruchy/examples/data-science/004-dataframe-advanced/implementations/ruchy/dataframe_advanced_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
@@ -84,7 +84,7 @@ examples/24_math_science.ruchy PMAT-095 reserved-word collision: 4.2.1 parses it
 ../ruchyruchy/validation/debugging/test_record_replay.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../ruchyruchy/validation/educational/examples/intermediate/validation_techniques.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../ruchyruchy/validation/end_to_end/pipeline_integration.ruchy UNDEFCALL-1 #237: main() calls infer_type, which is not defined; 4.2.1 skipped the call silently
-../ruchyruchy/validation/fuzz/test_valid_004.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/fuzz/test_valid_004.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 (clone unsupported), beta.3 gets past clone and fails on push_str
 ../ruchyruchy/validation/optimizations/test_wpo_refactor.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../ruchyruchy/validation/quality/bigo_analysis_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../ruchyruchy/validation/quality/duplicate_code_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
@@ -99,13 +99,13 @@ examples/24_math_science.ruchy PMAT-095 reserved-word collision: 4.2.1 parses it
 ../ruchyruchy/validation/wasm/test_closure_red_runner.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 ../ruchyruchy/validation/wasm/test_multi_target_refactored_runner.ruchy RUNMAIN-1 #237: run now calls main(), which fails; it also fails on 4.2.1 when called explicitly (different first error)
 ../ruchyruchy/validation/wasm/test_wasm_red_runner.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
-../ruchyruchy/validation/wasm/test_wasm_type_mapping.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/wasm/test_wasm_type_mapping.ruchy UNDEFCALL-1 #237: main() calls create_type_mapping_system, which the file does not define; 4.2.1 skipped the call silently and failed later (different error)
 examples/09_async_await.ruchy UNDEFCALL-1 #237: main() calls sleep_ms, which is not defined; 4.2.1 skipped the call silently
 examples/11_file_io.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 examples/39_blockchain_smart_contracts.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
-examples/actors/basic_counter.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
-examples/actors/ping_pong.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
-examples/actors/supervision.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+examples/actors/basic_counter.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
+examples/actors/ping_pong.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
+examples/actors/supervision.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
 examples/cargo_integration/src/main.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
 examples/cli/09_file_io.ruchy UNDEFCALL-1 #237: calls an undefined function; 4.2.1 skipped the call silently
-examples/lang_comp/14-structs/03_tuple_structs.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+examples/lang_comp/14-structs/03_tuple_structs.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 at field access p.0 (unsupported), only the error text differs
