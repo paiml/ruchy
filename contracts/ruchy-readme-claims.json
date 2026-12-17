@@ -1,30 +1,5 @@
 {
-  "commands": [
-    "run",
-    "repl",
-    "check",
-    "transpile",
-    "compile",
-    "lint",
-    "test",
-    "wasm"
-  ],
-  "examples": [
-    "examples/readme/hello.ruchy",
-    "examples/readme/match.ruchy",
-    "examples/readme/loops.ruchy",
-    "examples/readme/collections.ruchy"
-  ],
-  "links": [
-    "LICENSE",
-    "contracts/ruchy-readme-v1.yaml",
-    "contracts/ruchy-readme-measured.json",
-    "docs/SPECIFICATION.md",
-    "docs/roadmaps/roadmap.yaml",
-    "CONTRIBUTING.md",
-    "LICENSE",
-    ".github/ruchy-hero.svg"
-  ],
+  "version": "5.0.0-beta.3",
   "msrv": "1.91",
   "sections": [
     "Install",
@@ -35,6 +10,22 @@
     "MSRV",
     "License"
   ],
+  "examples": [
+    "examples/readme/hello.ruchy",
+    "examples/readme/match.ruchy",
+    "examples/readme/loops.ruchy",
+    "examples/readme/collections.ruchy"
+  ],
+  "commands": [
+    "run",
+    "repl",
+    "check",
+    "transpile",
+    "compile",
+    "lint",
+    "test",
+    "wasm"
+  ],
   "shell_commands": [
     "ruchy examples/readme/hello.ruchy",
     "ruchy -e \"println(1 + 2)\"",
@@ -42,5 +33,14 @@
     "ruchy transpile examples/readme/collections.ruchy",
     "ruchy compile examples/readme/collections.ruchy -o collections"
   ],
-  "version": "5.0.0-beta.2"
+  "links": [
+    "LICENSE",
+    "contracts/ruchy-readme-v1.yaml",
+    "contracts/ruchy-readme-measured.json",
+    "docs/SPECIFICATION.md",
+    "docs/roadmaps/roadmap.yaml",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    ".github/ruchy-hero.svg"
+  ]
 }
