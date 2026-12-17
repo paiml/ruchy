@@ -5,3 +5,107 @@
 # that collides with the seven newly reserved words.
 examples/24_math_science.ruchy PMAT-095 reserved-word collision: 4.2.1 parses it, HEAD rejects it at line 254 (Expected RightBrace); Z4 migrates the file
 ../ruchyruchy/validation/tests/test_property_framework.ruchy PMAT-095 reserved-word collision in the ruchyruchy corpus: 4.2.1 parses it, HEAD rejects it at line 317 (Expected RightBrace, found Let)
+../rosetta-ruchy/examples/advanced-ai/001-deep-learning/implementations/ruchy/test_deep_learning_enhanced.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/001-fibonacci/implementations/ruchy/fibonacci.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/002-quicksort/implementations/ruchy/examples/algorithms/021-counting-sort/implementations/ruchy/counting_sort_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/004-binary-search/simple_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/004-binary-search/test_binary_search_100_coverage_v1_27_10.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/004-binary-search/working_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/005-hash-table/implementations/ruchy/hash_table_v184.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/007-dijkstra/implementations/ruchy/dijkstra_v362.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/008-longest-common-subsequence/implementations/ruchy/lcs_v187.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/009-knapsack-problem/implementations/ruchy/knapsack_v188.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/010-edit-distance/implementations/ruchy/edit_distance_v190.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/011-matrix-chain-multiplication/implementations/ruchy/matrix_chain_v190.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/013-rod-cutting/implementations/ruchy/rod_cutting_v191.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/017-binary-search-tree/implementations/ruchy/bst_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/018-heap-sort/implementations/ruchy/heap_sort_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/019-radix-sort/implementations/ruchy/radix_sort_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/020-bucket-sort/implementations/ruchy/bucket_sort_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/021-counting-sort/implementations/ruchy/counting_sort_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/algorithms/test_sorting_100_coverage_v1_27_10.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/blockchain/test_blockchain_enhanced.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_ops_v189_simple.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_ops_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/001-dataframe-ops/implementations/ruchy/dataframe_simple_v193.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/002-statistical-analysis/implementations/ruchy/statistical_analysis_v193.ruchy UNDEFCALL-1 #237: main() calls linear_regression, which the file does not define; 4.2.1 skipped the call silently and failed later (different error)
+../rosetta-ruchy/examples/data-science/002-statistical-analysis/implementations/ruchy/statistical_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/003-hypothesis-testing/implementations/ruchy/hypothesis_simple_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/004-dataframe-advanced/implementations/ruchy/dataframe_advanced_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/005-io-memory/implementations/ruchy/io_memory_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/006-concurrent-processing/implementations/ruchy/concurrent_processing.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/006-concurrent-processing/implementations/ruchy/concurrent_processing_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/006-concurrent-processing/implementations/ruchy/test_concurrent.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/007-stream-processing/implementations/ruchy/stream_processing_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/007-stream-processing/implementations/ruchy/stream_processing_v362.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/007-stream-processing/implementations/ruchy/test_stream.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/008-distributed-computing/implementations/ruchy/distributed_computing_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/008-distributed-computing/implementations/ruchy/test_distributed.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/009-graph-analytics/implementations/ruchy/graph_analytics.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/009-graph-analytics/implementations/ruchy/graph_analytics_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/009-graph-analytics/implementations/ruchy/graph_analytics_v362.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/009-graph-analytics/implementations/ruchy/test_graph_analytics.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/010-time-series-forecasting/implementations/ruchy/test_time_series_forecasting.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/010-time-series-forecasting/implementations/ruchy/time_series_forecasting_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/011-machine-learning-pipeline/implementations/ruchy/machine_learning_pipeline.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/011-machine-learning-pipeline/implementations/ruchy/machine_learning_pipeline_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/011-machine-learning-pipeline/implementations/ruchy/test_machine_learning_pipeline.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/data-science/012-computer-vision-pipeline/implementations/ruchy/computer_vision_pipeline_v189.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/examples/quantum/test_quantum_enhanced.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/framework/ruchy-test/src/assertions.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/framework/ruchy-test/src/enhanced_simple.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/harness/benchmark/benchmark_simple.ruchy RUNMAIN-1 #237: run now calls main(), a benchmark over 15s; 4.2.1 with main() called explicitly takes as long
+../rosetta-ruchy/harness/benchmark/benchmark_v18.ruchy RUNMAIN-1 #237: run now calls main(), a benchmark over 15s; 4.2.1 with main() called explicitly takes as long
+../rosetta-ruchy/harness/statistics/statistics_simple.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/scripts/reproduce.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/templates/test_template_v1_27_10.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../rosetta-ruchy/test_generics.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-book/test/ch21-benchmarks/bench-009-json-parsing.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-book/test/extracted-examples/broken/bench-004-binary-tree.ruchy RUNMAIN-1 #237: run now calls main(), a benchmark over 15s; 4.2.1 with main() called explicitly takes as long
+../ruchy-book/test/extracted-examples/broken/ch01-02-hello-world_example_7.ruchy UNDEFCALL-1 #237: calls an undefined function; 4.2.1 skipped the call silently
+../ruchy-book/test/extracted-examples/broken/ch18-dataframes/01-dataframe-creation.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-book/test/extracted-examples/broken/ch18-dataframes/02-dataframe-operations.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-book/test/extracted-examples/broken/ch18-dataframes/03-dataframe-analytics.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-book/test/issue-116-file-methods.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cli-tools-book/examples/ruchy-cat/cat.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cli-tools-book/examples/ruchy-grep/grep.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cli-tools-book/examples/ruchy-head/head.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cli-tools-book/examples/ruchy-wc/wc.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cookbook/recipes/ch01/recipe-002/src/main.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cookbook/recipes/ch01/recipe-005/src/main.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-cookbook/recipes/ch02/recipe-002/src/main.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchy-repl-demos/benchmarks/ch1_performance.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/bootstrap/debugger/test_breakpoint_manager_red.ruchy UNDEFCALL-1 #237: main() calls breakpoint_manager_new, which is not defined; 4.2.1 skipped the call silently
+../ruchyruchy/bootstrap/stage0/char_stream_v2.ruchy UNDEFCALL-1 #237: main() calls position_new, which is not defined; 4.2.1 skipped the call silently
+../ruchyruchy/bootstrap/stage0/token_v2.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/interactive/playground/ruchy-integration.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/scripts/tdd-harness.ruchy UNDEFCALL-1 #237: main() calls exit, which is not defined; 4.2.1 skipped the call silently
+../ruchyruchy/validation/debugging/test_record_replay.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/educational/examples/intermediate/validation_techniques.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/end_to_end/pipeline_integration.ruchy UNDEFCALL-1 #237: main() calls infer_type, which is not defined; 4.2.1 skipped the call silently
+../ruchyruchy/validation/fuzz/test_valid_004.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 (clone unsupported), beta.3 gets past clone and fails on push_str
+../ruchyruchy/validation/optimizations/test_wpo_refactor.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/bigo_analysis_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/duplicate_code_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/entropy_analysis_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/mutation_engine_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/provability_analysis_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/quality/symbol_table_analysis_test.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/tests/test_bootstrap_001.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/tests/test_fuzz_harness.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/wasm/optimization/test_constant_folding_red.ruchy RUNMAIN-1 #237: run now calls main(), which fails; it also fails on 4.2.1 when called explicitly (different first error)
+../ruchyruchy/validation/wasm/optimization/test_dead_code_elimination_red.ruchy RUNMAIN-1 #237: run now calls main(), which fails; it also fails on 4.2.1 when called explicitly (different first error)
+../ruchyruchy/validation/wasm/test_closure_red_runner.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/wasm/test_multi_target_refactored_runner.ruchy RUNMAIN-1 #237: run now calls main(), which fails; it also fails on 4.2.1 when called explicitly (different first error)
+../ruchyruchy/validation/wasm/test_wasm_red_runner.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+../ruchyruchy/validation/wasm/test_wasm_type_mapping.ruchy UNDEFCALL-1 #237: main() calls create_type_mapping_system, which the file does not define; 4.2.1 skipped the call silently and failed later (different error)
+examples/09_async_await.ruchy UNDEFCALL-1 #237: main() calls sleep_ms, which is not defined; 4.2.1 skipped the call silently
+examples/11_file_io.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+examples/39_blockchain_smart_contracts.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+examples/actors/basic_counter.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
+examples/actors/ping_pong.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
+examples/actors/supervision.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 when called explicitly, but beta.3 resolves the unqualified message name and fails later (different error)
+examples/cargo_integration/src/main.ruchy RUNMAIN-1 #237: run now calls main(); same stdout and pass/fail as 4.2.1 with main() called explicitly
+examples/cli/09_file_io.ruchy UNDEFCALL-1 #237: calls an undefined function; 4.2.1 skipped the call silently
+examples/lang_comp/14-structs/03_tuple_structs.ruchy RUNMAIN-1 #237: run now calls main(); it also fails on 4.2.1 at field access p.0 (unsupported), only the error text differs
