@@ -878,8 +878,18 @@ pub(crate) fn eval_type_definition(
             derives: _,
             is_pub,
         } => interp.eval_struct_definition(name, type_params, fields, methods, *is_pub),
-        ExprKind::TupleStruct { .. } => {
-            // Tuple structs are transpilation feature, return Nil at runtime
+        ExprKind::TupleStruct { name, .. } => {
+            // The interpreter has no tuple-struct value yet. Bind the name so a
+            // declared constructor stays callable now that UNDEFCALL-1 rejects
+            // calls to unbound names; the call builds a tagged value.
+            interp.set_variable(
+                name,
+                Value::EnumVariant {
+                    enum_name: name.clone(),
+                    variant_name: name.clone(),
+                    data: None,
+                },
+            );
             Ok(Value::Nil)
         }
         ExprKind::Class {
@@ -1061,5 +1071,31 @@ mod tests {
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
         assert!(err_msg.contains("does_not_exist"));
+    }
+}
+
+#[cfg(test)]
+mod tuple_struct_constructor_tests {
+    use crate::frontend::parser::Parser;
+    use crate::runtime::interpreter::Interpreter;
+
+    fn run(source: &str) -> Result<String, String> {
+        let ast = Parser::new(source).parse().expect("test source parses");
+        Interpreter::new()
+            .eval_expr(&ast)
+            .map(|v| v.to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn declared_tuple_struct_is_callable() {
+        let out = run("struct Point(i32, i32)\nlet p = Point(1, 2)\n42");
+        assert_eq!(out, Ok("42".to_string()));
+    }
+
+    #[test]
+    fn undeclared_constructor_is_still_an_error() {
+        let out = run("struct Point(i32, i32)\nlet p = Other(1, 2)\n42");
+        assert!(out.is_err_and(|e| e.contains("Undefined function: Other")));
     }
 }

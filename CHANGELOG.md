@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed since 5.0.0-beta.2
 
 - `ruchy run` calls `main()` in files with more than one top-level item. Such files used to exit 0 without running; they now execute, print, and fail if `main()` fails (#237).
-- Calling an undefined lower-case function is a runtime error instead of a silent no-op (#237).
+- Calling an undefined function is a runtime error instead of a silent no-op (#237). This includes a name used before its definition at top level, and an enum variant called without its enum name (write `Shape::Circle(2)`).
 - Fixed before release: a `let` followed by a comment at the end of a block, and `|>` chains with trailing comments, failed to parse on main (regression from #296, never published).
 
 Includes everything merged since 5.0.0-beta.2, listed below.
