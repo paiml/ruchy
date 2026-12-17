@@ -227,7 +227,7 @@ mod tests {
         runtime.add_cell("code", "42");
         runtime.execute_cell("0");
         // Output is stored by cell ID
-        assert!(runtime.cell_outputs.get("0").is_some());
+        assert!(runtime.cell_outputs.contains_key("0"));
     }
 
     #[test]
