@@ -410,16 +410,34 @@ fn try_handle_postfix_call(state: &mut ParserState, left: Expr) -> Result<Option
     Ok(Some(functions::parse_call(state, left)?))
 }
 
-/// Look past comments for a postfix operator (PARSER-053). When none follows,
-/// the comments are restored so they stay available as the next item's
-/// leading doc comments (issue #110).
+/// Look past comments for a postfix operator (PARSER-053). When none follows
+/// and the comments include a `///` doc comment, restore them so it stays
+/// available to the next item (issue #110). Ordinary comments stay consumed:
+/// restoring them broke `let` before `}` and `|>` chains with trailing comments.
 fn try_handle_single_postfix(state: &mut ParserState, left: Expr) -> Result<Option<Expr>> {
     let saved = state.tokens.position();
+    let doc_follows = comments_ahead_include_doc(state);
     let result = dispatch_postfix_after_comments(state, left)?;
-    if result.is_none() {
+    if result.is_none() && doc_follows {
         state.tokens.set_position(saved);
     }
     Ok(result)
+}
+
+/// Whether the run of comment tokens at the cursor contains a `///` doc comment.
+fn comments_ahead_include_doc(state: &mut ParserState) -> bool {
+    let saved = state.tokens.position();
+    let mut found = false;
+    while let Some((token, _)) = state.tokens.peek() {
+        match token {
+            Token::DocComment(_) => found = true,
+            Token::LineComment(_) | Token::BlockComment(_) | Token::HashComment(_) => {}
+            _ => break,
+        }
+        state.tokens.advance();
+    }
+    state.tokens.set_position(saved);
+    found
 }
 
 fn dispatch_postfix_after_comments(state: &mut ParserState, left: Expr) -> Result<Option<Expr>> {
@@ -1335,3 +1353,31 @@ mod tests;
 #[cfg(test)]
 #[path = "parser_mutation_tests.rs"]
 mod mutation_tests;
+
+#[cfg(test)]
+mod comment_lookahead_regression_tests {
+    use super::Parser;
+
+    fn assert_parses(source: &str) {
+        if let Err(e) = Parser::new(source).parse() {
+            panic!("{source}\nfailed to parse: {e}");
+        }
+    }
+
+    #[test]
+    fn let_followed_by_line_comments_closes_block() {
+        assert_parses("fun f(n) { n }\nfun main() {\n    let r = f(2)\n    // a\n    // b\n}\n");
+    }
+
+    #[test]
+    fn let_followed_by_one_line_comment_closes_block() {
+        assert_parses("fun main() {\n    let x = 1\n    // c\n}\n");
+    }
+
+    #[test]
+    fn pipeline_continues_after_trailing_comments() {
+        assert_parses(
+            "let data = [1, 2, 3]\nlet out = data\n    |> filter(x => x > 1)  // keep\n    |> map(x => x * x)  // square\n",
+        );
+    }
+}
