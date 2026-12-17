@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0-beta.3] - 2026-12-17
+
+Includes everything merged since 5.0.0-beta.2, listed below.
+
+### Security
+
+- pmcp 1.x to 2.27 (the `mcp` feature). pmcp 2.27.0 is a security release: https://github.com/paiml/rust-mcp-sdk/releases/tag/v2.27.0
+
 ### Fixed — TRANSPILER-155 (#155): casts keep their parentheses; `use std::time::Instant` is emitted
 
 - A cast of a compound operand keeps its parentheses: `(idx % 100) as f64`

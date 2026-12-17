@@ -167,7 +167,7 @@ assertions_on_constants = "allow"  # Tests assert expected constants
 overly_complex_bool_expr = "allow"  # Tests can have complex conditions
 
 [workspace.package]
-version = "5.0.0-beta.2"
+version = "5.0.0-beta.3"
 edition = "2021"
 authors = ["Noah Gift"]
 license = "MIT OR Apache-2.0"
@@ -371,7 +371,7 @@ cranelift-jit = { workspace = true, optional = true }
 cranelift-module = { workspace = true, optional = true }
 cranelift-native = { workspace = true, optional = true }
 # MCP Integration (optional for WASM compatibility)
-pmcp = { version = "1.3.0", features = ["full"], optional = true }
+pmcp = { version = "2.27", features = ["full"], optional = true }
 tokio = { version = "1.47", features = ["rt", "rt-multi-thread", "io-std", "io-util", "net", "sync", "time", "macros"], optional = true }
 tokio-util = { version = "0.7", features = ["rt"], optional = true }
 async-trait = { version = "0.1", optional = true }

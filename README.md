@@ -23,7 +23,7 @@ every example below is a file under `examples/readme/` that CI runs against the
 The current version is a pre-release, so name it explicitly:
 
 ```bash
-cargo install ruchy --version 5.0.0-beta.2
+cargo install ruchy --version 5.0.0-beta.3
 ```
 
 Plain `cargo install ruchy` installs the latest stable release instead, which
