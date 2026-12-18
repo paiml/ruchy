@@ -444,7 +444,8 @@ impl Compiler<'_> {
             })?,
             Op::Break(n) => {
                 let jump = self.emit(Ins::Jump(0));
-                let outer = self.exits.len().checked_sub(1 + *n as usize);
+                let depth = (*n as usize).checked_add(1);
+                let outer = depth.and_then(|d| self.exits.len().checked_sub(d));
                 let Some(exits) = outer.and_then(|i| self.exits.get_mut(i)) else {
                     return Err(format!("`break {n}` has nothing to leave"));
                 };

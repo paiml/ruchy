@@ -196,7 +196,8 @@ impl Verify<'_> {
                 Ok(Some(written))
             }
             Op::Break(n) => {
-                let Some(at) = self.exits.len().checked_sub(1 + *n as usize) else {
+                let depth = (*n as usize).checked_add(1);
+                let Some(at) = depth.and_then(|d| self.exits.len().checked_sub(d)) else {
                     return self.err(format!("`break {n}` has nothing to leave"));
                 };
                 let so_far = self.exits[at].take();

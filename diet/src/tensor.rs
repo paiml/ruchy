@@ -8,7 +8,8 @@
 //! same bits on every host.
 //!
 //! So that a 32-bit host and a 64-bit host agree, a dimension of 2^32
-//! or more is refused with `DataLength` on every host, and a result
+//! or more is refused on every host (with `DataLength`, or with `Shape`
+//! when it is in the new shape of `reshape`), and a result
 //! with more numbers than the host can count is a memory fault, as is
 //! one the host cannot reserve.
 
