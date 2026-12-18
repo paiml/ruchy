@@ -54,7 +54,7 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     // Every other program is built as edition 2021, so that the file is
     // known to build both ways.
-    let edition: &[&str] = if n % 2 == 0 {
+    let edition: &[&str] = if n.is_multiple_of(2) {
         &[]
     } else {
         &["--edition", "2021"]
