@@ -73,7 +73,7 @@ Measure: `ruchy run` uses the JIT. The time includes execution. Inputs are sized
 **R4. Emitted Rust beats hand-written safe Rust.** Two tracks:
 - Track 1: reference is plain safe Rust using only `std`. The ruchy side may use the prelude, so a win on this track includes the gain from aprender kernels and is reported as such.
 - Track 2: reference is safe Rust that may call the same aprender primitives.
-Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets are set by the Phase 0 spike (section 8) and recorded here before Phase 1; the working figures are 1.2x on track 1 and 1.05x on track 2. Both are guesses until the spike.
+Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets were set once from the Phase 0 spike, as decision 17 provides and under the owner's ruling of 2026-12-18 that the implementer sets them from its results: 1.05x on track 1 and 1.02x on track 2. The spike, its figures and the reasons are in `ruchy-5.0-diet-phase0.md`. Each numeric kernel is measured at two sizes, one that fits in the L2 cache and one that does not, and the reference is the fastest safe version the reviewers can write.
 
 **R5. Fast JIT.** One pass from typed IR to machine code.
 Measure, on x86-64 and arm64:
@@ -241,7 +241,7 @@ New: typed IR, inference, template JIT, Lean exporter, pv emitter, YAML and Engl
 
 1. **aprender has no dependency-free release yet.** The `aprender-core` crate ruchy uses today pulls about 300 third-party crates. Five leaf crates (tensor, rand, solve, sparse, fft) depend only on `thiserror`; removing it makes them the base of the prelude. Models beyond what those crates hold must be written on top of them. This is work in the aprender repository, on its release schedule.
 2. **std has no TLS.** The default build serves and calls plain HTTP on loopback only. Remote use needs the optional `tls` feature or a proxy.
-3. **R4 remains the hardest claim.** rustc already removes many bounds checks, and fallen-back obligations give no gain. Track 2 may show no measurable win. The spike decides.
+3. **R4 remains the hardest claim.** rustc already removes many bounds checks, and fallen-back obligations give no gain. The spike showed ties on kernels larger than the cache and median gains of 19% or less elsewhere against the best safe reference it had, so the targets are small (section 4).
 4. **Inference.** General loop-invariant inference is undecidable. Expect many fall-backs at first; the report shows them.
 5. **The trusted base.** A bug in an emitter template or in the Lean model of the IR can produce wrong `unsafe` with every proof green. R9's correspondence table and mutation test reduce this; they do not remove it.
 6. **Own JIT on two architectures** is the largest new code and the likeliest source of wrong answers. R15 is the guard.
