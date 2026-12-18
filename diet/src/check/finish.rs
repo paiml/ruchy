@@ -28,7 +28,7 @@ pub(crate) enum Need {
 fn open(t: &Ty) -> bool {
     match t {
         Ty::Var(_) => true,
-        Ty::Int | Ty::Nat | Ty::F64 | Ty::Bool | Ty::Str | Ty::Param(_) => false,
+        Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Param(_) => false,
         Ty::Vec(elem, size) => matches!(size, Size::Var(_)) || open(elem),
         Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(open),
         Ty::Fn(params, ret) => params.iter().any(open) || open(ret),
@@ -91,7 +91,7 @@ fn stmt_children(s: &mut TStmt) -> Vec<&mut TExpr> {
 
 impl Fx<'_> {
     pub(crate) fn finish(mut self, exprs: &mut [&mut TExpr]) -> R<()> {
-        self.st.default_ints();
+        self.st.default_literals();
         for (need, ty, pos, what) in std::mem::take(&mut self.needs) {
             let ty = self.st.zonk(&ty, false);
             if open(&ty) {
@@ -138,8 +138,8 @@ impl Fx<'_> {
 
     fn meets(&self, need: Need, ty: &Ty) -> bool {
         let scalar = |t: &Ty| match need {
-            Need::Num | Need::Ord => matches!(t, Ty::Int | Ty::Nat | Ty::F64),
-            Need::Neg => matches!(t, Ty::Int | Ty::F64),
+            Need::Num | Need::Ord => matches!(t, Ty::Int | Ty::Nat | Ty::F64 | Ty::F32),
+            Need::Neg => matches!(t, Ty::Int | Ty::F64 | Ty::F32),
             Need::Count => matches!(t, Ty::Int | Ty::Nat),
             Need::Eq => false,
         };
@@ -154,7 +154,7 @@ impl Fx<'_> {
     /// public answer. `seen` holds the declared types already entered.
     fn eq_ok(&self, ty: &Ty, seen: &mut Vec<String>) -> bool {
         match ty {
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::Bool | Ty::Str | Ty::Param(_) => true,
+            Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Param(_) => true,
             Ty::Fn(..) | Ty::Secret(_) | Ty::Var(_) => false,
             Ty::Vec(elem, _) => self.eq_ok(elem, seen),
             Ty::Tuple(items) => items.iter().all(|t| self.eq_ok(t, seen)),
@@ -192,6 +192,12 @@ impl Fx<'_> {
         self.fin_ty(&mut e.ty, pos)?;
         match &mut e.kind {
             TKind::Int(n) => too_big(*n, &e.ty, pos)?,
+            TKind::Float(x) if e.ty == Ty::F32 && x.is_finite() && (*x as f32).is_infinite() => {
+                return Err(Error::at(
+                    pos,
+                    format!("the float {x:?} does not fit in f32"),
+                ));
+            }
             // `-9223372036854775808` is an Int though its digits alone are not.
             TKind::Un(UnOp::Neg, inner) if inner.kind == TKind::Int(1 << 63) => {
                 return self.fin_ty(&mut inner.ty, pos);

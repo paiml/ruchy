@@ -14,6 +14,7 @@ pub(crate) enum Value {
     Int(i64),
     Nat(u64),
     F64(f64),
+    F32(f32),
     Bool(bool),
     Str(Rc<str>),
     /// A tuple, a record (fields in the order declared) or a vector.
@@ -86,6 +87,7 @@ pub(crate) fn equal(a: &Value, b: &Value) -> Option<bool> {
             (Value::Int(x), Value::Int(y)) => x == y,
             (Value::Nat(x), Value::Nat(y)) => x == y,
             (Value::F64(x), Value::F64(y)) => x == y,
+            (Value::F32(x), Value::F32(y)) => x == y,
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y,
             (Value::Agg(x), Value::Agg(y)) => {
@@ -168,6 +170,7 @@ fn one<'a>(
         (Ty::Int, Value::Int(n)) => wrapped(n.to_string(), arg && *n < 0),
         (Ty::Nat, Value::Nat(n)) => n.to_string(),
         (Ty::F64, Value::F64(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
+        (Ty::F32, Value::F32(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
         (Ty::Bool, Value::Bool(b)) => b.to_string(),
         (Ty::Str, Value::Str(s)) => quoted(s),
         (Ty::Vec(elem, _), Value::Agg(items)) => {

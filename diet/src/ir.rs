@@ -58,6 +58,8 @@ pub enum Const {
     Int(i64),
     Nat(u64),
     F64(f64),
+    /// Written in the dump with `f32` after it.
+    F32(f32),
     Bool(bool),
     Str(String),
 }
@@ -194,6 +196,7 @@ impl Dump<'_> {
                     Const::Int(n) => n.to_string(),
                     Const::Nat(n) => n.to_string(),
                     Const::F64(x) => format!("{x:?}"),
+                    Const::F32(x) => format!("{x:?}f32"),
                     Const::Bool(b) => b.to_string(),
                     Const::Str(s) => format!("{s:?}"),
                 };

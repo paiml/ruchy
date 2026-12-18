@@ -884,3 +884,30 @@ fn the_tallest_trees_the_parser_gives_are_checked() {
     let ifs = deepest(|n| nest("(if x == 0 then ", " else x)", n));
     ok(&ifs.replace("x)", &format!("{chain})")));
 }
+
+#[test]
+fn a_float_literal_is_an_f64_unless_an_f32_is_asked_for() {
+    let c = ok(
+        "def f (x : f32) : f32 :=\n  let a := 1.5\n  let b := x + 2.5\n  let c := [0.5, x]\n  b",
+    );
+    let tys: Vec<String> = stmts(func(&c, "f")).iter().take(3).map(let_ty).collect();
+    assert_eq!(tys, ["f64", "f32", "Vec f32 2"]);
+    assert_eq!(
+        err("def f (x : f32) (y : f64) : f64 := x + y"),
+        "`+` needs two operands of one type, found f32 and f64"
+    );
+    assert_eq!(err("def f : f32 := 1"), "expected f32, found Int");
+    assert_eq!(err("def f : Int := 1.0"), "expected Int, found f64");
+    assert_eq!(
+        err("def f : f32 := 1e39"),
+        "the float 1e39 does not fit in f32"
+    );
+    assert_eq!(
+        err("def f (x : f32) : f32 := x * 1e39"),
+        "the float 1e39 does not fit in f32"
+    );
+    ok("def f : f64 := 1e39");
+    ok("def f (x : f32) : secret f32 := 2.5");
+    ok("def f (x : f32) : Bool := x == 2.5 && x < 3.5");
+    ok("def f (x : f32) : f32 := -x");
+}

@@ -174,6 +174,8 @@ Values are immutable. `let mut` gives a local that can be rebound, never shared.
 ### 6.2 Typed IR
 A-normal form over typed registers. Types: fixed-width integers, `Nat` (unsigned 64-bit; overflow is an obligation), `f32`, `f64`, `Bool`, `Str`, `Vec T n`, tuples, sum types, functions, `secret T`. Each function carries its effects (`pure`, `io`, `mcp`) and its obligations. The canonical dump is text, one operation per line, registers renumbered in order of definition, no source positions. The full operation list is a Phase 0 deliverable.
 
+A float literal is an `f64`, or an `f32` where the program asks for one; an integer literal is an `Int` or a `Nat` in the same way. The value of an `f32` literal is the `f64` nearest to the digits written, rounded to the nearest `f32` with ties to even, and a literal that would round to an infinity is a compile error. Nothing converts between number types silently: `int_to_f64`, `f64_to_f32` (rounds to nearest, ties to even) and `f32_to_f64` (exact) do. In the dump an `f32` constant ends in `f32`.
+
 ### 6.3 Errors
 No exceptions and no panics. Fallible operations return `Result T E` or `Option T`. `?` propagates. `match` must be exhaustive. A function with effect `io` or `mcp` must return a `Result`.
 
