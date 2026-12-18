@@ -1,5 +1,5 @@
 # The ruchy 5.0 core. It is built on its own, outside the workspace, and has
-# no dependencies. See docs/specifications/ruchy-5.0-diet.md.
+# no dependencies outside paiml. See docs/specifications/ruchy-5.0-diet.md.
 [package]
 name = "ruchy"
 version = "5.0.0"
@@ -19,5 +19,8 @@ name = "ruchy"
 path = "src/main.rs"
 
 [dependencies]
+# paiml crates only (allowlist.txt). By commit until the aprender release
+# that has no third-party dependencies is on crates.io.
+aprender-solve = { git = "https://github.com/paiml/aprender", rev = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0" }
 
 [workspace]

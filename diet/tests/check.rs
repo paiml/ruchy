@@ -130,7 +130,15 @@ def two : Shape := Rect origin origin
     ));
     assert_eq!(
         c.types.keys().collect::<Vec<_>>(),
-        ["Option", "Pair", "Point", "Result", "Shape", "Tree"]
+        [
+            "Option",
+            "Pair",
+            "Point",
+            "Result",
+            "Shape",
+            "SolveError",
+            "Tree"
+        ]
     );
     // Fields keep the order written and carry their declared index.
     let TKind::Record(fields) = &func(&c, "origin").body.kind else {

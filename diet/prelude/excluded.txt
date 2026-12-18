@@ -1,0 +1,60 @@
+# Public functions of the aprender core that are not in the prelude, and
+# why. One per line: `path | reason`. A path that ends in `*` covers every
+# function that starts with it. The paths are those of surface.txt.
+fft::complex::Complex::* | a helper of the complex type; the prelude passes complex vectors as pairs of real vectors
+fft::lib::Fft::* | a trait that `FftPlan` implements by calling its own functions and `fft_2d`, each of which is in a list under its own path
+fft::stockham::FftPlan::is_empty | an accessor of a plan; the prelude does not hold plans
+fft::stockham::FftPlan::len | an accessor of a plan; the prelude does not hold plans
+rand::lib::Rng::* | a trait that both generators implement by calling their own `fill_uniform` and `fill_normal`, which keep state between calls
+rand::philox::Philox4x32::fill_normal | keeps state between calls, and its result depends on the host math library
+rand::philox::Philox4x32::fill_uniform | keeps state between calls; `generate_at` is the form without state
+rand::philox::Philox4x32::new | keeps state between calls; `generate_at` is the form without state
+rand::philox::Philox4x32::next_4u32 | keeps state between calls; `generate_at` is the form without state
+rand::philox::Philox4x32::next_f32 | keeps state between calls; `generate_at` is the form without state
+rand::philox::Philox4x32::next_u32 | keeps state between calls; `generate_at` is the form without state
+rand::philox::Philox4x32::with_key_counter | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::fill_normal | keeps state between calls, and its result depends on the host math library
+rand::threefry::Threefry4x64::fill_uniform | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::new | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::next_4u64 | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::next_f32 | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::next_u64 | keeps state between calls; `generate_at` is the form without state
+rand::threefry::Threefry4x64::with_key_counter | keeps state between calls; `generate_at` is the form without state
+solve::blas3::f32_to_f16 | the language has no 16-bit float
+solve::blas3::gemm_ex | takes 16-bit floats, which the language does not have
+solve::blas3::gemm_ex_epilogue | takes 16-bit floats, which the language does not have
+solve::blas3::gemm_strided_batched | its own bounds check can overflow and panic
+solve::lib::Solver::* | a trait that each factorization implements by calling its own `solve`, which is in a list under its own path
+solve::svd::svd | gives a result that has not converged without saying so, and is wrong for a matrix wider than tall
+sparse::bsr::BsrMatrix::* | `new` checks two lengths only, so later calls can panic; `from_dense` panics on a block size of 0
+sparse::coo::CooMatrix::* | its fields are public, so a value can skip the checks of `new`
+sparse::csr64::CsrMatrix64::* | 64-bit offsets; the prelude holds matrices that fit the 32-bit form
+sparse::csr::CsrMatrix::avg_nnz_per_row | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::col_indices | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::cols | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::from_coo | does not check its input, and keeps duplicate entries its documentation says it sums
+sparse::csr::CsrMatrix::nnz | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::offsets | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::row_length_variance | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::rows | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::csr::CsrMatrix::values | an accessor of a matrix; the prelude passes the three vectors of a matrix
+sparse::masked::CsrPattern::* | a helper of the masked matrix; see `MaskedCsrMatrix`
+sparse::masked::MaskedCsrMatrix::cols | an accessor of a masked matrix
+sparse::masked::MaskedCsrMatrix::has_missing | an accessor of a masked matrix
+sparse::masked::MaskedCsrMatrix::missing | an accessor of a masked matrix
+sparse::masked::MaskedCsrMatrix::rows | an accessor of a masked matrix
+sparse::masked::MaskedCsrMatrix::values | an accessor of a masked matrix
+sparse::ops::SparseBackend::* | kernels that check nothing; the AVX2 one runs unsafe code from a safe call
+sparse::ops::SparseOps::spmv | its result depends on the processor: one path adds in f32 with FMA, the other in f64
+sparse::sell::SellMatrix::* | `from_csr` does not check that its offsets fit 32 bits
+tensor::einsum::einsum_nary | gives the output axes in the wrong order for three or more inputs
+tensor::tensor::Tensor::data | an accessor of a tensor; the prelude passes a flat vector and a shape
+tensor::tensor::Tensor::data_mut | changes a value in place; values of the language do not change
+tensor::tensor::Tensor::get | panics on an index out of range; the language indexes vectors itself
+tensor::tensor::Tensor::is_empty | an accessor of a tensor; the prelude passes a flat vector and a shape
+tensor::tensor::Tensor::len | an accessor of a tensor; the prelude passes a flat vector and a shape
+tensor::tensor::Tensor::ndim | an accessor of a tensor; the prelude passes a flat vector and a shape
+tensor::tensor::Tensor::set | changes a value in place; values of the language do not change
+tensor::tensor::Tensor::shape | an accessor of a tensor; the prelude passes a flat vector and a shape
+tensor::tensor::Tensor::transpose | does not check its permutation: it panics or gives a wrong result
+tensor::tensor::Tensor::zeros | the language has `zeros`

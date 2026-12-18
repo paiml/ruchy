@@ -1,8 +1,9 @@
 //! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
 //! the terse skin, the type checker, and the typed IR with the lowering to
-//! it, and the interpreter that runs it. This crate has no dependencies.
+//! it, and the interpreter that runs it. Its only dependencies are aprender crates.
 #![forbid(unsafe_code)]
 
+mod aprender;
 pub mod ast;
 pub mod check;
 pub mod cli;
@@ -11,7 +12,7 @@ pub mod ir;
 pub mod lex;
 pub mod lower;
 pub mod parse;
-mod prelude;
+pub mod prelude;
 mod stack;
 mod total;
 pub mod typed;
