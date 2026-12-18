@@ -48,6 +48,8 @@ pub(crate) enum Prim {
     Ifft3,
     FftBatched,
     Dft,
+    Philox,
+    Threefry,
 }
 
 impl Prim {
@@ -85,6 +87,8 @@ impl Prim {
             "ifft3" => Prim::Ifft3,
             "fft_batched" => Prim::FftBatched,
             "dft" => Prim::Dft,
+            "philox" => Prim::Philox,
+            "threefry" => Prim::Threefry,
             _ => return None,
         })
     }
@@ -104,7 +108,9 @@ impl Prim {
             | Prim::LuU
             | Prim::LuP
             | Prim::Fft
-            | Prim::Ifft => 2,
+            | Prim::Ifft
+            | Prim::Philox
+            | Prim::Threefry => 2,
             Prim::Fold
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32

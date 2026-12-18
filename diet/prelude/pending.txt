@@ -7,8 +7,6 @@ tensor::einsum::outer
 tensor::einsum::trace
 tensor::tensor::Tensor::new
 tensor::tensor::Tensor::reshape
-rand::philox::Philox4x32::generate_at
-rand::threefry::Threefry4x64::generate_at
 sparse::csr::CsrMatrix::new
 sparse::csr::CsrMatrix::identity
 sparse::csr::CsrMatrix::to_dense

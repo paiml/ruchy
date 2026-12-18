@@ -38,7 +38,8 @@ pub struct Entry {
     pub rtol: f64,
     /// A program that calls it once, and what the program gives.
     pub call: (&'static str, &'static str),
-    /// A program that breaks what it requires, and what that gives.
+    /// A program that breaks what it requires, and what that gives: a
+    /// result of the run, or `refused:` and what the compiler said.
     pub breaks: (&'static str, &'static str),
 }
 
@@ -54,7 +55,7 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "2108691632a62724d4e8c56b14544cfc56a89bea";
+pub const APRENDER_COMMIT: &str = "85599f03da7ad1843d4d51000f7f7adf902c29b1";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
@@ -77,6 +78,15 @@ const F32_AUDIT: Audit = Audit {
 const FFT_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/fft.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The generators: every key and counter the types allow was run, and
+/// the reviewer read the aprender functions for panics.
+const RAND_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/rand.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -485,6 +495,39 @@ pub const APRENDER: &[Entry] = &[
             "Err LengthMismatch",
         ),
     },
+    Entry {
+        name: "philox",
+        covers: &["rand::philox::Philox4x32::generate_at"],
+        contract: "contracts/rand-counter-v1.yaml",
+        audit: RAND_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Option (Vec Nat 4) := philox [0, 0] [0, 0, 0, 0]",
+            "Some [1713891541, 3781805453, 3159862348, 2600524760]",
+        ),
+        breaks: (
+            "def main : Option (Vec Nat 4) := philox [4294967296, 0] [0, 0, 0, 0]",
+            "None",
+        ),
+    },
+    Entry {
+        name: "threefry",
+        covers: &["rand::threefry::Threefry4x64::generate_at"],
+        contract: "contracts/rand-counter-v1.yaml",
+        audit: RAND_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Vec Nat 4 := threefry [0, 0, 0, 0] [0, 0, 0, 0]",
+            "[657963966844654903, 6166588228550287621, 5463532747209585884, 17161507908560806923]",
+        ),
+        // It requires only the two lengths, and the compiler checks them.
+        breaks: (
+            "def main : Vec Nat 4 := threefry [0, 0, 0] [0, 0, 0, 0]",
+            "refused: 1:34: expected Vec Nat 4, found Vec Nat 3",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -627,6 +670,12 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec f32 ? -> Vec f32 ? -> Bool -> Result (Vec f32 ?, Vec f32 ?) FftError",
         false,
     ),
+    (
+        "philox",
+        "Vec Nat 2 -> Vec Nat 4 -> Option (Vec Nat 4)",
+        false,
+    ),
+    ("threefry", "Vec Nat 4 -> Vec Nat 4 -> Vec Nat 4", false),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -997,7 +1046,10 @@ mod tests {
     fn run(src: &str) -> String {
         let prog =
             crate::parse::parse(&format!("{src}\n")).unwrap_or_else(|e| panic!("{e}\n{src}"));
-        let checked = crate::check::check(&prog).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let checked = match crate::check::check(&prog) {
+            Ok(checked) => checked,
+            Err(e) => return format!("refused: {e}"),
+        };
         match crate::vm::run(&crate::lower::lower(&checked)) {
             Ok(text) => text,
             Err(fault) => format!("fault: {fault}"),

@@ -14,6 +14,7 @@ pub mod lex;
 pub mod lower;
 pub mod parse;
 pub mod prelude;
+mod rand;
 mod stack;
 mod total;
 pub mod typed;

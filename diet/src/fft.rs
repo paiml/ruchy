@@ -38,7 +38,7 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
         Prim::Ifft3 => grid(args, |x, out, s| ifft_3d(x, out, s[0], s[1], s[2])),
         Prim::FftBatched => batched(args),
         Prim::Dft => any_length(args),
-        _ => return None,
+        _ => return crate::rand::call(prim, args),
     })
 }
 

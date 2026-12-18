@@ -1,5 +1,6 @@
 # The packages the build of ruchy may resolve: paiml crates only (R1).
 # tests/deps.rs fails if Cargo.lock names any other.
 aprender-fft
+aprender-rand
 aprender-solve
 ruchy
