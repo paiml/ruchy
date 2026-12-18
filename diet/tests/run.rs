@@ -1098,3 +1098,234 @@ fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
         Fault::DivideByZero,
     );
 }
+
+/// Numbers for the generated programs. A seed gives the same programs
+/// each time.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len() as u64) as usize]
+    }
+}
+
+/// Writes programs over the number types, a vector, loops, branches and
+/// a call. The names in scope are held here.
+struct Writer {
+    dice: Dice,
+    ints: Vec<String>,
+    nats: Vec<String>,
+    /// The helper that can be called, when one is in scope.
+    helper: Option<String>,
+    /// Whether `v` and `x` are in scope: they are not in the helper.
+    vector: bool,
+}
+
+const GENERATED: &str = "(Int, Int, Nat, f64, Vec Int 4)";
+
+impl Writer {
+    fn name(&mut self, ints: bool) -> String {
+        let names = if ints { &self.ints } else { &self.nats };
+        names[self.dice.below(names.len() as u64) as usize].clone()
+    }
+
+    fn int(&mut self, depth: u32) -> String {
+        let kinds = if depth == 0 { 3 } else { 11 };
+        match self.dice.below(kinds) {
+            0 => self
+                .dice
+                .pick(&["1", "1", "2", "3", "7", "100", "(0 - 5)", "0"])
+                .to_string(),
+            1 | 2 => self.name(true),
+            3..=5 => {
+                let op = self.dice.pick(&["+", "-", "*"]);
+                format!("({} {op} {})", self.int(depth - 1), self.int(depth - 1))
+            }
+            6 => {
+                let op = self.dice.pick(&["/", "%"]);
+                format!("({} {op} {})", self.int(depth - 1), self.int(depth - 1))
+            }
+            7 => format!(
+                "(if {} then {} else {})",
+                self.bool(depth - 1),
+                self.int(depth - 1),
+                self.int(depth - 1)
+            ),
+            8 if self.vector => format!("v[{}]", self.index(depth - 1)),
+            9 if self.helper.is_some() => {
+                let helper = self.helper.clone().unwrap_or_default();
+                format!("({helper} {} {})", self.int(depth - 1), self.nat(depth - 1))
+            }
+            _ => format!("(0 - {})", self.int(depth - 1)),
+        }
+    }
+
+    fn nat(&mut self, depth: u32) -> String {
+        let kinds = if depth == 0 { 2 } else { 13 };
+        match self.dice.below(kinds) {
+            0 => self.dice.pick(&["0", "1", "2", "3", "5"]).to_string(),
+            1 => self.name(false),
+            2..=5 => format!("({} % 4)", self.nat(depth - 1)),
+            6..=8 => format!("({} + {})", self.nat(depth - 1), self.nat(depth - 1)),
+            9..=11 => format!("({} * {})", self.nat(depth - 1), self.nat(depth - 1)),
+            _ => format!("({} - {})", self.nat(depth - 1), self.nat(depth - 1)),
+        }
+    }
+
+    /// An index into `v`: inside it at least three times in four.
+    fn index(&mut self, depth: u32) -> String {
+        let nat = self.nat(depth);
+        if self.dice.below(4) == 0 {
+            nat
+        } else {
+            format!("({nat} % 4)")
+        }
+    }
+
+    fn float(&mut self, depth: u32) -> String {
+        let kinds = if depth == 0 { 2 } else { 6 };
+        match self.dice.below(kinds) {
+            0 => self.dice.pick(&["0.0", "1.5", "0.1", "2.25"]).to_string(),
+            1 if self.vector => "x".to_string(),
+            1 => "0.5".to_string(),
+            2..=4 => {
+                let op = self.dice.pick(&["+", "-", "*", "/"]);
+                format!("({} {op} {})", self.float(depth - 1), self.float(depth - 1))
+            }
+            _ => format!(
+                "(if {} then {} else {})",
+                self.bool(depth - 1),
+                self.float(depth - 1),
+                self.float(depth - 1)
+            ),
+        }
+    }
+
+    fn bool(&mut self, depth: u32) -> String {
+        let op = self.dice.pick(&["==", "!=", "<", "<=", ">", ">="]);
+        match self.dice.below(if depth == 0 { 2 } else { 5 }) {
+            0 => format!("{} {op} {}", self.int(depth), self.int(depth)),
+            1 => format!("{} {op} {}", self.nat(depth), self.nat(depth)),
+            2 => format!("{} {op} {}", self.float(depth - 1), self.float(depth - 1)),
+            3 => format!("({} && {})", self.bool(depth - 1), self.bool(depth - 1)),
+            _ => format!("({} || {})", self.bool(depth - 1), self.bool(depth - 1)),
+        }
+    }
+
+    /// Statements of one block, indented by how deep the block is. A
+    /// loop or a branch holds a block of its own.
+    fn statements(&mut self, count: u64, nest: u32, out: &mut String) {
+        let pad = "  ".repeat(nest as usize + 1);
+        for _ in 0..count {
+            match self.dice.below(if nest < 2 { 8 } else { 5 }) {
+                0 => out.push_str(&format!("{pad}a := {}\n", self.int(3))),
+                1 => out.push_str(&format!("{pad}b := {}\n", self.int(2))),
+                2 => out.push_str(&format!("{pad}n := {}\n", self.nat(2))),
+                3 => out.push_str(&format!("{pad}x := {}\n", self.float(3))),
+                4 => out.push_str(&format!("{pad}v[{}] := {}\n", self.index(2), self.int(2))),
+                5 | 6 => {
+                    out.push_str(&format!("{pad}if {} then\n", self.bool(2)));
+                    let count = 1 + self.dice.below(2);
+                    self.statements(count, nest + 1, out);
+                }
+                _ => {
+                    let index = format!("i{nest}");
+                    let times = self.dice.below(5);
+                    out.push_str(&format!("{pad}for {index} in 0..{times} do\n"));
+                    self.nats.push(index);
+                    let count = 1 + self.dice.below(3);
+                    self.statements(count, nest + 1, out);
+                    self.nats.pop();
+                }
+            }
+        }
+    }
+
+    /// A helper `h{k}` and a function `g{k}` that gives [`GENERATED`].
+    fn program(&mut self, k: usize) -> String {
+        (self.ints, self.nats) = (vec!["p".to_string()], vec!["q".to_string()]);
+        (self.helper, self.vector) = (None, false);
+        let mut out = format!("def h{k} (p : Int) (q : Nat) : Int := {}\n", self.int(3));
+        (self.ints, self.nats) = (
+            vec!["a".to_string(), "b".to_string()],
+            vec!["n".to_string()],
+        );
+        (self.helper, self.vector) = (Some(format!("h{k}")), true);
+        out.push_str(&format!("def g{k} : {GENERATED} :=\n"));
+        let start = self.dice.pick(&["0", "1", "0 - 3", "9223372036854775806"]);
+        out.push_str(&format!(
+            "  let mut a : Int := {start}\n  let mut b : Int := 2\n"
+        ));
+        let start = self.dice.pick(&["0", "1", "6"]);
+        out.push_str(&format!("  let mut n : Nat := {start}\n"));
+        out.push_str("  let mut x : f64 := 0.5\n  let mut v : Vec Int 4 := [1, 0 - 2, 3, 0]\n");
+        let count = 2 + self.dice.below(6);
+        self.statements(count, 0, &mut out);
+        out.push_str("  (a, b, n, x, v)\n");
+        out
+    }
+}
+
+/// How many of the generated programs fault, by the seed and the count
+/// that the test uses when the environment gives no other.
+const GENERATED_PROGRAMS: usize = 300;
+const GENERATED_FAULTS: usize = 122;
+/// As many of the faulting programs are built as Rust, each alone.
+const FAULTS_AS_RUST: usize = 30;
+
+/// Programs written by a generator: the engines agree on each, and the
+/// Rust agrees on each that gives a value and on the first of those
+/// that fault. `RUCHY_GENERATED` and `RUCHY_SEED` give another count
+/// and another seed, to look further.
+#[test]
+fn the_engines_and_the_rust_agree_on_generated_programs() {
+    let given = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    let count = given("RUCHY_GENERATED").map_or(GENERATED_PROGRAMS, |n| n as usize);
+    let seed = given("RUCHY_SEED").unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let mut writer = Writer {
+        dice: Dice(seed | 1),
+        ints: Vec::new(),
+        nats: Vec::new(),
+        helper: None,
+        vector: false,
+    };
+    let (mut fine, mut faulted) = (Vec::new(), 0);
+    for k in 0..count {
+        let defs = writer.program(k);
+        let alone = module(&format!("{defs}def main : {GENERATED} := g{k}"));
+        // `as_rust` passes over a program the emitter refuses and a
+        // fault the Rust does not keep. No generated program is either.
+        assert!(ruchy::rust::emit(&alone, "program").is_ok(), "{defs}");
+        match run(&alone) {
+            Ok(_) => fine.push((k, defs)),
+            Err(fault) => {
+                let kept = !matches!(fault, Fault::Registers | Fault::Internal(_));
+                assert!(kept, "{fault}\n{defs}");
+                if faulted < FAULTS_AS_RUST {
+                    let _ = in_all(&alone);
+                }
+                faulted += 1;
+            }
+        }
+    }
+    for group in fine.chunks(25) {
+        let defs: String = group.iter().map(|(_, defs)| defs.as_str()).collect();
+        let calls: Vec<String> = group.iter().map(|(k, _)| format!("g{k}")).collect();
+        let (n, calls) = (calls.len(), calls.join(", "));
+        let all = module(&format!(
+            "{defs}def main : Vec {GENERATED} {n} := [{calls}]"
+        ));
+        assert!(ruchy::rust::emit(&all, "program").is_ok(), "{defs}");
+        assert!(in_all(&all).is_ok(), "{defs}");
+    }
+    if count == GENERATED_PROGRAMS && given("RUCHY_SEED").is_none() {
+        assert_eq!(faulted, GENERATED_FAULTS);
+    }
+}
