@@ -223,7 +223,7 @@ These rules hold for every back end and for the release. Several follow the prac
 
 - The interpreter is the specification. The claim of each back end is one line: it prints what the interpreter gives and ends as it does. Proofs and checks are about the typed IR. The step from source text to IR is trusted, and the release says so.
 - No pass is had by weakening a claim: not by a weaker contract, a stronger `requires`, a check left out, or a switch that skips a proof. What cannot be proven is named, with the reason.
-- The contract of a prelude primitive is an assumption. `ruchy prove` lists every assumption its verdict rests on, and every obligation that fell back to a run-time check.
+- The contract of a prelude primitive is an assumption. `ruchy prove` lists every obligation that fell back to a run-time check, and ends with what its verdict takes as given: the reading of the source into IR, and the contract of each built-in the program uses.
 - The release has a threat model: what a proven program guarantees, what is trusted, the known holes, and how each part was tested, with counts. Running out of stack or memory, time and side channels are outside every claim.
 - A cached result is keyed on the content of all it depends on, or it is not cached.
 - Before release each back end is to be fuzzed against the interpreter, and contracts tested with false claims that must be refused as well as true ones that must pass.
