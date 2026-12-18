@@ -453,27 +453,42 @@ impl<'a> Fx<'a> {
     }
 
     fn list(&mut self, items: &[Expr], want: Option<&Ty>) -> R<K> {
-        let elem = match want.map(|w| self.st.shallow(w)) {
-            Some(Ty::Vec(elem, _)) => *elem,
-            _ => self.st.fresh(),
+        let wanted = match want.map(|w| self.st.shallow(w)) {
+            Some(Ty::Vec(elem, _)) => Some(*elem),
+            _ => None,
         };
         let mut out = Vec::new();
+        let elem = match wanted {
+            // The expected element type reaches every item.
+            Some(elem) => {
+                for item in items {
+                    out.push(self.check(item, &elem)?);
+                }
+                elem
+            }
+            None => self.list_alone(items, &mut out)?,
+        };
+        let ty = Ty::Vec(Box::new(elem), Size::Const(items.len() as u64));
+        Ok((TKind::List(out), ty))
+    }
+
+    /// The items of a list whose type nothing around it gives, and the
+    /// type of its elements: that of the first secret item, or else of
+    /// the first item. So one secret item makes the others secret too,
+    /// wherever in the list it stands.
+    fn list_alone(&mut self, items: &[Expr], out: &mut Vec<TExpr>) -> R<Ty> {
         for item in items {
             out.push(self.infer(item)?);
         }
-        // With one secret item the others are used as secrets too,
-        // wherever in the list it stands.
-        let is_secret = |t: &TExpr| matches!(self.st.shallow(&t.ty), Ty::Secret(_));
-        let lead = out.iter().find(|t| is_secret(t)).or(out.first());
-        let elem = match (want.is_some(), lead) {
-            (false, Some(lead)) => lead.ty.clone(),
-            _ => elem,
+        let is_secret = |t: &&TExpr| matches!(self.st.shallow(&t.ty), Ty::Secret(_));
+        let elem = match out.iter().find(is_secret).or(out.first()) {
+            Some(lead) => lead.ty.clone(),
+            None => self.st.fresh(),
         };
-        for item in &out {
+        for item in out.iter() {
             self.coerce(&item.ty, &elem, item.pos)?;
         }
-        let ty = Ty::Vec(Box::new(elem), Size::Const(items.len() as u64));
-        Ok((TKind::List(out), ty))
+        Ok(elem)
     }
 
     /// The record type of a literal: the expected one if it is a record

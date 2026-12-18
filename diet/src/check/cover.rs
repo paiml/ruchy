@@ -22,8 +22,6 @@ enum Con {
     Bool(bool),
     /// The integers from the first to the last, both included.
     Range(u64, u64),
-    /// An `Int` below zero. No pattern names one.
-    Negative,
     Str(String),
     /// A string that no pattern in the column names.
     OtherStr,
@@ -94,11 +92,10 @@ fn cons(env: &Env, ty: &Ty, heads: &[&P]) -> Vec<(Con, Vec<Ty>)> {
         Ty::Bool => plain(vec![Con::Bool(true), Con::Bool(false)]),
         Ty::Tuple(items) => vec![(Con::Tuple, items.clone())],
         Ty::Nat => plain(ranges(heads, u64::MAX)),
-        Ty::Int => {
-            let mut all = ranges(heads, i64::MAX as u64);
-            all.push(Con::Negative);
-            plain(all)
-        }
+        // No pattern names an `Int` below zero, and those from zero up
+        // are too many to name one by one: some piece here is always
+        // left to an arm that takes anything, and so are the negatives.
+        Ty::Int => plain(ranges(heads, i64::MAX as u64)),
         Ty::Str => {
             let mut all = Vec::new();
             for head in heads {
@@ -186,7 +183,6 @@ fn show(env: &Env, p: &P, inner: bool) -> String {
         Con::Tuple => format!("({})", list(false).join(", ")),
         Con::Bool(b) => b.to_string(),
         Con::Range(lo, _) => lo.to_string(),
-        Con::Negative => "-1".to_string(),
         Con::Str(s) => format!("{s:?}"),
         Con::OtherStr => "_".to_string(),
         Con::Variant(ty, index) => {

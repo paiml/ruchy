@@ -105,16 +105,54 @@ fn a_missing_case_is_named() {
 }
 
 #[test]
-fn an_int_needs_an_arm_for_the_numbers_below_zero() {
-    // Every number from zero up to the largest Int is named here.
+fn an_int_needs_an_arm_that_takes_anything() {
+    // The smallest and the largest pattern an Int has leave the rest.
     let body = "def f (n : Int) : Int := match n | 0 => 1 | 9223372036854775807 => 2";
     assert_eq!(missing(body), "1");
-    // A pattern cannot name a negative number, so only a catch-all arm
-    // covers them.
-    let prog = parse("def f (n : Nat) : Nat := match n | 0 => 0 | k + 1 => k\n").unwrap();
-    assert!(check(&prog).is_ok());
-    let prog = parse("def f (n : Int) : Int := match n | 0 => 0 | x => x\n").unwrap();
-    assert!(check(&prog).is_ok());
+    let body = "def f (n : Int) : Int := match n | 0 => 1 | 1 => 1 | 2 => 2";
+    assert_eq!(missing(body), "3");
+    covered("def f (n : Int) : Int := match n | 0 => 0 | x => x");
+    // `k + 1` is for Nat alone, so an Int has no pattern for a range.
+    let msg = run("def f (n : Int) : Int := match n | 0 => 0 | k + 1 => k").unwrap_err();
+    assert_eq!(msg, "a `k + 1` pattern cannot match a value of type Int");
+}
+
+#[test]
+fn a_secret_is_not_taken_apart() {
+    // Were a pattern allowed to look inside a secret, the columns it
+    // looked at would go unchecked here: no such pattern is accepted.
+    for body in [
+        "def f (p : secret (Bool, Bool)) : Int := match p | (true, true) => 1 | _ => 2",
+        "def f (p : secret Bool) : Int := match p | true => 1 | false => 2",
+        "def f (p : secret (Option Int)) : Int := match p | None => 1 | Some _ => 2",
+        "def f (p : secret Nat) : Int := match p | 0 => 1 | k + 1 => 2",
+        "def f (p : secret Str) : Int := match p | \"a\" => 1 | _ => 2",
+    ] {
+        let msg = run(body).unwrap_err();
+        assert!(
+            msg.contains("cannot match a value of type secret"),
+            "{msg}\n{body}"
+        );
+    }
+    covered("def f (p : (secret Bool, Bool)) : Int := match p | (_, true) => 1 | (s, false) => 2");
+    assert_eq!(
+        missing("def f (p : (secret Bool, Bool)) : Int := match p | (_, true) => 1"),
+        "(_, false)"
+    );
+}
+
+#[test]
+fn a_list_passes_the_expected_type_to_its_items() {
+    for body in [
+        "type A := {x : Int, y : Int}\ntype B := {x : Int, y : Int}\ndef mk (u : Int) : Vec A 1 := [{x := u, y := 0}]",
+        "def g (u : Int) : Vec (Str -> Nat) 1 := [fun s => s.len]",
+        "def h : Vec Nat 2 := [1, 2]",
+        "def k (s : secret Int) : Vec (secret Int) 3 := [0, s, 1]",
+        "def e : Vec Int 0 := []",
+        "def n : Nat :=\n  let xs := [Some 1, None, Some 2]\n  xs.len",
+    ] {
+        covered(body);
+    }
 }
 
 #[test]
