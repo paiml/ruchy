@@ -1,10 +1,15 @@
 //! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
-//! the terse skin. This crate has no dependencies.
+//! the terse skin, and the type checker. This crate has no dependencies.
 #![forbid(unsafe_code)]
 
 pub mod ast;
+pub mod check;
 pub mod lex;
 pub mod parse;
+mod prelude;
+mod stack;
+pub mod typed;
+pub mod types;
 
 use lex::Pos;
 

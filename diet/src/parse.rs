@@ -37,6 +37,24 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
     Ok(e)
 }
 
+/// Parses one type, for the types of the built-in functions.
+pub fn parse_type(src: &str) -> Result<TyExpr, Error> {
+    let mut p = Parser {
+        toks: lex(src)?,
+        at: 0,
+        depth: 0,
+        high: 0,
+    };
+    let t = p.ty()?;
+    while p.is(&Tok::Newline) {
+        p.next();
+    }
+    if !p.is(&Tok::Eof) {
+        return p.err("the end of the type");
+    }
+    Ok(t)
+}
+
 struct Parser {
     toks: Vec<(Tok, Pos)>,
     at: usize,
