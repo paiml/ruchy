@@ -84,8 +84,9 @@ fn ranges(heads: &[&P], top: u64) -> Vec<Con> {
     pieces.map(|(lo, hi)| Con::Range(*lo, hi)).collect()
 }
 
-/// Every way to build a value of the type, each with the types of its
-/// fields. Empty for a type that no pattern can take apart.
+/// The ways to build a value of the type, each with the types of its
+/// fields: every way, except for `Int`, where the values below zero are
+/// left out (see below). Empty for a type that no pattern can take apart.
 fn cons(env: &Env, ty: &Ty, heads: &[&P]) -> Vec<(Con, Vec<Ty>)> {
     let plain = |cs: Vec<Con>| cs.into_iter().map(|c| (c, Vec::new())).collect();
     match ty {
