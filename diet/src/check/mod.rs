@@ -39,7 +39,7 @@ fn check_here(prog: &Program) -> Result<Checked, Error> {
             fns.push(check_fn(&env, f)?);
         }
     }
-    crate::effect::infer(&mut fns)?;
+    crate::effect::infer(&mut fns, &env.types)?;
     let fallbacks = crate::total::fallbacks(&env.types, &fns);
     Ok(Checked {
         types: env.types,

@@ -10,7 +10,9 @@
 //! - a call names a function of the module and gives it as many
 //!   arguments as it has parameters, and a `closure` gives no more;
 //! - a function names no built-in and no function with an effect it has
-//!   not itself, and a contract names none with any.
+//!   not itself, and a contract names none with any;
+//! - a contract reads no register written outside it that can hold a
+//!   function.
 //!
 //! It does not check the types of the operands.
 
@@ -18,7 +20,7 @@ use crate::effect::Effects;
 use crate::ir::{Cond, Func, Module, Op, Reg};
 use crate::stack;
 use crate::types::Ty;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The registers written so far, or `None` where control cannot be.
 type Flow = Option<Vec<bool>>;
@@ -38,6 +40,9 @@ struct Verify<'a> {
     arity: &'a HashMap<&'a str, usize>,
     /// The effects of each function of the module.
     effects: &'a HashMap<&'a str, Effects>,
+    types: &'a BTreeMap<String, crate::types::TypeDef>,
+    /// In a contract, the registers written before it.
+    outside: Option<Vec<bool>>,
     /// The effects an operation may have where the check is now.
     allowed: Effects,
     /// What was written at the `break`s out of each open `block`, `loop`
@@ -134,8 +139,9 @@ impl Verify<'_> {
         ))
     }
 
-    fn op(&mut self, op: &Op, mut written: Vec<bool>) -> Result<Flow, String> {
-        let (dst, reads) = parts(op);
+    /// The registers of one operation: each is one of the function's,
+    /// and each read has been written and may be read here.
+    fn reads(&self, reads: &[Reg], dst: Option<Reg>, written: &[bool]) -> Result<(), String> {
         for reg in reads.iter().chain(&dst) {
             if *reg as usize >= written.len() {
                 return self.err(format!("register {reg} is not one of the function's"));
@@ -144,6 +150,21 @@ impl Verify<'_> {
         if let Some(reg) = reads.iter().find(|r| !written[**r as usize]) {
             return self.err(format!("register {reg} is read before it is written"));
         }
+        let handed_in = |r: &&Reg| {
+            let outside = self.outside.as_ref().is_some_and(|o| o[**r as usize]);
+            outside && self.func.regs[**r as usize].holds_fn(self.types)
+        };
+        if let Some(reg) = reads.iter().find(handed_in) {
+            return self.err(format!(
+                "a contract reads register {reg}, which can hold a function from outside it"
+            ));
+        }
+        Ok(())
+    }
+
+    fn op(&mut self, op: &Op, mut written: Vec<bool>) -> Result<Flow, String> {
+        let (dst, reads) = parts(op);
+        self.reads(&reads, dst, &written)?;
         self.calls(op)?;
         self.pure_enough(op)?;
         if let Some(dst) = dst {
@@ -192,8 +213,10 @@ impl Verify<'_> {
             return self.err("a contract returns".to_string());
         }
         let allowed = std::mem::replace(&mut self.allowed, Effects::PURE);
+        self.outside = Some(written.to_vec());
         let end = self.ops(&cond.ops, Some(written.to_vec()));
         self.allowed = allowed;
+        self.outside = None;
         let end = end?;
         let holds = cond.holds as usize;
         match end {
@@ -264,6 +287,8 @@ impl Module {
                     arity: &arity,
                     effects: &effects,
                     allowed: func.effects,
+                    types: &self.types,
+                    outside: None,
                     exits: Vec::new(),
                 };
                 v.func()?;

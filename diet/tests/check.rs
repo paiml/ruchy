@@ -967,5 +967,46 @@ fn what_the_effects_refuse() {
              def f (s : Str) : Nat ensures (match g s | Ok _ => true | Err _ => false) := 1\n",
             "an `ensures` must be `pure`, and this one is `io`",
         ),
+        // What a function handed in does is not known in the contract.
+        (
+            "def f (g : Str -> Result Nat IoError) (s : Str) : Nat \
+             requires (match g s | Ok _ => true | Err _ => false) := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (g : Nat -> Nat) : Nat -> Nat ensures result 1 == 1 := g\n",
+            "an `ensures` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (g : Nat -> Bool) (v : Vec Nat 2) : Nat \
+             requires fold (fun acc x => acc && g x) true v := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (p : (Nat, Vec (Nat -> Bool) 1)) : Nat requires p.0 == 1 := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "type Box a := {held : a}\n\
+             def f (b : Box (Nat -> Bool)) : Nat requires b.held 1 := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "type Tree := | Leaf | Node Tree (Nat -> Bool) Tree\n\
+             def f (t : Tree) : Nat requires (match t | Leaf => true | Node _ g _ => g 1) := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
     ]);
+}
+
+#[test]
+fn a_contract_may_use_what_cannot_hold_a_function() {
+    let c = ok("type L := | Nil | Cons Nat L\n\
+        type Box a := {held : a}\n\
+        def all (v : Vec Nat 3) (l : L) (b : Box Nat) (s : secret Nat) (t : (Nat, Str)) : Nat\n  \
+          requires fold (fun acc x => acc && x > 0) true v\n  \
+          requires (match l | Nil => true | Cons n _ => n > 0)\n  \
+          requires b.held > 0 && t.0 > 0\n  \
+          ensures result > 0 := 1\n");
+    assert_eq!(func(&c, "all").effects.to_string(), "pure");
 }

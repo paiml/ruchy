@@ -9,15 +9,18 @@
 //!   function its body names, whether it calls them or passes them on.
 //!
 //! So a function that only calls its parameters is `pure`, and whoever
-//! names an `io` function to hand to it is `io`. Whatever runs with an
-//! effect is reached from `main` through functions that all have it.
+//! names an `io` function to hand to it is `io`. Each function that can
+//! be reached from `main`, by a call or as a value, is named on the way,
+//! so `main` is `pure` only if nothing the program can run has an effect.
 //!
-//! Two rules are checked here: a function that is not `pure` returns a
-//! `Result`, and a `requires` or an `ensures` is `pure`.
+//! Three rules are checked here: a function that is not `pure` returns a
+//! `Result`; a `requires` or an `ensures` is `pure`; and it uses no local
+//! that can hold a function, because what a function handed in does is
+//! not known where the contract is written.
 
 use crate::prelude;
 use crate::typed::{TExpr, TFn, TKind, TStmt};
-use crate::types::Ty;
+use crate::types::{Ty, TypeDef};
 use crate::Error;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -82,6 +85,8 @@ pub(crate) type Table = BTreeMap<String, Effects>;
 struct Uses<'a> {
     prims: Effects,
     fns: Vec<&'a str>,
+    /// Each use of a local.
+    locals: Vec<&'a TExpr>,
 }
 
 impl<'a> Uses<'a> {
@@ -93,7 +98,8 @@ impl<'a> Uses<'a> {
 
     fn expr(&mut self, e: &'a TExpr) {
         match &e.kind {
-            TKind::Int(_) | TKind::Float(_) | TKind::Str(_) | TKind::Bool(_) | TKind::Local(_) => {}
+            TKind::Int(_) | TKind::Float(_) | TKind::Str(_) | TKind::Bool(_) => {}
+            TKind::Local(_) => self.locals.push(e),
             TKind::Prim(name) => self.prims = self.prims.with(prelude::effects(name)),
             TKind::Global(name) => self.fns.push(name),
             TKind::App(head, args) => {
@@ -187,8 +193,10 @@ pub(crate) fn table(fns: &[TFn]) -> Table {
     fns.iter().map(|f| (f.name.clone(), f.effects)).collect()
 }
 
-/// Writes on each function its effects, and checks the two rules.
-pub(crate) fn infer(fns: &mut [TFn]) -> Result<(), Error> {
+/// Writes on each function its effects, and checks the rules: a
+/// function that is not `pure` returns a `Result`, and a contract is
+/// `pure` and uses no local that can hold a function.
+pub(crate) fn infer(fns: &mut [TFn], types: &BTreeMap<String, TypeDef>) -> Result<(), Error> {
     let found = {
         let uses: Vec<Uses> = fns.iter().map(|f| Uses::of(&f.body)).collect();
         let mut found: Table = fns
@@ -214,13 +222,21 @@ pub(crate) fn infer(fns: &mut [TFn]) -> Result<(), Error> {
     for f in fns.iter_mut() {
         f.effects = found.get(&f.name).copied().unwrap_or_default();
     }
-    fns.iter().try_for_each(|f| rules(f, &found))
+    fns.iter().try_for_each(|f| rules(f, &found, types))
 }
 
-fn rules(f: &TFn, table: &Table) -> Result<(), Error> {
+fn rules(f: &TFn, table: &Table, types: &BTreeMap<String, TypeDef>) -> Result<(), Error> {
     for (word, conds) in [("a `requires`", &f.requires), ("an `ensures`", &f.ensures)] {
         for c in conds {
-            let effects = of(c, table);
+            let uses = Uses::of(c);
+            // What a function handed in does is not known here.
+            if let Some(local) = uses.locals.iter().find(|l| l.ty.holds_fn(types)) {
+                return Err(Error::at(
+                    local.pos,
+                    format!("{word} must be `pure`, and this value can hold a function"),
+                ));
+            }
+            let effects = uses.effects(table);
             if !effects.is_pure() {
                 return Err(Error::at(
                     c.pos,
@@ -267,6 +283,7 @@ mod tests {
         let uses = Uses {
             prims: Effects::MCP,
             fns: vec!["known", "unknown"],
+            locals: Vec::new(),
         };
         let table = Table::from([("known".to_string(), Effects::IO)]);
         assert_eq!(uses.effects(&table), Effects::IO.with(Effects::MCP));

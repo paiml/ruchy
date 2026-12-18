@@ -1,6 +1,6 @@
 //! Types of the core language, as the checker works with them.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +92,49 @@ impl Ty {
             Ty::Vec(elem, _) => elem.has_secret(),
             Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(Ty::has_secret),
             Ty::Fn(params, ret) => params.iter().any(Ty::has_secret) || ret.has_secret(),
+        }
+    }
+
+    /// Whether a value of the type can hold a function: the type is one,
+    /// or has one inside it, or names a declared type that has.
+    pub fn holds_fn(&self, types: &BTreeMap<String, TypeDef>) -> bool {
+        self.holds_fn_in(types, &mut Vec::new())
+    }
+
+    /// `seen` is the declared types already being looked into: one that
+    /// names itself adds nothing new.
+    fn holds_fn_in<'a>(
+        &'a self,
+        types: &'a BTreeMap<String, TypeDef>,
+        seen: &mut Vec<&'a str>,
+    ) -> bool {
+        let mut any = |items: &'a [Ty]| items.iter().any(|t| t.holds_fn_in(types, seen));
+        match self {
+            Ty::Fn(..) => true,
+            Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str => false,
+            // What it stands for is among the arguments of the type or
+            // the function that binds it.
+            Ty::Param(_) | Ty::Var(_) => false,
+            Ty::Vec(inner, _) | Ty::Secret(inner) => inner.holds_fn_in(types, seen),
+            Ty::Tuple(items) => any(items),
+            Ty::Named(name, args) => {
+                if any(args) {
+                    return true;
+                }
+                if seen.contains(&name.as_str()) {
+                    return false;
+                }
+                seen.push(name);
+                match types.get(name).map(|def| &def.body) {
+                    Some(TypeDefBody::Record(fields)) => {
+                        fields.iter().any(|(_, t)| t.holds_fn_in(types, seen))
+                    }
+                    Some(TypeDefBody::Variants(variants)) => variants
+                        .iter()
+                        .any(|(_, items)| items.iter().any(|t| t.holds_fn_in(types, seen))),
+                    None => false,
+                }
+            }
         }
     }
 

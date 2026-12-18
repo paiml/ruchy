@@ -960,3 +960,48 @@ fn verify_refuses_an_effect_the_function_has_not() {
         assert_eq!(refused(vec![f, io_fn()]), want("pure").unwrap_err());
     }
 }
+
+#[test]
+fn verify_refuses_a_contract_that_reads_a_function_from_outside_it() {
+    let f = || Ty::Fn(vec![Ty::Int], Box::new(Ty::Bool));
+    let call = |callee: u32| Cond {
+        ops: vec![Op::CallReg(2, callee, vec![1])],
+        holds: 2,
+    };
+    let with = |regs: Vec<Ty>, cond: Cond| {
+        let mut func = func(regs, vec![0, 1], vec![Op::Ret(1)]);
+        func.requires = vec![cond];
+        func
+    };
+    // The parameter, called.
+    assert_eq!(
+        refused(vec![with(vec![f(), Ty::Int, Ty::Bool], call(0))]),
+        "f: a contract reads register 0, which can hold a function from outside it"
+    );
+    // The parameter inside a vector, only measured.
+    let vec_of = Ty::Vec(Box::new(f()), ruchy::types::Size::Const(1));
+    let len = Cond {
+        ops: vec![Op::Len(3, 0), Op::Const(2, Const::Bool(true))],
+        holds: 2,
+    };
+    assert_eq!(
+        refused(vec![with(vec![vec_of, Ty::Int, Ty::Bool, Ty::Nat], len)]),
+        "f: a contract reads register 0, which can hold a function from outside it"
+    );
+    // A function the contract makes itself is its own.
+    let mut g = func(
+        vec![Ty::Int, Ty::Bool],
+        vec![0],
+        vec![Op::Const(1, Const::Bool(true)), Op::Ret(1)],
+    );
+    g.name = "g".to_string();
+    let own = Cond {
+        ops: vec![Op::FnRef(3, "g".to_string()), Op::CallReg(2, 3, vec![1])],
+        holds: 2,
+    };
+    let m = Module {
+        types: BTreeMap::new(),
+        fns: vec![with(vec![f(), Ty::Int, Ty::Bool, f()], own), g],
+    };
+    assert_eq!(m.verify(), Ok(()));
+}
