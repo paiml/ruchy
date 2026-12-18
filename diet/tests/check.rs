@@ -1,0 +1,767 @@
+//! The type checker over whole programs: what it accepts, the types it
+//! finds, and the message for each thing it refuses.
+
+use ruchy::ast::{Decl, Expr, ExprKind, Stmt};
+use ruchy::check::check;
+use ruchy::parse::parse;
+use ruchy::typed::{Checked, TExpr, TFn, TKind, TPat, TStmt};
+
+fn ok(src: &str) -> Checked {
+    let prog = parse(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
+    check(&prog).unwrap_or_else(|e| panic!("check: {e}\n{src}"))
+}
+
+fn err(src: &str) -> String {
+    let prog = parse(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
+    match check(&prog) {
+        Ok(_) => panic!("accepted:\n{src}"),
+        Err(e) => e.msg,
+    }
+}
+
+fn func<'a>(c: &'a Checked, name: &str) -> &'a TFn {
+    c.fns.iter().find(|f| f.name == name).expect(name)
+}
+
+/// The statements of a function whose body is a block.
+fn stmts(f: &TFn) -> &[TStmt] {
+    match &f.body.kind {
+        TKind::Block(stmts) => stmts,
+        other => panic!("not a block: {other:?}"),
+    }
+}
+
+/// The type a `let` gave its one name.
+fn let_ty(s: &TStmt) -> String {
+    match s {
+        TStmt::Let {
+            pat: TPat::Var(_, ty),
+            ..
+        } => ty.to_string(),
+        other => panic!("not a simple let: {other:?}"),
+    }
+}
+
+fn value(s: &TStmt) -> &TExpr {
+    match s {
+        TStmt::Let { value, .. } | TStmt::Open { value, .. } | TStmt::Expr(value) => value,
+        other => panic!("no value: {other:?}"),
+    }
+}
+
+/// Each case is a program and a part of the message it must be refused with.
+fn refused(cases: &[(&str, &str)]) {
+    for (src, want) in cases {
+        let msg = err(src);
+        assert!(
+            msg.contains(want),
+            "program:\n{src}\nmessage: {msg}\nwanted: {want}"
+        );
+    }
+}
+
+const SHAPES: &str = "\
+type Point := {x : f64, y : f64}
+type Shape :=
+  | Circle f64
+  | Rect Point Point
+type Pair a b := {fst : a, snd : b}
+type Tree a :=
+  | Leaf
+  | Node (Tree a) a (Tree a)
+def inc (x : Int) : Int := x + 1
+def half (x : Int) : Option Int :=
+  if x % 2 == 0 then Some (x / 2) else None
+def read (s : Str) : Result Int Str :=
+  if s.len == 0 then Err \"empty\" else Ok 1
+";
+
+fn with_shapes(rest: &str) -> String {
+    format!("{SHAPES}{rest}")
+}
+
+#[test]
+fn the_spec_sketches_check() {
+    let c = ok("\
+def dot (a b : Vec f64 n) : f64 :=
+  sum (a * b)
+
+total def fact (n : Nat) : Nat :=
+  match n
+  | 0 => 1
+  | k + 1 => (k + 1) * fact k
+");
+    let dot = func(&c, "dot");
+    assert_eq!(dot.params[0].1.to_string(), "Vec f64 n");
+    let TKind::App(f, args) = &dot.body.kind else {
+        panic!("{:?}", dot.body.kind)
+    };
+    assert_eq!(f.kind, TKind::Prim("sum".into()));
+    assert_eq!(f.ty.to_string(), "Vec f64 ? -> f64");
+    assert_eq!(args[0].ty.to_string(), "Vec f64 n");
+    let fact = func(&c, "fact");
+    assert!(fact.total && !fact.tool);
+    let TKind::Match(_, arms) = &fact.body.kind else {
+        panic!("{:?}", fact.body.kind)
+    };
+    assert_eq!(arms[0].pat, TPat::Int(0, ruchy::types::Ty::Nat));
+    assert_eq!(arms[1].pat, TPat::Succ("k".into(), 1));
+    assert_eq!(arms[0].body.ty.to_string(), "Nat");
+}
+
+#[test]
+fn declared_types_records_and_constructors() {
+    let c = ok(&with_shapes(
+        "\
+def area (s : Shape) : f64 :=
+  match s
+  | Circle r => 3.14 * r * r
+  | Rect p q => (q.x - p.x) * (q.y - p.y)
+def origin : Point := {y := 0.0, x := 1.0}
+def swap (p : Pair Int Str) : Pair Str Int := {fst := p.snd, snd := p.fst}
+def size (t : Tree Int) : Int :=
+  match t
+  | Leaf => 0
+  | Node l _ r => size l + 1 + size r
+def same (a b : Tree Int) : Bool := a == b
+def unit_box : Shape := Circle 1.0
+def two : Shape := Rect origin origin
+",
+    ));
+    assert_eq!(
+        c.types.keys().collect::<Vec<_>>(),
+        ["Option", "Pair", "Point", "Result", "Shape", "Tree"]
+    );
+    // Fields keep the order written and carry their declared index.
+    let TKind::Record(fields) = &func(&c, "origin").body.kind else {
+        panic!()
+    };
+    assert_eq!(fields.iter().map(|f| f.0).collect::<Vec<_>>(), [1, 0]);
+    let TKind::Ctor { ty, index, args } = &func(&c, "two").body.kind else {
+        panic!()
+    };
+    assert_eq!((ty.as_str(), *index, args.len()), ("Shape", 1, 2));
+    // A function without parameters is a value where it is named.
+    assert_eq!(args[0].kind, TKind::Global("origin".into()));
+    assert_eq!(args[0].ty.to_string(), "Point");
+    let TKind::Match(_, arms) = &func(&c, "area").body.kind else {
+        panic!()
+    };
+    let TKind::Bin(_, l, _) = &arms[1].body.kind else {
+        panic!()
+    };
+    let TKind::Bin(_, qx, _) = &l.kind else {
+        panic!()
+    };
+    assert!(matches!(qx.kind, TKind::Field(_, 0)));
+    let swap = func(&c, "swap");
+    assert_eq!(swap.body.ty.to_string(), "Pair Str Int");
+}
+
+#[test]
+fn statements_and_opened_vectors() {
+    let c = ok("\
+def mean (xs : Vec f64 ?) : f64 :=
+  let ⟨n, v⟩ := xs
+  let mut acc := 0.0
+  for i in 0..n do
+    acc := acc + v[i]
+  let w : Vec f64 n := v
+  acc / int_to_f64 1
+
+def fill (m : Nat) : Vec f64 3 :=
+  let mut v := [0.0, 0.0, 0.0]
+  let mut i := 0
+  while i < 3 do
+    v[i] := 1.0
+    i := i + 1
+  if m == 0 then
+    v[0] := 2.0
+  v
+
+def count (xs : Vec f64 n) : Nat := n
+");
+    let mean = stmts(func(&c, "mean"));
+    assert!(matches!(&mean[0], TStmt::Open { size, name, .. } if size == "n" && name == "v"));
+    assert_eq!(let_ty(&mean[1]), "f64");
+    let TStmt::For { var_ty, hi, .. } = &mean[2] else {
+        panic!()
+    };
+    assert_eq!(var_ty.to_string(), "Nat");
+    // The size `n` as a value is the length of `v`.
+    let TKind::Len(of) = &hi.kind else { panic!() };
+    assert_eq!(of.kind, TKind::Local("v".into()));
+    assert_eq!(of.ty.to_string(), "Vec f64 n");
+    assert_eq!(let_ty(&mean[3]), "Vec f64 n");
+    let fill = stmts(func(&c, "fill"));
+    assert_eq!(let_ty(&fill[0]), "Vec f64 3");
+    assert_eq!(let_ty(&fill[1]), "Nat");
+    let TKind::Len(of) = &func(&c, "count").body.kind else {
+        panic!()
+    };
+    assert_eq!(of.kind, TKind::Local("xs".into()));
+}
+
+#[test]
+fn option_result_and_try() {
+    let c = ok(&with_shapes(
+        "\
+def quarter (x : Int) : Option Int :=
+  let h := (half x)?
+  half h
+def twice (s : Str) : Result (Int, Int) Str :=
+  let a := (read s)?
+  Ok (a, a)
+def nothing : Option Str := None
+def pick (o : Option (Int, Str)) : Int :=
+  match o
+  | Some (n, \"x\") => n
+  | Some (_, _) => 1
+  | None => 0
+",
+    ));
+    let q = stmts(func(&c, "quarter"));
+    assert_eq!(let_ty(&q[0]), "Int");
+    assert!(matches!(value(&q[0]).kind, TKind::Try(_)));
+    assert_eq!(
+        func(&c, "twice").body.ty.to_string(),
+        "Result (Int, Int) Str"
+    );
+    let TKind::Ctor { index, .. } = &func(&c, "nothing").body.kind else {
+        panic!()
+    };
+    assert_eq!(*index, 0);
+}
+
+#[test]
+fn functions_as_values_and_inference() {
+    let c = ok(&with_shapes(
+        "\
+def scale (k : f64) (xs : Vec f64 n) : Vec f64 n :=
+  map (fun x => k * x) xs
+def add_up (xs : Vec f64 3) : f64 := fold (fun acc x => acc + x) 0.0 xs
+def firsts (rows : Vec (Vec f64 ?) 3) : Vec f64 3 := rows |> map (fun r => r[0])
+def apply (f : Int -> Int) (x : Int) : Int := f x
+def three : Int := apply inc 2
+def four : Int :=
+  let add := fun a b => a + b
+  let pair := (1, \"s\")
+  let (a, _) := pair
+  let k := fun _ _ => 7
+  add a pair.0 + k 1 \"s\"
+def lens (rows : Vec (Vec f64 ?) 3) : Vec Nat 3 := map (fun r => r.len) rows
+def nat_lit : Nat := 9223372036854775808
+def lowest : Int := -9223372036854775808
+def neg (x : f64) (v : Vec Int 2) : Vec Int 2 :=
+  let y := -x
+  -v
+",
+    ));
+    let four = stmts(func(&c, "four"));
+    assert_eq!(let_ty(&four[0]), "Int -> Int -> Int");
+    assert_eq!(let_ty(&four[1]), "(Int, Str)");
+    assert_eq!(let_ty(&four[3]), "Int -> Str -> Int");
+    let TKind::App(f, args) = &func(&c, "three").body.kind else {
+        panic!()
+    };
+    assert_eq!(f.kind, TKind::Global("apply".into()));
+    assert_eq!(args[0].ty.to_string(), "Int -> Int");
+    let TKind::App(f, _) = &func(&c, "scale").body.kind else {
+        panic!()
+    };
+    assert_eq!(f.ty.to_string(), "(f64 -> f64) -> Vec f64 n -> Vec f64 n");
+}
+
+#[test]
+fn a_fun_argument_is_checked_after_the_other_arguments() {
+    // The parameter type of the `fun` comes from `ps`, which follows it.
+    let c = ok(&with_shapes(
+        "def xs (ps : Vec Point 2) : Vec f64 2 := map (fun p => p.x) ps\n",
+    ));
+    assert_eq!(func(&c, "xs").body.ty.to_string(), "Vec f64 2");
+}
+
+#[test]
+fn secret_values() {
+    let c = ok("\
+def blind (k : secret Int) (x : Int) : secret Int := k + x
+def reveal (k : secret Int) : Int := declassify (k * 2)
+def hide (x : Int) : secret Int := x
+def same (a b : secret Int) : secret Bool := a == b
+def flip (b : secret Bool) : secret Bool := !b
+def minus (k : secret Int) : secret Int := -k
+def pair (k : secret Int) : (secret Int, Int) := (1, 2)
+def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
+");
+    assert_eq!(func(&c, "blind").body.ty.to_string(), "secret Int");
+    assert_eq!(func(&c, "same").body.ty.to_string(), "secret Bool");
+    assert_eq!(func(&c, "keys").body.ty.to_string(), "Vec (secret Int) 2");
+    refused(&[
+        (
+            "def f (k : secret Int) : Int := k\n",
+            "expected Int, found secret Int",
+        ),
+        (
+            "def f (x : Str) : secret Int := x\n",
+            "expected secret Int, found Str",
+        ),
+        (
+            "def f (k : secret Int) : Int := if k == 1 then 1 else 2\n",
+            "expected Bool, found secret Bool",
+        ),
+        (
+            "def f (k : secret Int) (b : Bool) : Bool := b && k == 1\n",
+            "expected Bool, found secret Bool",
+        ),
+        (
+            "def f (k : secret Nat) (v : Vec Int 3) : Int := v[k]\n",
+            "expected Nat, found secret Nat",
+        ),
+        (
+            "def f (k : secret Int) : Bool := (k, 1) == (k, 1)\n",
+            "`==` cannot be used with (secret Int, Int)",
+        ),
+        (
+            "def f (v : Vec (secret f64) 2) : Vec (secret f64) 2 := v + v\n",
+            "`+` cannot be used with Vec (secret f64) 2",
+        ),
+        (
+            "tool def f (k : secret Int) : Int := 1\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        (
+            "tool def f (k : Int) : Vec (secret Int) 1 := [k]\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+    ]);
+}
+
+#[test]
+fn lengths_in_types() {
+    let c = ok("\
+def three : f64 := sum [1.0, 2.0, 3.0]
+def either (c : Bool) (a : Vec f64 2) (b : Vec f64 ?) : Vec f64 ? :=
+  if c then a else b
+def keep (a b : Vec f64 ?) : Vec f64 ? :=
+  let mut v := a
+  v := b
+  v
+def none : Vec f64 0 := []
+");
+    assert_eq!(func(&c, "either").body.ty.to_string(), "Vec f64 ?");
+    refused(&[
+        (
+            "def f (xs : Vec f64 ?) : Vec f64 3 := xs\n",
+            "expected Vec f64 3, found Vec f64 ?",
+        ),
+        (
+            "def f (xs : Vec f64 ?) : Vec f64 ? := map (fun x => x) xs\n",
+            "found Vec f64 ?",
+        ),
+        (
+            "def f (a : Vec f64 n) (b : Vec f64 m) : Vec f64 n := a + b\n",
+            "`+` needs two operands of one type, found Vec f64 n and Vec f64 m",
+        ),
+        (
+            "def f (a : Vec f64 2) : Vec f64 3 := a\n",
+            "expected Vec f64 3, found Vec f64 2",
+        ),
+        ("def f (x : Int) : Vec f64 n := f x\n", "unknown size `n`"),
+        (
+            "def f (n : Nat) (xs : Vec f64 n) : Nat := n\n",
+            "`n` is both a parameter and a size",
+        ),
+        (
+            "def f (xs : Vec (Vec f64 n) 2) : Nat := n\n",
+            "the size `n` is not the length of a vector in scope",
+        ),
+        (
+            "def f (xs : Vec f64 n) : Nat :=\n  let xs := 1\n  n\n",
+            "the size `n` is not the length of a vector in scope",
+        ),
+        (
+            "def f (xs : Vec f64 ?) : f64 :=\n  let v : Vec f64 m := xs\n  1.0\n",
+            "unknown size `m`",
+        ),
+    ]);
+}
+
+#[test]
+fn contracts() {
+    let c = ok("\
+def safe_div (a b : Int) : Int requires b != 0 ensures result * b <= a := a / b
+");
+    let f = func(&c, "safe_div");
+    assert_eq!((f.requires.len(), f.ensures.len()), (1, 1));
+    assert_eq!(f.ensures[0].ty.to_string(), "Bool");
+    refused(&[
+        (
+            "def f (a : Int) : Int requires a := a\n",
+            "expected Bool, found Int",
+        ),
+        (
+            "def f (a : Int) : Int ensures result := a\n",
+            "expected Bool, found Int",
+        ),
+        (
+            "def f (a : Int) : Int requires result > 0 := a\n",
+            "unknown name `result`",
+        ),
+        (
+            &with_shapes("def f (a : Int) : Option Int requires (half a)? > 0 := half a\n"),
+            "`?` cannot be used inside a `fun` or a contract",
+        ),
+    ]);
+}
+
+#[test]
+fn declarations_refused() {
+    refused(&[
+        ("type Int := {x : Str}\n", "`Int` is a built-in type"),
+        (
+            "type P := {x : Str}\ntype P := {y : Str}\n",
+            "type `P` is declared twice",
+        ),
+        ("type Option a := | No\n", "type `Option` is declared twice"),
+        ("type P a a := {x : a}\n", "type parameter `a` is repeated"),
+        ("type P := {x : Int, x : Int}\n", "field `x` is repeated"),
+        (
+            "type A := | X\ntype B := | X\n",
+            "constructor `X` is declared twice",
+        ),
+        (
+            "type A := | Some Int\n",
+            "constructor `Some` is declared twice",
+        ),
+        (
+            "def sum (x : Int) : Int := x\n",
+            "`sum` is a built-in function",
+        ),
+        (
+            "def f (x : Int) (x : Int) : Int := x\n",
+            "parameter `x` is repeated",
+        ),
+        (
+            "def f : Int := 1\ndef f : Int := 2\n",
+            "function `f` is declared twice",
+        ),
+        (
+            "def f (x : 3) : Int := 1\n",
+            "a size can stand only as the length",
+        ),
+        (
+            "def f (x : Int f64) : Int := 1\n",
+            "`Int` takes no type arguments",
+        ),
+        (
+            "def f (x : Vec f64) : Int := 1\n",
+            "`Vec` takes an element type and a size",
+        ),
+        (
+            "def f (x : Option) : Int := 1\n",
+            "`Option` takes 1 type arguments, found 0",
+        ),
+        ("def f (x : Foo) : Int := 1\n", "unknown type `Foo`"),
+        (
+            "def f (x : a) : Int := 1\n",
+            "a function cannot have type variables",
+        ),
+        (
+            "type P a := {x : a Int}\n",
+            "the type variable `a` takes no arguments",
+        ),
+        (
+            "def f (x : Vec f64 Int) : Int := 1\n",
+            "the length of a `Vec` is a number",
+        ),
+        (
+            "def f (x : Vec f64 f64) : Int := 1\n",
+            "the length of a `Vec` is a number",
+        ),
+        ("type P := {x : Vec f64 n}\n", "unknown size `n`"),
+        ("def f : Int := 1 + g\n", "unknown name `g`"),
+    ]);
+}
+
+#[test]
+fn expressions_refused() {
+    let cases: &[(&str, &str)] = &[
+        ("def f : Int := Foo\n", "unknown constructor `Foo`"),
+        ("def f : Option Int := Some\n", "constructor `Some` takes 1 fields, found 0"),
+        ("def f : Option Int := None 1\n", "constructor `None` takes 0 fields, found 1"),
+        ("def f : Option Int := Some \"s\"\n", "expected Int, found Str"),
+        ("def f : Int := Some 1\n", "expected Int, found Option Int"),
+        ("def f (x : Int) : Int := x 1\n", "this has type Int and cannot be applied"),
+        (
+            "def f : Int :=\n  let g := 3\n  g 4\n",
+            "this has type Int and cannot be applied",
+        ),
+        ("def f : Int := inc 1 2\n", "expected 1 arguments, found 2"),
+        ("def f : f64 := 1 + 1.0\n", "`+` needs two operands of one type, found Int and f64"),
+        ("def f : Bool := true + false\n", "`+` cannot be used with Bool"),
+        ("def f (n : Nat) : Nat := -n\n", "`-` cannot be used with Nat"),
+        ("def f : Bool := !3\n", "`!` needs a Bool, found Int"),
+        ("def f : Bool := \"a\" < \"b\"\n", "`<` cannot be used with Str"),
+        ("def f : Bool := inc == inc\n", "`==` cannot be used with Int -> Int"),
+        (
+            "type H := {f : Int -> Int}\ndef f (h : H) : Bool := h == h\n",
+            "`==` cannot be used with H",
+        ),
+        (
+            "type H := | Mk (Int -> Int)\ndef f (h : Option H) : Bool := h != h\n",
+            "`!=` cannot be used with Option H",
+        ),
+        (
+            "def f : Int :=\n  let g := fun a b => a + b\n  1\n",
+            "cannot infer the operand type of `+`",
+        ),
+        ("def f : Int := if 1 then 2 else 3\n", "expected Bool, found Int"),
+        ("def f (c : Bool) : Int := if c then 1\n", "expected (), found Int"),
+        (
+            "def f (c : Bool) : Int :=\n  let y := if c then 1 else \"s\"\n  y\n",
+            "expected Int, found Str",
+        ),
+        (
+            "def f (c : Bool) : Int :=\n  let y := match c\n    | true => 1\n    | false => \"s\"\n  y\n",
+            "expected Int, found Str",
+        ),
+        (
+            "def f : Int :=\n  let g := fun p => p.x\n  1\n",
+            "must be known before `.x`",
+        ),
+        ("def f (p : Point) : f64 := p.z\n", "type Point has no field `z`"),
+        ("def f (s : Shape) : f64 := s.x\n", "type Shape has no field `x`"),
+        ("def f (x : Int) : Nat := x.len\n", "type Int has no field `len`"),
+        ("def f : Int := (1, 2).5\n", "a tuple of 2 has no component 5"),
+        ("def f (x : Int) : Int := x.0\n", "type Int is not a tuple"),
+        (
+            "def f : Int :=\n  let g := fun p => p.0\n  1\n",
+            "must be known before `.0`",
+        ),
+        ("def f (x : Int) : Int := x[0]\n", "type Int cannot be indexed"),
+        (
+            "def f : Int :=\n  let g := 3\n  g[0]\n",
+            "type Int cannot be indexed",
+        ),
+        (
+            "def f (v : Vec Int 3) (i : Int) : Int := v[i]\n",
+            "expected Nat, found Int",
+        ),
+        (
+            "def f (v : Vec Int 3) : Vec Int 3 := map (fun x => (half x)?) v\n",
+            "`?` cannot be used inside a `fun` or a contract",
+        ),
+        ("def f (x : Int) : Option Int := Some x?\n", "`?` needs an Option or a Result, found Int"),
+        (
+            "def f (x : Int) : Int := (half x)?\n",
+            "`?` on Option Int cannot return from a function whose result is Int",
+        ),
+        (
+            "def f (s : Str) : Result Int Int := Ok (read s)?\n",
+            "`?` on Result Int Str cannot return from a function whose result is Result Int Int",
+        ),
+        ("def f : (Int, Str) := (1, 2)\n", "expected Str, found Int"),
+        ("def f : (Int, Str) := (1, \"a\", 2)\n", "expected (Int, Str), found (Int, Str, Int)"),
+        ("def f : Vec Int 2 := [1, \"a\"]\n", "expected Int, found Str"),
+        ("def f : Int :=\n  let r := {q := 1}\n  1\n", "no record type has exactly these fields"),
+        (
+            "type A := {v : Int}\ntype B := {v : Int}\ndef f : Int :=\n  let r := {v := 1}\n  1\n",
+            "more than one record type has these fields (A, B); add an annotation",
+        ),
+        ("def f : Point := {x := 1.0, z := 2.0}\n", "`Point` has no field `z`"),
+        ("def f : Point := {x := 1.0, x := 2.0}\n", "field `x` is written twice"),
+        ("def f : Point := {x := 1.0}\n", "field `y` of `Point` is missing"),
+        ("def f : Point := {x := 1.0, y := 2}\n", "expected f64, found Int"),
+        ("def f : Int :=\n  inc 1\n  2\n", "expected (), found Int"),
+        ("def f : Int := (fun x x => x) 1 2\n", "parameter `x` is repeated"),
+        (
+            "def f (v : Vec Int 3) : Vec Int 3 := map (fun a b => a) v\n",
+            "expected Int -> ",
+        ),
+        ("def f : Int := 9223372036854775808\n", "the integer 9223372036854775808 does not fit in Int"),
+        ("def f : Int := -(9223372036854775809)\n", "does not fit in Int"),
+        ("def f : Int :=\n  let xs := []\n  1\n", "cannot infer the type here"),
+        (
+            "def f : Int :=\n  let g := fun x => 1\n  1\n",
+            "cannot infer the type here",
+        ),
+    ];
+    let cases: Vec<(String, &str)> = cases.iter().map(|(s, m)| (with_shapes(s), *m)).collect();
+    let cases: Vec<(&str, &str)> = cases.iter().map(|(s, m)| (s.as_str(), *m)).collect();
+    refused(&cases);
+}
+
+#[test]
+fn an_annotation_picks_the_record_type() {
+    let c = ok("\
+type A := {v : Int}
+type B := {v : Int}
+def f : B :=
+  let r : A := {v := 1}
+  {v := r.v}
+");
+    assert_eq!(let_ty(&stmts(func(&c, "f"))[0]), "A");
+    assert_eq!(func(&c, "f").body.ty.to_string(), "B");
+}
+
+#[test]
+fn statements_refused() {
+    let cases: &[(&str, &str)] = &[
+        ("def f : Int :=\n  let mut (a, b) := (1, 2)\n  a\n", "`let mut` binds one name"),
+        ("def f : Int :=\n  let Some x := half 2\n  x\n", "this pattern can fail to match"),
+        ("def f (x : Int) : Int :=\n  let 0 := x\n  x\n", "this pattern can fail to match"),
+        (
+            "def f : Int :=\n  let (a, b) := 1\n  a\n",
+            "a pattern for a tuple of 2 cannot match a value of type Int",
+        ),
+        ("def f : Int :=\n  let (a, a) := (1, 2)\n  a\n", "`a` is bound twice in one pattern"),
+        (
+            "def f (c : Bool) (xs : Vec f64 ?) : Nat :=\n  if c then\n    let ⟨n, v⟩ := xs\n    v[0] := 1.0\n  1\n",
+            "a vector can be opened only in the outermost block",
+        ),
+        (
+            "def f : Nat :=\n  let ⟨n, v⟩ := [1.0]\n  n\n",
+            "only a `Vec T ?` can be opened, and this is a Vec f64 1",
+        ),
+        (
+            "def f (a : Vec f64 n) (xs : Vec f64 ?) : Nat :=\n  let ⟨n, v⟩ := xs\n  n\n",
+            "the name `n` is already in use",
+        ),
+        (
+            "def f (xs : Vec f64 ?) : Nat :=\n  let ⟨v, v⟩ := xs\n  1\n",
+            "the name `v` is already in use",
+        ),
+        (
+            "def f (m : Int) (xs : Vec f64 ?) : Nat :=\n  let ⟨m, v⟩ := xs\n  1\n",
+            "the name `m` is already in use",
+        ),
+        ("def f : Int :=\n  let x := 1\n  x := 2\n  x\n", "declare it with `let mut`"),
+        ("def f (x : Int) : Int :=\n  x := 2\n  x\n", "declare it with `let mut`"),
+        ("def f : Int :=\n  inc := 2\n  1\n", "cannot assign to `inc`: it is not a local variable"),
+        (
+            "def f : Int :=\n  let mut x := 1\n  let g := fun y =>\n    x := y\n  x\n",
+            "a `fun` cannot assign to `x`",
+        ),
+        (
+            "def f : Nat :=\n  let mut v := [1, 2]\n  v.len := 3\n  1\n",
+            "cannot assign to a length",
+        ),
+        ("def f : Int :=\n  let mut x := 1\n  x := \"s\"\n  x\n", "expected Int, found Str"),
+        (
+            "def f : Int :=\n  for i in 0.0..2.0 do\n    inc 1\n  1\n",
+            "expected (), found Int",
+        ),
+        (
+            "def f : Int :=\n  let mut s := 0.0\n  for i in 0.0..2.0 do\n    s := s + i\n  1\n",
+            "a `for` range cannot be used with f64",
+        ),
+        ("def f : Int :=\n  for i in 0..2.0 do\n    ()\n  1\n", "expected Int, found f64"),
+        ("def f : Int :=\n  while 1 do\n    ()\n  1\n", "expected Bool, found Int"),
+        ("def f : Int :=\n  while true do\n    1\n  1\n", "expected (), found Int"),
+        ("def f : Int :=\n  let x := 1\n", "expected Int, found ()"),
+    ];
+    let cases: Vec<(String, &str)> = cases.iter().map(|(s, m)| (with_shapes(s), *m)).collect();
+    let cases: Vec<(&str, &str)> = cases.iter().map(|(s, m)| (s.as_str(), *m)).collect();
+    refused(&cases);
+}
+
+#[test]
+fn assignment_inside_a_fun_to_its_own_variable() {
+    ok("\
+type P := {x : f64, v : Vec Int 2}
+def f : Int :=
+  let g := fun y =>
+    let mut x := y
+    x := x + 1
+    x
+  let mut p := {x := 0.0, v := [1, 2]}
+  p.x := 2.0
+  p.v[0] := g 3
+  p.v[1]
+");
+}
+
+#[test]
+fn patterns_refused() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "def f (s : Str) : Int := match s | 0 => 1 | _ => 2\n",
+            "an integer pattern cannot match a value of type Str",
+        ),
+        (
+            "def f (x : Int) : Int := match x | true => 1 | _ => 2\n",
+            "a Bool pattern cannot match a value of type Int",
+        ),
+        (
+            "def f (x : Int) : Int := match x | \"a\" => 1 | _ => 2\n",
+            "a Str pattern cannot match a value of type Int",
+        ),
+        (
+            "def f (x : Int) : Int := match x | k + 1 => k | _ => 2\n",
+            "a `k + 1` pattern cannot match a value of type Int",
+        ),
+        (
+            "def f (x : Int) : Int := match x | Foo => 1 | _ => 2\n",
+            "unknown constructor `Foo`",
+        ),
+        (
+            "def f (x : Int) : Int := match x | Some y => y | _ => 2\n",
+            "the constructor `Some` cannot match a value of type Int",
+        ),
+        (
+            "def f (x : Option Int) : Int := match x | Some => 1 | _ => 2\n",
+            "constructor `Some` takes 1 fields, found 0",
+        ),
+        (
+            "def f (x : (Int, Int)) : Int := match x | (a, a) => a\n",
+            "`a` is bound twice in one pattern",
+        ),
+        (
+            "def f (x : Nat) : Nat := match x | k + 1 => k | _ => 2\n",
+            "",
+        ),
+    ];
+    for (src, want) in &cases[..cases.len() - 1] {
+        let msg = err(&with_shapes(src));
+        assert!(msg.contains(want), "{src}: {msg}");
+    }
+    ok(&with_shapes(cases[cases.len() - 1].0));
+    refused(&[(
+        "def f (x : Int) : Int := match x | 9223372036854775808 => 1 | _ => 2\n",
+        "does not fit in Int",
+    )]);
+    let c = ok("def f (x : Nat) (b : Bool) (s : Str) : Nat :=\n  match (x, b, s)\n  | (9223372036854775808, true, \"a\") => 1\n  | (n, _, _) => n\n");
+    let TKind::Match(_, arms) = &func(&c, "f").body.kind else {
+        panic!()
+    };
+    assert!(
+        matches!(&arms[1].pat, TPat::Tuple(items) if items[0] == TPat::Var("n".into(), ruchy::types::Ty::Nat))
+    );
+}
+
+#[test]
+fn a_target_that_is_not_a_place_is_refused() {
+    // The parser never builds this; other producers of the tree might.
+    let mut prog = parse("def f : Int :=\n  let mut x := 1\n  x := 2\n  x\n").unwrap();
+    let Decl::Fn(f) = &mut prog.decls[0] else {
+        panic!()
+    };
+    let ExprKind::Block(stmts) = &mut f.body.kind else {
+        panic!()
+    };
+    let Stmt::Assign { target, pos, .. } = &mut stmts[1] else {
+        panic!()
+    };
+    *target = Expr {
+        kind: ExprKind::Int(1),
+        pos: *pos,
+    };
+    assert_eq!(check(&prog).unwrap_err().msg, "cannot assign to this");
+}
+
+#[test]
+fn errors_carry_a_position() {
+    let prog = parse("def f : Int :=\n  let x := 1\n  x + y\n").unwrap();
+    let e = check(&prog).unwrap_err();
+    assert_eq!(e.to_string(), "3:7: unknown name `y`");
+}
