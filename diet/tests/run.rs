@@ -449,7 +449,7 @@ fn calls_that_together_hold_too_many_registers_fault() {
         vec![Ty::Int; regs],
         vec![Op::Call(0, "main".to_string(), Vec::new()), Op::Ret(0)],
     );
-    assert_eq!(by_hand(vec![again]), Err(Fault::Depth));
+    assert_eq!(by_hand(vec![again]), Err(Fault::Registers));
 }
 
 #[test]
@@ -524,7 +524,11 @@ fn faults_have_a_text() {
             Fault::Index { index: -1, len: 2 },
             "index -1 is outside a vector of length 2",
         ),
-        (Fault::Depth, "the calls in progress are too deep"),
+        (Fault::Depth, "more than 100000 calls in progress"),
+        (
+            Fault::Registers,
+            "the calls in progress hold more than 16777216 registers",
+        ),
         (
             Fault::Requires("f".into()),
             "a `requires` of `f` does not hold",

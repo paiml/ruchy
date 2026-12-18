@@ -1,6 +1,6 @@
 //! The command line, through `cli::run` and through the binary itself.
 
-use ruchy::cli::{run, FAULTED, OK, REJECTED, USAGE};
+use ruchy::cli::{run, run_os, FAULTED, OK, REJECTED, USAGE};
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -49,7 +49,7 @@ fn a_compile_error_names_the_file_line_and_column() {
 }
 
 #[test]
-fn check_says_nothing_about_a_good_program() {
+fn check_does_not_run_the_program() {
     let f = file("good.ruchy", "def main : Int := 1 / 0\n");
     assert_eq!(ruchy(&["check", &f]), (OK, String::new(), String::new()));
 }
@@ -70,6 +70,48 @@ fn a_file_that_cannot_be_read_is_rejected() {
     let (status, out, err) = ruchy(&["run", "/nowhere/at/all.ruchy"]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
     assert!(err.starts_with("/nowhere/at/all.ruchy: "), "{err}");
+}
+
+#[test]
+fn a_program_without_a_main_to_run_is_rejected() {
+    let none = file("none.ruchy", "def f : Int := 1\n");
+    let (status, out, err) = ruchy(&["run", &none]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(err, format!("{none}: the program has no `main`\n"));
+    let params = file("params.ruchy", "def main (x : Int) : Int := x\n");
+    let (status, _, err) = ruchy(&["run", &params]);
+    assert_eq!(status, REJECTED);
+    assert_eq!(err, format!("{params}: `main` takes parameters\n"));
+    // `check` accepts both: a file of definitions is a good program.
+    assert_eq!(ruchy(&["check", &none]).0, OK);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_unicode_is_a_bad_command_line() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let bad = OsString::from_vec(vec![b'a', 0xff]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = [OsString::from("run"), bad.clone()];
+    assert_eq!(run_os(args.into_iter(), &mut out, &mut err), USAGE);
+    assert!(out.is_empty());
+    assert!(String::from_utf8_lossy(&err).starts_with("ruchy: "));
+    // And through the binary: no panic, the same status.
+    let o = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .arg("run")
+        .arg(&bad)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(o.status.code(), Some(2));
+}
+
+#[test]
+fn run_os_is_run_on_unicode_arguments() {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let args = [std::ffi::OsString::from("--version")];
+    assert_eq!(run_os(args.into_iter(), &mut out, &mut err), OK);
+    assert!(out.starts_with(b"ruchy "));
 }
 
 #[test]

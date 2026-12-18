@@ -12,7 +12,8 @@ use std::io::Write;
 
 /// The command worked.
 pub const OK: u8 = 0;
-/// The program has a compile-time error, or its file cannot be read.
+/// The program has a compile-time error or no `main` to run, or its
+/// file cannot be read.
 pub const REJECTED: u8 = 1;
 /// The command line is not one this binary knows.
 pub const USAGE: u8 = 2;
@@ -29,9 +30,27 @@ usage: ruchy <command> <file>
   --version      print the version
   --help         print this text
 
+every argument must be Unicode
+
 exit status: 0 ok, 1 the program is rejected, 2 bad command line,
 3 the program faulted
 ";
+
+/// `run` on the arguments as the system gives them. One that is not
+/// Unicode is a bad command line: the name of a file is not guessed at.
+pub fn run_os(
+    args: impl Iterator<Item = std::ffi::OsString>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    match args
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(args) => run(&args, out, err),
+        Err(_) => run(&[String::new(), String::new(), String::new()], out, err),
+    }
+}
 
 /// Runs the command `args` names (without the binary's own name) and
 /// gives the exit status.
@@ -42,6 +61,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         [command, file] => match command.as_str() {
             "run" => on_file(file, |m| match vm::run(m) {
                 Ok(value) => (Ok(format!("{value}\n")), OK),
+                Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
                 Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
             }),
             "check" => on_file(file, |_| (Ok(String::new()), OK)),
