@@ -25,6 +25,12 @@ use std::rc::Rc;
 /// The number of calls that can be in progress at once.
 pub const MAX_CALL_DEPTH: usize = 100_000;
 
+/// The most registers the calls in progress may hold together. A call
+/// that would pass it faults like one past `MAX_CALL_DEPTH`, so deep
+/// calls of a function with many registers fault at the same call on
+/// every machine and never run the process out of memory.
+pub const MAX_STACK_REGISTERS: usize = 1 << 24;
+
 /// Why a run stopped without a result.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
@@ -57,7 +63,7 @@ impl std::fmt::Display for Fault {
             Fault::Index { index, len } => {
                 write!(f, "index {index} is outside a vector of length {len}")
             }
-            Fault::Depth => write!(f, "more than {MAX_CALL_DEPTH} calls in progress"),
+            Fault::Depth => write!(f, "the calls in progress are too deep"),
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
@@ -300,11 +306,11 @@ impl Vm<'_> {
         if args.len() != code.params.len() {
             return Err(bad("a call with the wrong number of arguments"));
         }
-        if self.depth >= MAX_CALL_DEPTH {
+        let base = self.stack.len();
+        if self.depth >= MAX_CALL_DEPTH || base + code.nregs as usize > MAX_STACK_REGISTERS {
             return Err(Fault::Depth);
         }
         self.depth += 1;
-        let base = self.stack.len();
         self.stack.resize(base + code.nregs as usize, UNSET);
         for (param, arg) in code.params.iter().zip(args) {
             self.stack[base + *param as usize] = arg;
