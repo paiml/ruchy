@@ -150,10 +150,12 @@ pub fn of(func: &Func, fell: bool) -> Vec<Obligation> {
         func,
         found: Vec::new(),
     };
-    if func.total {
-        walk.add(Kind::Ends, String::new(), Status::Proven);
-    } else if fell {
+    // `fell` comes first: lowering clears `total` on such a function,
+    // and a module built by hand may not have.
+    if fell {
         walk.site(Kind::Ends);
+    } else if func.total {
+        walk.add(Kind::Ends, String::new(), Status::Proven);
     }
     for (kind, conds) in [
         (Kind::Requires, &func.requires),

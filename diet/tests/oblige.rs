@@ -123,6 +123,17 @@ fn a_total_function_must_end() {
             ("spin", Kind::Ends, Status::Checked)
         ]
     );
+    // A module that still marks the fallen function `total` says the same.
+    let mut module = lower(&checked);
+    for f in &mut module.fns {
+        f.total = true;
+    }
+    let ends: Vec<Status> = all(&module, &fell)
+        .iter()
+        .filter(|o| o.kind == Kind::Ends)
+        .map(|o| o.status)
+        .collect();
+    assert_eq!(ends, [Status::Proven, Status::Checked, Status::Proven]);
 }
 
 #[test]
