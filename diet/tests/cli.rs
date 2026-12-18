@@ -346,7 +346,7 @@ fn prove_names_each_built_in_the_verdict_takes_as_given() {
     );
 
     // Used as a value, inside a loop and a branch, and in a contract:
-    // each is named once, in order.
+    // each is named once, in the order of the names.
     let src = "def f (v : Vec f64 2) : f64 requires sum v >= 0.0 :=\n  \
                  let mut t := 0.0\n  \
                  for i in 0..2 do\n    \

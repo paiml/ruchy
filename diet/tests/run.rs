@@ -52,8 +52,8 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.rs"), &source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    // Every other program is built as edition 2021, so that the file is
-    // known to build both ways.
+    // Programs are built as edition 2015 and 2021 in turn, so that what
+    // the emitter writes is built both ways over the tests.
     let edition: &[&str] = if n.is_multiple_of(2) {
         &[]
     } else {

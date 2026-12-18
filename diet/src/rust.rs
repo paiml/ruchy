@@ -943,6 +943,10 @@ mod tests {
             let arm = format!("ErrorKind::{kind} => {index},");
             assert!(super::RUNTIME.contains(&arm), "{arm}");
         }
+        // Every other kind is the last index, as in the interpreter.
+        let rest = format!("_ => {IO_FAILED},");
+        assert_eq!(super::RUNTIME.matches(&rest).count(), 1, "{rest}");
+        assert_eq!(super::RUNTIME.matches("ErrorKind::").count(), 4);
         let prog = crate::parse::parse("def main : Int := 1\n").unwrap();
         let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
         let TypeDefBody::Variants(variants) = &module.types["IoError"].body else {
