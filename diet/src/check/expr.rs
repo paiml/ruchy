@@ -459,7 +459,18 @@ impl<'a> Fx<'a> {
         };
         let mut out = Vec::new();
         for item in items {
-            out.push(self.check(item, &elem)?);
+            out.push(self.infer(item)?);
+        }
+        // With one secret item the others are used as secrets too,
+        // wherever in the list it stands.
+        let is_secret = |t: &TExpr| matches!(self.st.shallow(&t.ty), Ty::Secret(_));
+        let lead = out.iter().find(|t| is_secret(t)).or(out.first());
+        let elem = match (want.is_some(), lead) {
+            (false, Some(lead)) => lead.ty.clone(),
+            _ => elem,
+        };
+        for item in &out {
+            self.coerce(&item.ty, &elem, item.pos)?;
         }
         let ty = Ty::Vec(Box::new(elem), Size::Const(items.len() as u64));
         Ok((TKind::List(out), ty))

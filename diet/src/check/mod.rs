@@ -6,6 +6,7 @@
 //! out of `secret` yet. Not checked yet: that a `match` covers
 //! every case, effects, and termination of `total` functions.
 
+mod cover;
 mod expr;
 mod finish;
 mod pat;

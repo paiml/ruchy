@@ -291,6 +291,10 @@ def flip (b : secret Bool) : secret Bool := !b
 def minus (k : secret Int) : secret Int := -k
 def pair (k : secret Int) : (secret Int, Int) := (1, 2)
 def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
+def keys2 (k : secret Int) : Vec (secret Int) ? := [3, k]
+def keys3 (k : secret Int) : Nat :=
+  let ks := [1, k, 2]
+  ks.len + 0
 def twice (k : Vec (secret Int) 3) : Vec (secret Int) 3 := map (fun x => x + x) k
 def add_all (k : Vec (secret Int) 3) (z : secret Int) : secret Int := fold (fun acc x => acc + x) z k
 type L := | Nil | Cons Int L
