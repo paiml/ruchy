@@ -10,6 +10,7 @@
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
+use crate::effect::Effects;
 use crate::lex::Pos;
 use crate::parse::parse_type;
 use crate::types::Scheme;
@@ -19,7 +20,14 @@ use std::collections::{BTreeMap, HashMap};
 /// Declared before the program's own types.
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Result a e := | Ok a | Err e\n\
-                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength\n";
+                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat | NotTall\n\
+                                type Triangle := | Lower | Upper\n\
+                                type Diagonal := | Ones | Stored\n\
+                                type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n\
+                                type IoError := | NotFound | Denied | NotText | IoFailed\n\
+                                type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n\
+                                type SparseError := | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing Nat\n\
+                                type KnnError := | NoRows | NoDim | BadK | PointCount | NotFinite Nat | DistanceOverflow Nat | TooManyEdges\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -35,7 +43,8 @@ pub struct Entry {
     pub rtol: f64,
     /// A program that calls it once, and what the program gives.
     pub call: (&'static str, &'static str),
-    /// A program that breaks what it requires, and what that gives.
+    /// A program that breaks what it requires, and what that gives: a
+    /// result of the run, or `refused:` and what the compiler said.
     pub breaks: (&'static str, &'static str),
 }
 
@@ -51,11 +60,56 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0";
+pub const APRENDER_COMMIT: &str = "4ef430e4bca55395257039d569c9c3b7d375cf72";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The f32 Cholesky and LU functions: every input the types allow was
+/// run, and the reviewer read the aprender functions for panics.
+const F32_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The transforms: every input the types allow was run, and the reviewer
+/// read the aprender functions for panics.
+const FFT_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/fft.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The generators: every key and counter the types allow was run, and
+/// the reviewer read the aprender functions for panics.
+const RAND_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/rand.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The tensor functions: every input the types allow was run, and the
+/// reviewer read the aprender functions for panics.
+const TENSOR_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/tensor.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The sparse functions: every input the types allow was run, and the
+/// reviewer read the aprender functions for panics.
+const SPARSE_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/sparse.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -96,6 +150,695 @@ pub const APRENDER: &[Entry] = &[
             "Err WrongLength",
         ),
     },
+    Entry {
+        name: "cholesky_f32",
+        covers: &["solve::cholesky::cholesky"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_f32 [4.0, 2.0, 2.0, 5.0] 2",
+            "Ok [2.0, 0.0, 1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_f32 [1.0, 2.0, 2.0, 1.0] 2",
+            "Err (NotPositiveDefinite 1)",
+        ),
+    },
+    Entry {
+        name: "cholesky_solve_f32",
+        covers: &["solve::cholesky::CholeskyFactorization::solve"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_solve_f32 [2.0, 0.0, 1.0, 2.0] 2 [8.0, 12.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_solve_f32 [2.0, 0.0, 1.0, 2.0] 2 [8.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "lu_solve",
+        covers: &["solve::lu::lu_factorize", "solve::lu::LuFactorization::solve"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_solve [2.0, 5.0, 4.0, 6.0] 2 [12.0, 16.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_solve [1.0, 2.0, 2.0, 4.0] 2 [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "lu_l",
+        covers: &["solve::lu::LuFactorization::extract_l"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_l [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [1.0, 0.0, 0.5, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_l [1.0, 2.0, 2.0, 4.0] 2",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "lu_u",
+        covers: &["solve::lu::LuFactorization::extract_u"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_u [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [4.0, 6.0, 0.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_u [2.0, 5.0, 4.0] 2",
+            "Err NotSquare",
+        ),
+    },
+    Entry {
+        name: "lu_p",
+        covers: &["solve::lu::LuFactorization::extract_p"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_p [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [0.0, 1.0, 1.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_p [0.0, 0.0, 0.0, 0.0] 2",
+            "Err (Singular 0)",
+        ),
+    },
+    Entry {
+        name: "syrk",
+        covers: &["solve::blas3::syrk"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0, 4.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]",
+            "Ok [13.0, 25.0, 25.0, 53.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "syr2k",
+        covers: &["solve::blas3::syr2k"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := syr2k [1.0, 2.0, 3.0, 4.0] [1.0, 0.0, 0.0, 1.0] 2 2 1.0 0.0 [0.0, 0.0, 0.0, 0.0]",
+            "Ok [2.0, 5.0, 5.0, 8.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := syr2k [1.0, 2.0, 3.0, 4.0] [1.0, 0.0, 0.0] 2 2 1.0 0.0 [0.0, 0.0, 0.0, 0.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "trmm",
+        covers: &["solve::blas3::trmm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := trmm [2.0, 9.0, 3.0, 4.0] 2 2 2.0 [1.0, 2.0, 3.0, 4.0]",
+            "Ok [4.0, 8.0, 30.0, 44.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := trmm [2.0, 9.0, 3.0, 4.0] 2 2 2.0 [1.0, 2.0, 3.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "symm",
+        covers: &["solve::blas3::symm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := symm [1.0, 2.0, 2.0, 3.0] [1.0, 2.0] 2 1 2.0 1.0 [1.0, 1.0]",
+            "Ok [11.0, 17.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := symm [1.0, 2.0, 2.0, 3.0] [1.0, 2.0] 2 1 2.0 1.0 [1.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "qr_r",
+        covers: &["solve::qr::qr_factorize", "solve::qr::QrFactorization::extract_r"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_r [0.0, 1.0, 2.0, 3.0] 2 2",
+            "Ok [-2.0, -3.0, 0.0, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_r [0.0, 1.0] 1 2",
+            "Err NotTall",
+        ),
+    },
+    Entry {
+        name: "qr_q",
+        covers: &["solve::qr::QrFactorization::extract_q"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_q [0.0, 1.0, 2.0, 3.0] 2 2",
+            "Ok [0.0, 1.0, -1.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_q [0.0, 1.0, 2.0] 2 2",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "qr_solve",
+        covers: &["solve::qr::QrFactorization::solve"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_solve [0.0, 1.0, 2.0, 3.0] 2 2 [2.0, 8.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_solve [0.0, 0.0, 0.0, 0.0] 2 2 [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "trsm",
+        covers: &["solve::trsm::trsm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := trsm [2.0, 9.0, 3.0, 4.0] 2 2 Lower Stored [2.0, 4.0, 15.0, 22.0]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := trsm [0.0, 0.0, 0.0, 0.0] 2 1 Upper Stored [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "fft",
+        covers: &["fft::stockham::FftPlan::new", "fft::stockham::FftPlan::forward"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0]",
+            "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0] [0.0, 0.0, 0.0]",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "ifft",
+        covers: &["fft::stockham::FftPlan::inverse"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft [10.0, -2.0, -2.0, -2.0] [0.0, 2.0, 0.0, -2.0]",
+            "Ok ([1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft [1.0] [1.0, 2.0]",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "rfft",
+        covers: &["fft::stockham::fft_r2c", "fft::stockham::FftPlan::forward_r2c"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := rfft [1.0, 2.0, 3.0, 4.0]",
+            "Ok ([10.0, -2.0, -2.0], [0.0, 2.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := rfft [1.0, 2.0, 3.0]",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "irfft",
+        covers: &["fft::stockham::fft_c2r", "fft::stockham::FftPlan::inverse_c2r"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) FftError := irfft [10.0, -2.0, -2.0] [0.0, 2.0, 0.0] 4",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) FftError := irfft [10.0, -2.0, -2.0] [0.0, 2.0, 0.0] 8",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft2",
+        covers: &["fft::stockham::fft_2d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft2 [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 2",
+            "Ok ([10.0, -2.0, -4.0, 0.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft2 [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 4",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft3",
+        covers: &["fft::fft3d::fft_3d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft3 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 2",
+            "Ok ([36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft3 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 0 2",
+            "Err NoSamples",
+        ),
+    },
+    Entry {
+        name: "ifft3",
+        covers: &["fft::fft3d::ifft_3d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft3 [36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 2",
+            "Ok ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft3 [36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 4",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft_batched",
+        covers: &["fft::fft3d::fft_batched"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft_batched [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 2 false",
+            "Ok ([3.0, -1.0, 7.0, -1.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft_batched [1.0, 2.0, 3.0] [0.0, 0.0, 0.0] 3 1 false",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "dft",
+        covers: &["fft::bluestein::bluestein_fft"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := dft [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] false",
+            "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := dft [1.0] [1.0, 2.0] false",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "philox",
+        covers: &["rand::philox::Philox4x32::generate_at"],
+        contract: "contracts/rand-counter-v1.yaml",
+        audit: RAND_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Option (Vec Nat 4) := philox [0, 0] [0, 0, 0, 0]",
+            "Some [1713891541, 3781805453, 3159862348, 2600524760]",
+        ),
+        breaks: (
+            "def main : Option (Vec Nat 4) := philox [4294967296, 0] [0, 0, 0, 0]",
+            "None",
+        ),
+    },
+    Entry {
+        name: "threefry",
+        covers: &["rand::threefry::Threefry4x64::generate_at"],
+        contract: "contracts/rand-counter-v1.yaml",
+        audit: RAND_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Vec Nat 4 := threefry [0, 0, 0, 0] [0, 0, 0, 0]",
+            "[657963966844654903, 6166588228550287621, 5463532747209585884, 17161507908560806923]",
+        ),
+        // It requires only the two lengths, and the compiler checks them.
+        breaks: (
+            "def main : Vec Nat 4 := threefry [0, 0, 0] [0, 0, 0, 0]",
+            "refused: 1:34: expected Vec Nat 4, found Vec Nat 3",
+        ),
+    },
+    Entry {
+        name: "tensor",
+        covers: &["tensor::tensor::Tensor::new"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) TensorError := tensor [2, 2] [1.0, 2.0, 3.0, 4.0]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) TensorError := tensor [2, 3] [1.0, 2.0, 3.0, 4.0]",
+            "Err DataLength",
+        ),
+    },
+    Entry {
+        name: "reshape",
+        covers: &["tensor::tensor::Tensor::reshape"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) TensorError := reshape [2, 2] [1.0, 2.0, 3.0, 4.0] [4]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) TensorError := reshape [2, 2] [1.0, 2.0, 3.0, 4.0] [3]",
+            "Err ShapeMismatch",
+        ),
+    },
+    Entry {
+        name: "einsum",
+        covers: &["tensor::einsum::einsum", "tensor::einsum::einsum_shape"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := einsum \"ij,jk->ki\" [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([2, 2], [19.0, 43.0, 22.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := einsum \"ij,jk->iz\" [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "matmul",
+        covers: &["tensor::einsum::matmul"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([2, 2], [19.0, 22.0, 43.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [1, 4] [5.0, 6.0, 7.0, 8.0]",
+            "Err SizeMismatch",
+        ),
+    },
+    Entry {
+        name: "batch_matmul",
+        covers: &["tensor::einsum::batch_matmul"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := batch_matmul [1, 2, 2] [1.0, 2.0, 3.0, 4.0] [1, 2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([1, 2, 2], [19.0, 22.0, 43.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := batch_matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "outer",
+        covers: &["tensor::einsum::outer"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := outer [2] [1.0, 2.0] [3] [3.0, 4.0, 5.0]",
+            "Ok ([2, 3], [3.0, 4.0, 5.0, 6.0, 8.0, 10.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := outer [2] [1.0, 2.0] [1, 3] [3.0, 4.0, 5.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "trace",
+        covers: &["tensor::einsum::trace"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result f32 TensorError := trace [2, 2] [1.0, 2.0, 3.0, 4.0]",
+            "Ok 5.0",
+        ),
+        breaks: (
+            "def main : Result f32 TensorError := trace [1, 4] [1.0, 2.0, 3.0, 4.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "csr",
+        covers: &["sparse::csr::CsrMatrix::new", "sparse::validate::validate_csr_invariants"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result Nat SparseError := csr 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok 3",
+        ),
+        breaks: (
+            "def main : Result Nat SparseError := csr 2 3 [0, 3, 2] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err BadOffsets",
+        ),
+    },
+    Entry {
+        name: "sparse_identity",
+        covers: &["sparse::csr::CsrMatrix::identity"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := sparse_identity 2",
+            "Ok ([0, 1, 2], [0, 1], [1.0, 1.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := sparse_identity 4294967296",
+            "Err PastU32",
+        ),
+    },
+    Entry {
+        name: "sparse_dense",
+        covers: &["sparse::csr::CsrMatrix::to_dense"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SparseError := sparse_dense 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok [1.0, 0.0, 2.0, 0.0, 3.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SparseError := sparse_dense 2 3 [0, 2, 3] [0, 3, 1] [1.0, 2.0, 3.0]",
+            "Err BadColumns",
+        ),
+    },
+    Entry {
+        name: "spmm",
+        covers: &["sparse::ops::SparseOps::spmm"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SparseError := spmm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 2",
+            "Ok [11.0, 14.0, 9.0, 12.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SparseError := spmm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 3",
+            "Err ProductShape",
+        ),
+    },
+    Entry {
+        name: "spgemm",
+        covers: &["sparse::spgemm::spgemm"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := spgemm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] 3 3 [0, 1, 2, 3] [0, 1, 2] [1.0, 1.0, 1.0]",
+            "Ok ([0, 2, 3], [0, 2, 1], [1.0, 2.0, 3.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := spgemm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err ProductShape",
+        ),
+    },
+    Entry {
+        name: "masked",
+        covers: &["sparse::masked::MaskedCsrMatrix::new"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result Nat SparseError := masked 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok 2",
+        ),
+        breaks: (
+            "def main : Result Nat SparseError := masked 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0]",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "observed_counts",
+        covers: &["sparse::masked::MaskedCsrMatrix::column_observed_counts"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?) SparseError := observed_counts 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok [1, 1, 2]",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?) SparseError := observed_counts 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0]",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "filter_columns",
+        covers: &["sparse::masked::MaskedCsrMatrix::filter_columns"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError := filter_columns 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0] 1",
+            "Ok ([0, 1, 2], [0, 2, 3], [0, 2, 1], [1.0, 2.0, 3.0], [0, 1, 2], [1, 0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError := filter_columns 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0] 1",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "column_means",
+        covers: &["sparse::masked::MaskedCsrMatrix::column_means"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SparseError := column_means 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok [1.0, 3.0, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SparseError := column_means 1 2 [0, 1] [0] [5.0] [0, 1] [1]",
+            "Err (ColumnMissing 1)",
+        ),
+    },
+    Entry {
+        name: "sparse_column_means",
+        covers: &["sparse::masked::MaskedCsrMatrix::unmasked"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SparseError := sparse_column_means 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok [0.5, 1.5, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SparseError := sparse_column_means 2 3 [1, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err BadOffsets",
+        ),
+    },
+    Entry {
+        name: "knn_graph",
+        covers: &["sparse::knn::knn_graph"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError := knn_graph [0.0, 1.0, 3.0, 7.0] 4 1 1",
+            "Ok ([0, 1, 2, 3, 4], [1, 0, 1, 2], [1.0, 1.0, 4.0, 16.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError := knn_graph [0.0, 1.0, 3.0, 7.0] 4 1 4",
+            "Err BadK",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -123,7 +866,233 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec f64 ? -> Nat -> Vec f64 ? -> Result (Vec f64 ?) SolveError",
         false,
     ),
+    (
+        "cholesky_f32",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "cholesky_solve_f32",
+        "Vec f32 ? -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_solve",
+        "Vec f32 ? -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_l",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_u",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_p",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "syrk",
+        "Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "syr2k",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "trmm",
+        "Vec f32 ? -> Nat -> Nat -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "symm",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_r",
+        "Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_q",
+        "Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_solve",
+        "Vec f32 ? -> Nat -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "trsm",
+        "Vec f32 ? -> Nat -> Nat -> Triangle -> Diagonal -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "fft",
+        "Vec f32 ? -> Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "ifft",
+        "Vec f32 ? -> Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "rfft",
+        "Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "irfft",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Result (Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft2",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft3",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "ifft3",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft_batched",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Bool -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "dft",
+        "Vec f32 ? -> Vec f32 ? -> Bool -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "philox",
+        "Vec Nat 2 -> Vec Nat 4 -> Option (Vec Nat 4)",
+        false,
+    ),
+    ("threefry", "Vec Nat 4 -> Vec Nat 4 -> Vec Nat 4", false),
+    (
+        "tensor",
+        "Vec Nat ? -> Vec f32 ? -> Result (Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "reshape",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Result (Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "einsum",
+        "Str -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "matmul",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "batch_matmul",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "outer",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "trace",
+        "Vec Nat ? -> Vec f32 ? -> Result f32 TensorError",
+        false,
+    ),
+    (
+        "csr",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result Nat SparseError",
+        false,
+    ),
+    (
+        "sparse_identity",
+        "Nat -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "sparse_dense",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "spmm",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec f32 ? -> Nat -> Result (Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "spgemm",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "masked",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result Nat SparseError",
+        false,
+    ),
+    (
+        "observed_counts",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result (Vec Nat ?) SparseError",
+        false,
+    ),
+    (
+        "filter_columns",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Nat -> Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError",
+        false,
+    ),
+    (
+        "column_means",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result (Vec f64 ?) SparseError",
+        false,
+    ),
+    (
+        "sparse_column_means",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec f64 ?) SparseError",
+        false,
+    ),
+    (
+        "knn_graph",
+        "Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError",
+        false,
+    ),
+    ("read_file", "Str -> Result Str IoError", false),
+    ("write_file", "Str -> Str -> Result Nat IoError", false),
+    ("print", "Str -> Result Nat IoError", false),
 ];
+
+/// The built-ins that are `io`. No built-in is `mcp` yet.
+const IO: [&str; 3] = ["read_file", "write_file", "print"];
+
+/// The effects of a built-in. Every one not named here is `pure`.
+pub(crate) fn effects(name: &str) -> Effects {
+    if IO.contains(&name) {
+        Effects::IO
+    } else {
+        Effects::PURE
+    }
+}
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
     let mut out = HashMap::new();
@@ -174,6 +1143,13 @@ mod tests {
             ("Option".to_string(), 1),
             ("Result".to_string(), 2),
             ("SolveError".to_string(), 0),
+            ("Triangle".to_string(), 0),
+            ("Diagonal".to_string(), 0),
+            ("FftError".to_string(), 0),
+            ("IoError".to_string(), 0),
+            ("TensorError".to_string(), 0),
+            ("SparseError".to_string(), 0),
+            ("KnnError".to_string(), 0),
         ])
     }
 
@@ -425,13 +1401,14 @@ mod tests {
         for e in APRENDER {
             assert_eq!(record_problems(e), Vec::<&str>::new(), "{}", e.name);
         }
-        // Every built-in whose type has a type of aprender is recorded.
-        let ours = PRIMS
-            .iter()
-            .filter(|(_, text, _)| text.contains("SolveError"));
-        assert_eq!(ours.clone().count(), APRENDER.len());
-        for (prim, ..) in ours {
-            assert!(APRENDER.iter().any(|e| e.name == *prim), "{prim}");
+        // A built-in is recorded exactly when the code that calls
+        // aprender runs it.
+        for (name, ..) in PRIMS {
+            let prim = crate::code::Prim::named(name).unwrap();
+            let args = vec![crate::value::Value::Nat(0); prim.arity()];
+            let runs = crate::aprender::call(prim, &args).is_some();
+            let recorded = APRENDER.iter().filter(|e| e.name == *name).count();
+            assert_eq!(recorded, usize::from(runs), "{name}");
         }
     }
 
@@ -489,7 +1466,10 @@ mod tests {
     fn run(src: &str) -> String {
         let prog =
             crate::parse::parse(&format!("{src}\n")).unwrap_or_else(|e| panic!("{e}\n{src}"));
-        let checked = crate::check::check(&prog).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let checked = match crate::check::check(&prog) {
+            Ok(checked) => checked,
+            Err(e) => return format!("refused: {e}"),
+        };
         match crate::vm::run(&crate::lower::lower(&checked)) {
             Ok(text) => text,
             Err(fault) => format!("fault: {fault}"),

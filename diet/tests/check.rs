@@ -131,13 +131,20 @@ def two : Shape := Rect origin origin
     assert_eq!(
         c.types.keys().collect::<Vec<_>>(),
         [
+            "Diagonal",
+            "FftError",
+            "IoError",
+            "KnnError",
             "Option",
             "Pair",
             "Point",
             "Result",
             "Shape",
             "SolveError",
-            "Tree"
+            "SparseError",
+            "TensorError",
+            "Tree",
+            "Triangle",
         ]
     );
     // Fields keep the order written and carry their declared index.
@@ -910,4 +917,96 @@ fn a_float_literal_is_an_f64_unless_an_f32_is_asked_for() {
     ok("def f (x : f32) : secret f32 := 2.5");
     ok("def f (x : f32) : Bool := x == 2.5 && x < 3.5");
     ok("def f (x : f32) : f32 := -x");
+}
+
+#[test]
+fn effects_are_found_for_each_function() {
+    let c = ok("def shout (s : Str) : Result Nat IoError := print s\n\
+                def twice (s : Str) : Result Nat IoError := Ok ((shout s)? + (shout s)?)\n\
+                def apply (f : Str -> Result Nat IoError) (s : Str) : Result Nat IoError := f s\n\
+                def named : Result Nat IoError := apply print \"a\"\n\
+                def later : Result Nat IoError :=\n  \
+                  let f := fun s => write_file s s\n  \
+                  f \"a\"\n\
+                def even (n : Nat) : Result Nat IoError := if n == 0 then print \"e\" else odd (n - 1)\n\
+                def odd (n : Nat) : Result Nat IoError := if n == 0 then Ok 0 else even (n - 1)\n\
+                def len (s : Str) : Result Nat IoError := Ok 1\n\
+                def add (a : Nat) (b : Nat) : Nat := a + b\n");
+    let effects = |name: &str| func(&c, name).effects.to_string();
+    for name in ["shout", "twice", "named", "later", "even", "odd"] {
+        assert_eq!(effects(name), "io", "{name}");
+    }
+    // `apply` runs what it is given; the one that names an `io` function is `io`.
+    for name in ["apply", "len", "add"] {
+        assert_eq!(effects(name), "pure", "{name}");
+    }
+}
+
+#[test]
+fn what_the_effects_refuse() {
+    refused(&[
+        (
+            "def f (s : Str) : Nat := match print s | Ok n => n | Err _ => 0\n",
+            "`f` is `io`, so it must return a `Result`",
+        ),
+        (
+            "def g (s : Str) : Result Nat IoError := print s\n\
+             def f (s : Str) : Option Nat := match g s | Ok n => Some n | Err _ => None\n",
+            "`f` is `io`, so it must return a `Result`",
+        ),
+        (
+            "def f : Str -> Result Nat IoError := print\n",
+            "`f` is `io`, so it must return a `Result`",
+        ),
+        (
+            "def f (s : Str) : Nat requires (match print s | Ok _ => true | Err _ => false) := 1\n",
+            "a `requires` must be `pure`, and this one is `io`",
+        ),
+        (
+            "def g (s : Str) : Result Nat IoError := print s\n\
+             def f (s : Str) : Nat ensures (match g s | Ok _ => true | Err _ => false) := 1\n",
+            "an `ensures` must be `pure`, and this one is `io`",
+        ),
+        // What a function handed in does is not known in the contract.
+        (
+            "def f (g : Str -> Result Nat IoError) (s : Str) : Nat \
+             requires (match g s | Ok _ => true | Err _ => false) := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (g : Nat -> Nat) : Nat -> Nat ensures result 1 == 1 := g\n",
+            "an `ensures` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (g : Nat -> Bool) (v : Vec Nat 2) : Nat \
+             requires fold (fun acc x => acc && g x) true v := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "def f (p : (Nat, Vec (Nat -> Bool) 1)) : Nat requires p.0 == 1 := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "type Box a := {held : a}\n\
+             def f (b : Box (Nat -> Bool)) : Nat requires b.held 1 := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+        (
+            "type Tree := | Leaf | Node Tree (Nat -> Bool) Tree\n\
+             def f (t : Tree) : Nat requires (match t | Leaf => true | Node _ g _ => g 1) := 1\n",
+            "a `requires` must be `pure`, and this value can hold a function",
+        ),
+    ]);
+}
+
+#[test]
+fn a_contract_may_use_what_cannot_hold_a_function() {
+    let c = ok("type L := | Nil | Cons Nat L\n\
+        type Box a := {held : a}\n\
+        def all (v : Vec Nat 3) (l : L) (b : Box Nat) (s : secret Nat) (t : (Nat, Str)) : Nat\n  \
+          requires fold (fun acc x => acc && x > 0) true v\n  \
+          requires (match l | Nil => true | Cons n _ => n > 0)\n  \
+          requires b.held > 0 && t.0 > 0\n  \
+          ensures result > 0 := 1\n");
+    assert_eq!(func(&c, "all").effects.to_string(), "pure");
 }

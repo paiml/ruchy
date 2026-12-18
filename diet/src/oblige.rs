@@ -1,0 +1,192 @@
+//! The obligations of a function: each fact that must hold for it not to
+//! fault, found by a walk of its IR.
+//!
+//! The sites are: an index, read or replaced; `+`, `-`, `*` and negation
+//! on `Int` or `Nat` (the result fits); `/` and `%` on `Int` or `Nat`
+//! (the divisor is not zero, and the result fits); a function declared
+//! `total` (it ends); each stated contract; and each use of a built-in
+//! that calls aprender (its precondition).
+//!
+//! An obligation is `Proven`, or it is `Checked`: the run-time check
+//! stays, and a failure is a fault. For now the one thing proven is that
+//! a `total` function ends, by the rules in `total.rs`.
+
+use crate::ast::{BinOp, UnOp};
+use crate::ir::{Func, Module, Op, Reg};
+use crate::types::Ty;
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Index,
+    Add,
+    Sub,
+    Mul,
+    Neg,
+    Div,
+    Rem,
+    Ends,
+    Requires,
+    Ensures,
+    Prim,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Proven,
+    /// Not proven: checked when the program runs.
+    Checked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Obligation {
+    /// The function it belongs to.
+    pub func: String,
+    /// Its number among the obligations of the function, from 0.
+    pub number: u32,
+    pub kind: Kind,
+    /// The built-in, for a `Prim`; which contract, counted from 1, for a
+    /// `Requires` or an `Ensures`.
+    pub of: String,
+    pub status: Status,
+}
+
+impl fmt::Display for Obligation {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{}#{} ", self.func, self.number)?;
+        match self.kind {
+            Kind::Index => write!(f, "an index is inside its vector"),
+            Kind::Add => write!(f, "the result of a `+` fits"),
+            Kind::Sub => write!(f, "the result of a `-` fits"),
+            Kind::Mul => write!(f, "the result of a `*` fits"),
+            Kind::Neg => write!(f, "the result of a negation fits"),
+            Kind::Div => write!(f, "the divisor of a `/` is not zero, and the result fits"),
+            Kind::Rem => write!(f, "the divisor of a `%` is not zero, and the result fits"),
+            Kind::Ends => write!(f, "the function ends"),
+            Kind::Requires => write!(f, "`requires` {} holds at each call", self.of),
+            Kind::Ensures => write!(f, "`ensures` {} holds at each return", self.of),
+            Kind::Prim => write!(f, "the precondition of `{}` holds", self.of),
+        }?;
+        match self.status {
+            Status::Proven => write!(f, ": proven"),
+            Status::Checked => write!(f, ": checked at run time"),
+        }
+    }
+}
+
+/// Whether arithmetic on a value of this type can fail to fit.
+fn whole(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Nat => true,
+        Ty::Secret(inner) => whole(inner),
+        _ => false,
+    }
+}
+
+struct Walk<'a> {
+    func: &'a Func,
+    found: Vec<Obligation>,
+}
+
+impl Walk<'_> {
+    fn add(&mut self, kind: Kind, of: String, status: Status) {
+        self.found.push(Obligation {
+            func: self.func.name.clone(),
+            number: self.found.len() as u32,
+            kind,
+            of,
+            status,
+        });
+    }
+
+    fn site(&mut self, kind: Kind) {
+        self.add(kind, String::new(), Status::Checked);
+    }
+
+    /// An arithmetic operation that writes `dst`. One on floats has no
+    /// obligation: its result is always a float.
+    fn arith(&mut self, dst: Reg, kind: Kind) {
+        if self.func.regs.get(dst as usize).is_some_and(whole) {
+            self.site(kind);
+        }
+    }
+
+    fn builtin(&mut self, name: &str) {
+        if crate::prelude::APRENDER.iter().any(|e| e.name == name) {
+            self.add(Kind::Prim, name.to_string(), Status::Checked);
+        }
+    }
+
+    fn ops(&mut self, ops: &[Op]) {
+        for op in ops {
+            self.op(op);
+        }
+    }
+
+    fn op(&mut self, op: &Op) {
+        match op {
+            Op::Bin(dst, BinOp::Add, ..) => self.arith(*dst, Kind::Add),
+            Op::Bin(dst, BinOp::Sub, ..) => self.arith(*dst, Kind::Sub),
+            Op::Bin(dst, BinOp::Mul, ..) => self.arith(*dst, Kind::Mul),
+            Op::Bin(dst, BinOp::Div, ..) => self.arith(*dst, Kind::Div),
+            Op::Bin(dst, BinOp::Rem, ..) => self.arith(*dst, Kind::Rem),
+            Op::Un(dst, UnOp::Neg, _) => self.arith(*dst, Kind::Neg),
+            Op::Index(..) | Op::SetIndex(..) => self.site(Kind::Index),
+            Op::Prim(_, name, _) | Op::PrimRef(_, name) => self.builtin(name),
+            Op::If(_, then, other) => {
+                self.ops(then);
+                self.ops(other);
+            }
+            Op::Block(body) | Op::Loop(body) | Op::For(_, _, _, body) => self.ops(body),
+            _ => {}
+        }
+    }
+}
+
+/// The obligations of `func`. `fell` says that it was declared `total`
+/// and was not proven to end.
+pub fn of(func: &Func, fell: bool) -> Vec<Obligation> {
+    let mut walk = Walk {
+        func,
+        found: Vec::new(),
+    };
+    // `fell` comes first: lowering clears `total` on such a function,
+    // and a module built by hand may not have.
+    if fell {
+        walk.site(Kind::Ends);
+    } else if func.total {
+        walk.add(Kind::Ends, String::new(), Status::Proven);
+    }
+    for (kind, conds) in [
+        (Kind::Requires, &func.requires),
+        (Kind::Ensures, &func.ensures),
+    ] {
+        for n in 1..=conds.len() {
+            walk.add(kind, n.to_string(), Status::Checked);
+        }
+    }
+    walk.ops(&func.body);
+    for cond in func.requires.iter().chain(&func.ensures) {
+        walk.ops(&cond.ops);
+    }
+    walk.found
+}
+
+/// The obligations of every function of `module`, in its order. `fell`
+/// names the functions declared `total` and not proven to end.
+pub fn all(module: &Module, fell: &[String]) -> Vec<Obligation> {
+    let fns = module.fns.iter();
+    fns.flat_map(|f| of(f, fell.contains(&f.name))).collect()
+}
+
+/// The obligation report: a line for each obligation, and the counts.
+pub fn report(found: &[Obligation]) -> String {
+    let mut text: String = found.iter().map(|o| format!("{o}\n")).collect();
+    let proven = found.iter().filter(|o| o.status == Status::Proven).count();
+    text.push_str(&format!(
+        "{} obligations: {proven} proven, {} checked at run time\n",
+        found.len(),
+        found.len() - proven
+    ));
+    text
+}

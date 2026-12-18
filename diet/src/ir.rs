@@ -32,6 +32,9 @@ pub struct Func {
     pub name: String,
     pub total: bool,
     pub tool: bool,
+    /// What it can do besides compute. Written in the dump, in brackets
+    /// after the header, unless it is `pure`.
+    pub effects: crate::effect::Effects,
     /// The registers that hold the arguments, in order. For a lifted
     /// `fun` the captured values come first.
     pub params: Vec<Reg>,
@@ -275,6 +278,9 @@ impl Dump<'_> {
         }
         let params: Vec<String> = f.params.iter().map(|p| self.w(*p)).collect();
         let _ = write!(head, "fn {}({}) -> {}", f.name, params.join(", "), f.ret);
+        if !f.effects.is_pure() {
+            let _ = write!(head, " [{}]", f.effects);
+        }
         self.line(0, &head);
         for cond in &f.requires {
             self.cond("requires", cond);

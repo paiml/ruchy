@@ -1,6 +1,7 @@
-# aprender 3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0
+# aprender 4ef430e4bca55395257039d569c9c3b7d375cf72
 tensor::einsum::einsum
 tensor::einsum::einsum_nary
+tensor::einsum::einsum_shape
 tensor::einsum::matmul
 tensor::einsum::batch_matmul
 tensor::einsum::outer

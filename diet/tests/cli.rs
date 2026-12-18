@@ -236,3 +236,63 @@ fn a_flag_other_than_strict_and_an_unknown_command_are_bad_command_lines() {
     assert_eq!(ruchy(&["build", "--strict", &f]).0, USAGE);
     assert_eq!(ruchy(&["run", &f, "--strict"]).0, USAGE);
 }
+
+#[test]
+fn run_prints_what_the_program_prints_and_then_what_main_gives() {
+    let f = file(
+        "print.ruchy",
+        "def main : Result Nat IoError := print \"hello\"\n",
+    );
+    assert_eq!(
+        ruchy(&["run", &f]),
+        (OK, "hello\nOk 6\n".to_string(), String::new())
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", &f])
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "hello\nOk 6\n");
+    let (status, out, _) = ruchy(&["ir", &f]);
+    assert_eq!(status, OK);
+    assert!(
+        out.contains("fn main() -> Result Nat IoError [io]"),
+        "{out}"
+    );
+}
+
+#[test]
+fn prove_prints_the_obligation_report() {
+    let f = file(
+        "prove.ruchy",
+        "total def down (n : Nat) : Nat := n - 1\n\
+         total def spin (n : Nat) : Nat := spin (n + 1)\n\
+         def div (a : Nat) (b : Nat) : Nat requires b != 0 ensures result * b <= a := a / b\n\
+         def main : Nat := div (down 3) 2\n",
+    );
+    let want = "\
+down#0 the function ends: proven\n\
+down#1 the result of a `-` fits: checked at run time\n\
+spin#0 the function ends: checked at run time\n\
+spin#1 the result of a `+` fits: checked at run time\n\
+div#0 `requires` 1 holds at each call: checked at run time\n\
+div#1 `ensures` 1 holds at each return: checked at run time\n\
+div#2 the divisor of a `/` is not zero, and the result fits: checked at run time\n\
+div#3 the result of a `*` fits: checked at run time\n\
+8 obligations: 1 proven, 7 checked at run time\n";
+    assert_eq!(ruchy(&["prove", &f]), (OK, want.to_string(), String::new()));
+    assert_eq!(
+        ruchy(&["prove", "--strict", &f]),
+        (REJECTED, want.to_string(), String::new())
+    );
+
+    let all = file(
+        "prove-all.ruchy",
+        "total def id (n : Nat) : Nat := n\ndef main : Nat := id 1\n",
+    );
+    let want = "id#0 the function ends: proven\n1 obligations: 1 proven, 0 checked at run time\n";
+    for flags in [&["prove"][..], &["prove", "--strict"]] {
+        let mut args = flags.to_vec();
+        args.push(&all);
+        assert_eq!(ruchy(&args), (OK, want.to_string(), String::new()));
+    }
+}

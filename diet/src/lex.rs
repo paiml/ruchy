@@ -233,6 +233,11 @@ fn is_ident(c: char) -> bool {
 
 /// Where a float that has its integer digits before `i` ends; `i` itself
 /// when no fraction or exponent follows.
+/// The float a literal names, unless it is too large for an f64.
+fn finite(text: &str) -> Option<f64> {
+    text.parse::<f64>().ok().filter(|x| x.is_finite())
+}
+
 fn float_end(chars: &[char], mut i: usize) -> usize {
     let digits = |from: usize| {
         chars[from..]
@@ -275,10 +280,7 @@ fn lex_number(
     }
     let text: String = chars[start..i].iter().filter(|c| **c != '_').collect();
     let tok = if float {
-        Tok::Float(
-            text.parse()
-                .map_err(|_| Error::at(pos, "malformed float literal"))?,
-        )
+        Tok::Float(finite(&text).ok_or_else(|| Error::at(pos, "float literal exceeds f64"))?)
     } else {
         Tok::Int(
             text.parse()
@@ -368,6 +370,8 @@ mod tests {
 
     #[test]
     fn numbers() {
+        assert_eq!(lex("1e400").unwrap_err().msg, "float literal exceeds f64");
+        assert_eq!(toks("1e308")[0], Tok::Float(1e308));
         assert_eq!(toks("1_000")[0], Tok::Int(1000));
         assert_eq!(toks("1.5")[0], Tok::Float(1.5));
         assert_eq!(toks("2e3")[0], Tok::Float(2000.0));

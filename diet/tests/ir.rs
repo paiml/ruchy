@@ -37,11 +37,18 @@ fn same(body: &str, want: &str) {
 fn types_come_first_by_name() {
     let text = module("def one : Int := 1").dump();
     let want = "\
+type Diagonal = | Ones | Stored
+type FftError = | NoSamples | NotPowerOfTwo (Nat) | LengthMismatch
+type IoError = | NotFound | Denied | NotText | IoFailed
+type KnnError = | NoRows | NoDim | BadK | PointCount | NotFinite (Nat) | DistanceOverflow (Nat) | TooManyEdges
 type Option a = | None | Some (a)
 type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)
 type Shape = | Dot | Circle (f64) | Rect (f64) (f64)
-type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength
+type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength | Singular (Nat) | NotTall
+type SparseError = | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing (Nat)
+type TensorError = | DataLength | ShapeMismatch | BadSubscript | SizeMismatch
+type Triangle = | Lower | Upper
 fn one() -> Int
  body
   r0: Int = const 1
@@ -574,6 +581,7 @@ fn func(regs: Vec<Ty>, params: Vec<u32>, body: Vec<Op>) -> Func {
         name: "f".to_string(),
         total: false,
         tool: false,
+        effects: ruchy::effect::Effects::PURE,
         params,
         regs,
         ret: Ty::Int,
@@ -883,4 +891,117 @@ fn an_f32_constant_is_marked_in_the_dump() {
     assert!(text.contains("const 0.1f32"), "{text}");
     let text = fns("def f (x : f64) : f64 := x + 0.1");
     assert!(text.contains("const 0.1\n"), "{text}");
+}
+
+#[test]
+fn the_dump_names_the_effects_of_a_function_that_is_not_pure() {
+    let text = fns("def say (s : Str) : Result Nat IoError := print s\n\
+                    def add (a : Nat) (b : Nat) : Nat := a + b\n\
+                    def main : Result Nat IoError :=\n  \
+                      let f := fun s => say s\n  \
+                      f \"a\"");
+    let heads: Vec<&str> = text.lines().filter(|l| l.contains("fn ")).collect();
+    assert_eq!(
+        heads,
+        [
+            "fn say(r0: Str) -> Result Nat IoError [io]",
+            "fn add(r0: Nat, r1: Nat) -> Nat",
+            "fn main$0(r0: Str) -> Result Nat IoError [io]",
+            "fn main() -> Result Nat IoError [io]",
+        ],
+        "{text}"
+    );
+}
+
+#[test]
+fn verify_refuses_an_effect_the_function_has_not() {
+    use ruchy::effect::Effects;
+    let regs = || vec![Ty::Str, Ty::Int, Ty::Bool];
+    let io_fn = || {
+        let mut g = func(regs(), vec![0], vec![Op::Ret(0)]);
+        g.name = "g".to_string();
+        g.effects = Effects::IO;
+        g
+    };
+    let name = |s: &str| s.to_string();
+    let ops = [
+        (Op::Prim(1, name("print"), vec![0]), "print"),
+        (Op::PrimRef(1, name("print")), "print"),
+        (Op::Call(1, name("g"), vec![0]), "g"),
+        (Op::FnRef(1, name("g")), "g"),
+        (Op::Closure(1, name("g"), Vec::new()), "g"),
+    ];
+    for (op, what) in ops {
+        let with = |effects: Effects| {
+            let mut f = func(regs(), vec![0], vec![op.clone(), Op::Ret(1)]);
+            f.effects = effects;
+            Module {
+                types: BTreeMap::new(),
+                fns: vec![f, io_fn()],
+            }
+        };
+        assert_eq!(with(Effects::IO).verify(), Ok(()), "{op:?}");
+        assert_eq!(with(Effects::IO.with(Effects::MCP)).verify(), Ok(()));
+        let want = |allowed: &str| {
+            Err(format!(
+                "f: `{what}` is `io`, where only `{allowed}` is allowed"
+            ))
+        };
+        assert_eq!(with(Effects::PURE).verify(), want("pure"), "{op:?}");
+        assert_eq!(with(Effects::MCP).verify(), want("mcp"), "{op:?}");
+
+        // In a contract, even of a function that is `io`.
+        let mut f = func(regs(), vec![0], vec![Op::Ret(1)]);
+        f.effects = Effects::IO;
+        f.requires = vec![Cond {
+            ops: vec![op.clone(), Op::Const(2, Const::Bool(true))],
+            holds: 2,
+        }];
+        assert_eq!(refused(vec![f, io_fn()]), want("pure").unwrap_err());
+    }
+}
+
+#[test]
+fn verify_refuses_a_contract_that_reads_a_function_from_outside_it() {
+    let f = || Ty::Fn(vec![Ty::Int], Box::new(Ty::Bool));
+    let call = |callee: u32| Cond {
+        ops: vec![Op::CallReg(2, callee, vec![1])],
+        holds: 2,
+    };
+    let with = |regs: Vec<Ty>, cond: Cond| {
+        let mut func = func(regs, vec![0, 1], vec![Op::Ret(1)]);
+        func.requires = vec![cond];
+        func
+    };
+    // The parameter, called.
+    assert_eq!(
+        refused(vec![with(vec![f(), Ty::Int, Ty::Bool], call(0))]),
+        "f: a contract reads register 0, which can hold a function from outside it"
+    );
+    // The parameter inside a vector, only measured.
+    let vec_of = Ty::Vec(Box::new(f()), ruchy::types::Size::Const(1));
+    let len = Cond {
+        ops: vec![Op::Len(3, 0), Op::Const(2, Const::Bool(true))],
+        holds: 2,
+    };
+    assert_eq!(
+        refused(vec![with(vec![vec_of, Ty::Int, Ty::Bool, Ty::Nat], len)]),
+        "f: a contract reads register 0, which can hold a function from outside it"
+    );
+    // A function the contract makes itself is its own.
+    let mut g = func(
+        vec![Ty::Int, Ty::Bool],
+        vec![0],
+        vec![Op::Const(1, Const::Bool(true)), Op::Ret(1)],
+    );
+    g.name = "g".to_string();
+    let own = Cond {
+        ops: vec![Op::FnRef(3, "g".to_string()), Op::CallReg(2, 3, vec![1])],
+        holds: 2,
+    };
+    let m = Module {
+        types: BTreeMap::new(),
+        fns: vec![with(vec![f(), Ty::Int, Ty::Bool, f()], own), g],
+    };
+    assert_eq!(m.verify(), Ok(()));
 }

@@ -4,7 +4,7 @@
 //! `fun` parameters are inferred. Checked so far: names, types, sizes,
 //! arity, mutability, `secret`, and that a `match` covers every case. Nothing in this crate takes a value
 //! out of `secret` yet. Termination of `total` functions is looked for
-//! in `total.rs`. Not checked yet: effects.
+//! in `total.rs`, and the effects of each function in `effect.rs`.
 
 mod cover;
 mod expr;
@@ -39,6 +39,7 @@ fn check_here(prog: &Program) -> Result<Checked, Error> {
             fns.push(check_fn(&env, f)?);
         }
     }
+    crate::effect::infer(&mut fns, &env.types)?;
     let fallbacks = crate::total::fallbacks(&env.types, &fns);
     Ok(Checked {
         types: env.types,
@@ -64,7 +65,7 @@ pub(crate) struct Env {
     pub prims: HashMap<String, Scheme>,
 }
 
-const BUILTIN_TYPE_NAMES: [&str; 6] = ["Int", "Nat", "f64", "Bool", "Str", "Vec"];
+const BUILTIN_TYPE_NAMES: [&str; 7] = ["Int", "Nat", "f64", "f32", "Bool", "Str", "Vec"];
 
 impl Env {
     fn new(prog: &Program) -> R<Env> {
@@ -362,7 +363,9 @@ impl Resolver<'_> {
         match t {
             TyExpr::Size(n) => Ok(Size::Const(*n)),
             TyExpr::Unknown => Ok(Size::Unknown),
-            TyExpr::Name(name, args) if args.is_empty() && is_lower(name) && name != "f64" => {
+            TyExpr::Name(name, args)
+                if args.is_empty() && is_lower(name) && name != "f64" && name != "f32" =>
+            {
                 if self.sizes.accept(name) {
                     Ok(Size::Param(name.clone()))
                 } else {
@@ -519,6 +522,7 @@ fn check_fn(env: &Env, f: &FnDecl) -> R<TFn> {
         requires,
         ensures,
         body,
+        effects: crate::effect::Effects::PURE,
         pos: f.pos,
     })
 }

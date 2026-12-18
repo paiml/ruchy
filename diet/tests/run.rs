@@ -554,6 +554,7 @@ fn main_of(regs: Vec<Ty>, body: Vec<Op>) -> Func {
         name: "main".to_string(),
         total: false,
         tool: false,
+        effects: ruchy::effect::Effects::PURE,
         params: Vec::new(),
         regs,
         ret: Ty::Int,
@@ -897,4 +898,35 @@ fn f32_operands_of_the_wrong_kind_are_internal_faults() {
         internal(4, body),
         "an order on values that are not two numbers of one type"
     );
+}
+
+#[test]
+fn io_builtins_read_write_and_print() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("run-io.txt");
+    let path = path.to_str().expect("a UTF-8 path");
+    let _ = std::fs::remove_file(path);
+    let io = format!(
+        "def copy (a : Str) : Result Str IoError :=\n  \
+           let n := (write_file a \"two\\nlines\")?\n  \
+           read_file a\n\
+         def main : Result Str IoError :=\n  \
+           match read_file \"{path}\" | Ok s => Ok s | Err NotFound => copy \"{path}\" | Err e => Err e"
+    );
+    // The file is not there, and then it is.
+    gives(&io, "Ok \"two\\nlines\"");
+    gives(&io, "Ok \"two\\nlines\"");
+
+    let mut out = Vec::new();
+    let said = module(
+        "def say (a : Str) (b : Str) : Result Nat IoError := Ok ((print a)? + (print b)?)\n\
+         def main : Result Nat IoError := say \"hi\" \"there\"",
+    );
+    assert_eq!(ruchy::vm::run_to(&said, &mut out), Ok("Ok 9".to_string()));
+    assert_eq!(out, b"hi\nthere\n");
+    // `print` handed to `map` as a value.
+    let mapped = module("def main : Result Nat IoError := (map print [\"a\", \"bc\"])[1]");
+    let mut out = Vec::new();
+    assert_eq!(ruchy::vm::run_to(&mapped, &mut out), Ok("Ok 3".to_string()));
+    assert_eq!(out, b"a\nbc\n");
 }

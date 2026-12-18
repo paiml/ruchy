@@ -41,6 +41,7 @@ fn lower_here(checked: &Checked) -> Module {
         types: &checked.types,
         arity,
         fallen: checked.fallbacks.iter().map(|b| b.func.as_str()).collect(),
+        effects: crate::effect::table(&checked.fns),
         fns: Vec::new(),
         frames: Vec::new(),
         lifted: 0,
@@ -75,6 +76,8 @@ struct Lower<'a> {
     arity: HashMap<&'a str, usize>,
     /// The `total` functions not proven to end.
     fallen: Vec<&'a str>,
+    /// The effects of each declared function.
+    effects: crate::effect::Table,
     fns: Vec<Func>,
     frames: Vec<Frame>,
     /// How many `fun`s the declared function has given so far.
@@ -238,6 +241,7 @@ impl Lower<'_> {
             name: f.name.clone(),
             total: f.total && !self.fallen.contains(&f.name.as_str()),
             tool: f.tool,
+            effects: f.effects,
             params,
             regs: frame.regs,
             ret: f.ret.clone(),
@@ -813,6 +817,7 @@ impl Lower<'_> {
             name: name.clone(),
             total: false,
             tool: false,
+            effects: crate::effect::of(body, &self.effects),
             params: all,
             regs: frame.regs,
             ret: body.ty.clone(),

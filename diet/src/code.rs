@@ -25,6 +25,52 @@ pub(crate) enum Prim {
     F32ToF64,
     Cholesky,
     CholeskySolve,
+    CholeskyF32,
+    CholeskySolveF32,
+    LuSolve,
+    LuL,
+    LuU,
+    LuP,
+    Syrk,
+    Syr2k,
+    Trmm,
+    Symm,
+    QrR,
+    QrQ,
+    QrSolve,
+    Trsm,
+    Fft,
+    Ifft,
+    Rfft,
+    Irfft,
+    Fft2,
+    Fft3,
+    Ifft3,
+    FftBatched,
+    Dft,
+    Philox,
+    Threefry,
+    Tensor,
+    Reshape,
+    Einsum,
+    Matmul,
+    BatchMatmul,
+    Outer,
+    Trace,
+    Csr,
+    SparseIdentity,
+    SparseDense,
+    Spmm,
+    Spgemm,
+    Masked,
+    ObservedCounts,
+    FilterColumns,
+    ColumnMeans,
+    SparseColumnMeans,
+    KnnGraph,
+    ReadFile,
+    WriteFile,
+    Print,
 }
 
 impl Prim {
@@ -39,15 +85,112 @@ impl Prim {
             "f32_to_f64" => Prim::F32ToF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
+            "cholesky_f32" => Prim::CholeskyF32,
+            "cholesky_solve_f32" => Prim::CholeskySolveF32,
+            "lu_solve" => Prim::LuSolve,
+            "lu_l" => Prim::LuL,
+            "lu_u" => Prim::LuU,
+            "lu_p" => Prim::LuP,
+            "syrk" => Prim::Syrk,
+            "syr2k" => Prim::Syr2k,
+            "trmm" => Prim::Trmm,
+            "symm" => Prim::Symm,
+            "qr_r" => Prim::QrR,
+            "qr_q" => Prim::QrQ,
+            "qr_solve" => Prim::QrSolve,
+            "trsm" => Prim::Trsm,
+            "fft" => Prim::Fft,
+            "ifft" => Prim::Ifft,
+            "rfft" => Prim::Rfft,
+            "irfft" => Prim::Irfft,
+            "fft2" => Prim::Fft2,
+            "fft3" => Prim::Fft3,
+            "ifft3" => Prim::Ifft3,
+            "fft_batched" => Prim::FftBatched,
+            "dft" => Prim::Dft,
+            "philox" => Prim::Philox,
+            "threefry" => Prim::Threefry,
+            "tensor" => Prim::Tensor,
+            "reshape" => Prim::Reshape,
+            "einsum" => Prim::Einsum,
+            "matmul" => Prim::Matmul,
+            "batch_matmul" => Prim::BatchMatmul,
+            "outer" => Prim::Outer,
+            "trace" => Prim::Trace,
+            "csr" => Prim::Csr,
+            "sparse_identity" => Prim::SparseIdentity,
+            "sparse_dense" => Prim::SparseDense,
+            "spmm" => Prim::Spmm,
+            "spgemm" => Prim::Spgemm,
+            "masked" => Prim::Masked,
+            "observed_counts" => Prim::ObservedCounts,
+            "filter_columns" => Prim::FilterColumns,
+            "column_means" => Prim::ColumnMeans,
+            "sparse_column_means" => Prim::SparseColumnMeans,
+            "knn_graph" => Prim::KnnGraph,
+            "read_file" => Prim::ReadFile,
+            "write_file" => Prim::WriteFile,
+            "print" => Prim::Print,
             _ => return None,
         })
     }
 
     pub fn arity(self) -> usize {
         match self {
-            Prim::Sum | Prim::Zeros | Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => 1,
-            Prim::Map | Prim::Cholesky => 2,
-            Prim::Fold | Prim::CholeskySolve => 3,
+            Prim::Sum
+            | Prim::Zeros
+            | Prim::IntToF64
+            | Prim::F64ToF32
+            | Prim::F32ToF64
+            | Prim::Rfft
+            | Prim::SparseIdentity
+            | Prim::ReadFile
+            | Prim::Print => 1,
+            Prim::Map
+            | Prim::Cholesky
+            | Prim::CholeskyF32
+            | Prim::LuL
+            | Prim::LuU
+            | Prim::LuP
+            | Prim::Fft
+            | Prim::Ifft
+            | Prim::Philox
+            | Prim::Threefry
+            | Prim::Tensor
+            | Prim::Trace
+            | Prim::WriteFile => 2,
+            Prim::Fold
+            | Prim::CholeskySolve
+            | Prim::CholeskySolveF32
+            | Prim::LuSolve
+            | Prim::QrR
+            | Prim::QrQ
+            | Prim::Irfft
+            | Prim::Dft
+            | Prim::Reshape => 3,
+            Prim::QrSolve
+            | Prim::Fft2
+            | Prim::Matmul
+            | Prim::BatchMatmul
+            | Prim::Outer
+            | Prim::KnnGraph => 4,
+            Prim::Trmm
+            | Prim::Fft3
+            | Prim::Ifft3
+            | Prim::FftBatched
+            | Prim::Einsum
+            | Prim::Csr
+            | Prim::SparseDense
+            | Prim::SparseColumnMeans => 5,
+            Prim::Syrk | Prim::Trsm => 6,
+            Prim::Syr2k
+            | Prim::Symm
+            | Prim::Spmm
+            | Prim::Masked
+            | Prim::ObservedCounts
+            | Prim::ColumnMeans => 7,
+            Prim::FilterColumns => 8,
+            Prim::Spgemm => 10,
         }
     }
 }
@@ -365,6 +508,7 @@ mod tests {
             name: "main".to_string(),
             total: false,
             tool: false,
+            effects: crate::effect::Effects::PURE,
             params: Vec::new(),
             regs: vec![crate::types::Ty::Int],
             ret: crate::types::Ty::Int,

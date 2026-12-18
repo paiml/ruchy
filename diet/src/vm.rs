@@ -22,7 +22,9 @@ use crate::ir::{Module, Reg};
 use crate::stack;
 use crate::value::{equal, show, FnVal, Items, Target, Value};
 use std::cmp::Ordering;
+use std::io::Write;
 use std::rc::Rc;
+use std::sync::{Mutex, PoisonError};
 
 /// The number of calls that can be in progress at once.
 pub const MAX_CALL_DEPTH: usize = 100_000;
@@ -89,12 +91,27 @@ fn bad(what: &str) -> Fault {
     Fault::Internal(what.to_string())
 }
 
-/// Runs `main` and gives the canonical text of its value.
+/// Runs `main` and gives the canonical text of its value. What the
+/// program prints goes to the standard output.
 pub fn run(module: &Module) -> Result<String, Fault> {
-    stack::deep(|| run_here(module))
+    run_to(module, &mut std::io::stdout())
 }
 
-fn run_here(module: &Module) -> Result<String, Fault> {
+/// Runs `main` and gives the canonical text of its value. What the
+/// program prints goes to `out`.
+pub fn run_to(module: &Module, out: &mut (dyn Write + Send)) -> Result<String, Fault> {
+    let out = Mutex::new(out);
+    // A writer that panicked holding the lock left nothing half done
+    // that a later write could harm.
+    let write = |bytes: &[u8]| {
+        out.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_all(bytes)
+    };
+    stack::deep(|| run_here(module, &write))
+}
+
+fn run_here(module: &Module, out: crate::io::Out) -> Result<String, Fault> {
     module.verify().map_err(Fault::Internal)?;
     let prog = compile(module).map_err(Fault::Internal)?;
     let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
@@ -106,6 +123,7 @@ fn run_here(module: &Module) -> Result<String, Fault> {
     }
     let mut vm = Vm {
         prog: &prog,
+        out,
         stack: Vec::new(),
         waits: Vec::new(),
         depth: 0,
@@ -151,6 +169,8 @@ enum Go {
 
 struct Vm<'p> {
     prog: &'p Program,
+    /// Where `print` writes.
+    out: crate::io::Out<'p>,
     /// The registers of every call in progress.
     stack: Vec<Value>,
     /// What waits for a call to return, innermost last.
@@ -605,6 +625,11 @@ impl Vm<'_> {
                 );
                 self.fold(f, xs, 0, acc)
             }
+            Prim::ReadFile | Prim::WriteFile | Prim::Print => {
+                let value = crate::io::call(prim, &args, self.out)
+                    .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
+                Ok(Next::Value(value))
+            }
             _ => Ok(Next::Value(builtin(prim, &args)?)),
         }
     }
@@ -633,11 +658,10 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             }
             total
         }
-        Prim::Cholesky => crate::aprender::cholesky(&args[0], &args[1])?,
-        Prim::CholeskySolve => crate::aprender::cholesky_solve(&args[0], &args[1], &args[2])?,
-        Prim::Map | Prim::Fold => {
-            return Err(bad("a built-in that calls, run as one that does not"))
-        }
+        // The rest are aprender's, but for `map` and `fold`, which the
+        // machine runs itself.
+        _ => crate::aprender::call(prim, args)
+            .ok_or_else(|| bad("a built-in that calls, run as one that does not"))??,
     })
 }
 
