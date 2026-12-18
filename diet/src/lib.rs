@@ -1,0 +1,45 @@
+//! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
+//! the terse skin. This crate has no dependencies.
+#![forbid(unsafe_code)]
+
+pub mod ast;
+pub mod lex;
+pub mod parse;
+
+use lex::Pos;
+
+/// A compile-time error with the position it refers to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Error {
+    pub pos: Pos,
+    pub msg: String,
+}
+
+impl Error {
+    pub fn at(pos: Pos, msg: impl Into<String>) -> Error {
+        Error {
+            pos,
+            msg: msg.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}:{}: {}", self.pos.line, self.pos.col, self.msg)
+    }
+}
+
+impl std::error::Error for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_display_has_line_and_column() {
+        let e = Error::at(Pos { line: 3, col: 7 }, "bad");
+        assert_eq!(e.to_string(), "3:7: bad");
+        let _: &dyn std::error::Error = &e;
+    }
+}

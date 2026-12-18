@@ -1,0 +1,62 @@
+(* ruchy 5.0 core grammar, terse skin. Each production is on one line.
+   src/parse.rs follows it; small productions are folded into the function
+   of the production that uses them.
+
+   NEWLINE, INDENT and DEDENT come from indentation. LOWER and UPPER are
+   identifiers by the case of their first letter. POSINT is an INT of at
+   least 1. IXOPEN is a "[" directly after the end of a postfix (a name,
+   a number, a string, ")", "]", "}" or "?"), as in xs[i]; any other "[",
+   also one directly after a keyword, starts a list. A comma is always followed by another
+   item. Nesting deeper than 200 levels is refused, and so are
+   chains of infix, pipe or postfix links more than 1000 deep, counting
+   the chains inside their operands. *)
+
+program    ::= { decl NEWLINE }
+decl       ::= typedecl | fndecl
+typedecl   ::= "type" UPPER { LOWER } ":=" ( record | variants )
+record     ::= "{" field { "," field } "}"
+field      ::= LOWER ":" type
+variants   ::= variant { variant } | NEWLINE INDENT variant { [ NEWLINE ] variant } NEWLINE DEDENT
+variant    ::= "|" UPPER { tyatom }
+fndecl     ::= { "total" | "tool" } "def" LOWER { binder } ":" type ( { contract } ":=" body | header )
+header     ::= NEWLINE INDENT contract { [ NEWLINE ] contract } ":=" ( expr NEWLINE | NEWLINE block | body NEWLINE ) DEDENT
+binder     ::= "(" LOWER { LOWER } ":" type ")"
+contract   ::= ( "requires" | "ensures" ) expr
+
+type       ::= [ "secret" ] tyapp { "->" [ "secret" ] tyapp }
+tyapp      ::= ( LOWER | UPPER ) { tyatom } | tyatom
+tyatom     ::= LOWER | UPPER | INT | "?" | "(" [ type { "," type } ] ")"
+
+body       ::= expr | NEWLINE INDENT block DEDENT
+block      ::= stmt NEWLINE { stmt NEWLINE }
+stmt       ::= let | open | for | while | assign | expr
+let        ::= "let" [ "mut" ] pattern [ ":" type ] ":=" body
+open       ::= "let" "⟨" LOWER "," LOWER "⟩" ":=" body
+for        ::= "for" LOWER "in" additive ".." additive "do" loopbody
+while      ::= "while" expr "do" loopbody
+loopbody   ::= stmt | NEWLINE INDENT block DEDENT
+assign     ::= LOWER { "." LOWER | IXOPEN expr "]" } ":=" body
+
+expr       ::= if | match | fun | pipe
+if         ::= "if" expr "then" body [ [ NEWLINE ] "else" body ]
+match      ::= "match" pipe arms
+arms       ::= [ NEWLINE ] arm { [ NEWLINE ] arm } | NEWLINE INDENT arm { [ NEWLINE ] arm } NEWLINE DEDENT
+arm        ::= "|" pattern "=>" body
+fun        ::= "fun" param { param } "=>" body
+param      ::= LOWER | "_"
+pipe       ::= or { "|>" or }
+or         ::= and { "||" and }
+and        ::= compare { "&&" compare }
+compare    ::= additive [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) additive ]
+additive   ::= term { ( "+" | "-" ) term }
+term       ::= unary { ( "*" | "/" | "%" ) unary }
+unary      ::= ( "-" | "!" ) unary | app
+app        ::= postfix { postfix }
+postfix    ::= atom { "." LOWER | "." INT | IXOPEN expr "]" | "?" }
+atom       ::= INT | FLOAT | STRING | "true" | "false" | LOWER | UPPER | tuple | list | recordlit
+tuple      ::= "(" [ expr { "," expr } ] ")"
+list       ::= "[" [ expr { "," expr } ] "]"
+recordlit  ::= "{" LOWER ":=" expr { "," LOWER ":=" expr } "}"
+
+pattern    ::= UPPER { patatom } | LOWER "+" POSINT | patatom
+patatom    ::= "_" | LOWER | UPPER | INT | STRING | "true" | "false" | "(" [ pattern { "," pattern } ] ")"
