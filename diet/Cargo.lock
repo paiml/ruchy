@@ -3,13 +3,19 @@
 version = 4
 
 [[package]]
+name = "aprender-fft"
+version = "0.80.0"
+source = "git+https://github.com/paiml/aprender?rev=2108691632a62724d4e8c56b14544cfc56a89bea#2108691632a62724d4e8c56b14544cfc56a89bea"
+
+[[package]]
 name = "aprender-solve"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0#3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0"
+source = "git+https://github.com/paiml/aprender?rev=2108691632a62724d4e8c56b14544cfc56a89bea#2108691632a62724d4e8c56b14544cfc56a89bea"
 
 [[package]]
 name = "ruchy"
 version = "5.0.0"
 dependencies = [
+ "aprender-fft",
  "aprender-solve",
 ]

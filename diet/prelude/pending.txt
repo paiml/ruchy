@@ -21,15 +21,3 @@ sparse::masked::MaskedCsrMatrix::column_means
 sparse::ops::SparseOps::spmm
 sparse::spgemm::spgemm
 sparse::validate::validate_csr_invariants
-fft::bluestein::bluestein_fft
-fft::fft3d::fft_3d
-fft::fft3d::ifft_3d
-fft::fft3d::fft_batched
-fft::stockham::FftPlan::new
-fft::stockham::FftPlan::forward
-fft::stockham::FftPlan::inverse
-fft::stockham::FftPlan::forward_r2c
-fft::stockham::FftPlan::inverse_c2r
-fft::stockham::fft_r2c
-fft::stockham::fft_c2r
-fft::stockham::fft_2d

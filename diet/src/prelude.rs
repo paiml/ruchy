@@ -21,7 +21,8 @@ pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Result a e := | Ok a | Err e\n\
                                 type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat | NotTall\n\
                                 type Triangle := | Lower | Upper\n\
-                                type Diagonal := | Ones | Stored\n";
+                                type Diagonal := | Ones | Stored\n\
+                                type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -53,7 +54,7 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0";
+pub const APRENDER_COMMIT: &str = "2108691632a62724d4e8c56b14544cfc56a89bea";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
@@ -67,6 +68,15 @@ const CHOLESKY_AUDIT: Audit = Audit {
 const F32_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The transforms: every input the types allow was run, and the reviewer
+/// read the aprender functions for panics.
+const FFT_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/fft.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -331,6 +341,150 @@ pub const APRENDER: &[Entry] = &[
             "Err (Singular 1)",
         ),
     },
+    Entry {
+        name: "fft",
+        covers: &["fft::stockham::FftPlan::new", "fft::stockham::FftPlan::forward"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0]",
+            "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0] [0.0, 0.0, 0.0]",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "ifft",
+        covers: &["fft::stockham::FftPlan::inverse"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft [10.0, -2.0, -2.0, -2.0] [0.0, 2.0, 0.0, -2.0]",
+            "Ok ([1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft [1.0] [1.0, 2.0]",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "rfft",
+        covers: &["fft::stockham::fft_r2c", "fft::stockham::FftPlan::forward_r2c"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := rfft [1.0, 2.0, 3.0, 4.0]",
+            "Ok ([10.0, -2.0, -2.0], [0.0, 2.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := rfft [1.0, 2.0, 3.0]",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "irfft",
+        covers: &["fft::stockham::fft_c2r", "fft::stockham::FftPlan::inverse_c2r"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) FftError := irfft [10.0, -2.0, -2.0] [0.0, 2.0, 0.0] 4",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) FftError := irfft [10.0, -2.0, -2.0] [0.0, 2.0, 0.0] 8",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft2",
+        covers: &["fft::stockham::fft_2d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft2 [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 2",
+            "Ok ([10.0, -2.0, -4.0, 0.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft2 [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 4",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft3",
+        covers: &["fft::fft3d::fft_3d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft3 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 2",
+            "Ok ([36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft3 [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 0 2",
+            "Err NoSamples",
+        ),
+    },
+    Entry {
+        name: "ifft3",
+        covers: &["fft::fft3d::ifft_3d"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft3 [36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 2",
+            "Ok ([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := ifft3 [36.0, -4.0, -8.0, 0.0, -16.0, 0.0, 0.0, 0.0] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] 2 2 4",
+            "Err LengthMismatch",
+        ),
+    },
+    Entry {
+        name: "fft_batched",
+        covers: &["fft::fft3d::fft_batched"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft_batched [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] 2 2 false",
+            "Ok ([3.0, -1.0, 7.0, -1.0], [0.0, 0.0, 0.0, 0.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft_batched [1.0, 2.0, 3.0] [0.0, 0.0, 0.0] 3 1 false",
+            "Err (NotPowerOfTwo 3)",
+        ),
+    },
+    Entry {
+        name: "dft",
+        covers: &["fft::bluestein::bluestein_fft"],
+        contract: "contracts/fft-f32-v1.yaml",
+        audit: FFT_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := dft [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0] false",
+            "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?, Vec f32 ?) FftError := dft [1.0] [1.0, 2.0] false",
+            "Err LengthMismatch",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -428,6 +582,51 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec f32 ? -> Nat -> Nat -> Triangle -> Diagonal -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
         false,
     ),
+    (
+        "fft",
+        "Vec f32 ? -> Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "ifft",
+        "Vec f32 ? -> Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "rfft",
+        "Vec f32 ? -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "irfft",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Result (Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft2",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft3",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "ifft3",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "fft_batched",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> Bool -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
+    (
+        "dft",
+        "Vec f32 ? -> Vec f32 ? -> Bool -> Result (Vec f32 ?, Vec f32 ?) FftError",
+        false,
+    ),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -481,6 +680,7 @@ mod tests {
             ("SolveError".to_string(), 0),
             ("Triangle".to_string(), 0),
             ("Diagonal".to_string(), 0),
+            ("FftError".to_string(), 0),
         ])
     }
 

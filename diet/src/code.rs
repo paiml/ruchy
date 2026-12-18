@@ -39,6 +39,15 @@ pub(crate) enum Prim {
     QrQ,
     QrSolve,
     Trsm,
+    Fft,
+    Ifft,
+    Rfft,
+    Irfft,
+    Fft2,
+    Fft3,
+    Ifft3,
+    FftBatched,
+    Dft,
 }
 
 impl Prim {
@@ -67,22 +76,45 @@ impl Prim {
             "qr_q" => Prim::QrQ,
             "qr_solve" => Prim::QrSolve,
             "trsm" => Prim::Trsm,
+            "fft" => Prim::Fft,
+            "ifft" => Prim::Ifft,
+            "rfft" => Prim::Rfft,
+            "irfft" => Prim::Irfft,
+            "fft2" => Prim::Fft2,
+            "fft3" => Prim::Fft3,
+            "ifft3" => Prim::Ifft3,
+            "fft_batched" => Prim::FftBatched,
+            "dft" => Prim::Dft,
             _ => return None,
         })
     }
 
     pub fn arity(self) -> usize {
         match self {
-            Prim::Sum | Prim::Zeros | Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => 1,
-            Prim::Map | Prim::Cholesky | Prim::CholeskyF32 | Prim::LuL | Prim::LuU | Prim::LuP => 2,
+            Prim::Sum
+            | Prim::Zeros
+            | Prim::IntToF64
+            | Prim::F64ToF32
+            | Prim::F32ToF64
+            | Prim::Rfft => 1,
+            Prim::Map
+            | Prim::Cholesky
+            | Prim::CholeskyF32
+            | Prim::LuL
+            | Prim::LuU
+            | Prim::LuP
+            | Prim::Fft
+            | Prim::Ifft => 2,
             Prim::Fold
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
             | Prim::LuSolve
             | Prim::QrR
-            | Prim::QrQ => 3,
-            Prim::QrSolve => 4,
-            Prim::Trmm => 5,
+            | Prim::QrQ
+            | Prim::Irfft
+            | Prim::Dft => 3,
+            Prim::QrSolve | Prim::Fft2 => 4,
+            Prim::Trmm | Prim::Fft3 | Prim::Ifft3 | Prim::FftBatched => 5,
             Prim::Syrk | Prim::Trsm => 6,
             Prim::Syr2k | Prim::Symm => 7,
         }

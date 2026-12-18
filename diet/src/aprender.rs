@@ -16,7 +16,7 @@ use trueno_solve::{
 };
 
 /// The variants of `Result`, and of `SolveError`, by index.
-const OK: u32 = 0;
+pub(crate) const OK: u32 = 0;
 const ERR: u32 = 1;
 const NOT_SQUARE: u32 = 0;
 const NOT_POSITIVE_DEFINITE: u32 = 1;
@@ -41,24 +41,24 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Result<Value, Fault>> {
         Prim::QrQ => qr_part(args, room_for_q, QrFactorization::extract_q),
         Prim::QrSolve => qr_solve(args),
         Prim::Trsm => solve_triangular(args),
-        _ => return None,
+        _ => return crate::fft::call(prim, args),
     })
 }
 
-fn bad(what: &str) -> Fault {
+pub(crate) fn bad(what: &str) -> Fault {
     Fault::Internal(what.to_string())
 }
 
-fn variant(index: u32, fields: Vec<Value>) -> Value {
+pub(crate) fn variant(index: u32, fields: Vec<Value>) -> Value {
     Value::Variant(index, Rc::new(crate::value::Items(fields)))
 }
 
-fn err(index: u32, fields: Vec<Value>) -> Value {
+pub(crate) fn err(index: u32, fields: Vec<Value>) -> Value {
     variant(ERR, vec![variant(index, fields)])
 }
 
 /// A float of the language that a vector can be read as and built from.
-trait Float: Copy {
+pub(crate) trait Float: Copy {
     fn of(v: &Value) -> Option<Self>;
     /// The value, with a NaN stored as the canonical one, as every float
     /// of the language is.
@@ -92,7 +92,7 @@ impl Float for f32 {
 }
 
 /// A vector of floats, copied out of its value.
-fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
+pub(crate) fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
     let Value::Agg(items) = v else {
         return Err(bad(
             "an aprender primitive given a value that is not a vector",
@@ -111,7 +111,7 @@ fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
     Ok(out)
 }
 
-fn size(v: &Value) -> Result<u64, Fault> {
+pub(crate) fn size(v: &Value) -> Result<u64, Fault> {
     match v {
         Value::Nat(n) => Ok(*n),
         _ => Err(bad("an aprender primitive given a size that is not a Nat")),
@@ -119,7 +119,7 @@ fn size(v: &Value) -> Result<u64, Fault> {
 }
 
 /// `Ok` of a vector of floats.
-fn ok_floats<T: Float>(xs: &[T]) -> Result<Value, Fault> {
+pub(crate) fn ok_floats<T: Float>(xs: &[T]) -> Result<Value, Fault> {
     let mut out = Vec::new();
     out.try_reserve_exact(xs.len()).map_err(|_| Fault::Memory)?;
     out.extend(xs.iter().map(|x| x.value()));
@@ -330,7 +330,7 @@ fn update(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
 /// Faults unless `len` more floats can be reserved now. aprender
 /// allocates its results itself, and a failure there would end the
 /// process.
-fn room(len: usize) -> Result<(), Fault> {
+pub(crate) fn room(len: usize) -> Result<(), Fault> {
     let mut probe: Vec<f32> = Vec::new();
     probe.try_reserve_exact(len).map_err(|_| Fault::Memory)
 }

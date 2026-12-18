@@ -21,6 +21,7 @@ path = "src/main.rs"
 [dependencies]
 # paiml crates only (allowlist.txt). By commit until the aprender release
 # that has no third-party dependencies is on crates.io.
-aprender-solve = { git = "https://github.com/paiml/aprender", rev = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0" }
+aprender-fft = { git = "https://github.com/paiml/aprender", rev = "2108691632a62724d4e8c56b14544cfc56a89bea" }
+aprender-solve = { git = "https://github.com/paiml/aprender", rev = "2108691632a62724d4e8c56b14544cfc56a89bea" }
 
 [workspace]

@@ -8,6 +8,7 @@ pub mod ast;
 pub mod check;
 pub mod cli;
 mod code;
+mod fft;
 pub mod ir;
 pub mod lex;
 pub mod lower;

@@ -132,6 +132,7 @@ def two : Shape := Rect origin origin
         c.types.keys().collect::<Vec<_>>(),
         [
             "Diagonal",
+            "FftError",
             "Option",
             "Pair",
             "Point",

@@ -38,6 +38,7 @@ fn types_come_first_by_name() {
     let text = module("def one : Int := 1").dump();
     let want = "\
 type Diagonal = | Ones | Stored
+type FftError = | NoSamples | NotPowerOfTwo (Nat) | LengthMismatch
 type Option a = | None | Some (a)
 type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)
