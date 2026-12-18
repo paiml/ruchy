@@ -120,7 +120,7 @@ fn version_and_help() {
     assert_eq!(ruchy(&["--version"]), (OK, version, String::new()));
     let (status, out, err) = ruchy(&["--help"]);
     assert_eq!((status, err.as_str()), (OK, ""));
-    assert!(out.starts_with("usage: ruchy <command> <file>\n"));
+    assert!(out.starts_with("usage: ruchy <command> [--strict] <file>\n"));
 }
 
 #[test]
@@ -135,7 +135,10 @@ fn a_bad_command_line_prints_the_usage() {
         let (status, out, err) = ruchy(args);
         assert_eq!((status, out.as_str()), (USAGE, ""), "{args:?}");
         assert!(err.starts_with("ruchy: "), "{err}");
-        assert!(err.contains("usage: ruchy <command> <file>"), "{err}");
+        assert!(
+            err.contains("usage: ruchy <command> [--strict] <file>"),
+            "{err}"
+        );
     }
     assert!(ruchy(&["fly", "x"])
         .2
@@ -176,4 +179,60 @@ fn the_binary_is_the_same_command() {
     };
     assert_eq!(run(&["run", &f]), (Some(0), "42\n".to_string()));
     assert_eq!(run(&[]), (Some(2), String::new()));
+}
+
+#[test]
+fn check_notes_a_total_function_that_is_not_proven() {
+    let src = "total def spin (n : Nat) : Nat := spin n\ndef main : Int := 1\n";
+    let f = file("spin.ruchy", src);
+    let note = "1:35: note: `spin` is not proven to end: \
+                no parameter gets smaller at every call to itself\n";
+    assert_eq!(
+        ruchy(&["check", &f]),
+        (OK, String::new(), format!("{f}:{note}"))
+    );
+    // Without `--strict` the program runs, and `run` and `ir` say nothing.
+    assert_eq!(ruchy(&["run", &f]), (OK, "1\n".to_string(), String::new()));
+    let (status, out, err) = ruchy(&["ir", &f]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    assert!(out.contains("\nfn spin(r0: Nat) -> Nat\n"), "{out}");
+}
+
+#[test]
+fn strict_rejects_a_total_function_that_is_not_proven() {
+    let src = "total def spin (n : Nat) : Nat := spin n\ndef main : Int := 1\n";
+    let f = file("strict.ruchy", src);
+    let problem = format!(
+        "{f}:1:35: `spin` is not proven to end: \
+         no parameter gets smaller at every call to itself\n"
+    );
+    for command in ["run", "check", "ir"] {
+        let got = ruchy(&[command, "--strict", &f]);
+        assert_eq!(got, (REJECTED, String::new(), problem.clone()));
+    }
+}
+
+#[test]
+fn strict_changes_nothing_for_a_proven_program() {
+    let src = "total def twice (n : Int) : Int := n * 2\ndef main : Int := twice 21\n";
+    let f = file("proven.ruchy", src);
+    assert_eq!(
+        ruchy(&["run", "--strict", &f]),
+        (OK, "42\n".to_string(), String::new())
+    );
+    assert_eq!(
+        ruchy(&["check", "--strict", &f]),
+        (OK, String::new(), String::new())
+    );
+    let (status, out, _) = ruchy(&["ir", "--strict", &f]);
+    assert_eq!(status, OK);
+    assert!(out.contains("total fn twice"), "{out}");
+}
+
+#[test]
+fn a_flag_other_than_strict_and_an_unknown_command_are_bad_command_lines() {
+    let f = file("flag.ruchy", "def main : Int := 1\n");
+    assert_eq!(ruchy(&["run", "--fast", &f]).0, USAGE);
+    assert_eq!(ruchy(&["build", "--strict", &f]).0, USAGE);
+    assert_eq!(ruchy(&["run", &f, "--strict"]).0, USAGE);
 }

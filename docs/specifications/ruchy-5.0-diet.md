@@ -177,6 +177,8 @@ A-normal form over typed registers. Types: fixed-width integers, `Nat` (unsigned
 ### 6.3 Errors
 No exceptions and no panics. Fallible operations return `Result T E` or `Option T`. `?` propagates. `match` must be exhaustive. A function with effect `io` or `mcp` must return a `Result`.
 
+A `total` function is proven to end by a fixed test, and by nothing else in 5.0.0. It has no `while` loop. Every other declared function it uses is proven, so two functions that call each other are not. When it calls itself, one parameter is smaller at every such call: the argument is a name bound inside a constructor, tuple or `k + 1` pattern that matched that parameter. No parameter has a function in its type, and no function it calls back takes a function. A function outside the test is reported by `ruchy check` and runs as one not marked `total`; `--strict` rejects the program.
+
 ### 6.4 Lengths known only at run time
 Input arrives as `Vec f64 ?`, a vector with a hidden length. Two ways to use it:
 - `let ⟨n, v⟩ := xs` opens it and brings a fresh `n` into scope;

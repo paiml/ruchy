@@ -21,12 +21,16 @@ pub const USAGE: u8 = 2;
 pub const FAULTED: u8 = 3;
 
 const HELP: &str = "\
-usage: ruchy <command> <file>
+usage: ruchy <command> [--strict] <file>
 
   run <file>     run the program and print what `main` gives
-  check <file>   report the first compile-time error, or nothing
+  check <file>   report the first compile-time error, and each `total`
+                 function not proven to end
   ir <file>      print the typed IR of the program
 
+  --strict       reject a program with a `total` function not proven to
+                 end; without it such a function runs as one not
+                 marked `total`
   --version      print the version
   --help         print this text
 
@@ -58,16 +62,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let (text, status) = match args {
         [flag] if flag == "--version" => (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK),
         [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
-        [command, file] => match command.as_str() {
-            "run" => on_file(file, |m| match vm::run(m) {
-                Ok(value) => (Ok(format!("{value}\n")), OK),
-                Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
-                Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
-            }),
-            "check" => on_file(file, |_| (Ok(String::new()), OK)),
-            "ir" => on_file(file, |m| (Ok(m.dump()), OK)),
-            _ => usage(&format!("unknown command `{command}`")),
-        },
+        [command, file] => command_on(command, file, false),
+        [command, flag, file] if flag == "--strict" => command_on(command, file, true),
         _ => usage("expected a command and a file"),
     };
     // A closed stream is not an error of the program: there is no one
@@ -85,19 +81,43 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-/// Compiles `file` and gives its module to `then`.
-fn on_file(file: &str, then: impl FnOnce(&Module) -> Outcome) -> Outcome {
-    match compile(file) {
-        Ok(module) => then(&module),
-        Err(problem) => (Err(format!("{file}:{problem}\n")), REJECTED),
+fn command_on(command: &str, file: &str, strict: bool) -> Outcome {
+    if !["run", "check", "ir"].contains(&command) {
+        return usage(&format!("unknown command `{command}`"));
+    }
+    let (module, notes) = match compile(file, strict) {
+        Ok(compiled) => compiled,
+        Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
+    };
+    match command {
+        "run" => match vm::run(&module) {
+            Ok(value) => (Ok(format!("{value}\n")), OK),
+            Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
+            Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
+        },
+        "check" if !notes.is_empty() => (Err(notes), OK),
+        "check" => (Ok(String::new()), OK),
+        _ => (Ok(module.dump()), OK),
     }
 }
 
-/// The module of the program in `file`, or what is wrong, to follow
-/// the file's name and a colon.
-fn compile(file: &str) -> Result<Module, String> {
+/// The module of the program in `file` with a line for each `total`
+/// function not proven to end; or what is wrong, to follow the file's
+/// name and a colon. Under `strict` the first unproven function is what
+/// is wrong.
+fn compile(file: &str, strict: bool) -> Result<(Module, String), String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!(" {e}"))?;
     let program = parse(&src).map_err(|e| e.to_string())?;
     let checked = check(&program).map_err(|e| e.to_string())?;
-    Ok(lower(&checked))
+    if let (true, Some(first)) = (strict, checked.fallbacks.first()) {
+        return Err(format!(
+            "{}:{}: {}",
+            first.pos.line, first.pos.col, first.msg
+        ));
+    }
+    let notes = checked.fallbacks.iter().map(|b| {
+        let (line, col) = (b.pos.line, b.pos.col);
+        format!("{file}:{line}:{col}: note: {}\n", b.msg)
+    });
+    Ok((lower(&checked), notes.collect()))
 }
