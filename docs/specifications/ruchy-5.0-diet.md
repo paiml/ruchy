@@ -241,7 +241,7 @@ New: typed IR, inference, template JIT, Lean exporter, pv emitter, YAML and Engl
 
 1. **aprender has no dependency-free release yet.** The `aprender-core` crate ruchy uses today pulls about 300 third-party crates. Five leaf crates (tensor, rand, solve, sparse, fft) depend only on `thiserror`; removing it makes them the base of the prelude. Models beyond what those crates hold must be written on top of them. This is work in the aprender repository, on its release schedule.
 2. **std has no TLS.** The default build serves and calls plain HTTP on loopback only. Remote use needs the optional `tls` feature or a proxy.
-3. **R4 remains the hardest claim.** rustc already removes many bounds checks, and fallen-back obligations give no gain. The spike showed ties on kernels larger than the cache and gains of 19% or less elsewhere against the best safe reference, so the targets are small (section 4).
+3. **R4 remains the hardest claim.** rustc already removes many bounds checks, and fallen-back obligations give no gain. The spike showed ties on kernels larger than the cache and median gains of 19% or less elsewhere against the best safe reference it had, so the targets are small (section 4).
 4. **Inference.** General loop-invariant inference is undecidable. Expect many fall-backs at first; the report shows them.
 5. **The trusted base.** A bug in an emitter template or in the Lean model of the IR can produce wrong `unsafe` with every proof green. R9's correspondence table and mutation test reduce this; they do not remove it.
 6. **Own JIT on two architectures** is the largest new code and the likeliest source of wrong answers. R15 is the guard.
