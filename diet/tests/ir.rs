@@ -39,11 +39,13 @@ fn types_come_first_by_name() {
     let want = "\
 type Diagonal = | Ones | Stored
 type FftError = | NoSamples | NotPowerOfTwo (Nat) | LengthMismatch
+type KnnError = | NoRows | NoDim | BadK | PointCount | NotFinite (Nat) | DistanceOverflow (Nat) | TooManyEdges
 type Option a = | None | Some (a)
 type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)
 type Shape = | Dot | Circle (f64) | Rect (f64) (f64)
 type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength | Singular (Nat) | NotTall
+type SparseError = | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing (Nat)
 type TensorError = | DataLength | ShapeMismatch | BadSubscript | SizeMismatch
 type Triangle = | Lower | Upper
 fn one() -> Int

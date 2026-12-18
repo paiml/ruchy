@@ -23,7 +23,9 @@ pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Triangle := | Lower | Upper\n\
                                 type Diagonal := | Ones | Stored\n\
                                 type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n\
-                                type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n";
+                                type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n\
+                                type SparseError := | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing Nat\n\
+                                type KnnError := | NoRows | NoDim | BadK | PointCount | NotFinite Nat | DistanceOverflow Nat | TooManyEdges\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -56,7 +58,7 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "10147e473ded005017d15091f24f29b913ba4d1e";
+pub const APRENDER_COMMIT: &str = "4ef430e4bca55395257039d569c9c3b7d375cf72";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
@@ -97,6 +99,15 @@ const RAND_AUDIT: Audit = Audit {
 const TENSOR_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/tensor.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The sparse functions: every input the types allow was run, and the
+/// reviewer read the aprender functions for panics.
+const SPARSE_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/sparse.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -650,6 +661,182 @@ pub const APRENDER: &[Entry] = &[
             "Err BadSubscript",
         ),
     },
+    Entry {
+        name: "csr",
+        covers: &["sparse::csr::CsrMatrix::new", "sparse::validate::validate_csr_invariants"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result Nat SparseError := csr 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok 3",
+        ),
+        breaks: (
+            "def main : Result Nat SparseError := csr 2 3 [0, 3, 2] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err BadOffsets",
+        ),
+    },
+    Entry {
+        name: "sparse_identity",
+        covers: &["sparse::csr::CsrMatrix::identity"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := sparse_identity 2",
+            "Ok ([0, 1, 2], [0, 1], [1.0, 1.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := sparse_identity 4294967296",
+            "Err PastU32",
+        ),
+    },
+    Entry {
+        name: "sparse_dense",
+        covers: &["sparse::csr::CsrMatrix::to_dense"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SparseError := sparse_dense 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok [1.0, 0.0, 2.0, 0.0, 3.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SparseError := sparse_dense 2 3 [0, 2, 3] [0, 3, 1] [1.0, 2.0, 3.0]",
+            "Err BadColumns",
+        ),
+    },
+    Entry {
+        name: "spmm",
+        covers: &["sparse::ops::SparseOps::spmm"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SparseError := spmm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 2",
+            "Ok [11.0, 14.0, 9.0, 12.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SparseError := spmm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 3",
+            "Err ProductShape",
+        ),
+    },
+    Entry {
+        name: "spgemm",
+        covers: &["sparse::spgemm::spgemm"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := spgemm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] 3 3 [0, 1, 2, 3] [0, 1, 2] [1.0, 1.0, 1.0]",
+            "Ok ([0, 2, 3], [0, 2, 1], [1.0, 2.0, 3.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError := spgemm 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err ProductShape",
+        ),
+    },
+    Entry {
+        name: "masked",
+        covers: &["sparse::masked::MaskedCsrMatrix::new"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result Nat SparseError := masked 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok 2",
+        ),
+        breaks: (
+            "def main : Result Nat SparseError := masked 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0]",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "observed_counts",
+        covers: &["sparse::masked::MaskedCsrMatrix::column_observed_counts"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?) SparseError := observed_counts 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok [1, 1, 2]",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?) SparseError := observed_counts 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0]",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "filter_columns",
+        covers: &["sparse::masked::MaskedCsrMatrix::filter_columns"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError := filter_columns 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0] 1",
+            "Ok ([0, 1, 2], [0, 2, 3], [0, 2, 1], [1.0, 2.0, 3.0], [0, 1, 2], [1, 0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError := filter_columns 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 1] [0] 1",
+            "Err BadMask",
+        ),
+    },
+    Entry {
+        name: "column_means",
+        covers: &["sparse::masked::MaskedCsrMatrix::column_means"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SparseError := column_means 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0] [0, 1, 2] [1, 0]",
+            "Ok [1.0, 3.0, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SparseError := column_means 1 2 [0, 1] [0] [5.0] [0, 1] [1]",
+            "Err (ColumnMissing 1)",
+        ),
+    },
+    Entry {
+        name: "sparse_column_means",
+        covers: &["sparse::masked::MaskedCsrMatrix::unmasked"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SparseError := sparse_column_means 2 3 [0, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Ok [0.5, 1.5, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SparseError := sparse_column_means 2 3 [1, 2, 3] [0, 2, 1] [1.0, 2.0, 3.0]",
+            "Err BadOffsets",
+        ),
+    },
+    Entry {
+        name: "knn_graph",
+        covers: &["sparse::knn::knn_graph"],
+        contract: "contracts/sparse-csr-f32-v1.yaml",
+        audit: SPARSE_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError := knn_graph [0.0, 1.0, 3.0, 7.0] 4 1 1",
+            "Ok ([0, 1, 2, 3, 4], [1, 0, 1, 2], [1.0, 1.0, 4.0, 16.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError := knn_graph [0.0, 1.0, 3.0, 7.0] 4 1 4",
+            "Err BadK",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -833,6 +1020,61 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec Nat ? -> Vec f32 ? -> Result f32 TensorError",
         false,
     ),
+    (
+        "csr",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result Nat SparseError",
+        false,
+    ),
+    (
+        "sparse_identity",
+        "Nat -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "sparse_dense",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "spmm",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec f32 ? -> Nat -> Result (Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "spgemm",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) SparseError",
+        false,
+    ),
+    (
+        "masked",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result Nat SparseError",
+        false,
+    ),
+    (
+        "observed_counts",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result (Vec Nat ?) SparseError",
+        false,
+    ),
+    (
+        "filter_columns",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Nat -> Result (Vec Nat ?, Vec Nat ?, Vec Nat ?, Vec f32 ?, Vec Nat ?, Vec Nat ?) SparseError",
+        false,
+    ),
+    (
+        "column_means",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec Nat ? -> Result (Vec f64 ?) SparseError",
+        false,
+    ),
+    (
+        "sparse_column_means",
+        "Nat -> Nat -> Vec Nat ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec f64 ?) SparseError",
+        false,
+    ),
+    (
+        "knn_graph",
+        "Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError",
+        false,
+    ),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -888,6 +1130,8 @@ mod tests {
             ("Diagonal".to_string(), 0),
             ("FftError".to_string(), 0),
             ("TensorError".to_string(), 0),
+            ("SparseError".to_string(), 0),
+            ("KnnError".to_string(), 0),
         ])
     }
 

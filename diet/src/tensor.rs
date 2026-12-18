@@ -40,7 +40,7 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
         Prim::BatchMatmul => contract("bij,bjk->bik", args, trueno_tensor::batch_matmul),
         Prim::Outer => contract("i,j->ij", args, trueno_tensor::outer),
         Prim::Trace => trace(&args[0], &args[1]),
-        _ => return None,
+        _ => return crate::sparse::call(prim, args),
     })
 }
 

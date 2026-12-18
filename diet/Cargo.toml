@@ -21,9 +21,10 @@ path = "src/main.rs"
 [dependencies]
 # paiml crates only (allowlist.txt). By commit until the aprender release
 # that has no third-party dependencies is on crates.io.
-aprender-fft = { git = "https://github.com/paiml/aprender", rev = "10147e473ded005017d15091f24f29b913ba4d1e" }
-aprender-rand = { git = "https://github.com/paiml/aprender", rev = "10147e473ded005017d15091f24f29b913ba4d1e" }
-aprender-solve = { git = "https://github.com/paiml/aprender", rev = "10147e473ded005017d15091f24f29b913ba4d1e" }
-aprender-tensor = { git = "https://github.com/paiml/aprender", rev = "10147e473ded005017d15091f24f29b913ba4d1e" }
+aprender-fft = { git = "https://github.com/paiml/aprender", rev = "4ef430e4bca55395257039d569c9c3b7d375cf72" }
+aprender-rand = { git = "https://github.com/paiml/aprender", rev = "4ef430e4bca55395257039d569c9c3b7d375cf72" }
+aprender-solve = { git = "https://github.com/paiml/aprender", rev = "4ef430e4bca55395257039d569c9c3b7d375cf72" }
+aprender-sparse = { git = "https://github.com/paiml/aprender", rev = "4ef430e4bca55395257039d569c9c3b7d375cf72" }
+aprender-tensor = { git = "https://github.com/paiml/aprender", rev = "4ef430e4bca55395257039d569c9c3b7d375cf72" }
 
 [workspace]

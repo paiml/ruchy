@@ -57,6 +57,17 @@ pub(crate) enum Prim {
     BatchMatmul,
     Outer,
     Trace,
+    Csr,
+    SparseIdentity,
+    SparseDense,
+    Spmm,
+    Spgemm,
+    Masked,
+    ObservedCounts,
+    FilterColumns,
+    ColumnMeans,
+    SparseColumnMeans,
+    KnnGraph,
 }
 
 impl Prim {
@@ -103,6 +114,17 @@ impl Prim {
             "batch_matmul" => Prim::BatchMatmul,
             "outer" => Prim::Outer,
             "trace" => Prim::Trace,
+            "csr" => Prim::Csr,
+            "sparse_identity" => Prim::SparseIdentity,
+            "sparse_dense" => Prim::SparseDense,
+            "spmm" => Prim::Spmm,
+            "spgemm" => Prim::Spgemm,
+            "masked" => Prim::Masked,
+            "observed_counts" => Prim::ObservedCounts,
+            "filter_columns" => Prim::FilterColumns,
+            "column_means" => Prim::ColumnMeans,
+            "sparse_column_means" => Prim::SparseColumnMeans,
+            "knn_graph" => Prim::KnnGraph,
             _ => return None,
         })
     }
@@ -114,7 +136,8 @@ impl Prim {
             | Prim::IntToF64
             | Prim::F64ToF32
             | Prim::F32ToF64
-            | Prim::Rfft => 1,
+            | Prim::Rfft
+            | Prim::SparseIdentity => 1,
             Prim::Map
             | Prim::Cholesky
             | Prim::CholeskyF32
@@ -136,10 +159,29 @@ impl Prim {
             | Prim::Irfft
             | Prim::Dft
             | Prim::Reshape => 3,
-            Prim::QrSolve | Prim::Fft2 | Prim::Matmul | Prim::BatchMatmul | Prim::Outer => 4,
-            Prim::Trmm | Prim::Fft3 | Prim::Ifft3 | Prim::FftBatched | Prim::Einsum => 5,
+            Prim::QrSolve
+            | Prim::Fft2
+            | Prim::Matmul
+            | Prim::BatchMatmul
+            | Prim::Outer
+            | Prim::KnnGraph => 4,
+            Prim::Trmm
+            | Prim::Fft3
+            | Prim::Ifft3
+            | Prim::FftBatched
+            | Prim::Einsum
+            | Prim::Csr
+            | Prim::SparseDense
+            | Prim::SparseColumnMeans => 5,
             Prim::Syrk | Prim::Trsm => 6,
-            Prim::Syr2k | Prim::Symm => 7,
+            Prim::Syr2k
+            | Prim::Symm
+            | Prim::Spmm
+            | Prim::Masked
+            | Prim::ObservedCounts
+            | Prim::ColumnMeans => 7,
+            Prim::FilterColumns => 8,
+            Prim::Spgemm => 10,
         }
     }
 }

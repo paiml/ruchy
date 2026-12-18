@@ -1,14 +1,2 @@
 # Public functions of the aprender core that the prelude will hold and
 # does not hold yet. The release check fails while this list has entries.
-sparse::csr::CsrMatrix::new
-sparse::csr::CsrMatrix::identity
-sparse::csr::CsrMatrix::to_dense
-sparse::knn::knn_graph
-sparse::masked::MaskedCsrMatrix::new
-sparse::masked::MaskedCsrMatrix::unmasked
-sparse::masked::MaskedCsrMatrix::column_observed_counts
-sparse::masked::MaskedCsrMatrix::filter_columns
-sparse::masked::MaskedCsrMatrix::column_means
-sparse::ops::SparseOps::spmm
-sparse::spgemm::spgemm
-sparse::validate::validate_csr_invariants

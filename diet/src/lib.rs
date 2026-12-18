@@ -15,6 +15,7 @@ pub mod lower;
 pub mod parse;
 pub mod prelude;
 mod rand;
+mod sparse;
 mod stack;
 mod tensor;
 mod total;
