@@ -9,9 +9,9 @@ use crate::types::{Ty, TypeDef, TypeDefBody};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
-#[derive(Clone)]
 /// The layout is fixed for the machine code of `jit`: the tag in the
 /// first eight bytes, then the value.
+#[derive(Clone)]
 #[repr(u64)]
 pub(crate) enum Value {
     Int(i64) = 0,

@@ -377,6 +377,22 @@ impl Vm<'_> {
         regs.iter().map(|r| self.reg(base, *r).clone()).collect()
     }
 
+    /// Room on the stack for a call of a function with `nregs`
+    /// registers. Gives where its registers start.
+    fn claim(&mut self, nregs: u32) -> Result<usize, Fault> {
+        let base = self.stack.len();
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(Fault::Depth);
+        }
+        // `base` is at most the limit, so the subtraction is exact.
+        if nregs as usize > MAX_STACK_REGISTERS - base {
+            return Err(Fault::Registers);
+        }
+        self.depth += 1;
+        self.stack.resize(base + nregs as usize, UNSET);
+        Ok(base)
+    }
+
     /// Starts a call: the registers of the function, with the arguments
     /// in its parameters.
     fn enter(&mut self, func: u32, args: Vec<Value>) -> Result<Frame, Fault> {
@@ -384,18 +400,31 @@ impl Vm<'_> {
         if args.len() != code.params.len() {
             return Err(bad("a call with the wrong number of arguments"));
         }
-        let base = self.stack.len();
-        if self.depth >= MAX_CALL_DEPTH {
-            return Err(Fault::Depth);
-        }
-        // `base` is at most the limit, so the subtraction is exact.
-        if code.nregs as usize > MAX_STACK_REGISTERS - base {
-            return Err(Fault::Registers);
-        }
-        self.depth += 1;
-        self.stack.resize(base + code.nregs as usize, UNSET);
+        let base = self.claim(code.nregs)?;
         for (param, arg) in code.params.iter().zip(args) {
             self.stack[base + *param as usize] = arg;
+        }
+        Ok(Frame {
+            func,
+            pc: 0,
+            base,
+            dst: 0,
+        })
+    }
+
+    /// `enter` for a call in bytecode: the arguments go from the
+    /// caller's registers at `from` to the parameters, with no list
+    /// between.
+    fn call(&mut self, caller: &Code, from: usize, func: u32, args: Args) -> Result<Frame, Fault> {
+        let code = &self.prog.fns[func as usize];
+        let regs = &caller.args[args.0 as usize..(args.0 + args.1) as usize];
+        if regs.len() != code.params.len() {
+            return Err(bad("a call with the wrong number of arguments"));
+        }
+        let base = self.claim(code.nregs)?;
+        for (param, arg) in code.params.iter().zip(regs) {
+            let value = self.stack[from + *arg as usize].clone();
+            self.stack[base + *param as usize] = value;
         }
         Ok(Frame {
             func,
@@ -492,10 +521,9 @@ impl Vm<'_> {
                     }
                 }
                 Ins::Call(dst, callee, args) => {
-                    let args = self.values(code, base, args);
                     cur.dst = dst;
                     self.waits.push(Wait::Code(cur));
-                    cur = self.enter(callee, args)?;
+                    cur = self.call(code, base, callee, args)?;
                 }
                 Ins::CallReg(dst, f, args) => {
                     let args = self.values(code, base, args);
