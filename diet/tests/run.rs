@@ -26,6 +26,66 @@ fn run(module: &Module) -> Result<String, Fault> {
     want
 }
 
+/// The module as Rust, built and run: it prints what the interpreter
+/// prints and ends as it does.
+#[cfg(not(target_family = "wasm"))]
+fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    // Not kept by the Rust: see the module.
+    if matches!(want, Err(Fault::Registers | Fault::Internal(_))) {
+        return;
+    }
+    let source = match ruchy::rust::emit(module, "program") {
+        Ok(source) => source,
+        Err(why) => {
+            let known = module.verify().is_err()
+                || matches!(want, Err(Fault::Entry(_)))
+                || why.starts_with(ruchy::rust::NOT_YET);
+            assert!(known, "not written as Rust: {why}");
+            return;
+        }
+    };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("ruchy-rust-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.rs"), &source).unwrap();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let built = Command::new(rustc)
+        .args(["--edition", "2021", "-o", "program", "main.rs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&built.stderr);
+    assert!(built.status.success(), "rustc: {errors}\n{source}");
+    let ran = Command::new(dir.join("program")).output().unwrap();
+    let (out, err) = (
+        String::from_utf8_lossy(&ran.stdout).to_string(),
+        String::from_utf8_lossy(&ran.stderr).to_string(),
+    );
+    let printed = String::from_utf8_lossy(printed);
+    let (want_out, want_err, status) = match want {
+        Ok(value) => (format!("{printed}{value}\n"), String::new(), 0),
+        Err(fault) => (printed.to_string(), format!("program: fault: {fault}\n"), 3),
+    };
+    assert_eq!((out, err), (want_out, want_err), "{source}");
+    assert_eq!(ran.status.code(), Some(status));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Runs a program on each engine and as Rust. All give the same.
+fn in_all(module: &Module) -> Result<String, Fault> {
+    let want = run(module);
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let mut printed = Vec::new();
+        let _ = run_with(module, &mut printed, Engine::Interpreter);
+        as_rust(module, &want, &printed);
+    }
+    want
+}
+
 fn module(body: &str) -> Module {
     let src = format!("{TYPES}{body}\n");
     let prog = parse(&src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
@@ -35,7 +95,7 @@ fn module(body: &str) -> Module {
 
 #[track_caller]
 fn gives(body: &str, want: &str) {
-    match run(&module(body)) {
+    match in_all(&module(body)) {
         Ok(got) => assert!(got == want, "got {got}, want {want}\n{body}"),
         Err(fault) => panic!("fault: {fault}\n{body}"),
     }
@@ -43,7 +103,7 @@ fn gives(body: &str, want: &str) {
 
 #[track_caller]
 fn faults(body: &str, want: Fault) {
-    assert_eq!(run(&module(body)), Err(want), "{body}");
+    assert_eq!(in_all(&module(body)), Err(want), "{body}");
 }
 
 /// `main` is the expression, of the type given.
@@ -988,4 +1048,30 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
         }
     }
     assert_eq!(ran, 11 * (49 + 25 + 64 + 64));
+}
+
+#[test]
+fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
+    // One declared type with two sets of arguments, a built-in and a
+    // declared function as values, a function that holds values, a
+    // vector of vectors changed in place, and arithmetic on vectors.
+    gives(
+        "def twice (x : Int) : Int := x * 2\n\
+         def main : (Option Int, Option (Vec f64 2), Vec Int 2, Vec (Vec Int 2) 2, Vec f64 2, Vec f64 2) :=\n  \
+           let k := 10\n  \
+           let add := fun x => x + k\n  \
+           let mut grid := [[1, 2], [3, 4]]\n  \
+           grid[1] := map add (map twice grid[0])\n  \
+           let halves := map int_to_f64 [1, 2]\n  \
+           (Some (fold (fun a b => a + b) 0 grid[1]), Some (halves + halves), map twice [1, 2], grid, -halves, halves * halves)",
+        "(Some 26, Some [2.0, 4.0], [2, 4], [[1, 2], [12, 14]], [-1.0, -2.0], [1.0, 4.0])",
+    );
+    // A fault inside a function given to `map` ends the program as Rust
+    // too, and what was printed before it is kept.
+    faults(
+        "def main : Result (Vec Int 2) IoError :=\n  \
+           let n := (print \"before\")?\n  \
+           Ok (map (fun x => 10 / x) [1, 0])",
+        Fault::DivideByZero,
+    );
 }

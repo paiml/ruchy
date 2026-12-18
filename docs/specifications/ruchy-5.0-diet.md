@@ -213,8 +213,20 @@ typed IR  ->  bytecode interpreter
 - The JIT copies and patches a prebuilt machine-code stencil per IR operation. No register allocation across operations in the first version.
 - First JIT version (x86-64 Linux): the templates are made from the interpreter's bytecode, which is the IR with its control flow turned into jumps, and values stay in the interpreter's frame. Instructions on numbers and `Bool`s and the jumps have templates. Machine code hands any other instruction, a register that does not hold what its type says, and any result that is an overflow, a zero divisor or a NaN back to the interpreter at that instruction, so faults and NaNs are made in one place. The crate has `unsafe` in one module only: the one that maps the code and calls it.
 - WASM, first version: `ruchy wasm` checks the program, refuses one whose `main` is not `pure`, and writes a module that is the ruchy runtime built for `wasm32-wasip1` with the text of the program in a data segment. The module runs the program on the interpreter, so it prints what `ruchy run` prints. It does not yet emit WASM code from the IR, and it compiles the program again when it starts: those passes are recursive, so the deepest programs the parser takes need more stack than wasmtime gives by default (`diet/wasm/README.md`). The runtime is named to `ruchy wasm` by a variable until the release packs it. The test runtime is pinned in `diet/wasm/runtime.pin`.
+- Rust, first version: `ruchy transpile` prints the program as one Rust source file that needs only the standard library, has no `unsafe`, and makes every check the interpreter makes, so it prints what `ruchy run` prints and ends with the same status. A test builds the file with `rustc` for each program of the interpreter's tests and compares. It does not yet write the pv contract or the Lean file, call aprender, or remove a check that is proven, so it is not yet faster than hand-written Rust. The built-ins it writes are `sum`, `map`, `fold`, `zeros`, the three number conversions and `print`; a program with another is refused. The interpreter's limit on the registers of the calls in progress is not kept.
 - Emitted Rust gets its speed from facts the IR holds and Rust source does not state: lengths and shapes, proven ranges, and aprender kernels.
 - Lean runs only under `transpile` and `prove`.
+
+### 7.1 What a claim means
+
+These rules hold for every back end and for the release. Several follow the practice of the Rattle research compiler (github.com/anthropics/rattle).
+
+- The interpreter is the specification. The claim of each back end is one line: it prints what the interpreter gives and ends as it does. Proofs and checks are about the typed IR. The step from source text to IR is trusted, and the release says so.
+- No pass is had by weakening a claim: not by a weaker contract, a stronger `requires`, a check left out, or a switch that skips a proof. What cannot be proven is named, with the reason.
+- The contract of a prelude primitive is an assumption. `ruchy prove` lists every assumption its verdict rests on, and every obligation that fell back to a run-time check.
+- The release has a threat model: what a proven program guarantees, what is trusted, the known holes, and how each part was tested, with counts. Running out of stack or memory, time and side channels are outside every claim.
+- A cached result is keyed on the content of all it depends on, or it is not cached.
+- Each back end is fuzzed against the interpreter, and contracts are tested with false claims that must be refused as well as true ones that must pass.
 
 ## 8. What is deleted, kept and new
 
