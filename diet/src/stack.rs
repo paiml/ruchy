@@ -52,12 +52,14 @@ mod tests {
         dive(n - 1) + std::hint::black_box(pad[63] - n + 1)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn a_deep_recursion_has_room() {
         // About 100 MB of frames: more than any default stack.
         assert_eq!(deep(|| dive(150_000)), 150_000);
     }
 
+    #[cfg(not(target_family = "wasm"))]
     #[test]
     fn without_a_thread_the_caller_runs_it() {
         // No system gives a stack of this size, so no thread starts.
