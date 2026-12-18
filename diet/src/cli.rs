@@ -181,7 +181,15 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     let runtime = std::fs::read(&runtime)
         .map_err(|e| format!("the runtime {}: {e}", runtime.to_string_lossy()))?;
     let made = crate::wasm::emit(&runtime, src)?;
-    std::fs::write(&to, made).map_err(|e| format!("{name}: {e}"))?;
+    // Written under another name and then renamed: a module of that
+    // name from before, or a link of that name to another file, is
+    // replaced and never written through.
+    let part = to.with_extension(format!("wasm.{}.part", std::process::id()));
+    let written = std::fs::write(&part, made).and_then(|()| std::fs::rename(&part, &to));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{name}: {e}"));
+    }
     Ok(name)
 }
 

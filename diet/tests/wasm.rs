@@ -238,3 +238,56 @@ fn the_module_is_not_written_over_the_program_or_the_runtime() {
         "the runtime"
     );
 }
+
+/// A minimal module that `ruchy wasm` takes for a runtime: one global,
+/// exported under the name of the block, and an empty data section.
+#[cfg(unix)]
+const RUNTIME: [u8; 38] = [
+    0, b'a', b's', b'm', 1, 0, 0, 0, // header
+    6, 6, 1, 0x7f, 0, 0x41, 8, 0x0b, // one global: i32, constant 8
+    7, 17, 1, 13, b'r', b'u', b'c', b'h', b'y', b'_', b'p', b'r', b'o', b'g', b'r', b'a', b'm', 3,
+    0, // exported as `ruchy_program`
+    11, 1, 0, // no data segments
+];
+
+#[cfg(unix)]
+#[test]
+fn a_link_with_the_name_of_the_module_is_replaced_not_written_through() {
+    let src = "def main : Int := 1\n";
+    let runtime = file("wasm_link_runtime", "");
+    std::fs::write(&runtime, RUNTIME).unwrap_or_else(|e| panic!("{e}"));
+    for (name, hard) in [("wasm_soft", false), ("wasm_hard", true)] {
+        let f = file(&format!("{name}.ruchy"), src);
+        let module = f.with_extension("wasm");
+        let _ = std::fs::remove_file(&module);
+        let linked = if hard {
+            std::fs::hard_link(&f, &module)
+        } else {
+            std::os::unix::fs::symlink(&f, &module)
+        };
+        linked.unwrap_or_else(|e| panic!("{e}"));
+        let (status, out, err) = done(
+            ruchy()
+                .arg("wasm")
+                .arg(&f)
+                .env("RUCHY_WASM_RUNTIME", &runtime),
+        );
+        assert_eq!(
+            (status, out, err),
+            (0, format!("{}\n", module.display()), String::new())
+        );
+        // The program is as it was, and the module is a file of its own.
+        assert_eq!(std::fs::read_to_string(&f).unwrap_or_default(), src);
+        let made = std::fs::read(&module).unwrap_or_default();
+        assert!(made.starts_with(b"\0asm"));
+        let kind = std::fs::symlink_metadata(&module).map(|m| m.file_type().is_file());
+        assert_eq!(kind.ok(), Some(true));
+        // Nothing else is left beside it.
+        let dir = std::fs::read_dir(env!("CARGO_TARGET_TMPDIR")).unwrap_or_else(|e| panic!("{e}"));
+        let left = dir
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with(name))
+            .count();
+        assert_eq!(left, 2);
+    }
+}
