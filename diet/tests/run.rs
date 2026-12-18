@@ -1179,7 +1179,7 @@ impl Writer {
         }
     }
 
-    /// An index into `v`: inside it three times in four.
+    /// An index into `v`: inside it at least three times in four.
     fn index(&mut self, depth: u32) -> String {
         let nat = self.nat(depth);
         if self.dice.below(4) == 0 {
@@ -1219,7 +1219,8 @@ impl Writer {
         }
     }
 
-    /// Statements at one indent. A loop or a branch holds more of them.
+    /// Statements of one block, indented by how deep the block is. A
+    /// loop or a branch holds a block of its own.
     fn statements(&mut self, count: u64, nest: u32, out: &mut String) {
         let pad = "  ".repeat(nest as usize + 1);
         for _ in 0..count {
@@ -1299,9 +1300,14 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
     for k in 0..count {
         let defs = writer.program(k);
         let alone = module(&format!("{defs}def main : {GENERATED} := g{k}"));
+        // `as_rust` passes over a program the emitter refuses and a
+        // fault the Rust does not keep. No generated program is either.
+        assert!(ruchy::rust::emit(&alone, "program").is_ok(), "{defs}");
         match run(&alone) {
             Ok(_) => fine.push((k, defs)),
-            Err(_) => {
+            Err(fault) => {
+                let kept = !matches!(fault, Fault::Registers | Fault::Internal(_));
+                assert!(kept, "{fault}\n{defs}");
                 if faulted < FAULTS_AS_RUST {
                     let _ = in_all(&alone);
                 }
@@ -1313,9 +1319,11 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
         let defs: String = group.iter().map(|(_, defs)| defs.as_str()).collect();
         let calls: Vec<String> = group.iter().map(|(k, _)| format!("g{k}")).collect();
         let (n, calls) = (calls.len(), calls.join(", "));
-        let _ = in_all(&module(&format!(
+        let all = module(&format!(
             "{defs}def main : Vec {GENERATED} {n} := [{calls}]"
-        )));
+        ));
+        assert!(ruchy::rust::emit(&all, "program").is_ok(), "{defs}");
+        assert!(in_all(&all).is_ok(), "{defs}");
     }
     if count == GENERATED_PROGRAMS && given("RUCHY_SEED").is_none() {
         assert_eq!(faulted, GENERATED_FAULTS);
