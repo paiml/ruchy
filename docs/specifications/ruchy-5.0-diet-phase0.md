@@ -1,6 +1,6 @@
 # Ruchy 5.0 diet: Phase 0 measurements
 
-This file records the two Phase 0 spikes of `ruchy-5.0-diet.md` (section 8, items 2 and 8) and the R4 targets set from them. The spike programs were throwaway code and are not in the repository; the method below is enough to repeat them.
+This file records the two Phase 0 spikes of `ruchy-5.0-diet.md` (section 9, Phase 0 items 2 and 8) and the R4 targets set from them. The spike programs were throwaway code and are not in the repository; the method below is enough to repeat them.
 
 ## 1. R4 spike: emitted Rust against hand-written safe Rust
 
@@ -28,7 +28,7 @@ Ratio is reference time over emitted time; above 1 the emitted code is faster.
 
 **What it shows.**
 
-1. Against these safe references the emitted code is ahead at 2^15 elements on the dot product (1.15x) and the gather (1.17x), and ties on the stencil. At 2^20 elements all three tie. A likely reading, not measured, is that at the larger size memory speed decides, and that at the smaller size the gain comes from the removed bounds checks.
+1. Against these safe references the emitted code is ahead at 2^15 elements on the dot product (1.15x) and the gather (1.17x), and ties on the stencil. At 2^20 elements the medians of all three are within 2% of 1 (runs: dot 0.99 to 1.05, gather 0.89 to 0.98, stencil 0.97 to 1.00). A likely reading, not measured, is that at the larger size memory speed decides, and that at the smaller size the gain comes from the removed bounds checks.
 2. The parser gain depends on the reference. Against idiomatic `split` and `parse` it is 2.25x; against the best safe loop it is 1.19x. Release builds do not check integer overflow by default, so a proof of no overflow is not expected to gain anything there; the spike did not measure that separately.
 3. A pipeline that calls aprender as published is 10 times slower than fused plain-`std` loops. On track 2 the two sides make the same calls and tie, which suggests the cost is in the library calls and not in checks. Reading the library source points at the scaler, which reads each column of a row-major matrix through an element getter; the spike did not profile it.
 
@@ -55,11 +55,11 @@ The calculation, with the eight rows of the table weighted equally (six kernel r
 - Track 1, pipeline taken as 1.0: geometric mean of 1.02, 1.15, 0.98, 1.17, 0.99, 1.0, 1.19, 1.0 is 1.06.
 - Track 2, pipeline as measured at 1.02: 1.06.
 
-The track 1 target of 1.05x is that figure with almost no margin. The track 2 target of 1.02x is lower because the real benchmark set has more programs that call aprender, and those tie by construction.
+The track 1 target of 1.05x is that figure with almost no margin. The track 2 target of 1.02x is lower on an expectation, not a measurement: the benchmark set is expected to hold more programs that call aprender than this spike did, and on track 2 both sides of such a program make the same calls. The one such program measured gave 1.02x.
 
-The targets are lower than the working figures. Decision 17 of the spec provides for setting them once from this spike; any later change needs an owner ruling.
+The targets are lower than the working figures. Decision 17 of the spec provides for setting them once from this spike, and the owner ruled on 2026-12-18 that the implementer sets them from the spike's results without a further sign-off. Any later change needs an owner ruling. The benchmark references still get their two reviews before the set is frozen; faster reviewed references make the targets harder to meet, not easier.
 
-What the measured figures support is that emitted Rust can be a few percent faster than well-written safe Rust where a proof removes a check, and no slower outside the tie band elsewhere. They do not support a claim of a large speed-up over Rust.
+What the measured figures support: on the kernels and the parser, emitted Rust was 15% to 19% faster than these safe references in three of seven rows and within the tie band in the other four, a geometric mean of about 1.07 over the seven. On the pipeline as measured it was ten times slower on track 1. They do not support a claim of a large speed-up over Rust.
 
 ## 3. JIT prototype
 
@@ -72,4 +72,4 @@ What the measured figures support is that emitted Rust can be a few percent fast
 
 R5 asks for 3x over the interpreter and 1,000,000 IR operations per second. The prototype is well inside both on both targets; it is one program, not the geometric mean over the benchmark set that R5 measures. Without pinned registers (every operation loading and storing its frame slots) the prototype stayed under 3x, so pinning is part of the design. Pinning is a fixed mapping from scalar registers to machine registers; it is not register allocation across operations.
 
-Still owed for R5: the absolute time per benchmark, which is frozen when the benchmark set exists (Phase 0 item 3).
+Still owed for R5: the absolute time per benchmark. R5 freezes it from the prototype, and that needs the benchmark set (Phase 0 item 3), which does not exist yet.
