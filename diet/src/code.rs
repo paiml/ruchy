@@ -271,9 +271,59 @@ pub(crate) fn compile(module: &Module) -> Result<Program, String> {
             result: f.result.filter(|_| !f.ensures.is_empty()),
         };
         c.function(f).map_err(|msg| format!("{}: {msg}", f.name))?;
+        drop_unread_units(&mut c.out);
         fns.push(c.out);
     }
     Ok(Program { fns })
+}
+
+/// Turns each empty tuple that no instruction reads into a jump to the
+/// next instruction. An assignment or a loop used as a statement makes
+/// one, and it would be a new value each time round a loop.
+fn drop_unread_units(code: &mut Code) {
+    let mut read = vec![false; code.nregs as usize];
+    let mut mark = |r: Reg| {
+        if let Some(slot) = read.get_mut(r as usize) {
+            *slot = true;
+        }
+    };
+    code.args.iter().for_each(|r| mark(*r));
+    for ins in &code.ins {
+        match *ins {
+            Ins::Move(_, a)
+            | Ins::Un(_, _, a)
+            | Ins::CallReg(_, a, _)
+            | Ins::Get(_, a, _)
+            | Ins::IsVariant(_, a, _)
+            | Ins::Payload(_, a, _, _)
+            | Ins::Len(_, a)
+            | Ins::JumpIf(a, _, _)
+            | Ins::ForNext(a, _)
+            | Ins::Check(a, _)
+            | Ins::Ret(a) => mark(a),
+            Ins::Bin(_, _, a, b)
+            | Ins::Index(_, a, b)
+            | Ins::SetField(_, a, _, b)
+            | Ins::ForTest(a, b, _) => {
+                mark(a);
+                mark(b);
+            }
+            Ins::SetIndex(_, a, b, c) => {
+                mark(a);
+                mark(b);
+                mark(c);
+            }
+            _ => {}
+        }
+    }
+    for (pc, ins) in code.ins.iter_mut().enumerate() {
+        match *ins {
+            Ins::Agg(d, (_, 0)) if read.get(d as usize) == Some(&false) => {
+                *ins = Ins::Jump(pc as u32 + 1);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Compiler<'m> {

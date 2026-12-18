@@ -100,6 +100,26 @@ pub fn run(module: &Module) -> Result<String, Fault> {
 /// Runs `main` and gives the canonical text of its value. What the
 /// program prints goes to `out`.
 pub fn run_to(module: &Module, out: &mut (dyn Write + Send)) -> Result<String, Fault> {
+    run_with(module, out, Engine::Jit)
+}
+
+/// What runs the bytecode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Engine {
+    /// The interpreter alone.
+    Interpreter,
+    /// Machine code where the host has it (x86-64 Linux) and the
+    /// interpreter for the rest. Elsewhere, the interpreter.
+    Jit,
+}
+
+/// `run_to` on the engine given. A program gives the same result, the
+/// same output and the same fault on each.
+pub fn run_with(
+    module: &Module,
+    out: &mut (dyn Write + Send),
+    engine: Engine,
+) -> Result<String, Fault> {
     let out = Mutex::new(out);
     // A writer that panicked holding the lock left nothing half done
     // that a later write could harm.
@@ -108,10 +128,10 @@ pub fn run_to(module: &Module, out: &mut (dyn Write + Send)) -> Result<String, F
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    stack::deep(|| run_here(module, &write))
+    stack::deep(|| run_here(module, &write, engine))
 }
 
-fn run_here(module: &Module, out: crate::io::Out) -> Result<String, Fault> {
+fn run_here(module: &Module, out: crate::io::Out, engine: Engine) -> Result<String, Fault> {
     module.verify().map_err(Fault::Internal)?;
     let prog = compile(module).map_err(Fault::Internal)?;
     let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
@@ -121,7 +141,16 @@ fn run_here(module: &Module, out: crate::io::Out) -> Result<String, Fault> {
     if !f.params.is_empty() {
         return Err(Fault::Entry("`main` takes parameters".to_string()));
     }
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    let jit = match engine {
+        Engine::Jit => crate::jit::Jit::compile(&prog, module),
+        Engine::Interpreter => None,
+    };
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    let _ = engine;
     let mut vm = Vm {
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        jit: jit.as_ref(),
         prog: &prog,
         out,
         stack: Vec::new(),
@@ -168,6 +197,9 @@ enum Go {
 }
 
 struct Vm<'p> {
+    /// The machine code of the program, when it runs on it.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    jit: Option<&'p crate::jit::Jit>,
     prog: &'p Program,
     /// Where `print` writes.
     out: crate::io::Out<'p>,
@@ -429,10 +461,25 @@ impl Vm<'_> {
         Ok(Next::Call(target, args))
     }
 
+    /// Lets machine code run from the instruction of `cur` as far as it
+    /// goes. It stops at an instruction the interpreter has to run.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    fn machine(&mut self, cur: &mut Frame) {
+        if let Some(jit) = self.jit {
+            let nregs = self.prog.fns[cur.func as usize].nregs as usize;
+            let frame = &mut self.stack[cur.base..cur.base + nregs];
+            cur.pc = jit.run(cur.func, cur.pc, frame);
+        }
+    }
+
+    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    fn machine(&mut self, _cur: &mut Frame) {}
+
     /// Runs a call of `func` to its return.
     fn exec(&mut self, func: u32, args: Vec<Value>) -> Result<Value, Fault> {
         let mut cur = self.enter(func, args)?;
         loop {
+            self.machine(&mut cur);
             let code = &self.prog.fns[cur.func as usize];
             let ins = code.ins[cur.pc as usize];
             cur.pc += 1;

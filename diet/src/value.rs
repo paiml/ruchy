@@ -10,18 +10,32 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 #[derive(Clone)]
+/// The layout is fixed for the machine code of `jit`: the tag in the
+/// first eight bytes, then the value.
+#[repr(u64)]
 pub(crate) enum Value {
-    Int(i64),
-    Nat(u64),
-    F64(f64),
-    F32(f32),
-    Bool(bool),
+    Int(i64) = 0,
+    Nat(u64) = 1,
+    F64(f64) = 2,
+    F32(f32) = 3,
+    Bool(bool) = 4,
     Str(Rc<str>),
     /// A tuple, a record (fields in the order declared) or a vector.
     Agg(Rc<Items>),
     /// A variant, by its index in its type, with its fields.
     Variant(u32, Rc<Items>),
     Fn(Rc<FnVal>),
+}
+
+/// The tags of the values without a reference count: no other value
+/// has a tag this low.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+impl Value {
+    pub(crate) const TAG_INT: u8 = 0;
+    pub(crate) const TAG_NAT: u8 = 1;
+    pub(crate) const TAG_F64: u8 = 2;
+    pub(crate) const TAG_F32: u8 = 3;
+    pub(crate) const TAG_BOOL: u8 = 4;
 }
 
 /// The values held by another value.
