@@ -13,7 +13,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **The interpreter is built not to panic**, as long as the contracts of the prelude keep the aprender crates away from their own known defects. Integer overflow, a zero divisor, an index outside its vector, a contract that does not hold and calls nested too deep each end the run with a named fault and status 3.
 - **The JIT** (x86-64 Linux) gives what the interpreter gives.
 - **`ruchy wasm`** writes a module that runs the program on the interpreter, built for WASM. It prints what `ruchy run` prints, or it traps when the host gives it too little stack; it does not print a wrong answer.
-- **`ruchy transpile`** writes Rust with no `unsafe` that makes the checks the interpreter makes, except for the two limits under Known holes.
+- **`ruchy transpile`** refuses a program that uses a built-in other than `sum`, `map`, `fold`, `zeros`, the three number conversions and `print`. For any other program it writes Rust with no `unsafe` that makes the checks the interpreter makes, except for the two limits under Known holes.
 - **`ruchy prove`** lists each obligation of the program, says whether it is proven or checked at run time, and names what the verdict takes as given.
 
 ## What is not claimed
@@ -51,8 +51,6 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - **Interpreter and JIT.** Each program of `tests/run.rs` runs on both, and the test fails unless they agree.
 - **Number edges.** Every arithmetic operation and comparison on the values at the edges of `Int`, `Nat`, `f64` and `f32`: 2,222 pairs, 83 of them faults, on the interpreter, the JIT and emitted Rust.
-- **Emitted Rust.** Each program of the `gives` and `faults` tests is built with `rustc`, as edition 2015 or 2021 in turn, and compared on output, error text and status. A program the emitter refuses, or that ends in the interpreter with the register limit or an internal fault, is not compared.
-- **WASM.** `tests/wasm.rs` runs modules on x86-64 with one pinned runtime. Those tests need the runtime on the machine and are ignored unless asked for, so an ordinary `cargo test` does not run them.
-- **Not done yet.** No fuzzing of the front end. No independent second implementation of the front end. No test gives a prover a false contract to refuse, since nothing but `total` is proven; the prelude tests above are of run-time checks. The programs left out of the Rust comparison are not counted. No review by a person of the JIT's machine-code templates.
-
-Each new kind of test so far has found a defect, so more are to be expected.
+- **Emitted Rust.** Each program of the `gives` and `faults` tests is built with `rustc`, as edition 2015 or 2021 in turn, and compared on output, error text and status. A program the emitter refuses, or that ends in the interpreter with the register limit or an internal fault, is not compared. No test program uses up the stack of the emitted Rust, so that hole is not exercised.
+- **WASM.** The claim for `ruchy wasm` has no evidence from an ordinary test run: `tests/wasm.rs` runs modules on x86-64 with one pinned runtime. Those tests need the runtime on the machine and are ignored unless asked for, so an ordinary `cargo test` does not run them.
+- **Not done yet.** No fuzzing of the front end, and none of the JIT, the WASM module or emitted Rust against the interpreter beyond the tests named here. No independent second implementation of the front end. No test gives a prover a false contract to refuse, since nothing but `total` is proven; the prelude test named under Known holes is of run-time checks. The programs left out of the Rust comparison are not counted. No review by a person of the JIT's machine-code templates.
