@@ -74,7 +74,9 @@ impl Ty {
         }
     }
 
-    /// Whether `secret` occurs anywhere in the type.
+    /// Whether `secret` is written anywhere in the type. This does not
+    /// look inside declared types: a record with a `secret` field is
+    /// found by the checker, which has the declarations.
     pub fn has_secret(&self) -> bool {
         match self {
             Ty::Secret(_) => true,

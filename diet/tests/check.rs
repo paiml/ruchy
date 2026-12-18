@@ -291,6 +291,9 @@ def flip (b : secret Bool) : secret Bool := !b
 def minus (k : secret Int) : secret Int := -k
 def pair (k : secret Int) : (secret Int, Int) := (1, 2)
 def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
+type L := | Nil | Cons Int L
+type W := {inner : Option L, fs : Vec (Int -> Int) 1}
+tool def public (w : W) (l : L) : (L, W) := (l, w)
 ");
     assert_eq!(func(&c, "blind").body.ty.to_string(), "secret Int");
     assert_eq!(func(&c, "same").body.ty.to_string(), "secret Bool");
@@ -335,6 +338,27 @@ def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
         ),
         (
             "tool def f (k : Int) : Vec (secret Int) 1 := [k]\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        // A secret inside a declared type, at any depth.
+        (
+            "type Pt := {k : secret Int}\ntool def f (p : Pt) : Int := 1\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        (
+            "type Pt := {k : secret Int}\ntool def f (x : Int) : Pt := {k := x}\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        (
+            "type Mk := | Box (secret Int) | No\ntype W := {inner : Option Mk}\ntool def f (w : Vec W 2) : Int := 1\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        (
+            "type L := | Nil | Cons (secret Int) L\ntool def f (g : Int -> L) : Int := 1\n",
+            "a tool cannot take or return a `secret` value",
+        ),
+        (
+            "tool def f (o : Option (Int, secret Int)) : Int := 1\n",
             "a tool cannot take or return a `secret` value",
         ),
     ]);

@@ -20,19 +20,24 @@ use std::collections::{BTreeMap, HashMap};
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Result a e := | Ok a | Err e\n";
 
-/// Each built-in function with its type. A lower-case name is a type
+/// Each built-in function with its type, and whether it is secret-safe:
+/// whether it may be given `secret` values. A lower-case name is a type
 /// variable, or a size where it stands as the length of a `Vec`.
-pub(crate) const PRIMS: &[(&str, &str)] = &[
-    ("sum", "Vec f64 ? -> f64"),
-    ("map", "(a -> b) -> Vec a n -> Vec b n"),
-    ("fold", "(b -> a -> b) -> b -> Vec a ? -> b"),
-    ("zeros", "Nat -> Vec f64 ?"),
-    ("int_to_f64", "Int -> f64"),
+///
+/// A built-in can be given a `secret` only through a type variable or a
+/// `secret` in its type, and a test below holds that only the ones
+/// marked secret-safe have either.
+pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
+    ("sum", "Vec f64 ? -> f64", false),
+    ("map", "(a -> b) -> Vec a n -> Vec b n", true),
+    ("fold", "(b -> a -> b) -> b -> Vec a ? -> b", true),
+    ("zeros", "Nat -> Vec f64 ?", false),
+    ("int_to_f64", "Int -> f64", false),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
     let mut out = HashMap::new();
-    for (name, text) in PRIMS {
+    for (name, text, _) in PRIMS {
         out.insert((*name).to_string(), scheme_of(text, arity)?);
     }
     Ok(out)
@@ -82,7 +87,7 @@ mod tests {
     fn every_builtin_reads_and_prints_back() {
         let all = prims(&arity()).unwrap();
         assert_eq!(all.len(), PRIMS.len());
-        for (name, text) in PRIMS {
+        for (name, text, _) in PRIMS {
             let s = &all[*name];
             let shown = crate::types::Ty::Fn(s.params.clone(), Box::new(s.ret.clone()));
             assert_eq!(&shown.to_string(), text, "{name}");
@@ -90,6 +95,19 @@ mod tests {
         let map = &all["map"];
         assert_eq!(map.ty_params, ["a", "b"]);
         assert_eq!(map.size_params, ["n"]);
+    }
+
+    #[test]
+    fn only_a_secret_safe_builtin_can_be_given_a_secret() {
+        let all = prims(&arity()).unwrap();
+        for (name, _, secret_safe) in PRIMS {
+            let s = &all[*name];
+            let open = !s.ty_params.is_empty() || s.params.iter().any(|t| t.has_secret());
+            assert!(*secret_safe || !open, "{name} is not marked secret-safe");
+        }
+        // The check above can fail: `map` without its mark would.
+        let map = &all["map"];
+        assert!(!map.ty_params.is_empty());
     }
 
     #[test]

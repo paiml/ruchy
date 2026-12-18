@@ -156,6 +156,39 @@ impl Env {
         Ok(())
     }
 
+    /// Whether a value of the type can hold a `secret`, in the type as
+    /// written or through the fields of a declared type. `seen` holds the
+    /// declared types already entered.
+    fn holds_secret(&self, ty: &Ty, seen: &mut Vec<String>) -> bool {
+        if ty.has_secret() {
+            return true;
+        }
+        match ty {
+            Ty::Vec(elem, _) => self.holds_secret(elem, seen),
+            Ty::Tuple(items) => items.iter().any(|t| self.holds_secret(t, seen)),
+            Ty::Fn(params, ret) => {
+                params.iter().any(|t| self.holds_secret(t, seen)) || self.holds_secret(ret, seen)
+            }
+            Ty::Named(name, args) => {
+                if args.iter().any(|t| self.holds_secret(t, seen)) {
+                    return true;
+                }
+                if seen.contains(name) {
+                    return false;
+                }
+                seen.push(name.clone());
+                let fields: Vec<&Ty> = match &self.types[name].body {
+                    TypeDefBody::Record(fields) => fields.iter().map(|(_, t)| t).collect(),
+                    TypeDefBody::Variants(variants) => {
+                        variants.iter().flat_map(|(_, tys)| tys).collect()
+                    }
+                };
+                fields.into_iter().any(|t| self.holds_secret(t, seen))
+            }
+            _ => false,
+        }
+    }
+
     fn add_fn(&mut self, f: &FnDecl) -> R<()> {
         let err = |msg: String| Err(Error::at(f.pos, msg));
         if self.prims.contains_key(&f.name) {
@@ -186,7 +219,13 @@ impl Env {
         if let Some((p, _)) = f.params.iter().find(|(n, _)| sizes.contains(n)) {
             return err(format!("`{p}` is both a parameter and a size"));
         }
-        if f.tool && (params.iter().any(Ty::has_secret) || ret.has_secret()) {
+        let mut seen = Vec::new();
+        if f.tool
+            && params
+                .iter()
+                .chain([&ret])
+                .any(|t| self.holds_secret(t, &mut seen))
+        {
             return err("a tool cannot take or return a `secret` value".to_string());
         }
         let scheme = Scheme {
