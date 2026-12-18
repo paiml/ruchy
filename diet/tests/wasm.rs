@@ -202,3 +202,39 @@ fn a_deep_program_has_room() {
     let printed = same("deep", &format!("def main : Int := {body}\n"));
     assert_eq!(printed, "999\n");
 }
+
+#[test]
+fn the_module_is_not_written_over_the_program_or_the_runtime() {
+    let src = "def main : Int := 1\n";
+    let named = file("wasm_named.wasm", src);
+    let (status, out, err) = done(ruchy().arg("wasm").arg(&named));
+    assert_eq!((status, out.as_str()), (1, ""));
+    assert_eq!(
+        err,
+        format!(
+            "{}: the module would be written over the program\n",
+            named.display()
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&named).unwrap_or_default(), src);
+
+    let f = file("wasm_over.ruchy", src);
+    let runtime = file("wasm_over.wasm", "the runtime");
+    // Named another way, it is the same file.
+    let other = runtime.with_file_name(".").join("wasm_over.wasm");
+    for name in [&runtime, &other] {
+        let (status, out, err) = done(ruchy().arg("wasm").arg(&f).env("RUCHY_WASM_RUNTIME", name));
+        assert_eq!((status, out.as_str()), (1, ""));
+        assert_eq!(
+            err,
+            format!(
+                "{}: the module would be written over the runtime\n",
+                f.display()
+            )
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&runtime).unwrap_or_default(),
+        "the runtime"
+    );
+}

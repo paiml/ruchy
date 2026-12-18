@@ -166,13 +166,21 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     if !main.effects.is_pure() {
         return Err(format!("{} `{}`", crate::wasm::REFUSED, main.effects));
     }
+    let to = std::path::Path::new(file).with_extension("wasm");
+    let name = to.to_string_lossy().into_owned();
+    if to == std::path::Path::new(file) {
+        return Err("the module would be written over the program".to_string());
+    }
     let runtime =
         std::env::var_os(RUNTIME).ok_or(format!("{RUNTIME} does not name the runtime to pack"))?;
+    // Two names of one file are the same once each is made whole.
+    let whole = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    if whole(&to).is_some_and(|t| Some(t) == whole(std::path::Path::new(&runtime))) {
+        return Err("the module would be written over the runtime".to_string());
+    }
     let runtime = std::fs::read(&runtime)
         .map_err(|e| format!("the runtime {}: {e}", runtime.to_string_lossy()))?;
     let made = crate::wasm::emit(&runtime, src)?;
-    let to = std::path::Path::new(file).with_extension("wasm");
-    let name = to.to_string_lossy().into_owned();
     std::fs::write(&to, made).map_err(|e| format!("{name}: {e}"))?;
     Ok(name)
 }
