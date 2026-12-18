@@ -33,6 +33,7 @@ type Types = BTreeMap<String, TypeDef>;
 type Why = (Pos, String);
 
 /// Each `total` function that is not proven to end, in the order
+/// declared, with a reason.
 pub(crate) fn fallbacks(types: &Types, fns: &[TFn]) -> Vec<Fallback> {
     let marked: Vec<&TFn> = fns.iter().filter(|f| f.total).collect();
     let local: Vec<Result<Callees, Why>> = marked.iter().map(|f| alone(types, f)).collect();
@@ -73,7 +74,8 @@ fn proven<'a>(marked: &[&'a TFn], local: &[Result<Callees, Why>]) -> BTreeSet<&'
     }
 }
 
-/// The first function relied on that is not proven, as a reason.
+/// A function relied on that is not proven, as a reason: of several,
+/// the first by name.
 fn unproven_callee(callees: &Callees, proven: &BTreeSet<&str>, marked: &[&TFn]) -> Option<Why> {
     let (name, pos) = callees.iter().find(|(c, _)| !proven.contains(c.as_str()))?;
     let kind = if marked.iter().any(|f| &f.name == name) {
@@ -301,7 +303,6 @@ impl<'a> Walk<'a> {
                     .collect();
                 self.calls.push((pos, smaller));
             }
-            TKind::Global(_) => self.expr(head)?,
             TKind::Prim(_) => self.callbacks(args)?,
             _ => {
                 self.callbacks(std::slice::from_ref(head))?;

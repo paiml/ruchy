@@ -402,3 +402,32 @@ fn the_ir_marks_only_a_proven_function_total() {
     assert!(dump.contains("\ntotal fn good(r0: Int) -> Int\n"), "{dump}");
     assert!(dump.contains("\nfn bad(r0: Int) -> Int\n"), "{dump}");
 }
+
+#[test]
+fn a_declared_function_value_that_takes_a_function_is_not_called() {
+    let c = checked(
+        "total def z : Rec -> Int := fun r => 0\n\
+         total def f : Int := z (R z)",
+    );
+    let all: Vec<_> = c.fallbacks.iter().map(|b| b.msg.as_str()).collect();
+    let msg = "`f` is not proven to end: it calls a function value that takes a function";
+    assert_eq!(all, vec![msg]);
+}
+
+#[test]
+fn a_fun_that_names_the_variable_it_is_assigned_to_holds_the_old_value() {
+    // `c x` calls the `fun` that `c` held before the assignment, so the
+    // function ends, and it is proven. tests/run.rs holds the rule that
+    // a `fun` keeps the values from when it was made.
+    let src = "total def f (n : Int) : Int :=\n  \
+                 let mut c := fun x => 0\n  \
+                 c := fun x => c x + 1\n  \
+                 c n\n\
+               def main : Int := f 5";
+    proven(src);
+    let module = lower(&checked(src));
+    assert_eq!(
+        ruchy::vm::run(&module).map_err(|e| e.to_string()),
+        Ok("1".to_string())
+    );
+}
