@@ -169,6 +169,29 @@ fn canon(x: f64) -> f64 {
     }
 }
 
+fn canon32(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::NAN
+    } else {
+        x
+    }
+}
+
+/// Float arithmetic, with one NaN for every NaN.
+macro_rules! float {
+    ($op:expr, $x:expr, $y:expr, $canon:ident, $make:path) => {{
+        let result = match $op {
+            BinOp::Add => $x + $y,
+            BinOp::Sub => $x - $y,
+            BinOp::Mul => $x * $y,
+            BinOp::Div => $x / $y,
+            BinOp::Rem => $x % $y,
+            _ => return Err(bad("not an arithmetic operation")),
+        };
+        Ok($make($canon(result)))
+    }};
+}
+
 macro_rules! whole {
     ($op:expr, $x:expr, $y:expr, $wrap:path) => {{
         let (x, y) = ($x, $y);
@@ -192,17 +215,8 @@ fn scalar(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
     match (a, b) {
         (Value::Int(x), Value::Int(y)) => whole!(op, *x, *y, Value::Int),
         (Value::Nat(x), Value::Nat(y)) => whole!(op, *x, *y, Value::Nat),
-        (Value::F64(x), Value::F64(y)) => {
-            let result = match op {
-                BinOp::Add => x + y,
-                BinOp::Sub => x - y,
-                BinOp::Mul => x * y,
-                BinOp::Div => x / y,
-                BinOp::Rem => x % y,
-                _ => return Err(bad("not an arithmetic operation")),
-            };
-            Ok(Value::F64(canon(result)))
-        }
+        (Value::F64(x), Value::F64(y)) => float!(op, *x, *y, canon, Value::F64),
+        (Value::F32(x), Value::F32(y)) => float!(op, *x, *y, canon32, Value::F32),
         _ => Err(bad(
             "arithmetic on values that are not two numbers of one type",
         )),
@@ -229,6 +243,7 @@ fn ordered(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
         (Value::Nat(x), Value::Nat(y)) => Some(x.cmp(y)),
         // `None` when either is a NaN: every comparison is then false.
         (Value::F64(x), Value::F64(y)) => x.partial_cmp(y),
+        (Value::F32(x), Value::F32(y)) => x.partial_cmp(y),
         _ => {
             return Err(bad(
                 "an order on values that are not two numbers of one type",
@@ -258,7 +273,8 @@ fn negated(a: &Value) -> Result<Value, Fault> {
     match a {
         Value::Int(x) => x.checked_neg().map(Value::Int).ok_or(Fault::Overflow),
         Value::F64(x) => Ok(Value::F64(canon(-x))),
-        _ => Err(bad("`-` on a value that is not an Int or an f64")),
+        Value::F32(x) => Ok(Value::F32(canon32(-x))),
+        _ => Err(bad("`-` on a value that is not an Int or a float")),
     }
 }
 
@@ -575,35 +591,10 @@ impl Vm<'_> {
         if args.len() != prim.arity() {
             return Err(bad("a built-in with the wrong number of arguments"));
         }
-        let value = match prim {
-            Prim::IntToF64 => match &args[0] {
-                // Rounds to the nearest f64, ties to even.
-                Value::Int(n) => Value::F64(*n as f64),
-                _ => return Err(bad("`int_to_f64` of a value that is not an Int")),
-            },
-            Prim::Zeros => {
-                let Value::Nat(n) = &args[0] else {
-                    return Err(bad("`zeros` of a value that is not a Nat"));
-                };
-                let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
-                let mut out = Vec::new();
-                out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
-                out.resize(n, Value::F64(0.0));
-                Value::agg(out)
-            }
-            // Adds from the left, starting from 0.0.
-            Prim::Sum => {
-                let mut total = Value::F64(0.0);
-                for x in items(&args[0])? {
-                    total = scalar(BinOp::Add, &total, x)?;
-                }
-                total
-            }
-            Prim::Cholesky => crate::aprender::cholesky(&args[0], &args[1])?,
-            Prim::CholeskySolve => crate::aprender::cholesky_solve(&args[0], &args[1], &args[2])?,
+        match prim {
             Prim::Map => {
                 let (xs, f) = (args.pop(), args.pop());
-                return self.map(f.unwrap_or(UNSET), xs.unwrap_or(UNSET), Vec::new());
+                self.map(f.unwrap_or(UNSET), xs.unwrap_or(UNSET), Vec::new())
             }
             Prim::Fold => {
                 let (xs, acc, f) = (args.pop(), args.pop(), args.pop());
@@ -612,9 +603,85 @@ impl Vm<'_> {
                     acc.unwrap_or(UNSET),
                     f.unwrap_or(UNSET),
                 );
-                return self.fold(f, xs, 0, acc);
+                self.fold(f, xs, 0, acc)
             }
-        };
-        Ok(Next::Value(value))
+            _ => Ok(Next::Value(builtin(prim, &args)?)),
+        }
+    }
+}
+
+/// A built-in that calls nothing of the program. `args` has as many
+/// values as the built-in takes.
+fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
+    Ok(match prim {
+        Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => converted(prim, &args[0])?,
+        Prim::Zeros => {
+            let Value::Nat(n) = &args[0] else {
+                return Err(bad("`zeros` of a value that is not a Nat"));
+            };
+            let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+            out.resize(n, Value::F64(0.0));
+            Value::agg(out)
+        }
+        // Adds from the left, starting from 0.0.
+        Prim::Sum => {
+            let mut total = Value::F64(0.0);
+            for x in items(&args[0])? {
+                total = scalar(BinOp::Add, &total, x)?;
+            }
+            total
+        }
+        Prim::Cholesky => crate::aprender::cholesky(&args[0], &args[1])?,
+        Prim::CholeskySolve => crate::aprender::cholesky_solve(&args[0], &args[1], &args[2])?,
+        Prim::Map | Prim::Fold => {
+            return Err(bad("a built-in that calls, run as one that does not"))
+        }
+    })
+}
+
+/// A number as a number of another type.
+fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
+    match (prim, a) {
+        // Rounds to the nearest f64, ties to even.
+        (Prim::IntToF64, Value::Int(n)) => Ok(Value::F64(*n as f64)),
+        (Prim::IntToF64, _) => Err(bad("`int_to_f64` of a value that is not an Int")),
+        // Rounds to the nearest f32, ties to even; too large gives an
+        // infinity.
+        (Prim::F64ToF32, Value::F64(x)) => Ok(Value::F32(canon32(*x as f32))),
+        (Prim::F64ToF32, _) => Err(bad("`f64_to_f32` of a value that is not an f64")),
+        // Exact.
+        (Prim::F32ToF64, Value::F32(x)) => Ok(Value::F64(canon(f64::from(*x)))),
+        (Prim::F32ToF64, _) => Err(bad("`f32_to_f64` of a value that is not an f32")),
+        _ => Err(bad("a conversion that is not one")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn why(r: Result<Value, Fault>) -> String {
+        match r {
+            Err(Fault::Internal(why)) => why.to_string(),
+            _ => "not an internal fault".to_string(),
+        }
+    }
+
+    /// The interpreter never asks for these; each is a fault, not a panic.
+    #[test]
+    fn a_builtin_run_the_wrong_way_is_an_internal_fault() {
+        let args = [UNSET, UNSET, UNSET];
+        for prim in [Prim::Map, Prim::Fold] {
+            assert_eq!(
+                why(builtin(prim, &args)),
+                "a built-in that calls, run as one that does not"
+            );
+        }
+        assert_eq!(
+            why(converted(Prim::Sum, &UNSET)),
+            "a conversion that is not one"
+        );
     }
 }

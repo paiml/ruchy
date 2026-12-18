@@ -308,7 +308,7 @@ impl Lower<'_> {
         let parts: Vec<Reg>;
         match &e.kind {
             TKind::Int(n) => return self.int(*n, &e.ty),
-            TKind::Float(x) => return self.constant(Const::F64(*x), &e.ty),
+            TKind::Float(x) => return self.float(*x, &e.ty),
             TKind::Str(s) => return self.constant(Const::Str(s.clone()), &e.ty),
             TKind::Bool(b) => return self.constant(Const::Bool(*b), &e.ty),
             TKind::Global(name) => return self.global(name, &e.ty),
@@ -380,6 +380,16 @@ impl Lower<'_> {
         let c = match public(ty) {
             Ty::Nat => Const::Nat(n),
             _ => Const::Int(n as i64),
+        };
+        self.constant(c, ty)
+    }
+
+    /// A float literal. One of type `f32` is the `f64` nearest to what
+    /// is written, rounded to the nearest `f32`, ties to even.
+    fn float(&mut self, x: f64, ty: &Ty) -> Reg {
+        let c = match public(ty) {
+            Ty::F32 => Const::F32(x as f32),
+            _ => Const::F64(x),
         };
         self.constant(c, ty)
     }

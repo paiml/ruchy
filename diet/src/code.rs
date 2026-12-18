@@ -21,6 +21,8 @@ pub(crate) enum Prim {
     Fold,
     Zeros,
     IntToF64,
+    F64ToF32,
+    F32ToF64,
     Cholesky,
     CholeskySolve,
 }
@@ -33,6 +35,8 @@ impl Prim {
             "fold" => Prim::Fold,
             "zeros" => Prim::Zeros,
             "int_to_f64" => Prim::IntToF64,
+            "f64_to_f32" => Prim::F64ToF32,
+            "f32_to_f64" => Prim::F32ToF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             _ => return None,
@@ -41,7 +45,7 @@ impl Prim {
 
     pub fn arity(self) -> usize {
         match self {
-            Prim::Sum | Prim::Zeros | Prim::IntToF64 => 1,
+            Prim::Sum | Prim::Zeros | Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => 1,
             Prim::Map | Prim::Cholesky => 2,
             Prim::Fold | Prim::CholeskySolve => 3,
         }
@@ -210,6 +214,7 @@ impl Compiler<'_> {
             Const::Int(n) => Value::Int(*n),
             Const::Nat(n) => Value::Nat(*n),
             Const::F64(x) => Value::F64(*x),
+            Const::F32(x) => Value::F32(*x),
             Const::Bool(b) => Value::Bool(*b),
             Const::Str(s) => Value::Str(Rc::from(s.as_str())),
         });

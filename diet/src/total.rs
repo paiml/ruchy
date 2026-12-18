@@ -130,7 +130,14 @@ fn has_fn(ty: &Ty, types: &Types) -> bool {
     fn go(ty: &Ty, types: &Types, seen: &mut BTreeSet<String>) -> bool {
         match ty {
             Ty::Fn(..) => true,
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::Bool | Ty::Str | Ty::Param(_) | Ty::Var(_) => false,
+            Ty::Int
+            | Ty::Nat
+            | Ty::F64
+            | Ty::F32
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Param(_)
+            | Ty::Var(_) => false,
             Ty::Vec(inner, _) | Ty::Secret(inner) => go(inner, types, seen),
             Ty::Tuple(items) => items.iter().any(|t| go(t, types, seen)),
             Ty::Named(name, args) => {

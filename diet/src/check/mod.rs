@@ -312,6 +312,7 @@ impl Resolver<'_> {
             "Int" => Some(Ty::Int),
             "Nat" => Some(Ty::Nat),
             "f64" => Some(Ty::F64),
+            "f32" => Some(Ty::F32),
             "Bool" => Some(Ty::Bool),
             "Str" => Some(Ty::Str),
             _ => None,
@@ -435,8 +436,8 @@ impl Fx<'_> {
     /// vector of any length as one of unstated length.
     pub(crate) fn coerce(&mut self, got: &Ty, want: &Ty, pos: Pos) -> R<()> {
         let (g, w) = (self.st.shallow(got), self.st.shallow(want));
-        // An integer literal is public, though its type is not yet fixed.
-        let open_var = matches!(g, Ty::Var(_)) && !self.st.is_int(&g);
+        // A number literal is public, though its type is not yet fixed.
+        let open_var = matches!(g, Ty::Var(_)) && !self.st.is_literal(&g);
         if !open_var && !matches!(g, Ty::Secret(_)) {
             if let Ty::Secret(inner) = &w {
                 return self

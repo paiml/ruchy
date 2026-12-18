@@ -3,12 +3,38 @@
 use crate::types::{Scheme, Size, Ty};
 use std::collections::HashMap;
 
+/// What a type not yet known is the type of.
+#[derive(Clone, Copy, PartialEq)]
+enum Lit {
+    /// Anything.
+    No,
+    /// An integer literal: it can only become `Int` or `Nat`.
+    Int,
+    /// A float literal: it can only become `f64` or `f32`.
+    Float,
+}
+
+impl Lit {
+    fn takes(self, t: &Ty) -> bool {
+        match self {
+            Lit::No => true,
+            Lit::Int => matches!(t, Ty::Int | Ty::Nat),
+            Lit::Float => matches!(t, Ty::F64 | Ty::F32),
+        }
+    }
+
+    /// The type a literal has when nothing fixes it.
+    fn default(self) -> Option<Ty> {
+        match self {
+            Lit::No => None,
+            Lit::Int => Some(Ty::Int),
+            Lit::Float => Some(Ty::F64),
+        }
+    }
+}
+
 enum Slot {
-    /// Not known yet. `int` marks the type of an integer literal, which
-    /// can only become `Int` or `Nat`.
-    Free {
-        int: bool,
-    },
+    Free(Lit),
     Bound(Ty),
 }
 
@@ -23,15 +49,23 @@ pub(crate) struct Store {
 }
 
 impl Store {
-    pub(crate) fn fresh(&mut self) -> Ty {
-        self.tys.push(Slot::Free { int: false });
+    fn free(&mut self, lit: Lit) -> Ty {
+        self.tys.push(Slot::Free(lit));
         Ty::Var(self.tys.len() as u32 - 1)
+    }
+
+    pub(crate) fn fresh(&mut self) -> Ty {
+        self.free(Lit::No)
     }
 
     /// The type of an integer literal.
     pub(crate) fn fresh_int(&mut self) -> Ty {
-        self.tys.push(Slot::Free { int: true });
-        Ty::Var(self.tys.len() as u32 - 1)
+        self.free(Lit::Int)
+    }
+
+    /// The type of a float literal.
+    pub(crate) fn fresh_float(&mut self) -> Ty {
+        self.free(Lit::Float)
     }
 
     pub(crate) fn fresh_size(&mut self) -> Size {
@@ -63,12 +97,12 @@ impl Store {
     }
 
     /// The type with every known variable replaced. With `default_int`,
-    /// the unknown type of an integer literal is written as `Int`.
+    /// the unknown type of a literal is written as `Int` or `f64`.
     pub(crate) fn zonk(&self, t: &Ty, default_int: bool) -> Ty {
         let z = |t: &Ty| self.zonk(t, default_int);
         match self.shallow(t) {
             Ty::Var(v) => match self.tys[v as usize] {
-                Slot::Free { int: true } if default_int => Ty::Int,
+                Slot::Free(lit) if default_int => lit.default().unwrap_or(Ty::Var(v)),
                 _ => Ty::Var(v),
             },
             Ty::Vec(elem, size) => Ty::Vec(Box::new(z(&elem)), self.shallow_size(&size)),
@@ -80,11 +114,13 @@ impl Store {
         }
     }
 
-    /// Makes every integer literal whose type is still open an `Int`.
-    pub(crate) fn default_ints(&mut self) {
+    /// Makes every literal whose type is still open an `Int` or an `f64`.
+    pub(crate) fn default_literals(&mut self) {
         for slot in &mut self.tys {
-            if let Slot::Free { int: true } = slot {
-                *slot = Slot::Bound(Ty::Int);
+            if let Slot::Free(lit) = slot {
+                if let Some(ty) = lit.default() {
+                    *slot = Slot::Bound(ty);
+                }
             }
         }
     }
@@ -164,22 +200,36 @@ impl Store {
         }
     }
 
-    /// Whether the type is that of an integer literal, not yet fixed.
-    pub(crate) fn is_int(&self, t: &Ty) -> bool {
+    /// What the free variable `x` is the type of.
+    fn lit(&self, x: u32) -> Lit {
+        match self.tys[x as usize] {
+            Slot::Free(lit) => lit,
+            Slot::Bound(_) => Lit::No,
+        }
+    }
+
+    /// Whether the type is that of a number literal, not yet fixed.
+    pub(crate) fn is_literal(&self, t: &Ty) -> bool {
         match self.shallow(t) {
-            Ty::Var(x) => matches!(self.tys[x as usize], Slot::Free { int: true }),
+            Ty::Var(x) => self.lit(x) != Lit::No,
             _ => false,
         }
     }
 
     /// Gives the free variable `x` the type `t`, which is not `x` itself.
     fn bind(&mut self, x: u32, t: &Ty) -> Result<(), Mismatch> {
-        let int = matches!(self.tys[x as usize], Slot::Free { int: true });
+        let lit = self.lit(x);
         if let Ty::Var(y) = t {
-            if int {
-                self.tys[*y as usize] = Slot::Free { int: true };
+            // The mark moves to the variable that stands for both. An
+            // integer literal and a float literal are never one type.
+            let other = self.lit(*y);
+            if lit != Lit::No && other != Lit::No && lit != other {
+                return Err(Mismatch);
             }
-        } else if (int && !matches!(t, Ty::Int | Ty::Nat)) || self.occurs(x, t) {
+            if lit != Lit::No {
+                self.tys[*y as usize] = Slot::Free(lit);
+            }
+        } else if !lit.takes(t) || self.occurs(x, t) {
             return Err(Mismatch);
         }
         self.tys[x as usize] = Slot::Bound(t.clone());
@@ -294,10 +344,30 @@ mod tests {
         assert_eq!(st.unify(&a, &Ty::Str), Err(Mismatch));
         assert_eq!(st.zonk(&a, true), Ty::Int);
         assert!(matches!(st.zonk(&a, false), Ty::Var(_)));
-        st.default_ints();
+        st.default_literals();
         assert_eq!(st.zonk(&j, false), Ty::Int);
         assert_eq!(st.zonk(&k, false), Ty::Int);
         assert_eq!(st.zonk(&i, false), Ty::Nat);
+    }
+
+    #[test]
+    fn float_literals_become_f64_or_f32_only() {
+        let mut st = Store::default();
+        let (x, y, z) = (st.fresh_float(), st.fresh_float(), st.fresh_float());
+        assert_eq!(st.unify(&x, &Ty::Int), Err(Mismatch));
+        assert_eq!(st.unify(&x, &Ty::F32), Ok(()));
+        // An integer literal and a float literal are not one type.
+        let i = st.fresh_int();
+        assert_eq!(st.unify(&y, &i), Err(Mismatch));
+        assert_eq!(st.unify(&i, &y), Err(Mismatch));
+        // Two float literals are, and the mark stays.
+        assert_eq!(st.unify(&y, &z), Ok(()));
+        assert!(st.is_literal(&y) && st.is_literal(&z) && !st.is_literal(&x));
+        assert_eq!(st.unify(&z, &Ty::Str), Err(Mismatch));
+        assert_eq!(st.zonk(&y, true), Ty::F64);
+        st.default_literals();
+        assert_eq!(st.zonk(&y, false), Ty::F64);
+        assert_eq!(st.zonk(&x, false), Ty::F32);
     }
 
     #[test]

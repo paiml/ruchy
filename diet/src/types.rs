@@ -10,6 +10,7 @@ pub enum Ty {
     /// Unsigned 64-bit integer.
     Nat,
     F64,
+    F32,
     Bool,
     Str,
     /// A vector of elements with a length.
@@ -58,7 +59,7 @@ impl Ty {
     pub fn subst(&self, tys: &HashMap<String, Ty>, sizes: &HashMap<String, Size>) -> Ty {
         let sub = |t: &Ty| t.subst(tys, sizes);
         match self {
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::Bool | Ty::Str | Ty::Var(_) => self.clone(),
+            Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Var(_) => self.clone(),
             Ty::Vec(elem, size) => {
                 let size = match size {
                     Size::Param(name) => sizes.get(name).unwrap_or(size).clone(),
@@ -80,7 +81,14 @@ impl Ty {
     pub fn has_secret(&self) -> bool {
         match self {
             Ty::Secret(_) => true,
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::Bool | Ty::Str | Ty::Param(_) | Ty::Var(_) => false,
+            Ty::Int
+            | Ty::Nat
+            | Ty::F64
+            | Ty::F32
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Param(_)
+            | Ty::Var(_) => false,
             Ty::Vec(elem, _) => elem.has_secret(),
             Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(Ty::has_secret),
             Ty::Fn(params, ret) => params.iter().any(Ty::has_secret) || ret.has_secret(),
@@ -121,6 +129,7 @@ impl fmt::Display for Ty {
             Ty::Int => f.write_str("Int"),
             Ty::Nat => f.write_str("Nat"),
             Ty::F64 => f.write_str("f64"),
+            Ty::F32 => f.write_str("f32"),
             Ty::Bool => f.write_str("Bool"),
             Ty::Str => f.write_str("Str"),
             Ty::Vec(elem, size) => {

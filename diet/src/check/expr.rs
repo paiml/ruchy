@@ -38,7 +38,7 @@ impl<'a> Fx<'a> {
         let pos = e.pos;
         let (kind, ty) = match &e.kind {
             ExprKind::Int(n) => (TKind::Int(*n), self.st.fresh_int()),
-            ExprKind::Float(x) => (TKind::Float(*x), Ty::F64),
+            ExprKind::Float(x) => (TKind::Float(*x), self.st.fresh_float()),
             ExprKind::Str(s) => (TKind::Str(s.clone()), Ty::Str),
             ExprKind::Bool(b) => (TKind::Bool(*b), Ty::Bool),
             ExprKind::Var(name) => self.var(name, pos)?,

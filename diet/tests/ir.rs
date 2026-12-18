@@ -876,3 +876,11 @@ fn f(r0: Vec Int 3) -> Vec Int 3
 ",
     );
 }
+
+#[test]
+fn an_f32_constant_is_marked_in_the_dump() {
+    let text = fns("def f (x : f32) : f32 := x + 0.1");
+    assert!(text.contains("const 0.1f32"), "{text}");
+    let text = fns("def f (x : f64) : f64 := x + 0.1");
+    assert!(text.contains("const 0.1\n"), "{text}");
+}

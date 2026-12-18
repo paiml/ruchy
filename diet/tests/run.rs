@@ -649,7 +649,7 @@ fn operands_of_the_wrong_kind_are_internal_faults() {
         ),
         (
             vec![s(0), Op::Un(2, UnOp::Neg, 0)],
-            "`-` on a value that is not an Int or an f64",
+            "`-` on a value that is not an Int or a float",
         ),
         (
             vec![int(0, 1), Op::Un(2, UnOp::Not, 0)],
@@ -822,5 +822,79 @@ fn a_hand_made_module_runs() {
     assert_eq!(
         by_hand(vec![main_of(vec![Ty::Int; 5], body)]),
         Ok("3".into())
+    );
+}
+
+#[test]
+fn f32_arithmetic_rounds_to_f32() {
+    // A literal takes the type asked for.
+    expr("f32", "1.5", "1.5");
+    expr("f32", "0.1 + 0.2", "0.3");
+    expr("f64", "0.1 + 0.2", "0.30000000000000004");
+    expr("f32", "1.0 / 3.0", "0.33333334");
+    expr("f32", "-(2.5 * 2.0) - 1.0", "-6.0");
+    expr("f32", "7.5 % 2.0", "1.5");
+    expr("Bool", "f64_to_f32 0.1 < f64_to_f32 0.2", "true");
+    expr("Bool", "f64_to_f32 0.5 == 0.5", "true");
+    // The literal is the nearest f64 rounded to f32: not 0.1 itself.
+    expr("f64", "f32_to_f64 0.1", "0.10000000149011612");
+    expr("f32", "f64_to_f32 1e300", "inf");
+    expr("f32", "f64_to_f32 (-1e300)", "-inf");
+    expr("f32", "f64_to_f32 1e-300", "0.0");
+    expr("Vec f32 2", "[1.5, 2.5] + [0.25, 0.25]", "[1.75, 2.75]");
+    expr(
+        "Vec f32 ?",
+        "map (fun x => x * 2.0) [f64_to_f32 1.5]",
+        "[3.0]",
+    );
+    gives(
+        "def half (x : f32) : f32 := x / 2.0\ndef main : (f32, f64) := (half 3.0, 3.0 / 2.0)",
+        "(1.5, 1.5)",
+    );
+}
+
+#[test]
+fn an_f32_nan_is_the_canonical_one_and_equals_nothing() {
+    expr(
+        "Bool",
+        "f64_to_f32 (0.0 / 0.0) == f64_to_f32 (0.0 / 0.0)",
+        "false",
+    );
+    expr("f32", "f64_to_f32 (0.0 / 0.0)", "NaN");
+    expr("f32", "(f64_to_f32 0.0) / 0.0", "NaN");
+    expr("f32", "-(f64_to_f32 (0.0 / 0.0))", "NaN");
+    expr("f64", "f32_to_f64 (f64_to_f32 (0.0 / 0.0))", "NaN");
+    expr("Bool", "f64_to_f32 (0.0 / 0.0) < 1.0", "false");
+}
+
+#[test]
+fn f32_operands_of_the_wrong_kind_are_internal_faults() {
+    for (prim, want) in [
+        ("f64_to_f32", "`f64_to_f32` of a value that is not an f64"),
+        ("f32_to_f64", "`f32_to_f64` of a value that is not an f32"),
+    ] {
+        let body = vec![int(0, 1), Op::Prim(2, prim.into(), vec![0]), Op::Ret(2)];
+        assert_eq!(internal(4, body), want);
+    }
+    // An f32 and an f64 are not two numbers of one type.
+    let body = vec![
+        Op::Const(0, Const::F32(1.0)),
+        Op::Const(1, Const::F64(1.0)),
+        Op::Bin(2, BinOp::Add, 0, 1),
+        Op::Ret(2),
+    ];
+    assert_eq!(
+        internal(4, body),
+        "arithmetic on values that are not two numbers of one type"
+    );
+    let body = vec![
+        Op::Const(0, Const::F32(1.0)),
+        Op::Const(1, Const::F64(1.0)),
+        Op::Bin(2, BinOp::Lt, 0, 1),
+        Op::Ret(2),
+    ];
+    assert_eq!(
+        internal(4, body),
+        "an order on values that are not two numbers of one type"
     );
 }
