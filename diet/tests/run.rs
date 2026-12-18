@@ -7,7 +7,7 @@ use ruchy::ir::{Cond, Const, Func, Module, Op};
 use ruchy::lower::lower;
 use ruchy::parse::parse;
 use ruchy::types::Ty;
-use ruchy::vm::{run, Fault, MAX_CALL_DEPTH};
+use ruchy::vm::{run, Fault, MAX_CALL_DEPTH, MAX_STACK_REGISTERS};
 use std::collections::BTreeMap;
 
 const TYPES: &str = "type Shape := | Dot | Circle f64 | Rect f64 f64\n\
@@ -440,6 +440,19 @@ fn contracts_are_checked() {
 }
 
 #[test]
+fn calls_that_together_hold_too_many_registers_fault() {
+    // Each call holds 4096 registers, so the registers run out long
+    // before the calls do.
+    let regs = 4096;
+    assert!(MAX_STACK_REGISTERS / regs < MAX_CALL_DEPTH);
+    let again = main_of(
+        vec![Ty::Int; regs],
+        vec![Op::Call(0, "main".to_string(), Vec::new()), Op::Ret(0)],
+    );
+    assert_eq!(by_hand(vec![again]), Err(Fault::Registers));
+}
+
+#[test]
 fn deep_recursion_faults_at_the_limit() {
     let count = "def count (n : Nat) : Nat := if n == 0 then 0 else 1 + count (n - 1)\n";
     // `main` is one call, so this is the deepest that fits.
@@ -512,6 +525,10 @@ fn faults_have_a_text() {
             "index -1 is outside a vector of length 2",
         ),
         (Fault::Depth, "more than 100000 calls in progress"),
+        (
+            Fault::Registers,
+            "the calls in progress hold more than 16777216 registers",
+        ),
         (
             Fault::Requires("f".into()),
             "a `requires` of `f` does not hold",
