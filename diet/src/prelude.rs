@@ -10,6 +10,7 @@
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
+use crate::effect::Effects;
 use crate::lex::Pos;
 use crate::parse::parse_type;
 use crate::types::Scheme;
@@ -23,6 +24,7 @@ pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Triangle := | Lower | Upper\n\
                                 type Diagonal := | Ones | Stored\n\
                                 type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n\
+                                type IoError := | NotFound | Denied | NotText | IoFailed\n\
                                 type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n\
                                 type SparseError := | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing Nat\n\
                                 type KnnError := | NoRows | NoDim | BadK | PointCount | NotFinite Nat | DistanceOverflow Nat | TooManyEdges\n";
@@ -1075,7 +1077,22 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec f32 ? -> Nat -> Nat -> Nat -> Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError",
         false,
     ),
+    ("read_file", "Str -> Result Str IoError", false),
+    ("write_file", "Str -> Str -> Result Nat IoError", false),
+    ("print", "Str -> Result Nat IoError", false),
 ];
+
+/// The built-ins that are `io`. No built-in is `mcp` yet.
+const IO: [&str; 3] = ["read_file", "write_file", "print"];
+
+/// The effects of a built-in. Every one not named here is `pure`.
+pub(crate) fn effects(name: &str) -> Effects {
+    if IO.contains(&name) {
+        Effects::IO
+    } else {
+        Effects::PURE
+    }
+}
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
     let mut out = HashMap::new();
@@ -1129,6 +1146,7 @@ mod tests {
             ("Triangle".to_string(), 0),
             ("Diagonal".to_string(), 0),
             ("FftError".to_string(), 0),
+            ("IoError".to_string(), 0),
             ("TensorError".to_string(), 0),
             ("SparseError".to_string(), 0),
             ("KnnError".to_string(), 0),

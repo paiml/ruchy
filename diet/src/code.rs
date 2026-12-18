@@ -68,6 +68,9 @@ pub(crate) enum Prim {
     ColumnMeans,
     SparseColumnMeans,
     KnnGraph,
+    ReadFile,
+    WriteFile,
+    Print,
 }
 
 impl Prim {
@@ -125,6 +128,9 @@ impl Prim {
             "column_means" => Prim::ColumnMeans,
             "sparse_column_means" => Prim::SparseColumnMeans,
             "knn_graph" => Prim::KnnGraph,
+            "read_file" => Prim::ReadFile,
+            "write_file" => Prim::WriteFile,
+            "print" => Prim::Print,
             _ => return None,
         })
     }
@@ -137,7 +143,9 @@ impl Prim {
             | Prim::F64ToF32
             | Prim::F32ToF64
             | Prim::Rfft
-            | Prim::SparseIdentity => 1,
+            | Prim::SparseIdentity
+            | Prim::ReadFile
+            | Prim::Print => 1,
             Prim::Map
             | Prim::Cholesky
             | Prim::CholeskyF32
@@ -149,7 +157,8 @@ impl Prim {
             | Prim::Philox
             | Prim::Threefry
             | Prim::Tensor
-            | Prim::Trace => 2,
+            | Prim::Trace
+            | Prim::WriteFile => 2,
             Prim::Fold
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
@@ -499,6 +508,7 @@ mod tests {
             name: "main".to_string(),
             total: false,
             tool: false,
+            effects: crate::effect::Effects::PURE,
             params: Vec::new(),
             regs: vec![crate::types::Ty::Int],
             ret: crate::types::Ty::Int,

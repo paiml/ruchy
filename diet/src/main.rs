@@ -3,7 +3,9 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr().lock());
+    // Not locked: the program runs on a thread of its own and prints
+    // from there.
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr().lock());
     ExitCode::from(ruchy::cli::run_os(
         std::env::args_os().skip(1),
         &mut out,

@@ -236,3 +236,26 @@ fn a_flag_other_than_strict_and_an_unknown_command_are_bad_command_lines() {
     assert_eq!(ruchy(&["build", "--strict", &f]).0, USAGE);
     assert_eq!(ruchy(&["run", &f, "--strict"]).0, USAGE);
 }
+
+#[test]
+fn run_prints_what_the_program_prints_and_then_what_main_gives() {
+    let f = file(
+        "print.ruchy",
+        "def main : Result Nat IoError := print \"hello\"\n",
+    );
+    assert_eq!(
+        ruchy(&["run", &f]),
+        (OK, "hello\nOk 6\n".to_string(), String::new())
+    );
+    let o = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", &f])
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(String::from_utf8_lossy(&o.stdout), "hello\nOk 6\n");
+    let (status, out, _) = ruchy(&["ir", &f]);
+    assert_eq!(status, OK);
+    assert!(
+        out.contains("fn main() -> Result Nat IoError [io]"),
+        "{out}"
+    );
+}

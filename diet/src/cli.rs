@@ -23,7 +23,8 @@ pub const FAULTED: u8 = 3;
 const HELP: &str = "\
 usage: ruchy <command> [--strict] <file>
 
-  run <file>     run the program and print what `main` gives
+  run <file>     run the program and print what `main` gives, after
+                 what the program itself prints
   check <file>   report the first compile-time error, and each `total`
                  function not proven to end
   ir <file>      print the typed IR of the program
@@ -44,7 +45,7 @@ exit status: 0 ok, 1 the program is rejected, 2 bad command line,
 /// Unicode is a bad command line: the name of a file is not guessed at.
 pub fn run_os(
     args: impl Iterator<Item = std::ffi::OsString>,
-    out: &mut dyn Write,
+    out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
     match args
@@ -58,12 +59,12 @@ pub fn run_os(
 
 /// Runs the command `args` names (without the binary's own name) and
 /// gives the exit status.
-pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+pub fn run(args: &[String], out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
     let (text, status) = match args {
         [flag] if flag == "--version" => (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK),
         [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
-        [command, file] => command_on(command, file, false),
-        [command, flag, file] if flag == "--strict" => command_on(command, file, true),
+        [command, file] => command_on(command, file, false, out),
+        [command, flag, file] if flag == "--strict" => command_on(command, file, true, out),
         _ => usage("expected a command and a file"),
     };
     // A closed stream is not an error of the program: there is no one
@@ -81,7 +82,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-fn command_on(command: &str, file: &str, strict: bool) -> Outcome {
+fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
     if !["run", "check", "ir"].contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
@@ -90,7 +91,7 @@ fn command_on(command: &str, file: &str, strict: bool) -> Outcome {
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
     match command {
-        "run" => match vm::run(&module) {
+        "run" => match vm::run_to(&module, out) {
             Ok(value) => (Ok(format!("{value}\n")), OK),
             Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
             Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),

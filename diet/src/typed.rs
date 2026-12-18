@@ -37,6 +37,8 @@ pub struct TFn {
     /// These may use the name `result` for the value returned.
     pub ensures: Vec<TExpr>,
     pub body: TExpr,
+    /// What it can do besides compute; found, not written.
+    pub effects: crate::effect::Effects,
     pub pos: Pos,
 }
 

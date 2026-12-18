@@ -4,7 +4,7 @@
 //! `fun` parameters are inferred. Checked so far: names, types, sizes,
 //! arity, mutability, `secret`, and that a `match` covers every case. Nothing in this crate takes a value
 //! out of `secret` yet. Termination of `total` functions is looked for
-//! in `total.rs`. Not checked yet: effects.
+//! in `total.rs`, and the effects of each function in `effect.rs`.
 
 mod cover;
 mod expr;
@@ -39,6 +39,7 @@ fn check_here(prog: &Program) -> Result<Checked, Error> {
             fns.push(check_fn(&env, f)?);
         }
     }
+    crate::effect::infer(&mut fns)?;
     let fallbacks = crate::total::fallbacks(&env.types, &fns);
     Ok(Checked {
         types: env.types,
@@ -521,6 +522,7 @@ fn check_fn(env: &Env, f: &FnDecl) -> R<TFn> {
         requires,
         ensures,
         body,
+        effects: crate::effect::Effects::PURE,
         pos: f.pos,
     })
 }

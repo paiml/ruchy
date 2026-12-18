@@ -8,10 +8,13 @@
 //!   none and leaves its register written;
 //! - the condition of an `if` is a `Bool`;
 //! - a call names a function of the module and gives it as many
-//!   arguments as it has parameters, and a `closure` gives no more.
+//!   arguments as it has parameters, and a `closure` gives no more;
+//! - a function names no built-in and no function with an effect it has
+//!   not itself, and a contract names none with any.
 //!
 //! It does not check the types of the operands.
 
+use crate::effect::Effects;
 use crate::ir::{Cond, Func, Module, Op, Reg};
 use crate::stack;
 use crate::types::Ty;
@@ -33,6 +36,10 @@ struct Verify<'a> {
     func: &'a Func,
     /// The number of parameters of each function of the module.
     arity: &'a HashMap<&'a str, usize>,
+    /// The effects of each function of the module.
+    effects: &'a HashMap<&'a str, Effects>,
+    /// The effects an operation may have where the check is now.
+    allowed: Effects,
     /// What was written at the `break`s out of each open `block`, `loop`
     /// or `for`, innermost last.
     exits: Vec<Flow>,
@@ -109,6 +116,24 @@ impl Verify<'_> {
         }
     }
 
+    fn pure_enough(&self, op: &Op) -> Result<(), String> {
+        let (name, has) = match op {
+            Op::Prim(_, name, _) | Op::PrimRef(_, name) => (name, crate::prelude::effects(name)),
+            Op::Call(_, name, _) | Op::FnRef(_, name) | Op::Closure(_, name, _) => {
+                let has = self.effects.get(name.as_str()).copied();
+                (name, has.unwrap_or_default())
+            }
+            _ => return Ok(()),
+        };
+        if has.within(self.allowed) {
+            return Ok(());
+        }
+        self.err(format!(
+            "`{name}` is `{has}`, where only `{}` is allowed",
+            self.allowed
+        ))
+    }
+
     fn op(&mut self, op: &Op, mut written: Vec<bool>) -> Result<Flow, String> {
         let (dst, reads) = parts(op);
         for reg in reads.iter().chain(&dst) {
@@ -120,6 +145,7 @@ impl Verify<'_> {
             return self.err(format!("register {reg} is read before it is written"));
         }
         self.calls(op)?;
+        self.pure_enough(op)?;
         if let Some(dst) = dst {
             written[dst as usize] = true;
             return Ok(Some(written));
@@ -165,7 +191,10 @@ impl Verify<'_> {
         if has_ret(&cond.ops) {
             return self.err("a contract returns".to_string());
         }
-        let end = self.ops(&cond.ops, Some(written.to_vec()))?;
+        let allowed = std::mem::replace(&mut self.allowed, Effects::PURE);
+        let end = self.ops(&cond.ops, Some(written.to_vec()));
+        self.allowed = allowed;
+        let end = end?;
         let holds = cond.holds as usize;
         match end {
             Some(w) if w.get(holds) == Some(&true) && self.func.regs[holds] == Ty::Bool => Ok(()),
@@ -222,12 +251,19 @@ impl Module {
         if arity.len() != self.fns.len() {
             return Err("two functions have one name".to_string());
         }
+        let effects: HashMap<&str, Effects> = self
+            .fns
+            .iter()
+            .map(|f| (f.name.as_str(), f.effects))
+            .collect();
         // Operations nest as deep as the source does.
         stack::deep(|| {
             for func in &self.fns {
                 let mut v = Verify {
                     func,
                     arity: &arity,
+                    effects: &effects,
+                    allowed: func.effects,
                     exits: Vec::new(),
                 };
                 v.func()?;
