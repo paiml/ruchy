@@ -5,7 +5,8 @@
 //! - blank lines and `--` comments produce nothing;
 //! - inside `(`, `[` or `{` there is no layout;
 //! - `[` directly after a name, a number, `)`, `]`, `}`, `?` or a string is
-//!   the index bracket `#[`; anywhere else it opens a list;
+//!   the index bracket `#[`; anywhere else, also after a keyword, it opens
+//!   a list;
 //! - a line that starts with one of the symbols in `CONTINUES` continues
 //!   the previous line. `|` and `-` are not among them: `|` starts a match
 //!   arm and `-` may start a negative number.
@@ -24,8 +25,8 @@ pub enum Tok {
     Int(u64),
     Float(f64),
     Str(String),
-    /// Identifier starting with a lower-case letter, or with `_` followed
-    /// by a letter, a digit or `_`.
+    /// Identifier that does not start with an upper-case letter: it starts
+    /// with another letter, or with `_` followed by a letter, a digit or `_`.
     Lower(String),
     /// Identifier starting with an upper-case letter.
     Upper(String),
@@ -177,8 +178,22 @@ impl Layout {
                 format!("unexpected character `{}`", chars[i]),
             ));
         };
+        // Glued to the end of a postfix: no space, and the token before is
+        // a name, a literal or a closing symbol. A keyword is none of these.
         let glued = i > 0
-            && (is_ident(chars[i - 1]) || matches!(chars[i - 1], ')' | ']' | '}' | '?' | '"'));
+            && !chars[i - 1].is_whitespace()
+            && matches!(
+                self.out.last(),
+                Some((
+                    Tok::Lower(_)
+                        | Tok::Upper(_)
+                        | Tok::Int(_)
+                        | Tok::Float(_)
+                        | Tok::Str(_)
+                        | Tok::Sym(")" | "]" | "}" | "?"),
+                    _
+                ))
+            );
         let sym: &'static str = if *sym == "[" && glued { "#[" } else { sym };
         if matches!(sym, "(" | "[" | "#[" | "{") {
             self.open.push(pos);
@@ -476,7 +491,9 @@ mod tests {
             let t = toks(src);
             assert!(t.contains(&Tok::Sym("#[")), "{src}");
         }
-        for src in ["f [0]", "[0]", "(f)([0])", "a + [0]"] {
+        for src in [
+            "f [0]", "[0]", "(f)([0])", "a + [0]", "then[0]", "do[0]", "true[0]", "_[0]",
+        ] {
             assert!(!toks(src).contains(&Tok::Sym("#[")), "{src}");
         }
     }

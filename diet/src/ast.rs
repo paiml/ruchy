@@ -40,7 +40,8 @@ pub struct FnDecl {
     pub pos: Pos,
 }
 
-/// A type as written. Sizes (`n`, `3`, `?`) appear as arguments of `Vec`.
+/// A type as written. Sizes (`n`, `3`, `?`) appear as arguments of a named
+/// type, as in `Vec f64 n`; the parser does not check which names take one.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TyExpr {
     /// `Int`, `Vec f64 n`, `Option a`, a type variable `a`, a size variable `n`.
@@ -120,7 +121,7 @@ pub enum ExprKind {
     If(Box<Expr>, Box<Expr>, Option<Box<Expr>>),
     Match(Box<Expr>, Vec<Arm>),
     Fun(Vec<String>, Box<Expr>),
-    /// `e.name`: a record field, or `name e` when `name` is a function.
+    /// `e.name`.
     Field(Box<Expr>, String),
     /// `e.0`: a tuple component.
     Proj(Box<Expr>, u32),

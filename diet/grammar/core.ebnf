@@ -5,10 +5,11 @@
    NEWLINE, INDENT and DEDENT come from indentation. LOWER and UPPER are
    identifiers by the case of their first letter. POSINT is an INT of at
    least 1. IXOPEN is a "[" directly after the end of a postfix (a name,
-   a number, a string, ")", "]", "}" or "?"), as in xs[i]; any other "["
-   starts a list. A comma is always followed by another
-   item. Nesting deeper than 200 levels is refused, and so is a
-   chain of more than 1000 infix, pipe or postfix links. *)
+   a number, a string, ")", "]", "}" or "?"), as in xs[i]; any other "[",
+   also one directly after a keyword, starts a list. A comma is always followed by another
+   item. Nesting deeper than 200 levels is refused, and so are
+   chains of infix, pipe or postfix links more than 1000 deep, counting
+   the chains inside their operands. *)
 
 program    ::= { decl NEWLINE }
 decl       ::= typedecl | fndecl
@@ -39,7 +40,7 @@ assign     ::= LOWER { "." LOWER | IXOPEN expr "]" } ":=" body
 expr       ::= if | match | fun | pipe
 if         ::= "if" expr "then" body [ [ NEWLINE ] "else" body ]
 match      ::= "match" pipe arms
-arms       ::= arm { [ NEWLINE ] arm } | NEWLINE INDENT arm { [ NEWLINE ] arm } NEWLINE DEDENT
+arms       ::= [ NEWLINE ] arm { [ NEWLINE ] arm } | NEWLINE INDENT arm { [ NEWLINE ] arm } NEWLINE DEDENT
 arm        ::= "|" pattern "=>" body
 fun        ::= "fun" param { param } "=>" body
 param      ::= LOWER | "_"

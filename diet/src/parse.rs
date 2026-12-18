@@ -15,7 +15,7 @@ pub fn parse(src: &str) -> Result<Program, Error> {
         toks: lex(src)?,
         at: 0,
         depth: 0,
-        links: 0,
+        high: 0,
     };
     let mut decls = Vec::new();
     while !p.is(&Tok::Eof) {
@@ -31,7 +31,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
         toks: lex(src)?,
         at: 0,
         depth: 0,
-        links: 0,
+        high: 0,
     };
     let e = p.block_until_eof()?;
     Ok(e)
@@ -42,15 +42,17 @@ struct Parser {
     at: usize,
     /// How many nested constructs are open; see `MAX_DEPTH`.
     depth: u32,
-    /// How many links of operator, pipe and postfix chains are open; see
-    /// `MAX_CHAIN`.
-    links: u32,
+    /// An upper bound on the height of every tree finished so far inside
+    /// the construct being parsed, in the units of `MAX_CHAIN`.
+    high: u32,
 }
 
-/// Longest chain of infix operators, pipes or postfix steps, counted over
-/// all chains that are open at once. Such chains build a tree that leans
-/// left one level per link, so together with `MAX_DEPTH` this bounds the
-/// depth of the tree.
+/// Limit on the height of an expression, counted as one per level of
+/// nesting and one per link of a chain of infix operators, pipes or postfix
+/// steps. A chain leans left one level per link, so its height is its
+/// length plus the height of its tallest operand; chains inside chains add
+/// up. With `MAX_DEPTH` this bounds the depth of the tree, so later passes
+/// may walk it recursively.
 pub const MAX_CHAIN: u32 = 1000;
 
 /// Deepest nesting the parser accepts. Past it the input is refused with
@@ -69,21 +71,36 @@ impl Parser {
             ));
         }
         self.depth += 1;
+        let outer = std::mem::replace(&mut self.high, 0);
         let r = f(self);
         self.depth -= 1;
+        self.high = outer.max(self.high + 1);
         r
     }
 
-    /// Counts one more link of a left-leaning chain.
-    fn link(&mut self) -> PResult<()> {
-        if self.links >= MAX_CHAIN {
+    /// Starts a chain: the heights of its operands are collected apart
+    /// from what was finished before it. Returns what to hand to
+    /// `chain_end`.
+    fn chain_start(&mut self) -> u32 {
+        std::mem::replace(&mut self.high, 0)
+    }
+
+    /// Counts one more link of the chain that has `links` so far.
+    fn link(&mut self, links: &mut u32) -> PResult<()> {
+        *links += 1;
+        if self.high + *links > MAX_CHAIN {
             return Err(Error::at(
                 self.pos(),
-                format!("a chain longer than {MAX_CHAIN} links"),
+                format!("operator chains deeper than {MAX_CHAIN} links"),
             ));
         }
-        self.links += 1;
         Ok(())
+    }
+
+    /// Ends a chain of `links` links: its height is that of its tallest
+    /// operand plus one per link.
+    fn chain_end(&mut self, outer: u32, links: u32) {
+        self.high = outer.max(self.high + links);
     }
 
     fn ty(&mut self) -> PResult<TyExpr> {
@@ -716,11 +733,11 @@ impl Parser {
     }
 
     fn pipe(&mut self) -> PResult<Expr> {
-        let base = self.links;
+        let (outer, mut links) = (self.chain_start(), 0);
         let mut left = self.binary(0)?;
         while self.is_sym("|>") {
             let pos = self.pos();
-            self.link()?;
+            self.link(&mut links)?;
             self.next();
             let right = self.binary(0)?;
             // `x |> f a` is `f a x`.
@@ -738,7 +755,7 @@ impl Parser {
                 },
             };
         }
-        self.links = base;
+        self.chain_end(outer, links);
         Ok(left)
     }
 
@@ -752,7 +769,7 @@ impl Parser {
         if level > 4 {
             return self.unary();
         }
-        let base = self.links;
+        let (outer, mut links) = (self.chain_start(), 0);
         let mut left = self.binary(level + 1)?;
         loop {
             let op = match (level, self.peek()) {
@@ -772,7 +789,7 @@ impl Parser {
                 _ => break,
             };
             let pos = self.pos();
-            self.link()?;
+            self.link(&mut links)?;
             self.next();
             let right = self.binary(level + 1)?;
             left = Expr {
@@ -786,7 +803,7 @@ impl Parser {
                 break;
             }
         }
-        self.links = base;
+        self.chain_end(outer, links);
         Ok(left)
     }
 
@@ -839,12 +856,12 @@ impl Parser {
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
-        let base = self.links;
+        let (outer, mut links) = (self.chain_start(), 0);
         let mut e = self.atom()?;
         loop {
             let pos = self.pos();
             if matches!(self.peek(), Tok::Sym("." | "#[" | "?")) {
-                self.link()?;
+                self.link(&mut links)?;
             }
             if self.eat(".") {
                 let kind = match self.peek().clone() {
@@ -869,7 +886,7 @@ impl Parser {
                     pos,
                 };
             } else {
-                self.links = base;
+                self.chain_end(outer, links);
                 return Ok(e);
             }
         }
@@ -1365,6 +1382,8 @@ mod tests {
         assert_eq!(ex("read p?[0]"), "(read p?[0])");
         let e = parse_expr("{x := 1}[0]").unwrap();
         assert!(matches!(e.kind, ExprKind::Index(..)));
+        // A keyword is not a name: the bracket after it opens a list.
+        assert_eq!(ex("if c then[1] else[2]"), "(if c [1] [2])");
         // Only a bare type name takes arguments.
         assert!(parse("def f (x : (Vec) f64) : Int := 1").is_err());
         // A comma must be followed by another item, everywhere.
@@ -1431,9 +1450,22 @@ mod tests {
         ];
         for src in &chains {
             let e = parse_expr(src).unwrap_err();
-            assert!(e.msg.contains("a chain longer"), "{}", e.msg);
+            assert!(e.msg.contains("chains deeper"), "{}", e.msg);
         }
-        // The count is given back when a chain ends.
+        // A chain inside a chain adds to its height.
+        let mut inside = String::from("1");
+        for _ in 0..2 {
+            inside = format!("({inside}{})", " + 1".repeat(400));
+        }
+        assert!(parse_expr(&inside).is_ok());
+        for tail in [" + 1", " |> f", ".a"] {
+            let src = format!("({inside}){}", tail.repeat(400));
+            let e = parse_expr(&src).unwrap_err();
+            assert!(e.msg.contains("chains deeper"), "{}", e.msg);
+            let src = format!("1 + ({inside}){}", tail.repeat(400));
+            assert!(parse_expr(&src).is_err());
+        }
+        // Chains side by side do not add up.
         let many = format!("[{}]", vec!["1 + 1 + 1"; 2000].join(", "));
         assert!(parse_expr(&many).is_ok());
         let loops = "while c do ".repeat(100_000);
