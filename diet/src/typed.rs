@@ -12,6 +12,18 @@ pub struct Checked {
     pub types: BTreeMap<String, TypeDef>,
     /// Functions in the order declared.
     pub fns: Vec<TFn>,
+    /// The `total` functions not proven to end. Each runs as a function
+    /// not marked `total`.
+    pub fallbacks: Vec<Fallback>,
+}
+
+/// A proof that was looked for and not found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fallback {
+    /// The function it is about.
+    pub func: String,
+    pub pos: Pos,
+    pub msg: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

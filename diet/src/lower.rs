@@ -40,6 +40,7 @@ fn lower_here(checked: &Checked) -> Module {
     let mut lw = Lower {
         types: &checked.types,
         arity,
+        fallen: checked.fallbacks.iter().map(|b| b.func.as_str()).collect(),
         fns: Vec::new(),
         frames: Vec::new(),
         lifted: 0,
@@ -72,6 +73,8 @@ struct Frame {
 struct Lower<'a> {
     types: &'a BTreeMap<String, TypeDef>,
     arity: HashMap<&'a str, usize>,
+    /// The `total` functions not proven to end.
+    fallen: Vec<&'a str>,
     fns: Vec<Func>,
     frames: Vec<Frame>,
     /// How many `fun`s the declared function has given so far.
@@ -233,7 +236,7 @@ impl Lower<'_> {
         let frame = self.frames.pop().expect("pushed above");
         self.fns.push(Func {
             name: f.name.clone(),
-            total: f.total,
+            total: f.total && !self.fallen.contains(&f.name.as_str()),
             tool: f.tool,
             params,
             regs: frame.regs,

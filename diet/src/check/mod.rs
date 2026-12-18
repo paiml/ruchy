@@ -3,8 +3,8 @@
 //! Top-level functions state their types; the types of locals and of
 //! `fun` parameters are inferred. Checked so far: names, types, sizes,
 //! arity, mutability, `secret`, and that a `match` covers every case. Nothing in this crate takes a value
-//! out of `secret` yet. Not checked yet: effects, and termination of
-//! `total` functions.
+//! out of `secret` yet. Termination of `total` functions is looked for
+//! in `total.rs`. Not checked yet: effects.
 
 mod cover;
 mod expr;
@@ -39,9 +39,11 @@ fn check_here(prog: &Program) -> Result<Checked, Error> {
             fns.push(check_fn(&env, f)?);
         }
     }
+    let fallbacks = crate::total::fallbacks(&env.types, &fns);
     Ok(Checked {
         types: env.types,
         fns,
+        fallbacks,
     })
 }
 

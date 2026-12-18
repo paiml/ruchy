@@ -13,6 +13,7 @@ pub mod lower;
 pub mod parse;
 mod prelude;
 mod stack;
+mod total;
 pub mod typed;
 pub mod types;
 mod value;
