@@ -82,6 +82,59 @@ struct Lower<'a> {
     ret: Ty,
 }
 
+/// Whether evaluating `e` can assign to a local of the function it is
+/// in. A `fun` inside it cannot: it assigns only to its own locals.
+fn assigns(e: &TExpr) -> bool {
+    match &e.kind {
+        TKind::Fun(..) => false,
+        TKind::Block(stmts) if stmts.iter().any(|s| matches!(s, TStmt::Assign { .. })) => true,
+        _ => parts(e).into_iter().any(assigns),
+    }
+}
+
+/// The expressions directly inside `e`, but for those of a `fun` and of
+/// an assignment.
+fn parts(e: &TExpr) -> Vec<&TExpr> {
+    let mut out: Vec<&TExpr> = Vec::new();
+    match &e.kind {
+        TKind::Int(_) | TKind::Float(_) | TKind::Str(_) | TKind::Bool(_) => {}
+        TKind::Local(_) | TKind::Global(_) | TKind::Prim(_) | TKind::Fun(..) => {}
+        TKind::Ctor { args, .. } | TKind::Tuple(args) | TKind::List(args) => out.extend(args),
+        TKind::App(f, args) => {
+            out.push(f);
+            out.extend(args);
+        }
+        TKind::Bin(_, a, b) | TKind::Index(a, b) => out.extend([&**a, &**b]),
+        TKind::Un(_, a)
+        | TKind::Field(a, _)
+        | TKind::Len(a)
+        | TKind::Proj(a, _)
+        | TKind::Try(a) => out.push(a),
+        TKind::If(c, then, other) => {
+            out.extend([&**c, &**then]);
+            out.extend(other.as_deref());
+        }
+        TKind::Match(scrutinee, arms) => {
+            out.push(scrutinee);
+            out.extend(arms.iter().map(|a| &a.body));
+        }
+        TKind::Record(fields) => out.extend(fields.iter().map(|f| &f.1)),
+        TKind::Block(stmts) => stmts.iter().for_each(|s| stmt_parts(s, &mut out)),
+    }
+    out
+}
+
+fn stmt_parts<'e>(s: &'e TStmt, out: &mut Vec<&'e TExpr>) {
+    match s {
+        TStmt::Assign { .. } => {}
+        TStmt::Let { value, .. } | TStmt::Open { value, .. } | TStmt::Expr(value) => {
+            out.push(value);
+        }
+        TStmt::For { lo, hi, body, .. } => out.extend([lo, hi, body]),
+        TStmt::While { cond, body, .. } => out.extend([cond, body]),
+    }
+}
+
 /// The type under a `secret`.
 fn public(ty: &Ty) -> &Ty {
     match ty {
@@ -165,7 +218,7 @@ impl Lower<'_> {
         }
         let requires = f.requires.iter().map(|c| self.cond(c)).collect();
         let body = self.nested(|lw| {
-            let value = lw.expr(&f.body);
+            let value = lw.now(&f.body);
             lw.emit(Op::Ret(value));
         });
         let mark = self.frame().locals.len();
@@ -194,12 +247,37 @@ impl Lower<'_> {
 
     fn cond(&mut self, e: &TExpr) -> Cond {
         let mut holds = 0;
-        let ops = self.nested(|lw| holds = lw.expr(e));
+        let ops = self.nested(|lw| holds = lw.now(e));
         Cond { ops, holds }
     }
 
+    /// The value of `e` for an operation emitted before anything else is
+    /// evaluated: a local is read where it is, with no copy.
+    fn now(&mut self, e: &TExpr) -> Reg {
+        match &e.kind {
+            TKind::Local(name) => self.local(name, self.frames.len() - 1).0,
+            _ => self.expr(e),
+        }
+    }
+
+    /// The operands of one operation, evaluated in order. A local is
+    /// copied only when an operand after it holds an assignment, which
+    /// could change the local before the operation reads it.
+    fn operands(&mut self, es: &[&TExpr]) -> Vec<Reg> {
+        let mut later = vec![false; es.len()];
+        for i in (0..es.len().saturating_sub(1)).rev() {
+            later[i] = later[i + 1] || assigns(es[i + 1]);
+        }
+        let mut out = Vec::new();
+        for (e, later) in es.iter().zip(later) {
+            out.push(if later { self.expr(e) } else { self.now(e) });
+        }
+        out
+    }
+
     fn exprs(&mut self, es: &[TExpr]) -> Vec<Reg> {
-        es.iter().map(|e| self.expr(e)).collect()
+        let all: Vec<&TExpr> = es.iter().collect();
+        self.operands(&all)
     }
 
     /// Emits the operations of `e` and gives the register with its value.
@@ -237,14 +315,14 @@ impl Lower<'_> {
                 return dst;
             }
             TKind::Bin(bin, a, b) => {
-                let (a, b) = (self.expr(a), self.expr(b));
+                let p = self.operands(&[a, b]);
                 let dst = self.fresh(&e.ty);
-                self.emit(Op::Bin(dst, *bin, a, b));
+                self.emit(Op::Bin(dst, *bin, p[0], p[1]));
                 return dst;
             }
             TKind::Un(un, a) => return self.un(*un, a, &e.ty),
             TKind::Field(a, i) | TKind::Proj(a, i) => {
-                let a = self.expr(a);
+                let a = self.now(a);
                 let dst = self.fresh(&e.ty);
                 self.emit(Op::Get(dst, a, *i));
                 return dst;
@@ -256,20 +334,19 @@ impl Lower<'_> {
                 return dst;
             }
             TKind::Record(fields) => {
-                let mut by_index: Vec<(u32, Reg)> = Vec::new();
-                for (index, value) in fields {
-                    by_index.push((*index, self.expr(value)));
-                }
+                let values: Vec<&TExpr> = fields.iter().map(|f| &f.1).collect();
+                let regs = self.operands(&values);
+                let mut by_index: Vec<(u32, Reg)> = fields.iter().map(|f| f.0).zip(regs).collect();
                 by_index.sort_by_key(|f| f.0);
                 parts = by_index.into_iter().map(|f| f.1).collect();
                 op = Op::Record;
             }
             TKind::Len(a) => {
-                parts = vec![self.expr(a)];
+                parts = vec![self.now(a)];
                 op = |d, p| Op::Len(d, p[0]);
             }
             TKind::Index(a, i) => {
-                parts = vec![self.expr(a), self.expr(i)];
+                parts = self.operands(&[a, i]);
                 op = |d, p| Op::Index(d, p[0], p[1]);
             }
             TKind::Tuple(items) => {
@@ -310,7 +387,7 @@ impl Lower<'_> {
         if un == UnOp::Neg && a.kind == TKind::Int(1 << 63) && *public(ty) == Ty::Int {
             return self.constant(Const::Int(i64::MIN), ty);
         }
-        let a = self.expr(a);
+        let a = self.now(a);
         let dst = self.fresh(ty);
         self.emit(Op::Un(dst, un, a));
         dst
@@ -341,10 +418,12 @@ impl Lower<'_> {
                 Op::Prim(dst, name.clone(), args)
             }
             _ => {
-                let f = self.expr(f);
-                let args = self.exprs(args);
+                let mut all: Vec<&TExpr> = vec![f];
+                all.extend(args);
+                let mut regs = self.operands(&all);
+                let f = regs.remove(0);
                 let dst = self.fresh(ty);
-                Op::CallReg(dst, f, args)
+                Op::CallReg(dst, f, regs)
             }
         };
         let dst = match &op {
@@ -358,11 +437,11 @@ impl Lower<'_> {
     /// `a && b` (`and`) or `a || b`: `b` is evaluated only when `a` does
     /// not settle the result.
     fn short(&mut self, a: &TExpr, b: &TExpr, and: bool) -> Reg {
-        let first = self.expr(a);
+        let first = self.now(a);
         let dst = self.fresh(&a.ty);
         self.emit(Op::Move(dst, first));
         let rest = self.nested(|lw| {
-            let second = lw.expr(b);
+            let second = lw.now(b);
             lw.emit(Op::Move(dst, second));
         });
         if and {
@@ -380,7 +459,7 @@ impl Lower<'_> {
     }
 
     fn if_(&mut self, c: &TExpr, then: &TExpr, other: Option<&TExpr>, ty: &Ty) -> Reg {
-        let c = self.expr(c);
+        let c = self.now(c);
         let Some(other) = other else {
             let then = self.nested(|lw| {
                 lw.expr(then);
@@ -391,7 +470,7 @@ impl Lower<'_> {
         let dst = self.fresh(ty);
         let branch = |lw: &mut Self, e: &TExpr| {
             lw.nested(|lw| {
-                let value = lw.expr(e);
+                let value = lw.now(e);
                 lw.emit(Op::Move(dst, value));
             })
         };
@@ -428,7 +507,7 @@ impl Lower<'_> {
                 value,
                 ..
             } => {
-                let value = self.expr(value);
+                let value = self.now(value);
                 let own = self.fresh(ty);
                 self.emit(Op::Move(own, value));
                 self.bind(name, own, true);
@@ -462,7 +541,7 @@ impl Lower<'_> {
             }
             TStmt::While { cond, body, .. } => {
                 let ops = self.nested(|lw| {
-                    let c = lw.expr(cond);
+                    let c = lw.now(cond);
                     lw.emit(Op::If(c, Vec::new(), vec![Op::Break(0)]));
                     lw.expr(body);
                 });
@@ -477,6 +556,7 @@ impl Lower<'_> {
     fn assign(&mut self, target: &TExpr, value: &TExpr) {
         // The steps from the local outwards: a field, or an index.
         let mut steps: Vec<(Option<u32>, Reg, &Ty)> = Vec::new();
+        let mut evaluated: Vec<&TExpr> = Vec::new();
         let mut at = target;
         let mut path = Vec::new();
         let root = loop {
@@ -493,13 +573,20 @@ impl Lower<'_> {
             match &step.kind {
                 TKind::Field(_, i) => steps.push((Some(*i), 0, &step.ty)),
                 TKind::Index(_, index) => {
-                    let index = self.expr(index);
-                    steps.push((None, index, &step.ty));
+                    steps.push((None, evaluated.len() as Reg, &step.ty));
+                    evaluated.push(index);
                 }
                 _ => unreachable!("only fields and indexes are on the path"),
             }
         }
-        let mut new = self.expr(value);
+        evaluated.push(value);
+        let mut regs = self.operands(&evaluated);
+        let mut new = regs.pop().expect("the value was pushed");
+        for step in &mut steps {
+            if step.0.is_none() {
+                step.1 = regs[step.1 as usize];
+            }
+        }
         let level = self.frames.len() - 1;
         let (local, _) = self.local(root, level);
         // The value at each step but the last, from the local outwards.
@@ -533,7 +620,13 @@ impl Lower<'_> {
     }
 
     fn match_(&mut self, scrutinee: &TExpr, arms: &[TArm], ty: &Ty) -> Reg {
-        let value = self.expr(scrutinee);
+        // The names an arm binds stand for parts of the value matched, so
+        // it is copied when an arm could assign to it.
+        let value = if arms.iter().any(|a| assigns(&a.body)) {
+            self.expr(scrutinee)
+        } else {
+            self.now(scrutinee)
+        };
         let dst = self.fresh(ty);
         let (last, tested) = arms
             .split_last()
@@ -541,7 +634,7 @@ impl Lower<'_> {
         let arm = |lw: &mut Self, arm: &TArm, test: bool| {
             let mark = lw.frame().locals.len();
             lw.pattern(&arm.pat, value, &scrutinee.ty, test);
-            let body = lw.expr(&arm.body);
+            let body = lw.now(&arm.body);
             lw.frame().locals.truncate(mark);
             lw.emit(Op::Move(dst, body));
         };
@@ -659,7 +752,7 @@ impl Lower<'_> {
     /// `e?`: the value inside a `Some` or an `Ok`; a `None` or an `Err`
     /// is returned from the function, as a value of its result type.
     fn try_(&mut self, inner: &TExpr, ty: &Ty) -> Reg {
-        let value = self.expr(inner);
+        let value = self.now(inner);
         let is_option = matches!(public(&inner.ty), Ty::Named(name, _) if name == "Option");
         let pass = if is_option { SOME } else { OK };
         let fail = 1 - pass;
@@ -697,7 +790,7 @@ impl Lower<'_> {
             own.push(reg);
         }
         let ops = self.nested(|lw| {
-            let value = lw.expr(body);
+            let value = lw.now(body);
             lw.emit(Op::Ret(value));
         });
         let frame = self.frames.pop().expect("pushed above");

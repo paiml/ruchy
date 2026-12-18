@@ -1,0 +1,395 @@
+//! The bytecode the interpreter runs: each IR function as a flat list of
+//! instructions over the same registers, with the structured control
+//! flow turned into jumps.
+//!
+//! A function's contracts are part of its code. The `requires` come
+//! first, each followed by a check. With `ensures`, every `ret` of the
+//! body moves the value to the result register and jumps to the end,
+//! where each `ensures` is checked before the one `ret`.
+
+use crate::ast::{BinOp, UnOp};
+use crate::ir::{Cond, Const, Func, Module, Op, Reg};
+use crate::value::Value;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// The built-in functions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Prim {
+    Sum,
+    Map,
+    Fold,
+    Zeros,
+    IntToF64,
+}
+
+impl Prim {
+    pub fn named(name: &str) -> Option<Prim> {
+        Some(match name {
+            "sum" => Prim::Sum,
+            "map" => Prim::Map,
+            "fold" => Prim::Fold,
+            "zeros" => Prim::Zeros,
+            "int_to_f64" => Prim::IntToF64,
+            _ => return None,
+        })
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Prim::Sum | Prim::Zeros | Prim::IntToF64 => 1,
+            Prim::Map => 2,
+            Prim::Fold => 3,
+        }
+    }
+}
+
+/// Registers in the argument list of the function: where they start and
+/// how many.
+pub(crate) type Args = (u32, u32);
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Ins {
+    /// A constant of the function, by index.
+    Const(Reg, u32),
+    Move(Reg, Reg),
+    Bin(Reg, BinOp, Reg, Reg),
+    Un(Reg, UnOp, Reg),
+    Call(Reg, u32, Args),
+    Prim(Reg, Prim, Args),
+    CallReg(Reg, Reg, Args),
+    /// A function of the program as a value, with what it captured.
+    Closure(Reg, u32, Args),
+    PrimRef(Reg, Prim),
+    /// A tuple, a record or a vector.
+    Agg(Reg, Args),
+    Variant(Reg, u32, Args),
+    Get(Reg, Reg, u32),
+    IsVariant(Reg, Reg, u32),
+    Payload(Reg, Reg, u32, u32),
+    Len(Reg, Reg),
+    Index(Reg, Reg, Reg),
+    SetIndex(Reg, Reg, Reg, Reg),
+    SetField(Reg, Reg, u32, Reg),
+    Jump(u32),
+    /// Jumps when the register holds this `Bool`.
+    JumpIf(Reg, bool, u32),
+    /// Jumps unless the first register is below the second.
+    ForTest(Reg, Reg, u32),
+    /// Adds one to the register and jumps.
+    ForNext(Reg, u32),
+    /// Faults unless the register holds `true`: an `ensures` when the
+    /// flag is set, a `requires` otherwise.
+    Check(Reg, bool),
+    Ret(Reg),
+}
+
+pub(crate) struct Code {
+    pub name: String,
+    pub params: Vec<Reg>,
+    pub nregs: u32,
+    pub ins: Vec<Ins>,
+    pub args: Vec<Reg>,
+    pub consts: Vec<Value>,
+}
+
+pub(crate) struct Program {
+    pub fns: Vec<Code>,
+}
+
+/// The bytecode of a module that `verify` accepts.
+pub(crate) fn compile(module: &Module) -> Result<Program, String> {
+    let mut index = HashMap::new();
+    for (i, f) in module.fns.iter().enumerate() {
+        index.insert(f.name.as_str(), i as u32);
+    }
+    let mut fns = Vec::new();
+    for f in &module.fns {
+        let mut c = Compiler {
+            index: &index,
+            out: Code {
+                name: f.name.clone(),
+                params: f.params.clone(),
+                nregs: f.regs.len() as u32,
+                ins: Vec::new(),
+                args: Vec::new(),
+                consts: Vec::new(),
+            },
+            exits: Vec::new(),
+            rets: Vec::new(),
+            result: f.result.filter(|_| !f.ensures.is_empty()),
+        };
+        c.function(f).map_err(|msg| format!("{}: {msg}", f.name))?;
+        fns.push(c.out);
+    }
+    Ok(Program { fns })
+}
+
+struct Compiler<'m> {
+    index: &'m HashMap<&'m str, u32>,
+    out: Code,
+    /// For each enclosing `block`, `loop` and `for`: the jumps that leave
+    /// it, whose target is not known yet.
+    exits: Vec<Vec<usize>>,
+    /// The jumps to the `ensures`.
+    rets: Vec<usize>,
+    /// Where a `ret` puts the value when there are `ensures`.
+    result: Option<Reg>,
+}
+
+/// The target of an instruction that jumps.
+fn target(ins: &mut Ins) -> Option<&mut u32> {
+    match ins {
+        Ins::Jump(t) | Ins::JumpIf(_, _, t) | Ins::ForTest(_, _, t) | Ins::ForNext(_, t) => Some(t),
+        _ => None,
+    }
+}
+
+impl Compiler<'_> {
+    fn function(&mut self, f: &Func) -> Result<(), String> {
+        if f.result.is_none() && !f.ensures.is_empty() {
+            return Err("`ensures` without a result register".to_string());
+        }
+        self.conds(&f.requires, false)?;
+        self.ops(&f.body)?;
+        if let Some(result) = self.result {
+            for at in std::mem::take(&mut self.rets) {
+                self.land(at);
+            }
+            self.conds(&f.ensures, true)?;
+            self.emit(Ins::Ret(result));
+        }
+        Ok(())
+    }
+
+    fn conds(&mut self, conds: &[Cond], ensures: bool) -> Result<(), String> {
+        for cond in conds {
+            self.ops(&cond.ops)?;
+            self.emit(Ins::Check(cond.holds, ensures));
+        }
+        Ok(())
+    }
+
+    fn emit(&mut self, ins: Ins) -> usize {
+        self.out.ins.push(ins);
+        self.out.ins.len() - 1
+    }
+
+    /// Makes the jump at `at` land on the next instruction.
+    fn land(&mut self, at: usize) {
+        let here = self.out.ins.len() as u32;
+        if let Some(t) = target(&mut self.out.ins[at]) {
+            *t = here;
+        }
+    }
+
+    fn args(&mut self, regs: &[Reg]) -> Args {
+        let start = self.out.args.len() as u32;
+        self.out.args.extend_from_slice(regs);
+        (start, regs.len() as u32)
+    }
+
+    fn ops(&mut self, ops: &[Op]) -> Result<(), String> {
+        for op in ops {
+            match self.plain(op)? {
+                Some(ins) => {
+                    self.emit(ins);
+                }
+                None => self.control(op)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn constant(&mut self, c: &Const) -> u32 {
+        self.out.consts.push(match c {
+            Const::Int(n) => Value::Int(*n),
+            Const::Nat(n) => Value::Nat(*n),
+            Const::F64(x) => Value::F64(*x),
+            Const::Bool(b) => Value::Bool(*b),
+            Const::Str(s) => Value::Str(Rc::from(s.as_str())),
+        });
+        self.out.consts.len() as u32 - 1
+    }
+
+    fn func(&self, name: &str) -> Result<u32, String> {
+        let found = self.index.get(name).copied();
+        found.ok_or_else(|| format!("no function `{name}`"))
+    }
+
+    /// The instruction for an operation that is one instruction; `None`
+    /// for control flow.
+    fn plain(&mut self, op: &Op) -> Result<Option<Ins>, String> {
+        let prim = |name: &str| Prim::named(name).ok_or_else(|| format!("no built-in `{name}`"));
+        Ok(Some(match op {
+            Op::Const(d, c) => Ins::Const(*d, self.constant(c)),
+            Op::Move(d, a) => Ins::Move(*d, *a),
+            Op::Bin(d, bin, a, b) => Ins::Bin(*d, *bin, *a, *b),
+            Op::Un(d, un, a) => Ins::Un(*d, *un, *a),
+            Op::Call(d, name, args) => Ins::Call(*d, self.func(name)?, self.args(args)),
+            Op::Prim(d, name, args) => Ins::Prim(*d, prim(name)?, self.args(args)),
+            Op::CallReg(d, f, args) => Ins::CallReg(*d, *f, self.args(args)),
+            Op::FnRef(d, name) => Ins::Closure(*d, self.func(name)?, (0, 0)),
+            Op::PrimRef(d, name) => Ins::PrimRef(*d, prim(name)?),
+            Op::Closure(d, name, caps) => Ins::Closure(*d, self.func(name)?, self.args(caps)),
+            Op::Tuple(d, parts) | Op::Record(d, parts) | Op::List(d, parts) => {
+                Ins::Agg(*d, self.args(parts))
+            }
+            Op::Variant(d, index, fields) => Ins::Variant(*d, *index, self.args(fields)),
+            Op::Get(d, a, i) => Ins::Get(*d, *a, *i),
+            Op::IsVariant(d, a, v) => Ins::IsVariant(*d, *a, *v),
+            Op::Payload(d, a, v, i) => Ins::Payload(*d, *a, *v, *i),
+            Op::Len(d, a) => Ins::Len(*d, *a),
+            Op::Index(d, a, i) => Ins::Index(*d, *a, *i),
+            Op::SetIndex(d, a, i, v) => Ins::SetIndex(*d, *a, *i, *v),
+            Op::SetField(d, a, i, v) => Ins::SetField(*d, *a, *i, *v),
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Runs `inner` as the content of something a `break` can leave, and
+    /// makes those breaks land after it.
+    fn left_by_break(
+        &mut self,
+        inner: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.exits.push(Vec::new());
+        inner(self)?;
+        for at in self.exits.pop().unwrap_or_default() {
+            self.land(at);
+        }
+        Ok(())
+    }
+
+    fn control(&mut self, op: &Op) -> Result<(), String> {
+        match op {
+            Op::If(c, then, other) => {
+                let skip_then = self.emit(Ins::JumpIf(*c, false, 0));
+                self.ops(then)?;
+                if other.is_empty() {
+                    self.land(skip_then);
+                } else {
+                    let skip_other = self.emit(Ins::Jump(0));
+                    self.land(skip_then);
+                    self.ops(other)?;
+                    self.land(skip_other);
+                }
+            }
+            Op::Block(ops) => self.left_by_break(|c| c.ops(ops))?,
+            Op::Loop(ops) => self.left_by_break(|c| {
+                let head = c.out.ins.len() as u32;
+                c.ops(ops)?;
+                c.emit(Ins::Jump(head));
+                Ok(())
+            })?,
+            Op::For(var, lo, hi, ops) => self.left_by_break(|c| {
+                c.emit(Ins::Move(*var, *lo));
+                let test = c.emit(Ins::ForTest(*var, *hi, 0));
+                c.exits.last_mut().expect("pushed above").push(test);
+                c.ops(ops)?;
+                c.emit(Ins::ForNext(*var, test as u32));
+                Ok(())
+            })?,
+            Op::Break(n) => {
+                let jump = self.emit(Ins::Jump(0));
+                let outer = self.exits.len().checked_sub(1 + *n as usize);
+                let Some(exits) = outer.and_then(|i| self.exits.get_mut(i)) else {
+                    return Err(format!("`break {n}` has nothing to leave"));
+                };
+                exits.push(jump);
+            }
+            // `plain` takes every operation but these and `ret`.
+            other => {
+                let Op::Ret(r) = other else { return Ok(()) };
+                self.ret(*r);
+            }
+        }
+        Ok(())
+    }
+
+    fn ret(&mut self, r: Reg) {
+        match self.result {
+            Some(result) => {
+                self.emit(Ins::Move(result, r));
+                let jump = self.emit(Ins::Jump(0));
+                self.rets.push(jump);
+            }
+            None => {
+                self.emit(Ins::Ret(r));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_builtin_of_the_prelude_has_code_and_the_arity_of_its_type() {
+        for (name, text, _) in crate::prelude::PRIMS {
+            let prim = Prim::named(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(prim.arity(), text.matches(" -> ").count() - nested(text));
+        }
+        assert_eq!(Prim::named("nope"), None);
+    }
+
+    /// The arrows inside parentheses: those of an argument's own type.
+    fn nested(text: &str) -> usize {
+        let mut depth = 0;
+        let mut count = 0;
+        let bytes = text.as_bytes();
+        for (i, b) in bytes.iter().enumerate() {
+            match b {
+                b'(' => depth += 1,
+                b')' => depth -= 1,
+                b'-' if depth > 0 && bytes.get(i + 1) == Some(&b'>') => count += 1,
+                _ => {}
+            }
+        }
+        count
+    }
+
+    /// What compiling a `main` with this body, unverified, refuses.
+    fn refused(body: Vec<Op>) -> String {
+        let main = Func {
+            name: "main".to_string(),
+            total: false,
+            tool: false,
+            params: Vec::new(),
+            regs: vec![crate::types::Ty::Int],
+            ret: crate::types::Ty::Int,
+            body,
+            requires: Vec::new(),
+            result: None,
+            ensures: Vec::new(),
+        };
+        let module = Module {
+            types: std::collections::BTreeMap::new(),
+            fns: vec![main],
+        };
+        compile(&module).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_module_that_was_not_verified_is_refused_not_miscompiled() {
+        assert_eq!(
+            refused(vec![Op::Call(0, "gone".to_string(), Vec::new())]),
+            "main: no function `gone`"
+        );
+        assert_eq!(
+            refused(vec![Op::Break(0)]),
+            "main: `break 0` has nothing to leave"
+        );
+        assert_eq!(
+            refused(vec![Op::Prim(0, "gone".to_string(), Vec::new())]),
+            "main: no built-in `gone`"
+        );
+    }
+
+    #[test]
+    fn only_jumps_have_a_target() {
+        assert!(target(&mut Ins::Ret(0)).is_none());
+        assert!(target(&mut Ins::ForNext(0, 1)).is_some());
+    }
+}

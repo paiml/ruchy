@@ -1,0 +1,809 @@
+//! The interpreter: what programs give, where they fault, and that a
+//! module the lowering would never give is refused without a panic.
+
+use ruchy::ast::{BinOp, UnOp};
+use ruchy::check::check;
+use ruchy::ir::{Cond, Const, Func, Module, Op};
+use ruchy::lower::lower;
+use ruchy::parse::parse;
+use ruchy::types::Ty;
+use ruchy::vm::{run, Fault, MAX_CALL_DEPTH};
+use std::collections::BTreeMap;
+
+const TYPES: &str = "type Shape := | Dot | Circle f64 | Rect f64 f64\n\
+type Pt := {x : Int, y : Int}\n\
+type L := | Nil | Cons Int L\n";
+
+fn module(body: &str) -> Module {
+    let src = format!("{TYPES}{body}\n");
+    let prog = parse(&src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
+    let checked = check(&prog).unwrap_or_else(|e| panic!("check: {e}\n{src}"));
+    lower(&checked)
+}
+
+#[track_caller]
+fn gives(body: &str, want: &str) {
+    match run(&module(body)) {
+        Ok(got) => assert!(got == want, "got {got}, want {want}\n{body}"),
+        Err(fault) => panic!("fault: {fault}\n{body}"),
+    }
+}
+
+#[track_caller]
+fn faults(body: &str, want: Fault) {
+    assert_eq!(run(&module(body)), Err(want), "{body}");
+}
+
+/// `main` is the expression, of the type given.
+#[track_caller]
+fn expr(ty: &str, e: &str, want: &str) {
+    gives(&format!("def main : {ty} := {e}"), want);
+}
+
+#[test]
+fn integer_arithmetic() {
+    expr("Int", "1 + 2 * 3 - 4", "3");
+    expr("Int", "-7 / 2", "-3");
+    expr("Int", "-7 % 2", "-1");
+    expr("Int", "7 % -2", "1");
+    expr("Nat", "7 / 2 + 7 % 2", "4");
+    expr("Int", "-9223372036854775808", "-9223372036854775808");
+    expr("Int", "-(3 - 5)", "2");
+    expr("Nat", "18446744073709551615", "18446744073709551615");
+}
+
+#[test]
+fn integer_arithmetic_faults_when_the_result_does_not_fit() {
+    let top = "9223372036854775807";
+    let low = "-9223372036854775808";
+    for e in [
+        format!("{top} + 1"),
+        format!("{low} - 1"),
+        format!("{top} * 2"),
+        format!("{low} / -1"),
+        format!("{low} % -1"),
+        format!("-({low})"),
+    ] {
+        faults(&format!("def main : Int := {e}"), Fault::Overflow);
+    }
+    faults("def main : Nat := 1 - 2", Fault::Overflow);
+    faults(
+        "def main : Nat := 18446744073709551615 + 1",
+        Fault::Overflow,
+    );
+    faults("def main : Int := 1 / 0", Fault::DivideByZero);
+    faults("def main : Int := 1 % 0", Fault::DivideByZero);
+    faults("def main : Nat := 1 / 0", Fault::DivideByZero);
+    faults("def main : Nat := 1 % 0", Fault::DivideByZero);
+}
+
+#[test]
+fn float_arithmetic_follows_ieee_754() {
+    expr("f64", "0.1 + 0.2", "0.30000000000000004");
+    expr("f64", "1.0 / 0.0", "inf");
+    expr("f64", "-1.0 / 0.0", "-inf");
+    expr("f64", "0.0 / 0.0", "NaN");
+    expr("f64", "-(0.0 / 0.0)", "NaN");
+    expr("f64", "1.0 / 0.0 - 1.0 / 0.0", "NaN");
+    expr("f64", "0.0 * -1.0", "-0.0");
+    expr("f64", "-0.0", "-0.0");
+    expr("f64", "5.5 % 2.0", "1.5");
+    expr("f64", "1.0 % 0.0", "NaN");
+    expr("f64", "2.0 * 3.5 - 1.0", "6.0");
+    expr("f64", "1e300 * 1e10", "inf");
+    // A subnormal is kept.
+    expr("f64", "5e-324 / 1.0", "5e-324");
+    expr("f64", "1e21", "1e21");
+    expr("f64", "int_to_f64 9007199254740993", "9007199254740992.0");
+}
+
+#[test]
+fn comparisons() {
+    expr("Bool", "1 < 2 && 2 <= 2 && 3 > 2 && 2 >= 2", "true");
+    expr("Bool", "2 < 1 || 3 <= 2 || 2 > 3 || 2 >= 3", "false");
+    expr("Bool", "1.5 < 2.5 && 1.5 != 2.5", "true");
+    // Every comparison with a NaN is false, but `!=`.
+    expr("Bool", "0.0 / 0.0 == 0.0 / 0.0", "false");
+    expr("Bool", "0.0 / 0.0 != 0.0 / 0.0", "true");
+    expr("Bool", "0.0 / 0.0 < 1.0 || 0.0 / 0.0 >= 1.0", "false");
+    expr("Bool", "0.0 == -0.0", "true");
+    expr("Bool", "\"a\" == \"a\" && \"a\" != \"b\"", "true");
+    expr("Bool", "(1, \"x\") == (1, \"x\")", "true");
+    expr("Bool", "[1, 2] == [1, 3]", "false");
+    expr(
+        "Bool",
+        "Circle 1.0 == Circle 1.0 && Circle 1.0 != Dot",
+        "true",
+    );
+    expr("Bool", "Rect 1.0 2.0 == Rect 1.0 3.0", "false");
+    expr("Bool", "!(1 == 1)", "false");
+    gives(
+        "def main : Bool :=\n  let a : Nat := 2\n  let b : Nat := 3\n  a < b && a <= b && !(a > b) && !(a >= b)",
+        "true",
+    );
+}
+
+#[test]
+fn and_and_or_do_not_evaluate_what_they_do_not_need() {
+    expr("Bool", "false && 1 / 0 == 1", "false");
+    expr("Bool", "true || 1 / 0 == 1", "true");
+    faults("def main : Bool := true && 1 / 0 == 1", Fault::DivideByZero);
+}
+
+#[test]
+fn the_text_of_each_kind_of_value() {
+    expr("()", "()", "()");
+    expr("Str", "\"a\\\"b\\n\"", "\"a\\\"b\\n\"");
+    expr("(Int, Bool)", "(1, true)", "(1, true)");
+    expr("Vec Int 3", "[1, -2, 3]", "[1, -2, 3]");
+    expr("Vec Int 0", "[]", "[]");
+    expr("Pt", "{y := 2, x := 1}", "{x := 1, y := 2}");
+    expr("Shape", "Dot", "Dot");
+    expr("Shape", "Rect 1.0 (-2.5)", "Rect 1.0 (-2.5)");
+    expr("Option Shape", "Some (Circle 1.0)", "Some (Circle 1.0)");
+    expr("Option Int", "Some (-3)", "Some (-3)");
+    expr("Option Int", "None", "None");
+    expr(
+        "Result (Vec Pt 1) Str",
+        "Ok [{x := 1, y := 2}]",
+        "Ok [{x := 1, y := 2}]",
+    );
+    expr("L", "Cons 1 (Cons 2 Nil)", "Cons 1 (Cons 2 Nil)");
+    expr("Int -> Int", "fun x => x", "<fn>");
+    gives(
+        "def key : secret Int := 7\ndef main : (Int, secret Int) := (1, key)",
+        "(1, <secret>)",
+    );
+}
+
+#[test]
+fn locals_blocks_and_if() {
+    gives(
+        "def main : Int :=\n  \
+           let a := 2\n  \
+           let (b, c) := (a + 1, a * 10)\n  \
+           let mut d := b\n  \
+           d := d + c\n  \
+           if d > 20 then d else 0 - d",
+        "23",
+    );
+    gives(
+        "def main : Int :=\n  \
+           let mut n := 0\n  \
+           if n == 0 then\n    \
+             n := 5\n  \
+           if n == 0 then\n    \
+             n := 9\n  \
+           n",
+        "5",
+    );
+}
+
+#[test]
+fn a_binding_keeps_the_value_from_before_an_assignment() {
+    gives(
+        "def main : (Int, Int) :=\n  \
+           let mut a := 1\n  \
+           let b := a\n  \
+           a := a + 1\n  \
+           (a, b)",
+        "(2, 1)",
+    );
+    // The index is the one from before the value changed it.
+    gives(
+        "def main : (Vec Int 3, Nat) :=\n  \
+           let mut xs := [0, 0, 0]\n  \
+           let mut i := 0\n  \
+           xs[i] :=\n    \
+             i := 2\n    \
+             7\n  \
+           (xs, i)",
+        "([7, 0, 0], 2)",
+    );
+    // What a match arm binds is from before the arm assigns.
+    gives(
+        "def main : (Int, Option Int) :=\n  \
+           let mut o := Some 1\n  \
+           let got := match o\n    \
+             | Some k =>\n      \
+               o := None\n      \
+               k\n    \
+             | None => 0\n  \
+           (got, o)",
+        "(1, None)",
+    );
+}
+
+#[test]
+fn loops() {
+    gives(
+        "def main : Nat :=\n  \
+           let mut acc := 0\n  \
+           for i in 0..5 do\n    \
+             acc := acc + i\n  \
+           acc",
+        "10",
+    );
+    gives(
+        "def main : Int :=\n  \
+           let mut acc := 0\n  \
+           let lo : Int := -2\n  \
+           for i in lo..3 do\n    \
+             acc := acc + i\n  \
+           for i in 3..lo do\n    \
+             acc := 100\n  \
+           acc",
+        "0",
+    );
+    gives(
+        "def main : Nat :=\n  \
+           let mut i := 0\n  \
+           let mut steps := 0\n  \
+           while i < 100 do\n    \
+             i := i + 7\n    \
+             steps := steps + 1\n  \
+           steps",
+        "15",
+    );
+    // The bound of a `for` is read once.
+    gives(
+        "def main : Nat :=\n  \
+           let mut n := 3\n  \
+           let mut count := 0\n  \
+           for i in 0..n do\n    \
+             n := 10\n    \
+             count := count + 1\n  \
+           count",
+        "3",
+    );
+}
+
+#[test]
+fn vectors_records_and_tuples() {
+    gives(
+        "def f (xs : Vec Int ?) : (Int, Nat, Int) :=\n  \
+           let p : Pt := {x := 1, y := 2}\n  \
+           let ⟨n, v⟩ := xs\n  \
+           (v[1] + p.y, n, (5, 6).1)\n\
+         def main : (Int, Nat, Int) := f [10, 20, 30]",
+        "(22, 3, 6)",
+    );
+    gives(
+        "def main : (Pt, Vec (Vec Int 2) 2, Vec Pt 1) :=\n  \
+           let mut p : Pt := {x := 1, y := 2}\n  \
+           p.x := 9\n  \
+           let mut grid := [[1, 2], [3, 4]]\n  \
+           grid[1][0] := 7\n  \
+           let mut ps := [p]\n  \
+           ps[0].y := 0\n  \
+           (p, grid, ps)",
+        "({x := 9, y := 2}, [[1, 2], [7, 4]], [{x := 9, y := 0}])",
+    );
+    expr("Vec f64 2", "[1.0, 2.0] + [0.5, 0.25]", "[1.5, 2.25]");
+    expr("Vec Int 2", "[7, 9] / [2, 3] - [1, 1] * [2, 2]", "[1, 1]");
+    expr("Vec f64 2", "-[1.0, -2.0]", "[-1.0, 2.0]");
+    faults(
+        "def main : Vec Int 2 := [1, 2] / [1, 0]",
+        Fault::DivideByZero,
+    );
+    faults(
+        "def main : Vec Int 1 := -[-9223372036854775808]",
+        Fault::Overflow,
+    );
+}
+
+#[test]
+fn an_update_does_not_reach_another_holder_of_the_vector() {
+    gives(
+        "def set (v : Vec Int 2) : Vec Int 2 :=\n  \
+           let mut w := v\n  \
+           w[0] := 9\n  \
+           w[1] := 8\n  \
+           w\n\
+         def main : (Vec Int 2, Vec Int 2) :=\n  \
+           let a := [1, 2]\n  \
+           (a, set a)",
+        "([1, 2], [9, 8])",
+    );
+}
+
+#[test]
+fn an_index_outside_the_vector_faults() {
+    faults(
+        "def at (v : Vec Int ?) (i : Nat) : Int := v[i]\n\
+         def main : Int := at [1, 2] 2",
+        Fault::Index { index: 2, len: 2 },
+    );
+    faults(
+        "def put (v : Vec Int ?) (i : Nat) : Vec Int ? :=\n  \
+           let mut w := v\n  \
+           w[i] := 0\n  \
+           w\n\
+         def main : Vec Int ? := put [1] 18446744073709551615",
+        Fault::Index {
+            index: 18_446_744_073_709_551_615,
+            len: 1,
+        },
+    );
+}
+
+#[test]
+fn match_and_patterns() {
+    gives(
+        "def area (s : Shape) : f64 := match s | Dot => 0.0 | Circle r => r * r | Rect w h => w * h\n\
+         def main : (f64, f64, f64) := (area Dot, area (Circle 2.0), area (Rect 2.0 3.0))",
+        "(0.0, 4.0, 6.0)",
+    );
+    gives(
+        "def name (n : Int) : Str := match n | 0 => \"zero\" | 1 => \"one\" | _ => \"many\"\n\
+         def main : (Str, Str, Str) := (name 0, name 1, name 5)",
+        "(\"zero\", \"one\", \"many\")",
+    );
+    gives(
+        "def pred (n : Nat) : Nat := match n | 0 => 0 | k + 1 => k\n\
+         def main : (Nat, Nat) := (pred 0, pred 5)",
+        "(0, 4)",
+    );
+    gives(
+        "def pick (o : Option (Int, Bool)) : Int := match o | Some (n, true) => n | Some (n, false) => 0 - n | None => 0\n\
+         def main : (Int, Int, Int) := (pick (Some (3, true)), pick (Some (3, false)), pick None)",
+        "(3, -3, 0)",
+    );
+}
+
+#[test]
+fn functions_recursion_and_function_values() {
+    gives(
+        "def fact (n : Nat) : Nat := if n == 0 then 1 else n * fact (n - 1)\n\
+         def twice (f : Int -> Int) (x : Int) : Int := f (f x)\n\
+         def inc (x : Int) : Int := x + 1\n\
+         def seven : Int := 7\n\
+         def main : (Nat, Int, Int, Int) :=\n  \
+           let k := 10\n  \
+           let add := fun x => x + k\n  \
+           (fact 20, twice inc 0, twice add 1, seven)",
+        "(2432902008176640000, 2, 21, 7)",
+    );
+    // A `fun` holds the value from when it was made.
+    gives(
+        "def main : Int :=\n  \
+           let mut k := 1\n  \
+           let f := fun x => x + k\n  \
+           k := 100\n  \
+           f 1",
+        "2",
+    );
+    gives(
+        "def length (l : L) : Nat := match l | Nil => 0 | Cons _ rest => 1 + length rest\n\
+         def main : Nat := length (Cons 1 (Cons 2 (Cons 3 Nil)))",
+        "3",
+    );
+}
+
+#[test]
+fn builtins() {
+    expr("f64", "sum [1.0, 2.0, 3.5]", "6.5");
+    expr("f64", "sum (zeros 4)", "0.0");
+    expr("f64", "sum [0.0 / 0.0]", "NaN");
+    expr("f64", "sum [-0.0]", "0.0");
+    expr("Vec f64 ?", "zeros 2", "[0.0, 0.0]");
+    expr("Vec Int 3", "map (fun x => x * 2) [1, 2, 3]", "[2, 4, 6]");
+    expr("Vec f64 2", "map int_to_f64 [1, 2]", "[1.0, 2.0]");
+    expr("Int", "fold (fun acc x => acc + x) 0 [1, 2, 3]", "6");
+    expr("f64", "[1, 2, 3] |> map int_to_f64 |> sum", "6.0");
+    gives(
+        "def apply (f : Vec f64 ? -> f64) (v : Vec f64 ?) : f64 := f v\n\
+         def main : f64 := apply sum [1.0, 2.0]",
+        "3.0",
+    );
+    faults(
+        "def main : Vec Int 2 := map (fun x => 1 / x) [1, 0]",
+        Fault::DivideByZero,
+    );
+    faults(
+        "def main : Vec f64 ? := zeros 18446744073709551615",
+        Fault::Memory,
+    );
+}
+
+#[test]
+fn try_returns_the_failure() {
+    let half = "def half (n : Int) : Option Int := if n % 2 == 0 then Some (n / 2) else None\n\
+                def quarter (n : Int) : Option Int := Some ((half ((half n)?))? + 0)\n";
+    gives(
+        &format!("{half}def main : (Option Int, Option Int) := (quarter 8, quarter 6)"),
+        "(Some 2, None)",
+    );
+    let parse = "def pos (n : Int) : Result Int Str := if n > 0 then Ok n else Err \"low\"\n\
+                 def both (a : Int) (b : Int) : Result Int Str := Ok ((pos a)? + (pos b)?)\n";
+    gives(
+        &format!("{parse}def main : (Result Int Str, Result Int Str) := (both 1 2, both 1 0)"),
+        "(Ok 3, Err \"low\")",
+    );
+}
+
+#[test]
+fn contracts_are_checked() {
+    let div =
+        "def div (a : Nat) (b : Nat) : Nat requires b != 0 ensures result * b <= a := a / b\n";
+    gives(&format!("{div}def main : Nat := div 7 2"), "3");
+    faults(
+        &format!("{div}def main : Nat := div 7 0"),
+        Fault::Requires("div".to_string()),
+    );
+    let wrong = "def up (a : Int) : Int ensures result > a := if a > 0 then a + 1 else a\n";
+    gives(&format!("{wrong}def main : Int := up 1"), "2");
+    faults(
+        &format!("{wrong}def main : Int := up 0"),
+        Fault::Ensures("up".to_string()),
+    );
+}
+
+#[test]
+fn deep_recursion_faults_at_the_limit() {
+    let count = "def count (n : Nat) : Nat := if n == 0 then 0 else 1 + count (n - 1)\n";
+    // `main` is one call, so this is the deepest that fits.
+    let fits = MAX_CALL_DEPTH - 2;
+    gives(
+        &format!("{count}def main : Nat := count {fits}"),
+        &fits.to_string(),
+    );
+    faults(
+        &format!("{count}def main : Nat := count {}", fits + 1),
+        Fault::Depth,
+    );
+    // Through a built-in, where each level is a run inside a run.
+    let through = "def down (n : Nat) : Nat := if n == 0 then 0 else fold (fun acc x => acc + down x) 1 [n - 1]\n";
+    gives(&format!("{through}def main : Nat := down 30000"), "30000");
+    faults(
+        &format!("{through}def main : Nat := down 60000"),
+        Fault::Depth,
+    );
+}
+
+#[test]
+fn a_tall_value_built_in_a_loop() {
+    gives(
+        "def length (l : L) : Nat :=\n  \
+           let mut rest := l\n  \
+           let mut n := 0\n  \
+           let mut more := true\n  \
+           while more do\n    \
+             match rest\n      \
+               | Nil =>\n        \
+                 more := false\n      \
+               | Cons _ next =>\n        \
+                 n := n + 1\n        \
+                 rest := next\n  \
+           n\n\
+         def main : Nat :=\n  \
+           let mut l := Nil\n  \
+           for i in 0..300000 do\n    \
+             l := Cons 1 l\n  \
+           length l",
+        "300000",
+    );
+}
+
+#[test]
+fn the_entry_must_be_a_main_without_parameters() {
+    let none = run(&module("def f : Int := 1"));
+    assert_eq!(
+        none,
+        Err(Fault::Entry("the program has no `main`".to_string()))
+    );
+    let takes = run(&module("def main (x : Int) : Int := x"));
+    assert_eq!(
+        takes,
+        Err(Fault::Entry("`main` takes parameters".to_string()))
+    );
+}
+
+#[test]
+fn faults_have_a_text() {
+    let cases = [
+        (
+            Fault::Overflow,
+            "the result of integer arithmetic does not fit",
+        ),
+        (Fault::DivideByZero, "division by zero"),
+        (
+            Fault::Index { index: -1, len: 2 },
+            "index -1 is outside a vector of length 2",
+        ),
+        (Fault::Depth, "more than 100000 calls in progress"),
+        (
+            Fault::Requires("f".into()),
+            "a `requires` of `f` does not hold",
+        ),
+        (
+            Fault::Ensures("f".into()),
+            "an `ensures` of `f` does not hold",
+        ),
+        (Fault::Memory, "a vector is too large to allocate"),
+        (Fault::Entry("no".into()), "no"),
+        (Fault::Internal("odd".into()), "internal: odd"),
+    ];
+    for (fault, text) in cases {
+        assert_eq!(fault.to_string(), text);
+        let _: &dyn std::error::Error = &fault;
+    }
+}
+
+// Modules built by hand: ones the lowering never gives.
+
+fn main_of(regs: Vec<Ty>, body: Vec<Op>) -> Func {
+    Func {
+        name: "main".to_string(),
+        total: false,
+        tool: false,
+        params: Vec::new(),
+        regs,
+        ret: Ty::Int,
+        body,
+        requires: Vec::new(),
+        result: None,
+        ensures: Vec::new(),
+    }
+}
+
+fn by_hand(fns: Vec<Func>) -> Result<String, Fault> {
+    run(&Module {
+        types: BTreeMap::new(),
+        fns,
+    })
+}
+
+/// The internal fault of a `main` with these registers and this body.
+#[track_caller]
+fn internal(regs: usize, body: Vec<Op>) -> String {
+    match by_hand(vec![main_of(vec![Ty::Int; regs], body)]) {
+        Err(Fault::Internal(msg)) => msg,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn int(r: u32, n: i64) -> Op {
+    Op::Const(r, Const::Int(n))
+}
+
+#[test]
+fn a_module_that_does_not_verify_or_compile_is_refused() {
+    assert_eq!(
+        internal(1, vec![Op::Ret(0)]),
+        "main: register 0 is read before it is written"
+    );
+    assert_eq!(
+        internal(1, vec![Op::Prim(0, "nope".into(), vec![]), Op::Ret(0)]),
+        "main: no built-in `nope`"
+    );
+    assert_eq!(
+        internal(1, vec![Op::PrimRef(0, "nope".into()), Op::Ret(0)]),
+        "main: no built-in `nope`"
+    );
+    let mut f = main_of(vec![Ty::Int, Ty::Bool], vec![int(0, 1), Op::Ret(0)]);
+    f.ensures = vec![Cond {
+        ops: vec![Op::Const(1, Const::Bool(true))],
+        holds: 1,
+    }];
+    assert_eq!(
+        by_hand(vec![f]),
+        Err(Fault::Internal(
+            "main: `ensures` without a result register".to_string()
+        ))
+    );
+}
+
+#[test]
+fn operands_of_the_wrong_kind_are_internal_faults() {
+    let s = |r| Op::Const(r, Const::Str("s".into()));
+    let b = |r| Op::Const(r, Const::Bool(true));
+    let f = |r| Op::Const(r, Const::F64(1.0));
+    let list = |r, of: Vec<u32>| Op::List(r, of);
+    let cases: Vec<(Vec<Op>, &str)> = vec![
+        (
+            vec![int(0, 1), s(1), Op::Bin(2, BinOp::Add, 0, 1)],
+            "arithmetic on values that are not two numbers of one type",
+        ),
+        (
+            vec![int(0, 1), int(1, 1), Op::Bin(2, BinOp::And, 0, 1)],
+            "`and` and `or` are not operations",
+        ),
+        (
+            vec![int(0, 1), s(1), Op::Bin(2, BinOp::Lt, 0, 1)],
+            "an order on values that are not two numbers of one type",
+        ),
+        (
+            vec![int(0, 1), s(1), Op::Bin(2, BinOp::Eq, 0, 1)],
+            "`==` on values without it",
+        ),
+        (
+            vec![int(0, 1), s(1), Op::Bin(2, BinOp::Ne, 0, 1)],
+            "`==` on values without it",
+        ),
+        (
+            vec![
+                int(0, 1),
+                list(1, vec![0]),
+                list(2, vec![0, 0]),
+                Op::Bin(2, BinOp::Add, 1, 2),
+            ],
+            "arithmetic on vectors of two lengths",
+        ),
+        (
+            vec![s(0), Op::Un(2, UnOp::Neg, 0)],
+            "`-` on a value that is not an Int or an f64",
+        ),
+        (
+            vec![int(0, 1), Op::Un(2, UnOp::Not, 0)],
+            "`!` on a value that is not a Bool",
+        ),
+        (
+            vec![int(0, 1), Op::Get(2, 0, 0)],
+            "a value that is not a tuple, a record or a vector",
+        ),
+        (
+            vec![int(0, 1), list(1, vec![0]), Op::Get(2, 1, 5)],
+            "a part the value does not have",
+        ),
+        (
+            vec![int(0, 1), Op::IsVariant(2, 0, 0)],
+            "a value that is not a variant",
+        ),
+        (
+            vec![
+                int(0, 1),
+                Op::Variant(1, 0, vec![0]),
+                Op::Payload(2, 1, 1, 0),
+            ],
+            "a value that is not the variant read",
+        ),
+        (
+            vec![
+                int(0, 1),
+                Op::Variant(1, 0, vec![0]),
+                Op::Payload(2, 1, 0, 3),
+            ],
+            "a part the value does not have",
+        ),
+        (
+            vec![int(0, 1), list(1, vec![0]), s(3), Op::Index(2, 1, 3)],
+            "an index that is not a Nat or an Int",
+        ),
+        (
+            vec![int(0, 1), Op::SetField(2, 0, 0, 0)],
+            "a value that is not a tuple, a record or a vector",
+        ),
+        (
+            vec![int(0, 1), list(1, vec![0]), Op::SetField(2, 1, 4, 0)],
+            "a part the value does not have",
+        ),
+        (
+            vec![int(0, 1), Op::CallReg(2, 0, vec![])],
+            "a call of a value that is not a function",
+        ),
+        (
+            vec![int(0, 1), Op::If(0, vec![], vec![]), Op::Move(2, 0)],
+            "main: register 0, an `if` condition, is not a Bool",
+        ),
+        (
+            vec![s(0), s(1), Op::For(3, 0, 1, vec![]), Op::Move(2, 0)],
+            "an order on values that are not two numbers of one type",
+        ),
+        (
+            vec![
+                f(0),
+                f(1),
+                Op::Bin(1, BinOp::Add, 0, 1),
+                Op::For(3, 0, 1, vec![]),
+                Op::Move(2, 0),
+            ],
+            "a counter that is not a Nat or an Int",
+        ),
+        (
+            vec![int(0, 1), Op::Prim(2, "sum".into(), vec![])],
+            "a built-in with the wrong number of arguments",
+        ),
+        (
+            vec![s(0), Op::Prim(2, "int_to_f64".into(), vec![0])],
+            "`int_to_f64` of a value that is not an Int",
+        ),
+        (
+            vec![s(0), Op::Prim(2, "zeros".into(), vec![0])],
+            "`zeros` of a value that is not a Nat",
+        ),
+        (
+            vec![s(0), Op::Prim(2, "sum".into(), vec![0])],
+            "a value that is not a tuple, a record or a vector",
+        ),
+        (
+            vec![
+                int(0, 1),
+                list(1, vec![0]),
+                Op::Prim(2, "sum".into(), vec![1]),
+            ],
+            "arithmetic on values that are not two numbers of one type",
+        ),
+        (
+            vec![
+                int(0, 1),
+                list(1, vec![0]),
+                Op::Prim(2, "map".into(), vec![0, 1]),
+            ],
+            "a call of a value that is not a function",
+        ),
+        (
+            vec![
+                int(0, 1),
+                list(1, vec![0]),
+                Op::PrimRef(3, "fold".into()),
+                Op::Prim(2, "map".into(), vec![3, 1]),
+            ],
+            "a built-in with the wrong number of arguments",
+        ),
+        (
+            vec![b(0), Op::Bin(2, BinOp::Rem, 0, 0)],
+            "arithmetic on values that are not two numbers of one type",
+        ),
+    ];
+    for (mut body, want) in cases {
+        body.push(Op::Ret(2));
+        assert_eq!(internal(4, body), want);
+    }
+}
+
+#[test]
+fn a_call_with_the_wrong_number_of_arguments_through_a_value() {
+    let mut two = main_of(vec![Ty::Int; 2], vec![Op::Ret(0)]);
+    two.name = "two".to_string();
+    two.params = vec![0, 1];
+    let main = main_of(
+        vec![Ty::Int; 3],
+        vec![
+            int(0, 1),
+            Op::FnRef(1, "two".into()),
+            Op::CallReg(2, 1, vec![0]),
+            Op::Ret(2),
+        ],
+    );
+    assert_eq!(
+        by_hand(vec![two, main]),
+        Err(Fault::Internal(
+            "a call with the wrong number of arguments".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_contract_that_is_not_a_bool_is_an_internal_fault() {
+    let mut f = main_of(vec![Ty::Int; 2], vec![int(0, 1), Op::Ret(0)]);
+    f.requires = vec![Cond {
+        ops: vec![int(1, 1)],
+        holds: 1,
+    }];
+    assert_eq!(
+        by_hand(vec![f]),
+        Err(Fault::Internal(
+            "main: a contract does not leave a Bool".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_hand_made_module_runs() {
+    // `loop` left by `break`, a `for` over `Int`, and a built-in called
+    // through a value.
+    let body = vec![
+        int(0, 0),
+        int(1, 3),
+        Op::For(2, 0, 1, vec![Op::Bin(0, BinOp::Add, 0, 2)]),
+        Op::Loop(vec![Op::Break(0)]),
+        Op::PrimRef(3, "int_to_f64".into()),
+        Op::CallReg(4, 3, vec![0]),
+        Op::Ret(0),
+    ];
+    assert_eq!(
+        by_hand(vec![main_of(vec![Ty::Int; 5], body)]),
+        Ok("3".into())
+    );
+}
