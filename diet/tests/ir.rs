@@ -37,11 +37,13 @@ fn same(body: &str, want: &str) {
 fn types_come_first_by_name() {
     let text = module("def one : Int := 1").dump();
     let want = "\
+type Diagonal = | Ones | Stored
 type Option a = | None | Some (a)
 type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)
 type Shape = | Dot | Circle (f64) | Rect (f64) (f64)
-type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength | Singular (Nat)
+type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength | Singular (Nat) | NotTall
+type Triangle = | Lower | Upper
 fn one() -> Int
  body
   r0: Int = const 1

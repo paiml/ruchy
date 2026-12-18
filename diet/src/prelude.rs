@@ -19,7 +19,9 @@ use std::collections::{BTreeMap, HashMap};
 /// Declared before the program's own types.
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Result a e := | Ok a | Err e\n\
-                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat\n";
+                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat | NotTall\n\
+                                type Triangle := | Lower | Upper\n\
+                                type Diagonal := | Ones | Stored\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -201,6 +203,134 @@ pub const APRENDER: &[Entry] = &[
             "Err (Singular 0)",
         ),
     },
+    Entry {
+        name: "syrk",
+        covers: &["solve::blas3::syrk"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0, 4.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]",
+            "Ok [13.0, 25.0, 25.0, 53.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "syr2k",
+        covers: &["solve::blas3::syr2k"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := syr2k [1.0, 2.0, 3.0, 4.0] [1.0, 0.0, 0.0, 1.0] 2 2 1.0 0.0 [0.0, 0.0, 0.0, 0.0]",
+            "Ok [2.0, 5.0, 5.0, 8.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := syr2k [1.0, 2.0, 3.0, 4.0] [1.0, 0.0, 0.0] 2 2 1.0 0.0 [0.0, 0.0, 0.0, 0.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "trmm",
+        covers: &["solve::blas3::trmm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := trmm [2.0, 9.0, 3.0, 4.0] 2 2 2.0 [1.0, 2.0, 3.0, 4.0]",
+            "Ok [4.0, 8.0, 30.0, 44.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := trmm [2.0, 9.0, 3.0, 4.0] 2 2 2.0 [1.0, 2.0, 3.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "symm",
+        covers: &["solve::blas3::symm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := symm [1.0, 2.0, 2.0, 3.0] [1.0, 2.0] 2 1 2.0 1.0 [1.0, 1.0]",
+            "Ok [11.0, 17.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := symm [1.0, 2.0, 2.0, 3.0] [1.0, 2.0] 2 1 2.0 1.0 [1.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "qr_r",
+        covers: &["solve::qr::qr_factorize", "solve::qr::QrFactorization::extract_r"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_r [0.0, 1.0, 2.0, 3.0] 2 2",
+            "Ok [-2.0, -3.0, 0.0, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_r [0.0, 1.0] 1 2",
+            "Err NotTall",
+        ),
+    },
+    Entry {
+        name: "qr_q",
+        covers: &["solve::qr::QrFactorization::extract_q"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_q [0.0, 1.0, 2.0, 3.0] 2 2",
+            "Ok [0.0, 1.0, -1.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_q [0.0, 1.0, 2.0] 2 2",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "qr_solve",
+        covers: &["solve::qr::QrFactorization::solve"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := qr_solve [0.0, 1.0, 2.0, 3.0] 2 2 [2.0, 8.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := qr_solve [0.0, 0.0, 0.0, 0.0] 2 2 [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "trsm",
+        covers: &["solve::trsm::trsm"],
+        contract: "contracts/dense-blas3-qr-trsm-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := trsm [2.0, 9.0, 3.0, 4.0] 2 2 Lower Stored [2.0, 4.0, 15.0, 22.0]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := trsm [0.0, 0.0, 0.0, 0.0] 2 1 Upper Stored [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -258,6 +388,46 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
         false,
     ),
+    (
+        "syrk",
+        "Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "syr2k",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "trmm",
+        "Vec f32 ? -> Nat -> Nat -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "symm",
+        "Vec f32 ? -> Vec f32 ? -> Nat -> Nat -> f32 -> f32 -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_r",
+        "Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_q",
+        "Vec f32 ? -> Nat -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "qr_solve",
+        "Vec f32 ? -> Nat -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "trsm",
+        "Vec f32 ? -> Nat -> Nat -> Triangle -> Diagonal -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -309,6 +479,8 @@ mod tests {
             ("Option".to_string(), 1),
             ("Result".to_string(), 2),
             ("SolveError".to_string(), 0),
+            ("Triangle".to_string(), 0),
+            ("Diagonal".to_string(), 0),
         ])
     }
 

@@ -10,8 +10,9 @@ use crate::value::Value;
 use crate::vm::Fault;
 use std::rc::Rc;
 use trueno_solve::{
-    cholesky as cholesky_of_f32, cholesky_f64, lu_factorize, CholeskyF64, CholeskyFactorization,
-    LuFactorization, SolverError,
+    cholesky as cholesky_of_f32, cholesky_f64, lu_factorize, qr_factorize, symm, syr2k, syrk, trmm,
+    trsm, CholeskyF64, CholeskyFactorization, DiagonalType, LuFactorization, QrFactorization,
+    SolverError, TriangularSide,
 };
 
 /// The variants of `Result`, and of `SolveError`, by index.
@@ -21,6 +22,7 @@ const NOT_SQUARE: u32 = 0;
 const NOT_POSITIVE_DEFINITE: u32 = 1;
 const WRONG_LENGTH: u32 = 2;
 const SINGULAR: u32 = 3;
+const NOT_TALL: u32 = 4;
 
 /// Runs the built-in `prim` if it is one of aprender's. `args` has as
 /// many values as the built-in takes.
@@ -34,6 +36,11 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Result<Value, Fault>> {
         Prim::LuL => lu_part(&args[0], &args[1], LuFactorization::extract_l),
         Prim::LuU => lu_part(&args[0], &args[1], LuFactorization::extract_u),
         Prim::LuP => lu_part(&args[0], &args[1], LuFactorization::extract_p),
+        Prim::Syrk | Prim::Syr2k | Prim::Trmm | Prim::Symm => update(prim, args),
+        Prim::QrR => qr_part(args, |_| Ok(()), QrFactorization::extract_r),
+        Prim::QrQ => qr_part(args, room_for_q, QrFactorization::extract_q),
+        Prim::QrSolve => qr_solve(args),
+        Prim::Trsm => solve_triangular(args),
         _ => return None,
     })
 }
@@ -229,6 +236,196 @@ fn lu_part(a: &Value, n: &Value, part: fn(&LuFactorization) -> Vec<f32>) -> Resu
     match factored(a, n)? {
         Ok(factors) => ok_floats(&part(&factors)),
         Err(refused) => Ok(refused),
+    }
+}
+
+/// An `f32` argument that is one number.
+fn float(v: &Value) -> Result<f32, Fault> {
+    f32::of(v).ok_or_else(|| bad("an aprender primitive given a scale that is not an f32"))
+}
+
+/// Which variant an argument of a type with no fields is.
+fn choice(v: &Value) -> Result<u32, Fault> {
+    match v {
+        Value::Variant(index, _) => Ok(*index),
+        _ => Err(bad(
+            "an aprender primitive given a choice that is not a variant",
+        )),
+    }
+}
+
+/// The two sizes as the host counts, if a `rows` by `cols` matrix has
+/// `len` entries.
+fn shape(len: usize, rows: u64, cols: u64) -> Option<(usize, usize)> {
+    let (rows, cols) = (usize::try_from(rows).ok()?, usize::try_from(cols).ok()?);
+    (rows.checked_mul(cols)? == len).then_some((rows, cols))
+}
+
+/// The level-3 updates. Each gives the matrix that aprender writes over
+/// its last argument, and `WrongLength` if a vector is not as long as
+/// its two sizes say.
+///
+/// - `syrk a n k alpha beta c`: `alpha * a * transpose a + beta * c`,
+///   with `a` `n` by `k` and `c` `n` by `n`.
+/// - `syr2k a b n k alpha beta c`: `alpha * (a * transpose b +
+///   b * transpose a) + beta * c`, with `a` and `b` `n` by `k`.
+/// - `trmm a n nrhs alpha b`: `alpha * a * b`, reading only the lower
+///   half of the `n` by `n` `a`, with `b` `n` by `nrhs`.
+/// - `symm a b n m alpha beta c`: `alpha * a * b + beta * c`, with `a`
+///   `n` by `n` and read whole, and `b` and `c` `n` by `m`.
+fn update(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
+    let last = args.len() - 1;
+    let mut out: Vec<f32> = floats(&args[last])?;
+    let a: Vec<f32> = floats(&args[0])?;
+    let wrong = || Ok(err(WRONG_LENGTH, Vec::new()));
+    let done = match prim {
+        Prim::Syrk => {
+            let (n, k) = (size(&args[1])?, size(&args[2])?);
+            let (Some((n, k)), Some(_)) = (shape(a.len(), n, k), shape(out.len(), n, n)) else {
+                return wrong();
+            };
+            syrk(&a, &mut out, n, k, float(&args[3])?, float(&args[4])?)
+        }
+        Prim::Syr2k => {
+            let b: Vec<f32> = floats(&args[1])?;
+            let (n, k) = (size(&args[2])?, size(&args[3])?);
+            let (Some((n, k)), Some(_)) = (shape(a.len(), n, k), shape(out.len(), n, n)) else {
+                return wrong();
+            };
+            if b.len() != a.len() {
+                return wrong();
+            }
+            syr2k(&a, &b, &mut out, n, k, float(&args[4])?, float(&args[5])?)
+        }
+        Prim::Trmm => {
+            let (n, nrhs) = (size(&args[1])?, size(&args[2])?);
+            let (Some(_), Some((n, nrhs))) = (shape(a.len(), n, n), shape(out.len(), n, nrhs))
+            else {
+                return wrong();
+            };
+            // aprender keeps the product in a second matrix of this size.
+            room(out.len())?;
+            trmm(&a, &mut out, n, nrhs, float(&args[3])?)
+        }
+        _ => {
+            let b: Vec<f32> = floats(&args[1])?;
+            let (n, m) = (size(&args[2])?, size(&args[3])?);
+            let (Some(_), Some((n, m))) = (shape(a.len(), n, n), shape(out.len(), n, m)) else {
+                return wrong();
+            };
+            if b.len() != out.len() {
+                return wrong();
+            }
+            symm(&a, &b, &mut out, n, m, float(&args[4])?, float(&args[5])?)
+        }
+    };
+    match done {
+        Ok(()) => ok_floats(&out),
+        Err(_) => Err(bad(
+            "a level-3 built-in refused vectors of the lengths they were checked to have",
+        )),
+    }
+}
+
+/// Faults unless `len` more floats can be reserved now. aprender
+/// allocates its results itself, and a failure there would end the
+/// process.
+fn room(len: usize) -> Result<(), Fault> {
+    let mut probe: Vec<f32> = Vec::new();
+    probe.try_reserve_exact(len).map_err(|_| Fault::Memory)
+}
+
+/// Room for the `m` by `m` matrix that `qr_q` gives.
+fn room_for_q(m: usize) -> Result<(), Fault> {
+    room(m.checked_mul(m).ok_or(Fault::Memory)?)
+}
+
+/// The Householder QR of the `m` by `n` matrix `a`, `m >= n`; or the
+/// `Err` of the primitive: `NotTall` when `m < n`, checked first, and
+/// `WrongLength` when `a` has not `m * n` entries.
+fn qr_of(a: &Value, m: &Value, n: &Value) -> Result<Result<QrFactorization, Value>, Fault> {
+    let a: Vec<f32> = floats(a)?;
+    let (m, n) = (size(m)?, size(n)?);
+    if m < n {
+        return Ok(Err(err(NOT_TALL, Vec::new())));
+    }
+    let Some((m, n)) = shape(a.len(), m, n) else {
+        return Ok(Err(err(WRONG_LENGTH, Vec::new())));
+    };
+    // aprender copies the matrix.
+    room(a.len())?;
+    match qr_factorize(&a, m, n) {
+        Ok(factors) => Ok(Ok(factors)),
+        Err(_) => Err(bad(
+            "a QR built-in refused a matrix of the shape it was checked to have",
+        )),
+    }
+}
+
+/// `qr_r a m n`: the upper triangular `n` by `n` `R`. `qr_q a m n`: the
+/// orthogonal `m` by `m` `Q`. `Q * R = a` in the first `n` columns.
+fn qr_part(
+    args: &[Value],
+    room_for: fn(usize) -> Result<(), Fault>,
+    part: fn(&QrFactorization) -> Vec<f32>,
+) -> Result<Value, Fault> {
+    match qr_of(&args[0], &args[1], &args[2])? {
+        Ok(factors) => {
+            room_for(factors.m)?;
+            ok_floats(&part(&factors))
+        }
+        Err(refused) => Ok(refused),
+    }
+}
+
+/// `qr_solve a m n b`: the `x` of `n` entries that makes `a * x` nearest
+/// to `b` in least squares. `WrongLength` when `b` has not `m` entries,
+/// and `Singular i` for the last row `i` of `R` whose diagonal entry is
+/// below `f32::EPSILON` in size.
+fn qr_solve(args: &[Value]) -> Result<Value, Fault> {
+    let b: Vec<f32> = floats(&args[3])?;
+    let factors = match qr_of(&args[0], &args[1], &args[2])? {
+        Ok(factors) => factors,
+        Err(refused) => return Ok(refused),
+    };
+    match factors.solve(&b) {
+        Ok(x) => ok_floats(&x),
+        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
+        Err(SolverError::SingularMatrix(i)) => Ok(err(SINGULAR, vec![Value::Nat(i as u64)])),
+        Err(_) => Err(bad("`qr_solve` gave an error it does not have")),
+    }
+}
+
+/// `trsm a n nrhs side diagonal b`: the `x` with `a * x = b`, for a
+/// triangular `n` by `n` `a` and an `n` by `nrhs` `b`. `side` says which
+/// half of `a` is read, and with `Ones` its diagonal is taken as ones
+/// and not read. With `Stored`, the first diagonal entry met that is
+/// below `f32::EPSILON` in size gives `Singular` with its row.
+fn solve_triangular(args: &[Value]) -> Result<Value, Fault> {
+    let (a, b): (Vec<f32>, Vec<f32>) = (floats(&args[0])?, floats(&args[5])?);
+    let (n, nrhs) = (size(&args[1])?, size(&args[2])?);
+    let side = match choice(&args[3])? {
+        0 => TriangularSide::Lower,
+        _ => TriangularSide::Upper,
+    };
+    let diagonal = match choice(&args[4])? {
+        0 => DiagonalType::Unit,
+        _ => DiagonalType::NonUnit,
+    };
+    let (Some(_), Some((n, nrhs))) = (shape(a.len(), n, n), shape(b.len(), n, nrhs)) else {
+        return Ok(err(WRONG_LENGTH, Vec::new()));
+    };
+    if n == 0 {
+        // Nothing to solve. aprender would still count through every
+        // column, and `nrhs` has no bound when there are no rows.
+        return ok_floats::<f32>(&[]);
+    }
+    match trsm(&a, &b, n, nrhs, side, diagonal) {
+        Ok(solved) => ok_floats(&solved.x),
+        Err(SolverError::SingularMatrix(i)) => Ok(err(SINGULAR, vec![Value::Nat(i as u64)])),
+        Err(_) => Err(bad(
+            "`trsm` refused vectors of the lengths they were checked to have",
+        )),
     }
 }
 
@@ -648,5 +845,394 @@ mod tests {
         assert_eq!(ok32(&u), Some(vec![4.0, 6.0, 0.0, 2.0]));
         let l = call(Prim::LuL, &two).unwrap().unwrap();
         assert_eq!(ok32(&l), Some(vec![1.0, 0.0, 0.5, 1.0]));
+    }
+
+    fn pick(index: u32) -> Value {
+        variant(index, Vec::new())
+    }
+
+    /// What a `Result` of an f32 vector holds: the vector, or the index
+    /// of the error and the `Nat` it carries.
+    fn outcome(v: Value) -> Result<Vec<f32>, (u32, Option<u64>)> {
+        match &v {
+            Value::Variant(ERR, f) => match &f.0[0] {
+                Value::Variant(i, g) => Err((*i, floats_or_nat(&g.0))),
+                _ => panic!("not an error"),
+            },
+            _ => Ok(ok32(&v).unwrap()),
+        }
+    }
+
+    /// A memory fault is shown as an error with no index of its own.
+    const NO_ROOM: u32 = u32::MAX;
+
+    fn run(prim: Prim, args: &[Value]) -> Result<Vec<f32>, (u32, Option<u64>)> {
+        match call(prim, args).unwrap() {
+            Ok(v) => outcome(v),
+            Err(Fault::Memory) => Err((NO_ROOM, None)),
+            Err(_) => panic!("an internal fault"),
+        }
+    }
+
+    /// The audit of the level-3, QR and triangular built-ins: 1,000,000
+    /// rounds of inputs of every kind the types allow, and none panics.
+    /// In half the rounds every length is right, and there each result
+    /// is checked for its shape and for when it may be refused.
+    #[test]
+    fn a_million_level3_qr_and_trsm_inputs_and_no_panic() {
+        let mut gen = Gen(0x9E37_79B9_7F4A_7C15);
+        let mut refused = 0u32;
+        for round in 0..1_000_000u32 {
+            let good = round % 2 == 0;
+            let (n, k) = (gen.below(5) as usize, gen.below(5) as usize);
+            let len = |gen: &mut Gen, right: usize| {
+                if good || gen.below(3) != 0 {
+                    right
+                } else {
+                    gen.below(30) as usize
+                }
+            };
+            let (nk, nn, rhs_len) = (len(&mut gen, n * k), len(&mut gen, n * n), len(&mut gen, n));
+            let size = |gen: &mut Gen, right: usize| {
+                Value::Nat(if good || gen.below(6) != 0 {
+                    right as u64
+                } else {
+                    gen.next()
+                })
+            };
+            let (n_v, k_v) = (size(&mut gen, n), size(&mut gen, k));
+            let (a, b, c) = (gen.floats32(nk), gen.floats32(nk), gen.floats32(nn));
+            let (alpha, beta) = (Value::F32(gen.float32()), Value::F32(gen.float32()));
+            let (a_v, b_v, c_v) = (vector32(&a), vector32(&b), vector32(&c));
+            let square = vector32(&gen.floats32(nn));
+            let syrk = run(
+                Prim::Syrk,
+                &[
+                    a_v.clone(),
+                    n_v.clone(),
+                    k_v.clone(),
+                    alpha.clone(),
+                    beta.clone(),
+                    c_v.clone(),
+                ],
+            );
+            let syr2k = run(
+                Prim::Syr2k,
+                &[
+                    a_v.clone(),
+                    b_v.clone(),
+                    n_v.clone(),
+                    k_v.clone(),
+                    alpha.clone(),
+                    beta.clone(),
+                    c_v.clone(),
+                ],
+            );
+            // `a` and `b` as `n` by `k` right-hand sides.
+            let trmm = run(
+                Prim::Trmm,
+                &[
+                    square.clone(),
+                    n_v.clone(),
+                    k_v.clone(),
+                    alpha.clone(),
+                    a_v.clone(),
+                ],
+            );
+            let symm = run(
+                Prim::Symm,
+                &[
+                    square.clone(),
+                    a_v.clone(),
+                    n_v.clone(),
+                    k_v.clone(),
+                    alpha,
+                    beta,
+                    b_v.clone(),
+                ],
+            );
+            let (side, ones) = (pick(gen.below(2) as u32), gen.below(2) == 0);
+            let trsm = run(
+                Prim::Trsm,
+                &[
+                    square.clone(),
+                    n_v.clone(),
+                    k_v.clone(),
+                    side,
+                    pick(u32::from(!ones)),
+                    a_v.clone(),
+                ],
+            );
+            // `a` as an `n` by `k` matrix: tall when `n >= k`.
+            let qr = [a_v.clone(), n_v.clone(), k_v.clone()];
+            let (r, q) = (run(Prim::QrR, &qr), run(Prim::QrQ, &qr));
+            let rhs = vector32(&gen.floats32(rhs_len));
+            let solved = run(Prim::QrSolve, &[a_v, n_v, k_v, rhs]);
+            if good {
+                assert_eq!(syrk.map(|c| c.len()), Ok(n * n));
+                assert_eq!(syr2k.map(|c| c.len()), Ok(n * n));
+                assert_eq!(trmm.map(|b| b.len()), Ok(n * k));
+                assert_eq!(symm.map(|c| c.len()), Ok(n * k));
+                match trsm {
+                    Ok(x) => assert_eq!(x.len(), n * k),
+                    Err(e) => assert!(!ones && e.0 == SINGULAR, "{e:?}"),
+                }
+                if n < k {
+                    assert_eq!(r, Err((NOT_TALL, None)));
+                    assert_eq!(q, Err((NOT_TALL, None)));
+                    assert_eq!(solved, Err((NOT_TALL, None)));
+                } else {
+                    assert_eq!(r.map(|r| r.len()), Ok(k * k));
+                    assert_eq!(q.map(|q| q.len()), Ok(n * n));
+                    match solved {
+                        Ok(x) => assert_eq!(x.len(), k),
+                        Err(e) => assert_eq!(e.0, SINGULAR),
+                    }
+                }
+            } else {
+                refused += u32::from(syrk.is_err()) + u32::from(solved.is_err());
+            }
+        }
+        assert!(refused >= 100_000, "{refused}");
+    }
+
+    #[test]
+    fn the_level3_qr_and_trsm_builtins_give_what_their_contract_states() {
+        let v = |xs: &[f32]| vector32(xs);
+        let n = |n: u64| Value::Nat(n);
+        let f = Value::F32;
+        let a = v(&[1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            run(
+                Prim::Syrk,
+                &[a.clone(), n(2), n(2), f(2.0), f(3.0), v(&[1.0; 4])]
+            ),
+            Ok(vec![13.0, 25.0, 25.0, 53.0])
+        );
+        let identity = v(&[1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            run(
+                Prim::Syr2k,
+                &[
+                    a.clone(),
+                    identity,
+                    n(2),
+                    n(2),
+                    f(1.0),
+                    f(0.0),
+                    v(&[0.0; 4])
+                ]
+            ),
+            Ok(vec![2.0, 5.0, 5.0, 8.0])
+        );
+        let lower = v(&[2.0, 9.0, 3.0, 4.0]);
+        assert_eq!(
+            run(Prim::Trmm, &[lower.clone(), n(2), n(2), f(2.0), a.clone()]),
+            Ok(vec![4.0, 8.0, 30.0, 44.0])
+        );
+        assert_eq!(
+            run(
+                Prim::Symm,
+                &[
+                    v(&[1.0, 2.0, 2.0, 3.0]),
+                    v(&[1.0, 2.0]),
+                    n(2),
+                    n(1),
+                    f(2.0),
+                    f(1.0),
+                    v(&[1.0; 2])
+                ]
+            ),
+            Ok(vec![11.0, 17.0])
+        );
+        let tall = [v(&[0.0, 2.0]), n(2), n(1)];
+        assert_eq!(run(Prim::QrR, &tall), Ok(vec![-2.0]));
+        assert_eq!(run(Prim::QrQ, &tall), Ok(vec![0.0, -1.0, -1.0, 0.0]));
+        assert_eq!(
+            run(Prim::QrSolve, &[v(&[0.0, 2.0]), n(2), n(1), v(&[0.0, 6.0])]),
+            Ok(vec![3.0])
+        );
+        let (lower_side, upper_side, ones, stored) = (pick(0), pick(1), pick(0), pick(1));
+        assert_eq!(
+            run(
+                Prim::Trsm,
+                &[
+                    lower,
+                    n(2),
+                    n(2),
+                    lower_side.clone(),
+                    stored.clone(),
+                    v(&[2.0, 4.0, 15.0, 22.0])
+                ]
+            ),
+            Ok(vec![1.0, 2.0, 3.0, 4.0])
+        );
+        assert_eq!(
+            run(
+                Prim::Trsm,
+                &[
+                    v(&[2.0, 3.0, 9.0, 4.0]),
+                    n(2),
+                    n(1),
+                    upper_side,
+                    stored.clone(),
+                    v(&[8.0, 8.0])
+                ]
+            ),
+            Ok(vec![1.0, 2.0])
+        );
+        assert_eq!(
+            run(
+                Prim::Trsm,
+                &[
+                    v(&[7.0, 9.0, 3.0, 0.0]),
+                    n(2),
+                    n(1),
+                    lower_side.clone(),
+                    ones,
+                    v(&[1.0, 5.0])
+                ]
+            ),
+            Ok(vec![1.0, 2.0])
+        );
+        // The first row met with a zero on the diagonal.
+        assert_eq!(
+            run(
+                Prim::Trsm,
+                &[
+                    v(&[0.0; 4]),
+                    n(2),
+                    n(1),
+                    lower_side.clone(),
+                    stored.clone(),
+                    v(&[1.0; 2])
+                ]
+            ),
+            Err((SINGULAR, Some(0)))
+        );
+        // No rows, and more columns than could ever be counted through.
+        assert_eq!(
+            run(
+                Prim::Trsm,
+                &[v(&[]), n(0), n(u64::MAX), lower_side, stored, v(&[])]
+            ),
+            Ok(vec![])
+        );
+    }
+
+    #[test]
+    fn each_level3_qr_and_trsm_error_is_given_for_its_cause() {
+        let v = |xs: &[f32]| vector32(xs);
+        let n = |n: u64| Value::Nat(n);
+        let f = Value::F32;
+        let wrong = Err((WRONG_LENGTH, None));
+        let (four, three) = (v(&[1.0; 4]), v(&[1.0; 3]));
+        for (a, c) in [(&three, &four), (&four, &three)] {
+            assert_eq!(
+                run(
+                    Prim::Syrk,
+                    &[a.clone(), n(2), n(2), f(1.0), f(1.0), c.clone()]
+                ),
+                wrong
+            );
+            assert_eq!(
+                run(Prim::Trmm, &[a.clone(), n(2), n(2), f(1.0), c.clone()]),
+                wrong
+            );
+            assert_eq!(
+                run(
+                    Prim::Trsm,
+                    &[a.clone(), n(2), n(2), pick(0), pick(0), c.clone()]
+                ),
+                wrong
+            );
+        }
+        for (a, b, c) in [
+            (&three, &four, &four),
+            (&four, &three, &four),
+            (&four, &four, &three),
+        ] {
+            let seven = |prim| {
+                run(
+                    prim,
+                    &[a.clone(), b.clone(), n(2), n(2), f(1.0), f(1.0), c.clone()],
+                )
+            };
+            assert_eq!(seven(Prim::Syr2k), wrong);
+            assert_eq!(seven(Prim::Symm), wrong);
+        }
+        // A size whose product with the other overflows is a wrong length.
+        assert_eq!(
+            run(
+                Prim::Syrk,
+                &[v(&[]), n(1 << 40), n(1 << 40), f(1.0), f(1.0), v(&[])]
+            ),
+            wrong
+        );
+        assert_eq!(
+            run(Prim::QrR, &[four.clone(), n(1), n(4)]),
+            Err((NOT_TALL, None))
+        );
+        assert_eq!(run(Prim::QrQ, &[three.clone(), n(2), n(2)]), wrong);
+        assert_eq!(
+            run(Prim::QrSolve, &[four.clone(), n(2), n(2), three.clone()]),
+            wrong
+        );
+        assert_eq!(
+            run(
+                Prim::QrSolve,
+                &[v(&[1.0, 0.0, 0.0, 0.0]), n(2), n(2), v(&[1.0; 2])]
+            ),
+            Err((SINGULAR, Some(1)))
+        );
+        // No column: `R` is empty, and `Q` is the identity.
+        assert_eq!(run(Prim::QrR, &[v(&[]), n(2), n(0)]), Ok(vec![]));
+        assert_eq!(
+            run(Prim::QrQ, &[v(&[]), n(2), n(0)]),
+            Ok(vec![1.0, 0.0, 0.0, 1.0])
+        );
+        // A `Q` too large to reserve is a memory fault, not an abort.
+        let huge = call(Prim::QrQ, &[v(&[]), n(u64::MAX >> 1), n(0)]).unwrap();
+        assert!(matches!(huge, Err(Fault::Memory)));
+        let large = call(Prim::QrQ, &[v(&[]), n(1 << 31), n(0)]).unwrap();
+        assert!(matches!(large, Err(Fault::Memory)));
+    }
+
+    #[test]
+    fn a_level3_builtin_given_another_kind_is_an_internal_fault() {
+        let internal = |prim: Prim, args: &[Value]| {
+            matches!(call(prim, args).unwrap(), Err(Fault::Internal(_)))
+        };
+        let (v, one, f) = (vector32(&[1.0]), Value::Nat(1), Value::F32(1.0));
+        assert!(internal(
+            Prim::Syrk,
+            &[
+                v.clone(),
+                one.clone(),
+                one.clone(),
+                one.clone(),
+                f.clone(),
+                v.clone()
+            ]
+        ));
+        assert!(internal(
+            Prim::Trmm,
+            &[
+                v.clone(),
+                one.clone(),
+                one.clone(),
+                f.clone(),
+                vector(&[1.0])
+            ]
+        ));
+        assert!(internal(
+            Prim::Trsm,
+            &[v.clone(), one.clone(), one.clone(), f, pick(0), v.clone()]
+        ));
+        assert!(internal(Prim::QrR, &[v.clone(), v.clone(), one.clone()]));
+        assert!(internal(
+            Prim::QrSolve,
+            &[v.clone(), one.clone(), one.clone(), one]
+        ));
     }
 }

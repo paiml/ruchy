@@ -131,13 +131,15 @@ def two : Shape := Rect origin origin
     assert_eq!(
         c.types.keys().collect::<Vec<_>>(),
         [
+            "Diagonal",
             "Option",
             "Pair",
             "Point",
             "Result",
             "Shape",
             "SolveError",
-            "Tree"
+            "Tree",
+            "Triangle",
         ]
     );
     // Fields keep the order written and carry their declared index.

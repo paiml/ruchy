@@ -31,6 +31,14 @@ pub(crate) enum Prim {
     LuL,
     LuU,
     LuP,
+    Syrk,
+    Syr2k,
+    Trmm,
+    Symm,
+    QrR,
+    QrQ,
+    QrSolve,
+    Trsm,
 }
 
 impl Prim {
@@ -51,6 +59,14 @@ impl Prim {
             "lu_l" => Prim::LuL,
             "lu_u" => Prim::LuU,
             "lu_p" => Prim::LuP,
+            "syrk" => Prim::Syrk,
+            "syr2k" => Prim::Syr2k,
+            "trmm" => Prim::Trmm,
+            "symm" => Prim::Symm,
+            "qr_r" => Prim::QrR,
+            "qr_q" => Prim::QrQ,
+            "qr_solve" => Prim::QrSolve,
+            "trsm" => Prim::Trsm,
             _ => return None,
         })
     }
@@ -59,7 +75,16 @@ impl Prim {
         match self {
             Prim::Sum | Prim::Zeros | Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => 1,
             Prim::Map | Prim::Cholesky | Prim::CholeskyF32 | Prim::LuL | Prim::LuU | Prim::LuP => 2,
-            Prim::Fold | Prim::CholeskySolve | Prim::CholeskySolveF32 | Prim::LuSolve => 3,
+            Prim::Fold
+            | Prim::CholeskySolve
+            | Prim::CholeskySolveF32
+            | Prim::LuSolve
+            | Prim::QrR
+            | Prim::QrQ => 3,
+            Prim::QrSolve => 4,
+            Prim::Trmm => 5,
+            Prim::Syrk | Prim::Trsm => 6,
+            Prim::Syr2k | Prim::Symm => 7,
         }
     }
 }

@@ -9,15 +9,6 @@ tensor::tensor::Tensor::new
 tensor::tensor::Tensor::reshape
 rand::philox::Philox4x32::generate_at
 rand::threefry::Threefry4x64::generate_at
-solve::blas3::syrk
-solve::blas3::syr2k
-solve::blas3::trmm
-solve::blas3::symm
-solve::qr::qr_factorize
-solve::qr::QrFactorization::extract_r
-solve::qr::QrFactorization::extract_q
-solve::qr::QrFactorization::solve
-solve::trsm::trsm
 sparse::csr::CsrMatrix::new
 sparse::csr::CsrMatrix::identity
 sparse::csr::CsrMatrix::to_dense
