@@ -599,6 +599,8 @@ impl Vm<'_> {
                 }
                 total
             }
+            Prim::Cholesky => crate::aprender::cholesky(&args[0], &args[1])?,
+            Prim::CholeskySolve => crate::aprender::cholesky_solve(&args[0], &args[1], &args[2])?,
             Prim::Map => {
                 let (xs, f) = (args.pop(), args.pop());
                 return self.map(f.unwrap_or(UNSET), xs.unwrap_or(UNSET), Vec::new());

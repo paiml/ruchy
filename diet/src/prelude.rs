@@ -18,7 +18,85 @@ use std::collections::{BTreeMap, HashMap};
 
 /// Declared before the program's own types.
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
-                                type Result a e := | Ok a | Err e\n";
+                                type Result a e := | Ok a | Err e\n\
+                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength\n";
+
+/// What is recorded for a built-in that calls aprender.
+pub struct Entry {
+    pub name: &'static str,
+    /// The aprender functions it calls, as `prelude/surface.txt` names them.
+    pub covers: &'static [&'static str],
+    /// The pv contract of those functions, a path in the aprender repo.
+    pub contract: &'static str,
+    pub audit: Audit,
+    /// How far a result may be from that of another back end:
+    /// `|a - b| <= atol + rtol * max(|a|, |b|)`. Both 0.0: the same bits.
+    pub atol: f64,
+    pub rtol: f64,
+    /// A program that calls it once, and what the program gives.
+    pub call: (&'static str, &'static str),
+    /// A program that breaks what it requires, and what that gives.
+    pub breaks: (&'static str, &'static str),
+}
+
+/// Who checked that a built-in cannot panic, and how.
+pub struct Audit {
+    /// The aprender commit that was audited.
+    pub commit: &'static str,
+    pub method: &'static str,
+    pub reviewer: &'static str,
+    /// The git authors of the aprender functions and of the code here
+    /// that calls them. The reviewer is none of them.
+    pub authors: &'static [&'static str],
+}
+
+/// The aprender commit the prelude is built on and audited at.
+pub const APRENDER_COMMIT: &str = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0";
+
+const CHOLESKY_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (tests/prelude.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The built-ins that call aprender.
+pub const APRENDER: &[Entry] = &[
+    Entry {
+        name: "cholesky",
+        covers: &["solve::cholesky_f64::cholesky_f64"],
+        contract: "contracts/simular/f64-dense-solve-v1.yaml",
+        audit: CHOLESKY_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SolveError := cholesky [4.0, 2.0, 2.0, 5.0] 2",
+            "Ok [2.0, 0.0, 1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SolveError := cholesky [1.0, 2.0, 2.0, 1.0] 2",
+            "Err (NotPositiveDefinite 1)",
+        ),
+    },
+    Entry {
+        name: "cholesky_solve",
+        covers: &["solve::cholesky_f64::CholeskyF64::solve"],
+        contract: "contracts/simular/f64-dense-solve-v1.yaml",
+        audit: CHOLESKY_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f64 ?) SolveError := \
+             cholesky_solve [2.0, 0.0, 1.0, 2.0] 2 [8.0, 12.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f64 ?) SolveError := \
+             cholesky_solve [2.0, 0.0, 1.0, 2.0] 2 [8.0]",
+            "Err WrongLength",
+        ),
+    },
+];
 
 /// Each built-in function with its type, and whether it is secret-safe:
 /// whether it may be given `secret` values. A lower-case name is a type
@@ -33,6 +111,16 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("fold", "(b -> a -> b) -> b -> Vec a ? -> b", true),
     ("zeros", "Nat -> Vec f64 ?", false),
     ("int_to_f64", "Int -> f64", false),
+    (
+        "cholesky",
+        "Vec f64 ? -> Nat -> Result (Vec f64 ?) SolveError",
+        false,
+    ),
+    (
+        "cholesky_solve",
+        "Vec f64 ? -> Nat -> Vec f64 ? -> Result (Vec f64 ?) SolveError",
+        false,
+    ),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -80,7 +168,11 @@ mod tests {
     use super::*;
 
     fn arity() -> BTreeMap<String, usize> {
-        BTreeMap::from([("Option".to_string(), 1)])
+        BTreeMap::from([
+            ("Option".to_string(), 1),
+            ("Result".to_string(), 2),
+            ("SolveError".to_string(), 0),
+        ])
     }
 
     #[test]
@@ -134,5 +226,278 @@ mod tests {
         assert!(err("Nope a").contains("unknown type `Nope`"));
         assert!(err("a -> Nope").contains("unknown type `Nope`"));
         assert!(scheme_of("a ->", &arity()).is_err());
+    }
+
+    const SURFACE: &str = include_str!("../prelude/surface.txt");
+    const EXCLUDED: &str = include_str!("../prelude/excluded.txt");
+    const PENDING: &str = include_str!("../prelude/pending.txt");
+
+    /// The lines of a list file that are not comments.
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines().filter(|l| !l.starts_with('#')).collect()
+    }
+
+    /// What is wrong with the lists: a public function of aprender that
+    /// is not in exactly one of them, or an entry that names no function.
+    fn problems(
+        surface: &[&str],
+        covered: &[&str],
+        excluded: &[&str],
+        pending: &[&str],
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        let paths: Vec<&str> = excluded
+            .iter()
+            .map(|l| l.split(" | ").next().unwrap_or(l))
+            .collect();
+        for line in excluded {
+            if line
+                .split(" | ")
+                .nth(1)
+                .is_none_or(|why| why.trim().is_empty())
+            {
+                out.push(format!("excluded without a reason: {line}"));
+            }
+        }
+        let shut = |f: &str| {
+            paths.iter().any(|p| match p.strip_suffix('*') {
+                Some(start) => f.starts_with(start),
+                None => *p == f,
+            })
+        };
+        for f in surface {
+            let places = [covered.contains(f), shut(f), pending.contains(f)];
+            match places.iter().filter(|p| **p).count() {
+                1 => {}
+                0 => out.push(format!("in no list: {f}")),
+                _ => out.push(format!("in more than one list: {f}")),
+            }
+        }
+        for name in covered.iter().chain(pending) {
+            if !surface.contains(name) {
+                out.push(format!("names no function of aprender: {name}"));
+            }
+        }
+        for p in &paths {
+            let start = p.strip_suffix('*').unwrap_or(p);
+            let exact = start.len() == p.len();
+            if !surface
+                .iter()
+                .any(|f| if exact { f == p } else { f.starts_with(start) })
+            {
+                out.push(format!("names no function of aprender: {p}"));
+            }
+        }
+        out
+    }
+
+    fn covered() -> Vec<&'static str> {
+        APRENDER
+            .iter()
+            .flat_map(|e| e.covers.iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn every_public_function_of_aprender_is_in_exactly_one_list() {
+        let found = problems(
+            &lines(SURFACE),
+            &covered(),
+            &lines(EXCLUDED),
+            &lines(PENDING),
+        );
+        assert!(found.is_empty(), "{found:#?}");
+    }
+
+    #[test]
+    fn a_broken_list_is_reported() {
+        let surface = ["a::f", "a::g", "b::T::h"];
+        let ok = problems(
+            &surface,
+            &["a::f"],
+            &["b::T::* | .is_none_or(|why| why.trim().is_empty())"],
+            &["a::g"],
+        );
+        assert!(ok.is_empty(), "{ok:?}");
+        let found = |c: &[&str], x: &[&str], p: &[&str]| problems(&surface, c, x, p).join("\n");
+        assert!(found(
+            &["a::f"],
+            &["b::T::* | .is_none_or(|why| why.trim().is_empty())"],
+            &[]
+        )
+        .contains("in no list: a::g"));
+        assert!(found(
+            &["a::f", "a::g"],
+            &["b::* | .is_none_or(|why| why.trim().is_empty())"],
+            &["a::g"]
+        )
+        .contains("in more than one list: a::g"));
+        assert!(found(&["a::f"], &["b::T::h"], &["a::g"])
+            .contains("excluded without a reason: b::T::h"));
+        assert!(found(&["a::f"], &["b::T::h | "], &["a::g"]).contains("excluded without a reason"));
+        assert!(found(
+            &["a::f", "a::z"],
+            &["b::T::* | .is_none_or(|why| why.trim().is_empty())"],
+            &["a::g"]
+        )
+        .contains("names no function of aprender: a::z"));
+        assert!(found(
+            &["a::f"],
+            &[
+                "b::T::* | .is_none_or(|why| why.trim().is_empty())",
+                "c::* | why"
+            ],
+            &["a::g"]
+        )
+        .contains("names no function of aprender: c::*"));
+        assert!(found(
+            &["a::f"],
+            &[
+                "b::T::* | .is_none_or(|why| why.trim().is_empty())",
+                "a::q | why"
+            ],
+            &["a::g"]
+        )
+        .contains("names no function of aprender: a::q"));
+    }
+
+    /// The release check of R2. It fails until the prelude holds every
+    /// function that is not excluded; run it with `--ignored`.
+    #[test]
+    #[ignore = "release check: fails while prelude/pending.txt has entries"]
+    fn no_function_of_aprender_is_pending() {
+        assert_eq!(lines(PENDING), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_lists_and_the_build_name_one_aprender_commit() {
+        assert_eq!(
+            SURFACE.lines().next(),
+            Some(format!("# aprender {APRENDER_COMMIT}").as_str())
+        );
+        let manifest = include_str!("../Cargo.toml");
+        let revs: Vec<&str> = manifest.split("rev = \"").skip(1).collect();
+        assert!(!revs.is_empty());
+        for rev in revs {
+            assert_eq!(rev.split('"').next(), Some(APRENDER_COMMIT));
+        }
+    }
+
+    /// What is wrong with the record of an entry.
+    fn record_problems(e: &Entry) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if !PRIMS.iter().any(|(name, ..)| *name == e.name) {
+            out.push("it is not a built-in");
+        }
+        if e.covers.is_empty() {
+            out.push("it covers no function of aprender");
+        }
+        if !e.contract.starts_with("contracts/") || !e.contract.ends_with(".yaml") {
+            out.push("it has no pv contract");
+        }
+        if e.audit.commit != APRENDER_COMMIT {
+            out.push("it was audited at another commit");
+        }
+        if e.audit.method.is_empty() || e.audit.reviewer.is_empty() || e.audit.authors.is_empty() {
+            out.push("its audit record is not complete");
+        }
+        let reviewer = e.audit.reviewer.to_lowercase();
+        if e.audit.authors.iter().any(|a| {
+            let a = a.to_lowercase();
+            a.contains(&reviewer) || reviewer.contains(&a)
+        }) {
+            out.push("its reviewer is one of its authors");
+        }
+        if !(0.0..=1e-12).contains(&e.atol) || !(0.0..=1e-9).contains(&e.rtol) {
+            out.push("its tolerance is outside the limits");
+        }
+        out
+    }
+
+    #[test]
+    fn every_aprender_builtin_has_a_full_record() {
+        for e in APRENDER {
+            assert_eq!(record_problems(e), Vec::<&str>::new(), "{}", e.name);
+        }
+        // Every built-in with an aprender type in its name list is recorded.
+        for prim in ["cholesky", "cholesky_solve"] {
+            assert!(APRENDER.iter().any(|e| e.name == prim));
+        }
+    }
+
+    #[test]
+    fn a_broken_record_is_reported() {
+        let good = || Entry {
+            name: "cholesky",
+            covers: &["solve::cholesky_f64::cholesky_f64"],
+            contract: "contracts/x.yaml",
+            audit: Audit {
+                commit: APRENDER_COMMIT,
+                method: "review",
+                reviewer: "someone else",
+                authors: &["An Author"],
+            },
+            atol: 0.0,
+            rtol: 0.0,
+            call: ("", ""),
+            breaks: ("", ""),
+        };
+        assert!(record_problems(&good()).is_empty());
+        let with = |change: fn(&mut Entry)| {
+            let mut e = good();
+            change(&mut e);
+            record_problems(&e)
+        };
+        assert_eq!(with(|e| e.name = "nope"), ["it is not a built-in"]);
+        assert_eq!(
+            with(|e| e.covers = &[]),
+            ["it covers no function of aprender"]
+        );
+        assert_eq!(with(|e| e.contract = ""), ["it has no pv contract"]);
+        assert_eq!(
+            with(|e| e.audit.commit = "abc"),
+            ["it was audited at another commit"]
+        );
+        assert_eq!(
+            with(|e| e.audit.method = ""),
+            ["its audit record is not complete"]
+        );
+        assert_eq!(
+            with(|e| e.audit.reviewer = "an author"),
+            ["its reviewer is one of its authors"]
+        );
+        assert_eq!(
+            with(|e| e.rtol = 1e-8),
+            ["its tolerance is outside the limits"]
+        );
+        assert_eq!(
+            with(|e| e.atol = f64::NAN),
+            ["its tolerance is outside the limits"]
+        );
+    }
+
+    fn run(src: &str) -> String {
+        let prog =
+            crate::parse::parse(&format!("{src}\n")).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let checked = crate::check::check(&prog).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        match crate::vm::run(&crate::lower::lower(&checked)) {
+            Ok(text) => text,
+            Err(fault) => format!("fault: {fault}"),
+        }
+    }
+
+    #[test]
+    fn every_aprender_builtin_runs_with_no_import() {
+        for e in APRENDER {
+            assert_eq!(run(e.call.0), e.call.1, "{}", e.name);
+        }
+    }
+
+    #[test]
+    fn every_aprender_builtin_reports_an_input_that_breaks_what_it_requires() {
+        for e in APRENDER {
+            assert_eq!(run(e.breaks.0), e.breaks.1, "{}", e.name);
+            assert_ne!(e.breaks.0, e.call.0, "{}", e.name);
+        }
     }
 }
