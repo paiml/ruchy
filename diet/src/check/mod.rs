@@ -3,9 +3,10 @@
 //! Top-level functions state their types; the types of locals and of
 //! `fun` parameters are inferred. Checked so far: names, types, sizes,
 //! arity, mutability and `secret`. Nothing in this crate takes a value
-//! out of `secret` yet. Not checked yet: that a `match` covers
-//! every case, effects, and termination of `total` functions.
+//! out of `secret` yet. Not checked yet: effects, and termination of
+//! `total` functions.
 
+mod cover;
 mod expr;
 mod finish;
 mod pat;

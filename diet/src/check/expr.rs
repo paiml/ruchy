@@ -452,6 +452,10 @@ impl<'a> Fx<'a> {
         Ok((TKind::Tuple(out), Ty::Tuple(tys)))
     }
 
+    /// Without an expected type the first item gives the type of the
+    /// elements, and each later item is checked against it. So a secret
+    /// item after a public first one is refused: put it first, or state
+    /// the type.
     fn list(&mut self, items: &[Expr], want: Option<&Ty>) -> R<K> {
         let elem = match want.map(|w| self.st.shallow(w)) {
             Some(Ty::Vec(elem, _)) => *elem,

@@ -196,10 +196,12 @@ impl Fx<'_> {
             TKind::Un(UnOp::Neg, inner) if inner.kind == TKind::Int(1 << 63) => {
                 return self.fin_ty(&mut inner.ty, pos);
             }
-            TKind::Match(_, arms) => {
-                for arm in arms {
+            TKind::Match(scrutinee, arms) => {
+                for arm in arms.iter_mut() {
                     self.fin_pat(&mut arm.pat, arm.body.pos)?;
                 }
+                let matched = self.st.zonk(&scrutinee.ty, false);
+                super::cover::check(self.env, &matched, arms, pos)?;
             }
             TKind::Fun(params, _) => {
                 for (_, ty) in params {
