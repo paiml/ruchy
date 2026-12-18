@@ -6,13 +6,13 @@ We do not defend against a hostile program, a hostile dependency or an attacker 
 
 ## What is claimed
 
-The interpreter is the specification. Every other way of running a program is held to one claim: it prints what the interpreter prints, and it ends with the same status and the same fault.
+The interpreter is the specification. Every other way of running a program is held to one claim: it prints what the interpreter prints, and it ends with the same status and the same fault. Where that is known not to be met yet, it is listed under Known holes.
 
 For a program that passes `ruchy check`, and with the trusted parts below correct:
 
-- **The interpreter is built not to panic.** Integer overflow, a zero divisor, an index outside its vector, a contract that does not hold and calls nested too deep each end the run with a named fault and status 3.
+- **The interpreter is built not to panic**, as long as the contracts of the prelude keep the aprender crates away from their own known defects. Integer overflow, a zero divisor, an index outside its vector, a contract that does not hold and calls nested too deep each end the run with a named fault and status 3.
 - **The JIT** (x86-64 Linux) gives what the interpreter gives.
-- **`ruchy wasm`** writes a module that runs the program on the interpreter, built for WASM, so it prints what `ruchy run` prints.
+- **`ruchy wasm`** writes a module that runs the program on the interpreter, built for WASM. It prints what `ruchy run` prints, or it traps when the host gives it too little stack; it does not print a wrong answer.
 - **`ruchy transpile`** writes Rust with no `unsafe` that makes the checks the interpreter makes, except for the two limits under Known holes.
 - **`ruchy prove`** lists each obligation of the program, says whether it is proven or checked at run time, and names what the verdict takes as given.
 
@@ -32,6 +32,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **The rules for `total`** in `src/total.rs`. They are tested and not proven.
 - **The contracts of the built-ins.** A built-in is taken to do what its contract says. `ruchy prove` names each one a program uses.
 - **The aprender crates** the prelude calls, and their own `unsafe`.
+- **The JIT's machine-code templates**, with their guards and their exits to the interpreter. They are written by hand and tested against the interpreter; no person has reviewed them.
 - **The JIT's `unsafe`**, in `src/jit/exe.rs`: mapping memory, copying machine code into it and calling it. The rest of the crate denies `unsafe`, apart from one exported static in `src/main.rs` that holds the program in a WASM module.
 - **The tools**: `rustc`, `cargo`, the system linker, the operating system, and the WASM runtime the module is run in.
 
@@ -39,19 +40,19 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 
 - **Emitted Rust, register limit.** The interpreter stops a program whose calls in progress hold more than its limit of registers. Emitted Rust does not, and runs on.
 - **Emitted Rust, stack.** The depth of calls is counted on a thread with a stack of one GiB. A function with very many registers can use that up first, and the system then stops the program without the fault text.
-- **WASM, host stack.** The module runs the interpreter, whose passes over the program are recursive. A deeply nested program can use up the host's stack.
+- **WASM, host stack.** The module runs the interpreter, whose passes over the program are recursive. A deeply nested program can use up the host's stack, and the module then traps: no fault text, and not status 3.
 - **JIT coverage.** Only instructions on numbers and `Bool`s and the jumps are machine code. Calls, vectors and contracts are handed back to the interpreter, so such programs gain little speed.
-- **Known defects in aprender**, such as primitives that panic on some shapes. The prelude's contracts must keep programs away from them, and each prelude entry carries a program that breaks its precondition and is refused. The defects are not yet filed upstream.
+- **Known defects in aprender**, such as primitives that panic on some shapes. The prelude's contracts must keep programs away from them, and each prelude entry carries a program that breaks its precondition, which a test runs to see it stopped by the compiler or by the run-time check. The defects are not yet filed upstream.
 - **Hand-made IR.** The interpreter runs some modules with a wrongly typed register that the Rust back end refuses. Only IR from the front end is covered by the claims.
 
 ## How it has been tested
 
-Counts are of the tests in this folder at the commit that last changed this page.
+Where a count is given, it is of the tests in this folder at the commit that last changed this page. Parts without a count have none recorded yet.
 
 - **Interpreter and JIT.** Each program of `tests/run.rs` runs on both, and the test fails unless they agree.
 - **Number edges.** Every arithmetic operation and comparison on the values at the edges of `Int`, `Nat`, `f64` and `f32`: 2,222 pairs, 83 of them faults, on the interpreter, the JIT and emitted Rust.
 - **Emitted Rust.** Each program of the `gives` and `faults` tests is built with `rustc`, as edition 2015 or 2021 in turn, and compared on output, error text and status. A program the emitter refuses, or that ends in the interpreter with the register limit or an internal fault, is not compared.
-- **WASM.** Tested on x86-64 with one pinned runtime.
-- **Not done yet.** No fuzzing of the front end. No independent second implementation of the front end. No test with false contracts that a prover must refuse, since nothing but `total` is proven. No review by a person of the JIT's machine-code templates.
+- **WASM.** `tests/wasm.rs` runs modules on x86-64 with one pinned runtime. Those tests need the runtime on the machine and are ignored unless asked for, so an ordinary `cargo test` does not run them.
+- **Not done yet.** No fuzzing of the front end. No independent second implementation of the front end. No test gives a prover a false contract to refuse, since nothing but `total` is proven; the prelude tests above are of run-time checks. The programs left out of the Rust comparison are not counted. No review by a person of the JIT's machine-code templates.
 
 Each new kind of test so far has found a defect, so more are to be expected.
