@@ -1,0 +1,8 @@
+# The one outside WebAssembly runtime the tests use. It is not in the
+# build. Each line after the version: target, sha256 of the release
+# archive, name of the archive at
+# https://github.com/bytecodealliance/wasmtime/releases/download/v51.0.2/
+name wasmtime
+version 51.0.2
+x86_64-linux e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe wasmtime-v51.0.2-x86_64-linux.tar.xz
+aarch64-linux fdf4d72d805860fe370c1f97d4ff92558525f817a58d0f0020add8479bc6f875 wasmtime-v51.0.2-aarch64-linux.tar.xz

@@ -30,6 +30,7 @@ pub mod types;
 mod value;
 pub mod verify;
 pub mod vm;
+pub mod wasm;
 
 use lex::Pos;
 

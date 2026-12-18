@@ -1,5 +1,5 @@
-//! The command line: `ruchy run`, `ruchy check`, `ruchy ir` and
-//! `ruchy prove`.
+//! The command line: `ruchy run`, `ruchy check`, `ruchy ir`,
+//! `ruchy prove` and `ruchy wasm`.
 //!
 //! `run` takes the arguments and the two streams, so a test drives it
 //! exactly as the binary does.
@@ -32,6 +32,10 @@ usage: ruchy <command> [--strict] <file>
   ir <file>      print the typed IR of the program
   prove <file>   print each obligation of the program, and whether it
                  is proven or checked at run time
+  wasm <file>    write beside the file a WebAssembly module (WASI
+                 preview 1) that runs the program as `run` does; only
+                 for a program whose `main` is `pure`. The variable
+                 RUCHY_WASM_RUNTIME names the runtime that is packed
 
   --strict       with `prove`, reject a program with an obligation that
                  is not proven; with the other commands, reject one
@@ -89,20 +93,24 @@ fn usage(problem: &str) -> Outcome {
 }
 
 fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
-    if !["run", "check", "ir", "prove"].contains(&command) {
+    if !["run", "check", "ir", "prove", "wasm"].contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
+    let src = match std::fs::read_to_string(file) {
+        Ok(src) => src,
+        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    };
     // `prove` reports every obligation not proven, so the first is not
     // an error before the report.
-    let (module, notes, fell) = match compile(file, strict && command != "prove") {
+    let (module, notes, fell) = match compile(&src, file, strict && command != "prove") {
         Ok(compiled) => compiled,
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
     match command {
-        "run" => match vm::run_to(&module, out) {
-            Ok(value) => (Ok(format!("{value}\n")), OK),
-            Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
-            Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
+        "run" => ran(file, &module, out),
+        "wasm" => match pack(file, &src, &module) {
+            Ok(written) => (Ok(format!("{written}\n")), OK),
+            Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
@@ -116,14 +124,81 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
     }
 }
 
-/// The module of the program in `file`, a line for each `total`
-/// function not proven to end, and the names of those functions; or
-/// what is wrong, to follow the file's
-/// name and a colon. Under `strict` the first unproven function is what
-/// is wrong.
-fn compile(file: &str, strict: bool) -> Result<(Module, String, Vec<String>), String> {
-    let src = std::fs::read_to_string(file).map_err(|e| format!(" {e}"))?;
-    let program = parse(&src).map_err(|e| e.to_string())?;
+/// Runs `main` of the module and gives what `run` prints after it.
+fn ran(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome {
+    match vm::run_to(module, out) {
+        Ok(value) => (Ok(format!("{value}\n")), OK),
+        Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
+        Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
+    }
+}
+
+/// `ruchy run` on a program held as text, as a runtime built for
+/// WebAssembly runs the program packed into it. The program is named
+/// `program` in what is reported.
+pub fn run_packed(src: &str, out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
+    let (text, status) = match compile(src, PACKED, false) {
+        Ok((module, _, _)) => ran(PACKED, &module, out),
+        Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
+    };
+    let _ = match text {
+        Ok(text) => out.write_all(text.as_bytes()),
+        Err(text) => err.write_all(text.as_bytes()),
+    };
+    status
+}
+
+const PACKED: &str = "program";
+
+/// The variable that names the file of the runtime built for
+/// WebAssembly.
+pub const RUNTIME: &str = "RUCHY_WASM_RUNTIME";
+
+/// Writes the WebAssembly module of the program beside `file`, with
+/// `wasm` for its extension, and gives the name written; or why not.
+fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
+    let Some(main) = module.fns.iter().find(|f| f.name == "main") else {
+        return Err("the program has no `main`".to_string());
+    };
+    if !main.params.is_empty() {
+        return Err("`main` takes parameters".to_string());
+    }
+    if !main.effects.is_pure() {
+        return Err(format!("{} `{}`", crate::wasm::REFUSED, main.effects));
+    }
+    let to = std::path::Path::new(file).with_extension("wasm");
+    let name = to.to_string_lossy().into_owned();
+    if to == std::path::Path::new(file) {
+        return Err("the module would be written over the program".to_string());
+    }
+    let runtime =
+        std::env::var_os(RUNTIME).ok_or(format!("{RUNTIME} does not name the runtime to pack"))?;
+    // Two names of one file are the same once each is made whole.
+    let whole = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    if whole(&to).is_some_and(|t| Some(t) == whole(std::path::Path::new(&runtime))) {
+        return Err("the module would be written over the runtime".to_string());
+    }
+    let runtime = std::fs::read(&runtime)
+        .map_err(|e| format!("the runtime {}: {e}", runtime.to_string_lossy()))?;
+    let made = crate::wasm::emit(&runtime, src)?;
+    // Written under another name and then renamed: a module of that
+    // name from before, or a link of that name to another file, is
+    // replaced and never written through.
+    let part = to.with_extension(format!("wasm.{}.part", std::process::id()));
+    let written = std::fs::write(&part, made).and_then(|()| std::fs::rename(&part, &to));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{name}: {e}"));
+    }
+    Ok(name)
+}
+
+/// The module of the program `src`, a line for each `total` function
+/// not proven to end, and the names of those functions; or what is
+/// wrong, to follow the name `file` and a colon. Under `strict` the
+/// first unproven function is what is wrong.
+fn compile(src: &str, file: &str, strict: bool) -> Result<(Module, String, Vec<String>), String> {
+    let program = parse(src).map_err(|e| e.to_string())?;
     let checked = check(&program).map_err(|e| e.to_string())?;
     if let (true, Some(first)) = (strict, checked.fallbacks.first()) {
         return Err(format!(
