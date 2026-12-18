@@ -201,7 +201,8 @@ fn a_match_inside_a_match_is_checked_too() {
 
 #[test]
 fn many_columns_do_not_take_long() {
-    // Sixteen Bool columns with one arm per column and a catch-all.
+    // Sixteen Bool columns with one arm per column: first without a
+    // catch-all arm, then with one.
     let n = 16;
     let ty = vec!["Bool"; n].join(", ");
     let mut arms = String::new();
