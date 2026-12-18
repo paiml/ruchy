@@ -97,17 +97,26 @@ mod tests {
         assert_eq!(map.size_params, ["n"]);
     }
 
+    /// Whether the mark of a built-in is right for its type.
+    fn mark_ok(text: &str, secret_safe: bool) -> bool {
+        let s = scheme_of(text, &arity()).unwrap();
+        let open = !s.ty_params.is_empty() || s.params.iter().any(|t| t.has_secret());
+        secret_safe || !open
+    }
+
     #[test]
     fn only_a_secret_safe_builtin_can_be_given_a_secret() {
-        let all = prims(&arity()).unwrap();
-        for (name, _, secret_safe) in PRIMS {
-            let s = &all[*name];
-            let open = !s.ty_params.is_empty() || s.params.iter().any(|t| t.has_secret());
-            assert!(*secret_safe || !open, "{name} is not marked secret-safe");
+        for (name, text, secret_safe) in PRIMS {
+            assert!(
+                mark_ok(text, *secret_safe),
+                "{name} is not marked secret-safe"
+            );
         }
-        // The check above can fail: `map` without its mark would.
-        let map = &all["map"];
-        assert!(!map.ty_params.is_empty());
+        // Planted: an entry that could take a secret without the mark.
+        assert!(!mark_ok("(a -> b) -> Vec a n -> Vec b n", false));
+        assert!(!mark_ok("secret Int -> Int", false));
+        assert!(mark_ok("secret Int -> Int", true));
+        assert!(mark_ok("Int -> f64", false));
     }
 
     #[test]

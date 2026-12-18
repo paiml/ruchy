@@ -79,6 +79,10 @@ impl<'a> Fx<'a> {
             return self.size_value(name, pos);
         };
         let (params, ret) = self.st.instantiate(scheme);
+        if matches!(kind, TKind::Prim(_)) {
+            let used = (name.to_string(), params.clone(), ret.clone(), pos);
+            self.prim_uses.push(used);
+        }
         let ty = if params.is_empty() {
             ret
         } else {

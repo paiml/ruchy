@@ -110,8 +110,28 @@ impl Fx<'_> {
                 return Err(Error::at(pos, format!("{what} cannot be used with {ty}")));
             }
         }
+        for (name, params, ret, pos) in std::mem::take(&mut self.prim_uses) {
+            self.prim_use(&name, &params, &ret, pos)?;
+        }
         for e in exprs {
             self.fin_expr(e)?;
+        }
+        Ok(())
+    }
+
+    /// A built-in that is given a secret gives a secret back. Its type
+    /// lets it take one only if it is marked secret-safe.
+    fn prim_use(&self, name: &str, params: &[Ty], ret: &Ty, pos: Pos) -> R<()> {
+        let holds = |t: &Ty| {
+            let t = self.st.zonk(t, false);
+            self.env.holds_secret(&t, &mut Vec::new())
+        };
+        if params.iter().any(holds) && !holds(ret) {
+            let ret = self.st.zonk(ret, false);
+            return Err(Error::at(
+                pos,
+                format!("`{name}` is given a secret here, so its result must be secret, and it is {ret}"),
+            ));
         }
         Ok(())
     }

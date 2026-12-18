@@ -159,7 +159,7 @@ impl Env {
     /// Whether a value of the type can hold a `secret`, in the type as
     /// written or through the fields of a declared type. `seen` holds the
     /// declared types already entered.
-    fn holds_secret(&self, ty: &Ty, seen: &mut Vec<String>) -> bool {
+    pub(crate) fn holds_secret(&self, ty: &Ty, seen: &mut Vec<String>) -> bool {
         if ty.has_secret() {
             return true;
         }
@@ -398,6 +398,9 @@ pub(crate) struct Fx<'a> {
     pub contract: bool,
     /// What operand types must satisfy, checked once all types are known.
     pub needs: Vec<(Need, Ty, Pos, String)>,
+    /// Each use of a built-in: its name, and the parameter and result
+    /// types it has at that use.
+    pub prim_uses: Vec<(String, Vec<Ty>, Ty, Pos)>,
 }
 
 impl Fx<'_> {
@@ -474,7 +477,14 @@ fn check_fn(env: &Env, f: &FnDecl) -> R<TFn> {
         lambda_depth: 0,
         contract: false,
         needs: Vec::new(),
+        prim_uses: Vec::new(),
     };
+    if !f.ensures.is_empty() && f.params.iter().any(|(n, _)| n == "result") {
+        return Err(Error::at(
+            f.pos,
+            "a parameter cannot be named `result` in a function with `ensures`, where `result` is the value returned",
+        ));
+    }
     let names = f.params.iter().map(|(n, _)| n.clone());
     let params: Vec<(String, Ty)> = names.zip(scheme.params.iter().cloned()).collect();
     for (name, ty) in &params {

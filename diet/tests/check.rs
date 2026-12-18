@@ -291,6 +291,8 @@ def flip (b : secret Bool) : secret Bool := !b
 def minus (k : secret Int) : secret Int := -k
 def pair (k : secret Int) : (secret Int, Int) := (1, 2)
 def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
+def twice (k : Vec (secret Int) 3) : Vec (secret Int) 3 := map (fun x => x + x) k
+def add_all (k : Vec (secret Int) 3) (z : secret Int) : secret Int := fold (fun acc x => acc + x) z k
 type L := | Nil | Cons Int L
 type W := {inner : Option L, fs : Vec (Int -> Int) 1}
 tool def public (w : W) (l : L) : (L, W) := (l, w)
@@ -339,6 +341,19 @@ tool def public (w : W) (l : L) : (L, W) := (l, w)
         (
             "tool def f (k : Int) : Vec (secret Int) 1 := [k]\n",
             "a tool cannot take or return a `secret` value",
+        ),
+        // A built-in that is given a secret gives a secret back.
+        (
+            "def f (k : Vec (secret Int) 3) : Vec Int 3 := map (fun x => 0) k\n",
+            "`map` is given a secret here, so its result must be secret, and it is Vec Int 3",
+        ),
+        (
+            "def f (k : Vec (secret Int) 3) : Int :=\n  let m := map\n  let v : Vec Int 3 := m (fun x => 0) k\n  1\n",
+            "`map` is given a secret here, so its result must be secret",
+        ),
+        (
+            "type Pt := {k : secret Int}\ndef f (ps : Vec Pt 3) : Int := fold (fun acc p => acc + 1) 0 ps\n",
+            "`fold` is given a secret here, so its result must be secret, and it is Int",
         ),
         // A secret inside a declared type, at any depth.
         (
@@ -449,6 +464,10 @@ def safe_div (a b : Int) : Int requires b != 0 ensures result * b <= a := a / b
         (
             "def f (a : Int) : Int requires result > 0 := a\n",
             "unknown name `result`",
+        ),
+        (
+            "def f (result : Int) : Int ensures result == 0 := result\n",
+            "a parameter cannot be named `result` in a function with `ensures`",
         ),
         (
             &with_shapes("def f (a : Int) : Option Int requires (half a)? > 0 := half a\n"),
@@ -837,6 +856,20 @@ fn the_tallest_trees_the_parser_gives_are_checked() {
     ok(&deepest(|n| {
         nest("inc (", ")", n).replace("def f", "def inc (x : Int) : Int := x\ndef f")
     }));
+    // A chain whose last operand is a chain in parentheses: the inner
+    // chain hangs one level down, so the heights do not add up.
+    let links = "x + ".repeat(ruchy::parse::MAX_CHAIN as usize - 1);
+    let parens = deepest(|n| nest("(", ")", n));
+    let levels = parens.matches('(').count() - 1;
+    ok(&nest(&format!("{links}("), ")", levels));
+    // A chain whose first operand is one: the heights add up, and the
+    // parser refuses what goes past its bound.
+    let links = " + x".repeat(ruchy::parse::MAX_CHAIN as usize / 2 + 1);
+    let tall = nest("(", &format!("){links}"), 2);
+    assert!(parse(&tall)
+        .unwrap_err()
+        .msg
+        .contains("operator chains deeper"));
     // Long chains inside the deepest nesting.
     let chain = vec!["x"; ruchy::parse::MAX_CHAIN as usize / 2].join(" * ");
     let ifs = deepest(|n| nest("(if x == 0 then ", " else x)", n));
