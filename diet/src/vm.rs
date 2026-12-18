@@ -1,0 +1,598 @@
+//! The interpreter: runs the bytecode of a module.
+//!
+//! A program never panics here. What cannot be computed is a fault: the
+//! run stops and gives the fault in place of a result.
+//!
+//! - `Int` and `Nat` arithmetic faults when the result does not fit, a
+//!   division or remainder by zero faults, and so does an index outside
+//!   its vector.
+//! - `f64` arithmetic follows IEEE 754 with round to nearest even, one
+//!   operation at a time (nothing is fused). A NaN result is replaced by
+//!   the one quiet NaN with bits `0x7ff8000000000000`.
+//! - A `requires` is checked on entry and an `ensures` before the return.
+//! - A call when `MAX_CALL_DEPTH` calls are in progress faults.
+//! - A vector updated through the only reference to it is updated in
+//!   place.
+
+use crate::ast::{BinOp, UnOp};
+use crate::code::{compile, Args, Code, Ins, Prim, Program};
+use crate::ir::{Module, Reg};
+use crate::stack;
+use crate::value::{equal, show, FnVal, Items, Target, Value};
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+/// The number of calls that can be in progress at once.
+pub const MAX_CALL_DEPTH: usize = 100_000;
+
+/// Why a run stopped without a result.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fault {
+    /// An `Int` or `Nat` result does not fit its type.
+    Overflow,
+    DivideByZero,
+    Index {
+        index: i128,
+        len: usize,
+    },
+    /// `MAX_CALL_DEPTH` calls were in progress at a call.
+    Depth,
+    /// A `requires` of the named function did not hold.
+    Requires(String),
+    /// An `ensures` of the named function did not hold.
+    Ensures(String),
+    /// A vector too large to allocate was asked for.
+    Memory,
+    /// The module has no `main` to run, or it takes parameters.
+    Entry(String),
+    /// The module is not one the checker and the lowering give.
+    Internal(String),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::Overflow => write!(f, "the result of integer arithmetic does not fit"),
+            Fault::DivideByZero => write!(f, "division by zero"),
+            Fault::Index { index, len } => {
+                write!(f, "index {index} is outside a vector of length {len}")
+            }
+            Fault::Depth => write!(f, "more than {MAX_CALL_DEPTH} calls in progress"),
+            Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
+            Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
+            Fault::Memory => write!(f, "a vector is too large to allocate"),
+            Fault::Entry(msg) => write!(f, "{msg}"),
+            Fault::Internal(msg) => write!(f, "internal: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+fn bad(what: &str) -> Fault {
+    Fault::Internal(what.to_string())
+}
+
+/// Runs `main` and gives the canonical text of its value.
+pub fn run(module: &Module) -> Result<String, Fault> {
+    stack::deep(|| run_here(module))
+}
+
+fn run_here(module: &Module) -> Result<String, Fault> {
+    module.verify().map_err(Fault::Internal)?;
+    let prog = compile(module).map_err(Fault::Internal)?;
+    let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
+        return Err(Fault::Entry("the program has no `main`".to_string()));
+    };
+    let f = &module.fns[main];
+    if !f.params.is_empty() {
+        return Err(Fault::Entry("`main` takes parameters".to_string()));
+    }
+    let mut vm = Vm {
+        prog: &prog,
+        stack: Vec::new(),
+        waits: Vec::new(),
+        depth: 0,
+    };
+    let value = vm.exec(main as u32, Vec::new())?;
+    Ok(show(&value, &f.ret, &module.types))
+}
+
+/// A call in progress.
+#[derive(Clone, Copy)]
+struct Frame {
+    func: u32,
+    pc: u32,
+    /// Where its registers start on the stack.
+    base: usize,
+    /// The register of this frame that takes the result of the call it
+    /// is waiting for.
+    dst: Reg,
+}
+
+/// What a value returned by a call is given to.
+enum Wait {
+    /// A call that made a call.
+    Code(Frame),
+    /// `map`: the function, the vector, and the results so far.
+    Map(Value, Value, Vec<Value>),
+    /// `fold`: the function, the vector, and the next position.
+    Fold(Value, Value, usize),
+}
+
+/// What the interpreter does next, between instructions.
+enum Next {
+    Call(Target, Vec<Value>),
+    /// Give this value to what waits for it.
+    Value(Value),
+}
+
+/// Where `settle` leaves the run.
+enum Go {
+    Run(Frame),
+    Done(Value),
+}
+
+struct Vm<'p> {
+    prog: &'p Program,
+    /// The registers of every call in progress.
+    stack: Vec<Value>,
+    /// What waits for a call to return, innermost last.
+    waits: Vec<Wait>,
+    depth: usize,
+}
+
+/// What an unwritten register holds.
+const UNSET: Value = Value::Bool(false);
+
+fn canon(x: f64) -> f64 {
+    if x.is_nan() {
+        f64::NAN
+    } else {
+        x
+    }
+}
+
+macro_rules! whole {
+    ($op:expr, $x:expr, $y:expr, $wrap:path) => {{
+        let (x, y) = ($x, $y);
+        let result = match $op {
+            BinOp::Add => x.checked_add(y),
+            BinOp::Sub => x.checked_sub(y),
+            BinOp::Mul => x.checked_mul(y),
+            BinOp::Div | BinOp::Rem if y == 0 => return Err(Fault::DivideByZero),
+            BinOp::Div => x.checked_div(y),
+            BinOp::Rem => x.checked_rem(y),
+            _ => return Err(bad("not an arithmetic operation")),
+        };
+        result.map($wrap).ok_or(Fault::Overflow)
+    }};
+}
+
+/// Arithmetic on two numbers of one type. `Int` division rounds towards
+/// zero and the remainder has the sign of the dividend; the lowest `Int`
+/// divided by `-1`, or its remainder, faults.
+fn scalar(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => whole!(op, *x, *y, Value::Int),
+        (Value::Nat(x), Value::Nat(y)) => whole!(op, *x, *y, Value::Nat),
+        (Value::F64(x), Value::F64(y)) => {
+            let result = match op {
+                BinOp::Add => x + y,
+                BinOp::Sub => x - y,
+                BinOp::Mul => x * y,
+                BinOp::Div => x / y,
+                BinOp::Rem => x % y,
+                _ => return Err(bad("not an arithmetic operation")),
+            };
+            Ok(Value::F64(canon(result)))
+        }
+        _ => Err(bad(
+            "arithmetic on values that are not two numbers of one type",
+        )),
+    }
+}
+
+/// Arithmetic on two numbers, or element by element on two vectors of
+/// numbers of one length.
+fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
+    let (Value::Agg(x), Value::Agg(y)) = (a, b) else {
+        return scalar(op, a, b);
+    };
+    if x.0.len() != y.0.len() {
+        return Err(bad("arithmetic on vectors of two lengths"));
+    }
+    let pairs = x.0.iter().zip(&y.0);
+    let items: Result<Vec<Value>, Fault> = pairs.map(|(p, q)| scalar(op, p, q)).collect();
+    Ok(Value::agg(items?))
+}
+
+fn ordered(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
+    let order = match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
+        (Value::Nat(x), Value::Nat(y)) => Some(x.cmp(y)),
+        // `None` when either is a NaN: every comparison is then false.
+        (Value::F64(x), Value::F64(y)) => x.partial_cmp(y),
+        _ => {
+            return Err(bad(
+                "an order on values that are not two numbers of one type",
+            ))
+        }
+    };
+    Ok(match op {
+        BinOp::Lt => order == Some(Ordering::Less),
+        BinOp::Le => matches!(order, Some(Ordering::Less | Ordering::Equal)),
+        BinOp::Gt => order == Some(Ordering::Greater),
+        _ => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
+    })
+}
+
+fn bin(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
+    let same = || equal(a, b).ok_or_else(|| bad("`==` on values without it"));
+    Ok(match op {
+        BinOp::Eq => Value::Bool(same()?),
+        BinOp::Ne => Value::Bool(!same()?),
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Value::Bool(ordered(op, a, b)?),
+        BinOp::And | BinOp::Or => return Err(bad("`and` and `or` are not operations")),
+        _ => return arith(op, a, b),
+    })
+}
+
+fn negated(a: &Value) -> Result<Value, Fault> {
+    match a {
+        Value::Int(x) => x.checked_neg().map(Value::Int).ok_or(Fault::Overflow),
+        Value::F64(x) => Ok(Value::F64(canon(-x))),
+        _ => Err(bad("`-` on a value that is not an Int or an f64")),
+    }
+}
+
+fn un(op: UnOp, a: &Value) -> Result<Value, Fault> {
+    match (op, a) {
+        (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+        (UnOp::Not, _) => Err(bad("`!` on a value that is not a Bool")),
+        (UnOp::Neg, Value::Agg(items)) => {
+            let items: Result<Vec<Value>, Fault> = items.0.iter().map(negated).collect();
+            Ok(Value::agg(items?))
+        }
+        (UnOp::Neg, _) => negated(a),
+    }
+}
+
+fn items(v: &Value) -> Result<&[Value], Fault> {
+    match v {
+        Value::Agg(items) => Ok(&items.0),
+        _ => Err(bad("a value that is not a tuple, a record or a vector")),
+    }
+}
+
+/// The position an index value names in a vector of `len` elements.
+fn position(index: &Value, len: usize) -> Result<usize, Fault> {
+    let index = match index {
+        Value::Nat(n) => i128::from(*n),
+        Value::Int(n) => i128::from(*n),
+        _ => return Err(bad("an index that is not a Nat or an Int")),
+    };
+    match usize::try_from(index) {
+        Ok(at) if at < len => Ok(at),
+        _ => Err(Fault::Index { index, len }),
+    }
+}
+
+impl Vm<'_> {
+    fn reg(&self, base: usize, r: Reg) -> &Value {
+        &self.stack[base + r as usize]
+    }
+
+    fn set(&mut self, base: usize, r: Reg, v: Value) {
+        self.stack[base + r as usize] = v;
+    }
+
+    /// The values of the registers in an argument list.
+    fn values(&self, code: &Code, base: usize, args: Args) -> Vec<Value> {
+        let regs = &code.args[args.0 as usize..(args.0 + args.1) as usize];
+        regs.iter().map(|r| self.reg(base, *r).clone()).collect()
+    }
+
+    /// Starts a call: the registers of the function, with the arguments
+    /// in its parameters.
+    fn enter(&mut self, func: u32, args: Vec<Value>) -> Result<Frame, Fault> {
+        let code = &self.prog.fns[func as usize];
+        if args.len() != code.params.len() {
+            return Err(bad("a call with the wrong number of arguments"));
+        }
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(Fault::Depth);
+        }
+        self.depth += 1;
+        let base = self.stack.len();
+        self.stack.resize(base + code.nregs as usize, UNSET);
+        for (param, arg) in code.params.iter().zip(args) {
+            self.stack[base + *param as usize] = arg;
+        }
+        Ok(Frame {
+            func,
+            pc: 0,
+            base,
+            dst: 0,
+        })
+    }
+
+    /// What a function value calls, with what it captured before `args`.
+    fn callee(f: &Value, args: Vec<Value>) -> Result<(Target, Vec<Value>), Fault> {
+        let Value::Fn(f) = f else {
+            return Err(bad("a call of a value that is not a function"));
+        };
+        let mut all = f.caps.0.clone();
+        all.extend(args);
+        Ok((f.target, all))
+    }
+
+    /// Starts calls and hands values to what waits for them, until there
+    /// is bytecode to run or nothing waits. A built-in that calls a
+    /// function waits here like any caller: no call is a call of the
+    /// interpreter itself.
+    fn settle(&mut self, mut next: Next) -> Result<Go, Fault> {
+        loop {
+            next = match next {
+                Next::Call(Target::Fn(func), args) => return Ok(Go::Run(self.enter(func, args)?)),
+                Next::Call(Target::Prim(prim), args) => self.prim(prim, args)?,
+                Next::Value(value) => match self.waits.pop() {
+                    None => return Ok(Go::Done(value)),
+                    Some(Wait::Code(frame)) => {
+                        self.set(frame.base, frame.dst, value);
+                        return Ok(Go::Run(frame));
+                    }
+                    Some(Wait::Map(f, xs, mut out)) => {
+                        out.push(value);
+                        self.map(f, xs, out)?
+                    }
+                    Some(Wait::Fold(f, xs, at)) => self.fold(f, xs, at, value)?,
+                },
+            };
+        }
+    }
+
+    /// `map` with the results so far: the call for the next element, or
+    /// the vector of results.
+    fn map(&mut self, f: Value, xs: Value, out: Vec<Value>) -> Result<Next, Fault> {
+        let Some(x) = items(&xs)?.get(out.len()) else {
+            return Ok(Next::Value(Value::agg(out)));
+        };
+        let (target, args) = Self::callee(&f, vec![x.clone()])?;
+        self.waits.push(Wait::Map(f, xs, out));
+        Ok(Next::Call(target, args))
+    }
+
+    /// `fold` at position `at` with the value so far.
+    fn fold(&mut self, f: Value, xs: Value, at: usize, acc: Value) -> Result<Next, Fault> {
+        let Some(x) = items(&xs)?.get(at) else {
+            return Ok(Next::Value(acc));
+        };
+        let (target, args) = Self::callee(&f, vec![acc, x.clone()])?;
+        self.waits.push(Wait::Fold(f, xs, at + 1));
+        Ok(Next::Call(target, args))
+    }
+
+    /// Runs a call of `func` to its return.
+    fn exec(&mut self, func: u32, args: Vec<Value>) -> Result<Value, Fault> {
+        let mut cur = self.enter(func, args)?;
+        loop {
+            let code = &self.prog.fns[cur.func as usize];
+            let ins = code.ins[cur.pc as usize];
+            cur.pc += 1;
+            let base = cur.base;
+            match ins {
+                Ins::Jump(to) => cur.pc = to,
+                Ins::JumpIf(..) | Ins::ForTest(..) | Ins::ForNext(..) => {
+                    if let Some(to) = self.branch(base, ins)? {
+                        cur.pc = to;
+                    }
+                }
+                Ins::Call(dst, callee, args) => {
+                    let args = self.values(code, base, args);
+                    cur.dst = dst;
+                    self.waits.push(Wait::Code(cur));
+                    cur = self.enter(callee, args)?;
+                }
+                Ins::CallReg(dst, f, args) => {
+                    let args = self.values(code, base, args);
+                    let (target, args) = Self::callee(self.reg(base, f), args)?;
+                    cur.dst = dst;
+                    self.waits.push(Wait::Code(cur));
+                    cur = self.running(Next::Call(target, args))?;
+                }
+                Ins::Prim(dst, prim, args) => {
+                    let args = self.values(code, base, args);
+                    cur.dst = dst;
+                    self.waits.push(Wait::Code(cur));
+                    cur = self.running(Next::Call(Target::Prim(prim), args))?;
+                }
+                Ins::Check(c, ensures) => self.check(code, base, c, ensures)?,
+                Ins::Ret(r) => {
+                    let value = std::mem::replace(&mut self.stack[base + r as usize], UNSET);
+                    self.stack.truncate(base);
+                    self.depth -= 1;
+                    cur = match self.settle(Next::Value(value))? {
+                        Go::Run(frame) => frame,
+                        Go::Done(value) => return Ok(value),
+                    };
+                }
+                _ => {
+                    if !self.build(code, base, ins)? {
+                        self.access(base, ins)?;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a conditional jump goes, if it is taken.
+    fn branch(&mut self, base: usize, ins: Ins) -> Result<Option<u32>, Fault> {
+        match ins {
+            Ins::JumpIf(c, want, to) => {
+                let Value::Bool(c) = self.reg(base, c) else {
+                    return Err(bad("a condition that is not a Bool"));
+                };
+                Ok((*c == want).then_some(to))
+            }
+            Ins::ForTest(i, hi, to) => {
+                let more = ordered(BinOp::Lt, self.reg(base, i), self.reg(base, hi))?;
+                Ok((!more).then_some(to))
+            }
+            Ins::ForNext(i, to) => {
+                // The counter is below the bound, so this fits.
+                let next = match self.reg(base, i) {
+                    Value::Nat(n) => Value::Nat(n + 1),
+                    Value::Int(n) => Value::Int(n + 1),
+                    _ => return Err(bad("a counter that is not a Nat or an Int")),
+                };
+                self.set(base, i, next);
+                Ok(Some(to))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// `settle`, where a call waits: there is bytecode to run after it.
+    fn running(&mut self, next: Next) -> Result<Frame, Fault> {
+        match self.settle(next)? {
+            Go::Run(frame) => Ok(frame),
+            Go::Done(_) => Err(bad("a call that nothing waits for")),
+        }
+    }
+
+    fn check(&self, code: &Code, base: usize, c: Reg, ensures: bool) -> Result<(), Fault> {
+        match (self.reg(base, c), ensures) {
+            (Value::Bool(true), _) => Ok(()),
+            (Value::Bool(false), false) => Err(Fault::Requires(code.name.clone())),
+            (Value::Bool(false), true) => Err(Fault::Ensures(code.name.clone())),
+            _ => Err(bad("a contract that is not a Bool")),
+        }
+    }
+
+    /// The instructions that make a value from their operands. `false`
+    /// for any other instruction.
+    fn build(&mut self, code: &Code, base: usize, ins: Ins) -> Result<bool, Fault> {
+        let (dst, value) = match ins {
+            Ins::Const(d, k) => (d, code.consts[k as usize].clone()),
+            Ins::Move(d, a) => (d, self.reg(base, a).clone()),
+            Ins::Bin(d, op, a, b) => (d, bin(op, self.reg(base, a), self.reg(base, b))?),
+            Ins::Un(d, op, a) => (d, un(op, self.reg(base, a))?),
+            Ins::Closure(d, func, caps) => {
+                let caps = Items(self.values(code, base, caps));
+                let target = Target::Fn(func);
+                (d, Value::Fn(Rc::new(FnVal { target, caps })))
+            }
+            Ins::PrimRef(d, prim) => {
+                let (target, caps) = (Target::Prim(prim), Items::default());
+                (d, Value::Fn(Rc::new(FnVal { target, caps })))
+            }
+            Ins::Agg(d, parts) => (d, Value::agg(self.values(code, base, parts))),
+            Ins::Variant(d, index, fields) => {
+                let fields = Items(self.values(code, base, fields));
+                (d, Value::Variant(index, Rc::new(fields)))
+            }
+            _ => return Ok(false),
+        };
+        self.set(base, dst, value);
+        Ok(true)
+    }
+
+    /// The instructions that read or replace a part of a value.
+    fn access(&mut self, base: usize, ins: Ins) -> Result<(), Fault> {
+        let missing = || bad("a part the value does not have");
+        let (dst, value) = match ins {
+            Ins::Get(d, a, i) => {
+                let part = items(self.reg(base, a))?.get(i as usize);
+                (d, part.ok_or_else(missing)?.clone())
+            }
+            Ins::IsVariant(d, a, v) => match self.reg(base, a) {
+                Value::Variant(index, _) => (d, Value::Bool(*index == v)),
+                _ => return Err(bad("a value that is not a variant")),
+            },
+            Ins::Payload(d, a, v, i) => match self.reg(base, a) {
+                Value::Variant(index, fields) if *index == v => {
+                    (d, fields.0.get(i as usize).ok_or_else(missing)?.clone())
+                }
+                _ => return Err(bad("a value that is not the variant read")),
+            },
+            Ins::Len(d, a) => (d, Value::Nat(items(self.reg(base, a))?.len() as u64)),
+            Ins::Index(d, a, i) => {
+                let all = items(self.reg(base, a))?;
+                (d, all[position(self.reg(base, i), all.len())?].clone())
+            }
+            Ins::SetIndex(d, a, i, v) => {
+                let at = position(self.reg(base, i), items(self.reg(base, a))?.len())?;
+                (d, self.replaced(base, d, a, at, v)?)
+            }
+            Ins::SetField(d, a, i, v) => (d, self.replaced(base, d, a, i as usize, v)?),
+            _ => return Err(bad("an instruction the interpreter does not have")),
+        };
+        self.set(base, dst, value);
+        Ok(())
+    }
+
+    /// The value of register `a` with the part at `at` replaced by the
+    /// value of `v`. When the result goes back to `a` and nothing else
+    /// refers to the value, it is changed in place.
+    fn replaced(&mut self, base: usize, d: Reg, a: Reg, at: usize, v: Reg) -> Result<Value, Fault> {
+        let new = self.reg(base, v).clone();
+        let mut whole = if d == a {
+            std::mem::replace(&mut self.stack[base + a as usize], UNSET)
+        } else {
+            self.reg(base, a).clone()
+        };
+        let Value::Agg(shared) = &mut whole else {
+            return Err(bad("a value that is not a tuple, a record or a vector"));
+        };
+        let slot = Rc::make_mut(shared).0.get_mut(at);
+        *slot.ok_or_else(|| bad("a part the value does not have"))? = new;
+        Ok(whole)
+    }
+
+    /// A built-in: its value, or the first call it makes.
+    fn prim(&mut self, prim: Prim, mut args: Vec<Value>) -> Result<Next, Fault> {
+        if args.len() != prim.arity() {
+            return Err(bad("a built-in with the wrong number of arguments"));
+        }
+        let value = match prim {
+            Prim::IntToF64 => match &args[0] {
+                // Rounds to the nearest f64, ties to even.
+                Value::Int(n) => Value::F64(*n as f64),
+                _ => return Err(bad("`int_to_f64` of a value that is not an Int")),
+            },
+            Prim::Zeros => {
+                let Value::Nat(n) = &args[0] else {
+                    return Err(bad("`zeros` of a value that is not a Nat"));
+                };
+                let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+                out.resize(n, Value::F64(0.0));
+                Value::agg(out)
+            }
+            // Adds from the left, starting from 0.0.
+            Prim::Sum => {
+                let mut total = Value::F64(0.0);
+                for x in items(&args[0])? {
+                    total = scalar(BinOp::Add, &total, x)?;
+                }
+                total
+            }
+            Prim::Map => {
+                let (xs, f) = (args.pop(), args.pop());
+                return self.map(f.unwrap_or(UNSET), xs.unwrap_or(UNSET), Vec::new());
+            }
+            Prim::Fold => {
+                let (xs, acc, f) = (args.pop(), args.pop(), args.pop());
+                let (xs, acc, f) = (
+                    xs.unwrap_or(UNSET),
+                    acc.unwrap_or(UNSET),
+                    f.unwrap_or(UNSET),
+                );
+                return self.fold(f, xs, 0, acc);
+            }
+        };
+        Ok(Next::Value(value))
+    }
+}

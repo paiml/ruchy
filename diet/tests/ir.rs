@@ -226,7 +226,7 @@ fn a_fun_without_captures_and_a_second_fun() {
 }
 
 #[test]
-fn a_read_of_a_mutable_local_is_a_copy() {
+fn a_mutable_local_is_copied_when_bound_and_read_in_place_by_an_operation() {
     same(
         "def keep (x : Int) : Int :=\n  \
            let mut a := x\n  \
@@ -238,10 +238,9 @@ fn keep(r0: Int) -> Int
  body
   r1: Int = move r0
   r2: Int = move r1
-  r3: Int = move r1
-  r4: Int = const 1
-  r5: Int = add r3 r4
-  r1 = move r5
+  r3: Int = const 1
+  r4: Int = add r1 r3
+  r1 = move r4
   ret r2
 ",
     );
@@ -269,30 +268,27 @@ fn mean(r0: Vec f64 ?) -> f64
   r3: Nat = const 0
   r4: Nat = len r0
   for r5: Nat in r3 r4
-    r6: f64 = move r2
-    r7: f64 = index r0 r5
-    r8: f64 = add r6 r7
-    r2 = move r8
-    r9: () = tuple
-  r10: f64 = move r2
-  ret r10
+    r6: f64 = index r0 r5
+    r7: f64 = add r2 r6
+    r2 = move r7
+    r8: () = tuple
+  r9: f64 = move r2
+  ret r9
 fn count(r0: Nat) -> Nat
  body
   r1: Nat = const 0
   r2: Nat = move r1
   loop
-    r3: Nat = move r2
-    r4: Bool = lt r3 r0
-    if r4
+    r3: Bool = lt r2 r0
+    if r3
     else
       break 0
-    r5: Nat = move r2
-    r6: Nat = const 1
-    r7: Nat = add r5 r6
-    r2 = move r7
-    r8: () = tuple
-  r9: Nat = move r2
-  ret r9
+    r4: Nat = const 1
+    r5: Nat = add r2 r4
+    r2 = move r5
+    r6: () = tuple
+  r7: Nat = move r2
+  ret r7
 ",
     );
 }
@@ -554,8 +550,7 @@ tool fn safe_div(r0: Int, r1: Int) -> Int
     );
 }
 
-/// Local names, comments-free layout and the order of record fields do
-/// not reach the text.
+/// Local names and layout do not reach the text.
 #[test]
 fn the_text_does_not_depend_on_local_names_or_layout() {
     let a = fns("def f (p : Pt) (k : Int) : Int :=\n  \
@@ -848,4 +843,35 @@ fn the_deepest_nesting_the_parser_gives_is_lowered() {
         let text = module(&nest(open, close, n)).dump();
         assert!(text.lines().count() > n, "{open}");
     }
+}
+
+/// An operand that is a mutable local is copied when a later operand of
+/// the same operation assigns: the operation must see the value from
+/// before the assignment. Only the value of an assignment can hold one,
+/// since there is no layout inside brackets.
+#[test]
+fn an_index_is_copied_when_the_value_assigned_changes_it() {
+    same(
+        "def f (v : Vec Int 3) : Vec Int 3 :=\n  \
+           let mut xs := v\n  \
+           let mut i := 0\n  \
+           xs[i] :=\n    \
+             i := 1\n    \
+             7\n  \
+           xs",
+        "\
+fn f(r0: Vec Int 3) -> Vec Int 3
+ body
+  r1: Vec Int 3 = move r0
+  r2: Nat = const 0
+  r3: Nat = move r2
+  r4: Nat = move r3
+  r5: Nat = const 1
+  r3 = move r5
+  r6: Int = const 7
+  r1 = setindex r1 r4 r6
+  r7: Vec Int 3 = move r1
+  ret r7
+",
+    );
 }

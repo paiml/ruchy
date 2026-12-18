@@ -8,8 +8,9 @@
 //! of an `if` or a `match` are held.
 //!
 //! The dump is the canonical text of a module: one operation per line,
-//! registers numbered in the order they first appear, no source
-//! positions and no local names.
+//! registers numbered in the order they first appear (in a module that
+//! `verify` accepts, the order they are defined), no source positions
+//! and no local names.
 
 use crate::ast::{BinOp, UnOp};
 use crate::stack;
