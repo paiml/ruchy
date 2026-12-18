@@ -9,16 +9,19 @@
 //!   each record type and each function type is a struct, and each sum
 //!   type is an enum behind an `Rc`. A declared type with parameters is
 //!   written once for each set of arguments it is used with.
-//! - A function gives `Result<T, Fault>`. Every check the interpreter
-//!   makes is made: integer overflow, division by zero, indices,
-//!   contracts and the depth of calls.
+//! - A function gives `Result<T, Fault>`. The checks the interpreter
+//!   makes are made: integer overflow, division by zero, indices,
+//!   contracts and the depth of calls. Two limits differ, below.
 //! - Floats are computed as the interpreter computes them, with one NaN.
 //!
 //! First version. Not written yet: the built-ins other than those in
 //! [`PRIMS`], the pv contract and the Lean file that go with the Rust,
 //! and the removal of checks that are proven. The limit on the registers
 //! of the calls in progress is not kept: a program that reaches it in
-//! the interpreter runs on here.
+//! the interpreter runs on here. The depth of calls is counted on a
+//! thread with a stack of one GiB: a function with very many registers
+//! can use that up before the count is reached, and the program is then
+//! stopped by the system and not by the fault.
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
@@ -922,5 +925,30 @@ fn un(op: UnOp, t: &Ty, a: Reg) -> R<String> {
             Ok(format!("each(&r{a}[..], |x: {n}| Ok({each}))?"))
         }
         (UnOp::Neg, t) => negated(t, &format!("r{a}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::io::{DENIED, IO_FAILED, NOT_FOUND, NOT_TEXT};
+    use crate::types::TypeDefBody;
+
+    /// The runtime in the emitted file names each `IoError` by its
+    /// index. The indices are those of the interpreter, and the prelude
+    /// declares the variants in that order.
+    #[test]
+    fn the_emitted_runtime_names_io_errors_as_the_interpreter_does() {
+        assert_eq!([NOT_FOUND, DENIED, NOT_TEXT, IO_FAILED], [0, 1, 2, 3]);
+        for (kind, index) in [("NotFound", 0), ("PermissionDenied", 1), ("InvalidData", 2)] {
+            let arm = format!("ErrorKind::{kind} => {index},");
+            assert!(super::RUNTIME.contains(&arm), "{arm}");
+        }
+        let prog = crate::parse::parse("def main : Int := 1\n").unwrap();
+        let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
+        let TypeDefBody::Variants(variants) = &module.types["IoError"].body else {
+            panic!("`IoError` is not a sum type");
+        };
+        let names: Vec<&str> = variants.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["NotFound", "Denied", "NotText", "IoFailed"]);
     }
 }

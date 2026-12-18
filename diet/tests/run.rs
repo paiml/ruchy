@@ -52,7 +52,15 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.rs"), &source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    // Every other program is built as edition 2021, so that the file is
+    // known to build both ways.
+    let edition: &[&str] = if n % 2 == 0 {
+        &[]
+    } else {
+        &["--edition", "2021"]
+    };
     let built = Command::new(rustc)
+        .args(edition)
         .args(["-o", "program", "main.rs"])
         .current_dir(&dir)
         .output()

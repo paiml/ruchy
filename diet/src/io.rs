@@ -12,10 +12,10 @@ use std::io::{Error, ErrorKind};
 use std::rc::Rc;
 
 /// The variants of `IoError`, by index.
-const NOT_FOUND: u32 = 0;
-const DENIED: u32 = 1;
-const NOT_TEXT: u32 = 2;
-const IO_FAILED: u32 = 3;
+pub(crate) const NOT_FOUND: u32 = 0;
+pub(crate) const DENIED: u32 = 1;
+pub(crate) const NOT_TEXT: u32 = 2;
+pub(crate) const IO_FAILED: u32 = 3;
 
 /// Where `print` writes.
 pub(crate) type Out<'a> = &'a (dyn Fn(&[u8]) -> Result<(), Error> + Sync);
