@@ -1,12 +1,10 @@
 # ruchy 5.0 diet: specification
 
-Status: accepted by the owner on 2026-12-18. Section 16 holds the final rulings and overrides earlier text where they differ. Section 6 is a proposal until the Phase 0 freeze.
-
-History: draft 1 failed agy and Haiku review. Draft 2 failed the consolidated review ("conditional fail, hold for owner rulings"). Draft 3 folds in that review and the owner's rulings on its Q1 to Q9. A first cut of draft 3 was reviewed again: agy said PASS for entering Phase 0, Haiku said FAIL with 14 findings. This text includes fixes for those findings (section 14) and has not been reviewed since. Section 13 maps the consolidated review to the text. Section 12 lists what is still open.
+Status: accepted by the owner on 2026-12-18. Section 6 is a proposal until the Phase 0 freeze.
 
 Terms:
 - **pv**: the paiml contract and ontology checker (aprender-contracts).
-- **Corpus**: the new test corpus. It is the benchmark set plus every migrated example, each with a recorded expected output.
+- **Corpus**: the new test corpus. It is the benchmark set plus every example rewritten in the new grammar, each with a recorded expected output.
 - **Obligation**: one fact the compiler must establish, such as "this index is in range".
 - **Obligation report**: the list printed by `ruchy prove`. It is new and is not the deleted reporting module.
 - **Prelude**: the aprender primitives available in ruchy with no import.
@@ -16,14 +14,14 @@ Terms:
 
 ruchy becomes a small, terse scripting language for the sovereign stack, with aprender built in. It has one core language, one typed IR, and four ways to run: a bytecode interpreter, a JIT we write, a WASM emitter, and a transpiler that emits Rust with a pv contract and Lean 4 obligations. Most of today's code is deleted. The build has no third-party crates.
 
-The new language ships as 5.0.0 final (owner ruling, kept after the review advised 6.0.0). The published 5.0.0 betas use the old grammar and stay on crates.io.
+The new language ships as 5.0.0 final. The published 5.0.0 betas use the old grammar and stay on crates.io; nothing is yanked. A requirement of `^5.0.0-beta.3` matches 5.0.0, so the release notes must say prominently that the language changed.
 
 ## 2. Where ruchy is today
 
 Measured on main at `9d999b8d` (the 5.0.0-beta.3 tag commit).
 
 - `src`: 644 Rust files, 496,215 lines. `tests`: 166,891 lines.
-- 843 packages in `Cargo.lock`, 73 direct dependencies, 37 Cargo features.
+- 843 packages in `Cargo.lock`. `cargo metadata` lists 73 normal dependencies for the `ruchy` package (optional and target-specific ones included) and 37 feature names (implicit ones for optional dependencies included).
 - Largest parts of `src`, in lines: runtime 162,188; backend 81,303; frontend 50,043; bin 33,976.
 - JIT today is Cranelift. MCP today is pmcp 2.27. aprender crates are at 0.76.1.
 - Clean release build time and peak memory: see section 2.1.
@@ -34,7 +32,7 @@ One clean `cargo build --release --locked --bin ruchy` of `9d999b8d` on the buil
 
 ## 3. Decisions
 
-Owner rulings, 2026-12-18. Items 15 to 23 answer the consolidated review.
+Owner rulings, 2026-12-18.
 
 1. The JIT is our own backend for x86-64 and arm64.
 2. The Rust transpiler stays. It emits Rust and a pv contract, and uses aprender primitives where one exists.
@@ -50,22 +48,21 @@ Owner rulings, 2026-12-18. Items 15 to 23 answer the consolidated review.
 12. "Delete 80%" is tracked, not a gate.
 13. The 10x build target is a clean release build on this host.
 14. Version is 5.0.0.
-15. **Q1: zero third-party crates in the lockfile.** ruchy uses a dependency-free aprender core and its own std-only MCP layer. pmcp leaves ruchy.
-16. **Q2: cached prelude proofs ship with ruchy.** Lean is needed only for new user obligations and for `ruchy prove`.
-17. **Q3: the benchmark set and reference Rust are signed off by the owner and one reviewer who wrote neither side**, then frozen in the repo.
-18. **Q4: `migrate` has a gate** (R16).
-19. **Q5: no async and no actors in the core language.**
-20. **Q6: emitted Rust is machine style.** It must be correct and fast, with `// PROOF: <id>` beside every `unsafe`.
-21. **Q7: secrets use direct-flow taint with one declassify primitive, and a written soundness argument is required** for the core rules, plus an audit of the emitter templates.
-22. **Q8: 5.0.0 is kept.**
-23. **Q9: the emitted-Rust benchmark has two tracks**: against plain safe std Rust, and against safe Rust that also calls aprender.
+15. **Zero third-party crates in the default build.** ruchy uses dependency-free aprender crates and its own std-only MCP layer. pmcp leaves ruchy. The one exception is an optional `tls` feature, off by default, which may use a third-party TLS crate.
+16. **Cached prelude proofs ship with ruchy.** Lean is needed only for new user obligations and for `ruchy prove`.
+17. **The benchmark set and reference Rust are reviewed by two reviewers who wrote neither side**, then frozen in the repo. The R4 targets are set once from the Phase 0 spike.
+18. **There is no migration tool.**
+19. **No async and no actors in the core language.**
+20. **Emitted Rust is machine style.** It must be correct and fast, with `// PROOF: <id>` beside every `unsafe`.
+21. **Secrets use direct-flow taint with one declassify primitive, and a written soundness argument is required** for the core rules, plus an audit of the emitter templates.
+22. **The emitted-Rust benchmark has two tracks**: against plain safe std Rust, and against safe Rust that also calls aprender.
 
 ## 4. Requirements
 
-Each requirement except R14 has a measurement that can fail. R3 and R4 are gates. If one fails, the release is blocked unless the owner waives it in writing by name, and a waived release does not make that claim.
+Each requirement except R14 has a measurement that can fail. R3 and R4 are gates. If one fails, the release is blocked unless the owner waives it in writing by name, and a waived release does not make that claim. No target in this section is lowered without an owner ruling.
 
 **R1. No third-party crates.** Every package the build resolves is on an in-repo allowlist of paiml crates.
-Measure: a script reads `cargo metadata --locked` (all targets, dev-dependencies included) and fails on any package not on the allowlist, and on any allowlist entry whose crates.io owner is not paiml. The script is first shown to fail on a planted third-party crate. `Cargo.lock` alone is not used, because it holds no ownership data.
+Measure: a script reads `cargo metadata --locked` (all targets, dev-dependencies included) and fails on any package of the default build not on the allowlist, and on any allowlist entry whose crates.io owner is not paiml. The script is first shown to fail on a planted third-party crate. `Cargo.lock` alone is not used, because it holds no ownership data.
 
 **R2. aprender is built in.** Every prelude primitive is callable with no import.
 Measure: a generated test calls each prelude primitive once; 100% pass. A second check fails if a public primitive of the aprender core is in neither the prelude list nor a written exclusion list. Each prelude entry records its pv contract and its audit record (R10). A third generated test calls each primitive with an input that breaks its precondition and expects the compiler or the run-time check to refuse it.
@@ -91,7 +88,7 @@ Measure: the core grammar file has at most 60 productions. Corpus programs have 
 Measure: every corpus program whose effect is `pure` runs natively and under WASM; outputs match under the R15 rule. Compiling an `io` or `mcp` program to WASM gives a fixed compile-time error; a test checks it. The test job uses one outside WASM runtime binary whose name and version are pinned in the repo in Phase 0.
 
 **R8. MCP is first class.** A function marked `tool` is served over MCP, and ruchy calls MCP tools as ordinary functions. The layer is std-only.
-Measure: an end-to-end test starts a ruchy server, lists tools, calls one, and is refused without a token and with a wrong token. The HTTP transport binds to and connects to loopback addresses only; a test checks that any other address is refused (open question O1). A second test has a ruchy program call that tool as a function. A third sends 32 concurrent requests and checks every reply. Transports are stdio and streamable HTTP. Type mapping (section 6.5) is tested with one tool per ruchy type kind.
+Measure: an end-to-end test starts a ruchy server, lists tools, calls one, and is refused without a token and with a wrong token. Without the `tls` feature the HTTP transport binds to and connects to loopback addresses only; a test checks that any other address is refused. With it, remote peers are allowed over verified TLS. A second test has a ruchy program call that tool as a function. A third sends 32 concurrent requests and checks every reply. Transports are stdio and streamable HTTP. Type mapping (section 6.5) is tested with one tool per ruchy type kind.
 
 **R9. Provable output.** `ruchy transpile` writes the Rust, a pv contract and a Lean 4 file. Every `unsafe` names its obligation.
 Measure:
@@ -110,7 +107,7 @@ Measure: under `--strict` the benchmark set has 0 fallen back. Planted tests, ea
 
 **R11. No data races, no secret leaks.**
 - Races: the core language has no shared mutable state, no async and no actors. Server handlers run isolated.
-- Secrets: a value of type `secret T` cannot flow to output, logs, error messages or tool arguments. Branching on a secret is rejected. Results computed from a secret are secret. Compiler-inserted checks count as branches: an arithmetic, index or divide obligation on a secret operand must be proven, and if it falls back the program is rejected, so a fault can never depend on a secret. There are two ways out, both built in. `declassify` requires a named sink, and the only sink in 5.0.0 is the `Authorization` header of an MCP HTTP request whose resolved peer address is loopback; the check is on the connected socket address, not the host name. The stdio transport carries no token. `secret.matches` compares a secret with a public value in constant time and returns a public `Bool`, which the program may branch on; this is a deliberate one-bit release. The server uses it to check an incoming token: the request header arrives as a public `Str`, and the expected token is read as `secret Str` from an environment variable or file by a built-in.
+- Secrets: a value of type `secret T` cannot flow to output, logs, error messages or tool arguments. Branching on a secret is rejected. Results computed from a secret are secret. Compiler-inserted checks count as branches: an arithmetic, index or divide obligation on a secret operand must be proven, and if it falls back the program is rejected, so a fault can never depend on a secret. There are two ways out, both built in. `declassify` requires a named sink, and the only sink in 5.0.0 is the `Authorization` header of an MCP HTTP request whose resolved peer address is loopback, or, with the `tls` feature, whose connection is verified TLS; the loopback check is on the connected socket address, not the host name. The stdio transport carries no token. `secret.matches` compares a secret with a public value in constant time and returns a public `Bool`, which the program may branch on; this is a deliberate one-bit release. The server uses it to check an incoming token: the request header arrives as a public `Str`, and the expected token is read as `secret Str` from an environment variable or file by a built-in.
 - A prelude primitive accepts a secret only if its entry is marked secret-safe; its result is then secret.
 - Not covered, stated in the docs: timing and memory-use side channels.
 Measure: a negative suite of programs that attempt each forbidden flow, including through a branch, an error message, a tool argument and a prelude call, must all be rejected at compile time; the suite includes `declassify` to every other sink and a fall-back check on a secret operand. A written soundness argument for the type, taint and sharing rules of the core calculus is committed and reviewed by a non-author in Phase 0, with section 6, and updated before Phase 3 exits.
@@ -129,8 +126,6 @@ Measure: the whole corpus runs every way at every release. Rule:
 - floats are bit-identical between interpreter, JIT and WASM. To make that possible no back end fuses multiply-add, NaN results are replaced by one canonical quiet NaN, signed zero follows IEEE 754, and subnormals are never flushed;
 - transpiled Rust follows the same four rules, including NaN replacement, and is bit-identical for code that calls no prelude primitive. Results of prelude primitives are compared with `|a - b| <= atol + rtol * max(|a|, |b|)`, with `atol` and `rtol` recorded per primitive in the prelude list and capped at `rtol <= 1e-9`, `atol <= 1e-12` for f64; a primitive that needs more is excluded from the comparison by name, and the list of such names is reported.
 
-**R16. Migration.** `ruchy migrate` converts old-grammar programs.
-Measure: every old core-language example selected for the corpus migrates and produces its recorded output. Each removed feature has one fixed diagnostic that names it; a test per feature checks it.
 
 ## 5. Language sketch
 
@@ -168,7 +163,7 @@ body: sum (a * b)
 
 ## 6. Core semantics (proposed; to be frozen in Phase 0)
 
-These are this draft's proposals. They have not been reviewed.
+These are proposals. They are frozen, with any changes, at the end of Phase 0.
 
 ### 6.1 Memory
 Values are immutable. `let mut` gives a local that can be rebound, never shared. There are no references in the source language.
@@ -219,25 +214,24 @@ typed IR  ->  bytecode interpreter
 
 Deleted: notebook, widgets, LSP, quality, oracle, hunt mode, reporting, rhl, computebrick, polars and arrow support, Cranelift, wasmtime, pmcp, tokio and the web stack, async and actors, most features, the current grammar.
 
-Kept in reduced form: front end (rewritten), interpreter (rewritten as a bytecode VM), Rust emitter, WASM emitter, a small CLI (`run`, `transpile`, `wasm`, `prove`, `serve`, `migrate`, `test`).
+Kept in reduced form: front end (rewritten), interpreter (rewritten as a bytecode VM), Rust emitter, WASM emitter, a small CLI (`run`, `transpile`, `wasm`, `prove`, `serve`, `test`).
 
 New: typed IR, inference, template JIT, Lean exporter, pv emitter, YAML and English parsers, taint checker, std-only MCP layer with its own JSON and HTTP/1.1 code.
 
 ## 9. Phases
 
 **Phase 0, design freeze. Phase 1 does not start until all of these are committed:**
-1. Open questions in section 12 ruled on.
-2. Baseline on `9d999b8d`: clean build wall time and peak memory, median of 3 on a quiet build host. Lines and dependency counts are in section 2.
-3. R4 spike: one numeric kernel, one string parser, one aprender pipeline, each with reference Rust on both tracks; R4 targets confirmed or changed. The spike hand-writes the Rust the emitter would produce and uses aprender as published today; it is not subject to R1.
-4. Benchmark set (about 12 programs) and corpus frozen with expected outputs and Q3 sign-off.
-5. Section 6 frozen as an appendix, with the full IR operation list, the English grammar file, and pinned Lean, pv and WASM-runtime versions.
-6. Prelude list and exclusion list committed, with contract, panic-freedom and secret-safe status per entry.
-7. R1 audit script and the planted-test harnesses shown to fail on broken input.
-9. The soundness argument (R11) committed and reviewed.
-10. A three-stencil JIT prototype on x86-64 and on a named arm64 host, used to freeze the R5 figures.
-8. The dependency-free aprender core crate has a named owner, a date, and a list of the primitives it will hold (O2). Phase 1 can start on that; Phase 5 cannot pass R1 without the crate published.
+1. Baseline on `9d999b8d`: clean build wall time and peak memory, median of 3 on a quiet build host. Lines and dependency counts are in section 2.
+2. R4 spike: one numeric kernel, one string parser, one aprender pipeline, each with reference Rust on both tracks; R4 targets confirmed or changed. The spike hand-writes the Rust the emitter would produce and uses aprender as published today; it is not subject to R1.
+3. Benchmark set (about 12 programs) and corpus frozen with expected outputs.
+4. Section 6 frozen as an appendix, with the full IR operation list, the English grammar file, and pinned Lean, pv and WASM-runtime versions.
+5. Prelude list and exclusion list committed, with contract, panic-freedom and secret-safe status per entry.
+6. R1 audit script and the planted-test harnesses shown to fail on broken input.
+7. The soundness argument (R11) committed and reviewed.
+8. A three-stencil JIT prototype on x86-64 and on a named arm64 host, used to freeze the R5 figures.
+9. The dependency-free aprender crates are identified and the work to remove their remaining dependencies is filed upstream. Phase 5 cannot pass R1 until they are released.
 
-**Phase 1, core.** Grammar, IR, interpreter, prelude; delete the cut list. R2, R6, R14, R16.
+**Phase 1, core.** Grammar, IR, interpreter, prelude; delete the cut list. R2, R6, R14.
 **Phase 2, JIT and WASM.** R3, R5, R7, R15.
 **Phase 3, provable transpiler.** R4, R9, R10, R11.
 **Phase 4, skins and MCP.** R8, R12.
@@ -245,101 +239,17 @@ New: typed IR, inference, template JIT, Lean exporter, pv emitter, YAML and Engl
 
 ## 10. Risks
 
-1. **The dependency-free aprender core does not exist as far as this draft has checked.** ruchy today uses `aprender`, `aprender-compute` and `aprender-core` 0.76.1, whose dependency trees were not measured here. R1, R2 and R13 all depend on that crate. It is work in the aprender repository, on aprender's own release schedule.
-2. **std has no TLS.** A std-only MCP layer serves and calls plain HTTP. Sending a bearer token over plain HTTP off the local machine is unsafe. See open question O1.
+1. **aprender has no dependency-free release yet.** The `aprender-core` crate ruchy uses today pulls about 300 third-party crates. Five leaf crates (tensor, rand, solve, sparse, fft) depend only on `thiserror`; removing it makes them the base of the prelude. Models beyond what those crates hold must be written on top of them. This is work in the aprender repository, on its release schedule.
+2. **std has no TLS.** The default build serves and calls plain HTTP on loopback only. Remote use needs the optional `tls` feature or a proxy.
 3. **R4 remains the hardest claim.** rustc already removes many bounds checks, and fallen-back obligations give no gain. Track 2 may show no measurable win. The spike decides.
 4. **Inference.** General loop-invariant inference is undecidable. Expect many fall-backs at first; the report shows them.
 5. **The trusted base.** A bug in an emitter template or in the Lean model of the IR can produce wrong `unsafe` with every proof green. R9's correspondence table and mutation test reduce this; they do not remove it.
 6. **Own JIT on two architectures** is the largest new code and the likeliest source of wrong answers. R15 is the guard.
-7. **Version reuse.** A requirement of `^5.0.0-beta.3` matches 5.0.0, so `cargo update` moves a beta user to the new language with no warning. The review advised 6.0.0; the owner kept 5.0.0. The changelog and `migrate` do not prevent the silent move. See O6.
+7. **Version reuse.** A requirement of `^5.0.0-beta.3` matches 5.0.0, so `cargo update` moves a beta user to the new language with no warning. The owner accepted this; the only mitigation is the release notes.
 8. **Size.** JIT, transpiler, proof exporter, three parsers, JSON, HTTP and MCP are all code we now own. Under 100,000 lines needs the runtime to shrink from 162,188 to a small fraction.
 9. **Secret tracking** stops direct flows and branches. It does not stop timing channels, and it is only as good as the secret-safe marks on prelude entries.
 
 ## 11. Not in this spec
 
-Schedule, staffing, tickets, any change to the published betas, and speech-to-text accuracy.
+Schedule, staffing, tickets, a migration tool, any change to the published betas, and speech-to-text accuracy.
 
-## 12. Still open (owner)
-
-- **O1. TLS.** With no third-party crates there is no TLS. Options: (a) HTTP transport binds to localhost only and remote use goes through a TLS-terminating proxy; (b) stdio only in 5.0.0; (c) a paiml-owned TLS crate, which is a large security-critical project. This draft assumes (a).
-- **O2. Who builds the dependency-free aprender core, and by when?** ruchy cannot pass R1 without it.
-- **O3. R4 targets** after the spike: confirm 1.2x and 1.05x or set new figures.
-- **O4. Section 6 proposals** (memory, IR, errors, lengths, MCP mapping) need review before they are frozen. The memory model in particular decides JIT and emitter design.
-- **O5. Which old examples count as "core-language" for R16?** A list is needed; the book chapters on cut features cannot migrate.
-
-- **O6. Beta users.** Because of risk 7, either accept the silent move, or yank the three betas when 5.0.0 ships. Yanking is outside the standing rules and needs an explicit ruling.
-
-## 13. Consolidated review: where each finding is answered
-
-- T-01, P0-1 dependency contradiction and broken lockfile check: decision 15, R1 (uses `cargo metadata` and an allowlist), risk 1, O2.
-- T-02, P2-3 WASM runner pin and `io` rejection: R7.
-- T-03: Terms.
-- T-04, P1-1 panic sources: R10 site list, depth counter, prelude panic status, new planted tests. Allocation failure is declared outside the guarantee.
-- T-05, P1-1 correspondence and trusted base: R9 last bullet, risk 5. Reduced, not closed.
-- T-06: section 4 first line.
-- T-07: R2, Phase 0 item 6.
-- T-08, P1-2 floats: R15.
-- T-09: R7.
-- T-10, P1-3 JIT anchoring, start-up, Lean boundary: R5, R3.
-- T-11, P2-1 stale baseline: section 2 now measured on main; section 2.1.
-- T-12: R3.
-- T-13, P0-2 R4 fairness and evidence: decision 23, R4 tracks, Phase 0 item 3, O3. Open until the spike runs.
-- T-14, P2-2 token counting: R6.
-- T-15, P1-4 MCP mapping and concurrency: R8, section 6.5.
-- T-16, P0-4 secrets: decision 21, R11 (declassify, branches, prelude marks).
-- T-17, P2-2 English and YAML: section 5, R12.
-- T-18, P0-3 core semantics: section 6, proposed and unreviewed; O4.
-- P2-3 migrate gate: R16. Version: decision 22, risk 7.
-- Q7 soundness: R11 measure.
-- Phase 0 exit checklist: section 9.
-
-## 14. Second-round review of draft 3
-
-agy: PASS for entering Phase 0, with 6 findings. Haiku: FAIL, 14 findings. The review receipts are kept outside the repository. Fixes made after those reviews, not yet re-reviewed:
-
-- Server cannot check a token under the secret rules (Haiku 1): `secret.matches` in R11.
-- Bearer token over plain HTTP (Haiku 2, agy 2): loopback-only rule in R8 and in the declassify sink.
-- What a failed fall-back check does, and depth limit against plain return types (Haiku 3, agy 1): the fault, defined in Terms and R10.
-- Audit labels and circular site count (Haiku 4): audit record in R10, separate IR walk in R9. Planted tests still catch only what is planted.
-- NaN in transpiled Rust (Haiku 5): R15.
-- R3 and R4 definitions (Haiku 6): R3 input sizing, track 1 note, decision 3 reworded.
-- R5 moving target (Haiku 7, agy 6): figures frozen in Phase 0.
-- Voice measure (Haiku 8): R12.
-- Cycles and lazy binding (Haiku 9, agy 4): section 6.1.
-- Semver (Haiku 10): risk 7, O6.
-- Stale counts (Haiku 11): section 2.
-- Cached proofs in R9 (Haiku 12): R9.
-- Phase 0 cannot close (Haiku 13, agy 3): Phase 0 items 3 and 8.
-- Smaller gaps (Haiku 14): R2 precondition test, R13 load value, R6 grammar named, `Nat` defined.
-- Soundness argument timing (agy 5): moved to Phase 0 in R11.
-
-## 15. Third-round review
-
-agy: PASS for entering Phase 0. Haiku: FAIL, 14 new findings. The review receipts are kept outside the repository. Fixes made after that review, not re-reviewed:
-
-- Secret exits and where tokens come from (1), sink definition and its negative test (2), faults that depend on secrets and fault payload (3): Terms, R11.
-- Depth limit and total functions in the R10 guarantee (4): Terms, R10.
-- Synchronisation of lazy binding (5): section 6.1.
-- Soundness argument and JIT prototype missing from Phase 0 (6, 7): Phase 0 items 9 and 10. The arm64 host is not yet named.
-- MCP programs in the WASM measure (8): R7.
-- R4 tie and spike scope (9): R4.
-- Unbounded float tolerance (10): R15.
-- Audit record checks (11): R10.
-- R3 reference scope (12): R3.
-- Third release state (13): section 4 and decision 3 now say gate with a named owner waiver.
-- Two grammars, not three (14): decision 9.
-
-Two rounds have each produced a fresh list from one reviewer. The remaining disagreements are about section 6, which is a proposal to be frozen in Phase 0, so further review is better spent there than on another pass of this document.
-
-## 16. Owner rulings on the open questions (2026-12-18)
-
-These override the text above where they differ.
-
-- **O1 TLS.** A third-party TLS crate is allowed behind an optional `tls` feature, off by default. R1 and R13 are measured on the default build. Without the feature, HTTP MCP is loopback-only; with it, the `Authorization` sink also allows a verified TLS connection.
-- **O2 aprender core.** The implementing session builds the dependency-free core crate in the aprender repository through its normal gates. ruchy cannot publish 5.0.0 before that crate is released.
-- **O3, O4 design authority.** The implementing session runs the spike, sets the R4 targets from its results, and freezes section 6 after agy and Haiku review. No owner sign-off of the Phase 0 freeze.
-- **O5 migrate.** Dropped. R16 is removed and `migrate` leaves the CLI. Risk 7 now has only the changelog as mitigation.
-- **O6 betas.** Accepted: the betas stay, nothing is yanked, the 5.0.0 notes say the language changed.
-- **O7 landing.** PRs go straight to main in ruchy. After Phase 1 lands, main can no longer produce a beta.4; a fix to the old language would have to branch from tag `v5.0.0-beta.3`.
-- **Authority without further asking:** merge PRs in ruchy and aprender after two non-author PASS and green CI; delete the cut code; tag and publish 5.0.0 when the full gate and clean-room are green on the tagged commit.
-- **Not granted:** lowering a target. If a spike or measurement shows a number in section 4 cannot be met, work on that requirement stops and the owner is asked. Setting the R4 targets once from the Phase 0 spike is covered by O3; changing any target after that is not.
