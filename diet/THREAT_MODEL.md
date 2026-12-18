@@ -33,8 +33,8 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **The rules for `total`** in `src/total.rs`. They are tested and not proven.
 - **The contracts of the built-ins.** A built-in is taken to do what its contract says. `ruchy prove` names each one a program uses.
 - **The aprender crates** the prelude calls, and their own `unsafe`.
-- **The JIT's machine-code templates**, with their guards and their exits to the interpreter. They are written by hand and tested against the interpreter; no person has reviewed them.
-- **The JIT's `unsafe`**, in `src/jit/exe.rs`: mapping memory, copying machine code into it and calling it. The rest of the crate denies `unsafe`, apart from one exported static in `src/main.rs` that holds the program in a WASM module.
+- **The JIT's machine-code templates**, with their guards and their exits to the interpreter, and for a call in machine code the records the interpreter takes the calls in progress up from. They are written by hand and tested against the interpreter; no person has reviewed them.
+- **The JIT's `unsafe`**, in `src/jit/exe.rs`: mapping memory, copying machine code into it and calling it. That file lists the rules machine code is trusted to keep, among them that it stays inside the registers it is given and makes no more calls than it is given. The rest of the crate denies `unsafe`, apart from one exported static in `src/main.rs` that holds the program in a WASM module.
 - **The tools**: `rustc`, `cargo`, the system linker, the operating system, and the WASM runtime the module is run in.
 
 ## Known holes
@@ -42,7 +42,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **Emitted Rust, register limit.** The interpreter stops a program whose calls in progress hold more than its limit of registers. Emitted Rust does not, and runs on.
 - **Emitted Rust, stack.** The depth of calls is counted on a thread with a stack of one GiB. A function with very many registers can use that up first, and the system then stops the program without the fault text.
 - **WASM, host stack.** The module runs the interpreter, whose passes over the program are recursive. A nested program can use up the host's stack, and the module then traps: no fault text, and not status 3. It does not take much: a sum of 999 terms inside 60 `if`s needs between 512 KiB and 2 MiB, and wasmtime gives 512 KiB unless told otherwise (`wasm/README.md`).
-- **JIT coverage.** Only instructions on numbers and `Bool`s and the jumps are machine code. Calls, vectors and contracts are handed back to the interpreter, so such programs gain little speed.
+- **JIT coverage.** Only instructions on numbers and `Bool`s, the jumps, and calls and returns of functions whose registers all hold numbers and `Bool`s are machine code. Vectors, contracts, built-ins, function values and calls of any other function are handed back to the interpreter, so such programs gain little speed.
 - **Known defects in aprender**, such as primitives that panic on some shapes. The prelude's contracts must keep programs away from them, and each prelude entry carries a program that breaks its precondition, which a test runs to see it stopped by the compiler or by the run-time check. The defects are not yet filed upstream.
 - **Hand-made IR.** The interpreter runs some modules with a wrongly typed register that the Rust back end refuses. Only IR from the front end is covered by the claims.
 
@@ -52,6 +52,7 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - **Interpreter and JIT.** Each program of `tests/run.rs` runs on both, and the test fails unless they agree.
 - **Number edges.** Every arithmetic operation and comparison on the values at the edges of `Int`, `Nat`, `f64` and `f32`: 2,222 pairs, 83 of them faults, on the interpreter, the JIT and emitted Rust.
+- **Generated programs.** `tests/run.rs` writes programs from a seed: numbers of the four types, `Bool`s, a vector, `if`, loops and calls of a helper function. Each runs on the interpreter and the JIT. Those that give a value are also built as Rust, 25 to a build, and the first 30 that fault are built alone. An ordinary test run does 300 programs, 122 of them faults. Runs by hand: 20,000 programs over five seeds before calls ran in machine code and 6,000 over two seeds since, with no difference found. WASM is not compared.
 - **Emitted Rust.** Each program of the `gives` and `faults` tests is built with `rustc`, as edition 2015 or 2021 in turn, and compared on output, error text and status. A program the emitter refuses, or that ends in the interpreter with the register limit or an internal fault, is not compared. No test program uses up the stack of the emitted Rust, so that hole is not exercised.
 - **WASM.** The claim for `ruchy wasm` has no evidence from an ordinary test run: `tests/wasm.rs` runs modules on x86-64 with one pinned runtime. Those tests need the runtime on the machine and are ignored unless asked for, so an ordinary `cargo test` does not run them.
 - **Not done yet.** No fuzzing of the front end, and none of the JIT, the WASM module or emitted Rust against the interpreter beyond the tests named here. No independent second implementation of the front end. No test gives a prover a false contract to refuse, since nothing but `total` is proven; the prelude test named under Known holes is of run-time checks. The programs left out of the Rust comparison are not counted. No review by a person of the JIT's machine-code templates.
