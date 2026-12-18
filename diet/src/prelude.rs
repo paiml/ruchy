@@ -4,8 +4,9 @@
 //!
 //! A built-in whose type has a bare type variable must treat values of
 //! that type as opaque: it may move and copy them, never inspect them.
-//! `secret` values pass through such functions, and `declassify` is the
-//! only way out of `secret`.
+//! `secret` values pass through such functions. No built-in here takes a
+//! value out of `secret`: the two that do, `declassify` to a named sink
+//! and `secret.matches`, come with the MCP layer that owns the sink.
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
@@ -27,7 +28,6 @@ pub(crate) const PRIMS: &[(&str, &str)] = &[
     ("fold", "(b -> a -> b) -> b -> Vec a ? -> b"),
     ("zeros", "Nat -> Vec f64 ?"),
     ("int_to_f64", "Int -> f64"),
-    ("declassify", "secret a -> a"),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {

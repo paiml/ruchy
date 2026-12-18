@@ -11,7 +11,8 @@ use crate::Error;
 /// What an operator asks of its operand type.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Need {
-    /// `+ - * / %`: a number, or a vector of numbers.
+    /// `+ - * / %`: a number, or a vector of numbers whose length is not
+    /// hidden, since the two operands must have one length.
     Num,
     /// Unary `-`: `Int` or `f64`, or a vector of them.
     Neg,
@@ -97,6 +98,12 @@ impl Fx<'_> {
                 return Err(Error::at(
                     pos,
                     format!("cannot infer the operand type of {what}; add an annotation"),
+                ));
+            }
+            if let (Need::Num, Ty::Vec(_, Size::Unknown)) = (need, &ty) {
+                return Err(Error::at(
+                    pos,
+                    format!("{what} needs two vectors of one known length, found {ty}"),
                 ));
             }
             if !self.meets(need, &ty) {

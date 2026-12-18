@@ -145,6 +145,8 @@ impl Store {
     /// Two sizes are one size. `?` promises nothing about a length, so an
     /// unknown size never becomes `?`: that would let two vectors of
     /// different hidden lengths pass where one length is required.
+    /// `?` with `?` is one type, not one length: an operator that needs
+    /// equal lengths must refuse `?` itself, as the elementwise ones do.
     pub(crate) fn unify_size(&mut self, a: &Size, b: &Size) -> Result<(), Mismatch> {
         let (a, b) = (self.shallow_size(a), self.shallow_size(b));
         match (&a, &b) {
@@ -162,7 +164,6 @@ impl Store {
         }
     }
 
-    /// Gives the free variable `x` the type `t`, which is not `x` itself.
     /// Whether the type is that of an integer literal, not yet fixed.
     pub(crate) fn is_int(&self, t: &Ty) -> bool {
         match self.shallow(t) {
@@ -171,6 +172,7 @@ impl Store {
         }
     }
 
+    /// Gives the free variable `x` the type `t`, which is not `x` itself.
     fn bind(&mut self, x: u32, t: &Ty) -> Result<(), Mismatch> {
         let int = matches!(self.tys[x as usize], Slot::Free { int: true });
         if let Ty::Var(y) = t {

@@ -285,7 +285,6 @@ fn a_fun_argument_is_checked_after_the_other_arguments() {
 fn secret_values() {
     let c = ok("\
 def blind (k : secret Int) (x : Int) : secret Int := k + x
-def reveal (k : secret Int) : Int := declassify (k * 2)
 def hide (x : Int) : secret Int := x
 def same (a b : secret Int) : secret Bool := a == b
 def flip (b : secret Bool) : secret Bool := !b
@@ -300,6 +299,11 @@ def keys (k : secret Int) : Vec (secret Int) ? := [k, 3]
         (
             "def f (k : secret Int) : Int := k\n",
             "expected Int, found secret Int",
+        ),
+        // Nothing takes a value out of `secret` yet.
+        (
+            "def f (k : secret Int) : Int := declassify k\n",
+            "unknown name `declassify`",
         ),
         (
             "def f (x : Str) : secret Int := x\n",
@@ -347,6 +351,8 @@ def keep (a b : Vec f64 ?) : Vec f64 ? :=
   v := b
   v
 def none : Vec f64 0 := []
+def flip (a : Vec f64 ?) : Vec f64 ? := -a
+def same (a b : Vec f64 ?) : Bool := a == b
 ");
     assert_eq!(func(&c, "either").body.ty.to_string(), "Vec f64 ?");
     refused(&[
@@ -367,6 +373,19 @@ def none : Vec f64 0 := []
             "expected Vec f64 3, found Vec f64 2",
         ),
         ("def f (x : Int) : Vec f64 n := f x\n", "unknown size `n`"),
+        // Two hidden lengths are one type and may still differ.
+        (
+            "def f (a b : Vec f64 ?) : Vec f64 ? := a + b\n",
+            "`+` needs two vectors of one known length, found Vec f64 ?",
+        ),
+        (
+            "def f (a b : Vec f64 ?) : f64 := sum (a * b)\n",
+            "`*` needs two vectors of one known length, found Vec f64 ?",
+        ),
+        (
+            "def g (a b : Vec f64 n) : f64 := sum (a * b)\ndef f (a b : Vec f64 ?) : f64 := g a b\n",
+            "found Vec f64 ?",
+        ),
         (
             "def f (n : Nat) (xs : Vec f64 n) : Nat := n\n",
             "`n` is both a parameter and a size",
@@ -764,4 +783,38 @@ fn errors_carry_a_position() {
     let prog = parse("def f : Int :=\n  let x := 1\n  x + y\n").unwrap();
     let e = check(&prog).unwrap_err();
     assert_eq!(e.to_string(), "3:7: unknown name `y`");
+}
+
+/// The deepest program of this shape that the parser takes.
+fn deepest(shape: impl Fn(usize) -> String) -> String {
+    let max = ruchy::parse::MAX_DEPTH as usize;
+    let n = (1..=max).rev().find(|&n| parse(&shape(n)).is_ok());
+    let n = n.expect("no depth parses");
+    assert!(n > max / 8, "only {n} levels parse");
+    shape(n)
+}
+
+#[test]
+fn the_tallest_trees_the_parser_gives_are_checked() {
+    // The parser bounds the height of the tree, and the checker walks it
+    // recursively with no bound of its own.
+    let chain = vec!["x"; ruchy::parse::MAX_CHAIN as usize].join(" + ");
+    ok(&format!("def f (x : Int) : Int := {chain}\n"));
+    let nest = |open: &str, close: &str, n: usize| {
+        format!(
+            "def f (x : Int) : Int := {}x{}\n",
+            open.repeat(n),
+            close.repeat(n)
+        )
+    };
+    ok(&deepest(|n| nest("(", ")", n)));
+    ok(&deepest(|n| nest("(if x == 0 then ", " else x)", n)));
+    ok(&deepest(|n| nest("(match x | _ => ", ")", n)));
+    ok(&deepest(|n| {
+        nest("inc (", ")", n).replace("def f", "def inc (x : Int) : Int := x\ndef f")
+    }));
+    // Long chains inside the deepest nesting.
+    let chain = vec!["x"; ruchy::parse::MAX_CHAIN as usize / 2].join(" * ");
+    let ifs = deepest(|n| nest("(if x == 0 then ", " else x)", n));
+    ok(&ifs.replace("x)", &format!("{chain})")));
 }

@@ -2,7 +2,8 @@
 //!
 //! Top-level functions state their types; the types of locals and of
 //! `fun` parameters are inferred. Checked so far: names, types, sizes,
-//! arity, mutability and `secret`. Not checked yet: that a `match` covers
+//! arity, mutability and `secret`. Nothing in this crate takes a value
+//! out of `secret` yet. Not checked yet: that a `match` covers
 //! every case, effects, and termination of `total` functions.
 
 mod expr;
@@ -26,6 +27,10 @@ pub(crate) type R<T> = Result<T, Error>;
 
 /// Checks a program. Stops at the first error.
 pub fn check(prog: &Program) -> Result<Checked, Error> {
+    crate::stack::deep(|| check_here(prog))
+}
+
+fn check_here(prog: &Program) -> Result<Checked, Error> {
     let env = Env::new(prog)?;
     let mut fns = Vec::new();
     for d in &prog.decls {

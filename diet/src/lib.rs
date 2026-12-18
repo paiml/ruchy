@@ -7,6 +7,7 @@ pub mod check;
 pub mod lex;
 pub mod parse;
 mod prelude;
+mod stack;
 pub mod typed;
 pub mod types;
 
