@@ -255,8 +255,13 @@ fn choice(v: &Value) -> Result<u32, Fault> {
 }
 
 /// The two sizes as the host counts, if a `rows` by `cols` matrix has
-/// `len` entries.
+/// `len` entries. Next to a size of 0 the length bounds nothing, so
+/// there a size of 2^32 or more is refused: a 32-bit host cannot count
+/// it, and every host must say the same.
 fn shape(len: usize, rows: u64, cols: u64) -> Option<(usize, usize)> {
+    if rows.min(cols) == 0 && rows.max(cols) > u64::from(u32::MAX) {
+        return None;
+    }
     let (rows, cols) = (usize::try_from(rows).ok()?, usize::try_from(cols).ok()?);
     (rows.checked_mul(cols)? == len).then_some((rows, cols))
 }
@@ -1110,14 +1115,29 @@ mod tests {
             ),
             Err((SINGULAR, Some(0)))
         );
-        // No rows, and more columns than could ever be counted through.
-        assert_eq!(
-            run(
-                Prim::Trsm,
-                &[v(&[]), n(0), n(u64::MAX), lower_side, stored, v(&[])]
-            ),
-            Ok(vec![])
-        );
+        // No rows, and more columns than should be counted through.
+        let no_rows = |nrhs: u64| {
+            let args = [
+                v(&[]),
+                n(0),
+                n(nrhs),
+                lower_side.clone(),
+                stored.clone(),
+                v(&[]),
+            ];
+            run(Prim::Trsm, &args)
+        };
+        assert_eq!(no_rows(u64::from(u32::MAX)), Ok(vec![]));
+        // More than a 32-bit host can count: refused on every host.
+        assert_eq!(no_rows(1 << 32), Err((WRONG_LENGTH, None)));
+        assert_eq!(no_rows(u64::MAX), Err((WRONG_LENGTH, None)));
+        let f = Value::F32;
+        let syrk_of_none = |k: u64| {
+            let args = [v(&[]), n(0), n(k), f(1.0), f(0.0), v(&[])];
+            run(Prim::Syrk, &args)
+        };
+        assert_eq!(syrk_of_none(u64::from(u32::MAX)), Ok(vec![]));
+        assert_eq!(syrk_of_none(1 << 32), Err((WRONG_LENGTH, None)));
     }
 
     #[test]
@@ -1192,8 +1212,13 @@ mod tests {
             Ok(vec![1.0, 0.0, 0.0, 1.0])
         );
         // A `Q` too large to reserve is a memory fault, not an abort.
-        let huge = call(Prim::QrQ, &[v(&[]), n(u64::MAX >> 1), n(0)]).unwrap();
-        assert!(matches!(huge, Err(Fault::Memory)));
+        let large = call(Prim::QrQ, &[v(&[]), n(u64::from(u32::MAX)), n(0)]).unwrap();
+        assert!(matches!(large, Err(Fault::Memory)));
+        // Rows that a 32-bit host cannot count are refused on every host.
+        assert_eq!(
+            run(Prim::QrQ, &[v(&[]), n(1 << 32), n(0)]),
+            Err((WRONG_LENGTH, None))
+        );
         let large = call(Prim::QrQ, &[v(&[]), n(1 << 31), n(0)]).unwrap();
         assert!(matches!(large, Err(Fault::Memory)));
     }

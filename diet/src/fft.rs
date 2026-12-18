@@ -253,6 +253,16 @@ fn batched(args: &[Value]) -> Answer {
     if !n.is_power_of_two() {
         return not_power_of_two(n);
     }
+    // With no vector aprender would still build a table of `n / 2`
+    // entries, for an `n` that no input bounds. Answered before `n` is
+    // counted as the host counts, so every host says the same.
+    if count == 0 {
+        return if x.is_empty() {
+            ok_complex(&[])
+        } else {
+            mismatch()
+        };
+    }
     let fits = usize::try_from(n)
         .ok()
         .zip(usize::try_from(count).ok())
@@ -260,11 +270,6 @@ fn batched(args: &[Value]) -> Answer {
     let Some((n, count)) = fits else {
         return mismatch();
     };
-    // With no vector aprender would still build a table of `n / 2`
-    // entries, for an `n` that no input bounds.
-    if count == 0 {
-        return ok_complex(&[]);
-    }
     working_room(x.len(), 2)?;
     let mut out = blank(x.len())?;
     finish(fft_batched(&x, &mut out, n, count, inverse), &out)
@@ -523,9 +528,10 @@ mod tests {
         // No vector of a length no input bounds: empty, and no table.
         let empty: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
         assert_eq!(
-            run(b, &[v(0), v(0), huge, nat(0), no()]),
+            run(b, &[v(0), v(0), huge.clone(), nat(0), no()]),
             Ok(empty.to_vec())
         );
+        assert_eq!(run(b, &[v(1), v(1), huge, nat(0), no()]), Err(WRONG));
 
         assert_eq!(run(Prim::Dft, &[v(1), v(2), no()]), Err(WRONG));
         assert_eq!(run(Prim::Dft, &[v(0), v(0), no()]), Err(NONE));
