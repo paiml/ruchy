@@ -153,7 +153,10 @@ fn run_here(module: &Module, out: crate::io::Out, engine: Engine) -> Result<Stri
         jit: jit.as_ref(),
         prog: &prog,
         out,
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        recs: vec![crate::jit::Rec::default(); jit.as_ref().map_or(0, |_| MACHINE_CALLS + 1)],
         stack: Vec::new(),
+        top: 0,
         waits: Vec::new(),
         depth: 0,
     };
@@ -203,8 +206,13 @@ struct Vm<'p> {
     prog: &'p Program,
     /// Where `print` writes.
     out: crate::io::Out<'p>,
-    /// The registers of every call in progress.
+    /// Where machine code records the calls it had in progress.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    recs: Vec<crate::jit::Rec>,
+    /// The registers of every call in progress, up to `top`. Every
+    /// register from `top` on is `UNSET`.
     stack: Vec<Value>,
+    top: usize,
     /// What waits for a call to return, innermost last.
     waits: Vec<Wait>,
     depth: usize,
@@ -212,6 +220,16 @@ struct Vm<'p> {
 
 /// What an unwritten register holds.
 const UNSET: Value = Value::Bool(false);
+
+/// The calls machine code may have in progress at once before it hands
+/// them to the interpreter.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const MACHINE_CALLS: usize = 4096;
+
+/// The registers kept ready past the top of the stack for the frames of
+/// calls in machine code.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+const MACHINE_ROOM: usize = 4096;
 
 fn canon(x: f64) -> f64 {
     if x.is_nan() {
@@ -380,7 +398,7 @@ impl Vm<'_> {
     /// Room on the stack for a call of a function with `nregs`
     /// registers. Gives where its registers start.
     fn claim(&mut self, nregs: u32) -> Result<usize, Fault> {
-        let base = self.stack.len();
+        let base = self.top;
         if self.depth >= MAX_CALL_DEPTH {
             return Err(Fault::Depth);
         }
@@ -389,7 +407,10 @@ impl Vm<'_> {
             return Err(Fault::Registers);
         }
         self.depth += 1;
-        self.stack.resize(base + nregs as usize, UNSET);
+        self.top = base + nregs as usize;
+        if self.stack.len() < self.top {
+            self.stack.resize(self.top, UNSET);
+        }
         Ok(base)
     }
 
@@ -492,23 +513,98 @@ impl Vm<'_> {
 
     /// Lets machine code run from the instruction of `cur` as far as it
     /// goes. It stops at an instruction the interpreter has to run.
+    /// Gives the value when the call of `cur` returned there; its frame
+    /// is then cleared, and the call is still counted.
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    fn machine(&mut self, cur: &mut Frame) {
-        if let Some(jit) = self.jit {
-            let nregs = self.prog.fns[cur.func as usize].nregs as usize;
-            let frame = &mut self.stack[cur.base..cur.base + nregs];
-            cur.pc = jit.run(cur.func, cur.pc, frame);
+    fn machine(&mut self, cur: &mut Frame) -> Option<Value> {
+        use crate::jit::Stop;
+        let jit = self.jit?;
+        // `top` is at most the limit, and so is the room: a frame that
+        // fits the room is one a call here could claim.
+        let room = (self.top + MACHINE_ROOM).min(MAX_STACK_REGISTERS);
+        if self.stack.len() < room {
+            self.stack.resize(room, UNSET);
+        }
+        let calls = MAX_CALL_DEPTH.saturating_sub(self.depth);
+        let registers = &mut self.stack[cur.base..];
+        match jit.run(cur.func, cur.pc, registers, calls, &mut self.recs) {
+            Stop::At(pc) => cur.pc = pc,
+            Stop::Returned(value) => return Some(value),
+            Stop::Calls(records) => self.taken_up(cur, records),
+        }
+        None
+    }
+
+    /// Takes up the calls machine code had in progress, from its
+    /// records: the call that stopped is first and becomes `cur`, the
+    /// last is the call `cur` was, and the frame of each is right after
+    /// the frame of its caller.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    fn taken_up(&mut self, cur: &mut Frame, records: usize) {
+        let mut base = cur.base;
+        for at in (0..records).rev() {
+            let rec = self.recs[at];
+            let frame = Frame {
+                func: rec.func,
+                pc: rec.pc,
+                base,
+                dst: rec.dst,
+            };
+            base += self.prog.fns[rec.func as usize].nregs as usize;
+            if at == 0 {
+                *cur = frame;
+                self.top = base;
+            } else {
+                self.waits.push(Wait::Code(frame));
+                self.depth += 1;
+            }
         }
     }
 
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-    fn machine(&mut self, _cur: &mut Frame) {}
+    fn machine(&mut self, _cur: &mut Frame) -> Option<Value> {
+        None
+    }
+
+    /// Lets machine code run from the instruction of `cur`, through
+    /// every call that returns there, until `cur` is at an instruction
+    /// the interpreter has to run. Gives the value when the run is over
+    /// instead.
+    fn ahead(&mut self, cur: &mut Frame) -> Result<Option<Value>, Fault> {
+        while let Some(value) = self.machine(cur) {
+            match self.returned(cur.base, value)? {
+                Go::Run(frame) => *cur = frame,
+                Go::Done(value) => return Ok(Some(value)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Takes the value of register `r` out of the frame at the top of
+    /// the stack, which starts at `base`, and clears the frame.
+    fn cleared(&mut self, base: usize, r: Reg) -> Value {
+        let value = std::mem::replace(&mut self.stack[base + r as usize], UNSET);
+        for used in &mut self.stack[base..self.top] {
+            *used = UNSET;
+        }
+        value
+    }
+
+    /// Ends the call whose frame starts at `base`, which is cleared, and
+    /// gives `value` to what waits for it.
+    fn returned(&mut self, base: usize, value: Value) -> Result<Go, Fault> {
+        self.top = base;
+        self.depth -= 1;
+        self.settle(Next::Value(value))
+    }
 
     /// Runs a call of `func` to its return.
     fn exec(&mut self, func: u32, args: Vec<Value>) -> Result<Value, Fault> {
         let mut cur = self.enter(func, args)?;
         loop {
-            self.machine(&mut cur);
+            if let Some(value) = self.ahead(&mut cur)? {
+                return Ok(value);
+            }
             let code = &self.prog.fns[cur.func as usize];
             let ins = code.ins[cur.pc as usize];
             cur.pc += 1;
@@ -540,10 +636,8 @@ impl Vm<'_> {
                 }
                 Ins::Check(c, ensures) => self.check(code, base, c, ensures)?,
                 Ins::Ret(r) => {
-                    let value = std::mem::replace(&mut self.stack[base + r as usize], UNSET);
-                    self.stack.truncate(base);
-                    self.depth -= 1;
-                    cur = match self.settle(Next::Value(value))? {
+                    let value = self.cleared(base, r);
+                    cur = match self.returned(base, value)? {
                         Go::Run(frame) => frame,
                         Go::Done(value) => return Ok(value),
                     };

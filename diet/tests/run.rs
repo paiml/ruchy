@@ -554,6 +554,64 @@ fn deep_recursion_faults_at_the_limit() {
     );
 }
 
+/// Calls of functions on numbers run in machine code on x86-64 Linux,
+/// and the interpreter takes them up where machine code stops: these
+/// stop it at each kind of place.
+#[test]
+fn calls_in_machine_code_are_taken_up_by_the_interpreter() {
+    let both = |body: &str| run(&module(body));
+    // Deeper than machine code goes in one run, with a fault at the
+    // bottom or none.
+    let deep = "def deep (n : Int) (big : Int) : Int := if n == 0 then big + 1 else 1 + deep (n - 1) big\n";
+    for depth in [1, 2, 4095, 4096, 4097, 9000, 50_000] {
+        let fine = format!("{deep}def main : Int := deep {depth} 0");
+        assert_eq!(both(&fine), Ok((depth + 1).to_string()));
+        let over = format!("{deep}def main : Int := deep {depth} 9223372036854775807");
+        assert_eq!(both(&over), Err(Fault::Overflow));
+    }
+    // A fault on the way back, in a caller with calls above it.
+    let back =
+        "def back (n : Int) : Int := if n == 0 then 9223372036854775000 else 1 + back (n - 1)\n";
+    assert_eq!(
+        both(&format!("{back}def main : Int := back 807")),
+        Ok(i64::MAX.to_string())
+    );
+    assert_eq!(
+        both(&format!("{back}def main : Int := back 808")),
+        Err(Fault::Overflow)
+    );
+    // A contract in a callee, which the interpreter checks.
+    let half = "def half (n : Nat) : Nat requires n % 2 == 0 ensures result * 2 == n := n / 2\n\
+                def halves (n : Nat) (k : Nat) : Nat := if k == 0 then n else halves (half n) (k - 1)\n";
+    assert_eq!(
+        both(&format!("{half}def main : Nat := halves 4096 12")),
+        Ok("1".to_string())
+    );
+    assert_eq!(
+        both(&format!("{half}def main : Nat := halves 4096 13")),
+        Err(Fault::Requires("half".to_string()))
+    );
+    // Functions that call each other, each kind of number, and a caller
+    // that holds a vector, which itself does not return in machine code.
+    gives(
+        "def even (n : Nat) : Bool := if n == 0 then true else odd (n - 1)\n\
+         def odd (n : Nat) : Bool := if n == 0 then false else even (n - 1)\n\
+         def mean (a : f64) (b : f64) : f64 := (a + b) / 2.0\n\
+         def near (a : f32) (n : Nat) : f32 := if n == 0 then a else near (a * 0.5) (n - 1)\n\
+         def fib (n : Int) : Int := if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
+         def three (xs : Vec Int 3) : Int := fib xs[0] + fib xs[1] + fib xs[2]\n\
+         def main : (Bool, Bool, f64, f32, Int) :=\n  \
+           (even 1001, odd 1001, mean 1.0 2.5, near 1.0 3, three [10, 15, 20])",
+        "(false, true, 1.75, 0.125, 7430)",
+    );
+    // A NaN made in a callee is the interpreter's to make.
+    gives(
+        "def ratio (a : f64) (b : f64) : f64 := a / b\n\
+         def main : (f64, Bool) :=\n  let r := ratio 0.0 0.0\n  (r, r == r)",
+        "(NaN, false)",
+    );
+}
+
 #[test]
 fn a_tall_value_built_in_a_loop() {
     gives(
