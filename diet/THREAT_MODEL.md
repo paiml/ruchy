@@ -20,7 +20,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 
 - **Speed.** No check is removed yet, so emitted Rust is not faster than hand-written Rust.
 - **Proof.** The only thing proven today is that some `total` functions end. Every other obligation is checked when the program runs. No Lean file and no pv contract is written yet.
-- **Resources.** A program can run out of stack or memory in any engine. Time and side channels are outside every claim.
+- **Resources.** A program can run out of stack or memory in any engine, and how a run then ends is not claimed, with one exception: a WASM module that runs out of host stack traps, because that is what WASM does. Time and side channels are outside every claim.
 - **Secrets.** A `secret` value prints as `<secret>`. There is no written argument yet that a secret cannot reach an output another way.
 - **Files, network and MCP.** What `read_file`, `write_file` and `print` report is what the system reports to them.
 - **arm64.** The JIT has no arm64 back end yet, and nothing here has been run on arm64.
@@ -29,6 +29,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 
 - **The front end.** The lexer, parser, type checker and the lowering to IR. Every check and every comparison is about the IR, so a fault here means the engines agree on the wrong program.
 - **The interpreter**, as the meaning of the IR, and the module verifier that refuses IR the engines cannot run.
+- **The step from IR to bytecode** (`src/code.rs`). The interpreter and the JIT both run that bytecode, so a fault in it is one they share and no comparison of the two shows it. Emitted Rust is written from the IR and not from the bytecode.
 - **The rules for `total`** in `src/total.rs`. They are tested and not proven.
 - **The contracts of the built-ins.** A built-in is taken to do what its contract says. `ruchy prove` names each one a program uses.
 - **The aprender crates** the prelude calls, and their own `unsafe`.
@@ -40,7 +41,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 
 - **Emitted Rust, register limit.** The interpreter stops a program whose calls in progress hold more than its limit of registers. Emitted Rust does not, and runs on.
 - **Emitted Rust, stack.** The depth of calls is counted on a thread with a stack of one GiB. A function with very many registers can use that up first, and the system then stops the program without the fault text.
-- **WASM, host stack.** The module runs the interpreter, whose passes over the program are recursive. A deeply nested program can use up the host's stack, and the module then traps: no fault text, and not status 3.
+- **WASM, host stack.** The module runs the interpreter, whose passes over the program are recursive. A nested program can use up the host's stack, and the module then traps: no fault text, and not status 3. It does not take much: a sum of 999 terms inside 60 `if`s needs between 512 KiB and 2 MiB, and wasmtime gives 512 KiB unless told otherwise (`wasm/README.md`).
 - **JIT coverage.** Only instructions on numbers and `Bool`s and the jumps are machine code. Calls, vectors and contracts are handed back to the interpreter, so such programs gain little speed.
 - **Known defects in aprender**, such as primitives that panic on some shapes. The prelude's contracts must keep programs away from them, and each prelude entry carries a program that breaks its precondition, which a test runs to see it stopped by the compiler or by the run-time check. The defects are not yet filed upstream.
 - **Hand-made IR.** The interpreter runs some modules with a wrongly typed register that the Rust back end refuses. Only IR from the front end is covered by the claims.
