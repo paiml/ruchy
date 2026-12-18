@@ -1,12 +1,5 @@
 # Public functions of the aprender core that the prelude will hold and
 # does not hold yet. The release check fails while this list has entries.
-tensor::einsum::einsum
-tensor::einsum::matmul
-tensor::einsum::batch_matmul
-tensor::einsum::outer
-tensor::einsum::trace
-tensor::tensor::Tensor::new
-tensor::tensor::Tensor::reshape
 sparse::csr::CsrMatrix::new
 sparse::csr::CsrMatrix::identity
 sparse::csr::CsrMatrix::to_dense

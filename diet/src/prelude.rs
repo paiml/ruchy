@@ -22,7 +22,8 @@ pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat | NotTall\n\
                                 type Triangle := | Lower | Upper\n\
                                 type Diagonal := | Ones | Stored\n\
-                                type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n";
+                                type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n\
+                                type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -55,7 +56,7 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "85599f03da7ad1843d4d51000f7f7adf902c29b1";
+pub const APRENDER_COMMIT: &str = "10147e473ded005017d15091f24f29b913ba4d1e";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
@@ -87,6 +88,15 @@ const FFT_AUDIT: Audit = Audit {
 const RAND_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/rand.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The tensor functions: every input the types allow was run, and the
+/// reviewer read the aprender functions for panics.
+const TENSOR_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/tensor.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -528,6 +538,118 @@ pub const APRENDER: &[Entry] = &[
             "refused: 1:34: expected Vec Nat 4, found Vec Nat 3",
         ),
     },
+    Entry {
+        name: "tensor",
+        covers: &["tensor::tensor::Tensor::new"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) TensorError := tensor [2, 2] [1.0, 2.0, 3.0, 4.0]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) TensorError := tensor [2, 3] [1.0, 2.0, 3.0, 4.0]",
+            "Err DataLength",
+        ),
+    },
+    Entry {
+        name: "reshape",
+        covers: &["tensor::tensor::Tensor::reshape"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) TensorError := reshape [2, 2] [1.0, 2.0, 3.0, 4.0] [4]",
+            "Ok [1.0, 2.0, 3.0, 4.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) TensorError := reshape [2, 2] [1.0, 2.0, 3.0, 4.0] [3]",
+            "Err ShapeMismatch",
+        ),
+    },
+    Entry {
+        name: "einsum",
+        covers: &["tensor::einsum::einsum", "tensor::einsum::einsum_shape"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := einsum \"ij,jk->ki\" [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([2, 2], [19.0, 43.0, 22.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := einsum \"ij,jk->iz\" [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "matmul",
+        covers: &["tensor::einsum::matmul"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([2, 2], [19.0, 22.0, 43.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [1, 4] [5.0, 6.0, 7.0, 8.0]",
+            "Err SizeMismatch",
+        ),
+    },
+    Entry {
+        name: "batch_matmul",
+        covers: &["tensor::einsum::batch_matmul"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := batch_matmul [1, 2, 2] [1.0, 2.0, 3.0, 4.0] [1, 2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Ok ([1, 2, 2], [19.0, 22.0, 43.0, 50.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := batch_matmul [2, 2] [1.0, 2.0, 3.0, 4.0] [2, 2] [5.0, 6.0, 7.0, 8.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "outer",
+        covers: &["tensor::einsum::outer"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := outer [2] [1.0, 2.0] [3] [3.0, 4.0, 5.0]",
+            "Ok ([2, 3], [3.0, 4.0, 5.0, 6.0, 8.0, 10.0])",
+        ),
+        breaks: (
+            "def main : Result (Vec Nat ?, Vec f32 ?) TensorError := outer [2] [1.0, 2.0] [1, 3] [3.0, 4.0, 5.0]",
+            "Err BadSubscript",
+        ),
+    },
+    Entry {
+        name: "trace",
+        covers: &["tensor::einsum::trace"],
+        contract: "contracts/tensor-einsum-f32-v1.yaml",
+        audit: TENSOR_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result f32 TensorError := trace [2, 2] [1.0, 2.0, 3.0, 4.0]",
+            "Ok 5.0",
+        ),
+        breaks: (
+            "def main : Result f32 TensorError := trace [1, 4] [1.0, 2.0, 3.0, 4.0]",
+            "Err BadSubscript",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -676,6 +798,41 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("threefry", "Vec Nat 4 -> Vec Nat 4 -> Vec Nat 4", false),
+    (
+        "tensor",
+        "Vec Nat ? -> Vec f32 ? -> Result (Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "reshape",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Result (Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "einsum",
+        "Str -> Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "matmul",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "batch_matmul",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "outer",
+        "Vec Nat ? -> Vec f32 ? -> Vec Nat ? -> Vec f32 ? -> Result (Vec Nat ?, Vec f32 ?) TensorError",
+        false,
+    ),
+    (
+        "trace",
+        "Vec Nat ? -> Vec f32 ? -> Result f32 TensorError",
+        false,
+    ),
 ];
 
 pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
@@ -730,6 +887,7 @@ mod tests {
             ("Triangle".to_string(), 0),
             ("Diagonal".to_string(), 0),
             ("FftError".to_string(), 0),
+            ("TensorError".to_string(), 0),
         ])
     }
 

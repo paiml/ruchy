@@ -23,7 +23,7 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
     Some(match prim {
         Prim::Philox => philox(&args[0], &args[1]),
         Prim::Threefry => threefry(&args[0], &args[1]),
-        _ => return None,
+        _ => return crate::tensor::call(prim, args),
     })
 }
 

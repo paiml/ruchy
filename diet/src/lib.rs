@@ -16,6 +16,7 @@ pub mod parse;
 pub mod prelude;
 mod rand;
 mod stack;
+mod tensor;
 mod total;
 pub mod typed;
 pub mod types;

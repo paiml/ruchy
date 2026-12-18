@@ -50,6 +50,13 @@ pub(crate) enum Prim {
     Dft,
     Philox,
     Threefry,
+    Tensor,
+    Reshape,
+    Einsum,
+    Matmul,
+    BatchMatmul,
+    Outer,
+    Trace,
 }
 
 impl Prim {
@@ -89,6 +96,13 @@ impl Prim {
             "dft" => Prim::Dft,
             "philox" => Prim::Philox,
             "threefry" => Prim::Threefry,
+            "tensor" => Prim::Tensor,
+            "reshape" => Prim::Reshape,
+            "einsum" => Prim::Einsum,
+            "matmul" => Prim::Matmul,
+            "batch_matmul" => Prim::BatchMatmul,
+            "outer" => Prim::Outer,
+            "trace" => Prim::Trace,
             _ => return None,
         })
     }
@@ -110,7 +124,9 @@ impl Prim {
             | Prim::Fft
             | Prim::Ifft
             | Prim::Philox
-            | Prim::Threefry => 2,
+            | Prim::Threefry
+            | Prim::Tensor
+            | Prim::Trace => 2,
             Prim::Fold
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
@@ -118,9 +134,10 @@ impl Prim {
             | Prim::QrR
             | Prim::QrQ
             | Prim::Irfft
-            | Prim::Dft => 3,
-            Prim::QrSolve | Prim::Fft2 => 4,
-            Prim::Trmm | Prim::Fft3 | Prim::Ifft3 | Prim::FftBatched => 5,
+            | Prim::Dft
+            | Prim::Reshape => 3,
+            Prim::QrSolve | Prim::Fft2 | Prim::Matmul | Prim::BatchMatmul | Prim::Outer => 4,
+            Prim::Trmm | Prim::Fft3 | Prim::Ifft3 | Prim::FftBatched | Prim::Einsum => 5,
             Prim::Syrk | Prim::Trsm => 6,
             Prim::Syr2k | Prim::Symm => 7,
         }

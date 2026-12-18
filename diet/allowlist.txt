@@ -3,4 +3,5 @@
 aprender-fft
 aprender-rand
 aprender-solve
+aprender-tensor
 ruchy

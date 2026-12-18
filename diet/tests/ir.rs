@@ -44,6 +44,7 @@ type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)
 type Shape = | Dot | Circle (f64) | Rect (f64) (f64)
 type SolveError = | NotSquare | NotPositiveDefinite (Nat) | WrongLength | Singular (Nat) | NotTall
+type TensorError = | DataLength | ShapeMismatch | BadSubscript | SizeMismatch
 type Triangle = | Lower | Upper
 fn one() -> Int
  body

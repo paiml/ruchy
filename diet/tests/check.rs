@@ -139,6 +139,7 @@ def two : Shape := Rect origin origin
             "Result",
             "Shape",
             "SolveError",
+            "TensorError",
             "Tree",
             "Triangle",
         ]
