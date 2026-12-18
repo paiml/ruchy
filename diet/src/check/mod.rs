@@ -64,7 +64,7 @@ pub(crate) struct Env {
     pub prims: HashMap<String, Scheme>,
 }
 
-const BUILTIN_TYPE_NAMES: [&str; 6] = ["Int", "Nat", "f64", "Bool", "Str", "Vec"];
+const BUILTIN_TYPE_NAMES: [&str; 7] = ["Int", "Nat", "f64", "f32", "Bool", "Str", "Vec"];
 
 impl Env {
     fn new(prog: &Program) -> R<Env> {
@@ -362,7 +362,9 @@ impl Resolver<'_> {
         match t {
             TyExpr::Size(n) => Ok(Size::Const(*n)),
             TyExpr::Unknown => Ok(Size::Unknown),
-            TyExpr::Name(name, args) if args.is_empty() && is_lower(name) && name != "f64" => {
+            TyExpr::Name(name, args)
+                if args.is_empty() && is_lower(name) && name != "f64" && name != "f32" =>
+            {
                 if self.sizes.accept(name) {
                     Ok(Size::Param(name.clone()))
                 } else {

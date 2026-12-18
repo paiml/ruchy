@@ -633,11 +633,10 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             }
             total
         }
-        Prim::Cholesky => crate::aprender::cholesky(&args[0], &args[1])?,
-        Prim::CholeskySolve => crate::aprender::cholesky_solve(&args[0], &args[1], &args[2])?,
-        Prim::Map | Prim::Fold => {
-            return Err(bad("a built-in that calls, run as one that does not"))
-        }
+        // The rest are aprender's, but for `map` and `fold`, which the
+        // machine runs itself.
+        _ => crate::aprender::call(prim, args)
+            .ok_or_else(|| bad("a built-in that calls, run as one that does not"))??,
     })
 }
 

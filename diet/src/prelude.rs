@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 /// Declared before the program's own types.
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Result a e := | Ok a | Err e\n\
-                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength\n";
+                                type SolveError := | NotSquare | NotPositiveDefinite Nat | WrongLength | Singular Nat\n";
 
 /// What is recorded for a built-in that calls aprender.
 pub struct Entry {
@@ -54,6 +54,15 @@ pub struct Audit {
 pub const APRENDER_COMMIT: &str = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0";
 
 const CHOLESKY_AUDIT: Audit = Audit {
+    commit: APRENDER_COMMIT,
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
+    reviewer: "gemini-4-hydrogen-low",
+    authors: &["Noah Gift", "Claude Fable 5.2"],
+};
+
+/// The f32 Cholesky and LU functions: every input the types allow was
+/// run, and the reviewer read the aprender functions for panics.
+const F32_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
     method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
     reviewer: "gemini-4-hydrogen-low",
@@ -96,6 +105,102 @@ pub const APRENDER: &[Entry] = &[
             "Err WrongLength",
         ),
     },
+    Entry {
+        name: "cholesky_f32",
+        covers: &["solve::cholesky::cholesky"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_f32 [4.0, 2.0, 2.0, 5.0] 2",
+            "Ok [2.0, 0.0, 1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_f32 [1.0, 2.0, 2.0, 1.0] 2",
+            "Err (NotPositiveDefinite 1)",
+        ),
+    },
+    Entry {
+        name: "cholesky_solve_f32",
+        covers: &["solve::cholesky::CholeskyFactorization::solve"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_solve_f32 [2.0, 0.0, 1.0, 2.0] 2 [8.0, 12.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := cholesky_solve_f32 [2.0, 0.0, 1.0, 2.0] 2 [8.0]",
+            "Err WrongLength",
+        ),
+    },
+    Entry {
+        name: "lu_solve",
+        covers: &["solve::lu::lu_factorize", "solve::lu::LuFactorization::solve"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_solve [2.0, 5.0, 4.0, 6.0] 2 [12.0, 16.0]",
+            "Ok [1.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_solve [1.0, 2.0, 2.0, 4.0] 2 [1.0, 1.0]",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "lu_l",
+        covers: &["solve::lu::LuFactorization::extract_l"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_l [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [1.0, 0.0, 0.5, 1.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_l [1.0, 2.0, 2.0, 4.0] 2",
+            "Err (Singular 1)",
+        ),
+    },
+    Entry {
+        name: "lu_u",
+        covers: &["solve::lu::LuFactorization::extract_u"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_u [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [4.0, 6.0, 0.0, 2.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_u [2.0, 5.0, 4.0] 2",
+            "Err NotSquare",
+        ),
+    },
+    Entry {
+        name: "lu_p",
+        covers: &["solve::lu::LuFactorization::extract_p"],
+        contract: "contracts/dense-solve-f32-v1.yaml",
+        audit: F32_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Result (Vec f32 ?) SolveError := lu_p [2.0, 5.0, 4.0, 6.0] 2",
+            "Ok [0.0, 1.0, 1.0, 0.0]",
+        ),
+        breaks: (
+            "def main : Result (Vec f32 ?) SolveError := lu_p [0.0, 0.0, 0.0, 0.0] 2",
+            "Err (Singular 0)",
+        ),
+    },
 ];
 
 /// Each built-in function with its type, and whether it is secret-safe:
@@ -121,6 +226,36 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     (
         "cholesky_solve",
         "Vec f64 ? -> Nat -> Vec f64 ? -> Result (Vec f64 ?) SolveError",
+        false,
+    ),
+    (
+        "cholesky_f32",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "cholesky_solve_f32",
+        "Vec f32 ? -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_solve",
+        "Vec f32 ? -> Nat -> Vec f32 ? -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_l",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_u",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
+        false,
+    ),
+    (
+        "lu_p",
+        "Vec f32 ? -> Nat -> Result (Vec f32 ?) SolveError",
         false,
     ),
 ];
@@ -425,13 +560,14 @@ mod tests {
         for e in APRENDER {
             assert_eq!(record_problems(e), Vec::<&str>::new(), "{}", e.name);
         }
-        // Every built-in whose type has a type of aprender is recorded.
-        let ours = PRIMS
-            .iter()
-            .filter(|(_, text, _)| text.contains("SolveError"));
-        assert_eq!(ours.clone().count(), APRENDER.len());
-        for (prim, ..) in ours {
-            assert!(APRENDER.iter().any(|e| e.name == *prim), "{prim}");
+        // A built-in is recorded exactly when the code that calls
+        // aprender runs it.
+        for (name, ..) in PRIMS {
+            let prim = crate::code::Prim::named(name).unwrap();
+            let args = vec![crate::value::Value::Nat(0); prim.arity()];
+            let runs = crate::aprender::call(prim, &args).is_some();
+            let recorded = APRENDER.iter().filter(|e| e.name == *name).count();
+            assert_eq!(recorded, usize::from(runs), "{name}");
         }
     }
 

@@ -13,13 +13,6 @@ solve::blas3::syrk
 solve::blas3::syr2k
 solve::blas3::trmm
 solve::blas3::symm
-solve::cholesky::cholesky
-solve::cholesky::CholeskyFactorization::solve
-solve::lu::lu_factorize
-solve::lu::LuFactorization::solve
-solve::lu::LuFactorization::extract_l
-solve::lu::LuFactorization::extract_u
-solve::lu::LuFactorization::extract_p
 solve::qr::qr_factorize
 solve::qr::QrFactorization::extract_r
 solve::qr::QrFactorization::extract_q

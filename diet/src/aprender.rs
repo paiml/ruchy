@@ -5,10 +5,14 @@
 //! requirement gives the `Err` of the primitive. What each one covers and
 //! who audited it is recorded in `prelude::APRENDER`.
 
+use crate::code::Prim;
 use crate::value::Value;
 use crate::vm::Fault;
 use std::rc::Rc;
-use trueno_solve::{cholesky_f64, CholeskyF64, SolverError};
+use trueno_solve::{
+    cholesky as cholesky_of_f32, cholesky_f64, lu_factorize, CholeskyF64, CholeskyFactorization,
+    LuFactorization, SolverError,
+};
 
 /// The variants of `Result`, and of `SolveError`, by index.
 const OK: u32 = 0;
@@ -16,6 +20,23 @@ const ERR: u32 = 1;
 const NOT_SQUARE: u32 = 0;
 const NOT_POSITIVE_DEFINITE: u32 = 1;
 const WRONG_LENGTH: u32 = 2;
+const SINGULAR: u32 = 3;
+
+/// Runs the built-in `prim` if it is one of aprender's. `args` has as
+/// many values as the built-in takes.
+pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Result<Value, Fault>> {
+    Some(match prim {
+        Prim::Cholesky => cholesky(&args[0], &args[1]),
+        Prim::CholeskySolve => cholesky_solve(&args[0], &args[1], &args[2]),
+        Prim::CholeskyF32 => cholesky_f32(&args[0], &args[1]),
+        Prim::CholeskySolveF32 => cholesky_solve_f32(&args[0], &args[1], &args[2]),
+        Prim::LuSolve => lu_solve(&args[0], &args[1], &args[2]),
+        Prim::LuL => lu_part(&args[0], &args[1], LuFactorization::extract_l),
+        Prim::LuU => lu_part(&args[0], &args[1], LuFactorization::extract_u),
+        Prim::LuP => lu_part(&args[0], &args[1], LuFactorization::extract_p),
+        _ => return None,
+    })
+}
 
 fn bad(what: &str) -> Fault {
     Fault::Internal(what.to_string())
@@ -29,8 +50,42 @@ fn err(index: u32, fields: Vec<Value>) -> Value {
     variant(ERR, vec![variant(index, fields)])
 }
 
+/// A float of the language that a vector can be read as and built from.
+trait Float: Copy {
+    fn of(v: &Value) -> Option<Self>;
+    /// The value, with a NaN stored as the canonical one, as every float
+    /// of the language is.
+    fn value(self) -> Value;
+}
+
+impl Float for f64 {
+    fn of(v: &Value) -> Option<f64> {
+        match v {
+            Value::F64(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    fn value(self) -> Value {
+        Value::F64(if self.is_nan() { f64::NAN } else { self })
+    }
+}
+
+impl Float for f32 {
+    fn of(v: &Value) -> Option<f32> {
+        match v {
+            Value::F32(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    fn value(self) -> Value {
+        Value::F32(if self.is_nan() { f32::NAN } else { self })
+    }
+}
+
 /// A vector of floats, copied out of its value.
-fn floats(v: &Value) -> Result<Vec<f64>, Fault> {
+fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
     let Value::Agg(items) = v else {
         return Err(bad(
             "an aprender primitive given a value that is not a vector",
@@ -40,10 +95,11 @@ fn floats(v: &Value) -> Result<Vec<f64>, Fault> {
     out.try_reserve_exact(items.0.len())
         .map_err(|_| Fault::Memory)?;
     for item in &items.0 {
-        match item {
-            Value::F64(x) => out.push(*x),
-            _ => return Err(bad("an aprender primitive given a vector not of f64")),
-        }
+        out.push(
+            T::of(item).ok_or_else(|| {
+                bad("an aprender primitive given a vector of another element type")
+            })?,
+        );
     }
     Ok(out)
 }
@@ -55,15 +111,11 @@ fn size(v: &Value) -> Result<u64, Fault> {
     }
 }
 
-/// `Ok` of a vector of floats. A NaN is stored as the canonical one, as
-/// every float of the language is.
-fn ok_floats(xs: &[f64]) -> Result<Value, Fault> {
+/// `Ok` of a vector of floats.
+fn ok_floats<T: Float>(xs: &[T]) -> Result<Value, Fault> {
     let mut out = Vec::new();
     out.try_reserve_exact(xs.len()).map_err(|_| Fault::Memory)?;
-    out.extend(
-        xs.iter()
-            .map(|x| Value::F64(if x.is_nan() { f64::NAN } else { *x })),
-    );
+    out.extend(xs.iter().map(|x| x.value()));
     Ok(variant(OK, vec![Value::agg(out)]))
 }
 
@@ -76,7 +128,7 @@ fn square(len: usize, n: u64) -> Option<usize> {
 /// `cholesky a n`: the lower factor `L` of the `n` by `n` matrix `a`, in
 /// rows, with `a = L * transpose L`. Only the lower half of `a` is read.
 pub(crate) fn cholesky(a: &Value, n: &Value) -> Result<Value, Fault> {
-    let a = floats(a)?;
+    let a: Vec<f64> = floats(a)?;
     let Some(n) = square(a.len(), size(n)?) else {
         return Ok(err(NOT_SQUARE, Vec::new()));
     };
@@ -94,7 +146,7 @@ pub(crate) fn cholesky(a: &Value, n: &Value) -> Result<Value, Fault> {
 /// `cholesky_solve l n b`: the `x` with `l * transpose l * x = b`, for a
 /// lower factor `l` that `cholesky` gave.
 pub(crate) fn cholesky_solve(l: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
-    let (l, b) = (floats(l)?, floats(b)?);
+    let (l, b): (Vec<f64>, Vec<f64>) = (floats(l)?, floats(b)?);
     let Some(n) = square(l.len(), size(n)?) else {
         return Ok(err(NOT_SQUARE, Vec::new()));
     };
@@ -102,6 +154,81 @@ pub(crate) fn cholesky_solve(l: &Value, n: &Value, b: &Value) -> Result<Value, F
         Ok(x) => ok_floats(&x),
         Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
         Err(_) => Err(bad("`cholesky_solve` gave an error it does not have")),
+    }
+}
+
+/// `cholesky_f32 a n`: as `cholesky`, on f32. The sums are kept in f64
+/// and each entry of the factor is rounded to f32. A pivot that is zero
+/// or negative gives `NotPositiveDefinite`; a NaN pivot does not, and
+/// gives a factor with NaN in it.
+pub(crate) fn cholesky_f32(a: &Value, n: &Value) -> Result<Value, Fault> {
+    let a: Vec<f32> = floats(a)?;
+    let Some(n) = square(a.len(), size(n)?) else {
+        return Ok(err(NOT_SQUARE, Vec::new()));
+    };
+    match cholesky_of_f32(&a, n) {
+        Ok(factor) => ok_floats(&factor.l),
+        Err(SolverError::NotPositiveDefinite(j)) => {
+            Ok(err(NOT_POSITIVE_DEFINITE, vec![Value::Nat(j as u64)]))
+        }
+        Err(_) => Err(bad(
+            "`cholesky_f32` refused a matrix of the length it was checked to have",
+        )),
+    }
+}
+
+/// `cholesky_solve_f32 l n b`: as `cholesky_solve`, on f32.
+pub(crate) fn cholesky_solve_f32(l: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
+    let (l, b): (Vec<f32>, Vec<f32>) = (floats(l)?, floats(b)?);
+    let Some(n) = square(l.len(), size(n)?) else {
+        return Ok(err(NOT_SQUARE, Vec::new()));
+    };
+    match (CholeskyFactorization { n, l }).solve(&b) {
+        Ok(x) => ok_floats(&x),
+        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
+        Err(_) => Err(bad("`cholesky_solve_f32` gave an error it does not have")),
+    }
+}
+
+/// The LU factors of the `n` by `n` matrix `a`, with rows swapped so the
+/// largest entry of each column is its pivot; or the `Err` of the
+/// primitive. A column whose pivot is below `1000 * f32::EPSILON` gives
+/// `Singular` with its number.
+fn factored(a: &Value, n: &Value) -> Result<Result<LuFactorization, Value>, Fault> {
+    let a: Vec<f32> = floats(a)?;
+    let Some(n) = square(a.len(), size(n)?) else {
+        return Ok(Err(err(NOT_SQUARE, Vec::new())));
+    };
+    match lu_factorize(&a, n) {
+        Ok(factors) => Ok(Ok(factors)),
+        Err(SolverError::SingularMatrix(k)) => Ok(Err(err(SINGULAR, vec![Value::Nat(k as u64)]))),
+        Err(_) => Err(bad(
+            "an LU built-in refused a matrix of the length it was checked to have",
+        )),
+    }
+}
+
+/// `lu_solve a n b`: the `x` with `a * x = b`, by LU with row swaps.
+pub(crate) fn lu_solve(a: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
+    let b: Vec<f32> = floats(b)?;
+    let factors = match factored(a, n)? {
+        Ok(factors) => factors,
+        Err(refused) => return Ok(refused),
+    };
+    match factors.solve(&b) {
+        Ok(x) => ok_floats(&x),
+        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
+        Err(_) => Err(bad("`lu_solve` gave an error it does not have")),
+    }
+}
+
+/// `lu_l a n`, `lu_u a n` and `lu_p a n`: the `L`, `U` and `P` of
+/// `P * a = L * U`, each `n` by `n` in rows. `L` has ones on its
+/// diagonal, and `P` is the row swaps as a matrix of zeros and ones.
+fn lu_part(a: &Value, n: &Value, part: fn(&LuFactorization) -> Vec<f32>) -> Result<Value, Fault> {
+    match factored(a, n)? {
+        Ok(factors) => ok_floats(&part(&factors)),
+        Err(refused) => Ok(refused),
     }
 }
 
@@ -307,5 +434,219 @@ mod tests {
             &Value::Nat(1)
         )));
         assert!(internal(cholesky_solve(&v, &Value::Nat(1), &Value::Nat(1))));
+    }
+
+    impl Gen {
+        fn float32(&mut self) -> f32 {
+            match self.below(16) {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                3 => 0.0,
+                4 => f32::MAX,
+                5 => f32::MIN_POSITIVE,
+                6 => f32::from_bits(self.next() as u32),
+                _ => (self.below(2001) as f32 - 1000.0) / 8.0,
+            }
+        }
+
+        fn floats32(&mut self, len: usize) -> Vec<f32> {
+            (0..len).map(|_| self.float32()).collect()
+        }
+    }
+
+    fn vector32(xs: &[f32]) -> Value {
+        Value::agg(xs.iter().map(|x| Value::F32(*x)).collect())
+    }
+
+    fn ok32(v: &Value) -> Option<Vec<f32>> {
+        match v {
+            Value::Variant(OK, fields) => Some(floats(&fields.0[0]).unwrap()),
+            Value::Variant(ERR, _) => None,
+            _ => panic!("not a Result"),
+        }
+    }
+
+    /// `x * y` for two `n` by `n` matrices in rows.
+    fn product(x: &[f32], y: &[f32], n: usize) -> Vec<f32> {
+        let mut out = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                out[i * n + j] = (0..n).map(|k| x[i * n + k] * y[k * n + j]).sum();
+            }
+        }
+        out
+    }
+
+    fn farthest(x: &[f32], y: &[f32]) -> f32 {
+        x.iter()
+            .zip(y)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// The audit of the f32 Cholesky and LU built-ins: 1,000,000 inputs
+    /// of every kind the types allow, and none panics. Half are matrices
+    /// that every factorization here accepts, and for those the results
+    /// are checked too.
+    #[test]
+    fn a_million_f32_inputs_and_no_panic() {
+        let mut gen = Gen(0xD1B5_4A32_D192_ED03);
+        let (mut factored, mut refused) = (0u32, 0u32);
+        for round in 0..1_000_000u32 {
+            let n = gen.below(6) as usize;
+            let good = round % 2 == 0;
+            let (a, size) = if good {
+                let a: Vec<f32> = gen.positive_definite(n).iter().map(|x| *x as f32).collect();
+                (a, n as u64)
+            } else {
+                let len = if gen.below(4) == 0 {
+                    gen.below(40) as usize
+                } else {
+                    n * n
+                };
+                let size = if gen.below(8) == 0 {
+                    gen.next()
+                } else {
+                    n as u64
+                };
+                (gen.floats32(len), size)
+            };
+            let b_len = if gen.below(8) == 0 {
+                gen.below(8) as usize
+            } else {
+                n
+            };
+            let b = gen.floats32(b_len);
+            let (a_v, n_v, b_v) = (vector32(&a), Value::Nat(size), vector32(&b));
+            let run = |prim: Prim, args: &[Value]| call(prim, args).unwrap().unwrap();
+            let two = [a_v.clone(), n_v.clone()];
+            let three = [a_v.clone(), n_v.clone(), b_v.clone()];
+            match ok32(&run(Prim::CholeskyF32, &two)) {
+                Some(l) => {
+                    assert_eq!(l.len(), a.len());
+                    let x = run(Prim::CholeskySolveF32, &[vector32(&l), n_v.clone(), b_v]);
+                    assert_eq!(ok32(&x).map(|x| x.len()), (b.len() == n).then_some(n));
+                }
+                None => assert!(!good, "{a:?}"),
+            }
+            // Any vector at all as the factor.
+            if let Some(x) = ok32(&run(Prim::CholeskySolveF32, &three)) {
+                assert_eq!(x.len(), b.len());
+            }
+            let parts = [Prim::LuL, Prim::LuU, Prim::LuP].map(|p| ok32(&run(p, &two)));
+            let solved = ok32(&run(Prim::LuSolve, &three));
+            match parts {
+                [Some(l), Some(u), Some(p)] => {
+                    factored += 1;
+                    assert_eq!([l.len(), u.len(), p.len()], [a.len(); 3]);
+                    assert_eq!(solved.map(|x| x.len()), (b.len() == n).then_some(n));
+                    if good {
+                        let (pa, lu) = (product(&p, &a, n), product(&l, &u, n));
+                        assert!(farthest(&pa, &lu) <= 1e-3, "{a:?}");
+                    }
+                }
+                [None, None, None] => {
+                    refused += 1;
+                    assert!(!good && solved.is_none(), "{a:?}");
+                }
+                _ => panic!("the parts of one factorization disagree: {a:?}"),
+            }
+        }
+        assert!(
+            factored >= 500_000 && refused >= 100_000,
+            "{factored} {refused}"
+        );
+    }
+
+    #[test]
+    fn each_f32_error_is_given_for_its_cause() {
+        let show = |v: Value| match v {
+            Value::Variant(ERR, f) => match &f.0[0] {
+                Value::Variant(i, g) => (*i, floats_or_nat(&g.0)),
+                _ => panic!(),
+            },
+            _ => panic!("not an Err"),
+        };
+        let v = |xs: &[f32]| vector32(xs);
+        let n = |n: u64| Value::Nat(n);
+        assert_eq!(
+            show(cholesky_f32(&v(&[1.0; 3]), &n(2)).unwrap()),
+            (NOT_SQUARE, None)
+        );
+        assert_eq!(
+            show(cholesky_f32(&v(&[1.0, 2.0, 2.0, 1.0]), &n(2)).unwrap()),
+            (NOT_POSITIVE_DEFINITE, Some(1))
+        );
+        assert_eq!(
+            show(cholesky_solve_f32(&v(&[1.0; 3]), &n(2), &v(&[1.0; 2])).unwrap()),
+            (NOT_SQUARE, None)
+        );
+        assert_eq!(
+            show(cholesky_solve_f32(&v(&[1.0; 4]), &n(2), &v(&[1.0])).unwrap()),
+            (WRONG_LENGTH, None)
+        );
+        assert_eq!(
+            show(lu_solve(&v(&[1.0; 4]), &n(u64::MAX), &v(&[1.0; 2])).unwrap()),
+            (NOT_SQUARE, None)
+        );
+        assert_eq!(
+            show(lu_solve(&v(&[1.0, 2.0, 2.0, 4.0]), &n(2), &v(&[1.0; 2])).unwrap()),
+            (SINGULAR, Some(1))
+        );
+        assert_eq!(
+            show(lu_solve(&v(&[2.0, 5.0, 4.0, 6.0]), &n(2), &v(&[1.0])).unwrap()),
+            (WRONG_LENGTH, None)
+        );
+        assert_eq!(
+            show(lu_part(&v(&[0.0; 4]), &n(2), LuFactorization::extract_p).unwrap()),
+            (SINGULAR, Some(0))
+        );
+        // The empty matrix has empty factors.
+        let none = || v(&[]);
+        assert_eq!(ok32(&cholesky_f32(&none(), &n(0)).unwrap()), Some(vec![]));
+        assert_eq!(
+            ok32(&lu_solve(&none(), &n(0), &none()).unwrap()),
+            Some(vec![])
+        );
+    }
+
+    /// The `Nat` an error carries, if it carries one.
+    fn floats_or_nat(fields: &[Value]) -> Option<u64> {
+        fields.first().map(|f| size(f).unwrap())
+    }
+
+    #[test]
+    fn an_f32_nan_in_a_result_is_the_canonical_one() {
+        let odd = f32::from_bits(0xFFC0_1234);
+        let got = cholesky_solve_f32(&vector32(&[1.0]), &Value::Nat(1), &vector32(&[odd])).unwrap();
+        assert_eq!(ok32(&got).unwrap()[0].to_bits(), f32::NAN.to_bits());
+        // A NaN pivot is not refused.
+        let l = cholesky_f32(&vector32(&[odd]), &Value::Nat(1)).unwrap();
+        assert_eq!(ok32(&l).unwrap()[0].to_bits(), f32::NAN.to_bits());
+    }
+
+    #[test]
+    fn an_f32_builtin_given_another_kind_is_an_internal_fault() {
+        let (f64s, f32s) = (vector(&[1.0]), vector32(&[1.0]));
+        let one = Value::Nat(1);
+        let internal = |r: Result<Value, Fault>| matches!(r, Err(Fault::Internal(_)));
+        assert!(internal(cholesky_f32(&f64s, &one)));
+        assert!(internal(cholesky(&f32s, &one)));
+        assert!(internal(cholesky_solve_f32(&f32s, &one, &f64s)));
+        assert!(internal(lu_solve(&f32s, &one, &f64s)));
+        assert!(internal(lu_solve(&f64s, &one, &f32s)));
+        assert!(internal(lu_part(&f32s, &f32s, LuFactorization::extract_l)));
+    }
+
+    #[test]
+    fn only_the_builtins_of_aprender_are_run_here() {
+        assert!(call(Prim::Sum, &[vector(&[1.0])]).is_none());
+        assert!(call(Prim::Map, &[]).is_none());
+        let two = [vector32(&[2.0, 5.0, 4.0, 6.0]), Value::Nat(2)];
+        let u = call(Prim::LuU, &two).unwrap().unwrap();
+        assert_eq!(ok32(&u), Some(vec![4.0, 6.0, 0.0, 2.0]));
+        let l = call(Prim::LuL, &two).unwrap().unwrap();
+        assert_eq!(ok32(&l), Some(vec![1.0, 0.0, 0.5, 1.0]));
     }
 }

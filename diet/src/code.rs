@@ -25,6 +25,12 @@ pub(crate) enum Prim {
     F32ToF64,
     Cholesky,
     CholeskySolve,
+    CholeskyF32,
+    CholeskySolveF32,
+    LuSolve,
+    LuL,
+    LuU,
+    LuP,
 }
 
 impl Prim {
@@ -39,6 +45,12 @@ impl Prim {
             "f32_to_f64" => Prim::F32ToF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
+            "cholesky_f32" => Prim::CholeskyF32,
+            "cholesky_solve_f32" => Prim::CholeskySolveF32,
+            "lu_solve" => Prim::LuSolve,
+            "lu_l" => Prim::LuL,
+            "lu_u" => Prim::LuU,
+            "lu_p" => Prim::LuP,
             _ => return None,
         })
     }
@@ -46,8 +58,8 @@ impl Prim {
     pub fn arity(self) -> usize {
         match self {
             Prim::Sum | Prim::Zeros | Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => 1,
-            Prim::Map | Prim::Cholesky => 2,
-            Prim::Fold | Prim::CholeskySolve => 3,
+            Prim::Map | Prim::Cholesky | Prim::CholeskyF32 | Prim::LuL | Prim::LuU | Prim::LuP => 2,
+            Prim::Fold | Prim::CholeskySolve | Prim::CholeskySolveF32 | Prim::LuSolve => 3,
         }
     }
 }
