@@ -1,4 +1,5 @@
-//! The command line: `ruchy run`, `ruchy check` and `ruchy ir`.
+//! The command line: `ruchy run`, `ruchy check`, `ruchy ir` and
+//! `ruchy prove`.
 //!
 //! `run` takes the arguments and the two streams, so a test drives it
 //! exactly as the binary does.
@@ -6,6 +7,7 @@
 use crate::check::check;
 use crate::ir::Module;
 use crate::lower::lower;
+use crate::oblige::Status;
 use crate::parse::parse;
 use crate::vm;
 use std::io::Write;
@@ -28,8 +30,12 @@ usage: ruchy <command> [--strict] <file>
   check <file>   report the first compile-time error, and each `total`
                  function not proven to end
   ir <file>      print the typed IR of the program
+  prove <file>   print each obligation of the program, and whether it
+                 is proven or checked at run time
 
-  --strict       reject a program with a `total` function not proven to
+  --strict       with `prove`, reject a program with an obligation that
+                 is not proven; with the other commands, reject one
+                 with a `total` function not proven to
                  end; without it such a function runs as one not
                  marked `total`
   --version      print the version
@@ -83,10 +89,12 @@ fn usage(problem: &str) -> Outcome {
 }
 
 fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
-    if !["run", "check", "ir"].contains(&command) {
+    if !["run", "check", "ir", "prove"].contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
-    let (module, notes) = match compile(file, strict) {
+    // `prove` reports every obligation not proven, so the first is not
+    // an error before the report.
+    let (module, notes, fell) = match compile(file, strict && command != "prove") {
         Ok(compiled) => compiled,
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
@@ -98,15 +106,22 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
         },
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
+        "prove" => {
+            let found = crate::oblige::all(&module, &fell);
+            let proven = found.iter().all(|o| o.status == Status::Proven);
+            let status = if strict && !proven { REJECTED } else { OK };
+            (Ok(crate::oblige::report(&found)), status)
+        }
         _ => (Ok(module.dump()), OK),
     }
 }
 
-/// The module of the program in `file` with a line for each `total`
-/// function not proven to end; or what is wrong, to follow the file's
+/// The module of the program in `file`, a line for each `total`
+/// function not proven to end, and the names of those functions; or
+/// what is wrong, to follow the file's
 /// name and a colon. Under `strict` the first unproven function is what
 /// is wrong.
-fn compile(file: &str, strict: bool) -> Result<(Module, String), String> {
+fn compile(file: &str, strict: bool) -> Result<(Module, String, Vec<String>), String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!(" {e}"))?;
     let program = parse(&src).map_err(|e| e.to_string())?;
     let checked = check(&program).map_err(|e| e.to_string())?;
@@ -120,5 +135,6 @@ fn compile(file: &str, strict: bool) -> Result<(Module, String), String> {
         let (line, col) = (b.pos.line, b.pos.col);
         format!("{file}:{line}:{col}: note: {}\n", b.msg)
     });
-    Ok((lower(&checked), notes.collect()))
+    let fell = checked.fallbacks.iter().map(|b| b.func.clone());
+    Ok((lower(&checked), notes.collect(), fell.collect()))
 }

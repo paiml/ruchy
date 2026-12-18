@@ -14,6 +14,7 @@ mod io;
 pub mod ir;
 pub mod lex;
 pub mod lower;
+pub mod oblige;
 pub mod parse;
 pub mod prelude;
 mod rand;
