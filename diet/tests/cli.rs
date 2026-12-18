@@ -296,3 +296,38 @@ div#3 the result of a `*` fits: checked at run time\n\
         assert_eq!(ruchy(&args), (OK, want.to_string(), String::new()));
     }
 }
+
+#[test]
+fn transpile_prints_rust_that_names_the_file() {
+    let f = file("rust.ruchy", "def main : Int := 6 * 7\n");
+    let (status, out, err) = ruchy(&["transpile", &f]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    assert!(out.starts_with("// Written by `ruchy transpile`.\n#![forbid(unsafe_code)]"));
+    assert!(out.contains(&format!("const FILE: &str = {f:?};")), "{out}");
+    assert!(!out.contains("unsafe {"));
+}
+
+#[test]
+fn transpile_refuses_a_built_in_it_does_not_write() {
+    let src = "def main : Result Str IoError := read_file \"x\"\n";
+    let f = file("rust-read.ruchy", src);
+    let (status, out, err) = ruchy(&["transpile", &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    let why = ruchy::rust::NOT_YET;
+    assert_eq!(err, format!("{f}: {why} `read_file`\n"));
+    // Every built-in is either written or refused by name.
+    assert!(ruchy::rust::PRIMS.contains(&"print"));
+    assert!(!ruchy::rust::PRIMS.contains(&"read_file"));
+}
+
+#[test]
+fn transpile_needs_a_main_without_parameters() {
+    let none = file("rust-none.ruchy", "def f : Int := 1\n");
+    let (status, _, err) = ruchy(&["transpile", &none]);
+    assert_eq!(status, REJECTED);
+    assert_eq!(err, format!("{none}: the program has no `main`\n"));
+    let takes = file("rust-takes.ruchy", "def main (x : Int) : Int := x\n");
+    let (status, _, err) = ruchy(&["transpile", &takes]);
+    assert_eq!(status, REJECTED);
+    assert_eq!(err, format!("{takes}: `main` takes parameters\n"));
+}

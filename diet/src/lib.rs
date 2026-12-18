@@ -21,6 +21,7 @@ pub mod oblige;
 pub mod parse;
 pub mod prelude;
 mod rand;
+pub mod rust;
 mod sparse;
 mod stack;
 mod tensor;

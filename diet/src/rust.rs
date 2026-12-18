@@ -1,0 +1,926 @@
+//! The Rust back end: a module written as one Rust source file.
+//!
+//! The file needs only the standard library and has no `unsafe`. Run, it
+//! prints what `ruchy run` prints and ends with the same status: the
+//! value of `main`, or the fault.
+//!
+//! - A register is a local of its type. `Int` is `i64`, `Nat` is `u64`,
+//!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`. Each tuple type,
+//!   each record type and each function type is a struct, and each sum
+//!   type is an enum behind an `Rc`. A declared type with parameters is
+//!   written once for each set of arguments it is used with.
+//! - A function gives `Result<T, Fault>`. Every check the interpreter
+//!   makes is made: integer overflow, division by zero, indices,
+//!   contracts and the depth of calls.
+//! - Floats are computed as the interpreter computes them, with one NaN.
+//!
+//! First version. Not written yet: the built-ins other than those in
+//! [`PRIMS`], the pv contract and the Lean file that go with the Rust,
+//! and the removal of checks that are proven. The limit on the registers
+//! of the calls in progress is not kept: a program that reaches it in
+//! the interpreter runs on here.
+
+use crate::ast::{BinOp, UnOp};
+use crate::ir::{Cond, Const, Func, Module, Op, Reg};
+use crate::types::{Size, Ty, TypeDefBody};
+use std::collections::HashMap;
+use std::fmt::Write;
+
+/// The built-ins that are written as Rust.
+pub const PRIMS: [&str; 8] = [
+    "sum",
+    "map",
+    "fold",
+    "zeros",
+    "int_to_f64",
+    "f64_to_f32",
+    "f32_to_f64",
+    "print",
+];
+
+/// The start of the message when a built-in is not written as Rust.
+pub const NOT_YET: &str = "this built-in is not yet written as Rust:";
+
+/// The stack of the thread the program runs on, in bytes.
+const STACK: u64 = 1 << 30;
+
+/// What every file starts with, after its constants.
+const RUNTIME: &str = r##"
+use std::convert::TryFrom;
+use std::io::Write;
+use std::rc::Rc;
+
+enum Fault {
+    Overflow,
+    DivideByZero,
+    Index { index: i128, len: usize },
+    Depth,
+    Requires(&'static str),
+    Ensures(&'static str),
+    Memory,
+    Internal(&'static str),
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Fault::Overflow => write!(f, "the result of integer arithmetic does not fit"),
+            Fault::DivideByZero => write!(f, "division by zero"),
+            Fault::Index { index, len } => {
+                write!(f, "index {index} is outside a vector of length {len}")
+            }
+            Fault::Depth => write!(f, "more than {MAX_CALL_DEPTH} calls in progress"),
+            Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
+            Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
+            Fault::Memory => write!(f, "a vector is too large to allocate"),
+            Fault::Internal(msg) => write!(f, "internal: {msg}"),
+        }
+    }
+}
+
+struct Rt {
+    depth: usize,
+    out: std::io::Stdout,
+}
+
+impl Rt {
+    fn enter(&mut self) -> Result<(), Fault> {
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(Fault::Depth);
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// The number of bytes written, or the index of the `IoError`.
+    fn print(&mut self, line: &str) -> Result<Result<u64, u32>, Fault> {
+        use std::io::ErrorKind;
+        let mut out = self.out.lock();
+        let done = out.write_all(line.as_bytes()).and_then(|()| out.write_all(b"\n"));
+        Ok(match done {
+            Ok(()) => Ok(line.len().saturating_add(1) as u64),
+            Err(e) => Err(match e.kind() {
+                ErrorKind::NotFound => 0,
+                ErrorKind::PermissionDenied => 1,
+                ErrorKind::InvalidData => 2,
+                ErrorKind::OutOfMemory => return Err(Fault::Memory),
+                _ => 3,
+            }),
+        })
+    }
+}
+
+fn canon(x: f64) -> f64 {
+    if x.is_nan() {
+        f64::NAN
+    } else {
+        x
+    }
+}
+
+fn canon32(x: f32) -> f32 {
+    if x.is_nan() {
+        f32::NAN
+    } else {
+        x
+    }
+}
+
+macro_rules! whole {
+    ($div:ident, $rem:ident, $t:ty) => {
+        fn $div(x: $t, y: $t) -> Result<$t, Fault> {
+            if y == 0 {
+                return Err(Fault::DivideByZero);
+            }
+            x.checked_div(y).ok_or(Fault::Overflow)
+        }
+
+        fn $rem(x: $t, y: $t) -> Result<$t, Fault> {
+            if y == 0 {
+                return Err(Fault::DivideByZero);
+            }
+            x.checked_rem(y).ok_or(Fault::Overflow)
+        }
+    };
+}
+
+whole!(div_i64, rem_i64, i64);
+whole!(div_u64, rem_u64, u64);
+
+/// The position an index names in a vector of `len` elements.
+fn at(index: i128, len: usize) -> Result<usize, Fault> {
+    match usize::try_from(index) {
+        Ok(at) if at < len => Ok(at),
+        _ => Err(Fault::Index { index, len }),
+    }
+}
+
+fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
+    let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+    out.resize(n, 0.0);
+    Ok(Rc::new(out))
+}
+
+/// Two vectors of one length, element by element.
+fn zip<T: Copy>(
+    a: &[T],
+    b: &[T],
+    f: impl Fn(T, T) -> Result<T, Fault>,
+) -> Result<Rc<Vec<T>>, Fault> {
+    if a.len() != b.len() {
+        return Err(Fault::Internal("arithmetic on vectors of two lengths"));
+    }
+    let out: Result<Vec<T>, Fault> = a.iter().zip(b).map(|(x, y)| f(*x, *y)).collect();
+    Ok(Rc::new(out?))
+}
+
+fn each<T: Copy>(a: &[T], f: impl Fn(T) -> Result<T, Fault>) -> Result<Rc<Vec<T>>, Fault> {
+    let out: Result<Vec<T>, Fault> = a.iter().map(|x| f(*x)).collect();
+    Ok(Rc::new(out?))
+}
+
+fn wrap(out: &mut String, text: String, wrap: bool) {
+    if wrap {
+        out.push('(');
+    }
+    out.push_str(&text);
+    if wrap {
+        out.push(')');
+    }
+}
+
+fn quoted(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                out.push_str(&format!("\\u{{{:x}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+"##;
+
+type R<T> = Result<T, String>;
+
+/// The type without the lengths of its vectors, and without `secret`
+/// unless it is kept.
+fn plain(t: &Ty, secret: bool) -> Ty {
+    let all = |ts: &[Ty]| ts.iter().map(|t| plain(t, secret)).collect();
+    match t {
+        Ty::Vec(e, _) => Ty::Vec(Box::new(plain(e, secret)), Size::Unknown),
+        Ty::Tuple(ts) => Ty::Tuple(all(ts)),
+        Ty::Named(name, args) => Ty::Named(name.clone(), all(args)),
+        Ty::Fn(ps, r) => Ty::Fn(all(ps), Box::new(plain(r, secret))),
+        Ty::Secret(t) if secret => Ty::Secret(Box::new(plain(t, secret))),
+        Ty::Secret(t) => plain(t, secret),
+        other => other.clone(),
+    }
+}
+
+fn bare(t: &Ty) -> &Ty {
+    match t {
+        Ty::Secret(t) => t,
+        other => other,
+    }
+}
+
+fn copied(t: &Ty) -> bool {
+    matches!(bare(t), Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool)
+}
+
+/// `a, b, c`.
+fn listed(items: impl IntoIterator<Item = String>) -> String {
+    items.into_iter().collect::<Vec<_>>().join(", ")
+}
+
+struct Emit<'m> {
+    module: &'m Module,
+    /// The position of each function.
+    fns: HashMap<&'m str, usize>,
+    /// The types written as a struct or an enum: `T0`, `T1` and so on.
+    made: Vec<Ty>,
+    /// The types with a function that writes their values: `show0`.
+    shows: Vec<Ty>,
+    /// The labels of what a `break` can leave, innermost last.
+    labels: Vec<u32>,
+    label: u32,
+    out: String,
+}
+
+/// The module as a Rust source file. `file` is the name the program has
+/// in what the file reports.
+pub fn emit(module: &Module, file: &str) -> R<String> {
+    module.verify()?;
+    let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
+        return Err("the program has no `main`".to_string());
+    };
+    if !module.fns[main].params.is_empty() {
+        return Err("`main` takes parameters".to_string());
+    }
+    let fns = module.fns.iter().enumerate();
+    let mut e = Emit {
+        module,
+        fns: fns.map(|(i, f)| (f.name.as_str(), i)).collect(),
+        made: Vec::new(),
+        shows: Vec::new(),
+        labels: Vec::new(),
+        label: 0,
+        out: String::new(),
+    };
+    let depth = crate::vm::MAX_CALL_DEPTH;
+    let _ = writeln!(
+        e.out,
+        "// Written by `ruchy transpile`.\n#![forbid(unsafe_code)]\n#![allow(unused)]\n\n\
+         const FILE: &str = {file:?};\nconst MAX_CALL_DEPTH: usize = {depth};\n\
+         const STACK: usize = {STACK} as usize;\n{RUNTIME}"
+    );
+    for (i, f) in module.fns.iter().enumerate() {
+        e.func(i, f)?;
+    }
+    let show = e.show(&module.fns[main].ret);
+    let _ = writeln!(
+        e.out,
+        "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, out: std::io::stdout() }};\n    \
+         match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
+         {show}(&v, false, &mut s);\n            s.push('\\n');\n            \
+         let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
+         Err(fault) => {{\n            \
+         let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
+         fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
+         let code = match thread.map(|t| t.join()) {{\n        Ok(Ok(code)) => code,\n        _ => {{\n            \
+         let _ = writeln!(std::io::stderr(), \"{{FILE}}: the program could not be run\");\n            3\n        }}\n    }};\n    \
+         let _ = std::io::stdout().flush();\n    std::process::exit(code);\n}}"
+    );
+    e.show_fns()?;
+    e.types()?;
+    Ok(e.out)
+}
+
+impl<'m> Emit<'m> {
+    /// Whether the declared type is a sum type.
+    fn sum(&self, name: &str) -> R<bool> {
+        match self.module.types.get(name) {
+            Some(def) => Ok(matches!(def.body, TypeDefBody::Variants(_))),
+            None => Err(format!("the type `{name}` is not declared")),
+        }
+    }
+
+    /// The struct or the enum of a tuple, function or declared type.
+    fn made(&mut self, t: &Ty) -> String {
+        let t = plain(t, false);
+        let at = self.made.iter().position(|m| *m == t).unwrap_or_else(|| {
+            self.made.push(t);
+            self.made.len() - 1
+        });
+        format!("T{at}")
+    }
+
+    /// The Rust type of a value of type `t`.
+    fn ty(&mut self, t: &Ty) -> R<String> {
+        Ok(match t {
+            Ty::Int => "i64".to_string(),
+            Ty::Nat => "u64".to_string(),
+            Ty::F64 => "f64".to_string(),
+            Ty::F32 => "f32".to_string(),
+            Ty::Bool => "bool".to_string(),
+            Ty::Str => "Rc<str>".to_string(),
+            Ty::Vec(e, _) => format!("Rc<Vec<{}>>", self.ty(e)?),
+            Ty::Secret(t) => self.ty(t)?,
+            Ty::Tuple(_) | Ty::Fn(..) => self.made(t),
+            Ty::Named(name, _) if self.sum(name)? => format!("Rc<{}>", self.made(t)),
+            Ty::Named(..) => self.made(t),
+            Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
+        })
+    }
+
+    fn tys(&mut self, ts: &[Ty]) -> R<Vec<String>> {
+        ts.iter().map(|t| self.ty(t)).collect()
+    }
+
+    /// The function that writes a value of type `t`.
+    fn show(&mut self, t: &Ty) -> String {
+        let t = plain(t, true);
+        let at = self.shows.iter().position(|s| *s == t).unwrap_or_else(|| {
+            self.shows.push(t);
+            self.shows.len() - 1
+        });
+        format!("show{at}")
+    }
+
+    /// The fields of a declared type used with these arguments: of a
+    /// record, or of each variant with its name.
+    fn fields(&self, name: &str, args: &[Ty]) -> R<Vec<(String, Vec<Ty>)>> {
+        let Some(def) = self.module.types.get(name) else {
+            return Err(format!("the type `{name}` is not declared"));
+        };
+        let by_name: HashMap<String, Ty> = def.params.iter().cloned().zip(args.to_vec()).collect();
+        let of = |t: &Ty| t.subst(&by_name, &HashMap::new());
+        Ok(match &def.body {
+            TypeDefBody::Record(fields) => fields
+                .iter()
+                .map(|(field, t)| (field.clone(), vec![of(t)]))
+                .collect(),
+            TypeDefBody::Variants(variants) => variants
+                .iter()
+                .map(|(variant, ts)| (variant.clone(), ts.iter().map(of).collect()))
+                .collect(),
+        })
+    }
+
+    /// Writes the structs and enums, those their fields need too.
+    fn types(&mut self) -> R<()> {
+        let mut i = 0;
+        while let Some(t) = self.made.get(i).cloned() {
+            let text = match &t {
+                Ty::Fn(ps, r) => {
+                    let (ps, r) = (self.tys(ps)?, self.ty(r)?);
+                    let ps: String = ps.iter().map(|p| format!(", {p}")).collect();
+                    format!(
+                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Fault>>);\n\n\
+                         impl PartialEq for T{i} {{\n    fn eq(&self, _: &Self) -> bool {{\n        false\n    }}\n}}"
+                    )
+                }
+                Ty::Named(name, args) if self.sum(name)? => {
+                    let mut text = format!("#[derive(Clone, PartialEq)]\nenum T{i} {{\n");
+                    for (v, (_, ts)) in self.fields(name, args)?.iter().enumerate() {
+                        let _ = writeln!(text, "    V{v}({}),", listed(self.tys(ts)?));
+                    }
+                    text + "}"
+                }
+                Ty::Named(name, args) => {
+                    let fields = self.fields(name, args)?;
+                    let ts: Vec<Ty> = fields.into_iter().flat_map(|(_, ts)| ts).collect();
+                    let ts = self.tys(&ts)?;
+                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
+                }
+                Ty::Tuple(ts) => {
+                    let ts = self.tys(ts)?;
+                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
+                }
+                _ => return Err("a type that is no struct and no enum".to_string()),
+            };
+            let _ = writeln!(self.out, "\n{text}");
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// Writes the functions that write values, those they call too.
+    fn show_fns(&mut self) -> R<()> {
+        let mut i = 0;
+        while let Some(t) = self.shows.get(i).cloned() {
+            let rust = self.ty(&t)?;
+            let body = self.show_body(&t)?;
+            let _ = writeln!(
+                self.out,
+                "\nfn show{i}(v: &{rust}, arg: bool, out: &mut String) {{\n{body}}}"
+            );
+            i += 1;
+        }
+        Ok(())
+    }
+
+    /// `open a, b close`, each field after its name if it has one.
+    fn show_fields(&mut self, open: char, close: char, fields: &[(Option<String>, Ty)]) -> String {
+        let mut text = format!("    out.push({open:?});\n");
+        for (i, (name, t)) in fields.iter().enumerate() {
+            let mut before = if i > 0 { ", " } else { "" }.to_string();
+            if let Some(name) = name {
+                let _ = write!(before, "{name} := ");
+            }
+            if !before.is_empty() {
+                let _ = writeln!(text, "    out.push_str({before:?});");
+            }
+            let _ = writeln!(text, "    {}(&v.{i}, false, out);", self.show(t));
+        }
+        let _ = writeln!(text, "    out.push({close:?});");
+        text
+    }
+
+    fn show_variants(&mut self, t: &Ty, variants: &[(String, Vec<Ty>)]) -> String {
+        let made = self.made(t);
+        let mut text = "    match &**v {\n".to_string();
+        for (v, (name, ts)) in variants.iter().enumerate() {
+            let binds = listed((0..ts.len()).map(|k| format!("a{k}")));
+            let _ = writeln!(text, "        {made}::V{v}({binds}) => {{");
+            let wrap = !ts.is_empty();
+            if wrap {
+                text += "            if arg {\n                out.push('(');\n            }\n";
+            }
+            let _ = writeln!(text, "            out.push_str({name:?});");
+            for (k, t) in ts.iter().enumerate() {
+                let show = self.show(t);
+                let _ = writeln!(
+                    text,
+                    "            out.push(' ');\n            {show}(a{k}, true, out);"
+                );
+            }
+            if wrap {
+                text += "            if arg {\n                out.push(')');\n            }\n";
+            }
+            text += "        }\n";
+        }
+        text + "    }\n"
+    }
+
+    fn show_body(&mut self, t: &Ty) -> R<String> {
+        Ok(match t {
+            Ty::Secret(_) => "    out.push_str(\"<secret>\");\n".to_string(),
+            Ty::Fn(..) => "    out.push_str(\"<fn>\");\n".to_string(),
+            Ty::Int => "    wrap(out, v.to_string(), arg && *v < 0);\n".to_string(),
+            Ty::Nat | Ty::Bool => "    out.push_str(&v.to_string());\n".to_string(),
+            Ty::F64 | Ty::F32 => {
+                "    wrap(out, format!(\"{v:?}\"), arg && v.is_sign_negative());\n".to_string()
+            }
+            Ty::Str => "    quoted(out, v);\n".to_string(),
+            Ty::Vec(e, _) => format!(
+                "    out.push('[');\n    for (i, x) in v.iter().enumerate() {{\n        \
+                 if i > 0 {{\n            out.push_str(\", \");\n        }}\n        \
+                 {}(x, false, out);\n    }}\n    out.push(']');\n",
+                self.show(e)
+            ),
+            Ty::Tuple(ts) => {
+                let fields: Vec<_> = ts.iter().map(|t| (None, t.clone())).collect();
+                self.show_fields('(', ')', &fields)
+            }
+            Ty::Named(name, args) if self.sum(name)? => {
+                let variants = self.fields(name, args)?;
+                self.show_variants(t, &variants)
+            }
+            Ty::Named(name, args) => {
+                let fields = self.fields(name, args)?;
+                let fields: Vec<_> = fields
+                    .into_iter()
+                    .flat_map(|(name, ts)| ts.into_iter().map(move |t| (Some(name.clone()), t)))
+                    .collect();
+                self.show_fields('{', '}', &fields)
+            }
+            Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
+        })
+    }
+
+    /// Writes one function.
+    fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
+        let mut params = String::new();
+        for p in &f.params {
+            let _ = write!(params, ", mut r{p}: {}", self.ty(reg_ty(f, *p)?)?);
+        }
+        let ret = self.ty(&f.ret)?;
+        let _ = writeln!(
+            self.out,
+            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Fault> {{\n    rt.enter()?;",
+            f.name
+        );
+        for (r, t) in f.regs.iter().enumerate() {
+            if !f.params.contains(&(r as Reg)) {
+                let t = self.ty(t)?;
+                let _ = writeln!(self.out, "    let mut r{r}: {t};");
+            }
+        }
+        if f.result.is_none() && !f.ensures.is_empty() {
+            return Err("`ensures` without a result register".to_string());
+        }
+        self.conds(f, &f.requires, "Requires")?;
+        let _ = writeln!(self.out, "    let ret: {ret} = 'body: {{");
+        self.ops(f, &f.body, 2)?;
+        self.out +=
+            "        return Err(Fault::Internal(\"a function without a `ret`\"));\n    };\n";
+        if let (Some(result), false) = (f.result, f.ensures.is_empty()) {
+            let _ = writeln!(self.out, "    r{result} = ret.clone();");
+            self.conds(f, &f.ensures, "Ensures")?;
+        }
+        self.out += "    rt.depth -= 1;\n    Ok(ret)\n}\n";
+        Ok(())
+    }
+
+    /// The contracts of one kind, each checked after its operations.
+    fn conds(&mut self, f: &'m Func, conds: &'m [Cond], kind: &str) -> R<()> {
+        for c in conds {
+            self.ops(f, &c.ops, 1)?;
+            let _ = writeln!(
+                self.out,
+                "    if !r{} {{\n        return Err(Fault::{kind}({:?}));\n    }}",
+                c.holds, f.name
+            );
+        }
+        Ok(())
+    }
+
+    fn line(&mut self, depth: usize, text: &str) {
+        let _ = writeln!(self.out, "{:1$}{text}", "", depth * 4);
+    }
+
+    fn ops(&mut self, f: &'m Func, ops: &'m [Op], depth: usize) -> R<()> {
+        for op in ops {
+            self.op(f, op, depth)?;
+        }
+        Ok(())
+    }
+
+    /// What a `break` can leave, written by `open`, around `ops`.
+    fn left(&mut self, f: &'m Func, ops: &'m [Op], depth: usize, open: &str) -> R<()> {
+        self.labels.push(self.label);
+        self.line(depth, &format!("'l{}: {open}{{", self.label));
+        self.label += 1;
+        self.ops(f, ops, depth + 1)?;
+        self.labels.pop();
+        Ok(())
+    }
+
+    fn op(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+        match op {
+            Op::If(c, then, other) => {
+                self.line(depth, &format!("if r{c} {{"));
+                self.ops(f, then, depth + 1)?;
+                self.line(depth, "} else {");
+                self.ops(f, other, depth + 1)?;
+                self.line(depth, "}");
+            }
+            Op::Block(ops) => {
+                self.left(f, ops, depth, "")?;
+                self.line(depth, "}");
+            }
+            Op::Loop(ops) => {
+                self.left(f, ops, depth, "loop ")?;
+                self.line(depth, "}");
+            }
+            Op::For(var, lo, hi, ops) => {
+                self.line(depth, &format!("r{var} = r{lo};"));
+                self.labels.push(self.label);
+                self.line(depth, &format!("'l{}: loop {{", self.label));
+                self.label += 1;
+                self.line(depth + 1, &format!("if !(r{var} < r{hi}) {{"));
+                self.line(depth + 2, "break;");
+                self.line(depth + 1, "}");
+                self.ops(f, ops, depth + 1)?;
+                self.labels.pop();
+                self.line(depth + 1, &format!("r{var} = r{var}.wrapping_add(1);"));
+                self.line(depth, "}");
+            }
+            Op::Break(n) => {
+                let outer = (self.labels.len().checked_sub(1 + *n as usize))
+                    .and_then(|i| self.labels.get(i));
+                let Some(label) = outer else {
+                    return Err(format!("`break {n}` has nothing to leave"));
+                };
+                self.line(depth, &format!("break 'l{label};"));
+            }
+            Op::Ret(r) => self.line(depth, &format!("break 'body {};", read(f, *r)?)),
+            Op::SetIndex(d, a, i, v) => {
+                let from = if d == a {
+                    String::new()
+                } else {
+                    format!("r{d} = r{a}.clone(); ")
+                };
+                let text = format!(
+                    "{{ let k = at(i128::from(r{i}), r{a}.len())?; let v = {}; {from}Rc::make_mut(&mut r{d})[k] = v; }}",
+                    read(f, *v)?
+                );
+                self.line(depth, &text);
+            }
+            Op::SetField(d, a, i, v) => {
+                let from = if d == a {
+                    String::new()
+                } else {
+                    format!("r{d} = r{a}.clone(); ")
+                };
+                let text = format!("{{ let v = {}; {from}r{d}.{i} = v; }}", read(f, *v)?);
+                self.line(depth, &text);
+            }
+            other => {
+                let (d, value) = self.value(f, other)?;
+                self.line(depth, &format!("r{d} = {value};"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The register an operation writes and the expression of its value.
+    fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
+        let reads = |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
+        Ok(match op {
+            Op::Const(d, c) => (*d, constant(c)),
+            Op::Move(d, a) => (*d, read(f, *a)?),
+            Op::Bin(d, op, a, b) => (*d, bin(*op, reg_ty(f, *a)?, *a, *b)?),
+            Op::Un(d, op, a) => (*d, un(*op, reg_ty(f, *a)?, *a)?),
+            Op::Call(d, name, args) => {
+                let at = self.fn_at(name)?;
+                let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
+                (*d, format!("f{at}(rt{args})?"))
+            }
+            Op::Prim(d, name, args) => {
+                let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
+                (*d, self.prim(name, &reads(args)?, &tys?, reg_ty(f, *d)?)?)
+            }
+            Op::CallReg(d, g, args) => {
+                let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
+                (*d, format!("(r{g}.0)(rt{args})?"))
+            }
+            Op::FnRef(d, name) => (*d, self.function(f, *d, name, &[])?),
+            Op::Closure(d, name, held) => (*d, self.function(f, *d, name, held)?),
+            Op::PrimRef(d, name) => (*d, self.prim_value(reg_ty(f, *d)?, name)?),
+            Op::Tuple(d, items) | Op::Record(d, items) => {
+                let made = self.ty(reg_ty(f, *d)?)?;
+                (*d, format!("{made}({})", listed(reads(items)?)))
+            }
+            Op::Variant(d, v, items) => {
+                let made = self.made(reg_ty(f, *d)?);
+                let items = listed(reads(items)?);
+                (*d, format!("Rc::new({made}::V{v}({items}))"))
+            }
+            Op::List(d, items) => (*d, format!("Rc::new(vec![{}])", listed(reads(items)?))),
+            Op::Get(d, a, i) => (*d, format!("r{a}.{i}.clone()")),
+            Op::IsVariant(d, a, v) => {
+                let made = self.made(reg_ty(f, *a)?);
+                (*d, format!("matches!(&*r{a}, {made}::V{v}(..))"))
+            }
+            Op::Payload(d, a, v, k) => (*d, self.payload(reg_ty(f, *a)?, *a, *v, *k)?),
+            Op::Len(d, a) => match bare(reg_ty(f, *a)?) {
+                Ty::Vec(..) => (*d, format!("r{a}.len() as u64")),
+                _ => return Err("the length of a value that is not a vector".to_string()),
+            },
+            Op::Index(d, a, i) => (
+                *d,
+                format!("r{a}[at(i128::from(r{i}), r{a}.len())?].clone()"),
+            ),
+            _ => return Err("an operation that gives no value".to_string()),
+        })
+    }
+
+    fn fn_at(&self, name: &str) -> R<usize> {
+        let at = self.fns.get(name).copied();
+        at.ok_or_else(|| format!("the function `{name}` is not declared"))
+    }
+
+    /// One field of the variant the value is.
+    fn payload(&mut self, t: &Ty, a: Reg, v: u32, k: u32) -> R<String> {
+        let Ty::Named(name, args) = bare(t) else {
+            return Err("a field of a value that is no variant".to_string());
+        };
+        let variants = self.fields(name, args)?;
+        let fields = variants.get(v as usize).map(|(_, ts)| ts.len());
+        let Some(fields) = fields.filter(|n| (k as usize) < *n) else {
+            return Err("a field a variant does not have".to_string());
+        };
+        let made = self.made(t);
+        let binds = (0..fields).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
+        Ok(format!(
+            "match &*r{a} {{ {made}::V{v}({}) => x.clone(), _ => return Err(Fault::Internal(\"a field of another variant\")) }}",
+            listed(binds)
+        ))
+    }
+
+    /// A declared or lifted function as a value, with what it holds.
+    fn function(&mut self, f: &'m Func, d: Reg, name: &str, held: &[Reg]) -> R<String> {
+        let t = reg_ty(f, d)?;
+        let Ty::Fn(ps, _) = bare(t) else {
+            return Err("a function held as a value that is not one".to_string());
+        };
+        let at = self.fn_at(name)?;
+        let made = self.made(t);
+        let ps = self.tys(ps)?;
+        let mut lets = String::new();
+        let mut args = String::new();
+        for (k, r) in held.iter().enumerate() {
+            let _ = write!(lets, "let c{k} = {}; ", read(f, *r)?);
+            let _ = write!(args, ", c{k}.clone()");
+        }
+        let mut takes = String::new();
+        for (k, p) in ps.iter().enumerate() {
+            let _ = write!(takes, ", a{k}: {p}");
+            let _ = write!(args, ", a{k}");
+        }
+        Ok(format!(
+            "{{ {lets}{made}(Rc::new(move |rt: &mut Rt{takes}| f{at}(rt{args}))) }}"
+        ))
+    }
+
+    /// A built-in as a value.
+    fn prim_value(&mut self, t: &Ty, name: &str) -> R<String> {
+        let Ty::Fn(ps, ret) = bare(t) else {
+            return Err("a built-in held as a value that is not a function".to_string());
+        };
+        let made = self.made(t);
+        let rust = self.tys(ps)?;
+        let takes: String = (rust.iter().enumerate())
+            .map(|(k, p)| format!(", a{k}: {p}"))
+            .collect();
+        let args: Vec<String> = (0..ps.len()).map(|k| format!("a{k}")).collect();
+        let tys: Vec<&Ty> = ps.iter().collect();
+        let body = self.prim(name, &args, &tys, ret)?;
+        Ok(format!(
+            "{made}(Rc::new(move |rt: &mut Rt{takes}| Ok({body})))"
+        ))
+    }
+
+    /// A call of a built-in: `args` are expressions that own their
+    /// values, of the types `tys`, and the result has type `ret`.
+    fn prim(&mut self, name: &str, args: &[String], tys: &[&Ty], ret: &Ty) -> R<String> {
+        let arg = |k: usize| -> R<&String> {
+            let found = args.get(k).filter(|_| args.len() == tys.len());
+            found.ok_or_else(|| format!("`{name}` is given too few values"))
+        };
+        Ok(match name {
+            "sum" => format!(
+                "{{ let xs = {}; let mut t = 0.0f64; for x in xs.iter() {{ t = canon(t + *x); }} t }}",
+                arg(0)?
+            ),
+            "map" => format!(
+                "{{ let g = {}; let xs = {}; let mut out = Vec::new(); \
+                 for x in xs.iter() {{ out.push((g.0)(rt, x.clone())?); }} Rc::new(out) }}",
+                arg(0)?,
+                arg(1)?
+            ),
+            "fold" => format!(
+                "{{ let g = {}; let mut acc = {}; let xs = {}; \
+                 for x in xs.iter() {{ acc = (g.0)(rt, acc, x.clone())?; }} acc }}",
+                arg(0)?,
+                arg(1)?,
+                arg(2)?
+            ),
+            "zeros" => format!("zeros({})?", arg(0)?),
+            "int_to_f64" => format!("({} as f64)", arg(0)?),
+            "f64_to_f32" => format!("canon32({} as f32)", arg(0)?),
+            "f32_to_f64" => format!("canon(f64::from({}))", arg(0)?),
+            "print" => self.print(arg(0)?, ret)?,
+            _ => return Err(format!("{NOT_YET} `{name}`")),
+        })
+    }
+
+    /// `print`: its `Result Nat IoError` from what the runtime gives.
+    fn print(&mut self, line: &str, ret: &Ty) -> R<String> {
+        let failed = match bare(ret) {
+            Ty::Named(_, args) => args.get(1),
+            _ => None,
+        };
+        let Some(failed) = failed else {
+            return Err("`print` gives a value that is no `Result`".to_string());
+        };
+        let (result, error) = (self.made(ret), self.made(failed));
+        Ok(format!(
+            "{{ let line = {line}; match rt.print(&line)? {{ \
+             Ok(n) => Rc::new({result}::V0(n)), \
+             Err(0) => Rc::new({result}::V1(Rc::new({error}::V0()))), \
+             Err(1) => Rc::new({result}::V1(Rc::new({error}::V1()))), \
+             Err(2) => Rc::new({result}::V1(Rc::new({error}::V2()))), \
+             Err(_) => Rc::new({result}::V1(Rc::new({error}::V3()))) }} }}"
+        ))
+    }
+}
+
+fn reg_ty(f: &Func, r: Reg) -> R<&Ty> {
+    let t = f.regs.get(r as usize);
+    t.ok_or_else(|| format!("the register {r} has no type"))
+}
+
+/// The value of a register, to own.
+fn read(f: &Func, r: Reg) -> R<String> {
+    Ok(if copied(reg_ty(f, r)?) {
+        format!("r{r}")
+    } else {
+        format!("r{r}.clone()")
+    })
+}
+
+fn constant(c: &Const) -> String {
+    match c {
+        Const::Int(n) => format!("{n}i64"),
+        Const::Nat(n) => format!("{n}u64"),
+        Const::F64(x) => format!("f64::from_bits({:#x}u64)", x.to_bits()),
+        Const::F32(x) => format!("f32::from_bits({:#x}u32)", x.to_bits()),
+        Const::Bool(b) => b.to_string(),
+        Const::Str(s) => format!("Rc::from({s:?})"),
+    }
+}
+
+/// Arithmetic on two numbers of type `t`, named by `x` and `y`.
+fn scalar(op: BinOp, t: &Ty, x: &str, y: &str) -> R<String> {
+    let (word, sign) = match op {
+        BinOp::Add => ("add", "+"),
+        BinOp::Sub => ("sub", "-"),
+        BinOp::Mul => ("mul", "*"),
+        BinOp::Div => ("div", "/"),
+        BinOp::Rem => ("rem", "%"),
+        _ => return Err("not an arithmetic operation".to_string()),
+    };
+    let divides = matches!(op, BinOp::Div | BinOp::Rem);
+    Ok(match t {
+        Ty::Int if divides => format!("{word}_i64({x}, {y})?"),
+        Ty::Nat if divides => format!("{word}_u64({x}, {y})?"),
+        Ty::Int | Ty::Nat => format!("{x}.checked_{word}({y}).ok_or(Fault::Overflow)?"),
+        Ty::F64 => format!("canon({x} {sign} {y})"),
+        Ty::F32 => format!("canon32({x} {sign} {y})"),
+        _ => return Err("arithmetic on values that are not numbers".to_string()),
+    })
+}
+
+fn number(t: &Ty) -> R<&'static str> {
+    Ok(match t {
+        Ty::Int => "i64",
+        Ty::Nat => "u64",
+        Ty::F64 => "f64",
+        Ty::F32 => "f32",
+        _ => return Err("arithmetic on values that are not numbers".to_string()),
+    })
+}
+
+fn bin(op: BinOp, t: &Ty, a: Reg, b: Reg) -> R<String> {
+    let sign = match op {
+        BinOp::Eq => "==",
+        BinOp::Ne => "!=",
+        BinOp::Lt => "<",
+        BinOp::Le => "<=",
+        BinOp::Gt => ">",
+        BinOp::Ge => ">=",
+        BinOp::And | BinOp::Or => return Err("`and` and `or` are not operations".to_string()),
+        _ => "",
+    };
+    let t = bare(t);
+    if matches!(op, BinOp::Eq | BinOp::Ne) {
+        return Ok(format!("r{a} {sign} r{b}"));
+    }
+    if !sign.is_empty() {
+        number(t)?;
+        return Ok(format!("r{a} {sign} r{b}"));
+    }
+    if let Ty::Vec(e, _) = t {
+        let n = number(bare(e))?;
+        let each = scalar(op, bare(e), "x", "y")?;
+        return Ok(format!(
+            "zip(&r{a}[..], &r{b}[..], |x: {n}, y: {n}| Ok({each}))?"
+        ));
+    }
+    scalar(op, t, &format!("r{a}"), &format!("r{b}"))
+}
+
+fn negated(t: &Ty, x: &str) -> R<String> {
+    Ok(match t {
+        Ty::Int => format!("{x}.checked_neg().ok_or(Fault::Overflow)?"),
+        Ty::F64 => format!("canon(-{x})"),
+        Ty::F32 => format!("canon32(-{x})"),
+        _ => return Err("`-` on a value that is not an Int or a float".to_string()),
+    })
+}
+
+fn un(op: UnOp, t: &Ty, a: Reg) -> R<String> {
+    match (op, bare(t)) {
+        (UnOp::Not, Ty::Bool) => Ok(format!("!r{a}")),
+        (UnOp::Not, _) => Err("`!` on a value that is not a Bool".to_string()),
+        (UnOp::Neg, Ty::Vec(e, _)) => {
+            let n = number(bare(e))?;
+            let each = negated(bare(e), "x")?;
+            Ok(format!("each(&r{a}[..], |x: {n}| Ok({each}))?"))
+        }
+        (UnOp::Neg, t) => negated(t, &format!("r{a}")),
+    }
+}

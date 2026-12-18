@@ -32,6 +32,9 @@ usage: ruchy <command> [--strict] <file>
   ir <file>      print the typed IR of the program
   prove <file>   print each obligation of the program, and whether it
                  is proven or checked at run time
+  transpile <file>
+                 print the program as one Rust source file that needs
+                 only the standard library and runs as `run` does
   wasm <file>    write beside the file a WebAssembly module (WASI
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
@@ -93,7 +96,7 @@ fn usage(problem: &str) -> Outcome {
 }
 
 fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
-    if !["run", "check", "ir", "prove", "wasm"].contains(&command) {
+    if !["run", "check", "ir", "prove", "wasm", "transpile"].contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
     let src = match std::fs::read_to_string(file) {
@@ -110,6 +113,10 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
         "run" => ran(file, &module, out),
         "wasm" => match pack(file, &src, &module) {
             Ok(written) => (Ok(format!("{written}\n")), OK),
+            Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
+        },
+        "transpile" => match crate::rust::emit(&module, file) {
+            Ok(text) => (Ok(text), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
         "check" if !notes.is_empty() => (Err(notes), OK),
