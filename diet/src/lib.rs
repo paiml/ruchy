@@ -1,7 +1,8 @@
 //! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
 //! the terse skin, the type checker, and the typed IR with the lowering to
 //! it, and the interpreter that runs it. Its only dependencies are aprender crates.
-#![forbid(unsafe_code)]
+// `unsafe` is allowed in `jit::exe` alone, which says why.
+#![deny(unsafe_code)]
 
 mod aprender;
 pub mod ast;
@@ -12,6 +13,8 @@ pub mod effect;
 mod fft;
 mod io;
 pub mod ir;
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+mod jit;
 pub mod lex;
 pub mod lower;
 pub mod oblige;

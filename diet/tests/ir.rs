@@ -697,6 +697,10 @@ fn verify_refuses_bad_control_flow() {
         ),
         (vec![Op::Break(0)], "`break 0` has nothing to leave"),
         (
+            vec![Op::Block(vec![Op::Break(u32::MAX)]), Op::Ret(0)],
+            "`break 4294967295` has nothing to leave",
+        ),
+        (
             vec![Op::Block(vec![Op::Break(1)]), Op::Ret(0)],
             "`break 1` has nothing to leave",
         ),

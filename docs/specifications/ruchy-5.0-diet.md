@@ -211,6 +211,7 @@ typed IR  ->  bytecode interpreter
 
 - Contracts are inferred and checked once, on the IR.
 - The JIT copies and patches a prebuilt machine-code stencil per IR operation. No register allocation across operations in the first version.
+- First JIT version (x86-64 Linux): the templates are made from the interpreter's bytecode, which is the IR with its control flow turned into jumps, and values stay in the interpreter's frame. Instructions on numbers and `Bool`s and the jumps have templates. Machine code hands any other instruction, a register that does not hold what its type says, and any result that is an overflow, a zero divisor or a NaN back to the interpreter at that instruction, so faults and NaNs are made in one place. The crate has `unsafe` in one module only: the one that maps the code and calls it.
 - Emitted Rust gets its speed from facts the IR holds and Rust source does not state: lengths and shapes, proven ranges, and aprender kernels.
 - Lean runs only under `transpile` and `prove`.
 

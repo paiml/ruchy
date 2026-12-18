@@ -7,12 +7,24 @@ use ruchy::ir::{Cond, Const, Func, Module, Op};
 use ruchy::lower::lower;
 use ruchy::parse::parse;
 use ruchy::types::Ty;
-use ruchy::vm::{run, Fault, MAX_CALL_DEPTH, MAX_STACK_REGISTERS};
+use ruchy::vm::{run_with, Engine, Fault, MAX_CALL_DEPTH, MAX_STACK_REGISTERS};
 use std::collections::BTreeMap;
 
 const TYPES: &str = "type Shape := | Dot | Circle f64 | Rect f64 f64\n\
 type Pt := {x : Int, y : Int}\n\
 type L := | Nil | Cons Int L\n";
+
+/// Runs the module on each engine. The two give the same result, the
+/// same fault and the same output.
+fn run(module: &Module) -> Result<String, Fault> {
+    let mut plain = Vec::new();
+    let want = run_with(module, &mut plain, Engine::Interpreter);
+    let mut fast = Vec::new();
+    let got = run_with(module, &mut fast, Engine::Jit);
+    assert_eq!(got, want, "the engines disagree");
+    assert_eq!(fast, plain, "the engines print differently");
+    want
+}
 
 fn module(body: &str) -> Module {
     let src = format!("{TYPES}{body}\n");
@@ -929,4 +941,51 @@ fn io_builtins_read_write_and_print() {
     let mut out = Vec::new();
     assert_eq!(ruchy::vm::run_to(&mapped, &mut out), Ok("Ok 3".to_string()));
     assert_eq!(out, b"a\nbc\n");
+}
+
+/// Every arithmetic operation and comparison on the values at the edges
+/// of each number type: `run` checks that the engines agree.
+#[test]
+fn the_engines_agree_at_the_edges_of_the_number_types() {
+    let ops = ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="];
+    let ints = [
+        "0",
+        "1",
+        "0 - 1",
+        "7",
+        "0 - 7",
+        "9223372036854775807",
+        "0 - 9223372036854775807 - 1",
+    ];
+    let nats = ["0", "1", "7", "4294967296", "18446744073709551615"];
+    let floats = [
+        "0.0",
+        "0.0 * (0.0 - 1.0)",
+        "1.5",
+        "0.0 - 2.25",
+        "1.0 / 0.0",
+        "0.0 - 1.0 / 0.0",
+        "0.0 / 0.0",
+        "0.1",
+    ];
+    let mut ran = 0;
+    for (ty, values) in [
+        ("Int", &ints[..]),
+        ("Nat", &nats[..]),
+        ("f64", &floats[..]),
+        ("f32", &floats[..]),
+    ] {
+        for (i, op) in ops.iter().enumerate() {
+            let ret = if i < 5 { ty } else { "Bool" };
+            let f = format!("def f (a : {ty}) (b : {ty}) : {ret} := a {op} b\n");
+            // A fault ends a run, so each pair is a program of its own.
+            for a in values {
+                for b in values {
+                    let _ = run(&module(&format!("{f}def main : {ret} := f ({a}) ({b})")));
+                    ran += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(ran, 11 * (49 + 25 + 64 + 64));
 }
