@@ -1,5 +1,5 @@
-//! ruchy 5.0 core: a terse language with one typed IR and four back ends.
-//! This crate has no dependencies.
+//! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
+//! the terse skin. This crate has no dependencies.
 #![forbid(unsafe_code)]
 
 pub mod ast;

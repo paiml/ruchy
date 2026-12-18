@@ -4,9 +4,11 @@
 
    NEWLINE, INDENT and DEDENT come from indentation. LOWER and UPPER are
    identifiers by the case of their first letter. POSINT is an INT of at
-   least 1. IXOPEN is a "[" with no space before it, as in xs[i]; a "["
-   after a space starts a list. A comma is always followed by another
-   item. Nesting deeper than 200 levels is refused. *)
+   least 1. IXOPEN is a "[" directly after the end of a postfix (a name,
+   a number, a string, ")", "]", "}" or "?"), as in xs[i]; any other "["
+   starts a list. A comma is always followed by another
+   item. Nesting deeper than 200 levels is refused, and so is a
+   chain of more than 1000 infix, pipe or postfix links. *)
 
 program    ::= { decl NEWLINE }
 decl       ::= typedecl | fndecl

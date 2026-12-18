@@ -1,4 +1,4 @@
-//! Core syntax tree. All three skins parse to this tree.
+//! Core syntax tree, as the terse-skin parser builds it.
 
 use crate::lex::Pos;
 

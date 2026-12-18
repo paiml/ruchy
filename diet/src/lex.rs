@@ -4,10 +4,11 @@
 //! Layout rules:
 //! - blank lines and `--` comments produce nothing;
 //! - inside `(`, `[` or `{` there is no layout;
-//! - `[` directly after a name, `)`, `]` or a string is the index bracket `#[`;
-//!   after a space it opens a list;
-//! - a line that starts with a binary operator other than `|` or `-`
-//!   continues the previous line.
+//! - `[` directly after a name, a number, `)`, `]`, `}`, `?` or a string is
+//!   the index bracket `#[`; anywhere else it opens a list;
+//! - a line that starts with one of the symbols in `CONTINUES` continues
+//!   the previous line. `|` and `-` are not among them: `|` starts a match
+//!   arm and `-` may start a negative number.
 
 use crate::Error;
 
@@ -23,7 +24,8 @@ pub enum Tok {
     Int(u64),
     Float(f64),
     Str(String),
-    /// Identifier starting with a lower-case letter or `_` followed by a letter.
+    /// Identifier starting with a lower-case letter, or with `_` followed
+    /// by a letter, a digit or `_`.
     Lower(String),
     /// Identifier starting with an upper-case letter.
     Upper(String),
@@ -46,7 +48,7 @@ const SYMBOLS: &[&str] = &[
     "*", "/", "%", "!", ".", ",", "(", ")", "[", "]", "{", "}", "?", "_", "⟨", "⟩",
 ];
 
-/// Operators that continue the previous line when they start a line.
+/// Symbols that continue the previous line when they start a line.
 const CONTINUES: &[&str] = &[
     "|>", "||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "*", "/", "%", ".", "=>", "->",
 ];
@@ -175,7 +177,8 @@ impl Layout {
                 format!("unexpected character `{}`", chars[i]),
             ));
         };
-        let glued = i > 0 && (is_ident(chars[i - 1]) || matches!(chars[i - 1], ')' | ']' | '"'));
+        let glued = i > 0
+            && (is_ident(chars[i - 1]) || matches!(chars[i - 1], ')' | ']' | '}' | '?' | '"'));
         let sym: &'static str = if *sym == "[" && glued { "#[" } else { sym };
         if matches!(sym, "(" | "[" | "#[" | "{") {
             self.open.push(pos);
@@ -458,6 +461,24 @@ mod tests {
             assert_eq!(toks(k)[0], Tok::Sym(k));
         }
         assert_eq!(toks("⟨n, v⟩")[0], Tok::Sym("⟨"));
+    }
+
+    #[test]
+    fn index_bracket_glues_after_every_postfix_end() {
+        for src in [
+            "x[0]",
+            "f(x)[0]",
+            "a[0][1]",
+            "p?[0]",
+            "{x := 1}[0]",
+            "\"s\"[0]",
+        ] {
+            let t = toks(src);
+            assert!(t.contains(&Tok::Sym("#[")), "{src}");
+        }
+        for src in ["f [0]", "[0]", "(f)([0])", "a + [0]"] {
+            assert!(!toks(src).contains(&Tok::Sym("#[")), "{src}");
+        }
     }
 
     #[test]

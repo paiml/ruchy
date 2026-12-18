@@ -15,6 +15,7 @@ pub fn parse(src: &str) -> Result<Program, Error> {
         toks: lex(src)?,
         at: 0,
         depth: 0,
+        links: 0,
     };
     let mut decls = Vec::new();
     while !p.is(&Tok::Eof) {
@@ -30,6 +31,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
         toks: lex(src)?,
         at: 0,
         depth: 0,
+        links: 0,
     };
     let e = p.block_until_eof()?;
     Ok(e)
@@ -40,7 +42,16 @@ struct Parser {
     at: usize,
     /// How many nested constructs are open; see `MAX_DEPTH`.
     depth: u32,
+    /// How many links of operator, pipe and postfix chains are open; see
+    /// `MAX_CHAIN`.
+    links: u32,
 }
+
+/// Longest chain of infix operators, pipes or postfix steps, counted over
+/// all chains that are open at once. Such chains build a tree that leans
+/// left one level per link, so together with `MAX_DEPTH` this bounds the
+/// depth of the tree.
+pub const MAX_CHAIN: u32 = 1000;
 
 /// Deepest nesting the parser accepts. Past it the input is refused with
 /// an error, so that no input can exhaust the stack.
@@ -61,6 +72,18 @@ impl Parser {
         let r = f(self);
         self.depth -= 1;
         r
+    }
+
+    /// Counts one more link of a left-leaning chain.
+    fn link(&mut self) -> PResult<()> {
+        if self.links >= MAX_CHAIN {
+            return Err(Error::at(
+                self.pos(),
+                format!("a chain longer than {MAX_CHAIN} links"),
+            ));
+        }
+        self.links += 1;
+        Ok(())
     }
 
     fn ty(&mut self) -> PResult<TyExpr> {
@@ -382,17 +405,20 @@ impl Parser {
     }
 
     fn ty_app(&mut self) -> PResult<TyExpr> {
+        // Only a bare name takes arguments; `(Vec) f64` does not.
+        let named = matches!(self.peek(), Tok::Lower(_) | Tok::Upper(_));
         let head = self.ty_atom()?;
-        if let TyExpr::Name(name, args) = &head {
-            if args.is_empty() {
-                let mut args = Vec::new();
-                while self.starts_ty_atom() {
-                    args.push(self.ty_atom()?);
-                }
-                return Ok(TyExpr::Name(name.clone(), args));
-            }
+        let TyExpr::Name(name, _) = &head else {
+            return Ok(head);
+        };
+        if !named {
+            return Ok(head);
         }
-        Ok(head)
+        let mut args = Vec::new();
+        while self.starts_ty_atom() {
+            args.push(self.ty_atom()?);
+        }
+        Ok(TyExpr::Name(name.clone(), args))
     }
 
     fn starts_ty_atom(&self) -> bool {
@@ -476,34 +502,7 @@ impl Parser {
     fn stmt_inner(&mut self) -> PResult<Stmt> {
         let pos = self.pos();
         if self.eat("let") {
-            if self.eat("⟨") {
-                let size = self.lower("a name for the length")?;
-                self.expect(",")?;
-                let name = self.lower("a name for the vector")?;
-                self.expect("⟩")?;
-                self.expect(":=")?;
-                return Ok(Stmt::Open {
-                    size,
-                    name,
-                    value: self.body()?,
-                    pos,
-                });
-            }
-            let mutable = self.eat("mut");
-            let pat = self.pattern()?;
-            let ty = if self.eat(":") {
-                Some(self.ty()?)
-            } else {
-                None
-            };
-            self.expect(":=")?;
-            return Ok(Stmt::Let {
-                mutable,
-                pat,
-                ty,
-                value: self.body()?,
-                pos,
-            });
+            return self.let_rest(pos);
         }
         if self.eat("for") {
             let var = self.lower("a loop variable")?;
@@ -529,9 +528,10 @@ impl Parser {
                 pos,
             });
         }
+        let named = matches!(self.peek(), Tok::Lower(_));
         let e = self.expr()?;
         if self.is_sym(":=") {
-            if !is_place(&e) {
+            if !named || !is_place(&e) {
                 return self.err("a name, a field or an indexed name before `:=`");
             }
             self.next();
@@ -542,6 +542,38 @@ impl Parser {
             });
         }
         Ok(Stmt::Expr(e))
+    }
+
+    /// `let` forms, after the keyword.
+    fn let_rest(&mut self, pos: Pos) -> PResult<Stmt> {
+        if self.eat("⟨") {
+            let size = self.lower("a name for the length")?;
+            self.expect(",")?;
+            let name = self.lower("a name for the vector")?;
+            self.expect("⟩")?;
+            self.expect(":=")?;
+            return Ok(Stmt::Open {
+                size,
+                name,
+                value: self.body()?,
+                pos,
+            });
+        }
+        let mutable = self.eat("mut");
+        let pat = self.pattern()?;
+        let ty = if self.eat(":") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.expect(":=")?;
+        Ok(Stmt::Let {
+            mutable,
+            pat,
+            ty,
+            value: self.body()?,
+            pos,
+        })
     }
 
     // ---- expressions ---------------------------------------------------
@@ -581,7 +613,7 @@ impl Parser {
         loop {
             let name = match self.peek() {
                 Tok::Lower(p) => p.clone(),
-                Tok::Sym("_") => format!("_{}", params.len()),
+                Tok::Sym("_") => "_".to_string(),
                 _ => break,
             };
             self.next();
@@ -684,9 +716,11 @@ impl Parser {
     }
 
     fn pipe(&mut self) -> PResult<Expr> {
+        let base = self.links;
         let mut left = self.binary(0)?;
         while self.is_sym("|>") {
             let pos = self.pos();
+            self.link()?;
             self.next();
             let right = self.binary(0)?;
             // `x |> f a` is `f a x`.
@@ -704,6 +738,7 @@ impl Parser {
                 },
             };
         }
+        self.links = base;
         Ok(left)
     }
 
@@ -717,6 +752,7 @@ impl Parser {
         if level > 4 {
             return self.unary();
         }
+        let base = self.links;
         let mut left = self.binary(level + 1)?;
         loop {
             let op = match (level, self.peek()) {
@@ -736,6 +772,7 @@ impl Parser {
                 _ => break,
             };
             let pos = self.pos();
+            self.link()?;
             self.next();
             let right = self.binary(level + 1)?;
             left = Expr {
@@ -749,6 +786,7 @@ impl Parser {
                 break;
             }
         }
+        self.links = base;
         Ok(left)
     }
 
@@ -801,9 +839,13 @@ impl Parser {
     }
 
     fn postfix(&mut self) -> PResult<Expr> {
+        let base = self.links;
         let mut e = self.atom()?;
         loop {
             let pos = self.pos();
+            if matches!(self.peek(), Tok::Sym("." | "#[" | "?")) {
+                self.link()?;
+            }
             if self.eat(".") {
                 let kind = match self.peek().clone() {
                     Tok::Lower(name) => ExprKind::Field(Box::new(e), name),
@@ -827,6 +869,7 @@ impl Parser {
                     pos,
                 };
             } else {
+                self.links = base;
                 return Ok(e);
             }
         }
@@ -1112,7 +1155,8 @@ mod tests {
     fn lambdas() {
         assert_eq!(ex("fun x y => x + y"), "(fun x y => (x + y))");
         assert_eq!(ex("map (fun x => x * 2) xs"), "(map (fun x => (x * 2)) xs)");
-        assert_eq!(ex("fun _ => 1"), "(fun _0 => 1)");
+        assert_eq!(ex("fun _ => 1"), "(fun _ => 1)");
+        assert_eq!(ex("fun _ _0 => _0"), "(fun _ _0 => _0)");
         assert!(parse_expr("fun => 1").is_err());
     }
 
@@ -1316,6 +1360,13 @@ mod tests {
         assert!(parse_expr("p.xs[0].y := 1").is_ok());
         assert!(parse_expr("f x := 1").is_err());
         assert!(parse_expr("t.0 := 1").is_err());
+        assert!(parse_expr("(p).x := 1").is_err());
+        // The index bracket after `?` and after a record.
+        assert_eq!(ex("read p?[0]"), "(read p?[0])");
+        let e = parse_expr("{x := 1}[0]").unwrap();
+        assert!(matches!(e.kind, ExprKind::Index(..)));
+        // Only a bare type name takes arguments.
+        assert!(parse("def f (x : (Vec) f64) : Int := 1").is_err());
         // A comma must be followed by another item, everywhere.
         for src in ["(1,)", "[1,]", "match v | (x,) => 1"] {
             assert!(parse_expr(src).is_err(), "{src}");
@@ -1366,6 +1417,25 @@ mod tests {
         }
         let ty = format!("def f (x : {}Int{close}) : Int := 1", "(".repeat(n));
         assert!(parse(&ty).unwrap_err().msg.contains("nesting deeper"));
+        // Flat chains lean left one level per link, so they are bounded too.
+        assert!(parse_expr(&format!("1{}", " + 1".repeat(900))).is_ok());
+        assert!(parse_expr(&format!("x{}", ".a".repeat(900))).is_ok());
+        let chains = [
+            format!("1{}", " + 1".repeat(n)),
+            format!("1{}", " * 1".repeat(n)),
+            format!("a{}", " && a".repeat(n)),
+            format!("x{}", " |> f".repeat(n)),
+            format!("x{}", ".a".repeat(n)),
+            format!("x{}", "[0]".repeat(n)),
+            format!("x{}", "?".repeat(n)),
+        ];
+        for src in &chains {
+            let e = parse_expr(src).unwrap_err();
+            assert!(e.msg.contains("a chain longer"), "{}", e.msg);
+        }
+        // The count is given back when a chain ends.
+        let many = format!("[{}]", vec!["1 + 1 + 1"; 2000].join(", "));
+        assert!(parse_expr(&many).is_ok());
         let loops = "while c do ".repeat(100_000);
         assert!(parse_expr(&loops)
             .unwrap_err()
