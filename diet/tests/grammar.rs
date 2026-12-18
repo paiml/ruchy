@@ -23,15 +23,26 @@ fn production_names_are_unique_and_all_are_used() {
         assert!(!names[..i].contains(n), "duplicate production {n}");
         assert!(n.chars().all(|c| c.is_ascii_lowercase()), "bad name {n}");
     }
-    for n in &names[1..] {
-        let used = GRAMMAR
-            .lines()
-            .filter_map(|l| l.split_once("::="))
-            .any(|(_, rhs)| {
-                rhs.split(|c: char| !c.is_ascii_lowercase())
-                    .any(|w| w == *n)
-            });
-        assert!(used, "production {n} is never used");
+    // Every production is reachable from the first one.
+    let rules: Vec<(&str, &str)> = GRAMMAR
+        .lines()
+        .filter_map(|l| l.split_once("::="))
+        .map(|(n, rhs)| (n.trim(), rhs))
+        .collect();
+    let mut reached = vec![names[0]];
+    let mut next = 0;
+    while next < reached.len() {
+        let rhs = rules.iter().find(|(n, _)| *n == reached[next]).unwrap().1;
+        for word in rhs.split(|c: char| !c.is_ascii_lowercase()) {
+            let quoted = rhs.contains(&format!("\"{word}\""));
+            if names.contains(&word) && !reached.contains(&word) && !quoted {
+                reached.push(word);
+            }
+        }
+        next += 1;
+    }
+    for n in &names {
+        assert!(reached.contains(n), "production {n} is never reached");
     }
 }
 
@@ -75,5 +86,32 @@ tool def classify (text : Str) : Result Label Err
   model \"sentiment\" |> predict text
 ";
     let p = ruchy::parse::parse(src).unwrap();
-    assert_eq!(p.decls.len(), 3);
+    let fns: Vec<&ruchy::ast::FnDecl> = p
+        .decls
+        .iter()
+        .map(|d| match d {
+            ruchy::ast::Decl::Fn(f) => f,
+            ruchy::ast::Decl::Type(_) => panic!("not a function"),
+        })
+        .collect();
+    let seen: Vec<(&str, bool, bool, usize, usize)> = fns
+        .iter()
+        .map(|f| {
+            (
+                f.name.as_str(),
+                f.total,
+                f.tool,
+                f.params.len(),
+                f.requires.len(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        vec![
+            ("dot", false, false, 2, 0),
+            ("fact", true, false, 1, 0),
+            ("classify", false, true, 1, 1)
+        ]
+    );
 }

@@ -52,118 +52,143 @@ const CONTINUES: &[&str] = &[
 ];
 
 pub fn lex(src: &str) -> Result<Vec<(Tok, Pos)>, Error> {
-    let mut out: Vec<(Tok, Pos)> = Vec::new();
-    let mut indents: Vec<u32> = vec![0];
-    let mut depth = 0u32;
+    let mut st = Layout {
+        out: Vec::new(),
+        indents: vec![0],
+        open: Vec::new(),
+        eol: Pos { line: 1, col: 1 },
+    };
     for (ln, line) in src.lines().enumerate() {
-        lex_layout_line(line, ln as u32 + 1, &mut indents, &mut depth, &mut out)?;
+        st.line(line, ln as u32 + 1)?;
     }
-    let end = Pos {
-        line: src.lines().count() as u32 + 1,
-        col: 1,
-    };
-    if depth != 0 {
-        return Err(Error::at(end, "unclosed bracket at end of file"));
+    if let Some(pos) = st.open.first() {
+        return Err(Error::at(*pos, "unclosed bracket"));
     }
-    if !out.is_empty() {
-        out.push((Tok::Newline, end));
+    let end = st.eol;
+    if !st.out.is_empty() {
+        st.out.push((Tok::Newline, end));
     }
-    close_blocks(0, end, &mut indents, &mut out);
-    out.push((Tok::Eof, end));
-    Ok(out)
+    st.close_blocks(0, end);
+    st.out.push((Tok::Eof, end));
+    Ok(st.out)
 }
 
-/// Lexes one source line, with the layout tokens that come before it.
-fn lex_layout_line(
-    line: &str,
-    line_no: u32,
-    indents: &mut Vec<u32>,
-    depth: &mut u32,
-    out: &mut Vec<(Tok, Pos)>,
-) -> Result<(), Error> {
-    let body = line.trim_start_matches(' ');
-    let indent = (line.len() - body.len()) as u32;
-    let pos = Pos {
-        line: line_no,
-        col: indent + 1,
-    };
-    if body.starts_with('\t') {
-        return Err(Error::at(pos, "tab in indentation"));
-    }
-    if body.is_empty() || body.starts_with("--") {
-        return Ok(());
-    }
-    if out.is_empty() && indent != 0 {
-        return Err(Error::at(pos, "the first line must not be indented"));
-    }
-    let continues = CONTINUES.iter().any(|op| body.starts_with(op)) && !body.starts_with("..");
-    if *depth == 0 && !continues && !out.is_empty() {
-        layout(indent, pos, indents, out)?;
-    }
-    lex_line(body, line_no, indent, depth, out)
+struct Layout {
+    out: Vec<(Tok, Pos)>,
+    /// Indentation of each open block.
+    indents: Vec<u32>,
+    /// Positions of the brackets that are still open.
+    open: Vec<Pos>,
+    /// Just past the last token of the last line that had one.
+    eol: Pos,
 }
 
-/// Emits the layout tokens for a new logical line at `indent`.
-fn layout(
-    indent: u32,
-    pos: Pos,
-    indents: &mut Vec<u32>,
-    out: &mut Vec<(Tok, Pos)>,
-) -> Result<(), Error> {
-    out.push((Tok::Newline, pos));
-    let top = indents.last().copied().unwrap_or(0);
-    if indent > top {
-        indents.push(indent);
-        out.push((Tok::Indent, pos));
-        return Ok(());
-    }
-    close_blocks(indent, pos, indents, out);
-    if indent != indents.last().copied().unwrap_or(0) {
-        return Err(Error::at(pos, "indentation matches no enclosing block"));
-    }
-    Ok(())
-}
-
-/// Closes every open block that is indented deeper than `indent`.
-fn close_blocks(indent: u32, pos: Pos, indents: &mut Vec<u32>, out: &mut Vec<(Tok, Pos)>) {
-    while indents.len() > 1 && indent < indents.last().copied().unwrap_or(0) {
-        indents.pop();
-        out.push((Tok::Dedent, pos));
-        out.push((Tok::Newline, pos));
-    }
-}
-
-fn lex_line(
-    body: &str,
-    line: u32,
-    indent: u32,
-    depth: &mut u32,
-    out: &mut Vec<(Tok, Pos)>,
-) -> Result<(), Error> {
-    let chars: Vec<char> = body.chars().collect();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
+impl Layout {
+    /// Lexes one source line, with the layout tokens that come before it.
+    fn line(&mut self, line: &str, line_no: u32) -> Result<(), Error> {
+        let body = line.trim_start_matches(' ');
+        let indent = (line.len() - body.len()) as u32;
         let pos = Pos {
-            line,
-            col: indent + i as u32 + 1,
+            line: line_no,
+            col: indent + 1,
         };
-        if c == ' ' {
-            i += 1;
-        } else if c == '-' && chars.get(i + 1) == Some(&'-') {
-            break;
-        } else if c.is_ascii_digit() {
-            i = lex_number(&chars, i, pos, out)?;
-        } else if c == '"' {
-            i = lex_string(&chars, i, pos, out)?;
-        } else if c.is_alphabetic() || (c == '_' && chars.get(i + 1).is_some_and(|n| is_ident(*n)))
-        {
-            i = lex_word(&chars, i, pos, out);
-        } else {
-            i = lex_symbol(&chars, i, pos, depth, out)?;
+        if body.starts_with('\t') {
+            return Err(Error::at(pos, "tab in indentation"));
+        }
+        if body.is_empty() || body.starts_with("--") {
+            return Ok(());
+        }
+        if self.out.is_empty() && indent != 0 {
+            return Err(Error::at(pos, "the first line must not be indented"));
+        }
+        let continues = CONTINUES.iter().any(|op| body.starts_with(op)) && !body.starts_with("..");
+        if self.open.is_empty() && !continues && !self.out.is_empty() {
+            self.layout(indent, pos)?;
+        }
+        self.tokens(body, line_no, indent)
+    }
+
+    /// Emits the layout tokens for a new logical line at `indent`.
+    fn layout(&mut self, indent: u32, pos: Pos) -> Result<(), Error> {
+        self.out.push((Tok::Newline, self.eol));
+        let top = self.indents.last().copied().unwrap_or(0);
+        if indent > top {
+            self.indents.push(indent);
+            self.out.push((Tok::Indent, pos));
+            return Ok(());
+        }
+        self.close_blocks(indent, pos);
+        if indent != self.indents.last().copied().unwrap_or(0) {
+            return Err(Error::at(pos, "indentation matches no enclosing block"));
+        }
+        Ok(())
+    }
+
+    /// Closes every open block that is indented deeper than `indent`.
+    fn close_blocks(&mut self, indent: u32, pos: Pos) {
+        while self.indents.len() > 1 && indent < self.indents.last().copied().unwrap_or(0) {
+            self.indents.pop();
+            self.out.push((Tok::Dedent, pos));
+            self.out.push((Tok::Newline, pos));
         }
     }
-    Ok(())
+
+    /// The tokens of one line, without layout.
+    fn tokens(&mut self, body: &str, line: u32, indent: u32) -> Result<(), Error> {
+        let chars: Vec<char> = body.chars().collect();
+        let mut i = 0usize;
+        while i < chars.len() {
+            let c = chars[i];
+            let pos = Pos {
+                line,
+                col: indent + i as u32 + 1,
+            };
+            if c == ' ' {
+                i += 1;
+                continue;
+            }
+            if c == '-' && chars.get(i + 1) == Some(&'-') {
+                break;
+            }
+            i = if c.is_ascii_digit() {
+                lex_number(&chars, i, pos, &mut self.out)?
+            } else if c == '"' {
+                lex_string(&chars, i, pos, &mut self.out)?
+            } else if starts_word(&chars, i) {
+                lex_word(&chars, i, pos, &mut self.out)
+            } else {
+                self.symbol(&chars, i, pos)?
+            };
+            self.eol = Pos {
+                line,
+                col: indent + i as u32 + 1,
+            };
+        }
+        Ok(())
+    }
+
+    fn symbol(&mut self, chars: &[char], i: usize, pos: Pos) -> Result<usize, Error> {
+        let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
+        let Some(sym) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) else {
+            return Err(Error::at(
+                pos,
+                format!("unexpected character `{}`", chars[i]),
+            ));
+        };
+        let glued = i > 0 && (is_ident(chars[i - 1]) || matches!(chars[i - 1], ')' | ']' | '"'));
+        let sym: &'static str = if *sym == "[" && glued { "#[" } else { sym };
+        if matches!(sym, "(" | "[" | "#[" | "{") {
+            self.open.push(pos);
+        } else if matches!(sym, ")" | "]" | "}") && self.open.pop().is_none() {
+            return Err(Error::at(pos, format!("unmatched `{sym}`")));
+        }
+        self.out.push((Tok::Sym(sym), pos));
+        Ok(i + sym.trim_start_matches('#').chars().count())
+    }
+}
+
+fn starts_word(chars: &[char], i: usize) -> bool {
+    chars[i].is_alphabetic() || (chars[i] == '_' && chars.get(i + 1).is_some_and(|n| is_ident(*n)))
 }
 
 fn lex_word(chars: &[char], start: usize, pos: Pos, out: &mut Vec<(Tok, Pos)>) -> usize {
@@ -178,35 +203,36 @@ fn lex_word(chars: &[char], start: usize, pos: Pos, out: &mut Vec<(Tok, Pos)>) -
     start + len
 }
 
-fn lex_symbol(
-    chars: &[char],
-    i: usize,
-    pos: Pos,
-    depth: &mut u32,
-    out: &mut Vec<(Tok, Pos)>,
-) -> Result<usize, Error> {
-    let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
-    let Some(sym) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) else {
-        return Err(Error::at(
-            pos,
-            format!("unexpected character `{}`", chars[i]),
-        ));
-    };
-    let glued = i > 0 && (is_ident(chars[i - 1]) || matches!(chars[i - 1], ')' | ']' | '"'));
-    let sym: &'static str = if *sym == "[" && glued { "#[" } else { sym };
-    if matches!(sym, "(" | "[" | "#[" | "{") {
-        *depth += 1;
-    } else if matches!(sym, ")" | "]" | "}") {
-        *depth = depth
-            .checked_sub(1)
-            .ok_or_else(|| Error::at(pos, format!("unmatched `{sym}`")))?;
-    }
-    out.push((Tok::Sym(sym), pos));
-    Ok(i + sym.trim_start_matches('#').chars().count())
+/// True when the digits at `i` follow a single `.`, as in `t.0.1`: they are
+/// then a tuple position, never the start of a float.
+fn after_dot(chars: &[char], i: usize) -> bool {
+    i > 0 && chars[i - 1] == '.' && !(i > 1 && chars[i - 2] == '.')
 }
 
 fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+/// Where a float that has its integer digits before `i` ends; `i` itself
+/// when no fraction or exponent follows.
+fn float_end(chars: &[char], mut i: usize) -> usize {
+    let digits = |from: usize| {
+        chars[from..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+    };
+    if chars.get(i) == Some(&'.') && digits(i + 1) > 0 {
+        i += 1 + digits(i + 1);
+    }
+    if matches!(chars.get(i), Some('e' | 'E')) {
+        let sign = usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
+        let from = (i + 1 + sign).min(chars.len());
+        if digits(from) > 0 {
+            i = from + digits(from);
+        }
+    }
+    i
 }
 
 fn lex_number(
@@ -219,28 +245,13 @@ fn lex_number(
     while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') {
         i += 1;
     }
-    let mut float = false;
-    // `1.5` is a float; `1..n` and `xs.0` are not.
-    if chars.get(i) == Some(&'.') && chars.get(i + 1).is_some_and(char::is_ascii_digit) {
-        float = true;
-        i += 1;
-        while i < chars.len() && chars[i].is_ascii_digit() {
-            i += 1;
-        }
-    }
-    if matches!(chars.get(i), Some('e' | 'E')) {
-        let mut j = i + 1;
-        if matches!(chars.get(j), Some('+' | '-')) {
-            j += 1;
-        }
-        if chars.get(j).is_some_and(char::is_ascii_digit) {
-            float = true;
-            i = j;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-        }
-    }
+    // `1.5` is a float; `1..n`, `xs.0` and the `0` in `t.0.1` are not.
+    let float = !after_dot(chars, start) && {
+        let end = float_end(chars, i);
+        let longer = end > i;
+        i = end;
+        longer
+    };
     if chars.get(i).is_some_and(|c| is_ident(*c)) {
         return Err(Error::at(pos, "letters directly after a number"));
     }
@@ -424,7 +435,10 @@ mod tests {
         assert!(lex("\tx").is_err());
         assert!(lex("  x").is_err());
         assert!(lex("a)").is_err());
-        assert!(lex("(a").is_err());
+        let open = lex("f (a\n  b").unwrap_err();
+        assert_eq!((open.pos.line, open.pos.col), (1, 3));
+        let stray = lex("a )").unwrap_err();
+        assert_eq!((stray.pos.line, stray.pos.col), (1, 3));
         assert!(lex("a # b").is_err());
     }
 
@@ -444,5 +458,34 @@ mod tests {
             assert_eq!(toks(k)[0], Tok::Sym(k));
         }
         assert_eq!(toks("⟨n, v⟩")[0], Tok::Sym("⟨"));
+    }
+
+    #[test]
+    fn tuple_positions_are_never_floats() {
+        assert_eq!(
+            toks("t.0.1"),
+            vec![
+                low("t"),
+                Tok::Sym("."),
+                Tok::Int(0),
+                Tok::Sym("."),
+                Tok::Int(1),
+                Tok::Newline,
+                Tok::Eof
+            ]
+        );
+        assert_eq!(toks("0..1.5")[2], Tok::Float(1.5));
+        assert!(lex("x.1e3").is_err());
+        assert!(lex("7e").is_err());
+    }
+
+    #[test]
+    fn line_ends_are_placed_on_the_line_they_end() {
+        let t = lex("a +\nb").unwrap();
+        // The line break after `+` is where the first line stops.
+        let nl = t.iter().find(|(k, _)| *k == Tok::Newline).unwrap();
+        assert_eq!((nl.1.line, nl.1.col), (1, 4));
+        let eof = t.last().unwrap();
+        assert_eq!((eof.1.line, eof.1.col), (2, 2));
     }
 }

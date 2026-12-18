@@ -1,6 +1,7 @@
 //! Parser for the terse skin: tokens to the core syntax tree.
-//! Recursive descent, one function per grammar production in
-//! `grammar/core.ebnf`.
+//! Recursive descent over the grammar in `grammar/core.ebnf`. Small
+//! productions are folded into the function of the production that uses
+//! them.
 
 use crate::ast::{
     Arm, BinOp, Decl, Expr, ExprKind, FnDecl, Pattern, Program, Stmt, TyExpr, TypeBody, TypeDecl,
@@ -13,6 +14,7 @@ pub fn parse(src: &str) -> Result<Program, Error> {
     let mut p = Parser {
         toks: lex(src)?,
         at: 0,
+        depth: 0,
     };
     let mut decls = Vec::new();
     while !p.is(&Tok::Eof) {
@@ -27,6 +29,7 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
     let mut p = Parser {
         toks: lex(src)?,
         at: 0,
+        depth: 0,
     };
     let e = p.block_until_eof()?;
     Ok(e)
@@ -35,11 +38,67 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
 struct Parser {
     toks: Vec<(Tok, Pos)>,
     at: usize,
+    /// How many nested constructs are open; see `MAX_DEPTH`.
+    depth: u32,
 }
+
+/// Deepest nesting the parser accepts. Past it the input is refused with
+/// an error, so that no input can exhaust the stack.
+pub const MAX_DEPTH: u32 = 200;
 
 type PResult<T> = Result<T, Error>;
 
 impl Parser {
+    /// Runs one nesting production, refusing input nested past `MAX_DEPTH`.
+    fn nested<T>(&mut self, f: fn(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::at(
+                self.pos(),
+                format!("nesting deeper than {MAX_DEPTH} levels"),
+            ));
+        }
+        self.depth += 1;
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    fn ty(&mut self) -> PResult<TyExpr> {
+        self.nested(Self::ty_inner)
+    }
+
+    fn stmt(&mut self) -> PResult<Stmt> {
+        self.nested(Self::stmt_inner)
+    }
+
+    fn expr(&mut self) -> PResult<Expr> {
+        self.nested(Self::expr_inner)
+    }
+
+    fn pattern(&mut self) -> PResult<Pattern> {
+        self.nested(Self::pattern_inner)
+    }
+
+    fn unary(&mut self) -> PResult<Expr> {
+        self.nested(Self::unary_inner)
+    }
+
+    /// Comma-separated items up to and including the closing bracket. A
+    /// comma must be followed by another item.
+    fn comma_list<T>(&mut self, close: &str, item: fn(&mut Self) -> PResult<T>) -> PResult<Vec<T>> {
+        let mut items = Vec::new();
+        if !self.is_sym(close) {
+            loop {
+                items.push(item(self)?);
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        self.expect(close)?;
+        Ok(items)
+    }
+
     fn peek(&self) -> &Tok {
         &self.toks[self.at.min(self.toks.len() - 1)].0
     }
@@ -246,6 +305,9 @@ impl Parser {
                 self.next();
             }
         }
+        if header_block && requires.is_empty() && ensures.is_empty() {
+            return self.err("`requires` or `ensures`");
+        }
         self.expect(":=")?;
         let body = if header_block {
             self.header_block_body()?
@@ -281,6 +343,12 @@ impl Parser {
 
     /// The body of a function whose contracts opened an indented block.
     fn header_block_body(&mut self) -> PResult<Expr> {
+        if self.is(&Tok::Newline) && *self.peek2() == Tok::Indent {
+            let e = self.body()?;
+            self.expect_tok(&Tok::Newline, "end of line")?;
+            self.expect_tok(&Tok::Dedent, "end of the function")?;
+            return Ok(e);
+        }
         if self.is(&Tok::Newline) {
             self.next();
             return self.block_rest();
@@ -293,24 +361,24 @@ impl Parser {
 
     // ---- types --------------------------------------------------------
 
-    fn ty(&mut self) -> PResult<TyExpr> {
+    fn ty_inner(&mut self) -> PResult<TyExpr> {
+        let mut parts = vec![self.ty_operand()?];
+        while self.eat("->") {
+            parts.push(self.ty_operand()?);
+        }
+        let ret = parts.pop().unwrap_or(TyExpr::Unknown);
+        if parts.is_empty() {
+            return Ok(ret);
+        }
+        Ok(TyExpr::Fn(parts, Box::new(ret)))
+    }
+
+    /// One side of an arrow.
+    fn ty_operand(&mut self) -> PResult<TyExpr> {
         if self.eat("secret") {
             return Ok(TyExpr::Secret(Box::new(self.ty_app()?)));
         }
-        let first = self.ty_app()?;
-        if !self.is_sym("->") {
-            return Ok(first);
-        }
-        let mut parts = vec![first];
-        while self.eat("->") {
-            parts.push(if self.eat("secret") {
-                TyExpr::Secret(Box::new(self.ty_app()?))
-            } else {
-                self.ty_app()?
-            });
-        }
-        let ret = parts.pop().unwrap_or(TyExpr::Unknown);
-        Ok(TyExpr::Fn(parts, Box::new(ret)))
+        self.ty_app()
     }
 
     fn ty_app(&mut self) -> PResult<TyExpr> {
@@ -335,32 +403,23 @@ impl Parser {
     }
 
     fn ty_atom(&mut self) -> PResult<TyExpr> {
-        match self.next() {
-            Tok::Lower(s) | Tok::Upper(s) => Ok(TyExpr::Name(s, Vec::new())),
-            Tok::Int(n) => Ok(TyExpr::Size(n)),
-            Tok::Sym("?") => Ok(TyExpr::Unknown),
+        let t = match self.peek().clone() {
+            Tok::Lower(s) | Tok::Upper(s) => TyExpr::Name(s, Vec::new()),
+            Tok::Int(n) => TyExpr::Size(n),
+            Tok::Sym("?") => TyExpr::Unknown,
             Tok::Sym("(") => {
-                let mut items = Vec::new();
-                if !self.is_sym(")") {
-                    loop {
-                        items.push(self.ty()?);
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                }
-                self.expect(")")?;
-                Ok(if items.len() == 1 {
+                self.next();
+                let mut items = self.comma_list(")", Self::ty)?;
+                return Ok(if items.len() == 1 {
                     items.remove(0)
                 } else {
                     TyExpr::Tuple(items)
-                })
+                });
             }
-            _ => {
-                self.at -= 1;
-                self.err("a type")
-            }
-        }
+            _ => return self.err("a type"),
+        };
+        self.next();
+        Ok(t)
     }
 
     // ---- blocks and statements ----------------------------------------
@@ -414,7 +473,7 @@ impl Parser {
         Ok(block_of(vec![s], pos))
     }
 
-    fn stmt(&mut self) -> PResult<Stmt> {
+    fn stmt_inner(&mut self) -> PResult<Stmt> {
         let pos = self.pos();
         if self.eat("let") {
             if self.eat("⟨") {
@@ -472,8 +531,8 @@ impl Parser {
         }
         let e = self.expr()?;
         if self.is_sym(":=") {
-            if !matches!(e.kind, ExprKind::Var(_) | ExprKind::Index(..)) {
-                return self.err("a name or an indexed name before `:=`");
+            if !is_place(&e) {
+                return self.err("a name, a field or an indexed name before `:=`");
             }
             self.next();
             return Ok(Stmt::Assign {
@@ -487,7 +546,7 @@ impl Parser {
 
     // ---- expressions ---------------------------------------------------
 
-    fn expr(&mut self) -> PResult<Expr> {
+    fn expr_inner(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         let kind = if self.eat("if") {
             self.if_rest()?
@@ -568,7 +627,7 @@ impl Parser {
         Ok(arms)
     }
 
-    fn pattern(&mut self) -> PResult<Pattern> {
+    fn pattern_inner(&mut self) -> PResult<Pattern> {
         if let Tok::Upper(name) = self.peek().clone() {
             self.next();
             let mut args = Vec::new();
@@ -588,12 +647,12 @@ impl Parser {
         if let Pattern::Var(name) = &p {
             if self.is_sym("+") {
                 self.next();
-                return match self.next() {
-                    Tok::Int(k) if k > 0 => Ok(Pattern::Succ(name.clone(), k)),
-                    _ => {
-                        self.at -= 1;
-                        self.err("a positive integer after `+` in a pattern")
+                return match self.peek().clone() {
+                    Tok::Int(k) if k > 0 => {
+                        self.next();
+                        Ok(Pattern::Succ(name.clone(), k))
                     }
+                    _ => self.err("a positive integer after `+` in a pattern"),
                 };
             }
         }
@@ -601,36 +660,27 @@ impl Parser {
     }
 
     fn pattern_atom(&mut self) -> PResult<Pattern> {
-        match self.next() {
-            Tok::Sym("_") => Ok(Pattern::Wild),
-            Tok::Lower(s) => Ok(Pattern::Var(s)),
-            Tok::Upper(s) => Ok(Pattern::Ctor(s, Vec::new())),
-            Tok::Int(n) => Ok(Pattern::Int(n)),
-            Tok::Str(s) => Ok(Pattern::Str(s)),
-            Tok::Sym("true") => Ok(Pattern::Bool(true)),
-            Tok::Sym("false") => Ok(Pattern::Bool(false)),
+        let p = match self.peek().clone() {
+            Tok::Sym("_") => Pattern::Wild,
+            Tok::Lower(s) => Pattern::Var(s),
+            Tok::Upper(s) => Pattern::Ctor(s, Vec::new()),
+            Tok::Int(n) => Pattern::Int(n),
+            Tok::Str(s) => Pattern::Str(s),
+            Tok::Sym("true") => Pattern::Bool(true),
+            Tok::Sym("false") => Pattern::Bool(false),
             Tok::Sym("(") => {
-                let mut items = Vec::new();
-                if !self.is_sym(")") {
-                    loop {
-                        items.push(self.pattern()?);
-                        if !self.eat(",") {
-                            break;
-                        }
-                    }
-                }
-                self.expect(")")?;
-                Ok(if items.len() == 1 {
+                self.next();
+                let mut items = self.comma_list(")", Self::pattern)?;
+                return Ok(if items.len() == 1 {
                     items.remove(0)
                 } else {
                     Pattern::Tuple(items)
-                })
+                });
             }
-            _ => {
-                self.at -= 1;
-                self.err("a pattern")
-            }
-        }
+            _ => return self.err("a pattern"),
+        };
+        self.next();
+        Ok(p)
     }
 
     fn pipe(&mut self) -> PResult<Expr> {
@@ -702,7 +752,7 @@ impl Parser {
         Ok(left)
     }
 
-    fn unary(&mut self) -> PResult<Expr> {
+    fn unary_inner(&mut self) -> PResult<Expr> {
         let pos = self.pos();
         if self.eat("-") {
             let e = self.unary()?;
@@ -755,20 +805,15 @@ impl Parser {
         loop {
             let pos = self.pos();
             if self.eat(".") {
-                e = match self.next() {
-                    Tok::Lower(name) => Expr {
-                        kind: ExprKind::Field(Box::new(e), name),
-                        pos,
-                    },
-                    Tok::Int(i) if i <= u64::from(u32::MAX) => Expr {
-                        kind: ExprKind::Proj(Box::new(e), i as u32),
-                        pos,
-                    },
-                    _ => {
-                        self.at -= 1;
-                        return self.err("a field name or a tuple position after `.`");
+                let kind = match self.peek().clone() {
+                    Tok::Lower(name) => ExprKind::Field(Box::new(e), name),
+                    Tok::Int(i) if i <= u64::from(u32::MAX) => {
+                        ExprKind::Proj(Box::new(e), i as u32)
                     }
+                    _ => return self.err("a field name or a tuple position after `.`"),
                 };
+                self.next();
+                e = Expr { kind, pos };
             } else if self.eat("#[") {
                 let i = self.expr()?;
                 self.expect("]")?;
@@ -799,7 +844,7 @@ impl Parser {
             Tok::Sym("false") => ExprKind::Bool(false),
             Tok::Sym("(") => {
                 self.next();
-                let mut items = self.items(")")?;
+                let mut items = self.comma_list(")", Self::expr)?;
                 if items.len() == 1 {
                     return Ok(items.remove(0));
                 }
@@ -810,7 +855,7 @@ impl Parser {
             }
             Tok::Sym("[") => {
                 self.next();
-                let kind = ExprKind::List(self.items("]")?);
+                let kind = ExprKind::List(self.comma_list("]", Self::expr)?);
                 return Ok(Expr { kind, pos });
             }
             Tok::Sym("{") => {
@@ -822,19 +867,6 @@ impl Parser {
         };
         self.next();
         Ok(Expr { kind, pos })
-    }
-
-    /// Comma-separated expressions up to and including the closing bracket.
-    fn items(&mut self, close: &str) -> PResult<Vec<Expr>> {
-        let mut items = Vec::new();
-        while !self.is_sym(close) {
-            items.push(self.expr()?);
-            if !self.eat(",") {
-                break;
-            }
-        }
-        self.expect(close)?;
-        Ok(items)
     }
 
     fn record_fields(&mut self) -> PResult<Vec<(String, Expr)>> {
@@ -849,6 +881,15 @@ impl Parser {
         }
         self.expect("}")?;
         Ok(fields)
+    }
+}
+
+/// What may stand left of `:=`: a name, then fields and indexes.
+fn is_place(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Var(_) => true,
+        ExprKind::Field(inner, _) | ExprKind::Index(inner, _) => is_place(inner),
+        _ => false,
     }
 }
 
@@ -1240,7 +1281,96 @@ mod tests {
         assert!(parse("def a (X : Int) : Int := 1").is_err());
         assert!(parse("def a : Int = 1").is_err());
         let e = parse("def a : Int :=\n  let x := \n").unwrap_err();
-        assert_eq!(e.pos.line, 3);
+        assert_eq!((e.pos.line, e.pos.col), (2, 11));
+        let e = parse("def a : Int := 1 +\ndef b : Int := 2\n").unwrap_err();
+        assert_eq!((e.pos.line, e.pos.col), (1, 19));
+        let e = parse("def a : Int := xs[1").unwrap_err();
+        assert_eq!((e.pos.line, e.pos.col), (1, 18));
+    }
+
+    #[test]
+    fn review_cases() {
+        // `secret` on the left of an arrow.
+        let p = parse("def f (g : secret Int -> Bool) : Int := 1").unwrap();
+        let Decl::Fn(f) = &p.decls[0] else {
+            panic!("not a function")
+        };
+        assert_eq!(
+            f.params[0].1,
+            TyExpr::Fn(
+                vec![TyExpr::Secret(Box::new(TyExpr::Name("Int".into(), vec![])))],
+                Box::new(TyExpr::Name("Bool".into(), vec![]))
+            )
+        );
+        // Constructors and variables are different nodes.
+        let e = parse_expr("Some x").unwrap();
+        let ExprKind::App(head, args) = e.kind else {
+            panic!("not an application")
+        };
+        assert_eq!(head.kind, ExprKind::Ctor("Some".into()));
+        assert_eq!(args[0].kind, ExprKind::Var("x".into()));
+        // Nested tuple positions.
+        assert_eq!(ex("t.0.1"), "t.0.1");
+        // Places left of `:=`.
+        assert!(parse_expr("p.x := 1").is_ok());
+        assert!(parse_expr("p.xs[0].y := 1").is_ok());
+        assert!(parse_expr("f x := 1").is_err());
+        assert!(parse_expr("t.0 := 1").is_err());
+        // A comma must be followed by another item, everywhere.
+        for src in ["(1,)", "[1,]", "match v | (x,) => 1"] {
+            assert!(parse_expr(src).is_err(), "{src}");
+        }
+        assert!(parse("def f (x : (Int,)) : Int := 1").is_err());
+        assert_eq!(ex("(1)"), "1");
+        // A body indented deeper than its contracts.
+        let p =
+            parse("def g (x : Int) : Int\n  requires x > 0 :=\n    let y := x\n    y\n").unwrap();
+        let Decl::Fn(g) = &p.decls[0] else {
+            panic!("not a function")
+        };
+        assert_eq!(g.requires.len(), 1);
+        assert!(matches!(&g.body.kind, ExprKind::Block(b) if b.len() == 2));
+        // An indented header must hold a contract.
+        assert!(parse("def g : Int\n  := 1\n").is_err());
+    }
+
+    #[test]
+    fn errors_at_end_of_input_do_not_move_backwards() {
+        for src in [
+            "def a :",
+            "def a : Int := match x | ",
+            "def a : Int := x.",
+            "def a : Int := match x | k +",
+        ] {
+            let e = parse(src).unwrap_err();
+            assert!(e.msg.contains("found end of"), "{src}: {}", e.msg);
+        }
+    }
+
+    #[test]
+    fn deep_nesting_is_refused_not_a_crash() {
+        let ok = format!("{}1{}", "(".repeat(50), ")".repeat(50));
+        assert_eq!(ex(&ok), "1");
+        let n = 100_000;
+        let close = ")".repeat(n);
+        let deep = [
+            format!("{}1{close}", "(".repeat(n)),
+            format!("{}1", "- ".repeat(n)),
+            format!("{}true", "! ".repeat(n)),
+            format!("{}1{close}", "f (".repeat(n)),
+            format!("match v | {}x{close} => 1", "(".repeat(n)),
+        ];
+        for src in &deep {
+            let e = parse_expr(src).unwrap_err();
+            assert!(e.msg.contains("nesting deeper"), "{}", e.msg);
+        }
+        let ty = format!("def f (x : {}Int{close}) : Int := 1", "(".repeat(n));
+        assert!(parse(&ty).unwrap_err().msg.contains("nesting deeper"));
+        let loops = "while c do ".repeat(100_000);
+        assert!(parse_expr(&loops)
+            .unwrap_err()
+            .msg
+            .contains("nesting deeper"));
     }
 
     #[test]
