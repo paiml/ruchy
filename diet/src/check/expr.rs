@@ -452,43 +452,21 @@ impl<'a> Fx<'a> {
         Ok((TKind::Tuple(out), Ty::Tuple(tys)))
     }
 
+    /// Without an expected type the first item gives the type of the
+    /// elements, and each later item is checked against it. So a secret
+    /// item after a public first one is refused: put it first, or state
+    /// the type.
     fn list(&mut self, items: &[Expr], want: Option<&Ty>) -> R<K> {
-        let wanted = match want.map(|w| self.st.shallow(w)) {
-            Some(Ty::Vec(elem, _)) => Some(*elem),
-            _ => None,
+        let elem = match want.map(|w| self.st.shallow(w)) {
+            Some(Ty::Vec(elem, _)) => *elem,
+            _ => self.st.fresh(),
         };
         let mut out = Vec::new();
-        let elem = match wanted {
-            // The expected element type reaches every item.
-            Some(elem) => {
-                for item in items {
-                    out.push(self.check(item, &elem)?);
-                }
-                elem
-            }
-            None => self.list_alone(items, &mut out)?,
-        };
+        for item in items {
+            out.push(self.check(item, &elem)?);
+        }
         let ty = Ty::Vec(Box::new(elem), Size::Const(items.len() as u64));
         Ok((TKind::List(out), ty))
-    }
-
-    /// The items of a list whose type nothing around it gives, and the
-    /// type of its elements: that of the first secret item, or else of
-    /// the first item. So one secret item makes the others secret too,
-    /// wherever in the list it stands.
-    fn list_alone(&mut self, items: &[Expr], out: &mut Vec<TExpr>) -> R<Ty> {
-        for item in items {
-            out.push(self.infer(item)?);
-        }
-        let is_secret = |t: &&TExpr| matches!(self.st.shallow(&t.ty), Ty::Secret(_));
-        let elem = match out.iter().find(is_secret).or(out.first()) {
-            Some(lead) => lead.ty.clone(),
-            None => self.st.fresh(),
-        };
-        for item in out.iter() {
-            self.coerce(&item.ty, &elem, item.pos)?;
-        }
-        Ok(elem)
     }
 
     /// The record type of a literal: the expected one if it is a record

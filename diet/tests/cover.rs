@@ -142,17 +142,21 @@ fn a_secret_is_not_taken_apart() {
 }
 
 #[test]
-fn a_list_passes_the_expected_type_to_its_items() {
+fn a_list_passes_the_type_it_has_so_far_to_its_items() {
     for body in [
         "type A := {x : Int, y : Int}\ntype B := {x : Int, y : Int}\ndef mk (u : Int) : Vec A 1 := [{x := u, y := 0}]",
+        "type A := {x : Int, y : Int}\ntype B := {x : Int, y : Int}\ndef mk : A := {x := 1, y := 2}\ndef g : Int := match [mk, {x := 3, y := 4}] | _ => 1",
         "def g (u : Int) : Vec (Str -> Nat) 1 := [fun s => s.len]",
-        "def h : Vec Nat 2 := [1, 2]",
+        "def g (f : Str -> Nat) : Int := match [f, fun s => s.len] | _ => 1",
         "def k (s : secret Int) : Vec (secret Int) 3 := [0, s, 1]",
-        "def e : Vec Int 0 := []",
-        "def n : Nat :=\n  let xs := [Some 1, None, Some 2]\n  xs.len",
+        "def k (s : secret Int) : Nat :=\n  let ks := [s, 0, 1]\n  ks.len",
+        "def k (s : secret Int) : Nat :=\n  let ks : Vec (secret Int) 3 := [0, s, 1]\n  ks.len",
     ] {
         covered(body);
     }
+    // The first item gives the type when nothing else does.
+    let msg = run("def k (s : secret Int) : Nat :=\n  let ks := [0, s]\n  ks.len").unwrap_err();
+    assert_eq!(msg, "expected Int, found secret Int");
 }
 
 #[test]
