@@ -1,0 +1,19 @@
+# The ruchy 5.0 core. It is built on its own, outside the workspace, and has
+# no dependencies. See docs/specifications/ruchy-5.0-diet.md.
+[package]
+name = "ruchy"
+version = "5.0.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "A terse, provable scripting language with aprender built in"
+publish = false
+
+[lib]
+name = "ruchy"
+path = "src/lib.rs"
+
+[dependencies]
+
+[workspace]

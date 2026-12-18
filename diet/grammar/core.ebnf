@@ -1,0 +1,52 @@
+(* ruchy 5.0 core grammar, terse skin. Each production is on one line. The parser in src/parse.rs has one function per
+   production. NEWLINE, INDENT and DEDENT come from indentation; LOWER and
+   UPPER are identifiers by the case of their first letter. *)
+
+program    ::= { decl NEWLINE }
+decl       ::= typedecl | fndecl
+typedecl   ::= "type" UPPER { LOWER } ":=" ( record | variants )
+record     ::= "{" field { "," field } "}"
+field      ::= LOWER ":" type
+variants   ::= variant { variant } | NEWLINE INDENT variant { [ NEWLINE ] variant } NEWLINE DEDENT
+variant    ::= "|" UPPER { tyatom }
+fndecl     ::= { "total" | "tool" } "def" LOWER { binder } ":" type { contract } ":=" body
+binder     ::= "(" LOWER { LOWER } ":" type ")"
+contract   ::= ( "requires" | "ensures" ) expr
+
+type       ::= [ "secret" ] tyapp { "->" [ "secret" ] tyapp }
+tyapp      ::= tyatom { tyatom }
+tyatom     ::= LOWER | UPPER | INT | "?" | "(" [ type { "," type } ] ")"
+
+body       ::= expr | NEWLINE INDENT block DEDENT
+block      ::= stmt NEWLINE { stmt NEWLINE }
+stmt       ::= let | open | for | while | assign | expr
+let        ::= "let" [ "mut" ] pattern [ ":" type ] ":=" body
+open       ::= "let" "⟨" LOWER "," LOWER "⟩" ":=" body
+for        ::= "for" LOWER "in" additive ".." additive "do" loopbody
+while      ::= "while" expr "do" loopbody
+loopbody   ::= stmt | NEWLINE INDENT block DEDENT
+assign     ::= postfix ":=" body
+
+expr       ::= if | match | fun | pipe
+if         ::= "if" expr "then" body [ [ NEWLINE ] "else" body ]
+match      ::= "match" pipe arms
+arms       ::= arm { [ NEWLINE ] arm } | NEWLINE INDENT arm { [ NEWLINE ] arm } NEWLINE DEDENT
+arm        ::= "|" pattern "=>" body
+fun        ::= "fun" param { param } "=>" body
+param      ::= LOWER | "_"
+pipe       ::= or { "|>" or }
+or         ::= and { "||" and }
+and        ::= compare { "&&" compare }
+compare    ::= additive [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) additive ]
+additive   ::= term { ( "+" | "-" ) term }
+term       ::= unary { ( "*" | "/" | "%" ) unary }
+unary      ::= ( "-" | "!" ) unary | app
+app        ::= postfix { postfix }
+postfix    ::= atom { "." LOWER | "." INT | "[" expr "]" | "?" }
+atom       ::= INT | FLOAT | STRING | "true" | "false" | LOWER | UPPER | tuple | list | recordlit
+tuple      ::= "(" [ expr { "," expr } ] ")"
+list       ::= "[" [ expr { "," expr } ] "]"
+recordlit  ::= "{" LOWER ":=" expr { "," LOWER ":=" expr } "}"
+
+pattern    ::= UPPER { patatom } | LOWER "+" INT | patatom
+patatom    ::= "_" | LOWER | UPPER | INT | STRING | "true" | "false" | "(" [ pattern { "," pattern } ] ")"
