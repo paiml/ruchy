@@ -190,3 +190,40 @@ pub fn report(found: &[Obligation]) -> String {
     ));
     text
 }
+
+/// The built-ins `ops` use, added to `names`.
+fn builtins(ops: &[Op], names: &mut std::collections::BTreeSet<String>) {
+    for op in ops {
+        match op {
+            Op::Prim(_, name, _) | Op::PrimRef(_, name) => {
+                names.insert(name.clone());
+            }
+            Op::If(_, then, other) => {
+                builtins(then, names);
+                builtins(other, names);
+            }
+            Op::Block(body) | Op::Loop(body) | Op::For(_, _, _, body) => builtins(body, names),
+            _ => {}
+        }
+    }
+}
+
+/// What a verdict on `module` takes as given and does not prove: one
+/// line, after the report. A built-in is taken to do what its contract
+/// says, so each one the program uses is named.
+pub fn assumptions(module: &Module) -> String {
+    let mut names = std::collections::BTreeSet::new();
+    for f in &module.fns {
+        builtins(&f.body, &mut names);
+        for cond in f.requires.iter().chain(&f.ensures) {
+            builtins(&cond.ops, &mut names);
+        }
+    }
+    let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    let used = match names.len() {
+        0 => "no built-in".to_string(),
+        1 => format!("the contract of the built-in {}", names[0]),
+        _ => format!("the contracts of the built-ins {}", names.join(", ")),
+    };
+    format!("taken as given: the reading of the source into IR, and {used}\n")
+}

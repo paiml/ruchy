@@ -278,7 +278,8 @@ div#0 `requires` 1 holds at each call: checked at run time\n\
 div#1 `ensures` 1 holds at each return: checked at run time\n\
 div#2 the divisor of a `/` is not zero, and the result fits: checked at run time\n\
 div#3 the result of a `*` fits: checked at run time\n\
-8 obligations: 1 proven, 7 checked at run time\n";
+8 obligations: 1 proven, 7 checked at run time\n\
+taken as given: the reading of the source into IR, and no built-in\n";
     assert_eq!(ruchy(&["prove", &f]), (OK, want.to_string(), String::new()));
     assert_eq!(
         ruchy(&["prove", "--strict", &f]),
@@ -289,7 +290,8 @@ div#3 the result of a `*` fits: checked at run time\n\
         "prove-all.ruchy",
         "total def id (n : Nat) : Nat := n\ndef main : Nat := id 1\n",
     );
-    let want = "id#0 the function ends: proven\n1 obligations: 1 proven, 0 checked at run time\n";
+    let want = "id#0 the function ends: proven\n1 obligations: 1 proven, 0 checked at run time\n\
+                taken as given: the reading of the source into IR, and no built-in\n";
     for flags in [&["prove"][..], &["prove", "--strict"]] {
         let mut args = flags.to_vec();
         args.push(&all);
@@ -330,4 +332,33 @@ fn transpile_needs_a_main_without_parameters() {
     let (status, _, err) = ruchy(&["transpile", &takes]);
     assert_eq!(status, REJECTED);
     assert_eq!(err, format!("{takes}: `main` takes parameters\n"));
+}
+
+#[test]
+fn prove_names_each_built_in_the_verdict_takes_as_given() {
+    let one = file("given-one.ruchy", "def main : f64 := sum [1.0, 2.0]\n");
+    let (status, out, _) = ruchy(&["prove", &one]);
+    assert_eq!(status, OK);
+    let given = "taken as given: the reading of the source into IR, and ";
+    assert!(
+        out.ends_with(&format!("{given}the contract of the built-in `sum`\n")),
+        "{out}"
+    );
+
+    // Used as a value, inside a loop and a branch, and in a contract:
+    // each is named once, in the order of the names.
+    let src = "def f (v : Vec f64 2) : f64 requires sum v >= 0.0 :=\n  \
+                 let mut t := 0.0\n  \
+                 for i in 0..2 do\n    \
+                   t := t + (if t < 1.0 then fold (fun a b => a + b) 0.0 (map f32_to_f64 (map f64_to_f32 v)) else 0.0)\n  \
+                 t\n\
+               def main : f64 := f [1.0, 2.0]\n";
+    let more = file("given-more.ruchy", src);
+    let (status, out, err) = ruchy(&["prove", &more]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    let names = "`f32_to_f64`, `f64_to_f32`, `fold`, `map`, `sum`";
+    assert!(
+        out.ends_with(&format!("{given}the contracts of the built-ins {names}\n")),
+        "{out}"
+    );
 }

@@ -52,7 +52,15 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("main.rs"), &source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    // Programs are built as edition 2015 and 2021 in turn, so that what
+    // the emitter writes is built both ways over the tests.
+    let edition: &[&str] = if n.is_multiple_of(2) {
+        &[]
+    } else {
+        &["--edition", "2021"]
+    };
     let built = Command::new(rustc)
+        .args(edition)
         .args(["-o", "program", "main.rs"])
         .current_dir(&dir)
         .output()
@@ -1004,7 +1012,9 @@ fn io_builtins_read_write_and_print() {
 }
 
 /// Every arithmetic operation and comparison on the values at the edges
-/// of each number type: `run` checks that the engines agree.
+/// of each number type: the engines and the Rust agree.
+const FAULTED_AT_THE_EDGES: usize = 83;
+
 #[test]
 fn the_engines_agree_at_the_edges_of_the_number_types() {
     let ops = ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">="];
@@ -1028,7 +1038,7 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
         "0.0 / 0.0",
         "0.1",
     ];
-    let mut ran = 0;
+    let (mut ran, mut faulted) = (0, 0);
     for (ty, values) in [
         ("Int", &ints[..]),
         ("Nat", &nats[..]),
@@ -1039,15 +1049,28 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
             let ret = if i < 5 { ty } else { "Bool" };
             let f = format!("def f (a : {ty}) (b : {ty}) : {ret} := a {op} b\n");
             // A fault ends a run, so each pair is a program of its own.
+            // The Rust is built once for all the pairs that give a
+            // value, and once for each pair that faults.
+            let mut fine = Vec::new();
             for a in values {
                 for b in values {
-                    let _ = run(&module(&format!("{f}def main : {ret} := f ({a}) ({b})")));
+                    let alone = module(&format!("{f}def main : {ret} := f ({a}) ({b})"));
+                    match run(&alone) {
+                        Ok(_) => fine.push(format!("f ({a}) ({b})")),
+                        Err(_) => {
+                            let _ = in_all(&alone);
+                            faulted += 1;
+                        }
+                    }
                     ran += 1;
                 }
             }
+            let (n, all) = (fine.len(), fine.join(", "));
+            let _ = in_all(&module(&format!("{f}def main : Vec {ret} {n} := [{all}]")));
         }
     }
     assert_eq!(ran, 11 * (49 + 25 + 64 + 64));
+    assert_eq!(faulted, FAULTED_AT_THE_EDGES);
 }
 
 #[test]

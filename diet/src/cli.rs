@@ -125,7 +125,8 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
             let found = crate::oblige::all(&module, &fell);
             let proven = found.iter().all(|o| o.status == Status::Proven);
             let status = if strict && !proven { REJECTED } else { OK };
-            (Ok(crate::oblige::report(&found)), status)
+            let given = crate::oblige::assumptions(&module);
+            (Ok(crate::oblige::report(&found) + &given), status)
         }
         _ => (Ok(module.dump()), OK),
     }
