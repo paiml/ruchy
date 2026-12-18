@@ -5,6 +5,7 @@
 
 pub mod ast;
 pub mod check;
+pub mod cli;
 mod code;
 pub mod ir;
 pub mod lex;
