@@ -55,7 +55,7 @@ pub const APRENDER_COMMIT: &str = "3fac3bbcc48a7d6b8e5960b8277cf45b3290fbb0";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
-    method: "review, and 1,000,000 fuzz inputs with no panic (tests/prelude.rs)",
+    method: "review, and 1,000,000 fuzz inputs with no panic (src/aprender.rs)",
     reviewer: "gemini-4-hydrogen-low",
     authors: &["Noah Gift", "Claude Fable 5.2"],
 };
@@ -259,15 +259,17 @@ mod tests {
                 out.push(format!("excluded without a reason: {line}"));
             }
         }
-        let shut = |f: &str| {
-            paths.iter().any(|p| match p.strip_suffix('*') {
+        let shut = |f: &str| -> usize {
+            let covers = |p: &&&str| match p.strip_suffix('*') {
                 Some(start) => f.starts_with(start),
-                None => *p == f,
-            })
+                None => **p == f,
+            };
+            paths.iter().filter(covers).count()
         };
         for f in surface {
-            let places = [covered.contains(f), shut(f), pending.contains(f)];
-            match places.iter().filter(|p| **p).count() {
+            let places =
+                usize::from(covered.contains(f)) + shut(f) + usize::from(pending.contains(f));
+            match places {
                 1 => {}
                 0 => out.push(format!("in no list: {f}")),
                 _ => out.push(format!("in more than one list: {f}")),
@@ -334,6 +336,8 @@ mod tests {
         .contains("in more than one list: a::g"));
         assert!(found(&["a::f"], &["b::T::h"], &["a::g"])
             .contains("excluded without a reason: b::T::h"));
+        let twice = found(&["a::f"], &["b::T::* | why", "b::T::h | why"], &["a::g"]);
+        assert!(twice.contains("in more than one list: b::T::h"));
         assert!(found(&["a::f"], &["b::T::h | "], &["a::g"]).contains("excluded without a reason"));
         assert!(found(
             &["a::f", "a::z"],
@@ -419,9 +423,13 @@ mod tests {
         for e in APRENDER {
             assert_eq!(record_problems(e), Vec::<&str>::new(), "{}", e.name);
         }
-        // Every built-in with an aprender type in its name list is recorded.
-        for prim in ["cholesky", "cholesky_solve"] {
-            assert!(APRENDER.iter().any(|e| e.name == prim));
+        // Every built-in whose type has a type of aprender is recorded.
+        let ours = PRIMS
+            .iter()
+            .filter(|(_, text, _)| text.contains("SolveError"));
+        assert_eq!(ours.clone().count(), APRENDER.len());
+        for (prim, ..) in ours {
+            assert!(APRENDER.iter().any(|e| e.name == *prim), "{prim}");
         }
     }
 

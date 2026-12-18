@@ -26,7 +26,10 @@ for crate in tensor rand solve sparse fft; do
                 return ""
             }
             /^#\[cfg\(test\)\]/ { gated = 1; next }
-            gated && /^mod [a-z_]+ *\{/ { exit }
+            gated && /^mod [a-z_]+ *\{/ { gated = 0; skipping = 1; next }
+            skipping && /^}/ { skipping = 0; next }
+            skipping { next }
+            gated && (/^ *$/ || /^#\[/) { next }
             { gated = 0 }
             /^impl/ {
                 line = $0
@@ -46,10 +49,10 @@ for crate in tensor rand solve sparse fft; do
             /^}/ { owner = ""; in_block = 0; next }
             {
                 line = $0
-                public = (line ~ /^ *pub (const )?fn /)
-                in_trait = (in_block == 2 && line ~ /^ *fn /)
+                public = (line ~ /^ *pub ((const|async|unsafe|extern "[^"]*") )*fn /)
+                in_trait = (in_block == 2 && line ~ /^ *((const|async|unsafe) )*fn /)
                 if (!public && !in_trait) next
-                sub(/^ *(pub )?(const )?fn */, "", line)
+                sub(/^ *(pub )?((const|async|unsafe|extern "[^"]*") )*fn */, "", line)
                 sub(/[<(].*$/, "", line)
                 if (in_block && owner == "") next
                 if (in_block) print prefix "::" owner "::" line

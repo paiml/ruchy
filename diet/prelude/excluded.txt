@@ -2,10 +2,10 @@
 # why. One per line: `path | reason`. A path that ends in `*` covers every
 # function that starts with it. The paths are those of surface.txt.
 fft::complex::Complex::* | a helper of the complex type; the prelude passes complex vectors as pairs of real vectors
-fft::lib::Fft::* | a trait over functions that are listed on their own
+fft::lib::Fft::* | a trait that `FftPlan` implements by calling its own functions and `fft_2d`, each of which is in a list under its own path
 fft::stockham::FftPlan::is_empty | an accessor of a plan; the prelude does not hold plans
 fft::stockham::FftPlan::len | an accessor of a plan; the prelude does not hold plans
-rand::lib::Rng::* | a trait over generators that keep state; see the generators
+rand::lib::Rng::* | a trait that both generators implement by calling their own `fill_uniform` and `fill_normal`, which keep state between calls
 rand::philox::Philox4x32::fill_normal | keeps state between calls, and its result depends on the host math library
 rand::philox::Philox4x32::fill_uniform | keeps state between calls; `generate_at` is the form without state
 rand::philox::Philox4x32::new | keeps state between calls; `generate_at` is the form without state
@@ -24,7 +24,7 @@ solve::blas3::f32_to_f16 | the language has no 16-bit float
 solve::blas3::gemm_ex | takes 16-bit floats, which the language does not have
 solve::blas3::gemm_ex_epilogue | takes 16-bit floats, which the language does not have
 solve::blas3::gemm_strided_batched | its own bounds check can overflow and panic
-solve::lib::Solver::* | a trait over functions that are listed on their own
+solve::lib::Solver::* | a trait that each factorization implements by calling its own `solve`, which is in a list under its own path
 solve::svd::svd | gives a result that has not converged without saying so, and is wrong for a matrix wider than tall
 sparse::bsr::BsrMatrix::* | `new` checks two lengths only, so later calls can panic; `from_dense` panics on a block size of 0
 sparse::coo::CooMatrix::* | its fields are public, so a value can skip the checks of `new`

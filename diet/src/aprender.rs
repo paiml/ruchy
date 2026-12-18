@@ -85,7 +85,9 @@ pub(crate) fn cholesky(a: &Value, n: &Value) -> Result<Value, Fault> {
         Err(SolverError::NotPositiveDefinite(j)) => {
             Ok(err(NOT_POSITIVE_DEFINITE, vec![Value::Nat(j as u64)]))
         }
-        Err(_) => Ok(err(NOT_SQUARE, Vec::new())),
+        Err(_) => Err(bad(
+            "`cholesky` refused a matrix of the length it was checked to have",
+        )),
     }
 }
 
@@ -98,7 +100,8 @@ pub(crate) fn cholesky_solve(l: &Value, n: &Value, b: &Value) -> Result<Value, F
     };
     match (CholeskyF64 { n, l }).solve(&b) {
         Ok(x) => ok_floats(&x),
-        Err(_) => Ok(err(WRONG_LENGTH, Vec::new())),
+        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
+        Err(_) => Err(bad("`cholesky_solve` gave an error it does not have")),
     }
 }
 
