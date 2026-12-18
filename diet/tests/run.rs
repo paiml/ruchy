@@ -53,7 +53,7 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     std::fs::write(dir.join("main.rs"), &source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let built = Command::new(rustc)
-        .args(["--edition", "2021", "-o", "program", "main.rs"])
+        .args(["-o", "program", "main.rs"])
         .current_dir(&dir)
         .output()
         .unwrap();

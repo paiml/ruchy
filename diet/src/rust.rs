@@ -46,6 +46,7 @@ const STACK: u64 = 1 << 30;
 
 /// What every file starts with, after its constants.
 const RUNTIME: &str = r##"
+use std::convert::TryFrom;
 use std::io::Write;
 use std::rc::Rc;
 
@@ -525,6 +526,9 @@ impl<'m> Emit<'m> {
                 let t = self.ty(t)?;
                 let _ = writeln!(self.out, "    let mut r{r}: {t};");
             }
+        }
+        if f.result.is_none() && !f.ensures.is_empty() {
+            return Err("`ensures` without a result register".to_string());
         }
         self.conds(f, &f.requires, "Requires")?;
         let _ = writeln!(self.out, "    let ret: {ret} = 'body: {{");
