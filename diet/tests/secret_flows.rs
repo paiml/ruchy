@@ -351,6 +351,70 @@ const FLOWS: &[Flow] = &[
         TYPE,
         true,
     ),
+    (
+        "branch",
+        "a field of a secret record",
+        "type P := {k : Int, n : Int}\ndef f (p : secret P) : secret Int := p.n\n",
+        "type secret P has no field `n`",
+        true,
+    ),
+    (
+        "branch",
+        "a pattern for a secret tuple",
+        "def f (p : secret (Int, Int)) : secret Int :=\n  let (a, b) := p\n  a\n",
+        "cannot match a value of type secret (Int, Int)",
+        true,
+    ),
+    (
+        "branch",
+        "the length of a secret vector",
+        "def f (xs : secret (Vec Int ?)) : Nat :=\n  let ⟨n, v⟩ := xs\n  n\n",
+        "only a `Vec T ?` can be opened, and this is a secret Vec Int ?",
+        true,
+    ),
+    (
+        "prelude call",
+        "a conversion",
+        "def f (k : secret Int) : secret f64 := int_to_f64 k\n",
+        TYPE,
+        true,
+    ),
+    (
+        "public place",
+        "a `let` with no type",
+        "def f (k : secret Int) : Int :=\n  let x := k\n  x\n",
+        TYPE,
+        true,
+    ),
+    (
+        "public place",
+        "the result of a function that holds a secret",
+        "def f (k : secret Int) : Int -> Int := fun x => k\n",
+        TYPE,
+        true,
+    ),
+    (
+        "public place",
+        "a parameter that is not secret",
+        "def id (x : Int) : Int := x\ndef f (k : secret Int) : secret Int := id k\n",
+        TYPE,
+        true,
+    ),
+    ("public place", "a vector", "def f (k : secret Int) : Vec Int 2 := [k, 1]\n", TYPE, true),
+    (
+        "public place",
+        "an element read",
+        "def f (xs : Vec (secret Int) 4) : Int := xs[0]\n",
+        TYPE,
+        true,
+    ),
+    (
+        "public place",
+        "the result of a function given",
+        "def f (g : Int -> secret Int) : Int := g 1\n",
+        TYPE,
+        true,
+    ),
 ];
 
 /// What `declassify` is asked to send to, other than `authorization`.
@@ -476,5 +540,26 @@ fn a_program_with_a_way_out_is_not_written_as_rust_or_as_wasm() {
             assert_eq!(status, REJECTED, "{command}: {src}{err}");
             assert!(err.contains(why), "{command}: {err}");
         }
+    }
+}
+
+#[test]
+fn a_secret_that_a_program_ends_with_is_not_printed() {
+    for src in [
+        "def main : secret Int := 5\n",
+        "def main : (Int, secret Str) := (1, \"the-token\")\n",
+        "def main : Vec (secret Int) 2 := [5, 5]\n",
+    ] {
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("flow-ends.ruchy");
+        std::fs::write(&path, src).unwrap_or_else(|e| panic!("{e}"));
+        let args = ["run".to_string(), path.to_string_lossy().into_owned()];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run(&args, &mut out, &mut err), OK, "{src}");
+        let out = String::from_utf8(out).expect("text");
+        assert!(out.contains("<secret>"), "{src}{out}");
+        assert!(
+            !out.contains('5') && !out.contains("the-token"),
+            "{src}{out}"
+        );
     }
 }
