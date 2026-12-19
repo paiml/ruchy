@@ -47,8 +47,14 @@ pub(crate) fn remote(
 }
 
 pub fn parse(src: &str) -> Result<Program, Error> {
+    parse_tokens(lex(src)?)
+}
+
+/// The program of a token list that ends in `Eof`, as the lexer or
+/// another skin gives it.
+pub(crate) fn parse_tokens(toks: Vec<(Tok, Pos)>) -> Result<Program, Error> {
     let mut p = Parser {
-        toks: lex(src)?,
+        toks,
         at: 0,
         depth: 0,
         high: 0,

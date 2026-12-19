@@ -1,0 +1,1 @@
+define main giving f64 as begin let changing xs be zeros of one thousand let changing acc be zero point zero for each round from zero up to five hundred do for each i from zero up to one thousand do set xs at i to xs at i times zero point five plus one point zero set acc to acc plus xs at i end end give acc end

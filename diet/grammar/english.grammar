@@ -1,0 +1,148 @@
+-- ruchy 5.0 English skin. src/english.rs reads this file and nothing
+-- else: the words, their order, and the terse tokens they stand for.
+--
+-- A line is `rule = symbols => tokens`. A symbol is a word in quotes,
+-- NAME (a name that starts with a small letter or `_`), UPPER (a name
+-- that starts with a capital), NUM (a number) or a rule. After `=>`,
+-- `$2` is what the second symbol gives, NL IN OUT are a line end and the
+-- start and end of an indented block, and anything else is a terse
+-- keyword or symbol (`#[` opens an index). With no `=>` a line gives
+-- what its symbols give, in order. The first rule is a declaration.
+--
+-- A declaration is read every way these rules allow. One way: its
+-- tokens go to the parser of the terse form. None, or more than one:
+-- the text is refused.
+--
+-- Before the rules are used:
+--   * `--` starts a comment; `,` `;` and a `.` that is not inside a
+--     number are skipped; `(` is the word `open` and `)` is `close`;
+--     line ends and indentation mean nothing.
+--   * A number is digits (`27`, `0.5`) or number words, the longest run
+--     that is one number: `zero`, `twenty seven`, `five hundred`,
+--     `ten thousand`, `five million`, `zero point nine nine nine`.
+--     A number with `point` is a float. The number words, `point`,
+--     every word in quotes below and every terse keyword are not names.
+--
+-- An `of` takes everything to its right as its last argument, so
+-- `f of a plus b` is `f (a + b)`; `(f of a) plus b` needs the brackets.
+--
+-- Not in this skin: strings, tuples, `|>`, `?`, `->` types, type
+-- parameters, `if` without `else`, `n + 1` patterns, `let` with a
+-- pattern or a type, a call of anything but a name, `tool` addresses.
+
+decl = "type" UPPER "is" "record" "with" tfields "end" => type $2 := { $6 }
+decl = "type" UPPER "is" "either" variants => type $2 := $5
+decl = head "giving" ty "as" body => $1 : $3 := $5
+decl = head "giving" ty contracts "as" body => $1 : $3 $4 := $6
+decl = head "taking" params "giving" ty "as" body => $1 $3 : $5 := $7
+decl = head "taking" params "giving" ty contracts "as" body => $1 $3 : $5 $6 := $8
+head = "define" NAME => def $2
+head = "define" "total" NAME => total def $3
+head = "define" "tool" NAME => tool def $3
+
+tfields = tfield
+tfields = tfield "and" tfields => $1 , $3
+tfield = NAME "as" tyatom => $1 : $3
+variants = variant
+variants = variant "or" variants => $1 $3
+variant = UPPER => | $1
+variant = UPPER "of" tyatoms => | $1 $3
+params = param
+params = param "and" params => $1 $3
+param = NAME "as" tyatom => ( $1 : $3 )
+contracts = contract
+contracts = contract contracts
+contract = "requires" logic => requires $2
+contract = "ensures" logic => ensures $2
+
+ty = tyatom
+ty = tyname "of" tyatoms => $1 $3
+ty = "secret" ty => secret $2
+tyatoms = tyatom
+tyatoms = tyatom "and" tyatoms => $1 $3
+tyatom = tyname
+tyatom = NUM
+tyatom = "open" ty "close" => ( $2 )
+tyname = NAME
+tyname = UPPER
+
+body = expr
+body = "begin" block "end" => NL IN $2 OUT
+block = stmt => $1 NL
+block = block stmt => $1 $2 NL
+stmt = "let" NAME "be" body => let $2 := $4
+stmt = "let" "changing" NAME "be" body => let mut $3 := $5
+stmt = "set" place "to" body => $2 := $4
+stmt = "for" "each" NAME "from" sum "up" "to" sum "do" block "end" => for $3 in $5 .. $8 do NL IN $10 OUT
+stmt = "while" expr "do" block "end" => while $2 do NL IN $4 OUT
+stmt = "give" expr => $2
+place = NAME
+place = place "dot" NAME => $1 . $3
+place = place "at" atom => $1 #[ $3 ]
+
+expr = logic
+expr = app
+expr = "if" expr "then" body "else" body => if $2 then $4 else $6
+expr = "match" subject arms "end" => ( match $2 $3 )
+expr = "function" "of" names "giving" expr => fun $3 => $5
+subject = logic
+subject = app
+app = callee "of" args => $1 $3
+callee = NAME
+callee = UPPER
+args = expr => ( $1 )
+args = logic "and" args => ( $1 ) $3
+names = NAME
+names = NAME names
+arms = arm
+arms = arm arms
+arm = "when" pattern "give" body => | $2 => $4
+pattern = patatom
+pattern = UPPER patatoms
+patatoms = patatom
+patatoms = patatom patatoms
+patatom = NAME
+patatom = UPPER
+patatom = NUM
+patatom = "anything" => _
+patatom = "true" => true
+patatom = "false" => false
+
+logic = conj
+logic = logic "or" conj => $1 || $3
+conj = cmp
+conj = conj "and" "also" cmp => $1 && $4
+cmp = sum
+cmp = sum "equals" sum => $1 == $3
+cmp = sum "differs" "from" sum => $1 != $4
+cmp = sum "is" "less" "than" sum => $1 < $5
+cmp = sum "is" "at" "most" sum => $1 <= $5
+cmp = sum "is" "more" "than" sum => $1 > $5
+cmp = sum "is" "at" "least" sum => $1 >= $5
+sum = term
+sum = sum "plus" term => $1 + $3
+sum = sum "minus" term => $1 - $3
+term = unary
+term = term "times" unary => $1 * $3
+term = term "over" unary => $1 / $3
+term = term "mod" unary => $1 % $3
+unary = post
+unary = "negative" unary => - $2
+unary = "not" unary => ! $2
+post = atom
+post = post "dot" NAME => $1 . $3
+post = post "at" atom => $1 #[ $3 ]
+atom = NUM
+atom = NAME
+atom = UPPER
+atom = "true" => true
+atom = "false" => false
+atom = "open" expr "close" => ( $2 )
+atom = "empty" "list" => [ ]
+atom = "list" items "end" => [ $2 ]
+atom = "record" "with" fields "end" => { $3 }
+items = logic
+items = logic "and" items => $1 , $3
+fields = field
+fields = field "and" fields => $1 , $3
+field = NAME "as" logic => $1 := $3

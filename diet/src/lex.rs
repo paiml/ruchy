@@ -54,6 +54,13 @@ const CONTINUES: &[&str] = &[
     "|>", "||", "&&", "==", "!=", "<=", ">=", "<", ">", "+", "*", "/", "%", ".", "=>", "->",
 ];
 
+/// The keyword or symbol with this spelling, for a skin that writes
+/// tokens itself. `#[` is the bracket that opens an index.
+pub(crate) fn spelled(s: &str) -> Option<&'static str> {
+    let all = KEYWORDS.iter().chain(SYMBOLS).chain(&["#["]);
+    all.copied().find(|k| *k == s)
+}
+
 pub fn lex(src: &str) -> Result<Vec<(Tok, Pos)>, Error> {
     let mut st = Layout {
         out: Vec::new(),

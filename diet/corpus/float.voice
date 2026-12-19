@@ -1,0 +1,1 @@
+define main giving f64 as begin let changing x be zero point zero let changing i be zero while i is less than five million do set x to x times zero point nine nine nine plus one point five set i to i plus one end give x end

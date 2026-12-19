@@ -1,0 +1,1 @@
+define main giving Int as begin let changing acc be zero for each i from zero up to five million do set acc to acc plus i times three minus i over seven plus i mod five end give acc end

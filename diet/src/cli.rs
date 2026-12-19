@@ -347,6 +347,9 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     if crate::yaml::names(file) {
         return Err("a program in YAML is not packed yet".to_string());
     }
+    if crate::english::names(file) {
+        return Err("a program in the English form is not packed yet".to_string());
+    }
     if !main.effects.is_pure() {
         return Err(format!("{} `{}`", crate::wasm::REFUSED, main.effects));
     }
@@ -389,6 +392,8 @@ type Compiled = (Module, String, Vec<String>, Vec<Tool>);
 fn compile(src: &str, file: &str, strict: bool) -> Result<Compiled, String> {
     let program = if crate::yaml::names(file) {
         crate::yaml::parse(src)
+    } else if crate::english::names(file) {
+        crate::english::parse(src)
     } else {
         parse(src)
     };

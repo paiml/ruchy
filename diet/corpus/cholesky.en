@@ -1,0 +1,11 @@
+define main giving f64 as begin
+  let changing acc be 0.0
+  for each i from 0 up to 20000 do
+    set acc to acc plus (
+      match cholesky of list 4.0 and 2.0 and 2.0 and 5.0 end and 2
+        when Ok l give l at 0 plus l at 3
+        when Err anything give 0.0
+      end)
+  end
+  give acc
+end

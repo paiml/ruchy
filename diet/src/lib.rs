@@ -10,6 +10,7 @@ pub mod check;
 pub mod cli;
 mod code;
 pub mod effect;
+pub mod english;
 mod fft;
 mod io;
 pub mod ir;
