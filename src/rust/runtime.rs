@@ -251,7 +251,8 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("matmul_f32(")
         || body.contains("batch_matmul_f32(")
         || body.contains("outer_f32(")
-        || body.contains("trace_f32(");
+        || body.contains("trace_f32(")
+        || body.contains("einsum_f32(");
     let need_rc = need_io
         || need_zeros
         || need_fill

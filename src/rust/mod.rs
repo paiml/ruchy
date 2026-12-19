@@ -77,7 +77,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 60] = [
+pub const PRIMS: [&str; 61] = [
     "sum",
     "map",
     "fold",
@@ -138,6 +138,7 @@ pub const PRIMS: [&str; 60] = [
     "batch_matmul",
     "outer",
     "trace",
+    "einsum",
 ];
 
 /// The start of the message when a built-in is not written as Rust.

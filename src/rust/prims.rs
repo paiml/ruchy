@@ -322,6 +322,17 @@ impl<'m> Emit<'m> {
             "trace" => {
                 self.tensor_result(&format!("trace_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
             }
+            "einsum" => self.tensor_result(
+                &format!(
+                    "einsum_f32(&{}, &{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
             "masked" => self.sparse_result(
                 &format!(
                     "masked_f32({}, {}, &{}, &{}, &{}, &{}, &{})",
