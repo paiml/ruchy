@@ -1209,6 +1209,81 @@ impl FnEmit<'_> {
                 self.code.extend_from_slice(&[0x0c, 0x00]);
                 self.code.extend_from_slice(&[0x0b, 0x0b]);
             }
+            Ty::Vec(elem, _) if matches!(elem.as_ref(), Ty::F32) => {
+                let op_byte: u8 = match bop {
+                    BinOp::Add => 0x92,
+                    BinOp::Sub => 0x93,
+                    BinOp::Mul => 0x94,
+                    BinOp::Div => 0x95,
+                    _ => return Err(format!("direct WASM unsupported Vec<f32> op `{bop:?}`")),
+                };
+                let dst_loc = self.reg_local[d as usize];
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.code.push(0x49);
+                self.code.push(0x1b);
+                self.i32_const(4);
+                self.code.push(0x6c);
+                self.i32_const(8);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                self.local_get(self.tmp_i32_a);
+                self.local_set(dst_loc);
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.code.push(0x49);
+                self.code.push(0x1b);
+                self.local_set(self.tmp_i32_a);
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_a);
+                self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f);
+                self.code.extend_from_slice(&[0x0d, 0x01]);
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(4);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.local_get(la);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(4);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.code.extend_from_slice(&[0x2a, 0x02, 0x08]); // f32.load offset=8
+                self.local_get(lb);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(4);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.code.extend_from_slice(&[0x2a, 0x02, 0x08]); // f32.load offset=8
+                self.code.push(op_byte);
+                self.emit_canon_f32();
+                self.code.extend_from_slice(&[0x38, 0x02, 0x08]); // f32.store offset=8
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]);
+                self.code.extend_from_slice(&[0x0b, 0x0b]);
+            }
             other => return Err(format!("direct WASM unsupported binop type `{other}`")),
         }
         Ok(())

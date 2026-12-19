@@ -379,3 +379,39 @@ fn heat_diffusion_2d_with_vec_f64_arithmetic_matches_interpreter() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn game_of_life_toroidal_sim_matches_interpreter() {
+    let src = include_str!("../examples/wasm/game_of_life.ruchy");
+    let parsed = parse(src).expect("parse game_of_life");
+    let checked = check(&parsed).expect("check game_of_life");
+    let module = lower(&checked);
+    let vm_out = vm::run_with(&module, &mut Vec::new(), Engine::Interpreter).expect("vm gol");
+
+    let bytes = emit_direct(&module, &["next_cell"]).expect("emit_direct gol");
+    assert!(
+        bytes.len() < 4096,
+        "game_of_life.wasm should be < 4 KiB, got {} bytes",
+        bytes.len()
+    );
+
+    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
+        let dir = std::env::temp_dir().join(format!("ruchy-gol-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wasm_path = dir.join("game_of_life.wasm");
+        std::fs::write(&wasm_path, &bytes).unwrap();
+
+        let out = std::process::Command::new(&wasmtime)
+            .args(["run", "-W", "nan-canonicalization=n", "--invoke", "main"])
+            .arg(&wasm_path)
+            .output()
+            .expect("wasmtime");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), vm_out);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
