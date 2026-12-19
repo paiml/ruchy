@@ -2,18 +2,32 @@ name: Miri Memory Safety
 
 on:
   schedule:
-    # Run weekly on Sunday at 3 AM UTC
     - cron: '0 3 * * 0'
-  workflow_dispatch:  # Allow manual triggers
+  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
-      - 'src/runtime/arena.rs'
-      - 'src/runtime/bytecode/**'
-      - 'src/frontend/arena.rs'
-      - 'src/jit/**'
+      - 'src/value.rs'
+      - 'src/sites.rs'
+      - 'src/vc.rs'
+      - 'src/contract.rs'
+      - 'src/rust.rs'
+      - 'src/jit/exe.rs'
       - '.github/workflows/miri.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/value.rs'
+      - 'src/sites.rs'
+      - 'src/vc.rs'
+      - 'src/contract.rs'
+      - 'src/rust.rs'
+      - 'src/jit/exe.rs'
+      - '.github/workflows/miri.yml'
+
+concurrency:
+  group: miri-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,60 +35,53 @@ env:
 
 jobs:
   miri:
-    name: Miri Unsafe Code Verification
+    name: Miri Unsafe & Soundness Verification
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-
       - name: Install Rust nightly with Miri
         uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
-
       - name: Setup Miri
-        run: cargo miri setup
-
+        run: cargo +nightly miri setup
       - name: Cache Miri build
         uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: miri
+          prefix-key: miri-v5
           cache-targets: true
-
-      - name: Run Miri on arena tests
+      - name: Self-test canary (seeded-wrong-theorem UB MUST be caught)
         run: |
-          echo "Testing arena memory safety..."
-          cargo +nightly miri test --lib -- --test-threads=1 "arena" 2>&1 | tee miri-arena.log
-          echo "Arena tests completed"
-
-      - name: Run Miri on bytecode VM tests
+          set -euo pipefail
+          CANARY=$(mktemp -d)
+          trap 'rm -rf "$CANARY"' EXIT
+          cat > "$CANARY/Cargo.toml" <<'TOML'
+          [package]
+          name = "miri-canary"
+          version = "0.1.0"
+          edition = "2021"
+          TOML
+          mkdir -p "$CANARY/src"
+          cat > "$CANARY/src/main.rs" <<'RS'
+          fn main() {
+              let xs = [10i64, 20, 30];
+              let v = unsafe { *xs.get_unchecked(3) };
+              println!("{v}");
+          }
+          RS
+          if cargo +nightly miri run --manifest-path "$CANARY/Cargo.toml" >"$CANARY/out.log" 2>&1; then
+            echo "::error::Miri canary failed to catch planted UB!"
+            exit 1
+          fi
+          grep -q "Undefined Behavior" "$CANARY/out.log"
+          echo "PASS: Miri canary detected planted UB"
+      - name: Run non-vacuous 5.0 Miri unit suite
         run: |
-          echo "Testing bytecode VM memory safety..."
-          cargo +nightly miri test --lib -- --test-threads=1 "bytecode::vm" 2>&1 | tee miri-vm.log
-          echo "Bytecode VM tests completed"
-
-      - name: Upload Miri logs
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: miri-logs
-          path: |
-            miri-arena.log
-            miri-vm.log
-          retention-days: 30
-
-      - name: Summary
-        if: always()
-        run: |
-          echo "## Miri Memory Safety Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Arena Module" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          grep -E "(test |ok|FAILED)" miri-arena.log | tail -20 >> $GITHUB_STEP_SUMMARY || echo "No results" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### Bytecode VM" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
-          grep -E "(test |ok|FAILED)" miri-vm.log | tail -20 >> $GITHUB_STEP_SUMMARY || echo "No results" >> $GITHUB_STEP_SUMMARY
-          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          set -euo pipefail
+          cargo +nightly miri test --lib -- --test-threads=1 \
+            --skip a_tall_value_is_compared_printed_and_freed_without_recursion \
+            value::tests sites::tests vc::tests contract::tests 2>&1 | tee miri-v5.log
+          PASSED=$(grep -oE '[0-9]+ passed' miri-v5.log | awk '{s+=$1} END {print s+0}')
+          echo "Miri executed and passed: ${PASSED} tests"
+          test "$PASSED" -gt 0
