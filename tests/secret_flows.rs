@@ -690,3 +690,70 @@ fn a_place_among_secret_elements_is_not_secret() {
         assert!(err.contains(TYPE), "{src}{err}");
     }
 }
+
+/// M3 (#454): 20 paired-run S3 noninterference differential tests.
+/// Running the same program with two distinct `secret` values `s1 != s2`
+/// must produce identical public stdout, exit status, and fault text
+/// across interpreter (`vm`) and native JIT (`jit`).
+#[test]
+fn paired_run_s3_noninterference_across_20_secret_pairs() {
+    let pairs = [
+        ("alpha-01", "omega-99"),
+        ("sk_live_0001", "sk_live_9999"),
+        ("", "non-empty-secret"),
+        ("short", "a-much-longer-secret-token-value-1234567890"),
+        ("line1\nline2", "singleline"),
+        ("has \"quotes\"", "no quotes"),
+        ("0", "9223372036854775807"),
+        ("secret-a", "secret-b"),
+        ("bearer-xyz", "bearer-uvw"),
+        ("key-010", "key-011"),
+        ("token-alpha", "token-beta"),
+        ("pw-111", "pw-222"),
+        ("s-13", "s-14"),
+        ("s-15", "s-16"),
+        ("s-17", "s-18"),
+        ("s-19", "s-20"),
+        ("s-21", "s-22"),
+        ("s-23", "s-24"),
+        ("s-25", "s-26"),
+        ("s-27", "s-28"),
+    ];
+    let dir = std::env::temp_dir().join(format!("ruchy-s3-ni-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let prog = dir.join("ni.ruchy");
+    std::fs::write(
+        &prog,
+        "def main : Result Str IoError :=\n  let s := (secret_env \"RUCHY_S3_NI_SECRET\")?\n  let _ := (print \"public-ok\")?\n  Ok \"done\"\n",
+    )
+    .expect("write prog");
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    for (i, (s1, s2)) in pairs.iter().enumerate() {
+        for engine in ["vm", "jit"] {
+            let r1 = std::process::Command::new(bin)
+                .args(["run", "--engine", engine])
+                .arg(&prog)
+                .env("RUCHY_S3_NI_SECRET", s1)
+                .output()
+                .expect("run 1");
+            let r2 = std::process::Command::new(bin)
+                .args(["run", "--engine", engine])
+                .arg(&prog)
+                .env("RUCHY_S3_NI_SECRET", s2)
+                .output()
+                .expect("run 2");
+            assert_eq!(r1.status, r2.status, "pair {i} ({engine}): status diverged");
+            assert_eq!(r1.stdout, r2.stdout, "pair {i} ({engine}): stdout diverged");
+            assert_eq!(r1.stderr, r2.stderr, "pair {i} ({engine}): stderr diverged");
+            let out = String::from_utf8_lossy(&r1.stdout);
+            assert!(out.contains("public-ok"), "pair {i}: {out}");
+            if !s1.is_empty() {
+                assert!(!out.contains(s1), "pair {i}: secret s1 leaked to stdout");
+            }
+            if !s2.is_empty() {
+                assert!(!out.contains(s2), "pair {i}: secret s2 leaked to stdout");
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

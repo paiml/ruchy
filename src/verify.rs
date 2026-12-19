@@ -298,3 +298,469 @@ impl Module {
         })
     }
 }
+
+/// Strip an outer `secret` wrapper for base-type checks in typed IR.
+fn unsecret(t: &Ty) -> &Ty {
+    match t {
+        Ty::Secret(inner) => inner,
+        other => other,
+    }
+}
+
+fn is_numeric(t: &Ty) -> bool {
+    match unsecret(t) {
+        Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Fin(_) => true,
+        Ty::Vec(elem, _) => is_numeric(elem),
+        _ => false,
+    }
+}
+
+fn is_index_ty(t: &Ty) -> bool {
+    matches!(unsecret(t), Ty::Int | Ty::Nat | Ty::Fin(_))
+}
+
+fn is_int_or_nat(t: &Ty) -> bool {
+    matches!(unsecret(t), Ty::Int | Ty::Nat | Ty::Fin(_))
+}
+
+fn same_base(a: &Ty, b: &Ty) -> bool {
+    match (unsecret(a), unsecret(b)) {
+        (Ty::Fin(_), Ty::Nat) | (Ty::Nat, Ty::Fin(_)) | (Ty::Fin(_), Ty::Fin(_)) => true,
+        (Ty::Vec(ea, _), Ty::Vec(eb, _)) => same_base(ea, eb),
+        (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_base(x, y))
+        }
+        (Ty::Named(nx, xs), Ty::Named(ny, ys)) => {
+            nx == ny && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_base(x, y))
+        }
+        (Ty::Fn(px, rx), Ty::Fn(py, ry)) => {
+            px.len() == py.len()
+                && px.iter().zip(py).all(|(x, y)| same_base(x, y))
+                && same_base(rx, ry)
+        }
+        (x, y) => x == y,
+    }
+}
+
+fn is_signed_numeric(t: &Ty) -> bool {
+    match unsecret(t) {
+        Ty::Int | Ty::F64 | Ty::F32 => true,
+        Ty::Vec(elem, _) => is_signed_numeric(elem),
+        _ => false,
+    }
+}
+
+fn verify_op_types(
+    func: &Func,
+    op: &Op,
+    sigs: &HashMap<&str, &Func>,
+    types: &BTreeMap<String, crate::types::TypeDef>,
+) -> Result<(), String> {
+    use crate::ast::{BinOp, UnOp};
+    use crate::ir::Const;
+    use crate::types::TypeDefBody;
+    let err = |m: String| Err(format!("{}: type error: {m}", func.name));
+    let reg = |r: Reg| &func.regs[r as usize];
+
+    match op {
+        Op::Const(d, c) => {
+            let ok = matches!(
+                (c, unsecret(reg(*d))),
+                (Const::Int(_), Ty::Int)
+                    | (Const::Nat(_), Ty::Nat)
+                    | (Const::F64(_), Ty::F64)
+                    | (Const::F32(_), Ty::F32)
+                    | (Const::Bool(_), Ty::Bool)
+                    | (Const::Str(_), Ty::Str)
+            );
+            if !ok {
+                return err(format!(
+                    "const does not match destination register r{d} ({})",
+                    reg(*d)
+                ));
+            }
+        }
+        Op::Move(d, a) => {
+            if !same_base(reg(*d), reg(*a)) {
+                return err(format!(
+                    "move r{d} ({}) <- r{a} ({}) mismatch",
+                    reg(*d),
+                    reg(*a)
+                ));
+            }
+        }
+        Op::Bin(d, bop, a, b) => {
+            let (ta, tb, td) = (reg(*a), reg(*b), reg(*d));
+            if !same_base(ta, tb) {
+                return err(format!("binop operands r{a} ({ta}) and r{b} ({tb}) differ"));
+            }
+            match bop {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    if !is_numeric(ta) || !same_base(td, ta) || matches!(unsecret(td), Ty::Fin(_)) {
+                        return err(format!(
+                            "arithmetic binop expects numeric matching dst, got {ta} -> {td}"
+                        ));
+                    }
+                }
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    if !is_numeric(ta) || *unsecret(td) != Ty::Bool {
+                        return err(format!(
+                            "ordering binop expects numeric -> Bool, got {ta} -> {td}"
+                        ));
+                    }
+                }
+                BinOp::Eq | BinOp::Ne => {
+                    if *unsecret(td) != Ty::Bool {
+                        return err(format!("equality binop expects Bool dst, got {td}"));
+                    }
+                }
+                BinOp::And | BinOp::Or => {
+                    return err("`And`/`Or` must be lowered to `If` before IR".to_string());
+                }
+            }
+        }
+        Op::Un(d, uop, a) => {
+            let (ta, td) = (reg(*a), reg(*d));
+            match uop {
+                UnOp::Neg => {
+                    if !is_signed_numeric(ta) || !same_base(td, ta) {
+                        return err(format!(
+                            "unary neg expects signed numeric, got {ta} -> {td}"
+                        ));
+                    }
+                }
+                UnOp::Not => {
+                    if *unsecret(ta) != Ty::Bool || *unsecret(td) != Ty::Bool {
+                        return err(format!("unary not expects Bool -> Bool, got {ta} -> {td}"));
+                    }
+                }
+            }
+        }
+        Op::Call(d, name, args) => {
+            if let Some(callee) = sigs.get(name.as_str()) {
+                if args.len() != callee.params.len() {
+                    return err(format!("call `{name}` arity mismatch"));
+                }
+                for (arg, param) in args.iter().zip(&callee.params) {
+                    if !same_base(reg(*arg), &callee.regs[*param as usize]) {
+                        return err(format!(
+                            "call `{name}` arg r{arg} ({}) != param ({})",
+                            reg(*arg),
+                            callee.regs[*param as usize]
+                        ));
+                    }
+                }
+                if !same_base(reg(*d), &callee.ret) {
+                    return err(format!(
+                        "call `{name}` dst r{d} ({}) != return ({})",
+                        reg(*d),
+                        callee.ret
+                    ));
+                }
+            }
+        }
+        Op::CallReg(d, f, args) => match unsecret(reg(*f)) {
+            Ty::Fn(ps, ret) => {
+                if args.len() != ps.len() {
+                    return err(format!(
+                        "call_reg arity mismatch: {} vs {}",
+                        args.len(),
+                        ps.len()
+                    ));
+                }
+                for (arg, pt) in args.iter().zip(ps) {
+                    if !same_base(reg(*arg), pt) {
+                        return err(format!("call_reg arg r{arg} ({}) != ({pt})", reg(*arg)));
+                    }
+                }
+                if !same_base(reg(*d), ret) {
+                    return err(format!("call_reg dst r{d} ({}) != ({ret})", reg(*d)));
+                }
+            }
+            other => return err(format!("call_reg target r{f} is {other}, not Fn")),
+        },
+        Op::FnRef(d, _) | Op::PrimRef(d, _) | Op::Closure(d, _, _) => {
+            if !matches!(unsecret(reg(*d)), Ty::Fn(_, _)) {
+                return err(format!("function value dst r{d} is {}, not Fn", reg(*d)));
+            }
+        }
+        Op::Tuple(d, args) => match unsecret(reg(*d)) {
+            Ty::Tuple(ts) if ts.len() == args.len() => {
+                for (a, t) in args.iter().zip(ts) {
+                    if !same_base(reg(*a), t) {
+                        return err(format!("tuple elem r{a} ({}) != ({t})", reg(*a)));
+                    }
+                }
+            }
+            other => {
+                return err(format!(
+                    "tuple dst r{d} ({other}) does not match {} args",
+                    args.len()
+                ))
+            }
+        },
+        Op::List(d, args) => match unsecret(reg(*d)) {
+            Ty::Vec(elem, _) => {
+                for a in args {
+                    if !same_base(reg(*a), elem) {
+                        return err(format!("list elem r{a} ({}) != ({elem})", reg(*a)));
+                    }
+                }
+            }
+            other => return err(format!("list dst r{d} is {other}, not Vec")),
+        },
+        Op::Len(d, a) => {
+            if !matches!(unsecret(reg(*a)), Ty::Vec(_, _) | Ty::Str) {
+                return err(format!("len operand r{a} is {}, not Vec or Str", reg(*a)));
+            }
+            if *unsecret(reg(*d)) != Ty::Nat {
+                return err(format!("len dst r{d} is {}, not Nat", reg(*d)));
+            }
+        }
+        Op::Index(d, a, i) => {
+            if !is_index_ty(reg(*i)) {
+                return err(format!("index r{i} is {}, not Int/Nat/Fin", reg(*i)));
+            }
+            match unsecret(reg(*a)) {
+                Ty::Vec(elem, _) => {
+                    if !same_base(reg(*d), elem) {
+                        return err(format!("index dst r{d} ({}) != elem ({elem})", reg(*d)));
+                    }
+                }
+                other => return err(format!("index target r{a} is {other}, not Vec")),
+            }
+        }
+        Op::SetIndex(d, a, i, v) => {
+            if !is_index_ty(reg(*i)) {
+                return err(format!("set_index r{i} is {}, not Int/Nat/Fin", reg(*i)));
+            }
+            match unsecret(reg(*a)) {
+                Ty::Vec(elem, _) => {
+                    if !same_base(reg(*v), elem) {
+                        return err(format!("set_index val r{v} ({}) != elem ({elem})", reg(*v)));
+                    }
+                    if !same_base(reg(*d), reg(*a)) {
+                        return err(format!(
+                            "set_index dst r{d} ({}) != vec ({})",
+                            reg(*d),
+                            reg(*a)
+                        ));
+                    }
+                }
+                other => return err(format!("set_index target r{a} is {other}, not Vec")),
+            }
+        }
+        Op::Get(d, a, idx) => match unsecret(reg(*a)) {
+            Ty::Tuple(ts) => match ts.get(*idx as usize) {
+                Some(t) if same_base(reg(*d), t) => {}
+                Some(t) => return err(format!("tuple get dst r{d} ({}) != ({t})", reg(*d))),
+                None => return err(format!("tuple field {idx} out of bounds")),
+            },
+            Ty::Named(n, _) => {
+                if let Some(def) = types.get(n) {
+                    if let TypeDefBody::Record(fields) = &def.body {
+                        if (*idx as usize) >= fields.len() {
+                            return err(format!("record `{n}` field {idx} out of bounds"));
+                        }
+                    }
+                }
+            }
+            other => return err(format!("get target r{a} is {other}, not Tuple or Record")),
+        },
+        Op::SetField(d, a, idx, _) => {
+            if !same_base(reg(*d), reg(*a)) {
+                return err(format!("set_field dst r{d} ({}) != ({})", reg(*d), reg(*a)));
+            }
+            match unsecret(reg(*a)) {
+                Ty::Tuple(ts) if (*idx as usize) < ts.len() => {}
+                Ty::Named(n, _) => {
+                    if let Some(def) = types.get(n) {
+                        if let TypeDefBody::Record(fields) = &def.body {
+                            if (*idx as usize) >= fields.len() {
+                                return err(format!("record `{n}` set_field {idx} out of bounds"));
+                            }
+                        }
+                    }
+                }
+                other => return err(format!("set_field target r{a} is {other}")),
+            }
+        }
+        Op::IsVariant(d, a, idx) => {
+            if *unsecret(reg(*d)) != Ty::Bool {
+                return err(format!("is_variant dst r{d} is {}, not Bool", reg(*d)));
+            }
+            match unsecret(reg(*a)) {
+                Ty::Named(n, _) => {
+                    if let Some(def) = types.get(n) {
+                        if let TypeDefBody::Variants(vars) = &def.body {
+                            if (*idx as usize) >= vars.len() {
+                                return err(format!("variant `{n}` tag {idx} out of bounds"));
+                            }
+                        }
+                    }
+                }
+                other => return err(format!("is_variant target r{a} is {other}, not Named")),
+            }
+        }
+        Op::Payload(_, a, vidx, fidx) => match unsecret(reg(*a)) {
+            Ty::Named(n, _) => {
+                if let Some(def) = types.get(n) {
+                    if let TypeDefBody::Variants(vars) = &def.body {
+                        match vars.get(*vidx as usize) {
+                            Some((_, fields)) if (*fidx as usize) < fields.len() => {}
+                            _ => {
+                                return err(format!("payload `{n}` ({vidx},{fidx}) out of bounds"))
+                            }
+                        }
+                    }
+                }
+            }
+            other => return err(format!("payload target r{a} is {other}, not Named")),
+        },
+        Op::Variant(d, vidx, args) => match unsecret(reg(*d)) {
+            Ty::Named(n, _) => {
+                if let Some(def) = types.get(n) {
+                    if let TypeDefBody::Variants(vars) = &def.body {
+                        match vars.get(*vidx as usize) {
+                            Some((_, fields)) if fields.len() == args.len() => {}
+                            _ => return err(format!("variant `{n}` tag {vidx} arity mismatch")),
+                        }
+                    }
+                }
+            }
+            other => return err(format!("variant dst r{d} is {other}, not Named")),
+        },
+        Op::Record(d, args) => match unsecret(reg(*d)) {
+            Ty::Named(n, _) => {
+                if let Some(def) = types.get(n) {
+                    if let TypeDefBody::Record(fields) = &def.body {
+                        if fields.len() != args.len() {
+                            return err(format!("record `{n}` arity mismatch"));
+                        }
+                    }
+                }
+            }
+            other => return err(format!("record dst r{d} is {other}, not Named")),
+        },
+        Op::Prim(_, _, _) => {}
+        Op::If(c, then, other) => {
+            if *unsecret(reg(*c)) != Ty::Bool {
+                return err(format!("if cond r{c} is {}, not Bool", reg(*c)));
+            }
+            for o in then.iter().chain(other) {
+                verify_op_types(func, o, sigs, types)?;
+            }
+        }
+        Op::Block(ops) | Op::Loop(ops) => {
+            for o in ops {
+                verify_op_types(func, o, sigs, types)?;
+            }
+        }
+        Op::For(var, lo, hi, ops) => {
+            let (tv, tl, th) = (reg(*var), reg(*lo), reg(*hi));
+            if !is_int_or_nat(tv) || !same_base(tv, tl) || !same_base(tv, th) {
+                return err(format!("for bounds mismatch: var={tv}, lo={tl}, hi={th}"));
+            }
+            for o in ops {
+                verify_op_types(func, o, sigs, types)?;
+            }
+        }
+        Op::Break(_) => {}
+        Op::Ret(a) => {
+            if !same_base(reg(*a), &func.ret) {
+                return err(format!("ret r{a} ({}) != func ret ({})", reg(*a), func.ret));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl Module {
+    /// Strict proof-carrying typed-IR verifier: runs structural `verify()`
+    /// plus operand/result type verification across all 26 `Op` variants
+    /// and `Vec T n` / `Fin n` size-parameter scope verification.
+    pub fn verify_types(&self) -> Result<(), String> {
+        self.verify()?;
+        let sigs: HashMap<&str, &Func> = self.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+        for f in &self.fns {
+            // Every `Fin(Size::Param(s))` in a function's registers must be backed by a
+            // `Vec(_, Size::Param(s))` in the function (parameters, return, or opened vector).
+            let mut vec_sizes = std::collections::HashSet::new();
+            for ty in f.regs.iter().chain(std::iter::once(&f.ret)) {
+                fn collect_vec_sizes(t: &Ty, out: &mut std::collections::HashSet<String>) {
+                    match t {
+                        Ty::Vec(elem, crate::types::Size::Param(s)) => {
+                            out.insert(s.clone());
+                            collect_vec_sizes(elem, out);
+                        }
+                        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_vec_sizes(elem, out),
+                        Ty::Tuple(ts) | Ty::Named(_, ts) => {
+                            for item in ts {
+                                collect_vec_sizes(item, out);
+                            }
+                        }
+                        Ty::Fn(ps, r) => {
+                            for p in ps {
+                                collect_vec_sizes(p, out);
+                            }
+                            collect_vec_sizes(r, out);
+                        }
+                        _ => {}
+                    }
+                }
+                collect_vec_sizes(ty, &mut vec_sizes);
+            }
+            for (idx, ty) in f.regs.iter().enumerate() {
+                let mut fin_sizes = std::collections::HashSet::new();
+                fn collect_fin_sizes(t: &Ty, out: &mut std::collections::HashSet<String>) {
+                    match t {
+                        Ty::Fin(crate::types::Size::Param(s)) => {
+                            out.insert(s.clone());
+                        }
+                        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_fin_sizes(elem, out),
+                        Ty::Tuple(ts) | Ty::Named(_, ts) => {
+                            for item in ts {
+                                collect_fin_sizes(item, out);
+                            }
+                        }
+                        Ty::Fn(ps, r) => {
+                            for p in ps {
+                                collect_fin_sizes(p, out);
+                            }
+                            collect_fin_sizes(r, out);
+                        }
+                        _ => {}
+                    }
+                }
+                collect_fin_sizes(ty, &mut fin_sizes);
+                fn written_by_fin(ops: &[Op], target: u32) -> bool {
+                    ops.iter().any(|op| match op {
+                        Op::Prim(d, name, _) if *d == target && name == "fin" => true,
+                        Op::If(_, t, e) => written_by_fin(t, target) || written_by_fin(e, target),
+                        Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
+                            written_by_fin(b, target)
+                        }
+                        _ => false,
+                    })
+                }
+                for s in fin_sizes {
+                    if !vec_sizes.contains(&s) && !written_by_fin(&f.body, idx as u32) {
+                        return Err(format!(
+                            "{}: register r{idx} has forged Fin size parameter `{s}` with no backing Vec",
+                            f.name
+                        ));
+                    }
+                }
+            }
+            for c in f.requires.iter().chain(&f.ensures) {
+                for op in &c.ops {
+                    verify_op_types(f, op, &sigs, &self.types)?;
+                }
+            }
+            for op in &f.body {
+                verify_op_types(f, op, &sigs, &self.types)?;
+            }
+        }
+        Ok(())
+    }
+}

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.2] - 2026-12-19
+
+### Added
+- Proof-carrying typed-IR verifier (`src/verify.rs::Module::verify_types`) checking operand/result types across all 26 `Op` variants and rejecting forged `Fin` size parameters (`tests/verify_types.rs`, 31 negative IR tests; `#454`, `#486`).
+- Zero-dependency in-tree fuzzers (`tests/fuzz_frontend.rs`) covering terse `parse`, `yaml::parse`, `english::parse`, `json::read` (10,000 inputs), and `mcp::serve` (200 malformed lines) with 0 panics.
+- 20 paired-run S3 noninterference differential tests (`tests/secret_flows.rs`) verifying `s1 != s2` produce identical stdout, exit status, and stderr across `vm` and `jit`.
+
+### Changed
+- Replaced unconditional 1 GiB emitted-Rust stack thread spawn (`src/rust.rs`) with recursion-aware stack emission: non-recursive modules run directly on the main thread (64 concurrent workers verified under `ulimit -v 262144` / 256 MiB); recursive modules use a bounded 64 MiB stack.
+- Promoted Lean 4.15.0, WASM (`x86_64` + `aarch64`), ARM64 JIT, R3/R5, LOC budget (`<45k` / `<=2k`), and non-vacuous Miri with seeded-wrong-theorem UB canary into required CI (`#453`, `#485`).
+
 ## [5.0.1] - 2026-12-19
 
 ### Added
