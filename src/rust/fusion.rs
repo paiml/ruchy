@@ -1,28 +1,23 @@
-//! Pure-pipeline fusion and zero-`dyn Fn` call-site analysis for Rust emission.
+//! Multi-stage pure-pipeline fusion and zero-`dyn Fn` call-site analysis for Rust emission.
 //!
-//! Provides read-only analysis during `emit` so direct `map(fn_ref, xs)`,
-//! `fold(fn_ref, init, xs)`, `sum(map(fn_ref, xs))`, `fold(g, init, map(f, xs))`,
-//! and `map(g, map(f, xs))` pipelines compile to tight loops with zero
-//! `Rc<dyn Fn>` boxing and no intermediate `Vec` allocation while preserving
-//! exact left-to-right IEEE-754 evaluation and fault order.
+//! Fuses arbitrary straight-line chains of `map(f_k, ... map(f_1, xs))` into
+//! `sum`, `fold`, or an outer `map` in a SINGLE loop with zero `Rc<dyn Fn>` boxing
+//! and zero intermediate `Vec` allocations while preserving exact left-to-right
+//! IEEE-754 evaluation and fault order.
 
 use crate::ir::{Func, Op, Reg};
 use std::collections::{HashMap, HashSet};
 
 /// Analysis of a function body for direct `FnRef` specialization and
-/// pure-pipeline fusion (`sum(map(..))`, `fold(.., map(..))`, `map(.., map(..))`).
+/// multi-stage pure-pipeline fusion (`sum(map(..))`, `fold(.., map(..))`, `map(.., map(..))`).
 #[derive(Default)]
 pub(crate) struct FusionPlan {
     /// Registers defined as a direct `Op::FnRef(reg, name)` (never overwritten).
     pub fn_refs: HashMap<Reg, String>,
-    /// Registers defined as `Op::Prim(dst, "map", [f_reg, xs_reg])` whose ONLY
-    /// consumer is `sum(dst)`, `fold(g, init, dst)`, or `map(g, dst)` where
-    /// `f_reg` (and `g` when present) are known `FnRef`s. Maps
-    /// `dst -> (fn_name, xs_reg)` so the producer `map` is skipped and the
-    /// consumer emits a single fused loop.
-    pub fused_maps: HashMap<Reg, (String, Reg)>,
-    /// Registers that are consumed exclusively by a fused consumer and
-    /// therefore should not allocate an intermediate `Vec`.
+    /// Maps a consumed `map` destination register `r` to `(chain_of_fn_names, root_xs_reg)`.
+    pub fused_maps: HashMap<Reg, (Vec<String>, Reg)>,
+    /// Intermediate `map` destination registers skipped because their consumer
+    /// fuses the entire chain.
     pub skip_map_dsts: HashSet<Reg>,
     /// `FnRef` registers whose every use is specialized to a direct call
     /// (`map` or `fold`), so neither their `let mut rN` declaration nor their
@@ -30,15 +25,23 @@ pub(crate) struct FusionPlan {
     pub dead_fn_refs: HashSet<Reg>,
 }
 
+struct PendingMap {
+    chain: Vec<String>,
+    root_xs: Reg,
+    /// Intermediate `map` dsts earlier in this chain (not yet committed to `skip_map_dsts`).
+    inner_dsts: Vec<Reg>,
+    /// The immediate input register to the latest `map` in this chain (when `chain.len() >= 2`).
+    last_in: Option<Reg>,
+}
+
 /// Analyze a function body to find direct `FnRef` bindings and single-use
-/// pure-pipeline `map` producers.
+/// pure-pipeline `map` chains.
 pub(crate) fn analyze(f: &Func) -> FusionPlan {
     let mut plan = FusionPlan::default();
     let mut def_count: HashMap<Reg, usize> = HashMap::new();
     let mut use_count: HashMap<Reg, usize> = HashMap::new();
     count_defs_uses(&f.body, &mut def_count, &mut use_count);
 
-    // Collect single-definition FnRef registers (straight-line top-level).
     for op in &f.body {
         if let Op::FnRef(d, name) = op {
             if def_count.get(d).copied().unwrap_or(0) == 1 {
@@ -47,59 +50,110 @@ pub(crate) fn analyze(f: &Func) -> FusionPlan {
         }
     }
 
-    // Find straight-line `r_map = map(f, xs)` consumed ONLY by `sum(r_map)`,
-    // `fold(g, init, r_map)`, or `map(g, r_map)` with no intervening fallible
-    // op or mutation of `xs`.
-    let mut pending_maps: HashMap<Reg, (String, Reg)> = HashMap::new();
+    let finalize_pending = |pending: &mut HashMap<Reg, PendingMap>, plan: &mut FusionPlan| {
+        // If a pending chain had >= 2 stages (`map(g, map(f, xs))`) and was NOT
+        // consumed by an outer `sum`/`fold`/`map`, fuse its inner stages into the
+        // outermost `map` (which still executes and allocates 1 Vec).
+        for (_, mut pm) in pending.drain() {
+            if pm.chain.len() >= 2 {
+                if let Some(prev_reg) = pm.last_in {
+                    pm.chain.pop(); // outer map emits its own `g`
+                    for skip in pm.inner_dsts {
+                        plan.skip_map_dsts.insert(skip);
+                    }
+                    plan.fused_maps.insert(prev_reg, (pm.chain, pm.root_xs));
+                }
+            }
+        }
+    };
+
+    let mut pending_maps: HashMap<Reg, PendingMap> = HashMap::new();
     for op in &f.body {
         match op {
             Op::Prim(d, name, args) if name == "map" && args.len() == 2 => {
-                // First check if this `map` is itself fusing an earlier pending `map`.
-                if plan.fn_refs.contains_key(&args[0]) {
-                    if let Some((fn_name, xs)) = pending_maps.remove(&args[1]) {
-                        plan.skip_map_dsts.insert(args[1]);
-                        plan.fused_maps.insert(args[1], (fn_name, xs));
-                        pending_maps.clear();
+                let single_use = def_count.get(d).copied().unwrap_or(0) == 1
+                    && use_count.get(d).copied().unwrap_or(0) == 1;
+                if let Some(fn_name) = plan.fn_refs.get(&args[0]).cloned() {
+                    if let Some(mut pm) = pending_maps.remove(&args[1]) {
+                        finalize_pending(&mut pending_maps, &mut plan);
+                        pm.inner_dsts.push(args[1]);
+                        if single_use {
+                            pm.chain.push(fn_name);
+                            pm.last_in = Some(args[1]);
+                            pending_maps.insert(*d, pm);
+                        } else {
+                            for skip in pm.inner_dsts {
+                                plan.skip_map_dsts.insert(skip);
+                            }
+                            plan.fused_maps.insert(args[1], (pm.chain, pm.root_xs));
+                        }
                         continue;
                     }
-                }
-                pending_maps.clear();
-                if def_count.get(d).copied().unwrap_or(0) == 1
-                    && use_count.get(d).copied().unwrap_or(0) == 1
-                {
-                    if let Some(fn_name) = plan.fn_refs.get(&args[0]) {
-                        pending_maps.insert(*d, (fn_name.clone(), args[1]));
+                    finalize_pending(&mut pending_maps, &mut plan);
+                    if single_use {
+                        pending_maps.insert(
+                            *d,
+                            PendingMap {
+                                chain: vec![fn_name],
+                                root_xs: args[1],
+                                inner_dsts: Vec::new(),
+                                last_in: None,
+                            },
+                        );
                     }
+                } else {
+                    finalize_pending(&mut pending_maps, &mut plan);
                 }
             }
             Op::Prim(_, name, args) if name == "sum" && args.len() == 1 => {
-                if let Some((fn_name, xs)) = pending_maps.remove(&args[0]) {
+                if let Some(pm) = pending_maps.remove(&args[0]) {
+                    for skip in pm.inner_dsts {
+                        plan.skip_map_dsts.insert(skip);
+                    }
                     plan.skip_map_dsts.insert(args[0]);
-                    plan.fused_maps.insert(args[0], (fn_name, xs));
+                    plan.fused_maps.insert(args[0], (pm.chain, pm.root_xs));
                 }
-                pending_maps.clear();
+                finalize_pending(&mut pending_maps, &mut plan);
             }
             Op::Prim(_, name, args)
                 if name == "fold" && args.len() == 3 && plan.fn_refs.contains_key(&args[0]) =>
             {
-                if let Some((fn_name, xs)) = pending_maps.remove(&args[2]) {
+                if let Some(pm) = pending_maps.remove(&args[2]) {
+                    for skip in pm.inner_dsts {
+                        plan.skip_map_dsts.insert(skip);
+                    }
                     plan.skip_map_dsts.insert(args[2]);
-                    plan.fused_maps.insert(args[2], (fn_name, xs));
+                    plan.fused_maps.insert(args[2], (pm.chain, pm.root_xs));
                 }
-                pending_maps.clear();
+                finalize_pending(&mut pending_maps, &mut plan);
             }
-            // Infallible register moves / constants / FnRef bindings may sit
-            // between `map` and its consumer as long as they do not overwrite `xs`.
             Op::Const(w, _) | Op::Move(w, _) | Op::FnRef(w, _) => {
-                pending_maps.retain(|_, (_, xs)| *xs != *w);
+                // If `w` overwrites a pending root_xs, finalize that entry first.
+                let clobbered: Vec<Reg> = pending_maps
+                    .iter()
+                    .filter(|(_, pm)| pm.root_xs == *w)
+                    .map(|(k, _)| *k)
+                    .collect();
+                for k in clobbered {
+                    if let Some(mut pm) = pending_maps.remove(&k) {
+                        if pm.chain.len() >= 2 {
+                            if let Some(prev_reg) = pm.last_in {
+                                pm.chain.pop();
+                                for skip in pm.inner_dsts {
+                                    plan.skip_map_dsts.insert(skip);
+                                }
+                                plan.fused_maps.insert(prev_reg, (pm.chain, pm.root_xs));
+                            }
+                        }
+                    }
+                }
             }
-            // Any other op could fault, have side effects, or mutate control flow:
-            // never reorder a pending `map` past it.
             _ => {
-                pending_maps.clear();
+                finalize_pending(&mut pending_maps, &mut plan);
             }
         }
     }
+    finalize_pending(&mut pending_maps, &mut plan);
 
     // Mark FnRef registers whose every use is a specialized `map`/`fold` callback
     // (and never referenced in contracts) so `Rc<dyn Fn>` boxing is elided completely.

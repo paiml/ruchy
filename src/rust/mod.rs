@@ -946,14 +946,23 @@ impl<'m> Emit<'m> {
                     && args.len() == 1
                     && self.plan.fused_maps.contains_key(&args[0]) =>
             {
-                let (fn_name, xs_reg) = self.plan.fused_maps[&args[0]].clone();
-                let at = self.fn_at(&fn_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[0]].clone();
                 let xs = read(f, xs_reg)?;
+                let body = if chain.len() == 1 {
+                    let at = self.fn_at(&chain[0])?;
+                    format!("t += f{at}(rt, x.clone())?;")
+                } else {
+                    let mut steps = String::from("let mid = x.clone(); ");
+                    for fn_name in &chain {
+                        let at = self.fn_at(fn_name)?;
+                        steps.push_str(&format!("let mid = f{at}(rt, mid)?; "));
+                    }
+                    steps.push_str("t += mid;");
+                    steps
+                };
                 (
                     *d,
-                    format!(
-                        "{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ t += f{at}(rt, x.clone())?; }} t }}"
-                    ),
+                    format!("{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ {body} }} t }}"),
                 )
             }
             Op::Prim(d, name, args)
@@ -963,15 +972,20 @@ impl<'m> Emit<'m> {
                     && self.plan.fn_refs.contains_key(&args[0]) =>
             {
                 let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (f_name, xs_reg) = self.plan.fused_maps[&args[2]].clone();
-                let at_f = self.fn_at(&f_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[2]].clone();
                 let at_g = self.fn_at(&g_name)?;
                 let init = own(f, &taken, args[1])?;
                 let xs = read(f, xs_reg)?;
+                let mut steps = String::new();
+                for (idx, fn_name) in chain.iter().enumerate() {
+                    let at = self.fn_at(fn_name)?;
+                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
+                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
+                }
                 (
                     *d,
                     format!(
-                        "{{ let xs = {xs}; let mut acc = {init}; for x in xs.iter() {{ let mid = f{at_f}(rt, x.clone())?; acc = f{at_g}(rt, acc, mid)?; }} acc }}"
+                        "{{ let xs = {xs}; let mut acc = {init}; for x in xs.iter() {{ {steps}acc = f{at_g}(rt, acc, mid)?; }} acc }}"
                     ),
                 )
             }
@@ -982,14 +996,19 @@ impl<'m> Emit<'m> {
                     && self.plan.fn_refs.contains_key(&args[0]) =>
             {
                 let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (f_name, xs_reg) = self.plan.fused_maps[&args[1]].clone();
-                let at_f = self.fn_at(&f_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[1]].clone();
                 let at_g = self.fn_at(&g_name)?;
                 let xs = read(f, xs_reg)?;
+                let mut steps = String::new();
+                for (idx, fn_name) in chain.iter().enumerate() {
+                    let at = self.fn_at(fn_name)?;
+                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
+                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
+                }
                 (
                     *d,
                     format!(
-                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ let mid = f{at_f}(rt, x.clone())?; out.push(f{at_g}(rt, mid)?); }} Rc::new(out) }}"
+                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ {steps}out.push(f{at_g}(rt, mid)?); }} Rc::new(out) }}"
                     ),
                 )
             }
