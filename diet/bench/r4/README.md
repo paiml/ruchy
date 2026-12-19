@@ -37,10 +37,12 @@ same loaded host:
 | `stencil-small` | 0.99 | 0.93 |
 | geometric mean | 1.005 | 0.995 |
 
-The runs differ from each other by more than any program differs from
-its reference: on this host the set shows a tie and no more. An earlier
-figure of 0.73 for `gather-large`, timed by hand, was not repeated by
-either run and is withdrawn. The target of 1.05 is not reached in
+One program moves by as much as 0.13 between the two runs
+(`gather-large`), and three move by 0.05 or more. In run 1 no program
+is further than 0.02 from its reference; in run 2 the furthest is 0.15.
+On this loaded host the set does not show more than a tie. An earlier
+figure of 0.73 for `gather-large`, timed by hand and written in the
+spec, is contradicted by both runs and is withdrawn. The target of 1.05 is not reached in
 either run, and run 2 has two programs under the floor, so R4 is not
 met. A verdict needs a quiet host. The index of the gather into its
 data is not proven, since nothing is known of the elements of the index
