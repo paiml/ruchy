@@ -92,3 +92,8 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - `core::hint::assert_unchecked` is emitted strictly inside Lean 4.15.0–proven `Op::Index` blocks (`/* PROOF: ob_... */`); unproven code remains `#![forbid(unsafe_code)]`.
 - Continuous soundness validation: 2,048-seed Dynamic Fact-Oracle (`tests/m7_fact_oracle.rs`, 0 violations) and 26-case false-contract refusal suite (`tests/m7_false_contracts.rs`, 0 of 26 proven by Lean 4.15.0).
+
+## Miri-Verified `#[repr(C)]` JIT Aggregate Layout (M9 v5.5.0)
+
+- The runtime `Rc`/`Vec` layout probe in `src/jit/exe.rs::shape()` has been deleted.
+- `Value::Agg` is backed by `src/agg.rs::AggRc` (`#[repr(transparent)]` pointer to `#[repr(C)] AggInner`), whose `strong`, `weak`, `ptr`, and `len` offsets are computed at compile time via `core::mem::offset_of!` and verified under Miri (`cargo +nightly miri test --lib agg::tests`).

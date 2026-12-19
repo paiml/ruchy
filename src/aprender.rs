@@ -99,9 +99,9 @@ pub(crate) fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
         ));
     };
     let mut out = Vec::new();
-    out.try_reserve_exact(items.0.len())
+    out.try_reserve_exact(items.len())
         .map_err(|_| Fault::Memory)?;
-    for item in &items.0 {
+    for item in items.as_slice() {
         out.push(
             T::of(item).ok_or_else(|| {
                 bad("an aprender primitive given a vector of another element type")

@@ -4,6 +4,7 @@
 //! recurses over a value: a program can build one of any height in a
 //! loop, so dropping, comparing and printing each keep a work list.
 
+use crate::agg::AggRc;
 use crate::code::Prim;
 use crate::types::{Ty, TypeDef, TypeDefBody};
 use std::collections::{BTreeMap, HashMap};
@@ -21,7 +22,7 @@ pub(crate) enum Value {
     Bool(bool) = 4,
     Str(Rc<str>),
     /// A tuple, a record (fields in the order declared) or a vector.
-    Agg(Rc<Items>),
+    Agg(AggRc),
     /// A variant, by its index in its type, with its fields.
     Variant(u32, Rc<Items>),
     Fn(Rc<FnVal>),
@@ -47,6 +48,13 @@ impl Value {
 #[derive(Clone, Default)]
 pub(crate) struct Items(pub Vec<Value>);
 
+impl std::ops::Deref for Items {
+    type Target = [Value];
+    fn deref(&self) -> &[Value] {
+        &self.0
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct FnVal {
     pub target: Target,
@@ -63,14 +71,15 @@ pub(crate) enum Target {
 
 impl Value {
     pub fn agg(items: Vec<Value>) -> Value {
-        Value::Agg(Rc::new(Items(items)))
+        Value::Agg(AggRc::new(items))
     }
 
     /// The values this one holds, when no other value shares them.
-    fn only_holder(&mut self) -> Option<&mut Vec<Value>> {
+    fn take_held(&mut self) -> Option<Vec<Value>> {
         match self {
-            Value::Agg(rc) | Value::Variant(_, rc) => Rc::get_mut(rc).map(|i| &mut i.0),
-            Value::Fn(rc) => Rc::get_mut(rc).map(|f| &mut f.caps.0),
+            Value::Agg(agg) => agg.take_if_unique(),
+            Value::Variant(_, rc) => Rc::get_mut(rc).map(|i| std::mem::take(&mut i.0)),
+            Value::Fn(rc) => Rc::get_mut(rc).map(|f| std::mem::take(&mut f.caps.0)),
             _ => None,
         }
     }
@@ -89,8 +98,8 @@ impl Drop for Items {
         }
         let mut work = std::mem::take(&mut self.0);
         while let Some(mut value) = work.pop() {
-            if let Some(held) = value.only_holder() {
-                work.append(held);
+            if let Some(mut held) = value.take_held() {
+                work.append(&mut held);
             }
         }
     }
@@ -110,8 +119,8 @@ pub(crate) fn equal(a: &Value, b: &Value) -> Option<bool> {
             (Value::Bool(x), Value::Bool(y)) => x == y,
             (Value::Str(x), Value::Str(y)) => x == y,
             (Value::Agg(x), Value::Agg(y)) => {
-                work.extend(x.0.iter().zip(&y.0));
-                x.0.len() == y.0.len()
+                work.extend(x.iter().zip(y.iter()));
+                x.len() == y.len()
             }
             (Value::Variant(i, x), Value::Variant(j, y)) => {
                 // Two values of one variant have the same number of fields.
@@ -193,12 +202,12 @@ fn one<'a>(
         (Ty::Bool, Value::Bool(b)) => b.to_string(),
         (Ty::Str, Value::Str(s)) => quoted(s),
         (Ty::Vec(elem, _), Value::Agg(items)) => {
-            let tys = vec![(None, (**elem).clone()); items.0.len()];
-            return listed("[", "]", &items.0, tys, parts);
+            let tys = vec![(None, (**elem).clone()); items.len()];
+            return listed("[", "]", items.as_slice(), tys, parts);
         }
-        (Ty::Tuple(tys), Value::Agg(items)) if tys.len() == items.0.len() => {
+        (Ty::Tuple(tys), Value::Agg(items)) if tys.len() == items.len() => {
             let tys = tys.iter().map(|t| (None, t.clone())).collect();
-            return listed("(", ")", &items.0, tys, parts);
+            return listed("(", ")", items.as_slice(), tys, parts);
         }
         (Ty::Named(name, args), _) => return named(v, name, args, arg, types, parts),
         _ => "<?>".to_string(),
@@ -242,9 +251,9 @@ fn named<'a>(
     let by_name: HashMap<String, Ty> = def.params.iter().cloned().zip(args.to_vec()).collect();
     let of = |t: &Ty| t.subst(&by_name, &HashMap::new());
     match (&def.body, v) {
-        (TypeDefBody::Record(fields), Value::Agg(items)) if fields.len() == items.0.len() => {
+        (TypeDefBody::Record(fields), Value::Agg(items)) if fields.len() == items.len() => {
             let tys = fields.iter().map(|(f, t)| (Some(f.as_str()), of(t)));
-            listed("{", "}", &items.0, tys.collect(), parts);
+            listed("{", "}", items.as_slice(), tys.collect(), parts);
         }
         (TypeDefBody::Variants(variants), Value::Variant(index, items)) => {
             let Some((variant, tys)) = variants.get(*index as usize) else {
@@ -255,7 +264,7 @@ fn named<'a>(
                 parts.push(Piece::Text("("));
             }
             parts.push(Piece::Name(variant.clone()));
-            for (item, ty) in items.0.iter().zip(tys) {
+            for (item, ty) in items.iter().zip(tys) {
                 parts.push(Piece::Text(" "));
                 parts.push(Piece::Val(item, of(ty), true));
             }

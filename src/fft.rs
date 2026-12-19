@@ -360,9 +360,11 @@ mod tests {
             return Err((*which, carried.0.first().map(|n| size(n).unwrap())));
         }
         Ok(match inner {
-            Value::Agg(items) if matches!(items.0.first(), Some(Value::Agg(_))) => {
-                items.0.iter().map(|v| floats(v).unwrap()).collect()
-            }
+            Value::Agg(items) if matches!(items.first(), Some(Value::Agg(_))) => items
+                .as_slice()
+                .iter()
+                .map(|v| floats(v).unwrap())
+                .collect(),
             one => vec![floats(one).unwrap()],
         })
     }
