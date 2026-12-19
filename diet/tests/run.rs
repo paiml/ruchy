@@ -34,7 +34,7 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // Not kept by the Rust: see the module.
-    if matches!(want, Err(Fault::Registers | Fault::Internal(_))) {
+    if matches!(want, Err(Fault::Internal(_))) {
         return;
     }
     let source = match ruchy::rust::emit(module, "program") {
@@ -1538,7 +1538,7 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
         match run(&alone) {
             Ok(_) => fine.push((k, defs)),
             Err(fault) => {
-                let kept = !matches!(fault, Fault::Registers | Fault::Internal(_));
+                let kept = !matches!(fault, Fault::Internal(_));
                 assert!(kept, "{fault}\n{defs}");
                 if faulted < FAULTS_AS_RUST {
                     let _ = in_all(&alone);

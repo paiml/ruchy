@@ -103,6 +103,7 @@ enum Fault {
     DivideByZero,
     Index { index: i128, len: usize },
     Depth,
+    Registers,
     Requires(&'static str),
     Ensures(&'static str),
     Memory,
@@ -118,6 +119,10 @@ impl std::fmt::Display for Fault {
                 write!(f, "index {index} is outside a vector of length {len}")
             }
             Fault::Depth => write!(f, "more than {MAX_CALL_DEPTH} calls in progress"),
+            Fault::Registers => write!(
+                f,
+                "the calls in progress hold more than {MAX_STACK_REGISTERS} registers"
+            ),
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
@@ -128,15 +133,20 @@ impl std::fmt::Display for Fault {
 
 struct Rt {
     depth: usize,
+    regs: usize,
     out: std::io::Stdout,
 }
 
 impl Rt {
-    fn enter(&mut self) -> Result<(), Fault> {
+    fn enter(&mut self, nregs: usize) -> Result<(), Fault> {
         if self.depth >= MAX_CALL_DEPTH {
             return Err(Fault::Depth);
         }
+        if nregs > MAX_STACK_REGISTERS - self.regs {
+            return Err(Fault::Registers);
+        }
         self.depth += 1;
+        self.regs += nregs;
         Ok(())
     }
 
@@ -443,6 +453,14 @@ fn inner(op: &Op) -> Vec<&[Op]> {
     }
 }
 
+/// Whether any operation in `ops` (including nested blocks) writes `target`.
+fn writes_reg(ops: &[Op], target: Reg) -> bool {
+    ops.iter().any(|op| {
+        crate::verify::parts(op).0.into_iter().any(|r| r == target)
+            || inner(op).into_iter().any(|sub| writes_reg(sub, target))
+    })
+}
+
 /// Adds to `reads` how many places in `ops` read each register.
 fn count(ops: &[Op], reads: &mut [u32]) {
     for op in ops {
@@ -582,10 +600,12 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         out: String::new(),
     };
     let depth = crate::vm::MAX_CALL_DEPTH;
+    let regs = crate::vm::MAX_STACK_REGISTERS;
     let _ = writeln!(
         e.out,
         "// Written by `ruchy transpile`.\n{FORBID}\n#![allow(unused)]\n\n\
          const FILE: &str = {file:?};\nconst MAX_CALL_DEPTH: usize = {depth};\n\
+         const MAX_STACK_REGISTERS: usize = {regs};\n\
          const STACK: usize = {STACK} as usize;\n{RUNTIME}"
     );
     for (i, f) in module.fns.iter().enumerate() {
@@ -594,7 +614,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
     let show = e.show(&module.fns[main].ret);
     let _ = writeln!(
         e.out,
-        "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, out: std::io::stdout() }};\n    \
+        "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, regs: 0, out: std::io::stdout() }};\n    \
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
          {show}(&v, false, &mut s);\n            s.push('\\n');\n            \
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
@@ -831,9 +851,10 @@ impl<'m> Emit<'m> {
             let _ = write!(params, ", mut r{p}: {}", self.ty(reg_ty(f, *p)?)?);
         }
         let ret = self.ty(&f.ret)?;
+        let nregs = f.regs.len();
         let _ = writeln!(
             self.out,
-            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    rt.enter()?;",
+            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    rt.enter({nregs})?;",
             f.name
         );
         for (r, t) in f.regs.iter().enumerate() {
@@ -854,7 +875,11 @@ impl<'m> Emit<'m> {
             let _ = writeln!(self.out, "    r{result} = ret.clone();");
             self.conds(f, &f.ensures, "Ensures")?;
         }
-        self.out += "    rt.depth -= 1;\n    Ok(ret)\n}\n";
+        let nregs = f.regs.len();
+        let _ = writeln!(
+            self.out,
+            "    rt.depth -= 1;\n    rt.regs -= {nregs};\n    Ok(ret)\n}}"
+        );
         Ok(())
     }
 
@@ -998,16 +1023,27 @@ impl<'m> Emit<'m> {
         match op {
             Op::Loop(ops) => self.left(f, ops, depth, "loop ")?,
             Op::For(var, lo, hi, ops) => {
-                self.line(depth, &format!("r{var} = r{lo};"));
-                self.labels.push(self.label);
-                self.line(depth, &format!("'l{}: loop {{", self.label));
+                let label = self.label;
+                self.labels.push(label);
                 self.label += 1;
-                self.line(depth + 1, &format!("if !(r{var} < r{hi}) {{"));
-                self.line(depth + 2, "break;");
-                self.line(depth + 1, "}");
-                self.ops(f, ops, depth + 1)?;
-                self.labels.pop();
-                self.line(depth + 1, &format!("r{var} = r{var}.wrapping_add(1);"));
+                if !writes_reg(ops, *var) {
+                    self.line(
+                        depth,
+                        &format!("'l{label}: for _i{label} in r{lo}..r{hi} {{"),
+                    );
+                    self.line(depth + 1, &format!("r{var} = _i{label};"));
+                    self.ops(f, ops, depth + 1)?;
+                    self.labels.pop();
+                } else {
+                    self.line(depth, &format!("r{var} = r{lo};"));
+                    self.line(depth, &format!("'l{label}: loop {{"));
+                    self.line(depth + 1, &format!("if !(r{var} < r{hi}) {{"));
+                    self.line(depth + 2, "break;");
+                    self.line(depth + 1, "}");
+                    self.ops(f, ops, depth + 1)?;
+                    self.labels.pop();
+                    self.line(depth + 1, &format!("r{var} = r{var}.wrapping_add(1);"));
+                }
             }
             _ => return Err("a loop that is no loop".to_string()),
         }
@@ -1464,8 +1500,8 @@ mod tests {
         );
         assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
         let (before, after) = text.split_once("Rc::make_mut(").unwrap();
-        assert!(!before.contains("loop {"), "{text}");
-        assert!(after.contains("loop {"), "{text}");
+        assert!(!before.contains("'l0:"), "{text}");
+        assert!(after.contains("'l0:"), "{text}");
     }
 
     /// Two loops, one in the other: the vector is held once, for the
@@ -1478,7 +1514,7 @@ mod tests {
         );
         assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
         let (before, _) = text.split_once("Rc::make_mut(").unwrap();
-        assert!(!before.contains("loop {"), "{text}");
+        assert!(!before.contains("'l0:"), "{text}");
     }
 
     /// A loop that also uses the vector whole holds nothing: here the
@@ -1492,7 +1528,7 @@ mod tests {
         );
         assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
         let (before, _) = text.split_once("Rc::make_mut(").unwrap();
-        assert_eq!(before.matches("loop {").count(), 1, "{text}");
+        assert_eq!(before.matches("'l0:").count(), 1, "{text}");
     }
 
     /// A vector a loop only reads elements of is borrowed once, before
@@ -1506,7 +1542,7 @@ mod tests {
         assert_eq!(text.matches(".as_slice();").count(), 1, "{text}");
         assert_eq!(text.matches("Rc::make_mut(").count(), 0, "{text}");
         let (before, after) = text.split_once(".as_slice();").unwrap();
-        assert!(!before.contains("loop {"), "{text}");
+        assert!(!before.contains("'l0:"), "{text}");
         assert!(after.contains("= h"), "{text}");
     }
 
