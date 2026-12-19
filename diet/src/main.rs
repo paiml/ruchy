@@ -9,8 +9,8 @@ fn main() -> ExitCode {
     // from there.
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr().lock());
     #[cfg(target_arch = "wasm32")]
-    if let Some(src) = slot::program() {
-        return ExitCode::from(ruchy::cli::run_packed(&src, &mut out, &mut err));
+    if let Some((src, form)) = slot::program() {
+        return ExitCode::from(ruchy::cli::run_packed(&src, form, &mut out, &mut err));
     }
     ExitCode::from(ruchy::cli::run_os(
         std::env::args_os().skip(1),
@@ -38,12 +38,11 @@ mod slot {
         BLOCK.get(i).map_or(0, |b| b.load(Ordering::Relaxed))
     }
 
-    /// The program packed into this module, if there is one.
-    pub fn program() -> Option<String> {
-        let len = u32::from_le_bytes([byte(0), byte(1), byte(2), byte(3)]) as usize;
-        if len == 0 || len > SLOT - 4 {
-            return None;
-        }
-        String::from_utf8((4..4 + len).map(byte).collect()).ok()
+    /// The program packed into this module and its form, if there is
+    /// one.
+    pub fn program() -> Option<(String, u8)> {
+        let (len, form) = ruchy::wasm::packed([byte(0), byte(1), byte(2), byte(3)])?;
+        let text = String::from_utf8((4..4 + len).map(byte).collect()).ok()?;
+        Some((text, form))
     }
 }

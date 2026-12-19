@@ -158,6 +158,8 @@ fn a_grammar_file_that_is_wrong_is_refused_with_its_line() {
             "line 1: `begin` is not a terse token",
         ),
         ("s = =>\n", "line 1: a rule needs a symbol"),
+        ("=> = \"say\"\n", "line 1: expected `rule = symbols`"),
+        ("s = \"say\" NUM =>\n", "line 1: nothing follows `=>`"),
         ("s = \"say\" a\na = b\nb = a\n", "rule `a` is itself"),
         ("s = NAME\n", "a declaration must start with a word"),
         (
@@ -252,6 +254,53 @@ const PAIRS: &[(&str, &str)] = &[
 fn the_forms_of_the_skin_are_the_terse_forms() {
     for (english, same) in PAIRS {
         assert_eq!(dump(english), terse(same), "{english}");
+    }
+}
+
+/// `one hundred and five` could be one number or two, and is refused;
+/// said in a way that can be heard one way only, it is read.
+#[test]
+fn and_after_a_round_number_is_refused() {
+    let heard = "`and` after this number can be heard as one number or as two: \
+                 leave it out for one, or put the first in `open` and `close`";
+    let cases = [
+        ("define main giving Int as one hundred and five", 39),
+        ("define main giving Int as two thousand and twenty", 40),
+        (
+            "define main giving Int as pair of 100 and 5 plus three million and one",
+            64,
+        ),
+    ];
+    for (src, col) in cases {
+        assert_eq!(refused(src), format!("1:{col}: {heard}"), "{src}");
+    }
+    let same = [
+        (
+            "define main giving Int as one hundred five",
+            "def main : Int := 105",
+        ),
+        (
+            "define main giving Int as pair of open one hundred close and five",
+            "def main : Int := pair 100 5",
+        ),
+        (
+            "define main giving Int as pair of 100 and 5",
+            "def main : Int := pair 100 5",
+        ),
+        (
+            "define main giving Int as pair of twenty one and five",
+            "def main : Int := pair 21 5",
+        ),
+        (
+            "define main giving Bool as one hundred equals 100 and also true",
+            "def main : Bool := 100 == 100 && true",
+        ),
+    ];
+    for (english, terse_form) in same {
+        let english =
+            format!("define pair taking a as Int and b as Int giving Int as a plus b {english}");
+        let terse_form = format!("def pair (a : Int) (b : Int) : Int := a + b\n{terse_form}");
+        assert_eq!(dump(&english), terse(&terse_form), "{english}");
     }
 }
 
@@ -400,13 +449,6 @@ fn a_file_named_as_english_or_voice_is_read_as_this_skin() {
         format!(
             "{file}:1:1: this declaration cannot be read as the English form; look near 1:29\n"
         )
-    );
-    std::fs::write(&file, "define main giving Int as 1\n").expect("a file");
-    let (status, _, err) = ruchy(&["wasm", &file]);
-    assert_eq!(status, 1);
-    assert_eq!(
-        err,
-        format!("{file}: a program in the English form is not packed yet\n")
     );
     std::fs::remove_dir_all(&dir).expect("removed");
 }

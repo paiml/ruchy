@@ -25,6 +25,12 @@
 --
 -- An `of` takes everything to its right as its last argument, so
 -- `f of a plus b` is `f (a + b)`; `(f of a) plus b` needs the brackets.
+-- `and` parts the arguments of an `of` and the items of a list. It is
+-- never part of a number: `one hundred and five` is refused, since it
+-- could be heard as one number or as two; write `one hundred five`, or
+-- `open one hundred close and five` for two.
+-- `not` takes less than a comparison does: `not a equals b` is
+-- `(not a) == b`; write `not open a equals b close` for the other.
 --
 -- Not in this skin: strings, tuples, `|>`, `?`, `->` types, type
 -- parameters, `if` without `else`, `n + 1` patterns, `let` with a

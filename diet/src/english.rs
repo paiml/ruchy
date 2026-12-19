@@ -86,7 +86,7 @@ impl Grammar {
             starters: Vec::new(),
         };
         for (n, t) in &lines {
-            if t.len() < 3 || t[1] != "=" {
+            if t.len() < 3 || t[1] != "=" || t[0] == "=>" {
                 return Err(format!("line {n}: expected `rule = symbols`"));
             }
             if !g.rules.iter().any(|r| r == t[0]) {
@@ -109,13 +109,17 @@ impl Grammar {
 
     fn alt(&mut self, t: &[&str]) -> Result<Alt, String> {
         let rule = self.rules.iter().position(|r| r == t[0]).unwrap_or(0);
-        let arrow = t.iter().position(|s| *s == "=>").unwrap_or(t.len());
+        let arrow = t[2..].iter().position(|s| *s == "=>");
+        let arrow = arrow.map_or(t.len(), |at| at + 2);
         let mut syms = Vec::new();
         for s in &t[2..arrow] {
             syms.push(self.sym(s)?);
         }
         if syms.is_empty() {
             return Err("a rule needs a symbol".to_string());
+        }
+        if arrow + 1 == t.len() {
+            return Err("nothing follows `=>`".to_string());
         }
         let out = if arrow == t.len() {
             let given = |(at, s): (usize, &Sym)| (!matches!(s, Sym::Word(_))).then_some(at);
@@ -682,6 +686,14 @@ fn whole(words: &[(Lexeme, Pos)], i: usize) -> Option<(u64, usize)> {
 }
 
 /// Makes each longest run of number words one number.
+/// Whether the number that ends before word `end` ends in `hundred` or
+/// a larger word and is followed by `and` and one more number, as in
+/// `one hundred and five`.
+fn heard_two_ways(raw: &[(Lexeme, Pos)], end: usize) -> bool {
+    let round = says(raw, end - 1, "hundred") || SCALES.iter().any(|(s, _)| says(raw, end - 1, s));
+    round && says(raw, end, "and") && whole(raw, end + 1).is_some()
+}
+
 fn spoken(raw: &[(Lexeme, Pos)]) -> Result<Vec<(Lexeme, Pos)>, Error> {
     let mut to = Vec::new();
     let mut i = 0;
@@ -701,6 +713,11 @@ fn spoken(raw: &[(Lexeme, Pos)]) -> Result<Vec<(Lexeme, Pos)>, Error> {
                 text.push_str(&d.to_string());
                 end += 1;
             }
+        }
+        if !float && heard_two_ways(raw, end) {
+            let msg = "`and` after this number can be heard as one number or as two: \
+                       leave it out for one, or put the first in `open` and `close`";
+            return Err(Error::at(raw[end].1, msg));
         }
         to.push((Lexeme::Num(number(&text, float, pos)?), pos));
         i = end;

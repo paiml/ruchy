@@ -384,13 +384,34 @@ fn a_file_named_as_yaml_is_read_as_the_yaml_skin() {
     let (status, _, err) = ruchy(&["check", &wrong]);
     assert_eq!(status, REJECTED);
     assert!(err.starts_with(&format!("{wrong}:4:3: ")), "{err}");
-    // The runtime built for WebAssembly reads the terse form only.
-    let (status, out, err) = ruchy(&["wasm", &yaml]);
-    assert_eq!((status, out.as_str()), (REJECTED, ""));
-    assert_eq!(
-        err,
-        format!("{yaml}: a program in YAML is not packed yet\n")
-    );
+}
+
+#[test]
+fn a_packed_program_is_read_in_the_form_it_was_packed_in() {
+    use ruchy::wasm::{ENGLISH, TERSE, YAML};
+    let forms = [
+        (TERSE, "def main : Int := 6 * 7\n"),
+        (YAML, "def: main\nreturns: Int\nbody: 6 * 7\n"),
+        (ENGLISH, "define main giving Int as six times seven\n"),
+    ];
+    for (form, src) in forms {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = ruchy::cli::run_packed(src, form, &mut out, &mut err);
+        let (out, err) = (String::from_utf8_lossy(&out), String::from_utf8_lossy(&err));
+        assert_eq!((status, &*out, &*err), (OK, "42\n", ""), "{src}");
+    }
+    // Read in another form, the text is refused, and named `program`.
+    for (form, src) in [
+        (YAML, forms[0].1),
+        (ENGLISH, forms[1].1),
+        (TERSE, forms[2].1),
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = ruchy::cli::run_packed(src, form, &mut out, &mut err);
+        let err = String::from_utf8_lossy(&err);
+        assert_eq!((status, out.len()), (REJECTED, 0), "{src}");
+        assert!(err.starts_with("program:"), "{err}");
+    }
 }
 
 const TESTS: &str = "\

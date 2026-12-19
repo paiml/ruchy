@@ -4,9 +4,12 @@
 //! text of the program written into it. The runtime keeps a block of
 //! memory for a program, `SLOT` bytes that start out zero, and exports
 //! the address of the block as the global `EXPORT`. `emit` adds one data
-//! segment that fills the block: the length of the text in four bytes,
-//! low byte first, then the text. A runtime that finds a length there
-//! runs that program and nothing else (`main.rs`).
+//! segment that fills the block: the length of the text in three bytes,
+//! low byte first, one byte that says which form the text is in (`TERSE`,
+//! `YAML` or `ENGLISH`), then the text. A runtime that finds a length
+//! there runs that program and nothing else (`main.rs`). A runtime from
+//! before the forms reads the four bytes as a length: for a text not in
+//! the terse form that is more than the block holds, and it runs nothing.
 //!
 //! The program is checked before it is packed, so the module holds only
 //! a program that compiles, and one whose `main` is `pure`.
@@ -19,6 +22,20 @@ pub const SLOT: usize = 1 << 20;
 
 /// The name of the exported global that holds the address of the block.
 pub const EXPORT: &str = "ruchy_program";
+
+/// The forms a packed text is in. The terse form is zero, as the byte
+/// was before there were forms.
+pub const TERSE: u8 = 0;
+pub const YAML: u8 = 1;
+pub const ENGLISH: u8 = 2;
+
+/// The length and the form of the text in a block that starts with
+/// `head`, if a program is packed there.
+pub fn packed(head: [u8; 4]) -> Option<(usize, u8)> {
+    let len = u32::from_le_bytes([head[0], head[1], head[2], 0]) as usize;
+    let known = head[3] <= ENGLISH;
+    (len > 0 && len <= SLOT - 4 && known).then_some((len, head[3]))
+}
 
 /// What `ruchy wasm` says of a program that is not `pure`.
 pub const REFUSED: &str = "only a `pure` program compiles to WASM, and `main` here is";
@@ -33,8 +50,9 @@ const GLOBAL_KIND: u8 = 3;
 const I32_CONST: u8 = 0x41;
 const END: u8 = 0x0b;
 
-/// `runtime` with the program `src` in its block, or why not.
-pub fn emit(runtime: &[u8], src: &str) -> Result<Vec<u8>, String> {
+/// `runtime` with the program `src`, which is in `form`, in its block,
+/// or why not.
+pub fn emit(runtime: &[u8], src: &str, form: u8) -> Result<Vec<u8>, String> {
     let room = SLOT - 4;
     let len = u32::try_from(src.len())
         .ok()
@@ -51,7 +69,8 @@ pub fn emit(runtime: &[u8], src: &str) -> Result<Vec<u8>, String> {
     sleb(&mut segment, i64::from(at));
     segment.push(END);
     leb(&mut segment, u64::from(len) + 4);
-    segment.extend_from_slice(&len.to_le_bytes());
+    let len = len.to_le_bytes();
+    segment.extend_from_slice(&[len[0], len[1], len[2], form]);
     segment.extend_from_slice(src.as_bytes());
 
     let mut out = HEADER.to_vec();
@@ -327,8 +346,27 @@ mod tests {
     }
 
     #[test]
+    fn the_form_of_the_text_is_the_fourth_byte_of_the_block() {
+        for form in [TERSE, YAML, ENGLISH] {
+            let made = emit(&runtime(EXPORT, 8, true), "hi", form).unwrap_or_default();
+            let found = sections(&made).unwrap_or_default();
+            let body = found[5].body;
+            let head = &body[body.len() - 6..];
+            assert_eq!(head, [2, 0, 0, form, b'h', b'i']);
+            assert_eq!(packed([2, 0, 0, form]), Some((2, form)));
+        }
+        // Nothing is packed in a block of zeros, in one with a form not
+        // known, or in one that says more than the block holds.
+        assert_eq!(packed([0, 0, 0, 0]), None);
+        assert_eq!(packed([0, 0, 0, YAML]), None);
+        assert_eq!(packed([2, 0, 0, 3]), None);
+        assert_eq!(packed([0xfd, 0xff, 0x0f, 0]), None);
+        assert_eq!(packed([0xfc, 0xff, 0x0f, 0]), Some((SLOT - 4, TERSE)));
+    }
+
+    #[test]
     fn the_program_goes_in_one_more_data_segment_at_the_block() {
-        let made = emit(&runtime(EXPORT, 70000, true), "hi").unwrap_or_default();
+        let made = emit(&runtime(EXPORT, 70000, true), "hi", TERSE).unwrap_or_default();
         let found = sections(&made).unwrap_or_default();
         let ids: Vec<u8> = found.iter().map(|s| s.id).collect();
         assert_eq!(ids, [1, IMPORTS, GLOBALS, EXPORTS, DATA_COUNT, DATA, 0]);
@@ -347,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_module_that_is_not_a_runtime_is_refused() {
-        let no = |m: &[u8]| emit(m, "hi").err().unwrap_or_default();
+        let no = |m: &[u8]| emit(m, "hi", TERSE).err().unwrap_or_default();
         assert_eq!(no(b"\0asm"), "the runtime is not a WebAssembly module");
         assert_eq!(
             no(b"text, not a module"),
@@ -366,16 +404,18 @@ mod tests {
         // bytes are a section a module can do without.)
         let whole = runtime(EXPORT, 8, true);
         for cut in 0..whole.len() - 6 {
-            assert!(emit(&whole[..cut], "hi").is_err(), "cut at {cut}");
+            assert!(emit(&whole[..cut], "hi", TERSE).is_err(), "cut at {cut}");
         }
     }
 
     #[test]
     fn a_program_that_does_not_fit_the_block_is_refused() {
         let m = runtime(EXPORT, 8, true);
-        assert!(emit(&m, &"a".repeat(SLOT - 4)).is_ok());
+        assert!(emit(&m, &"a".repeat(SLOT - 4), TERSE).is_ok());
         assert_eq!(
-            emit(&m, &"a".repeat(SLOT - 3)).err().unwrap_or_default(),
+            emit(&m, &"a".repeat(SLOT - 3), TERSE)
+                .err()
+                .unwrap_or_default(),
             format!("the program is longer than {} bytes", SLOT - 4)
         );
     }
