@@ -461,8 +461,9 @@ fn the_rust_gives_what_the_interpreter_gives() {
             "seed {seed}:\n{src}"
         );
     }
-    // An index Lean proves is read in an `unsafe` block, and nothing
-    // else is: with Lean some program has one, without it none has.
+    // Shows only that Lean was in use or was not: with it some program
+    // of a few dozen has a proven index, read in an `unsafe` block, and
+    // without it none has. A run of very few seeds can fail here.
     let lean = std::env::var_os("RUCHY_LEAN").is_some();
     assert_eq!(unsafes > 0, lean, "{unsafes} `unsafe` blocks");
 }
