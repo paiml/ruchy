@@ -312,15 +312,15 @@ fn transpile_prints_rust_that_names_the_file() {
 
 #[test]
 fn transpile_refuses_a_built_in_it_does_not_write() {
-    let src = "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0, 4.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]\n";
+    let src = "def main : Result (Vec Nat ?, Vec Nat ?, Vec f32 ?) KnnError := knn_graph [0.0, 1.0, 3.0] 3 1 1\n";
     let f = file("rust-read.ruchy", src);
     let (status, out, err) = ruchy(&["transpile", &f]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
     let why = ruchy::rust::NOT_YET;
-    assert_eq!(err, format!("{f}: {why} `syrk`\n"));
+    assert_eq!(err, format!("{f}: {why} `knn_graph`\n"));
     // Every built-in is either written or refused by name.
     assert!(ruchy::rust::PRIMS.contains(&"print"));
-    assert!(!ruchy::rust::PRIMS.contains(&"syrk"));
+    assert!(!ruchy::rust::PRIMS.contains(&"knn_graph"));
 }
 
 #[test]

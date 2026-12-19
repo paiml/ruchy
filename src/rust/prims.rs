@@ -105,6 +105,71 @@ impl<'m> Emit<'m> {
                 ),
                 ret,
             )?,
+            "syrk" => self.solve_result(
+                &format!(
+                    "syrk_f32(&{}, {}, {}, {}, {}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?
+                ),
+                ret,
+            )?,
+            "syr2k" => self.solve_result(
+                &format!(
+                    "syr2k_f32(&{}, &{}, {}, {}, {}, {}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "trmm" => self.solve_result(
+                &format!(
+                    "trmm_f32(&{}, {}, {}, {}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "symm" => self.solve_result(
+                &format!(
+                    "symm_f32(&{}, &{}, {}, {}, {}, {}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "trsm" => {
+                let tri_ty = self.made(tys[3]);
+                let diag_ty = self.made(tys[4]);
+                self.solve_result(
+                    &format!(
+                        "trsm_f32(&{}, {}, {}, matches!(&*{}, {tri_ty}::V1()), matches!(&*{}, {diag_ty}::V0()), &{})",
+                        arg(0)?,
+                        arg(1)?,
+                        arg(2)?,
+                        arg(3)?,
+                        arg(4)?,
+                        arg(5)?
+                    ),
+                    ret,
+                )?
+            }
             "fft" => {
                 self.fft_pair_result(&format!("fft_f32(&{}, &{}, false)", arg(0)?, arg(1)?), ret)?
             }
