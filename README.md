@@ -2,117 +2,85 @@
 
 <img src=".github/ruchy-hero.svg" alt="ruchy" width="800">
 
-<h1>Ruchy</h1>
+<h1>Ruchy 5.0</h1>
 
 [![CI](https://github.com/paiml/ruchy/actions/workflows/ci.yml/badge.svg)](https://github.com/paiml/ruchy/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/ruchy.svg)](https://crates.io/crates/ruchy)
 [![Documentation](https://docs.rs/ruchy/badge.svg)](https://docs.rs/ruchy)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-yellow.svg)](LICENSE)
 
 </div>
 
-Ruchy is a programming language with Python-like syntax. A program runs in the
-built-in interpreter, or is transpiled to Rust and compiled to a native binary.
+Ruchy 5.0 is a terse, provable scripting language for the sovereign stack with
+`aprender` built in and **zero third-party crates** in the build. One core
+language and one typed IR drive four execution engines: a register bytecode
+interpreter, an in-house template JIT (x86-64 and arm64 Linux), a WebAssembly
+emitter, and a Rust transpiler with Lean 4.15.0 obligations and `pv` contracts.
 
-This README is checked by [`contracts/ruchy-readme-v1.yaml`](contracts/ruchy-readme-v1.yaml):
-every example below is a file under `examples/readme/` that CI runs against the
-`ruchy` binary built from the same commit.
-
-## Install
-
-The current version is a pre-release, so name it explicitly:
-
-```bash
-cargo install ruchy --version 5.0.0-beta.3
-```
-
-Plain `cargo install ruchy` installs the latest stable release instead, which
-measured 4.2.1 on 2026-11-26 (see [`contracts/ruchy-readme-measured.json`](contracts/ruchy-readme-measured.json)).
+> **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0.0` is a complete
+> language rewrite specified in
+> [`docs/specifications/ruchy-5.0-diet.md`](docs/specifications/ruchy-5.0-diet.md).
+> Because Cargo treats `^5.0.0-beta.3` as matching `5.0.0` (and plain
+> `cargo install ruchy` installs `5.0.0`), users depending on the old grammar
+> must pin `=5.0.0-beta.3` or `4.2.1`. There is no migration tool.
 
 ## Quick start
 
 ```bash
-ruchy examples/readme/hello.ruchy
-ruchy -e "println(1 + 2)"
-ruchy check examples/readme/match.ruchy
-ruchy transpile examples/readme/collections.ruchy
-ruchy compile examples/readme/collections.ruchy -o collections
+ruchy run corpus/calls.ruchy
+ruchy check corpus/loop.ruchy
+ruchy prove corpus/vector.ruchy
+ruchy transpile corpus/float.ruchy
 ```
-
-Running `ruchy` with no arguments starts the REPL.
 
 ## Examples
 
-Functions and f-strings (`examples/readme/hello.ruchy`):
+Recursive functions (`corpus/calls.ruchy`):
 
 ```ruchy
-let name = "Ruchy"
-fun greet(who) {
-    println(f"Hello, {who}!")
-}
-greet(name)
+def fib (n : Int) : Int := if n < 2 then n else fib (n - 1) + fib (n - 2)
+def main : Int := fib 27
 ```
 
-Pattern matching (`examples/readme/match.ruchy`):
+Loops (`corpus/loop.ruchy`):
 
 ```ruchy
-let value = Some(42)
-match value {
-    Some(x) => println(f"Got {x}"),
-    None => println("Nothing"),
-}
+def main : Int :=
+  let mut acc := 0
+  for i in 0..5000000 do
+    acc := acc + i * 3 - i / 7 + i % 5
+  acc
 ```
 
-Labeled loops (`examples/readme/loops.ruchy`):
+Vectors and floating point (`corpus/vector.ruchy`):
 
 ```ruchy
-let mut found = 0
-'outer: for i in 1..10 {
-    for j in 1..10 {
-        if i * j > 50 {
-            found = i * j
-            break 'outer
-        }
-    }
-}
-println(f"First product over 50: {found}")
+def main : f64 :=
+  let mut xs := zeros 1000
+  let mut acc := 0.0
+  for round in 0..500 do
+    for i in 0..1000 do
+      xs[i] := xs[i] * 0.5 + 1.0
+      acc := acc + xs[i]
+  acc
 ```
 
-Collections (`examples/readme/collections.ruchy`):
-
-```ruchy
-let numbers = [1, 2, 3, 4, 5]
-let doubled = numbers.map(|x| x * 2)
-println(f"Doubled: {doubled:?}")
-```
+Three input skins (`terse`, `yaml`, `en` / `voice`) lower to the same typed IR.
 
 ## Commands
 
-`ruchy --help` lists every subcommand. The ones used most:
-
 | Command | Description |
 |---------|-------------|
-| `ruchy run` | Run a script (also `ruchy <file>`) |
-| `ruchy repl` | Start the interactive REPL |
-| `ruchy check` | Check syntax |
-| `ruchy transpile` | Transpile to Rust |
-| `ruchy compile` | Compile to a native binary |
-| `ruchy lint` | Lint a file |
-| `ruchy test` | Run `@test` functions |
-| `ruchy wasm` | Compile a file to a WebAssembly component: `ruchy wasm <FILE> -o <OUT>` |
+| `ruchy run <file>` | Run a program (JIT with interpreter fallback) |
+| `ruchy check <file>` | Type, taint, totality, and contract check |
+| `ruchy ir <file>` | Print canonical typed IR |
+| `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
+| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`) |
+| `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs |
+| `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
+| `ruchy test <file>` | Run `test_*` functions in fresh states |
 
-## Documentation
+## Security and Verification
 
-- [Language specification](docs/SPECIFICATION.md)
-- [Roadmap](docs/roadmaps/roadmap.yaml)
-- [Contributing](CONTRIBUTING.md)
-- [Ruchy Book](https://github.com/paiml/ruchy-book)
-- [Ruchy Cookbook](https://github.com/paiml/ruchy-cookbook)
-
-## MSRV
-
-Minimum supported Rust version: **1.91**.
-
-## License
-
-MIT. See [LICENSE](LICENSE).
+See [`THREAT_MODEL.md`](THREAT_MODEL.md) for what a proven program guarantees,
+the trusted computing base, known holes, and measured test/fuzz counts.

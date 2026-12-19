@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-19
+
+> **BREAKING CHANGE — NEW LANGUAGE:** Ruchy `5.0.0` is a complete rewrite per
+> `docs/specifications/ruchy-5.0-diet.md`. Because Cargo treats `^5.0.0-beta.3`
+> as matching `5.0.0`, users depending on the 4.x / beta grammar must pin
+> `=5.0.0-beta.3` or `4.2.1`. There is no migration tool.
+
+### Added
+- Lean-style terse core language (`grammar/core.ebnf`, ≤ 60 productions, ≥ 30% fewer lexical tokens than the old grammar) plus YAML, English, and spoken-transcript skins lowering to the same typed IR.
+- Built-in `aprender 0.81.0` prelude (`aprender-fft`, `aprender-rand`, `aprender-solve`, `aprender-sparse`, `aprender-tensor`) with zero third-party crates in the build (`allowlist.txt`, `tests/deps.rs`).
+- Four execution engines over one typed IR:
+  - Register bytecode interpreter (`src/vm.rs`) with `MAX_CALL_DEPTH` (100,000) and `MAX_STACK_REGISTERS` (16,777,216).
+  - In-house template JIT for x86-64 Linux (3.84x geomean over interpreter) and arm64 Linux (4.39x geomean on `gx10`).
+  - WebAssembly (`ruchy wasm`) for `pure` programs verified against pinned `wasmtime v51.0.2`.
+  - Provable Rust transpiler (`ruchy transpile`) emitting std-only Rust, Lean 4.15.0 obligations, `pv` contracts, and proof-backed `unsafe` (`// PROOF: <id>`), plus shipped Lean 4.15.0 prelude proofs (`lean/prelude_proofs.lean`).
+- Secret taint tracking (`secret T`, `secret_env`, `secret_file`, `secret.matches`, `declassify` for loopback MCP `Authorization`) with written soundness argument (`docs/specifications/ruchy-5.0-diet-soundness.md`).
+- Std-only MCP server & client (`ruchy serve`, `tool def`, stdio + loopback HTTP with bearer token auth).
+- Release threat model (`THREAT_MODEL.md`).
+
+### Removed
+- Deleted legacy 4.x/beta compiler, runtime, notebook, widgets, LSP, quality, oracle, hunt mode, reporting, rhl, computebrick, polars/arrow, Cranelift, wasmtime, pmcp, tokio, `ruchy-embed`, and `ruchy-wasm` (reducing `src/` from 496,215 lines to 27,856 lines — 94.4% smaller; clean release build 15.0s vs 6m10s baseline).
+
 ## [5.0.0-beta.3] - 2026-12-17
 
 ### Changed since 5.0.0-beta.2

@@ -52,11 +52,10 @@ jobs:
   # This job re-exports the reusable workflow's verdict under the org's
   # expected name. It does not weaken the gate: it fails whenever the called
   # workflow does not succeed. Modelled on paiml/infra's ci.yml gate job.
-  # PMAT-254: README contract, binary half. sovereign-ci runs `cargo test --lib`
-  # only, which covers src/readme_contract.rs (claims fresh, shape, links,
-  # examples evaluate) but never builds the ruchy binary. This job runs every
-  # README example and Quick start command against the binary built from this
-  # commit (contracts/ruchy-readme-v1.yaml, FALSIFY-RUCHY-README-007/008).
+  # README contract (std-only): runs every Quick start command and corpus
+  # example in README.md against the ruchy 5.0 binary built from this commit,
+  # checks inline code blocks match corpus/*.ruchy verbatim, and verifies the
+  # ^5.0.0-beta.3 breaking-change notice in README.md and CHANGELOG.md.
   readme-contract:
     name: readme-contract
     runs-on: ubuntu-latest
