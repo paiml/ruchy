@@ -1,0 +1,10 @@
+def: main
+returns: f64
+body: |
+  let mut xs := zeros 1000
+  let mut acc := 0.0
+  for round in 0..500 do
+    for i in 0..1000 do
+      xs[i] := xs[i] * 0.5 + 1.0
+      acc := acc + xs[i]
+  acc

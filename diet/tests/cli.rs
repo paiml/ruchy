@@ -362,3 +362,33 @@ fn prove_names_each_built_in_the_verdict_takes_as_given() {
         "{out}"
     );
 }
+
+#[test]
+fn a_file_named_as_yaml_is_read_as_the_yaml_skin() {
+    let terse = file("skin.ruchy", "def main : Int := 6 * 7\n");
+    let yaml = file("skin.yaml", "def: main\nreturns: Int\nbody: 6 * 7\n");
+    assert_eq!(
+        ruchy(&["run", &yaml]),
+        (OK, "42\n".to_string(), String::new())
+    );
+    for command in ["ir", "transpile", "prove"] {
+        let (a, b) = (ruchy(&[command, &terse]), ruchy(&[command, &yaml]));
+        assert_eq!((a.0, a.2), (OK, String::new()), "{command}");
+        assert_eq!(
+            a.1.replace(&terse, "F"),
+            b.1.replace(&yaml, "F"),
+            "{command}"
+        );
+    }
+    let wrong = file("wrong.yml", "def: main\nreturns: Int\nbody: |\n  true\n");
+    let (status, _, err) = ruchy(&["check", &wrong]);
+    assert_eq!(status, REJECTED);
+    assert!(err.starts_with(&format!("{wrong}:4:3: ")), "{err}");
+    // The runtime built for WebAssembly reads the terse form only.
+    let (status, out, err) = ruchy(&["wasm", &yaml]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(
+        err,
+        format!("{yaml}: a program in YAML is not packed yet\n")
+    );
+}

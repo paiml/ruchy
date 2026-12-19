@@ -27,8 +27,28 @@ pub fn parse(src: &str) -> Result<Program, Error> {
 
 /// Parses one expression, for tests and for expression bodies in other skins.
 pub fn parse_expr(src: &str) -> Result<Expr, Error> {
+    parse_expr_at(src, Pos { line: 1, col: 1 })
+}
+
+/// The tokens of `src` as they sit in a file where `src` starts at `at`
+/// and every later line of `src` starts in the same column.
+fn lex_at(src: &str, at: Pos) -> Result<Vec<(Tok, Pos)>, Error> {
+    let moved = |p: Pos| Pos {
+        line: p.line.saturating_add(at.line.saturating_sub(1)),
+        col: p.col.saturating_add(at.col.saturating_sub(1)),
+    };
+    let mut toks = lex(src).map_err(|e| Error::at(moved(e.pos), e.msg))?;
+    for tok in &mut toks {
+        tok.1 = moved(tok.1);
+    }
+    Ok(toks)
+}
+
+/// Parses the body of a function held in another skin's file at `at`:
+/// one expression, or the statements of a block.
+pub fn parse_expr_at(src: &str, at: Pos) -> Result<Expr, Error> {
     let mut p = Parser {
-        toks: lex(src)?,
+        toks: lex_at(src, at)?,
         at: 0,
         depth: 0,
         high: 0,
@@ -37,21 +57,35 @@ pub fn parse_expr(src: &str) -> Result<Expr, Error> {
     Ok(e)
 }
 
+/// Parses one expression and nothing more, as a contract is, held in
+/// another skin's file at `at`.
+pub fn parse_contract_at(src: &str, at: Pos) -> Result<Expr, Error> {
+    let mut p = Parser {
+        toks: lex_at(src, at)?,
+        at: 0,
+        depth: 0,
+        high: 0,
+    };
+    let e = p.expr()?;
+    p.only_the_end("the end of the expression")?;
+    Ok(e)
+}
+
 /// Parses one type, for the types of the built-in functions.
 pub fn parse_type(src: &str) -> Result<TyExpr, Error> {
+    parse_type_at(src, Pos { line: 1, col: 1 })
+}
+
+/// Parses one type held in another skin's file at `at`.
+pub fn parse_type_at(src: &str, at: Pos) -> Result<TyExpr, Error> {
     let mut p = Parser {
-        toks: lex(src)?,
+        toks: lex_at(src, at)?,
         at: 0,
         depth: 0,
         high: 0,
     };
     let t = p.ty()?;
-    while p.is(&Tok::Newline) {
-        p.next();
-    }
-    if !p.is(&Tok::Eof) {
-        return p.err("the end of the type");
-    }
+    p.only_the_end("the end of the type")?;
     Ok(t)
 }
 
@@ -80,6 +114,17 @@ pub const MAX_DEPTH: u32 = 200;
 type PResult<T> = Result<T, Error>;
 
 impl Parser {
+    /// Nothing but line ends may be left.
+    fn only_the_end(&mut self, want: &str) -> PResult<()> {
+        while self.is(&Tok::Newline) {
+            self.next();
+        }
+        if !self.is(&Tok::Eof) {
+            return self.err(want);
+        }
+        Ok(())
+    }
+
     /// Runs one nesting production, refusing input nested past `MAX_DEPTH`.
     fn nested<T>(&mut self, f: fn(&mut Self) -> PResult<T>) -> PResult<T> {
         if self.depth >= MAX_DEPTH {

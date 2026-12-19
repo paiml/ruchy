@@ -171,6 +171,10 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     if !main.params.is_empty() {
         return Err("`main` takes parameters".to_string());
     }
+    // The runtime reads what is packed as the terse form.
+    if crate::yaml::names(file) {
+        return Err("a program in YAML is not packed yet".to_string());
+    }
     if !main.effects.is_pure() {
         return Err(format!("{} `{}`", crate::wasm::REFUSED, main.effects));
     }
@@ -206,7 +210,12 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
 /// wrong, to follow the name `file` and a colon. Under `strict` the
 /// first unproven function is what is wrong.
 fn compile(src: &str, file: &str, strict: bool) -> Result<(Module, String, Vec<String>), String> {
-    let program = parse(src).map_err(|e| e.to_string())?;
+    let program = if crate::yaml::names(file) {
+        crate::yaml::parse(src)
+    } else {
+        parse(src)
+    };
+    let program = program.map_err(|e| e.to_string())?;
     let checked = check(&program).map_err(|e| e.to_string())?;
     if let (true, Some(first)) = (strict, checked.fallbacks.first()) {
         return Err(format!(
