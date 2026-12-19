@@ -44,3 +44,9 @@ aprender-sparse = "=0.81.0"
 aprender-tensor = "=0.81.0"
 
 [workspace]
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
