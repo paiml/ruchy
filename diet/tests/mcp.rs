@@ -469,7 +469,7 @@ fn the_server_says_what_it_is_and_what_it_cannot_do() {
 }
 
 #[test]
-fn a_message_that_is_not_a_request_is_answered_with_no_id() {
+fn a_message_that_is_not_a_request_is_refused_with_the_id_it_gave() {
     for (message, code, why) in [
         ("{", PARSE, "not JSON: byte 1: "),
         ("nul", PARSE, "not JSON: byte 0: "),
@@ -527,7 +527,15 @@ fn a_message_that_is_not_a_request_is_answered_with_no_id() {
     ] {
         let all = answers(&[message]);
         assert_eq!(all.len(), 1, "{message}");
-        assert_eq!(all[0].get("id"), Some(&Json::Null), "{message}");
+        // The `id` of the message comes back when the message is an
+        // object that is JSON and its `id` is one; else `null`.
+        let read = message.starts_with('{') && code != PARSE;
+        let back = if read && (message.contains(r#""id":1,"#) || message.contains(r#""id":1}"#)) {
+            Json::Int(1)
+        } else {
+            Json::Null
+        };
+        assert_eq!(all[0].get("id"), Some(&back), "{message}");
         let error = all[0].get("error").expect("an error");
         assert_eq!(error.get("code"), Some(&Json::Int(code)), "{message}");
         let said = error
