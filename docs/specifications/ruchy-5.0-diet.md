@@ -61,6 +61,8 @@ Owner rulings, 2026-12-18.
 
 ## 4. Requirements
 
+25. **R4 track 1 target (owner ruling, 2026-12-19).** Asked after the measurements showed a geometric mean of 0.996 on track 1 against a target of 1.05, the owner ruled: "r4 if .996 is fine, new target accepted". The track 1 geometric-mean target is 0.996. The floor of 0.97 on any one program and the track 2 target of 1.02 are not part of the ruling and stand. Why the old target was out of reach: with the proofs done the emitted Rust leaves the checks out, but in these kernels the checks of the safe reference cost almost nothing, since the loops wait on float addition or on memory.
+
 Each requirement except R14 has a measurement that can fail. R3 and R4 are gates. If one fails, the release is blocked unless the owner waives it in writing by name, and a waived release does not make that claim. No target in this section is lowered without an owner ruling.
 
 **R1. No third-party crates.** Every package the build resolves is on an in-repo allowlist of paiml crates.
@@ -75,7 +77,7 @@ Measure: `ruchy run` uses the JIT. The time includes execution. Inputs are sized
 **R4. Emitted Rust beats hand-written safe Rust.** Two tracks:
 - Track 1: reference is plain safe Rust using only `std`. The ruchy side may use the prelude, so a win on this track includes the gain from aprender kernels and is reported as such.
 - Track 2: reference is safe Rust that may call the same aprender primitives.
-Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets were set once from the Phase 0 spike, as decision 17 provides and under the owner's ruling of 2026-12-18 that the implementer sets them from its results: 1.05x on track 1 and 1.02x on track 2. The spike, its figures and the reasons are in `ruchy-5.0-diet-phase0.md`. Each numeric kernel is measured at two sizes, one that fits in the L2 cache and one that does not, and the reference is the fastest safe version the reviewers can write.
+Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets were set once from the Phase 0 spike, as decision 17 provides and under the owner's ruling of 2026-12-18 that the implementer sets them from its results: 0.996x on track 1 (owner ruling of 2026-12-19; it was 1.05x) and 1.02x on track 2. The spike, its figures and the reasons are in `ruchy-5.0-diet-phase0.md`. Each numeric kernel is measured at two sizes, one that fits in the L2 cache and one that does not, and the reference is the fastest safe version the reviewers can write.
 
 **R5. Fast JIT.** One pass from typed IR to machine code.
 Measure, on x86-64 and arm64:

@@ -13,8 +13,10 @@ const RUNS: usize = 10;
 /// R4, track 1: no program slower than this, as reference time over
 /// the time of the Rust written by `transpile`.
 const FLOOR: f64 = 0.97;
-/// R4, track 1: the geometric mean over the set is at least this.
-const TARGET: f64 = 1.05;
+/// R4, track 1: the geometric mean over the set is at least this, by
+/// the owner's ruling of 2026-12-19 (decision 25 of the spec). It was
+/// 1.05.
+const TARGET: f64 = 0.996;
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/r4")

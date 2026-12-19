@@ -74,3 +74,15 @@ for the first four kernels, `as_chunks::<8>()` for the dot product and
 three zipped slices for the stencil; neither was faster. A reference
 for the gather with `u32` indices was suggested in review and has not
 been measured.
+
+## Owner ruling of 2026-12-19
+
+The track 1 geometric-mean target is 0.996, by the owner's ruling
+(decision 25 of the spec); it was 1.05 in every paragraph above, which
+are left as they were written. The floor of 0.97 on any one program
+stands. A run on the day of the ruling, on the same loaded host: `dot-large` 0.97,
+`dot-small` 1.01, `gather-large` 0.97, `gather-small` 0.99,
+`stencil-large` 1.11, `stencil-small` 0.94; geometric mean 0.996, one
+program under the floor. Figures on this host move by more than the
+distance to the floor between runs, so R4 still wants its verdict from
+a quiet host, and the set is still not the whole benchmark set.

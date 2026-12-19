@@ -47,7 +47,7 @@ Set once from this spike, as section 4 provides. They replace the working figure
 
 | Track | Geometric mean over the benchmark set | Floor on any one program |
 |---|---|---|
-| 1, reference is plain safe `std` Rust | at least 1.05x | 0.97x |
+| 1, reference is plain safe `std` Rust | at least 0.996x (owner ruling of 2026-12-19; set here as 1.05x) | 0.97x |
 | 2, reference may call the same aprender primitives | at least 1.02x | 0.97x |
 
 Reasons: with the best safe reference the spike measured about 1.0x on kernels larger than the cache, about 1.1x on kernels that fit, and 1.19x on the parser. For a pipeline it measured 0.098x on track 1; the targets assume 1.0x there once the emitter fuses the loops (consequence 1), which is not measured. If it does not hold, the floor fails and R4 blocks the release.
