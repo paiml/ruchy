@@ -61,8 +61,14 @@ pub struct Audit {
     pub authors: &'static [&'static str],
 }
 
-/// The aprender commit the prelude is built on and audited at.
+/// The aprender commit the prelude was audited at.
 pub const APRENDER_COMMIT: &str = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90";
+
+/// The aprender release the build takes from crates.io. For each of the
+/// five crates, `src` of this release was compared by hand with `src`
+/// at `APRENDER_COMMIT` (`diff -r`) and is the same; no test here
+/// repeats that comparison.
+pub const APRENDER_VERSION: &str = "0.81.0";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
@@ -1396,17 +1402,41 @@ mod tests {
     }
 
     #[test]
-    fn the_lists_and_the_build_name_one_aprender_commit() {
+    fn the_lists_name_one_aprender_commit_and_the_build_one_release() {
         assert_eq!(
             SURFACE.lines().next(),
             Some(format!("# aprender {APRENDER_COMMIT}").as_str())
         );
         let manifest = include_str!("../Cargo.toml");
-        let revs: Vec<&str> = manifest.split("rev = \"").skip(1).collect();
-        assert!(!revs.is_empty());
-        for rev in revs {
-            assert_eq!(rev.split('"').next(), Some(APRENDER_COMMIT));
+        let deps: Vec<&str> = manifest
+            .lines()
+            .filter(|l| l.starts_with("aprender-"))
+            .collect();
+        assert_eq!(deps.len(), 5);
+        for dep in deps {
+            // The exact release, and from nowhere but the registry.
+            let wants = format!(" = \"={APRENDER_VERSION}\"");
+            assert!(dep.ends_with(&wants), "{dep}");
         }
+        assert!(!manifest.contains("git =") && !manifest.contains("rev ="));
+        // What the build resolves: `ruchy`, and those five at that
+        // release from the registry. A dependency written any other
+        // way in the manifest shows here.
+        let lock = include_str!("../Cargo.lock");
+        let packages: Vec<&str> = lock.split("[[package]]\n").skip(1).collect();
+        let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let release = format!("version = \"{APRENDER_VERSION}\"\n");
+        let ours = |p: &&&str| p.starts_with("name = \"aprender-");
+        assert_eq!(packages.iter().filter(ours).count(), 5);
+        assert_eq!(packages.len(), 6);
+        for p in packages.iter().filter(ours) {
+            assert!(p.contains(&release) && p.contains(registry), "{p}");
+            assert!(
+                p.contains("checksum = \"") && !p.contains("dependencies = ["),
+                "{p}"
+            );
+        }
+        assert!(packages.iter().any(|p| p.starts_with("name = \"ruchy\"\n")));
     }
 
     /// What is wrong with the record of an entry.

@@ -19,12 +19,11 @@ name = "ruchy"
 path = "src/main.rs"
 
 [dependencies]
-# paiml crates only (allowlist.txt). By commit until the aprender release
-# that has no third-party dependencies is on crates.io.
-aprender-fft = { git = "https://github.com/paiml/aprender", rev = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90" }
-aprender-rand = { git = "https://github.com/paiml/aprender", rev = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90" }
-aprender-solve = { git = "https://github.com/paiml/aprender", rev = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90" }
-aprender-sparse = { git = "https://github.com/paiml/aprender", rev = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90" }
-aprender-tensor = { git = "https://github.com/paiml/aprender", rev = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90" }
+# paiml crates only (allowlist.txt), each with no third-party dependency.
+aprender-fft = "=0.81.0"
+aprender-rand = "=0.81.0"
+aprender-solve = "=0.81.0"
+aprender-sparse = "=0.81.0"
+aprender-tensor = "=0.81.0"
 
 [workspace]
