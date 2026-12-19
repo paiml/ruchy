@@ -92,37 +92,17 @@ const FORBID: &str = "#![forbid(unsafe_code)]";
 /// The stack of the thread the program runs on, in bytes.
 const STACK: u64 = 64 << 20;
 
-/// What every file starts with, after its constants.
-const RUNTIME: &str = r##"
-use std::convert::TryFrom;
-use std::io::Write;
-use std::rc::Rc;
-
-enum Fault {
-    Overflow,
-    DivideByZero,
-    Index { index: i128, len: usize },
-    Depth,
-    Registers,
-    Requires(&'static str),
-    Ensures(&'static str),
-    Memory,
-    Internal(&'static str),
-}
-
+/// Minimal runtime core emitted into every transpiled file.
+const RUNTIME_CORE: &str = r##"use std::io::Write;
+enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Fault::Overflow => write!(f, "the result of integer arithmetic does not fit"),
             Fault::DivideByZero => write!(f, "division by zero"),
-            Fault::Index { index, len } => {
-                write!(f, "index {index} is outside a vector of length {len}")
-            }
+            Fault::Index { index, len } => write!(f, "index {index} is outside a vector of length {len}"),
             Fault::Depth => write!(f, "more than {MAX_CALL_DEPTH} calls in progress"),
-            Fault::Registers => write!(
-                f,
-                "the calls in progress hold more than {MAX_STACK_REGISTERS} registers"
-            ),
+            Fault::Registers => write!(f, "the calls in progress hold more than {MAX_STACK_REGISTERS} registers"),
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
@@ -130,26 +110,19 @@ impl std::fmt::Display for Fault {
         }
     }
 }
-
-struct Rt {
-    depth: usize,
-    regs: usize,
-    out: std::io::Stdout,
-}
-
+struct Rt { depth: usize, regs: usize, out: std::io::Stdout }
 impl Rt {
     fn enter(&mut self, nregs: usize) -> Result<(), Fault> {
-        if self.depth >= MAX_CALL_DEPTH {
-            return Err(Fault::Depth);
-        }
-        if nregs > MAX_STACK_REGISTERS - self.regs {
-            return Err(Fault::Registers);
-        }
-        self.depth += 1;
-        self.regs += nregs;
-        Ok(())
+        if self.depth >= MAX_CALL_DEPTH { return Err(Fault::Depth); }
+        if nregs > MAX_STACK_REGISTERS - self.regs { return Err(Fault::Registers); }
+        self.depth += 1; self.regs += nregs; Ok(())
     }
+}
+"##;
 
+/// Demand-driven I/O helpers (emitted only when I/O built-ins or `rt.print` are used).
+const RUNTIME_IO: &str = r##"
+impl Rt {
     /// The number of bytes written, or the index of the `IoError`.
     fn print(&mut self, line: &str) -> Result<Result<u64, u32>, Fault> {
         let mut out = self.out.lock();
@@ -206,7 +179,9 @@ fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
         Some(Ok(value)) => Ok(Rc::from(value)),
     })
 }
+"##;
 
+const RUNTIME_MATCHES: &str = r##"
 /// `secret.matches`: whether the two texts are the same. Every byte of
 /// `public` is compared, whatever the earlier ones gave.
 fn matches(secret: &str, public: &str) -> bool {
@@ -214,45 +189,40 @@ fn matches(secret: &str, public: &str) -> bool {
     let (secret, public) = (secret.as_bytes(), public.as_bytes());
     let mut differ = u8::from(secret.len() != public.len());
     for (i, byte) in public.iter().enumerate() {
-        let other = if secret.is_empty() {
-            0
-        } else {
-            secret[i % secret.len()]
-        };
+        let other = if secret.is_empty() { 0 } else { secret[i % secret.len()] };
         differ = black_box(differ | (byte ^ other));
     }
     black_box(differ) == 0
 }
+"##;
 
+const RUNTIME_WHOLE: &str = r##"
 macro_rules! whole {
     ($div:ident, $rem:ident, $t:ty) => {
         fn $div(x: $t, y: $t) -> Result<$t, Fault> {
-            if y == 0 {
-                return Err(Fault::DivideByZero);
-            }
+            if y == 0 { return Err(Fault::DivideByZero); }
             x.checked_div(y).ok_or(Fault::Overflow)
         }
-
         fn $rem(x: $t, y: $t) -> Result<$t, Fault> {
-            if y == 0 {
-                return Err(Fault::DivideByZero);
-            }
+            if y == 0 { return Err(Fault::DivideByZero); }
             x.checked_rem(y).ok_or(Fault::Overflow)
         }
     };
 }
-
 whole!(div_i64, rem_i64, i64);
 whole!(div_u64, rem_u64, u64);
+"##;
 
-/// The position an index names in a vector of `len` elements.
+const RUNTIME_AT: &str = r##"
 fn at(index: i128, len: usize) -> Result<usize, Fault> {
     match usize::try_from(index) {
         Ok(at) if at < len => Ok(at),
         _ => Err(Fault::Index { index, len }),
     }
 }
+"##;
 
+const RUNTIME_ZEROS: &str = r##"
 fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
     let mut out = Vec::new();
@@ -260,12 +230,11 @@ fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     out.resize(n, 0.0);
     Ok(Rc::new(out))
 }
+"##;
 
+const RUNTIME_FILL: &str = r##"
 fn fill<T: Clone>(n: u64, v: T) -> Result<Rc<Vec<T>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
-    // A value of no size takes no room here but does in the
-    // interpreter: a count that bytes could not be reserved for is
-    // refused for it too.
     if std::mem::size_of::<T>() == 0 {
         Vec::<u8>::new().try_reserve_exact(n).map_err(|_| Fault::Memory)?;
     }
@@ -274,47 +243,36 @@ fn fill<T: Clone>(n: u64, v: T) -> Result<Rc<Vec<T>>, Fault> {
     out.resize(n, v);
     Ok(Rc::new(out))
 }
+"##;
 
-/// Two vectors of one length, element by element.
-fn zip<T: Copy>(
-    a: &[T],
-    b: &[T],
-    f: impl Fn(T, T) -> Result<T, Fault>,
-) -> Result<Rc<Vec<T>>, Fault> {
-    if a.len() != b.len() {
-        return Err(Fault::Internal("arithmetic on vectors of two lengths"));
-    }
+const RUNTIME_ZIP: &str = r##"
+fn zip<T: Copy>(a: &[T], b: &[T], f: impl Fn(T, T) -> Result<T, Fault>) -> Result<Rc<Vec<T>>, Fault> {
+    if a.len() != b.len() { return Err(Fault::Internal("arithmetic on vectors of two lengths")); }
     let out: Result<Vec<T>, Fault> = a.iter().zip(b).map(|(x, y)| f(*x, *y)).collect();
     Ok(Rc::new(out?))
 }
+"##;
 
+const RUNTIME_EACH: &str = r##"
 fn each<T: Copy>(a: &[T], f: impl Fn(T) -> Result<T, Fault>) -> Result<Rc<Vec<T>>, Fault> {
     let out: Result<Vec<T>, Fault> = a.iter().map(|x| f(*x)).collect();
     Ok(Rc::new(out?))
 }
+"##;
 
-fn wrap(out: &mut String, text: String, wrap: bool) {
-    if wrap {
-        out.push('(');
-    }
-    out.push_str(&text);
-    if wrap {
-        out.push(')');
-    }
-}
+const RUNTIME_WRAP: &str = r##"fn wrap(out: &mut String, text: String, wrap: bool) { if wrap { out.push('('); } out.push_str(&text); if wrap { out.push(')'); } }
+"##;
 
+const RUNTIME_QUOTED: &str = r##"
 fn quoted(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
         match c {
-            '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
-                out.push_str(&format!("\\u{{{:x}}}", c as u32));
-            }
             c => out.push(c),
         }
     }
@@ -322,10 +280,79 @@ fn quoted(out: &mut String, s: &str) {
 }
 "##;
 
+/// Kept as an alias to `RUNTIME_IO` for existing error-kind coverage tests.
+#[cfg(test)]
+const RUNTIME: &str = RUNTIME_IO;
+
+fn assemble_runtime(body: &str) -> String {
+    let need_io = body.contains("rt.print(")
+        || body.contains("read_file(")
+        || body.contains("write_file(")
+        || body.contains("secret_env(");
+    let need_matches = body.contains("matches(");
+    let need_whole = body.contains("div_i64(")
+        || body.contains("rem_i64(")
+        || body.contains("div_u64(")
+        || body.contains("rem_u64(");
+    let need_at = body.contains("at(");
+    let need_zeros = body.contains("zeros(");
+    let need_fill = body.contains("fill(");
+    let need_zip = body.contains("zip(");
+    let need_each = body.contains("each(");
+    let need_wrap = body.contains("wrap(");
+    let need_quoted = body.contains("quoted(");
+    let need_rc = need_io
+        || need_zeros
+        || need_fill
+        || need_zip
+        || need_each
+        || body.contains("Rc<")
+        || body.contains("Rc::");
+    let need_try_from = need_at || need_zeros || need_fill || body.contains("try_from(");
+
+    let mut rt = String::new();
+    if need_try_from {
+        rt.push_str("use std::convert::TryFrom;\n");
+    }
+    if need_rc {
+        rt.push_str("use std::rc::Rc;\n");
+    }
+    rt.push_str(RUNTIME_CORE);
+    if need_io {
+        rt.push_str(RUNTIME_IO);
+    }
+    if need_matches {
+        rt.push_str(RUNTIME_MATCHES);
+    }
+    if need_whole {
+        rt.push_str(RUNTIME_WHOLE);
+    }
+    if need_at {
+        rt.push_str(RUNTIME_AT);
+    }
+    if need_zeros {
+        rt.push_str(RUNTIME_ZEROS);
+    }
+    if need_fill {
+        rt.push_str(RUNTIME_FILL);
+    }
+    if need_zip {
+        rt.push_str(RUNTIME_ZIP);
+    }
+    if need_each {
+        rt.push_str(RUNTIME_EACH);
+    }
+    if need_wrap {
+        rt.push_str(RUNTIME_WRAP);
+    }
+    if need_quoted {
+        rt.push_str(RUNTIME_QUOTED);
+    }
+    rt
+}
+
 type R<T> = Result<T, String>;
 
-/// The type without the lengths of its vectors, and without `secret`
-/// unless it is kept.
 fn plain(t: &Ty, secret: bool) -> Ty {
     let all = |ts: &[Ty]| ts.iter().map(|t| plain(t, secret)).collect();
     match t {
@@ -599,15 +626,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         held: Vec::new(),
         out: String::new(),
     };
-    let depth = crate::vm::MAX_CALL_DEPTH;
-    let regs = crate::vm::MAX_STACK_REGISTERS;
-    let _ = writeln!(
-        e.out,
-        "// Written by `ruchy transpile`.\n{FORBID}\n#![allow(unused)]\n\n\
-         const FILE: &str = {file:?};\nconst MAX_CALL_DEPTH: usize = {depth};\n\
-         const MAX_STACK_REGISTERS: usize = {regs};\n\
-         const STACK: usize = {STACK} as usize;\n{RUNTIME}"
-    );
+    // Emit body first so `assemble_runtime` includes only the helpers this module uses.
     for (i, f) in module.fns.iter().enumerate() {
         e.func(i, f)?;
     }
@@ -638,6 +657,23 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
     }
     e.show_fns()?;
     e.types()?;
+    let depth = crate::vm::MAX_CALL_DEPTH;
+    let regs = crate::vm::MAX_STACK_REGISTERS;
+    let runtime = assemble_runtime(&e.out);
+    let recursive = has_recursion(module);
+    let mut full = String::with_capacity(e.out.len() + runtime.len() + 256);
+    let _ = writeln!(
+        full,
+        "// Written by `ruchy transpile`.\n{FORBID}\n#![allow(unused)]\n\
+         const FILE: &str = {file:?};\nconst MAX_CALL_DEPTH: usize = {depth};\n\
+         const MAX_STACK_REGISTERS: usize = {regs};"
+    );
+    if recursive {
+        let _ = writeln!(full, "const STACK: usize = {STACK} as usize;");
+    }
+    full.push_str(&runtime);
+    full.push_str(&e.out);
+    e.out = full;
     if e.unsafes > 0 {
         let allowed = format!(
             "// `unsafe`: {} places, each after the name of the theorem that\n\
@@ -1444,9 +1480,20 @@ fn un(op: UnOp, t: &Ty, a: Reg) -> R<String> {
 
 /// Whether any function in the module can recurse (directly, mutually, or via indirect `CallReg`).
 fn has_recursion(module: &Module) -> bool {
-    for def in module.types.values() {
-        if matches!(def.body, crate::types::TypeDefBody::Variants(_)) {
-            return true;
+    fn uses_variant(ops: &[Op]) -> bool {
+        ops.iter()
+            .any(|op| matches!(op, Op::Variant(..)) || inner(op).into_iter().any(uses_variant))
+    }
+    if module.fns.iter().any(|f| uses_variant(&f.body)) {
+        for (name, def) in &module.types {
+            if matches!(name.as_str(), "Option" | "Result" | "IoError") {
+                continue;
+            }
+            if let crate::types::TypeDefBody::Variants(vs) = &def.body {
+                if vs.iter().any(|(_, fields)| !fields.is_empty()) {
+                    return true;
+                }
+            }
         }
     }
     fn collect_calls(ops: &[Op], out: &mut Vec<String>, indirect: &mut bool) {

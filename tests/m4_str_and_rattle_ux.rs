@@ -95,3 +95,35 @@ fn rattle_named_contracts_and_json_only_diagnostics() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn demand_driven_runtime_emits_under_80_loc() {
+    let src = "def main : Int := 0\n";
+    let ast = ruchy::parse::parse(src).expect("parse");
+    let checked = ruchy::check::check(&ast).expect("check");
+    let m = ruchy::lower::lower(&checked);
+    let rs = ruchy::rust::emit(&m, "trivial.ruchy").expect("emit");
+    let lines = rs.lines().count();
+    assert!(
+        lines < 80,
+        "expected demand-driven emitted Rust for `def main : Int := 0` to be < 80 LOC, got {lines}:\n{rs}"
+    );
+    assert!(
+        !rs.contains("fn read_file"),
+        "unused I/O helper should be omitted"
+    );
+    assert!(
+        !rs.contains("fn zeros"),
+        "unused vector helper should be omitted"
+    );
+}
+
+#[test]
+fn lean_proof_cache_key_is_content_addressed() {
+    let k1 = ruchy::lean::cache_key("theorem a : True := trivial");
+    let k2 = ruchy::lean::cache_key("theorem a : True := trivial");
+    let k3 = ruchy::lean::cache_key("theorem b : True := trivial");
+    assert_eq!(k1, k2);
+    assert_ne!(k1, k3);
+    assert_eq!(k1.len(), 64);
+}

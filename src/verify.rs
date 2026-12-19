@@ -527,7 +527,12 @@ fn verify_op_types(
                         return err(format!("index dst r{d} ({}) != elem ({elem})", reg(*d)));
                     }
                 }
-                other => return err(format!("index target r{a} is {other}, not Vec")),
+                Ty::Str => {
+                    if !same_base(reg(*d), &Ty::Nat) {
+                        return err(format!("index dst r{d} ({}) != Nat for Str", reg(*d)));
+                    }
+                }
+                other => return err(format!("index target r{a} is {other}, not Vec or Str")),
             }
         }
         Op::SetIndex(d, a, i, v) => {
