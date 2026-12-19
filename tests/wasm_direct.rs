@@ -284,3 +284,56 @@ fn verlet_spring_multi_export_and_native_wasm_sum_match_interpreter() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn rule110_ca_with_dynamic_fill_and_export_matches_interpreter() {
+    let src = include_str!("../examples/wasm/rule110_ca.ruchy");
+    let parsed = parse(src).expect("parse rule110_ca");
+    let checked = check(&parsed).expect("check rule110_ca");
+    let module = lower(&checked);
+    let vm_out = vm::run_with(&module, &mut Vec::new(), Engine::Interpreter).expect("vm rule110");
+
+    let bytes = emit_direct(&module, &["rule110_cell"]).expect("emit_direct rule110");
+    assert!(
+        bytes.len() < 4096,
+        "rule110_ca.wasm should be < 4 KiB, got {} bytes",
+        bytes.len()
+    );
+
+    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
+        let dir = std::env::temp_dir().join(format!("ruchy-rule110-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wasm_path = dir.join("rule110_ca.wasm");
+        std::fs::write(&wasm_path, &bytes).unwrap();
+
+        let out = std::process::Command::new(&wasmtime)
+            .args(["run", "-W", "nan-canonicalization=n", "--invoke", "main"])
+            .arg(&wasm_path)
+            .output()
+            .expect("wasmtime");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let wasm_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(wasm_out, vm_out, "Rule 110 CA VM vs WASM checksum mismatch");
+
+        let cell = std::process::Command::new(&wasmtime)
+            .args([
+                "run",
+                "-W",
+                "nan-canonicalization=n",
+                "--invoke",
+                "rule110_cell",
+            ])
+            .arg(&wasm_path)
+            .args(["1", "1", "0"])
+            .output()
+            .expect("wasmtime rule110_cell");
+        assert!(cell.status.success());
+        assert_eq!(String::from_utf8_lossy(&cell.stdout).trim(), "1");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
