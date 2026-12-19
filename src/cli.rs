@@ -296,6 +296,13 @@ pub fn run_with(
         [command, flag, dir, file] if command == "transpile" && flag == "--check" => {
             transpile_checked(dir, file)
         }
+        [command, flag, file] if command == "wasm" && flag == "--direct" => wasm_direct(file, &[]),
+        [command, flag, f2, exports, file]
+            if command == "wasm" && flag == "--direct" && f2 == "--export" =>
+        {
+            let list: Vec<&str> = exports.split(',').filter(|x| !x.is_empty()).collect();
+            wasm_direct(file, &list)
+        }
         _ => usage("expected a command and a file"),
     };
     // A closed stream is not an error of the program: there is no one
@@ -828,6 +835,34 @@ pub const RUNTIME: &str = "RUCHY_WASM_RUNTIME";
 
 /// Writes the WebAssembly module of the program beside `file`, with
 /// `wasm` for its extension, and gives the name written; or why not.
+fn wasm_direct(file: &str, exports: &[&str]) -> Outcome {
+    let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => return rejected(e.to_string()),
+    };
+    let (module, _, _, _) = match compile(&src, file, false).and_then(no_secret_fault) {
+        Ok(c) => c,
+        Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
+    };
+    let to = std::path::Path::new(file).with_extension("wasm");
+    let name = to.to_string_lossy().into_owned();
+    if to == std::path::Path::new(file) {
+        return rejected("the module would be written over the program".to_string());
+    }
+    let bytes = match crate::wasm::emit_direct(&module, exports) {
+        Ok(b) => b,
+        Err(problem) => return rejected(problem),
+    };
+    let part = to.with_extension(format!("wasm.{}.part", std::process::id()));
+    let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &to));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&part);
+        return rejected(format!("{name}: {e}"));
+    }
+    (Ok(format!("{name}\n")), OK)
+}
+
 fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     let Some(main) = module.fns.iter().find(|f| f.name == "main") else {
         return Err("the program has no `main`".to_string());

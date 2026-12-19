@@ -1,0 +1,20 @@
+def step_sim (ticks : Int) : f64 :=
+  let mut x := zeros 4
+  let mut v := zeros 4
+  x[0] := 1.0
+  x[1] := -0.5
+  x[2] := 0.25
+  x[3] := -1.25
+  v[0] := 0.1
+  v[1] := -0.2
+  v[2] := 0.05
+  v[3] := 0.15
+  let dt := 0.001
+  for t in 0..ticks do
+    for i in 0..4 do
+      let a := -x[i]
+      v[i] := v[i] + a * dt
+      x[i] := x[i] + v[i] * dt
+  x[0] + x[1] + x[2] + x[3]
+
+def main : f64 := step_sim 100000
