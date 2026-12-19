@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.6.0] - 2026-12-19
+
+### Added (M10 — MCP Streamable HTTP Chunked/SSE Client Resilience & Hardening, #461)
+- Bounded HTTP/1.1 `Transfer-Encoding: chunked` frame decoding in `src/mcp_client.rs` (enforcing `MAX_MESSAGE` and rejecting combined `Transfer-Encoding: chunked` + `Content-Length` per RFC 9112 anti-smuggling rules).
+- Streamable HTTP `Content-Type: text/event-stream` (SSE) `data:` payload extraction in `src/mcp_client.rs`.
+- Preserved the zero-third-party-crate invariant (`Cargo.lock` == 6 packages: `ruchy` + 5 `aprender 0.81.0` leaf crates).
+
 ## [5.5.0] - 2026-12-19
 
 ### Changed (M9 — `#[repr(C)]` JIT Aggregate Layout via `offset_of!`, Miri-Verified, #460)

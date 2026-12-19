@@ -121,6 +121,13 @@ fn more(stream: &mut TcpStream, reply: &mut Vec<u8>) -> Result<bool, Refused> {
     }
 }
 
+struct Head {
+    status: u16,
+    length: Option<usize>,
+    chunked: bool,
+    sse: bool,
+}
+
 /// The status and the body of a reply; `None` while more of it is to
 /// come (`ended` says none is); or why it is no reply that is read.
 fn parse(reply: &[u8], ended: bool) -> Result<Option<(u16, String)>, String> {
@@ -136,26 +143,96 @@ fn parse(reply: &[u8], ended: bool) -> Result<Option<(u16, String)>, String> {
     let Ok(head) = std::str::from_utf8(&reply[..end]) else {
         return Err("a head that is not text".to_string());
     };
-    let (status, length) = head_of(head)?;
-    let body = &reply[end + 4..];
+    let h = head_of(head)?;
+    let raw = &reply[end + 4..];
     let too_long = || Err(format!("a body of more than {MAX_MESSAGE} bytes"));
-    let body = match length {
-        Some(n) if n > MAX_MESSAGE => return too_long(),
-        Some(n) if body.len() < n => return Ok(None),
-        Some(n) => &body[..n],
-        None if body.len() > MAX_MESSAGE => return too_long(),
-        None if !ended => return Ok(None),
-        None => body,
+    let decoded: Vec<u8> = if h.chunked {
+        match decode_chunked(raw)? {
+            Some(bytes) => bytes,
+            None => return Ok(None),
+        }
+    } else {
+        let slice = match h.length {
+            Some(n) if n > MAX_MESSAGE => return too_long(),
+            Some(n) if raw.len() < n => return Ok(None),
+            Some(n) => &raw[..n],
+            None if raw.len() > MAX_MESSAGE => return too_long(),
+            None if !ended => return Ok(None),
+            None => raw,
+        };
+        slice.to_vec()
     };
-    match std::str::from_utf8(body) {
-        Ok(body) => Ok(Some((status, body.to_string()))),
-        Err(_) => Err("a body that is not text".to_string()),
+    let body = String::from_utf8(decoded).map_err(|_| "a body that is not text".to_string())?;
+    if h.sse {
+        return match extract_sse(&body, ended)? {
+            Some(payload) => Ok(Some((h.status, payload))),
+            None => Ok(None),
+        };
+    }
+    Ok(Some((h.status, body)))
+}
+
+/// Decodes bounded HTTP/1.1 `Transfer-Encoding: chunked` frames.
+fn decode_chunked(raw: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    loop {
+        let rest = &raw[pos..];
+        let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") else {
+            return Ok(None);
+        };
+        let size_line = std::str::from_utf8(&rest[..crlf])
+            .map_err(|_| "a chunk size line that is not text".to_string())?;
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex, 16)
+            .map_err(|_| "a chunked body with an invalid chunk size".to_string())?;
+        pos += crlf + 2;
+        if size == 0 {
+            if raw[pos..].starts_with(b"\r\n") || raw[pos..].windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(Some(out));
+            }
+            return Ok(None);
+        }
+        if out.len().saturating_add(size) > MAX_MESSAGE {
+            return Err(format!("a body of more than {MAX_MESSAGE} bytes"));
+        }
+        if raw.len() < pos + size + 2 {
+            return Ok(None);
+        }
+        if &raw[pos + size..pos + size + 2] != b"\r\n" {
+            return Err("a chunked body missing CRLF after chunk".to_string());
+        }
+        out.extend_from_slice(&raw[pos..pos + size]);
+        pos += size + 2;
     }
 }
 
-/// The status a head starts with, and the length of the body it
-/// names, if it names one.
-fn head_of(head: &str) -> Result<(u16, Option<usize>), String> {
+/// Extracts the first complete JSON-RPC `data:` payload from an SSE stream.
+fn extract_sse(body: &str, ended: bool) -> Result<Option<String>, String> {
+    let mut data_lines: Vec<&str> = Vec::new();
+    for line in body.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            if !data_lines.is_empty() {
+                return Ok(Some(data_lines.join("\n")));
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            data_lines.push(rest.trim_start_matches(' '));
+        }
+    }
+    if ended && !data_lines.is_empty() {
+        return Ok(Some(data_lines.join("\n")));
+    }
+    if ended {
+        return Err("an SSE stream with no `data:` event".to_string());
+    }
+    Ok(None)
+}
+
+/// Parses the HTTP/1 response status and framing headers.
+fn head_of(head: &str) -> Result<Head, String> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next().unwrap_or_default().split(' ');
     let (version, status) = (first.next().unwrap_or_default(), first.next());
@@ -165,34 +242,46 @@ fn head_of(head: &str) -> Result<(u16, Option<usize>), String> {
         return Err("a first line that is not a status of HTTP/1".to_string());
     };
     let mut length = None;
+    let mut chunked = false;
+    let mut sse = false;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return Err("a header line with no colon".to_string());
         };
-        if let Some(n) = header(&name.to_ascii_lowercase(), value.trim())? {
-            if length.is_some_and(|l| l != n) {
-                return Err("a `Content-Length` that is no one length".to_string());
+        let lower = name.to_ascii_lowercase();
+        let val = value.trim();
+        match lower.as_str() {
+            "transfer-encoding" => {
+                if val.to_ascii_lowercase().contains("chunked") {
+                    chunked = true;
+                } else {
+                    return Err("an unsupported `Transfer-Encoding`".to_string());
+                }
             }
-            length = Some(n);
+            "content-type" if val.to_ascii_lowercase().starts_with("text/event-stream") => {
+                sse = true;
+            }
+            "content-length" => match val.parse::<usize>() {
+                Ok(n) => {
+                    if length.is_some_and(|l| l != n) {
+                        return Err("a `Content-Length` that is no one length".to_string());
+                    }
+                    length = Some(n);
+                }
+                Err(_) => return Err("a `Content-Length` that is no one length".to_string()),
+            },
+            _ => {}
         }
     }
-    Ok((status, length))
-}
-
-/// The length a header line names, if it is `Content-Length`; or why
-/// a reply with this line is not read.
-fn header(name: &str, value: &str) -> Result<Option<usize>, String> {
-    match name {
-        "transfer-encoding" => Err("a chunked body, which is not read".to_string()),
-        "content-type" if value.to_ascii_lowercase().starts_with("text/event-stream") => {
-            Err("a stream of events, which is not read".to_string())
-        }
-        "content-length" => match value.parse::<usize>() {
-            Ok(n) => Ok(Some(n)),
-            Err(_) => Err("a `Content-Length` that is no one length".to_string()),
-        },
-        _ => Ok(None),
+    if chunked && length.is_some() {
+        return Err("both `Transfer-Encoding: chunked` and `Content-Length`".to_string());
     }
+    Ok(Head {
+        status,
+        length,
+        chunked,
+        sse,
+    })
 }
 
 #[cfg(test)]
@@ -238,10 +327,18 @@ mod tests {
         assert!(reason("HTTP/1.1 100 Continue\r\n\r\n").contains("first line"));
         assert!(reason("HTTP/1.1 600\r\n\r\n").contains("first line"));
         assert!(reason("HTTP/1.1 200 OK\r\nnothing\r\n\r\n").contains("colon"));
-        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n";
-        assert!(reason(chunked).contains("chunked"));
+        // M10: chunked + Content-Length together is refused (RFC 9112 smuggling defense).
+        let smuggle =
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n0\r\n\r\n";
+        assert!(reason(smuggle).contains("chunked"));
+        // M10: empty SSE stream with no `data:` event is refused.
         let events = "HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream\r\n\r\n";
-        assert!(reason(events).contains("stream of events"));
+        assert!(reason(events).contains("SSE"));
+        // M10: valid chunked and SSE responses are decoded cleanly.
+        let chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        assert_eq!(whole(chunked), Ok(Some((200, "{}".to_string()))));
+        let sse = "HTTP/1.1 200 OK\r\nContent-Type: Text/Event-Stream\r\n\r\nevent: message\r\ndata: {\"ok\":true}\r\n\r\n";
+        assert_eq!(whole(sse), Ok(Some((200, "{\"ok\":true}".to_string()))));
         for length in ["x", "-1", "1\r\nContent-Length: 2"] {
             let reply = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{{}}");
             assert!(reason(&reply).contains("no one length"), "{length}");
