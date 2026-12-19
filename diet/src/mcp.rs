@@ -1015,7 +1015,9 @@ pub fn peer(url: &str) -> Result<(std::net::SocketAddr, &str), String> {
         return refuse("is not a loopback address, and this build connects to no other");
     }
     if !path.bytes().all(|b| b.is_ascii_graphic()) {
-        return refuse("has a path with a space or a byte that is not ASCII");
+        return refuse(
+            "has a path with a space or another byte that is not a visible ASCII character",
+        );
     }
     Ok((addr, path))
 }

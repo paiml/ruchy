@@ -293,3 +293,38 @@ fn no_text_makes_the_reader_fail_in_another_way_than_a_refusal() {
         }
     }
 }
+
+#[test]
+fn a_tab_in_plain_text_is_refused() {
+    // YAML reads a tab before `#` as the start of a comment, and a tab
+    // after a `:` as the end of a name.
+    for src in [
+        "def: f\nreturns: Int\nbody: 1\t# + 1\n",
+        "def: f\nreturns: Int\nbody: x:\t1\n",
+        "def: f\nreturns:\tInt\nbody: 1\n",
+    ] {
+        let said = refused(src);
+        assert!(
+            said.contains("a tab") || said.contains("expected `name:`"),
+            "{src:?}: {said}"
+        );
+    }
+    let said = refused("def: f\nreturns: Int\nbody: 1\t# + 1\n");
+    assert!(said.starts_with("3:8: a tab"), "{said}");
+}
+
+#[test]
+fn maps_inside_one_another_have_a_depth_they_do_not_pass() {
+    let nest = |levels: usize| {
+        let mut src = String::new();
+        for level in 0..levels {
+            src += &format!("{}k:\n", " ".repeat(level));
+        }
+        src
+    };
+    assert!(refused(&nest(40)).contains("nested too deep"));
+    // Far deeper than any stack would take if each level were entered.
+    assert!(refused(&nest(3000)).contains("nested too deep"));
+    // Thirty levels are read, and refused only for what they say.
+    assert!(!refused(&nest(30)).contains("nested too deep"));
+}

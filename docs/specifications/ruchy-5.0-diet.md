@@ -244,7 +244,7 @@ These rules hold for every back end and for the release. Several follow the prac
 
 Deleted: notebook, widgets, LSP, quality, oracle, hunt mode, reporting, rhl, computebrick, polars and arrow support, Cranelift, wasmtime, pmcp, tokio and the web stack, async and actors, most features, the current grammar.
 
-Kept in reduced form: front end (rewritten), interpreter (rewritten as a bytecode VM), Rust emitter, WASM emitter, a small CLI (`run`, `transpile`, `wasm`, `prove`, `serve`, `test`).
+Kept in reduced form: front end (rewritten), interpreter (rewritten as a bytecode VM), Rust emitter, WASM emitter, a small CLI (`run`, `transpile`, `wasm`, `prove`, `serve`, `test`). `ruchy test FILE` runs each function whose name starts with `test_`, takes no parameters and gives a `Bool` or a `Result Bool e`; each starts from a fresh state, a test passes when it gives `true` or `Ok true`, and the status is not 0 when one does not pass or the file has none.
 
 New: typed IR, inference, template JIT, Lean exporter, pv emitter, YAML and English parsers, taint checker, std-only MCP layer with its own JSON and HTTP/1.1 code.
 
