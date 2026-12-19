@@ -227,6 +227,7 @@ fn transpiled(file: &str, module: &Module, fell: &[String]) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
     let text = module
         .verify()
+        .and_then(|()| crate::sites::check(&module.dump(), &found))
         .and_then(|()| with_lean(module, &mut found))
         .and_then(|_| crate::rust::emit_proven(module, file, &found));
     match text {
@@ -268,6 +269,7 @@ fn three(file: &str) -> Result<Three, Outcome> {
     let mut found = crate::oblige::all(&module, &fell);
     let rust = module
         .verify()
+        .and_then(|()| crate::sites::check(&module.dump(), &found))
         .and_then(|()| with_lean(&module, &mut found))
         .and_then(|_| crate::rust::emit_proven(&module, file, &found))
         .map_err(rejected)?;
