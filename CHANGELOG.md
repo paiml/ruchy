@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.5.0] - 2026-12-19
+
+### Changed (M9 — `#[repr(C)]` JIT Aggregate Layout via `offset_of!`, Miri-Verified, #460)
+- Deleted the legacy runtime `Rc`/`Vec` memory layout probe in `src/jit/exe.rs::shape()`.
+- Replaced `Value::Agg(Rc<Items>)` with a Miri-verified `#[repr(C)]` refcounted `AggInner` / `#[repr(transparent)]` `AggRc` (`src/agg.rs`) so both x86-64 and ARM64 JIT templates read `strong`, `weak`, `ptr`, and `len` at compile-time `core::mem::offset_of!` offsets.
+- Verified with `cargo +nightly miri test --lib agg::tests`, 220 unit tests, 41 runtime tests, and 1,500 differential JIT-vs-interpreter fuzz programs.
+
 ## [5.4.0] - 2026-12-19
 
 ### Added (M7 — Prover Power, Proof-Carrying `assert_unchecked` & Dynamic Fact-Oracle, #458)

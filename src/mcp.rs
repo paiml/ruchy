@@ -545,9 +545,9 @@ fn room(depth: u32) -> Result<(), String> {
 
 /// The JSON of a value of type `ty`, inside `depth` arrays and objects.
 fn written(v: &Value, ty: &Ty, types: &Types, depth: u32) -> Result<Json, String> {
-    let each = |items: &Items, tys: &mut dyn Iterator<Item = &Ty>, depth: u32| {
+    let each = |items: &[Value], tys: &mut dyn Iterator<Item = &Ty>, depth: u32| {
         room(depth)?;
-        let all = items.0.iter().zip(tys);
+        let all = items.iter().zip(tys);
         let all: Result<Vec<Json>, String> =
             all.map(|(v, t)| written(v, t, types, depth + 1)).collect();
         all
@@ -568,12 +568,12 @@ fn written(v: &Value, ty: &Ty, types: &Types, depth: u32) -> Result<Json, String
             let mut tys = std::iter::repeat(&**elem);
             Ok(Json::Array(each(items, &mut tys, depth)?))
         }
-        (Ty::Tuple(tys), Value::Agg(items)) if tys.len() == items.0.len() => {
+        (Ty::Tuple(tys), Value::Agg(items)) if tys.len() == items.len() => {
             Ok(Json::Array(each(items, &mut tys.iter(), depth)?))
         }
         (Ty::Named(name, args), _) => match (opened(name, args, types), v) {
             (Some(TypeDefBody::Record(fields)), Value::Agg(items))
-                if fields.len() == items.0.len() =>
+                if fields.len() == items.len() =>
             {
                 let values = each(items, &mut fields.iter().map(|f| &f.1), depth)?;
                 let names = fields.iter().map(|f| f.0.clone());
@@ -583,7 +583,7 @@ fn written(v: &Value, ty: &Ty, types: &Types, depth: u32) -> Result<Json, String
                 let Some((tag, tys)) = variants.get(*index as usize) else {
                     return wrong();
                 };
-                if tys.len() != items.0.len() {
+                if tys.len() != items.len() {
                     return wrong();
                 }
                 room(depth)?;
@@ -884,7 +884,8 @@ impl<'m> Session<'m> {
 
 fn items_of(value: &Value) -> &[Value] {
     match value {
-        Value::Agg(items) | Value::Variant(_, items) => &items.0,
+        Value::Agg(items) => items.as_slice(),
+        Value::Variant(_, items) => &items.0,
         _ => &[],
     }
 }
@@ -1065,7 +1066,7 @@ pub(crate) fn call_remote(
     let names: Vec<&str> = names.split_whitespace().collect();
     let values: Vec<&Value> = match given {
         one if names.len() == 1 => vec![one],
-        Value::Agg(items) => items.0.iter().collect(),
+        Value::Agg(items) => items.iter().collect(),
         _ => return Err(bad()),
     };
     if names.len() != values.len() || names.len() != remote.params.len() {

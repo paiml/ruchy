@@ -115,9 +115,9 @@ fn indices(v: &Value) -> Result<Option<Vec<u32>>, Fault> {
         return Err(bad("a sparse built-in given indices that are not a vector"));
     };
     let mut out = Vec::new();
-    out.try_reserve_exact(items.0.len())
+    out.try_reserve_exact(items.len())
         .map_err(|_| Fault::Memory)?;
-    for item in &items.0 {
+    for item in items.as_slice() {
         let Ok(n) = u32::try_from(size(item)?) else {
             return Ok(None);
         };
@@ -521,7 +521,7 @@ mod tests {
         let Value::Agg(items) = v else {
             panic!("not a vector");
         };
-        &items.0
+        items.as_slice()
     }
 
     #[test]

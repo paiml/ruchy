@@ -1512,7 +1512,7 @@ mod tests {
             Value::Int(i) => *i,
             _ => panic!("not an Int"),
         };
-        items.0.iter().map(int).collect()
+        items.as_slice().iter().map(int).collect()
     }
 
     fn three() -> Value {
@@ -1592,11 +1592,14 @@ mod tests {
         let Value::Agg(items) = &vector else {
             panic!("not a vector");
         };
-        let weak = Rc::downgrade(items);
+        items.set_weak_for_test(2);
         let (ran, got) = put(vector, Value::Nat(1), Value::Int(9));
         assert!(!ran);
         assert_eq!(ints(&got), [1, 2, 3]);
-        assert_eq!(weak.strong_count(), 1);
+        if let Value::Agg(after) = &got {
+            assert_eq!(after.strong_count(), 1);
+            after.set_weak_for_test(1);
+        }
     }
 
     #[test]

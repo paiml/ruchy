@@ -34,10 +34,10 @@ fn words<const N: usize>(v: &Value) -> Result<[u64; N], Fault> {
         return Err(wrong());
     };
     let mut out = [0_u64; N];
-    if items.0.len() != N {
+    if items.len() != N {
         return Err(wrong());
     }
-    for (slot, item) in out.iter_mut().zip(&items.0) {
+    for (slot, item) in out.iter_mut().zip(items.as_slice()) {
         *slot = size(item)?;
     }
     Ok(out)
@@ -94,7 +94,7 @@ mod tests {
         let Value::Agg(items) = items else {
             panic!("not a vector");
         };
-        Some(items.0.iter().map(|n| size(n).unwrap()).collect())
+        Some(items.as_slice().iter().map(|n| size(n).unwrap()).collect())
     }
 
     fn run(prim: Prim, key: &[u64], counter: &[u64]) -> Option<Vec<u64>> {

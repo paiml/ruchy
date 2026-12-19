@@ -403,10 +403,10 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
     let (Value::Agg(x), Value::Agg(y)) = (a, b) else {
         return scalar(op, a, b);
     };
-    if x.0.len() != y.0.len() {
+    if x.len() != y.len() {
         return Err(bad("arithmetic on vectors of two lengths"));
     }
-    let pairs = x.0.iter().zip(&y.0);
+    let pairs = x.iter().zip(y.as_slice());
     let items: Result<Vec<Value>, Fault> = pairs.map(|(p, q)| scalar(op, p, q)).collect();
     Ok(Value::agg(items?))
 }
@@ -457,7 +457,7 @@ fn un(op: UnOp, a: &Value) -> Result<Value, Fault> {
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnOp::Not, _) => Err(bad("`!` on a value that is not a Bool")),
         (UnOp::Neg, Value::Agg(items)) => {
-            let items: Result<Vec<Value>, Fault> = items.0.iter().map(negated).collect();
+            let items: Result<Vec<Value>, Fault> = items.iter().map(negated).collect();
             Ok(Value::agg(items?))
         }
         (UnOp::Neg, _) => negated(a),
@@ -466,7 +466,7 @@ fn un(op: UnOp, a: &Value) -> Result<Value, Fault> {
 
 fn items(v: &Value) -> Result<&[Value], Fault> {
     match v {
-        Value::Agg(items) => Ok(&items.0),
+        Value::Agg(items) => Ok(items.as_slice()),
         _ => Err(bad("a value that is not a tuple, a record or a vector")),
     }
 }
@@ -583,7 +583,7 @@ fn replaced(frame: &mut [Value], d: Reg, a: Reg, at: usize, v: Reg) -> Result<Va
     let Value::Agg(held) = &frame[a as usize] else {
         return Err(bad("a value that is not a tuple, a record or a vector"));
     };
-    if at >= held.0.len() {
+    if at >= held.len() {
         return Err(bad("a part the value does not have"));
     }
     let mut whole = if d == a {
@@ -592,7 +592,7 @@ fn replaced(frame: &mut [Value], d: Reg, a: Reg, at: usize, v: Reg) -> Result<Va
         frame[a as usize].clone()
     };
     if let Value::Agg(shared) = &mut whole {
-        Rc::make_mut(shared).0[at] = new;
+        shared.make_mut_slice()[at] = new;
     }
     Ok(whole)
 }
@@ -1001,7 +1001,7 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             let Value::Agg(items) = &args[0] else {
                 return Err(bad("`fin` of a value that is not a vector"));
             };
-            position(&args[1], items.0.len())?;
+            position(&args[1], items.len())?;
             args[1].clone()
         }
         Prim::Nat => args[0].clone(),

@@ -4,6 +4,7 @@
 // `unsafe` is allowed in `jit::exe` alone, which says why.
 #![deny(unsafe_code)]
 
+mod agg;
 mod aprender;
 pub mod ast;
 pub mod check;

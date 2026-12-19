@@ -63,9 +63,9 @@ fn shape(v: &Value) -> Result<Option<Vec<usize>>, Fault> {
         return Err(bad("a tensor built-in given a shape that is not a vector"));
     };
     let mut out = Vec::new();
-    out.try_reserve_exact(items.0.len())
+    out.try_reserve_exact(items.len())
         .map_err(|_| Fault::Memory)?;
-    for item in &items.0 {
+    for item in items.as_slice() {
         let Some(n) = u32::try_from(size(item)?)
             .ok()
             .and_then(|n| usize::try_from(n).ok())
@@ -277,7 +277,7 @@ mod tests {
         let Value::Agg(items) = v else {
             panic!("not a vector");
         };
-        items.0.iter().map(of).collect()
+        items.as_slice().iter().map(of).collect()
     }
 
     fn outcome(v: &Value) -> Outcome {
@@ -293,9 +293,9 @@ mod tests {
         }
         let float = |v: &Value| f32::of(v).unwrap();
         Ok(match inner {
-            Value::Agg(items) if matches!(items.0.first(), Some(Value::Agg(_))) => (
-                list(&items.0[0], |n| size(n).unwrap()),
-                list(&items.0[1], float),
+            Value::Agg(items) if matches!(items.first(), Some(Value::Agg(_))) => (
+                list(&items.as_slice()[0], |n| size(n).unwrap()),
+                list(&items.as_slice()[1], float),
             ),
             Value::Agg(_) => (Vec::new(), list(inner, float)),
             one => (Vec::new(), vec![float(one)]),
