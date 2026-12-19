@@ -108,3 +108,25 @@ fn bench_rust_flag_compares_vm_jit_and_transpiled_rust_with_parity() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_format_json_includes_functions_and_obligations_counts() {
+    let dir = std::env::temp_dir().join(format!("ruchy_w3p8_chk_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("c.ruchy");
+    std::fs::write(
+        &file,
+        "def inc (x : Int) : Int := x + 1\ndef main : Int := inc 41\n",
+    )
+    .unwrap();
+    let path = file.to_str().unwrap();
+    let (code, out, err) = run_cli(&["check", "--format", "json", path]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(code, 0, "check --format json failed: {err}");
+    assert!(
+        out.contains(r#""ok":true"#)
+            && out.contains(r#""functions":2"#)
+            && out.contains(r#""obligations":1"#),
+        "unexpected check json output: {out}"
+    );
+}
