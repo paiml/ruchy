@@ -424,6 +424,8 @@ impl Asm<'_> {
         // mov qword [d], tag
         self.tag(&[0x48, 0xC7, 0x87], d);
         self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        self.seen.retain(|(r, _)| *r != d);
+        self.seen.push((d, Some(tag)));
     }
 
     /// Stores the condition as the `Bool` in `d`.
@@ -1063,12 +1065,25 @@ impl Asm<'_> {
     /// Assembles the function. Gives, for each instruction, where its
     /// code starts and whether it has a template.
     fn function(&mut self) -> Vec<(u32, bool)> {
+        let mut jump_targets = std::collections::HashSet::new();
+        for ins in &self.code.ins {
+            if let Ins::Jump(t)
+            | Ins::JumpIf(_, _, t)
+            | Ins::ForTest(_, _, t)
+            | Ins::ForNext(_, t) = *ins
+            {
+                jump_targets.insert(t as usize);
+            }
+        }
         let mut at = Vec::new();
         for (pc, ins) in self.code.ins.iter().enumerate() {
             self.pc = pc as u32;
-            self.seen.clear();
+            if jump_targets.contains(&pc) {
+                self.seen.clear();
+            }
             let start = self.bytes.len();
             let (fixups, calls) = (self.fixups.len(), self.calls.len());
+            let saved_seen = self.seen.clone();
             let mut made = self.template(*ins);
             if !made {
                 // A template that gave up part way left nothing.
@@ -1077,9 +1092,17 @@ impl Asm<'_> {
                 self.calls.truncate(calls);
                 self.seen.clear();
                 made = helped(*ins) && self.helped();
+                let _ = saved_seen;
+            } else if matches!(ins, Ins::Const(..)) {
+                // Const writes the exact same tag in both JIT and interpreter.
+            } else if matches!(ins, Ins::Bin(..) | Ins::Un(..)) && self.fixups.len() == fixups {
+                // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
+            } else {
+                self.seen.clear();
             }
             if !made {
                 self.leave(pc as u32);
+                self.seen.clear();
             }
             at.push((start as u32, made));
         }
