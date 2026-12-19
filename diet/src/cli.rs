@@ -35,6 +35,14 @@ usage: ruchy <command> [--strict] <file>
   serve <file>   serve each function marked `tool` over MCP on the
                  standard streams: one JSON-RPC message a line, until
                  the input ends
+  serve --http <address> <file>
+                 serve the tools over HTTP instead, at
+                 http://<address>/mcp. The address is a loopback
+                 address and a port in numbers, as in 127.0.0.1:8080;
+                 port 0 takes a free one. Every request carries
+                 `Authorization: Bearer <token>`: the token is read
+                 from RUCHY_MCP_TOKEN, or made and printed when that is
+                 not set. The address is printed on standard error.
   check <file>   report the first compile-time error, and each `total`
                  function not proven to end
   ir <file>      print the typed IR of the program
@@ -101,6 +109,10 @@ pub fn run_with(
         [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
         [command, file] => command_on(command, file, false, input, out),
         [command, flag, file] if flag == "--strict" => command_on(command, file, true, input, out),
+        #[cfg(not(target_family = "wasm"))]
+        [command, flag, addr, file] if command == "serve" && flag == "--http" => {
+            serve_http(addr, file, err)
+        }
         _ => usage("expected a command and a file"),
     };
     // A closed stream is not an error of the program: there is no one
@@ -178,6 +190,63 @@ fn command_on(
         }
         _ => (Ok(module.dump()), OK),
     }
+}
+
+/// `ruchy serve --http`: says on `err` where the server is, then serves
+/// until the process ends.
+#[cfg(not(target_family = "wasm"))]
+fn serve_http(addr: &str, file: &str, err: &mut dyn Write) -> Outcome {
+    use crate::mcp_http::{bind, token, Limits, TOKEN_VAR};
+    let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let listener = match bind(addr) {
+        Ok(listener) => listener,
+        Err(problem) => return rejected(problem),
+    };
+    let (token, made) = match token(std::env::var(TOKEN_VAR).ok()) {
+        Ok(token) => token,
+        Err(problem) => return rejected(problem),
+    };
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let said = |at: std::net::SocketAddr| {
+        let token = if made {
+            format!("ruchy: token {token}\n")
+        } else {
+            String::new()
+        };
+        // If no one can be told, they cannot call either; serving goes on.
+        let _ = err.write_all(format!("ruchy: serving at http://{at}/mcp\n{token}").as_bytes());
+        let _ = err.flush();
+    };
+    match serve_on(file, &listener, &token, Limits::default(), &stop, said) {
+        Ok(()) => (Ok(String::new()), OK),
+        Err(refused) => refused,
+    }
+}
+
+/// Serves the tools of `file` over HTTP to the connections of
+/// `listener` (see `mcp_http::serve`), after calling `ready` with the
+/// address once the program is compiled.
+#[cfg(not(target_family = "wasm"))]
+pub fn serve_on(
+    file: &str,
+    listener: &std::net::TcpListener,
+    token: &str,
+    limits: crate::mcp_http::Limits,
+    stop: &std::sync::atomic::AtomicBool,
+    ready: impl FnOnce(std::net::SocketAddr),
+) -> Result<(), (Result<String, String>, u8)> {
+    let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let src =
+        std::fs::read_to_string(file).map_err(|e| (Err(format!("{file}: {e}\n")), REJECTED))?;
+    let (module, _, _, tools) = compile(&src, file, false)
+        .map_err(|problem| (Err(format!("{file}:{problem}\n")), REJECTED))?;
+    if tools.is_empty() {
+        return Err(rejected("no function is marked `tool`".to_string()));
+    }
+    let at = listener.local_addr().map_err(|e| rejected(e.to_string()))?;
+    ready(at);
+    crate::mcp_http::serve(&module, &tools, listener, token, limits, stop)
+        .map_err(|problem| (Err(format!("{file}: {problem}\n")), FAULTED))
 }
 
 /// Runs `main` of the module and gives what `run` prints after it.

@@ -626,14 +626,14 @@ fn reply(id: &Json, outcome: Result<Json, Refusal>) -> String {
 
 /// A module ready to answer messages. It stays on the thread that made
 /// it.
-struct Session<'m> {
+pub(crate) struct Session<'m> {
     ready: Ready<'m>,
     types: &'m Types,
     tools: &'m [Tool],
 }
 
 impl<'m> Session<'m> {
-    fn new(module: &'m Module, tools: &'m [Tool]) -> Result<Session<'m>, String> {
+    pub(crate) fn new(module: &'m Module, tools: &'m [Tool]) -> Result<Session<'m>, String> {
         for tool in tools {
             let is_it = |f: &&crate::ir::Func| f.name == tool.name && f.tool;
             let found = module.fns.iter().find(is_it);
@@ -650,6 +650,14 @@ impl<'m> Session<'m> {
             types: &module.types,
             tools,
         })
+    }
+
+    /// The answer to the bytes of one message, if it is to have one.
+    pub(crate) fn answer(&self, message: &[u8]) -> Option<String> {
+        match std::str::from_utf8(message) {
+            Ok(message) => self.handle(message),
+            Err(_) => Some(reply(&Json::Null, Err(refusal(PARSE, "not UTF-8")))),
+        }
     }
 
     /// The answer to one message, if it is to have one.
@@ -853,11 +861,8 @@ impl<'m> Session<'m> {
                     let why = format!("a message of more than {MAX_MESSAGE} bytes");
                     Some(reply(&Json::Null, Err(refusal(PARSE, why))))
                 }
-                Ok(Line::Whole) => match std::str::from_utf8(&line) {
-                    Ok(message) if message.trim().is_empty() => None,
-                    Ok(message) => self.handle(message),
-                    Err(_) => Some(reply(&Json::Null, Err(refusal(PARSE, "not UTF-8")))),
-                },
+                Ok(Line::Whole) if line.iter().all(u8::is_ascii_whitespace) => None,
+                Ok(Line::Whole) => self.answer(&line),
             };
             if let Some(answer) = answer {
                 let sent = out.write_all(answer.as_bytes());
