@@ -630,11 +630,23 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
         (b"SSH-2.0-other\r\n\r\n", "Err (BadReply \"a first line that is not a status of HTTP/1\")"),
         (
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
-            "Err (BadReply \"a chunked body, which is not read\")",
+            "Err (BadReply \"neither a `result` nor an `error`\")",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+            "Err (BadReply \"both `Transfer-Encoding: chunked` and `Content-Length`\")",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2d\r\n{\"result\":{\"structuredContent\":{\"result\":7}}}\r\n0\r\n\r\n",
+            "Ok 7",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: message\r\ndata: {\"result\":{\"structuredContent\":{\"result\":9}}}\r\n\r\n",
+            "Ok 9",
         ),
         (
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {}\n\n",
-            "Err (BadReply \"a stream of events, which is not read\")",
+            "Err (BadReply \"neither a `result` nor an `error`\")",
         ),
         (b"HTTP/1.1 200 OK\r\n\r\n{}", "Err (BadReply \"neither a `result` nor an `error`\")"),
         (

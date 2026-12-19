@@ -97,3 +97,7 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - The runtime `Rc`/`Vec` layout probe in `src/jit/exe.rs::shape()` has been deleted.
 - `Value::Agg` is backed by `src/agg.rs::AggRc` (`#[repr(transparent)]` pointer to `#[repr(C)] AggInner`), whose `strong`, `weak`, `ptr`, and `len` offsets are computed at compile time via `core::mem::offset_of!` and verified under Miri (`cargo +nightly miri test --lib agg::tests`).
+
+## MCP Streamable HTTP Client Hardening (M10 v5.6.0)
+
+- `src/mcp_client.rs` decodes bounded `Transfer-Encoding: chunked` and `text/event-stream` (SSE) replies within `MAX_MESSAGE`, rejects combined `Transfer-Encoding: chunked` + `Content-Length` headers (RFC 9112 smuggling defense), and keeps `Cargo.lock` strictly at 6 packages (`ruchy` + 5 `aprender 0.81.0` leaf crates).
