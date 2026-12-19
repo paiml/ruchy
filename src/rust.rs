@@ -90,7 +90,7 @@ pub const NOT_YET: &str = "this built-in is not yet written as Rust:";
 const FORBID: &str = "#![forbid(unsafe_code)]";
 
 /// The stack of the thread the program runs on, in bytes.
-const STACK: u64 = 1 << 30;
+const STACK: u64 = 64 << 20;
 
 /// What every file starts with, after its constants.
 const RUNTIME: &str = r##"
@@ -567,14 +567,14 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
 /// names its theorem; arithmetic that is proven is written as wrapping
 /// arithmetic, which is not `unsafe`.
 pub fn emit_proven(module: &Module, file: &str, found: &[Obligation]) -> R<String> {
-    module.verify()?;
+    module.verify_types()?;
     written(module, file, proofs(module, found)?)
 }
 
 /// The module as a Rust source file. `file` is the name the program has
 /// in what the file reports.
 pub fn emit(module: &Module, file: &str) -> R<String> {
-    module.verify()?;
+    module.verify_types()?;
     written(module, file, HashMap::new())
 }
 
@@ -620,11 +620,22 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
          Err(fault) => {{\n            \
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
-         fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
-         let code = match thread.map(|t| t.join()) {{\n        Ok(Ok(code)) => code,\n        _ => {{\n            \
-         let _ = writeln!(std::io::stderr(), \"{{FILE}}: the program could not be run\");\n            3\n        }}\n    }};\n    \
-         let _ = std::io::stdout().flush();\n    std::process::exit(code);\n}}"
+"
     );
+    if has_recursion(module) {
+        let _ = writeln!(
+            e.out,
+            "fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
+             let code = match thread.map(|t| t.join()) {{\n        Ok(Ok(code)) => code,\n        _ => {{\n            \
+             let _ = writeln!(std::io::stderr(), \"{{FILE}}: the program could not be run\");\n            3\n        }}\n    }};\n    \
+             let _ = std::io::stdout().flush();\n    std::process::exit(code);\n}}"
+        );
+    } else {
+        let _ = writeln!(
+            e.out,
+            "fn main() {{\n    let code = run();\n    let _ = std::io::stdout().flush();\n    std::process::exit(code);\n}}"
+        );
+    }
     e.show_fns()?;
     e.types()?;
     if e.unsafes > 0 {
@@ -1429,6 +1440,68 @@ fn un(op: UnOp, t: &Ty, a: Reg) -> R<String> {
         }
         (UnOp::Neg, t) => negated(t, &format!("r{a}")),
     }
+}
+
+/// Whether any function in the module can recurse (directly, mutually, or via indirect `CallReg`).
+fn has_recursion(module: &Module) -> bool {
+    for def in module.types.values() {
+        if matches!(def.body, crate::types::TypeDefBody::Variants(_)) {
+            return true;
+        }
+    }
+    fn collect_calls(ops: &[Op], out: &mut Vec<String>, indirect: &mut bool) {
+        for op in ops {
+            match op {
+                Op::Call(_, name, _) | Op::FnRef(_, name) | Op::Closure(_, name, _) => {
+                    out.push(name.clone())
+                }
+                Op::CallReg(_, _, _) => *indirect = true,
+                Op::If(_, t, e) => {
+                    collect_calls(t, out, indirect);
+                    collect_calls(e, out, indirect);
+                }
+                Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => collect_calls(b, out, indirect),
+                _ => {}
+            }
+        }
+    }
+    let mut edges: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
+    let mut indirect = false;
+    for f in &module.fns {
+        let mut calls = Vec::new();
+        collect_calls(&f.body, &mut calls, &mut indirect);
+        if indirect {
+            return true;
+        }
+        edges.insert(f.name.as_str(), calls);
+    }
+    let mut color: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+    fn dfs<'a>(
+        u: &'a str,
+        edges: &'a std::collections::HashMap<&'a str, Vec<String>>,
+        color: &mut std::collections::HashMap<&'a str, u8>,
+    ) -> bool {
+        color.insert(u, 1);
+        if let Some(nexts) = edges.get(u) {
+            for v in nexts {
+                match color.get(v.as_str()).copied().unwrap_or(0) {
+                    1 => return true,
+                    0 if dfs(v.as_str(), edges, color) => return true,
+                    _ => {}
+                }
+            }
+        }
+        color.insert(u, 2);
+        false
+    }
+    for f in &module.fns {
+        if color.get(f.name.as_str()).copied().unwrap_or(0) == 0
+            && dfs(f.name.as_str(), &edges, &mut color)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
