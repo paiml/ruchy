@@ -3,10 +3,12 @@
 //! library is used.
 //!
 //! What is sent: `POST <path>`, `Host`, `Content-Type: application/json`,
-//! `Accept`, `Content-Length`, `Connection: close`, and, when
-//! `RUCHY_MCP_TOKEN` is set, `Authorization: Bearer <token>`. The
-//! token goes to a loopback address only, since `mcp::peer` gives no
-//! other.
+//! `Accept`, `Content-Length`, `Connection: close`, and
+//! `Authorization: Bearer <token>` when there is a token: the one the
+//! program gave with `declassify authorization`, or else the one in
+//! `RUCHY_MCP_TOKEN`. The token goes to a loopback address only:
+//! `mcp::peer` gives no other, and nothing is sent unless the address
+//! the socket is connected to is loopback too.
 //!
 //! What is read: a reply with a `Content-Length`, or one that ends
 //! when the connection does. Not read: a chunked reply, and a stream
@@ -27,26 +29,39 @@ const CONNECT: Duration = Duration::from_secs(10);
 /// How long a reply may take in all, from the request being sent.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// The token to send, if one is set. One that could not be a header
-/// value is not sent, and the call is refused before any connection.
-fn token() -> Result<Option<String>, Refused> {
-    match std::env::var_os(TOKEN_VAR) {
-        None => Ok(None),
-        Some(t) => match t.to_str() {
-            Some(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()) => {
-                Ok(Some(t.to_string()))
-            }
-            _ => Err(Refused::Unauthorized),
-        },
+/// The token to send, if there is one: `given`, or else the one in
+/// the environment. One that could not be a header value is not sent,
+/// and the call is refused before any connection.
+fn token(given: Option<&str>) -> Result<Option<String>, Refused> {
+    let set = std::env::var_os(TOKEN_VAR);
+    let token = match (given, &set) {
+        (Some(t), _) => Some(t),
+        (None, None) => return Ok(None),
+        (None, Some(t)) => t.to_str(),
+    };
+    match token {
+        Some(t) if crate::mcp::fit(t) => Ok(Some(t.to_string())),
+        _ => Err(Refused::Unauthorized),
     }
 }
 
 /// Sends `body` to `path` at `addr`, and gives the status and the body
-/// of the reply.
-pub(crate) fn post(addr: SocketAddr, path: &str, body: &str) -> Result<(u16, String), Refused> {
-    let token = token()?;
+/// of the reply. `given` is the token to send, in place of the one in
+/// the environment.
+pub(crate) fn post(
+    addr: SocketAddr,
+    path: &str,
+    body: &str,
+    given: Option<&str>,
+) -> Result<(u16, String), Refused> {
+    let token = token(given)?;
     let gone = |_| Refused::Unreachable;
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT).map_err(gone)?;
+    // The token is for a loopback peer: asked of the socket, not of
+    // the address that was written.
+    if !stream.peer_addr().map_err(gone)?.ip().is_loopback() {
+        return Err(Refused::Unreachable);
+    }
     stream.set_write_timeout(Some(PATIENCE)).map_err(gone)?;
     let mut head = format!(
         "POST {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\n\

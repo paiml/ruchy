@@ -939,6 +939,28 @@ impl Parser {
         self.app()
     }
 
+    /// The two built-ins a keyword starts: `secret.matches`, and
+    /// `declassify authorization`, a way out of `secret` that names
+    /// where to (one place).
+    fn keyword_name(&mut self, pos: Pos) -> PResult<Expr> {
+        let name = if self.eat("secret") {
+            self.expect(".")?;
+            if !matches!(self.peek(), Tok::Lower(s) if s == "matches") {
+                return self.err("`matches`");
+            }
+            "secret.matches"
+        } else {
+            self.next();
+            if !matches!(self.peek(), Tok::Lower(s) if s == "authorization") {
+                return self.err("`authorization`, the one place `declassify` sends to");
+            }
+            "declassify.authorization"
+        };
+        self.next();
+        let kind = ExprKind::Var(name.into());
+        Ok(Expr { kind, pos })
+    }
+
     fn starts_atom(&self) -> bool {
         matches!(
             self.peek(),
@@ -947,7 +969,7 @@ impl Parser {
                 | Tok::Str(_)
                 | Tok::Lower(_)
                 | Tok::Upper(_)
-                | Tok::Sym("(" | "[" | "{" | "true" | "false")
+                | Tok::Sym("(" | "[" | "{" | "true" | "false" | "secret" | "declassify")
         )
     }
 
@@ -1013,17 +1035,7 @@ impl Parser {
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Lower(s) => ExprKind::Var(s),
             Tok::Upper(s) => ExprKind::Ctor(s),
-            Tok::Sym("secret") => {
-                // The one name with `secret` in it: a built-in.
-                self.next();
-                self.expect(".")?;
-                if !matches!(self.peek(), Tok::Lower(s) if s == "matches") {
-                    return self.err("`matches`");
-                }
-                self.next();
-                let kind = ExprKind::Var("secret.matches".into());
-                return Ok(Expr { kind, pos });
-            }
+            Tok::Sym("secret" | "declassify") => return self.keyword_name(pos),
             Tok::Sym("true") => ExprKind::Bool(true),
             Tok::Sym("false") => ExprKind::Bool(false),
             Tok::Sym("(") => {
@@ -1597,6 +1609,35 @@ mod tests {
             .unwrap_err()
             .msg
             .contains("nesting deeper"));
+    }
+
+    #[test]
+    fn declassify_names_the_one_place_it_sends_to() {
+        let f = func("def f (k : secret Str) : () := declassify authorization k");
+        let ExprKind::App(head, args) = &f.body.kind else {
+            panic!("not an application: {:?}", f.body.kind);
+        };
+        assert_eq!(head.kind, ExprKind::Var("declassify.authorization".into()));
+        assert_eq!(args.len(), 1);
+        // As an argument it needs no brackets, and neither does
+        // `secret.matches`.
+        assert!(parse_expr("f declassify authorization").is_ok());
+        assert!(parse_expr("f secret.matches").is_ok());
+        for other in [
+            "declassify print k",
+            "declassify output k",
+            "declassify k",
+            "declassify \"authorization\" k",
+            "declassify Authorization k",
+            "declassify",
+            "declassify.authorization k",
+        ] {
+            let why = parse_expr(other).unwrap_err().msg;
+            assert!(
+                why.contains("the one place `declassify` sends to"),
+                "{other}: {why}"
+            );
+        }
     }
 
     #[test]

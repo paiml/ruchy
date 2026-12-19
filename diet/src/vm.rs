@@ -225,6 +225,7 @@ impl<'m> Ready<'m> {
             top: 0,
             waits: Vec::new(),
             depth: 0,
+            token: None,
         };
         vm.exec(index as u32, args)
     }
@@ -282,6 +283,10 @@ struct Vm<'p> {
     /// What waits for a call to return, innermost last.
     waits: Vec<Wait>,
     depth: usize,
+    /// The last token `declassify authorization` took, if any: what
+    /// the calls of tools send from then on, in place of the one in
+    /// the environment.
+    token: Option<Rc<str>>,
 }
 
 /// What an unwritten register holds.
@@ -862,6 +867,7 @@ impl Vm<'_> {
             }
             Prim::ReadFile
             | Prim::SecretFile
+            | Prim::SecretEnv
             | Prim::SecretMatches
             | Prim::WriteFile
             | Prim::Print => {
@@ -869,7 +875,22 @@ impl Vm<'_> {
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))
             }
-            Prim::McpCall => Ok(Next::Value(crate::mcp::call_remote(self.prog, &args)?)),
+            Prim::Declassify => match args.pop() {
+                Some(Value::Str(token)) => {
+                    let (fit, said) = crate::mcp::declassified(&token);
+                    if fit {
+                        self.token = Some(token);
+                    }
+                    Ok(Next::Value(said))
+                }
+                _ => Err(bad("`declassify authorization` given what is not a Str")),
+            },
+            Prim::McpCall => {
+                let token = self.token.as_deref();
+                Ok(Next::Value(crate::mcp::call_remote(
+                    self.prog, &args, token,
+                )?))
+            }
             _ => Ok(Next::Value(builtin(prim, &args)?)),
         }
     }

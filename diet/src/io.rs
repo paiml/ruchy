@@ -26,6 +26,7 @@ pub(crate) fn call(prim: Prim, args: &[Value], out: Out) -> Option<Result<Value,
     Some(match prim {
         Prim::ReadFile | Prim::SecretFile => read_file(&args[0]),
         Prim::SecretMatches => matches(&args[0], &args[1]),
+        Prim::SecretEnv => secret_env(&args[0]),
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::Print => print(&args[0], out),
         _ => return None,
@@ -65,6 +66,23 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
         Ok(s) => Ok(variant(OK, vec![Value::Str(Rc::from(s))])),
         Err(_) => Ok(err(NOT_TEXT, Vec::new())),
     }
+}
+
+/// `secret_env name`: the variable `name` of the environment.
+/// `NotFound` when it is not set, `NotText` when it is not UTF-8.
+fn secret_env(name: &Value) -> Result<Value, Fault> {
+    let name = text(name)?;
+    // The standard library panics on a name it cannot look up.
+    if name.is_empty() || name.contains(['=', '\0']) {
+        return Ok(err(NOT_FOUND, Vec::new()));
+    }
+    Ok(
+        match std::env::var_os(name).map(std::ffi::OsString::into_string) {
+            None => err(NOT_FOUND, Vec::new()),
+            Some(Err(_)) => err(NOT_TEXT, Vec::new()),
+            Some(Ok(value)) => variant(OK, vec![Value::Str(Rc::from(value))]),
+        },
+    )
 }
 
 /// `secret.matches secret public`: whether the two texts are the same.
@@ -170,6 +188,20 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_of_the_environment_is_read_or_is_not_there() {
+        // `PATH` is set wherever cargo runs a test.
+        let path = std::env::var("PATH").expect("PATH is set and is text");
+        is(
+            &run(Prim::SecretEnv, &[s("PATH")]),
+            &variant(OK, vec![s(&path)]),
+        );
+        // Not set, and the names nothing can be set under.
+        for name in ["RUCHY_TEST_NO_SUCH_VARIABLE", "", "A=B", "A\0B"] {
+            is(&run(Prim::SecretEnv, &[s(name)]), &no(NOT_FOUND));
+        }
+    }
+
+    #[test]
     fn what_the_system_refuses_is_an_io_error() {
         let missing = scratch("refused", "none.txt");
         is(&run(Prim::ReadFile, &[s(&missing)]), &no(NOT_FOUND));
@@ -262,6 +294,7 @@ mod tests {
         internal(Prim::SecretFile, std::slice::from_ref(&n));
         internal(Prim::SecretMatches, &[n.clone(), s("x")]);
         internal(Prim::SecretMatches, &[s("x"), n.clone()]);
+        internal(Prim::SecretEnv, std::slice::from_ref(&n));
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
         internal(Prim::Print, std::slice::from_ref(&n));

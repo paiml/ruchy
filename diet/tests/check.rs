@@ -322,10 +322,11 @@ tool def public (w : W) (l : L) : (L, W) := (l, w)
             "def f (k : secret Int) : Int := k\n",
             "expected Int, found secret Int",
         ),
-        // Nothing takes a value out of `secret` yet.
+        // `declassify authorization` takes a `secret Str`, and gives
+        // back nothing of it.
         (
-            "def f (k : secret Int) : Int := declassify k\n",
-            "unknown name `declassify`",
+            "def f (k : secret Int) : Int := (declassify authorization k)?\n",
+            "Str",
         ),
         (
             "def f (x : Str) : secret Int := x\n",
@@ -1174,6 +1175,37 @@ fn a_vector_never_gets_a_type_that_states_another_length() {
 
 /// `secret.matches` gives a `Bool` that is not secret, and nothing else
 /// of a secret gets out through it or through `secret_file`.
+#[test]
+fn a_secret_is_declassified_to_the_authorization_of_a_call_and_nowhere_else() {
+    let c = ok("\
+def send (k : secret Str) : Result () McpError := declassify authorization k
+def open (name : Str) : Result (secret Str) IoError := secret_env name
+def main : Int := 1
+");
+    assert_eq!(func(&c, "send").body.ty.to_string(), "Result () McpError");
+    refused(&[
+        // Only a `Str` is a token.
+        (
+            "def f (k : secret Int) : Result () McpError := declassify authorization k",
+            "Str",
+        ),
+        // Nothing of the secret comes back.
+        (
+            "def f (k : secret Str) : Result Str McpError := declassify authorization k",
+            "expected Result Str McpError, found Result () McpError",
+        ),
+        // What `secret_env` reads stays secret.
+        (
+            "def f (n : Str) : Result Str IoError := secret_env n",
+            "secret Str",
+        ),
+        (
+            "def f (n : Str) : Result Nat IoError := print (secret_env n)?",
+            "secret",
+        ),
+    ]);
+}
+
 #[test]
 fn the_one_way_out_of_a_secret_is_whether_it_matches() {
     let c = ok("\

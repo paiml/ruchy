@@ -76,6 +76,10 @@ pub(crate) enum Prim {
     SecretFile,
     /// `secret.matches`: whether a secret is a given public text.
     SecretMatches,
+    /// `secret_env`: a variable of the environment, as a secret.
+    SecretEnv,
+    /// `declassify authorization`: the token the calls of tools send.
+    Declassify,
     WriteFile,
     Print,
     /// The call of a tool on another server.
@@ -143,6 +147,8 @@ impl Prim {
             "read_file" => Prim::ReadFile,
             "secret_file" => Prim::SecretFile,
             "secret.matches" => Prim::SecretMatches,
+            "secret_env" => Prim::SecretEnv,
+            "declassify.authorization" => Prim::Declassify,
             "write_file" => Prim::WriteFile,
             "print" => Prim::Print,
             "tool" => Prim::McpCall,
@@ -162,6 +168,8 @@ impl Prim {
             | Prim::SparseIdentity
             | Prim::ReadFile
             | Prim::SecretFile
+            | Prim::SecretEnv
+            | Prim::Declassify
             | Prim::Print => 1,
             Prim::Map
             | Prim::Fill

@@ -39,8 +39,27 @@ pub enum Tok {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "def", "total", "tool", "type", "let", "mut", "if", "then", "else", "match", "fun", "for",
-    "in", "while", "do", "requires", "ensures", "true", "false", "secret",
+    "def",
+    "total",
+    "tool",
+    "type",
+    "let",
+    "mut",
+    "if",
+    "then",
+    "else",
+    "match",
+    "fun",
+    "for",
+    "in",
+    "while",
+    "do",
+    "requires",
+    "ensures",
+    "true",
+    "false",
+    "secret",
+    "declassify",
 ];
 
 /// Longest first, so that `:=` wins over `:`.
