@@ -20,13 +20,16 @@
 //!   each record type and each function type is a struct, and each sum
 //!   type is an enum behind an `Rc`. A declared type with parameters is
 //!   written once for each set of arguments it is used with.
-//! - A function gives `Result<T, Fault>`. The checks the interpreter
+//! - A function gives `Result<T, Box<Fault>>`: the fault is behind a
+//!   pointer so that a result with a number in it comes back in
+//!   registers, and memory for it is asked for only when a program
+//!   faults. The checks the interpreter
 //!   makes are made: integer overflow, division by zero, indices,
 //!   contracts and the depth of calls. Two limits differ, below.
 //! - Floats are computed as the interpreter computes them, but for one
 //!   thing. The interpreter replaces every NaN result by one NaN; this
 //!   file replaces none, and is written so that nothing in it can tell
-//!   two NaNs apart: it has no operation on the bits of a float, every
+//!   two NaNs apart: the sign of a float is read only where it is printed, every
 //!   comparison with a NaN gives the same whichever NaN it is, every
 //!   operation on a NaN gives a NaN, and a NaN is printed as `NaN`
 //!   whatever its sign (a float in a variant is put in brackets when it
@@ -542,7 +545,7 @@ impl<'m> Emit<'m> {
                     let (ps, r) = (self.tys(ps)?, self.ty(r)?);
                     let ps: String = ps.iter().map(|p| format!(", {p}")).collect();
                     format!(
-                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Fault>>);\n\n\
+                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Box<Fault>>>);\n\n\
                          impl PartialEq for T{i} {{\n    fn eq(&self, _: &Self) -> bool {{\n        false\n    }}\n}}"
                     )
                 }
@@ -676,7 +679,7 @@ impl<'m> Emit<'m> {
         let ret = self.ty(&f.ret)?;
         let _ = writeln!(
             self.out,
-            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Fault> {{\n    rt.enter()?;",
+            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    rt.enter()?;",
             f.name
         );
         for (r, t) in f.regs.iter().enumerate() {
@@ -692,7 +695,7 @@ impl<'m> Emit<'m> {
         let _ = writeln!(self.out, "    let ret: {ret} = 'body: {{");
         self.ops(f, &f.body, 2)?;
         self.out +=
-            "        return Err(Fault::Internal(\"a function without a `ret`\"));\n    };\n";
+            "        return Err(Box::new(Fault::Internal(\"a function without a `ret`\")));\n    };\n";
         if let (Some(result), false) = (f.result, f.ensures.is_empty()) {
             let _ = writeln!(self.out, "    r{result} = ret.clone();");
             self.conds(f, &f.ensures, "Ensures")?;
@@ -707,7 +710,7 @@ impl<'m> Emit<'m> {
             self.ops(f, &c.ops, 1)?;
             let _ = writeln!(
                 self.out,
-                "    if !r{} {{\n        return Err(Fault::{kind}({:?}));\n    }}",
+                "    if !r{} {{\n        return Err(Box::new(Fault::{kind}({:?})));\n    }}",
                 c.holds, f.name
             );
         }
@@ -896,7 +899,7 @@ impl<'m> Emit<'m> {
         let made = self.made(t);
         let binds = (0..fields).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
         Ok(format!(
-            "match &*r{a} {{ {made}::V{v}({}) => x.clone(), _ => return Err(Fault::Internal(\"a field of another variant\")) }}",
+            "match &*r{a} {{ {made}::V{v}({}) => x.clone(), _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
             listed(binds)
         ))
     }
@@ -1192,6 +1195,24 @@ mod tests {
 
     const LEN: &str = "type L := | Nil | Cons Int L\n\
         def len (l : L) (n : Int) : Int := match l | Nil => n | Cons x rest => len rest (n + 1)\n";
+
+    /// Every function and every function value gives its fault behind
+    /// a pointer, so no result is as wide as a fault.
+    #[test]
+    fn a_fault_is_behind_a_pointer_in_every_result() {
+        let src = "def twice (f : Int -> Int) (x : Int) : Int := f (f x)\n\
+                   def inc (x : Int) : Int := x + 1\ndef main : Int := twice inc 1\n";
+        let prog = crate::parse::parse(src).unwrap();
+        let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
+        let text = super::emit(&module, "t.ruchy").unwrap();
+        let made = |l: &&str| l.starts_with("fn f") || l.starts_with("struct T");
+        let made: Vec<&str> = text.lines().filter(made).collect();
+        assert_eq!(made.len(), 4, "{made:?}");
+        for line in made {
+            assert!(line.contains("-> Result<"), "{line}");
+            assert!(line.contains(", Box<Fault>>"), "{line}");
+        }
+    }
 
     /// A value made and then read at one place is handed over, not
     /// copied.
