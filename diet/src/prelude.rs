@@ -25,6 +25,7 @@ pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
                                 type Diagonal := | Ones | Stored\n\
                                 type FftError := | NoSamples | NotPowerOfTwo Nat | LengthMismatch\n\
                                 type IoError := | NotFound | Denied | NotText | IoFailed\n\
+                                type McpError := | Unreachable | Unauthorized | ToolFailed Int Str | BadReply Str | BadArgument Str\n\
                                 type TensorError := | DataLength | ShapeMismatch | BadSubscript | SizeMismatch\n\
                                 type SparseError := | BadOffsets | BadColumns | ValueCount | ProductShape | PastU32 | BadMask | ColumnMissing Nat\n\
                                 type KnnError := | NoRows | NoDim | BadK | PointCount | NotFinite Nat | DistanceOverflow Nat | TooManyEdges\n";
@@ -1080,14 +1081,21 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("read_file", "Str -> Result Str IoError", false),
     ("write_file", "Str -> Str -> Result Nat IoError", false),
     ("print", "Str -> Result Nat IoError", false),
+    // The call of a tool on another server. Only the parser writes it:
+    // `tool` is a keyword, so no program can name it. Its arguments
+    // are the address, the name of the tool, the names of the
+    // parameters, and their values (one value, or a tuple of them).
+    ("tool", "Str -> Str -> Str -> a -> Result b McpError", false),
 ];
 
-/// The built-ins that are `io`. No built-in is `mcp` yet.
+/// The built-ins that are `io`.
 const IO: [&str; 3] = ["read_file", "write_file", "print"];
 
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
-    if IO.contains(&name) {
+    if name == "tool" {
+        Effects::MCP
+    } else if IO.contains(&name) {
         Effects::IO
     } else {
         Effects::PURE
@@ -1147,6 +1155,7 @@ mod tests {
             ("Diagonal".to_string(), 0),
             ("FftError".to_string(), 0),
             ("IoError".to_string(), 0),
+            ("McpError".to_string(), 0),
             ("TensorError".to_string(), 0),
             ("SparseError".to_string(), 0),
             ("KnnError".to_string(), 0),
@@ -1177,6 +1186,15 @@ mod tests {
     #[test]
     fn only_a_secret_safe_builtin_can_be_given_a_secret() {
         for (name, text, secret_safe) in PRIMS {
+            // `tool` sends its argument to another server, so it is not
+            // secret-safe, and its type is open. No secret reaches it:
+            // only the parser writes a call of it, on the parameters of
+            // a function marked `tool`, and those hold no secret
+            // (`tests/mcp_client.rs` plants one, plain and inside a type).
+            if *name == "tool" {
+                assert!(!*secret_safe);
+                continue;
+            }
             assert!(
                 mark_ok(text, *secret_safe),
                 "{name} is not marked secret-safe"

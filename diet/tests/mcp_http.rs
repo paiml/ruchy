@@ -641,6 +641,9 @@ fn a_request_that_does_not_come_is_given_up() {
 fn trickled(at: SocketAddr, first: &[u8], more: u8) -> (String, Duration) {
     let started = std::time::Instant::now();
     let mut stream = TcpStream::connect(at).expect("connect");
+    // A server that never replies fails the test; it does not hang it.
+    let wait = Some(Duration::from_secs(30));
+    stream.set_read_timeout(wait).expect("a limit");
     stream.write_all(first).expect("the start");
     let mut sender = stream.try_clone().expect("a second handle");
     let sending = std::thread::spawn(move || {

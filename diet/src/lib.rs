@@ -20,6 +20,8 @@ pub mod lex;
 pub mod lower;
 pub mod mcp;
 #[cfg(not(target_family = "wasm"))]
+mod mcp_client;
+#[cfg(not(target_family = "wasm"))]
 pub mod mcp_http;
 pub mod oblige;
 pub mod parse;

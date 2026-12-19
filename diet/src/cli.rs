@@ -29,6 +29,11 @@ usage: ruchy <command> [--strict] <file>
 
   run <file>     run the program and print what `main` gives, after
                  what the program itself prints
+                 A function declared as
+                   tool def f (a : Int) : Result Int McpError :=
+                     tool \"http://127.0.0.1:8080/mcp\"
+                 is the tool `f` of the MCP server at that loopback
+                 address; a call sends the token in RUCHY_MCP_TOKEN
   test <file>    run each function whose name starts with `test_`; it
                  takes no parameters, gives a `Bool` or a `Result Bool e`,
                  and passes when it gives `true` or `Ok true`

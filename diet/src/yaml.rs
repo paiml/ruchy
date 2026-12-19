@@ -28,7 +28,7 @@
 
 use crate::ast::{Decl, Expr, FnDecl, Program, TyExpr, TypeBody, TypeDecl};
 use crate::lex::{lex, Pos, Tok};
-use crate::parse::{parse_contract_at, parse_expr_at, parse_type_at};
+use crate::parse::{parse_contract_at, parse_expr_at, parse_type_at, remote};
 use crate::Error;
 
 type Res<T> = Result<T, Error>;
@@ -396,7 +396,7 @@ fn plain(text: &str, pos: Pos, bracketed: bool) -> Res<Text> {
 }
 
 const FN_KEYS: &[&str] = &[
-    "def", "total", "tool", "args", "returns", "requires", "ensures", "body",
+    "def", "total", "tool", "args", "returns", "requires", "ensures", "body", "at",
 ];
 const TYPE_KEYS: &[&str] = &["type", "params", "record", "variants"];
 
@@ -534,16 +534,41 @@ fn fn_decl(mut e: Entries) -> Res<FnDecl> {
         }
     }
     let ret = e.need("returns")?;
-    let body = e.text("body")?;
+    let fn_name = name(&named, false, "a function name")?;
+    let tool = e.mark("tool")?;
+    // `at:` is the address of a tool that another server runs; it
+    // stands where `body:` does, and only on a tool.
+    let body = match e.take("at") {
+        Some(node) if tool => {
+            let at = text_of(node, "at")?;
+            if let Some(body) = e.take("body") {
+                return Err(Error::at(
+                    body.pos(),
+                    "a tool has `at:` or `body:`, not both",
+                ));
+            }
+            remote(&at.text, &fn_name, &params, at.pos)?
+        }
+        Some(node) => {
+            return Err(Error::at(
+                node.pos(),
+                "`at:` is for a function marked `tool`",
+            ))
+        }
+        None => {
+            let body = e.text("body")?;
+            parse_expr_at(&body.text, body.pos)?
+        }
+    };
     Ok(FnDecl {
-        name: name(&named, false, "a function name")?,
+        name: fn_name,
         total: e.mark("total")?,
-        tool: e.mark("tool")?,
+        tool,
         params,
         ret: ty(ret, "returns")?,
         requires: contracts(e.take("requires"), "requires")?,
         ensures: contracts(e.take("ensures"), "ensures")?,
-        body: parse_expr_at(&body.text, body.pos)?,
+        body,
         pos: named.pos,
     })
 }

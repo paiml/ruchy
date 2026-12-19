@@ -41,6 +41,7 @@ type Diagonal = | Ones | Stored
 type FftError = | NoSamples | NotPowerOfTwo (Nat) | LengthMismatch
 type IoError = | NotFound | Denied | NotText | IoFailed
 type KnnError = | NoRows | NoDim | BadK | PointCount | NotFinite (Nat) | DistanceOverflow (Nat) | TooManyEdges
+type McpError = | Unreachable | Unauthorized | ToolFailed (Int) (Str) | BadReply (Str) | BadArgument (Str)
 type Option a = | None | Some (a)
 type Pt = {x: Int, y: Int}
 type Result a e = | Ok (a) | Err (e)

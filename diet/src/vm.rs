@@ -865,6 +865,7 @@ impl Vm<'_> {
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))
             }
+            Prim::McpCall => Ok(Next::Value(crate::mcp::call_remote(self.prog, &args)?)),
             _ => Ok(Next::Value(builtin(prim, &args)?)),
         }
     }
