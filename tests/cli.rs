@@ -909,3 +909,42 @@ fn transpile_writes_the_io_built_ins() {
         assert!(out.contains("fn main()"), "{body}");
     }
 }
+
+#[test]
+fn engine_flag_selects_vm_or_jit_with_identical_output_and_faults() {
+    let ok_prog = file("engine-ok.ruchy", "def main : Int := 2 + 40\n");
+    let vm = ruchy(&["run", "--engine", "vm", &ok_prog]);
+    let jit = ruchy(&["run", "--engine", "jit", &ok_prog]);
+    let eq = ruchy(&["run", "--engine=vm", &ok_prog]);
+    assert_eq!(vm, (OK, "42\n".to_string(), String::new()));
+    assert_eq!(vm, jit);
+    assert_eq!(vm, eq);
+
+    let fault_prog = file("engine-fault.ruchy", "def main : Int := 1 / 0\n");
+    let vm_f = ruchy(&["run", "--engine", "vm", &fault_prog]);
+    let jit_f = ruchy(&["run", "--engine", "jit", &fault_prog]);
+    assert_eq!(vm_f.0, FAULTED);
+    assert_eq!(vm_f, jit_f);
+
+    let bad = ruchy(&["run", "--engine", "bogus", &ok_prog]);
+    assert_eq!(bad.0, USAGE);
+    assert!(bad.2.contains("unknown engine `bogus`"), "{}", bad.2);
+}
+
+#[test]
+fn corpus_matches_between_vm_and_jit_via_cli() {
+    let mut count = 0;
+    for entry in std::fs::read_dir("corpus").expect("corpus dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("ruchy") {
+            continue;
+        }
+        let s = path.to_string_lossy().into_owned();
+        let vm = ruchy(&["run", "--engine", "vm", &s]);
+        let jit = ruchy(&["run", "--engine", "jit", &s]);
+        assert_eq!(vm.0, OK, "{s}: {}", vm.2);
+        assert_eq!(vm, jit, "vm vs jit mismatch on {s}");
+        count += 1;
+    }
+    assert!(count >= 8, "expected >= 8 corpus .ruchy files, got {count}");
+}

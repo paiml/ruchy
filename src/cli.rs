@@ -84,6 +84,11 @@ usage: ruchy <command> [--strict] <file>
                  for a program whose `main` is `pure`. The variable
                  RUCHY_WASM_RUNTIME names the runtime that is packed
 
+  --engine vm|jit
+                 select the execution engine for `run` and `test`
+                 (`vm` = bytecode interpreter, `jit` = native JIT
+                 with interpreter fallback). Also read from
+                 RUCHY_ENGINE (CLI flag takes precedence)
   --strict       with `prove`, reject a program with an obligation that
                  is not proven; with the other commands, reject one
                  with a `total` function not proven to
@@ -126,17 +131,69 @@ pub fn run(args: &[String], out: &mut (dyn Write + Send), err: &mut dyn Write) -
 
 /// Runs the command `args` names (without the binary's own name) and
 /// gives the exit status. Only `serve` reads `input`.
+/// Environment variable selecting the execution engine (`vm` or `jit`).
+pub const ENGINE_VAR: &str = "RUCHY_ENGINE";
+
+fn parse_engine(name: &str) -> Result<vm::Engine, String> {
+    match name {
+        "vm" => Ok(vm::Engine::Interpreter),
+        "jit" => Ok(vm::Engine::Jit),
+        other => Err(format!("unknown engine `{other}`: expected `vm` or `jit`")),
+    }
+}
+
+fn strip_engine(args: &[String]) -> Result<(vm::Engine, Vec<String>), String> {
+    let mut engine: Option<vm::Engine> = None;
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--engine" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--engine` requires a value (`vm` or `jit`)".to_string());
+            };
+            engine = Some(parse_engine(val)?);
+            i += 2;
+        } else if let Some(val) = args[i].strip_prefix("--engine=") {
+            engine = Some(parse_engine(val)?);
+            i += 1;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    let engine = match engine {
+        Some(e) => e,
+        None => match std::env::var(ENGINE_VAR) {
+            Ok(v) if !v.is_empty() => parse_engine(&v)?,
+            _ => vm::Engine::Jit,
+        },
+    };
+    Ok((engine, rest))
+}
+
 pub fn run_with(
     args: &[String],
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    let (text, status) = match args {
+    let (engine, rest) = match strip_engine(args) {
+        Ok(parsed) => parsed,
+        Err(problem) => {
+            let (text, status) = usage(&problem);
+            if let Err(t) = text {
+                let _ = err.write_all(t.as_bytes());
+            }
+            return status;
+        }
+    };
+    let (text, status) = match rest.as_slice() {
         [flag] if flag == "--version" => (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK),
         [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
-        [command, file] => command_on(command, file, false, input, out),
-        [command, flag, file] if flag == "--strict" => command_on(command, file, true, input, out),
+        [command, file] => command_on(command, file, false, engine, input, out),
+        [command, flag, file] if flag == "--strict" => {
+            command_on(command, file, true, engine, input, out)
+        }
         #[cfg(not(target_family = "wasm"))]
         [command, flag, addr, file] if command == "serve" && flag == "--http" => {
             serve_http(addr, file, err)
@@ -168,6 +225,7 @@ fn command_on(
     command: &str,
     file: &str,
     strict: bool,
+    engine: vm::Engine,
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
@@ -203,8 +261,8 @@ fn command_on(
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
     match command {
-        "run" => ran(file, &module, out),
-        "test" => tested(file, &module, out),
+        "run" => ran(file, &module, engine, out),
+        "test" => tested(file, &module, engine, out),
         "serve" if tools.is_empty() => {
             let none = format!("{file}: no function is marked `tool`\n");
             (Err(none), REJECTED)
@@ -483,8 +541,8 @@ pub fn serve_on(
 }
 
 /// Runs `main` of the module and gives what `run` prints after it.
-fn ran(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome {
-    match vm::run_to(module, out) {
+fn ran(file: &str, module: &Module, engine: vm::Engine, out: &mut (dyn Write + Send)) -> Outcome {
+    match vm::run_with(module, out, engine) {
         Ok(value) => (Ok(format!("{value}\n")), OK),
         Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
         Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
@@ -503,7 +561,12 @@ fn is_test(name: &str) -> bool {
 /// One line is given for each and one for the count. The status is
 /// `FAULTED` when a test does not pass, and `REJECTED` when the file
 /// has no tests or one of another shape.
-fn tested(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome {
+fn tested(
+    file: &str,
+    module: &Module,
+    engine: vm::Engine,
+    out: &mut (dyn Write + Send),
+) -> Outcome {
     let tests: Vec<_> = module.fns.iter().filter(|f| is_test(&f.name)).collect();
     if tests.is_empty() {
         let none = format!("{file}: no function has a name that starts with `test_`\n");
@@ -522,7 +585,7 @@ fn tested(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome 
         }
     }
     let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
-    let ran = match vm::run_each(module, out, vm::Engine::Jit, &names) {
+    let ran = match vm::run_each(module, out, engine, &names) {
         Ok(ran) => ran,
         Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
     };
@@ -553,7 +616,7 @@ pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut d
         _ => PACKED,
     };
     let (text, status) = match compile(src, named, false).and_then(no_secret_fault) {
-        Ok((module, ..)) => ran(PACKED, &module, out),
+        Ok((module, ..)) => ran(PACKED, &module, vm::Engine::Interpreter, out),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
     let _ = match text {
