@@ -817,3 +817,69 @@ fn transpile_check_compares_bytes_and_not_what_they_read_as() {
         )
     );
 }
+
+const SECRET_DIV: &str = "def f (k : secret Int) (d : Int) : secret Int := d / k\n\
+                          def main : Int := 1\n";
+
+/// A check that reads a secret and is not proven: no command takes the
+/// program, but `lean`, which prints what there is to prove.
+#[test]
+fn a_program_whose_fault_would_tell_of_a_secret_is_rejected() {
+    let f = file("secret-div.ruchy", SECRET_DIV);
+    let told = format!(
+        "{f}: f#0 the divisor of a `/` is not zero, and the result fits: checked at run time, \
+         and it reads a `secret`: a fault there would tell of the secret\n"
+    );
+    for command in [
+        "run",
+        "check",
+        "ir",
+        "test",
+        "prove",
+        "transpile",
+        "wasm",
+        "serve",
+    ] {
+        let (status, out, err) = ruchy(&[command, &f]);
+        assert_eq!((status, out.as_str()), (REJECTED, ""), "{command}");
+        assert_eq!(err, told, "{command}");
+    }
+    let dir = fresh("secret-out");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, _, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, err), (REJECTED, told));
+    assert!(!dir.exists());
+    let (status, out, _) = ruchy(&["lean", &f]);
+    assert_eq!(status, OK);
+    assert!(out.contains("theorem ob_0_0"), "{out}");
+    // The same program with nothing secret is taken.
+    let public = file("public-div.ruchy", &SECRET_DIV.replace("secret ", ""));
+    assert_eq!(ruchy(&["run", &public]).0, OK);
+}
+
+/// With Lean named: a check on a secret that Lean proves never to fail
+/// may be transpiled, and one it does not prove may not. `run` starts
+/// no Lean and takes neither.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of Lean"]
+fn a_proven_check_on_a_secret_is_taken_by_prove_and_transpile() {
+    assert!(std::env::var_os("RUCHY_LEAN").is_some(), "RUCHY_LEAN");
+    let half = "def f (k : secret Int) : secret Int := k / 2\ndef main : Int := 1\n";
+    let f = file("secret-half.ruchy", half);
+    let (status, out, err) = ruchy(&["prove", "--strict", &f]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    assert!(out.starts_with("f#0 the divisor of a `/` is not zero, and the result fits: proven\n"));
+    let (status, out, _) = ruchy(&["transpile", &f]);
+    assert_eq!(status, OK);
+    assert!(
+        out.contains("/* PROOF: ob_0_0 */ r0.wrapping_div(r1)"),
+        "{out}"
+    );
+    assert_eq!(ruchy(&["run", &f]).0, REJECTED);
+    let g = file("secret-div-lean.ruchy", SECRET_DIV);
+    for command in ["prove", "transpile"] {
+        let (status, out, err) = ruchy(&[command, &g]);
+        assert_eq!((status, out.as_str()), (REJECTED, ""), "{command}");
+        assert!(err.contains("it reads a `secret`"), "{err}");
+    }
+}

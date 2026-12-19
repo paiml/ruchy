@@ -191,7 +191,14 @@ fn command_on(
     };
     // `prove` reports every obligation not proven, so the first is not
     // an error before the report.
-    let (module, notes, fell, tools) = match compile(&src, file, strict && command != "prove") {
+    let compiled = compile(&src, file, strict && command != "prove");
+    // The commands that look for proofs ask about secrets after looking;
+    // for the others nothing more will be proven.
+    let compiled = compiled.and_then(|c| match command {
+        "prove" | "transpile" | "lean" => Ok(c),
+        _ => no_secret_fault(c),
+    });
+    let (module, notes, fell, tools) = match compiled {
         Ok(compiled) => compiled,
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
@@ -230,11 +237,20 @@ fn transpiled(file: &str, module: &Module, fell: &[String]) -> Outcome {
         .verify()
         .and_then(|()| crate::sites::check(&module.dump(), &found))
         .and_then(|()| with_lean(module, &mut found))
-        .and_then(|_| crate::rust::emit_proven(module, file, &found));
+        .and_then(|_| crate::oblige::secret(module, &found))
+        .and_then(|()| crate::rust::emit_proven(module, file, &found));
     match text {
         Ok(text) => (Ok(text), OK),
         Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
     }
+}
+
+/// What was compiled, unless a check that stays reads a `secret`: then
+/// that, to follow the name of the file and a colon.
+fn no_secret_fault(compiled: Compiled) -> Result<Compiled, String> {
+    let found = crate::oblige::all(&compiled.0, &compiled.2);
+    crate::oblige::secret(&compiled.0, &found).map_err(|problem| format!(" {problem}"))?;
+    Ok(compiled)
 }
 
 /// `ruchy prove`: the obligation report.
@@ -244,6 +260,9 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
         Ok(line) => line,
         Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
     };
+    if let Err(problem) = crate::oblige::secret(module, &found) {
+        return (Err(format!("{file}: {problem}\n")), REJECTED);
+    }
     let proven = found.iter().all(|o| o.status == Status::Proven);
     let status = if strict && !proven { REJECTED } else { OK };
     let given = crate::oblige::assumptions(module);
@@ -272,7 +291,8 @@ fn three(file: &str) -> Result<Three, Outcome> {
         .verify()
         .and_then(|()| crate::sites::check(&module.dump(), &found))
         .and_then(|()| with_lean(&module, &mut found))
-        .and_then(|_| crate::rust::emit_proven(&module, file, &found))
+        .and_then(|_| crate::oblige::secret(&module, &found))
+        .and_then(|()| crate::rust::emit_proven(&module, file, &found))
         .map_err(rejected)?;
     let contract = crate::contract::file(&module, &found, file, stem).map_err(rejected)?;
     let texts = [
@@ -451,6 +471,7 @@ pub fn serve_on(
     let src =
         std::fs::read_to_string(file).map_err(|e| (Err(format!("{file}: {e}\n")), REJECTED))?;
     let (module, _, _, tools) = compile(&src, file, false)
+        .and_then(no_secret_fault)
         .map_err(|problem| (Err(format!("{file}:{problem}\n")), REJECTED))?;
     if tools.is_empty() {
         return Err(rejected("no function is marked `tool`".to_string()));
@@ -531,7 +552,7 @@ pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut d
         crate::wasm::ENGLISH => "program.en",
         _ => PACKED,
     };
-    let (text, status) = match compile(src, named, false) {
+    let (text, status) = match compile(src, named, false).and_then(no_secret_fault) {
         Ok((module, ..)) => ran(PACKED, &module, out),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
