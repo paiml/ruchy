@@ -1,0 +1,500 @@
+//! Generated programs on every engine: the interpreter is the reference,
+//! and the JIT, the Rust of `transpile` and the WASM module must give
+//! what it gives, the same value or the same fault.
+//!
+//! A program is made from a seed alone, so a failure names the seed
+//! that shows it again. The programs are well typed by construction:
+//! one the checker refuses is a fault of the generator and fails the
+//! test. They hold integers, floats and truth values, vectors of a
+//! stated length, `let`, `let mut`, `for`, `while`, `if`, calls of
+//! earlier functions, `fold`, `sum` and `int_to_f64`. They do not hold
+//! records, variants, `match`, text, function values passed about,
+//! `Nat`, `Fin` or `print`: those are checked only by the tests written
+//! by hand.
+//!
+//! The run against the JIT is always made. The runs as Rust and under
+//! WASM are ignored unless asked for: the first needs `rustc`, the
+//! second what `tests/wasm.rs` needs.
+
+use ruchy::check::check;
+use ruchy::ir::Module;
+use ruchy::lower::lower;
+use ruchy::parse::parse;
+use ruchy::vm::{run_with, Engine, Fault};
+use std::process::Command;
+
+/// xorshift64*: the same numbers from the same seed on every host.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        // A seed of 0 would stay 0.
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, of: &[&'a str]) -> &'a str {
+        of[self.below(of.len())]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum T {
+    Int,
+    F64,
+    Bool,
+}
+
+impl T {
+    fn name(self) -> &'static str {
+        match self {
+            T::Int => "Int",
+            T::F64 => "f64",
+            T::Bool => "Bool",
+        }
+    }
+
+    fn any(rng: &mut Rng) -> T {
+        [T::Int, T::F64, T::Bool][rng.below(3)]
+    }
+}
+
+/// What a body can name.
+#[derive(Default)]
+struct Scope {
+    vars: Vec<(String, T)>,
+    /// Vectors of 3: the name and the type of an element.
+    vecs: Vec<(String, T)>,
+}
+
+impl Scope {
+    fn of(&self, t: T) -> Vec<&str> {
+        let named = self.vars.iter().filter(|(_, ty)| *ty == t);
+        named.map(|(name, _)| name.as_str()).collect()
+    }
+
+    fn vecs_of(&self, t: T) -> Vec<&str> {
+        let named = self.vecs.iter().filter(|(_, ty)| *ty == t);
+        named.map(|(name, _)| name.as_str()).collect()
+    }
+}
+
+struct Gen {
+    rng: Rng,
+    /// The functions written so far: name, parameters, result.
+    fns: Vec<(String, Vec<T>, T)>,
+}
+
+impl Gen {
+    fn literal(&mut self, t: T) -> String {
+        let rng = &mut self.rng;
+        match t {
+            // Mostly small, so that most programs end with a value;
+            // sometimes near a limit, so that some fault.
+            T::Int if rng.below(12) == 0 => rng
+                .pick(&[
+                    "9223372036854775807",
+                    "(-9223372036854775807)",
+                    "4611686018427387904",
+                    "3037000500",
+                    "(-1)",
+                    "0",
+                ])
+                .to_string(),
+            T::Int => format!("{}", rng.below(9)),
+            T::F64 => rng
+                .pick(&["0.0", "1.0", "0.5", "2.5", "0.1", "1e300", "3.0", "1e-320"])
+                .to_string(),
+            T::Bool => rng.pick(&["true", "false"]).to_string(),
+        }
+    }
+
+    /// A call of an earlier function that gives a `t`, if there is one.
+    fn call(&mut self, t: T, scope: &Scope, depth: usize) -> Option<String> {
+        let fits: Vec<usize> = (0..self.fns.len())
+            .filter(|i| self.fns[*i].2 == t)
+            .collect();
+        if fits.is_empty() {
+            return None;
+        }
+        let (name, params, _) = self.fns[fits[self.rng.below(fits.len())]].clone();
+        let mut text = format!("({name}");
+        for param in params {
+            text.push(' ');
+            text.push_str(&self.expr(param, scope, depth));
+        }
+        text.push(')');
+        Some(text)
+    }
+
+    /// A leaf: a name in scope when there is one, more often than not.
+    fn leaf(&mut self, t: T, scope: &Scope) -> String {
+        let names = scope.of(t);
+        if !names.is_empty() && self.rng.below(3) > 0 {
+            return self.rng.pick(&names).to_string();
+        }
+        let vecs = scope.vecs_of(t);
+        if !vecs.is_empty() && self.rng.below(3) == 0 {
+            return format!("{}[{}]", self.rng.pick(&vecs), self.rng.below(3));
+        }
+        self.literal(t)
+    }
+
+    fn expr(&mut self, t: T, scope: &Scope, depth: usize) -> String {
+        if depth == 0 {
+            return self.leaf(t, scope);
+        }
+        let d = depth - 1;
+        let choice = self.rng.below(10);
+        if choice < 2 {
+            return self.leaf(t, scope);
+        }
+        if choice == 2 {
+            let c = self.expr(T::Bool, scope, d);
+            let (a, b) = (self.expr(t, scope, d), self.expr(t, scope, d));
+            return format!("(if {c} then {a} else {b})");
+        }
+        if choice == 3 {
+            if let Some(call) = self.call(t, scope, d) {
+                return call;
+            }
+        }
+        match t {
+            T::Int => self.int(scope, d, choice),
+            T::F64 => self.float(scope, d, choice),
+            T::Bool => self.truth(scope, d, choice),
+        }
+    }
+
+    fn int(&mut self, scope: &Scope, d: usize, choice: usize) -> String {
+        let vecs = scope.vecs_of(T::Int);
+        if choice == 4 && !vecs.is_empty() {
+            let v = self.rng.pick(&vecs);
+            return format!("(fold (fun acc x => acc + x) 0 {v})");
+        }
+        if choice == 5 {
+            return format!("(-{})", self.expr(T::Int, scope, d));
+        }
+        // `/` and `%` less often: half their right sides would be 0.
+        let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
+        let (a, b) = (self.expr(T::Int, scope, d), self.expr(T::Int, scope, d));
+        format!("({a} {op} {b})")
+    }
+
+    fn float(&mut self, scope: &Scope, d: usize, choice: usize) -> String {
+        let vecs = scope.vecs_of(T::F64);
+        if choice == 4 && !vecs.is_empty() {
+            return format!("(sum {})", self.rng.pick(&vecs));
+        }
+        if choice == 5 {
+            return format!("(int_to_f64 {})", self.expr(T::Int, scope, d));
+        }
+        if choice == 6 {
+            return format!("(-{})", self.expr(T::F64, scope, d));
+        }
+        let op = self.rng.pick(&["+", "-", "*", "/", "%"]);
+        let (a, b) = (self.expr(T::F64, scope, d), self.expr(T::F64, scope, d));
+        format!("({a} {op} {b})")
+    }
+
+    fn truth(&mut self, scope: &Scope, d: usize, choice: usize) -> String {
+        if choice == 4 {
+            return format!("(!{})", self.expr(T::Bool, scope, d));
+        }
+        if choice < 7 {
+            let op = self.rng.pick(&["&&", "||"]);
+            let (a, b) = (self.expr(T::Bool, scope, d), self.expr(T::Bool, scope, d));
+            return format!("({a} {op} {b})");
+        }
+        let of = if self.rng.below(2) == 0 {
+            T::Int
+        } else {
+            T::F64
+        };
+        let op = self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
+        let (a, b) = (self.expr(of, scope, d), self.expr(of, scope, d));
+        format!("({a} {op} {b})")
+    }
+
+    /// The statements of a body, then the expression it gives.
+    fn body(&mut self, scope: &mut Scope, result: T, out: &mut String) {
+        let mut muts: Vec<(String, T)> = Vec::new();
+        for n in 0..self.rng.below(3) {
+            let t = if self.rng.below(2) == 0 {
+                T::Int
+            } else {
+                T::F64
+            };
+            let items: Vec<String> = (0..3).map(|_| self.expr(t, scope, 1)).collect();
+            out.push_str(&format!("  let v{n} := [{}]\n", items.join(", ")));
+            scope.vecs.push((format!("v{n}"), t));
+        }
+        for n in 0..self.rng.below(3) {
+            let t = T::any(&mut self.rng);
+            let e = self.expr(t, scope, 2);
+            out.push_str(&format!("  let x{n} : {} := {e}\n", t.name()));
+            scope.vars.push((format!("x{n}"), t));
+        }
+        for n in 0..1 + self.rng.below(2) {
+            let t = T::any(&mut self.rng);
+            let e = self.expr(t, scope, 1);
+            out.push_str(&format!("  let mut m{n} : {} := {e}\n", t.name()));
+            scope.vars.push((format!("m{n}"), t));
+            muts.push((format!("m{n}"), t));
+        }
+        for n in 0..self.rng.below(3) {
+            let (name, t) = muts[self.rng.below(muts.len())].clone();
+            match self.rng.below(3) {
+                0 => {
+                    // The loop's own name is an integer in its body.
+                    let lo: String = format!("lo{n}");
+                    out.push_str(&format!("  let {lo} : Int := {}\n", self.rng.below(2)));
+                    out.push_str(&format!("  for i{n} in {lo}..{} do\n", self.rng.below(5)));
+                    scope.vars.push((format!("i{n}"), T::Int));
+                    let e = self.expr(t, scope, 2);
+                    scope.vars.pop();
+                    out.push_str(&format!("    {name} := {e}\n"));
+                }
+                1 => {
+                    out.push_str(&format!("  let mut w{n} : Int := 0\n"));
+                    let top = self.rng.below(4);
+                    out.push_str(&format!("  while w{n} < {top} do\n"));
+                    scope.vars.push((format!("w{n}"), T::Int));
+                    let e = self.expr(t, scope, 2);
+                    out.push_str(&format!("    {name} := {e}\n"));
+                    out.push_str(&format!("    w{n} := w{n} + 1\n"));
+                }
+                _ => {
+                    let c = self.expr(T::Bool, scope, 2);
+                    let e = self.expr(t, scope, 2);
+                    out.push_str(&format!("  if {c} then\n    {name} := {e}\n"));
+                }
+            }
+        }
+        let e = self.expr(result, scope, 3);
+        out.push_str(&format!("  {e}\n"));
+    }
+
+    fn program(seed: u64) -> String {
+        let mut gen = Gen {
+            rng: Rng::new(seed),
+            fns: Vec::new(),
+        };
+        let mut out = String::new();
+        for n in 0..gen.rng.below(4) {
+            let params: Vec<T> = (0..1 + gen.rng.below(3))
+                .map(|_| T::any(&mut gen.rng))
+                .collect();
+            let result = T::any(&mut gen.rng);
+            let mut scope = Scope::default();
+            out.push_str(&format!("def f{n}"));
+            for (i, param) in params.iter().enumerate() {
+                out.push_str(&format!(" (a{i} : {})", param.name()));
+                scope.vars.push((format!("a{i}"), *param));
+            }
+            out.push_str(&format!(" : {} :=\n", result.name()));
+            gen.body(&mut scope, result, &mut out);
+            gen.fns.push((format!("f{n}"), params, result));
+        }
+        // `main` gives one of each, so that each kind is printed.
+        out.push_str("def main : (Int, f64, Bool) :=\n");
+        let mut scope = Scope::default();
+        let mut body = String::new();
+        gen.body(&mut scope, T::Int, &mut body);
+        let last = body.trim_end().rfind('\n').map_or(0, |at| at + 1);
+        let int = body[last..].trim().to_string();
+        out.push_str(&body[..last]);
+        let (float, truth) = (gen.expr(T::F64, &scope, 3), gen.expr(T::Bool, &scope, 3));
+        out.push_str(&format!("  ({int}, {float}, {truth})\n"));
+        out
+    }
+}
+
+fn module(seed: u64, src: &str) -> Module {
+    let prog = parse(src).unwrap_or_else(|e| panic!("seed {seed}: parse: {e}\n{src}"));
+    let checked = check(&prog).unwrap_or_else(|e| panic!("seed {seed}: check: {e}\n{src}"));
+    let module = lower(&checked);
+    if let Err(why) = module.verify() {
+        panic!("seed {seed}: verify: {why}\n{src}");
+    }
+    module
+}
+
+fn on(module: &Module, engine: Engine) -> Result<String, Fault> {
+    let mut printed = Vec::new();
+    let value = run_with(module, &mut printed, engine);
+    assert!(printed.is_empty(), "a generated program prints");
+    value.map(|v| v.to_string())
+}
+
+/// How many seeds a run takes: `RUCHY_FUZZ_SEEDS`, or `default`.
+fn seeds(default: u64) -> std::ops::Range<u64> {
+    let first: u64 = std::env::var("RUCHY_FUZZ_FIRST").map_or(0, |n| n.parse().expect("a number"));
+    let count = std::env::var("RUCHY_FUZZ_SEEDS").map_or(default, |n| n.parse().expect("a number"));
+    first..first + count
+}
+
+#[test]
+fn a_seed_gives_one_program() {
+    assert_eq!(Gen::program(7), Gen::program(7));
+    assert_ne!(Gen::program(7), Gen::program(8));
+}
+
+/// Over the seeds, each thing the generator can write is written, and
+/// both a value and each fault it can reach are given: a generator that
+/// had gone quiet would pass every other test here.
+#[test]
+fn the_programs_hold_what_the_generator_can_write() {
+    let all: String = (0..300).map(Gen::program).collect();
+    for part in [
+        "for i",
+        "while w",
+        "if ",
+        "fold ",
+        "sum ",
+        "int_to_f64",
+        "(f0 ",
+        "let v",
+        "let x",
+        "[2]",
+        " % ",
+        " / ",
+        "&&",
+        "||",
+        "(!",
+        "(-",
+        "1e300",
+        "<=",
+        "!=",
+    ] {
+        assert!(all.contains(part), "no program holds `{part}`");
+    }
+    let (mut values, mut overflows, mut zeros) = (0, 0, 0);
+    for seed in 0..300 {
+        match on(&module(seed, &Gen::program(seed)), Engine::Interpreter) {
+            Ok(_) => values += 1,
+            Err(Fault::Overflow) => overflows += 1,
+            Err(Fault::DivideByZero) => zeros += 1,
+            Err(other) => panic!("seed {seed}: {other}"),
+        }
+    }
+    assert!(
+        values >= 100 && overflows >= 10 && zeros >= 10,
+        "{values} values, {overflows} overflows, {zeros} divisions by zero"
+    );
+}
+
+#[test]
+fn the_jit_gives_what_the_interpreter_gives() {
+    for seed in seeds(1500) {
+        let src = Gen::program(seed);
+        let module = module(seed, &src);
+        let want = on(&module, Engine::Interpreter);
+        let got = on(&module, Engine::Jit);
+        assert_eq!(got, want, "seed {seed}:\n{src}");
+    }
+}
+
+fn done(c: &mut Command) -> (Option<i32>, String, String) {
+    let out = c.output().unwrap_or_else(|e| panic!("{e}"));
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap_or_default();
+    (out.status.code(), text(out.stdout), text(out.stderr))
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    dir
+}
+
+/// With `RUCHY_LEAN` set the Rust leaves out the checks Lean proves,
+/// and this test then also checks that leaving them out changes nothing.
+#[test]
+#[ignore = "needs rustc, and takes a second a program"]
+fn the_rust_gives_what_the_interpreter_gives() {
+    let dir = scratch("fuzz-rust");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let mut unsafes = 0;
+    for seed in seeds(60) {
+        let src = Gen::program(seed);
+        let module = module(seed, &src);
+        let (want_out, want_err, status) = match on(&module, Engine::Interpreter) {
+            Ok(value) => (format!("{value}\n"), String::new(), 0),
+            Err(fault) => (String::new(), format!("program: fault: {fault}\n"), 3),
+        };
+        // By the command, which is what asks Lean; the name it is given
+        // is the name in the text of a fault.
+        std::fs::write(dir.join("program"), &src).unwrap_or_else(|e| panic!("{e}"));
+        let wrote = done(
+            Command::new(env!("CARGO_BIN_EXE_ruchy"))
+                .args(["transpile", "program"])
+                .current_dir(&dir),
+        );
+        assert_eq!(
+            wrote.0,
+            Some(0),
+            "seed {seed}: transpile: {}\n{src}",
+            wrote.2
+        );
+        unsafes += wrote.1.matches("unsafe {").count();
+        std::fs::write(dir.join("main.rs"), &wrote.1).unwrap_or_else(|e| panic!("{e}"));
+        let built = done(
+            Command::new(&rustc)
+                .args(["--edition", "2021", "-o", "built", "main.rs"])
+                .current_dir(&dir),
+        );
+        assert_eq!(built.0, Some(0), "seed {seed}: rustc: {}\n{src}", built.2);
+        let ran = done(&mut Command::new(dir.join("built")));
+        assert_eq!(
+            ran,
+            (Some(status), want_out, want_err),
+            "seed {seed}:\n{src}"
+        );
+    }
+    // An index Lean proves is read in an `unsafe` block, and nothing
+    // else is: with Lean some program has one, without it none has.
+    let lean = std::env::var_os("RUCHY_LEAN").is_some();
+    assert_eq!(unsafes > 0, lean, "{unsafes} `unsafe` blocks");
+}
+
+#[test]
+#[ignore = "needs the runtime and the pinned wasmtime: see wasm/README.md"]
+fn the_wasm_module_gives_what_the_interpreter_gives() {
+    let dir = scratch("fuzz-wasm");
+    let wasmtime = std::env::var("RUCHY_WASMTIME").expect("set RUCHY_WASMTIME");
+    for seed in seeds(60) {
+        let src = Gen::program(seed);
+        let (want_out, want_err, status) = match on(&module(seed, &src), Engine::Interpreter) {
+            Ok(value) => (format!("{value}\n"), String::new(), 0),
+            Err(fault) => (String::new(), format!("program: fault: {fault}\n"), 3),
+        };
+        let file = dir.join("program.ruchy");
+        std::fs::write(&file, &src).unwrap_or_else(|e| panic!("{e}"));
+        let packed = done(
+            Command::new(env!("CARGO_BIN_EXE_ruchy"))
+                .arg("wasm")
+                .arg(&file),
+        );
+        assert_eq!(packed.0, Some(0), "seed {seed}: {}\n{src}", packed.2);
+        let ran = done(
+            Command::new(&wasmtime)
+                .args(["run", "-W", "max-wasm-stack=4194304"])
+                .arg(file.with_extension("wasm")),
+        );
+        assert_eq!(
+            ran,
+            (Some(status), want_out, want_err),
+            "seed {seed}:\n{src}"
+        );
+    }
+}

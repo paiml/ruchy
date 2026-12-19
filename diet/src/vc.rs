@@ -88,14 +88,13 @@ enum Val {
     Other,
 }
 
+/// A literal, with its type written out. Lean reads a number with no
+/// type as a natural number, and a statement that holds only such
+/// numbers as one about natural numbers, where `0 - 4` is 0: a false
+/// statement about the integers is then proven.
 fn lit(n: i128) -> Term {
-    let text = if n < 0 {
-        format!("({n})")
-    } else {
-        n.to_string()
-    };
     Term {
-        text,
+        text: format!("({n} : Int)"),
         lit: Some(n),
         vars: BTreeSet::new(),
     }
@@ -200,7 +199,7 @@ pub fn weakened<T>(how: Weak, f: impl FnOnce() -> T) -> T {
 /// Whether `states` is exactly "the index is 0 or more and below the
 /// length": what an unchecked read or write of an element needs.
 pub fn inside(states: &str) -> bool {
-    let Some(rest) = states.strip_prefix("((0 <= ") else {
+    let Some(rest) = states.strip_prefix("(((0 : Int) <= ") else {
         return false;
     };
     let Some((index, top)) = rest.split_once(") /\\ (") else {
@@ -210,7 +209,8 @@ pub fn inside(states: &str) -> bool {
     // A term is names, numbers and arithmetic: nothing that compares
     // or joins statements.
     let term = |t: &str| {
-        let plain = |c: char| c.is_ascii_alphanumeric() || " _+-*/%()".contains(c);
+        // The `:` is that of a literal and its type.
+        let plain = |c: char| c.is_ascii_alphanumeric() || " _+-*/%():".contains(c);
         !t.is_empty() && t.chars().all(plain)
     };
     let len = len.and_then(|len| len.strip_suffix("))"));
@@ -666,7 +666,7 @@ impl Walk<'_> {
         match (range(self.ty(dst)), self.whole(a)) {
             (Some((lo, hi)), Some(x)) if lo < 0 => {
                 let result = Term {
-                    text: format!("(0 - {})", x.text),
+                    text: format!("((0 : Int) - {})", x.text),
                     lit: None,
                     vars: x.vars.clone(),
                 };
@@ -952,24 +952,26 @@ mod tests {
 
     #[test]
     fn only_the_whole_statement_of_an_index_allows_an_unchecked_access() {
-        assert!(inside("((0 <= v1) /\\ (v1 < v2))"));
-        assert!(inside("((0 <= (v1 + 1)) /\\ ((v1 + 1) < 4))"));
+        assert!(inside("(((0 : Int) <= v1) /\\ (v1 < v2))"));
+        assert!(inside("(((0 : Int) <= (v1 + 1)) /\\ ((v1 + 1) < 4))"));
         assert!(inside(
-            "((0 <= ((v1 * (-3)) / 2 % 5)) /\\ (((v1 * (-3)) / 2 % 5) < (v2 - 1)))"
+            "(((0 : Int) <= ((v1 * (-3)) / 2 % 5)) /\\ (((v1 * (-3)) / 2 % 5) < (v2 - 1)))"
         ));
         for less in [
             "(v1 < v2)",
-            "((0 <= v1) /\\ (v1 <= v2))",
-            "((0 <= v1) /\\ (v3 < v2))",
-            "((0 <= v1) /\\ (v1 < v2)",
-            "((0 <= v1) \\/ (v1 < v2))",
-            "((0 <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
-            "((0 <= v1) /\\ (v1 < v2) \\/ (v3 < 4))",
-            "((0 <= v1) /\\ (v1 < v2) <-> (v3 < 4))",
-            "((0 <= v1 < v2) /\\ (v1 < v2 < v3))",
-            "((0 <= v1) /\\ (v1 < v2 -> False))",
-            "((0 <= ) /\\ ( < v2))",
-            "((1 <= v1) /\\ (v1 < v2))",
+            "(((0 : Int) <= v1) /\\ (v1 <= v2))",
+            "(((0 : Int) <= v1) /\\ (v3 < v2))",
+            "(((0 : Int) <= v1) /\\ (v1 < v2)",
+            "(((0 : Int) <= v1) \\/ (v1 < v2))",
+            "(((0 : Int) <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
+            "(((0 : Int) <= v1) /\\ (v1 < v2) \\/ (v3 < 4))",
+            "(((0 : Int) <= v1) /\\ (v1 < v2) <-> (v3 < 4))",
+            "(((0 : Int) <= v1 < v2) /\\ (v1 < v2 < v3))",
+            "(((0 : Int) <= v1) /\\ (v1 < v2 -> False))",
+            "(((0 : Int) <= ) /\\ ( < v2))",
+            "(((1 : Int) <= v1) /\\ (v1 < v2))",
+            // The 0 without its type: Lean could read it as a natural number.
+            "((0 <= v1) /\\ (v1 < v2))",
             "",
         ] {
             assert!(!inside(less), "{less}");
@@ -992,9 +994,12 @@ mod tests {
     }
 
     #[test]
-    fn a_literal_below_zero_is_in_parentheses() {
-        assert_eq!(lit(-3).text, "(-3)");
-        assert_eq!(lit(3).text, "3");
-        assert_eq!(within(&lit(1), -2, 2).text, "(((-2) <= 1) /\\ (1 <= 2))");
+    fn a_literal_is_written_with_its_type() {
+        assert_eq!(lit(-3).text, "(-3 : Int)");
+        assert_eq!(lit(3).text, "(3 : Int)");
+        assert_eq!(
+            within(&lit(1), -2, 2).text,
+            "(((-2 : Int) <= (1 : Int)) /\\ ((1 : Int) <= (2 : Int)))"
+        );
     }
 }
