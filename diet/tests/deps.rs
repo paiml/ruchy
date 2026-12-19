@@ -50,3 +50,46 @@ fn a_package_that_is_not_allowed_is_reported() {
     );
     assert!(problems("[[package]]\nname = \"ruchy\"\n", ALLOWED).is_empty());
 }
+
+/// R1: walks `cargo metadata --locked --format-version 1` for the
+/// default build (all targets and dev-dependencies) and verifies every
+/// resolved package is on the paiml allowlist.
+#[test]
+fn cargo_metadata_locked_resolves_only_allowed_packages() {
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let out = std::process::Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
+        .arg(&manifest)
+        .output()
+        .expect("cargo metadata");
+    assert!(
+        out.status.success(),
+        "cargo metadata failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).expect("utf8 metadata");
+    let allowed: Vec<&str> = ALLOWED.lines().filter(|l| !l.starts_with('#')).collect();
+    // Extract every `"packages":[...]` package `"name":"..."` field via
+    // exact `"id":"..."` entries in `"resolve":{"nodes":[...]}`.
+    let resolve = text.split("\"resolve\":").nth(1).expect("resolve section");
+    let mut seen = 0usize;
+    for chunk in resolve.split("\"id\":\"").skip(1) {
+        let id = chunk.split('"').next().unwrap_or("");
+        // Cargo metadata v1 id format: `registry+...#name@ver` or `path+...#name@ver`
+        let tail = id.rsplit('#').next().unwrap_or(id);
+        let name = tail.split('@').next().unwrap_or(tail);
+        let name = name.split(' ').next().unwrap_or(name);
+        assert!(
+            allowed.contains(&name),
+            "resolved package `{name}` (id `{id}`) is not on allowlist.txt"
+        );
+        seen += 1;
+    }
+    assert!(seen >= 6, "expected >= 6 resolved packages, got {seen}");
+}
