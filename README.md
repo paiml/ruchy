@@ -118,7 +118,7 @@ def main : f64 :=
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
 | `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`) |
-| `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs |
+| `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
 
