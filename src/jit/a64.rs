@@ -291,6 +291,8 @@ impl Asm<'_> {
         }
         self.number(TAG, tag.into());
         self.slot(true, Size::Quad, TAG, d as usize, 0);
+        self.seen.retain(|(r, _)| *r != d);
+        self.seen.push((d, Some(tag)));
     }
 
     /// Stores the condition as the `Bool` in `d`.
@@ -930,10 +932,22 @@ impl Asm<'_> {
     /// code starts and whether it has a template. `None` when a jump
     /// would be too long.
     pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
+        let mut jump_targets = std::collections::HashSet::new();
+        for ins in &self.code.ins {
+            if let Ins::Jump(t)
+            | Ins::JumpIf(_, _, t)
+            | Ins::ForTest(_, _, t)
+            | Ins::ForNext(_, t) = *ins
+            {
+                jump_targets.insert(t as usize);
+            }
+        }
         let mut at = Vec::new();
         for (pc, ins) in self.code.ins.iter().enumerate() {
             self.pc = pc as u32;
-            self.seen.clear();
+            if jump_targets.contains(&pc) {
+                self.seen.clear();
+            }
             let start = self.bytes.len();
             let (fixups, calls) = (self.fixups.len(), self.calls.len());
             let mut made = self.template(*ins);
@@ -944,9 +958,16 @@ impl Asm<'_> {
                 self.calls.truncate(calls);
                 self.seen.clear();
                 made = super::helped(*ins) && self.helped();
+            } else if matches!(ins, Ins::Const(..)) {
+                // Const writes the exact same tag in both JIT and interpreter.
+            } else if matches!(ins, Ins::Bin(..) | Ins::Un(..)) && self.fixups.len() == fixups {
+                // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
+            } else {
+                self.seen.clear();
             }
             if !made {
                 self.leave(pc as u32);
+                self.seen.clear();
             }
             at.push((start as u32, made));
         }

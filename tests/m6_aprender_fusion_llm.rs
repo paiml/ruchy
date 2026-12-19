@@ -26,8 +26,14 @@ def main : f64 :=
         "expected fused sum(map(sq, xs)) loop in emitted Rust:\n{rs}"
     );
     assert!(
-        rs.contains("for x in xs.iter() { acc = f1(rt, acc, x.clone())?; }"),
-        "expected zero-dyn-Fn direct fold loop in emitted Rust:\n{rs}"
+        rs.contains(
+            "for x in xs.iter() { let mid = f0(rt, x.clone())?; acc = f1(rt, acc, mid)?; }"
+        ),
+        "expected fused zero-alloc fold(map(sq, xs)) loop in emitted Rust:\n{rs}"
+    );
+    assert!(
+        !rs.contains("dyn Fn") && !rs.contains("Vec::with_capacity"),
+        "expected zero dyn Fn and zero intermediate Vec in emitted Rust:\n{rs}"
     );
     assert!(
         !rs.contains("rt.enter(") || rs.contains("if rt.depth >= MAX_CALL_DEPTH"),

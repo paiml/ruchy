@@ -143,3 +143,87 @@ def main : f64 := step_sim 100000
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lockstep_wave_with_extra_export_and_rollback_determinism() {
+    let Ok(wt) = std::env::var("RUCHY_WASMTIME") else {
+        return;
+    };
+    let src = std::fs::read_to_string("examples/wasm/lockstep_wave.ruchy").unwrap();
+    let ast = ruchy::parse::parse(&src).unwrap();
+    let checked = ruchy::check::check(&ast).unwrap();
+    let m = ruchy::lower::lower(&checked);
+    let vm_out = ruchy::vm::run(&m).unwrap();
+
+    // Emit direct WASM with `--export step`
+    let wasm = ruchy::wasm::emit_direct(&m, &["step"]).unwrap();
+    assert!(
+        wasm.len() < 4096,
+        "expected < 4 KiB direct WASM, got {} bytes",
+        wasm.len()
+    );
+
+    let dir = std::env::temp_dir().join(format!("ruchy-p3-wave-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wpath = dir.join("lockstep_wave.wasm");
+    std::fs::write(&wpath, &wasm).unwrap();
+
+    // Two independent runs must be bit-identical (lockstep rollback guarantee)
+    let run1 = std::process::Command::new(&wt)
+        .args(["-W", "nan-canonicalization=n", "--invoke", "main"])
+        .arg(&wpath)
+        .output()
+        .unwrap();
+    assert!(
+        run1.status.success(),
+        "wasmtime run1 failed: {}",
+        String::from_utf8_lossy(&run1.stderr)
+    );
+    let out1 = String::from_utf8_lossy(&run1.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .to_string();
+
+    let run2 = std::process::Command::new(&wt)
+        .args(["-W", "nan-canonicalization=n", "--invoke", "main"])
+        .arg(&wpath)
+        .output()
+        .unwrap();
+    assert!(run2.status.success());
+    let out2 = String::from_utf8_lossy(&run2.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .to_string();
+
+    assert_eq!(out1, out2, "non-deterministic WASM lockstep replay!");
+    assert_eq!(
+        out1, vm_out,
+        "Direct WASM vs VM mismatch on 50,000-tick lockstep_wave!"
+    );
+
+    // Invoke extra exported `step` function directly from host
+    let step_run = std::process::Command::new(&wt)
+        .args(["-W", "nan-canonicalization=n", "--invoke", "step"])
+        .arg(&wpath)
+        .args(["0.0", "0.5", "1.0", "0.5", "0.25"])
+        .output()
+        .unwrap();
+    assert!(
+        step_run.status.success(),
+        "step invoke failed: {}",
+        String::from_utf8_lossy(&step_run.stderr)
+    );
+    let step_out = String::from_utf8_lossy(&step_run.stdout)
+        .lines()
+        .last()
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_eq!(step_out, "0.5");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

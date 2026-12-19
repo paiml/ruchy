@@ -160,4 +160,141 @@ pub(crate) fn append_needed(body: &str, rt: &mut String) {
     if body.contains("lu_solve_f32(") {
         rt.push_str(RUNTIME_LU);
     }
+    if body.contains("lu_l_f32(") || body.contains("lu_u_f32(") || body.contains("lu_p_f32(") {
+        rt.push_str(RUNTIME_LU_PARTS);
+    }
+    if body.contains("qr_r_f32(") || body.contains("qr_q_f32(") || body.contains("qr_solve_f32(") {
+        rt.push_str(RUNTIME_QR);
+    }
 }
+
+pub(crate) const RUNTIME_LU_PARTS: &str = r##"
+fn lu_factor_f32(a: &[f32], n: usize) -> Result<(Vec<f32>, Vec<usize>), (u32, u64)> {
+    if n == 0 { return Err((0, 0)); }
+    let Some(nn) = n.checked_mul(n) else { return Err((0, 0)); };
+    if a.len() != nn { return Err((0, 0)); }
+    let mut lu = a.to_vec();
+    let mut piv: Vec<usize> = (0..n).collect();
+    for k in 0..n {
+        let mut max_row = k;
+        let mut max_val = lu[k * n + k].abs();
+        for i in (k + 1)..n {
+            let v = lu[i * n + k].abs();
+            if v > max_val { max_val = v; max_row = i; }
+        }
+        if max_val == 0.0 || !max_val.is_finite() { return Err((3, k as u64)); }
+        if max_row != k {
+            piv.swap(k, max_row);
+            for j in 0..n { lu.swap(k * n + j, max_row * n + j); }
+        }
+        for i in (k + 1)..n {
+            lu[i * n + k] /= lu[k * n + k];
+            let mult = lu[i * n + k];
+            for j in (k + 1)..n { lu[i * n + j] -= mult * lu[k * n + j]; }
+        }
+    }
+    Ok((lu, piv))
+}
+
+fn lu_l_f32(a: &[f32], n_u: u64) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    let (lu, _) = match lu_factor_f32(a, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    let mut l = vec![0.0f32; n * n];
+    for i in 0..n {
+        l[i * n + i] = 1.0;
+        for j in 0..i { l[i * n + j] = lu[i * n + j]; }
+    }
+    Ok(Ok(Rc::new(l)))
+}
+
+fn lu_u_f32(a: &[f32], n_u: u64) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    let (lu, _) = match lu_factor_f32(a, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    let mut u = vec![0.0f32; n * n];
+    for i in 0..n {
+        for j in i..n { u[i * n + j] = lu[i * n + j]; }
+    }
+    Ok(Ok(Rc::new(u)))
+}
+
+fn lu_p_f32(a: &[f32], n_u: u64) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    let (_, piv) = match lu_factor_f32(a, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    let mut p = vec![0.0f32; n * n];
+    for i in 0..n { p[i * n + piv[i]] = 1.0; }
+    Ok(Ok(Rc::new(p)))
+}
+"##;
+
+pub(crate) const RUNTIME_QR: &str = r##"
+fn qr_householder_f32(a: &[f32], m: usize, n: usize) -> Result<(Vec<f32>, Vec<f32>), (u32, u64)> {
+    if m == 0 || n == 0 { return Err((0, 0)); }
+    if m < n { return Err((4, 0)); }
+    let Some(mn) = m.checked_mul(n) else { return Err((0, 0)); };
+    if a.len() != mn { return Err((2, 0)); }
+    let mut r = a.to_vec();
+    let mut q = vec![0.0f32; m * m];
+    for i in 0..m { q[i * m + i] = 1.0; }
+    for k in 0..n {
+        let mut norm_sq = 0.0f64;
+        for i in k..m { norm_sq += f64::from(r[i * n + k]).powi(2); }
+        let norm = norm_sq.sqrt();
+        if norm == 0.0 { continue; }
+        let alpha = if r[k * n + k] >= 0.0 { -norm } else { norm };
+        let mut v = vec![0.0f64; m - k];
+        v[0] = f64::from(r[k * n + k]) - alpha;
+        for i in (k + 1)..m { v[i - k] = f64::from(r[i * n + k]); }
+        let v_norm_sq: f64 = v.iter().map(|x| x * x).sum();
+        if v_norm_sq == 0.0 { continue; }
+        let beta = 2.0 / v_norm_sq;
+        for j in k..n {
+            let mut dot = 0.0f64;
+            for i in k..m { dot += v[i - k] * f64::from(r[i * n + j]); }
+            for i in k..m { r[i * n + j] = (f64::from(r[i * n + j]) - beta * v[i - k] * dot) as f32; }
+        }
+        for i in 0..m {
+            let mut dot = 0.0f64;
+            for j in k..m { dot += f64::from(q[i * m + j]) * v[j - k]; }
+            for j in k..m { q[i * m + j] = (f64::from(q[i * m + j]) - beta * dot * v[j - k]) as f32; }
+        }
+    }
+    Ok((q, r))
+}
+
+fn qr_r_f32(a: &[f32], m_u: u64, n_u: u64) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = usize::try_from(m_u).map_err(|_| Fault::Memory)?;
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    let (_, r) = match qr_householder_f32(a, m, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    Ok(Ok(Rc::new(r)))
+}
+
+fn qr_q_f32(a: &[f32], m_u: u64, n_u: u64) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = usize::try_from(m_u).map_err(|_| Fault::Memory)?;
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    let (q, _) = match qr_householder_f32(a, m, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    Ok(Ok(Rc::new(q)))
+}
+
+fn qr_solve_f32(a: &[f32], m_u: u64, n_u: u64, b: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = usize::try_from(m_u).map_err(|_| Fault::Memory)?;
+    let n = usize::try_from(n_u).map_err(|_| Fault::Memory)?;
+    if b.len() != m { return Ok(Err((2, 0))); }
+    let (q, r) = match qr_householder_f32(a, m, n) { Ok(v) => v, Err(e) => return Ok(Err(e)) };
+    // y = Q^T b
+    let mut y = vec![0.0f64; n];
+    for j in 0..n {
+        let mut s = 0.0f64;
+        for i in 0..m { s += f64::from(q[i * m + j]) * f64::from(b[i]); }
+        y[j] = s;
+    }
+    let mut x = vec![0.0f32; n];
+    for i in (0..n).rev() {
+        let diag = f64::from(r[i * n + i]);
+        if diag == 0.0 || !diag.is_finite() { return Ok(Err((3, i as u64))); }
+        let mut s = y[i];
+        for k in (i + 1)..n { s -= f64::from(r[i * n + k]) * f64::from(x[k]); }
+        x[i] = (s / diag) as f32;
+    }
+    Ok(Ok(Rc::new(x)))
+}
+"##;

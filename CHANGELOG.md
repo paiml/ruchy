@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.7.0] - 2026-12-19
+
+### Added (10x Consolidated Wave — Linear Algebra/FFT/PRNG Transpilation, WASM Sim 2.0, JIT Tag-Elision, Str Prover, Pipeline Fusion 2.0, MCP 2.0 & Built-in Bench)
+- **P1 — Full `aprender` Linear Algebra & FFT Transpilation (`src/rust/{aprender,fft,mod}.rs`):** Added std-only Rust transpilation for 11 additional scientific built-ins (`lu_l`, `lu_u`, `lu_p`, `qr_r`, `qr_q`, `qr_solve`, `fft`, `ifft`, `rfft`, `irfft`, `dft`) with exact interpreter error-code and numerical parity.
+- **P2 — Bit-Exact Counter-Based PRNG Transpilation (`src/rust/rand.rs`):** Added std-only Rust transpilation for `philox` (Philox-4x32-10) and `threefry` (Threefry-4x64-20), verified bit-for-bit identical to `aprender-rand 0.81.0` (34 transpiled built-ins total).
+- **P3 — Direct WASM Simulation Engine 2.0 (`src/wasm/emit.rs`, `examples/wasm/lockstep_wave.ruchy`):** Added `f64`/`f32` remainder (`%`) with canonical NaN handling and a second flagship zero-WASI deterministic WASM simulation (`lockstep_wave.ruchy`, 50,000-tick 1D FDTD acoustic wave with `--export step` rollback determinism under `wasmtime 51.0.2`).
+- **P4 — Modular JIT + Sound Basic-Block `seen` Tag-Elision (`src/jit/{mod,tests,a64}.rs`):** Split `src/jit.rs` into `src/jit/mod.rs` + `src/jit/tests.rs` and promoted `seen` tag tracking from per-instruction to sound deopt-aware basic-block tag-elision on both x86-64 and ARM64.
+- **P5 — Prover Power 2.0 (`src/vc.rs`, `tests/wave_p5_prover.rs`):** Added `Str` length tracking (`Ty::Str` + exact `Const::Str` byte lengths) and `[0..=255]` UTF-8 byte range bounds on `s[i]` to the Lean 4.15.0 VC generator, proving `for i in 0..s.len` indexing and byte-arithmetic overflow-freedom while rejecting out-of-bounds indices.
+- **P6 — Pure-Pipeline Fusion 2.0 & `src/rust/runtime.rs` Split (`src/rust/{fusion,runtime,mod}.rs`):** Extracted on-demand runtime templates into `src/rust/runtime.rs` (`src/rust/mod.rs` now 1,720 LOC), added zero-allocation fusion for `fold(g, init, map(f, xs))`, single-allocation fusion for `map(g, map(f, xs))`, and dead `FnRef` elision (zero `dyn Fn` boxing).
+- **P7 — MCP Server & Client Hardening 2.0 (`src/mcp.rs`, `src/mcp_http.rs`, `tests/wave_p7_mcp.rs`):** Pure `tool` functions (verified by the effect checker) now emit MCP Tool Annotations (`"readOnlyHint": true, "idempotentHint": true`); Streamable HTTP emits/echoes `Mcp-Session-Id`; MCP client strictly rejects mismatched JSON-RPC response `id`s.
+- **P8 — CLI Ergonomics (`src/cli.rs`, `tests/wave_p8_cli.rs`):** Added `ruchy test --format json` for CI pipelines and built-in `ruchy bench [--runs N] [--format json] <file>` measuring median VM vs JIT latency with automatic parity verification.
+- **P9 — Verifier & Full Matrix Audit (`src/verify.rs`):** Fixed `verify_types` to recognize `Fin` size parameters witnessed by `prim fin` after existential vector unpacking (`let ⟨n, d⟩ := xs`), verified across x86-64, ARM64 (`gx10`), Lean `4.15.0`, `wasmtime 51.0.2`, Miri, and zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.6.0] - 2026-12-19
 
 ### Added (M10 — MCP Streamable HTTP Chunked/SSE Client Resilience & Hardening, #461)
