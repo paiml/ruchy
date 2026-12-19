@@ -715,6 +715,34 @@ impl Module {
                 }
                 collect_vec_sizes(ty, &mut vec_sizes);
             }
+            // Any `Op::Prim(d, "fin", _)` producing `Fin s` witnesses size parameter `s`
+            // via the runtime `i < v.len()` check (e.g. after `let ⟨n, d⟩ := xs`).
+            fn collect_fin_witnesses(
+                ops: &[Op],
+                regs: &[Ty],
+                out: &mut std::collections::HashSet<String>,
+            ) {
+                for op in ops {
+                    match op {
+                        Op::Prim(d, name, _) if name == "fin" => {
+                            if let Some(ty) = regs.get(*d as usize) {
+                                if let Ty::Fin(crate::types::Size::Param(s)) = unsecret(ty) {
+                                    out.insert(s.clone());
+                                }
+                            }
+                        }
+                        Op::If(_, t, e) => {
+                            collect_fin_witnesses(t, regs, out);
+                            collect_fin_witnesses(e, regs, out);
+                        }
+                        Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
+                            collect_fin_witnesses(b, regs, out);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            collect_fin_witnesses(&f.body, &f.regs, &mut vec_sizes);
             for (idx, ty) in f.regs.iter().enumerate() {
                 let mut fin_sizes = std::collections::HashSet::new();
                 fn collect_fin_sizes(t: &Ty, out: &mut std::collections::HashSet<String>) {
