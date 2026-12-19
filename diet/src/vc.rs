@@ -200,8 +200,14 @@ pub fn inside(states: &str) -> bool {
         return false;
     };
     let len = top.strip_prefix(index).and_then(|r| r.strip_prefix(" < "));
-    let joined = |t: &str| t.contains("/\\") || t.contains("\\/");
-    len.is_some_and(|len| len.ends_with("))") && !joined(len) && !joined(index))
+    // A term is names, numbers and arithmetic: nothing that compares
+    // or joins statements.
+    let term = |t: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || " _+-*/%()".contains(c);
+        !t.is_empty() && t.chars().all(plain)
+    };
+    let len = len.and_then(|len| len.strip_suffix("))"));
+    len.is_some_and(|len| term(len) && term(index))
 }
 
 /// The registers `ops` write, each with whether every write of it
@@ -890,6 +896,9 @@ mod tests {
     fn only_the_whole_statement_of_an_index_allows_an_unchecked_access() {
         assert!(inside("((0 <= v1) /\\ (v1 < v2))"));
         assert!(inside("((0 <= (v1 + 1)) /\\ ((v1 + 1) < 4))"));
+        assert!(inside(
+            "((0 <= ((v1 * (-3)) / 2 % 5)) /\\ (((v1 * (-3)) / 2 % 5) < (v2 - 1)))"
+        ));
         for less in [
             "(v1 < v2)",
             "((0 <= v1) /\\ (v1 <= v2))",
@@ -898,6 +907,10 @@ mod tests {
             "((0 <= v1) \\/ (v1 < v2))",
             "((0 <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
             "((0 <= v1) /\\ (v1 < v2) \\/ (v3 < 4))",
+            "((0 <= v1) /\\ (v1 < v2) <-> (v3 < 4))",
+            "((0 <= v1 < v2) /\\ (v1 < v2 < v3))",
+            "((0 <= v1) /\\ (v1 < v2 -> False))",
+            "((0 <= ) /\\ ( < v2))",
             "((1 <= v1) /\\ (v1 < v2))",
             "",
         ] {
