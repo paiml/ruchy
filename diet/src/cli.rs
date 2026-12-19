@@ -242,7 +242,10 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
 
 /// `ruchy transpile --out`: the Rust of `transpile`, the Lean file and
 /// the pv contract, written into `dir` under the name of the program.
-/// Nothing is written unless all three can be.
+/// Nothing is written when the program is rejected. The files are
+/// written one after another: when one cannot be, those before it stay
+/// and the command fails. A file that is the program under another
+/// name is not written over, but a hard link to it is not seen.
 fn transpiled_to(dir: &str, file: &str) -> Outcome {
     let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
     let src = match std::fs::read_to_string(file) {

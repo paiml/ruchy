@@ -566,7 +566,9 @@ fn transpile_out_writes_the_rust_the_lean_file_and_the_contract() {
             );
         }
     }
-    // What the Rust cites as a proof is a proven entry.
+    // What the Rust cites as a proof is a proven entry. Without Lean
+    // it cites none: the test that needs Lean and the unit test of the
+    // contract are where a citation is checked.
     for name in cited(&read("rs")) {
         assert!(ids.contains(&(name.clone(), true)), "{name}\n{contract}");
     }
@@ -647,9 +649,10 @@ fn pv_and_lean_take_what_transpile_out_writes() {
         .filter_map(|l| l.strip_prefix("  lean_theorem: "));
     let mut proven = 0;
     for theorem in theorems {
-        let start = format!("\x27{theorem}\x27 depends on axioms: ");
+        let start = format!("\x27{theorem}\x27 depends on axioms: [");
         let line = said.lines().find(|l| l.starts_with(&start));
-        let holds = line.is_some_and(|l| !l.contains("sorryAx"));
+        let none = format!("\x27{theorem}\x27 does not depend on any axioms");
+        let holds = line.is_some_and(|l| !l.contains("sorryAx")) || said.contains(&none);
         assert!(
             ids.contains(&(theorem.to_string(), holds)),
             "{theorem}\n{said}"
@@ -664,4 +667,18 @@ fn pv_and_lean_take_what_transpile_out_writes() {
     for name in cited {
         assert!(ids.contains(&(name.clone(), true)), "{name}");
     }
+}
+
+#[test]
+fn transpile_out_leaves_the_files_before_one_it_cannot_write() {
+    let f = file("part.ruchy", "def main : Int := 1\n");
+    let dir = fresh("part-out");
+    std::fs::create_dir_all(dir.join("part.lean")).expect("a directory in the way");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    let lean = dir.join("part.lean").to_string_lossy().into_owned();
+    assert!(err.starts_with(&format!("{f}: {lean}: ")), "{err}");
+    assert!(dir.join("part.rs").exists());
+    assert!(!dir.join("part.contract.yaml").exists());
 }

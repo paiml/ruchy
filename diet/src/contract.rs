@@ -27,7 +27,12 @@ fn quoted(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             // What YAML would not take as it stands, or would take as
             // the end of a line.
-            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}') => {
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+                ) =>
+            {
                 let _ = write!(out, "\\u{:04X}", c as u32);
             }
             c => out.push(c),
@@ -156,7 +161,11 @@ pub fn file(module: &Module, found: &[Obligation], file: &str, stem: &str) -> St
         quoted(&format!("{stem}.rs")),
         quoted(&format!("{stem}.lean")),
     );
-    text.push_str("equations:\n");
+    text.push_str(if module.fns.is_empty() {
+        "equations: {}\n"
+    } else {
+        "equations:\n"
+    });
     for func in &module.fns {
         let _ = write!(
             text,
@@ -230,6 +239,7 @@ mod tests {
         assert_eq!(quoted("x /\\ \"y\""), "\"x /\\\\ \\\"y\\\"\"");
         assert_eq!(quoted("a\nb\tc"), "\"a\\nb\\tc\"");
         assert_eq!(quoted("\u{7}\u{2028}é"), "\"\\u0007\\u2028é\"");
+        assert_eq!(quoted("\u{fffe}\u{ffff}"), "\"\\uFFFE\\uFFFF\"");
     }
 
     #[test]
@@ -294,6 +304,15 @@ proof_obligations:\n\
         found[2].status = Status::Proven;
         let text = file(&module, &found, "small.ruchy", "small");
         assert!(text.contains("  applies_to: \"at\"\n  status: proven\n  lean_theorem: ob_0_0\n"));
+        // The Rust written from the same obligations cites that entry
+        // and no other.
+        let rust = crate::rust::emit_proven(&module, "small.ruchy", &found).expect("emits");
+        let cited: Vec<&str> = rust
+            .split("PROOF: ")
+            .skip(1)
+            .map(|rest| rest.split(" ").next().unwrap_or(""))
+            .collect();
+        assert_eq!(cited, ["ob_0_0"]);
         assert!(
             text.contains(
                 "- id: FALSIFY-ob_0_0\n  name: ob_0_0\n  \
