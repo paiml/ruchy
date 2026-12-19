@@ -1,0 +1,2 @@
+def dbl (n : Int) : Int := n + n
+def main : Int := dbl 21

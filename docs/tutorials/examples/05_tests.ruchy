@@ -1,0 +1,7 @@
+def add (a : Int) (b : Int) : Int := a + b
+
+def test_add_positive : Bool := add 20 22 == 42
+
+def test_add_zero : Bool := add 7 0 == 7
+
+def main : Int := add 20 22

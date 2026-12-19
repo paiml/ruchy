@@ -1,0 +1,2 @@
+define dbl taking n as Int giving Int as n plus n
+define main giving Int as dbl of 21

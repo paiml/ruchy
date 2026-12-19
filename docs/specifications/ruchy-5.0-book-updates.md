@@ -1,8 +1,8 @@
 # Ruchy 5.0: Book and Documentation Updates
 
 **Version:** 1.0.0
-**Status:** PROPOSED
-**Date:** 2026-04-03
+**Status:** SUPERSEDED by `ruchy-5.0-diet.md` (5.0.0 rewrite; see `docs/tutorials/README.md` and the 5.0 rewrites of `ruchy-book`, `ruchy-cookbook`, `ruchy-cli-tools-book`, and `rosetta-ruchy`)
+**Date:** 2026-04-03 (superseded 2026-12-19)
 
 ---
 

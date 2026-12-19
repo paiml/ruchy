@@ -1,0 +1,16 @@
+type Shape := | Circle Int | Rect Int Int
+
+total def fact (n : Nat) : Nat :=
+  match n
+  | 0 => 1
+  | k + 1 => (k + 1) * fact k
+
+def area_bound (s : Shape) : Int :=
+  match s
+  | Circle r => 3 * r * r
+  | Rect w h => w * h
+
+def main : Int :=
+  let a := area_bound (Rect 6 7)
+  let b := area_bound (Circle 2)
+  a + b + (if fact 5 == 120 then 1 else 0)

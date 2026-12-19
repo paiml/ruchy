@@ -1,0 +1,98 @@
+# Ruchy 5.0 Tutorials
+
+Every example in `docs/tutorials/examples/` is verified against the `ruchy 5.0.0`
+binary by `scripts/verify-tutorials.sh`.
+
+## 1. Basics: Functions, Loops, and `let mut`
+
+File: `examples/01_basics.ruchy` (output: `385`)
+
+```ruchy
+def square (x : Int) : Int := x * x
+
+def main : Int :=
+  let mut acc := 0
+  for i in 1..11 do
+    acc := acc + square i
+  acc
+```
+
+Run: `ruchy run docs/tutorials/examples/01_basics.ruchy`
+
+## 2. Sum Types, Exhaustive `match`, and `total def`
+
+File: `examples/02_types_and_total.ruchy` (output: `55`)
+
+```ruchy
+type Shape := | Circle Int | Rect Int Int
+
+total def fact (n : Nat) : Nat :=
+  match n
+  | 0 => 1
+  | k + 1 => (k + 1) * fact k
+
+def area_bound (s : Shape) : Int :=
+  match s
+  | Circle r => 3 * r * r
+  | Rect w h => w * h
+
+def main : Int :=
+  let a := area_bound (Rect 6 7)
+  let b := area_bound (Circle 2)
+  a + b + (if fact 5 == 120 then 1 else 0)
+```
+
+## 3. Contracts (`requires`) and `Fin n` Safe Indexing
+
+File: `examples/03_contracts_and_fin.ruchy` (output: `10.0`)
+
+```ruchy
+def clamped_sum (a : Vec f64 n) (k : Fin n) : f64
+  requires a.len > 0 :=
+  a[k] + sum a
+
+def main : f64 :=
+  let v := [2.0, 2.0, 2.0, 2.0]
+  clamped_sum v (fin v 2)
+```
+
+Inspect obligations: `ruchy prove docs/tutorials/examples/03_contracts_and_fin.ruchy`
+
+## 4. Built-In `aprender 0.81.0` Prelude
+
+File: `examples/04_aprender_prelude.ruchy` (output: `4.0`)
+
+```ruchy
+def main : f64 :=
+  match cholesky [4.0, 2.0, 2.0, 5.0] 2
+  | Ok l => l[0] + l[3]
+  | Err _ => 0.0
+```
+
+## 5. Built-In Unit Testing (`ruchy test`)
+
+File: `examples/05_tests.ruchy`
+
+```ruchy
+def add (a : Int) (b : Int) : Int := a + b
+
+def test_add_positive : Bool := add 20 22 == 42
+
+def test_add_zero : Bool := add 7 0 == 7
+
+def main : Int := add 20 22
+```
+
+Run tests: `ruchy test docs/tutorials/examples/05_tests.ruchy`
+
+## 6. Three Skins (`terse`, `yaml`, `en`, `voice`)
+
+Files: `examples/06_skins.{ruchy,yaml,en,voice}` — all four lower to byte-identical
+canonical IR (`ruchy ir`).
+
+## Verification
+
+```bash
+RUCHY=/path/to/ruchy ./scripts/verify-tutorials.sh --self-test
+RUCHY=/path/to/ruchy ./scripts/verify-tutorials.sh
+```

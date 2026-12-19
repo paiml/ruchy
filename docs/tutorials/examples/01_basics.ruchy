@@ -1,0 +1,7 @@
+def square (x : Int) : Int := x * x
+
+def main : Int :=
+  let mut acc := 0
+  for i in 1..11 do
+    acc := acc + square i
+  acc
