@@ -41,7 +41,8 @@ ruchy transpile corpus/float.ruchy
 
 YAML is a first-class input skin in Ruchy 5.0: declare functions, typed
 arguments, contracts, and MCP tools as structured YAML (`corpus/calls.yaml`) and
-lower to the **byte-identical typed IR** as terse `.ruchy`:
+lower to the **byte-identical typed IR** as terse `.ruchy` (as well as written
+`.en` and spoken `.voice` English):
 
 ```yaml
 def: fib
@@ -57,11 +58,14 @@ body: fib 27
 Run, prove, or transpile YAML directly: `ruchy run corpus/calls.yaml` (prints
 `196418`, identical to `corpus/calls.ruchy`).
 
-## Examples (100% Proven by `tests/readme_contract.rs`)
+## Examples (100% Verified by `tests/readme_contract.rs`)
 
-Every code block below is diffed verbatim against its file on disk and verified
-in CI with `ruchy check`, `ruchy run`, `ruchy prove`, and `ruchy transpile --out`
-(generating std-only Rust, Lean 4.15.0 obligations, and a `pv` contract YAML).
+Every fenced code block in this README is dynamically extracted and diffed
+verbatim against its file on disk in CI (`tests/readme_contract.rs`), then
+verified with `ruchy check`, `ruchy run` (matching `.out`), `ruchy prove`
+(listing obligations), `ruchy transpile --out` (emitting std-only `.rs`, Lean
+`.lean`, and `pv` `.contract.yaml`), and `rustc` compiling the emitted Rust
+(plus gated `pv validate` and Lean `4.15.0` proof checks).
 
 Recursive functions (`corpus/calls.ruchy`):
 
@@ -93,6 +97,18 @@ def main : f64 :=
   acc
 ```
 
+## Design Principles (Inspired by [Rattle](https://github.com/anthropics/rattle))
+
+- **The interpreter is the specification.** Every back end (JIT, WASM,
+  transpiled Rust) is held to one claim: it prints what the interpreter prints
+  and ends with the same status and fault.
+- **No pass by weakening a claim.** No weaker contract, no stronger `requires`,
+  no omitted check without a discharged Lean 4.15.0 proof, and no switch that
+  skips a proof.
+- **Explicit threat model.** [`THREAT_MODEL.md`](THREAT_MODEL.md) states what a
+  proven program guarantees, what is trusted, every known hole, and exact
+  test/fuzz counts.
+
 ## Commands
 
 | Command | Description |
@@ -106,7 +122,7 @@ def main : f64 :=
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
 
-## Security, Verification, and Tutorials
+## Documentation and Books
 
 - Threat model & TCB: [`THREAT_MODEL.md`](THREAT_MODEL.md)
 - Verified tutorials: [`docs/tutorials/README.md`](docs/tutorials/README.md)
