@@ -85,3 +85,63 @@ def main : Int :=
     assert_eq!(vm.stdout, native.stdout);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn philox_and_threefry_transpile_bit_exact_with_interpreter() {
+    let src = r#"
+def main : Vec Nat 4 :=
+  let a : Vec Nat 4 := threefry [1, 2, 3, 4] [5, 6, 7, 8]
+  let p : Option (Vec Nat 4) := philox [42, 99] [0, 1, 2, 3]
+  match p
+    | Some b => [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
+    | None => [0, 0, 0, 0]
+"#;
+    let dir = std::env::temp_dir().join(format!("ruchy-p2-rand-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rpath = dir.join("rand.ruchy");
+    let rspath = dir.join("rand.rs");
+    let exe = dir.join("rand");
+    std::fs::write(&rpath, src).unwrap();
+
+    let vm = Command::new(bin())
+        .args(["run", "--engine", "vm"])
+        .arg(&rpath)
+        .output()
+        .unwrap();
+    assert!(
+        vm.status.success(),
+        "vm failed: {}",
+        String::from_utf8_lossy(&vm.stderr)
+    );
+
+    let tr = Command::new(bin())
+        .arg("transpile")
+        .arg(&rpath)
+        .output()
+        .unwrap();
+    assert!(
+        tr.status.success(),
+        "transpile failed: {}",
+        String::from_utf8_lossy(&tr.stderr)
+    );
+    std::fs::write(&rspath, &tr.stdout).unwrap();
+
+    let rc = Command::new("rustc")
+        .args(["-O", "-o"])
+        .arg(&exe)
+        .arg(&rspath)
+        .output()
+        .unwrap();
+    assert!(
+        rc.status.success(),
+        "rustc failed: {}",
+        String::from_utf8_lossy(&rc.stderr)
+    );
+    let native = Command::new(&exe).output().unwrap();
+    assert!(native.status.success());
+    assert_eq!(
+        vm.stdout, native.stdout,
+        "Philox/Threefry bit-exact mismatch!"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

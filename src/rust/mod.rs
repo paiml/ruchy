@@ -58,6 +58,7 @@
 mod aprender;
 mod fft;
 mod fusion;
+mod rand;
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
@@ -68,7 +69,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 32] = [
+pub const PRIMS: [&str; 34] = [
     "sum",
     "map",
     "fold",
@@ -101,6 +102,8 @@ pub const PRIMS: [&str; 32] = [
     "rfft",
     "irfft",
     "dft",
+    "philox",
+    "threefry",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -335,7 +338,9 @@ fn assemble_runtime(body: &str) -> String {
         || body.contains("fft_f32(")
         || body.contains("dft_f32(")
         || body.contains("rfft_f32(")
-        || body.contains("irfft_f32(");
+        || body.contains("irfft_f32(")
+        || body.contains("philox4x32_10(")
+        || body.contains("threefry4x64_20(");
     let need_rc = need_io
         || need_zeros
         || need_fill
@@ -387,6 +392,7 @@ fn assemble_runtime(body: &str) -> String {
     }
     aprender::append_needed(body, &mut rt);
     fft::append_needed(body, &mut rt);
+    rand::append_needed(body, &mut rt);
     rt
 }
 
@@ -1465,6 +1471,15 @@ impl<'m> Emit<'m> {
                 &format!("irfft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
                 ret,
             )?,
+            "philox" => {
+                let opt = self.made(ret);
+                format!(
+                    "{{ match philox4x32_10(&{}, &{})? {{ None => Rc::new({opt}::V0()), Some(v) => Rc::new({opt}::V1(v)) }} }}",
+                    arg(0)?,
+                    arg(1)?
+                )
+            }
+            "threefry" => format!("threefry4x64_20(&{}, &{})?", arg(0)?, arg(1)?),
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
     }
