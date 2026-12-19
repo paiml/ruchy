@@ -1085,7 +1085,17 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("read_file", "Str -> Result Str IoError", false),
     ("secret_file", "Str -> Result (secret Str) IoError", false),
     // One bit of a secret, made public on purpose.
+    ("secret_env", "Str -> Result (secret Str) IoError", false),
     ("secret.matches", "secret Str -> Str -> Bool", true),
+    // The parser writes it for `declassify authorization`: from here
+    // on, this run sends the text as the bearer token of every call of
+    // a tool. What comes back is only whether the text can be sent:
+    // `Err Unauthorized` when it could not be the value of a header.
+    (
+        "declassify.authorization",
+        "secret Str -> Result () McpError",
+        true,
+    ),
     ("write_file", "Str -> Str -> Result Nat IoError", false),
     ("print", "Str -> Result Nat IoError", false),
     // The call of a tool on another server. Only the parser writes it:
@@ -1095,16 +1105,25 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("tool", "Str -> Str -> Str -> a -> Result b McpError", false),
 ];
 
-/// The one built-in whose result is not secret when it is given a
-/// secret: it makes one bit public, whether the secret is a given text.
-pub(crate) const RELEASES: &str = "secret.matches";
+/// The built-ins whose result is not secret when they are given a
+/// secret. `secret.matches` makes one bit public, whether the secret
+/// is a given text. `declassify.authorization` makes one bit public,
+/// whether the secret could be the value of a header; the secret
+/// itself goes to the server the program then calls.
+pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
 
 /// The built-ins that are `io`.
-const IO: [&str; 4] = ["read_file", "secret_file", "write_file", "print"];
+const IO: [&str; 5] = [
+    "read_file",
+    "secret_file",
+    "secret_env",
+    "write_file",
+    "print",
+];
 
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
-    if name == "tool" {
+    if name == "tool" || name == "declassify.authorization" {
         Effects::MCP
     } else if IO.contains(&name) {
         Effects::IO

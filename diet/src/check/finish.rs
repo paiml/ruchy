@@ -129,7 +129,7 @@ impl Fx<'_> {
             let t = self.st.zonk(t, false);
             self.env.holds_secret(&t, &mut Vec::new())
         };
-        if name != crate::prelude::RELEASES && params.iter().any(holds) && !holds(ret) {
+        if !crate::prelude::RELEASES.contains(&name) && params.iter().any(holds) && !holds(ret) {
             let ret = self.st.zonk(ret, false);
             return Err(Error::at(
                 pos,

@@ -555,6 +555,71 @@ fn the_request_is_one_post_of_the_call_with_the_token() {
     assert_eq!(arguments.write(), r#"{"a":2,"b":3}"#);
 }
 
+/// A program that declassifies `token`, an expression of type
+/// `secret Str`, and then calls `add 2 3` at `at`.
+fn declassifies(at: SocketAddr, token: &str) -> String {
+    format!(
+        "{}def main : Result Int McpError :=\n  \
+           let _ := (declassify authorization {token})?\n  \
+           add 2 3\n",
+        tool(at, "add (a b : Int) : Result Int")
+    )
+}
+
+#[test]
+fn a_declassified_token_is_the_one_a_call_sends() {
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 68\r\n\r\n\
+        {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"result\":5}}}";
+    // With a token in the environment, and with none.
+    for set in [Some(TOKEN), None] {
+        let (at, thread) = fixed(reply);
+        let said = gives_as(&declassifies(at, "\"the-token-of-the-program\""), set);
+        assert_eq!(said, "Ok 5");
+        let request = thread.join().expect("the listener ends");
+        let sent: Vec<&str> = request
+            .split("\r\n")
+            .filter(|l| l.starts_with("Authorization"))
+            .collect();
+        assert_eq!(sent, ["Authorization: Bearer the-token-of-the-program"]);
+    }
+    // The server of the tests takes the token read from the
+    // environment as a secret, and not another.
+    let server = server();
+    let read = |name: &str| {
+        format!(
+            "{}def call (k : secret Str) : Result Int McpError :=\n  \
+               let _ := (declassify authorization k)?\n  \
+               add 2 3\n\
+             def main : Result Int McpError :=\n  \
+               match secret_env \"{name}\"\n  \
+               | Ok k => call k\n  \
+               | Err _ => call \"no-such-variable\"\n",
+            tool(server.at, "add (a b : Int) : Result Int")
+        )
+    };
+    assert_eq!(gives(&read("RUCHY_MCP_TOKEN")), "Ok 5");
+    assert_eq!(
+        gives(&read("RUCHY_TEST_NO_SUCH_VARIABLE")),
+        "Err Unauthorized"
+    );
+    // A token that cannot be a header value is sent nowhere, whatever
+    // the environment holds: nothing listens at this address.
+    let gone = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let nowhere = gone.local_addr().expect("its address");
+    drop(gone);
+    for bad in ["\"two words\"", "\"\"", "\"a\\nb\""] {
+        assert_eq!(
+            gives(&declassifies(nowhere, bad)),
+            "Err Unauthorized",
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        gives(&declassifies(nowhere, "\"a-good-token\"")),
+        "Err Unreachable"
+    );
+}
+
 #[test]
 fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
     for (reply, result) in [

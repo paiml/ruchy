@@ -995,6 +995,26 @@ impl Refused {
     }
 }
 
+/// Whether `token` can be the value of an `Authorization` header as
+/// this client writes it: not empty, and visible ASCII with no space.
+pub(crate) fn fit(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// What `declassify authorization token` gives: whether the token is
+/// taken, and `Ok ()` or `Err Unauthorized` to say so.
+pub(crate) fn declassified(token: &str) -> (bool, Value) {
+    if fit(token) {
+        let unit = Value::agg(Vec::new());
+        (
+            true,
+            crate::aprender::variant(crate::aprender::OK, vec![unit]),
+        )
+    } else {
+        (false, Refused::Unauthorized.value())
+    }
+}
+
 /// Where a tool on another server is: its address, which is numeric
 /// and loopback, and the path. Without TLS a program connects to no
 /// other address, so no name is looked up.
@@ -1030,7 +1050,13 @@ pub fn peer(url: &str) -> Result<(std::net::SocketAddr, &str), String> {
 /// The built-in `tool`: calls the tool named on the server named, and
 /// gives its result as `Ok`, or as `Err` why there is none. A fault
 /// only when the arguments are not those the parser writes.
-pub(crate) fn call_remote(prog: &crate::code::Program, args: &[Value]) -> Result<Value, Fault> {
+///
+/// `token` is the one `declassify authorization` gave, if any.
+pub(crate) fn call_remote(
+    prog: &crate::code::Program,
+    args: &[Value],
+    token: Option<&str>,
+) -> Result<Value, Fault> {
     let bad = || Fault::Internal("the built-in `tool`, not as the parser writes it".to_string());
     let [Value::Str(url), Value::Str(name), Value::Str(names), given] = args else {
         return Err(bad());
@@ -1067,7 +1093,7 @@ pub(crate) fn call_remote(prog: &crate::code::Program, args: &[Value]) -> Result
             ]),
         ),
     ]);
-    let reply = post(addr, path, &request.write()).and_then(|(status, body)| {
+    let reply = post(addr, path, &request.write(), token).and_then(|(status, body)| {
         let mut reading = Reading {
             types: &prog.types,
             sizes: HashMap::new(),
@@ -1087,7 +1113,12 @@ use crate::mcp_client::post;
 
 /// A WebAssembly module has no socket to connect with.
 #[cfg(target_family = "wasm")]
-fn post(_: std::net::SocketAddr, _: &str, _: &str) -> Result<(u16, String), Refused> {
+fn post(
+    _: std::net::SocketAddr,
+    _: &str,
+    _: &str,
+    _: Option<&str>,
+) -> Result<(u16, String), Refused> {
     Err(Refused::Unreachable)
 }
 
