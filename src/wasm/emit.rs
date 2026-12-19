@@ -945,6 +945,19 @@ impl FnEmit<'_> {
                     self.emit_canon_f64();
                     self.local_set(self.reg_local[d as usize]);
                 }
+                BinOp::Rem => {
+                    // a - trunc(a / b) * b
+                    self.local_get(la);
+                    self.local_get(la);
+                    self.local_get(lb);
+                    self.code.push(0xa3); // f64.div
+                    self.code.push(0x9d); // f64.trunc
+                    self.local_get(lb);
+                    self.code.push(0xa2); // f64.mul
+                    self.code.push(0xa1); // f64.sub
+                    self.emit_canon_f64();
+                    self.local_set(self.reg_local[d as usize]);
+                }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     self.local_get(la);
                     self.local_get(lb);
@@ -972,6 +985,18 @@ impl FnEmit<'_> {
                         BinOp::Div => 0x95,
                         _ => unreachable!(),
                     });
+                    self.emit_canon_f32();
+                    self.local_set(self.reg_local[d as usize]);
+                }
+                BinOp::Rem => {
+                    self.local_get(la);
+                    self.local_get(la);
+                    self.local_get(lb);
+                    self.code.push(0x95); // f32.div
+                    self.code.push(0x8f); // f32.trunc
+                    self.local_get(lb);
+                    self.code.push(0x94); // f32.mul
+                    self.code.push(0x93); // f32.sub
                     self.emit_canon_f32();
                     self.local_set(self.reg_local[d as usize]);
                 }

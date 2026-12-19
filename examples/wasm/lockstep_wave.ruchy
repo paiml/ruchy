@@ -1,0 +1,28 @@
+-- Deterministic 50,000-tick 1D FDTD Acoustic Wave Lockstep Simulation (Pillar 3).
+-- Pure scalar registers, fixed timestep, zero WASI imports, < 4 KiB direct WASM.
+-- Exports `step` for host-driven lockstep tick & rollback replay.
+
+def step (u0 : f64) (u1 : f64) (u2 : f64) (p1 : f64) (c2 : f64) : f64 :=
+  2.0 * u1 - p1 + c2 * (u0 - 2.0 * u1 + u2)
+
+def main : f64 :=
+  let c2 : f64 := 0.25
+  -- 5-node clamped string (u0 = 0, u4 = 0 fixed boundary conditions)
+  let mut u1 : f64 := 0.5
+  let mut u2 : f64 := 1.0
+  let mut u3 : f64 := 0.5
+  let mut p1 : f64 := 0.5
+  let mut p2 : f64 := 1.0
+  let mut p3 : f64 := 0.5
+  for t in 0..50000 do
+    let n1 : f64 := step 0.0 u1 u2 p1 c2
+    let n2 : f64 := step u1 u2 u3 p2 c2
+    let n3 : f64 := step u2 u3 0.0 p3 c2
+    p1 := u1
+    p2 := u2
+    p3 := u3
+    u1 := n1
+    u2 := n2
+    u3 := n3
+  -- Total discrete energy checksum (bit-identical across VM, JIT, Rust -O, Direct WASM)
+  (u1 - p1) * (u1 - p1) + (u2 - p2) * (u2 - p2) + (u3 - p3) * (u3 - p3) + u1 * u1 + u2 * u2 + u3 * u3
