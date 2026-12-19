@@ -1,0 +1,7 @@
+type Pt := {x : Int, y : Int}
+def step (p : Pt) : Pt := {x := p.y + 1, y := p.x}
+def main : Int :=
+  let mut p := {x := 0, y := 0}
+  for i in 0..1000000 do
+    p := step p
+  p.x + p.y
