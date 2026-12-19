@@ -326,7 +326,7 @@ impl Walk<'_> {
             }
             Ty::Vec(_, Size::Const(n)) => Val::Vector(lit(i128::from(*n))),
             Ty::Vec(_, Size::Param(name)) => Val::Vector(self.size(name)),
-            Ty::Vec(..) => {
+            Ty::Vec(..) | Ty::Str => {
                 let v = self.var();
                 self.facts.push(rel(&lit(0), "<=", &v));
                 Val::Vector(v)
@@ -739,6 +739,7 @@ impl Walk<'_> {
         match op {
             Op::Const(d, Const::Int(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
             Op::Const(d, Const::Nat(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
+            Op::Const(d, Const::Str(s)) => self.set(*d, Val::Vector(lit(s.len() as i128))),
             Op::Const(d, Const::Bool(b)) => {
                 let text = if *b { "True" } else { "False" };
                 self.set(*d, Val::Bool(fixed(text)));
@@ -764,7 +765,13 @@ impl Walk<'_> {
             },
             Op::Index(d, a, i) => {
                 self.indexed(*a, *i);
-                self.unknown(*d);
+                if matches!(bare(self.ty(*a)), Ty::Str) {
+                    let v = self.var();
+                    self.facts.push(within(&v, 0, 255));
+                    self.set(*d, Val::Whole(v));
+                } else {
+                    self.unknown(*d);
+                }
             }
             Op::SetIndex(d, a, i, _) => {
                 self.indexed(*a, *i);
