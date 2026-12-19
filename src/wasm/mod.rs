@@ -473,3 +473,6 @@ mod tests {
         );
     }
 }
+
+pub mod emit;
+pub use emit::emit_direct;
