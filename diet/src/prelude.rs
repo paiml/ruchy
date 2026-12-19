@@ -1411,6 +1411,24 @@ mod tests {
             assert!(dep.ends_with(&wants), "{dep}");
         }
         assert!(!manifest.contains("git =") && !manifest.contains("rev ="));
+        // What the build resolves: `ruchy`, and those five at that
+        // release from the registry. A dependency written any other
+        // way in the manifest shows here.
+        let lock = include_str!("../Cargo.lock");
+        let packages: Vec<&str> = lock.split("[[package]]\n").skip(1).collect();
+        let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let release = format!("version = \"{APRENDER_VERSION}\"\n");
+        let ours = |p: &&&str| p.starts_with("name = \"aprender-");
+        assert_eq!(packages.iter().filter(ours).count(), 5);
+        assert_eq!(packages.len(), 6);
+        for p in packages.iter().filter(ours) {
+            assert!(p.contains(&release) && p.contains(registry), "{p}");
+            assert!(
+                p.contains("checksum = \"") && !p.contains("dependencies = ["),
+                "{p}"
+            );
+        }
+        assert!(packages.iter().any(|p| p.starts_with("name = \"ruchy\"\n")));
     }
 
     /// What is wrong with the record of an entry.
