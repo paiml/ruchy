@@ -122,3 +122,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM 5.0 (`src/wasm/emit.rs`):** Native elementwise `Vec<f64>` `+`/`-`/`*`/`/` with canonical NaN (`examples/wasm/heat_diffusion_2d.ruchy` verified bit-exact under `wasmtime 51.0.2 -W nan-canonicalization=n`).
 - **Prover 5.0 (`src/vc.rs`):** Symbolic `Nat` modulo/division postconditions (`0 <= x % y < y` after non-zero check) prove dynamic ring-buffer indexing `buf[i % buf.len]` in Lean 4.15.0 (`tests/wave4_p3_ringbuf_prover.rs`).
 - **MCP 3.0 (`src/mcp.rs`):** Pure tools emit full 4-field MCP 2025-06-18 annotations derived strictly from the compiler's effect checker.
+
+## Wave v5.11.0 Additions
+
+- **Direct WASM `Vec<f32>` elementwise math & `Vec<f64>`/`Vec<f32>` unary `-v`**: Emits canonical NaN (`emit_canon_f64`/`emit_canon_f32`) matching the interpreter bit-for-bit; verified against `wasmtime 51.0.2` on `examples/wasm/game_of_life.ruchy` and `examples/wasm/boids_1d.ruchy` (both `< 4 KiB`, zero WASI imports).
+- **Lean 4.15.0 signed `Int` symbolic `%` and `/` bounds**: Emits sound guarded implications (`0 <= x /\ 0 < y -> 0 <= x % y < y` and `0 <= x /\ 0 < y -> 0 <= x / y <= x`); verified in live Lean 4.15.0 (`tests/wave5_p2_prover.rs`, `tests/wave5_p6_p9.rs`).
+- **Structured JSON CLI (`ir --format json`, `lean --format json`)**: Read-only inspection commands; no trust boundary or execution semantics changed.
