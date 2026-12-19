@@ -389,7 +389,7 @@ fn subcommand_help(command: &str) -> String {
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--format text|json] [--strict] <file>\n\nPrint the typed IR of the program.\n",
         "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.15.0) or checked at run time.\n",
-        "lean" => "usage: ruchy lean [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
+        "lean" => "usage: ruchy lean [--format text|json] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         _ => HELP,
@@ -476,6 +476,19 @@ fn command_on(
         }
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
+        "lean" if format_json => {
+            let found = crate::oblige::all(&module, &fell);
+            let text = crate::vc::file(&module, &found);
+            let doc = crate::json::Json::Object(vec![
+                ("file".into(), crate::json::Json::Str(file.to_string())),
+                (
+                    "obligations".into(),
+                    crate::json::Json::Int(found.len() as i64),
+                ),
+                ("lean".into(), crate::json::Json::Str(text)),
+            ]);
+            (Ok(format!("{}\n", doc.write())), OK)
+        }
         "lean" => {
             let found = crate::oblige::all(&module, &fell);
             (Ok(crate::vc::file(&module, &found)), OK)

@@ -513,6 +513,67 @@ impl FnEmit<'_> {
                         self.code.push(0x8c); // f32.neg
                         self.emit_canon_f32();
                     }
+                    (UnOp::Neg, Ty::Vec(elem, _)) if matches!(elem.as_ref(), Ty::F64 | Ty::F32) => {
+                        let is_f64 = matches!(elem.as_ref(), Ty::F64);
+                        let stride: i32 = if is_f64 { 8 } else { 4 };
+                        let la = self.reg_local[*a as usize];
+                        let dst_loc = self.reg_local[*d as usize];
+                        // alloc header (8) + len * stride
+                        self.local_get(la);
+                        self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // len
+                        self.i32_const(stride);
+                        self.code.push(0x6c); // i32.mul
+                        self.i32_const(8);
+                        self.code.push(0x6a); // i32.add
+                        self.local_set(self.tmp_i32_b);
+                        self.emit_alloc()?;
+                        self.local_get(self.tmp_i32_a);
+                        self.local_set(dst_loc);
+                        // tmp_i32_a = len; store header
+                        self.local_get(la);
+                        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                        self.local_set(self.tmp_i32_a);
+                        self.local_get(dst_loc);
+                        self.local_get(self.tmp_i32_a);
+                        self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+                        // loop i = 0..len
+                        self.i32_const(0);
+                        self.local_set(self.tmp_i32_b);
+                        self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                        self.local_get(self.tmp_i32_b);
+                        self.local_get(self.tmp_i32_a);
+                        self.code.push(0x4f); // i32.ge_u
+                        self.code.extend_from_slice(&[0x0d, 0x01]);
+                        // dst[i] = -a[i]
+                        self.local_get(dst_loc);
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(stride);
+                        self.code.push(0x6c);
+                        self.code.push(0x6a);
+                        self.local_get(la);
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(stride);
+                        self.code.push(0x6c);
+                        self.code.push(0x6a);
+                        if is_f64 {
+                            self.code.extend_from_slice(&[0x2b, 0x03, 0x08]); // f64.load +8
+                            self.code.push(0x9a); // f64.neg
+                            self.emit_canon_f64();
+                            self.code.extend_from_slice(&[0x39, 0x03, 0x08]); // f64.store +8
+                        } else {
+                            self.code.extend_from_slice(&[0x2a, 0x02, 0x08]); // f32.load +8
+                            self.code.push(0x8c); // f32.neg
+                            self.emit_canon_f32();
+                            self.code.extend_from_slice(&[0x38, 0x02, 0x08]); // f32.store +8
+                        }
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(1);
+                        self.code.push(0x6a);
+                        self.local_set(self.tmp_i32_b);
+                        self.code.extend_from_slice(&[0x0c, 0x00]);
+                        self.code.extend_from_slice(&[0x0b, 0x0b]);
+                        return Ok(());
+                    }
                     _ => return Err(format!("direct WASM unsupported unary op on `{ta}`")),
                 }
                 self.local_set(self.reg_local[*d as usize]);

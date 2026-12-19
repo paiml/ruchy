@@ -515,6 +515,13 @@ impl Walk<'_> {
             self.facts.push(both(&not(&pos), r"\/", &range_ok));
             return;
         }
+        if kind == Kind::Div && y.lit.is_none() {
+            let zero = lit(0);
+            let pos = both(&rel(&zero, "<=", x), r"/\", &rel(&zero, "<", y));
+            let range_ok = both(&rel(&zero, "<=", &r), r"/\", &rel(&r, "<=", x));
+            self.facts.push(both(&not(&pos), r"\/", &range_ok));
+            return;
+        }
         let Some(k) = y.lit.filter(|k| *k >= 1) else {
             return;
         };
