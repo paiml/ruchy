@@ -24,11 +24,28 @@ time over the time of the emitted Rust): `dot-large` 0.99, `dot-small`
 Above the floor of 0.97, under the target of 1.05: the measuring test
 fails, as it should.
 
-The gather kernels came later and were timed apart, least user time of
-7 runs: `gather-small` 0.649 s against 0.650 s for its reference
-(1.00), `gather-large` 1.417 s against 1.037 s (0.73). The large one is
-under the floor, so R4 is not met. Its index into the data is not proven, since nothing
-is known of the elements of the index vector, so both sides check it.
-Two faster safe references were tried for the first four kernels,
-`as_chunks::<8>()` for the dot product and three zipped slices for the
-stencil; neither was faster.
+Two later runs of the measuring test over all six programs, on the
+same loaded host:
+
+| Program | Run 1 | Run 2 |
+|---|---|---|
+| `dot-large` | 1.01 | 0.98 |
+| `dot-small` | 0.99 | 0.94 |
+| `gather-large` | 1.02 | 1.15 |
+| `gather-small` | 1.00 | 1.00 |
+| `stencil-large` | 1.02 | 0.99 |
+| `stencil-small` | 0.99 | 0.93 |
+| geometric mean | 1.005 | 0.995 |
+
+The runs differ from each other by more than any program differs from
+its reference: on this host the set shows a tie and no more. An earlier
+figure of 0.73 for `gather-large`, timed by hand, was not repeated by
+either run and is withdrawn. The target of 1.05 is not reached in
+either run, and run 2 has two programs under the floor, so R4 is not
+met. A verdict needs a quiet host. The index of the gather into its
+data is not proven, since nothing is known of the elements of the index
+vector, so both sides check it. Two other safe references were tried
+for the first four kernels, `as_chunks::<8>()` for the dot product and
+three zipped slices for the stencil; neither was faster. A reference
+for the gather with `u32` indices was suggested in review and has not
+been measured.
