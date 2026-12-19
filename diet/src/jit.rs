@@ -1756,9 +1756,6 @@ mod tests {
         }
     }
 
-    /// R5 of the specification: how fast machine code is made, with the
-    /// steps before it timed apart. An operation is a line of a body in
-    /// the canonical text of the IR; an `else` is not counted.
     const MADE: &str = "type Pt := {x : Int, y : Int}\n\
                         def mk (a : Int) : Pt := {x := a, y := a + 1}\n\
                         def main : Int := (mk 3).y\n";
@@ -1932,6 +1929,9 @@ mod tests {
         assert!(unset(&past));
     }
 
+    /// R5 of the specification: how fast machine code is made, with the
+    /// steps before it timed apart. An operation is a line of a body in
+    /// the canonical text of the IR; an `else` is not counted.
     #[test]
     #[ignore = "a measurement: run with --release --ignored --nocapture"]
     fn the_rate_of_code_generation() {
