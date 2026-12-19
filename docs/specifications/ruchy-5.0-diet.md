@@ -161,6 +161,14 @@ returns: f64
 body: sum (a * b)
 ```
 
+Rules of the YAML skin as built (`diet/src/yaml.rs`):
+- A file named `.yaml` or `.yml` is read as this skin. One declaration per YAML document; documents are separated by `---` lines.
+- A function has `def`, `returns` and `body`, and may have `args` (a map from each parameter to its type, in order), `requires` and `ensures` (one contract or a list), and `total` and `tool` (`true` or `false`).
+- A type has `type`, may have `params`, and has either `record` (a map from each field to its type) or `variants` (a map from each constructor to the list of the types it holds).
+- Types, contracts and bodies are terse-form text, parsed where they sit, so errors carry the line and column of the YAML file.
+- Only block maps and lists, one-line `{..}` and `[..]` of plain text, plain text and literal blocks after `|` are read. Text that YAML would read another way is refused with advice to use a block. Quoted text, anchors, tags and folded text are not read.
+- Status: each of the eight benchmark programs has a YAML form in `diet/corpus/`, and a test compares its IR dump with the terse form's, byte for byte. Not done: `ruchy wasm` refuses a YAML file, and no test reads the files with an independent YAML parser.
+
 ## 6. Core semantics (proposed; to be frozen in Phase 0)
 
 These are proposals. They are frozen, with any changes, at the end of Phase 0.

@@ -1,0 +1,8 @@
+def: fib
+args: {n: Int}
+returns: Int
+body: if n < 2 then n else fib (n - 1) + fib (n - 2)
+---
+def: main
+returns: Int
+body: fib 27

@@ -1,0 +1,16 @@
+type: Pt
+record: {x: Int, y: Int}
+---
+def: step
+args: {p: Pt}
+returns: Pt
+body: |
+  {x := p.y + 1, y := p.x}
+---
+def: main
+returns: Int
+body: |
+  let mut p := {x := 0, y := 0}
+  for i in 0..1000000 do
+    p := step p
+  p.x + p.y

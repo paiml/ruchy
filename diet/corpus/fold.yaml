@@ -1,0 +1,8 @@
+def: main
+returns: f64
+body: |
+  let xs := zeros 1000
+  let mut acc := 0.0
+  for round in 0..1000 do
+    acc := fold (fun a x => a + x + 1.0) acc xs
+  acc

@@ -1,0 +1,7 @@
+def: main
+returns: Int
+body: |
+  let mut acc := 0
+  for i in 0..5000000 do
+    acc := acc + i * 3 - i / 7 + i % 5
+  acc

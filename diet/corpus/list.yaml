@@ -1,0 +1,25 @@
+# A list of whole numbers, built and added up a hundred times.
+type: L
+variants:
+  Nil:
+  Cons: [Int, L]
+---
+def: build
+args:
+  n: Int
+  l: L
+returns: L
+body: if n == 0 then l else build (n - 1) (Cons n l)
+---
+def: total_of
+args: {l: L, acc: Int}
+returns: Int
+body: match l | Nil => acc | Cons x rest => total_of rest (acc + x)
+---
+def: main
+returns: Int
+body: |
+  let mut acc := 0
+  for round in 0..100 do
+    acc := acc + total_of (build 10000 Nil) 0
+  acc

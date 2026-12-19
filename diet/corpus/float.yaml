@@ -1,0 +1,9 @@
+def: main
+returns: f64
+body: |
+  let mut x := 0.0
+  let mut i := 0
+  while i < 5000000 do
+    x := x * 0.999 + 1.5
+    i := i + 1
+  x
