@@ -5,7 +5,8 @@
 //! order: its id, what it says, whether it is proven or checked as the
 //! program runs, and the theorem of the Lean file that states it when
 //! one does. The id of an obligation with a theorem is the name of the
-//! theorem, which is also the name the Rust gives after `PROOF:`.
+//! theorem. Where the Rust leaves a check out it gives that name after
+//! `PROOF:`; an entry that is not proven is cited nowhere in the Rust.
 //!
 //! The file is of pv's kind `schema`. `pv validate` checks its shape
 //! and no more: it does not read the Lean file and does not run the
@@ -85,7 +86,10 @@ struct Entry<'a> {
 /// The obligations of `module` in the order of `found`, each with its
 /// theorem. The theorems of a function are of its last obligations, as
 /// in `vc::file`.
-fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Vec<Entry<'a>> {
+///
+/// Refused: obligations that are not those of the module, which would
+/// give an entry the theorem of another.
+fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Result<Vec<Entry<'a>>, String> {
     let mut all = Vec::new();
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
@@ -93,7 +97,14 @@ fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Vec<Entry<'a>> {
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;
-        let first = mine.len().saturating_sub(goals.len());
+        let Some(first) = mine.len().checked_sub(goals.len()) else {
+            return Err(format!(
+                "`{}` has {} theorems and {} obligations",
+                func.name,
+                goals.len(),
+                mine.len()
+            ));
+        };
         for (at, of) in mine.iter().enumerate() {
             let goal = at.checked_sub(first).and_then(|g| Some((g, goals.get(g)?)));
             let stated = goal.filter(|(_, goal)| goal.lean.is_some());
@@ -105,7 +116,13 @@ fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Vec<Entry<'a>> {
             });
         }
     }
-    all
+    match rest.first() {
+        Some(other) => Err(format!(
+            "an obligation of `{}` is of no function",
+            other.func
+        )),
+        None => Ok(all),
+    }
 }
 
 /// What an obligation says, without whether it is proven.
@@ -146,9 +163,15 @@ fn test(entry: &Entry, file: &str, stem: &str) -> [String; 4] {
 
 /// The contract of `module`. `found` is `oblige::all` of the module,
 /// after `vc::mark` when Lean was used. `file` is the name of the
-/// program and `stem` the name the three files share.
-pub fn file(module: &Module, found: &[Obligation], file: &str, stem: &str) -> String {
-    let entries = entries(module, found);
+/// program and `stem` the name the three files share. Refused when
+/// `found` is not the obligations of `module`.
+pub fn file(
+    module: &Module,
+    found: &[Obligation],
+    file: &str,
+    stem: &str,
+) -> Result<String, String> {
+    let entries = entries(module, found)?;
     let about = format!(
         "The obligations of the ruchy program `{file}`: each place where it could fault, \
          and whether it is proven not to or is checked as the Rust runs."
@@ -221,7 +244,7 @@ pub fn file(module: &Module, found: &[Obligation], file: &str, stem: &str) -> St
             id = entry.id,
         );
     }
-    text
+    Ok(text)
 }
 
 #[cfg(test)]
@@ -265,7 +288,7 @@ mod tests {
     fn the_contract_of_a_small_program() {
         let module = module(SMALL);
         let found = crate::oblige::all(&module, &[]);
-        let text = file(&module, &found, "dir/small.ruchy", "small");
+        let text = file(&module, &found, "dir/small.ruchy", "small").expect("a contract");
         let want = "# Written by `ruchy transpile`.\n\
 metadata:\n  version: 1.0.0\n  kind: schema\n  \
 description: \"The obligations of the ruchy program `dir/small.ruchy`: each place where it could fault, and whether it is proven not to or is checked as the Rust runs.\"\n  \
@@ -297,12 +320,12 @@ proof_obligations:\n\
     }
 
     #[test]
-    fn a_proven_theorem_is_shown_false_by_lean() {
+    fn a_proven_theorem_names_lean_as_what_can_show_it_false() {
         let module = module(SMALL);
         let mut found = crate::oblige::all(&module, &[]);
         assert_eq!(found[2].kind, Kind::Index);
         found[2].status = Status::Proven;
-        let text = file(&module, &found, "small.ruchy", "small");
+        let text = file(&module, &found, "small.ruchy", "small").expect("a contract");
         assert!(text.contains("  applies_to: \"at\"\n  status: proven\n  lean_theorem: ob_0_0\n"));
         // The Rust written from the same obligations cites that entry
         // and no other.
@@ -329,7 +352,7 @@ proof_obligations:\n\
     fn the_contract_lists_what_prove_and_the_lean_file_list() {
         let module = module(SMALL);
         let found = crate::oblige::all(&module, &[]);
-        let text = file(&module, &found, "small.ruchy", "small");
+        let text = file(&module, &found, "small.ruchy", "small").expect("a contract");
         let ids: Vec<&str> = text
             .lines()
             .filter_map(|line| line.strip_prefix("- id: ob_"))
@@ -352,9 +375,28 @@ proof_obligations:\n\
     }
 
     #[test]
+    fn obligations_of_another_module_are_refused() {
+        let small = module(SMALL);
+        let found = crate::oblige::all(&small, &[]);
+        // Fewer obligations than theorems.
+        let few = file(&small, &[], "small.ruchy", "small");
+        assert_eq!(
+            few,
+            Err("`at` has 1 theorems and 0 obligations".to_string())
+        );
+        // An obligation of a function the module does not have.
+        let other = module("def main : f64 := 1.5\n");
+        let none = file(&other, &found, "one.ruchy", "one");
+        assert_eq!(
+            none,
+            Err("an obligation of `at` is of no function".to_string())
+        );
+    }
+
+    #[test]
     fn a_program_with_no_obligation_has_empty_lists() {
         let module = module("def main : f64 := 1.5\n");
-        let text = file(&module, &[], "one.ruchy", "one");
+        let text = file(&module, &[], "one.ruchy", "one").expect("a contract");
         assert!(
             text.contains("proof_obligations: []\nfalsification_tests: []\n"),
             "{text}"

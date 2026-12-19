@@ -72,6 +72,12 @@ usage: ruchy <command> [--strict] <file>
                  the Lean file of `lean` (`.lean`), and a pv contract
                  (`.contract.yaml`) that lists every obligation of
                  `prove`, whether it is proven, and its theorem
+  transpile --check <directory> <file>
+                 write nothing; report each of those three files that
+                 is not, byte for byte, what `transpile --out` writes
+                 for the program now, with the first line that differs.
+                 Name the program as it was named when they were
+                 written, and set RUCHY_LEAN as it was set then
   wasm <file>    write beside the file a WebAssembly module (WASI
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
@@ -136,6 +142,9 @@ pub fn run_with(
         }
         [command, flag, dir, file] if command == "transpile" && flag == "--out" => {
             transpiled_to(dir, file)
+        }
+        [command, flag, dir, file] if command == "transpile" && flag == "--check" => {
+            transpile_checked(dir, file)
         }
         _ => usage("expected a command and a file"),
     };
@@ -240,6 +249,37 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
     (Ok(report), status)
 }
 
+/// The name three files share, and the text of each after its extension.
+type Three = (String, [(&'static str, String); 3]);
+
+/// The three texts of `transpile --out` for the program `file`, each
+/// with the extension of its file, after the name the files share; or
+/// what the command gives when the program is rejected.
+fn three(file: &str) -> Result<Three, Outcome> {
+    let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let src = std::fs::read_to_string(file).map_err(|e| rejected(e.to_string()))?;
+    let (module, _, fell, _) = compile(&src, file, false)
+        .map_err(|problem| (Err(format!("{file}:{problem}\n")), REJECTED))?;
+    let stem = std::path::Path::new(file)
+        .file_stem()
+        .and_then(|s| s.to_str());
+    let stem =
+        stem.ok_or_else(|| rejected("the file has no name to give the three files".to_string()))?;
+    let mut found = crate::oblige::all(&module, &fell);
+    let rust = module
+        .verify()
+        .and_then(|()| with_lean(&module, &mut found))
+        .and_then(|_| crate::rust::emit_proven(&module, file, &found))
+        .map_err(rejected)?;
+    let contract = crate::contract::file(&module, &found, file, stem).map_err(rejected)?;
+    let texts = [
+        ("rs", rust),
+        ("lean", crate::vc::file(&module, &found)),
+        ("contract.yaml", contract),
+    ];
+    Ok((stem.to_string(), texts))
+}
+
 /// `ruchy transpile --out`: the Rust of `transpile`, the Lean file and
 /// the pv contract, written into `dir` under the name of the program.
 /// Nothing is written when the program is rejected. The files are
@@ -248,36 +288,11 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
 /// name is not written over, but a hard link to it is not seen.
 fn transpiled_to(dir: &str, file: &str) -> Outcome {
     let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
-    let src = match std::fs::read_to_string(file) {
-        Ok(src) => src,
-        Err(e) => return rejected(e.to_string()),
+    let (stem, texts) = match three(file) {
+        Ok(three) => three,
+        Err(outcome) => return outcome,
     };
-    let (module, _, fell, _) = match compile(&src, file, false) {
-        Ok(compiled) => compiled,
-        Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
-    };
-    let path = std::path::Path::new(file);
-    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-        return rejected("the file has no name to give the three files".to_string());
-    };
-    let mut found = crate::oblige::all(&module, &fell);
-    let rust = module
-        .verify()
-        .and_then(|()| with_lean(&module, &mut found))
-        .and_then(|_| crate::rust::emit_proven(&module, file, &found));
-    let rust = match rust {
-        Ok(rust) => rust,
-        Err(problem) => return rejected(problem),
-    };
-    let texts = [
-        ("rs", rust),
-        ("lean", crate::vc::file(&module, &found)),
-        (
-            "contract.yaml",
-            crate::contract::file(&module, &found, file, stem),
-        ),
-    ];
-    let dir = std::path::Path::new(dir);
+    let (dir, path) = (std::path::Path::new(dir), std::path::Path::new(file));
     let whole = |p: &std::path::Path| std::fs::canonicalize(p).ok();
     let mut names = String::new();
     for (extension, _) in &texts {
@@ -300,6 +315,57 @@ fn transpiled_to(dir: &str, file: &str) -> Outcome {
         names.push_str(&format!("{}\n", to.display()));
     }
     (Ok(names), OK)
+}
+
+/// Where `has` first differs from `wants`: the number of the line, and
+/// the line of each, or nothing where one has ended.
+fn differs<'a>(has: &'a str, wants: &'a str) -> Option<(usize, &'a str, &'a str)> {
+    let (mut has, mut wants) = (has.split('\n'), wants.split('\n'));
+    let mut line = 1;
+    loop {
+        match (has.next(), wants.next()) {
+            (None, None) => return None,
+            (h, w) if h == w => line += 1,
+            (h, w) => return Some((line, h.unwrap_or(""), w.unwrap_or(""))),
+        }
+    }
+}
+
+/// `ruchy transpile --check`: whether the three files in `dir` are what
+/// `transpile --out` writes for the program now, byte for byte. A
+/// contract that says `proven` of what is not, Rust with a check taken
+/// out, and files of another program are all reported: every file that
+/// differs is named with its first line that does.
+fn transpile_checked(dir: &str, file: &str) -> Outcome {
+    let (stem, texts) = match three(file) {
+        Ok(three) => three,
+        Err(outcome) => return outcome,
+    };
+    let dir = std::path::Path::new(dir);
+    let mut wrong = String::new();
+    for (extension, wants) in &texts {
+        let at = dir.join(format!("{stem}.{extension}"));
+        let name = at.display();
+        // A file that is not text differs at its first line.
+        let has = match std::fs::read(&at) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) => {
+                wrong.push_str(&format!("{file}: {name}: {e}\n"));
+                continue;
+            }
+        };
+        if let Some((line, has, wants)) = differs(&has, wants) {
+            wrong.push_str(&format!(
+                "{file}: {name}:{line}: not what `transpile` writes for this program\n  \
+                 has:   {has}\n  wants: {wants}\n"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        (Ok(String::new()), OK)
+    } else {
+        (Err(wrong), REJECTED)
+    }
 }
 
 /// Has Lean check the theorems of `module` when `RUCHY_LEAN` names the
