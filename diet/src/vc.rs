@@ -178,10 +178,16 @@ thread_local! {
 /// Runs `f` with the statements of this thread weakened as `how` says.
 #[doc(hidden)]
 pub fn weakened<T>(how: Weak, f: impl FnOnce() -> T) -> T {
+    /// Ends the weakening, also when `f` panics.
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            WEAK.with(|w| w.set(None));
+        }
+    }
     WEAK.with(|w| w.set(Some(how)));
-    let out = f();
-    WEAK.with(|w| w.set(None));
-    out
+    let _reset = Reset;
+    f()
 }
 
 /// Whether `states` is exactly "the index is 0 or more and below the
@@ -194,7 +200,8 @@ pub fn inside(states: &str) -> bool {
         return false;
     };
     let len = top.strip_prefix(index).and_then(|r| r.strip_prefix(" < "));
-    len.is_some_and(|len| len.ends_with("))") && !len.contains("/\\"))
+    let joined = |t: &str| t.contains("/\\") || t.contains("\\/");
+    len.is_some_and(|len| len.ends_with("))") && !joined(len) && !joined(index))
 }
 
 /// The registers `ops` write, each with whether every write of it
@@ -765,9 +772,8 @@ pub fn goals(func: &Func) -> Vec<Goal> {
     walk.goals
 }
 
-/// The name of the theorem of goal `goal` of function `func`, both
+/// The name of the theorem of place `goal` of function `func`, both
 /// counted from 0.
-/// The name of the theorem of place `goal` of function `func`.
 pub fn name(func: usize, goal: usize) -> String {
     format!("ob_{func}_{goal}")
 }
@@ -891,6 +897,7 @@ mod tests {
             "((0 <= v1) /\\ (v1 < v2)",
             "((0 <= v1) \\/ (v1 < v2))",
             "((0 <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
+            "((0 <= v1) /\\ (v1 < v2) \\/ (v3 < 4))",
             "((1 <= v1) /\\ (v1 < v2))",
             "",
         ] {
