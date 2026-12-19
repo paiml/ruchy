@@ -1,4 +1,4 @@
-# aprender 4ef430e4bca55395257039d569c9c3b7d375cf72
+# aprender 498ebe29d1789fcc5367ffaa3d35a5876fb0ee90
 tensor::einsum::einsum
 tensor::einsum::einsum_nary
 tensor::einsum::einsum_shape
