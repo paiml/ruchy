@@ -1,6 +1,6 @@
 //! On-demand Rust runtime snippets assembled for transpiled output.
 
-use super::{aprender, fft, rand, sparse};
+use super::{aprender, fft, rand, sparse, tensor};
 
 const RUNTIME_CORE: &str = r##"use std::io::Write;
 enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
@@ -234,7 +234,13 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("sparse_identity_f32(")
         || body.contains("sparse_dense_f32(")
         || body.contains("spmm_f32(")
-        || body.contains("spgemm_f32(");
+        || body.contains("spgemm_f32(")
+        || body.contains("tensor_f32(")
+        || body.contains("reshape_f32(")
+        || body.contains("matmul_f32(")
+        || body.contains("batch_matmul_f32(")
+        || body.contains("outer_f32(")
+        || body.contains("trace_f32(");
     let need_rc = need_io
         || need_zeros
         || need_fill
@@ -288,5 +294,6 @@ pub(super) fn assemble_runtime(body: &str) -> String {
     fft::append_needed(body, &mut rt);
     rand::append_needed(body, &mut rt);
     sparse::append_needed(body, &mut rt);
+    tensor::append_needed(body, &mut rt);
     rt
 }

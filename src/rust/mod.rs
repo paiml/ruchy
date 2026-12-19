@@ -61,6 +61,7 @@ mod fusion;
 mod rand;
 mod runtime;
 mod sparse;
+mod tensor;
 
 use runtime::assemble_runtime;
 #[cfg(test)]
@@ -75,7 +76,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 43] = [
+pub const PRIMS: [&str; 49] = [
     "sum",
     "map",
     "fold",
@@ -119,6 +120,12 @@ pub const PRIMS: [&str; 43] = [
     "sparse_dense",
     "spmm",
     "spgemm",
+    "tensor",
+    "reshape",
+    "matmul",
+    "batch_matmul",
+    "outer",
+    "trace",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -1346,6 +1353,46 @@ impl<'m> Emit<'m> {
                 ),
                 ret,
             )?,
+            "tensor" => {
+                self.tensor_result(&format!("tensor_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
+            }
+            "reshape" => self.tensor_result(
+                &format!("reshape_f32(&{}, &{}, &{})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "matmul" => self.tensor_result(
+                &format!(
+                    "matmul_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "batch_matmul" => self.tensor_result(
+                &format!(
+                    "batch_matmul_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "outer" => self.tensor_result(
+                &format!(
+                    "outer_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "trace" => {
+                self.tensor_result(&format!("trace_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
+            }
             "philox" => {
                 let opt = self.made(ret);
                 format!(
@@ -1387,6 +1434,23 @@ impl<'m> Emit<'m> {
     }
 
     /// An FFT built-in returning `Result (Vec f32 ?) FftError`.
+    fn tensor_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let Ty::Named(_, args) = bare(ret) else {
+            return Err("tensor built-in must return Result".to_string());
+        };
+        let res = self.made(ret);
+        let err = self.made(&args[1]);
+        let ok_arm = if matches!(bare(&args[0]), Ty::Tuple(_)) {
+            let tup = self.made(&args[0]);
+            format!("Ok((a, b)) => Rc::new({res}::V0({tup}(a, b)))")
+        } else {
+            format!("Ok(v) => Rc::new({res}::V0(v))")
+        };
+        Ok(format!(
+            "{{ match {call}? {{ {ok_arm}, Err(tag) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), _ => {err}::V3() }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
+        ))
+    }
+
     fn sparse_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let Ty::Named(_, args) = bare(ret) else {
             return Err("sparse built-in must return Result".to_string());
