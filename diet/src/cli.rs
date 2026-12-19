@@ -1,5 +1,5 @@
-//! The command line: `ruchy run`, `ruchy check`, `ruchy ir`,
-//! `ruchy prove` and `ruchy wasm`.
+//! The command line: `ruchy run`, `ruchy test`, `ruchy check`,
+//! `ruchy ir`, `ruchy prove`, `ruchy transpile` and `ruchy wasm`.
 //!
 //! `run` takes the arguments and the two streams, so a test drives it
 //! exactly as the binary does.
@@ -19,7 +19,7 @@ pub const OK: u8 = 0;
 pub const REJECTED: u8 = 1;
 /// The command line is not one this binary knows.
 pub const USAGE: u8 = 2;
-/// The program ran and faulted.
+/// The program ran and faulted, or a test did not pass.
 pub const FAULTED: u8 = 3;
 
 const HELP: &str = "\
@@ -27,6 +27,9 @@ usage: ruchy <command> [--strict] <file>
 
   run <file>     run the program and print what `main` gives, after
                  what the program itself prints
+  test <file>    run each function whose name starts with `test_`; it
+                 takes no parameters, gives a `Bool` or a `Result Bool e`,
+                 and passes when it gives `true` or `Ok true`
   check <file>   report the first compile-time error, and each `total`
                  function not proven to end
   ir <file>      print the typed IR of the program
@@ -51,7 +54,7 @@ usage: ruchy <command> [--strict] <file>
 every argument must be Unicode
 
 exit status: 0 ok, 1 the program is rejected, 2 bad command line,
-3 the program faulted
+3 the program faulted or a test did not pass
 ";
 
 /// `run` on the arguments as the system gives them. One that is not
@@ -96,7 +99,7 @@ fn usage(problem: &str) -> Outcome {
 }
 
 fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
-    if !["run", "check", "ir", "prove", "wasm", "transpile"].contains(&command) {
+    if !["run", "check", "ir", "prove", "wasm", "transpile", "test"].contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
     let src = match std::fs::read_to_string(file) {
@@ -111,6 +114,7 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
     };
     match command {
         "run" => ran(file, &module, out),
+        "test" => tested(file, &module, out),
         "wasm" => match pack(file, &src, &module) {
             Ok(written) => (Ok(format!("{written}\n")), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
@@ -139,6 +143,56 @@ fn ran(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome {
         Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
         Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
     }
+}
+
+/// Whether a function is a test: its name starts with `test_`.
+fn is_test(name: &str) -> bool {
+    name.starts_with("test_")
+}
+
+/// `ruchy test`: runs every function whose name starts with `test_`,
+/// each from a fresh start and in the order of the file. A test takes
+/// no parameters and gives a `Bool` or a `Result Bool e`; it passes
+/// when it gives `true` or `Ok true`.
+/// One line is given for each and one for the count. The status is
+/// `FAULTED` when a test does not pass, and `REJECTED` when the file
+/// has no tests or one of another shape.
+fn tested(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome {
+    let tests: Vec<_> = module.fns.iter().filter(|f| is_test(&f.name)).collect();
+    if tests.is_empty() {
+        let none = format!("{file}: no function has a name that starts with `test_`\n");
+        return (Err(none), REJECTED);
+    }
+    for f in &tests {
+        // A test that reads or writes gives a `Result`, as every
+        // function that does must.
+        let gives = f.ret.to_string();
+        let shaped = f.params.is_empty() && (gives == "Bool" || gives.starts_with("Result Bool "));
+        if !shaped {
+            let name = &f.name;
+            let wrong =
+                format!("{file}: the test `{name}` must take no parameters and give a `Bool` or a `Result Bool e`\n");
+            return (Err(wrong), REJECTED);
+        }
+    }
+    let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
+    let ran = match vm::run_each(module, out, vm::Engine::Jit, &names) {
+        Ok(ran) => ran,
+        Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
+    };
+    let (mut text, mut failed) = (String::new(), 0);
+    for (name, result) in names.iter().zip(&ran) {
+        let line = match result {
+            Ok(value) if value == "true" || value == "Ok true" => format!("ok {name}\n"),
+            Ok(value) => format!("FAILED {name}: gave {value}\n"),
+            Err(fault) => format!("FAILED {name}: fault: {fault}\n"),
+        };
+        failed += usize::from(!line.starts_with("ok "));
+        text += &line;
+    }
+    text += &format!("{} passed, {failed} failed\n", names.len() - failed);
+    let status = if failed == 0 { OK } else { FAULTED };
+    (Ok(text), status)
 }
 
 /// `ruchy run` on a program held as text, as a runtime built for

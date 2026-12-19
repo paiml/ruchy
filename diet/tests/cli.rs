@@ -392,3 +392,73 @@ fn a_file_named_as_yaml_is_read_as_the_yaml_skin() {
         format!("{yaml}: a program in YAML is not packed yet\n")
     );
 }
+
+const TESTS: &str = "\
+def double (x : Int) : Int := x * 2
+def test_double : Bool := double 21 == 42
+def test_wrong : Bool := double 2 == 5
+def test_fault : Bool := 1 / 0 == 0
+def test_prints : Result Bool IoError :=
+  match print \"seen\" | Ok _ => Ok true | Err e => Err e
+def test_not : Result Bool Str := Ok false
+def test_err : Result Bool Str := Err \"no\"
+";
+
+#[test]
+fn test_runs_each_test_from_a_fresh_start_and_counts() {
+    let f = file("tests.ruchy", TESTS);
+    let (status, out, err) = ruchy(&["test", &f]);
+    assert_eq!((status, err.as_str()), (FAULTED, ""));
+    assert_eq!(
+        out,
+        "seen\nok test_double\nFAILED test_wrong: gave false\n\
+         FAILED test_fault: fault: division by zero\nok test_prints\n\
+         FAILED test_not: gave Ok false\nFAILED test_err: gave Err \"no\"\n2 passed, 4 failed\n"
+    );
+    // A fault in one test is not seen by the next: both orders agree.
+    let passing = file(
+        "passing.ruchy",
+        "def test_a : Bool := true\ndef test_b : Bool := 2 + 2 == 4\n",
+    );
+    let all = "ok test_a\nok test_b\n2 passed, 0 failed\n".to_string();
+    assert_eq!(ruchy(&["test", &passing]), (OK, all, String::new()));
+}
+
+#[test]
+fn test_needs_no_main_and_reads_the_yaml_skin() {
+    let f = file(
+        "tests.yaml",
+        "def: test_sum\nreturns: Bool\nbody: 1 + 1 == 2\n",
+    );
+    let passed = "ok test_sum\n1 passed, 0 failed\n".to_string();
+    assert_eq!(ruchy(&["test", &f]), (OK, passed, String::new()));
+}
+
+#[test]
+fn test_rejects_a_file_with_no_tests_or_a_test_of_another_shape() {
+    let none = file(
+        "none.ruchy",
+        "def main : Int := 1\ndef testing : Bool := true\n",
+    );
+    let (status, out, err) = ruchy(&["test", &none]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(
+        err,
+        format!("{none}: no function has a name that starts with `test_`\n")
+    );
+    for (name, src) in [
+        ("takes.ruchy", "def test_takes (x : Int) : Bool := x == 1\n"),
+        ("gives.ruchy", "def test_gives : Int := 1\n"),
+        ("other.ruchy", "def test_other : Result Int Str := Ok 1\n"),
+    ] {
+        let f = file(name, &format!("def test_fine : Bool := true\n{src}"));
+        let (status, out, err) = ruchy(&["test", &f]);
+        assert_eq!((status, out.as_str()), (REJECTED, ""), "{name}");
+        assert!(
+            err.contains("must take no parameters and give a `Bool` or a `Result Bool e`"),
+            "{err}"
+        );
+    }
+    let wrong = file("untyped.ruchy", "def test_x : Bool := 1\n");
+    assert_eq!(ruchy(&["test", &wrong]).0, REJECTED);
+}
