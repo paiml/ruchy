@@ -12,6 +12,7 @@
 //! is a whole number and is kept exactly, and so is one above that
 //! which fits `u64`; every other number is an `f64`.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 /// Deepest nesting of arrays and objects the reader accepts.
@@ -223,12 +224,15 @@ impl Reader<'_> {
     fn object(&mut self, depth: u32) -> Result<Json, Error> {
         self.at += 1;
         let mut members: Vec<(String, Json)> = Vec::new();
+        // The names so far, so that a long object is read in time in
+        // proportion to its length.
+        let mut names = HashSet::new();
         self.space();
         if self.eat(b'}') {
             return Ok(Json::Object(members));
         }
         loop {
-            self.member(depth, &mut members)?;
+            self.member(depth, &mut members, &mut names)?;
             if self.eat(b'}') {
                 return Ok(Json::Object(members));
             }
@@ -239,14 +243,19 @@ impl Reader<'_> {
     }
 
     /// One `"name": value` of an object, and the space around it.
-    fn member(&mut self, depth: u32, members: &mut Vec<(String, Json)>) -> Result<(), Error> {
+    fn member(
+        &mut self,
+        depth: u32,
+        members: &mut Vec<(String, Json)>,
+        names: &mut HashSet<String>,
+    ) -> Result<(), Error> {
         self.space();
         if self.peek() != Some(b'"') {
             return self.err("expected a name in quotes");
         }
         let start = self.at;
         let name = self.string()?;
-        if members.iter().any(|m| m.0 == name) {
+        if !names.insert(name.clone()) {
             self.at = start;
             return self.err("a name is given twice");
         }
@@ -564,6 +573,25 @@ mod tests {
             text.starts_with(r#"{"s":"q\"b\\n\nr\rt\tc\u0001é😀/","n":[-9223372036854775808,0,"#)
         );
         assert!(text.contains("[1.0,-0.5,1e100,1e-7,"));
+    }
+
+    #[test]
+    fn a_long_object_is_read_and_a_name_given_twice_in_it_is_found() {
+        // About 4 MiB of names. With each name compared to all before
+        // it this is 10^11 comparisons, and the test does not end.
+        let mut text = String::from("{");
+        for n in 0..500_000 {
+            write!(text, "\"{n}\":0,").unwrap();
+        }
+        let twice = text.len();
+        let whole = format!("{text}\"x\":0}}");
+        let Ok(Json::Object(members)) = read(&whole) else {
+            panic!("the object is not read");
+        };
+        assert_eq!(members.len(), 500_001);
+        assert_eq!(members[499_999].0, "499999");
+        let err = read(&format!("{text}\"7\":0}}")).unwrap_err();
+        assert_eq!((err.at, err.msg), (twice, "a name is given twice"));
     }
 
     #[test]

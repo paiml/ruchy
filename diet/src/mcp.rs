@@ -659,15 +659,19 @@ impl<'m> Session<'m> {
             Ok(msg) => msg,
             Err(e) => return Some(reply(&no_id, Err(refusal(PARSE, format!("not JSON: {e}"))))),
         };
-        let invalid = |why: &str| Some(reply(&no_id, Err(refusal(INVALID, why))));
+        // A refusal carries the `id` of the message when it has one
+        // that is an `id`, and `null` when it has none to give back.
+        let id = msg.get("id");
+        let fit = matches!(id, None | Some(Json::Int(_) | Json::Big(_) | Json::Str(_)));
+        let back = id.filter(|_| fit).unwrap_or(&no_id);
+        let invalid = |why: &str| Some(reply(back, Err(refusal(INVALID, why))));
         if !matches!(msg, Json::Object(_)) {
             return invalid("a message is one JSON object; a batch is not taken");
         }
         if msg.get("jsonrpc").and_then(Json::as_str) != Some("2.0") {
             return invalid("expected `\"jsonrpc\": \"2.0\"`");
         }
-        let id = msg.get("id");
-        if !matches!(id, None | Some(Json::Int(_) | Json::Big(_) | Json::Str(_))) {
+        if !fit {
             return invalid("an `id` is a string or a whole number");
         }
         let Some(method) = msg.get("method").and_then(Json::as_str) else {
