@@ -180,7 +180,7 @@ const CASES: &[(&str, &str)] = &[
         "PP",
     ),
     (
-        "def f (v : Vec Int 3) : Int :=\n  \
+        "def f (v : Vec Int ?) : Int :=\n  \
            let mut n := 3\n  \
            let mut s := 0\n  \
            for i in 0..n do\n    \
@@ -231,6 +231,39 @@ const CASES: &[(&str, &str)] = &[
         "PP",
     ),
     ("def main : Nat :=\n  let ix := fill 4 0\n  ix[4]\n", "C"),
+    // The length a type states is the length of the vector: two
+    // vectors of one size name are as long as each other, a vector of
+    // another name is not known to be, and a literal size is a number.
+    (
+        "def pick (d : Vec f64 n) (e : Vec f64 n) (i : Nat) : f64 :=\n  \
+           if i < e.len then d[i] else 0.0\n\
+         def main : f64 := pick [1.0, 2.0] [3.0, 4.0] 1\n",
+        "P",
+    ),
+    (
+        "def pick (d : Vec f64 n) (e : Vec f64 m) (i : Nat) : f64 :=\n  \
+           if i < e.len then d[i] else 0.0\n\
+         def main : f64 := pick [1.0, 2.0] [3.0, 4.0, 5.0] 2\n",
+        "C",
+    ),
+    (
+        "def third (d : Vec f64 3) (i : Nat) : f64 :=\n  \
+           if i < 3 then d[i] else d[3]\n\
+         def main : f64 := third [1.0, 2.0, 3.0] 2\n",
+        "PC",
+    ),
+    // A vector of a named size that a loop writes keeps the size.
+    (
+        "def total_of (d : Vec f64 n) (e : Vec f64 n) : f64 :=\n  \
+           let mut w := e\n  \
+           let mut s := 0.0\n  \
+           for i in 0..d.len do\n    \
+             w := d\n    \
+             s := s + w[i]\n  \
+           s\n\
+         def main : f64 := total_of [1.0, 2.0] [3.0, 4.0]\n",
+        "P",
+    ),
     // The remainder by a literal is below it, and not below zero only
     // when the dividend is not.
     (
@@ -333,7 +366,7 @@ fn a_place_the_walk_cannot_state_has_no_theorem() {
 #[test]
 fn the_lean_file_of_a_small_program() {
     let module = module(
-        "def f (v : Vec Int 3) (i : Nat) : Int requires i < 2 := if i < v.len then v[i + 1] else 0\n",
+        "def f (v : Vec Int ?) (i : Nat) : Int requires i < 2 := if i < v.len then v[i + 1] else 0\n",
     );
     let text = file(&module, &all(&module, &[]));
     let wanted = format!(
@@ -530,7 +563,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (38, 20), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (42, 21), "{faulted:?}");
 }
 
 #[test]
