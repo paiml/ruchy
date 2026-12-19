@@ -317,7 +317,7 @@ struct Vm<'p> {
 }
 
 /// What an unwritten register holds.
-const UNSET: Value = Value::Bool(false);
+pub(crate) const UNSET: Value = Value::Bool(false);
 
 /// The calls machine code may have in progress at once before it hands
 /// them to the interpreter.
@@ -484,6 +484,109 @@ fn position(index: &Value, len: usize) -> Result<usize, Fault> {
     }
 }
 
+/// The values of the registers of `frame` in an argument list.
+fn values(code: &Code, frame: &[Value], args: Args) -> Vec<Value> {
+    let regs = &code.args[args.0 as usize..(args.0 + args.1) as usize];
+    regs.iter().map(|r| frame[*r as usize].clone()).collect()
+}
+
+/// Runs an instruction that reads and writes only the registers of its
+/// frame, which `frame` starts with. On a fault no register has
+/// changed, so the instruction can be run again for the same fault.
+pub(crate) fn step(code: &Code, frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
+    if !build(code, frame, ins)? {
+        access(frame, ins)?;
+    }
+    Ok(())
+}
+
+/// The instructions that make a value from their operands. `false`
+/// for any other instruction.
+fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
+    let reg = |r: Reg| &frame[r as usize];
+    let (dst, value) = match ins {
+        Ins::Const(d, k) => (d, code.consts[k as usize].clone()),
+        Ins::Move(d, a) => (d, reg(a).clone()),
+        Ins::Bin(d, op, a, b) => (d, bin(op, reg(a), reg(b))?),
+        Ins::Un(d, op, a) => (d, un(op, reg(a))?),
+        Ins::Closure(d, func, caps) => {
+            let caps = Items(values(code, frame, caps));
+            let target = Target::Fn(func);
+            (d, Value::Fn(Rc::new(FnVal { target, caps })))
+        }
+        Ins::PrimRef(d, prim) => {
+            let (target, caps) = (Target::Prim(prim), Items::default());
+            (d, Value::Fn(Rc::new(FnVal { target, caps })))
+        }
+        Ins::Agg(d, parts) => (d, Value::agg(values(code, frame, parts))),
+        Ins::Variant(d, index, fields) => {
+            let fields = Items(values(code, frame, fields));
+            (d, Value::Variant(index, Rc::new(fields)))
+        }
+        _ => return Ok(false),
+    };
+    frame[dst as usize] = value;
+    Ok(true)
+}
+
+/// The instructions that read or replace a part of a value.
+fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
+    let missing = || bad("a part the value does not have");
+    let reg = |r: Reg| &frame[r as usize];
+    let (dst, value) = match ins {
+        Ins::Get(d, a, i) => {
+            let part = items(reg(a))?.get(i as usize);
+            (d, part.ok_or_else(missing)?.clone())
+        }
+        Ins::IsVariant(d, a, v) => match reg(a) {
+            Value::Variant(index, _) => (d, Value::Bool(*index == v)),
+            _ => return Err(bad("a value that is not a variant")),
+        },
+        Ins::Payload(d, a, v, i) => match reg(a) {
+            Value::Variant(index, fields) if *index == v => {
+                (d, fields.0.get(i as usize).ok_or_else(missing)?.clone())
+            }
+            _ => return Err(bad("a value that is not the variant read")),
+        },
+        Ins::Len(d, a) => (d, Value::Nat(items(reg(a))?.len() as u64)),
+        Ins::Index(d, a, i) => {
+            let all = items(reg(a))?;
+            (d, all[position(reg(i), all.len())?].clone())
+        }
+        Ins::SetIndex(d, a, i, v) => {
+            let at = position(reg(i), items(reg(a))?.len())?;
+            (d, replaced(frame, d, a, at, v)?)
+        }
+        Ins::SetField(d, a, i, v) => (d, replaced(frame, d, a, i as usize, v)?),
+        _ => return Err(bad("an instruction the interpreter does not have")),
+    };
+    frame[dst as usize] = value;
+    Ok(())
+}
+
+/// The value of register `a` with the part at `at` replaced by the
+/// value of `v`. When the result goes back to `a` and nothing else
+/// refers to the value, it is changed in place. Every check comes
+/// before the value is taken out of its register.
+fn replaced(frame: &mut [Value], d: Reg, a: Reg, at: usize, v: Reg) -> Result<Value, Fault> {
+    let new = frame[v as usize].clone();
+    let Value::Agg(held) = &frame[a as usize] else {
+        return Err(bad("a value that is not a tuple, a record or a vector"));
+    };
+    if at >= held.0.len() {
+        return Err(bad("a part the value does not have"));
+    }
+    let mut whole = if d == a {
+        std::mem::replace(&mut frame[a as usize], UNSET)
+    } else {
+        frame[a as usize].clone()
+    };
+    if let Value::Agg(shared) = &mut whole {
+        Rc::make_mut(shared).0[at] = new;
+    }
+    Ok(whole)
+}
+
 impl Vm<'_> {
     fn reg(&self, base: usize, r: Reg) -> &Value {
         &self.stack[base + r as usize]
@@ -491,12 +594,6 @@ impl Vm<'_> {
 
     fn set(&mut self, base: usize, r: Reg, v: Value) {
         self.stack[base + r as usize] = v;
-    }
-
-    /// The values of the registers in an argument list.
-    fn values(&self, code: &Code, base: usize, args: Args) -> Vec<Value> {
-        let regs = &code.args[args.0 as usize..(args.0 + args.1) as usize];
-        regs.iter().map(|r| self.reg(base, *r).clone()).collect()
     }
 
     /// Room on the stack for a call of a function with `nregs`
@@ -634,7 +731,14 @@ impl Vm<'_> {
         }
         let calls = MAX_CALL_DEPTH.saturating_sub(self.depth);
         let registers = &mut self.stack[cur.base..];
-        match jit.run(cur.func, cur.pc, registers, calls, &mut self.recs) {
+        match jit.run(
+            self.prog,
+            cur.func,
+            cur.pc,
+            registers,
+            calls,
+            &mut self.recs,
+        ) {
             Stop::At(pc) => cur.pc = pc,
             Stop::Returned(value) => return Some(value),
             Stop::Calls(records) => self.taken_up(cur, records),
@@ -735,14 +839,14 @@ impl Vm<'_> {
                     cur = self.call(code, base, callee, args)?;
                 }
                 Ins::CallReg(dst, f, args) => {
-                    let args = self.values(code, base, args);
+                    let args = values(code, &self.stack[base..], args);
                     let (target, args) = Self::callee(self.reg(base, f), args)?;
                     cur.dst = dst;
                     self.waits.push(Wait::Code(cur));
                     cur = self.running(Next::Call(target, args))?;
                 }
                 Ins::Prim(dst, prim, args) => {
-                    let args = self.values(code, base, args);
+                    let args = values(code, &self.stack[base..], args);
                     cur.dst = dst;
                     self.waits.push(Wait::Code(cur));
                     cur = self.running(Next::Call(Target::Prim(prim), args))?;
@@ -756,9 +860,7 @@ impl Vm<'_> {
                     };
                 }
                 _ => {
-                    if !self.build(code, base, ins)? {
-                        self.access(base, ins)?;
-                    }
+                    step(code, &mut self.stack[base..], ins)?;
                 }
             }
         }
@@ -806,86 +908,6 @@ impl Vm<'_> {
             (Value::Bool(false), true) => Err(Fault::Ensures(code.name.clone())),
             _ => Err(bad("a contract that is not a Bool")),
         }
-    }
-
-    /// The instructions that make a value from their operands. `false`
-    /// for any other instruction.
-    fn build(&mut self, code: &Code, base: usize, ins: Ins) -> Result<bool, Fault> {
-        let (dst, value) = match ins {
-            Ins::Const(d, k) => (d, code.consts[k as usize].clone()),
-            Ins::Move(d, a) => (d, self.reg(base, a).clone()),
-            Ins::Bin(d, op, a, b) => (d, bin(op, self.reg(base, a), self.reg(base, b))?),
-            Ins::Un(d, op, a) => (d, un(op, self.reg(base, a))?),
-            Ins::Closure(d, func, caps) => {
-                let caps = Items(self.values(code, base, caps));
-                let target = Target::Fn(func);
-                (d, Value::Fn(Rc::new(FnVal { target, caps })))
-            }
-            Ins::PrimRef(d, prim) => {
-                let (target, caps) = (Target::Prim(prim), Items::default());
-                (d, Value::Fn(Rc::new(FnVal { target, caps })))
-            }
-            Ins::Agg(d, parts) => (d, Value::agg(self.values(code, base, parts))),
-            Ins::Variant(d, index, fields) => {
-                let fields = Items(self.values(code, base, fields));
-                (d, Value::Variant(index, Rc::new(fields)))
-            }
-            _ => return Ok(false),
-        };
-        self.set(base, dst, value);
-        Ok(true)
-    }
-
-    /// The instructions that read or replace a part of a value.
-    fn access(&mut self, base: usize, ins: Ins) -> Result<(), Fault> {
-        let missing = || bad("a part the value does not have");
-        let (dst, value) = match ins {
-            Ins::Get(d, a, i) => {
-                let part = items(self.reg(base, a))?.get(i as usize);
-                (d, part.ok_or_else(missing)?.clone())
-            }
-            Ins::IsVariant(d, a, v) => match self.reg(base, a) {
-                Value::Variant(index, _) => (d, Value::Bool(*index == v)),
-                _ => return Err(bad("a value that is not a variant")),
-            },
-            Ins::Payload(d, a, v, i) => match self.reg(base, a) {
-                Value::Variant(index, fields) if *index == v => {
-                    (d, fields.0.get(i as usize).ok_or_else(missing)?.clone())
-                }
-                _ => return Err(bad("a value that is not the variant read")),
-            },
-            Ins::Len(d, a) => (d, Value::Nat(items(self.reg(base, a))?.len() as u64)),
-            Ins::Index(d, a, i) => {
-                let all = items(self.reg(base, a))?;
-                (d, all[position(self.reg(base, i), all.len())?].clone())
-            }
-            Ins::SetIndex(d, a, i, v) => {
-                let at = position(self.reg(base, i), items(self.reg(base, a))?.len())?;
-                (d, self.replaced(base, d, a, at, v)?)
-            }
-            Ins::SetField(d, a, i, v) => (d, self.replaced(base, d, a, i as usize, v)?),
-            _ => return Err(bad("an instruction the interpreter does not have")),
-        };
-        self.set(base, dst, value);
-        Ok(())
-    }
-
-    /// The value of register `a` with the part at `at` replaced by the
-    /// value of `v`. When the result goes back to `a` and nothing else
-    /// refers to the value, it is changed in place.
-    fn replaced(&mut self, base: usize, d: Reg, a: Reg, at: usize, v: Reg) -> Result<Value, Fault> {
-        let new = self.reg(base, v).clone();
-        let mut whole = if d == a {
-            std::mem::replace(&mut self.stack[base + a as usize], UNSET)
-        } else {
-            self.reg(base, a).clone()
-        };
-        let Value::Agg(shared) = &mut whole else {
-            return Err(bad("a value that is not a tuple, a record or a vector"));
-        };
-        let slot = Rc::make_mut(shared).0.get_mut(at);
-        *slot.ok_or_else(|| bad("a part the value does not have"))? = new;
-        Ok(whole)
     }
 
     /// A built-in: its value, or the first call it makes.
