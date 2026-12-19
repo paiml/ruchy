@@ -125,8 +125,10 @@ impl Gen {
                 ])
                 .to_string(),
             T::Int => format!("{}", rng.below(9)),
-            // No literal above what an `Int` holds: where nothing says
-            // the type, a literal is an `Int`.
+            // Each fits an `Int` too: where nothing says the type a
+            // literal is read as an `Int`, and one only a `Nat` holds
+            // would be refused there. 4294967296 times itself is past
+            // the top of a `Nat`.
             T::Nat if rng.below(12) == 0 => rng.pick(&["4294967296", "0", "1"]).to_string(),
             T::Nat => format!("{}", rng.below(9)),
             T::F64 => rng
@@ -508,6 +510,12 @@ fn the_programs_hold_what_the_generator_can_write() {
     ] {
         assert!(all.contains(part), "no program holds `{part}`");
     }
+    // An index that is a name, a natural nothing has bounded.
+    let named = ["[x0]", "[m0]", "[a0]"];
+    assert!(
+        named.iter().all(|index| all.contains(index)),
+        "no program reads a vector at a name"
+    );
     let (mut values, mut overflows, mut zeros, mut past) = (0, 0, 0, 0);
     for seed in 0..300 {
         match on(&module(seed, &Gen::program(seed)), Engine::Interpreter) {
