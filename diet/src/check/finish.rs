@@ -126,7 +126,7 @@ impl Fx<'_> {
     /// gives back what is not secret is `prelude::RELEASES`. `fin` reads
     /// the length of its vector and no element, and neither its vector
     /// nor its number can be `secret` (no public type takes one), so the
-    /// place it gives is not secret when the elements are.
+    /// place it gives is not secret, whatever the elements are.
     fn prim_use(&self, name: &str, params: &[Ty], ret: &Ty, pos: Pos) -> R<()> {
         let holds = |t: &Ty| {
             let t = self.st.zonk(t, false);
