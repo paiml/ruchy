@@ -1191,6 +1191,28 @@ fn io_builtins_read_write_and_print() {
     gives(&io, "Ok \"two\\nlines\"");
     gives(&io, "Ok \"two\\nlines\"");
 
+    // Each way a file can refuse is the same `IoError` on each engine:
+    // bytes that are no text, a directory that is not there, and a
+    // directory where a file is asked for.
+    let bytes = dir.join("run-io-bytes.bin");
+    std::fs::write(&bytes, [0xff, 0xfe, 0x00]).unwrap();
+    let bytes = bytes.to_str().expect("a UTF-8 path");
+    let dir = dir.to_str().expect("a UTF-8 path");
+    let read = |path: &str| format!("def main : Result Str IoError := read_file \"{path}\"");
+    let secret =
+        |path: &str| format!("def main : Result (secret Str) IoError := secret_file \"{path}\"");
+    let write =
+        |path: &str| format!("def main : Result Nat IoError := write_file \"{path}\" \"abc\"");
+    gives(&read(bytes), "Err NotText");
+    gives(&secret(bytes), "Err NotText");
+    gives(&read(dir), "Err IoFailed");
+    gives(&write(dir), "Err IoFailed");
+    gives(
+        &write(&format!("{dir}/no-such-directory/file")),
+        "Err NotFound",
+    );
+    gives(&write(&format!("{dir}/run-io-three.txt")), "Ok 3");
+
     let mut out = Vec::new();
     let said = module(
         "def say (a : Str) (b : Str) : Result Nat IoError := Ok ((print a)? + (print b)?)\n\
