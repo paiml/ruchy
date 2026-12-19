@@ -24,7 +24,9 @@ fn ruchy(args: &[&str]) -> (u8, String, String) {
 }
 
 /// A planted fault: a name, the program, the fault of the run, and the
-/// line of `prove` for the place that faults, less its verdict.
+/// line of `prove` for the place that faults, less its verdict. The
+/// count of calls in progress is no place of `prove`: for `deep` the
+/// line is that of the sum the function that recurs makes.
 type Planted = (&'static str, &'static str, &'static str, &'static str);
 
 const MIN: &str = "(0 - 9223372036854775807 - 1)";
@@ -124,8 +126,8 @@ fn each_planted_fault_is_reported() {
         assert_eq!(err, format!("{f}: fault: {fault}\n"), "{name}");
         let (status, out, _) = ruchy(&["prove", &f]);
         assert_eq!(status, OK, "{name}");
-        let line = out.lines().find(|l| l.starts_with(place));
-        assert!(line.is_some(), "{name}: {out}");
+        let line = format!("{place}: checked at run time");
+        assert!(out.lines().any(|l| l == line), "{name}: {out}");
         assert_eq!(ruchy(&["prove", "--strict", &f]).0, REJECTED, "{name}");
     }
 }
@@ -150,9 +152,10 @@ fn no_planted_fault_is_proven() {
 }
 
 /// A call of a built-in that breaks what the built-in requires, with
-/// Lean looking: the call is refused by the compiler, or the run
-/// reports it; where the run reports it, no place of the program that
-/// is of a built-in is said to be proven.
+/// Lean looking. Where the list of built-ins says the run reports the
+/// call (a test of that list runs it; this one does not), every line
+/// of `prove` that names the built-in, but the one that lists what is
+/// taken as given, says checked at run time.
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of Lean"]
 fn no_call_that_breaks_what_a_built_in_requires_is_proven() {
