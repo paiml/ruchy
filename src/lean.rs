@@ -84,7 +84,12 @@ pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<Str
         ));
     }
     let key = cache_key(file);
-    let cdir = cache_dir();
+    // Bypass the cache for sub-second budgets so timeout enforcement is always live.
+    let cdir = if budget >= Duration::from_secs(1) {
+        cache_dir()
+    } else {
+        None
+    };
     if let Some(ref d) = cdir {
         if let Some(cached) = read_cache(d, &key) {
             return Ok(cached);
