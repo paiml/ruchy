@@ -60,7 +60,11 @@ usage: ruchy <command> [--strict] <file>
                  theorems, one for each place that could fault
   transpile <file>
                  print the program as one Rust source file that needs
-                 only the standard library and runs as `run` does
+                 only the standard library and runs as `run` does.
+                 When RUCHY_LEAN names the binary of Lean 4.15.0, a
+                 check whose theorem Lean proves is left out, and an
+                 index read without a check is in an `unsafe` block
+                 that names the theorem
   wasm <file>    write beside the file a WebAssembly module (WASI
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
@@ -186,10 +190,7 @@ fn command_on(
             Ok(written) => (Ok(format!("{written}\n")), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
-        "transpile" => match crate::rust::emit(&module, file) {
-            Ok(text) => (Ok(text), OK),
-            Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
-        },
+        "transpile" => transpiled(file, &module, &fell),
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
         "lean" => {
@@ -202,6 +203,18 @@ fn command_on(
 }
 
 /// `ruchy prove`: the obligation report.
+/// `ruchy transpile`: the Rust, without the checks Lean proves never to
+/// fail when `RUCHY_LEAN` names the Lean binary.
+fn transpiled(file: &str, module: &Module, fell: &[String]) -> Outcome {
+    let mut found = crate::oblige::all(module, fell);
+    let text =
+        with_lean(module, &mut found).and_then(|_| crate::rust::emit_proven(module, file, &found));
+    match text {
+        Ok(text) => (Ok(text), OK),
+        Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
+    }
+}
+
 fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
     let checked = match with_lean(module, &mut found) {

@@ -86,9 +86,11 @@ fn whole(ty: &Ty) -> bool {
 struct Walk<'a> {
     func: &'a Func,
     found: Vec<Obligation>,
+    /// The operation of each obligation that belongs to one.
+    places: Vec<&'a Op>,
 }
 
-impl Walk<'_> {
+impl<'a> Walk<'a> {
     fn add(&mut self, kind: Kind, of: String, status: Status) {
         self.found.push(Obligation {
             func: self.func.name.clone(),
@@ -117,13 +119,17 @@ impl Walk<'_> {
         }
     }
 
-    fn ops(&mut self, ops: &[Op]) {
+    fn ops(&mut self, ops: &'a [Op]) {
         for op in ops {
+            let before = self.found.len();
             self.op(op);
+            if self.found.len() > before && !nests(op) {
+                self.places.push(op);
+            }
         }
     }
 
-    fn op(&mut self, op: &Op) {
+    fn op(&mut self, op: &'a Op) {
         match op {
             Op::Bin(dst, BinOp::Add, ..) => self.arith(*dst, Kind::Add),
             Op::Bin(dst, BinOp::Sub, ..) => self.arith(*dst, Kind::Sub),
@@ -143,12 +149,28 @@ impl Walk<'_> {
     }
 }
 
+/// Whether the obligations of `op` are those of operations inside it.
+fn nests(op: &Op) -> bool {
+    matches!(op, Op::If(..) | Op::Block(..) | Op::Loop(..) | Op::For(..))
+}
+
 /// The obligations of `func`. `fell` says that it was declared `total`
 /// and was not proven to end.
 pub fn of(func: &Func, fell: bool) -> Vec<Obligation> {
+    walk(func, fell).found
+}
+
+/// The operations of `func` that have an obligation, in the order `of`
+/// lists those obligations: the last ones of its list.
+pub fn places(func: &Func) -> Vec<&Op> {
+    walk(func, false).places
+}
+
+fn walk(func: &Func, fell: bool) -> Walk<'_> {
     let mut walk = Walk {
         func,
         found: Vec::new(),
+        places: Vec::new(),
     };
     // `fell` comes first: lowering clears `total` on such a function,
     // and a module built by hand may not have.
@@ -169,7 +191,7 @@ pub fn of(func: &Func, fell: bool) -> Vec<Obligation> {
     for cond in func.requires.iter().chain(&func.ensures) {
         walk.ops(&cond.ops);
     }
-    walk.found
+    walk
 }
 
 /// The obligations of every function of `module`, in its order. `fell`

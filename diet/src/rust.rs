@@ -1,8 +1,19 @@
 //! The Rust back end: a module written as one Rust source file.
 //!
-//! The file needs only the standard library and has no `unsafe`. Run, it
-//! prints what `ruchy run` prints and ends with the same status: the
-//! value of `main`, or the fault.
+//! The file needs only the standard library. Run, it prints what
+//! `ruchy run` prints and ends with the same status: the value of
+//! `main`, or the fault. [`emit`] writes every check and no `unsafe`.
+//! [`emit_proven`] leaves out the checks that are proven never to fail:
+//!
+//! | proven | written | what the Rust needs | what the theorem states |
+//! |---|---|---|---|
+//! | `+ - *`, negation | `wrapping_*`, not `unsafe` | nothing; the value is right when the result fits | the result is in the range of its type |
+//! | `/`, `%` | `wrapping_div`, `wrapping_rem` | a divisor that is not 0, or it panics | the divisor is not 0 and the result fits |
+//! | `a[i]` | `unsafe { a.get_unchecked(i as usize) }` | `i < a.len()` | `(0 <= i) /\ (i < len)` |
+//! | `a[i] := v` | `unsafe { *..get_unchecked_mut(i as usize) = v }` | the same, of the vector written | the same |
+//!
+//! For the two `unsafe` rows the statement is read back
+//! (`vc::inside`) and a theorem that states anything else is not used.
 //!
 //! - A register is a local of its type. `Int` is `i64`, `Nat` is `u64`,
 //!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`. Each tuple type,
@@ -15,8 +26,8 @@
 //! - Floats are computed as the interpreter computes them, with one NaN.
 //!
 //! First version. Not written yet: the built-ins other than those in
-//! [`PRIMS`], the pv contract and the Lean file that go with the Rust,
-//! and the removal of checks that are proven. The limit on the registers
+//! [`PRIMS`], and the pv contract and the Lean file that go with the
+//! Rust. The limit on the registers
 //! of the calls in progress is not kept: a program that reaches it in
 //! the interpreter runs on here. The depth of calls is counted on a
 //! thread with a stack of one GiB: a function with very many registers
@@ -25,6 +36,7 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
+use crate::oblige::{Kind, Obligation, Status};
 use crate::types::{Size, Ty, TypeDefBody};
 use std::collections::HashMap;
 use std::fmt::Write;
@@ -43,6 +55,9 @@ pub const PRIMS: [&str; 8] = [
 
 /// The start of the message when a built-in is not written as Rust.
 pub const NOT_YET: &str = "this built-in is not yet written as Rust:";
+
+/// The line of a file with no `unsafe`.
+const FORBID: &str = "#![forbid(unsafe_code)]";
 
 /// The stack of the thread the program runs on, in bytes.
 const STACK: u64 = 1 << 30;
@@ -257,13 +272,74 @@ struct Emit<'m> {
     /// The labels of what a `break` can leave, innermost last.
     labels: Vec<u32>,
     label: u32,
+    /// The operations whose check is proven never to fail, each with the
+    /// name of its theorem.
+    proofs: HashMap<*const Op, String>,
+    /// How many `unsafe` blocks are written.
+    unsafes: usize,
     out: String,
+}
+
+/// Whether a proof of the theorem of `goal` lets its check be left out.
+fn enough(goal: &crate::vc::Goal) -> bool {
+    let states = match goal.kind {
+        Kind::Index => goal.states.as_deref().is_some_and(crate::vc::inside),
+        Kind::Add | Kind::Sub | Kind::Mul | Kind::Neg | Kind::Div | Kind::Rem => true,
+        _ => false,
+    };
+    states && goal.lean.is_some()
+}
+
+/// The operations of `module` that need no check, each with the name of
+/// its theorem: those `found` marks proven, where the theorem is the one
+/// the walk of `vc` states now, and for an index where it states exactly
+/// what the unchecked access needs. `found` is `oblige::all` of the
+/// module after `vc::mark`.
+fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>> {
+    let mut map = HashMap::new();
+    let mut at = 0;
+    for (f, func) in module.fns.iter().enumerate() {
+        let goals = crate::vc::goals(func);
+        let places = crate::oblige::places(func);
+        let own = found[at..].iter().take_while(|o| o.func == func.name);
+        let own = own.count();
+        let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
+        let first = own.checked_sub(goals.len()).ok_or_else(differ)?;
+        if places.len() != goals.len() {
+            return Err(differ());
+        }
+        for (g, (goal, place)) in goals.iter().zip(places).enumerate() {
+            let o = &found[at + first + g];
+            if o.kind != goal.kind {
+                return Err(differ());
+            }
+            if o.status == Status::Proven && enough(goal) {
+                map.insert(place as *const Op, crate::vc::name(f, g));
+            }
+        }
+        at += own;
+    }
+    Ok(map)
+}
+
+/// As [`emit`], without the checks that `found` says are proven never to
+/// fail. `found` is `oblige::all` of the module after `vc::mark`. An
+/// index that is proven is read or written in an `unsafe` block that
+/// names its theorem; arithmetic that is proven is written as wrapping
+/// arithmetic, which is not `unsafe`.
+pub fn emit_proven(module: &Module, file: &str, found: &[Obligation]) -> R<String> {
+    module.verify()?;
+    written(module, file, proofs(module, found)?)
 }
 
 /// The module as a Rust source file. `file` is the name the program has
 /// in what the file reports.
 pub fn emit(module: &Module, file: &str) -> R<String> {
     module.verify()?;
+    written(module, file, HashMap::new())
+}
+
+fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R<String> {
     let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
         return Err("the program has no `main`".to_string());
     };
@@ -278,12 +354,14 @@ pub fn emit(module: &Module, file: &str) -> R<String> {
         shows: Vec::new(),
         labels: Vec::new(),
         label: 0,
+        proofs,
+        unsafes: 0,
         out: String::new(),
     };
     let depth = crate::vm::MAX_CALL_DEPTH;
     let _ = writeln!(
         e.out,
-        "// Written by `ruchy transpile`.\n#![forbid(unsafe_code)]\n#![allow(unused)]\n\n\
+        "// Written by `ruchy transpile`.\n{FORBID}\n#![allow(unused)]\n\n\
          const FILE: &str = {file:?};\nconst MAX_CALL_DEPTH: usize = {depth};\n\
          const STACK: usize = {STACK} as usize;\n{RUNTIME}"
     );
@@ -306,6 +384,15 @@ pub fn emit(module: &Module, file: &str) -> R<String> {
     );
     e.show_fns()?;
     e.types()?;
+    if e.unsafes > 0 {
+        let allowed = format!(
+            "// `unsafe`: {} places, each after the name of the theorem that\n\
+             // Lean {} proved for it.\n#![deny(unsafe_op_in_unsafe_fn)]",
+            e.unsafes,
+            crate::vc::LEAN_VERSION
+        );
+        e.out = e.out.replacen(FORBID, &allowed, 1);
+    }
     Ok(e.out)
 }
 
@@ -625,6 +712,16 @@ impl<'m> Emit<'m> {
                 } else {
                     format!("r{d} = r{a}.clone(); ")
                 };
+                if let Some(id) = self.proofs.get(&(op as *const Op)) {
+                    let text = format!(
+                        "{{ let v = {}; {from}/* PROOF: {id} */ unsafe {{ \
+                         *Rc::make_mut(&mut r{d}).get_unchecked_mut(r{i} as usize) = v; }} }}",
+                        read(f, *v)?
+                    );
+                    self.unsafes += 1;
+                    self.line(depth, &text);
+                    return Ok(());
+                }
                 let text = format!(
                     "{{ let k = at(i128::from(r{i}), r{a}.len())?; let v = {}; {from}Rc::make_mut(&mut r{d})[k] = v; }}",
                     read(f, *v)?
@@ -651,6 +748,11 @@ impl<'m> Emit<'m> {
     /// The register an operation writes and the expression of its value.
     fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
         let reads = |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
+        if let Some(id) = self.proofs.get(&(op as *const Op)) {
+            let (d, value, unsafes) = proven(f, op, id)?;
+            self.unsafes += unsafes;
+            return Ok((d, value));
+        }
         Ok(match op {
             Op::Const(d, c) => (*d, constant(c)),
             Op::Move(d, a) => (*d, read(f, *a)?),
@@ -904,6 +1006,43 @@ fn bin(op: BinOp, t: &Ty, a: Reg, b: Reg) -> R<String> {
         ));
     }
     scalar(op, t, &format!("r{a}"), &format!("r{b}"))
+}
+
+/// The register and the value of an operation whose check is proven
+/// never to fail, by the theorem `id`, and how many `unsafe` blocks the
+/// value has.
+fn proven(f: &Func, op: &Op, id: &str) -> R<(Reg, String, usize)> {
+    let whole = |r: Reg| -> R<()> {
+        match bare(reg_ty(f, r)?) {
+            Ty::Int | Ty::Nat => Ok(()),
+            _ => Err("a proof of arithmetic that is not on whole numbers".to_string()),
+        }
+    };
+    Ok(match op {
+        Op::Bin(d, op, a, b) => {
+            let word = match op {
+                BinOp::Add => "add",
+                BinOp::Sub => "sub",
+                BinOp::Mul => "mul",
+                BinOp::Div => "div",
+                BinOp::Rem => "rem",
+                _ => return Err("a proof of an operation that has no check".to_string()),
+            };
+            whole(*a)?;
+            let value = format!("/* PROOF: {id} */ r{a}.wrapping_{word}(r{b})");
+            (*d, value, 0)
+        }
+        Op::Un(d, UnOp::Neg, a) => {
+            whole(*a)?;
+            (*d, format!("/* PROOF: {id} */ r{a}.wrapping_neg()"), 0)
+        }
+        Op::Index(d, a, i) => {
+            let value =
+                format!("/* PROOF: {id} */ unsafe {{ r{a}.get_unchecked(r{i} as usize) }}.clone()");
+            (*d, value, 1)
+        }
+        _ => return Err("a proof of an operation that has no check".to_string()),
+    })
 }
 
 fn negated(t: &Ty, x: &str) -> R<String> {
