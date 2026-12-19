@@ -823,7 +823,8 @@ impl<'m> Emit<'m> {
     /// The register an operation writes and the expression of its value.
     fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
         let taken = Rc::clone(&self.taken);
-        // A built-in may name an argument twice, so it is given copies.
+        // A built-in is given copies: its text is written by hand and
+        // is not looked at here.
         let copies =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
         let reads =
@@ -1225,9 +1226,11 @@ mod tests {
     /// A register written in a list and read once inside a loop in it
     /// is read each time round, so it is not taken.
     #[test]
-    fn a_value_read_in_a_loop_it_was_made_outside_is_copied() {
+    fn a_value_read_in_a_loop_it_was_made_outside_is_not_taken() {
         use crate::ir::Op;
-        let reads = [0, 1, 1];
+        // Register 0 is read at one place, inside the loop; register 1
+        // at one place, after its write in the same list.
+        let reads = [1, 1, 1];
         let made = Op::List(0, Vec::new());
         let inside = Op::Loop(vec![Op::Move(1, 0), Op::Move(2, 1), Op::Break(0)]);
         let mut out = std::collections::HashSet::new();
