@@ -9,7 +9,9 @@
 use ruchy::cli::{run, OK, REJECTED};
 use std::path::PathBuf;
 
-/// The kinds of flow the spec names. Each has a flow in `FLOWS`.
+/// The kinds of flow the spec names. Each has a flow in `FLOWS`. The
+/// spec also names logs: the language has no built-in that logs, so
+/// there is nothing to try.
 const KINDS: [&str; 8] = [
     "output",
     "branch",
@@ -245,7 +247,9 @@ const FLOWS: &[Flow] = &[
         TYPE,
         true,
     ),
-    // `declassify`: what it gives back. Other sinks are below.
+    // `declassify`: what it gives back. Other sinks are below. These two
+    // are refused by the type of `declassify` and not by a rule of
+    // secrecy, which is why they have no twin.
     (
         "declassify",
         "the secret back from `declassify authorization`",
@@ -266,6 +270,27 @@ const FLOWS: &[Flow] = &[
         "a divisor",
         "def f (k : secret Int) : secret Int := 10 / k\n",
         "the divisor of a `/` is not zero, and the result fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a vector of divisors",
+        "def f (xs ys : secret (Vec Int 2)) : secret (Vec Int 2) := xs / ys\n",
+        "the divisor of a `/` is not zero, and the result fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a sum of vectors that may not fit",
+        "def f (xs : secret (Vec Nat 2)) : secret (Vec Nat 2) := xs + xs\n",
+        "the result of a `+` fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a negated vector that may not fit",
+        "def f (xs : secret (Vec Int 2)) : secret (Vec Int 2) := -xs\n",
+        "the result of a negation fits: checked at run time, and it reads a `secret`",
         true,
     ),
     (
@@ -412,6 +437,77 @@ const FLOWS: &[Flow] = &[
         "public place",
         "the result of a function given",
         "def f (g : Int -> secret Int) : Int := g 1\n",
+        TYPE,
+        true,
+    ),
+    (
+        "fall-back check",
+        "a product that may not fit",
+        "def f (k : secret Int) : secret Int := k * 2\n",
+        "the result of a `*` fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a difference that may not fit",
+        "def f (k : secret Nat) : secret Nat := k - 1\n",
+        "the result of a `-` fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a divisor inside a function given to `map`",
+        "def f (ks : Vec (secret Int) 2) : Vec (secret Int) 2 := map (fun x => 10 / x) ks\n",
+        "it reads a `secret`: a fault there would tell of the secret",
+        true,
+    ),
+    (
+        "prelude call",
+        "a secret number as a place, made a number again",
+        "def f (xs : Vec Int 4) (k : secret Nat) : Nat := nat (fin xs k)\n",
+        TYPE,
+        true,
+    ),
+    // A parameter with no type written, given a secret afterwards.
+    (
+        "branch",
+        "match, in a function whose parameter has no type",
+        "def f (k : secret Int) : Int :=\n  let g := fun x => match x | 0 => 1 | _ => 2\n  g k\n",
+        TYPE,
+        true,
+    ),
+    (
+        "branch",
+        "match on a constructor, in such a function",
+        "def f (k : secret (Option Int)) : Int :=\n  let g := fun o => match o | Some _ => 1 | None => 0\n  g k\n",
+        "found secret Option Int",
+        true,
+    ),
+    (
+        "branch",
+        "while, in such a function",
+        "def f (k : secret Bool) : Int :=\n  let g := fun b =>\n    let mut n := 0\n    while b do\n      n := n + 1\n    n\n  g k\n",
+        TYPE,
+        false,
+    ),
+    (
+        "branch",
+        "match, in a function given to `map`",
+        "def f (ks : Vec (secret Int) 2) : Vec Int 2 := map (fun x => match x | 0 => 1 | _ => 2) ks\n",
+        "cannot match a value of type secret Int",
+        true,
+    ),
+    (
+        "branch",
+        "match, in a function given to `fold`",
+        "def f (ks : Vec (secret Int) 2) : Int := fold (fun a x => match x | 0 => a | _ => a + 1) 0 ks\n",
+        "cannot match a value of type secret Int",
+        true,
+    ),
+    (
+        "fall-back check",
+        "an index, in a function whose parameter has no type",
+        "def f (xs : Vec Int 4) (k : secret Nat) : Int :=\n  let g := fun i => xs[i]\n  g k\n",
         TYPE,
         true,
     ),

@@ -141,6 +141,9 @@ fn class<'a>(line: &'a str, types: &mut Types<'a>) -> Option<Class> {
             // too many places stop `transpile`, too few would not.
             let ty = types.get(reg).copied().unwrap_or("Int");
             let ty = ty.strip_prefix("secret ").unwrap_or(ty);
+            // On a vector it is done to each element.
+            let of = ty.strip_prefix("Vec ");
+            let ty = of.map_or(ty, |of| of.split(' ').next().unwrap_or(of));
             (ty == "Int" || ty == "Nat").then_some(Class::Arithmetic)
         }
         "prim" if words.clone().next() == Some("fin") => Some(Class::Index),

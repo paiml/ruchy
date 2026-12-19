@@ -74,11 +74,12 @@ impl fmt::Display for Obligation {
     }
 }
 
-/// Whether arithmetic on a value of this type can fail to fit.
-fn whole(ty: &Ty) -> bool {
+/// Whether arithmetic on a value of this type can fault: on a whole
+/// number, or on a vector of them, where it is done to each element.
+pub fn whole(ty: &Ty) -> bool {
     match ty {
         Ty::Int | Ty::Nat => true,
-        Ty::Secret(inner) => whole(inner),
+        Ty::Secret(inner) | Ty::Vec(inner, _) => whole(inner),
         _ => false,
     }
 }

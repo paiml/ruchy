@@ -422,17 +422,22 @@ impl Walk<'_> {
 
     /// `a op b` on whole numbers, into `dst`.
     fn arith(&mut self, dst: Reg, op: BinOp, a: Reg, b: Reg) {
-        let Some((lo, hi)) = range(self.ty(dst)) else {
-            // Floats and vectors: no obligation is counted for these.
-            self.unknown(dst);
-            return;
-        };
         let kind = match op {
             BinOp::Add => Kind::Add,
             BinOp::Sub => Kind::Sub,
             BinOp::Mul => Kind::Mul,
             BinOp::Div => Kind::Div,
             _ => Kind::Rem,
+        };
+        let Some((lo, hi)) = range(self.ty(dst)) else {
+            // On floats nothing can fault. On a vector of whole numbers
+            // each element can: the place is counted, and its theorem
+            // is not stated.
+            if crate::oblige::whole(self.ty(dst)) {
+                self.site(kind, None);
+            }
+            self.unknown(dst);
+            return;
         };
         let (Some(x), Some(y)) = (self.whole(a), self.whole(b)) else {
             self.site(kind, None);
@@ -677,7 +682,12 @@ impl Walk<'_> {
                 self.site(Kind::Neg, None);
                 self.unknown(dst);
             }
-            (None, _) => self.unknown(dst),
+            (None, _) => {
+                if crate::oblige::whole(self.ty(dst)) {
+                    self.site(Kind::Neg, None);
+                }
+                self.unknown(dst);
+            }
         }
     }
 
