@@ -158,13 +158,11 @@ fn the_runtime_is_named_by_a_variable_and_must_be_one() {
     let f = file("wasm_var.ruchy", "def main : Int := 1\n");
     let (status, out, err) = done(ruchy().arg("wasm").arg(&f).env_remove("RUCHY_WASM_RUNTIME"));
     assert_eq!((status, out.as_str()), (1, ""));
-    assert_eq!(
-        err,
-        format!(
-            "{}: RUCHY_WASM_RUNTIME does not name the runtime to pack\n",
-            f.display()
-        )
+    assert!(
+        err.contains("RUCHY_WASM_RUNTIME does not name the runtime to pack"),
+        "{err}"
     );
+    assert!(err.contains("wasm/build.sh"), "{err}");
     let absent = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-runtime");
     let (status, _, err) = done(
         ruchy()
