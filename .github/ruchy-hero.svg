@@ -1,31 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#1a1a2e"/>
-      <stop offset="100%" style="stop-color:#16213e"/>
+      <stop offset="0%" style="stop-color:#0b1020"/>
+      <stop offset="100%" style="stop-color:#131b33"/>
     </linearGradient>
-    <linearGradient id="purple" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#7c3aed"/>
-      <stop offset="100%" style="stop-color:#a855f7"/>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#38bdf8"/>
+      <stop offset="50%" style="stop-color:#818cf8"/>
+      <stop offset="100%" style="stop-color:#34d399"/>
     </linearGradient>
-    <linearGradient id="blue" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" style="stop-color:#3b82f6"/>
+    <linearGradient id="pill" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#10b981"/>
       <stop offset="100%" style="stop-color:#06b6d4"/>
     </linearGradient>
   </defs>
-  <rect width="1280" height="640" fill="url(#bg)"/>
-  <g transform="translate(640, 280)">
-    <!-- Lambda symbol for functional programming -->
-    <text x="0" y="30" font-family="serif" font-size="120" font-weight="400" fill="url(#purple)" text-anchor="middle" opacity="0.9">λ</text>
-    <!-- Code brackets -->
-    <text x="-80" y="20" font-family="monospace" font-size="60" fill="url(#blue)" text-anchor="middle" opacity="0.7">{</text>
-    <text x="80" y="20" font-family="monospace" font-size="60" fill="url(#blue)" text-anchor="middle" opacity="0.7">}</text>
+  <rect width="1280" height="420" rx="16" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1280" height="4" fill="url(#accent)"/>
+
+  <!-- Version badge -->
+  <g transform="translate(1155, 52)">
+    <rect x="-62" y="-20" width="124" height="38" rx="19" fill="url(#pill)"/>
+    <text x="0" y="6" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="20" font-weight="700" fill="#041019" text-anchor="middle">v5.0.0</text>
   </g>
-  <text x="640" y="480" font-family="system-ui, -apple-system, sans-serif" font-size="64" font-weight="700" fill="#fff" text-anchor="middle">ruchy</text>
-  <text x="640" y="530" font-family="system-ui, -apple-system, sans-serif" font-size="24" fill="#888" text-anchor="middle">Modern Language for Data Science</text>
-  <!-- BETA badge -->
-  <g transform="translate(1150, 50)">
-    <rect x="-50" y="-20" width="100" height="40" rx="8" ry="8" fill="#f59e0b"/>
-    <text x="0" y="8" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="700" fill="#000" text-anchor="middle">BETA</text>
+
+  <!-- Title -->
+  <text x="640" y="138" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="84" font-weight="800" letter-spacing="-2" fill="#f8fafc" text-anchor="middle">ruchy</text>
+  <text x="640" y="186" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="25" font-weight="500" fill="#cbd5e1" text-anchor="middle">Terse, Provable Scripting — Faster, Safer, Quicker than Rust</text>
+
+  <!-- Architecture pipeline pills -->
+  <g transform="translate(640, 268)" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600">
+    <!-- Input skins -->
+    <rect x="-540" y="-26" width="300" height="52" rx="10" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="-390" y="6" fill="#e0f2fe" text-anchor="middle">Terse · YAML · English</text>
+
+    <text x="-215" y="7" fill="#64748b" font-size="24" text-anchor="middle">→</text>
+
+    <!-- Typed IR -->
+    <rect x="-190" y="-26" width="180" height="52" rx="10" fill="#1e293b" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="-100" y="6" fill="#e0e7ff" text-anchor="middle">Typed IR</text>
+
+    <text x="15" y="7" fill="#64748b" font-size="24" text-anchor="middle">→</text>
+
+    <!-- Back ends -->
+    <rect x="40" y="-26" width="500" height="52" rx="10" fill="#1e293b" stroke="#34d399" stroke-width="1.5"/>
+    <text x="290" y="6" fill="#d1fae5" text-anchor="middle">VM · JIT (x64/arm64) · WASM · Rust + Lean/pv</text>
   </g>
+
+  <!-- Bottom highlights -->
+  <text x="640" y="366" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" fill="#94a3b8" text-anchor="middle">Zero Third-Party Crates  ·  aprender 0.81.0 Built In  ·  Std-Only MCP  ·  Secret Taint</text>
 </svg>
