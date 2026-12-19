@@ -1180,6 +1180,21 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
     assert_eq!(faulted, FAULTED_AT_THE_EDGES);
 }
 
+/// The Rust replaces no NaN by the one the interpreter keeps, and shows
+/// the same: a NaN negated, used again, converted both ways, summed,
+/// compared and stored.
+#[test]
+fn a_nan_of_any_sign_is_the_same_in_the_rust() {
+    gives(
+        "def main : (f64, f64, f32, f64, f64, Bool, Bool, Vec f64 2, f32) :=\n  \
+           let n := 0.0 / 0.0\n  \
+           let m := -n\n  \
+           let s := f64_to_f32 m\n  \
+           (m, m + 1.0, s, f32_to_f64 s, sum [1.0, m], m == m, m < n, [m, n] * [0.0, 1.0], -s - s)",
+        "(NaN, NaN, NaN, NaN, NaN, false, false, [NaN, NaN], NaN)",
+    );
+}
+
 #[test]
 fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
     // One declared type with two sets of arguments, a built-in and a

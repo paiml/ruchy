@@ -5,6 +5,14 @@
 //! `main`, or the fault. [`emit`] writes every check and no `unsafe`.
 //! [`emit_proven`] leaves out the checks that are proven never to fail:
 //!
+//! The interpreter replaces every NaN result by one NaN. This file does
+//! not, because nothing in it can tell two NaNs apart: it has no
+//! operation on the bits of a float, every comparison with a NaN gives
+//! the same whichever NaN it is, every operation on a NaN gives a NaN,
+//! and every NaN is printed as `NaN`. A test runs the arithmetic of
+//! each float type on NaNs, infinities and both zeros here and on the
+//! interpreter.
+//!
 //! | proven | written | what the Rust needs | what the theorem states |
 //! |---|---|---|---|
 //! | `+ - *`, negation | `wrapping_*`, not `unsafe` | nothing; the value is right when the result fits | the result is in the range of its type |
@@ -126,22 +134,6 @@ impl Rt {
                 _ => 3,
             }),
         })
-    }
-}
-
-fn canon(x: f64) -> f64 {
-    if x.is_nan() {
-        f64::NAN
-    } else {
-        x
-    }
-}
-
-fn canon32(x: f32) -> f32 {
-    if x.is_nan() {
-        f32::NAN
-    } else {
-        x
     }
 }
 
@@ -958,7 +950,7 @@ impl<'m> Emit<'m> {
         };
         Ok(match name {
             "sum" => format!(
-                "{{ let xs = {}; let mut t = 0.0f64; for x in xs.iter() {{ t = canon(t + *x); }} t }}",
+                "{{ let xs = {}; let mut t = 0.0f64; for x in xs.iter() {{ t += *x; }} t }}",
                 arg(0)?
             ),
             "map" => format!(
@@ -976,8 +968,8 @@ impl<'m> Emit<'m> {
             ),
             "zeros" => format!("zeros({})?", arg(0)?),
             "int_to_f64" => format!("({} as f64)", arg(0)?),
-            "f64_to_f32" => format!("canon32({} as f32)", arg(0)?),
-            "f32_to_f64" => format!("canon(f64::from({}))", arg(0)?),
+            "f64_to_f32" => format!("({} as f32)", arg(0)?),
+            "f32_to_f64" => format!("f64::from({})", arg(0)?),
             "print" => self.print(arg(0)?, ret)?,
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
@@ -1053,8 +1045,10 @@ fn scalar(op: BinOp, t: &Ty, x: &str, y: &str) -> R<String> {
         Ty::Int if divides => format!("{word}_i64({x}, {y})?"),
         Ty::Nat if divides => format!("{word}_u64({x}, {y})?"),
         Ty::Int | Ty::Nat => format!("{x}.checked_{word}({y}).ok_or(Fault::Overflow)?"),
-        Ty::F64 => format!("canon({x} {sign} {y})"),
-        Ty::F32 => format!("canon32({x} {sign} {y})"),
+        // No NaN is replaced by the one the interpreter keeps: this
+        // file has no way to tell one NaN from another. See the module
+        // documentation.
+        Ty::F64 | Ty::F32 => format!("({x} {sign} {y})"),
         _ => return Err("arithmetic on values that are not numbers".to_string()),
     })
 }
@@ -1138,8 +1132,7 @@ fn proven(f: &Func, op: &Op, id: &str) -> R<(Reg, String, usize)> {
 fn negated(t: &Ty, x: &str) -> R<String> {
     Ok(match t {
         Ty::Int => format!("{x}.checked_neg().ok_or(Fault::Overflow)?"),
-        Ty::F64 => format!("canon(-{x})"),
-        Ty::F32 => format!("canon32(-{x})"),
+        Ty::F64 | Ty::F32 => format!("(-{x})"),
         _ => return Err("`-` on a value that is not an Int or a float".to_string()),
     })
 }
