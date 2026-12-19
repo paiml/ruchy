@@ -34,6 +34,11 @@ fn the_corpus_is_the_programs_the_specification_measures() {
         names(),
         ["calls", "cholesky", "float", "fold", "list", "loop", "record", "vector"]
     );
+    // Each but `cholesky` has a reference in hand-written Rust.
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("corpus");
+    for name in names().iter().filter(|name| *name != "cholesky") {
+        assert!(dir.join(format!("{name}.rs")).is_file(), "{name}");
+    }
 }
 
 #[test]
