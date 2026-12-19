@@ -117,7 +117,7 @@ def main : f64 :=
 | `ruchy check <file>` | Type, taint, totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
-| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`) |
+| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`). Supported built-ins: `sum`, `map`, `fold`, `zeros`, `fill`, `fin`, `nat`, numeric casts, `print`, and `io`/`secret` primitives (`aprender` built-ins such as `cholesky` are refused; see `THREAT_MODEL.md`) |
 | `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
