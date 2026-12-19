@@ -943,20 +943,41 @@ impl FnEmit<'_> {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.local_set(self.reg_local[d as usize]);
             }
+            "fin" => {
+                // fin(v : Vec T, i : Nat) -> Fin n: traps with FAULT_INDEX if i >= v.len.
+                let vec_loc = self.reg_local[args[0] as usize];
+                let idx_loc = self.reg_local[args[1] as usize];
+                let dst_loc = self.reg_local[d as usize];
+                self.local_get(idx_loc);
+                self.local_get(vec_loc);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+                self.code.push(0xad); // i64.extend_i32_u
+                self.code.push(0x56); // i64.ge_u
+                self.code.extend_from_slice(&[0x04, 0x40]); // if
+                self.emit_fault_return(FAULT_INDEX)?;
+                self.code.push(0x0b); // end if
+                self.local_get(idx_loc);
+                self.local_set(dst_loc);
+            }
             "sum" => {
-                // sum(xs : Vec f64) -> f64: left-to-right IEEE-754 accumulation.
+                // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
+                let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);
+                let stride: i32 = if is_f32 { 4 } else { 8 };
                 let vec_loc = self.reg_local[args[0] as usize];
                 let dst_loc = self.reg_local[d as usize];
-                // tmp_i32_a = len, tmp_i32_b = idx = 0, dst_loc = 0.0
                 self.local_get(vec_loc);
                 self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
                 self.local_set(self.tmp_i32_a);
                 self.i32_const(0);
                 self.local_set(self.tmp_i32_b);
-                self.code.push(0x44); // f64.const 0.0
-                self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                if is_f32 {
+                    self.code.push(0x43); // f32.const 0.0
+                    self.code.extend_from_slice(&0.0f32.to_le_bytes());
+                } else {
+                    self.code.push(0x44); // f64.const 0.0
+                    self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                }
                 self.local_set(dst_loc);
-                // block { loop { br_if 1 (idx >= len); dst += load(vec + 8 + idx*8); idx += 1; br 0 } }
                 self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
                 self.local_get(self.tmp_i32_b);
                 self.local_get(self.tmp_i32_a);
@@ -965,12 +986,18 @@ impl FnEmit<'_> {
                 self.local_get(dst_loc);
                 self.local_get(vec_loc);
                 self.local_get(self.tmp_i32_b);
-                self.i32_const(8);
-                self.code.push(0x6c); // idx * 8
-                self.code.push(0x6a); // vec + idx * 8
-                self.code.extend_from_slice(&[0x2b, 0x03, 0x08]); // f64.load offset=8
-                self.code.push(0xa0); // f64.add
-                self.emit_canon_f64();
+                self.i32_const(stride);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                if is_f32 {
+                    self.code.extend_from_slice(&[0x2a, 0x02, 0x08]); // f32.load offset=8
+                    self.code.push(0x92); // f32.add
+                    self.emit_canon_f32();
+                } else {
+                    self.code.extend_from_slice(&[0x2b, 0x03, 0x08]); // f64.load offset=8
+                    self.code.push(0xa0); // f64.add
+                    self.emit_canon_f64();
+                }
                 self.local_set(dst_loc);
                 self.local_get(self.tmp_i32_b);
                 self.i32_const(1);

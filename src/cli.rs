@@ -383,7 +383,7 @@ fn is_command(command: &str) -> bool {
 fn subcommand_help(command: &str) -> String {
     let summary = match command {
         "run" => "usage: ruchy run [--engine vm|jit] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
-        "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
+        "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--only <prefix>] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
         "bench" => "usage: ruchy bench [--runs N] [--rust] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (and transpiled `rustc -O` with `--rust`) with exact parity verification.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
@@ -442,7 +442,7 @@ fn command_on(
     };
     match command {
         "run" => ran(file, &module, engine, out),
-        "test" => tested(file, &module, engine, format_json, out),
+        "test" => tested(file, &module, engine, format_json, only, out),
         "bench" => benched(file, &module, runs, bench_rust, format_json),
         "serve" if tools.is_empty() => {
             let none = format!("{file}: no function is marked `tool`\n");
@@ -871,11 +871,18 @@ fn tested(
     module: &Module,
     engine: vm::Engine,
     format_json: bool,
+    only: Option<&str>,
     out: &mut (dyn Write + Send),
 ) -> Outcome {
-    let tests: Vec<_> = module.fns.iter().filter(|f| is_test(&f.name)).collect();
+    let mut tests: Vec<_> = module.fns.iter().filter(|f| is_test(&f.name)).collect();
+    if let Some(prefix) = only {
+        tests.retain(|f| f.name.starts_with(prefix));
+    }
     if tests.is_empty() {
-        let none = format!("{file}: no function has a name that starts with `test_`\n");
+        let none = match only {
+            Some(p) => format!("{file}: no `test_*` function matches `--only {p}`\n"),
+            None => format!("{file}: no function has a name that starts with `test_`\n"),
+        };
         return (Err(none), REJECTED);
     }
     for f in &tests {
