@@ -1,24 +1,9 @@
-# Sovereign CI — calls reusable workflow from paiml/.github
-# Change once in paiml/.github → applies to all repos
-#
-# Jobs provided by sovereign-ci.yml:
-#   test: cargo test --lib (self-hosted clean-room)
-#   lint: cargo clippy --all-targets -- -D warnings + cargo fmt --check
-#   coverage: cargo llvm-cov + codecov upload — on v* tags and manual dispatch only
-#             (coverage_on: tag, CIPOOL-1); SKIPPED on PRs and main pushes, and
-#             sovereign-ci's gate accepts that skip only under this input
-#   security: cargo audit (ubuntu-latest, continue-on-error)
-#   provenance: SLSA attest-build-provenance
-#   gate: aggregates test+lint results
+# Sovereign CI + M2 Always-On Proof, WASM, ARM64, R3 & Diet Gates
 name: CI
 
 on:
   push:
     branches: [main, master]
-    # CIPOOL-1: coverage is owed on a release tag, and a branch-filtered push
-    # never fires on a tag, so the tag trigger is the second half of the
-    # coverage_on opt-in below. Without it, coverage would run only on a
-    # manual dispatch.
     tags: ['v*']
   pull_request:
     branches: [main, master]
@@ -28,38 +13,23 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+
 jobs:
   ci:
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@main
     with:
       repo: ${{ github.event.repository.name }}
-      # CIPOOL-1 (operator decision 2026-09-21, "coverage on tags release only",
-      # paiml/aprender#3676): the shared build pool stops paying for coverage on
-      # every PR and main push. paiml/.github#74 added the input.
       coverage_on: tag
     secrets: inherit
 
-
-  # The paiml org ruleset "Green Main — unified gate enforcement" requires a
-  # status context named exactly `gate`. Repos that define their CI jobs
-  # directly (e.g. paiml/infra) emit that name naturally. ruchy CALLS the
-  # reusable sovereign-ci workflow, so its aggregate job reports as `ci / gate`
-  # — a different context — and the required `gate` check therefore NEVER
-  # appeared on any ruchy PR. The requirement was permanently unsatisfiable:
-  # every PR sat at mergeStateStatus=BLOCKED with "the base branch policy
-  # prohibits the merge", and the only way anything landed was an admin bypass.
-  #
-  # This job re-exports the reusable workflow's verdict under the org's
-  # expected name. It does not weaken the gate: it fails whenever the called
-  # workflow does not succeed. Modelled on paiml/infra's ci.yml gate job.
-  # README contract (std-only): runs every Quick start command and corpus
-  # example in README.md against the ruchy 5.0 binary built from this commit,
-  # checks inline code blocks match corpus/*.ruchy verbatim, and verifies the
-  # ^5.0.0-beta.3 breaking-change notice in README.md and CHANGELOG.md.
   readme-contract:
     name: readme-contract
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -87,24 +57,132 @@ jobs:
           mkdir -p "${WORK_BASE}"
           QUIET=1 WORK_BASE="${WORK_BASE}" bash examples/prove/prove-ruchy-5.sh
 
+  integration-and-diet:
+    name: integration-and-diet
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run R1 deps, CLI, skins, secret-flows, and R3 tests
+        run: cargo test --test deps --test cli --test english --test yaml --test secret_flows --test r3
+      - name: Enforce src/ Diet & Modularity LOC budget (<45,000 total, <=2,000 per file)
+        run: |
+          set -euo pipefail
+          TOTAL=$(find src -name '*.rs' -print0 | xargs -0 wc -l | tail -n 1 | awk '{print $1}')
+          MAX_LINE=$(find src -name '*.rs' -print0 | xargs -0 wc -l | grep -v ' total$' | sort -n | tail -n 1)
+          MAX_LOC=$(echo "$MAX_LINE" | awk '{print $1}')
+          echo "src/ total LOC: $TOTAL (budget < 45000)"
+          echo "max single file: $MAX_LINE (budget <= 2000)"
+          test "$TOTAL" -gt 0
+          test "$TOTAL" -lt 45000
+          test "$MAX_LOC" -le 2000
+
+  lean-and-pv:
+    name: lean-and-pv
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache Lean 4.15.0 toolchain
+        id: lean-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-lean-4.15.0-${{ runner.arch }}
+      - name: Install pinned Lean 4.15.0
+        if: steps.lean-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.15.0
+      - name: Verify Lean 4.15.0 prelude proofs and VC theorems
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          LEAN_BIN=$(which lean)
+          "$LEAN_BIN" --version
+          RUCHY_LEAN="$LEAN_BIN" cargo test --test prelude_proofs --test vc -- --ignored
+      - name: Verify transpile --out and transpile --check on corpus
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.elan/bin:$PATH"
+          export RUCHY_LEAN=$(which lean)
+          cargo build --bin ruchy
+          OUT_DIR=$(mktemp -d)
+          trap 'rm -rf "$OUT_DIR"' EXIT
+          for prog in corpus/calls.ruchy corpus/loop.ruchy corpus/float.ruchy corpus/vector.ruchy corpus/fold.ruchy corpus/list.ruchy corpus/record.ruchy; do
+            ./target/debug/ruchy transpile --out "$OUT_DIR" "$prog"
+            ./target/debug/ruchy transpile --check "$OUT_DIR" "$prog"
+          done
+
+  wasm-and-arm64:
+    name: wasm-and-arm64 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            pin_target: x86_64-linux
+            run_arm64_jit: "false"
+          - os: ubuntu-24.04-arm
+            pin_target: aarch64-linux
+            run_arm64_jit: "true"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Download and SHA-256 verify pinned wasmtime from wasm/runtime.pin
+        run: |
+          set -euo pipefail
+          VER=$(awk '$1=="version"{print $2}' wasm/runtime.pin)
+          ROW=$(awk -v t="${{ matrix.pin_target }}" '$1==t{print $2 " " $3}' wasm/runtime.pin)
+          SHA=$(echo "$ROW" | awk '{print $1}')
+          ARCHIVE=$(echo "$ROW" | awk '{print $2}')
+          test -n "$SHA" && test -n "$ARCHIVE"
+          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v${VER}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
+          echo "${SHA}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p /tmp/wasmtime-bin
+          tar -xf "/tmp/${ARCHIVE}" -C /tmp/wasmtime-bin --strip-components=1
+          /tmp/wasmtime-bin/wasmtime --version
+      - name: Build WASM runtime and run WASM parity tests
+        run: |
+          set -euo pipefail
+          sh wasm/build.sh
+          RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
+          RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
+            cargo test --test wasm -- --ignored
+      - name: Run ARM64 Linux JIT parity suite (run + fuzz)
+        if: matrix.run_arm64_jit == 'true'
+        run: cargo test --test run --test fuzz
+
   gate:
     name: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: always()
-    needs: [ci, readme-contract, examples-prove]
+    needs: [ci, readme-contract, examples-prove, integration-and-diet, lean-and-pv, wasm-and-arm64]
     steps:
-      - name: Check called workflow result
+      - name: Check all required jobs succeeded
         run: |
-          if [ "${{ needs.ci.result }}" != "success" ]; then
-            echo "::error::sovereign-ci did not succeed (result: ${{ needs.ci.result }})"
-            exit 1
-          fi
-          if [ "${{ needs.readme-contract.result }}" != "success" ]; then
-            echo "::error::readme-contract did not succeed (result: ${{ needs.readme-contract.result }})"
-            exit 1
-          fi
-          if [ "${{ needs.examples-prove.result }}" != "success" ]; then
-            echo "::error::examples-prove did not succeed (result: ${{ needs.examples-prove.result }})"
-            exit 1
-          fi
-          echo "sovereign-ci, readme-contract, and examples-prove succeeded"
+          for pair in \
+            "sovereign-ci:${{ needs.ci.result }}" \
+            "readme-contract:${{ needs.readme-contract.result }}" \
+            "examples-prove:${{ needs.examples-prove.result }}" \
+            "integration-and-diet:${{ needs.integration-and-diet.result }}" \
+            "lean-and-pv:${{ needs.lean-and-pv.result }}" \
+            "wasm-and-arm64:${{ needs.wasm-and-arm64.result }}"; do
+            name="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ]; then
+              echo "::error::${name} did not succeed (result: ${res})"
+              exit 1
+            fi
+          done
+          echo "All required M2 gates succeeded"
