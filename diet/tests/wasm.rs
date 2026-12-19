@@ -241,7 +241,6 @@ fn the_module_is_not_written_over_the_program_or_the_runtime() {
 
 /// A minimal module that `ruchy wasm` takes for a runtime: one global,
 /// exported under the name of the block, and an empty data section.
-#[cfg(unix)]
 const RUNTIME: [u8; 38] = [
     0, b'a', b's', b'm', 1, 0, 0, 0, // header
     6, 6, 1, 0x7f, 0, 0x41, 8, 0x0b, // one global: i32, constant 8
@@ -249,6 +248,66 @@ const RUNTIME: [u8; 38] = [
     0, // exported as `ruchy_program`
     11, 1, 0, // no data segments
 ];
+
+/// A program in YAML, in the English form or as a spoken transcript is
+/// packed with its form beside its length.
+#[test]
+fn the_form_of_a_program_is_packed_with_it() {
+    let runtime = file("wasm_form_runtime", "");
+    std::fs::write(&runtime, RUNTIME).unwrap_or_else(|e| panic!("{e}"));
+    let forms = [
+        ("wasm_form.ruchy", "def main : Int := 1\n", 0),
+        ("wasm_form_y.yaml", "def: main\nreturns: Int\nbody: 1\n", 1),
+        ("wasm_form_e.en", "define main giving Int as 1\n", 2),
+        ("wasm_form_v.voice", "define main giving Int as one\n", 2),
+    ];
+    for (name, src, form) in forms {
+        let f = file(name, src);
+        let module = f.with_extension("wasm");
+        let ran = done(
+            ruchy()
+                .arg("wasm")
+                .arg(&f)
+                .env("RUCHY_WASM_RUNTIME", &runtime),
+        );
+        assert_eq!(ran, (0, format!("{}\n", module.display()), String::new()));
+        let made = std::fs::read(&module).unwrap_or_default();
+        let mut tail = vec![src.len() as u8, 0, 0, form];
+        tail.extend(src.as_bytes());
+        assert!(made.ends_with(&tail), "{name}");
+    }
+}
+
+/// Each benchmark program, packed from each of its forms, prints what
+/// `ruchy run` prints of the terse form.
+#[test]
+#[ignore = "needs RUCHY_WASM_RUNTIME and RUCHY_WASMTIME; see wasm/README.md"]
+fn a_module_of_any_form_prints_what_the_terse_form_prints() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
+    let mut count = 0;
+    for name in [
+        "calls", "cholesky", "float", "fold", "list", "loop", "record", "vector",
+    ] {
+        let read = |ext: &str| {
+            let from = corpus.join(format!("{name}.{ext}"));
+            std::fs::read_to_string(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()))
+        };
+        let want = read("out");
+        for ext in ["ruchy", "yaml", "en", "voice"] {
+            let f = file(&format!("forms_{ext}_{name}.{ext}"), &read(ext));
+            let module = f.with_extension("wasm");
+            let packed = done(ruchy().arg("wasm").arg(&f));
+            assert_eq!(
+                packed,
+                (0, format!("{}\n", module.display()), String::new())
+            );
+            let ran = done(wasmtime().arg(&module));
+            assert_eq!(ran, (0, want.clone(), String::new()), "{name}.{ext}");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 32);
+}
 
 #[cfg(unix)]
 #[test]

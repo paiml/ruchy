@@ -314,10 +314,17 @@ fn tested(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome 
 }
 
 /// `ruchy run` on a program held as text, as a runtime built for
-/// WebAssembly runs the program packed into it. The program is named
-/// `program` in what is reported.
-pub fn run_packed(src: &str, out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
-    let (text, status) = match compile(src, PACKED, false) {
+/// WebAssembly runs the program packed into it. `form` is the form the
+/// text is in (see `crate::wasm`). The program is named `program` in
+/// what is reported.
+pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
+    // The name with an extension tells `compile` the form.
+    let named = match form {
+        crate::wasm::YAML => "program.yaml",
+        crate::wasm::ENGLISH => "program.en",
+        _ => PACKED,
+    };
+    let (text, status) = match compile(src, named, false) {
         Ok((module, ..)) => ran(PACKED, &module, out),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
@@ -343,13 +350,6 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     if !main.params.is_empty() {
         return Err("`main` takes parameters".to_string());
     }
-    // The runtime reads what is packed as the terse form.
-    if crate::yaml::names(file) {
-        return Err("a program in YAML is not packed yet".to_string());
-    }
-    if crate::english::names(file) {
-        return Err("a program in the English form is not packed yet".to_string());
-    }
     if !main.effects.is_pure() {
         return Err(format!("{} `{}`", crate::wasm::REFUSED, main.effects));
     }
@@ -367,7 +367,14 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     }
     let runtime = std::fs::read(&runtime)
         .map_err(|e| format!("the runtime {}: {e}", runtime.to_string_lossy()))?;
-    let made = crate::wasm::emit(&runtime, src)?;
+    let form = if crate::yaml::names(file) {
+        crate::wasm::YAML
+    } else if crate::english::names(file) {
+        crate::wasm::ENGLISH
+    } else {
+        crate::wasm::TERSE
+    };
+    let made = crate::wasm::emit(&runtime, src, form)?;
     // Written under another name and then renamed: a module of that
     // name from before, or a link of that name to another file, is
     // replaced and never written through.
