@@ -1574,3 +1574,39 @@ fn a_vector_held_for_a_loop_is_the_same_in_the_rust() {
         Fault::Index { index: 4, len: 4 },
     );
 }
+
+/// A token read from a file is a secret, and all a program learns of
+/// it is whether it is a given text.
+#[test]
+fn a_secret_file_is_matched_and_never_shown() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("run-secret.txt");
+    let path = path.to_str().expect("a UTF-8 path");
+    let asks = format!(
+        "def says (k : secret Str) (given : Str) : Str :=\n  \
+           if secret.matches k given then \"yes\" else \"no\"\n\
+         def main : Result Str IoError :=\n  \
+           let k := (secret_file \"{path}\")?\n  \
+           Ok (says k \"abc\")"
+    );
+    let shows = format!("def main : Result (secret Str) IoError := secret_file \"{path}\"");
+    let _ = std::fs::remove_file(path);
+    gives(&asks, "Err NotFound");
+    gives(&shows, "Err NotFound");
+    for (token, want) in [
+        ("abc", "yes"),
+        ("abd", "no"),
+        ("ab", "no"),
+        ("abcd", "no"),
+        ("", "no"),
+    ] {
+        std::fs::write(path, token).unwrap();
+        gives(&asks, &format!("Ok \"{want}\""));
+        gives(&shows, "Ok <secret>");
+    }
+    // What is not secret may stand where a secret is asked for.
+    gives(
+        "def main : (Bool, Bool) := (secret.matches \"a\" \"a\", secret.matches \"a\" \"b\")",
+        "(true, false)",
+    );
+}

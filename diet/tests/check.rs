@@ -1172,6 +1172,53 @@ fn a_vector_never_gets_a_type_that_states_another_length() {
     }
 }
 
+/// `secret.matches` gives a `Bool` that is not secret, and nothing else
+/// of a secret gets out through it or through `secret_file`.
+#[test]
+fn the_one_way_out_of_a_secret_is_whether_it_matches() {
+    let c = ok("\
+def says (k : secret Str) (given : Str) : Int := if secret.matches k given then 1 else 0
+def read (p : Str) : Result (secret Str) IoError := secret_file p
+def both (k : secret Str) : Bool := secret.matches k \"a\" && secret.matches k \"b\"
+def main : Int := 1
+");
+    assert_eq!(func(&c, "both").body.ty.to_string(), "Bool");
+    refused(&[
+        // The text it is compared with is not a secret.
+        (
+            "def f (k : secret Str) (j : secret Str) : Bool := secret.matches k j",
+            "expected Str, found secret Str",
+        ),
+        // Only a `Str`.
+        (
+            "def f (k : secret Int) : Bool := secret.matches k \"1\"",
+            "Str",
+        ),
+        // It is a function of two arguments, not a value to hand on.
+        (
+            "def f (k : secret Str) : Vec Bool 1 := map (secret.matches k) [\"a\"]",
+            "expected 2 arguments, found 1",
+        ),
+        // What `secret_file` reads stays secret.
+        (
+            "def f (p : Str) : Result Str IoError := secret_file p",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Nat IoError := print (secret_file p)?",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Nat IoError := write_file p (secret_file p)?",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Bool IoError := Ok ((secret_file p)? == \"a\")",
+            "secret",
+        ),
+    ]);
+}
+
 /// A built-in with a check of its own (here `cholesky`) is never given
 /// a secret, called or handed on as a value: the rule that an unproven
 /// check must not read a secret leans on this.
@@ -1187,13 +1234,16 @@ fn a_builtin_with_a_check_of_its_own_takes_no_secret() {
         ),
         format!("def f (k : secret (Vec f64 4)) : secret ({ret}) := cholesky k 2"),
         format!("def f (k : Vec f64 4) (n : secret Nat) : {ret} := cholesky k n"),
+        // A function that is itself secret is never called.
+        format!(
+            "def f (k : Vec f64 4) : secret ({ret}) :=\n  \
+             let g : secret (Vec f64 ? -> Nat -> {ret}) := cholesky\n  g k 2"
+        ),
     ];
     for src in &cases {
         let msg = err(src);
-        assert!(
-            msg.starts_with("expected ") && msg.contains("secret"),
-            "{msg}\n{src}"
-        );
+        let refused = msg.starts_with("expected ") || msg.ends_with("cannot be applied");
+        assert!(refused && msg.contains("secret"), "{msg}\n{src}");
     }
     // The same with nothing secret is taken.
     ok(&cases[1].replace("secret ", ""));

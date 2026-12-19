@@ -24,7 +24,8 @@ pub(crate) type Out<'a> = &'a (dyn Fn(&[u8]) -> Result<(), Error> + Sync);
 /// has as many values as the built-in takes.
 pub(crate) fn call(prim: Prim, args: &[Value], out: Out) -> Option<Result<Value, Fault>> {
     Some(match prim {
-        Prim::ReadFile => read_file(&args[0]),
+        Prim::ReadFile | Prim::SecretFile => read_file(&args[0]),
+        Prim::SecretMatches => matches(&args[0], &args[1]),
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::Print => print(&args[0], out),
         _ => return None,
@@ -64,6 +65,35 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
         Ok(s) => Ok(variant(OK, vec![Value::Str(Rc::from(s))])),
         Err(_) => Ok(err(NOT_TEXT, Vec::new())),
     }
+}
+
+/// `secret.matches secret public`: whether the two texts are the same.
+///
+/// Every byte of `public` is compared, whatever the earlier ones gave,
+/// so the time taken follows the length of `public` and not where the
+/// two differ. `black_box` asks the compiler to keep it so; nothing
+/// here measures that it does.
+fn matches(secret: &Value, public: &Value) -> Result<Value, Fault> {
+    Ok(Value::Bool(same(
+        text(secret)?.as_bytes(),
+        text(public)?.as_bytes(),
+    )))
+}
+
+fn same(secret: &[u8], public: &[u8]) -> bool {
+    use std::hint::black_box;
+    let mut differ = u8::from(secret.len() != public.len());
+    for (i, byte) in public.iter().enumerate() {
+        // A secret of another length is read round and round: the
+        // answer is already no.
+        let other = if secret.is_empty() {
+            0
+        } else {
+            secret[i % secret.len()]
+        };
+        differ = black_box(differ | (byte ^ other));
+    }
+    black_box(differ) == 0
 }
 
 /// `write_file path text`: makes the file hold `text` and nothing else,
@@ -161,6 +191,47 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_matches_only_the_same_text() {
+        let yes = |a: &str, b: &str| {
+            let got = run(Prim::SecretMatches, &[s(a), s(b)]);
+            equal(&got, &Value::Bool(true)) == Some(true)
+        };
+        assert!(yes("", ""));
+        assert!(yes("abc", "abc"));
+        assert!(yes("tøken", "tøken"));
+        // Another byte at each place in turn, and each other length.
+        for (secret, public) in [
+            ("abc", "xbc"),
+            ("abc", "axc"),
+            ("abc", "abx"),
+            ("abc", ""),
+            ("", "abc"),
+            ("abc", "ab"),
+            ("abc", "abcd"),
+            // The secret read round again gives the same bytes.
+            ("ab", "abab"),
+            ("abab", "ab"),
+            ("a", "aaa"),
+            ("\0", ""),
+            ("", "\0"),
+        ] {
+            assert!(!yes(secret, public), "{secret:?} {public:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_file_is_read_as_a_file_is() {
+        let path = scratch("secret", "a.txt");
+        std::fs::write(&path, "tok").unwrap();
+        is(
+            &run(Prim::SecretFile, &[s(&path)]),
+            &variant(OK, vec![s("tok")]),
+        );
+        std::fs::remove_file(&path).unwrap();
+        is(&run(Prim::SecretFile, &[s(&path)]), &no(NOT_FOUND));
+    }
+
+    #[test]
     fn print_writes_the_line_and_counts_it() {
         let seen = Mutex::new(Vec::new());
         let keep = |bytes: &[u8]| {
@@ -188,6 +259,9 @@ mod tests {
             ));
         };
         internal(Prim::ReadFile, std::slice::from_ref(&n));
+        internal(Prim::SecretFile, std::slice::from_ref(&n));
+        internal(Prim::SecretMatches, &[n.clone(), s("x")]);
+        internal(Prim::SecretMatches, &[s("x"), n.clone()]);
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
         internal(Prim::Print, std::slice::from_ref(&n));
