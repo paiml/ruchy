@@ -1,0 +1,28 @@
+-- Flagship Deterministic WASM Simulation 3.0:
+-- 50,000-tick coupled spring-mass Velocity-Verlet integrator with
+-- multiple host-callable exports (`step_pos`, `step_vel`, `energy`)
+-- and native WASM `sum` reduction.
+
+def step_pos (x : f64) (v : f64) (a : f64) (dt : f64) : f64 :=
+  x + v * dt + 0.5 * a * dt * dt
+
+def step_vel (v : f64) (a0 : f64) (a1 : f64) (dt : f64) : f64 :=
+  v + 0.5 * (a0 + a1) * dt
+
+def energy (x : f64) (v : f64) (k : f64) : f64 :=
+  0.5 * k * x * x + 0.5 * v * v
+
+def main : f64 :=
+  let dt : f64 := 0.001
+  let k : f64 := 4.0
+  let mut x : f64 := 1.0
+  let mut v : f64 := 0.0
+  for t in 0..50000 do
+    let a0 : f64 := 0.0 - k * x
+    let nx : f64 := step_pos x v a0 dt
+    let a1 : f64 := 0.0 - k * nx
+    let nv : f64 := step_vel v a0 a1 dt
+    x := nx
+    v := nv
+  let mut snap : Vec f64 3 := [x, v, energy x v k]
+  sum snap

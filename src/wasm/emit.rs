@@ -817,6 +817,46 @@ impl FnEmit<'_> {
                 self.emit_canon_f64();
                 self.local_set(self.reg_local[d as usize]);
             }
+            "nat" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "sum" => {
+                // sum(xs : Vec f64) -> f64: left-to-right IEEE-754 accumulation.
+                let vec_loc = self.reg_local[args[0] as usize];
+                let dst_loc = self.reg_local[d as usize];
+                // tmp_i32_a = len, tmp_i32_b = idx = 0, dst_loc = 0.0
+                self.local_get(vec_loc);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+                self.local_set(self.tmp_i32_a);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                self.code.push(0x44); // f64.const 0.0
+                self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                self.local_set(dst_loc);
+                // block { loop { br_if 1 (idx >= len); dst += load(vec + 8 + idx*8); idx += 1; br 0 } }
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]); // br_if 1
+                self.local_get(dst_loc);
+                self.local_get(vec_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c); // idx * 8
+                self.code.push(0x6a); // vec + idx * 8
+                self.code.extend_from_slice(&[0x2b, 0x03, 0x08]); // f64.load offset=8
+                self.code.push(0xa0); // f64.add
+                self.emit_canon_f64();
+                self.local_set(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]); // br 0
+                self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end block
+            }
             other => {
                 return Err(format!(
                     "direct WASM refuses unsupported built-in `{other}` (use explicit linking in M6 or `ruchy wasm` with RUCHY_WASM_RUNTIME)"

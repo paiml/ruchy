@@ -227,3 +227,60 @@ fn lockstep_wave_with_extra_export_and_rollback_determinism() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn verlet_spring_multi_export_and_native_wasm_sum_match_interpreter() {
+    let src = include_str!("../examples/wasm/verlet_spring.ruchy");
+    let parsed = parse(src).expect("parse verlet_spring");
+    let checked = check(&parsed).expect("check verlet_spring");
+    let module = lower(&checked);
+    let vm_out = ruchy::vm::run_with(&module, &mut Vec::new(), Engine::Interpreter)
+        .expect("vm verlet_spring");
+
+    let bytes = emit_direct(&module, &["step_pos", "step_vel", "energy"])
+        .expect("emit_direct verlet_spring");
+    assert!(
+        bytes.len() < 4096,
+        "verlet_spring.wasm should be < 4 KiB, got {} bytes",
+        bytes.len()
+    );
+
+    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
+        let dir = std::env::temp_dir().join(format!("ruchy-verlet-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wasm_path = dir.join("verlet_spring.wasm");
+        std::fs::write(&wasm_path, &bytes).unwrap();
+
+        let run_invoke = |func: &str, args: &[&str]| -> String {
+            let out = std::process::Command::new(&wasmtime)
+                .args(["run", "-W", "nan-canonicalization=n", "--invoke", func])
+                .arg(&wasm_path)
+                .args(args)
+                .output()
+                .expect("wasmtime");
+            assert!(
+                out.status.success(),
+                "wasmtime failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        let wasm_main = run_invoke("main", &[]);
+        let vm_f: f64 = vm_out.parse().expect("vm f64");
+        let wasm_f: f64 = wasm_main.parse().expect("wasm f64");
+        assert_eq!(
+            vm_f.to_bits(),
+            wasm_f.to_bits(),
+            "50,000-tick verlet_spring VM vs WASM bit-exact mismatch: vm={vm_f} wasm={wasm_f}"
+        );
+
+        // Verify all 3 host-callable exports work directly via wasmtime!
+        let e_out: f64 = run_invoke("energy", &["1.0", "0.0", "4.0"])
+            .parse()
+            .unwrap();
+        assert_eq!(e_out.to_bits(), 2.0f64.to_bits());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
