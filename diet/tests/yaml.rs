@@ -322,7 +322,10 @@ fn maps_inside_one_another_have_a_depth_they_do_not_pass() {
         }
         src
     };
-    assert!(refused(&nest(40)).contains("nested too deep"));
+    assert!(refused(&nest(40)).contains(
+        "nested too deep: more than 32 levels, one inside another; \
+         move the inner part into a function of its own"
+    ));
     // Far deeper than any stack would take if each level were entered.
     assert!(refused(&nest(3000)).contains("nested too deep"));
     // Thirty levels are read, and refused only for what they say.

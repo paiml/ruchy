@@ -685,15 +685,17 @@ fn whole(words: &[(Lexeme, Pos)], i: usize) -> Option<(u64, usize)> {
     (at > i).then_some((total, at))
 }
 
-/// Makes each longest run of number words one number.
 /// Whether the number that ends before word `end` ends in `hundred` or
-/// a larger word and is followed by `and` and one more number, as in
-/// `one hundred and five`.
+/// a larger word and is followed by `and` and one more number, in words
+/// or in digits, as in `one hundred and five`.
 fn heard_two_ways(raw: &[(Lexeme, Pos)], end: usize) -> bool {
     let round = says(raw, end - 1, "hundred") || SCALES.iter().any(|(s, _)| says(raw, end - 1, s));
-    round && says(raw, end, "and") && whole(raw, end + 1).is_some()
+    let number =
+        whole(raw, end + 1).is_some() || matches!(raw.get(end + 1), Some((Lexeme::Num(_), _)));
+    round && says(raw, end, "and") && number
 }
 
+/// Makes each longest run of number words one number.
 fn spoken(raw: &[(Lexeme, Pos)]) -> Result<Vec<(Lexeme, Pos)>, Error> {
     let mut to = Vec::new();
     let mut i = 0;

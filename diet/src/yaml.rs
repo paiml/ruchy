@@ -231,7 +231,11 @@ impl<'a> Reader<'a> {
             return Ok(Node::Empty(line.pos()));
         }
         if self.depth >= MAX_DEPTH {
-            return Err(Error::at(next.pos(), "nested too deep"));
+            let why = format!(
+                "nested too deep: more than {MAX_DEPTH} levels, one inside another; \
+                 move the inner part into a function of its own"
+            );
+            return Err(Error::at(next.pos(), &why));
         }
         self.depth += 1;
         let node = match listed {

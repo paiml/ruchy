@@ -266,6 +266,7 @@ fn and_after_a_round_number_is_refused() {
     let cases = [
         ("define main giving Int as one hundred and five", 39),
         ("define main giving Int as two thousand and twenty", 40),
+        ("define main giving Int as one hundred and 5", 39),
         (
             "define main giving Int as pair of 100 and 5 plus three million and one",
             64,

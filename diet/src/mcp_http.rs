@@ -338,7 +338,7 @@ fn read_head(stream: &mut dyn Read) -> Result<(String, Vec<u8>), Answer> {
             break end;
         }
         match stream.read(&mut part) {
-            Ok(0) => return Err(bad("the request ends before its body")),
+            Ok(0) => return Err(bad("the request ends before its headers do")),
             Ok(n) => read.extend_from_slice(&part[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
             Err(_) => return Err(refuse(408, "Request Timeout", "the request did not come")),

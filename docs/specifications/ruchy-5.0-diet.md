@@ -173,7 +173,7 @@ Rules of the YAML skin as built (`diet/src/yaml.rs`):
 - A type has `type`, may have `params`, and has either `record` (a map from each field to its type) or `variants` (a map from each constructor to the list of the types it holds).
 - Types, contracts and bodies are terse-form text, parsed where they sit, so errors carry the line and column of the YAML file.
 - Only block maps and lists, one-line `{..}` and `[..]` of plain text, plain text and literal blocks after `|` are read. Text that YAML would read another way is refused with advice to use a block. Quoted text, anchors, tags and folded text are not read.
-- Status: each of the eight benchmark programs has a YAML form in `diet/corpus/`, and a test compares its IR dump with the terse form's, byte for byte. Not done: no test reads the files with an independent YAML parser.
+- Status: each of the eight benchmark programs has a YAML form in `diet/corpus/`, and a test compares its IR dump with the terse form's, byte for byte. A tab anywhere in plain text is refused, also between two words, where YAML 1.2 would read it as part of the text. Not done: no test reads the files with an independent YAML parser.
 
 ## 6. Core semantics (proposed; to be frozen in Phase 0)
 
