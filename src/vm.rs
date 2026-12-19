@@ -548,11 +548,21 @@ fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
             }
             _ => return Err(bad("a value that is not the variant read")),
         },
-        Ins::Len(d, a) => (d, Value::Nat(items(reg(a))?.len() as u64)),
-        Ins::Index(d, a, i) => {
-            let all = items(reg(a))?;
-            (d, all[position(reg(i), all.len())?].clone())
-        }
+        Ins::Len(d, a) => match reg(a) {
+            Value::Str(text) => (d, Value::Nat(text.len() as u64)),
+            other => (d, Value::Nat(items(other)?.len() as u64)),
+        },
+        Ins::Index(d, a, i) => match reg(a) {
+            Value::Str(text) => {
+                let bytes = text.as_bytes();
+                let at = position(reg(i), bytes.len())?;
+                (d, Value::Nat(u64::from(bytes[at])))
+            }
+            other => {
+                let all = items(other)?;
+                (d, all[position(reg(i), all.len())?].clone())
+            }
+        },
         Ins::SetIndex(d, a, i, v) => {
             let at = position(reg(i), items(reg(a))?.len())?;
             (d, replaced(frame, d, a, at, v)?)
