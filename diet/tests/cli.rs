@@ -587,8 +587,9 @@ fn transpile_out_writes_nothing_for_a_program_that_does_not_compile() {
 
 #[test]
 fn transpile_out_does_not_write_over_the_program() {
-    let f = file("over.lean", "def main : Int := 1\n");
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let dir = fresh("over-out");
+    std::fs::create_dir_all(&dir).expect("a directory");
+    let f = file("over-out/over.lean", "def main : Int := 1\n");
     let d = dir.to_string_lossy().into_owned();
     let (status, out, err) = ruchy(&["transpile", "--out", &d, &f]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
@@ -681,4 +682,138 @@ fn transpile_out_leaves_the_files_before_one_it_cannot_write() {
     assert!(err.starts_with(&format!("{f}: {lean}: ")), "{err}");
     assert!(dir.join("part.rs").exists());
     assert!(!dir.join("part.contract.yaml").exists());
+}
+
+/// The three files of `THREE` written into a fresh directory `name`,
+/// and the program.
+fn written(name: &str) -> (String, PathBuf) {
+    let f = file(&format!("{name}.ruchy"), THREE);
+    let dir = fresh(&format!("{name}-out"));
+    let d = dir.to_string_lossy().into_owned();
+    assert_eq!(ruchy(&["transpile", "--out", &d, &f]).0, OK);
+    (f, dir)
+}
+
+#[test]
+fn transpile_check_takes_what_transpile_out_wrote() {
+    let (f, dir) = written("same");
+    let d = dir.to_string_lossy().into_owned();
+    assert_eq!(
+        ruchy(&["transpile", "--check", &d, &f]),
+        (OK, String::new(), String::new())
+    );
+}
+
+/// A contract made to say `proven` of an index that is only checked.
+#[test]
+fn transpile_check_reports_a_contract_that_claims_a_proof() {
+    let (f, dir) = written("claims");
+    let at = dir.join("claims.contract.yaml");
+    let text = std::fs::read_to_string(&at).expect("written");
+    let entry = "- id: ob_0_0\n  type: bound\n";
+    let (before, after) = text.split_once(entry).expect("the entry of the index");
+    let line = before.lines().count() + 6;
+    let after = after.replacen("  status: checked\n", "  status: proven\n", 1);
+    std::fs::write(&at, format!("{before}{entry}{after}")).expect("planted");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    let name = at.to_string_lossy();
+    assert_eq!(
+        err,
+        format!(
+            "{f}: {name}:{line}: not what `transpile` writes for this program\n  \
+             has:     status: proven\n  wants:   status: checked\n"
+        )
+    );
+}
+
+/// Rust whose check of an index was taken out by hand, and a Lean file
+/// with a theorem made weaker: each is named.
+#[test]
+fn transpile_check_reports_rust_and_lean_that_were_changed() {
+    let (f, dir) = written("changed");
+    let rust = dir.join("changed.rs");
+    let text = std::fs::read_to_string(&rust).expect("written");
+    std::fs::write(&rust, format!("{text}// one more line\n")).expect("changed");
+    let lean = dir.join("changed.lean");
+    let text = std::fs::read_to_string(&lean).expect("written");
+    assert!(text.contains("(3 : Int)"), "{text}");
+    std::fs::write(&lean, text.replace("(3 : Int)", "(4 : Int)")).expect("changed");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with(&f)).collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    assert!(
+        lines[0].starts_with(&format!("{f}: {}:", rust.display())),
+        "{err}"
+    );
+    assert!(
+        lines[1].starts_with(&format!("{f}: {}:", lean.display())),
+        "{err}"
+    );
+    assert!(
+        err.contains("  has:   // one more line\n  wants: \n"),
+        "{err}"
+    );
+}
+
+#[test]
+fn transpile_check_reports_a_file_that_is_missing_and_writes_nothing() {
+    let f = file("gone.ruchy", THREE);
+    let dir = fresh("gone-out");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(err.lines().count(), 3, "{err}");
+    assert!(!dir.exists());
+    // A program that does not compile is rejected as by `--out`.
+    let bad = file("gone-bad.ruchy", "def main : Int := true\n");
+    let (status, _, err) = ruchy(&["transpile", "--check", &d, &bad]);
+    assert_eq!(status, REJECTED);
+    assert!(err.starts_with(&format!("{bad}:1:")), "{err}");
+}
+
+/// The files of one program are not those of another, though both are
+/// what `transpile` writes.
+#[test]
+fn transpile_check_reports_the_files_of_another_program() {
+    let (_, dir) = written("first");
+    let other = file("first-out/first.ruchy", "def main : Int := 2\n");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, _, err) = ruchy(&["transpile", "--check", &d, &other]);
+    assert_eq!(status, REJECTED);
+    assert_eq!(
+        err.lines().filter(|l| l.starts_with(&other)).count(),
+        3,
+        "{err}"
+    );
+}
+
+/// Bytes that are not text and read, lossily, as the text wanted: the
+/// file is still reported.
+#[test]
+fn transpile_check_compares_bytes_and_not_what_they_read_as() {
+    let f = file("bytes.ruchy", "def main : Str := \"a\u{fffd}b\"\n");
+    let dir = fresh("bytes-out");
+    let d = dir.to_string_lossy().into_owned();
+    assert_eq!(ruchy(&["transpile", "--out", &d, &f]).0, OK);
+    let rust = dir.join("bytes.rs");
+    let bytes = std::fs::read(&rust).expect("written");
+    let mark = "\u{fffd}".as_bytes();
+    let at = bytes.windows(3).position(|w| w == mark).expect("the mark");
+    let mut planted = bytes[..at].to_vec();
+    planted.push(0xff);
+    planted.extend_from_slice(&bytes[at + 3..]);
+    std::fs::write(&rust, planted).expect("planted");
+    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(
+        err,
+        format!(
+            "{f}: {}: not what `transpile` writes for this program, and not text\n",
+            rust.display()
+        )
+    );
 }
