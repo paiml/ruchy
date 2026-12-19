@@ -222,6 +222,7 @@ struct FnEmit<'a> {
     /// Map IR Reg -> WASM local index
     reg_local: Vec<u32>,
     tmp_i64_a: u32,
+    tmp_i64_b: u32,
     tmp_i32_a: u32,
     tmp_i32_b: u32,
     tmp_f64: u32,
@@ -249,13 +250,15 @@ fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String
     }
     let tmp_i64_a = next_local;
     extra_locals.push(I64);
-    let tmp_i32_a = next_local + 1;
+    let tmp_i64_b = next_local + 1;
+    extra_locals.push(I64);
+    let tmp_i32_a = next_local + 2;
     extra_locals.push(I32);
-    let tmp_i32_b = next_local + 2;
+    let tmp_i32_b = next_local + 3;
     extra_locals.push(I32);
-    let tmp_f64 = next_local + 3;
+    let tmp_f64 = next_local + 4;
     extra_locals.push(F64);
-    let tmp_f32 = next_local + 4;
+    let tmp_f32 = next_local + 5;
     extra_locals.push(F32);
 
     let mut em = FnEmit {
@@ -263,6 +266,7 @@ fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String
         fn_index,
         reg_local,
         tmp_i64_a,
+        tmp_i64_b,
         tmp_i32_a,
         tmp_i32_b,
         tmp_f64,
@@ -512,6 +516,63 @@ impl FnEmit<'_> {
                         self.local_get(self.reg_local[*a as usize]);
                         self.code.push(0x8c); // f32.neg
                         self.emit_canon_f32();
+                    }
+                    (UnOp::Neg, Ty::Vec(elem, _)) if matches!(elem.as_ref(), Ty::Int) => {
+                        let la = self.reg_local[*a as usize];
+                        let dst_loc = self.reg_local[*d as usize];
+                        self.local_get(la);
+                        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                        self.i32_const(8);
+                        self.code.push(0x6c);
+                        self.i32_const(8);
+                        self.code.push(0x6a);
+                        self.local_set(self.tmp_i32_b);
+                        self.emit_alloc()?;
+                        self.local_get(self.tmp_i32_a);
+                        self.local_set(dst_loc);
+                        self.local_get(la);
+                        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                        self.local_set(self.tmp_i32_a);
+                        self.local_get(dst_loc);
+                        self.local_get(self.tmp_i32_a);
+                        self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+                        self.i32_const(0);
+                        self.local_set(self.tmp_i32_b);
+                        self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                        self.local_get(self.tmp_i32_b);
+                        self.local_get(self.tmp_i32_a);
+                        self.code.push(0x4f);
+                        self.code.extend_from_slice(&[0x0d, 0x01]);
+                        self.local_get(la);
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(8);
+                        self.code.push(0x6c);
+                        self.code.push(0x6a);
+                        self.code.extend_from_slice(&[0x29, 0x03, 0x08]);
+                        self.local_set(self.tmp_i64_a);
+                        // Check i64::MIN overflow
+                        self.local_get(self.tmp_i64_a);
+                        self.i64_const(i64::MIN);
+                        self.code.push(0x51); // i64.eq
+                        self.code.extend_from_slice(&[0x04, 0x40]);
+                        self.emit_fault_return(FAULT_OVERFLOW)?;
+                        self.code.push(0x0b);
+                        self.local_get(dst_loc);
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(8);
+                        self.code.push(0x6c);
+                        self.code.push(0x6a);
+                        self.i64_const(0);
+                        self.local_get(self.tmp_i64_a);
+                        self.code.push(0x7d); // i64.sub
+                        self.code.extend_from_slice(&[0x37, 0x03, 0x08]);
+                        self.local_get(self.tmp_i32_b);
+                        self.i32_const(1);
+                        self.code.push(0x6a);
+                        self.local_set(self.tmp_i32_b);
+                        self.code.extend_from_slice(&[0x0c, 0x00]);
+                        self.code.extend_from_slice(&[0x0b, 0x0b]);
+                        return Ok(());
                     }
                     (UnOp::Neg, Ty::Vec(elem, _)) if matches!(elem.as_ref(), Ty::F64 | Ty::F32) => {
                         let is_f64 = matches!(elem.as_ref(), Ty::F64);
@@ -1290,6 +1351,165 @@ impl FnEmit<'_> {
                 self.code.push(op_byte);
                 self.emit_canon_f64();
                 self.code.extend_from_slice(&[0x39, 0x03, 0x08]); // f64.store offset=8
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]);
+                self.code.extend_from_slice(&[0x0b, 0x0b]);
+            }
+            Ty::Vec(elem, _) if matches!(elem.as_ref(), Ty::Int | Ty::Nat) => {
+                let is_int = matches!(elem.as_ref(), Ty::Int);
+                if !matches!(bop, BinOp::Add | BinOp::Sub) {
+                    return Err(format!("direct WASM unsupported Vec whole op `{bop:?}`"));
+                }
+                let dst_loc = self.reg_local[d as usize];
+                // min(len_a, len_b) * 8 + 8 bytes
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.code.push(0x49); // i32.lt_u
+                self.code.push(0x1b); // select
+                self.i32_const(8);
+                self.code.push(0x6c);
+                self.i32_const(8);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                self.local_get(self.tmp_i32_a);
+                self.local_set(dst_loc);
+                // tmp_i32_a = min_len
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(la);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.local_get(lb);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+                self.code.push(0x49);
+                self.code.push(0x1b);
+                self.local_set(self.tmp_i32_a);
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_a);
+                self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]);
+                // load a[i] -> tmp_i64_a, b[i] -> tmp_i64_b
+                self.local_get(la);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.code.extend_from_slice(&[0x29, 0x03, 0x08]); // i64.load +8
+                self.local_set(self.tmp_i64_a);
+                self.local_get(lb);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.code.extend_from_slice(&[0x29, 0x03, 0x08]); // i64.load +8
+                self.local_set(self.tmp_i64_b);
+                // Overflow check matching interpreter
+                if is_int {
+                    match bop {
+                        BinOp::Add => {
+                            // (b > 0 && a > MAX - b) || (b < 0 && a < MIN - b)
+                            self.local_get(self.tmp_i64_b);
+                            self.i64_const(0);
+                            self.code.push(0x55); // i64.gt_s
+                            self.local_get(self.tmp_i64_a);
+                            self.i64_const(i64::MAX);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x7d);
+                            self.code.push(0x55); // i64.gt_s
+                            self.code.push(0x71); // i32.and
+                            self.local_get(self.tmp_i64_b);
+                            self.i64_const(0);
+                            self.code.push(0x53); // i64.lt_s
+                            self.local_get(self.tmp_i64_a);
+                            self.i64_const(i64::MIN);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x7d);
+                            self.code.push(0x53); // i64.lt_s
+                            self.code.push(0x71);
+                            self.code.push(0x72); // i32.or
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                        }
+                        BinOp::Sub => {
+                            // (b < 0 && a > MAX + b) || (b > 0 && a < MIN + b)
+                            self.local_get(self.tmp_i64_b);
+                            self.i64_const(0);
+                            self.code.push(0x53);
+                            self.local_get(self.tmp_i64_a);
+                            self.i64_const(i64::MAX);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x7c);
+                            self.code.push(0x55);
+                            self.code.push(0x71);
+                            self.local_get(self.tmp_i64_b);
+                            self.i64_const(0);
+                            self.code.push(0x55);
+                            self.local_get(self.tmp_i64_a);
+                            self.i64_const(i64::MIN);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x7c);
+                            self.code.push(0x53);
+                            self.code.push(0x71);
+                            self.code.push(0x72);
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                        }
+                        _ => unreachable!(),
+                    }
+                } else {
+                    match bop {
+                        BinOp::Add => {
+                            // a + b <u a
+                            self.local_get(self.tmp_i64_a);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x7c);
+                            self.local_get(self.tmp_i64_a);
+                            self.code.push(0x54); // i64.lt_u
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                        }
+                        BinOp::Sub => {
+                            // a <u b
+                            self.local_get(self.tmp_i64_a);
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x54); // i64.lt_u
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                // store dst[i] = a[i] +/- b[i]
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.local_get(self.tmp_i64_a);
+                self.local_get(self.tmp_i64_b);
+                self.code.push(if bop == BinOp::Add { 0x7c } else { 0x7d });
+                self.code.extend_from_slice(&[0x37, 0x03, 0x08]); // i64.store +8
                 self.local_get(self.tmp_i32_b);
                 self.i32_const(1);
                 self.code.push(0x6a);

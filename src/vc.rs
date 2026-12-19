@@ -473,9 +473,12 @@ impl Walk<'_> {
                         self.facts.push(rel(&v, "=", &result));
                         if op == BinOp::Mul {
                             let zero = lit(0);
-                            let pos = both(&rel(&zero, "<=", &x), r"/\", &rel(&zero, "<=", &y));
+                            let nonneg = both(&rel(&zero, "<=", &x), r"/\", &rel(&zero, "<=", &y));
                             self.facts
-                                .push(both(&not(&pos), r"\/", &rel(&zero, "<=", &v)));
+                                .push(both(&not(&nonneg), r"\/", &rel(&zero, "<=", &v)));
+                            let pos = both(&rel(&zero, "<", &x), r"/\", &rel(&zero, "<", &y));
+                            self.facts
+                                .push(both(&not(&pos), r"\/", &rel(&zero, "<", &v)));
                         }
                         self.set(dst, Val::Whole(v));
                     }
