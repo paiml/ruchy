@@ -5,27 +5,27 @@ version = 4
 [[package]]
 name = "aprender-fft"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=4ef430e4bca55395257039d569c9c3b7d375cf72#4ef430e4bca55395257039d569c9c3b7d375cf72"
+source = "git+https://github.com/paiml/aprender?rev=498ebe29d1789fcc5367ffaa3d35a5876fb0ee90#498ebe29d1789fcc5367ffaa3d35a5876fb0ee90"
 
 [[package]]
 name = "aprender-rand"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=4ef430e4bca55395257039d569c9c3b7d375cf72#4ef430e4bca55395257039d569c9c3b7d375cf72"
+source = "git+https://github.com/paiml/aprender?rev=498ebe29d1789fcc5367ffaa3d35a5876fb0ee90#498ebe29d1789fcc5367ffaa3d35a5876fb0ee90"
 
 [[package]]
 name = "aprender-solve"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=4ef430e4bca55395257039d569c9c3b7d375cf72#4ef430e4bca55395257039d569c9c3b7d375cf72"
+source = "git+https://github.com/paiml/aprender?rev=498ebe29d1789fcc5367ffaa3d35a5876fb0ee90#498ebe29d1789fcc5367ffaa3d35a5876fb0ee90"
 
 [[package]]
 name = "aprender-sparse"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=4ef430e4bca55395257039d569c9c3b7d375cf72#4ef430e4bca55395257039d569c9c3b7d375cf72"
+source = "git+https://github.com/paiml/aprender?rev=498ebe29d1789fcc5367ffaa3d35a5876fb0ee90#498ebe29d1789fcc5367ffaa3d35a5876fb0ee90"
 
 [[package]]
 name = "aprender-tensor"
 version = "0.80.0"
-source = "git+https://github.com/paiml/aprender?rev=4ef430e4bca55395257039d569c9c3b7d375cf72#4ef430e4bca55395257039d569c9c3b7d375cf72"
+source = "git+https://github.com/paiml/aprender?rev=498ebe29d1789fcc5367ffaa3d35a5876fb0ee90#498ebe29d1789fcc5367ffaa3d35a5876fb0ee90"
 
 [[package]]
 name = "ruchy"

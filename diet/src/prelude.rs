@@ -60,7 +60,7 @@ pub struct Audit {
 }
 
 /// The aprender commit the prelude is built on and audited at.
-pub const APRENDER_COMMIT: &str = "4ef430e4bca55395257039d569c9c3b7d375cf72";
+pub const APRENDER_COMMIT: &str = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,
