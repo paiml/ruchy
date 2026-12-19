@@ -107,16 +107,11 @@ fn fresh() -> Result<String, String> {
 }
 
 /// Whether `given` is `token`, in time that depends on the length of
-/// `given` only.
+/// `given` only. The token is the secret and what a request gives is
+/// public: this is `secret.matches` of the language, by the one
+/// function that built-in runs. No token is the empty text.
 fn same(given: &[u8], token: &[u8]) -> bool {
-    if token.is_empty() {
-        return false;
-    }
-    let mut diff = given.len() ^ token.len();
-    for (i, g) in given.iter().enumerate() {
-        diff |= usize::from(g ^ token[i % token.len()]);
-    }
-    diff == 0
+    !token.is_empty() && crate::io::same(token, given)
 }
 
 /// What is sent back for one request.

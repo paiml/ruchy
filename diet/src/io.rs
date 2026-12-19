@@ -71,18 +71,24 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
 /// `secret_env name`: the variable `name` of the environment.
 /// `NotFound` when it is not set, `NotText` when it is not UTF-8.
 fn secret_env(name: &Value) -> Result<Value, Fault> {
-    let name = text(name)?;
+    Ok(match env(text(name)?) {
+        Ok(value) => variant(OK, vec![Value::Str(Rc::from(value))]),
+        Err(index) => err(index, Vec::new()),
+    })
+}
+
+/// The variable `name` of the environment, or the index of the
+/// `IoError`. The server reads the token it asks for with this too.
+pub(crate) fn env(name: &str) -> Result<String, u32> {
     // The standard library panics on a name it cannot look up.
     if name.is_empty() || name.contains(['=', '\0']) {
-        return Ok(err(NOT_FOUND, Vec::new()));
+        return Err(NOT_FOUND);
     }
-    Ok(
-        match std::env::var_os(name).map(std::ffi::OsString::into_string) {
-            None => err(NOT_FOUND, Vec::new()),
-            Some(Err(_)) => err(NOT_TEXT, Vec::new()),
-            Some(Ok(value)) => variant(OK, vec![Value::Str(Rc::from(value))]),
-        },
-    )
+    match std::env::var_os(name).map(std::ffi::OsString::into_string) {
+        None => Err(NOT_FOUND),
+        Some(Err(_)) => Err(NOT_TEXT),
+        Some(Ok(value)) => Ok(value),
+    }
 }
 
 /// `secret.matches secret public`: whether the two texts are the same.
@@ -98,7 +104,7 @@ fn matches(secret: &Value, public: &Value) -> Result<Value, Fault> {
     )))
 }
 
-fn same(secret: &[u8], public: &[u8]) -> bool {
+pub(crate) fn same(secret: &[u8], public: &[u8]) -> bool {
     use std::hint::black_box;
     let mut differ = u8::from(secret.len() != public.len());
     for (i, byte) in public.iter().enumerate() {
