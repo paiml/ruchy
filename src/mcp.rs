@@ -381,7 +381,9 @@ impl Tool {
                 "annotations",
                 object(vec![
                     ("readOnlyHint", Json::Bool(true)),
+                    ("destructiveHint", Json::Bool(false)),
                     ("idempotentHint", Json::Bool(true)),
+                    ("openWorldHint", Json::Bool(false)),
                 ]),
             ));
         }

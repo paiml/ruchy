@@ -337,12 +337,14 @@ pub fn run_with(
         [command, flag, dir, file] if command == "transpile" && flag == "--check" => {
             transpile_checked(dir, file)
         }
-        [command, flag, file] if command == "wasm" && flag == "--direct" => wasm_direct(file, &[]),
+        [command, flag, file] if command == "wasm" && flag == "--direct" => {
+            wasm_direct(file, &[], format_json)
+        }
         [command, flag, f2, exports, file]
             if command == "wasm" && flag == "--direct" && f2 == "--export" =>
         {
             let list: Vec<&str> = exports.split(',').filter(|x| !x.is_empty()).collect();
-            wasm_direct(file, &list)
+            wasm_direct(file, &list, format_json)
         }
         _ => usage("expected a command and a file"),
     };
@@ -566,8 +568,19 @@ fn proved(
                 ])
             })
             .collect();
+        let proven_count = found.iter().filter(|o| o.status == Status::Proven).count();
+        let checked_count = found.len() - proven_count;
         let doc = crate::json::Json::Object(vec![
             ("file".into(), crate::json::Json::Str(file.to_string())),
+            (
+                "proven_count".into(),
+                crate::json::Json::Int(proven_count as i64),
+            ),
+            (
+                "checked_count".into(),
+                crate::json::Json::Int(checked_count as i64),
+            ),
+            ("total".into(), crate::json::Json::Int(found.len() as i64)),
             ("ok".into(), crate::json::Json::Bool(status == OK)),
             ("all_proven".into(), crate::json::Json::Bool(proven)),
             ("obligations".into(), crate::json::Json::Array(items)),
@@ -1063,7 +1076,7 @@ pub const RUNTIME: &str = "RUCHY_WASM_RUNTIME";
 
 /// Writes the WebAssembly module of the program beside `file`, with
 /// `wasm` for its extension, and gives the name written; or why not.
-fn wasm_direct(file: &str, exports: &[&str]) -> Outcome {
+fn wasm_direct(file: &str, exports: &[&str], format_json: bool) -> Outcome {
     let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
@@ -1082,11 +1095,28 @@ fn wasm_direct(file: &str, exports: &[&str]) -> Outcome {
         Ok(b) => b,
         Err(problem) => return rejected(problem),
     };
+    let byte_len = bytes.len();
     let part = to.with_extension(format!("wasm.{}.part", std::process::id()));
-    let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, &to));
+    let written = std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, &to));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
         return rejected(format!("{name}: {e}"));
+    }
+    if format_json {
+        let mut exps = vec![crate::json::Json::Str("main".to_string())];
+        for e in exports {
+            if *e != "main" {
+                exps.push(crate::json::Json::Str((*e).to_string()));
+            }
+        }
+        let doc = crate::json::Json::Object(vec![
+            ("file".into(), crate::json::Json::Str(file.to_string())),
+            ("wasm".into(), crate::json::Json::Str(name)),
+            ("bytes".into(), crate::json::Json::Int(byte_len as i64)),
+            ("exports".into(), crate::json::Json::Array(exps)),
+            ("wasi_imports".into(), crate::json::Json::Int(0)),
+        ]);
+        return (Ok(format!("{}\n", doc.write())), OK);
     }
     (Ok(format!("{name}\n")), OK)
 }
