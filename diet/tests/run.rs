@@ -510,6 +510,12 @@ fn fill_gives_as_many_of_a_value_as_asked() {
         "def main : Vec Bool ? := fill 18446744073709551615 true",
         Fault::Memory,
     );
+    // Also of a value that has no size in the Rust.
+    gives("def main : Vec () ? := fill 2 ()", "[(), ()]");
+    faults(
+        "def main : Nat :=\n  let u := fill 18446744073709551615 ()\n  u.len",
+        Fault::Memory,
+    );
 }
 
 #[test]

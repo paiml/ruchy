@@ -27,7 +27,7 @@ fails, as it should.
 The gather kernels came later and were timed apart, least user time of
 7 runs: `gather-small` 0.649 s against 0.650 s for its reference
 (1.00), `gather-large` 1.417 s against 1.037 s (0.73). The large one is
-under the floor. Its index into the data is not proven, since nothing
+under the floor, so R4 is not met. Its index into the data is not proven, since nothing
 is known of the elements of the index vector, so both sides check it.
 Two faster safe references were tried for the first four kernels,
 `as_chunks::<8>()` for the dot product and three zipped slices for the

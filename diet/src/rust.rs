@@ -184,6 +184,12 @@ fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
 
 fn fill<T: Clone>(n: u64, v: T) -> Result<Rc<Vec<T>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
+    // A value of no size takes no room here but does in the
+    // interpreter: a count that bytes could not be reserved for is
+    // refused for it too.
+    if std::mem::size_of::<T>() == 0 {
+        Vec::<u8>::new().try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
     out.resize(n, v);
