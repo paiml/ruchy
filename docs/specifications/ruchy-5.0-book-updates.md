@@ -1,3 +1,10 @@
+---
+title: Ruchy 5.0 Book Updates Specification
+version: "5.0.0"
+status: historical
+epic: 432
+---
+
 # Ruchy 5.0: Book and Documentation Updates
 
 **Version:** 1.0.0

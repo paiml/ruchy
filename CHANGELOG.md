@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.1] - 2026-12-19
+
+### Added
+- CLI `--engine vm|jit` flag and `RUCHY_ENGINE` env var for hand-verifying interpreter-vs-JIT parity (`#464`, `#473`).
+- `--help` / `-h` support on every subcommand (`#468`, `#475`).
+- Committed `gx10` ARM64 Linux verification receipt (`docs/audits/arm64-gx10-receipt-2026-12-19.md`, 4.46x geomean, 0 diffs; `#463`, `#474`) and median-of-11 JIT vs transpiled Rust benchmark receipt (`docs/audits/bench-jit-vs-rust-2026-12-19.md`; `#469`, `#481`).
+- 11-reviewer quorum-ratified Ruchy 5.x 10-milestone roadmap (`docs/specifications/ruchy-5.x-roadmap.md`, with Deterministic WASM Simulation `lockstep-cosmos` as Crown Jewel).
+
+### Changed
+- Fixed `tests/deps.rs` `cargo metadata` parsing when the checkout directory is named `ruchy` (`#462`, `#472`).
+- Improved `ruchy wasm` error with `wasm/build.sh` instructions when `RUCHY_WASM_RUNTIME` is unset (`#465`, `#476`), `ruchy prove` hint when `RUCHY_LEAN` is unset (`#471`, `#480`), and controlled English parse errors with nearest-keyword typo suggestions (`#466`, `#477`).
+- Updated `README.md` with YAML-based coding, Rattle design principles, `.voice` plain-text clarification (`#467`, `#478`), `ruchy transpile` supported built-ins (`#470`, `#479`), and new hero SVG (`#449`, `#450`).
+- Fixed `src/contract.rs` `pv validate` `SCHEMA-024` compliance so 7/7 corpus contracts pass `pv validate` (`#450`).
+- Reconciled `THREAT_MODEL.md` with shipped `5.0.1` reality, archived legacy 4.x specs/roadmap to `docs/archive/v4/`, and pruned 6 obsolete 4.x GitHub workflows.
+
 ## [5.0.0] - 2026-12-19
 
 > **BREAKING CHANGE — NEW LANGUAGE:** Ruchy `5.0.0` is a complete rewrite per

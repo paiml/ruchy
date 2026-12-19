@@ -1,3 +1,10 @@
+---
+title: Ruchy 5.0 Diet Specification
+version: "5.0.0"
+status: historical
+epic: 432
+---
+
 # ruchy 5.0 diet: specification
 
 Status: accepted by the owner on 2026-12-18. Section 6 is a proposal until the Phase 0 freeze.

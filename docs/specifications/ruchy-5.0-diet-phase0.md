@@ -1,3 +1,10 @@
+---
+title: Ruchy 5.0 Diet Phase 0
+version: "5.0.0"
+status: historical
+epic: 432
+---
+
 # Ruchy 5.0 diet: Phase 0 measurements
 
 This file records the two Phase 0 spikes of `ruchy-5.0-diet.md` (section 9, Phase 0 items 2 and 8) and the R4 targets set from them. The spike programs were throwaway code and are not in the repository; the method below is enough to repeat them.

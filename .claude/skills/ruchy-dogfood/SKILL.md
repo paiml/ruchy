@@ -1,5 +1,6 @@
 ---
 name: ruchy-dogfood
+effort: high
 description: Dogfood the ruchy compiler before a release — CLI surface from the built binary, the book/examples corpus through it, wasm32 and a fresh-container install; three read-only worker lanes, one receipt writer.
 allowed-tools: Agent, Bash(cargo:*), Bash(git:*), Bash(gh:*), Bash(pmat:*), Bash(docker:*), Bash(bash:*), Bash(jq:*), Bash(find:*), Bash(grep:*), Bash(head:*), Bash(tail:*), Bash(wc:*), Bash(diff:*), Bash(sha256sum:*), Read, Write
 ---
