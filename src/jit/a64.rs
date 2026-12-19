@@ -960,7 +960,11 @@ impl Asm<'_> {
                 made = super::helped(*ins) && self.helped();
             } else if matches!(ins, Ins::Const(..)) {
                 // Const writes the exact same tag in both JIT and interpreter.
-            } else if matches!(ins, Ins::Bin(..) | Ins::Un(..)) && self.fixups.len() == fixups {
+            } else if matches!(
+                ins,
+                Ins::Move(..) | Ins::Bin(..) | Ins::Un(..) | Ins::JumpIf(..)
+            ) && self.fixups.len() == fixups
+            {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
             } else {
                 self.seen.clear();
