@@ -64,7 +64,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 11] = [
+pub const PRIMS: [&str; 16] = [
     "sum",
     "map",
     "fold",
@@ -76,6 +76,11 @@ pub const PRIMS: [&str; 11] = [
     "f64_to_f32",
     "f32_to_f64",
     "print",
+    "read_file",
+    "write_file",
+    "secret_file",
+    "secret_env",
+    "secret.matches",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -137,20 +142,76 @@ impl Rt {
 
     /// The number of bytes written, or the index of the `IoError`.
     fn print(&mut self, line: &str) -> Result<Result<u64, u32>, Fault> {
-        use std::io::ErrorKind;
         let mut out = self.out.lock();
         let done = out.write_all(line.as_bytes()).and_then(|()| out.write_all(b"\n"));
-        Ok(match done {
-            Ok(()) => Ok(line.len().saturating_add(1) as u64),
-            Err(e) => Err(match e.kind() {
-                ErrorKind::NotFound => 0,
-                ErrorKind::PermissionDenied => 1,
-                ErrorKind::InvalidData => 2,
-                ErrorKind::OutOfMemory => return Err(Fault::Memory),
-                _ => 3,
-            }),
-        })
+        match done {
+            Ok(()) => Ok(Ok(line.len().saturating_add(1) as u64)),
+            Err(e) => refused(&e),
+        }
     }
+}
+
+/// What a built-in gives for an error of the system: the index of the
+/// `IoError`.
+fn refused<T>(e: &std::io::Error) -> Result<Result<T, u32>, Fault> {
+    use std::io::ErrorKind;
+    Ok(Err(match e.kind() {
+        ErrorKind::NotFound => 0,
+        ErrorKind::PermissionDenied => 1,
+        ErrorKind::InvalidData => 2,
+        ErrorKind::OutOfMemory => return Err(Fault::Memory),
+        _ => 3,
+    }))
+}
+
+/// `read_file` and `secret_file`: the whole file as text.
+fn read_file(path: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) => return refused(&e),
+    };
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => Ok(Rc::from(text)),
+        Err(_) => Err(2),
+    })
+}
+
+/// `write_file`: the number of bytes written.
+fn write_file(path: &str, text: &str) -> Result<Result<u64, u32>, Fault> {
+    match std::fs::write(path, text) {
+        Ok(()) => Ok(Ok(text.len() as u64)),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `secret_env`: the variable of the environment with this name.
+fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    // The standard library panics on a name it cannot look up.
+    if name.is_empty() || name.contains(|c| c == '=' || c == '\0') {
+        return Ok(Err(0));
+    }
+    Ok(match std::env::var_os(name).map(std::ffi::OsString::into_string) {
+        None => Err(0),
+        Some(Err(_)) => Err(2),
+        Some(Ok(value)) => Ok(Rc::from(value)),
+    })
+}
+
+/// `secret.matches`: whether the two texts are the same. Every byte of
+/// `public` is compared, whatever the earlier ones gave.
+fn matches(secret: &str, public: &str) -> bool {
+    use std::hint::black_box;
+    let (secret, public) = (secret.as_bytes(), public.as_bytes());
+    let mut differ = u8::from(secret.len() != public.len());
+    for (i, byte) in public.iter().enumerate() {
+        let other = if secret.is_empty() {
+            0
+        } else {
+            secret[i % secret.len()]
+        };
+        differ = black_box(differ | (byte ^ other));
+    }
+    black_box(differ) == 0
 }
 
 macro_rules! whole {
@@ -1125,23 +1186,39 @@ impl<'m> Emit<'m> {
             "int_to_f64" => format!("({} as f64)", arg(0)?),
             "f64_to_f32" => format!("({} as f32)", arg(0)?),
             "f32_to_f64" => format!("f64::from({})", arg(0)?),
-            "print" => self.print(arg(0)?, ret)?,
+            "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
+            "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
+            "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
+            "write_file" => {
+                let call = format!(
+                    "{{ let path = {}; let text = {}; write_file(&path, &text) }}",
+                    arg(0)?,
+                    arg(1)?
+                );
+                self.io(&call, ret)?
+            }
+            "secret.matches" => format!(
+                "{{ let secret = {}; let public = {}; matches(&secret, &public) }}",
+                arg(0)?,
+                arg(1)?
+            ),
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
     }
 
-    /// `print`: its `Result Nat IoError` from what the runtime gives.
-    fn print(&mut self, line: &str, ret: &Ty) -> R<String> {
+    /// An `io` built-in: its `Result a IoError` from what the runtime
+    /// gives for `call`.
+    fn io(&mut self, call: &str, ret: &Ty) -> R<String> {
         let failed = match bare(ret) {
             Ty::Named(_, args) => args.get(1),
             _ => None,
         };
         let Some(failed) = failed else {
-            return Err("`print` gives a value that is no `Result`".to_string());
+            return Err("an `io` built-in gives a value that is no `Result`".to_string());
         };
         let (result, error) = (self.made(ret), self.made(failed));
         Ok(format!(
-            "{{ let line = {line}; match rt.print(&line)? {{ \
+            "{{ match {call}? {{ \
              Ok(n) => Rc::new({result}::V0(n)), \
              Err(0) => Rc::new({result}::V1(Rc::new({error}::V0()))), \
              Err(1) => Rc::new({result}::V1(Rc::new({error}::V1()))), \

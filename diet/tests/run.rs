@@ -1604,6 +1604,21 @@ fn a_secret_file_is_matched_and_never_shown() {
         gives(&asks, &format!("Ok \"{want}\""));
         gives(&shows, "Ok <secret>");
     }
+    // A variable of the environment is read the same way.
+    let asks = |name: &str| {
+        format!(
+            "def main : Result Bool IoError :=\n  \
+               let k := (secret_env \"{name}\")?\n  Ok (secret.matches k \"\")"
+        )
+    };
+    gives(&asks("RUCHY_TEST_NO_SUCH_VARIABLE"), "Err NotFound");
+    gives(&asks(""), "Err NotFound");
+    gives(&asks("A=B"), "Err NotFound");
+    gives(&asks("PATH"), "Ok false");
+    gives(
+        "def main : Result (secret Str) IoError := secret_env \"PATH\"",
+        "Ok <secret>",
+    );
     // What is not secret may stand where a secret is asked for.
     gives(
         "def main : (Bool, Bool) := (secret.matches \"a\" \"a\", secret.matches \"a\" \"b\")",

@@ -615,7 +615,7 @@ fn declassify_sends_to_no_other_place() {
 }
 
 #[test]
-fn a_program_with_a_way_out_is_not_written_as_rust_or_as_wasm() {
+fn a_program_that_sends_a_secret_is_not_written_as_rust_and_none_is_as_wasm() {
     let sends = format!(
         "{ADD}def main : Result Int McpError :=\n  \
            let _ := (declassify authorization \"abc\")?\n  add 1 2\n"
@@ -628,13 +628,20 @@ fn a_program_with_a_way_out_is_not_written_as_rust_or_as_wasm() {
             ruchy("check", &format!("out-{n}"), src),
             (OK, String::new())
         );
-        for (command, why) in [
-            ("transpile", "is not yet written as Rust"),
-            ("wasm", "only a `pure` program compiles to WASM"),
-        ] {
-            let (status, err) = ruchy(command, &format!("out-{n}"), src);
-            assert_eq!(status, REJECTED, "{command}: {src}{err}");
-            assert!(err.contains(why), "{command}: {err}");
+        let (status, err) = ruchy("wasm", &format!("out-{n}"), src);
+        assert_eq!(status, REJECTED, "{src}{err}");
+        assert!(
+            err.contains("only a `pure` program compiles to WASM"),
+            "{err}"
+        );
+        // Reading a secret and asking whether it matches are written
+        // as Rust (`tests/run.rs` runs them so); sending one is not.
+        let (status, err) = ruchy("transpile", &format!("out-{n}"), src);
+        if n == 0 {
+            assert_eq!(status, REJECTED, "{src}{err}");
+            assert!(err.contains("is not yet written as Rust"), "{err}");
+        } else {
+            assert_eq!((status, err.as_str()), (OK, ""), "{src}");
         }
     }
 }
