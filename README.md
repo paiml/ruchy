@@ -14,10 +14,11 @@
 Ruchy 5.0 is a terse, provable scripting language for the sovereign stack —
 built with the goal of being **faster, safer, and quicker to iterate in than
 Rust**, compiling to std-only Rust with `aprender` built in and **zero
-third-party crates** in the build. One core language and one typed IR drive four
-execution engines: a register bytecode interpreter, an in-house template JIT
-(x86-64 and arm64 Linux), a WebAssembly emitter, and a Rust transpiler with Lean
-4.15.0 obligations and `pv` contracts.
+third-party crates** in the build. Write programs in **terse syntax, YAML, or
+English (written & spoken)** — all lower to one typed IR driving four execution
+engines: a register bytecode interpreter, an in-house template JIT (x86-64 and
+arm64 Linux), a WebAssembly emitter, and a Rust transpiler with Lean 4.15.0
+obligations and `pv` contracts.
 
 > **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0.0` is a complete
 > language rewrite specified in
@@ -30,12 +31,37 @@ execution engines: a register bytecode interpreter, an in-house template JIT
 
 ```bash
 ruchy run corpus/calls.ruchy
+ruchy run corpus/calls.yaml
 ruchy check corpus/loop.ruchy
 ruchy prove corpus/vector.ruchy
 ruchy transpile corpus/float.ruchy
 ```
 
-## Examples
+## YAML-Based Coding
+
+YAML is a first-class input skin in Ruchy 5.0: declare functions, typed
+arguments, contracts, and MCP tools as structured YAML (`corpus/calls.yaml`) and
+lower to the **byte-identical typed IR** as terse `.ruchy`:
+
+```yaml
+def: fib
+args: {n: Int}
+returns: Int
+body: if n < 2 then n else fib (n - 1) + fib (n - 2)
+---
+def: main
+returns: Int
+body: fib 27
+```
+
+Run, prove, or transpile YAML directly: `ruchy run corpus/calls.yaml` (prints
+`196418`, identical to `corpus/calls.ruchy`).
+
+## Examples (100% Proven by `tests/readme_contract.rs`)
+
+Every code block below is diffed verbatim against its file on disk and verified
+in CI with `ruchy check`, `ruchy run`, `ruchy prove`, and `ruchy transpile --out`
+(generating std-only Rust, Lean 4.15.0 obligations, and a `pv` contract YAML).
 
 Recursive functions (`corpus/calls.ruchy`):
 
@@ -67,13 +93,11 @@ def main : f64 :=
   acc
 ```
 
-Three input skins (`terse`, `yaml`, `en` / `voice`) lower to the same typed IR.
-
 ## Commands
 
 | Command | Description |
 |---------|-------------|
-| `ruchy run <file>` | Run a program (JIT with interpreter fallback) |
+| `ruchy run <file>` | Run a program (`.ruchy`, `.yaml`, `.en`, `.voice`) via JIT/VM |
 | `ruchy check <file>` | Type, taint, totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
@@ -82,7 +106,11 @@ Three input skins (`terse`, `yaml`, `en` / `voice`) lower to the same typed IR.
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
 
-## Security and Verification
+## Security, Verification, and Tutorials
 
-See [`THREAT_MODEL.md`](THREAT_MODEL.md) for what a proven program guarantees,
-the trusted computing base, known holes, and measured test/fuzz counts.
+- Threat model & TCB: [`THREAT_MODEL.md`](THREAT_MODEL.md)
+- Verified tutorials: [`docs/tutorials/README.md`](docs/tutorials/README.md)
+- Books (5.0.0): [`ruchy-book`](https://github.com/paiml/ruchy-book),
+  [`ruchy-cookbook`](https://github.com/paiml/ruchy-cookbook),
+  [`ruchy-cli-tools-book`](https://github.com/paiml/ruchy-cli-tools-book),
+  [`rosetta-ruchy`](https://github.com/paiml/rosetta-ruchy)
