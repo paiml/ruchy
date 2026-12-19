@@ -1574,7 +1574,7 @@ fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> 
         Op::Index(d, a, i) => {
             let letter = if held.contains(a) { 'h' } else { 'r' };
             let value = format!(
-                "/* PROOF: {id} */ unsafe {{ {letter}{a}.get_unchecked(r{i} as usize) }}.clone()"
+                "/* PROOF: {id} */ unsafe {{ core::hint::assert_unchecked((r{i} as usize) < {letter}{a}.len()); {letter}{a}.get_unchecked(r{i} as usize) }}.clone()"
             );
             (*d, value, 1)
         }

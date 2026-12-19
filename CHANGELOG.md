@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.4.0] - 2026-12-19
+
+### Added (M7 — Prover Power, Proof-Carrying `assert_unchecked` & Dynamic Fact-Oracle, #458)
+- Proof-carrying `core::hint::assert_unchecked` emitted exclusively inside Lean 4.15.0–proven `Op::Index` `unsafe` blocks (`src/rust/mod.rs`), giving LLVM verified range invariants with zero unproven `unsafe`.
+- Dynamic Fact-Oracle (`tests/m7_fact_oracle.rs`): 2,048 seeded bounded arithmetic, `Vec`, `Nat`, and `Str` programs verified with zero soundness violations.
+- False-Contract Refusal Suite (`tests/m7_false_contracts.rs`): 26 distinct unsound/unprovable contracts verified refused by `ruchy prove --strict` and Lean 4.15.0 (0 of 26 proven).
+
 ## [5.3.0] - 2026-12-19
 
 ### Added (M6 — Modular Transpiler, Pure-Pipeline Fusion, `aprender` Transpilation & LLM Inference Slice, #457)
