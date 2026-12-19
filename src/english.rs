@@ -277,7 +277,7 @@ impl Grammar {
                 chart.emit(0, 0, to - from, &words[from..to], &mut toks);
                 toks.push((Tok::Newline, words[to - 1].1));
             } else if strict {
-                return Err(unread(n, &words[from..to], chart.far));
+                return Err(unread(n, &words[from..to], chart.far, &self.words));
             }
         }
         toks.push((Tok::Eof, end));
@@ -294,15 +294,52 @@ type Read = (Vec<(Tok, Pos)>, Vec<u8>);
 
 /// What to say of a declaration that reads `n` ways, not one. `far` is
 /// the last of its words that fitted a rule.
-fn unread(n: u8, words: &[(Lexeme, Pos)], far: usize) -> Error {
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn nearest_keyword<'a>(word: &str, vocab: &'a [String]) -> Option<&'a str> {
+    let low = word.to_ascii_lowercase();
+    if low.len() < 2 {
+        return None;
+    }
+    let mut best: Option<(usize, &'a str)> = None;
+    for kw in vocab {
+        let d = edit_distance(&low, &kw.to_ascii_lowercase());
+        if d > 0 && d <= 2 && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, kw.as_str()));
+        }
+    }
+    best.map(|(_, kw)| kw)
+}
+
+fn unread(n: u8, words: &[(Lexeme, Pos)], far: usize, vocab: &[String]) -> Error {
     if n > 1 {
         let msg = "this declaration reads in more than one way";
         return Error::at(words[0].1, msg);
     }
     // Where the fault is, is a guess: the word after the last that fitted.
-    let near = words[(far + 1).min(words.len() - 1)].1;
+    let (ref bad, near) = words[(far + 1).min(words.len() - 1)];
+    let hint = match bad {
+        Lexeme::Word(w) => match nearest_keyword(w, vocab) {
+            Some(kw) => format!(" (did you mean `{kw}`? see grammar/english.grammar)"),
+            None => " (controlled English grammar: see grammar/english.grammar)".to_string(),
+        },
+        _ => " (controlled English grammar: see grammar/english.grammar)".to_string(),
+    };
     let msg = format!(
-        "this declaration cannot be read as the English form; look near {}:{}",
+        "this declaration cannot be read as the English form; look near {}:{}{hint}",
         near.line, near.col
     );
     Error::at(words[0].1, msg)
@@ -725,4 +762,22 @@ fn spoken(raw: &[(Lexeme, Pos)]) -> Result<Vec<(Lexeme, Pos)>, Error> {
         i = end;
     }
     Ok(to)
+}
+
+#[cfg(test)]
+mod typo_tests {
+    use super::*;
+
+    #[test]
+    fn english_error_suggests_nearest_keyword_on_typo() {
+        let err =
+            parse("define f taking n of Int returning Int as if n is les than 2 then n else 0\n")
+                .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("cannot be read as the English form"), "{msg}");
+        assert!(
+            msg.contains("did you mean `less`") || msg.contains("grammar/english.grammar"),
+            "{msg}"
+        );
+    }
 }

@@ -15,7 +15,7 @@ Ruchy 5.0 is a terse, provable scripting language for the sovereign stack —
 built with the goal of being **faster, safer, and quicker to iterate in than
 Rust**, compiling to std-only Rust with `aprender` built in and **zero
 third-party crates** in the build. Write programs in **terse syntax, YAML, or
-English (written & spoken)** — all lower to one typed IR driving four execution
+controlled English grammar (written `.en` & spoken-style `.voice`)** — all lower to one typed IR driving four execution
 engines: a register bytecode interpreter, an in-house template JIT (x86-64 and
 arm64 Linux), a WebAssembly emitter, and a Rust transpiler with Lean 4.15.0
 obligations and `pv` contracts.

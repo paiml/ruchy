@@ -370,7 +370,7 @@ fn what_the_skin_does_not_read_is_refused_at_its_place() {
     let mut off = Vec::new();
     for (src, wrong) in cases {
         let got = refused(src);
-        if got != wrong {
+        if !got.starts_with(wrong) {
             off.push(format!("{src}\n  got  {got}\n  want {wrong}"));
         }
     }
@@ -445,11 +445,11 @@ fn a_file_named_as_english_or_voice_is_read_as_this_skin() {
     std::fs::write(&file, "define main giving Int as 1 plus\n").expect("a file");
     let (status, out, err) = ruchy(&["run", &file]);
     assert_eq!((status, out.as_str()), (1, ""));
-    assert_eq!(
-        err,
-        format!(
-            "{file}:1:1: this declaration cannot be read as the English form; look near 1:29\n"
-        )
+    assert!(
+        err.starts_with(&format!(
+            "{file}:1:1: this declaration cannot be read as the English form; look near 1:29"
+        )),
+        "{err}"
     );
     std::fs::remove_dir_all(&dir).expect("removed");
 }
