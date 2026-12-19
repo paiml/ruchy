@@ -1186,12 +1186,13 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
 #[test]
 fn a_nan_of_any_sign_is_the_same_in_the_rust() {
     gives(
-        "def main : (f64, f64, f32, f64, f64, Bool, Bool, Vec f64 2, f32) :=\n  \
+        "type Pair := { at : f64, by : f32 }\n\
+         def main : (f64, f64, f32, f64, f64, Bool, Bool, Vec f64 2, f32, Option f64, Option f64, Option f32, Pair, Option (f64, f64)) :=\n  \
            let n := 0.0 / 0.0\n  \
            let m := -n\n  \
            let s := f64_to_f32 m\n  \
-           (m, m + 1.0, s, f32_to_f64 s, sum [1.0, m], m == m, m < n, [m, n] * [0.0, 1.0], -s - s)",
-        "(NaN, NaN, NaN, NaN, NaN, false, false, [NaN, NaN], NaN)",
+           (m, m + 1.0, s, f32_to_f64 s, sum [1.0, m], m == m, m < n, [m, n] * [0.0, 1.0], -s - s, Some n, Some m, Some (-s), { at := m, by := s }, Some (n, m))",
+        "(NaN, NaN, NaN, NaN, NaN, false, false, [NaN, NaN], NaN, Some NaN, Some NaN, Some NaN, {at := NaN, by := NaN}, Some (NaN, NaN))",
     );
 }
 

@@ -5,14 +5,6 @@
 //! `main`, or the fault. [`emit`] writes every check and no `unsafe`.
 //! [`emit_proven`] leaves out the checks that are proven never to fail:
 //!
-//! The interpreter replaces every NaN result by one NaN. This file does
-//! not, because nothing in it can tell two NaNs apart: it has no
-//! operation on the bits of a float, every comparison with a NaN gives
-//! the same whichever NaN it is, every operation on a NaN gives a NaN,
-//! and every NaN is printed as `NaN`. A test runs the arithmetic of
-//! each float type on NaNs, infinities and both zeros here and on the
-//! interpreter.
-//!
 //! | proven | written | what the Rust needs | what the theorem states |
 //! |---|---|---|---|
 //! | `+ - *`, negation | `wrapping_*`, not `unsafe` | nothing; the value is right when the result fits | the result is in the range of its type |
@@ -31,7 +23,17 @@
 //! - A function gives `Result<T, Fault>`. The checks the interpreter
 //!   makes are made: integer overflow, division by zero, indices,
 //!   contracts and the depth of calls. Two limits differ, below.
-//! - Floats are computed as the interpreter computes them, with one NaN.
+//! - Floats are computed as the interpreter computes them, but for one
+//!   thing. The interpreter replaces every NaN result by one NaN; this
+//!   file replaces none, and is written so that nothing in it can tell
+//!   two NaNs apart: it has no operation on the bits of a float, every
+//!   comparison with a NaN gives the same whichever NaN it is, every
+//!   operation on a NaN gives a NaN, and a NaN is printed as `NaN`
+//!   whatever its sign (a float in a variant is put in brackets when it
+//!   is negative, which a NaN is never taken to be). Tests run the
+//!   arithmetic of each float type on NaNs, infinities and both zeros,
+//!   and print NaNs of both signs in each place a value can be, here
+//!   and on the interpreter.
 //!
 //! First version. Not written yet: the built-ins other than those in
 //! [`PRIMS`], and the pv contract and the Lean file that go with the
@@ -634,7 +636,8 @@ impl<'m> Emit<'m> {
             Ty::Int => "    wrap(out, v.to_string(), arg && *v < 0);\n".to_string(),
             Ty::Nat | Ty::Bool => "    out.push_str(&v.to_string());\n".to_string(),
             Ty::F64 | Ty::F32 => {
-                "    wrap(out, format!(\"{v:?}\"), arg && v.is_sign_negative());\n".to_string()
+                "    wrap(out, format!(\"{v:?}\"), arg && v.is_sign_negative() && !v.is_nan());\n"
+                    .to_string()
             }
             Ty::Str => "    quoted(out, v);\n".to_string(),
             Ty::Vec(e, _) => format!(
