@@ -16,8 +16,15 @@
 //!   (`vm`), and machine code that returns from a frame leaves it so;
 //! - it leaves every register it writes holding a whole `Value`;
 //! - it calls only code of the same mapping, never deeper than the
-//!   number of calls it is given, and uses the stack for the return
-//!   addresses of those calls alone;
+//!   number of calls it is given, and the two helpers below. It uses
+//!   the stack for the return addresses of those calls and, around a
+//!   call of a helper, for the registers of the machine it keeps;
+//! - it calls a helper with the frame it runs in, the function and the
+//!   instruction that frame belongs to, and the `Ctx` it was given. A
+//!   helper may write any register of the room, with a drop of what
+//!   was there, and leaves every register past the frames in use
+//!   holding a value without a reference count unless the code that
+//!   called it takes that value up or enters that frame next;
 //! - it writes a record only for a call in progress and one for the
 //!   call that stopped, so never more than that number plus one;
 //! - past the registers it reads only the vector a register refers
@@ -29,6 +36,7 @@
 //!   x86-64, AAPCS64 on arm64) lets a callee change, and returns.
 #![allow(unsafe_code)]
 
+use crate::code::Program;
 use crate::value::{Items, Value};
 use std::ffi::c_void;
 use std::rc::Rc;
@@ -141,6 +149,64 @@ struct Ctx {
     calls: u64,
     /// Where the next record goes.
     next: *mut Rec,
+    /// The program the code was made from.
+    prog: *const Program,
+}
+
+/// The room a helper was called in, from the frame on, and the program.
+///
+/// # Safety
+///
+/// `frame` and `ctx` are what `Exe::run` gave machine code, or `frame`
+/// is a later frame of that room.
+unsafe fn given<'a>(frame: *mut Value, ctx: *const Ctx) -> (&'a Program, &'a mut [Value]) {
+    // SAFETY: `ctx` is the `Ctx` of the `run` in progress, which lives
+    // until machine code returns, and `prog` in it came from a
+    // reference that `run` holds for as long.
+    let (limit, prog) = unsafe { ((*ctx).limit, &*(*ctx).prog) };
+    let len = (limit as usize).saturating_sub(frame as usize) / std::mem::size_of::<Value>();
+    // SAFETY: `frame` is the start of a register of the room `run`
+    // borrowed for itself and `limit` is the end of that room, so the
+    // `len` registers from `frame` are inside it, all hold a `Value`,
+    // and nothing else uses the room while machine code runs.
+    (prog, unsafe { std::slice::from_raw_parts_mut(frame, len) })
+}
+
+/// What machine code calls for an instruction it has no code of its
+/// own for: `super::step`. 0 when the instruction is done.
+extern "C" fn step(frame: *mut Value, func: u32, pc: u32, ctx: *const Ctx) -> u64 {
+    // SAFETY: machine code calls this with its frame and its `Ctx`.
+    let (prog, room) = unsafe { given(frame, ctx) };
+    u64::from(!super::step(prog, room, func, pc))
+}
+
+/// What machine code calls after a call returned a value that is not
+/// a number or a `Bool`: `super::landed`.
+extern "C" fn landed(frame: *mut Value, func: u32, pc: u32, ctx: *const Ctx) -> u64 {
+    // SAFETY: machine code calls this with its frame and its `Ctx`.
+    let (prog, room) = unsafe { given(frame, ctx) };
+    if !super::landed(prog, room, func, pc) {
+        // The call is over and its value has nowhere to go: nothing
+        // can run on from here.
+        std::process::abort();
+    }
+    0
+}
+
+/// Where the two helpers are, for machine code to call.
+#[derive(Clone, Copy)]
+pub(super) struct Helpers {
+    pub step: u64,
+    pub landed: u64,
+}
+
+pub(super) fn helpers() -> Helpers {
+    let step: extern "C" fn(*mut Value, u32, u32, *const Ctx) -> u64 = step;
+    let landed: extern "C" fn(*mut Value, u32, u32, *const Ctx) -> u64 = landed;
+    Helpers {
+        step: step as usize as u64,
+        landed: landed as usize as u64,
+    }
 }
 
 /// `rax` and `rdx`, or `x0` and `x1`, as machine code leaves them.
@@ -228,9 +294,10 @@ impl Exe {
     /// calls it makes, at most `calls` in progress at once and never
     /// more than `recs` has room to record. Gives `rax`, `rdx` and the
     /// number of records written. `None`, and nothing runs, when `at` is
-    /// outside the code.
+    /// outside the code. `prog` is the program the code was made from.
     pub(super) fn run(
         &self,
+        prog: &Program,
         at: usize,
         room: &mut [Value],
         calls: usize,
@@ -247,6 +314,7 @@ impl Exe {
             // that stopped.
             calls: calls.min(recs.len().saturating_sub(1)) as u64,
             next: first,
+            prog,
         };
         // SAFETY: `at` is inside the mapping.
         let target = unsafe { self.start.add(at) };

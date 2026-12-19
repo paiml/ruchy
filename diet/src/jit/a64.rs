@@ -138,6 +138,8 @@ pub(super) struct Asm<'c> {
     /// The instruction at each place is a call of the code of that
     /// function, whose distance is yet to be set.
     pub calls: Vec<(usize, u32)>,
+    /// Where the helpers are.
+    pub helpers: exe::Helpers,
 }
 
 /// Sets the distance of the call at `place` to the code at `target`.
@@ -586,8 +588,42 @@ impl Asm<'_> {
         self.access(true, Size::Quad, TAG, CTX, 8);
     }
 
-    /// A call of a function of the program, when the callee can return
-    /// in machine code: its frame goes right after this one.
+    /// A call of the helper at `at` for this instruction, with the
+    /// frame, the function, the instruction and the `Ctx`. `x10`, `x8`
+    /// and `x30` are kept on the stack. The helper's answer is in `x0`.
+    fn helper(&mut self, at: u64) {
+        // stp x10, x8, [sp, #-32]!; str x30, [sp, #16]
+        self.word(0xA9BE_23EA);
+        self.word(0xF900_0BFE);
+        // mov x0, x10; mov w1, func; mov w2, pc; mov x3, x8
+        self.word(0xAA0A_03E0);
+        self.number(1, self.func.into());
+        self.number(2, self.pc.into());
+        self.word(0xAA08_03E3);
+        // blr x16
+        self.number(FAR, at);
+        self.word(0xD63F_0200);
+        // ldr x30, [sp, #16]; ldp x10, x8, [sp], #32
+        self.word(0xF940_0BFE);
+        self.word(0xA8C2_23EA);
+        // The helper may have written any register.
+        self.seen.clear();
+    }
+
+    /// An instruction the helper runs: leaves for the interpreter when
+    /// the helper could not.
+    pub(super) fn helped(&mut self) -> bool {
+        self.helper(self.helpers.step);
+        self.cmp_imm(A, 0);
+        self.exit_if(NE);
+        true
+    }
+
+    /// A call of a function of the program: its frame goes right after
+    /// this one. When every register of the callee and what it returns
+    /// is a number or a `Bool`, the arguments are put there by this
+    /// code; otherwise by the helper, which also takes a result that is
+    /// not a number or a `Bool` to `d`.
     fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
         let prog = self.prog;
         let (Some(code), Some(kinds), Some(ret)) = (
@@ -601,20 +637,17 @@ impl Asm<'_> {
         let Some(regs) = self.code.args.get(from..from + count) else {
             return false;
         };
-        let Some(result) = ret.tag() else {
-            return false;
-        };
-        let plain = kinds.iter().all(|kind| *kind != Kind::Other);
-        if !plain || self.kind(d) != ret || regs.len() != code.params.len() {
+        if self.kind(d) != ret || regs.len() != code.params.len() {
             return false;
         }
+        let mut plain = ret != Kind::Other && kinds.iter().all(|kind| *kind != Kind::Other);
         let mut passed = Vec::new();
         for (arg, param) in regs.iter().zip(&code.params) {
             let kind = self.kind(*arg);
-            let (Some(tag), true) = (kind.tag(), kinds.get(*param as usize) == Some(&kind)) else {
-                return false;
-            };
-            passed.push((*arg, *param as usize, tag));
+            match (kind.tag(), kinds.get(*param as usize) == Some(&kind)) {
+                (Some(tag), true) => passed.push((*arg, *param as usize, tag)),
+                _ => plain = false,
+            }
         }
         let mine = self.code.nregs as usize;
         let both = mine + code.nregs as usize;
@@ -624,10 +657,14 @@ impl Asm<'_> {
         };
         let (shift, reach) = (shift as u64, reach as u64);
         // Every check comes before the first write.
-        for (arg, _, tag) in &passed {
-            self.guard(*arg, *tag);
+        if plain {
+            for (arg, _, tag) in &passed {
+                self.guard(*arg, *tag);
+            }
         }
-        self.guard_plain(d);
+        if ret != Kind::Other {
+            self.guard_plain(d);
+        }
         // ldr x13, [x8, #8]; cmp x13, #0: no call is left to make here.
         self.access(false, Size::Quad, TAG, CTX, 8);
         self.cmp_imm(TAG, 0);
@@ -639,11 +676,17 @@ impl Asm<'_> {
         self.access(false, Size::Quad, TAG, CTX, 0);
         self.cmp(SECOND, TAG);
         self.exit_if(HI);
-        for (arg, param, tag) in passed {
-            self.load(Size::Quad, A, arg);
-            self.slot(true, Size::Quad, A, mine + param, 8);
-            self.number(TAG, tag.into());
-            self.slot(true, Size::Quad, TAG, mine + param, 0);
+        if plain {
+            for (arg, param, tag) in passed {
+                self.load(Size::Quad, A, arg);
+                self.slot(true, Size::Quad, A, mine + param, 8);
+                self.number(TAG, tag.into());
+                self.slot(true, Size::Quad, TAG, mine + param, 0);
+            }
+        } else {
+            self.helper(self.helpers.step);
+            self.cmp_imm(A, 0);
+            self.exit_if(NE);
         }
         self.calls_left(false);
         // add x10, x10, shift; str x30, [sp, #-16]!; bl; ldr x30,
@@ -659,30 +702,54 @@ impl Asm<'_> {
         self.word(0xCB00_0000 | FAR << 16 | FRAME << 5 | FRAME);
         self.word(0x7100_001F | 1 << 10 | STOP << 5);
         self.jump(Some(NE), To::Unwind(self.pc, callee, d));
+        // `calls_left` keeps `x0`.
         self.calls_left(true);
-        self.store(d, result);
+        match ret.tag() {
+            Some(result) => self.store(d, result),
+            None => self.helper(self.helpers.landed),
+        }
         true
     }
 
-    /// Returns the value of `r` in `x0` with 1 in `w1`, and leaves
-    /// every register of the frame as an unwritten one.
+    /// Returns with 1 in `w1` and every register of the frame an
+    /// unwritten one. A number or a `Bool` is returned in `x0`; any
+    /// other value is left in the first register of the frame, for the
+    /// caller to take. When a register of the function can hold a
+    /// reference, the helper clears the frame.
     fn ret(&mut self, r: Reg) -> bool {
         let kind = self.kind(r);
         let nregs = self.code.nregs;
-        let returns = self.rets.get(self.func as usize) == Some(&kind);
-        let (Some(tag), true) = (kind.tag(), returns && nregs <= MAX_CLEARED) else {
+        if self.rets.get(self.func as usize) != Some(&kind) {
             return false;
-        };
-        self.guard(r, tag);
-        for other in 0..nregs {
-            self.guard_plain(other);
         }
-        self.load(Size::Quad, A, r);
-        self.number(TAG, Value::TAG_BOOL.into());
-        for cleared in 0..nregs as usize {
-            // str x13, [cleared]; str xzr, [cleared + 8]
-            self.slot(true, Size::Quad, TAG, cleared, 0);
-            self.slot(true, Size::Quad, ZERO, cleared, 8);
+        let mine = self.kinds.get(self.func as usize);
+        let plain = mine.is_some_and(|kinds| kinds.iter().all(|kind| *kind != Kind::Other));
+        if let Some(tag) = kind.tag() {
+            self.guard(r, tag);
+        }
+        if let (Some(_), true) = (kind.tag(), plain && nregs <= MAX_CLEARED) {
+            for other in 0..nregs {
+                self.guard_plain(other);
+            }
+            self.load(Size::Quad, A, r);
+            self.number(TAG, Value::TAG_BOOL.into());
+            for cleared in 0..nregs as usize {
+                // str x13, [cleared]; str xzr, [cleared + 8]
+                self.slot(true, Size::Quad, TAG, cleared, 0);
+                self.slot(true, Size::Quad, ZERO, cleared, 8);
+            }
+        } else {
+            self.helper(self.helpers.step);
+            self.cmp_imm(A, 0);
+            self.exit_if(NE);
+            if kind != Kind::Other {
+                // The value is in the first register: it goes to x0,
+                // and the register is an unwritten one again.
+                self.load(Size::Quad, A, 0);
+                self.number(TAG, Value::TAG_BOOL.into());
+                self.slot(true, Size::Quad, TAG, 0, 0);
+                self.slot(true, Size::Quad, ZERO, 0, 8);
+            }
         }
         // mov w1, #1; ret
         self.word(0x5280_0020 | STOP);
@@ -855,12 +922,16 @@ impl Asm<'_> {
             self.seen.clear();
             let start = self.bytes.len();
             let (fixups, calls) = (self.fixups.len(), self.calls.len());
-            let made = self.template(*ins);
+            let mut made = self.template(*ins);
             if !made {
                 // A template that gave up part way left nothing.
                 self.bytes.truncate(start);
                 self.fixups.truncate(fixups);
                 self.calls.truncate(calls);
+                self.seen.clear();
+                made = super::helped(*ins) && self.helped();
+            }
+            if !made {
                 self.leave(pc as u32);
             }
             at.push((start as u32, made));

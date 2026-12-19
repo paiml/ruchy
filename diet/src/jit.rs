@@ -4,14 +4,17 @@
 //!
 //! One pass, one template per instruction, no register allocation: the
 //! values stay in the interpreter's frame, and machine code and the
-//! interpreter can swap at any instruction. Only instructions on
-//! numbers and `Bool`s and the jumps have a template. Machine code hands
-//! the run back to the interpreter, at the same instruction and with
+//! interpreter can swap at any instruction. Instructions on numbers
+//! and `Bool`s and the jumps have a template. An instruction that
+//! makes, reads or changes a vector, a tuple, a record, a variant, a
+//! text or a function value has none of its own: machine code calls a
+//! helper for it, which runs the interpreter's own code for that one
+//! instruction (`vm::step`) on the same frame. Machine code hands the
+//! run back to the interpreter, at the same instruction and with
 //! nothing changed, for
 //!
-//! - an instruction without a template (making a vector, a tuple or a
-//!   record, variants, contracts, calls of built-ins and of function
-//!   values),
+//! - contracts, calls of built-ins and of function values,
+//! - an instruction the helper could not run without a fault,
 //! - a register that does not hold the kind of value its type says,
 //! - and any result that is not plain: an overflow, a zero divisor, a
 //!   division by `-1`, a NaN.
@@ -25,7 +28,13 @@
 //! `ret` there clears the frame and returns the value. When code hands
 //! the run back with such calls in progress, each of them writes a
 //! record on the way out, and the interpreter takes the calls up from
-//! the records, in the frames where they are.
+//! the records, in the frames where they are. A call of any other
+//! function is a machine call too, with helpers for what the templates
+//! cannot do: one clones the arguments into the new frame, the `ret`
+//! of the callee calls one that drops what the frame held and leaves
+//! the value in its first register, and the caller's code calls one
+//! that moves a value with a reference count to the register of the
+//! call.
 //!
 //! A read of an element of a vector, its length, and a write of an
 //! element back to the same variable have templates, for elements that
@@ -42,14 +51,12 @@
 use crate::ast::BinOp;
 #[cfg(target_arch = "x86_64")]
 use crate::ast::UnOp;
-#[cfg(any(target_arch = "x86_64", test))]
-use crate::code::Ins;
-use crate::code::Program;
-#[cfg(target_arch = "x86_64")]
-use crate::code::{Args, Code};
+use crate::code::Args;
+use crate::code::{Code, Ins, Program};
 use crate::ir::{Module, Reg};
 use crate::types::Ty;
 use crate::value::Value;
+use crate::vm::UNSET;
 
 #[cfg(target_arch = "aarch64")]
 mod a64;
@@ -114,6 +121,110 @@ const _: () = assert!(std::mem::size_of::<Value>() == SLOT);
 
 /// The highest tag of a value without a reference count.
 const LAST_PLAIN: u8 = Value::TAG_BOOL;
+
+/// Whether the helper runs this instruction when it has no template of
+/// its own: the instructions that read and write only the registers of
+/// their frame.
+fn helped(ins: Ins) -> bool {
+    matches!(
+        ins,
+        Ins::Const(..)
+            | Ins::Move(..)
+            | Ins::Bin(..)
+            | Ins::Un(..)
+            | Ins::Closure(..)
+            | Ins::PrimRef(..)
+            | Ins::Agg(..)
+            | Ins::Variant(..)
+            | Ins::Get(..)
+            | Ins::IsVariant(..)
+            | Ins::Payload(..)
+            | Ins::Len(..)
+            | Ins::Index(..)
+            | Ins::SetIndex(..)
+            | Ins::SetField(..)
+    )
+}
+
+/// Puts the arguments of a call in the parameters of the callee, whose
+/// frame `past` starts with. Nothing is written unless all of it can
+/// be.
+fn passed(
+    prog: &Program,
+    code: &Code,
+    frame: &[Value],
+    past: &mut [Value],
+    callee: u32,
+    args: Args,
+) -> Option<()> {
+    let into = prog.fns.get(callee as usize)?;
+    let (from, count) = (args.0 as usize, args.1 as usize);
+    let regs = code.args.get(from..from + count)?;
+    let fits = |r: &Reg, len: usize| (*r as usize) < len;
+    let room = past.len().min(into.nregs as usize);
+    if regs.len() != into.params.len()
+        || past.len() < into.nregs as usize
+        || !regs.iter().all(|r| fits(r, frame.len()))
+        || !into.params.iter().all(|p| fits(p, room))
+    {
+        return None;
+    }
+    for (param, arg) in into.params.iter().zip(regs) {
+        past[*param as usize] = frame[*arg as usize].clone();
+    }
+    Some(())
+}
+
+/// What machine code asks for at instruction `pc` of `func`, whose
+/// frame `room` starts with. For a call: the arguments go to the frame
+/// after this one. For a `ret`: the frame is cleared and the value
+/// returned is left in its first register. For an instruction of
+/// `helped`: the instruction is run as the interpreter runs it.
+/// `false`, with no register changed, when that cannot be done: the
+/// interpreter then runs the instruction, for the same fault.
+fn step(prog: &Program, room: &mut [Value], func: u32, pc: u32) -> bool {
+    let Some(code) = prog.fns.get(func as usize) else {
+        return false;
+    };
+    let nregs = code.nregs as usize;
+    let (Some(ins), true) = (code.ins.get(pc as usize).copied(), room.len() >= nregs) else {
+        return false;
+    };
+    let (frame, past) = room.split_at_mut(nregs);
+    match ins {
+        Ins::Call(_, callee, args) => passed(prog, code, frame, past, callee, args).is_some(),
+        Ins::Ret(r) => {
+            let Some(value) = frame.get_mut(r as usize) else {
+                return false;
+            };
+            let value = std::mem::replace(value, UNSET);
+            frame.fill(UNSET);
+            frame[0] = value;
+            true
+        }
+        _ => helped(ins) && crate::vm::step(code, frame, ins).is_ok(),
+    }
+}
+
+/// After the call at instruction `pc` of `func` returned in machine
+/// code with its value in the first register of the frame after this
+/// one: moves the value to the register the call names. `false` when
+/// there is no such call or register.
+fn landed(prog: &Program, room: &mut [Value], func: u32, pc: u32) -> bool {
+    let Some(code) = prog.fns.get(func as usize) else {
+        return false;
+    };
+    let nregs = code.nregs as usize;
+    let Some(Ins::Call(d, _, _)) = code.ins.get(pc as usize).copied() else {
+        return false;
+    };
+    if room.len() <= nregs || d as usize >= nregs {
+        return false;
+    }
+    let value = std::mem::replace(&mut room[nregs], UNSET);
+    room[d as usize] = value;
+    true
+}
 
 /// What a register holds, by its type.
 #[derive(Clone, Copy, PartialEq)]
@@ -226,6 +337,8 @@ struct Asm<'c> {
     /// The four bytes at each place are the distance of a call to the
     /// code of that function, yet to be set.
     calls: Vec<(usize, u32)>,
+    /// Where the helpers are.
+    helpers: exe::Helpers,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -607,8 +720,44 @@ impl Asm<'_> {
         }
     }
 
-    /// A call of a function of the program, when the callee can return
-    /// in machine code: its frame goes right after this one.
+    /// A call of the helper at `at` for this instruction, with the
+    /// frame, the function, the instruction and the `Ctx`. `rdi` and
+    /// `r8` are kept on the stack, which is set to a multiple of 16
+    /// bytes for the call. Ends with `test eax, eax`.
+    fn helper(&mut self, at: u64) {
+        // push rdi; push r8; mov esi, func; mov edx, pc; mov rcx, r8
+        self.bytes.extend_from_slice(&[0x57, 0x41, 0x50, 0xBE]);
+        self.bytes.extend_from_slice(&self.func.to_le_bytes());
+        self.bytes.push(0xBA);
+        self.bytes.extend_from_slice(&self.pc.to_le_bytes());
+        self.bytes.extend_from_slice(&[0x4C, 0x89, 0xC1]);
+        // mov rax, rsp; and rsp, -16; push rax; push rax
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0xE0, 0x48, 0x83, 0xE4, 0xF0, 0x50, 0x50]);
+        // mov rax, at; call rax
+        self.bytes.extend_from_slice(&[0x48, 0xB8]);
+        self.bytes.extend_from_slice(&at.to_le_bytes());
+        self.bytes.extend_from_slice(&[0xFF, 0xD0]);
+        // mov rsp, [rsp]; pop r8; pop rdi; test eax, eax
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x24, 0x24, 0x41, 0x58, 0x5F, 0x85, 0xC0]);
+        // The helper may have written any register.
+        self.seen.clear();
+    }
+
+    /// An instruction the helper runs: leaves for the interpreter when
+    /// the helper could not.
+    fn helped(&mut self) -> bool {
+        self.helper(self.helpers.step);
+        self.exit_if(NE);
+        true
+    }
+
+    /// A call of a function of the program: its frame goes right after
+    /// this one. When every register of the callee and what it returns
+    /// is a number or a `Bool`, the arguments are put there by this
+    /// code; otherwise by the helper, which also takes a result that is
+    /// not a number or a `Bool` to `d`.
     fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
         let prog = self.prog;
         let (Some(code), Some(kinds), Some(ret)) = (
@@ -622,20 +771,17 @@ impl Asm<'_> {
         let Some(regs) = self.code.args.get(from..from + count) else {
             return false;
         };
-        let Some(result) = ret.tag() else {
-            return false;
-        };
-        let plain = kinds.iter().all(|kind| *kind != Kind::Other);
-        if !plain || self.kind(d) != ret || regs.len() != code.params.len() {
+        if self.kind(d) != ret || regs.len() != code.params.len() {
             return false;
         }
+        let mut plain = ret != Kind::Other && kinds.iter().all(|kind| *kind != Kind::Other);
         let mut passed = Vec::new();
         for (arg, param) in regs.iter().zip(&code.params) {
             let kind = self.kind(*arg);
-            let (Some(tag), true) = (kind.tag(), kinds.get(*param as usize) == Some(&kind)) else {
-                return false;
-            };
-            passed.push((*arg, *param as usize, tag));
+            match (kind.tag(), kinds.get(*param as usize) == Some(&kind)) {
+                (Some(tag), true) => passed.push((*arg, *param as usize, tag)),
+                _ => plain = false,
+            }
         }
         let mine = self.code.nregs as usize;
         let both = mine + code.nregs as usize;
@@ -644,10 +790,14 @@ impl Asm<'_> {
             return false;
         };
         // Every check comes before the first write.
-        for (arg, _, tag) in &passed {
-            self.guard(*arg, *tag);
+        if plain {
+            for (arg, _, tag) in &passed {
+                self.guard(*arg, *tag);
+            }
         }
-        self.guard_plain(d);
+        if ret != Kind::Other {
+            self.guard_plain(d);
+        }
         // cmp qword [r8 + 8], 0: no call is left to make here.
         self.bytes
             .extend_from_slice(&[0x49, 0x83, 0x78, 0x08, 0x00]);
@@ -658,13 +808,18 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&reach.to_le_bytes());
         self.bytes.extend_from_slice(&[0x49, 0x3B, 0x00]);
         self.exit_if(A);
-        for (arg, param, tag) in passed {
-            // mov rax, [arg + 8]; mov [param + 8], rax; mov qword
-            // [param], tag
-            self.val(&[0x48, 0x8B, 0x87], arg);
-            self.slot(&[0x48, 0x89, 0x87], mine + param, 8);
-            self.slot(&[0x48, 0xC7, 0x87], mine + param, 0);
-            self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        if plain {
+            for (arg, param, tag) in passed {
+                // mov rax, [arg + 8]; mov [param + 8], rax; mov qword
+                // [param], tag
+                self.val(&[0x48, 0x8B, 0x87], arg);
+                self.slot(&[0x48, 0x89, 0x87], mine + param, 8);
+                self.slot(&[0x48, 0xC7, 0x87], mine + param, 0);
+                self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+            }
+        } else {
+            self.helper(self.helpers.step);
+            self.exit_if(NE);
         }
         // dec qword [r8 + 8]; add rdi, shift; call
         self.bytes
@@ -680,37 +835,61 @@ impl Asm<'_> {
         self.jump(&[0x0F, 0x80 | NE], To::Unwind(self.pc, callee, d));
         // inc qword [r8 + 8]
         self.bytes.extend_from_slice(&[0x49, 0xFF, 0x40, 0x08]);
-        self.store(d, result);
+        match ret.tag() {
+            Some(result) => self.store(d, result),
+            None => self.helper(self.helpers.landed),
+        }
         true
     }
 
-    /// Returns the value of `r` in `rax` with 1 in `edx`, and leaves
-    /// every register of the frame as an unwritten one.
+    /// Returns with 1 in `edx` and every register of the frame an
+    /// unwritten one. A number or a `Bool` is returned in `rax`; any
+    /// other value is left in the first register of the frame, for the
+    /// caller to take. When a register of the function can hold a
+    /// reference, the helper clears the frame.
     fn ret(&mut self, r: Reg) -> bool {
         let kind = self.kind(r);
         let nregs = self.code.nregs;
-        let returns = self.rets.get(self.func as usize) == Some(&kind);
-        let (Some(tag), true) = (kind.tag(), returns && nregs <= MAX_CLEARED) else {
+        if self.rets.get(self.func as usize) != Some(&kind) {
             return false;
-        };
-        self.guard(r, tag);
-        for other in 0..nregs {
-            self.guard_plain(other);
         }
-        // mov rax, [r + 8]
-        self.val(&[0x48, 0x8B, 0x87], r);
-        for cleared in 0..nregs {
-            // mov qword [cleared], tag of Bool; mov qword [cleared + 8], 0
-            self.tag(&[0x48, 0xC7, 0x87], cleared);
-            self.bytes
-                .extend_from_slice(&u32::from(Value::TAG_BOOL).to_le_bytes());
-            self.val(&[0x48, 0xC7, 0x87], cleared);
-            self.bytes.extend_from_slice(&[0; 4]);
+        let mine = self.kinds.get(self.func as usize);
+        let plain = mine.is_some_and(|kinds| kinds.iter().all(|kind| *kind != Kind::Other));
+        if let Some(tag) = kind.tag() {
+            self.guard(r, tag);
+        }
+        if let (Some(_), true) = (kind.tag(), plain && nregs <= MAX_CLEARED) {
+            for other in 0..nregs {
+                self.guard_plain(other);
+            }
+            // mov rax, [r + 8]
+            self.val(&[0x48, 0x8B, 0x87], r);
+            for cleared in 0..nregs {
+                self.unwritten(cleared);
+            }
+        } else {
+            self.helper(self.helpers.step);
+            self.exit_if(NE);
+            if kind != Kind::Other {
+                // mov rax, [first register + 8]
+                self.val(&[0x48, 0x8B, 0x87], 0);
+                self.unwritten(0);
+            }
         }
         // mov edx, 1; ret
         self.bytes
             .extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0xC3]);
         true
+    }
+
+    /// `mov qword [r], tag of Bool; mov qword [r + 8], 0`: `r` held no
+    /// reference.
+    fn unwritten(&mut self, r: Reg) {
+        self.tag(&[0x48, 0xC7, 0x87], r);
+        self.bytes
+            .extend_from_slice(&u32::from(Value::TAG_BOOL).to_le_bytes());
+        self.val(&[0x48, 0xC7, 0x87], r);
+        self.bytes.extend_from_slice(&[0; 4]);
     }
 
     /// The start of a template on the element of the vector in `a` at
@@ -889,12 +1068,17 @@ impl Asm<'_> {
             self.pc = pc as u32;
             self.seen.clear();
             let start = self.bytes.len();
-            let fixups = self.fixups.len();
-            let made = self.template(*ins);
+            let (fixups, calls) = (self.fixups.len(), self.calls.len());
+            let mut made = self.template(*ins);
             if !made {
                 // A template that gave up part way left nothing.
                 self.bytes.truncate(start);
                 self.fixups.truncate(fixups);
+                self.calls.truncate(calls);
+                self.seen.clear();
+                made = helped(*ins) && self.helped();
+            }
+            if !made {
                 self.leave(pc as u32);
             }
             at.push((start as u32, made));
@@ -948,6 +1132,7 @@ impl Jit {
         let kinds: Vec<Vec<Kind>> = module.fns.iter().map(regs).collect();
         let rets: Vec<Kind> = module.fns.iter().map(|f| Kind::of(&f.ret)).collect();
         let shape = exe::shape();
+        let helpers = exe::helpers();
         let mut bytes = start();
         let mut fns = Vec::new();
         let mut entries = Vec::new();
@@ -970,6 +1155,7 @@ impl Jit {
                 pc: 0,
                 seen: Vec::new(),
                 calls,
+                helpers,
             };
             let at = asm.assembled()?;
             bytes = asm.bytes;
@@ -992,9 +1178,11 @@ impl Jit {
     /// with the frame of `func`, and every register after the frame
     /// holds a value without a reference count: the frames of at most
     /// `calls` calls in progress at once go there. Stops at `pc` itself,
-    /// with nothing run, when the instruction has no template.
+    /// with nothing run, when the instruction has no template. `prog` is
+    /// the program this was compiled from.
     pub(crate) fn run(
         &self,
+        prog: &Program,
         func: u32,
         pc: u32,
         room: &mut [Value],
@@ -1010,12 +1198,17 @@ impl Jit {
         if room.len() < *nregs {
             return Stop::At(pc);
         }
-        match self.exe.run(*start as usize, room, calls, recs) {
+        match self.exe.run(prog, *start as usize, room, calls, recs) {
             None => Stop::At(pc),
             Some((at, 0, _)) => Stop::At(at as u32),
-            // Only the template of a `ret` leaves 1, and a function
-            // has it only when what it returns is plain.
-            Some((bits, 1, _)) => ret.value(bits).map_or(Stop::At(pc), Stop::Returned),
+            // Only the template of a `ret` leaves 1: with the value in
+            // the first register of the frame when it is not a number
+            // or a `Bool`.
+            Some((bits, 1, _)) => Stop::Returned(match (ret.value(bits), room.first_mut()) {
+                (Some(value), _) => value,
+                (None, Some(first)) => std::mem::replace(first, UNSET),
+                (None, None) => return Stop::At(pc),
+            }),
             Some((_, _, records)) => Stop::Calls(records),
         }
     }
@@ -1052,7 +1245,7 @@ mod tests {
         let main = named(&module, "main");
         let mut room = vec![UNSET; prog.fns[main as usize].nregs as usize + spare];
         let mut recs = vec![Rec::default(); calls + 1];
-        let stop = jit.run(main, 0, &mut room, calls, &mut recs);
+        let stop = jit.run(&prog, main, 0, &mut room, calls, &mut recs);
         (prog, stop, room, recs)
     }
 
@@ -1215,7 +1408,7 @@ mod tests {
         let nregs = prog.fns[main as usize].nregs as usize;
         let mut frame = vec![Value::Str(text.clone()); nregs];
         assert!(matches!(
-            jit.run(main, 0, &mut frame, 0, &mut []),
+            jit.run(&prog, main, 0, &mut frame, 0, &mut []),
             Stop::At(0)
         ));
         assert_eq!(Rc::strong_count(&text), nregs + 1);
@@ -1235,7 +1428,7 @@ mod tests {
         for held in (0..code.nregs).filter(|held| *held != r) {
             let mut frame = vec![Value::Int(7); code.nregs as usize];
             frame[held as usize] = Value::Str(text.clone());
-            let stop = jit.run(main, ret, &mut frame, 0, &mut []);
+            let stop = jit.run(&prog, main, ret, &mut frame, 0, &mut []);
             assert!(matches!(stop, Stop::At(at) if at == ret));
             assert_eq!(Rc::strong_count(&text), 2);
             assert!(matches!(frame[r as usize], Value::Int(7)));
@@ -1249,15 +1442,15 @@ mod tests {
         let nregs = prog.fns[main as usize].nregs as usize;
         let mut short = vec![UNSET; nregs - 1];
         assert!(matches!(
-            jit.run(main, 0, &mut short, 0, &mut []),
+            jit.run(&prog, main, 0, &mut short, 0, &mut []),
             Stop::At(0)
         ));
         let mut frame = vec![UNSET; nregs];
         assert!(matches!(
-            jit.run(u32::MAX, 0, &mut frame, 0, &mut []),
+            jit.run(&prog, u32::MAX, 0, &mut frame, 0, &mut []),
             Stop::At(0)
         ));
-        let stop = jit.run(main, u32::MAX, &mut frame, 0, &mut []);
+        let stop = jit.run(&prog, main, u32::MAX, &mut frame, 0, &mut []);
         assert!(matches!(stop, Stop::At(u32::MAX)));
         assert!(unset(&frame));
     }
@@ -1267,7 +1460,7 @@ mod tests {
         let (module, prog, jit) = built(FIB);
         let main = named(&module, "main");
         let mut room = vec![UNSET; prog.fns[main as usize].nregs as usize + 4096];
-        let stop = jit.run(main, 0, &mut room, 64, &mut []);
+        let stop = jit.run(&prog, main, 0, &mut room, 64, &mut []);
         let Stop::At(pc) = stop else {
             panic!("did not stop at an instruction");
         };
@@ -1286,19 +1479,24 @@ mod tests {
         pick: impl Fn(&Ins) -> Option<Vec<Reg>>,
         held: Vec<Value>,
     ) -> (bool, Vec<Value>) {
-        let (module, prog, jit) = built(src);
+        let (module, mut prog, _) = built(src);
         let func = named(&module, name);
-        let code = &prog.fns[func as usize];
-        let found = code.ins.iter().enumerate();
+        let found = prog.fns[func as usize].ins.iter().enumerate();
         let (pc, regs) = found
             .filter_map(|(pc, ins)| Some((pc as u32, pick(ins)?)))
             .next()
             .expect("the instruction");
+        // The function ends after the instruction, so that machine
+        // code stops there with the registers as the instruction left
+        // them.
+        prog.fns[func as usize].ins.truncate(pc as usize + 1);
+        let jit = Jit::compile(&prog, &module).expect("machine code");
+        let code = &prog.fns[func as usize];
         let mut frame = vec![UNSET; code.nregs as usize];
         for (reg, value) in regs.iter().zip(held) {
             frame[*reg as usize] = value;
         }
-        let stop = jit.run(func, pc, &mut frame, 0, &mut []);
+        let stop = jit.run(&prog, func, pc, &mut frame, 0, &mut []);
         let after = regs
             .iter()
             .map(|reg| std::mem::replace(&mut frame[*reg as usize], UNSET))
@@ -1513,7 +1711,7 @@ mod tests {
         let mut frame = vec![UNSET; prog.fns[func as usize].nregs as usize];
         frame[a as usize] = Value::agg(vec![Value::Nat(7), Value::Nat(0), Value::Nat(5)]);
         frame[i as usize] = Value::Nat(2);
-        let stop = jit.run(func, pc as u32, &mut frame, 0, &mut []);
+        let stop = jit.run(&prog, func, pc as u32, &mut frame, 0, &mut []);
         assert!(matches!(stop, Stop::At(at) if at as usize == pc + 1));
         assert!(matches!(frame[i as usize], Value::Nat(5)));
     }
@@ -1556,6 +1754,179 @@ mod tests {
             assert!(!ran);
             assert!(matches!(after[1], Value::Bool(false)));
         }
+    }
+
+    const MADE: &str = "type Pt := {x : Int, y : Int}\n\
+                        def mk (a : Int) : Pt := {x := a, y := a + 1}\n\
+                        def main : Int := (mk 3).y\n";
+
+    const SAME: &str = "def same (v : Vec Int ?) : Vec Int ? := v\n\
+                        def main : Vec Int ? := same [1, 2, 3]\n";
+
+    #[test]
+    fn records_and_vectors_go_through_calls_and_returns_in_machine_code() {
+        let (_, stop, room, _) = started_with(MADE, 4096, 64);
+        assert!(matches!(stop, Stop::Returned(Value::Int(4))));
+        assert!(unset(&room));
+        let (_, stop, room, _) = started_with(PART, 4096, 64);
+        assert!(matches!(stop, Stop::Returned(Value::Int(2))));
+        assert!(unset(&room));
+        let (_, stop, room, _) = started_with(SAME, 4096, 64);
+        let Stop::Returned(got) = stop else {
+            panic!("the vector is not returned");
+        };
+        assert_eq!(ints(&got), [1, 2, 3]);
+        assert!(unset(&room));
+    }
+
+    #[test]
+    fn a_call_that_carries_a_record_stops_where_there_is_no_room() {
+        // No calls left, and no registers after the frame: the call is
+        // left to the interpreter, and nothing is written.
+        for (spare, calls) in [(4096, 0), (0, 64)] {
+            let (prog, stop, room, _) = started_with(MADE, spare, calls);
+            let Stop::At(pc) = stop else {
+                panic!("the call ran with {spare} registers and {calls} calls");
+            };
+            let main = prog.fns.iter().position(|f| f.name == "main").unwrap();
+            assert!(matches!(prog.fns[main].ins[pc as usize], Ins::Call(..)));
+            assert!(room
+                .iter()
+                .skip(prog.fns[main].nregs as usize)
+                .all(|v| { matches!(v, Value::Bool(false)) }));
+        }
+    }
+
+    /// The first instruction of `name` that `pick` takes.
+    fn found(prog: &Program, func: u32, pick: impl Fn(&Ins) -> bool) -> u32 {
+        let ins = &prog.fns[func as usize].ins;
+        ins.iter().position(pick).expect("the instruction") as u32
+    }
+
+    #[test]
+    fn the_step_helper_refuses_what_it_is_not_given_whole() {
+        let (module, prog, _) = built(AT);
+        let at = named(&module, "at");
+        let code = &prog.fns[at as usize];
+        let nregs = code.nregs as usize;
+        let pc = found(&prog, at, |ins| matches!(ins, Ins::Index(..)));
+        let Ins::Index(d, a, i) = code.ins[pc as usize] else {
+            unreachable!()
+        };
+        let frame = || {
+            let mut frame = vec![UNSET; nregs];
+            frame[a as usize] = three();
+            frame[i as usize] = Value::Nat(1);
+            frame
+        };
+        // It runs the read.
+        let mut room = frame();
+        assert!(step(&prog, &mut room, at, pc));
+        assert!(matches!(room[d as usize], Value::Int(2)));
+        // No such function, no such instruction, a frame too short.
+        assert!(!step(&prog, &mut frame(), prog.fns.len() as u32, pc));
+        assert!(!step(&prog, &mut frame(), at, code.ins.len() as u32));
+        assert!(!step(&prog, &mut frame()[..nregs - 1], at, pc));
+        // A fault leaves every register as it was.
+        let mut room = frame();
+        room[i as usize] = Value::Nat(3);
+        assert!(!step(&prog, &mut room, at, pc));
+        assert!(matches!(room[d as usize], Value::Bool(false)));
+        assert_eq!(ints(&room[a as usize]), [1, 2, 3]);
+        // An instruction that is not one of the helper's.
+        let (module, prog, _) = built(FIB);
+        let fib = named(&module, "fib");
+        let pc = found(&prog, fib, |ins| matches!(ins, Ins::JumpIf(..)));
+        let mut room = vec![Value::Int(1); prog.fns[fib as usize].nregs as usize];
+        assert!(!step(&prog, &mut room, fib, pc));
+        assert!(room.iter().all(|v| matches!(v, Value::Int(1))));
+    }
+
+    #[test]
+    fn the_step_helper_returns_and_drops_what_the_frame_held() {
+        let (module, prog, _) = built(PUT);
+        let put = named(&module, "put");
+        let code = &prog.fns[put as usize];
+        let pc = found(&prog, put, |ins| matches!(ins, Ins::Ret(_)));
+        let Ins::Ret(r) = code.ins[pc as usize] else {
+            unreachable!()
+        };
+        let text: Rc<str> = Rc::from("kept");
+        // One register past the frame, which is not the function's.
+        let mut room = vec![Value::Str(text.clone()); code.nregs as usize + 1];
+        room[r as usize] = three();
+        assert!(step(&prog, &mut room, put, pc));
+        assert_eq!(ints(&room[0]), [1, 2, 3]);
+        assert!(unset(&room[1..code.nregs as usize]));
+        assert!(matches!(room[code.nregs as usize], Value::Str(_)));
+        assert_eq!(Rc::strong_count(&text), 2);
+    }
+
+    #[test]
+    fn the_step_helper_passes_arguments_or_writes_nothing() {
+        let (module, prog, _) = built(PUT);
+        let (main, put) = (named(&module, "main"), named(&module, "put"));
+        let code = &prog.fns[main as usize];
+        let into = &prog.fns[put as usize];
+        let (nregs, wide) = (code.nregs as usize, into.nregs as usize);
+        let pc = found(&prog, main, |ins| matches!(ins, Ins::Call(..)));
+        let Ins::Call(d, _, args) = code.ins[pc as usize] else {
+            unreachable!()
+        };
+        let regs = &code.args[args.0 as usize..(args.0 + args.1) as usize];
+        let frame = |spare: usize| {
+            let mut room = vec![UNSET; nregs + spare];
+            room[regs[0] as usize] = three();
+            room[regs[1] as usize] = Value::Nat(1);
+            room[regs[2] as usize] = Value::Int(9);
+            room
+        };
+        let mut room = frame(wide);
+        assert!(step(&prog, &mut room, main, pc));
+        let past = &room[nregs..];
+        assert_eq!(ints(&past[into.params[0] as usize]), [1, 2, 3]);
+        assert!(matches!(past[into.params[1] as usize], Value::Nat(1)));
+        assert!(matches!(past[into.params[2] as usize], Value::Int(9)));
+        // The caller keeps what it passed.
+        assert_eq!(ints(&room[regs[0] as usize]), [1, 2, 3]);
+        // One register short of the callee's frame: nothing is written.
+        let mut room = frame(wide - 1);
+        assert!(!step(&prog, &mut room, main, pc));
+        assert!(unset(&room[nregs..]));
+        // What the callee gave is moved to the call's register.
+        let mut room = frame(wide);
+        room[nregs] = Value::Int(5);
+        assert!(landed(&prog, &mut room, main, pc));
+        assert!(matches!(room[d as usize], Value::Int(5)));
+        assert!(matches!(room[nregs], Value::Bool(false)));
+        // Not at a call, no register past the frame, no such function.
+        assert!(!landed(
+            &prog,
+            &mut frame(wide),
+            main,
+            code.ins.len() as u32 - 1
+        ));
+        assert!(!landed(&prog, &mut frame(0), main, pc));
+        assert!(!landed(&prog, &mut frame(wide), prog.fns.len() as u32, pc));
+    }
+
+    #[test]
+    fn arguments_are_not_passed_to_a_function_that_takes_another_number() {
+        let (module, prog, _) = built(PUT);
+        let (main, at) = (named(&module, "main"), named(&module, "put"));
+        let code = &prog.fns[main as usize];
+        let frame = vec![Value::Int(1); code.nregs as usize];
+        let mut past = vec![UNSET; prog.fns[at as usize].nregs as usize];
+        // Two arguments for three parameters, arguments that are not
+        // in the code, a callee that is not in the program.
+        assert!(passed(&prog, code, &frame, &mut past, at, (0, 2)).is_none());
+        let len = code.args.len() as u32;
+        assert!(passed(&prog, code, &frame, &mut past, at, (len, 3)).is_none());
+        let none = prog.fns.len() as u32;
+        assert!(passed(&prog, code, &frame, &mut past, none, (0, 3)).is_none());
+        // An argument register the frame does not have.
+        assert!(passed(&prog, code, &frame[..0], &mut past, at, (0, 3)).is_none());
+        assert!(unset(&past));
     }
 
     /// R5 of the specification: how fast machine code is made, with the
