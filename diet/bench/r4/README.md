@@ -9,10 +9,9 @@ Each `NAME.ruchy` has a reference `NAME.rs` that uses only `std` and no
 |---|---|---|
 | `dot-small`, `dot-large` | dot product of 2^15 and 2^20 `f64`, 8 sums | `chunks_exact(8)`, 8 sums |
 | `stencil-small`, `stencil-large` | 3-point stencil over 2^15 and 2^20 `f64`, two sweeps a round | `windows(3)` |
+| `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of indices | checked indexing |
 
-Still missing, so R4 cannot be judged from this set: the gather kernel
-(the language has no way yet to make a vector of indices of a given
-length), the parser (no access to the bytes of a `Str` yet), the
+Still missing, so R4 cannot be judged from this set: the parser (no access to the bytes of a `Str` yet), the
 pipeline, and track 2. One author wrote both sides of every program
 here; R4 asks for references reviewed by two people who wrote neither
 side before the set is frozen.
@@ -24,3 +23,31 @@ time over the time of the emitted Rust): `dot-large` 0.99, `dot-small`
 0.99, `stencil-large` 1.00, `stencil-small` 0.99; geometric mean 0.995.
 Above the floor of 0.97, under the target of 1.05: the measuring test
 fails, as it should.
+
+Two later runs of the measuring test over all six programs, on the
+same loaded host:
+
+| Program | Run 1 | Run 2 |
+|---|---|---|
+| `dot-large` | 1.01 | 0.98 |
+| `dot-small` | 0.99 | 0.94 |
+| `gather-large` | 1.02 | 1.15 |
+| `gather-small` | 1.00 | 1.00 |
+| `stencil-large` | 1.02 | 0.99 |
+| `stencil-small` | 0.99 | 0.93 |
+| geometric mean | 1.005 | 0.995 |
+
+One program moves by as much as 0.13 between the two runs
+(`gather-large`), and three move by 0.05 or more. In run 1 no program
+is further than 0.02 from its reference; in run 2 the furthest is 0.15.
+On this loaded host the set does not show more than a tie. An earlier
+figure of 0.73 for `gather-large`, timed by hand and written in the
+spec, is contradicted by both runs and is withdrawn. The target of 1.05 is not reached in
+either run, and run 2 has two programs under the floor, so R4 is not
+met. A verdict needs a quiet host. The index of the gather into its
+data is not proven, since nothing is known of the elements of the index
+vector, so both sides check it. Two other safe references were tried
+for the first four kernels, `as_chunks::<8>()` for the dot product and
+three zipped slices for the stencil; neither was faster. A reference
+for the gather with `u32` indices was suggested in review and has not
+been measured.

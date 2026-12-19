@@ -38,7 +38,14 @@ fn names() -> Vec<String> {
 fn the_set_is_these_programs_each_with_a_safe_reference() {
     assert_eq!(
         names(),
-        ["dot-large", "dot-small", "stencil-large", "stencil-small"]
+        [
+            "dot-large",
+            "dot-small",
+            "gather-large",
+            "gather-small",
+            "stencil-large",
+            "stencil-small"
+        ]
     );
     for name in names() {
         let path = dir().join(format!("{name}.rs"));

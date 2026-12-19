@@ -58,11 +58,12 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 8] = [
+pub const PRIMS: [&str; 9] = [
     "sum",
     "map",
     "fold",
     "zeros",
+    "fill",
     "int_to_f64",
     "f64_to_f32",
     "f32_to_f64",
@@ -178,6 +179,20 @@ fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     let mut out = Vec::new();
     out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
     out.resize(n, 0.0);
+    Ok(Rc::new(out))
+}
+
+fn fill<T: Clone>(n: u64, v: T) -> Result<Rc<Vec<T>>, Fault> {
+    let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
+    // A value of no size takes no room here but does in the
+    // interpreter: a count that bytes could not be reserved for is
+    // refused for it too.
+    if std::mem::size_of::<T>() == 0 {
+        Vec::<u8>::new().try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+    out.resize(n, v);
     Ok(Rc::new(out))
 }
 
@@ -1089,6 +1104,7 @@ impl<'m> Emit<'m> {
                 arg(2)?
             ),
             "zeros" => format!("zeros({})?", arg(0)?),
+            "fill" => format!("fill({}, {})?", arg(0)?, arg(1)?),
             "int_to_f64" => format!("({} as f64)", arg(0)?),
             "f64_to_f32" => format!("({} as f32)", arg(0)?),
             "f32_to_f64" => format!("f64::from({})", arg(0)?),
@@ -1323,7 +1339,8 @@ mod tests {
         let prog = crate::parse::parse(src).unwrap();
         let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
         let text = super::emit(&module, "t.ruchy").unwrap();
-        let made = |l: &&str| l.starts_with("fn f") || l.starts_with("struct T");
+        let digit = |l: &str| l.as_bytes().get(4).is_some_and(u8::is_ascii_digit);
+        let made = |l: &&str| (l.starts_with("fn f") && digit(l)) || l.starts_with("struct T");
         let made: Vec<&str> = text.lines().filter(made).collect();
         assert_eq!(made.len(), 4, "{made:?}");
         for line in made {
