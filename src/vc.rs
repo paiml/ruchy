@@ -505,7 +505,17 @@ impl Walk<'_> {
                 return;
             }
         }
-        let (Some(r), Some(k)) = (self.whole(dst), y.lit.filter(|k| *k >= 1)) else {
+        let Some(r) = self.whole(dst) else {
+            return;
+        };
+        if kind == Kind::Rem && y.lit.is_none() {
+            let zero = lit(0);
+            let pos = both(&rel(&zero, "<=", x), r"/\", &rel(&zero, "<", y));
+            let range_ok = both(&rel(&zero, "<=", &r), r"/\", &rel(&r, "<", y));
+            self.facts.push(both(&not(&pos), r"\/", &range_ok));
+            return;
+        }
+        let Some(k) = y.lit.filter(|k| *k >= 1) else {
             return;
         };
         let zero = lit(0);
