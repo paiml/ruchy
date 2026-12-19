@@ -962,7 +962,7 @@ impl Asm<'_> {
                 // Const writes the exact same tag in both JIT and interpreter.
             } else if matches!(
                 ins,
-                Ins::Move(..) | Ins::Bin(..) | Ins::Un(..) | Ins::JumpIf(..)
+                Ins::Move(..) | Ins::Bin(..) | Ins::Un(..) | Ins::JumpIf(..) | Ins::Len(..)
             ) && self.fixups.len() == fixups
             {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.

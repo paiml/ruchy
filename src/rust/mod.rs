@@ -708,9 +708,14 @@ impl<'m> Emit<'m> {
         } else {
             format!("rt.enter({nregs})?;")
         };
+        let inline_attr = if fusion::is_leaf(f) && f.name != "main" {
+            "#[inline]\n"
+        } else {
+            ""
+        };
         let _ = writeln!(
             self.out,
-            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    {enter}",
+            "\n// {}\n{inline_attr}fn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    {enter}",
             f.name
         );
         for (r, t) in f.regs.iter().enumerate() {
