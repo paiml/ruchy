@@ -291,11 +291,11 @@ fn an_address_that_is_not_loopback_does_not_compile() {
         ("", "does not start with `http://`"),
         (
             "http://127.0.0.1:8080/a b",
-            "a path with a byte that is not printable ASCII",
+            "a path with a space or another byte that is not a visible ASCII character",
         ),
         (
             "http://127.0.0.1:8080/a\\nX: y",
-            "a path with a byte that is not printable ASCII",
+            "a path with a space or another byte that is not a visible ASCII character",
         ),
     ] {
         let src = format!("tool def add (a b : Int) : Result Int McpError := tool \"{address}\"\n");
@@ -621,7 +621,9 @@ fn a_line_end_in_the_address_does_not_compile() {
         );
         let said = rejected("line-end", &src);
         assert!(
-            said.contains("has a path with a byte that is not printable ASCII"),
+            said.contains(
+                "has a path with a space or another byte that is not a visible ASCII character"
+            ),
             "{end:?}: {said}"
         );
     }
