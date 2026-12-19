@@ -42,7 +42,7 @@ ruchy transpile corpus/float.ruchy
 YAML is a first-class input skin in Ruchy 5.0: declare functions, typed
 arguments, contracts, and MCP tools as structured YAML (`corpus/calls.yaml`) and
 lower to the **byte-identical typed IR** as terse `.ruchy` (as well as written
-`.en` and spoken `.voice` English):
+`.en` and spoken-style `.voice` plain-text transcripts — `.voice` is text, not audio; pipe speech-to-text output into a `.voice` file):
 
 ```yaml
 def: fib
