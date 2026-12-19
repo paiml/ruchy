@@ -9,6 +9,7 @@ pub mod ast;
 pub mod check;
 pub mod cli;
 mod code;
+pub mod contract;
 pub mod effect;
 pub mod english;
 mod fft;

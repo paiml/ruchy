@@ -483,3 +483,185 @@ fn test_rejects_a_file_with_no_tests_or_a_test_of_another_shape() {
     let wrong = file("untyped.ruchy", "def test_x : Bool := 1\n");
     assert_eq!(ruchy(&["test", &wrong]).0, REJECTED);
 }
+
+/// A directory of this test run that does not yet exist.
+fn fresh(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+const THREE: &str = "total def at (v : Vec Int 3) (i : Nat) : Int requires i < 3 := v[i]\n\
+                     def main : Int := at [1, 2, 3] 1 + [4, 5, 6][fin [4, 5, 6] 2]\n";
+
+/// The ids of the contract `text` and whether each is proven.
+fn ids(text: &str) -> Vec<(String, bool)> {
+    let mut all = Vec::new();
+    for line in text.lines() {
+        if let Some(id) = line.strip_prefix("- id: ob_") {
+            all.push((format!("ob_{id}"), false));
+        } else if line == "  status: proven" {
+            all.last_mut().expect("an id before a status").1 = true;
+        }
+    }
+    all
+}
+
+/// The names the Rust `text` gives after `PROOF:`.
+fn cited(text: &str) -> Vec<String> {
+    let parts = text.split("PROOF: ").skip(1);
+    parts
+        .map(|rest| {
+            rest.chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn transpile_out_writes_the_rust_the_lean_file_and_the_contract() {
+    let f = file("three.ruchy", THREE);
+    let dir = fresh("three-out").join("deeper");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, err.as_str()), (OK, ""), "{out}");
+    let name = |e: &str| {
+        dir.join(format!("three.{e}"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let names = format!(
+        "{}\n{}\n{}\n",
+        name("rs"),
+        name("lean"),
+        name("contract.yaml")
+    );
+    assert_eq!(out, names);
+    let read = |e: &str| std::fs::read_to_string(name(e)).expect("written");
+    // The Rust and the Lean file are those of the commands that print them.
+    assert_eq!(read("rs"), ruchy(&["transpile", &f]).1);
+    assert_eq!(read("lean"), ruchy(&["lean", &f]).1);
+    // The contract lists what `prove` lists, in its order.
+    let contract = read("contract.yaml");
+    let proved = ruchy(&["prove", &f]).1;
+    let ids = ids(&contract);
+    // After the obligations `prove` counts them.
+    let lines: Vec<&str> = proved.lines().take(ids.len()).collect();
+    assert!(
+        proved.contains(&format!("\n{} obligations: ", ids.len())),
+        "{contract}\n{proved}"
+    );
+    for ((id, proven), line) in ids.iter().zip(lines) {
+        assert_eq!(*proven, line.ends_with(": proven"), "{id}: {line}");
+    }
+    // Each theorem of the Lean file is the id of one entry.
+    for line in read("lean").lines() {
+        if let Some(rest) = line.strip_prefix("theorem ") {
+            let theorem: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
+            assert_eq!(
+                ids.iter().filter(|(id, _)| *id == theorem).count(),
+                1,
+                "{theorem}"
+            );
+        }
+    }
+    // What the Rust cites as a proof is a proven entry.
+    for name in cited(&read("rs")) {
+        assert!(ids.contains(&(name.clone(), true)), "{name}\n{contract}");
+    }
+}
+
+#[test]
+fn transpile_out_writes_nothing_for_a_program_that_does_not_compile() {
+    let f = file("bad-out.ruchy", "def main : Int := true\n");
+    let dir = fresh("bad-out");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert!(err.starts_with(&format!("{f}:1:")), "{err}");
+    assert!(!dir.exists());
+}
+
+#[test]
+fn transpile_out_does_not_write_over_the_program() {
+    let f = file("over.lean", "def main : Int := 1\n");
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let d = dir.to_string_lossy().into_owned();
+    let (status, out, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert!(
+        err.ends_with("would be written over the program\n"),
+        "{err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&f).expect("kept"),
+        "def main : Int := 1\n"
+    );
+    assert!(!dir.join("over.rs").exists());
+}
+
+#[test]
+fn transpile_out_reports_a_directory_it_cannot_make() {
+    let f = file("nodir.ruchy", "def main : Int := 1\n");
+    let under = format!("{f}/under");
+    let (status, out, err) = ruchy(&["transpile", "--out", &under, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert!(err.starts_with(&format!("{f}: {under}: ")), "{err}");
+}
+
+/// pv takes the contract as valid, Lean checks the file written, and
+/// with Lean an `unsafe` of the Rust cites a proven entry. Needs
+/// `RUCHY_LEAN` and `RUCHY_PV` to name the two binaries.
+#[test]
+#[ignore = "needs RUCHY_LEAN and RUCHY_PV to name the binaries of Lean and pv"]
+fn pv_and_lean_take_what_transpile_out_writes() {
+    let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
+    let pv = std::env::var_os("RUCHY_PV").expect("RUCHY_PV");
+    let f = file("taken.ruchy", THREE);
+    let dir = fresh("taken-out");
+    let d = dir.to_string_lossy().into_owned();
+    let (status, _, err) = ruchy(&["transpile", "--out", &d, &f]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    let contract = dir.join("taken.contract.yaml");
+    let out = Command::new(pv)
+        .arg("validate")
+        .arg(&contract)
+        .output()
+        .expect("pv runs");
+    let said =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("0 error(s), 0 warning(s)"), "{said}");
+    let out = Command::new(lean)
+        .arg(dir.join("taken.lean"))
+        .output()
+        .expect("lean runs");
+    // Lean run again on the file written says of each theorem what
+    // the contract says: proven, when it rests on no `sorry`.
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let text = std::fs::read_to_string(&contract).expect("written");
+    let ids = ids(&text);
+    let theorems = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("  lean_theorem: "));
+    let mut proven = 0;
+    for theorem in theorems {
+        let start = format!("\x27{theorem}\x27 depends on axioms: ");
+        let line = said.lines().find(|l| l.starts_with(&start));
+        let holds = line.is_some_and(|l| !l.contains("sorryAx"));
+        assert!(
+            ids.contains(&(theorem.to_string(), holds)),
+            "{theorem}\n{said}"
+        );
+        proven += usize::from(holds);
+    }
+    // This program has theorems of both kinds.
+    assert_eq!((proven, ids.len()), (3, 6), "{said}");
+    let rust = std::fs::read_to_string(dir.join("taken.rs")).expect("written");
+    let cited = cited(&rust);
+    assert_eq!(cited.len(), 3, "{rust}");
+    for name in cited {
+        assert!(ids.contains(&(name.clone(), true)), "{name}");
+    }
+}

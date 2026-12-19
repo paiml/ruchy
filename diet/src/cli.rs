@@ -66,6 +66,12 @@ usage: ruchy <command> [--strict] <file>
                  proves is left out, and an element read or written
                  without its check is in an `unsafe` block that
                  names the theorem
+  transpile --out <directory> <file>
+                 write three files into the directory, named as the
+                 program is, and print their names: the Rust (`.rs`),
+                 the Lean file of `lean` (`.lean`), and a pv contract
+                 (`.contract.yaml`) that lists every obligation of
+                 `prove`, whether it is proven, and its theorem
   wasm <file>    write beside the file a WebAssembly module (WASI
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
@@ -127,6 +133,9 @@ pub fn run_with(
         #[cfg(not(target_family = "wasm"))]
         [command, flag, addr, file] if command == "serve" && flag == "--http" => {
             serve_http(addr, file, err)
+        }
+        [command, flag, dir, file] if command == "transpile" && flag == "--out" => {
+            transpiled_to(dir, file)
         }
         _ => usage("expected a command and a file"),
     };
@@ -229,6 +238,65 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
     let given = crate::oblige::assumptions(module);
     let report = crate::oblige::report(&found) + &given + &checked;
     (Ok(report), status)
+}
+
+/// `ruchy transpile --out`: the Rust of `transpile`, the Lean file and
+/// the pv contract, written into `dir` under the name of the program.
+/// Nothing is written unless all three can be.
+fn transpiled_to(dir: &str, file: &str) -> Outcome {
+    let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let src = match std::fs::read_to_string(file) {
+        Ok(src) => src,
+        Err(e) => return rejected(e.to_string()),
+    };
+    let (module, _, fell, _) = match compile(&src, file, false) {
+        Ok(compiled) => compiled,
+        Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
+    };
+    let path = std::path::Path::new(file);
+    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        return rejected("the file has no name to give the three files".to_string());
+    };
+    let mut found = crate::oblige::all(&module, &fell);
+    let rust = module
+        .verify()
+        .and_then(|()| with_lean(&module, &mut found))
+        .and_then(|_| crate::rust::emit_proven(&module, file, &found));
+    let rust = match rust {
+        Ok(rust) => rust,
+        Err(problem) => return rejected(problem),
+    };
+    let texts = [
+        ("rs", rust),
+        ("lean", crate::vc::file(&module, &found)),
+        (
+            "contract.yaml",
+            crate::contract::file(&module, &found, file, stem),
+        ),
+    ];
+    let dir = std::path::Path::new(dir);
+    let whole = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let mut names = String::new();
+    for (extension, _) in &texts {
+        let to = dir.join(format!("{stem}.{extension}"));
+        if whole(&to).is_some_and(|t| Some(t) == whole(path)) {
+            return rejected(format!(
+                "{} would be written over the program",
+                to.display()
+            ));
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return rejected(format!("{}: {e}", dir.display()));
+    }
+    for (extension, text) in &texts {
+        let to = dir.join(format!("{stem}.{extension}"));
+        if let Err(e) = std::fs::write(&to, text) {
+            return rejected(format!("{}: {e}", to.display()));
+        }
+        names.push_str(&format!("{}\n", to.display()));
+    }
+    (Ok(names), OK)
 }
 
 /// Has Lean check the theorems of `module` when `RUCHY_LEAN` names the
