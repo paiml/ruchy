@@ -221,6 +221,11 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("qr_r_f32(")
         || body.contains("qr_q_f32(")
         || body.contains("qr_solve_f32(")
+        || body.contains("syrk_f32(")
+        || body.contains("syr2k_f32(")
+        || body.contains("trmm_f32(")
+        || body.contains("symm_f32(")
+        || body.contains("trsm_f32(")
         || body.contains("fft_f32(")
         || body.contains("dft_f32(")
         || body.contains("rfft_f32(")
@@ -235,12 +240,19 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("sparse_dense_f32(")
         || body.contains("spmm_f32(")
         || body.contains("spgemm_f32(")
+        || body.contains("masked_f32(")
+        || body.contains("observed_counts_f32(")
+        || body.contains("filter_columns_f32(")
+        || body.contains("column_means_f32(")
+        || body.contains("sparse_column_means_f32(")
+        || body.contains("knn_graph_f32(")
         || body.contains("tensor_f32(")
         || body.contains("reshape_f32(")
         || body.contains("matmul_f32(")
         || body.contains("batch_matmul_f32(")
         || body.contains("outer_f32(")
-        || body.contains("trace_f32(");
+        || body.contains("trace_f32(")
+        || body.contains("einsum_f32(");
     let need_rc = need_io
         || need_zeros
         || need_fill

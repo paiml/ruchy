@@ -1,0 +1,28 @@
+-- Flagship Deterministic WASM Simulation 4.0:
+-- 256-cell, 200-generation Turing-complete Rule 110 Elementary Cellular Automaton
+-- using dynamic `fill` integer vectors and host-callable `--export rule110_cell`.
+
+def rule110_cell (l : Nat) (c : Nat) (r : Nat) : Nat :=
+  let pat : Nat := l * 4 + c * 2 + r
+  if pat == 0 then 0
+  else if pat == 4 then 0
+  else if pat == 7 then 0
+  else 1
+
+def main : Nat :=
+  let n : Nat := 256
+  let mut cur : Vec Nat ? := fill n 0
+  let mut nxt : Vec Nat ? := fill n 0
+  cur[255] := 1
+  for gen in 0..200 do
+    for i in 0..n do
+      let l : Nat := if i == 0 then 0 else cur[i - 1]
+      let c : Nat := cur[i]
+      let r : Nat := if i + 1 == n then 0 else cur[i + 1]
+      nxt[i] := rule110_cell l c r
+    for i in 0..n do
+      cur[i] := nxt[i]
+  let mut checksum : Nat := 0
+  for i in 0..n do
+    checksum := checksum + cur[i] * (i + 1)
+  checksum

@@ -817,6 +817,67 @@ impl FnEmit<'_> {
                 self.emit_canon_f64();
                 self.local_set(self.reg_local[d as usize]);
             }
+            "fill" => {
+                // fill(n : Nat, v : T) -> Vec T
+                let elem = match &self.f.regs[d as usize] {
+                    Ty::Vec(e, _) => e.as_ref().clone(),
+                    other => return Err(format!("direct WASM `fill` non-Vec `{other}`")),
+                };
+                let esz = elem_size(&elem)?;
+                let n_loc = self.reg_local[args[0] as usize];
+                let v_loc = self.reg_local[args[1] as usize];
+                let dst_loc = self.reg_local[d as usize];
+                // total bytes = n * esz + 8
+                self.local_get(n_loc);
+                self.code.push(0xa7); // i32.wrap_i64
+                self.i32_const(esz);
+                self.code.push(0x6c);
+                self.i32_const(8);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                // tmp_i32_a = ptr; store len at [ptr]
+                self.local_get(self.tmp_i32_a);
+                self.local_get(n_loc);
+                self.code.push(0xa7);
+                self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // i32.store len
+                                                                  // dst_loc = ptr
+                self.local_get(self.tmp_i32_a);
+                self.local_set(dst_loc);
+                // tmp_i32_a = len, tmp_i32_b = 0
+                self.local_get(n_loc);
+                self.code.push(0xa7);
+                self.local_set(self.tmp_i32_a);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                // block { loop { br_if 1 (i >= len); store(dst + 8 + i*esz, v); i += 1; br 0 } }
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]);
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(esz);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.local_get(v_loc);
+                match elem {
+                    Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x08]), // i64.store offset=8
+                    Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]), // f64.store offset=8
+                    Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]), // f32.store offset=8
+                    Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x08]), // i32.store offset=8
+                    other => {
+                        return Err(format!("direct WASM `fill` unsupported element `{other}`"))
+                    }
+                }
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]);
+                self.code.extend_from_slice(&[0x0b, 0x0b]);
+            }
             "nat" => {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.local_set(self.reg_local[d as usize]);

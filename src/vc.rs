@@ -691,7 +691,10 @@ impl Walk<'_> {
                 if crate::oblige::whole(self.ty(dst)) {
                     self.site(Kind::Neg, None);
                 }
-                self.unknown(dst);
+                match (self.get(a), bare(self.ty(dst))) {
+                    (Val::Vector(n), Ty::Vec(..)) => self.set(dst, Val::Vector(n)),
+                    _ => self.unknown(dst),
+                }
             }
         }
     }
@@ -702,7 +705,12 @@ impl Walk<'_> {
         match (name, args) {
             ("fin", [a, i]) => {
                 self.indexed(*a, *i);
-                return self.kept(dst, *i);
+                self.kept(dst, *i);
+                if let (Val::Vector(len), Some(x)) = (self.get(*a), self.whole(dst)) {
+                    self.facts.push(rel(&lit(0), "<=", &x));
+                    self.facts.push(rel(&x, "<", &len));
+                }
+                return;
             }
             ("nat", [i]) => return self.kept(dst, *i),
             _ => {}

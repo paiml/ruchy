@@ -312,15 +312,16 @@ fn transpile_prints_rust_that_names_the_file() {
 
 #[test]
 fn transpile_refuses_a_built_in_it_does_not_write() {
-    let src = "def main : Result (Vec f32 ?) SolveError := syrk [1.0, 2.0, 3.0, 4.0] 2 2 2.0 3.0 [1.0, 1.0, 1.0, 1.0]\n";
+    // All 45 `aprender` scientific built-ins are now transpiled (Wave 3 Pillar 4);
+    // MCP-only built-ins (`declassify.authorization` / `tool`) remain refused.
+    let src = "def main : Result () McpError :=\n  let r := secret_env \"TOKEN\"\n  match r\n  | Ok t => declassify authorization t\n  | Err _ => Ok ()\n";
     let f = file("rust-read.ruchy", src);
     let (status, out, err) = ruchy(&["transpile", &f]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
     let why = ruchy::rust::NOT_YET;
-    assert_eq!(err, format!("{f}: {why} `syrk`\n"));
-    // Every built-in is either written or refused by name.
+    assert_eq!(err, format!("{f}: {why} `declassify.authorization`\n"));
     assert!(ruchy::rust::PRIMS.contains(&"print"));
-    assert!(!ruchy::rust::PRIMS.contains(&"syrk"));
+    assert!(!ruchy::rust::PRIMS.contains(&"declassify.authorization"));
 }
 
 #[test]

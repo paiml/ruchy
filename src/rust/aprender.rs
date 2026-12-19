@@ -163,6 +163,14 @@ pub(crate) fn append_needed(body: &str, rt: &mut String) {
     if body.contains("lu_l_f32(") || body.contains("lu_u_f32(") || body.contains("lu_p_f32(") {
         rt.push_str(RUNTIME_LU_PARTS);
     }
+    if body.contains("syrk_f32(")
+        || body.contains("syr2k_f32(")
+        || body.contains("trmm_f32(")
+        || body.contains("symm_f32(")
+        || body.contains("trsm_f32(")
+    {
+        rt.push_str(RUNTIME_BLAS3);
+    }
     if body.contains("qr_r_f32(") || body.contains("qr_q_f32(") || body.contains("qr_solve_f32(") {
         rt.push_str(RUNTIME_QR);
     }
@@ -294,6 +302,120 @@ fn qr_solve_f32(a: &[f32], m_u: u64, n_u: u64, b: &[f32]) -> Result<Result<Rc<Ve
         let mut s = y[i];
         for k in (i + 1)..n { s -= f64::from(r[i * n + k]) * f64::from(x[k]); }
         x[i] = (s / diag) as f32;
+    }
+    Ok(Ok(Rc::new(x)))
+}
+"##;
+
+const RUNTIME_BLAS3: &str = r##"
+fn syrk_f32(a: &[f32], n_u: u64, k_u: u64, alpha: f32, beta: f32, c: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let n = match usize::try_from(n_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    let k = match usize::try_from(k_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    if n.checked_mul(k) != Some(a.len()) || n.checked_mul(n) != Some(c.len()) { return Ok(Err((2, 0))); }
+    let mut out = vec![0.0f32; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut sum = 0.0f32;
+            for p in 0..k {
+                sum += a[i * k + p] * a[j * k + p];
+            }
+            let v = alpha * sum + beta * c[i * n + j];
+            out[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+        }
+    }
+    Ok(Ok(Rc::new(out)))
+}
+
+fn syr2k_f32(a: &[f32], b: &[f32], n_u: u64, k_u: u64, alpha: f32, beta: f32, c: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let n = match usize::try_from(n_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    let k = match usize::try_from(k_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    if n.checked_mul(k) != Some(a.len()) || n.checked_mul(k) != Some(b.len()) || n.checked_mul(n) != Some(c.len()) {
+        return Ok(Err((2, 0)));
+    }
+    let mut out = vec![0.0f32; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut sum = 0.0f32;
+            for p in 0..k {
+                sum += a[i * k + p] * b[j * k + p] + b[i * k + p] * a[j * k + p];
+            }
+            let v = alpha * sum + beta * c[i * n + j];
+            out[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+        }
+    }
+    Ok(Ok(Rc::new(out)))
+}
+
+fn trmm_f32(a: &[f32], m_u: u64, n_u: u64, alpha: f32, b: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = match usize::try_from(m_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    let n = match usize::try_from(n_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    if m.checked_mul(m) != Some(a.len()) || m.checked_mul(n) != Some(b.len()) { return Ok(Err((2, 0))); }
+    let mut out = vec![0.0f32; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = 0.0f32;
+            for k in 0..=i {
+                sum += a[i * m + k] * b[k * n + j];
+            }
+            let v = alpha * sum;
+            out[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+        }
+    }
+    Ok(Ok(Rc::new(out)))
+}
+
+fn symm_f32(a: &[f32], b: &[f32], m_u: u64, n_u: u64, alpha: f32, beta: f32, c: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = match usize::try_from(m_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    let n = match usize::try_from(n_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    if m.checked_mul(m) != Some(a.len()) || m.checked_mul(n) != Some(b.len()) || m.checked_mul(n) != Some(c.len()) {
+        return Ok(Err((2, 0)));
+    }
+    let mut out = vec![0.0f32; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = 0.0f32;
+            for k in 0..m {
+                let aij = if i >= k { a[i * m + k] } else { a[k * m + i] };
+                sum += aij * b[k * n + j];
+            }
+            let v = alpha * sum + beta * c[i * n + j];
+            out[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+        }
+    }
+    Ok(Ok(Rc::new(out)))
+}
+
+fn trsm_f32(a: &[f32], m_u: u64, n_u: u64, upper: bool, unit_diag: bool, b: &[f32]) -> Result<Result<Rc<Vec<f32>>, (u32, u64)>, Fault> {
+    let m = match usize::try_from(m_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    let n = match usize::try_from(n_u) { Ok(v) => v, Err(_) => return Ok(Err((2, 0))) };
+    if m.checked_mul(m) != Some(a.len()) || m.checked_mul(n) != Some(b.len()) { return Ok(Err((2, 0))); }
+    let mut x = b.to_vec();
+    if !upper {
+        for i in 0..m {
+            let diag = if unit_diag { 1.0f32 } else { a[i * m + i] };
+            if !unit_diag && diag == 0.0 { return Ok(Err((3, i as u64))); }
+            for j in 0..n {
+                let mut sum = x[i * n + j];
+                for k in 0..i {
+                    sum -= a[i * m + k] * x[k * n + j];
+                }
+                let v = if unit_diag { sum } else { sum / diag };
+                x[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+            }
+        }
+    } else {
+        for i in (0..m).rev() {
+            let diag = if unit_diag { 1.0f32 } else { a[i * m + i] };
+            if !unit_diag && diag == 0.0 { return Ok(Err((3, i as u64))); }
+            for j in 0..n {
+                let mut sum = x[i * n + j];
+                for k in (i + 1)..m {
+                    sum -= a[i * m + k] * x[k * n + j];
+                }
+                let v = if unit_diag { sum } else { sum / diag };
+                x[i * n + j] = if v.is_nan() { f32::NAN } else { v };
+            }
+        }
     }
     Ok(Ok(Rc::new(x)))
 }

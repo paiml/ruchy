@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.9.0] - 2026-12-19
+
+### Added (Wave 3 — 10x Consolidated Release: 100% `aprender` Transpilation [61 Built-Ins], WASM 4.0 `fill` + Rule 110 CA, Lean `Neg`/`fin` Prover, 3-Way Fusion Fuzz & Enriched Check JSON)
+- **P1 — Modular `src/rust/prims.rs` Extraction:** Split `Op::Prim` codegen out of `src/rust/mod.rs` (dropping `mod.rs` from 1,927 to 1,577 LOC, max file across `src/` now 1,707 LOC).
+- **P2 — 100% `aprender-solve` BLAS-3 Transpilation (`src/rust/aprender.rs`):** Added std-only Rust transpilation for `syrk`, `syr2k`, `trmm`, `symm`, and `trsm` (`tests/wave3_p2_blas3.rs`).
+- **P3 — 100% `aprender-sparse` Mask & kNN Transpilation (`src/rust/sparse.rs`):** Added std-only Rust transpilation for `masked`, `observed_counts`, `filter_columns`, `column_means`, `sparse_column_means`, and `knn_graph` (`tests/wave3_p3_sparse_full.rs`).
+- **P4 — 100% `aprender-tensor` `einsum` Transpilation (`src/rust/tensor.rs`):** Added general 2-operand `einsum` transpilation; **all 45/45 `aprender` scientific built-ins (61 built-ins total) now transpile bit-exact to `#![forbid(unsafe_code)]` std-only Rust** (`tests/wave3_p4_einsum.rs::all_45_aprender_builtins_are_transpiled`).
+- **P5 — Direct WASM 4.0 (`src/wasm/emit.rs`, `examples/wasm/rule110_ca.ruchy`):** Added native WASM `fill(n, v)` supporting `Int`/`Nat`/`f64`/`f32`/`Bool` vectors, plus 4th flagship `< 4 KiB` zero-WASI deterministic simulation (`rule110_ca.ruchy`, 256-cell Turing-complete Rule 110 CA verified bit-exact under `wasmtime 51.0.2`).
+- **P6 — Prover Power 4.0 (`src/vc.rs`, `tests/wave3_p6_prover.rs`):** Preserved `Vec` length across unary `-v` and recorded `[0, len(v))` postcondition facts after `fin(v, i)`, verified with live Lean `4.15.0`.
+- **P7 — 3-Way Fusion Differential Parity (`tests/wave3_p7_fusion_fuzz.rs`):** Verified Interpreter == JIT == Fused Rust parity across non-associative `f64` multi-stage pipelines and fault-order-preserving `map`/`fold`.
+- **P8 — Enriched `ruchy check --format json` (`src/cli.rs`):** Added `"functions"` and `"obligations"` counts to JSON output.
+- **P9 — Full Matrix Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0`, `wasmtime 51.0.2`, Miri, zero third-party crates (`Cargo.lock` == 6 packages), `src/` 32,966 LOC, max file 1,707 LOC.
+
 ## [5.8.0] - 2026-12-19
 
 ### Added (Wave 2 — 10x Consolidated Release: 100% `aprender-fft`, `aprender-sparse`, `aprender-tensor` Transpilation, WASM Sim 3.0, JIT Move/JumpIf Tag-Elision, Lean `map`/Vec Prover, Multi-Stage Fusion & `ruchy bench --rust`)

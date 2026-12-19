@@ -117,7 +117,7 @@ def main : f64 :=
 | `ruchy check <file>` | Type, taint, totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
-| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`). Supports 49 built-ins including multi-stage `sum`/`map`/`fold` fusion, `cholesky*`, `lu_*`, `qr_*`, 100% of `aprender-fft` (`fft*`/`ifft*`/`rfft`/`irfft`/`dft`), bit-exact `philox`/`threefry`, `aprender-sparse` (`csr`/`sparse_identity`/`sparse_dense`/`spmm`/`spgemm`), and `aprender-tensor` (`tensor`/`reshape`/`matmul`/`batch_matmul`/`outer`/`trace`), `zeros`, `fill`, `fin`, `nat`, numeric casts, `print`, and `io`/`secret` primitives (see `THREAT_MODEL.md`) |
+| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`). Supports **61 built-ins (100% of all 45 `aprender` scientific built-ins)** including multi-stage `sum`/`map`/`fold` fusion, all `aprender-solve` (Cholesky/LU/QR/BLAS-3 `syrk`/`syr2k`/`trmm`/`symm`/`trsm`), all `aprender-fft`, bit-exact `philox`/`threefry`, all `aprender-sparse` (CSR/SpMM/SpGEMM/masked/kNN), and all `aprender-tensor` (`einsum`/`matmul`/`batch_matmul`/`outer`/`trace`), `zeros`, `fill`, `fin`, `nat`, numeric casts, `print`, and `io`/`secret` primitives (see `THREAT_MODEL.md`) |
 | `ruchy bench <file>` | Built-in median-of-11 interpreter vs JIT (plus transpiled `rustc -O` with `--rust`) benchmark with automatic parity verification (`--format json` supported) |
 | `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |

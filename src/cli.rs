@@ -456,9 +456,18 @@ fn command_on(
         },
         "transpile" => transpiled(file, &module, &fell),
         "check" if format_json => {
+            let obs = crate::oblige::all(&module, &fell);
             let doc = crate::json::Json::Object(vec![
                 ("file".into(), crate::json::Json::Str(file.to_string())),
                 ("ok".into(), crate::json::Json::Bool(true)),
+                (
+                    "functions".into(),
+                    crate::json::Json::Int(module.fns.len() as i64),
+                ),
+                (
+                    "obligations".into(),
+                    crate::json::Json::Int(obs.len() as i64),
+                ),
                 ("notes".into(), crate::json::Json::Str(notes)),
             ]);
             (Ok(format!("{}\n", doc.write())), OK)
