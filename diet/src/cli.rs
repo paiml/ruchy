@@ -75,7 +75,8 @@ usage: ruchy <command> [--strict] <file>
   transpile --check <directory> <file>
                  write nothing; report each of those three files that
                  is not, byte for byte, what `transpile --out` writes
-                 for the program now, with the first line that differs.
+                 for the program now, with the first line that differs
+                 (no line for a file that is missing or is not text).
                  Name the program as it was named when they were
                  written, and set RUCHY_LEAN as it was set then
   wasm <file>    write beside the file a WebAssembly module (WASI
