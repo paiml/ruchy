@@ -101,3 +101,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 ## MCP Streamable HTTP Client Hardening (M10 v5.6.0)
 
 - `src/mcp_client.rs` decodes bounded `Transfer-Encoding: chunked` and `text/event-stream` (SSE) replies within `MAX_MESSAGE`, rejects combined `Transfer-Encoding: chunked` + `Content-Length` headers (RFC 9112 smuggling defense), and keeps `Cargo.lock` strictly at 6 packages (`ruchy` + 5 `aprender 0.81.0` leaf crates).
+
+## Wave v5.7.0 Additions
+- **Transpiled scientific built-ins (34 total):** `lu_l`, `lu_u`, `lu_p`, `qr_r`, `qr_q`, `qr_solve`, `fft`, `ifft`, `rfft`, `irfft`, `dft`, `philox`, and `threefry` emit `#![forbid(unsafe_code)]` std-only Rust verified bit-for-bit against the interpreter (`tests/wave_p1_linalg_fft.rs`).
+- **Prover `Str` bounds (`src/vc.rs`):** `Ty::Str` tracks non-negative byte length (exact for string literals) and `s[i]` yields a `Nat` bounded in `0..=255`; out-of-bounds indices remain unprovable (`tests/wave_p5_prover.rs`).
+- **JIT basic-block tag-elision (`src/jit/{mod,a64}.rs`):** `seen` tags persist only across `Ins::Const` and zero-deopt (`fixups` unchanged) `Ins::Bin`/`Ins::Un`, clearing at every jump target, deopt-capable op, call, or fallback.
+- **MCP 2.0 (`src/mcp.rs`, `src/mcp_http.rs`):** `readOnlyHint`/`idempotentHint` annotations are derived solely from the compiler's effect checker (`f.effects == Effects::default()`), `Mcp-Session-Id` is validated as bounded ASCII graphic, and the client rejects mismatched JSON-RPC response `id`s.
