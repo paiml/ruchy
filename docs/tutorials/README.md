@@ -85,10 +85,11 @@ def main : Int := add 20 22
 
 Run tests: `ruchy test docs/tutorials/examples/05_tests.ruchy`
 
-## 6. Three Skins (`terse`, `yaml`, `en`, `voice`)
+## 6. Three Skins (Terse, YAML, and English: Written `.en` & Spoken `.voice`)
 
-Files: `examples/06_skins.{ruchy,yaml,en,voice}` — all four lower to byte-identical
-canonical IR (`ruchy ir`).
+Files: `examples/06_skins.{ruchy,yaml,en,voice}` — all three skins (including
+both written and spoken English forms) lower to byte-identical canonical IR
+(`ruchy ir`).
 
 ## Verification
 
