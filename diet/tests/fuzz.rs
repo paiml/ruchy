@@ -5,12 +5,15 @@
 //! A program is made from a seed alone, so a failure names the seed
 //! that shows it again. The programs are well typed by construction:
 //! one the checker refuses is a fault of the generator and fails the
-//! test. They hold integers, floats and truth values, vectors of a
-//! stated length, `let`, `let mut`, `for`, `while`, `if`, calls of
-//! earlier functions, `fold`, `sum` and `int_to_f64`. They do not hold
-//! records, variants, `match`, text, function values passed about,
-//! `Nat`, `Fin` or `print`: those are checked only by the tests written
-//! by hand.
+//! test. They hold integers, naturals, floats and truth values, vectors
+//! of a stated length read at a literal, at a `fin` and at a natural
+//! that may be past the end, one record type and one variant type,
+//! `match` on a variant, on an integer and on a natural, `let`,
+//! `let mut`, `for`, `while`, `if`, calls of earlier functions, `fold`,
+//! `sum`, `len` and `int_to_f64`. They do not hold text, function
+//! values passed about, `print`, records or variants as parameters or
+//! results, vectors of an unknown length, or a `Fin` kept in a name:
+//! those are checked only by the tests written by hand.
 //!
 //! The run against the JIT is always made. The runs as Rust and under
 //! WASM are ignored unless asked for: the first needs `rustc`, the
@@ -48,9 +51,13 @@ impl Rng {
     }
 }
 
+/// The types every program declares.
+const TYPES: &str = "type Pt := {x : Int, y : f64}\ntype Sh := | Dot | Circle f64 | Rect Int Nat\n";
+
 #[derive(Clone, Copy, PartialEq)]
 enum T {
     Int,
+    Nat,
     F64,
     Bool,
 }
@@ -59,22 +66,26 @@ impl T {
     fn name(self) -> &'static str {
         match self {
             T::Int => "Int",
+            T::Nat => "Nat",
             T::F64 => "f64",
             T::Bool => "Bool",
         }
     }
 
     fn any(rng: &mut Rng) -> T {
-        [T::Int, T::F64, T::Bool][rng.below(3)]
+        [T::Int, T::Nat, T::F64, T::Bool][rng.below(4)]
     }
 }
 
 /// What a body can name.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Scope {
     vars: Vec<(String, T)>,
     /// Vectors of 3: the name and the type of an element.
     vecs: Vec<(String, T)>,
+    /// The names that hold a `Pt` and those that hold a `Sh`.
+    points: Vec<String>,
+    shapes: Vec<String>,
 }
 
 impl Scope {
@@ -93,6 +104,8 @@ struct Gen {
     rng: Rng,
     /// The functions written so far: name, parameters, result.
     fns: Vec<(String, Vec<T>, T)>,
+    /// How many names `match` arms have bound: each is new.
+    bound: usize,
 }
 
 impl Gen {
@@ -112,6 +125,10 @@ impl Gen {
                 ])
                 .to_string(),
             T::Int => format!("{}", rng.below(9)),
+            // No literal above what an `Int` holds: where nothing says
+            // the type, a literal is an `Int`.
+            T::Nat if rng.below(12) == 0 => rng.pick(&["4294967296", "0", "1"]).to_string(),
+            T::Nat => format!("{}", rng.below(9)),
             T::F64 => rng
                 .pick(&["0.0", "1.0", "0.5", "2.5", "0.1", "1e300", "3.0", "1e-320"])
                 .to_string(),
@@ -145,7 +162,27 @@ impl Gen {
         }
         let vecs = scope.vecs_of(t);
         if !vecs.is_empty() && self.rng.below(3) == 0 {
-            return format!("{}[{}]", self.rng.pick(&vecs), self.rng.below(3));
+            let v = self.rng.pick(&vecs).to_string();
+            return match self.rng.below(4) {
+                // A place made by `fin`: 3 is past the end.
+                0 => format!(
+                    "{v}[fin {v} {}]",
+                    self.rng.pick(&["0", "1", "2", "2", "1", "3"])
+                ),
+                // A natural no one has bounded, and one bounded too far.
+                1 => format!("{v}[{}]", self.leaf(T::Nat, scope)),
+                2 => format!("{v}[({} % 4)]", self.leaf(T::Nat, scope)),
+                _ => format!("{v}[{}]", self.rng.below(3)),
+            };
+        }
+        let field = match t {
+            T::Int => "x",
+            T::F64 => "y",
+            _ => "",
+        };
+        if !field.is_empty() && !scope.points.is_empty() && self.rng.below(3) == 0 {
+            let at = self.rng.below(scope.points.len());
+            return format!("{}.{field}", scope.points[at]);
         }
         self.literal(t)
     }
@@ -168,9 +205,11 @@ impl Gen {
             if let Some(call) = self.call(t, scope, d) {
                 return call;
             }
+            return self.matched(t, scope, d);
         }
         match t {
             T::Int => self.int(scope, d, choice),
+            T::Nat => self.nat(scope, d, choice),
             T::F64 => self.float(scope, d, choice),
             T::Bool => self.truth(scope, d, choice),
         }
@@ -189,6 +228,77 @@ impl Gen {
         let op = self.rng.pick(&["+", "+", "-", "-", "*", "*", "/", "%"]);
         let (a, b) = (self.expr(T::Int, scope, d), self.expr(T::Int, scope, d));
         format!("({a} {op} {b})")
+    }
+
+    fn nat(&mut self, scope: &Scope, d: usize, choice: usize) -> String {
+        if choice == 4 && !scope.vecs.is_empty() {
+            let at = self.rng.below(scope.vecs.len());
+            return format!("{}.len", scope.vecs[at].0);
+        }
+        // `-` goes below 0 half the time, so less of it.
+        let op = self.rng.pick(&["+", "+", "+", "*", "*", "-", "/", "%"]);
+        let (a, b) = (self.expr(T::Nat, scope, d), self.expr(T::Nat, scope, d));
+        format!("({a} {op} {b})")
+    }
+
+    /// A new name for a `match` arm to bind.
+    fn binder(&mut self) -> String {
+        self.bound += 1;
+        format!("p{}", self.bound)
+    }
+
+    /// A `Sh`: a name that holds one, or one made here.
+    fn shape(&mut self, scope: &Scope, d: usize) -> String {
+        if !scope.shapes.is_empty() && self.rng.below(2) == 0 {
+            return scope.shapes[self.rng.below(scope.shapes.len())].clone();
+        }
+        match self.rng.below(3) {
+            0 => "Dot".to_string(),
+            1 => format!("(Circle {})", self.expr(T::F64, scope, d)),
+            _ => {
+                let (w, h) = (self.expr(T::Int, scope, d), self.expr(T::Nat, scope, d));
+                format!("(Rect {w} {h})")
+            }
+        }
+    }
+
+    /// A `match` that gives a `t`: on a variant, an integer or a natural.
+    fn matched(&mut self, t: T, scope: &Scope, d: usize) -> String {
+        match self.rng.below(3) {
+            0 => {
+                let on = self.shape(scope, d);
+                let (r, w, h) = (self.binder(), self.binder(), self.binder());
+                let dot = self.expr(t, scope, d);
+                let mut inner = scope.clone();
+                inner.vars.push((r.clone(), T::F64));
+                let circle = self.expr(t, &inner, d);
+                let mut inner = scope.clone();
+                inner.vars.push((w.clone(), T::Int));
+                inner.vars.push((h.clone(), T::Nat));
+                let rect = self.expr(t, &inner, d);
+                format!(
+                    "(match {on} | Dot => {dot} | Circle {r} => {circle} | Rect {w} {h} => {rect})"
+                )
+            }
+            1 => {
+                let on = self.expr(T::Int, scope, d);
+                let (a, b, c) = (
+                    self.expr(t, scope, d),
+                    self.expr(t, scope, d),
+                    self.expr(t, scope, d),
+                );
+                format!("(match {on} | 0 => {a} | 1 => {b} | _ => {c})")
+            }
+            _ => {
+                let on = self.expr(T::Nat, scope, d);
+                let k = self.binder();
+                let zero = self.expr(t, scope, d);
+                let mut inner = scope.clone();
+                inner.vars.push((k.clone(), T::Nat));
+                let more = self.expr(t, &inner, d);
+                format!("(match {on} | 0 => {zero} | {k} + 1 => {more})")
+            }
+        }
     }
 
     fn float(&mut self, scope: &Scope, d: usize, choice: usize) -> String {
@@ -216,11 +326,7 @@ impl Gen {
             let (a, b) = (self.expr(T::Bool, scope, d), self.expr(T::Bool, scope, d));
             return format!("({a} {op} {b})");
         }
-        let of = if self.rng.below(2) == 0 {
-            T::Int
-        } else {
-            T::F64
-        };
+        let of = [T::Int, T::F64, T::Nat][self.rng.below(3)];
         let op = self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
         let (a, b) = (self.expr(of, scope, d), self.expr(of, scope, d));
         format!("({a} {op} {b})")
@@ -238,6 +344,16 @@ impl Gen {
             let items: Vec<String> = (0..3).map(|_| self.expr(t, scope, 1)).collect();
             out.push_str(&format!("  let v{n} := [{}]\n", items.join(", ")));
             scope.vecs.push((format!("v{n}"), t));
+        }
+        if self.rng.below(3) == 0 {
+            let (x, y) = (self.expr(T::Int, scope, 1), self.expr(T::F64, scope, 1));
+            out.push_str(&format!("  let r0 : Pt := {{x := {x}, y := {y}}}\n"));
+            scope.points.push("r0".to_string());
+        }
+        if self.rng.below(3) == 0 {
+            let made = self.shape(scope, 1);
+            out.push_str(&format!("  let s0 : Sh := {made}\n"));
+            scope.shapes.push("s0".to_string());
         }
         for n in 0..self.rng.below(3) {
             let t = T::any(&mut self.rng);
@@ -289,8 +405,9 @@ impl Gen {
         let mut gen = Gen {
             rng: Rng::new(seed),
             fns: Vec::new(),
+            bound: 0,
         };
-        let mut out = String::new();
+        let mut out = String::from(TYPES);
         for n in 0..gen.rng.below(4) {
             let params: Vec<T> = (0..1 + gen.rng.below(3))
                 .map(|_| T::any(&mut gen.rng))
@@ -307,7 +424,7 @@ impl Gen {
             gen.fns.push((format!("f{n}"), params, result));
         }
         // `main` gives one of each, so that each kind is printed.
-        out.push_str("def main : (Int, f64, Bool) :=\n");
+        out.push_str("def main : (Int, f64, Bool, Nat) :=\n");
         let mut scope = Scope::default();
         let mut body = String::new();
         gen.body(&mut scope, T::Int, &mut body);
@@ -315,7 +432,8 @@ impl Gen {
         let int = body[last..].trim().to_string();
         out.push_str(&body[..last]);
         let (float, truth) = (gen.expr(T::F64, &scope, 3), gen.expr(T::Bool, &scope, 3));
-        out.push_str(&format!("  ({int}, {float}, {truth})\n"));
+        let nat = gen.expr(T::Nat, &scope, 3);
+        out.push_str(&format!("  ({int}, {float}, {truth}, {nat})\n"));
         out
     }
 }
@@ -376,21 +494,33 @@ fn the_programs_hold_what_the_generator_can_write() {
         "1e300",
         "<=",
         "!=",
+        "[fin v",
+        " % 4)]",
+        ".len",
+        "r0.x",
+        "r0.y",
+        "match s0 | Dot",
+        "match (Circle",
+        "match (Rect",
+        "| 1 => ",
+        " + 1 => ",
+        ": Nat :=",
     ] {
         assert!(all.contains(part), "no program holds `{part}`");
     }
-    let (mut values, mut overflows, mut zeros) = (0, 0, 0);
+    let (mut values, mut overflows, mut zeros, mut past) = (0, 0, 0, 0);
     for seed in 0..300 {
         match on(&module(seed, &Gen::program(seed)), Engine::Interpreter) {
             Ok(_) => values += 1,
             Err(Fault::Overflow) => overflows += 1,
             Err(Fault::DivideByZero) => zeros += 1,
+            Err(Fault::Index { .. }) => past += 1,
             Err(other) => panic!("seed {seed}: {other}"),
         }
     }
     assert!(
-        values >= 100 && overflows >= 10 && zeros >= 10,
-        "{values} values, {overflows} overflows, {zeros} divisions by zero"
+        values >= 100 && overflows >= 10 && zeros >= 10 && past >= 10,
+        "{values} values, {overflows} overflows, {zeros} divisions by zero, {past} indexes past the end"
     );
 }
 
