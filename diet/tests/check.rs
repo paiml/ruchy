@@ -1173,8 +1173,8 @@ fn a_vector_never_gets_a_type_that_states_another_length() {
     }
 }
 
-/// `secret.matches` gives a `Bool` that is not secret, and nothing else
-/// of a secret gets out through it or through `secret_file`.
+/// `declassify` names `authorization` and nothing else, and gives back
+/// no part of the secret.
 #[test]
 fn a_secret_is_declassified_to_the_authorization_of_a_call_and_nowhere_else() {
     let c = ok("\
@@ -1206,6 +1206,8 @@ def main : Int := 1
     ]);
 }
 
+/// `secret.matches` gives a `Bool` that is not secret, and nothing else
+/// of a secret gets out through it or through `secret_file`.
 #[test]
 fn the_one_way_out_of_a_secret_is_whether_it_matches() {
     let c = ok("\

@@ -715,3 +715,36 @@ fn a_tool_with_no_parameters_is_called() {
         "{request}"
     );
 }
+
+#[test]
+fn a_token_that_does_not_fit_is_refused_and_the_one_before_it_stays() {
+    // What `declassify` itself says, with no call after it.
+    let says = |token: &str| {
+        gives(&format!(
+            "def main : Result () McpError := declassify authorization {token}\n"
+        ))
+    };
+    assert_eq!(says("\"a-good-token\""), "Ok ()");
+    for bad in ["\"two words\"", "\"\"", "\"a\\nb\"", "\"caf\u{e9}\""] {
+        assert_eq!(says(bad), "Err Unauthorized", "{bad}");
+    }
+    // A refused token does not take the place of the one before it.
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 68\r\n\r\n\
+        {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"structuredContent\":{\"result\":5}}}";
+    let (at, thread) = fixed(reply);
+    let src = format!(
+        "{}def main : Result Int McpError :=\n  \
+           let _ := (declassify authorization \"the-first-token\")?\n  \
+           match declassify authorization \"two words\"\n  \
+           | Ok _ => Ok 0\n  \
+           | Err _ => add 2 3\n",
+        tool(at, "add (a b : Int) : Result Int")
+    );
+    assert_eq!(gives_as(&src, None), "Ok 5");
+    let request = thread.join().expect("the listener ends");
+    assert!(
+        request.contains("\r\nAuthorization: Bearer the-first-token\r\n"),
+        "{request}"
+    );
+    assert!(!request.contains("two words"), "{request}");
+}
