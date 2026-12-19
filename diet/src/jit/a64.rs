@@ -19,8 +19,9 @@
 //! return address of its caller on the stack, 16 bytes for each call in
 //! progress, and nothing else is put there.
 //!
-//! A float is moved through a whole-number register, then the one
-//! operation is made on it: no multiply and add are made as one.
+//! A float is loaded and stored directly in a scalar float register
+//! (`d`/`s`), and one operation is made on it: no multiply and add are
+//! made as one.
 
 use super::exe;
 use super::{Kind, To, LAST_PLAIN, MAX_CLEARED, SLOT};
@@ -186,18 +187,25 @@ impl Asm<'_> {
     }
 
     /// A load to `rt`, or a store of it, at `off` bytes from `base`.
-    fn access(&mut self, store: bool, size: Size, rt: u32, base: u32, off: usize) {
+    /// When `fp` is true, `rt` is a scalar float register (`s`/`d`).
+    fn access_raw(&mut self, store: bool, fp: bool, size: Size, rt: u32, base: u32, off: usize) {
         let (scale, bits) = size.parts();
         let load = if store { 0 } else { 0x0040_0000 };
+        let v = if fp { 0x0400_0000 } else { 0 };
         let scaled = off >> scale;
         if scaled << scale == off && scaled < 4096 {
             // ldr or str rt, [base, #off]
-            self.word(0x3900_0000 | bits | load | (scaled as u32) << 10 | base << 5 | rt);
+            self.word(0x3900_0000 | bits | v | load | (scaled as u32) << 10 | base << 5 | rt);
         } else {
             // ldr or str rt, [base, x16]
             self.number(FAR, off as u64);
-            self.word(0x3820_6800 | bits | load | FAR << 16 | base << 5 | rt);
+            self.word(0x3820_6800 | bits | v | load | FAR << 16 | base << 5 | rt);
         }
+    }
+
+    /// A load to `rt`, or a store of it, at `off` bytes from `base`.
+    fn access(&mut self, store: bool, size: Size, rt: u32, base: u32, off: usize) {
+        self.access_raw(store, false, size, rt, base, off);
     }
 
     /// A load or a store at the place `plus` bytes into the register
@@ -207,6 +215,18 @@ impl Asm<'_> {
         // A frame is below 2^31 bytes: `compile` checks it, and `call`
         // checks two frames.
         self.access(store, size, rt, FRAME, slot * SLOT + plus);
+    }
+
+    /// A direct float load or store at the value part of `r`.
+    fn slot_float(&mut self, store: bool, kind: Kind, fd: u32, r: Reg) {
+        self.access_raw(
+            store,
+            true,
+            Size::of(kind),
+            fd,
+            FRAME,
+            r as usize * SLOT + 8,
+        );
     }
 
     /// `rt` takes the value of `r`.
@@ -346,16 +366,9 @@ impl Asm<'_> {
         }
     }
 
-    /// The float register `fd` takes the value of `r`, through `x0`.
+    /// The float register `fd` takes the value of `r` directly.
     fn load_float(&mut self, kind: Kind, fd: u32, r: Reg) {
-        self.load(Size::of(kind), A, r);
-        // fmov d, x0 or fmov s, w0
-        let code = if kind == Kind::F64 {
-            0x9E67_0000
-        } else {
-            0x1E27_0000
-        };
-        self.word(code | A << 5 | fd);
+        self.slot_float(false, kind, fd, r);
     }
 
     /// Compares the float registers `fn_` and `fm`.
@@ -379,13 +392,7 @@ impl Asm<'_> {
         // A NaN is not equal to itself: the interpreter makes it.
         self.compare_float(kind, 0, 0);
         self.exit_if(VS);
-        // fmov x0, d0 or fmov w0, s0
-        self.word(if kind == Kind::F64 {
-            0x9E66_0000
-        } else {
-            0x1E26_0000
-        });
-        self.slot(true, Size::of(kind), A, d as usize, 8);
+        self.slot_float(true, kind, 0, d);
         true
     }
 
@@ -504,13 +511,20 @@ impl Asm<'_> {
     }
 
     fn moved(&mut self, d: Reg, a: Reg) -> bool {
-        let Some(tag) = self.kind(a).tag() else {
+        let kind = self.kind(a);
+        let Some(tag) = kind.tag() else {
             return false;
         };
         self.guard(a, tag);
         self.guard_plain(d);
-        self.load(Size::Quad, A, a);
-        self.store(d, tag);
+        if matches!(kind, Kind::F64 | Kind::F32) {
+            self.slot_float(false, kind, 0, a);
+            self.slot_float(true, kind, 0, d);
+            self.set_tag(d, tag);
+        } else {
+            self.load(Size::Quad, A, a);
+            self.store(d, tag);
+        }
         true
     }
 
