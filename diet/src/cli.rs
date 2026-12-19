@@ -348,15 +348,26 @@ fn transpile_checked(dir: &str, file: &str) -> Outcome {
     for (extension, wants) in &texts {
         let at = dir.join(format!("{stem}.{extension}"));
         let name = at.display();
-        // A file that is not text differs at its first line.
-        let has = match std::fs::read(&at) {
-            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        let bytes = match std::fs::read(&at) {
+            Ok(bytes) => bytes,
             Err(e) => {
                 wrong.push_str(&format!("{file}: {name}: {e}\n"));
                 continue;
             }
         };
-        if let Some((line, has, wants)) = differs(&has, wants) {
+        if bytes == wants.as_bytes() {
+            continue;
+        }
+        // The bytes differ. Where they are not text the lines can read
+        // the same: the file is then named with no line.
+        let has = String::from_utf8_lossy(&bytes);
+        let Some((line, has, wants)) = differs(&has, wants) else {
+            wrong.push_str(&format!(
+                "{file}: {name}: not what `transpile` writes for this program, and not text\n"
+            ));
+            continue;
+        };
+        {
             wrong.push_str(&format!(
                 "{file}: {name}:{line}: not what `transpile` writes for this program\n  \
                  has:   {has}\n  wants: {wants}\n"

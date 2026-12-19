@@ -10,7 +10,8 @@
 //! places of some kind in a function than there are obligations.
 //!
 //! It is a count: it does not say that an obligation is of the right
-//! place, and both counts read the same list of built-ins.
+//! place, and both counts read the same list of built-ins. It trusts
+//! the printer: an operation `ruchy ir` did not print is not counted.
 
 use crate::oblige::{Kind, Obligation};
 use std::collections::BTreeMap;
@@ -56,41 +57,78 @@ impl Class {
 /// How many places of each class each function has.
 pub type Count = BTreeMap<(String, Class), usize>;
 
+/// The types of the registers of the function being read, by name. The
+/// printed IR gives the type of a register where it is first written
+/// and in the header, and not again.
+type Types<'a> = BTreeMap<&'a str, &'a str>;
+
 /// The name of the function a line of the printed IR starts, if it
-/// starts one, and whether it is `total`.
-fn header(line: &str) -> Option<(&str, bool)> {
+/// starts one, and whether it is `total`. The types of its parameters
+/// are put in `types`.
+fn header<'a>(line: &'a str, types: &mut Types<'a>) -> Option<(&'a str, bool)> {
     let total = line.starts_with("total ");
     let rest = line.strip_prefix("total ").unwrap_or(line);
     let rest = rest.strip_prefix("tool ").unwrap_or(rest);
-    let (name, _) = rest.strip_prefix("fn ")?.split_once('(')?;
+    let (name, rest) = rest.strip_prefix("fn ")?.split_once('(')?;
+    types.clear();
+    let params = rest.rsplit_once(") -> ").map_or("", |(params, _)| params);
+    // A type may hold `, ` itself: a parameter starts where a register
+    // and a colon do.
+    let mut last: Option<&str> = None;
+    for part in params.split(", ") {
+        match part.split_once(": ") {
+            Some((reg, ty)) if register(reg) => {
+                types.insert(reg, ty);
+                last = Some(reg);
+            }
+            // The rest of a type that is not one word is not needed:
+            // only `Int` and `Nat` are asked for.
+            _ => {
+                if let Some(reg) = last {
+                    types.insert(reg, "");
+                }
+            }
+        }
+    }
     Some((name, total))
 }
 
+/// Whether `word` is the name of a register: `r` and a number.
+fn register(word: &str) -> bool {
+    word.strip_prefix('r')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The class of the place an indented line of the printed IR is, if it
-/// is one.
-fn class(line: &str) -> Option<Class> {
+/// is one. A type the line gives is put in `types`.
+fn class<'a>(line: &'a str, types: &mut Types<'a>) -> Option<Class> {
     let line = line.trim_start();
     if line.starts_with("holds ") {
         return Some(Class::Contract);
     }
     let (written, by) = line.split_once(" = ")?;
-    let ty = written.split_once(": ")?.1;
-    let ty = ty.strip_prefix("secret ").unwrap_or(ty);
+    let reg = match written.split_once(": ") {
+        Some((reg, ty)) => {
+            types.insert(reg, ty);
+            reg
+        }
+        None => written,
+    };
     let mut words = by.split(' ');
     match words.next()? {
         "index" | "setindex" => Some(Class::Index),
-        "add" | "sub" | "mul" | "div" | "rem" | "neg" if ty == "Int" || ty == "Nat" => {
-            Some(Class::Arithmetic)
+        "add" | "sub" | "mul" | "div" | "rem" | "neg" => {
+            // A register of a type never given is taken to be whole:
+            // too many places stop `transpile`, too few would not.
+            let ty = types.get(reg).copied().unwrap_or("Int");
+            let ty = ty.strip_prefix("secret ").unwrap_or(ty);
+            (ty == "Int" || ty == "Nat").then_some(Class::Arithmetic)
         }
+        "prim" if words.clone().next() == Some("fin") => Some(Class::Index),
         "prim" | "primref" => {
             let name = words.next()?;
-            if name == "fin" {
-                Some(Class::Index)
-            } else if crate::prelude::APRENDER.iter().any(|e| e.name == name) {
-                Some(Class::BuiltIn)
-            } else {
-                None
-            }
+            let known = crate::prelude::APRENDER.iter().any(|e| e.name == name);
+            known.then_some(Class::BuiltIn)
         }
         _ => None,
     }
@@ -99,12 +137,13 @@ fn class(line: &str) -> Option<Class> {
 /// The places of the program whose printed IR is `dump`.
 pub fn count(dump: &str) -> Count {
     let mut found = Count::new();
+    let mut types = Types::new();
     let mut func: Option<&str> = None;
     for line in dump.lines() {
         let place = if line.starts_with(' ') {
-            class(line)
+            class(line, &mut types)
         } else {
-            let head = header(line);
+            let head = header(line, &mut types);
             func = head.map(|(name, _)| name);
             head.and_then(|(_, total)| total.then_some(Class::End))
         };
@@ -152,39 +191,92 @@ mod tests {
         found.into_iter().map(|((f, c), n)| (f, c, n)).collect()
     }
 
+    fn read(line: &str) -> Option<Class> {
+        class(line, &mut Types::new())
+    }
+
     #[test]
     fn a_line_is_read_for_its_place() {
+        let mut types = Types::new();
+        let head = "total fn at(r0: Vec (Int, f64) 3, r1: Nat, r2: f64) -> Int";
+        assert_eq!(header(head, &mut types), Some(("at", true)));
+        assert_eq!(types.get("r1"), Some(&"Nat"));
+        assert_eq!(types.get("r2"), Some(&"f64"));
+        assert_eq!(types.get("r0"), Some(&""));
+        // A register written again has no type on its line: the type
+        // is the one given before.
         assert_eq!(
-            header("total fn at(r0: Vec Int 3, r1: Nat) -> Int"),
-            Some(("at", true))
+            class("  r1 = sub r1 r1", &mut types),
+            Some(Class::Arithmetic)
         );
+        assert_eq!(class("  r2 = add r2 r2", &mut types), None);
         assert_eq!(
-            header("tool fn add(r0: Int) -> Int [net]"),
-            Some(("add", false))
-        );
-        assert_eq!(header("type Option a = | None | Some (a)"), None);
-        assert_eq!(class("  r4: Int = index r0 r1"), Some(Class::Index));
-        assert_eq!(
-            class("    r4: Vec Int 3 = setindex r0 r1 r2"),
+            class("  r0 = setindex r0 r1 r1", &mut types),
             Some(Class::Index)
         );
-        assert_eq!(class("  r15: Fin 3 = prim fin r13 r14"), Some(Class::Index));
-        assert_eq!(class("  r1: Nat = sub r0 r0"), Some(Class::Arithmetic));
-        assert_eq!(class("  r1: secret Int = neg r0"), Some(Class::Arithmetic));
-        assert_eq!(class("  r1: f64 = add r0 r0"), None);
-        assert_eq!(class("  r1: Bool = lt r0 r0"), None);
-        assert_eq!(class("  holds r3"), Some(Class::Contract));
-        assert_eq!(class("  ret r3"), None);
-        assert_eq!(class("  r1: Nat = prim len r0"), None);
+        assert_eq!(
+            class("  r9 = mul r1 r1", &mut types),
+            Some(Class::Arithmetic)
+        );
+        let tool = "tool fn add(r0: Int) -> Int [net]";
+        assert_eq!(header(tool, &mut types), Some(("add", false)));
+        assert_eq!(types.get("r1"), None);
+        assert_eq!(
+            header("type Option a = | None | Some (a)", &mut types),
+            None
+        );
+        assert_eq!(read("  r4: Int = index r0 r1"), Some(Class::Index));
+        assert_eq!(
+            read("    r4: Vec Int 3 = setindex r0 r1 r2"),
+            Some(Class::Index)
+        );
+        assert_eq!(read("  r15: Fin 3 = prim fin r13 r14"), Some(Class::Index));
+        assert_eq!(read("  r1: Nat = sub r0 r0"), Some(Class::Arithmetic));
+        assert_eq!(read("  r1: secret Int = neg r0"), Some(Class::Arithmetic));
+        assert_eq!(read("  r1: f64 = add r0 r0"), None);
+        assert_eq!(read("  r1: Bool = lt r0 r0"), None);
+        assert_eq!(read("  holds r3"), Some(Class::Contract));
+        assert_eq!(read("  ret r3"), None);
+        assert_eq!(read("  r1: Nat = prim len r0"), None);
+        // `fin` as a value has no obligation, as in `oblige`.
+        assert_eq!(read("  r1: Int = primref fin"), None);
         let built_in = crate::prelude::APRENDER[0].name;
         assert_eq!(
-            class(&format!("  r1: f64 = prim {built_in} r0")),
+            read(&format!("  r1: f64 = prim {built_in} r0")),
             Some(Class::BuiltIn)
         );
         assert_eq!(
-            class(&format!("  r1: f64 = primref {built_in}")),
+            read(&format!("  r1: f64 = primref {built_in}")),
             Some(Class::BuiltIn)
         );
+    }
+
+    /// Registers written again: an element replaced in the same vector,
+    /// a sum kept in a name, the result of an `if` written in each arm,
+    /// and a float that is not a place.
+    const AGAIN: &str = "def bump (x : Int) (f : f64) (v : Vec Int 3) : Vec Int 3 :=\n  \
+                         let mut w := v\n  let mut y := x\n  let mut g := f\n  w[0] := 9\n  \
+                         y := y + 1\n  g := g + 1.0\n  \
+                         w[1] := if y > 2 then y * 2 else y - 1\n  w\n\
+                         def main : Int := (bump 1 0.5 [1, 2, 3])[0]\n";
+
+    #[test]
+    fn a_register_written_again_is_counted() {
+        let module = module(AGAIN);
+        let dump = module.dump();
+        assert!(dump.contains("\n  r3 = setindex r3 "), "{dump}");
+        let found = crate::oblige::all(&module, &[]);
+        let bump = |c| count(&dump).get(&("bump".to_string(), c)).copied();
+        assert_eq!(
+            (bump(Class::Index), bump(Class::Arithmetic)),
+            (Some(2), Some(3))
+        );
+        assert_eq!(found.len(), count(&dump).values().sum::<usize>());
+        for gone in 0..found.len() {
+            let mut fewer = found.clone();
+            fewer.remove(gone);
+            assert!(check(&dump, &fewer).is_err(), "{}", found[gone]);
+        }
     }
 
     const NESTED: &str = "total def at (v : Vec Int 3) (i : Nat) : Int requires i + 1 < 4 := v[i]\n\

@@ -790,3 +790,30 @@ fn transpile_check_reports_the_files_of_another_program() {
         "{err}"
     );
 }
+
+/// Bytes that are not text and read, lossily, as the text wanted: the
+/// file is still reported.
+#[test]
+fn transpile_check_compares_bytes_and_not_what_they_read_as() {
+    let f = file("bytes.ruchy", "def main : Str := \"a\u{fffd}b\"\n");
+    let dir = fresh("bytes-out");
+    let d = dir.to_string_lossy().into_owned();
+    assert_eq!(ruchy(&["transpile", "--out", &d, &f]).0, OK);
+    let rust = dir.join("bytes.rs");
+    let bytes = std::fs::read(&rust).expect("written");
+    let mark = "\u{fffd}".as_bytes();
+    let at = bytes.windows(3).position(|w| w == mark).expect("the mark");
+    let mut planted = bytes[..at].to_vec();
+    planted.push(0xff);
+    planted.extend_from_slice(&bytes[at + 3..]);
+    std::fs::write(&rust, planted).expect("planted");
+    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    assert_eq!((status, out.as_str()), (REJECTED, ""));
+    assert_eq!(
+        err,
+        format!(
+            "{f}: {}: not what `transpile` writes for this program, and not text\n",
+            rust.display()
+        )
+    );
+}
