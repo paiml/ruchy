@@ -196,6 +196,61 @@ fn walk(func: &Func, fell: bool) -> Walk<'_> {
     walk
 }
 
+/// Whether a fault at `op` could depend on a value that is `secret`:
+/// whether what the check reads is one. An element that is `secret`
+/// in a vector that is not does not make an index one: the check reads
+/// the index and the length.
+fn reads_secret(func: &Func, op: &Op) -> bool {
+    let ty = |r: &Reg| func.regs.get(*r as usize);
+    let top = |r: &Reg| matches!(ty(r), Some(Ty::Secret(_)));
+    let inside = |r: &Reg| ty(r).is_some_and(Ty::has_secret);
+    match op {
+        Op::Bin(dst, _, a, b) => top(dst) || top(a) || top(b),
+        Op::Un(dst, _, a) => top(dst) || top(a),
+        Op::Index(_, vec, at) | Op::SetIndex(_, vec, at, _) => top(vec) || top(at),
+        Op::Prim(_, name, args) if name == "fin" => args.iter().any(top),
+        Op::Prim(_, _, args) => args.iter().any(inside),
+        _ => false,
+    }
+}
+
+/// Nothing, when every obligation of `found` whose check reads a
+/// `secret` is proven; or the first that is not. A check that stays
+/// can fault, and where a program faults can be seen: it would tell of
+/// the secret. `found` is `all` of `module`, with what was proven
+/// marked.
+pub fn secret(module: &Module, found: &[Obligation]) -> Result<(), String> {
+    for func in &module.fns {
+        let own: Vec<&Obligation> = found.iter().filter(|o| o.func == func.name).collect();
+        let places = places(func);
+        let conds: Vec<&crate::ir::Cond> = func.requires.iter().chain(&func.ensures).collect();
+        let stated = |o: &&&Obligation| matches!(o.kind, Kind::Requires | Kind::Ensures);
+        let stated: Vec<&&Obligation> = own.iter().filter(stated).collect();
+        let Some(first) = own.len().checked_sub(places.len()) else {
+            return Err(format!("`{}`: the obligations are not its own", func.name));
+        };
+        if stated.len() != conds.len() {
+            return Err(format!("`{}`: the obligations are not its own", func.name));
+        }
+        let holds =
+            |c: &&crate::ir::Cond| func.regs.get(c.holds as usize).is_some_and(Ty::has_secret);
+        let mut each: Vec<(&Obligation, bool)> = Vec::new();
+        for (o, c) in stated.iter().zip(&conds) {
+            each.push((**o, holds(c)));
+        }
+        for (o, op) in own[first..].iter().zip(&places) {
+            each.push((*o, reads_secret(func, op)));
+        }
+        let unproven = |(o, reads): &&(&Obligation, bool)| *reads && o.status == Status::Checked;
+        if let Some((o, _)) = each.iter().find(unproven) {
+            return Err(format!(
+                "{o}, and it reads a `secret`: a fault there would tell of the secret"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The obligations of every function of `module`, in its order. `fell`
 /// names the functions declared `total` and not proven to end.
 pub fn all(module: &Module, fell: &[String]) -> Vec<Obligation> {
