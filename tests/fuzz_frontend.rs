@@ -161,7 +161,7 @@ fn fuzz_mcp_stdio_never_panics_on_malformed_lines() {
     ];
     let mut payload = String::new();
     for _ in 0..200 {
-        let line: &str = rng.pick(&frags);
+        let line: &&str = rng.pick(&frags);
         payload.push_str(line);
         payload.push('\n');
     }
