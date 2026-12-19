@@ -612,6 +612,55 @@ fn calls_in_machine_code_are_taken_up_by_the_interpreter() {
     );
 }
 
+/// Elements are read and written in machine code, and the interpreter
+/// takes up what machine code leaves: another holder, an index outside,
+/// elements that are vectors.
+#[test]
+fn elements_in_machine_code() {
+    gives(
+        "def main : (Int, f64, Bool, Int, Nat) :=\n  \
+           let mut a := [1, 2, 3]\n  \
+           let mut x := zeros 3\n  \
+           let mut b := [true, false, true]\n  \
+           let kept := a\n  \
+           let mut acc := 0\n  \
+           for round in 0..100 do\n    \
+             for i in 0..3 do\n      \
+               a[i] := a[i] + 1\n      \
+               x[i] := x[i] + 0.5\n      \
+               b[i] := b[i] == false\n      \
+               acc := acc + kept[i]\n  \
+           (a[0] + a[2], x[1], b[1], acc, a.len + x.len)",
+        "(204, 50.0, false, 600, 6)",
+    );
+    let fill = "def fill (v : Vec Int ?) (n : Nat) : Vec Int ? :=\n  \
+                  let mut w := v\n  \
+                  for i in 0..n do\n    \
+                    w[i] := 7\n  \
+                  w\n";
+    gives(
+        &format!(
+            "{fill}def main : (Vec Int ?, Vec Int ?) :=\n  let a := [1, 2, 3]\n  (a, fill a 3)"
+        ),
+        "([1, 2, 3], [7, 7, 7])",
+    );
+    faults(
+        &format!("{fill}def main : Vec Int ? := fill [1, 2, 3] 4"),
+        Fault::Index { index: 3, len: 3 },
+    );
+    gives(
+        "def main : Int :=\n  \
+           let mut m := [[1, 2], [3, 4]]\n  \
+           let mut acc := 0\n  \
+           for round in 0..50 do\n    \
+             for i in 0..2 do\n      \
+               m[i] := [m[i][1], m[i][0] + 1]\n      \
+               acc := acc + m[i][0]\n  \
+           acc",
+        "1500",
+    );
+}
+
 #[test]
 fn a_tall_value_built_in_a_loop() {
     gives(

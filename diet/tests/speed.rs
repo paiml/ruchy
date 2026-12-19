@@ -16,6 +16,27 @@ const FLOAT: &str = "def main : f64 :=\n  let mut x := 0.0\n  let mut i := 0\n  
 const CALLS: &str = "def fib (n : Int) : Int := if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
     def main : Int := fib 32\n";
 
+/// Reads and writes of a vector by index.
+const VECTOR: &str = "def main : f64 :=\n  let mut xs := zeros 1000\n  let mut acc := 0.0\n  \
+    for round in 0..5000 do\n    for i in 0..1000 do\n      xs[i] := xs[i] * 0.5 + 1.0\n      \
+    acc := acc + xs[i]\n  acc\n";
+
+/// A built-in over a vector, with a function value.
+const FOLD: &str = "def main : f64 :=\n  let xs := zeros 1000\n  let mut acc := 0.0\n  \
+    for round in 0..3000 do\n    acc := fold (fun a x => a + x + 1.0) acc xs\n  acc\n";
+
+/// Variants and `match`: a list built and walked.
+const LIST: &str = "type L := | Nil | Cons Int L\n\
+    def build (n : Int) (l : L) : L := if n == 0 then l else build (n - 1) (Cons n l)\n\
+    def total_of (l : L) (acc : Int) : Int := match l | Nil => acc | Cons x rest => total_of rest (acc + x)\n\
+    def main : Int :=\n  let mut acc := 0\n  for round in 0..300 do\n    \
+    acc := acc + total_of (build 10000 Nil) 0\n  acc\n";
+
+/// Records and tuples in a loop.
+const RECORD: &str = "type Pt := {x : Int, y : Int}\n\
+    def step (p : Pt) : Pt := {x := p.y + 1, y := p.x}\n\
+    def main : Int :=\n  let mut p := {x := 0, y := 0}\n  for i in 0..3000000 do\n    p := step p\n  p.x + p.y\n";
+
 fn timed(src: &str, engine: Engine) -> (String, f64) {
     let module = lower(&check(&parse(src).expect("parse")).expect("check"));
     let start = Instant::now();
@@ -26,7 +47,15 @@ fn timed(src: &str, engine: Engine) -> (String, f64) {
 #[test]
 #[ignore = "a measurement"]
 fn the_engines_timed() {
-    for (name, src) in [("loop", LOOP), ("float", FLOAT), ("calls", CALLS)] {
+    for (name, src) in [
+        ("loop", LOOP),
+        ("float", FLOAT),
+        ("calls", CALLS),
+        ("vector", VECTOR),
+        ("fold", FOLD),
+        ("list", LIST),
+        ("record", RECORD),
+    ] {
         let (slow_value, slow) = timed(src, Engine::Interpreter);
         let (fast_value, fast) = timed(src, Engine::Jit);
         assert_eq!(slow_value, fast_value);

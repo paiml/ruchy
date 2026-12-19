@@ -7,8 +7,9 @@
 //! the run back to the interpreter, at the same instruction and with
 //! nothing changed, for
 //!
-//! - an instruction without a template (vectors, contracts, calls of
-//!   built-ins and of function values),
+//! - an instruction without a template (making a vector, tuples,
+//!   records, variants, contracts, calls of built-ins and of function
+//!   values),
 //! - a register that does not hold the kind of value its type says,
 //! - and any result that is not plain: an overflow, a zero divisor, a
 //!   division by `-1`, a NaN.
@@ -23,6 +24,12 @@
 //! the run back with such calls in progress, each of them writes a
 //! record on the way out, and the interpreter takes the calls up from
 //! the records, in the frames where they are.
+//!
+//! A read of an element of a vector, its length, and a write of an
+//! element back to the same variable have templates, for elements that
+//! are numbers or `Bool`s. The read leaves for the interpreter when the
+//! index is outside the vector; the write also when anything else
+//! refers to the vector, so a copy is made in one place only.
 //!
 //! Float templates use SSE2 scalar operations, one per instruction: the
 //! same operations the interpreter's Rust compiles to.
@@ -156,6 +163,9 @@ struct Asm<'c> {
     kinds: &'c [Vec<Kind>],
     /// What each function returns.
     rets: &'c [Kind],
+    /// Where the parts of a vector are, when they are where the
+    /// templates can use them.
+    shape: Option<exe::Shape>,
     /// The function being assembled.
     func: u32,
     code: &'c Code,
@@ -541,6 +551,9 @@ impl Asm<'_> {
             Ins::Un(d, op, a) => self.un(d, op, a),
             Ins::Call(d, callee, args) => self.call(d, callee, args),
             Ins::Ret(r) => self.ret(r),
+            Ins::Index(d, a, i) => self.index(d, a, i),
+            Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
+            Ins::Len(d, a) => self.len(d, a),
             _ => self.branch(ins),
         }
     }
@@ -651,6 +664,97 @@ impl Asm<'_> {
         true
     }
 
+    /// The start of a template on the element of the vector in `a` at
+    /// the index in `i`: the element is then at `[rdx + rax * 8]`.
+    /// Leaves for the interpreter when `a` holds no vector or the index
+    /// is outside it, and with `unshared`, when anything else refers to
+    /// the vector.
+    fn element(&mut self, shape: exe::Shape, a: Reg, i: Reg, unshared: bool) -> bool {
+        let Some((tag, _)) = self.counter(i) else {
+            return false;
+        };
+        self.guard(i, tag);
+        self.guard(a, Value::TAG_AGG);
+        // mov rdx, [a + 8]
+        self.val(&[0x48, 0x8B, 0x97], a);
+        if unshared {
+            for count in [shape.strong, shape.weak] {
+                // cmp qword [rdx + count], 1
+                self.bytes
+                    .extend_from_slice(&[0x48, 0x83, 0x7A, count, 0x01]);
+                self.exit_if(NE);
+            }
+        }
+        // mov rax, [i + 8]; cmp rax, [rdx + len]: as unsigned numbers,
+        // so an index below zero is outside too.
+        self.val(&[0x48, 0x8B, 0x87], i);
+        self.bytes.extend_from_slice(&[0x48, 0x3B, 0x42, shape.len]);
+        self.exit_if(AE);
+        // mov rdx, [rdx + ptr]; lea rax, [rax + rax * 2]: an element is
+        // three words.
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr, 0x48, 0x8D, 0x04, 0x40]);
+        true
+    }
+
+    /// `d` takes the element of the vector in `a` at the index in `i`.
+    fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        if !self.element(shape, a, i, false) {
+            return false;
+        }
+        self.guard_plain(d);
+        // cmp qword [rdx + rax * 8], tag
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
+        self.exit_if(NE);
+        // mov rax, [rdx + rax * 8 + 8]
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
+        self.store(d, tag);
+        true
+    }
+
+    /// The element at the index in `i` of the vector in `a` becomes the
+    /// value of `v`, in place: only when the vector goes back to the
+    /// register it came from.
+    fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+            return false;
+        };
+        self.guard(v, tag);
+        if !self.element(shape, a, i, true) {
+            return false;
+        }
+        // cmp qword [rdx + rax * 8], the last plain tag: the element
+        // written over must need no drop.
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, LAST_PLAIN]);
+        self.exit_if(A);
+        // mov rcx, [v + 8]; mov [rdx + rax * 8 + 8], rcx; mov qword
+        // [rdx + rax * 8], tag
+        self.val(&[0x48, 0x8B, 0x8F], v);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0x4C, 0xC2, 0x08, 0x48, 0xC7, 0x04, 0xC2]);
+        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        true
+    }
+
+    /// `d` takes the length of the vector in `a`.
+    fn len(&mut self, d: Reg, a: Reg) -> bool {
+        let (Some(shape), true) = (self.shape, d != a && self.kind(d) == Kind::Nat) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_AGG);
+        self.guard_plain(d);
+        // mov rdx, [a + 8]; mov rax, [rdx + len]
+        self.val(&[0x48, 0x8B, 0x97], a);
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, shape.len]);
+        self.store(d, Value::TAG_NAT);
+        true
+    }
+
     /// `mov eax, pc; xor edx, edx; ret`.
     fn leave(&mut self, pc: u32) {
         self.bytes.push(0xB8);
@@ -758,6 +862,7 @@ impl Jit {
         let regs = |f: &crate::ir::Func| f.regs.iter().map(Kind::of).collect();
         let kinds: Vec<Vec<Kind>> = module.fns.iter().map(regs).collect();
         let rets: Vec<Kind> = module.fns.iter().map(|f| Kind::of(&f.ret)).collect();
+        let shape = exe::shape();
         let mut bytes = START.to_vec();
         let mut fns = Vec::new();
         let mut entries = Vec::new();
@@ -772,6 +877,7 @@ impl Jit {
                 prog,
                 kinds: &kinds,
                 rets: &rets,
+                shape,
                 func: func as u32,
                 code,
                 bytes,
@@ -1085,5 +1191,222 @@ mod tests {
             prog.fns[main as usize].ins[pc as usize],
             Ins::Call(..)
         ));
+    }
+    /// Runs alone the first instruction of `name` that `pick` takes, on
+    /// a frame that holds `held` in the registers `pick` names. Gives
+    /// whether it ran in machine code, and what those registers hold
+    /// after.
+    fn one(
+        src: &str,
+        name: &str,
+        pick: impl Fn(&Ins) -> Option<Vec<Reg>>,
+        held: Vec<Value>,
+    ) -> (bool, Vec<Value>) {
+        let (module, prog, jit) = built(src);
+        let func = named(&module, name);
+        let code = &prog.fns[func as usize];
+        let found = code.ins.iter().enumerate();
+        let (pc, regs) = found
+            .filter_map(|(pc, ins)| Some((pc as u32, pick(ins)?)))
+            .next()
+            .expect("the instruction");
+        let mut frame = vec![UNSET; code.nregs as usize];
+        for (reg, value) in regs.iter().zip(held) {
+            frame[*reg as usize] = value;
+        }
+        let stop = jit.run(func, pc, &mut frame, 0, &mut []);
+        let after = regs
+            .iter()
+            .map(|reg| std::mem::replace(&mut frame[*reg as usize], UNSET))
+            .collect();
+        (matches!(stop, Stop::At(at) if at > pc), after)
+    }
+
+    fn ints(value: &Value) -> Vec<i64> {
+        let Value::Agg(items) = value else {
+            panic!("not a vector");
+        };
+        let int = |v: &Value| match v {
+            Value::Int(i) => *i,
+            _ => panic!("not an Int"),
+        };
+        items.0.iter().map(int).collect()
+    }
+
+    fn three() -> Value {
+        Value::agg(vec![Value::Int(1), Value::Int(2), Value::Int(3)])
+    }
+
+    const PUT: &str = "def put (v : Vec Int ?) (i : Nat) (x : Int) : Vec Int ? :=\n  \
+                       let mut w := v\n  w[i] := x\n  w\n\
+                       def main : Vec Int ? := put [1, 2, 3] 1 9\n";
+
+    /// The write of `put`, on the vector, with the index and the value.
+    fn put(vector: Value, index: Value, value: Value) -> (bool, Value) {
+        let pick = |ins: &Ins| match ins {
+            Ins::SetIndex(d, a, i, v) if d == a => Some(vec![*a, *i, *v]),
+            _ => None,
+        };
+        let (ran, mut after) = one(PUT, "put", pick, vec![vector, index, value]);
+        (ran, after.swap_remove(0))
+    }
+
+    const AT: &str = "def at (v : Vec Int ?) (i : Nat) : Int := v[i]\n\
+                      def main : Int := at [1, 2, 3] 1\n";
+
+    /// The read of `at`, on the vector, with the index, into a register
+    /// that holds `before`.
+    fn at(vector: Value, index: Value, before: Value) -> (bool, Value) {
+        let pick = |ins: &Ins| match ins {
+            Ins::Index(d, a, i) => Some(vec![*a, *i, *d]),
+            _ => None,
+        };
+        let (ran, mut after) = one(AT, "at", pick, vec![vector, index, before]);
+        (ran, after.swap_remove(2))
+    }
+
+    #[test]
+    fn the_parts_of_a_vector_are_found() {
+        let shape = exe::shape().expect("the layout the templates are written for");
+        let mut places = [shape.strong, shape.weak, shape.ptr, shape.len];
+        places.sort_unstable();
+        assert!(places.windows(2).all(|pair| pair[0] + 8 <= pair[1]));
+        assert!(places[3] <= 32);
+    }
+
+    #[test]
+    fn an_element_is_written_in_a_vector_nothing_else_holds() {
+        for (index, want) in [(0, [9, 2, 3]), (1, [1, 9, 3]), (2, [1, 2, 9])] {
+            let (ran, got) = put(three(), Value::Nat(index), Value::Int(9));
+            assert!(ran);
+            assert_eq!(ints(&got), want);
+        }
+        // A `Bool` goes where a number was: neither needs a drop.
+        let flags = Value::agg(vec![Value::Bool(true), Value::Int(2)]);
+        let (ran, got) = put(flags, Value::Nat(0), Value::Int(9));
+        assert!(ran);
+        assert_eq!(ints(&got), [9, 2]);
+    }
+
+    #[test]
+    fn an_element_is_not_written_outside_the_vector() {
+        for index in [3, 4, 1 << 63, u64::MAX] {
+            let (ran, got) = put(three(), Value::Nat(index), Value::Int(9));
+            assert!(!ran, "index {index}");
+            assert_eq!(ints(&got), [1, 2, 3]);
+        }
+        let (ran, got) = put(Value::agg(Vec::new()), Value::Nat(0), Value::Int(9));
+        assert!(!ran);
+        assert!(ints(&got).is_empty());
+    }
+
+    #[test]
+    fn an_element_is_not_written_in_a_vector_something_else_holds() {
+        let other = three();
+        let (ran, got) = put(other.clone(), Value::Nat(1), Value::Int(9));
+        assert!(!ran);
+        assert_eq!((ints(&got), ints(&other)), (vec![1, 2, 3], vec![1, 2, 3]));
+        let vector = three();
+        let Value::Agg(items) = &vector else {
+            panic!("not a vector");
+        };
+        let weak = Rc::downgrade(items);
+        let (ran, got) = put(vector, Value::Nat(1), Value::Int(9));
+        assert!(!ran);
+        assert_eq!(ints(&got), [1, 2, 3]);
+        assert_eq!(weak.strong_count(), 1);
+    }
+
+    #[test]
+    fn an_element_with_a_reference_count_is_not_written_over() {
+        let text: Rc<str> = Rc::from("kept");
+        let mixed = Value::agg(vec![Value::Int(1), Value::Str(text.clone())]);
+        let (ran, got) = put(mixed, Value::Nat(1), Value::Int(9));
+        assert!(!ran);
+        assert_eq!(Rc::strong_count(&text), 2);
+        drop(got);
+        assert_eq!(Rc::strong_count(&text), 1);
+    }
+
+    #[test]
+    fn a_write_leaves_when_a_register_holds_another_kind() {
+        let text: Rc<str> = Rc::from("kept");
+        let (ran, _) = put(Value::Str(text.clone()), Value::Nat(1), Value::Int(9));
+        assert!(!ran);
+        assert_eq!(Rc::strong_count(&text), 1);
+        for (index, value) in [
+            (Value::Int(-1), Value::Int(9)),
+            (Value::Nat(1), Value::Nat(9)),
+            (Value::Nat(1), Value::Str(text.clone())),
+            (Value::Str(text.clone()), Value::Int(9)),
+        ] {
+            let (ran, got) = put(three(), index, value);
+            assert!(!ran);
+            assert_eq!(ints(&got), [1, 2, 3]);
+        }
+        assert_eq!(Rc::strong_count(&text), 1);
+    }
+
+    #[test]
+    fn an_element_is_read_from_a_vector_others_hold_too() {
+        let vector = three();
+        for (index, want) in [(0, 1), (1, 2), (2, 3)] {
+            let (ran, got) = at(vector.clone(), Value::Nat(index), UNSET);
+            assert!(ran);
+            assert!(matches!(got, Value::Int(got) if got == want));
+        }
+        assert_eq!(ints(&vector), [1, 2, 3]);
+    }
+
+    #[test]
+    fn a_read_leaves_what_it_cannot_do_to_the_interpreter() {
+        for index in [3, 1 << 63, u64::MAX] {
+            let (ran, got) = at(three(), Value::Nat(index), UNSET);
+            assert!(!ran, "index {index}");
+            assert!(matches!(got, Value::Bool(false)));
+        }
+        let (ran, _) = at(Value::agg(Vec::new()), Value::Nat(0), UNSET);
+        assert!(!ran);
+        // An element of another kind than the register's, and one with
+        // a reference count.
+        let text: Rc<str> = Rc::from("kept");
+        for element in [Value::Nat(2), Value::F64(2.0), Value::Str(text.clone())] {
+            let (ran, got) = at(Value::agg(vec![element]), Value::Nat(0), UNSET);
+            assert!(!ran);
+            assert!(matches!(got, Value::Bool(false)));
+        }
+        assert_eq!(Rc::strong_count(&text), 1);
+        // A register that holds a reference is not written over.
+        let (ran, got) = at(three(), Value::Nat(1), Value::Str(text.clone()));
+        assert!(!ran);
+        assert!(matches!(got, Value::Str(_)));
+        assert_eq!(Rc::strong_count(&text), 2);
+        // No vector, and an index of another kind.
+        let (ran, _) = at(Value::Str(text.clone()), Value::Nat(0), UNSET);
+        assert!(!ran);
+        let (ran, _) = at(three(), Value::Int(-1), UNSET);
+        assert!(!ran);
+    }
+
+    #[test]
+    fn the_length_of_a_vector_is_read_and_of_a_text_is_not() {
+        let src = "def size (v : Vec Int ?) : Nat := v.len\ndef main : Nat := size [1, 2, 3]\n";
+        let pick = |ins: &Ins| match ins {
+            Ins::Len(d, a) => Some(vec![*a, *d]),
+            _ => None,
+        };
+        for (vector, want) in [(three(), 3), (Value::agg(Vec::new()), 0)] {
+            let (ran, after) = one(src, "size", pick, vec![vector.clone(), UNSET]);
+            assert!(ran);
+            assert!(matches!(after[1], Value::Nat(got) if got == want));
+        }
+        let text: Rc<str> = Rc::from("kept");
+        let (ran, after) = one(src, "size", pick, vec![Value::Str(text.clone()), UNSET]);
+        assert!(!ran);
+        assert!(matches!(after[1], Value::Bool(false)));
+        let held = vec![three(), Value::Str(text.clone())];
+        let (ran, after) = one(src, "size", pick, held);
+        assert!(!ran);
+        assert!(matches!(after[1], Value::Str(_)));
     }
 }

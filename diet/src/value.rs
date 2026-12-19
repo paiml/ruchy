@@ -36,6 +36,8 @@ impl Value {
     pub(crate) const TAG_F64: u8 = 2;
     pub(crate) const TAG_F32: u8 = 3;
     pub(crate) const TAG_BOOL: u8 = 4;
+    /// The tag of a tuple, a record or a vector.
+    pub(crate) const TAG_AGG: u8 = 6;
 }
 
 /// The values held by another value.
