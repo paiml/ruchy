@@ -289,8 +289,14 @@ fn an_address_that_is_not_loopback_does_not_compile() {
         ),
         ("127.0.0.1:8080/mcp", "does not start with `http://`"),
         ("", "does not start with `http://`"),
-        ("http://127.0.0.1:8080/a b", "a path with a space"),
-        ("http://127.0.0.1:8080/a\\nX: y", "a path with a space"),
+        (
+            "http://127.0.0.1:8080/a b",
+            "a path with a byte that is not printable ASCII",
+        ),
+        (
+            "http://127.0.0.1:8080/a\\nX: y",
+            "a path with a byte that is not printable ASCII",
+        ),
     ] {
         let src = format!("tool def add (a b : Int) : Result Int McpError := tool \"{address}\"\n");
         let said = rejected("far.ruchy", &src);
@@ -602,5 +608,38 @@ fn a_size_name_in_the_result_of_a_tool_does_not_compile() {
     assert!(
         said.contains("`same` is a `tool`, and a size name inside a declared type cannot be the result of a tool"),
         "{said}"
+    );
+}
+
+/// A line end in the address would start a header line of the request.
+#[test]
+fn a_line_end_in_the_address_does_not_compile() {
+    for end in ["\\n", "\\r\\n", "\\r"] {
+        let src = format!(
+            "tool def add (a b : Int) : Result Int McpError := tool \"http://127.0.0.1:8080/a{end}X:y\"\n\
+             def main : Result Int McpError := add 1 2\n"
+        );
+        let said = rejected("line-end", &src);
+        assert!(
+            said.contains("has a path with a byte that is not printable ASCII"),
+            "{end:?}: {said}"
+        );
+    }
+}
+
+/// A tool with no parameters is called with no arguments.
+#[test]
+fn a_tool_with_no_parameters_is_called() {
+    let (at, thread) =
+        fixed(b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"structuredContent\":{\"result\":7}}}");
+    let src = format!(
+        "{}def main : Result Int McpError := seven\n",
+        tool(at, "seven : Result Int")
+    );
+    assert_eq!(gives(&src), "Ok 7");
+    let request = thread.join().expect("the listener ends");
+    assert!(
+        request.contains("\"name\":\"seven\",\"arguments\":{}"),
+        "{request}"
     );
 }

@@ -44,6 +44,7 @@ pub fn parse(src: &str) -> Res<Program> {
     let mut r = Reader {
         lines: src.lines().collect(),
         at: 0,
+        depth: 0,
     };
     let mut decls = Vec::new();
     while let Some(line) = r.peek()? {
@@ -118,6 +119,8 @@ impl Line<'_> {
 struct Reader<'a> {
     lines: Vec<&'a str>,
     at: usize,
+    /// How many maps and lists the one being read is inside.
+    depth: u32,
 }
 
 /// A line split into its indentation and the rest, without spaces at
@@ -222,17 +225,21 @@ impl<'a> Reader<'a> {
             return Ok(Node::Empty(line.pos()));
         };
         let listed = next.body == "-" || next.body.starts_with("- ");
-        if next.indent > line.indent && listed {
-            return self.list(next.indent);
-        }
-        if next.indent > line.indent {
-            return self.map(next.indent);
-        }
         // YAML lets the list of a key start under the key itself.
-        if next.indent == line.indent && listed && !item {
-            return self.list(next.indent);
+        let under = next.indent == line.indent && listed && !item;
+        if next.indent <= line.indent && !under {
+            return Ok(Node::Empty(line.pos()));
         }
-        Ok(Node::Empty(line.pos()))
+        if self.depth >= MAX_DEPTH {
+            return Err(Error::at(next.pos(), "nested too deep"));
+        }
+        self.depth += 1;
+        let node = match listed {
+            true => self.list(next.indent),
+            false => self.map(next.indent),
+        };
+        self.depth -= 1;
+        node
     }
 
     /// The lines of a literal block: every line below that is blank or
@@ -353,6 +360,10 @@ fn bracket(e: Error) -> Error {
     Error::at(e.pos, msg)
 }
 
+/// How deep maps and lists may be inside one another. A declaration
+/// needs three levels.
+const MAX_DEPTH: u32 = 32;
+
 /// Advice given with every piece of text YAML would read another way.
 const BLOCK: &str = "put it on the lines below a `|`";
 
@@ -367,6 +378,9 @@ fn plain(text: &str, pos: Pos, bracketed: bool) -> Res<Text> {
         };
         Err(Error::at(at, format!("{why}: {BLOCK}")))
     };
+    if let Some(at) = text.find('\t') {
+        return refuse(at, "a tab, which YAML reads as a space in some places");
+    }
     let first = text.chars().next().unwrap_or(' ');
     if "&*!|>'\"%@`{}[],#".contains(first) {
         return refuse(
