@@ -636,6 +636,61 @@ fn a_request_that_does_not_come_is_given_up() {
     assert_eq!(parts(&back), (408, "the body did not come\n"));
 }
 
+/// Sends `first`, then a byte of `more` every 20 ms for up to 10
+/// seconds, and gives the reply and how long it took to come.
+fn trickled(at: SocketAddr, first: &[u8], more: u8) -> (String, Duration) {
+    let started = std::time::Instant::now();
+    let mut stream = TcpStream::connect(at).expect("connect");
+    stream.write_all(first).expect("the start");
+    let mut sender = stream.try_clone().expect("a second handle");
+    let sending = std::thread::spawn(move || {
+        for _ in 0..500 {
+            std::thread::sleep(Duration::from_millis(20));
+            if sender.write_all(&[more]).is_err() {
+                return;
+            }
+        }
+    });
+    // What came is kept even if the connection is then reset by a
+    // byte sent after the server closed it.
+    let mut back = Vec::new();
+    let mut part = [0u8; 1024];
+    while let Ok(n @ 1..) = stream.read(&mut part) {
+        back.extend_from_slice(&part[..n]);
+    }
+    let took = started.elapsed();
+    sending.join().expect("the sender");
+    (String::from_utf8(back).expect("text"), took)
+}
+
+#[test]
+fn a_request_sent_a_byte_at_a_time_is_given_up_when_its_time_is_over() {
+    let limits = Limits {
+        patience: Duration::from_millis(300),
+        ..few(2)
+    };
+    let s = server(limits);
+    // Each byte comes well inside the limit; the whole does not. With
+    // the limit on each read alone, the reply comes after 10 seconds.
+    let (back, took) = trickled(s.at, b"POST /mcp HTTP/1.1\r\nX-Slow: ", b'a');
+    assert_eq!(parts(&back), (408, "the request did not come\n"));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // The same for a body.
+    let a = auth();
+    let headers = [
+        "Host: 127.0.0.1",
+        a.as_str(),
+        "Content-Type: application/json",
+        "Content-Length: 100000",
+    ];
+    let head = request("POST /mcp HTTP/1.1", &headers, "");
+    let (back, took) = trickled(s.at, &head, b' ');
+    assert_eq!(parts(&back), (408, "the body did not come\n"));
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    // The server still answers.
+    assert_eq!(result(&post(s.at, &call(1, 2, 3))), Some(&Json::Int(5)));
+}
+
 #[test]
 fn with_no_room_left_a_connection_is_told_so_at_once() {
     let limits = Limits {

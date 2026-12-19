@@ -16,8 +16,8 @@
 //!   name that resolves to this machine.
 //!
 //! Limits: `MAX_HEAD` bytes of request line and headers, a body of
-//! `mcp::MAX_MESSAGE` bytes, `Limits::patience` for each read and
-//! write, `Limits::workers` threads each with an interpreter state of
+//! `mcp::MAX_MESSAGE` bytes, `Limits::patience` for a whole request to
+//! arrive and again for its answer to be taken, `Limits::workers` threads each with an interpreter state of
 //! its own, and `Limits::waiting` accepted connections in line; one
 //! more is answered `503` at once.
 
@@ -28,7 +28,7 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most bytes of a request line and its headers.
 pub const MAX_HEAD: usize = 16 << 10;
@@ -47,7 +47,8 @@ pub struct Limits {
     pub workers: usize,
     /// Accepted connections that may wait for a thread.
     pub waiting: usize,
-    /// The longest a read or a write of a connection may take.
+    /// The longest a whole request may take to arrive, and the longest
+    /// its answer may take to be taken.
     pub patience: Duration,
 }
 
@@ -402,10 +403,56 @@ fn exchange<S: Read + Write>(session: &Session, token: &str, stream: &mut S) -> 
 
 /// Sends `answer` and ends the connection. A peer that is gone is not
 /// an error: there is no one left to tell.
-fn send(stream: &mut TcpStream, answer: &Answer) {
+fn send(stream: &mut dyn Write, answer: &Answer) {
     let _ = stream.write_all(&answer.bytes());
     let _ = stream.flush();
-    let _ = stream.shutdown(Shutdown::Write);
+}
+
+/// A connection with one length of time for all that is read from it,
+/// or all that is written to it, from when this is made. A peer that
+/// sends a byte now and then is given up when the time is over; a
+/// limit on each read alone would never end for it.
+struct Hurried<'s> {
+    stream: &'s TcpStream,
+    started: Instant,
+    patience: Duration,
+}
+
+impl<'s> Hurried<'s> {
+    fn new(stream: &'s TcpStream, patience: Duration) -> Hurried<'s> {
+        Hurried {
+            stream,
+            started: Instant::now(),
+            patience,
+        }
+    }
+
+    /// The time left, or the error of a read or write that is too late.
+    fn left(&self) -> std::io::Result<Duration> {
+        let left = self.patience.saturating_sub(self.started.elapsed());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        Ok(left)
+    }
+}
+
+impl Read for Hurried<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.stream.set_read_timeout(Some(self.left()?))?;
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Hurried<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.stream.set_write_timeout(Some(self.left()?))?;
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.stream.flush()
+    }
 }
 
 /// Answers connections from `line` until it is closed.
@@ -421,13 +468,12 @@ fn worker(
     };
     loop {
         let next = line.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(mut stream) = next else {
+        let Ok(stream) = next else {
             return;
         };
-        let _ = stream.set_read_timeout(Some(patience));
-        let _ = stream.set_write_timeout(Some(patience));
-        let answer = exchange(&session, token, &mut stream);
-        send(&mut stream, &answer);
+        let answer = exchange(&session, token, &mut Hurried::new(&stream, patience));
+        send(&mut Hurried::new(&stream, patience), &answer);
+        let _ = stream.shutdown(Shutdown::Write);
     }
 }
 
@@ -439,6 +485,7 @@ fn busy(mut stream: TcpStream) {
         ..refuse(503, "Service Unavailable", "every thread is busy")
     };
     send(&mut stream, &answer);
+    let _ = stream.shutdown(Shutdown::Write);
 }
 
 /// Serves the tools of the module to the connections of `listener`,
