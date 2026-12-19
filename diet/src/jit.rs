@@ -7,8 +7,8 @@
 //! the run back to the interpreter, at the same instruction and with
 //! nothing changed, for
 //!
-//! - an instruction without a template (making a vector, tuples,
-//!   records, variants, contracts, calls of built-ins and of function
+//! - an instruction without a template (making a vector, a tuple or a
+//!   record, variants, contracts, calls of built-ins and of function
 //!   values),
 //! - a register that does not hold the kind of value its type says,
 //! - and any result that is not plain: an overflow, a zero divisor, a
@@ -30,6 +30,8 @@
 //! are numbers or `Bool`s. The read leaves for the interpreter when the
 //! index is outside the vector; the write also when anything else
 //! refers to the vector, so a copy is made in one place only.
+//! A read of a part of a record or tuple that is a number or a `Bool`
+//! has a template too, and leaves when the value has no such part.
 //!
 //! Float templates use SSE2 scalar operations, one per instruction: the
 //! same operations the interpreter's Rust compiles to.
@@ -554,6 +556,7 @@ impl Asm<'_> {
             Ins::Index(d, a, i) => self.index(d, a, i),
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
             Ins::Len(d, a) => self.len(d, a),
+            Ins::Get(d, a, k) => self.get(d, a, k),
             _ => self.branch(ins),
         }
     }
@@ -752,6 +755,36 @@ impl Asm<'_> {
         self.val(&[0x48, 0x8B, 0x97], a);
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, shape.len]);
         self.store(d, Value::TAG_NAT);
+        true
+    }
+
+    /// `d` takes part `k` of the record or tuple in `a`.
+    fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        // Where the part is from the first: three words each.
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_AGG);
+        self.guard_plain(d);
+        // mov rdx, [a + 8]; cmp qword [rdx + len], k: leaves when the
+        // value has `k` parts or fewer.
+        self.val(&[0x48, 0x8B, 0x97], a);
+        self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
+        self.bytes.extend_from_slice(&k.to_le_bytes());
+        self.exit_if(BE);
+        // mov rdx, [rdx + ptr]; cmp qword [rdx + part], tag
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
+        self.bytes.push(tag);
+        self.exit_if(NE);
+        // mov rax, [rdx + part + 8]
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
+        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+        self.store(d, tag);
         true
     }
 
@@ -1432,6 +1465,46 @@ mod tests {
         let stop = jit.run(func, pc as u32, &mut frame, 0, &mut []);
         assert!(matches!(stop, Stop::At(at) if at as usize == pc + 1));
         assert!(matches!(frame[i as usize], Value::Nat(5)));
+    }
+
+    const PART: &str = "type Pt := {x : Int, y : Int}\n\
+                        def part (p : Pt) : Int := p.y\n\
+                        def main : Int := part {x := 1, y := 2}\n";
+
+    /// The read of `part`, on what `p` holds.
+    fn part(p: Value) -> (bool, Vec<Value>) {
+        let pick = |ins: &Ins| match ins {
+            Ins::Get(d, a, 1) => Some(vec![*a, *d]),
+            _ => None,
+        };
+        one(PART, "part", pick, vec![p])
+    }
+
+    #[test]
+    fn a_part_of_a_record_is_read() {
+        let (ran, after) = part(Value::agg(vec![Value::Int(1), Value::Int(2)]));
+        assert!(ran);
+        assert!(matches!(after[1], Value::Int(2)));
+        // And when something else holds the record too.
+        let held = Value::agg(vec![Value::Int(1), Value::Int(-7)]);
+        let (ran, after) = part(held.clone());
+        assert!(ran);
+        assert!(matches!(after[1], Value::Int(-7)));
+        assert_eq!(ints(&held), [1, -7]);
+    }
+
+    #[test]
+    fn a_part_is_not_read_where_there_is_none_or_another_kind() {
+        // One part where two are read, none at all, a part of another
+        // kind, and a value that is no record: all left alone.
+        let short = Value::agg(vec![Value::Int(1)]);
+        let wrong = Value::agg(vec![Value::Int(1), Value::Nat(2)]);
+        let held = Value::agg(vec![Value::Int(1), three()]);
+        for p in [short, Value::agg(vec![]), wrong, held, Value::Int(3)] {
+            let (ran, after) = part(p);
+            assert!(!ran);
+            assert!(matches!(after[1], Value::Bool(false)));
+        }
     }
 
     /// R5 of the specification: how fast machine code is made, with the
