@@ -74,7 +74,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 34] = [
+pub const PRIMS: [&str; 38] = [
     "sum",
     "map",
     "fold",
@@ -107,6 +107,10 @@ pub const PRIMS: [&str; 34] = [
     "rfft",
     "irfft",
     "dft",
+    "fft2",
+    "fft3",
+    "ifft3",
+    "fft_batched",
     "philox",
     "threefry",
 ];
@@ -1232,6 +1236,49 @@ impl<'m> Emit<'m> {
             }
             "dft" => self.fft_pair_result(
                 &format!("dft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "fft2" => self.fft_pair_result(
+                &format!(
+                    "fft2_f32(&{}, &{}, {}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "fft3" => self.fft_pair_result(
+                &format!(
+                    "fft3_f32(&{}, &{}, {}, {}, {}, false)",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "ifft3" => self.fft_pair_result(
+                &format!(
+                    "fft3_f32(&{}, &{}, {}, {}, {}, true)",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "fft_batched" => self.fft_pair_result(
+                &format!(
+                    "fft_batched_f32(&{}, &{}, {}, {}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
                 ret,
             )?,
             "rfft" => self.fft_pair_result(&format!("rfft_f32(&{})", arg(0)?), ret)?,

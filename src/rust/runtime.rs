@@ -225,6 +225,9 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("dft_f32(")
         || body.contains("rfft_f32(")
         || body.contains("irfft_f32(")
+        || body.contains("fft2_f32(")
+        || body.contains("fft3_f32(")
+        || body.contains("fft_batched_f32(")
         || body.contains("philox4x32_10(")
         || body.contains("threefry4x64_20(");
     let need_rc = need_io
