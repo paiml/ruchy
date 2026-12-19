@@ -1409,4 +1409,87 @@ mod tests {
         assert!(!ran);
         assert!(matches!(after[1], Value::Str(_)));
     }
+    #[test]
+    fn a_read_into_the_register_of_its_index() {
+        let (module, mut prog, _) = built(AT);
+        let func = named(&module, "at");
+        let code = &mut prog.fns[func as usize];
+        let found = code
+            .ins
+            .iter()
+            .position(|ins| matches!(ins, Ins::Index(..)));
+        let pc = found.expect("the read");
+        let Ins::Index(_, a, i) = code.ins[pc] else {
+            unreachable!()
+        };
+        // The same read with its result in the register of the index,
+        // which the compiler does not write but the template allows.
+        code.ins[pc] = Ins::Index(i, a, i);
+        let jit = Jit::compile(&prog, &module).expect("memory for code");
+        let mut frame = vec![UNSET; prog.fns[func as usize].nregs as usize];
+        frame[a as usize] = Value::agg(vec![Value::Nat(7), Value::Nat(0), Value::Nat(5)]);
+        frame[i as usize] = Value::Nat(2);
+        let stop = jit.run(func, pc as u32, &mut frame, 0, &mut []);
+        assert!(matches!(stop, Stop::At(at) if at as usize == pc + 1));
+        assert!(matches!(frame[i as usize], Value::Nat(5)));
+    }
+
+    /// R5 of the specification: how fast machine code is made, with the
+    /// steps before it timed apart. An operation is a line of a body in
+    /// the canonical text of the IR; an `else` is not counted.
+    #[test]
+    #[ignore = "a measurement: run with --release --ignored --nocapture"]
+    fn the_rate_of_code_generation() {
+        use std::fmt::Write as _;
+        use std::time::Instant;
+        let mut src = String::new();
+        for f in 0..4000 {
+            let _ = write!(
+                src,
+                "def f{f} (a : Int) (b : f64) (v : Vec Int ?) : Int :=\n  let mut acc := a\n  \
+                 for i in 0..v.len do\n    acc := acc + v[i] * 3 - a / 7\n  \
+                 if b < 1.5 then acc + {f} else acc - {f}\n"
+            );
+        }
+        src.push_str("def main : Int := f0 1 2.0 [1, 2]\n");
+        let start = Instant::now();
+        let parsed = crate::parse::parse(&src).expect("parse");
+        let parse = start.elapsed();
+        let start = Instant::now();
+        let checked = crate::check::check(&parsed).expect("check");
+        let check = start.elapsed();
+        let start = Instant::now();
+        let module = crate::lower::lower(&checked);
+        let lower = start.elapsed();
+        let start = Instant::now();
+        let prog = crate::code::compile(&module).expect("compile");
+        let bytecode = start.elapsed();
+        let mut best = f64::MAX;
+        for _ in 0..5 {
+            let start = Instant::now();
+            let jit = Jit::compile(&prog, &module).expect("memory for code");
+            best = best.min(start.elapsed().as_secs_f64());
+            drop(jit);
+        }
+        let ops: usize = module
+            .fns
+            .iter()
+            .map(|f| {
+                let text = f.dump();
+                let body = text.lines().filter(|l| l.starts_with("  "));
+                body.filter(|l| l.trim() != "else").count()
+            })
+            .sum();
+        let both = bytecode.as_secs_f64() + best;
+        println!(
+            "{ops} operations: parse {parse:.2?}, check {check:.2?}, lower {lower:.2?}, \
+             bytecode {bytecode:.2?}, machine code {:.2} ms (best of 5)",
+            best * 1e3
+        );
+        println!(
+            "machine code alone {:.0} operations a second, with bytecode {:.0}",
+            ops as f64 / best,
+            ops as f64 / both
+        );
+    }
 }
