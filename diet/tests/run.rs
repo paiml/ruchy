@@ -637,7 +637,7 @@ fn deep_recursion_faults_at_the_limit() {
     );
 }
 
-/// Calls of functions on numbers run in machine code on x86-64 Linux,
+/// Calls of functions on numbers run in machine code on x86-64 and arm64 Linux,
 /// and the interpreter takes them up where machine code stops: these
 /// stop it at each kind of place.
 #[test]

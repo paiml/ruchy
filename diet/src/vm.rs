@@ -108,7 +108,7 @@ pub fn run_to(module: &Module, out: &mut (dyn Write + Send)) -> Result<String, F
 pub enum Engine {
     /// The interpreter alone.
     Interpreter,
-    /// Machine code where the host has it (x86-64 Linux) and the
+    /// Machine code where the host has it (x86-64 and arm64 Linux) and the
     /// interpreter for the rest. Elsewhere, the interpreter.
     Jit,
 }
@@ -172,7 +172,10 @@ fn run_here(
 pub(crate) struct Ready<'m> {
     module: &'m Module,
     prog: Program,
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    ))]
     jit: Option<crate::jit::Jit>,
 }
 
@@ -182,17 +185,26 @@ impl<'m> Ready<'m> {
     pub(crate) fn new(module: &'m Module, engine: Engine) -> Result<Ready<'m>, Fault> {
         module.verify().map_err(Fault::Internal)?;
         let prog = compile(module).map_err(Fault::Internal)?;
-        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_os = "linux"
+        ))]
         let jit = match engine {
             Engine::Jit => crate::jit::Jit::compile(&prog, module),
             Engine::Interpreter => None,
         };
-        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        #[cfg(not(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_os = "linux"
+        )))]
         let _ = engine;
         Ok(Ready {
             module,
             prog,
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            #[cfg(all(
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                target_os = "linux"
+            ))]
             jit,
         })
     }
@@ -212,14 +224,23 @@ impl<'m> Ready<'m> {
         if self.module.fns[index].params.len() != args.len() {
             return Err(Fault::Entry(format!("`{name}` takes parameters")));
         }
-        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        #[cfg(all(
+            any(target_arch = "x86_64", target_arch = "aarch64"),
+            target_os = "linux"
+        ))]
         let jit = self.jit.as_ref();
         let mut vm = Vm {
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            #[cfg(all(
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                target_os = "linux"
+            ))]
             jit,
             prog: &self.prog,
             out,
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            #[cfg(all(
+                any(target_arch = "x86_64", target_arch = "aarch64"),
+                target_os = "linux"
+            ))]
             recs: vec![crate::jit::Rec::default(); jit.map_or(0, |_| MACHINE_CALLS + 1)],
             stack: Vec::new(),
             top: 0,
@@ -268,13 +289,19 @@ enum Go {
 
 struct Vm<'p> {
     /// The machine code of the program, when it runs on it.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    ))]
     jit: Option<&'p crate::jit::Jit>,
     prog: &'p Program,
     /// Where `print` writes.
     out: crate::io::Out<'p>,
     /// Where machine code records the calls it had in progress.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    ))]
     recs: Vec<crate::jit::Rec>,
     /// The registers of every call in progress, up to `top`. Every
     /// register from `top` on is `UNSET`.
@@ -294,12 +321,18 @@ const UNSET: Value = Value::Bool(false);
 
 /// The calls machine code may have in progress at once before it hands
 /// them to the interpreter.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux"
+))]
 const MACHINE_CALLS: usize = 4096;
 
 /// The registers kept ready past the top of the stack for the frames of
 /// calls in machine code.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux"
+))]
 const MACHINE_ROOM: usize = 4096;
 
 fn canon(x: f64) -> f64 {
@@ -586,7 +619,10 @@ impl Vm<'_> {
     /// goes. It stops at an instruction the interpreter has to run.
     /// Gives the value when the call of `cur` returned there; its frame
     /// is then cleared, and the call is still counted.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    ))]
     fn machine(&mut self, cur: &mut Frame) -> Option<Value> {
         use crate::jit::Stop;
         let jit = self.jit?;
@@ -610,7 +646,10 @@ impl Vm<'_> {
     /// records: the call that stopped is first and becomes `cur`, the
     /// last is the call `cur` was, and the frame of each is right after
     /// the frame of its caller.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    #[cfg(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    ))]
     fn taken_up(&mut self, cur: &mut Frame, records: usize) {
         let mut base = cur.base;
         for at in (0..records).rev() {
@@ -632,7 +671,10 @@ impl Vm<'_> {
         }
     }
 
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+    #[cfg(not(all(
+        any(target_arch = "x86_64", target_arch = "aarch64"),
+        target_os = "linux"
+    )))]
     fn machine(&mut self, _cur: &mut Frame) -> Option<Value> {
         None
     }

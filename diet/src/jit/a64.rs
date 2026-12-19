@@ -1,0 +1,903 @@
+//! The templates for arm64 Linux: what `jit` says of its templates
+//! holds of these, instruction for instruction.
+//!
+//! The registers:
+//!
+//! | register | holds |
+//! |---|---|
+//! | `x10` | the frame |
+//! | `x8` | what the code is given besides the frame (`exe::Ctx`) |
+//! | `x0`, `x1` | a value at work; at a return, the result and how the code stopped |
+//! | `x2`, `x3` | a vector and an index into it |
+//! | `x13`, `x14`, `x15` | a tag, a second operand, a product or quotient |
+//! | `x16` | a distance too long for one instruction |
+//! | `x9`, `x11`, `x12` | the parts of a record as it is written |
+//! | `x17` | the return address while a record is written |
+//! | `d0`, `d1` | floats |
+//!
+//! All of them are registers a callee may change. A call keeps the
+//! return address of its caller on the stack, 16 bytes for each call in
+//! progress, and nothing else is put there.
+//!
+//! A float is moved through a whole-number register, then the one
+//! operation is made on it: no multiply and add are made as one.
+
+use super::exe;
+use super::{Kind, To, LAST_PLAIN, MAX_CLEARED, SLOT};
+use crate::ast::{BinOp, UnOp};
+use crate::code::{Args, Code, Ins, Program};
+use crate::ir::Reg;
+use crate::value::Value;
+
+/// The entry, `mov x10, x0; mov x8, x2; br x1`, then the code that
+/// writes a record from `w11`, `w0` and `w12`: `ldr x9, [x8, #16]`,
+/// `str w11, [x9]`, `str w0, [x9, #4]`, `str w12, [x9, #8]`,
+/// `add x9, x9, #12`, `str x9, [x8, #16]`, `ret`.
+const START: [u32; 10] = [
+    0xAA00_03EA,
+    0xAA02_03E8,
+    0xD61F_0020,
+    0xF940_0909,
+    0xB900_012B,
+    0xB900_0520,
+    0xB900_092C,
+    0x9100_3129,
+    0xF900_0909,
+    0xD65F_03C0,
+];
+/// Where the code that writes a record starts.
+const RECORD: usize = 12;
+const _: () = assert!(std::mem::size_of::<exe::Rec>() == 12);
+
+/// The code every program starts with.
+pub(super) fn start() -> Vec<u8> {
+    START.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// No code is longer than this: every jump and call then reaches.
+const MAX_CODE: usize = 1 << 27;
+
+// The registers.
+const A: u32 = 0;
+const STOP: u32 = 1;
+const VECTOR: u32 = 2;
+const INDEX: u32 = 3;
+const CTX: u32 = 8;
+const FRAME: u32 = 10;
+const FUNC: u32 = 11;
+const DST: u32 = 12;
+const TAG: u32 = 13;
+const SECOND: u32 = 14;
+const THIRD: u32 = 15;
+const FAR: u32 = 16;
+const ZERO: u32 = 31;
+
+// Conditions.
+const EQ: u32 = 0x0;
+const NE: u32 = 0x1;
+const HS: u32 = 0x2;
+const LO: u32 = 0x3;
+const MI: u32 = 0x4;
+const VS: u32 = 0x6;
+const HI: u32 = 0x8;
+const LS: u32 = 0x9;
+const GE: u32 = 0xA;
+const LT: u32 = 0xB;
+const GT: u32 = 0xC;
+const LE: u32 = 0xD;
+
+/// How many bytes a load or a store moves.
+#[derive(Clone, Copy, PartialEq)]
+enum Size {
+    Byte,
+    Word,
+    Quad,
+}
+
+impl Size {
+    /// The bytes as a power of two, and the instruction's bits for it.
+    fn parts(self) -> (u32, u32) {
+        match self {
+            Size::Byte => (0, 0x0000_0000),
+            Size::Word => (2, 0x8000_0000),
+            Size::Quad => (3, 0xC000_0000),
+        }
+    }
+
+    /// The bytes of the value of a register of this kind.
+    fn of(kind: Kind) -> Size {
+        if kind == Kind::F32 {
+            Size::Word
+        } else {
+            Size::Quad
+        }
+    }
+}
+
+/// The machine code of one function as it is assembled.
+pub(super) struct Asm<'c> {
+    pub prog: &'c Program,
+    /// What the registers of each function hold.
+    pub kinds: &'c [Vec<Kind>],
+    /// What each function returns.
+    pub rets: &'c [Kind],
+    /// Where the parts of a vector are, when they are where the
+    /// templates can use them.
+    pub shape: Option<exe::Shape>,
+    /// The function being assembled.
+    pub func: u32,
+    pub code: &'c Code,
+    pub bytes: Vec<u8>,
+    /// The instruction at each place is a jump whose distance is yet
+    /// to be set.
+    pub fixups: Vec<(usize, To)>,
+    /// The instruction being assembled.
+    pub pc: u32,
+    /// The registers this instruction has seen the tag of.
+    pub seen: Vec<(Reg, Option<u8>)>,
+    /// The instruction at each place is a call of the code of that
+    /// function, whose distance is yet to be set.
+    pub calls: Vec<(usize, u32)>,
+}
+
+/// Sets the distance of the call at `place` to the code at `target`.
+/// `None` when it is too far.
+pub(super) fn link(bytes: &mut [u8], place: usize, target: usize) -> Option<()> {
+    let word = 0x9400_0000 | far(place, target, 26)?;
+    bytes
+        .get_mut(place..place + 4)?
+        .copy_from_slice(&word.to_le_bytes());
+    Some(())
+}
+
+/// The distance from `place` to `target` in instructions, in a field of
+/// `bits` bits. `None` when it does not fit.
+fn far(place: usize, target: usize, bits: u32) -> Option<u32> {
+    let distance = (i64::try_from(target).ok()? - i64::try_from(place).ok()?) / 4;
+    let most = 1i64 << (bits - 1);
+    (-most..most)
+        .contains(&distance)
+        .then_some(distance as u32 & ((1u32 << bits) - 1))
+}
+
+impl Asm<'_> {
+    fn kind(&self, r: Reg) -> Kind {
+        let mine = self.kinds.get(self.func as usize);
+        let kind = mine.and_then(|kinds| kinds.get(r as usize));
+        kind.copied().unwrap_or(Kind::Other)
+    }
+
+    fn word(&mut self, word: u32) {
+        self.bytes.extend_from_slice(&word.to_le_bytes());
+    }
+
+    /// `rd = bits`.
+    fn number(&mut self, rd: u32, bits: u64) {
+        // movz, then a movk for each other part that is not 0
+        self.word(0xD280_0000 | ((bits & 0xFFFF) as u32) << 5 | rd);
+        for part in 1..4u32 {
+            let chunk = ((bits >> (16 * part)) & 0xFFFF) as u32;
+            if chunk != 0 {
+                self.word(0xF280_0000 | part << 21 | chunk << 5 | rd);
+            }
+        }
+    }
+
+    /// A load to `rt`, or a store of it, at `off` bytes from `base`.
+    fn access(&mut self, store: bool, size: Size, rt: u32, base: u32, off: usize) {
+        let (scale, bits) = size.parts();
+        let load = if store { 0 } else { 0x0040_0000 };
+        let scaled = off >> scale;
+        if scaled << scale == off && scaled < 4096 {
+            // ldr or str rt, [base, #off]
+            self.word(0x3900_0000 | bits | load | (scaled as u32) << 10 | base << 5 | rt);
+        } else {
+            // ldr or str rt, [base, x16]
+            self.number(FAR, off as u64);
+            self.word(0x3820_6800 | bits | load | FAR << 16 | base << 5 | rt);
+        }
+    }
+
+    /// A load or a store at the place `plus` bytes into the register
+    /// `slot` registers from the start of the frame. It can be a
+    /// register of the frame after this one.
+    fn slot(&mut self, store: bool, size: Size, rt: u32, slot: usize, plus: usize) {
+        // A frame is below 2^31 bytes: `compile` checks it, and `call`
+        // checks two frames.
+        self.access(store, size, rt, FRAME, slot * SLOT + plus);
+    }
+
+    /// `rt` takes the value of `r`.
+    fn load(&mut self, size: Size, rt: u32, r: Reg) {
+        self.slot(false, size, rt, r as usize, 8);
+    }
+
+    /// `cmp rn, #imm`, of 64 bits.
+    fn cmp_imm(&mut self, rn: u32, imm: u32) {
+        self.word(0xF100_001F | imm << 10 | rn << 5);
+    }
+
+    /// `cmp rn, rm`, of 64 bits.
+    fn cmp(&mut self, rn: u32, rm: u32) {
+        self.word(0xEB00_001F | rm << 16 | rn << 5);
+    }
+
+    /// A jump, when the condition holds or always.
+    fn jump(&mut self, cond: Option<u32>, to: To) {
+        self.fixups.push((self.bytes.len(), to));
+        // b.cond or b
+        self.word(cond.map_or(0x1400_0000, |cond| 0x5400_0000 | cond));
+    }
+
+    /// Leaves for the interpreter when the condition holds.
+    fn exit_if(&mut self, cond: u32) {
+        self.jump(Some(cond), To::Exit(self.pc));
+    }
+
+    /// Leaves unless `r` holds a value with this tag.
+    fn guard(&mut self, r: Reg, tag: u8) {
+        if self.seen.contains(&(r, Some(tag))) {
+            return;
+        }
+        self.slot(false, Size::Quad, TAG, r as usize, 0);
+        self.cmp_imm(TAG, tag.into());
+        self.exit_if(NE);
+        self.seen.push((r, Some(tag)));
+    }
+
+    /// Leaves unless `r` holds a value without a reference count, which
+    /// can be written over without a drop.
+    fn guard_plain(&mut self, r: Reg) {
+        if self.seen.iter().any(|(seen, _)| *seen == r) {
+            return;
+        }
+        self.slot(false, Size::Quad, TAG, r as usize, 0);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        self.exit_if(HI);
+        self.seen.push((r, None));
+    }
+
+    /// Stores `x0` as the value of `d` with this tag. `d` was guarded.
+    fn store(&mut self, d: Reg, tag: u8) {
+        self.slot(true, Size::Quad, A, d as usize, 8);
+        self.set_tag(d, tag);
+    }
+
+    fn set_tag(&mut self, d: Reg, tag: u8) {
+        if self.seen.contains(&(d, Some(tag))) {
+            return;
+        }
+        self.number(TAG, tag.into());
+        self.slot(true, Size::Quad, TAG, d as usize, 0);
+    }
+
+    /// Stores the condition as the `Bool` in `d`.
+    fn store_cond(&mut self, d: Reg, cond: u32) {
+        // cset w0, cond
+        self.word(0x1A9F_07E0 | (cond ^ 1) << 12 | A);
+        self.store(d, Value::TAG_BOOL);
+    }
+
+    /// `Int` or `Nat` arithmetic. `false` when there is no template.
+    fn whole(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool) -> bool {
+        match op {
+            BinOp::Add | BinOp::Sub => {
+                self.load(Size::Quad, A, a);
+                self.load(Size::Quad, SECOND, b);
+                // adds or subs x0, x0, x14
+                let (code, carry) = if op == BinOp::Add {
+                    (0xAB00_0000, HS)
+                } else {
+                    (0xEB00_0000, LO)
+                };
+                self.word(code | SECOND << 16 | A << 5 | A);
+                self.exit_if(if signed { VS } else { carry });
+            }
+            BinOp::Mul => {
+                self.load(Size::Quad, A, a);
+                self.load(Size::Quad, SECOND, b);
+                // smulh or umulh x15, x0, x14; mul x0, x0, x14
+                let high = if signed { 0x9B40_7C00 } else { 0x9BC0_7C00 };
+                self.word(high | SECOND << 16 | A << 5 | THIRD);
+                self.word(0x9B00_7C00 | SECOND << 16 | A << 5 | A);
+                if signed {
+                    // cmp x15, x0, asr #63: the high half is the sign
+                    // of the low half when the product fits.
+                    self.word(0xEB80_001F | A << 16 | 63 << 10 | THIRD << 5);
+                } else {
+                    self.cmp_imm(THIRD, 0);
+                }
+                self.exit_if(NE);
+            }
+            BinOp::Div | BinOp::Rem => {
+                self.load(Size::Quad, SECOND, b);
+                self.cmp_imm(SECOND, 0);
+                self.exit_if(EQ);
+                if signed {
+                    // cmn x14, #1
+                    self.word(0xB100_041F | SECOND << 5);
+                    self.exit_if(EQ);
+                }
+                self.load(Size::Quad, A, a);
+                // sdiv or udiv x15, x0, x14
+                let divide = if signed { 0x9AC0_0C00 } else { 0x9AC0_0800 };
+                self.word(divide | SECOND << 16 | A << 5 | THIRD);
+                if op == BinOp::Rem {
+                    // msub x0, x15, x14, x0
+                    self.word(0x9B00_8000 | SECOND << 16 | A << 10 | THIRD << 5 | A);
+                } else {
+                    // mov x0, x15
+                    self.word(0xAA00_03E0 | THIRD << 16 | A);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The bit of a float instruction that says it is on an `f64`.
+    fn double(kind: Kind) -> u32 {
+        if kind == Kind::F64 {
+            0x0040_0000
+        } else {
+            0
+        }
+    }
+
+    /// The float register `fd` takes the value of `r`, through `x0`.
+    fn load_float(&mut self, kind: Kind, fd: u32, r: Reg) {
+        self.load(Size::of(kind), A, r);
+        // fmov d, x0 or fmov s, w0
+        let code = if kind == Kind::F64 {
+            0x9E67_0000
+        } else {
+            0x1E27_0000
+        };
+        self.word(code | A << 5 | fd);
+    }
+
+    /// Compares the float registers `fn_` and `fm`.
+    fn compare_float(&mut self, kind: Kind, fn_: u32, fm: u32) {
+        self.word(0x1E20_2000 | Self::double(kind) | fm << 16 | fn_ << 5);
+    }
+
+    /// Float arithmetic. `false` when there is no template.
+    fn float(&mut self, kind: Kind, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
+        let code = match op {
+            BinOp::Mul => 0x0800,
+            BinOp::Div => 0x1800,
+            BinOp::Add => 0x2800,
+            BinOp::Sub => 0x3800,
+            _ => return false,
+        };
+        self.load_float(kind, 0, a);
+        self.load_float(kind, 1, b);
+        // d0 = d0 op d1
+        self.word(0x1E20_0000 | Self::double(kind) | 1 << 16 | code);
+        // A NaN is not equal to itself: the interpreter makes it.
+        self.compare_float(kind, 0, 0);
+        self.exit_if(VS);
+        // fmov x0, d0 or fmov w0, s0
+        self.word(if kind == Kind::F64 {
+            0x9E66_0000
+        } else {
+            0x1E26_0000
+        });
+        self.slot(true, Size::of(kind), A, d as usize, 8);
+        true
+    }
+
+    /// An order or an equality of two numbers of `kind`, as the
+    /// condition to store.
+    fn compare(&mut self, kind: Kind, op: BinOp, a: Reg, b: Reg) -> u32 {
+        let whole = |signed: u32, unsigned: u32| if kind == Kind::Int { signed } else { unsigned };
+        if matches!(kind, Kind::Int | Kind::Nat) {
+            self.load(Size::Quad, A, a);
+            self.load(Size::Quad, SECOND, b);
+            self.cmp(A, SECOND);
+            return match op {
+                BinOp::Eq => EQ,
+                BinOp::Ne => NE,
+                BinOp::Lt => whole(LT, LO),
+                BinOp::Le => whole(LE, LS),
+                BinOp::Gt => whole(GT, HI),
+                _ => whole(GE, HS),
+            };
+        }
+        self.load_float(kind, 0, a);
+        self.load_float(kind, 1, b);
+        self.compare_float(kind, 0, 1);
+        // After a float compare each of these is false when either is
+        // a NaN.
+        match op {
+            BinOp::Eq | BinOp::Ne => {
+                // With a NaN the interpreter answers.
+                self.exit_if(VS);
+                if op == BinOp::Eq {
+                    EQ
+                } else {
+                    NE
+                }
+            }
+            BinOp::Lt => MI,
+            BinOp::Le => LS,
+            BinOp::Gt => GT,
+            _ => GE,
+        }
+    }
+
+    fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
+        let kind = self.kind(a);
+        let (Some(tag), true) = (kind.tag(), kind != Kind::Bool && self.kind(b) == kind) else {
+            return false;
+        };
+        let compares = matches!(
+            op,
+            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+        );
+        self.guard(a, tag);
+        self.guard(b, tag);
+        self.guard_plain(d);
+        if compares {
+            let cond = self.compare(kind, op, a, b);
+            self.store_cond(d, cond);
+            return true;
+        }
+        match kind {
+            Kind::Int | Kind::Nat => {
+                let made = self.whole(op, a, b, kind == Kind::Int);
+                if made {
+                    self.store(d, tag);
+                }
+                made
+            }
+            _ => {
+                let made = self.float(kind, d, op, a, b);
+                if made {
+                    self.set_tag(d, tag);
+                }
+                made
+            }
+        }
+    }
+
+    fn un(&mut self, d: Reg, op: UnOp, a: Reg) -> bool {
+        match (op, self.kind(a)) {
+            (UnOp::Neg, Kind::Int) => {
+                self.guard(a, Value::TAG_INT);
+                self.guard_plain(d);
+                self.load(Size::Quad, A, a);
+                // negs x0, x0
+                self.word(0xEB00_03E0 | A << 16 | A);
+                self.exit_if(VS);
+                self.store(d, Value::TAG_INT);
+                true
+            }
+            (UnOp::Not, Kind::Bool) => {
+                self.guard(a, Value::TAG_BOOL);
+                self.guard_plain(d);
+                self.load(Size::Byte, A, a);
+                // eor w0, w0, #1
+                self.word(0x5200_0000 | A << 5 | A);
+                self.store(d, Value::TAG_BOOL);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn constant(&mut self, d: Reg, k: u32) -> bool {
+        let (bits, tag) = match self.code.consts.get(k as usize) {
+            Some(Value::Int(x)) => (*x as u64, Value::TAG_INT),
+            Some(Value::Nat(x)) => (*x, Value::TAG_NAT),
+            Some(Value::F64(x)) => (x.to_bits(), Value::TAG_F64),
+            Some(Value::F32(x)) => (u64::from(x.to_bits()), Value::TAG_F32),
+            Some(Value::Bool(x)) => (u64::from(*x), Value::TAG_BOOL),
+            _ => return false,
+        };
+        self.guard_plain(d);
+        self.number(A, bits);
+        self.store(d, tag);
+        true
+    }
+
+    fn moved(&mut self, d: Reg, a: Reg) -> bool {
+        let Some(tag) = self.kind(a).tag() else {
+            return false;
+        };
+        self.guard(a, tag);
+        self.guard_plain(d);
+        self.load(Size::Quad, A, a);
+        self.store(d, tag);
+        true
+    }
+
+    /// The tag of a `for` counter and whether it is signed.
+    fn counter(&self, i: Reg) -> Option<(u8, bool)> {
+        match self.kind(i) {
+            Kind::Int => Some((Value::TAG_INT, true)),
+            Kind::Nat => Some((Value::TAG_NAT, false)),
+            _ => None,
+        }
+    }
+
+    fn branch(&mut self, ins: Ins) -> bool {
+        match ins {
+            Ins::Jump(to) => self.jump(None, To::Pc(to)),
+            Ins::JumpIf(c, want, to) if self.kind(c) == Kind::Bool => {
+                self.guard(c, Value::TAG_BOOL);
+                self.load(Size::Byte, A, c);
+                // cmp w0, #want
+                self.word(0x7100_001F | u32::from(want) << 10 | A << 5);
+                self.jump(Some(EQ), To::Pc(to));
+            }
+            Ins::ForTest(i, hi, to) if self.kind(i) == self.kind(hi) => {
+                let Some((tag, signed)) = self.counter(i) else {
+                    return false;
+                };
+                self.guard(i, tag);
+                self.guard(hi, tag);
+                self.load(Size::Quad, A, i);
+                self.load(Size::Quad, SECOND, hi);
+                self.cmp(A, SECOND);
+                self.jump(Some(if signed { GE } else { HS }), To::Pc(to));
+            }
+            Ins::ForNext(i, to) => {
+                let Some((tag, _)) = self.counter(i) else {
+                    return false;
+                };
+                self.guard(i, tag);
+                // add x0, x0, #1: the counter is below the bound.
+                self.load(Size::Quad, A, i);
+                self.word(0x9100_0400 | A << 5 | A);
+                self.slot(true, Size::Quad, A, i as usize, 8);
+                self.jump(None, To::Pc(to));
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The template of the instruction. `false` when it has none; what
+    /// was assembled of it is then taken away.
+    fn template(&mut self, ins: Ins) -> bool {
+        match ins {
+            Ins::Const(d, k) => self.constant(d, k),
+            Ins::Move(d, a) => self.moved(d, a),
+            Ins::Bin(d, op, a, b) => self.bin(d, op, a, b),
+            Ins::Un(d, op, a) => self.un(d, op, a),
+            Ins::Call(d, callee, args) => self.call(d, callee, args),
+            Ins::Ret(r) => self.ret(r),
+            Ins::Index(d, a, i) => self.index(d, a, i),
+            Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
+            Ins::Len(d, a) => self.len(d, a),
+            Ins::Get(d, a, k) => self.get(d, a, k),
+            _ => self.branch(ins),
+        }
+    }
+
+    /// Adds 1 to the calls the code may still have in progress, or
+    /// takes 1 away.
+    fn calls_left(&mut self, more: bool) {
+        // ldr x13, [x8, #8]; add or sub x13, x13, #1; str x13, [x8, #8]
+        self.access(false, Size::Quad, TAG, CTX, 8);
+        let code = if more { 0x9100_0400 } else { 0xD100_0400 };
+        self.word(code | TAG << 5 | TAG);
+        self.access(true, Size::Quad, TAG, CTX, 8);
+    }
+
+    /// A call of a function of the program, when the callee can return
+    /// in machine code: its frame goes right after this one.
+    fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
+        let prog = self.prog;
+        let (Some(code), Some(kinds), Some(ret)) = (
+            prog.fns.get(callee as usize),
+            self.kinds.get(callee as usize),
+            self.rets.get(callee as usize).copied(),
+        ) else {
+            return false;
+        };
+        let (from, count) = (args.0 as usize, args.1 as usize);
+        let Some(regs) = self.code.args.get(from..from + count) else {
+            return false;
+        };
+        let Some(result) = ret.tag() else {
+            return false;
+        };
+        let plain = kinds.iter().all(|kind| *kind != Kind::Other);
+        if !plain || self.kind(d) != ret || regs.len() != code.params.len() {
+            return false;
+        }
+        let mut passed = Vec::new();
+        for (arg, param) in regs.iter().zip(&code.params) {
+            let kind = self.kind(*arg);
+            let (Some(tag), true) = (kind.tag(), kinds.get(*param as usize) == Some(&kind)) else {
+                return false;
+            };
+            passed.push((*arg, *param as usize, tag));
+        }
+        let mine = self.code.nregs as usize;
+        let both = mine + code.nregs as usize;
+        let (Ok(shift), Ok(reach)) = (i32::try_from(mine * SLOT), i32::try_from(both * SLOT))
+        else {
+            return false;
+        };
+        let (shift, reach) = (shift as u64, reach as u64);
+        // Every check comes before the first write.
+        for (arg, _, tag) in &passed {
+            self.guard(*arg, *tag);
+        }
+        self.guard_plain(d);
+        // ldr x13, [x8, #8]; cmp x13, #0: no call is left to make here.
+        self.access(false, Size::Quad, TAG, CTX, 8);
+        self.cmp_imm(TAG, 0);
+        self.exit_if(EQ);
+        // add x14, x10, reach; ldr x13, [x8]; cmp x14, x13: the new
+        // frame has to end inside the room.
+        self.number(FAR, reach);
+        self.word(0x8B00_0000 | FAR << 16 | FRAME << 5 | SECOND);
+        self.access(false, Size::Quad, TAG, CTX, 0);
+        self.cmp(SECOND, TAG);
+        self.exit_if(HI);
+        for (arg, param, tag) in passed {
+            self.load(Size::Quad, A, arg);
+            self.slot(true, Size::Quad, A, mine + param, 8);
+            self.number(TAG, tag.into());
+            self.slot(true, Size::Quad, TAG, mine + param, 0);
+        }
+        self.calls_left(false);
+        // add x10, x10, shift; str x30, [sp, #-16]!; bl; ldr x30,
+        // [sp], #16
+        self.number(FAR, shift);
+        self.word(0x8B00_0000 | FAR << 16 | FRAME << 5 | FRAME);
+        self.word(0xF81F_0FFE);
+        self.calls.push((self.bytes.len(), callee));
+        self.word(0x9400_0000);
+        self.word(0xF841_07FE);
+        // sub x10, x10, shift; cmp w1, #1
+        self.number(FAR, shift);
+        self.word(0xCB00_0000 | FAR << 16 | FRAME << 5 | FRAME);
+        self.word(0x7100_001F | 1 << 10 | STOP << 5);
+        self.jump(Some(NE), To::Unwind(self.pc, callee, d));
+        self.calls_left(true);
+        self.store(d, result);
+        true
+    }
+
+    /// Returns the value of `r` in `x0` with 1 in `w1`, and leaves
+    /// every register of the frame as an unwritten one.
+    fn ret(&mut self, r: Reg) -> bool {
+        let kind = self.kind(r);
+        let nregs = self.code.nregs;
+        let returns = self.rets.get(self.func as usize) == Some(&kind);
+        let (Some(tag), true) = (kind.tag(), returns && nregs <= MAX_CLEARED) else {
+            return false;
+        };
+        self.guard(r, tag);
+        for other in 0..nregs {
+            self.guard_plain(other);
+        }
+        self.load(Size::Quad, A, r);
+        self.number(TAG, Value::TAG_BOOL.into());
+        for cleared in 0..nregs as usize {
+            // str x13, [cleared]; str xzr, [cleared + 8]
+            self.slot(true, Size::Quad, TAG, cleared, 0);
+            self.slot(true, Size::Quad, ZERO, cleared, 8);
+        }
+        // mov w1, #1; ret
+        self.word(0x5280_0020 | STOP);
+        self.word(0xD65F_03C0);
+        true
+    }
+
+    /// The start of a template on the element of the vector in `a` at
+    /// the index in `i`: `x2` is then where the element is. Leaves for
+    /// the interpreter when `a` holds no vector or the index is outside
+    /// it, and with `unshared`, when anything else refers to the
+    /// vector.
+    fn element(&mut self, shape: exe::Shape, a: Reg, i: Reg, unshared: bool) -> bool {
+        let Some((tag, _)) = self.counter(i) else {
+            return false;
+        };
+        self.guard(i, tag);
+        self.guard(a, Value::TAG_AGG);
+        self.load(Size::Quad, VECTOR, a);
+        if unshared {
+            for count in [shape.strong, shape.weak] {
+                self.access(false, Size::Quad, TAG, VECTOR, count.into());
+                self.cmp_imm(TAG, 1);
+                self.exit_if(NE);
+            }
+        }
+        // As unsigned numbers, so an index below zero is outside too.
+        self.load(Size::Quad, INDEX, i);
+        self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
+        self.cmp(INDEX, TAG);
+        self.exit_if(HS);
+        self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+        // add x3, x3, x3, lsl #1; add x2, x2, x3, lsl #3: an element
+        // is three words.
+        self.word(0x8B00_0400 | INDEX << 16 | INDEX << 5 | INDEX);
+        self.word(0x8B00_0C00 | INDEX << 16 | VECTOR << 5 | VECTOR);
+        true
+    }
+
+    /// `d` takes the element of the vector in `a` at the index in `i`.
+    fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        if !self.element(shape, a, i, false) {
+            return false;
+        }
+        self.guard_plain(d);
+        self.access(false, Size::Quad, TAG, VECTOR, 0);
+        self.cmp_imm(TAG, tag.into());
+        self.exit_if(NE);
+        self.access(false, Size::Quad, A, VECTOR, 8);
+        self.store(d, tag);
+        true
+    }
+
+    /// The element at the index in `i` of the vector in `a` becomes the
+    /// value of `v`, in place: only when the vector goes back to the
+    /// register it came from.
+    fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+            return false;
+        };
+        self.guard(v, tag);
+        if !self.element(shape, a, i, true) {
+            return false;
+        }
+        // The element written over must need no drop.
+        self.access(false, Size::Quad, TAG, VECTOR, 0);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        self.exit_if(HI);
+        self.load(Size::Quad, A, v);
+        self.access(true, Size::Quad, A, VECTOR, 8);
+        self.number(TAG, tag.into());
+        self.access(true, Size::Quad, TAG, VECTOR, 0);
+        true
+    }
+
+    /// `d` takes the length of the vector in `a`.
+    fn len(&mut self, d: Reg, a: Reg) -> bool {
+        let (Some(shape), true) = (self.shape, d != a && self.kind(d) == Kind::Nat) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_AGG);
+        self.guard_plain(d);
+        self.load(Size::Quad, VECTOR, a);
+        self.access(false, Size::Quad, A, VECTOR, shape.len.into());
+        self.store(d, Value::TAG_NAT);
+        true
+    }
+
+    /// `d` takes part `k` of the record or tuple in `a`.
+    fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        // Where the part is from the first: three words each.
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_AGG);
+        self.guard_plain(d);
+        // Leaves when the value has `k` parts or fewer.
+        self.load(Size::Quad, VECTOR, a);
+        self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
+        self.number(SECOND, k.into());
+        self.cmp(TAG, SECOND);
+        self.exit_if(LS);
+        self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+        self.cmp_imm(TAG, tag.into());
+        self.exit_if(NE);
+        self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+        self.store(d, tag);
+        true
+    }
+
+    /// `mov w0, pc; mov w1, #0; ret`.
+    fn leave(&mut self, pc: u32) {
+        self.number(A, pc.into());
+        self.word(0x5280_0000 | STOP);
+        self.word(0xD65F_03C0);
+    }
+
+    /// A call of the code that writes a record. It is behind this
+    /// place and nearer than `MAX_CODE`.
+    fn record(&mut self) {
+        let back = far(self.bytes.len(), RECORD, 26).unwrap_or(0);
+        self.word(0x9400_0000 | back);
+    }
+
+    /// Where a call that did not return a value goes. The callee
+    /// stopped at an instruction (`w1` is 0, the instruction is in
+    /// `w0`) or with its own calls recorded (`w1` is 2). Writes a
+    /// record for the callee in the first case, then one for this
+    /// function, and returns 2 in `w1`.
+    fn unwind(&mut self, pc: u32, callee: u32, d: Reg) {
+        // mov x17, x30: a call of the code that writes a record
+        // changes `x30`.
+        self.word(0xAA1E_03F1);
+        // cbnz w1, over the callee's record
+        let over = self.bytes.len();
+        self.word(0);
+        // mov w11, callee; mov w12, #0
+        self.number(FUNC, callee.into());
+        self.word(0x5280_0000 | DST);
+        self.record();
+        let skipped = ((self.bytes.len() - over) / 4) as u32;
+        self.bytes[over..over + 4]
+            .copy_from_slice(&(0x3500_0000 | skipped << 5 | STOP).to_le_bytes());
+        // mov w11, this function; mov w0, the next instruction; mov
+        // w12, d
+        self.number(FUNC, self.func.into());
+        self.number(A, (u64::from(pc)) + 1);
+        self.number(DST, d.into());
+        self.record();
+        // mov x30, x17; mov w1, #2; ret
+        self.word(0xAA11_03FE);
+        self.word(0x5280_0040 | STOP);
+        self.word(0xD65F_03C0);
+    }
+
+    /// Assembles the function. Gives, for each instruction, where its
+    /// code starts and whether it has a template. `None` when a jump
+    /// would be too long.
+    pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
+        let mut at = Vec::new();
+        for (pc, ins) in self.code.ins.iter().enumerate() {
+            self.pc = pc as u32;
+            self.seen.clear();
+            let start = self.bytes.len();
+            let (fixups, calls) = (self.fixups.len(), self.calls.len());
+            let made = self.template(*ins);
+            if !made {
+                // A template that gave up part way left nothing.
+                self.bytes.truncate(start);
+                self.fixups.truncate(fixups);
+                self.calls.truncate(calls);
+                self.leave(pc as u32);
+            }
+            at.push((start as u32, made));
+        }
+        // Past the last instruction, and where the templates leave.
+        let end = self.code.ins.len() as u32;
+        let mut exits = vec![None; at.len()];
+        let past = self.bytes.len() as u32;
+        self.leave(end);
+        for (place, to) in std::mem::take(&mut self.fixups) {
+            let target = match to {
+                To::Pc(pc) => at.get(pc as usize).map_or(past, |(start, _)| *start),
+                To::Exit(pc) => match exits[pc as usize] {
+                    Some(stub) => stub,
+                    None => {
+                        let stub = self.bytes.len() as u32;
+                        self.leave(pc);
+                        exits[pc as usize] = Some(stub);
+                        stub
+                    }
+                },
+                To::Unwind(pc, callee, d) => {
+                    let stub = self.bytes.len() as u32;
+                    self.unwind(pc, callee, d);
+                    stub
+                }
+            };
+            let bytes: [u8; 4] = self.bytes.get(place..place + 4)?.try_into().ok()?;
+            let jump = u32::from_le_bytes(bytes);
+            // b.cond has 19 bits of distance, b has 26
+            let set = if jump >> 24 == 0x54 {
+                jump | far(place, target as usize, 19)? << 5
+            } else {
+                jump | far(place, target as usize, 26)?
+            };
+            self.bytes[place..place + 4].copy_from_slice(&set.to_le_bytes());
+        }
+        (self.bytes.len() <= MAX_CODE).then_some(at)
+    }
+}

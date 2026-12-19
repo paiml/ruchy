@@ -25,8 +25,8 @@
 //!   length. It writes an element only when the counts say nothing else
 //!   refers to the vector and the element holds a value without a
 //!   reference count, and it writes a whole `Value`;
-//! - it changes only registers the System V ABI lets a callee change,
-//!   and returns.
+//! - it changes only registers the C ABI of the machine (System V on
+//!   x86-64, AAPCS64 on arm64) lets a callee change, and returns.
 #![allow(unsafe_code)]
 
 use crate::value::{Items, Value};
@@ -131,7 +131,7 @@ pub(crate) struct Rec {
     pub dst: u32,
 }
 
-/// What machine code is given besides the frame, in `r8`. The layout is
+/// What machine code is given besides the frame, in `r8` or `x8`. The layout is
 /// fixed for the templates of `jit`.
 #[repr(C)]
 struct Ctx {
@@ -143,11 +143,40 @@ struct Ctx {
     next: *mut Rec,
 }
 
-/// `rax` and `rdx` as machine code leaves them.
+/// `rax` and `rdx`, or `x0` and `x1`, as machine code leaves them.
 #[repr(C)]
 struct Pair {
     rax: u64,
     rdx: u64,
+}
+
+/// Makes the processor forget what it kept of the `len` bytes at
+/// `start` before code was written there: on arm64 it keeps
+/// instructions apart from data, and runs what it kept.
+#[cfg(target_arch = "aarch64")]
+fn fresh(start: usize, len: usize) {
+    use std::arch::asm;
+    let ctr: u64;
+    // SAFETY: reads the register that says how long a line of each
+    // cache is; a program may read it, and nothing is written.
+    unsafe { asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nomem, nostack)) };
+    let data = 4usize << ((ctr >> 16) & 0xF);
+    let code = 4usize << (ctr & 0xF);
+    let end = start + len;
+    for line in (start & !(data - 1)..end).step_by(data) {
+        // SAFETY: `line` is in a page of the mapping, which is
+        // readable; this writes no memory the program can see.
+        unsafe { asm!("dc cvau, {line}", line = in(reg) line, options(nostack)) };
+    }
+    // SAFETY: waits for the lines above; changes no memory.
+    unsafe { asm!("dsb ish", options(nostack)) };
+    for line in (start & !(code - 1)..end).step_by(code) {
+        // SAFETY: as for the data lines.
+        unsafe { asm!("ic ivau, {line}", line = in(reg) line, options(nostack)) };
+    }
+    // SAFETY: waits for the lines above, then lets no instruction
+    // read before this one stay in use; changes no memory.
+    unsafe { asm!("dsb ish", "isb", options(nostack)) };
 }
 
 /// Machine code in memory that can run and cannot be written.
@@ -158,7 +187,8 @@ pub(super) struct Exe {
 
 impl Exe {
     /// `None` when the host gives no memory for code. `code` starts with
-    /// `mov r8, rdx; jmp rsi`.
+    /// the entry of `jit`: it keeps the frame and the third argument
+    /// and jumps to the second.
     pub(super) fn new(code: &[u8]) -> Option<Exe> {
         if code.is_empty() {
             return None;
@@ -188,6 +218,8 @@ impl Exe {
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), exe.start, len) };
         // SAFETY: the mapping is ours. From here it is never writable.
         let fixed = unsafe { mprotect(start, len, PROT_READ | PROT_EXEC) };
+        #[cfg(target_arch = "aarch64")]
+        fresh(exe.start as usize, len);
         (fixed == 0).then_some(exe)
     }
 
@@ -218,10 +250,10 @@ impl Exe {
         };
         // SAFETY: `at` is inside the mapping.
         let target = unsafe { self.start.add(at) };
-        // SAFETY: the mapping starts with `mov r8, rdx; jmp rsi`, so
-        // this is a function of this type, which leaves its result in
-        // `rax` and `rdx`.
-        let enter: extern "sysv64" fn(*mut Value, *const u8, *mut Ctx) -> Pair =
+        // SAFETY: the mapping starts with the entry of `jit`, so this is
+        // a function of this type, which leaves its result in the two
+        // registers a `Pair` is returned in.
+        let enter: extern "C" fn(*mut Value, *const u8, *mut Ctx) -> Pair =
             unsafe { std::mem::transmute(self.start) };
         let Pair { rax, rdx } = enter(room.start, target, &mut ctx);
         let written = (ctx.next as usize).wrapping_sub(first as usize);
