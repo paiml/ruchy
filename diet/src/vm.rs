@@ -157,58 +157,77 @@ fn run_here(
     engine: Engine,
     names: &[&str],
 ) -> Result<Vec<Result<String, Fault>>, Fault> {
-    module.verify().map_err(Fault::Internal)?;
-    let prog = compile(module).map_err(Fault::Internal)?;
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    let jit = match engine {
-        Engine::Jit => crate::jit::Jit::compile(&prog, module),
-        Engine::Interpreter => None,
+    let ready = Ready::new(module, engine)?;
+    let run = |name: &&str| {
+        let value = ready.call(name, Vec::new(), out)?;
+        let ret = module.fns.iter().find(|f| f.name == **name).map(|f| &f.ret);
+        let ret = ret.ok_or_else(|| bad("a function that ran is not there"))?;
+        Ok(show(&value, ret, &module.types))
     };
-    #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
-    let _ = engine;
-    let mut ran = Vec::new();
-    for name in names {
-        ran.push(run_one(
-            module,
-            &prog,
-            out,
-            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-            jit.as_ref(),
-            name,
-        ));
-    }
-    Ok(ran)
+    Ok(names.iter().map(run).collect())
 }
 
-/// Runs the function `name` of a compiled module from a fresh start.
-fn run_one(
-    module: &Module,
-    prog: &Program,
-    out: crate::io::Out,
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))] jit: Option<&crate::jit::Jit>,
-    name: &str,
-) -> Result<String, Fault> {
-    let Some(main) = module.fns.iter().position(|f| f.name == name) else {
-        return Err(Fault::Entry(format!("the program has no `{name}`")));
-    };
-    let f = &module.fns[main];
-    if !f.params.is_empty() {
-        return Err(Fault::Entry(format!("`{name}` takes parameters")));
+/// A module made ready to run: verified and compiled once. It stays on
+/// the thread that made it.
+pub(crate) struct Ready<'m> {
+    module: &'m Module,
+    prog: Program,
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    jit: Option<crate::jit::Jit>,
+}
+
+impl<'m> Ready<'m> {
+    /// The passes here are recursive: the caller gives them room
+    /// (`stack::deep`).
+    pub(crate) fn new(module: &'m Module, engine: Engine) -> Result<Ready<'m>, Fault> {
+        module.verify().map_err(Fault::Internal)?;
+        let prog = compile(module).map_err(Fault::Internal)?;
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+        let jit = match engine {
+            Engine::Jit => crate::jit::Jit::compile(&prog, module),
+            Engine::Interpreter => None,
+        };
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        let _ = engine;
+        Ok(Ready {
+            module,
+            prog,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit,
+        })
     }
-    let mut vm = Vm {
+
+    /// Runs the function `name` on `args` from a fresh start. The
+    /// caller answers for each argument being a value of the type of
+    /// its parameter; only their number is checked here.
+    pub(crate) fn call(
+        &self,
+        name: &str,
+        args: Vec<Value>,
+        out: crate::io::Out,
+    ) -> Result<Value, Fault> {
+        let Some(index) = self.module.fns.iter().position(|f| f.name == name) else {
+            return Err(Fault::Entry(format!("the program has no `{name}`")));
+        };
+        if self.module.fns[index].params.len() != args.len() {
+            return Err(Fault::Entry(format!("`{name}` takes parameters")));
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        jit,
-        prog,
-        out,
-        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        recs: vec![crate::jit::Rec::default(); jit.map_or(0, |_| MACHINE_CALLS + 1)],
-        stack: Vec::new(),
-        top: 0,
-        waits: Vec::new(),
-        depth: 0,
-    };
-    let value = vm.exec(main as u32, Vec::new())?;
-    Ok(show(&value, &f.ret, &module.types))
+        let jit = self.jit.as_ref();
+        let mut vm = Vm {
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit,
+            prog: &self.prog,
+            out,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            recs: vec![crate::jit::Rec::default(); jit.map_or(0, |_| MACHINE_CALLS + 1)],
+            stack: Vec::new(),
+            top: 0,
+            waits: Vec::new(),
+            depth: 0,
+        };
+        vm.exec(index as u32, args)
+    }
 }
 
 /// A call in progress.

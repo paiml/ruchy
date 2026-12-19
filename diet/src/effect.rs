@@ -245,6 +245,9 @@ fn rules(f: &TFn, table: &Table, types: &BTreeMap<String, TypeDef>) -> Result<()
             }
         }
     }
+    if f.tool {
+        crate::mcp::tool_of(f, types)?;
+    }
     let fallible = matches!(&f.ret, Ty::Named(name, _) if name == "Result");
     if !f.effects.is_pure() && !fallible {
         return Err(Error::at(

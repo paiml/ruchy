@@ -310,7 +310,7 @@ def keys2 (k : secret Int) : Vec (secret Int) ? := [3, k]
 def twice (k : Vec (secret Int) 3) : Vec (secret Int) 3 := map (fun x => x + x) k
 def add_all (k : Vec (secret Int) 3) (z : secret Int) : secret Int := fold (fun acc x => acc + x) z k
 type L := | Nil | Cons Int L
-type W := {inner : Option L, fs : Vec (Int -> Int) 1}
+type W := {inner : Option L, fs : Vec Int 1}
 tool def public (w : W) (l : L) : (L, W) := (l, w)
 ");
     assert_eq!(func(&c, "blind").body.ty.to_string(), "secret Int");
