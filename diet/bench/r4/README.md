@@ -48,8 +48,11 @@ met. A verdict needs a quiet host. In those two runs the index of the
 gather into its data was not proven, so both sides checked it.
 
 The gather was then written with an index vector of type
-`Vec (Fin n) m`, which proves that index: the emitted kernel has no
-check, and the one `fin` that fills the index vector is checked. Two
+`Vec (Fin n) m`, from which Lean proves that index: the emitted kernel
+has no check (the check is left out only when `RUCHY_LEAN` is set, as
+for every proven check), and the two calls of `fin` that fill the index
+vector are checked. An element is a `u64` on both sides. The means are
+of the ratios before rounding. Two
 runs of the measuring test after that, same host, load average 21 to 27:
 
 | Program | Run 3 | Run 4 |
