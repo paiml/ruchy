@@ -322,6 +322,80 @@ impl<'m> Emit<'m> {
             "trace" => {
                 self.tensor_result(&format!("trace_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
             }
+            "masked" => self.sparse_result(
+                &format!(
+                    "masked_f32({}, {}, &{}, &{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "observed_counts" => self.sparse_result(
+                &format!(
+                    "observed_counts_f32({}, {}, &{}, &{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "filter_columns" => self.sparse_result(
+                &format!(
+                    "filter_columns_f32({}, {}, &{}, &{}, &{}, &{}, &{}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?,
+                    arg(7)?
+                ),
+                ret,
+            )?,
+            "column_means" => self.sparse_result(
+                &format!(
+                    "column_means_f32({}, {}, &{}, &{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "sparse_column_means" => self.sparse_result(
+                &format!(
+                    "sparse_column_means_f32({}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "knn_graph" => self.knn_result(
+                &format!(
+                    "knn_graph_f32(&{}, {}, {}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
             "philox" => {
                 let opt = self.made(ret);
                 format!(
@@ -380,17 +454,34 @@ impl<'m> Emit<'m> {
         ))
     }
 
+    fn knn_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let Ty::Named(_, args) = bare(ret) else {
+            return Err("knn built-in must return Result".to_string());
+        };
+        let res = self.made(ret);
+        let tup = self.made(&args[0]);
+        let err = self.made(&args[1]);
+        Ok(format!(
+            "{{ match {call}? {{ Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c))), Err((tag, arg)) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), 3 => {err}::V3(), 4 => {err}::V4(arg), 5 => {err}::V5(arg), _ => {err}::V6() }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
+        ))
+    }
+
     fn sparse_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let Ty::Named(_, args) = bare(ret) else {
             return Err("sparse built-in must return Result".to_string());
         };
         let res = self.made(ret);
         let err = self.made(&args[1]);
-        let ok_arm = if matches!(bare(&args[0]), Ty::Tuple(_)) {
-            let tup = self.made(&args[0]);
-            format!("Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c)))")
-        } else {
-            format!("Ok(v) => Rc::new({res}::V0(v))")
+        let ok_arm = match bare(&args[0]) {
+            Ty::Tuple(ts) if ts.len() == 6 => {
+                let tup = self.made(&args[0]);
+                format!("Ok((a, b, c, d, e, f)) => Rc::new({res}::V0({tup}(a, b, c, d, e, f)))")
+            }
+            Ty::Tuple(_) => {
+                let tup = self.made(&args[0]);
+                format!("Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c)))")
+            }
+            _ => format!("Ok(v) => Rc::new({res}::V0(v))"),
         };
         Ok(format!(
             "{{ match {call}? {{ {ok_arm}, Err((tag, arg)) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), 3 => {err}::V3(), 4 => {err}::V4(), 5 => {err}::V5(), _ => {err}::V6(arg) }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"

@@ -77,7 +77,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 54] = [
+pub const PRIMS: [&str; 60] = [
     "sum",
     "map",
     "fold",
@@ -126,6 +126,12 @@ pub const PRIMS: [&str; 54] = [
     "sparse_dense",
     "spmm",
     "spgemm",
+    "masked",
+    "observed_counts",
+    "filter_columns",
+    "column_means",
+    "sparse_column_means",
+    "knn_graph",
     "tensor",
     "reshape",
     "matmul",
