@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.2.0] - 2026-12-19
+
+### Added (M5 — Direct IR-to-WASM Simulation & Zero-WASI Sandbox + Crown Jewel `lockstep-cosmos`, #456)
+- Zero-dependency direct typed-IR-to-WASM emitter (`src/wasm/emit.rs`, `ruchy wasm --direct [--export name,...]`).
+- Targets pure `wasm32-unknown-unknown` with **0 WASI imports**, **0 `relaxed-simd`**, canonical `f64`/`f32` NaNs, bounded linear memory (max 4 MiB), and `MAX_CALL_DEPTH` enforcement.
+- Works out of the box on a fresh `cargo install ruchy` with zero external runtime (`RUCHY_WASM_RUNTIME` not required for `--direct`).
+- Crown Jewel deterministic simulation: `examples/wasm/lockstep_cosmos.ruchy` (100,000-tick fixed-timestep N-body orbital lockstep simulation emitting `< 4 KiB` `.wasm`, verified bit-identical across Interpreter, JIT, and Direct WASM under `wasmtime 51.0.2 -W nan-canonicalization=n`).
+
 ## [5.1.0] - 2026-12-19
 
 ### Added (M4 — `Str` Indexing, Demand-Driven Transpile, Proof Cache & Rattle UX, #455)
