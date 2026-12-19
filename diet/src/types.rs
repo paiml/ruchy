@@ -15,6 +15,10 @@ pub enum Ty {
     Str,
     /// A vector of elements with a length.
     Vec(Box<Ty>, Size),
+    /// `Fin n`: a `Nat` below the size. Only the built-in `fin` makes
+    /// one, from a vector of that size, so one is always a place in
+    /// every vector of that size.
+    Fin(Size),
     /// A tuple; the empty tuple is the unit type.
     Tuple(Vec<Ty>),
     /// A declared record or sum type with its type arguments.
@@ -60,13 +64,8 @@ impl Ty {
         let sub = |t: &Ty| t.subst(tys, sizes);
         match self {
             Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Var(_) => self.clone(),
-            Ty::Vec(elem, size) => {
-                let size = match size {
-                    Size::Param(name) => sizes.get(name).unwrap_or(size).clone(),
-                    other => other.clone(),
-                };
-                Ty::Vec(Box::new(sub(elem)), size)
-            }
+            Ty::Vec(elem, size) => Ty::Vec(Box::new(sub(elem)), size.subst(sizes)),
+            Ty::Fin(size) => Ty::Fin(size.subst(sizes)),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(sub).collect()),
             Ty::Named(name, args) => Ty::Named(name.clone(), args.iter().map(sub).collect()),
             Ty::Fn(params, ret) => Ty::Fn(params.iter().map(sub).collect(), Box::new(sub(ret))),
@@ -83,6 +82,7 @@ impl Ty {
             Ty::Secret(_) => true,
             Ty::Int
             | Ty::Nat
+            | Ty::Fin(_)
             | Ty::F64
             | Ty::F32
             | Ty::Bool
@@ -111,7 +111,7 @@ impl Ty {
         let mut any = |items: &'a [Ty]| items.iter().any(|t| t.holds_fn_in(types, seen));
         match self {
             Ty::Fn(..) => true,
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str => false,
+            Ty::Int | Ty::Nat | Ty::Fin(_) | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str => false,
             // What it stands for is among the arguments of the type or
             // the function that binds it.
             Ty::Param(_) | Ty::Var(_) => false,
@@ -141,7 +141,7 @@ impl Ty {
     /// Whether the type can stand as an argument without parentheses.
     fn is_atom(&self) -> bool {
         match self {
-            Ty::Vec(..) | Ty::Fn(..) | Ty::Secret(_) => false,
+            Ty::Vec(..) | Ty::Fin(_) | Ty::Fn(..) | Ty::Secret(_) => false,
             Ty::Named(_, args) => args.is_empty(),
             _ => true,
         }
@@ -175,6 +175,7 @@ impl fmt::Display for Ty {
             Ty::F32 => f.write_str("f32"),
             Ty::Bool => f.write_str("Bool"),
             Ty::Str => f.write_str("Str"),
+            Ty::Fin(size) => write!(f, "Fin {size}"),
             Ty::Vec(elem, size) => {
                 f.write_str("Vec ")?;
                 elem.fmt_arg(f)?;
@@ -214,6 +215,16 @@ impl fmt::Display for Ty {
             }
             Ty::Param(name) => f.write_str(name),
             Ty::Var(_) => f.write_str("_"),
+        }
+    }
+}
+
+impl Size {
+    /// The size with a named size replaced.
+    fn subst(&self, sizes: &HashMap<String, Size>) -> Size {
+        match self {
+            Size::Param(name) => sizes.get(name).unwrap_or(self).clone(),
+            other => other.clone(),
         }
     }
 }

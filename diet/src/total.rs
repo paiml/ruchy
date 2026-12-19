@@ -132,6 +132,7 @@ fn has_fn(ty: &Ty, types: &Types) -> bool {
             Ty::Fn(..) => true,
             Ty::Int
             | Ty::Nat
+            | Ty::Fin(_)
             | Ty::F64
             | Ty::F32
             | Ty::Bool

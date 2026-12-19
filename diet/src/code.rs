@@ -21,6 +21,8 @@ pub(crate) enum Prim {
     Fold,
     Zeros,
     Fill,
+    Fin,
+    Nat,
     IntToF64,
     F64ToF32,
     F32ToF64,
@@ -84,6 +86,8 @@ impl Prim {
             "fold" => Prim::Fold,
             "zeros" => Prim::Zeros,
             "fill" => Prim::Fill,
+            "fin" => Prim::Fin,
+            "nat" => Prim::Nat,
             "int_to_f64" => Prim::IntToF64,
             "f64_to_f32" => Prim::F64ToF32,
             "f32_to_f64" => Prim::F32ToF64,
@@ -144,6 +148,7 @@ impl Prim {
         match self {
             Prim::Sum
             | Prim::Zeros
+            | Prim::Nat
             | Prim::IntToF64
             | Prim::F64ToF32
             | Prim::F32ToF64
@@ -153,6 +158,7 @@ impl Prim {
             | Prim::Print => 1,
             Prim::Map
             | Prim::Fill
+            | Prim::Fin
             | Prim::Cholesky
             | Prim::CholeskyF32
             | Prim::LuL

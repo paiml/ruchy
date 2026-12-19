@@ -395,7 +395,11 @@ impl<'a> Fx<'a> {
             }
             _ => return Err(not_vec(self)),
         };
-        let ti = self.check(i, &Ty::Nat)?;
+        // A `Fin` is a place as it stands; anything else is a `Nat`.
+        let ti = self.infer(i)?;
+        if !matches!(self.st.shallow(&ti.ty), Ty::Fin(_)) {
+            self.coerce(&ti.ty, &Ty::Nat, i.pos)?;
+        }
         Ok((TKind::Index(boxed(txs), boxed(ti)), elem))
     }
 

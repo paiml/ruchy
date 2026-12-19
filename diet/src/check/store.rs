@@ -106,6 +106,7 @@ impl Store {
                 _ => Ty::Var(v),
             },
             Ty::Vec(elem, size) => Ty::Vec(Box::new(z(&elem)), self.shallow_size(&size)),
+            Ty::Fin(size) => Ty::Fin(self.shallow_size(&size)),
             Ty::Tuple(items) => Ty::Tuple(items.iter().map(z).collect()),
             Ty::Named(name, args) => Ty::Named(name, args.iter().map(z).collect()),
             Ty::Fn(params, ret) => Ty::Fn(params.iter().map(z).collect(), Box::new(z(&ret))),
@@ -156,6 +157,7 @@ impl Store {
                 self.unify(e1, e2)?;
                 self.unify_size(s1, s2)
             }
+            (Ty::Fin(s1), Ty::Fin(s2)) => self.unify_size(s1, s2),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => self.unify_all(xs, ys),
             (Ty::Named(n1, xs), Ty::Named(n2, ys)) if n1 == n2 => self.unify_all(xs, ys),
             (Ty::Fn(p1, r1), Ty::Fn(p2, r2)) => {

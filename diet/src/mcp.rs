@@ -129,6 +129,8 @@ impl Served<'_> {
         match ty {
             Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str => Ok(()),
             Ty::Secret(_) => Err("a `secret` value"),
+            // One from outside would be a place no check has held.
+            Ty::Fin(_) => Err("a `Fin` value"),
             Ty::Fn(..) => Err("a function"),
             Ty::Param(_) | Ty::Var(_) | Ty::Vec(_, Size::Var(_)) => Err("a type left open"),
             Ty::Vec(_, Size::Param(_)) if inside => Err("a size name inside a declared type"),
@@ -257,7 +259,9 @@ impl Schemas<'_> {
             Ty::Tuple(items) => self.tuple(items),
             Ty::Named(name, args) => self.named(ty, name, args),
             // `tool_of` let none of these through.
-            Ty::Fn(..) | Ty::Secret(_) | Ty::Param(_) | Ty::Var(_) => Json::Bool(false),
+            Ty::Fn(..) | Ty::Secret(_) | Ty::Fin(_) | Ty::Param(_) | Ty::Var(_) => {
+                Json::Bool(false)
+            }
         }
     }
 
@@ -476,7 +480,7 @@ impl Reading<'_> {
                 }
             }
             (Ty::Named(..), _) => self.err("expected an object"),
-            (Ty::Fn(..) | Ty::Secret(_) | Ty::Param(_) | Ty::Var(_), _) => {
+            (Ty::Fn(..) | Ty::Secret(_) | Ty::Fin(_) | Ty::Param(_) | Ty::Var(_), _) => {
                 self.err("a type a tool cannot take")
             }
         }

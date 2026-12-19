@@ -30,6 +30,8 @@ fn open(t: &Ty) -> bool {
         Ty::Var(_) => true,
         Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Param(_) => false,
         Ty::Vec(elem, size) => matches!(size, Size::Var(_)) || open(elem),
+        // A `Fin` of no stated size would be a place in no vector.
+        Ty::Fin(size) => !matches!(size, Size::Const(_) | Size::Param(_)),
         Ty::Tuple(items) | Ty::Named(_, items) => items.iter().any(open),
         Ty::Fn(params, ret) => params.iter().any(open) || open(ret),
         Ty::Secret(inner) => open(inner),
@@ -154,7 +156,14 @@ impl Fx<'_> {
     /// public answer. `seen` holds the declared types already entered.
     fn eq_ok(&self, ty: &Ty, seen: &mut Vec<String>) -> bool {
         match ty {
-            Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Str | Ty::Param(_) => true,
+            Ty::Int
+            | Ty::Nat
+            | Ty::Fin(_)
+            | Ty::F64
+            | Ty::F32
+            | Ty::Bool
+            | Ty::Str
+            | Ty::Param(_) => true,
             Ty::Fn(..) | Ty::Secret(_) | Ty::Var(_) => false,
             Ty::Vec(elem, _) => self.eq_ok(elem, seen),
             Ty::Tuple(items) => items.iter().all(|t| self.eq_ok(t, seen)),

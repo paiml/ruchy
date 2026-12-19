@@ -138,6 +138,8 @@ impl<'a> Walk<'a> {
             Op::Bin(dst, BinOp::Rem, ..) => self.arith(*dst, Kind::Rem),
             Op::Un(dst, UnOp::Neg, _) => self.arith(*dst, Kind::Neg),
             Op::Index(..) | Op::SetIndex(..) => self.site(Kind::Index),
+            // `fin a i` holds that `i` is a place in `a`, as an index does.
+            Op::Prim(_, name, _) if name == "fin" => self.site(Kind::Index),
             Op::Prim(_, name, _) | Op::PrimRef(_, name) => self.builtin(name),
             Op::If(_, then, other) => {
                 self.ops(then);

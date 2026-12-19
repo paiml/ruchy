@@ -184,7 +184,7 @@ fn one<'a>(
         (Ty::Secret(_), _) => "<secret>".to_string(),
         (Ty::Fn(..), _) => "<fn>".to_string(),
         (Ty::Int, Value::Int(n)) => wrapped(n.to_string(), arg && *n < 0),
-        (Ty::Nat, Value::Nat(n)) => n.to_string(),
+        (Ty::Nat | Ty::Fin(_), Value::Nat(n)) => n.to_string(),
         (Ty::F64, Value::F64(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
         (Ty::F32, Value::F32(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
         (Ty::Bool, Value::Bool(b)) => b.to_string(),

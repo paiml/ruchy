@@ -65,7 +65,7 @@ pub(crate) struct Env {
     pub prims: HashMap<String, Scheme>,
 }
 
-const BUILTIN_TYPE_NAMES: [&str; 7] = ["Int", "Nat", "f64", "f32", "Bool", "Str", "Vec"];
+const BUILTIN_TYPE_NAMES: [&str; 8] = ["Int", "Nat", "f64", "f32", "Bool", "Str", "Vec", "Fin"];
 
 impl Env {
     fn new(prog: &Program) -> R<Env> {
@@ -324,12 +324,8 @@ impl Resolver<'_> {
             }
             return self.err(format!("`{name}` takes no type arguments"));
         }
-        if name == "Vec" {
-            let [elem, size] = args else {
-                return self
-                    .err("`Vec` takes an element type and a size, as in `Vec f64 n`".to_string());
-            };
-            return Ok(Ty::Vec(Box::new(self.ty(elem)?), self.size(size)?));
+        if name == "Vec" || name == "Fin" {
+            return self.sized(name, args);
         }
         if let Some(&n) = self.arity.get(name) {
             if n != args.len() {
@@ -341,6 +337,18 @@ impl Resolver<'_> {
             return Ok(Ty::Named(name.to_string(), self.tys(args)?));
         }
         self.ty_var(name, args)
+    }
+
+    /// `Vec T s` or `Fin s`: the two types that take a size.
+    fn sized(&mut self, name: &str, args: &[TyExpr]) -> R<Ty> {
+        match (name, args) {
+            ("Vec", [elem, size]) => Ok(Ty::Vec(Box::new(self.ty(elem)?), self.size(size)?)),
+            ("Vec", _) => {
+                self.err("`Vec` takes an element type and a size, as in `Vec f64 n`".to_string())
+            }
+            (_, [size @ (TyExpr::Size(_) | TyExpr::Name(..))]) => Ok(Ty::Fin(self.size(size)?)),
+            _ => self.err("`Fin` takes a size, as in `Fin n` or `Fin 3`".to_string()),
+        }
     }
 
     /// A name that is no declared type: a type variable, where allowed.
