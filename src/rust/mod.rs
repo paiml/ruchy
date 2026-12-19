@@ -60,6 +60,7 @@ mod fft;
 mod fusion;
 mod rand;
 mod runtime;
+mod sparse;
 
 use runtime::assemble_runtime;
 #[cfg(test)]
@@ -74,7 +75,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 38] = [
+pub const PRIMS: [&str; 43] = [
     "sum",
     "map",
     "fold",
@@ -113,6 +114,11 @@ pub const PRIMS: [&str; 38] = [
     "fft_batched",
     "philox",
     "threefry",
+    "csr",
+    "sparse_identity",
+    "sparse_dense",
+    "spmm",
+    "spgemm",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -1286,6 +1292,60 @@ impl<'m> Emit<'m> {
                 &format!("irfft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
                 ret,
             )?,
+            "csr" => self.sparse_result(
+                &format!(
+                    "csr_f32({}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "sparse_identity" => {
+                self.sparse_result(&format!("sparse_identity_f32({})", arg(0)?), ret)?
+            }
+            "sparse_dense" => self.sparse_result(
+                &format!(
+                    "sparse_dense_f32({}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "spmm" => self.sparse_result(
+                &format!(
+                    "spmm_f32({}, {}, &{}, &{}, &{}, &{}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "spgemm" => self.sparse_result(
+                &format!(
+                    "spgemm_f32({}, {}, &{}, &{}, &{}, {}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?,
+                    arg(7)?,
+                    arg(8)?,
+                    arg(9)?
+                ),
+                ret,
+            )?,
             "philox" => {
                 let opt = self.made(ret);
                 format!(
@@ -1327,6 +1387,23 @@ impl<'m> Emit<'m> {
     }
 
     /// An FFT built-in returning `Result (Vec f32 ?) FftError`.
+    fn sparse_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let Ty::Named(_, args) = bare(ret) else {
+            return Err("sparse built-in must return Result".to_string());
+        };
+        let res = self.made(ret);
+        let err = self.made(&args[1]);
+        let ok_arm = if matches!(bare(&args[0]), Ty::Tuple(_)) {
+            let tup = self.made(&args[0]);
+            format!("Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c)))")
+        } else {
+            format!("Ok(v) => Rc::new({res}::V0(v))")
+        };
+        Ok(format!(
+            "{{ match {call}? {{ {ok_arm}, Err((tag, arg)) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), 3 => {err}::V3(), 4 => {err}::V4(), 5 => {err}::V5(), _ => {err}::V6(arg) }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
+        ))
+    }
+
     fn fft_vec_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let failed = match bare(ret) {
             Ty::Named(_, args) => args.get(1),
