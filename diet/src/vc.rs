@@ -1,0 +1,853 @@
+//! The obligations of a module as Lean 4 theorems.
+//!
+//! A walk of each function's IR keeps, for every register, what is
+//! known of the value it holds: a whole number as a term over unknowns,
+//! a `Bool` as a statement, a vector as the term of its length. At each
+//! place where the interpreter would fault (`oblige.rs` lists them, in
+//! the same order) the walk states what must hold there, under the facts
+//! that hold on the way to it. Each statement is one theorem over Lean's
+//! `Int`, to be proven by `omega`.
+//!
+//! What the walk takes as true, and why it is:
+//! - A register of type `Int` or `Nat` holds a number of that type.
+//! - A `requires` holds in the body: it is checked on entry.
+//! - After a place that can fault, what it checks holds: the program
+//!   went on.
+//! - In a branch, its condition; after an `if`, a register written in a
+//!   branch holds what that branch left in it.
+//! - In a `for`, the counter is from the low bound up to below the high
+//!   one, when the body writes neither the counter nor the high bound.
+//! - A register written in a loop, or in a block that a `break` leaves,
+//!   holds any value of its type, there and afterwards. One exception:
+//!   a vector that is only written by replacing its own elements keeps
+//!   its length.
+//! - `zeros n` has length `n`; a list has as many elements as are
+//!   written; replacing an element keeps the length.
+//! - The quotient and the remainder of a division by a literal above
+//!   zero lie between zero and the dividend, or below the divisor.
+//!
+//! What is not stated, and so is never proven here: that a `total`
+//! function ends (`total.rs` has its own rules), contracts, the
+//! precondition of a built-in, negation on a `Nat`, and any place where
+//! a value the statement needs is not tracked.
+//!
+//! The lengths the types state (`Vec T n`) are not used.
+
+use crate::ast::{BinOp, UnOp};
+use crate::ir::{Const, Func, Module, Op, Reg};
+use crate::oblige::{Kind, Obligation, Status};
+use crate::types::Ty;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+/// The Lean release the statements are written for and checked with.
+pub const LEAN_VERSION: &str = "4.15.0";
+
+/// The axioms a proof may rest on: those of Lean's own logic that
+/// `omega` uses. A proof that failed rests on `sorryAx`.
+const AXIOMS: [&str; 3] = ["propext", "Classical.choice", "Quot.sound"];
+
+const INT_MIN: i128 = i64::MIN as i128;
+const INT_MAX: i128 = i64::MAX as i128;
+const NAT_MAX: i128 = u64::MAX as i128;
+
+/// A term this long is given a name, so that no statement grows with
+/// the length of the code before it.
+const LONG: usize = 160;
+
+/// A whole number: Lean text over the unknowns `vars`.
+#[derive(Clone, Debug, PartialEq)]
+struct Term {
+    text: String,
+    /// Its value, when it is a literal.
+    lit: Option<i128>,
+    vars: BTreeSet<u32>,
+}
+
+/// A statement: Lean text over the unknowns `vars`.
+#[derive(Clone, Debug, PartialEq)]
+struct Prop {
+    text: String,
+    vars: BTreeSet<u32>,
+}
+
+/// What is known of the value in a register.
+#[derive(Clone, Debug, PartialEq)]
+enum Val {
+    Whole(Term),
+    Bool(Prop),
+    /// A vector, by its length.
+    Vector(Term),
+    Other,
+}
+
+fn lit(n: i128) -> Term {
+    let text = if n < 0 {
+        format!("({n})")
+    } else {
+        n.to_string()
+    };
+    Term {
+        text,
+        lit: Some(n),
+        vars: BTreeSet::new(),
+    }
+}
+
+fn join(a: &BTreeSet<u32>, b: &BTreeSet<u32>) -> BTreeSet<u32> {
+    a.union(b).copied().collect()
+}
+
+fn fixed(text: &str) -> Prop {
+    Prop {
+        text: text.to_string(),
+        vars: BTreeSet::new(),
+    }
+}
+
+/// `a <word> b`, as in `a <= b`.
+fn rel(a: &Term, word: &str, b: &Term) -> Prop {
+    Prop {
+        text: format!("({} {word} {})", a.text, b.text),
+        vars: join(&a.vars, &b.vars),
+    }
+}
+
+fn not(p: &Prop) -> Prop {
+    Prop {
+        text: format!("(Not {})", p.text),
+        vars: p.vars.clone(),
+    }
+}
+
+/// `p <word> q`, as in `p /\ q`.
+fn both(p: &Prop, word: &str, q: &Prop) -> Prop {
+    Prop {
+        text: format!("({} {word} {})", p.text, q.text),
+        vars: join(&p.vars, &q.vars),
+    }
+}
+
+/// `lo <= t` and `t <= hi`.
+fn within(t: &Term, lo: i128, hi: i128) -> Prop {
+    both(&rel(&lit(lo), "<=", t), "/\\", &rel(t, "<=", &lit(hi)))
+}
+
+/// The type under any `secret`.
+fn bare(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Secret(inner) => bare(inner),
+        other => other,
+    }
+}
+
+/// The least and greatest number of a whole type.
+fn range(ty: &Ty) -> Option<(i128, i128)> {
+    match bare(ty) {
+        Ty::Int => Some((INT_MIN, INT_MAX)),
+        Ty::Nat => Some((0, NAT_MAX)),
+        _ => None,
+    }
+}
+
+/// One place that can fault, or one use of a built-in with a contract.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Goal {
+    pub kind: Kind,
+    /// The binders and the statement of its theorem; `None` when the
+    /// walk does not state it.
+    pub lean: Option<String>,
+}
+
+/// The registers `ops` write, each with whether every write of it
+/// replaces an element of the vector it already holds.
+fn written(ops: &[Op], into: &mut BTreeMap<Reg, bool>) {
+    for op in ops {
+        match op {
+            Op::If(_, then, other) => {
+                written(then, into);
+                written(other, into);
+            }
+            Op::Block(body) | Op::Loop(body) => written(body, into),
+            Op::For(var, _, _, body) => {
+                into.insert(*var, false);
+                written(body, into);
+            }
+            Op::SetIndex(d, a, ..) if d == a => {
+                into.entry(*d).or_insert(true);
+            }
+            other => {
+                if let (Some(d), _) = crate::verify::parts(other) {
+                    into.insert(d, false);
+                }
+            }
+        }
+    }
+}
+
+fn breaks(ops: &[Op]) -> bool {
+    ops.iter().any(|op| match op {
+        Op::Break(_) => true,
+        Op::If(_, then, other) => breaks(then) || breaks(other),
+        Op::Block(body) | Op::Loop(body) | Op::For(_, _, _, body) => breaks(body),
+        _ => false,
+    })
+}
+
+struct Walk<'a> {
+    func: &'a Func,
+    state: Vec<Val>,
+    /// What holds where the walk is.
+    facts: Vec<Prop>,
+    next: u32,
+    goals: Vec<Goal>,
+    /// Set while the walk only gathers facts.
+    quiet: bool,
+}
+
+impl Walk<'_> {
+    fn var(&mut self) -> Term {
+        let n = self.next;
+        self.next += 1;
+        Term {
+            text: format!("v{n}"),
+            lit: None,
+            vars: BTreeSet::from([n]),
+        }
+    }
+
+    fn ty(&self, reg: Reg) -> &Ty {
+        self.func.regs.get(reg as usize).unwrap_or(&Ty::Bool)
+    }
+
+    /// Any value of the type.
+    fn fresh(&mut self, ty: &Ty) -> Val {
+        match bare(ty) {
+            Ty::Int | Ty::Nat => {
+                let v = self.var();
+                if let Some((lo, hi)) = range(ty) {
+                    self.facts.push(within(&v, lo, hi));
+                }
+                Val::Whole(v)
+            }
+            Ty::Bool => {
+                let v = self.var();
+                Val::Bool(rel(&v, "=", &lit(1)))
+            }
+            Ty::Vec(..) => {
+                let v = self.var();
+                self.facts.push(rel(&lit(0), "<=", &v));
+                Val::Vector(v)
+            }
+            _ => Val::Other,
+        }
+    }
+
+    fn get(&self, reg: Reg) -> Val {
+        self.state.get(reg as usize).cloned().unwrap_or(Val::Other)
+    }
+
+    fn set(&mut self, reg: Reg, val: Val) {
+        let val = match val {
+            Val::Whole(t) if t.text.len() > LONG => {
+                let v = self.var();
+                self.facts.push(rel(&v, "=", &t));
+                Val::Whole(v)
+            }
+            other => other,
+        };
+        if let Some(slot) = self.state.get_mut(reg as usize) {
+            *slot = val;
+        }
+    }
+
+    fn unknown(&mut self, reg: Reg) {
+        let ty = self.ty(reg).clone();
+        let val = self.fresh(&ty);
+        self.set(reg, val);
+    }
+
+    /// The number in a register, when it is tracked.
+    fn whole(&self, reg: Reg) -> Option<Term> {
+        match self.get(reg) {
+            Val::Whole(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn truth(&mut self, reg: Reg) -> Prop {
+        match self.get(reg) {
+            Val::Bool(p) => p,
+            _ => rel(&self.var(), "=", &lit(1)),
+        }
+    }
+
+    /// Records a place that can fault. Its theorem has the unknowns the
+    /// statement names, and every fact that shares an unknown with it,
+    /// directly or through another fact.
+    fn site(&mut self, kind: Kind, goal: Option<Prop>) {
+        if self.quiet {
+            return;
+        }
+        let lean = goal.map(|goal| {
+            let mut vars = goal.vars.clone();
+            let mut used = vec![false; self.facts.len()];
+            loop {
+                let before = vars.len();
+                for (fact, used) in self.facts.iter().zip(&mut used) {
+                    if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
+                        *used = true;
+                        vars.extend(&fact.vars);
+                    }
+                }
+                if vars.len() == before {
+                    break;
+                }
+            }
+            let mut text = String::new();
+            if !vars.is_empty() {
+                let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
+                let _ = write!(text, " ({} : Int)", names.join(" "));
+            }
+            let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
+            for (n, (fact, _)) in held.enumerate() {
+                let _ = write!(text, "\n    (h{n} : {})", fact.text);
+            }
+            let _ = write!(text, " :\n    {}", goal.text);
+            text
+        });
+        self.goals.push(Goal { kind, lean });
+    }
+
+    /// A place that can fault, and that what it checks holds after it.
+    fn checked(&mut self, kind: Kind, goal: Option<Prop>) {
+        self.site(kind, goal.clone());
+        if let Some(goal) = goal {
+            self.facts.push(goal);
+        }
+    }
+
+    /// `a op b` on whole numbers, into `dst`.
+    fn arith(&mut self, dst: Reg, op: BinOp, a: Reg, b: Reg) {
+        let Some((lo, hi)) = range(self.ty(dst)) else {
+            // Floats and vectors: no obligation is counted for these.
+            self.unknown(dst);
+            return;
+        };
+        let kind = match op {
+            BinOp::Add => Kind::Add,
+            BinOp::Sub => Kind::Sub,
+            BinOp::Mul => Kind::Mul,
+            BinOp::Div => Kind::Div,
+            _ => Kind::Rem,
+        };
+        let (Some(x), Some(y)) = (self.whole(a), self.whole(b)) else {
+            self.site(kind, None);
+            self.unknown(dst);
+            return;
+        };
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let (word, value) = match op {
+                    BinOp::Add => ("+", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_add(q))),
+                    BinOp::Sub => ("-", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_sub(q))),
+                    _ => ("*", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_mul(q))),
+                };
+                let result = Term {
+                    text: format!("({} {word} {})", x.text, y.text),
+                    lit: None,
+                    vars: join(&x.vars, &y.vars),
+                };
+                self.checked(kind, Some(within(&result, lo, hi)));
+                // A product of two unknowns is given a name: the
+                // statements stay linear.
+                let linear = op != BinOp::Mul || x.lit.is_some() || y.lit.is_some();
+                match value {
+                    Some(n) => self.set(dst, Val::Whole(lit(n))),
+                    None if linear => self.set(dst, Val::Whole(result)),
+                    None => {
+                        let v = self.var();
+                        self.facts.push(rel(&v, "=", &result));
+                        self.set(dst, Val::Whole(v));
+                    }
+                }
+            }
+            _ => self.divided(dst, kind, &x, &y, lo),
+        }
+    }
+
+    /// `x / y` or `x % y` into `dst`: the divisor is not zero, and for an
+    /// `Int` the operands are not the least `Int` and -1.
+    fn divided(&mut self, dst: Reg, kind: Kind, x: &Term, y: &Term, lo: i128) {
+        let nonzero = not(&rel(y, "=", &lit(0)));
+        let goal = if lo < 0 {
+            let edge = both(&rel(x, "=", &lit(INT_MIN)), "/\\", &rel(y, "=", &lit(-1)));
+            both(&nonzero, "/\\", &not(&edge))
+        } else {
+            nonzero
+        };
+        self.checked(kind, Some(goal));
+        self.unknown(dst);
+        let (Some(r), Some(k)) = (self.whole(dst), y.lit.filter(|k| *k >= 1)) else {
+            return;
+        };
+        let zero = lit(0);
+        let up = rel(&zero, "<=", x);
+        let down = rel(x, "<=", &zero);
+        let (when_up, when_down) = if kind == Kind::Div {
+            (
+                both(&rel(&zero, "<=", &r), "/\\", &rel(&r, "<=", x)),
+                both(&rel(x, "<=", &r), "/\\", &rel(&r, "<=", &zero)),
+            )
+        } else {
+            self.facts
+                .push(both(&rel(&lit(-k), "<", &r), "/\\", &rel(&r, "<", &lit(k))));
+            (rel(&zero, "<=", &r), rel(&r, "<=", &zero))
+        };
+        self.facts.push(both(&not(&up), "\\/", &when_up));
+        self.facts.push(both(&not(&down), "\\/", &when_down));
+    }
+
+    fn compared(&mut self, dst: Reg, op: BinOp, a: Reg, b: Reg) {
+        let same = bare(self.ty(a)) == bare(self.ty(b));
+        let val = match (self.get(a), self.get(b)) {
+            (Val::Whole(x), Val::Whole(y)) if same => {
+                let p = match op {
+                    BinOp::Eq => Some(rel(&x, "=", &y)),
+                    BinOp::Ne => Some(not(&rel(&x, "=", &y))),
+                    BinOp::Lt => Some(rel(&x, "<", &y)),
+                    BinOp::Le => Some(rel(&x, "<=", &y)),
+                    BinOp::Gt => Some(rel(&y, "<", &x)),
+                    BinOp::Ge => Some(rel(&y, "<=", &x)),
+                    _ => None,
+                };
+                match p {
+                    Some(p) => Val::Bool(p),
+                    None => self.fresh(&Ty::Bool),
+                }
+            }
+            (Val::Bool(p), Val::Bool(q)) if op == BinOp::Eq => Val::Bool(both(&p, "<->", &q)),
+            (Val::Bool(p), Val::Bool(q)) if op == BinOp::Ne => Val::Bool(not(&both(&p, "<->", &q))),
+            _ => self.fresh(&Ty::Bool),
+        };
+        self.set(dst, val);
+    }
+
+    /// The index `i` is inside the vector in `a`.
+    fn indexed(&mut self, a: Reg, i: Reg) {
+        let goal = match (self.get(a), self.whole(i)) {
+            (Val::Vector(len), Some(at)) => {
+                Some(both(&rel(&lit(0), "<=", &at), "/\\", &rel(&at, "<", &len)))
+            }
+            _ => None,
+        };
+        self.checked(Kind::Index, goal);
+    }
+
+    fn builtin(&mut self, name: &str) {
+        if crate::prelude::APRENDER.iter().any(|e| e.name == name) {
+            self.site(Kind::Prim, None);
+        }
+    }
+
+    /// Gives every register `ops` write any value of its type.
+    fn forget(&mut self, regs: &BTreeMap<Reg, bool>) {
+        for (reg, keeps_length) in regs {
+            if *keeps_length && matches!(self.get(*reg), Val::Vector(_)) {
+                continue;
+            }
+            self.unknown(*reg);
+        }
+    }
+
+    /// Walks `ops`; whether the end of them is reached.
+    fn ops(&mut self, ops: &[Op]) -> bool {
+        let mut reached = true;
+        for op in ops {
+            if !self.op(op) && reached {
+                reached = false;
+                // What follows does not run. Its places are still
+                // counted, and anything holds of them.
+                self.facts.push(fixed("False"));
+            }
+        }
+        reached
+    }
+
+    fn branch(&mut self, cond: Reg, then: &[Op], other: &[Op]) -> bool {
+        let c = self.truth(cond);
+        let before = self.state.clone();
+        let base = self.facts.len();
+        self.facts.push(c.clone());
+        let then_ends = self.ops(then);
+        let then_state = std::mem::replace(&mut self.state, before.clone());
+        let then_facts = self.facts.split_off(base);
+        self.facts.push(not(&c));
+        let other_ends = self.ops(other);
+        match (then_ends, other_ends) {
+            // What the branch that goes on left holds from here.
+            (false, true) => return true,
+            (true, false) => {
+                self.facts.truncate(base);
+                self.facts.extend(then_facts);
+                self.state = then_state;
+                return true;
+            }
+            (false, false) => {
+                self.facts.truncate(base);
+                self.state = before;
+                return false;
+            }
+            (true, true) => {}
+        }
+        let other_state = std::mem::replace(&mut self.state, before);
+        self.facts.truncate(base);
+        for (reg, (t, o)) in then_state.into_iter().zip(other_state).enumerate() {
+            if t == o {
+                self.state[reg] = t;
+                continue;
+            }
+            let reg = reg as Reg;
+            let either = |walk: &mut Self, x: &Term, y: &Term, v: &Term| {
+                walk.facts.push(both(&not(&c), "\\/", &rel(v, "=", x)));
+                walk.facts.push(both(&c, "\\/", &rel(v, "=", y)));
+            };
+            match (t, o) {
+                (Val::Bool(p), Val::Bool(q)) => {
+                    let p = both(&c, "/\\", &p);
+                    let q = both(&not(&c), "/\\", &q);
+                    self.set(reg, Val::Bool(both(&p, "\\/", &q)));
+                }
+                (Val::Whole(x), Val::Whole(y)) => {
+                    self.unknown(reg);
+                    if let Some(v) = self.whole(reg) {
+                        either(self, &x, &y, &v);
+                    }
+                }
+                (Val::Vector(x), Val::Vector(y)) => {
+                    self.unknown(reg);
+                    if let Val::Vector(v) = self.get(reg) {
+                        either(self, &x, &y, &v);
+                    }
+                }
+                _ => self.unknown(reg),
+            }
+        }
+        true
+    }
+
+    fn counted(&mut self, var: Reg, lo: Reg, hi: Reg, body: &[Op]) {
+        let mut regs = BTreeMap::new();
+        written(body, &mut regs);
+        let (low, high) = (self.whole(lo), self.whole(hi));
+        let steady = !regs.contains_key(&var) && !regs.contains_key(&hi);
+        let same =
+            bare(self.ty(lo)) == bare(self.ty(var)) && bare(self.ty(hi)) == bare(self.ty(var));
+        regs.insert(var, false);
+        let base = self.facts.len();
+        self.forget(&regs);
+        if let (true, true, Some(low), Some(high), Some(i)) =
+            (steady, same, low, high, self.whole(var))
+        {
+            self.facts
+                .push(both(&rel(&low, "<=", &i), "/\\", &rel(&i, "<", &high)));
+        }
+        self.ops(body);
+        self.facts.truncate(base);
+        self.forget(&regs);
+    }
+
+    /// `-a` into `dst`.
+    fn negated(&mut self, dst: Reg, a: Reg) {
+        match (range(self.ty(dst)), self.whole(a)) {
+            (Some((lo, hi)), Some(x)) if lo < 0 => {
+                let result = Term {
+                    text: format!("(0 - {})", x.text),
+                    lit: None,
+                    vars: x.vars.clone(),
+                };
+                self.checked(Kind::Neg, Some(within(&result, lo, hi)));
+                self.set(dst, Val::Whole(result));
+            }
+            (Some(_), _) => {
+                self.site(Kind::Neg, None);
+                self.unknown(dst);
+            }
+            (None, _) => self.unknown(dst),
+        }
+    }
+
+    /// A call of the built-in `name` into `dst`.
+    fn called(&mut self, dst: Reg, name: &str, args: &[Reg]) {
+        self.builtin(name);
+        let length = match (name, args) {
+            ("zeros", [n]) => self.whole(*n),
+            _ => None,
+        };
+        match (length, bare(self.ty(dst))) {
+            (Some(n), Ty::Vec(..)) => self.set(dst, Val::Vector(n)),
+            _ => self.unknown(dst),
+        }
+    }
+
+    /// A `loop`, which runs `body` again and again, or a `block` that a
+    /// `break` leaves.
+    fn left(&mut self, body: &[Op], again: bool) {
+        let mut regs = BTreeMap::new();
+        written(body, &mut regs);
+        let base = self.facts.len();
+        if again {
+            self.forget(&regs);
+        }
+        self.ops(body);
+        self.facts.truncate(base);
+        self.forget(&regs);
+    }
+
+    /// Walks one operation; whether the one after it is reached.
+    fn op(&mut self, op: &Op) -> bool {
+        match op {
+            Op::Const(d, Const::Int(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
+            Op::Const(d, Const::Nat(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
+            Op::Const(d, Const::Bool(b)) => {
+                let text = if *b { "True" } else { "False" };
+                self.set(*d, Val::Bool(fixed(text)));
+            }
+            Op::Move(d, a) if bare(self.ty(*d)) == bare(self.ty(*a)) => {
+                let val = self.get(*a);
+                self.set(*d, val);
+            }
+            Op::Bin(d, op, a, b) => match op {
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
+                    self.arith(*d, *op, *a, *b);
+                }
+                _ => self.compared(*d, *op, *a, *b),
+            },
+            Op::Un(d, UnOp::Neg, a) => self.negated(*d, *a),
+            Op::Un(d, UnOp::Not, a) => {
+                let p = self.truth(*a);
+                self.set(*d, Val::Bool(not(&p)));
+            }
+            Op::Len(d, a) => match (self.get(*a), range(self.ty(*d))) {
+                (Val::Vector(len), Some(_)) => self.set(*d, Val::Whole(len)),
+                _ => self.unknown(*d),
+            },
+            Op::Index(d, a, i) => {
+                self.indexed(*a, *i);
+                self.unknown(*d);
+            }
+            Op::SetIndex(d, a, i, _) => {
+                self.indexed(*a, *i);
+                match self.get(*a) {
+                    Val::Vector(len) => self.set(*d, Val::Vector(len)),
+                    _ => self.unknown(*d),
+                }
+            }
+            Op::List(d, items) if matches!(bare(self.ty(*d)), Ty::Vec(..)) => {
+                self.set(*d, Val::Vector(lit(items.len() as i128)));
+            }
+            Op::Prim(d, name, args) => self.called(*d, name, args),
+            Op::PrimRef(d, name) => {
+                self.builtin(name);
+                self.unknown(*d);
+            }
+            Op::If(c, then, other) => return self.branch(*c, then, other),
+            Op::Block(body) if !breaks(body) => return self.ops(body),
+            Op::Block(body) => self.left(body, false),
+            Op::Loop(body) => self.left(body, true),
+            Op::For(var, lo, hi, body) => self.counted(*var, *lo, *hi, body),
+            Op::Break(_) | Op::Ret(_) => return false,
+            other => {
+                if let (Some(d), _) = crate::verify::parts(other) {
+                    self.unknown(d);
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The places of `func` that can fault, in the order `oblige::of` lists
+/// them after the obligations of the function as a whole: the body,
+/// then the operations of each `requires`, then those of each `ensures`.
+pub fn goals(func: &Func) -> Vec<Goal> {
+    let mut walk = Walk {
+        func,
+        state: Vec::new(),
+        facts: Vec::new(),
+        next: 0,
+        goals: Vec::new(),
+        quiet: true,
+    };
+    let enter = |walk: &mut Walk| {
+        walk.state = vec![Val::Other; func.regs.len()];
+        walk.facts.clear();
+        for p in &func.params {
+            walk.unknown(*p);
+        }
+    };
+    // The body, under each `requires`.
+    enter(&mut walk);
+    for cond in &func.requires {
+        walk.ops(&cond.ops);
+        let holds = walk.truth(cond.holds);
+        walk.facts.push(holds);
+    }
+    walk.quiet = false;
+    walk.ops(&func.body);
+    // Each `requires`, under those before it.
+    enter(&mut walk);
+    for cond in &func.requires {
+        walk.ops(&cond.ops);
+        let holds = walk.truth(cond.holds);
+        walk.facts.push(holds);
+    }
+    // Each `ensures`, with nothing known: the body may have written any
+    // register.
+    for cond in &func.ensures {
+        walk.state = vec![Val::Other; func.regs.len()];
+        walk.facts.clear();
+        for reg in 0..func.regs.len() {
+            walk.unknown(reg as Reg);
+        }
+        walk.ops(&cond.ops);
+    }
+    walk.goals
+}
+
+/// The name of the theorem of goal `goal` of function `func`, both
+/// counted from 0.
+fn name(func: usize, goal: usize) -> String {
+    format!("ob_{func}_{goal}")
+}
+
+/// The Lean file of `module`: a theorem for each place that is stated,
+/// each followed by a line that has Lean print what its proof rests on.
+/// `found` is `oblige::all` of the module.
+pub fn file(module: &Module, found: &[Obligation]) -> String {
+    let mut text = format!(
+        "-- The obligations of a ruchy program, for Lean {LEAN_VERSION}.\n\
+         -- Each theorem is one place where the program could fault. A place\n\
+         -- whose theorem `omega` proves cannot.\n"
+    );
+    let mut rest = found;
+    for (f, func) in module.fns.iter().enumerate() {
+        let goals = goals(func);
+        let own = rest.iter().take_while(|o| o.func == func.name).count();
+        let (mine, after) = rest.split_at(own);
+        rest = after;
+        let first = mine.len().saturating_sub(goals.len());
+        for (g, goal) in goals.iter().enumerate() {
+            let what = match mine.get(first + g) {
+                Some(o) => o.to_string(),
+                None => format!("{}: a place `prove` does not list", func.name),
+            };
+            // The status is what `prove` says, not part of the statement.
+            let what = what
+                .rsplit_once(": ")
+                .map_or(what.as_str(), |(head, _)| head);
+            let _ = write!(text, "\n-- {what}\n");
+            match &goal.lean {
+                Some(lean) => {
+                    let name = name(f, g);
+                    let _ = write!(
+                        text,
+                        "theorem {name}{lean} := by\n  omega\n#print axioms {name}\n"
+                    );
+                }
+                None => text.push_str("-- not stated\n"),
+            }
+        }
+    }
+    text
+}
+
+/// The theorems Lean proved, by name, from what it printed for `file`:
+/// those it says rest on nothing or only on the axioms of its logic.
+fn proved(printed: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut rest = printed;
+    while let Some(at) = rest.find('\'') {
+        rest = &rest[at + 1..];
+        let Some((name, after)) = rest.split_once('\'') else {
+            break;
+        };
+        let after = after.trim_start();
+        let sound = if after.starts_with("does not depend on any axioms") {
+            true
+        } else if let Some(list) = after.strip_prefix("depends on axioms: [") {
+            list.split_once(']').is_some_and(|(axioms, _)| {
+                axioms
+                    .split(',')
+                    .all(|axiom| AXIOMS.contains(&axiom.trim()))
+            })
+        } else {
+            false
+        };
+        if sound {
+            names.insert(name.to_string());
+        }
+    }
+    names
+}
+
+/// Marks as proven each obligation of `found` whose theorem Lean
+/// proved, going by what Lean `printed` for the file of `module`. If a
+/// place the walk found is not the kind `found` lists there, nothing is
+/// marked and the function is named.
+pub fn mark(module: &Module, found: &mut [Obligation], printed: &str) -> Result<(), String> {
+    let proved = proved(printed);
+    let mut marks = Vec::new();
+    let mut at = 0;
+    for (f, func) in module.fns.iter().enumerate() {
+        let goals = goals(func);
+        let own = found[at..]
+            .iter()
+            .take_while(|o| o.func == func.name)
+            .count();
+        let Some(first) = own.checked_sub(goals.len()) else {
+            return Err(func.name.clone());
+        };
+        for (g, goal) in goals.iter().enumerate() {
+            let slot = at + first + g;
+            if found[slot].kind != goal.kind {
+                return Err(func.name.clone());
+            }
+            if goal.lean.is_some() && proved.contains(&name(f, g)) {
+                marks.push(slot);
+            }
+        }
+        at += own;
+    }
+    for slot in marks {
+        found[slot].status = Status::Proven;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_proof_is_one_that_rests_only_on_the_axioms_of_the_logic() {
+        let printed = "'ob_0_0' depends on axioms: [propext, Classical.choice, Quot.sound]\n\
+                       'ob_0_1' depends on axioms: [propext, sorryAx]\n\
+                       x.lean:9:2: error: omega could not prove the goal\n\
+                       'ob_0_2' does not depend on any axioms\n\
+                       'ob_0_3' depends on axioms: [propext,\n Quot.sound]\n\
+                       'ob_0_4' depends on axioms: [propext, mine]\n\
+                       'ob_0_5' depends on axioms: [propext\n";
+        let names: Vec<String> = proved(printed).into_iter().collect();
+        assert_eq!(names, ["ob_0_0", "ob_0_2", "ob_0_3"]);
+        assert!(proved("").is_empty());
+        assert!(proved("'ob_0_0").is_empty());
+    }
+
+    #[test]
+    fn a_literal_below_zero_is_in_parentheses() {
+        assert_eq!(lit(-3).text, "(-3)");
+        assert_eq!(lit(3).text, "3");
+        assert_eq!(within(&lit(1), -2, 2).text, "(((-2) <= 1) /\\ (1 <= 2))");
+    }
+}

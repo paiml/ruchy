@@ -17,6 +17,8 @@ pub mod ir;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod jit;
 pub mod json;
+#[cfg(not(target_family = "wasm"))]
+pub mod lean;
 pub mod lex;
 pub mod lower;
 pub mod mcp;
@@ -36,6 +38,7 @@ mod total;
 pub mod typed;
 pub mod types;
 mod value;
+pub mod vc;
 pub mod verify;
 pub mod vm;
 pub mod wasm;

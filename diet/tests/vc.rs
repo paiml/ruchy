@@ -1,0 +1,671 @@
+//! The obligations as Lean theorems: that they are the places `prove`
+//! lists, and that Lean proves only what cannot fault.
+//!
+//! The tests that run Lean are ignored unless asked for: they need the
+//! variable `RUCHY_LEAN` to name the binary of the pinned Lean.
+
+use ruchy::check::check;
+use ruchy::ir::{Module, Op};
+use ruchy::lower::lower;
+use ruchy::oblige::{all, of, Kind, Status};
+use ruchy::parse::parse;
+use ruchy::vc::{file, goals, mark, LEAN_VERSION};
+use ruchy::vm::{run_with, Engine};
+use std::process::Command;
+
+fn module(src: &str) -> Module {
+    let prog = parse(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
+    let checked = check(&prog).unwrap_or_else(|e| panic!("check: {e}\n{src}"));
+    lower(&checked)
+}
+
+/// A program, and for each place of it that can fault, in the order of
+/// `prove`, whether Lean must prove it (`P`) or must not (`C`).
+const CASES: &[(&str, &str)] = &[
+    // The planted faults of the specification: none may be proven.
+    (
+        "def f (a : Int) : Int := a + 1\n\
+         def main : Int := f 9223372036854775807\n",
+        "C",
+    ),
+    (
+        "def f (v : Vec Int 3) (i : Nat) : Int := v[i]\n\
+         def main : Int := f [1, 2, 3] 3\n",
+        "C",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int := a / b\n\
+         def main : Int := f (0 - 9223372036854775807 - 1) (0 - 1)\n",
+        "CPPP",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int := a % b\n\
+         def main : Int := f (0 - 9223372036854775807 - 1) (0 - 1)\n",
+        "CPPP",
+    ),
+    (
+        "def f (a : Int) : Int := -a\n\
+         def main : Int := f (0 - 9223372036854775807 - 1)\n",
+        "CPP",
+    ),
+    ("def main : Int := 9223372036854775807 + 1\n", "C"),
+    ("def main : Int := 1 / 0\n", "C"),
+    (
+        "def f (a : Nat) (b : Nat) : Nat := a - b\n\
+         def main : Nat := f 1 2\n",
+        "C",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int := a * b\n\
+         def main : Int := f 4611686018427387904 2\n",
+        "C",
+    ),
+    // A `requires` is known in the body.
+    (
+        "def f (a : Int) : Int requires a < 100 := a + 1\n\
+         def main : Int := f 5\n",
+        "P",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int requires b > 0 := a / b\n\
+         def main : Int := f 7 2\n",
+        "P",
+    ),
+    // Not zero is not enough for an `Int`: the least one over -1.
+    (
+        "def f (a : Int) (b : Int) : Int requires b != 0 := a / b\n\
+         def main : Int := f (0 - 9223372036854775807 - 1) (0 - 1)\n",
+        "CPPP",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) : Nat requires b != 0 := a / b\n\
+         def main : Nat := f 7 2\n",
+        "P",
+    ),
+    (
+        "def f (a : Int) : Int requires a > 0 - 5 := -a\n\
+         def main : Int := f 3\n",
+        "PP",
+    ),
+    (
+        "def f (a : Int) : Int requires a >= 0 requires a < 1000 := a * 2\n\
+         def main : Int := f 3\n",
+        "P",
+    ),
+    // The places of a contract itself: a `requires` knows those before
+    // it, an `ensures` knows nothing.
+    (
+        "def f (a : Int) : Int requires a < 10 requires a + 1 > 0 ensures result - 1 > 0 := a\n\
+         def main : Int := f 5\n",
+        "PC",
+    ),
+    (
+        "def f (a : Int) : Int requires a + 1 > 0 := a\n\
+         def main : Int := f 9223372036854775807\n",
+        "C",
+    ),
+    // What a condition says holds in its branch, and only there.
+    (
+        "def f (v : Vec Int 3) (i : Nat) : Int := if i < v.len then v[i] else 0\n\
+         def main : Int := f [1, 2, 3] 3\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec Int 3) (i : Nat) : Int := if i >= v.len then 0 else v[i]\n\
+         def main : Int := f [1, 2, 3] 3\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec Int 3) (i : Nat) : Int :=\n  \
+           let mut s := 0\n  \
+           if i < v.len then\n    \
+             s := v[i]\n  \
+           v[i] + s\n\
+         def main : Int := f [1, 2, 3] 7\n",
+        "PCC",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) : Nat := if a >= b then a - b else 0\n\
+         def main : Nat := f 1 2\n",
+        "P",
+    ),
+    // After an `if`, a value is what one of the branches left.
+    (
+        "def f (c : Bool) : Int :=\n  \
+           let v := [1, 2, 3]\n  \
+           let x := if c then 1 else 2\n  \
+           v[x]\n\
+         def main : Int := f true\n",
+        "P",
+    ),
+    (
+        "def f (c : Bool) : Int :=\n  \
+           let v := [1, 2, 3]\n  \
+           let x := if c then 1 else 3\n  \
+           v[x]\n\
+         def main : Int := f false\n",
+        "C",
+    ),
+    // What a loop writes is not known in it or after it.
+    (
+        "def f (v : Vec Int 3) : Int :=\n  \
+           let mut i := 0\n  \
+           while i < 10 do\n    \
+             i := i + 1\n  \
+           v[i]\n\
+         def main : Int := f [1, 2, 3]\n",
+        "PC",
+    ),
+    (
+        "def f (v : Vec Int 3) : Int :=\n  \
+           let mut i := 0\n  \
+           let mut s := 0\n  \
+           while i < 10 do\n    \
+             s := v[i]\n    \
+             i := i + 1\n  \
+           s\n\
+         def main : Int := f [1, 2, 3]\n",
+        "CP",
+    ),
+    // The counter of a `for` is below the high bound only while the
+    // body leaves the bound alone.
+    (
+        "def f (n : Nat) : f64 :=\n  \
+           let mut xs := zeros n\n  \
+           for i in 0..n do\n    \
+             xs[i] := 1.0\n  \
+           if n > 0 then xs[0] else 0.0\n\
+         def main : f64 := f 4\n",
+        "PP",
+    ),
+    (
+        "def f (v : Vec Int 3) : Int :=\n  \
+           let mut n := 3\n  \
+           let mut s := 0\n  \
+           for i in 0..n do\n    \
+             if n < 6 then\n      \
+               n := n + 1\n    \
+             s := v[i]\n  \
+           s\n\
+         def main : Int := f [1, 2, 3]\n",
+        "PC",
+    ),
+    (
+        "def main : Int :=\n  \
+           let v := [1, 2, 3]\n  \
+           let mut n := 3\n  \
+           let mut s := 0\n  \
+           for i in 0..n do\n    \
+             n := 2\n    \
+             s := v[i]\n  \
+           s\n",
+        "P",
+    ),
+    // A vector keeps its length in a loop only when the loop does no
+    // more than replace its elements.
+    (
+        "def main : f64 :=\n  \
+           let mut xs := zeros 4\n  \
+           for i in 0..4 do\n    \
+             xs[i] := 1.0\n    \
+             xs := zeros 2\n  \
+           xs[0]\n",
+        "CC",
+    ),
+    (
+        "def main : f64 :=\n  \
+           let mut xs := zeros 4\n  \
+           for i in 0..4 do\n    \
+             xs[i] := 1.0\n  \
+           xs[3]\n",
+        "PP",
+    ),
+    // The remainder by a literal is below it, and not below zero only
+    // when the dividend is not.
+    (
+        "def f (i : Nat) : Int :=\n  \
+           let v := [1, 2, 3]\n  \
+           v[i % 3]\n\
+         def main : Int := f 7\n",
+        "PP",
+    ),
+    (
+        "def f (i : Int) : Int := 9223372036854775805 + i % 3\n\
+         def main : Int := f 2\n",
+        "PP",
+    ),
+    (
+        "def f (i : Int) : Int := 9223372036854775806 + i % 3\n\
+         def main : Int := f 2\n",
+        "PC",
+    ),
+    (
+        "def f (i : Int) : Int := i % 3 - 9223372036854775806\n\
+         def main : Int := f (0 - 2)\n",
+        "PPP",
+    ),
+    (
+        "def f (i : Int) : Int := i % 3 - 9223372036854775807\n\
+         def main : Int := f (0 - 2)\n",
+        "PCP",
+    ),
+    // What a call gives is any value of its type.
+    (
+        "def g (i : Nat) : Nat := i\n\
+         def f (v : Vec Int 3) : Int := v[g 5]\n\
+         def main : Int := f [1, 2, 3]\n",
+        "C",
+    ),
+];
+
+/// The corpus programs, which the walk must also number as `prove` does.
+fn corpus() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|e| panic!("{e}")) {
+        let path = entry.unwrap_or_else(|e| panic!("{e}")).path();
+        if path.extension().is_some_and(|x| x == "ruchy") {
+            all.push(std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{e}")));
+        }
+    }
+    assert!(all.len() >= 8);
+    all
+}
+
+#[test]
+fn the_walk_finds_the_places_prove_lists_in_the_same_order() {
+    let contracts = "def f (v : Vec Int 3) (n : Int) : Int requires n * 1 > 0 requires n > 1 \
+                     ensures result - 1 > 0 :=\n  \
+                       let mut s := 0\n  \
+                       for i in 0..3 do\n    \
+                         s := s + v[i]\n  \
+                       while s < n do\n    \
+                         s := s * 2\n  \
+                       if s > 9 then s - 1 else s + 1\n";
+    let builtins = "def g (a : Vec f64 4) : Result (Vec f64 ?) SolveError := cholesky a 2\n\
+                    def h : Vec f64 ? -> Nat -> Result (Vec f64 ?) SolveError := cholesky\n\
+                    def k (a : Nat) (b : f64) : f64 := -b + 1.0 * (if a + a - a * a / a % a > 0 then b else 2.0)\n";
+    let mut sources: Vec<String> = CASES.iter().map(|c| c.0.to_string()).collect();
+    sources.extend(corpus());
+    sources.push(contracts.to_string());
+    sources.push(builtins.to_string());
+    let mut places = 0;
+    for src in &sources {
+        let module = module(src);
+        for func in &module.fns {
+            let listed: Vec<Kind> = of(func, false).iter().map(|o| o.kind).collect();
+            let whole = |k: &&Kind| matches!(k, Kind::Ends | Kind::Requires | Kind::Ensures);
+            let first = listed.iter().take_while(whole).count();
+            let walked: Vec<Kind> = goals(func).iter().map(|g| g.kind).collect();
+            assert_eq!(walked, listed[first..], "{}\n{src}", func.name);
+            places += walked.len();
+        }
+    }
+    assert!(places > 90, "{places}");
+}
+
+#[test]
+fn a_place_the_walk_cannot_state_has_no_theorem() {
+    let module = module("def g (a : Vec f64 4) : Result (Vec f64 ?) SolveError := cholesky a 2\n");
+    let stated: Vec<(Kind, bool)> = module
+        .fns
+        .iter()
+        .flat_map(goals)
+        .map(|g| (g.kind, g.lean.is_some()))
+        .collect();
+    assert_eq!(stated, [(Kind::Prim, false)]);
+    let text = file(&module, &all(&module, &[]));
+    assert_eq!(text.matches("-- not stated\n").count(), 1);
+    assert_eq!(text.matches("\ntheorem ").count(), 0);
+}
+
+#[test]
+fn the_lean_file_of_a_small_program() {
+    let module = module(
+        "def f (v : Vec Int 3) (i : Nat) : Int requires i < 2 := if i < v.len then v[i + 1] else 0\n",
+    );
+    let text = file(&module, &all(&module, &[]));
+    let wanted = format!(
+        "-- The obligations of a ruchy program, for Lean {LEAN_VERSION}.\n\
+         -- Each theorem is one place where the program could fault. A place\n\
+         -- whose theorem `omega` proves cannot.\n\
+         \n\
+         -- f#1 the result of a `+` fits\n\
+         theorem ob_0_0 (v0 v1 : Int)\n    \
+             (h0 : (0 <= v0))\n    \
+             (h1 : ((0 <= v1) /\\ (v1 <= 18446744073709551615)))\n    \
+             (h2 : (v1 < 2))\n    \
+             (h3 : (v1 < v0)) :\n    \
+             ((0 <= (v1 + 1)) /\\ ((v1 + 1) <= 18446744073709551615)) := by\n  \
+           omega\n\
+         #print axioms ob_0_0\n\
+         \n\
+         -- f#2 an index is inside its vector\n\
+         theorem ob_0_1 (v0 v1 : Int)\n    \
+             (h0 : (0 <= v0))\n    \
+             (h1 : ((0 <= v1) /\\ (v1 <= 18446744073709551615)))\n    \
+             (h2 : (v1 < 2))\n    \
+             (h3 : (v1 < v0))\n    \
+             (h4 : ((0 <= (v1 + 1)) /\\ ((v1 + 1) <= 18446744073709551615))) :\n    \
+             ((0 <= (v1 + 1)) /\\ ((v1 + 1) < v0)) := by\n  \
+           omega\n\
+         #print axioms ob_0_1\n"
+    );
+    assert_eq!(text, wanted);
+}
+
+#[test]
+fn only_a_theorem_lean_proved_marks_its_obligation() {
+    let module = module("def f (a : Int) (b : Int) : Int requires b > 0 := (a + 1) / b\n");
+    let sound = "[propext, Classical.choice, Quot.sound]";
+    let statuses = |printed: &str| {
+        let mut found = all(&module, &[]);
+        mark(&module, &mut found, printed).unwrap_or_else(|f| panic!("{f}"));
+        let proven = |o: &ruchy::oblige::Obligation| o.status == Status::Proven;
+        found.iter().map(proven).collect::<Vec<bool>>()
+    };
+    // The `requires` is not a theorem, whatever Lean prints.
+    let both =
+        format!("'ob_0_0' depends on axioms: {sound}\n'ob_0_1' depends on axioms: {sound}\n");
+    assert_eq!(statuses(&both), [false, true, true]);
+    let one = format!(
+        "x.lean:5:2: error: omega could not prove the goal\n\
+         'ob_0_0' depends on axioms: [sorryAx]\n'ob_0_1' depends on axioms: {sound}\n"
+    );
+    assert_eq!(statuses(&one), [false, false, true]);
+    assert_eq!(statuses(""), [false, false, false]);
+    // A name that is no theorem of the module marks nothing.
+    let other =
+        format!("'ob_1_0' depends on axioms: {sound}\n'ob_0_2' depends on axioms: {sound}\n");
+    assert_eq!(statuses(&other), [false, false, false]);
+
+    // Obligations that are not those of the module: nothing is marked.
+    let mut found = all(&module, &[]);
+    found[1].kind = Kind::Sub;
+    assert_eq!(mark(&module, &mut found, &both), Err("f".to_string()));
+    assert!(found.iter().all(|o| o.status == Status::Checked));
+    let mut short = all(&module, &[]);
+    short.truncate(1);
+    assert_eq!(mark(&module, &mut short, &both), Err("f".to_string()));
+}
+
+/// Which places of a `main` built by hand Lean proves, and whether the
+/// interpreter faults on it. The registers: 0 a vector of three, 1 the
+/// low bound 0, 2 the high bound 3, 3 a counter, 4 the number 1, 5 an
+/// element, 6 `true`.
+fn by_hand(body: Vec<Op>) -> (String, bool) {
+    use ruchy::ir::Const;
+    use ruchy::types::{Size, Ty};
+    let mut ops = vec![
+        Op::Const(5, Const::Int(7)),
+        Op::List(0, vec![5, 5, 5]),
+        Op::Const(1, Const::Nat(0)),
+        Op::Const(2, Const::Nat(3)),
+        Op::Const(3, Const::Nat(0)),
+        Op::Const(4, Const::Nat(1)),
+        Op::Const(6, Const::Bool(true)),
+    ];
+    ops.extend(body);
+    ops.push(Op::Ret(5));
+    let vector = Ty::Vec(Box::new(Ty::Int), Size::Const(3));
+    let main = ruchy::ir::Func {
+        name: "main".to_string(),
+        total: false,
+        tool: false,
+        effects: ruchy::effect::Effects::PURE,
+        params: Vec::new(),
+        regs: vec![
+            vector,
+            Ty::Nat,
+            Ty::Nat,
+            Ty::Nat,
+            Ty::Nat,
+            Ty::Int,
+            Ty::Bool,
+        ],
+        ret: Ty::Int,
+        body: ops,
+        requires: Vec::new(),
+        result: None,
+        ensures: Vec::new(),
+    };
+    let module = Module {
+        types: std::collections::BTreeMap::new(),
+        fns: vec![main],
+    };
+    module.verify().unwrap_or_else(|e| panic!("{e}"));
+    let mut found = all(&module, &[]);
+    let text = file(&module, &found);
+    let printed =
+        ruchy::lean::check(&lean(), &text, ruchy::lean::BUDGET).unwrap_or_else(|e| panic!("{e}"));
+    mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}"));
+    let letter = |o: &ruchy::oblige::Obligation| if o.status == Status::Proven { 'P' } else { 'C' };
+    let faults = run_with(&module, &mut Vec::new(), Engine::Interpreter).is_err();
+    (found.iter().map(letter).collect(), faults)
+}
+
+/// IR the lowering never gives: a `for` whose body moves its bound or
+/// its counter, and a `block` left by a `break`.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn lean_proves_nothing_that_can_fault_in_ir_built_by_hand() {
+    use ruchy::ast::BinOp;
+    let index = Op::Index(5, 0, 3);
+    let counted = |body: Vec<Op>| vec![Op::For(3, 1, 2, body)];
+    assert_eq!(
+        by_hand(counted(vec![index.clone()])),
+        ("P".to_string(), false)
+    );
+    // The body moves the high bound: the counter passes the end.
+    let moved = counted(vec![Op::Bin(2, BinOp::Add, 2, 4), index.clone()]);
+    assert_eq!(by_hand(moved), ("CC".to_string(), true));
+    // The body moves the counter.
+    let jumped = counted(vec![Op::Bin(3, BinOp::Add, 3, 4), index.clone()]);
+    assert_eq!(by_hand(jumped), ("CC".to_string(), true));
+    // A `break` leaves the block with the counter at 9; the write of 0
+    // after it does not run.
+    let left = vec![
+        Op::Block(vec![
+            Op::If(
+                6,
+                vec![Op::Const(3, ruchy::ir::Const::Nat(9)), Op::Break(0)],
+                Vec::new(),
+            ),
+            Op::Const(3, ruchy::ir::Const::Nat(0)),
+        ]),
+        index.clone(),
+    ];
+    assert_eq!(by_hand(left), ("C".to_string(), true));
+    // With no `break`, the write of 0 does run.
+    let stayed = vec![
+        Op::Block(vec![
+            Op::Const(3, ruchy::ir::Const::Nat(9)),
+            Op::Const(3, ruchy::ir::Const::Nat(0)),
+        ]),
+        index,
+    ];
+    assert_eq!(by_hand(stayed), ("P".to_string(), false));
+}
+
+/// The Lean binary the ignored tests run.
+fn lean() -> std::ffi::OsString {
+    let name = ruchy::lean::LEAN_VAR;
+    std::env::var_os(name).unwrap_or_else(|| panic!("{name} does not name the Lean binary"))
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn lean_proves_what_cannot_fault_and_nothing_that_can() {
+    let mut faulted = Vec::new();
+    for (n, (src, wanted)) in CASES.iter().enumerate() {
+        let module = module(src);
+        let mut found = all(&module, &[]);
+        let text = file(&module, &found);
+        let printed = ruchy::lean::check(&lean(), &text, ruchy::lean::BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}\n{src}"));
+        let whole = |k: Kind| matches!(k, Kind::Ends | Kind::Requires | Kind::Ensures);
+        let got: String = found
+            .iter()
+            .filter(|o| !whole(o.kind))
+            .map(|o| if o.status == Status::Proven { 'P' } else { 'C' })
+            .collect();
+        assert_eq!(&got, wanted, "{src}\n{text}\n{printed}");
+        // The interpreter is the specification: a program that faults
+        // has a place that is not proven.
+        let ran = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+        if ran.is_err() {
+            faulted.push(n);
+            assert!(got.contains('C'), "{src}: {ran:?}");
+        }
+    }
+    assert_eq!((CASES.len(), faulted.len()), (36, 19), "{faulted:?}");
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn lean_checks_the_corpus() {
+    let mut proven = 0;
+    for src in corpus() {
+        let module = module(&src);
+        let mut found = all(&module, &[]);
+        let text = file(&module, &found);
+        let printed = ruchy::lean::check(&lean(), &text, ruchy::lean::BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}\n{src}"));
+        proven += found.iter().filter(|o| o.status == Status::Proven).count();
+        // No corpus program faults, so nothing here can show a wrong
+        // proof; the count shows the proofs are found at all.
+        assert!(run_with(&module, &mut Vec::new(), Engine::Interpreter).is_ok());
+    }
+    assert!(proven >= 10, "{proven}");
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn lean_stops_at_its_budget() {
+    let text = "theorem ob_0_0 : True := by\n  trivial\n#print axioms ob_0_0\n";
+    let all =
+        ruchy::lean::check(&lean(), text, ruchy::lean::BUDGET).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        all.contains("'ob_0_0' does not depend on any axioms"),
+        "{all}"
+    );
+    let none = ruchy::lean::check(&lean(), text, std::time::Duration::ZERO);
+    assert_eq!(none, Ok(String::new()));
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn prove_marks_what_lean_proved() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("vc-prove.ruchy");
+    let src = "def f (a : Int) : Int requires a < 100 := a + 1\ndef g (a : Int) : Int := a + 1\n";
+    std::fs::write(&path, src).unwrap_or_else(|e| panic!("{e}"));
+    let ruchy = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+            .args(args)
+            .arg(&path)
+            .env(ruchy::lean::LEAN_VAR, lean())
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let report = format!(
+        "f#0 `requires` 1 holds at each call: checked at run time\n\
+         f#1 the result of a `+` fits: proven\n\
+         g#0 the result of a `+` fits: checked at run time\n\
+         3 obligations: 1 proven, 2 checked at run time\n\
+         taken as given: the reading of the source into IR, and no built-in\n\
+         proofs checked by Lean {LEAN_VERSION}\n"
+    );
+    assert_eq!(ruchy(&["prove"]), (Some(0), report.clone()));
+    assert_eq!(ruchy(&["prove", "--strict"]), (Some(1), report));
+}
+
+/// A program that says it is Lean and leaves a file when it is run.
+#[cfg(unix)]
+fn decoy(name: &str, says: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let (script, mark) = (dir.join(name), dir.join(format!("{name}.ran")));
+    let _ = std::fs::remove_file(&mark);
+    let text = format!(
+        "#!/bin/sh\necho ran > '{}'\necho '{says}'\n",
+        mark.display()
+    );
+    std::fs::write(&script, text).unwrap_or_else(|e| panic!("{e}"));
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&script, mode).unwrap_or_else(|e| panic!("{e}"));
+    (script, mark)
+}
+
+#[cfg(unix)]
+#[test]
+fn only_prove_starts_lean() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("vc-run.ruchy");
+    let src = "def test_one : Bool := true\ndef main : Int := 6 * 7\n";
+    std::fs::write(&path, src).unwrap_or_else(|e| panic!("{e}"));
+    let (script, mark) = decoy("vc-decoy-lean", "Lean (version 0.0.0, a decoy)");
+    let ruchy = |command: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+            .arg(command)
+            .arg(&path)
+            .env(ruchy::lean::LEAN_VAR, &script)
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+    for command in ["run", "check", "test", "ir", "transpile", "lean"] {
+        let (status, _, err) = ruchy(command);
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{command}");
+        assert!(!mark.exists(), "`{command}` started Lean");
+    }
+    assert_eq!(ruchy("run").1, "42\n");
+    // `prove` does start it, and refuses a Lean that is not the pinned one.
+    let (status, out, err) = ruchy("prove");
+    assert!(mark.exists());
+    let wanted = format!(
+        "{}: RUCHY_LEAN: Lean {LEAN_VERSION} is needed, and the binary says \
+         `Lean (version 0.0.0, a decoy)`\n",
+        path.display()
+    );
+    assert_eq!((status, out.as_str(), err), (Some(1), "", wanted));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lean_that_proves_nothing_marks_nothing() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
+    let path = dir.join("vc-silent.ruchy");
+    std::fs::write(&path, "def main : Int := 6 * 7\n").unwrap_or_else(|e| panic!("{e}"));
+    let says = format!("Lean (version {LEAN_VERSION}, a decoy)");
+    let (script, _) = decoy("vc-silent-lean", &says);
+    let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .arg("prove")
+        .arg(&path)
+        .env(ruchy::lean::LEAN_VAR, &script)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let report = format!(
+        "main#0 the result of a `*` fits: checked at run time\n\
+         1 obligations: 0 proven, 1 checked at run time\n\
+         taken as given: the reading of the source into IR, and no built-in\n\
+         proofs checked by Lean {LEAN_VERSION}\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), report);
+    // A path that names no program is an error, not a silent skip.
+    let none = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .arg("prove")
+        .arg(&path)
+        .env(ruchy::lean::LEAN_VAR, dir.join("vc-no-such-lean"))
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(none.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&none.stderr).contains("RUCHY_LEAN: "));
+}

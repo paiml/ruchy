@@ -51,7 +51,7 @@ struct Verify<'a> {
 }
 
 /// The register an operation writes, and those it reads.
-fn parts(op: &Op) -> (Option<Reg>, Vec<Reg>) {
+pub(crate) fn parts(op: &Op) -> (Option<Reg>, Vec<Reg>) {
     let (dst, reads) = match op {
         Op::Const(d, _) | Op::FnRef(d, _) | Op::PrimRef(d, _) => (d, Vec::new()),
         Op::Move(d, a)
