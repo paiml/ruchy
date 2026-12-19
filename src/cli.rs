@@ -324,7 +324,12 @@ fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome
     let proven = found.iter().all(|o| o.status == Status::Proven);
     let status = if strict && !proven { REJECTED } else { OK };
     let given = crate::oblige::assumptions(module);
-    let report = crate::oblige::report(&found) + &given + &checked;
+    let hint = if checked.is_empty() && !proven {
+        "hint: set RUCHY_LEAN=/path/to/lean-4.15.0 to discharge obligations with Lean 4.15.0\n"
+    } else {
+        ""
+    };
+    let report = crate::oblige::report(&found) + &given + &checked + hint;
     (Ok(report), status)
 }
 

@@ -279,7 +279,8 @@ div#1 `ensures` 1 holds at each return: checked at run time\n\
 div#2 the divisor of a `/` is not zero, and the result fits: checked at run time\n\
 div#3 the result of a `*` fits: checked at run time\n\
 8 obligations: 1 proven, 7 checked at run time\n\
-taken as given: the reading of the source into IR, and no built-in\n";
+taken as given: the reading of the source into IR, and no built-in\n\
+hint: set RUCHY_LEAN=/path/to/lean-4.15.0 to discharge obligations with Lean 4.15.0\n";
     assert_eq!(ruchy(&["prove", &f]), (OK, want.to_string(), String::new()));
     assert_eq!(
         ruchy(&["prove", "--strict", &f]),
@@ -358,7 +359,7 @@ fn prove_names_each_built_in_the_verdict_takes_as_given() {
     assert_eq!((status, err.as_str()), (OK, ""));
     let names = "`f32_to_f64`, `f64_to_f32`, `fold`, `map`, `sum`";
     assert!(
-        out.ends_with(&format!("{given}the contracts of the built-ins {names}\n")),
+        out.contains(&format!("{given}the contracts of the built-ins {names}\n")),
         "{out}"
     );
 }
