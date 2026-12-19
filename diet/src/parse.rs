@@ -10,6 +10,42 @@ use crate::ast::{
 use crate::lex::{lex, Pos, Tok};
 use crate::Error;
 
+/// The body of a tool that another server runs: a call of the built-in
+/// `tool` (a name no program can write, since it is a keyword) with
+/// the address, the name of the function, the names of its parameters
+/// and their values. The address is checked here, so a program that
+/// names a server it may not connect to does not compile.
+pub(crate) fn remote(
+    url: &str,
+    name: &str,
+    params: &[(String, TyExpr)],
+    pos: Pos,
+) -> Result<Expr, Error> {
+    crate::mcp::peer(url).map_err(|why| Error::at(pos, why))?;
+    let e = |kind| Expr { kind, pos };
+    let text = |s: String| e(ExprKind::Str(s));
+    let names: Vec<&str> = params.iter().map(|p| p.0.as_str()).collect();
+    let mut values: Vec<Expr> = params
+        .iter()
+        .map(|p| e(ExprKind::Var(p.0.clone())))
+        .collect();
+    let given = if values.len() == 1 {
+        values.remove(0)
+    } else {
+        e(ExprKind::Tuple(values))
+    };
+    let args = vec![
+        text(url.to_string()),
+        text(name.to_string()),
+        text(names.join(" ")),
+        given,
+    ];
+    Ok(e(ExprKind::App(
+        Box::new(e(ExprKind::Var("tool".to_string()))),
+        args,
+    )))
+}
+
 pub fn parse(src: &str) -> Result<Program, Error> {
     let mut p = Parser {
         toks: lex(src)?,
@@ -414,6 +450,14 @@ impl Parser {
         self.expect(":=")?;
         let body = if header_block {
             self.header_block_body()?
+        } else if tool && self.is_sym("tool") {
+            self.next();
+            let at = self.pos();
+            let Tok::Str(url) = self.peek().clone() else {
+                return self.err("the address of the tool, a string");
+            };
+            self.next();
+            remote(&url, &name, &params, at)?
         } else {
             self.body()?
         };

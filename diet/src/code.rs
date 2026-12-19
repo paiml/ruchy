@@ -71,6 +71,8 @@ pub(crate) enum Prim {
     ReadFile,
     WriteFile,
     Print,
+    /// The call of a tool on another server.
+    McpCall,
 }
 
 impl Prim {
@@ -131,6 +133,7 @@ impl Prim {
             "read_file" => Prim::ReadFile,
             "write_file" => Prim::WriteFile,
             "print" => Prim::Print,
+            "tool" => Prim::McpCall,
             _ => return None,
         })
     }
@@ -173,6 +176,7 @@ impl Prim {
             | Prim::Matmul
             | Prim::BatchMatmul
             | Prim::Outer
+            | Prim::McpCall
             | Prim::KnnGraph => 4,
             Prim::Trmm
             | Prim::Fft3
@@ -246,6 +250,11 @@ pub(crate) struct Code {
 
 pub(crate) struct Program {
     pub fns: Vec<Code>,
+    /// The declared types, and the types of each function marked
+    /// `tool`: what a call of a tool on another server is written and
+    /// read with.
+    pub types: std::collections::BTreeMap<String, crate::types::TypeDef>,
+    pub tools: HashMap<String, crate::mcp::Remote>,
 }
 
 /// The bytecode of a module that `verify` accepts.
@@ -274,7 +283,19 @@ pub(crate) fn compile(module: &Module) -> Result<Program, String> {
         drop_unread_units(&mut c.out);
         fns.push(c.out);
     }
-    Ok(Program { fns })
+    let tools = module.fns.iter().filter(|f| f.tool).map(|f| {
+        let params = f.params.iter().map(|r| f.regs[*r as usize].clone());
+        let remote = crate::mcp::Remote {
+            params: params.collect(),
+            ret: f.ret.clone(),
+        };
+        (f.name.clone(), remote)
+    });
+    Ok(Program {
+        fns,
+        types: module.types.clone(),
+        tools: tools.collect(),
+    })
 }
 
 /// Turns each empty tuple that no instruction reads into a jump to the

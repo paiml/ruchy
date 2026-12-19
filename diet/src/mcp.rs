@@ -37,7 +37,7 @@ use crate::json::{self, Json};
 use crate::typed::TFn;
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use crate::value::{Items, Value};
-use crate::vm::{Engine, Ready};
+use crate::vm::{Engine, Fault, Ready};
 use crate::Error;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Write};
@@ -946,6 +946,177 @@ pub fn serve(
         let (input, out) = &mut *streams;
         Session::new(module, tools)?.stdio(&mut **input, &mut **out)
     })
+}
+
+/// What a program knows of a function marked `tool`: the types a call
+/// of it on another server is written and read with.
+pub(crate) struct Remote {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+/// Why a call of a tool on another server gave no value: a variant of
+/// `McpError` each, in the order the prelude declares them.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Refused {
+    /// No connection, or it ended or went quiet before a reply.
+    Unreachable,
+    /// The server answered 401, or the token to send is not fit to be
+    /// sent.
+    Unauthorized,
+    /// The server answered with a JSON-RPC error, or the tool with
+    /// `isError`: the code (0 for `isError`) and the message.
+    Failed(i64, String),
+    /// A reply that is not what a call of this tool is answered with.
+    BadReply(String),
+    /// An argument that has no JSON form.
+    BadArgument(String),
+}
+
+impl Refused {
+    fn value(self) -> Value {
+        let s = |t: String| Value::Str(Rc::from(t));
+        let (index, fields) = match self {
+            Refused::Unreachable => (0, Vec::new()),
+            Refused::Unauthorized => (1, Vec::new()),
+            Refused::Failed(code, message) => (2, vec![Value::Int(code), s(message)]),
+            Refused::BadReply(why) => (3, vec![s(why)]),
+            Refused::BadArgument(why) => (4, vec![s(why)]),
+        };
+        crate::aprender::err(index, fields)
+    }
+}
+
+/// Where a tool on another server is: its address, which is numeric
+/// and loopback, and the path. Without TLS a program connects to no
+/// other address, so no name is looked up.
+pub fn peer(url: &str) -> Result<(std::net::SocketAddr, &str), String> {
+    let refuse = |why: &str| {
+        Err(format!(
+            "`{url}` {why}: the address of a tool is `http://`, a loopback address and a port \
+             in numbers, and a path, as in `http://127.0.0.1:8080/mcp`"
+        ))
+    };
+    let Some(rest) = url.strip_prefix("http://") else {
+        return refuse("does not start with `http://`");
+    };
+    let Some(slash) = rest.find('/') else {
+        return refuse("has no path");
+    };
+    let (host, path) = rest.split_at(slash);
+    let Ok(addr) = host.parse::<std::net::SocketAddr>() else {
+        return refuse("does not name its host by an address and a port in numbers");
+    };
+    if !addr.ip().is_loopback() {
+        return refuse("is not a loopback address, and this build connects to no other");
+    }
+    if !path.bytes().all(|b| b.is_ascii_graphic()) {
+        return refuse("has a path with a space or a byte that is not ASCII");
+    }
+    Ok((addr, path))
+}
+
+/// The built-in `tool`: calls the tool named on the server named, and
+/// gives its result as `Ok`, or as `Err` why there is none. A fault
+/// only when the arguments are not those the parser writes.
+pub(crate) fn call_remote(prog: &crate::code::Program, args: &[Value]) -> Result<Value, Fault> {
+    let bad = || Fault::Internal("the built-in `tool`, not as the parser writes it".to_string());
+    let [Value::Str(url), Value::Str(name), Value::Str(names), given] = args else {
+        return Err(bad());
+    };
+    let remote = prog.tools.get(&**name).ok_or_else(bad)?;
+    let names: Vec<&str> = names.split_whitespace().collect();
+    let values: Vec<&Value> = match given {
+        one if names.len() == 1 => vec![one],
+        Value::Agg(items) => items.0.iter().collect(),
+        _ => return Err(bad()),
+    };
+    if names.len() != values.len() || names.len() != remote.params.len() {
+        return Err(bad());
+    }
+    let (Some((gives, _)), Ok((addr, path))) = (result_of(&remote.ret), peer(url)) else {
+        return Err(bad());
+    };
+    let mut arguments = Vec::new();
+    for ((name, value), ty) in names.iter().zip(values).zip(&remote.params) {
+        match written(value, ty, &prog.types, INSIDE) {
+            Ok(j) => arguments.push((name.to_string(), j)),
+            Err(why) => return Ok(Refused::BadArgument(format!("`{name}`: {why}")).value()),
+        }
+    }
+    let request = object(vec![
+        ("jsonrpc", text("2.0")),
+        ("id", Json::Int(1)),
+        ("method", text("tools/call")),
+        (
+            "params",
+            object(vec![
+                ("name", text(name)),
+                ("arguments", Json::Object(arguments)),
+            ]),
+        ),
+    ]);
+    let reply = post(addr, path, &request.write()).and_then(|(status, body)| {
+        let mut reading = Reading {
+            types: &prog.types,
+            sizes: HashMap::new(),
+            path: "the result".to_string(),
+        };
+        let j = answered(status, &body)?;
+        reading.value(&j, gives).map_err(Refused::BadReply)
+    });
+    Ok(match reply {
+        Ok(value) => crate::aprender::variant(crate::aprender::OK, vec![value]),
+        Err(refused) => refused.value(),
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+use crate::mcp_client::post;
+
+/// A WebAssembly module has no socket to connect with.
+#[cfg(target_family = "wasm")]
+fn post(_: std::net::SocketAddr, _: &str, _: &str) -> Result<(u16, String), Refused> {
+    Err(Refused::Unreachable)
+}
+
+/// What a server's reply to `tools/call` holds: the JSON of the result
+/// of the tool, or why there is none.
+fn answered(status: u16, body: &str) -> Result<Json, Refused> {
+    match status {
+        200 => {}
+        401 => return Err(Refused::Unauthorized),
+        other => return Err(Refused::BadReply(format!("the status {other}"))),
+    }
+    let bad = |why: &str| Refused::BadReply(why.to_string());
+    let answer = json::read(body).map_err(|e| Refused::BadReply(format!("not JSON: {e}")))?;
+    let said = |j: &Json, name: &str| {
+        let s = j.get(name).and_then(Json::as_str);
+        s.unwrap_or_default().to_string()
+    };
+    if let Some(error) = answer.get("error") {
+        let code = match error.get("code") {
+            Some(Json::Int(code)) => *code,
+            _ => return Err(bad("an `error` with no `code`")),
+        };
+        return Err(Refused::Failed(code, said(error, "message")));
+    }
+    let Some(result) = answer.get("result") else {
+        return Err(bad("neither a `result` nor an `error`"));
+    };
+    if matches!(result.get("isError"), Some(Json::Bool(true))) {
+        let first = match result.get("content") {
+            Some(Json::Array(pieces)) => pieces.first().map(|p| said(p, "text")),
+            _ => None,
+        };
+        return Err(Refused::Failed(0, first.unwrap_or_default()));
+    }
+    let structured = result
+        .get("structuredContent")
+        .and_then(|s| s.get("result"));
+    structured
+        .cloned()
+        .ok_or_else(|| bad("a `result` with no `structuredContent.result`"))
 }
 
 #[cfg(test)]

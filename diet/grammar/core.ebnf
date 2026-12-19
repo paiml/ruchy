@@ -18,7 +18,7 @@ record     ::= "{" field { "," field } "}"
 field      ::= LOWER ":" type
 variants   ::= variant { variant } | NEWLINE INDENT variant { [ NEWLINE ] variant } NEWLINE DEDENT
 variant    ::= "|" UPPER { tyatom }
-fndecl     ::= { "total" | "tool" } "def" LOWER { binder } ":" type ( { contract } ":=" body | header )
+fndecl     ::= { "total" | "tool" } "def" LOWER { binder } ":" type ( { contract } ":=" ( body | "tool" STRING ) | header )
 header     ::= NEWLINE INDENT contract { [ NEWLINE ] contract } ":=" ( expr NEWLINE | NEWLINE block | body NEWLINE ) DEDENT
 binder     ::= "(" LOWER { LOWER } ":" type ")"
 contract   ::= ( "requires" | "ensures" ) expr

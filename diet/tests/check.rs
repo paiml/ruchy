@@ -135,6 +135,7 @@ def two : Shape := Rect origin origin
             "FftError",
             "IoError",
             "KnnError",
+            "McpError",
             "Option",
             "Pair",
             "Point",
