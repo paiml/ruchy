@@ -147,9 +147,19 @@ struct CliOpts {
     engine: Option<vm::Engine>,
     format_json: bool,
     only: Option<String>,
+    runs: Option<usize>,
 }
 
-fn strip_opts(args: &[String]) -> Result<(vm::Engine, bool, Option<String>, Vec<String>), String> {
+fn parse_runs(val: &str) -> Result<usize, String> {
+    match val.parse::<usize>() {
+        Ok(n) if (1..=1001).contains(&n) => Ok(n),
+        _ => Err(format!("invalid `--runs` `{val}`: expected 1..=1001")),
+    }
+}
+
+type StrippedOpts = (vm::Engine, bool, Option<String>, Option<usize>, Vec<String>);
+
+fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
     let mut opts = CliOpts::default();
     let mut rest = Vec::with_capacity(args.len());
     let mut i = 0;
@@ -197,6 +207,15 @@ fn strip_opts(args: &[String]) -> Result<(vm::Engine, bool, Option<String>, Vec<
         } else if let Some(val) = args[i].strip_prefix("--only=") {
             opts.only = Some(val.to_string());
             i += 1;
+        } else if args[i] == "--runs" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--runs` requires a count (1..=1001)".to_string());
+            };
+            opts.runs = Some(parse_runs(val)?);
+            i += 2;
+        } else if let Some(val) = args[i].strip_prefix("--runs=") {
+            opts.runs = Some(parse_runs(val)?);
+            i += 1;
         } else {
             rest.push(args[i].clone());
             i += 1;
@@ -209,7 +228,7 @@ fn strip_opts(args: &[String]) -> Result<(vm::Engine, bool, Option<String>, Vec<
             _ => vm::Engine::Jit,
         },
     };
-    Ok((engine, opts.format_json, opts.only, rest))
+    Ok((engine, opts.format_json, opts.only, opts.runs, rest))
 }
 
 #[allow(dead_code)]
@@ -248,7 +267,7 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    let (engine, format_json, only, rest) = match strip_opts(args) {
+    let (engine, format_json, only, runs, rest) = match strip_opts(args) {
         Ok(parsed) => parsed,
         Err(problem) => {
             let (text, status) = usage(&problem);
@@ -273,6 +292,7 @@ pub fn run_with(
             engine,
             format_json,
             only.as_deref(),
+            runs.unwrap_or(11),
             input,
             out,
         ),
@@ -283,6 +303,7 @@ pub fn run_with(
             engine,
             format_json,
             only.as_deref(),
+            runs.unwrap_or(11),
             input,
             out,
         ),
@@ -320,7 +341,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 9] = [
+const COMMANDS: [&str; 10] = [
     "run",
     "check",
     "ir",
@@ -329,6 +350,7 @@ const COMMANDS: [&str; 9] = [
     "wasm",
     "transpile",
     "test",
+    "bench",
     "serve",
 ];
 
@@ -339,7 +361,8 @@ fn is_command(command: &str) -> bool {
 fn subcommand_help(command: &str) -> String {
     let summary = match command {
         "run" => "usage: ruchy run [--engine vm|jit] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
-        "test" => "usage: ruchy test [--engine vm|jit] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
+        "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
+        "bench" => "usage: ruchy bench [--runs N] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (default median of 11 runs) and verify exact parity.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--strict] <file>\n\nPrint the typed IR of the program.\n",
@@ -360,6 +383,7 @@ fn command_on(
     engine: vm::Engine,
     format_json: bool,
     only: Option<&str>,
+    runs: usize,
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
@@ -382,7 +406,7 @@ fn command_on(
     let (module, notes, fell, tools) = match compiled {
         Ok(compiled) => compiled,
         Err(problem) => {
-            if format_json && matches!(command, "check" | "prove") {
+            if format_json && matches!(command, "check" | "prove" | "test" | "bench") {
                 let doc = crate::json::Json::Object(vec![
                     ("file".into(), crate::json::Json::Str(file.to_string())),
                     ("ok".into(), crate::json::Json::Bool(false)),
@@ -395,7 +419,8 @@ fn command_on(
     };
     match command {
         "run" => ran(file, &module, engine, out),
-        "test" => tested(file, &module, engine, out),
+        "test" => tested(file, &module, engine, format_json, out),
+        "bench" => benched(file, &module, runs, format_json),
         "serve" if tools.is_empty() => {
             let none = format!("{file}: no function is marked `tool`\n");
             (Err(none), REJECTED)
@@ -766,6 +791,7 @@ fn tested(
     file: &str,
     module: &Module,
     engine: vm::Engine,
+    format_json: bool,
     out: &mut (dyn Write + Send),
 ) -> Outcome {
     let tests: Vec<_> = module.fns.iter().filter(|f| is_test(&f.name)).collect();
@@ -791,18 +817,98 @@ fn tested(
         Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
     };
     let (mut text, mut failed) = (String::new(), 0);
+    let mut cases = Vec::with_capacity(names.len());
     for (name, result) in names.iter().zip(&ran) {
-        let line = match result {
-            Ok(value) if value == "true" || value == "Ok true" => format!("ok {name}\n"),
-            Ok(value) => format!("FAILED {name}: gave {value}\n"),
-            Err(fault) => format!("FAILED {name}: fault: {fault}\n"),
+        let (ok, detail, line) = match result {
+            Ok(value) if value == "true" || value == "Ok true" => {
+                (true, String::new(), format!("ok {name}\n"))
+            }
+            Ok(value) => (
+                false,
+                format!("gave {value}"),
+                format!("FAILED {name}: gave {value}\n"),
+            ),
+            Err(fault) => (
+                false,
+                format!("fault: {fault}"),
+                format!("FAILED {name}: fault: {fault}\n"),
+            ),
         };
-        failed += usize::from(!line.starts_with("ok "));
+        failed += usize::from(!ok);
         text += &line;
+        if format_json {
+            cases.push(crate::json::Json::Object(vec![
+                ("name".into(), crate::json::Json::Str((*name).to_string())),
+                ("ok".into(), crate::json::Json::Bool(ok)),
+                ("detail".into(), crate::json::Json::Str(detail)),
+            ]));
+        }
     }
-    text += &format!("{} passed, {failed} failed\n", names.len() - failed);
+    let passed = names.len() - failed;
     let status = if failed == 0 { OK } else { FAULTED };
+    if format_json {
+        let doc = crate::json::Json::Object(vec![
+            ("file".into(), crate::json::Json::Str(file.to_string())),
+            ("ok".into(), crate::json::Json::Bool(failed == 0)),
+            ("passed".into(), crate::json::Json::Int(passed as i64)),
+            ("failed".into(), crate::json::Json::Int(failed as i64)),
+            ("cases".into(), crate::json::Json::Array(cases)),
+        ]);
+        return (Ok(format!("{}\n", doc.write())), status);
+    }
+    text += &format!("{passed} passed, {failed} failed\n");
     (Ok(text), status)
+}
+
+fn benched(file: &str, module: &Module, runs: usize, format_json: bool) -> Outcome {
+    let measure = |engine: vm::Engine| -> Result<(f64, String), String> {
+        let mut times = Vec::with_capacity(runs);
+        let mut last = String::new();
+        for _ in 0..runs {
+            let mut sink = Vec::new();
+            let t0 = std::time::Instant::now();
+            let res = vm::run_with(module, &mut sink, engine)
+                .map_err(|f| format!("{file}: fault: {f}\n"))?;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            times.push(ms);
+            last = res;
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        Ok((times[times.len() / 2], last))
+    };
+    let (vm_ms, vm_out) = match measure(vm::Engine::Interpreter) {
+        Ok(v) => v,
+        Err(e) => return (Err(e), FAULTED),
+    };
+    let (jit_ms, jit_out) = match measure(vm::Engine::Jit) {
+        Ok(v) => v,
+        Err(e) => return (Err(e), FAULTED),
+    };
+    let parity = vm_out == jit_out;
+    let speedup = if jit_ms > 0.0 { vm_ms / jit_ms } else { 1.0 };
+    if !parity {
+        return (
+            Err(format!(
+                "{file}: parity mismatch between vm (`{vm_out}`) and jit (`{jit_out}`)\n"
+            )),
+            FAULTED,
+        );
+    }
+    if format_json {
+        let doc = crate::json::Json::Object(vec![
+            ("file".into(), crate::json::Json::Str(file.to_string())),
+            ("runs".into(), crate::json::Json::Int(runs as i64)),
+            ("vm_median_ms".into(), crate::json::Json::Float(vm_ms)),
+            ("jit_median_ms".into(), crate::json::Json::Float(jit_ms)),
+            ("speedup".into(), crate::json::Json::Float(speedup)),
+            ("parity".into(), crate::json::Json::Bool(true)),
+        ]);
+        return (Ok(format!("{}\n", doc.write())), OK);
+    }
+    let text = format!(
+        "bench {file} (runs={runs})\n  vm:  {vm_ms:.3} ms (median)\n  jit: {jit_ms:.3} ms (median)\n  speedup: {speedup:.2}x (parity: ok)\n"
+    );
+    (Ok(text), OK)
 }
 
 /// `ruchy run` on a program held as text, as a runtime built for
