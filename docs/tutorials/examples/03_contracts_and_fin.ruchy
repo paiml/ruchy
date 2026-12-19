@@ -1,0 +1,7 @@
+def clamped_sum (a : Vec f64 n) (k : Fin n) : f64
+  requires a.len > 0 :=
+  a[k] + sum a
+
+def main : f64 :=
+  let v := [2.0, 2.0, 2.0, 2.0]
+  clamped_sum v (fin v 2)

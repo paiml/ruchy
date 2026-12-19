@@ -1,0 +1,8 @@
+def: dbl
+args: {n: Int}
+returns: Int
+body: n + n
+---
+def: main
+returns: Int
+body: dbl 21
