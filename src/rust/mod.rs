@@ -60,6 +60,8 @@ mod fft;
 mod fusion;
 mod rand;
 mod runtime;
+mod sparse;
+mod tensor;
 
 use runtime::assemble_runtime;
 #[cfg(test)]
@@ -74,7 +76,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 34] = [
+pub const PRIMS: [&str; 49] = [
     "sum",
     "map",
     "fold",
@@ -107,8 +109,23 @@ pub const PRIMS: [&str; 34] = [
     "rfft",
     "irfft",
     "dft",
+    "fft2",
+    "fft3",
+    "ifft3",
+    "fft_batched",
     "philox",
     "threefry",
+    "csr",
+    "sparse_identity",
+    "sparse_dense",
+    "spmm",
+    "spgemm",
+    "tensor",
+    "reshape",
+    "matmul",
+    "batch_matmul",
+    "outer",
+    "trace",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -929,14 +946,23 @@ impl<'m> Emit<'m> {
                     && args.len() == 1
                     && self.plan.fused_maps.contains_key(&args[0]) =>
             {
-                let (fn_name, xs_reg) = self.plan.fused_maps[&args[0]].clone();
-                let at = self.fn_at(&fn_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[0]].clone();
                 let xs = read(f, xs_reg)?;
+                let body = if chain.len() == 1 {
+                    let at = self.fn_at(&chain[0])?;
+                    format!("t += f{at}(rt, x.clone())?;")
+                } else {
+                    let mut steps = String::from("let mid = x.clone(); ");
+                    for fn_name in &chain {
+                        let at = self.fn_at(fn_name)?;
+                        steps.push_str(&format!("let mid = f{at}(rt, mid)?; "));
+                    }
+                    steps.push_str("t += mid;");
+                    steps
+                };
                 (
                     *d,
-                    format!(
-                        "{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ t += f{at}(rt, x.clone())?; }} t }}"
-                    ),
+                    format!("{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ {body} }} t }}"),
                 )
             }
             Op::Prim(d, name, args)
@@ -946,15 +972,20 @@ impl<'m> Emit<'m> {
                     && self.plan.fn_refs.contains_key(&args[0]) =>
             {
                 let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (f_name, xs_reg) = self.plan.fused_maps[&args[2]].clone();
-                let at_f = self.fn_at(&f_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[2]].clone();
                 let at_g = self.fn_at(&g_name)?;
                 let init = own(f, &taken, args[1])?;
                 let xs = read(f, xs_reg)?;
+                let mut steps = String::new();
+                for (idx, fn_name) in chain.iter().enumerate() {
+                    let at = self.fn_at(fn_name)?;
+                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
+                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
+                }
                 (
                     *d,
                     format!(
-                        "{{ let xs = {xs}; let mut acc = {init}; for x in xs.iter() {{ let mid = f{at_f}(rt, x.clone())?; acc = f{at_g}(rt, acc, mid)?; }} acc }}"
+                        "{{ let xs = {xs}; let mut acc = {init}; for x in xs.iter() {{ {steps}acc = f{at_g}(rt, acc, mid)?; }} acc }}"
                     ),
                 )
             }
@@ -965,14 +996,19 @@ impl<'m> Emit<'m> {
                     && self.plan.fn_refs.contains_key(&args[0]) =>
             {
                 let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (f_name, xs_reg) = self.plan.fused_maps[&args[1]].clone();
-                let at_f = self.fn_at(&f_name)?;
+                let (chain, xs_reg) = self.plan.fused_maps[&args[1]].clone();
                 let at_g = self.fn_at(&g_name)?;
                 let xs = read(f, xs_reg)?;
+                let mut steps = String::new();
+                for (idx, fn_name) in chain.iter().enumerate() {
+                    let at = self.fn_at(fn_name)?;
+                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
+                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
+                }
                 (
                     *d,
                     format!(
-                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ let mid = f{at_f}(rt, x.clone())?; out.push(f{at_g}(rt, mid)?); }} Rc::new(out) }}"
+                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ {steps}out.push(f{at_g}(rt, mid)?); }} Rc::new(out) }}"
                     ),
                 )
             }
@@ -1234,11 +1270,148 @@ impl<'m> Emit<'m> {
                 &format!("dft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
                 ret,
             )?,
+            "fft2" => self.fft_pair_result(
+                &format!(
+                    "fft2_f32(&{}, &{}, {}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "fft3" => self.fft_pair_result(
+                &format!(
+                    "fft3_f32(&{}, &{}, {}, {}, {}, false)",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "ifft3" => self.fft_pair_result(
+                &format!(
+                    "fft3_f32(&{}, &{}, {}, {}, {}, true)",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "fft_batched" => self.fft_pair_result(
+                &format!(
+                    "fft_batched_f32(&{}, &{}, {}, {}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
             "rfft" => self.fft_pair_result(&format!("rfft_f32(&{})", arg(0)?), ret)?,
             "irfft" => self.fft_vec_result(
                 &format!("irfft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
                 ret,
             )?,
+            "csr" => self.sparse_result(
+                &format!(
+                    "csr_f32({}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "sparse_identity" => {
+                self.sparse_result(&format!("sparse_identity_f32({})", arg(0)?), ret)?
+            }
+            "sparse_dense" => self.sparse_result(
+                &format!(
+                    "sparse_dense_f32({}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?
+                ),
+                ret,
+            )?,
+            "spmm" => self.sparse_result(
+                &format!(
+                    "spmm_f32({}, {}, &{}, &{}, &{}, &{}, {})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?
+                ),
+                ret,
+            )?,
+            "spgemm" => self.sparse_result(
+                &format!(
+                    "spgemm_f32({}, {}, &{}, &{}, &{}, {}, {}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?,
+                    arg(4)?,
+                    arg(5)?,
+                    arg(6)?,
+                    arg(7)?,
+                    arg(8)?,
+                    arg(9)?
+                ),
+                ret,
+            )?,
+            "tensor" => {
+                self.tensor_result(&format!("tensor_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
+            }
+            "reshape" => self.tensor_result(
+                &format!("reshape_f32(&{}, &{}, &{})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "matmul" => self.tensor_result(
+                &format!(
+                    "matmul_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "batch_matmul" => self.tensor_result(
+                &format!(
+                    "batch_matmul_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "outer" => self.tensor_result(
+                &format!(
+                    "outer_f32(&{}, &{}, &{}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "trace" => {
+                self.tensor_result(&format!("trace_f32(&{}, &{})", arg(0)?, arg(1)?), ret)?
+            }
             "philox" => {
                 let opt = self.made(ret);
                 format!(
@@ -1280,6 +1453,40 @@ impl<'m> Emit<'m> {
     }
 
     /// An FFT built-in returning `Result (Vec f32 ?) FftError`.
+    fn tensor_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let Ty::Named(_, args) = bare(ret) else {
+            return Err("tensor built-in must return Result".to_string());
+        };
+        let res = self.made(ret);
+        let err = self.made(&args[1]);
+        let ok_arm = if matches!(bare(&args[0]), Ty::Tuple(_)) {
+            let tup = self.made(&args[0]);
+            format!("Ok((a, b)) => Rc::new({res}::V0({tup}(a, b)))")
+        } else {
+            format!("Ok(v) => Rc::new({res}::V0(v))")
+        };
+        Ok(format!(
+            "{{ match {call}? {{ {ok_arm}, Err(tag) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), _ => {err}::V3() }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
+        ))
+    }
+
+    fn sparse_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let Ty::Named(_, args) = bare(ret) else {
+            return Err("sparse built-in must return Result".to_string());
+        };
+        let res = self.made(ret);
+        let err = self.made(&args[1]);
+        let ok_arm = if matches!(bare(&args[0]), Ty::Tuple(_)) {
+            let tup = self.made(&args[0]);
+            format!("Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c)))")
+        } else {
+            format!("Ok(v) => Rc::new({res}::V0(v))")
+        };
+        Ok(format!(
+            "{{ match {call}? {{ {ok_arm}, Err((tag, arg)) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), 3 => {err}::V3(), 4 => {err}::V4(), 5 => {err}::V5(), _ => {err}::V6(arg) }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
+        ))
+    }
+
     fn fft_vec_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let failed = match bare(ret) {
             Ty::Named(_, args) => args.get(1),
