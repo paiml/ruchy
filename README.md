@@ -11,11 +11,13 @@
 
 </div>
 
-Ruchy 5.0 is a terse, provable scripting language for the sovereign stack with
-`aprender` built in and **zero third-party crates** in the build. One core
-language and one typed IR drive four execution engines: a register bytecode
-interpreter, an in-house template JIT (x86-64 and arm64 Linux), a WebAssembly
-emitter, and a Rust transpiler with Lean 4.15.0 obligations and `pv` contracts.
+Ruchy 5.0 is a terse, provable scripting language for the sovereign stack —
+built with the goal of being **faster, safer, and quicker to iterate in than
+Rust**, compiling to std-only Rust with `aprender` built in and **zero
+third-party crates** in the build. One core language and one typed IR drive four
+execution engines: a register bytecode interpreter, an in-house template JIT
+(x86-64 and arm64 Linux), a WebAssembly emitter, and a Rust transpiler with Lean
+4.15.0 obligations and `pv` contracts.
 
 > **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0.0` is a complete
 > language rewrite specified in
