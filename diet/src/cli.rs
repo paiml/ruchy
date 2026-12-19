@@ -9,7 +9,7 @@ use crate::check::check;
 use crate::ir::Module;
 use crate::lower::lower;
 use crate::mcp::Tool;
-use crate::oblige::Status;
+use crate::oblige::{Obligation, Status};
 use crate::parse::parse;
 use crate::vm;
 use std::io::{BufRead, Write};
@@ -52,7 +52,12 @@ usage: ruchy <command> [--strict] <file>
                  function not proven to end
   ir <file>      print the typed IR of the program
   prove <file>   print each obligation of the program, and whether it
-                 is proven or checked at run time
+                 is proven or checked at run time. When the variable
+                 RUCHY_LEAN names the binary of Lean 4.15.0, Lean
+                 checks the theorems of `lean`, and an obligation
+                 whose theorem it proves is proven
+  lean <file>    print the obligations that are stated as Lean 4
+                 theorems, one for each place that could fault
   transpile <file>
                  print the program as one Rust source file that needs
                  only the standard library and runs as `run` does
@@ -142,11 +147,12 @@ fn command_on(
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
-    const COMMANDS: [&str; 8] = [
+    const COMMANDS: [&str; 9] = [
         "run",
         "check",
         "ir",
         "prove",
+        "lean",
         "wasm",
         "transpile",
         "test",
@@ -186,15 +192,49 @@ fn command_on(
         },
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
-        "prove" => {
+        "lean" => {
             let found = crate::oblige::all(&module, &fell);
-            let proven = found.iter().all(|o| o.status == Status::Proven);
-            let status = if strict && !proven { REJECTED } else { OK };
-            let given = crate::oblige::assumptions(&module);
-            (Ok(crate::oblige::report(&found) + &given), status)
+            (Ok(crate::vc::file(&module, &found)), OK)
         }
+        "prove" => proved(file, &module, &fell, strict),
         _ => (Ok(module.dump()), OK),
     }
+}
+
+/// `ruchy prove`: the obligation report.
+fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome {
+    let mut found = crate::oblige::all(module, fell);
+    let checked = match with_lean(module, &mut found) {
+        Ok(line) => line,
+        Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
+    };
+    let proven = found.iter().all(|o| o.status == Status::Proven);
+    let status = if strict && !proven { REJECTED } else { OK };
+    let given = crate::oblige::assumptions(module);
+    let report = crate::oblige::report(&found) + &given + &checked;
+    (Ok(report), status)
+}
+
+/// Has Lean check the theorems of `module` when `RUCHY_LEAN` names the
+/// Lean binary, and marks in `found` what it proved. Gives the line
+/// that says so, or nothing when the variable is not set.
+#[cfg(not(target_family = "wasm"))]
+fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<String, String> {
+    use crate::lean::{check, BUDGET, LEAN_VAR};
+    let Some(lean) = std::env::var_os(LEAN_VAR) else {
+        return Ok(String::new());
+    };
+    let printed = check(&lean, &crate::vc::file(module, found), BUDGET)?;
+    crate::vc::mark(module, found, &printed).map_err(|func| {
+        format!("`{func}`: the theorems are not those of its obligations; nothing is proven")
+    })?;
+    let version = crate::vc::LEAN_VERSION;
+    Ok(format!("proofs checked by Lean {version}\n"))
+}
+
+#[cfg(target_family = "wasm")]
+fn with_lean(_: &Module, _: &mut [Obligation]) -> Result<String, String> {
+    Ok(String::new())
 }
 
 /// `ruchy serve --http`: says on `err` where the server is, then serves
