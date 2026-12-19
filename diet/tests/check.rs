@@ -1171,3 +1171,30 @@ fn a_vector_never_gets_a_type_that_states_another_length() {
         assert_eq!(&err(src), wanted, "{src}");
     }
 }
+
+/// A built-in with a check of its own (here `cholesky`) is never given
+/// a secret, called or handed on as a value: the rule that an unproven
+/// check must not read a secret leans on this.
+#[test]
+fn a_builtin_with_a_check_of_its_own_takes_no_secret() {
+    let ret = "Result (Vec f64 ?) SolveError";
+    let cases = [
+        format!("def f (k : Vec (secret f64) 4) : {ret} := cholesky k 2"),
+        format!("def f (k : Vec (secret f64) 4) : {ret} :=\n  let g := cholesky\n  g k 2"),
+        format!(
+            "def ap (g : Vec (secret f64) 4 -> Nat -> {ret}) (k : Vec (secret f64) 4) : {ret} := g k 2\n\
+             def f (k : Vec (secret f64) 4) : {ret} := ap cholesky k"
+        ),
+        format!("def f (k : secret (Vec f64 4)) : secret ({ret}) := cholesky k 2"),
+        format!("def f (k : Vec f64 4) (n : secret Nat) : {ret} := cholesky k n"),
+    ];
+    for src in &cases {
+        let msg = err(src);
+        assert!(
+            msg.starts_with("expected ") && msg.contains("secret"),
+            "{msg}\n{src}"
+        );
+    }
+    // The same with nothing secret is taken.
+    ok(&cases[1].replace("secret ", ""));
+}
