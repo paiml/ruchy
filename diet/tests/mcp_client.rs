@@ -579,16 +579,28 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
         (b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"isError\":true}}", "Err (ToolFailed 0 \"\")"),
         (
             b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"structuredContent\":{\"result\":\"5\"}}}",
-            "Err (BadReply \"`the result`: expected an integer\")",
+            "Err (BadReply \"`the result`: expected a whole number in the range of the type\")",
         ),
     ] {
         let (said, _) = told(reply);
-        if result.ends_with("expected an integer\")") {
-            assert!(said.starts_with("Err (BadReply \"`the result`: "), "{said}");
-        } else {
-            assert_eq!(said, result, "{}", String::from_utf8_lossy(reply));
-        }
+        assert_eq!(said, result, "{}", String::from_utf8_lossy(reply));
     }
     let (said, _) = told(b"HTTP/1.1 200 OK\r\n\r\nnot json");
     assert!(said.starts_with("Err (BadReply \"not JSON: "), "{said}");
+}
+
+/// A size name cannot be in the result of a tool, so no reply can give
+/// a vector of another length than the arguments fixed.
+#[test]
+fn a_size_name_in_the_result_of_a_tool_does_not_compile() {
+    let at: SocketAddr = "127.0.0.1:9".parse().expect("an address");
+    let src = format!(
+        "{}def main : Result (Vec Int 2) McpError := same [1, 2]\n",
+        tool(at, "same (v : Vec Int n) : Result (Vec Int n)")
+    );
+    let said = rejected("size", &src);
+    assert!(
+        said.contains("`same` is a `tool`, and a size name inside a declared type cannot be the result of a tool"),
+        "{said}"
+    );
 }
