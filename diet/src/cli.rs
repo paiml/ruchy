@@ -1,16 +1,18 @@
-//! The command line: `ruchy run`, `ruchy test`, `ruchy check`,
-//! `ruchy ir`, `ruchy prove`, `ruchy transpile` and `ruchy wasm`.
+//! The command line: `ruchy run`, `ruchy test`, `ruchy serve`,
+//! `ruchy check`, `ruchy ir`, `ruchy prove`, `ruchy transpile` and
+//! `ruchy wasm`.
 //!
-//! `run` takes the arguments and the two streams, so a test drives it
-//! exactly as the binary does.
+//! `run_with` takes the arguments and the three streams, so a test
+//! drives it exactly as the binary does.
 
 use crate::check::check;
 use crate::ir::Module;
 use crate::lower::lower;
+use crate::mcp::Tool;
 use crate::oblige::Status;
 use crate::parse::parse;
 use crate::vm;
-use std::io::Write;
+use std::io::{BufRead, Write};
 
 /// The command worked.
 pub const OK: u8 = 0;
@@ -30,6 +32,9 @@ usage: ruchy <command> [--strict] <file>
   test <file>    run each function whose name starts with `test_`; it
                  takes no parameters, gives a `Bool` or a `Result Bool e`,
                  and passes when it gives `true` or `Ok true`
+  serve <file>   serve each function marked `tool` over MCP on the
+                 standard streams: one JSON-RPC message a line, until
+                 the input ends
   check <file>   report the first compile-time error, and each `total`
                  function not proven to end
   ir <file>      print the typed IR of the program
@@ -57,8 +62,9 @@ exit status: 0 ok, 1 the program is rejected, 2 bad command line,
 3 the program faulted or a test did not pass
 ";
 
-/// `run` on the arguments as the system gives them. One that is not
-/// Unicode is a bad command line: the name of a file is not guessed at.
+/// `run_with` on the arguments as the system gives them and the
+/// standard input. An argument that is not Unicode is a bad command
+/// line: the name of a file is not guessed at.
 pub fn run_os(
     args: impl Iterator<Item = std::ffi::OsString>,
     out: &mut (dyn Write + Send),
@@ -68,19 +74,33 @@ pub fn run_os(
         .map(std::ffi::OsString::into_string)
         .collect::<Result<Vec<_>, _>>()
     {
-        Ok(args) => run(&args, out, err),
+        Ok(args) => {
+            // Not locked: the lock cannot go to the thread that serves.
+            let mut input = std::io::BufReader::new(std::io::stdin());
+            run_with(&args, &mut input, out, err)
+        }
         Err(_) => run(&[String::new(), String::new(), String::new()], out, err),
     }
 }
 
-/// Runs the command `args` names (without the binary's own name) and
-/// gives the exit status.
+/// `run_with` and nothing to read.
 pub fn run(args: &[String], out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
+    run_with(args, &mut std::io::empty(), out, err)
+}
+
+/// Runs the command `args` names (without the binary's own name) and
+/// gives the exit status. Only `serve` reads `input`.
+pub fn run_with(
+    args: &[String],
+    input: &mut (dyn BufRead + Send),
+    out: &mut (dyn Write + Send),
+    err: &mut dyn Write,
+) -> u8 {
     let (text, status) = match args {
         [flag] if flag == "--version" => (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK),
         [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
-        [command, file] => command_on(command, file, false, out),
-        [command, flag, file] if flag == "--strict" => command_on(command, file, true, out),
+        [command, file] => command_on(command, file, false, input, out),
+        [command, flag, file] if flag == "--strict" => command_on(command, file, true, input, out),
         _ => usage("expected a command and a file"),
     };
     // A closed stream is not an error of the program: there is no one
@@ -98,8 +118,24 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Send)) -> Outcome {
-    if !["run", "check", "ir", "prove", "wasm", "transpile", "test"].contains(&command) {
+fn command_on(
+    command: &str,
+    file: &str,
+    strict: bool,
+    input: &mut (dyn BufRead + Send),
+    out: &mut (dyn Write + Send),
+) -> Outcome {
+    const COMMANDS: [&str; 8] = [
+        "run",
+        "check",
+        "ir",
+        "prove",
+        "wasm",
+        "transpile",
+        "test",
+        "serve",
+    ];
+    if !COMMANDS.contains(&command) {
         return usage(&format!("unknown command `{command}`"));
     }
     let src = match std::fs::read_to_string(file) {
@@ -108,13 +144,21 @@ fn command_on(command: &str, file: &str, strict: bool, out: &mut (dyn Write + Se
     };
     // `prove` reports every obligation not proven, so the first is not
     // an error before the report.
-    let (module, notes, fell) = match compile(&src, file, strict && command != "prove") {
+    let (module, notes, fell, tools) = match compile(&src, file, strict && command != "prove") {
         Ok(compiled) => compiled,
         Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
     };
     match command {
         "run" => ran(file, &module, out),
         "test" => tested(file, &module, out),
+        "serve" if tools.is_empty() => {
+            let none = format!("{file}: no function is marked `tool`\n");
+            (Err(none), REJECTED)
+        }
+        "serve" => match crate::mcp::serve(&module, &tools, input, out) {
+            Ok(()) => (Ok(String::new()), OK),
+            Err(problem) => (Err(format!("{file}: {problem}\n")), FAULTED),
+        },
         "wasm" => match pack(file, &src, &module) {
             Ok(written) => (Ok(format!("{written}\n")), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
@@ -200,7 +244,7 @@ fn tested(file: &str, module: &Module, out: &mut (dyn Write + Send)) -> Outcome 
 /// `program` in what is reported.
 pub fn run_packed(src: &str, out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
     let (text, status) = match compile(src, PACKED, false) {
-        Ok((module, _, _)) => ran(PACKED, &module, out),
+        Ok((module, ..)) => ran(PACKED, &module, out),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
     let _ = match text {
@@ -259,11 +303,16 @@ fn pack(file: &str, src: &str, module: &Module) -> Result<String, String> {
     Ok(name)
 }
 
+/// What `compile` gives: the module, a line for each `total` function
+/// not proven to end, the names of those functions, and the tools.
+type Compiled = (Module, String, Vec<String>, Vec<Tool>);
+
 /// The module of the program `src`, a line for each `total` function
-/// not proven to end, and the names of those functions; or what is
+/// not proven to end, the names of those functions, and the functions
+/// marked `tool`; or what is
 /// wrong, to follow the name `file` and a colon. Under `strict` the
 /// first unproven function is what is wrong.
-fn compile(src: &str, file: &str, strict: bool) -> Result<(Module, String, Vec<String>), String> {
+fn compile(src: &str, file: &str, strict: bool) -> Result<Compiled, String> {
     let program = if crate::yaml::names(file) {
         crate::yaml::parse(src)
     } else {
@@ -282,5 +331,10 @@ fn compile(src: &str, file: &str, strict: bool) -> Result<(Module, String, Vec<S
         format!("{file}:{line}:{col}: note: {}\n", b.msg)
     });
     let fell = checked.fallbacks.iter().map(|b| b.func.clone());
-    Ok((lower(&checked), notes.collect(), fell.collect()))
+    let tools = checked.fns.iter().filter(|f| f.tool);
+    let tools: Result<Vec<Tool>, crate::Error> = tools
+        .map(|f| crate::mcp::tool_of(f, &checked.types))
+        .collect();
+    let tools = tools.map_err(|e| e.to_string())?;
+    Ok((lower(&checked), notes.collect(), fell.collect(), tools))
 }

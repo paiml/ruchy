@@ -202,6 +202,9 @@ Neither needs a proof from the user, and both cost one comparison at most.
 - `Result T E`: `T` is the result; `E` becomes a JSON-RPC error with a fixed code per error variant.
 - `secret T`: not allowed in tool arguments or results; a compile error.
 - Serving: a bounded pool of std threads; each request runs in its own interpreter state.
+- Details fixed in the build: a tuple is an array with one item for each part; a record is an object with exactly its fields; a variant is `{"tag": name}`, with `"args"`, an array, when it has fields; a declared type is under `$defs`. A whole number written with a fraction or an exponent is not an `Int` or a `Nat`. A size name (`Vec f64 n`) has one length across the arguments of a call. A function, an open type, and an error type of more than 99 variants are compile errors in a tool, as `secret` is.
+- Error codes: -32602 for arguments that are not values of the parameters, -32000 for a fault, -32001 downwards for the variants of `E` in order (-32001 when `E` is no sum type) with the value in `data.error`, -32603 for a result with no JSON form (a float that is not finite, or nesting too deep to read back).
+- Built so far: `ruchy serve <file>` on stdio, one message a line, one call at a time. Not built yet: streamable HTTP with its token, the pool, and a ruchy program calling a tool.
 
 ### 6.6 Lean and pv
 Each obligation becomes one Lean theorem over a small Lean model of the IR types. Prelude theorems are proven once and shipped as a cache keyed by the prelude version. Pinned Lean and pv versions and a per-obligation time budget are Phase 0 deliverables; an obligation that exceeds the budget falls back.

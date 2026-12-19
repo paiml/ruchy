@@ -15,8 +15,10 @@ mod io;
 pub mod ir;
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 mod jit;
+pub mod json;
 pub mod lex;
 pub mod lower;
+pub mod mcp;
 pub mod oblige;
 pub mod parse;
 pub mod prelude;

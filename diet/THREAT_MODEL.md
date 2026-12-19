@@ -14,6 +14,7 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **The JIT** (x86-64 Linux) gives what the interpreter gives.
 - **`ruchy wasm`** writes a module that runs the program on the interpreter, built for WASM. It prints what `ruchy run` prints, or it traps when the host gives it too little stack; it does not print a wrong answer.
 - **`ruchy transpile`** refuses a program that uses a built-in other than `sum`, `map`, `fold`, `zeros`, the three number conversions and `print`. For any other program it writes Rust with no `unsafe` that makes the checks the interpreter makes, except for the two limits under Known holes.
+- **`ruchy serve`** (stdio) gives a tool only arguments that are values of its parameter types, and that give each size name one length; anything else is refused before the tool runs. A `requires` is checked on entry as in any run. Each call starts from a fresh interpreter state. A message is read into at most 4 MiB, nesting in it is at most 64 deep, and what a tool prints in one call is at most 1 MiB; none of the three can be raised by the peer.
 - **`ruchy prove`** lists each obligation of the program, says whether it is proven or checked at run time, and names what the verdict takes as given.
 
 ## What is not claimed
@@ -23,6 +24,9 @@ For a program that passes `ruchy check`, and with the trusted parts below correc
 - **Resources.** A program can run out of stack or memory in any engine, and how a run then ends is not claimed, with one exception: a WASM module that runs out of host stack traps, because that is what WASM does. Time and side channels are outside every claim.
 - **Secrets.** A `secret` value prints as `<secret>`. There is no written argument yet that a secret cannot reach an output another way.
 - **Files, network and MCP.** What `read_file`, `write_file` and `print` report is what the system reports to them.
+- **Who calls a tool.** The stdio transport has no token: whoever holds the two streams can call every tool. A tool marked `io` reads and writes the files its author wrote it to, with the rights of the process. HTTP serving, tokens and TLS are not built.
+- **How long a call takes.** A tool that is not `total` can run without end, and a `total` one for a very long time. There is no deadline, and the server answers nothing else meanwhile.
+- **MCP beyond tools.** `initialize`, `ping`, `tools/list` and `tools/call` are answered. `initialize` is not required first, batches are refused, and there are no resources, prompts, progress or cancellation. No other MCP implementation has been run against it.
 - **arm64.** The JIT has no arm64 back end yet, and nothing here has been run on arm64.
 
 ## What is trusted
@@ -57,4 +61,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Emitted Rust.** Each program of the `gives` and `faults` tests is built with `rustc`, as edition 2015 or 2021 in turn, and compared on output, error text and status. A program the emitter refuses, or that ends in the interpreter with the register limit or an internal fault, is not compared. No test program uses up the stack of the emitted Rust, so that hole is not exercised.
 - **WASM.** The claim for `ruchy wasm` has no evidence from an ordinary test run: `tests/wasm.rs` runs modules on x86-64 with one pinned runtime. Those tests need the runtime on the machine and are ignored unless asked for, so an ordinary `cargo test` does not run them.
 - **The YAML skin.** It reads a small part of YAML with its own reader. The claim is that a file it accepts lowers to the module its terse form lowers to, tested on the benchmark programs. Not claimed: that another YAML reader gives the same text for every file it accepts; no test compares the two.
+- **MCP.** `tests/mcp.rs` drives `ruchy serve` through the command line: one tool for each kind of type in and out, 36 sets of arguments that must be refused, faults, `Err` values, the schemas as text, and messages that are not requests. The JSON reader has its own tests of what it refuses. Neither is fuzzed.
 - **Not done yet.** No fuzzing of the front end, and none of the JIT, the WASM module or emitted Rust against the interpreter beyond the tests named here. No independent second implementation of the front end. No test gives a prover a false contract to refuse, since nothing but `total` is proven; the prelude test named under Known holes is of run-time checks. The programs left out of the Rust comparison are not counted. No review by a person of the JIT's machine-code templates.
