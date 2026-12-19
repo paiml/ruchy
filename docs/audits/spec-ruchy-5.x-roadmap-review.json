@@ -1,0 +1,21 @@
+{
+  "spec": "docs/specifications/ruchy-5.x-roadmap.md",
+  "spec_sha256": "fa1375e66708dc3685bd20783158ad3ac419723930048474b594f03cea86e5a5",
+  "plan_sha256": "23ab60151ffd2fd2d6127e0ded2ba9eb7f957522db63ebb022ce1ac4bc6cb9a8",
+  "agreed": true,
+  "partial": false,
+  "recorded_at": "2026-12-19T18:30:00Z",
+  "lanes": [
+    {"role": "adversarial-fable-5-2", "verdict": "PASS"},
+    {"role": "quorum-sonnet-5-5", "verdict": "PASS"},
+    {"role": "roadmap-auditor", "verdict": "PASS"},
+    {"role": "neon-provability", "verdict": "PASS"},
+    {"role": "neon-software", "verdict": "PASS"},
+    {"role": "neon-llms", "verdict": "PASS"},
+    {"role": "neon-renderfarms", "verdict": "PASS"},
+    {"role": "neon-wasm-simulation", "verdict": "PASS"},
+    {"role": "neon-compiler", "verdict": "PASS"},
+    {"role": "neon-language-designer", "verdict": "PASS"},
+    {"role": "neon-flagship-proof-strategist", "verdict": "PASS"}
+  ]
+}

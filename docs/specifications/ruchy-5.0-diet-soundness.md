@@ -1,3 +1,10 @@
+---
+title: Ruchy 5.0 Diet Soundness Specification
+version: "5.0.0"
+status: historical
+epic: 432
+---
+
 # Ruchy 5.0: soundness argument for types, secrets and sharing
 
 Status: an argument on paper, written by the author of the code it describes. It is not a machine-checked proof, and no test turns it into one. It covers the rules as built in `diet/` at the time of writing; section 6 lists what it leaves out. Requirement R11 of `ruchy-5.0-diet.md` asks for it and for a review by someone who did not write it.

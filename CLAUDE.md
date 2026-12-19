@@ -1,7 +1,10 @@
 # CLAUDE.md — Ruchy 5.0
 
 Ruchy 5.0 is the lean, provable scripting language specified in
-`docs/specifications/ruchy-5.0-diet.md`.
+`docs/specifications/ruchy-5.0-diet.md` and governed by provable contracts
+(`pv validate`, `corpus/*.contract.yaml`, and Lean 4.15.0 obligations in
+`lean/prelude_proofs.lean`). Follow a contract-first workflow: every change
+must preserve `pv` contracts and `THREAT_MODEL.md` claims.
 
 ## Rules
 
