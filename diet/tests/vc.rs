@@ -231,6 +231,48 @@ const CASES: &[(&str, &str)] = &[
         "PP",
     ),
     ("def main : Nat :=\n  let ix := fill 4 0\n  ix[4]\n", "C"),
+    // A `Fin n` is below the length of each `Vec T n`: the index by
+    // one read from a vector is proven from its type, and `fin a i`
+    // has the obligation an index has.
+    (
+        "def gather (d : Vec f64 n) (ix : Vec (Fin n) m) : f64 :=\n  \
+           let mut t := 0.0\n  \
+           for i in 0..ix.len do\n    \
+             t := t + d[ix[i]]\n  \
+           t\n\
+         def main : f64 :=\n  \
+           let d := [1.0, 2.0, 3.0]\n  \
+           let ix := [fin d 2, fin d 0]\n  \
+           gather d ix\n",
+        "PPPP",
+    ),
+    // Not of a vector of another size, by name or by number.
+    (
+        "def other (d : Vec f64 n) (e : Vec f64 m) (i : Fin n) : f64 := e[i]\n\
+         def main : f64 :=\n  \
+           let a := [1.0, 2.0]\n  \
+           other a [1.0, 2.0, 3.0] (fin a 1)\n",
+        "CP",
+    ),
+    (
+        "def short (d : Vec f64 2) (i : Fin 3) : f64 := d[i]\n\
+         def main : f64 :=\n  \
+           let a := [1.0, 2.0, 3.0]\n  \
+           short [1.0, 2.0] (fin a 2)\n",
+        "CP",
+    ),
+    // A smaller size is enough, and `nat` keeps what is known.
+    (
+        "def long (d : Vec f64 4) (i : Fin 3) : f64 := d[nat i]\n\
+         def main : f64 := long [1.0, 2.0, 3.0, 4.0] (fin [0, 0, 0] 0)\n",
+        "PP",
+    ),
+    // `fin` of a number that is not known to be a place is checked.
+    (
+        "def place (d : Vec f64 n) (i : Nat) : Fin n := fin d i\n\
+         def main : Nat := nat (place [1.0, 2.0] 2)\n",
+        "C",
+    ),
     // The length a type states is the length of the vector: two
     // vectors of one size name are as long as each other, a vector of
     // another name is not known to be, and a literal size is a number.
@@ -563,7 +605,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (42, 21), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (47, 23), "{faulted:?}");
 }
 
 #[test]

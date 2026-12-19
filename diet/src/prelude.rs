@@ -855,6 +855,8 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("fold", "(b -> a -> b) -> b -> Vec a ? -> b", true),
     ("zeros", "Nat -> Vec f64 ?", false),
     ("fill", "Nat -> a -> Vec a ?", true),
+    ("fin", "Vec a n -> Nat -> Fin n", true),
+    ("nat", "Fin n -> Nat", false),
     ("int_to_f64", "Int -> f64", false),
     ("f64_to_f32", "f64 -> f32", false),
     ("f32_to_f64", "f32 -> f64", false),

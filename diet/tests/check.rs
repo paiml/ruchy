@@ -1015,6 +1015,90 @@ fn a_contract_may_use_what_cannot_hold_a_function() {
 /// The proofs take the length a type states as the length of the
 /// vector (`src/vc.rs`). These are the ways a vector of another length
 /// could come to have such a type, each refused.
+/// Only `fin` makes a `Fin`, and one is a place in vectors of its own
+/// size alone: each other way to one is refused.
+#[test]
+fn a_fin_comes_only_from_fin() {
+    let cases = [
+        ("def main : Fin 3 := 2\n", "expected Fin 3, found Int"),
+        (
+            "def f (i : Nat) : Fin 4 := i\ndef main : Nat := 0\n",
+            "expected Fin 4, found Nat",
+        ),
+        (
+            "def f (i : Fin 3) : Fin 4 := i\ndef main : Nat := 0\n",
+            "expected Fin 4, found Fin 3",
+        ),
+        (
+            "def main : Nat :=\n  let a := [1.0, 2.0]\n  let mut i := fin a 0\n  i := 1\n  nat i\n",
+            "expected Fin 2, found Int",
+        ),
+        (
+            "def g (i : Fin 3) : Nat := nat i\ndef main : Nat := g 1\n",
+            "expected Fin 3, found Int",
+        ),
+        // No arithmetic and no order: the result would be no place.
+        (
+            "def f (i : Fin 3) : Nat := i + 1\ndef main : Nat := 0\n",
+            "`+` needs two operands of one type, found Fin 3 and Int",
+        ),
+        (
+            "def f (i : Fin 3) : Fin 3 := i + i\ndef main : Nat := 0\n",
+            "`+` cannot be used with Fin 3",
+        ),
+        (
+            "def f (i : Fin 3) : Bool := i < i\ndef main : Nat := 0\n",
+            "`<` cannot be used with Fin 3",
+        ),
+        // The size is that of the vector given to `fin`.
+        (
+            "def g (d : Vec f64 n) (i : Fin n) : f64 := d[i]\n\
+             def main : f64 :=\n  let a := [1.0, 2.0, 3.0]\n  g [1.0] (fin a 2)\n",
+            "expected Fin 1, found Fin 3",
+        ),
+        (
+            "def g (d : Vec f64 n) (i : Fin n) : f64 := d[i]\n\
+             def main : f64 :=\n  let a := [1.0, 2.0]\n  let ⟨k, b⟩ := zeros 1\n  g b (fin a 1)\n",
+            "expected Fin k, found Fin 2",
+        ),
+        (
+            "def f (d : Vec f64 n) : Fin n := fin d 0\n\
+             def main : Nat :=\n  let i : Fin 2 := f [1.0]\n  0\n",
+            "expected Fin 2, found Fin 1",
+        ),
+        // A vector whose type states no length gives no size.
+        (
+            "def main : Nat :=\n  let d := zeros 3\n  nat (fin d 1)\n",
+            "expected Vec f64 _, found Vec f64 ?",
+        ),
+        (
+            "def f (i : Fin ?) : Nat := nat i\ndef main : Nat := 0\n",
+            "`Fin` takes a size, as in `Fin n` or `Fin 3`",
+        ),
+        (
+            "def f (i : Fin 3 4) : Nat := nat i\ndef main : Nat := 0\n",
+            "`Fin` takes a size, as in `Fin n` or `Fin 3`",
+        ),
+        // A secret place would show itself in the time a read takes.
+        (
+            "def f (i : secret (Fin 3)) (d : Vec f64 3) : f64 := d[i]\ndef main : Nat := 0\n",
+            "expected Nat, found secret Fin 3",
+        ),
+        // One from outside the program has passed no check.
+        (
+            "type P := { at : Fin 3 }\ntool def t (p : P) : Nat := nat p.at\ndef main : Nat := 0\n",
+            "`t` is a `tool`, and a `Fin` value cannot be an argument of a tool",
+        ),
+        (
+            "tool def t (i : Fin 3) : Nat := nat i\ndef main : Nat := 0\n",
+            "`t` is a `tool`, and a `Fin` value cannot be an argument of a tool",
+        ),
+    ];
+    for (src, wanted) in &cases {
+        assert_eq!(&err(src), wanted, "{src}");
+    }
+}
+
 #[test]
 fn a_vector_never_gets_a_type_that_states_another_length() {
     let two = "def f (d : Vec f64 n) (e : Vec f64 n) : f64 := d[0]\n";

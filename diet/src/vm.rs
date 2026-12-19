@@ -897,6 +897,15 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             out.resize(n, args[1].clone());
             Value::agg(out)
         }
+        // The number, once it is held to be a place in the vector.
+        Prim::Fin => {
+            let Value::Agg(items) = &args[0] else {
+                return Err(bad("`fin` of a value that is not a vector"));
+            };
+            position(&args[1], items.0.len())?;
+            args[1].clone()
+        }
+        Prim::Nat => args[0].clone(),
         // Adds from the left, starting from 0.0.
         Prim::Sum => {
             let mut total = Value::F64(0.0);

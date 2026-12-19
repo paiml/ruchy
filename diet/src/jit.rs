@@ -98,7 +98,7 @@ impl Kind {
     fn of(ty: &Ty) -> Kind {
         match ty {
             Ty::Int => Kind::Int,
-            Ty::Nat => Kind::Nat,
+            Ty::Nat | Ty::Fin(_) => Kind::Nat,
             Ty::F64 => Kind::F64,
             Ty::F32 => Kind::F32,
             Ty::Bool => Kind::Bool,

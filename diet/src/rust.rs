@@ -11,9 +11,15 @@
 //! | `/`, `%` | `wrapping_div`, `wrapping_rem` | a divisor that is not 0, or it panics | the divisor is not 0 and the result fits |
 //! | `a[i]` | `unsafe { a.get_unchecked(i as usize) }` | `i < a.len()` | `(0 <= i) /\ (i < len)` |
 //! | `a[i] := v` | `unsafe { *..get_unchecked_mut(i as usize) = v }` | the same, of the vector written | the same |
+//! | `fin a i` | `i`, not `unsafe` | nothing here; an index by the result may be unchecked, see below | the same |
 //!
 //! For the two `unsafe` rows the statement is read back
 //! (`vc::inside`) and a theorem that states anything else is not used.
+//!
+//! A value of type `Fin n` is taken to be below the length of every
+//! vector of size `n`, so an index by one is proven from its type. That
+//! rests on the checker: only `fin a i` makes one, with its check made
+//! or proven, and the checker gives the type `Fin n` to nothing else.
 //!
 //! - A register is a local of its type. `Int` is `i64`, `Nat` is `u64`,
 //!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`. Each tuple type,
@@ -58,12 +64,14 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 9] = [
+pub const PRIMS: [&str; 11] = [
     "sum",
     "map",
     "fold",
     "zeros",
     "fill",
+    "fin",
+    "nat",
     "int_to_f64",
     "f64_to_f32",
     "f32_to_f64",
@@ -268,7 +276,10 @@ fn bare(t: &Ty) -> &Ty {
 }
 
 fn copied(t: &Ty) -> bool {
-    matches!(bare(t), Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool)
+    matches!(
+        bare(t),
+        Ty::Int | Ty::Nat | Ty::Fin(_) | Ty::F64 | Ty::F32 | Ty::Bool
+    )
 }
 
 /// `a, b, c`.
@@ -570,7 +581,7 @@ impl<'m> Emit<'m> {
     fn ty(&mut self, t: &Ty) -> R<String> {
         Ok(match t {
             Ty::Int => "i64".to_string(),
-            Ty::Nat => "u64".to_string(),
+            Ty::Nat | Ty::Fin(_) => "u64".to_string(),
             Ty::F64 => "f64".to_string(),
             Ty::F32 => "f32".to_string(),
             Ty::Bool => "bool".to_string(),
@@ -719,7 +730,7 @@ impl<'m> Emit<'m> {
             Ty::Secret(_) => "    out.push_str(\"<secret>\");\n".to_string(),
             Ty::Fn(..) => "    out.push_str(\"<fn>\");\n".to_string(),
             Ty::Int => "    wrap(out, v.to_string(), arg && *v < 0);\n".to_string(),
-            Ty::Nat | Ty::Bool => "    out.push_str(&v.to_string());\n".to_string(),
+            Ty::Nat | Ty::Fin(_) | Ty::Bool => "    out.push_str(&v.to_string());\n".to_string(),
             Ty::F64 | Ty::F32 => {
                 "    wrap(out, format!(\"{v:?}\"), arg && v.is_sign_negative() && !v.is_nan());\n"
                     .to_string()
@@ -1105,6 +1116,12 @@ impl<'m> Emit<'m> {
             ),
             "zeros" => format!("zeros({})?", arg(0)?),
             "fill" => format!("fill({}, {})?", arg(0)?, arg(1)?),
+            "fin" => format!(
+                "{{ let xs = {}; let i = {}; at(i128::from(i), xs.len())?; i }}",
+                arg(0)?,
+                arg(1)?
+            ),
+            "nat" => arg(0)?.clone(),
             "int_to_f64" => format!("({} as f64)", arg(0)?),
             "f64_to_f32" => format!("({} as f32)", arg(0)?),
             "f32_to_f64" => format!("f64::from({})", arg(0)?),
@@ -1264,6 +1281,10 @@ fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> 
                 "/* PROOF: {id} */ unsafe {{ {letter}{a}.get_unchecked(r{i} as usize) }}.clone()"
             );
             (*d, value, 1)
+        }
+        // The number is the place: the theorem is the check left out.
+        Op::Prim(d, name, args) if name == "fin" && args.len() == 2 => {
+            (*d, format!("/* PROOF: {id} */ r{}", args[1]), 0)
         }
         _ => return Err("a proof of an operation that has no check".to_string()),
     })

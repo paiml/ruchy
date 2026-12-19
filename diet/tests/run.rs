@@ -102,6 +102,52 @@ fn module(body: &str) -> Module {
 }
 
 #[track_caller]
+/// `fin a i` is `i` as a place in `a`, or the fault an index gives;
+/// a place indexes a vector, and `nat` gives its number back.
+#[test]
+fn fin_makes_a_place_in_a_vector() {
+    let gather = "def gather (d : Vec f64 n) (ix : Vec (Fin n) m) : f64 :=\n  \
+                  let mut t := 0.0\n  for i in 0..ix.len do\n    t := t + d[ix[i]]\n  t\n";
+    gives(
+        &format!(
+            "{gather}def main : f64 :=\n  let d := [1.0, 2.0, 3.0]\n  \
+             let mut ix := fill 4 (fin d 0)\n  ix[1] := fin d 2\n  ix[2] := fin d 1\n  \
+             let ⟨m, jx⟩ := ix\n  gather d jx"
+        ),
+        "7.0",
+    );
+    gives(
+        "def main : (Nat, Fin 2) :=\n  let a := [1.0, 2.0]\n  (nat (fin a 1), fin a 1)",
+        "(1, 1)",
+    );
+    // A vector whose length the program reads at run time.
+    gives(
+        "def last (d : Vec f64 n) (i : Fin n) : f64 := d[i]\n\
+         def main : f64 :=\n  let mut xs := zeros 3\n  xs[2] := 4.5\n  \
+         let ⟨k, d⟩ := xs\n  last d (fin d 2)",
+        "4.5",
+    );
+    // A place of one size is only a number to a vector of another.
+    faults(
+        "def at (d : Vec f64 2) (i : Fin 3) : f64 := d[i]\n\
+         def main : f64 :=\n  let a := [1.0, 2.0, 3.0]\n  at [1.0, 2.0] (fin a 2)",
+        Fault::Index { index: 2, len: 2 },
+    );
+    faults(
+        "def main : Nat :=\n  let d := [1.0, 2.0, 3.0]\n  nat (fin d 3)",
+        Fault::Index { index: 3, len: 3 },
+    );
+    faults(
+        "def main : Nat :=\n  let ⟨n, d⟩ := zeros 0\n  nat (fin d 0)",
+        Fault::Index { index: 0, len: 0 },
+    );
+    // Inside a `fun`: the check is made at each call of it.
+    faults(
+        "def main : Vec (Fin 2) 3 := map (fun i => fin [1.0, 2.0] i) [0, 1, 2]",
+        Fault::Index { index: 2, len: 2 },
+    );
+}
+
 fn gives(body: &str, want: &str) {
     match in_all(&module(body)) {
         Ok(got) => assert!(got == want, "got {got}, want {want}\n{body}"),

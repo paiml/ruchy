@@ -280,6 +280,20 @@ impl Walk<'_> {
         self.func.regs.get(reg as usize).unwrap_or(&Ty::Bool)
     }
 
+    /// The length the size name stands for: one unknown for each name.
+    fn size(&mut self, name: &str) -> Term {
+        let v = match self.sizes.get(name) {
+            Some(v) => v.clone(),
+            None => {
+                let v = self.var();
+                self.sizes.insert(name.to_string(), v.clone());
+                v
+            }
+        };
+        self.facts.push(rel(&lit(0), "<=", &v));
+        v
+    }
+
     /// Any value of the type.
     fn fresh(&mut self, ty: &Ty) -> Val {
         match bare(ty) {
@@ -290,23 +304,26 @@ impl Walk<'_> {
                 }
                 Val::Whole(v)
             }
+            // Below its size: the checker gives the type to nothing else.
+            Ty::Fin(size) => {
+                let v = self.var();
+                self.facts.push(within(&v, 0, NAT_MAX));
+                let top = match size {
+                    Size::Const(n) => Some(lit(i128::from(*n))),
+                    Size::Param(name) => Some(self.size(name)),
+                    _ => None,
+                };
+                if let Some(top) = top {
+                    self.facts.push(rel(&v, "<", &top));
+                }
+                Val::Whole(v)
+            }
             Ty::Bool => {
                 let v = self.var();
                 Val::Bool(rel(&v, "=", &lit(1)))
             }
             Ty::Vec(_, Size::Const(n)) => Val::Vector(lit(i128::from(*n))),
-            Ty::Vec(_, Size::Param(name)) => {
-                let v = match self.sizes.get(name) {
-                    Some(v) => v.clone(),
-                    None => {
-                        let v = self.var();
-                        self.sizes.insert(name.clone(), v.clone());
-                        v
-                    }
-                };
-                self.facts.push(rel(&lit(0), "<=", &v));
-                Val::Vector(v)
-            }
+            Ty::Vec(_, Size::Param(name)) => Val::Vector(self.size(name)),
             Ty::Vec(..) => {
                 let v = self.var();
                 self.facts.push(rel(&lit(0), "<=", &v));
@@ -665,6 +682,14 @@ impl Walk<'_> {
     /// A call of the built-in `name` into `dst`.
     fn called(&mut self, dst: Reg, name: &str, args: &[Reg]) {
         self.builtin(name);
+        match (name, args) {
+            ("fin", [a, i]) => {
+                self.indexed(*a, *i);
+                return self.kept(dst, *i);
+            }
+            ("nat", [i]) => return self.kept(dst, *i),
+            _ => {}
+        }
         let length = match (name, args) {
             ("zeros", [n]) | ("fill", [n, _]) => self.whole(*n),
             _ => None,
@@ -672,6 +697,14 @@ impl Walk<'_> {
         match (length, bare(self.ty(dst))) {
             (Some(n), Ty::Vec(..)) => self.set(dst, Val::Vector(n)),
             _ => self.unknown(dst),
+        }
+    }
+
+    /// `dst` is the whole number in `a`, under another type.
+    fn kept(&mut self, dst: Reg, a: Reg) {
+        match self.whole(a) {
+            Some(x) => self.set(dst, Val::Whole(x)),
+            None => self.unknown(dst),
         }
     }
 
