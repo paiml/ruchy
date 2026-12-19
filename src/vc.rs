@@ -436,7 +436,12 @@ impl Walk<'_> {
             if crate::oblige::whole(self.ty(dst)) {
                 self.site(kind, None);
             }
-            self.unknown(dst);
+            match (self.get(a), self.get(b), bare(self.ty(dst))) {
+                (Val::Vector(na), Val::Vector(nb), Ty::Vec(..)) if na.text == nb.text => {
+                    self.set(dst, Val::Vector(na));
+                }
+                _ => self.unknown(dst),
+            }
             return;
         };
         let (Some(x), Some(y)) = (self.whole(a), self.whole(b)) else {
@@ -704,6 +709,10 @@ impl Walk<'_> {
         }
         let length = match (name, args) {
             ("zeros", [n]) | ("fill", [n, _]) => self.whole(*n),
+            ("map", [_, xs]) => match self.get(*xs) {
+                Val::Vector(n) => Some(n),
+                _ => None,
+            },
             _ => None,
         };
         match (length, bare(self.ty(dst))) {
