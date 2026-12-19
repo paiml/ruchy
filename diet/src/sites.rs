@@ -5,8 +5,9 @@
 //! that can fault; the Rust emitter leaves a check out only where an
 //! obligation is proven. A place `oblige` passed over would be a check
 //! nobody listed. This module reads the text `ruchy ir` prints, line by
-//! line, knows nothing of how operations nest, and shares no code with
-//! `oblige`, `vc` or the emitter. `transpile` stops when it counts more
+//! line, knows nothing of how operations nest, and walks no IR: of
+//! `oblige` it takes the names of the kinds and the list it is compared
+//! with, and of `vc` and the emitter nothing. `transpile` stops when it counts more
 //! places of some kind in a function than there are obligations.
 //!
 //! It is a count: it does not say that an obligation is of the right
@@ -59,7 +60,9 @@ pub type Count = BTreeMap<(String, Class), usize>;
 
 /// The types of the registers of the function being read, by name. The
 /// printed IR gives the type of a register where it is first written
-/// and in the header, and not again.
+/// and in the header, and not again. Only the types on lines that
+/// write with `=` and in the header are kept; a register of a `for` or
+/// of an `ensures` is taken to be whole.
 type Types<'a> = BTreeMap<&'a str, &'a str>;
 
 /// The name of the function a line of the printed IR starts, if it
@@ -71,7 +74,7 @@ fn header<'a>(line: &'a str, types: &mut Types<'a>) -> Option<(&'a str, bool)> {
     let rest = rest.strip_prefix("tool ").unwrap_or(rest);
     let (name, rest) = rest.strip_prefix("fn ")?.split_once('(')?;
     types.clear();
-    let params = rest.rsplit_once(") -> ").map_or("", |(params, _)| params);
+    let params = &rest[..closing(rest)];
     // A type may hold `, ` itself: a parameter starts where a register
     // and a colon do.
     let mut last: Option<&str> = None;
@@ -91,6 +94,22 @@ fn header<'a>(line: &'a str, types: &mut Types<'a>) -> Option<(&'a str, bool)> {
         }
     }
     Some((name, total))
+}
+
+/// Where the bracket opened just before `rest` closes: a type of a
+/// parameter, or the type returned, may hold brackets of its own. The
+/// length of `rest` when it does not close.
+fn closing(rest: &str) -> usize {
+    let mut depth = 0usize;
+    for (at, c) in rest.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' if depth > 0 => depth -= 1,
+            ')' => return at,
+            _ => {}
+        }
+    }
+    rest.len()
 }
 
 /// Whether `word` is the name of a register: `r` and a number.
@@ -218,6 +237,12 @@ mod tests {
             class("  r9 = mul r1 r1", &mut types),
             Some(Class::Arithmetic)
         );
+        // Brackets in the type of a parameter and in the type returned.
+        let over = "fn over(r0: (Int -> Int) -> Int, r1: Nat) -> (Int -> Int) -> Int";
+        assert_eq!(header(over, &mut types), Some(("over", false)));
+        assert_eq!(types.get("r1"), Some(&"Nat"));
+        assert_eq!(types.get("r0"), Some(&"(Int -> Int) -> Int"));
+        assert_eq!(closing("r0: Int"), 7);
         let tool = "tool fn add(r0: Int) -> Int [net]";
         assert_eq!(header(tool, &mut types), Some(("add", false)));
         assert_eq!(types.get("r1"), None);
