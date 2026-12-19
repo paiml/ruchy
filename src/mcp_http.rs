@@ -120,7 +120,7 @@ struct Answer {
     status: u16,
     reason: &'static str,
     /// Header lines of this answer alone, each ended.
-    extra: &'static str,
+    extra: std::borrow::Cow<'static, str>,
     json: bool,
     body: String,
 }
@@ -129,7 +129,7 @@ fn refuse(status: u16, reason: &'static str, why: &str) -> Answer {
     Answer {
         status,
         reason,
-        extra: "",
+        extra: std::borrow::Cow::Borrowed(""),
         json: false,
         body: format!("{why}\n"),
     }
@@ -272,7 +272,7 @@ fn allowed(head: &Head, token: &str) -> Result<(), Answer> {
         return Ok(());
     }
     Err(Answer {
-        extra: "WWW-Authenticate: Bearer\r\n",
+        extra: std::borrow::Cow::Borrowed("WWW-Authenticate: Bearer\r\n"),
         ..refuse(401, "Unauthorized", "a bearer token is needed")
     })
 }
@@ -284,7 +284,7 @@ fn length(head: &Head) -> Result<usize, Answer> {
     }
     if head.method != "POST" {
         return Err(Answer {
-            extra: "Allow: POST\r\n",
+            extra: std::borrow::Cow::Borrowed("Allow: POST\r\n"),
             ..refuse(405, "Method Not Allowed", "only POST is answered")
         });
     }
@@ -377,12 +377,21 @@ fn exchange<S: Read + Write>(session: &Session, token: &str, stream: &mut S) -> 
             // below says so.
             let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
         }
+        let sid = match head.one("mcp-session-id")? {
+            Some(s)
+                if !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_graphic()) =>
+            {
+                s.to_string()
+            }
+            Some(_) => return Err(bad("`Mcp-Session-Id` is invalid")),
+            None => "ruchy-1".to_string(),
+        };
         let body = read_body(stream, rest, length)?;
         Ok(match session.answer(&body) {
             Some(body) => Answer {
                 status: 200,
                 reason: "OK",
-                extra: "",
+                extra: std::borrow::Cow::Owned(format!("Mcp-Session-Id: {sid}\r\n")),
                 json: true,
                 body,
             },
@@ -476,7 +485,7 @@ fn worker(
 fn busy(mut stream: TcpStream) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
     let answer = Answer {
-        extra: "Retry-After: 1\r\n",
+        extra: std::borrow::Cow::Borrowed("Retry-After: 1\r\n"),
         ..refuse(503, "Service Unavailable", "every thread is busy")
     };
     send(&mut stream, &answer);

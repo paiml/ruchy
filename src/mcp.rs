@@ -85,6 +85,7 @@ pub struct Tool {
     pub name: String,
     pub params: Vec<(String, Ty)>,
     pub ret: Ty,
+    pub pure: bool,
 }
 
 /// The fields or variants of a declared type at these arguments.
@@ -195,6 +196,7 @@ pub fn tool_of(f: &TFn, types: &Types) -> Result<Tool, Error> {
         name: f.name.clone(),
         params: f.params.clone(),
         ret: f.ret.clone(),
+        pure: f.effects == crate::effect::Effects::default(),
     })
 }
 
@@ -368,12 +370,22 @@ impl Tool {
         };
         let input = schemas.top(&self.params);
         let output = schemas.top(&[("result".to_string(), gives.clone())]);
-        object(vec![
+        let mut fields = vec![
             ("name", text(&self.name)),
             ("description", text(&self.signature())),
             ("inputSchema", input),
             ("outputSchema", output),
-        ])
+        ];
+        if self.pure {
+            fields.push((
+                "annotations",
+                object(vec![
+                    ("readOnlyHint", Json::Bool(true)),
+                    ("idempotentHint", Json::Bool(true)),
+                ]),
+            ));
+        }
+        object(fields)
     }
 }
 
@@ -1133,6 +1145,11 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
     }
     let bad = |why: &str| Refused::BadReply(why.to_string());
     let answer = json::read(body).map_err(|e| Refused::BadReply(format!("not JSON: {e}")))?;
+    if let Some(id) = answer.get("id") {
+        if *id != Json::Int(1) {
+            return Err(bad("a reply whose `id` does not match the request"));
+        }
+    }
     let said = |j: &Json, name: &str| {
         let s = j.get(name).and_then(Json::as_str);
         s.unwrap_or_default().to_string()
