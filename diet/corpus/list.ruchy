@@ -1,0 +1,8 @@
+type L := | Nil | Cons Int L
+def build (n : Int) (l : L) : L := if n == 0 then l else build (n - 1) (Cons n l)
+def total_of (l : L) (acc : Int) : Int := match l | Nil => acc | Cons x rest => total_of rest (acc + x)
+def main : Int :=
+  let mut acc := 0
+  for round in 0..100 do
+    acc := acc + total_of (build 10000 Nil) 0
+  acc

@@ -1,0 +1,5 @@
+def main : f64 :=
+  let mut acc := 0.0
+  for i in 0..20000 do
+    acc := acc + (match cholesky [4.0, 2.0, 2.0, 5.0] 2 | Ok l => l[0] + l[3] | Err _ => 0.0)
+  acc
