@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.8.0] - 2026-12-19
+
+### Added (Wave 2 — 10x Consolidated Release: 100% `aprender-fft`, `aprender-sparse`, `aprender-tensor` Transpilation, WASM Sim 3.0, JIT Move/JumpIf Tag-Elision, Lean `map`/Vec Prover, Multi-Stage Fusion & `ruchy bench --rust`)
+- **P1 — 100% `aprender-fft` Transpilation (`src/rust/fft.rs`):** Added iterative radix-2 Cooley-Tukey std-only Rust transpilation for `fft2`, `fft3`, `ifft3`, and `fft_batched` (all 9 FFT built-ins now transpile bit-for-bit with interpreter).
+- **P2 — `aprender-sparse` Transpilation (`src/rust/sparse.rs`):** Added `#![forbid(unsafe_code)]` std-only Rust transpilation for `csr`, `sparse_identity`, `sparse_dense`, `spmm`, and `spgemm` with exact `SparseError` parity.
+- **P3 — `aprender-tensor` Transpilation (`src/rust/tensor.rs`):** Added std-only Rust transpilation for `tensor`, `reshape`, `matmul`, `batch_matmul`, `outer`, and `trace` (**49 transpiled built-ins total**).
+- **P4 — Direct WASM Simulation Engine 3.0 (`src/wasm/emit.rs`, `examples/wasm/verlet_spring.ruchy`):** Added native WASM `sum` reduction loop and `nat` identity op, plus 3rd flagship `< 4 KiB` zero-WASI deterministic simulation (`verlet_spring.ruchy`, 50,000-tick Velocity-Verlet spring-mass with 3 host exports `step_pos`/`step_vel`/`energy` verified bit-exact under `wasmtime 51.0.2`).
+- **P5 — JIT Basic-Block Tag-Elision 2.0 (`src/jit/{mod,a64}.rs`):** Extended sound zero-deopt basic-block `seen` tag-elision to `Ins::Move` and `Ins::JumpIf` on both x86-64 and ARM64, verified across 1,500 differential fuzz programs on both architectures.
+- **P6 — Prover Power 3.0 (`src/vc.rs`, `tests/wave2_p6_prover.rs`):** Added symbolic length preservation for `map(f, xs)` and equal-length elementwise vector arithmetic in the Lean 4.15.0 VC generator, proving `ys[i]` and `(v + ys)[i]` after existential vector unpack while rejecting out-of-bounds indices.
+- **P7 — Multi-Stage Pure-Pipeline Fusion 3.0 (`src/rust/{fusion,mod}.rs`, `tests/wave2_p7_multifusion.rs`):** Generalized `FusionPlan` to fuse arbitrary chains `map(f_k, ... map(f_1, xs))` into `sum`/`fold` (0 intermediate `Vec`, 0 `dyn Fn`) and outer `map` (1 `Vec`, 0 `dyn Fn`).
+- **P8 — 3-Way `ruchy bench --rust` (`src/cli.rs`, `tests/wave_p8_cli.rs`):** Added `--rust` flag to `ruchy bench` to compile transpiled Rust with `rustc -O`, report median VM vs JIT vs Rust latency & speedups (text and `--format json`), and assert `vm == jit == rust` parity.
+- **P9 — Full Matrix Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0`, `wasmtime 51.0.2`, Miri, zero third-party crates (`Cargo.lock` == 6 packages), `src/` 32,320 LOC, max file 1,927 LOC.
+
 ## [5.7.0] - 2026-12-19
 
 ### Added (10x Consolidated Wave — Linear Algebra/FFT/PRNG Transpilation, WASM Sim 2.0, JIT Tag-Elision, Str Prover, Pipeline Fusion 2.0, MCP 2.0 & Built-in Bench)
