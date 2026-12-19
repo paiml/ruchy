@@ -267,6 +267,22 @@ const CASES: &[(&str, &str)] = &[
          def main : f64 := long [1.0, 2.0, 3.0, 4.0] (fin [0, 0, 0] 0)\n",
         "PP",
     ),
+    // Numbers alone, none below zero: Lean must still read them as
+    // integers. Read as natural numbers, `0 - 4` is 0, the product is 0
+    // and "fits" is proven of a product that does not fit. Found by
+    // `tests/fuzz.rs`, seed 38.
+    (
+        "def main : Int := (0 - 4 - 15185002500) * (0 - 3037000500)\n",
+        "PPPC",
+    ),
+    // The same of a natural number: `2 - 3` does not fit, and is not 0.
+    (
+        "def main : f64 :=\n  \
+           let a : Nat := 2\n  \
+           let d := [1.0]\n  \
+           d[a - 3]\n",
+        "CP",
+    ),
     // A write through a place is proven as a read is.
     (
         "def set (d : Vec f64 n) (i : Fin n) : Vec f64 n :=\n  \
@@ -429,22 +445,22 @@ fn the_lean_file_of_a_small_program() {
          \n\
          -- f#1 the result of a `+` fits\n\
          theorem ob_0_0 (v0 v1 : Int)\n    \
-             (h0 : (0 <= v0))\n    \
-             (h1 : ((0 <= v1) /\\ (v1 <= 18446744073709551615)))\n    \
-             (h2 : (v1 < 2))\n    \
+             (h0 : ((0 : Int) <= v0))\n    \
+             (h1 : (((0 : Int) <= v1) /\\ (v1 <= (18446744073709551615 : Int))))\n    \
+             (h2 : (v1 < (2 : Int)))\n    \
              (h3 : (v1 < v0)) :\n    \
-             ((0 <= (v1 + 1)) /\\ ((v1 + 1) <= 18446744073709551615)) := by\n  \
+             (((0 : Int) <= (v1 + (1 : Int))) /\\ ((v1 + (1 : Int)) <= (18446744073709551615 : Int))) := by\n  \
            omega\n\
          #print axioms ob_0_0\n\
          \n\
          -- f#2 an index is inside its vector\n\
          theorem ob_0_1 (v0 v1 : Int)\n    \
-             (h0 : (0 <= v0))\n    \
-             (h1 : ((0 <= v1) /\\ (v1 <= 18446744073709551615)))\n    \
-             (h2 : (v1 < 2))\n    \
+             (h0 : ((0 : Int) <= v0))\n    \
+             (h1 : (((0 : Int) <= v1) /\\ (v1 <= (18446744073709551615 : Int))))\n    \
+             (h2 : (v1 < (2 : Int)))\n    \
              (h3 : (v1 < v0))\n    \
-             (h4 : ((0 <= (v1 + 1)) /\\ ((v1 + 1) <= 18446744073709551615))) :\n    \
-             ((0 <= (v1 + 1)) /\\ ((v1 + 1) < v0)) := by\n  \
+             (h4 : (((0 : Int) <= (v1 + (1 : Int))) /\\ ((v1 + (1 : Int)) <= (18446744073709551615 : Int)))) :\n    \
+             (((0 : Int) <= (v1 + (1 : Int))) /\\ ((v1 + (1 : Int)) < v0)) := by\n  \
            omega\n\
          #print axioms ob_0_1\n"
     );
@@ -616,7 +632,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (48, 23), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (50, 25), "{faulted:?}");
 }
 
 #[test]

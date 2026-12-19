@@ -9,7 +9,7 @@
 //! |---|---|---|---|
 //! | `+ - *`, negation | `wrapping_*`, not `unsafe` | nothing; the value is right when the result fits | the result is in the range of its type |
 //! | `/`, `%` | `wrapping_div`, `wrapping_rem` | a divisor that is not 0, or it panics | the divisor is not 0 and the result fits |
-//! | `a[i]` | `unsafe { a.get_unchecked(i as usize) }` | `i < a.len()` | `(0 <= i) /\ (i < len)` |
+//! | `a[i]` | `unsafe { a.get_unchecked(i as usize) }` | `i < a.len()` | `((0 : Int) <= i) /\ (i < len)` |
 //! | `a[i] := v` | `unsafe { *..get_unchecked_mut(i as usize) = v }` | the same, of the vector written | the same |
 //! | `fin a i` | `i`, not `unsafe` | nothing here; an index by the result may be unchecked, see below | the same |
 //!
