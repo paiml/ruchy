@@ -1013,6 +1013,17 @@ impl Parser {
             Tok::Str(s) => ExprKind::Str(s),
             Tok::Lower(s) => ExprKind::Var(s),
             Tok::Upper(s) => ExprKind::Ctor(s),
+            Tok::Sym("secret") => {
+                // The one name with `secret` in it: a built-in.
+                self.next();
+                self.expect(".")?;
+                if !matches!(self.peek(), Tok::Lower(s) if s == "matches") {
+                    return self.err("`matches`");
+                }
+                self.next();
+                let kind = ExprKind::Var("secret.matches".into());
+                return Ok(Expr { kind, pos });
+            }
             Tok::Sym("true") => ExprKind::Bool(true),
             Tok::Sym("false") => ExprKind::Bool(false),
             Tok::Sym("(") => {
@@ -1586,6 +1597,35 @@ mod tests {
             .unwrap_err()
             .msg
             .contains("nesting deeper"));
+    }
+
+    #[test]
+    fn secret_matches_is_one_name() {
+        let f = func("def f (k : secret Str) : Bool := secret.matches k \"a\"");
+        let ExprKind::App(head, args) = &f.body.kind else {
+            panic!("{:?}", f.body.kind);
+        };
+        assert_eq!(head.kind, ExprKind::Var("secret.matches".into()));
+        assert_eq!(args.len(), 2);
+        for (src, want) in [
+            ("def f : Bool := secret", "expected `.`, found end of line"),
+            ("def f : Bool := secret k", "expected `.`, found `k`"),
+            (
+                "def f : Bool := secret.match k",
+                "expected `matches`, found `match`",
+            ),
+            (
+                "def f : Bool := secret.len",
+                "expected `matches`, found `len`",
+            ),
+            (
+                "def f : Bool := secret.",
+                "expected `matches`, found end of line",
+            ),
+        ] {
+            let e = parse(src).unwrap_err();
+            assert!(e.to_string().ends_with(want), "{e}");
+        }
     }
 
     #[test]

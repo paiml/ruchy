@@ -860,7 +860,11 @@ impl Vm<'_> {
                 );
                 self.fold(f, xs, 0, acc)
             }
-            Prim::ReadFile | Prim::WriteFile | Prim::Print => {
+            Prim::ReadFile
+            | Prim::SecretFile
+            | Prim::SecretMatches
+            | Prim::WriteFile
+            | Prim::Print => {
                 let value = crate::io::call(prim, &args, self.out)
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))

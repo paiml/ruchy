@@ -1171,3 +1171,50 @@ fn a_vector_never_gets_a_type_that_states_another_length() {
         assert_eq!(&err(src), wanted, "{src}");
     }
 }
+
+/// `secret.matches` gives a `Bool` that is not secret, and nothing else
+/// of a secret gets out through it or through `secret_file`.
+#[test]
+fn the_one_way_out_of_a_secret_is_whether_it_matches() {
+    let c = ok("\
+def says (k : secret Str) (given : Str) : Int := if secret.matches k given then 1 else 0
+def read (p : Str) : Result (secret Str) IoError := secret_file p
+def both (k : secret Str) : Bool := secret.matches k \"a\" && secret.matches k \"b\"
+def main : Int := 1
+");
+    assert_eq!(func(&c, "both").body.ty.to_string(), "Bool");
+    refused(&[
+        // The text it is compared with is not a secret.
+        (
+            "def f (k : secret Str) (j : secret Str) : Bool := secret.matches k j",
+            "expected Str, found secret Str",
+        ),
+        // Only a `Str`.
+        (
+            "def f (k : secret Int) : Bool := secret.matches k \"1\"",
+            "Str",
+        ),
+        // It is a function of two arguments, not a value to hand on.
+        (
+            "def f (k : secret Str) : Vec Bool 1 := map (secret.matches k) [\"a\"]",
+            "expected 2 arguments, found 1",
+        ),
+        // What `secret_file` reads stays secret.
+        (
+            "def f (p : Str) : Result Str IoError := secret_file p",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Nat IoError := print (secret_file p)?",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Nat IoError := write_file p (secret_file p)?",
+            "secret Str",
+        ),
+        (
+            "def f (p : Str) : Result Bool IoError := Ok ((secret_file p)? == \"a\")",
+            "secret",
+        ),
+    ]);
+}

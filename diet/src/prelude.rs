@@ -4,9 +4,10 @@
 //!
 //! A built-in whose type has a bare type variable must treat values of
 //! that type as opaque: it may move and copy them, never inspect them.
-//! `secret` values pass through such functions. No built-in here takes a
-//! value out of `secret`: the two that do, `declassify` to a named sink
-//! and `secret.matches`, come with the MCP layer that owns the sink.
+//! `secret` values pass through such functions. One built-in here takes
+//! something out of `secret`: `secret.matches` gives, as a public
+//! `Bool`, whether a secret is a given public text. `declassify` to a
+//! named sink is not built.
 
 use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
@@ -1082,6 +1083,9 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("read_file", "Str -> Result Str IoError", false),
+    ("secret_file", "Str -> Result (secret Str) IoError", false),
+    // One bit of a secret, made public on purpose.
+    ("secret.matches", "secret Str -> Str -> Bool", true),
     ("write_file", "Str -> Str -> Result Nat IoError", false),
     ("print", "Str -> Result Nat IoError", false),
     // The call of a tool on another server. Only the parser writes it:
@@ -1091,8 +1095,12 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("tool", "Str -> Str -> Str -> a -> Result b McpError", false),
 ];
 
+/// The one built-in whose result is not secret when it is given a
+/// secret: it makes one bit public, whether the secret is a given text.
+pub(crate) const RELEASES: &str = "secret.matches";
+
 /// The built-ins that are `io`.
-const IO: [&str; 3] = ["read_file", "write_file", "print"];
+const IO: [&str; 4] = ["read_file", "secret_file", "write_file", "print"];
 
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {

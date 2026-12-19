@@ -72,6 +72,10 @@ pub(crate) enum Prim {
     SparseColumnMeans,
     KnnGraph,
     ReadFile,
+    /// `secret_file`: a file read as a `secret Str`.
+    SecretFile,
+    /// `secret.matches`: whether a secret is a given public text.
+    SecretMatches,
     WriteFile,
     Print,
     /// The call of a tool on another server.
@@ -137,6 +141,8 @@ impl Prim {
             "sparse_column_means" => Prim::SparseColumnMeans,
             "knn_graph" => Prim::KnnGraph,
             "read_file" => Prim::ReadFile,
+            "secret_file" => Prim::SecretFile,
+            "secret.matches" => Prim::SecretMatches,
             "write_file" => Prim::WriteFile,
             "print" => Prim::Print,
             "tool" => Prim::McpCall,
@@ -155,6 +161,7 @@ impl Prim {
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile
+            | Prim::SecretFile
             | Prim::Print => 1,
             Prim::Map
             | Prim::Fill
@@ -170,6 +177,7 @@ impl Prim {
             | Prim::Threefry
             | Prim::Tensor
             | Prim::Trace
+            | Prim::SecretMatches
             | Prim::WriteFile => 2,
             Prim::Fold
             | Prim::CholeskySolve
