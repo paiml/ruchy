@@ -20,6 +20,8 @@
 //!   each record type and each function type is a struct, and each sum
 //!   type is an enum behind an `Rc`. A declared type with parameters is
 //!   written once for each set of arguments it is used with.
+//! - A loop takes each vector it only reads and writes elements of as
+//!   one slice before its first turn: see `held`.
 //! - A function gives `Result<T, Box<Fault>>`: the fault is behind a
 //!   pointer so that a result with a number in it comes back in
 //!   registers, and memory for it is asked for only when a program
@@ -278,7 +280,71 @@ struct Emit<'m> {
     /// The registers of the function being written whose one read takes
     /// the value. See [`taken`].
     taken: Rc<HashSet<Reg>>,
+    /// The vectors held as `h5` for the loops being written: see `held`.
+    held: Vec<Reg>,
     out: String,
+}
+
+/// How the operations of a loop use registers. `set`: a write of an
+/// element puts the vector back where it came from. `got`: an element
+/// or the length is read. `other`: any use but as the vector of one of
+/// those.
+#[derive(Default)]
+struct Uses {
+    set: HashSet<Reg>,
+    got: HashSet<Reg>,
+    other: HashSet<Reg>,
+}
+
+fn uses(ops: &[Op], all: &mut Uses) {
+    for op in ops {
+        let Uses { set, got, other } = &mut *all;
+        match op {
+            Op::SetIndex(d, a, i, v) if d == a => {
+                set.insert(*d);
+                other.extend([*i, *v]);
+            }
+            Op::Index(d, a, i) => {
+                got.insert(*a);
+                other.extend([*d, *i]);
+            }
+            Op::Len(d, a) => {
+                got.insert(*a);
+                other.insert(*d);
+            }
+            Op::For(var, lo, hi, _) => other.extend([*var, *lo, *hi]),
+            _ => {
+                let (dst, read) = crate::verify::parts(op);
+                other.extend(dst);
+                other.extend(read);
+            }
+        }
+        for ops in inner(op) {
+            uses(ops, all);
+        }
+    }
+}
+
+/// The vectors a loop with the body `ops` can hold as one slice for all
+/// its turns, in the order of their registers, each with whether the
+/// loop writes elements of it. The loop does nothing with the register
+/// of such a vector but read and write elements and read the length:
+/// it never copies it, hands it on, or writes it whole. So for one that
+/// is written, making it the only one with its memory once, before the
+/// loop, gives what making it so at each write gives; and one that is
+/// only read is the same vector at every turn. If this were wrong the
+/// Rust would not compile: the register is borrowed while the slice is
+/// in use.
+fn held(f: &Func, ops: &[Op]) -> Vec<(Reg, bool)> {
+    let mut all = Uses::default();
+    uses(ops, &mut all);
+    let vector = |r: &&Reg| matches!(reg_ty(f, **r).map(bare), Ok(Ty::Vec(..)));
+    let free = (all.set.union(&all.got)).filter(|r| !all.other.contains(r));
+    let mut out: Vec<(Reg, bool)> = (free.filter(vector))
+        .map(|r| (*r, all.set.contains(r)))
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// The lists of operations directly inside one.
@@ -425,6 +491,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         proofs,
         unsafes: 0,
         taken: Rc::new(HashSet::new()),
+        held: Vec::new(),
         out: String::new(),
     };
     let depth = crate::vm::MAX_CALL_DEPTH;
@@ -753,21 +820,27 @@ impl<'m> Emit<'m> {
                 self.left(f, ops, depth, "")?;
                 self.line(depth, "}");
             }
-            Op::Loop(ops) => {
-                self.left(f, ops, depth, "loop ")?;
-                self.line(depth, "}");
-            }
-            Op::For(var, lo, hi, ops) => {
-                self.line(depth, &format!("r{var} = r{lo};"));
-                self.labels.push(self.label);
-                self.line(depth, &format!("'l{}: loop {{", self.label));
-                self.label += 1;
-                self.line(depth + 1, &format!("if !(r{var} < r{hi}) {{"));
-                self.line(depth + 2, "break;");
-                self.line(depth + 1, "}");
-                self.ops(f, ops, depth + 1)?;
-                self.labels.pop();
-                self.line(depth + 1, &format!("r{var} = r{var}.wrapping_add(1);"));
+            Op::Loop(ops) | Op::For(_, _, _, ops) => {
+                let before = self.held.len();
+                let new = held(f, ops);
+                let new: Vec<(Reg, bool)> = (new.into_iter())
+                    .filter(|(r, _)| !self.held.contains(r))
+                    .collect();
+                if new.is_empty() {
+                    return self.looped(f, op, depth);
+                }
+                self.line(depth, "{");
+                for (r, written) in &new {
+                    let slice = if *written {
+                        format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
+                    } else {
+                        format!("let h{r} = r{r}.as_slice();")
+                    };
+                    self.line(depth + 1, &slice);
+                }
+                self.held.extend(new.iter().map(|(r, _)| *r));
+                self.looped(f, op, depth + 1)?;
+                self.held.truncate(before);
                 self.line(depth, "}");
             }
             Op::Break(n) => {
@@ -779,6 +852,21 @@ impl<'m> Emit<'m> {
                 self.line(depth, &format!("break 'l{label};"));
             }
             Op::Ret(r) => self.line(depth, &format!("break 'body {};", read(f, *r)?)),
+            Op::SetIndex(d, _, i, v) if self.held.contains(d) => {
+                let value = read(f, *v)?;
+                let text = if let Some(id) = self.proofs.get(&(op as *const Op)) {
+                    self.unsafes += 1;
+                    format!(
+                        "{{ let v = {value}; /* PROOF: {id} */ unsafe {{ \
+                         *h{d}.get_unchecked_mut(r{i} as usize) = v; }} }}"
+                    )
+                } else {
+                    format!(
+                        "{{ let k = at(i128::from(r{i}), h{d}.len())?; let v = {value}; h{d}[k] = v; }}"
+                    )
+                };
+                self.line(depth, &text);
+            }
             Op::SetIndex(d, a, i, v) => {
                 let from = if d == a {
                     String::new()
@@ -818,6 +906,34 @@ impl<'m> Emit<'m> {
         Ok(())
     }
 
+    /// A `Loop` or a `For`.
+    fn looped(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+        match op {
+            Op::Loop(ops) => self.left(f, ops, depth, "loop ")?,
+            Op::For(var, lo, hi, ops) => {
+                self.line(depth, &format!("r{var} = r{lo};"));
+                self.labels.push(self.label);
+                self.line(depth, &format!("'l{}: loop {{", self.label));
+                self.label += 1;
+                self.line(depth + 1, &format!("if !(r{var} < r{hi}) {{"));
+                self.line(depth + 2, "break;");
+                self.line(depth + 1, "}");
+                self.ops(f, ops, depth + 1)?;
+                self.labels.pop();
+                self.line(depth + 1, &format!("r{var} = r{var}.wrapping_add(1);"));
+            }
+            _ => return Err("a loop that is no loop".to_string()),
+        }
+        self.line(depth, "}");
+        Ok(())
+    }
+
+    /// The name of the vector in a register: the slice when it is held.
+    fn vector(&self, a: Reg) -> String {
+        let letter = if self.held.contains(&a) { 'h' } else { 'r' };
+        format!("{letter}{a}")
+    }
+
     /// The register an operation writes and the expression of its value.
     fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
         let taken = Rc::clone(&self.taken);
@@ -828,7 +944,7 @@ impl<'m> Emit<'m> {
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
-            let (d, value, unsafes) = proven(f, op, id)?;
+            let (d, value, unsafes) = proven(f, op, id, &self.held)?;
             self.unsafes += unsafes;
             return Ok((d, value));
         }
@@ -870,13 +986,13 @@ impl<'m> Emit<'m> {
             }
             Op::Payload(d, a, v, k) => (*d, self.payload(reg_ty(f, *a)?, *a, *v, *k)?),
             Op::Len(d, a) => match bare(reg_ty(f, *a)?) {
-                Ty::Vec(..) => (*d, format!("r{a}.len() as u64")),
+                Ty::Vec(..) => (*d, format!("{}.len() as u64", self.vector(*a))),
                 _ => return Err("the length of a value that is not a vector".to_string()),
             },
-            Op::Index(d, a, i) => (
-                *d,
-                format!("r{a}[at(i128::from(r{i}), r{a}.len())?].clone()"),
-            ),
+            Op::Index(d, a, i) => {
+                let a = self.vector(*a);
+                (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
+            }
             _ => return Err("an operation that gives no value".to_string()),
         })
     }
@@ -1101,7 +1217,7 @@ fn bin(op: BinOp, t: &Ty, a: Reg, b: Reg) -> R<String> {
 /// The register and the value of an operation whose check is proven
 /// never to fail, by the theorem `id`, and how many `unsafe` blocks the
 /// value has.
-fn proven(f: &Func, op: &Op, id: &str) -> R<(Reg, String, usize)> {
+fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> {
     let whole = |r: Reg| -> R<()> {
         match bare(reg_ty(f, r)?) {
             Ty::Int | Ty::Nat => Ok(()),
@@ -1127,8 +1243,10 @@ fn proven(f: &Func, op: &Op, id: &str) -> R<(Reg, String, usize)> {
             (*d, format!("/* PROOF: {id} */ r{a}.wrapping_neg()"), 0)
         }
         Op::Index(d, a, i) => {
-            let value =
-                format!("/* PROOF: {id} */ unsafe {{ r{a}.get_unchecked(r{i} as usize) }}.clone()");
+            let letter = if held.contains(a) { 'h' } else { 'r' };
+            let value = format!(
+                "/* PROOF: {id} */ unsafe {{ {letter}{a}.get_unchecked(r{i} as usize) }}.clone()"
+            );
             (*d, value, 1)
         }
         _ => return Err("a proof of an operation that has no check".to_string()),
@@ -1212,6 +1330,69 @@ mod tests {
             assert!(line.contains("-> Result<"), "{line}");
             assert!(line.contains(", Box<Fault>>"), "{line}");
         }
+    }
+
+    fn text(src: &str) -> String {
+        let prog = crate::parse::parse(src).unwrap();
+        let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
+        super::emit(&module, "t.ruchy").unwrap()
+    }
+
+    /// A loop that writes elements of a vector, and does nothing else
+    /// with it but read elements, makes it its own once, before the
+    /// loop, and not at each write.
+    #[test]
+    fn a_vector_written_in_a_loop_is_held_for_the_loop() {
+        let text = text(
+            "def main : f64 :=\n  let mut a := zeros 4\n  for i in 0..4 do\n    \
+             a[i] := a[i] + 1.0\n  a[0]\n",
+        );
+        assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
+        let (before, after) = text.split_once("Rc::make_mut(").unwrap();
+        assert!(!before.contains("loop {"), "{text}");
+        assert!(after.contains("loop {"), "{text}");
+    }
+
+    /// Two loops, one in the other: the vector is held once, for the
+    /// outer one.
+    #[test]
+    fn a_vector_is_held_for_the_outermost_loop_that_can() {
+        let text = text(
+            "def main : f64 :=\n  let mut a := zeros 4\n  for r in 0..3 do\n    \
+             for i in 0..4 do\n      a[i] := 1.0\n  a[0]\n",
+        );
+        assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
+        let (before, _) = text.split_once("Rc::make_mut(").unwrap();
+        assert!(!before.contains("loop {"), "{text}");
+    }
+
+    /// A loop that also uses the vector whole holds nothing: here the
+    /// outer loop copies it, so only the inner loop holds it.
+    #[test]
+    fn a_vector_used_whole_in_a_loop_is_not_held_for_it() {
+        let text = text(
+            "def main : f64 :=\n  let mut a := zeros 4\n  let mut s := 0.0\n  \
+             for r in 0..3 do\n    for i in 0..4 do\n      a[i] := 1.0\n    \
+             let b := a\n    s := s + b[0]\n  s\n",
+        );
+        assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
+        let (before, _) = text.split_once("Rc::make_mut(").unwrap();
+        assert_eq!(before.matches("loop {").count(), 1, "{text}");
+    }
+
+    /// A vector a loop only reads elements of is borrowed once, before
+    /// the loop, and each read is of the slice.
+    #[test]
+    fn a_vector_read_in_a_loop_is_borrowed_for_the_loop() {
+        let text = text(
+            "def main : f64 :=\n  let a := zeros 4\n  let mut s := 0.0\n  for i in 0..4 do\n    \
+             s := s + a[i]\n  s\n",
+        );
+        assert_eq!(text.matches(".as_slice();").count(), 1, "{text}");
+        assert_eq!(text.matches("Rc::make_mut(").count(), 0, "{text}");
+        let (before, after) = text.split_once(".as_slice();").unwrap();
+        assert!(!before.contains("loop {"), "{text}");
+        assert!(after.contains("= h"), "{text}");
     }
 
     /// A value made and then read at one place is handed over, not

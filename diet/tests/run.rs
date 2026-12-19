@@ -1452,3 +1452,38 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
         assert_eq!(faulted, GENERATED_FAULTS);
     }
 }
+
+/// The Rust holds a vector as one slice for a loop that writes its
+/// elements. Another name for the same vector keeps the old elements,
+/// a loop of no turns changes nothing, a vector also used whole in the
+/// loop is right, and an index outside faults as in the interpreter.
+#[test]
+fn a_vector_held_for_a_loop_is_the_same_in_the_rust() {
+    gives(
+        "def main : (f64, f64, f64, f64, f64) :=\n  \
+           let mut a := zeros 4\n  \
+           let b := a\n  \
+           for i in 0..4 do\n    \
+             a[i] := a[i] + 1.5\n  \
+           let c := a\n  \
+           for i in 0..0 do\n    \
+             a[i] := 9.0\n  \
+           let mut s := 0.0\n  \
+           for r in 0..3 do\n    \
+             for i in 1..3 do\n      \
+               a[i] := a[i - 1] + a[i + 1]\n    \
+             let d := a\n    \
+             s := s + d[1]\n  \
+           (a[3], b[3], c[1], a[2], s)",
+        "(1.5, 0.0, 1.5, 10.5, 18.0)",
+    );
+    faults(
+        "def main : f64 :=\n  let mut a := zeros 4\n  for i in 0..5 do\n    a[i] := 1.0\n  a[0]",
+        Fault::Index { index: 4, len: 4 },
+    );
+    faults(
+        "def main : f64 :=\n  let mut a := zeros 4\n  let mut s := 0.0\n  for i in 0..4 do\n    \
+         a[i] := 1.0\n    s := s + a[i + 1]\n  s",
+        Fault::Index { index: 4, len: 4 },
+    );
+}
