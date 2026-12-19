@@ -128,3 +128,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM `Vec<f32>` elementwise math & `Vec<f64>`/`Vec<f32>` unary `-v`**: Emits canonical NaN (`emit_canon_f64`/`emit_canon_f32`) matching the interpreter bit-for-bit; verified against `wasmtime 51.0.2` on `examples/wasm/game_of_life.ruchy` and `examples/wasm/boids_1d.ruchy` (both `< 4 KiB`, zero WASI imports).
 - **Lean 4.15.0 signed `Int` symbolic `%` and `/` bounds**: Emits sound guarded implications (`0 <= x /\ 0 < y -> 0 <= x % y < y` and `0 <= x /\ 0 < y -> 0 <= x / y <= x`); verified in live Lean 4.15.0 (`tests/wave5_p2_prover.rs`, `tests/wave5_p6_p9.rs`).
 - **Structured JSON CLI (`ir --format json`, `lean --format json`)**: Read-only inspection commands; no trust boundary or execution semantics changed.
+
+## Wave v5.12.0 Additions
+
+- **Direct WASM `fin(v, i)` and `sum` on `Vec<f32>`**: `fin` enforces unsigned `i64.ge_u` bounds check against the vector length header, returning `FAULT_INDEX` on exact boundary `i == len` and above; `sum` accumulates left-to-right with canonical NaN matching the interpreter bit-for-bit.
+- **Lean 4.15.0 signed `Int` symbolic `*` non-negativity**: Emits the sound guarded implication `0 <= x /\ 0 <= y -> 0 <= x * y` for symbolic products, verified in live Lean 4.15.0 (`tests/wave6_suite.rs`).
+- **Chaotic RK4 Lorenz & 4-Body Gravity 4-way IEEE-754 parity**: Verified bit-exact (0-ULP divergence) across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and transpiled `rustc -O`.

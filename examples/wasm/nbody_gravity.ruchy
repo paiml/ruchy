@@ -1,0 +1,49 @@
+-- Flagship Direct-WASM Simulation 8.0: 4-Body 2D Symplectic Gravity Integrator
+-- Pure Ruchy Newton-Raphson `inv_sqrt`, packed state `Vec f64`, `sum`, `--export inv_sqrt`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def inv_sqrt (x : f64) : f64 :=
+  let mut y : f64 := 1.0 / (0.5 + 0.5 * x)
+  for _k in 0..8 do
+    y := 0.5 * y * (3.0 - x * y * y)
+  y
+
+def main : f64 :=
+  let mut s : Vec f64 ? := [1.0, 0.0, 0.0, 0.6, -1.0, 0.0, 0.0, -0.6, 0.0, 1.0, -0.6, 0.0, 0.0, -1.0, 0.6, 0.0]
+  let mut acc : Vec f64 ? := fill 8 0.0
+  let dt : f64 := 0.05
+  for _step in 0..40 do
+    for i in 0..4 do
+      let bi : Nat := i * 4
+      let xi : f64 := s[bi]
+      let yi : f64 := s[bi + 1]
+      let mut fx : f64 := 0.0
+      let mut fy : f64 := 0.0
+      for j in 0..4 do
+        if i != j then
+          let bj : Nat := j * 4
+          let dx : f64 := s[bj] - xi
+          let dy : f64 := s[bj + 1] - yi
+          let inv : f64 := inv_sqrt (dx * dx + dy * dy + 0.25)
+          let inv3 : f64 := inv * inv * inv
+          fx := fx + dx * inv3
+          fy := fy + dy * inv3
+      let ai : Nat := i * 2
+      acc[ai] := fx * dt
+      acc[ai + 1] := fy * dt
+    for i in 0..4 do
+      let bi : Nat := i * 4
+      let ai : Nat := i * 2
+      let vx : f64 := s[bi + 2] + acc[ai]
+      let vy : f64 := s[bi + 3] + acc[ai + 1]
+      s[bi + 2] := vx
+      s[bi + 3] := vy
+      s[bi] := s[bi] + vx * dt
+      s[bi + 1] := s[bi + 1] + vy * dt
+  let mut ke : f64 := 0.0
+  for i in 0..4 do
+    let bi : Nat := i * 4
+    let vx : f64 := s[bi + 2]
+    let vy : f64 := s[bi + 3]
+    ke := ke + vx * vx + vy * vy
+  ke

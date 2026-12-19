@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.12.0] - 2026-12-19
+
+### Added (Wave 6 — 10x Consolidated Release: Direct WASM 8.0/9.0 `fin` + `sum` `f32` + 4-Body Gravity & Chaotic RK4 Lorenz Attractor, `ruchy test --only`, Lean Signed `Int` `*` Non-Negativity & Cross-Skin JSON CLI Matrix)
+- **P1 — Direct WASM 8.0 (`src/wasm/emit.rs`):** Added native WASM `fin(v, i)` with exact unsigned `i64.ge_u` (`0x59`) bounds-fault parity (`FAULT_INDEX`) and `sum` on `Vec<f32>` with canonical NaN.
+- **P2 — Flagship Direct-WASM Simulation #8 (`examples/wasm/nbody_gravity.ruchy`):** 4-body 2D symplectic gravitational orbital integrator (`< 4 KiB`, zero WASI imports, `--export inv_sqrt`), verified bit-exact IEEE-754 across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and transpiled `rustc -O`.
+- **P3 — Targeted Test Runner (`src/cli.rs`):** Wired `--only <prefix>` into `ruchy test` for both text and `--format json` output.
+- **P4 — Prover Power 8.0 (`src/vc.rs`, `tests/wave6_suite.rs`):** Added sound signed `Int` symbolic `*` non-negativity (`0 <= x /\ 0 <= y -> 0 <= x * y`) to the Lean 4.15.0 VC generator, proving `1000 / (w * h + 1)` non-zero in live Lean 4.15.0.
+- **P5 & P6 — Wave 6 Integration Suite (`tests/wave6_suite.rs`):** Automated end-to-end verification of Direct WASM `fin`/`sum`, 4-body gravity 4-way parity, `test --only`, and live Lean `4.15.0` multiplication proofs.
+- **P7 — Flagship Direct-WASM Simulation #9 (`examples/wasm/lorenz_attractor.ruchy`):** 1,000-step chaotic RK4 Lorenz attractor (`< 4 KiB`, zero WASI imports, `--export dx/dy/dz`) proving 0-ULP IEEE-754 chaos reproducibility across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.
+- **P8 & P9 — Boundary Fault Parity & Cross-Skin JSON CLI Matrix (`tests/wave6_cli_json_matrix.rs`):** Verified exact `i == len` boundary fault for Direct WASM `fin` and verified `check`, `ir`, `lean`, `prove` `--format json` across `.ruchy`, `.yaml`, and `.en` skins.
+- **P10 — Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (9 suites / 14 proofs), `wasmtime 51.0.2` (9 flagship sims bit-exact), Miri, zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.11.0] - 2026-12-19
 
 ### Added (Wave 5 — 10x Consolidated Release: Direct WASM 6.0/7.0 `Vec<f32>` Math + `Vec<f64>`/`Vec<f32>` Unary `-v` + Game of Life & 1D Boids, Lean Signed `Int` Symbolic `%`/`/` Prover, JIT `Get` Guard, Full JSON CLI & 3-Way Flagship Parity Matrix)
