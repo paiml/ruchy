@@ -157,6 +157,44 @@ pub struct Goal {
     /// The binders and the statement of its theorem; `None` when the
     /// walk does not state it.
     pub lean: Option<String>,
+    /// What the theorem concludes, without what it takes as known.
+    pub states: Option<String>,
+}
+
+/// A way to state less than a place needs. Only tests use one: with it
+/// set, nothing may be taken from the proof of the place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weak {
+    /// An index: not that it is 0 or more.
+    IndexFloor,
+    /// An index: that it is at most the length, not below it.
+    IndexEnd,
+}
+
+thread_local! {
+    static WEAK: std::cell::Cell<Option<Weak>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with the statements of this thread weakened as `how` says.
+#[doc(hidden)]
+pub fn weakened<T>(how: Weak, f: impl FnOnce() -> T) -> T {
+    WEAK.with(|w| w.set(Some(how)));
+    let out = f();
+    WEAK.with(|w| w.set(None));
+    out
+}
+
+/// Whether `states` is exactly "the index is 0 or more and below the
+/// length": what an unchecked read or write of an element needs.
+pub fn inside(states: &str) -> bool {
+    let Some(rest) = states.strip_prefix("((0 <= ") else {
+        return false;
+    };
+    let Some((index, top)) = rest.split_once(") /\\ (") else {
+        return false;
+    };
+    let len = top.strip_prefix(index).and_then(|r| r.strip_prefix(" < "));
+    len.is_some_and(|len| len.ends_with("))") && !len.contains("/\\"))
 }
 
 /// The registers `ops` write, each with whether every write of it
@@ -289,6 +327,7 @@ impl Walk<'_> {
         if self.quiet {
             return;
         }
+        let states = goal.as_ref().map(|goal| goal.text.clone());
         let lean = goal.map(|goal| {
             let mut vars = goal.vars.clone();
             let mut used = vec![false; self.facts.len()];
@@ -316,7 +355,7 @@ impl Walk<'_> {
             let _ = write!(text, " :\n    {}", goal.text);
             text
         });
-        self.goals.push(Goal { kind, lean });
+        self.goals.push(Goal { kind, lean, states });
     }
 
     /// A place that can fault, and that what it checks holds after it.
@@ -437,7 +476,18 @@ impl Walk<'_> {
     fn indexed(&mut self, a: Reg, i: Reg) {
         let goal = match (self.get(a), self.whole(i)) {
             (Val::Vector(len), Some(at)) => {
-                Some(both(&rel(&lit(0), "<=", &at), "/\\", &rel(&at, "<", &len)))
+                let weak = WEAK.with(std::cell::Cell::get);
+                let word = if weak == Some(Weak::IndexEnd) {
+                    "<="
+                } else {
+                    "<"
+                };
+                let top = rel(&at, word, &len);
+                if weak == Some(Weak::IndexFloor) {
+                    Some(top)
+                } else {
+                    Some(both(&rel(&lit(0), "<=", &at), "/\\", &top))
+                }
             }
             _ => None,
         };
@@ -717,7 +767,8 @@ pub fn goals(func: &Func) -> Vec<Goal> {
 
 /// The name of the theorem of goal `goal` of function `func`, both
 /// counted from 0.
-fn name(func: usize, goal: usize) -> String {
+/// The name of the theorem of place `goal` of function `func`.
+pub fn name(func: usize, goal: usize) -> String {
     format!("ob_{func}_{goal}")
 }
 
@@ -828,6 +879,24 @@ pub fn mark(module: &Module, found: &mut [Obligation], printed: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_whole_statement_of_an_index_allows_an_unchecked_access() {
+        assert!(inside("((0 <= v1) /\\ (v1 < v2))"));
+        assert!(inside("((0 <= (v1 + 1)) /\\ ((v1 + 1) < 4))"));
+        for less in [
+            "(v1 < v2)",
+            "((0 <= v1) /\\ (v1 <= v2))",
+            "((0 <= v1) /\\ (v3 < v2))",
+            "((0 <= v1) /\\ (v1 < v2)",
+            "((0 <= v1) \\/ (v1 < v2))",
+            "((0 <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
+            "((1 <= v1) /\\ (v1 < v2))",
+            "",
+        ] {
+            assert!(!inside(less), "{less}");
+        }
+    }
 
     #[test]
     fn a_proof_is_one_that_rests_only_on_the_axioms_of_the_logic() {

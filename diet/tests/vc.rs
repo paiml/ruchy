@@ -9,7 +9,8 @@ use ruchy::ir::{Module, Op};
 use ruchy::lower::lower;
 use ruchy::oblige::{all, of, Kind, Status};
 use ruchy::parse::parse;
-use ruchy::vc::{file, goals, mark, LEAN_VERSION};
+use ruchy::rust::{emit, emit_proven};
+use ruchy::vc::{file, goals, mark, weakened, Weak, LEAN_VERSION};
 use ruchy::vm::{run_with, Engine};
 use std::process::Command;
 
@@ -621,21 +622,25 @@ fn only_prove_starts_lean() {
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         (out.status.code(), text(&out.stdout), text(&out.stderr))
     };
-    for command in ["run", "check", "test", "ir", "transpile", "lean"] {
+    for command in ["run", "check", "test", "ir", "lean"] {
         let (status, _, err) = ruchy(command);
         assert_eq!((status, err.as_str()), (Some(0), ""), "{command}");
         assert!(!mark.exists(), "`{command}` started Lean");
     }
     assert_eq!(ruchy("run").1, "42\n");
-    // `prove` does start it, and refuses a Lean that is not the pinned one.
-    let (status, out, err) = ruchy("prove");
-    assert!(mark.exists());
-    let wanted = format!(
-        "{}: RUCHY_LEAN: Lean {LEAN_VERSION} is needed, and the binary says \
-         `Lean (version 0.0.0, a decoy)`\n",
-        path.display()
-    );
-    assert_eq!((status, out.as_str(), err), (Some(1), "", wanted));
+    // `prove` and `transpile` do start it, and refuse a Lean that is not
+    // the pinned one.
+    for command in ["prove", "transpile"] {
+        let _ = std::fs::remove_file(&mark);
+        let (status, out, err) = ruchy(command);
+        assert!(mark.exists(), "{command}");
+        let wanted = format!(
+            "{}: RUCHY_LEAN: Lean {LEAN_VERSION} is needed, and the binary says \
+             `Lean (version 0.0.0, a decoy)`\n",
+            path.display()
+        );
+        assert_eq!((status, out.as_str(), err), (Some(1), "", wanted));
+    }
 }
 
 #[cfg(unix)]
@@ -668,4 +673,168 @@ fn a_lean_that_proves_nothing_marks_nothing() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(none.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&none.stderr).contains("RUCHY_LEAN: "));
+}
+
+/// What a Lean that proved every theorem of `text` would print.
+fn all_proved(text: &str) -> String {
+    let names = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("#print axioms "));
+    names
+        .map(|n| format!("'{n}' does not depend on any axioms\n"))
+        .collect()
+}
+
+/// A vector filled in a `for` and read: both indices are proven.
+const SWEEP: &str = "def f (n : Nat) : f64 :=\n  \
+                       let mut xs := zeros n\n  \
+                       for i in 0..n do\n    \
+                         xs[i] := 1.0\n  \
+                       if n > 0 then xs[0] else 0.0\n\
+                     def main : f64 := f 4\n";
+
+/// The Rust of `module` when every theorem of it is proven.
+fn rust_with_all_proved(module: &Module) -> String {
+    let mut found = all(module, &[]);
+    let printed = all_proved(&file(module, &found));
+    mark(module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}"));
+    emit_proven(module, "program", &found).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// The theorem named before each `unsafe` block of `rust`. Fails on a
+/// block with none.
+fn unsafes(rust: &str) -> Vec<String> {
+    let blocks = rust.match_indices("unsafe {");
+    blocks
+        .map(|(at, _)| {
+            let before = rust[..at].strip_suffix(" */ ");
+            let id = before.and_then(|b| b.rsplit_once("/* PROOF: "));
+            let id = id.unwrap_or_else(|| panic!("an `unsafe` with no proof:\n{rust}"));
+            assert!(id.1.starts_with("ob_"), "{}", id.1);
+            id.1.to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_proven_index_is_unchecked_and_names_its_theorem() {
+    const FORBID: &str = "#![forbid(unsafe_code)]";
+    let module = module(SWEEP);
+    let plain = emit(&module, "program").unwrap_or_else(|e| panic!("{e}"));
+    assert!(plain.contains(FORBID) && !plain.contains("unsafe {"));
+    // With nothing proven, the Rust is the Rust with every check.
+    let found = all(&module, &[]);
+    assert_eq!(emit_proven(&module, "program", &found), Ok(plain.clone()));
+    let rust = rust_with_all_proved(&module);
+    assert_eq!(unsafes(&rust), ["ob_0_0", "ob_0_1"], "{rust}");
+    assert!(rust.contains("get_unchecked_mut(r") && rust.contains(".get_unchecked(r"));
+    assert!(!rust.contains(FORBID) && rust.contains("// `unsafe`: 2 places"));
+    assert!(
+        !rust.contains("at(i128::from(r"),
+        "a check is left:\n{rust}"
+    );
+    // The proofs of another program are refused.
+    let other = all(&self::module("def main : Int := 1 + 2\n"), &[]);
+    let refused = emit_proven(&module, "program", &other);
+    assert_eq!(
+        refused,
+        Err("`f`: the proofs are not of its obligations".to_string())
+    );
+}
+
+#[test]
+fn a_weaker_statement_of_an_index_allows_no_unchecked_access() {
+    let module = module(SWEEP);
+    let plain = emit(&module, "program").unwrap_or_else(|e| panic!("{e}"));
+    for weak in [Weak::IndexFloor, Weak::IndexEnd] {
+        // Lean would prove the weaker theorem: it follows from the
+        // stronger one. The emitter must not take it.
+        let (text, rust) = weakened(weak, || {
+            let text = file(&module, &all(&module, &[]));
+            (text, rust_with_all_proved(&module))
+        });
+        assert_ne!(text, file(&module, &all(&module, &[])), "{weak:?}");
+        assert_eq!(rust, plain, "{weak:?}");
+    }
+    assert_eq!(unsafes(&rust_with_all_proved(&module)).len(), 2);
+}
+
+#[test]
+fn proven_arithmetic_is_wrapping_and_not_unsafe() {
+    let src = "def f (a : Int) (b : Int) : Int := (a + b) * (a - b) / 3 % 5 + -a\n\
+               def main : Int := f 7 2\n";
+    let module = module(src);
+    let rust = rust_with_all_proved(&module);
+    assert!(unsafes(&rust).is_empty());
+    assert!(rust.contains("#![forbid(unsafe_code)]"));
+    for word in ["add", "sub", "mul", "div", "rem", "neg"] {
+        let call = format!(".wrapping_{word}(");
+        assert!(rust.contains(&call), "{word}:\n{rust}");
+    }
+    let body = rust.split("\n// f\n").nth(1).unwrap_or_default();
+    let body = body.split("\n// main\n").next().unwrap_or_default();
+    assert!(
+        !body.contains("checked_") && !body.contains("div_i64"),
+        "{body}"
+    );
+}
+
+/// Builds `rust` and runs it: what it prints, and its status.
+fn built(rust: &str, n: usize) -> (String, String, Option<i32>) {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("vc-rust-{n}"));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    std::fs::write(dir.join("main.rs"), rust).unwrap_or_else(|e| panic!("{e}"));
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    let made = Command::new(rustc)
+        .args(["--edition", "2021", "-O", "-o", "program", "main.rs"])
+        .current_dir(&dir)
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let errors = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "rustc: {errors}\n{rust}");
+    let ran = Command::new(dir.join("program"))
+        .output()
+        .unwrap_or_else(|e| panic!("{e}"));
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (text(&ran.stdout), text(&ran.stderr), ran.status.code())
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
+    let mut sources: Vec<String> = CASES.iter().map(|c| c.0.to_string()).collect();
+    sources.extend(corpus());
+    let (mut compared, mut dropped, mut unchecked) = (0, 0, 0);
+    for (n, src) in sources.iter().enumerate() {
+        let module = module(src);
+        let mut found = all(&module, &[]);
+        let text = file(&module, &found);
+        let printed = ruchy::lean::check(&lean(), &text, ruchy::lean::BUDGET)
+            .unwrap_or_else(|e| panic!("{e}"));
+        mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}\n{src}"));
+        let rust = match emit_proven(&module, "program", &found) {
+            Ok(rust) => rust,
+            Err(why) => {
+                assert!(why.starts_with(ruchy::rust::NOT_YET), "{why}\n{src}");
+                continue;
+            }
+        };
+        dropped += rust.matches("/* PROOF: ").count();
+        unchecked += unsafes(&rust).len();
+        let mut out = Vec::new();
+        let ran = run_with(&module, &mut out, Engine::Interpreter);
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let want = match ran {
+            Ok(value) => (format!("{out}{value}\n"), String::new(), Some(0)),
+            Err(fault) => (out, format!("program: fault: {fault}\n"), Some(3)),
+        };
+        assert_eq!(built(&rust, n), want, "{src}\n{rust}");
+        compared += 1;
+    }
+    // Enough was compared, and enough of it had checks removed, for the
+    // comparison to say something.
+    assert!(
+        compared >= 40 && dropped >= 30 && unchecked >= 8,
+        "{compared} {dropped} {unchecked}"
+    );
 }
