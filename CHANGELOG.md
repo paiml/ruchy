@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.1.0] - 2026-12-19
+
+### Added (M4 — `Str` Indexing, Demand-Driven Transpile, Proof Cache & Rattle UX, #455)
+- `Str` byte indexing (`s[i] : Nat`) and `s.len : Nat` across interpreter, x86-64/arm64 JIT, typed-IR verifier, and transpiled Rust.
+- Rattle-style optional named contract clauses (`requires name: expr`, `ensures name: expr`).
+- Machine-readable JSON diagnostics (`ruchy check --format json`, `ruchy prove --format json`) and targeted verification (`ruchy prove --only <prefix>`).
+- Demand-driven `RUNTIME` emission in `ruchy transpile` (`def main : Int := 0` emits `< 80` LOC of clean Rust; unused I/O/vector helpers are omitted).
+- Content-addressed SHA-256 Lean proof cache (`RUCHY_PROOF_CACHE`, default `$XDG_CACHE_HOME/ruchy/proofs`) scoped by `LEAN_VERSION`.
+
 ## [5.0.2] - 2026-12-19
 
 ### Added
