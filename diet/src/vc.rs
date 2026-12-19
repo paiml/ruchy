@@ -21,7 +21,7 @@
 //!   holds any value of its type, there and afterwards. One exception:
 //!   a vector that is only written by replacing its own elements keeps
 //!   its length.
-//! - `zeros n` has length `n`; a list has as many elements as are
+//! - `zeros n` and `fill n v` have length `n`; a list has as many elements as are
 //!   written; replacing an element keeps the length.
 //! - The quotient and the remainder of a division by a literal above
 //!   zero lie between zero and the dividend, or below the divisor.
@@ -644,7 +644,7 @@ impl Walk<'_> {
     fn called(&mut self, dst: Reg, name: &str, args: &[Reg]) {
         self.builtin(name);
         let length = match (name, args) {
-            ("zeros", [n]) => self.whole(*n),
+            ("zeros", [n]) | ("fill", [n, _]) => self.whole(*n),
             _ => None,
         };
         match (length, bare(self.ty(dst))) {

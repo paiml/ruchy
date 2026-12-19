@@ -20,6 +20,7 @@ pub(crate) enum Prim {
     Map,
     Fold,
     Zeros,
+    Fill,
     IntToF64,
     F64ToF32,
     F32ToF64,
@@ -82,6 +83,7 @@ impl Prim {
             "map" => Prim::Map,
             "fold" => Prim::Fold,
             "zeros" => Prim::Zeros,
+            "fill" => Prim::Fill,
             "int_to_f64" => Prim::IntToF64,
             "f64_to_f32" => Prim::F64ToF32,
             "f32_to_f64" => Prim::F32ToF64,
@@ -150,6 +152,7 @@ impl Prim {
             | Prim::ReadFile
             | Prim::Print => 1,
             Prim::Map
+            | Prim::Fill
             | Prim::Cholesky
             | Prim::CholeskyF32
             | Prim::LuL

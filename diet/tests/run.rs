@@ -486,6 +486,32 @@ fn builtins() {
     );
 }
 
+/// `fill n v` is `n` of `v`, of any type, each its own value.
+#[test]
+fn fill_gives_as_many_of_a_value_as_asked() {
+    gives("def main : Vec Nat ? := fill 3 7", "[7, 7, 7]");
+    gives("def main : Vec (Int, Bool) ? := fill 0 (1, true)", "[]");
+    gives(
+        "def main : (Vec Nat ?, Nat) :=\n  let mut ix := fill 4 0\n  \
+         for i in 0..4 do\n    ix[i] := i * i\n  (ix, ix.len)",
+        "([0, 1, 4, 9], 4)",
+    );
+    // A row written does not change the other rows.
+    gives(
+        "def main : Vec (Vec f64 ?) ? :=\n  let mut m := fill 2 (zeros 2)\n  \
+         let mut row := m[0]\n  row[1] := 1.5\n  m[0] := row\n  m",
+        "[[0.0, 1.5], [0.0, 0.0]]",
+    );
+    faults(
+        "def main : Nat :=\n  let ix := fill 2 5\n  ix[2]",
+        Fault::Index { index: 2, len: 2 },
+    );
+    faults(
+        "def main : Vec Bool ? := fill 18446744073709551615 true",
+        Fault::Memory,
+    );
+}
+
 #[test]
 fn try_returns_the_failure() {
     let half = "def half (n : Int) : Option Int := if n % 2 == 0 then Some (n / 2) else None\n\
@@ -633,19 +659,19 @@ fn elements_in_machine_code() {
            (a[0] + a[2], x[1], b[1], acc, a.len + x.len)",
         "(204, 50.0, false, 600, 6)",
     );
-    let fill = "def fill (v : Vec Int ?) (n : Nat) : Vec Int ? :=\n  \
+    let fill = "def sevens (v : Vec Int ?) (n : Nat) : Vec Int ? :=\n  \
                   let mut w := v\n  \
                   for i in 0..n do\n    \
                     w[i] := 7\n  \
                   w\n";
     gives(
         &format!(
-            "{fill}def main : (Vec Int ?, Vec Int ?) :=\n  let a := [1, 2, 3]\n  (a, fill a 3)"
+            "{fill}def main : (Vec Int ?, Vec Int ?) :=\n  let a := [1, 2, 3]\n  (a, sevens a 3)"
         ),
         "([1, 2, 3], [7, 7, 7])",
     );
     faults(
-        &format!("{fill}def main : Vec Int ? := fill [1, 2, 3] 4"),
+        &format!("{fill}def main : Vec Int ? := sevens [1, 2, 3] 4"),
         Fault::Index { index: 3, len: 3 },
     );
     gives(
@@ -916,6 +942,10 @@ fn operands_of_the_wrong_kind_are_internal_faults() {
         (
             vec![s(0), Op::Prim(2, "zeros".into(), vec![0])],
             "`zeros` of a value that is not a Nat",
+        ),
+        (
+            vec![s(0), Op::Prim(2, "fill".into(), vec![0, 0])],
+            "`fill` of a count that is not a Nat",
         ),
         (
             vec![s(0), Op::Prim(2, "sum".into(), vec![0])],

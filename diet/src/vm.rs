@@ -886,6 +886,17 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             out.resize(n, Value::F64(0.0));
             Value::agg(out)
         }
+        // As many of the one value as the count says.
+        Prim::Fill => {
+            let Value::Nat(n) = &args[0] else {
+                return Err(bad("`fill` of a count that is not a Nat"));
+            };
+            let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
+            let mut out = Vec::new();
+            out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+            out.resize(n, args[1].clone());
+            Value::agg(out)
+        }
         // Adds from the left, starting from 0.0.
         Prim::Sum => {
             let mut total = Value::F64(0.0);

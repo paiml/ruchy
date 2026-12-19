@@ -221,6 +221,16 @@ const CASES: &[(&str, &str)] = &[
            xs[3]\n",
         "PP",
     ),
+    // `fill n v` has length `n`, as `zeros n` has.
+    (
+        "def main : Nat :=\n  \
+           let mut ix := fill 4 0\n  \
+           for i in 0..4 do\n    \
+             ix[i] := 7\n  \
+           ix[3]\n",
+        "PP",
+    ),
+    ("def main : Nat :=\n  let ix := fill 4 0\n  ix[4]\n", "C"),
     // The remainder by a literal is below it, and not below zero only
     // when the dividend is not.
     (
@@ -520,7 +530,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (36, 19), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (38, 20), "{faulted:?}");
 }
 
 #[test]

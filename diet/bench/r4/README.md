@@ -9,10 +9,9 @@ Each `NAME.ruchy` has a reference `NAME.rs` that uses only `std` and no
 |---|---|---|
 | `dot-small`, `dot-large` | dot product of 2^15 and 2^20 `f64`, 8 sums | `chunks_exact(8)`, 8 sums |
 | `stencil-small`, `stencil-large` | 3-point stencil over 2^15 and 2^20 `f64`, two sweeps a round | `windows(3)` |
+| `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of indices | checked indexing |
 
-Still missing, so R4 cannot be judged from this set: the gather kernel
-(the language has no way yet to make a vector of indices of a given
-length), the parser (no access to the bytes of a `Str` yet), the
+Still missing, so R4 cannot be judged from this set: the parser (no access to the bytes of a `Str` yet), the
 pipeline, and track 2. One author wrote both sides of every program
 here; R4 asks for references reviewed by two people who wrote neither
 side before the set is frozen.
@@ -24,3 +23,12 @@ time over the time of the emitted Rust): `dot-large` 0.99, `dot-small`
 0.99, `stencil-large` 1.00, `stencil-small` 0.99; geometric mean 0.995.
 Above the floor of 0.97, under the target of 1.05: the measuring test
 fails, as it should.
+
+The gather kernels came later and were timed apart, least user time of
+7 runs: `gather-small` 0.649 s against 0.650 s for its reference
+(1.00), `gather-large` 1.417 s against 1.037 s (0.73). The large one is
+under the floor. Its index into the data is not proven, since nothing
+is known of the elements of the index vector, so both sides check it.
+Two faster safe references were tried for the first four kernels,
+`as_chunks::<8>()` for the dot product and three zipped slices for the
+stencil; neither was faster.

@@ -185,7 +185,7 @@ def mean (xs : Vec f64 ?) : f64 :=
   let w : Vec f64 n := v
   acc / int_to_f64 1
 
-def fill (m : Nat) : Vec f64 3 :=
+def filled (m : Nat) : Vec f64 3 :=
   let mut v := [0.0, 0.0, 0.0]
   let mut i := 0
   while i < 3 do
@@ -209,7 +209,7 @@ def count (xs : Vec f64 n) : Nat := n
     assert_eq!(of.kind, TKind::Local("v".into()));
     assert_eq!(of.ty.to_string(), "Vec f64 n");
     assert_eq!(let_ty(&mean[3]), "Vec f64 n");
-    let fill = stmts(func(&c, "fill"));
+    let fill = stmts(func(&c, "filled"));
     assert_eq!(let_ty(&fill[0]), "Vec f64 3");
     assert_eq!(let_ty(&fill[1]), "Nat");
     let TKind::Len(of) = &func(&c, "count").body.kind else {
