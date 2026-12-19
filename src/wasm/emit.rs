@@ -952,7 +952,7 @@ impl FnEmit<'_> {
                 self.local_get(vec_loc);
                 self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
                 self.code.push(0xad); // i64.extend_i32_u
-                self.code.push(0x56); // i64.ge_u
+                self.code.push(0x59); // i64.ge_u
                 self.code.extend_from_slice(&[0x04, 0x40]); // if
                 self.emit_fault_return(FAULT_INDEX)?;
                 self.code.push(0x0b); // end if

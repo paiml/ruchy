@@ -1,0 +1,40 @@
+-- Flagship Direct-WASM Simulation 9.0: Chaotic RK4 Lorenz Attractor (1,000 steps)
+-- Chaotic ODEs amplify a 1-ULP difference exponentially; bit-exact agreement across
+-- VM, JIT (x86-64/ARM64), Direct WASM, and transpiled rustc -O proves IEEE-754 parity.
+
+def dx (x : f64) (y : f64) : f64 := 10.0 * (y - x)
+def dy (x : f64) (y : f64) (z : f64) : f64 := x * (28.0 - z) - y
+def dz (x : f64) (y : f64) (z : f64) : f64 := x * y - (8.0 / 3.0) * z
+
+def main : f64 :=
+  let mut x : f64 := 1.0
+  let mut y : f64 := 1.0
+  let mut z : f64 := 1.0
+  let dt : f64 := 0.01
+  let h : f64 := dt * 0.5
+  for _step in 0..1000 do
+    let k1x : f64 := dx x y
+    let k1y : f64 := dy x y z
+    let k1z : f64 := dz x y z
+    let x2 : f64 := x + h * k1x
+    let y2 : f64 := y + h * k1y
+    let z2 : f64 := z + h * k1z
+    let k2x : f64 := dx x2 y2
+    let k2y : f64 := dy x2 y2 z2
+    let k2z : f64 := dz x2 y2 z2
+    let x3 : f64 := x + h * k2x
+    let y3 : f64 := y + h * k2y
+    let z3 : f64 := z + h * k2z
+    let k3x : f64 := dx x3 y3
+    let k3y : f64 := dy x3 y3 z3
+    let k3z : f64 := dz x3 y3 z3
+    let x4 : f64 := x + dt * k3x
+    let y4 : f64 := y + dt * k3y
+    let z4 : f64 := z + dt * k3z
+    let k4x : f64 := dx x4 y4
+    let k4y : f64 := dy x4 y4 z4
+    let k4z : f64 := dz x4 y4 z4
+    x := x + (dt / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    y := y + (dt / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
+    z := z + (dt / 6.0) * (k1z + 2.0 * k2z + 2.0 * k3z + k4z)
+  x + y + z
