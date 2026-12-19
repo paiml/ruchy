@@ -38,8 +38,9 @@ use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
 use crate::types::{Size, Ty, TypeDefBody};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
+use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
 pub const PRIMS: [&str; 8] = [
@@ -277,7 +278,77 @@ struct Emit<'m> {
     proofs: HashMap<*const Op, String>,
     /// How many `unsafe` blocks are written.
     unsafes: usize,
+    /// The registers of the function being written whose one read takes
+    /// the value. See [`taken`].
+    taken: Rc<HashSet<Reg>>,
     out: String,
+}
+
+/// The lists of operations directly inside one.
+fn inner(op: &Op) -> Vec<&[Op]> {
+    match op {
+        Op::If(_, then, other) => vec![then, other],
+        Op::Block(ops) | Op::Loop(ops) | Op::For(_, _, _, ops) => vec![ops],
+        _ => Vec::new(),
+    }
+}
+
+/// Adds to `reads` how many places in `ops` read each register.
+fn count(ops: &[Op], reads: &mut [u32]) {
+    for op in ops {
+        for r in crate::verify::parts(op).1 {
+            if let Some(n) = reads.get_mut(r as usize) {
+                *n += 1;
+            }
+        }
+        for ops in inner(op) {
+            count(ops, reads);
+        }
+    }
+}
+
+/// Adds to `out` the registers of `ops` that are read at one place in
+/// the function, by an operation that holds no others and comes, in the
+/// same list, after one that writes the register.
+fn pick(ops: &[Op], reads: &[u32], out: &mut HashSet<Reg>) {
+    let mut here = HashSet::new();
+    for op in ops {
+        let (dst, read) = crate::verify::parts(op);
+        let lists = inner(op);
+        if lists.is_empty() {
+            let once = |r: &Reg| reads.get(*r as usize) == Some(&1) && here.contains(r);
+            out.extend(read.into_iter().filter(once));
+        }
+        for ops in lists {
+            pick(ops, reads, out);
+        }
+        here.extend(dst);
+    }
+}
+
+/// The registers whose one read can take the value and leave none
+/// behind, so that no copy is made. Such a register is read at one
+/// place in the function, contracts included, and in the same list an
+/// earlier operation writes it. A list runs from its start, so every
+/// time the read runs the register was written since the read last ran,
+/// and nothing else ever reads it. If this were wrong the Rust would
+/// not compile: a value used after it is taken is an error to `rustc`.
+fn taken(f: &Func) -> HashSet<Reg> {
+    let mut reads = vec![0; f.regs.len()];
+    let conds = || f.requires.iter().chain(&f.ensures);
+    count(&f.body, &mut reads);
+    for c in conds() {
+        count(&c.ops, &mut reads);
+        if let Some(n) = reads.get_mut(c.holds as usize) {
+            *n += 1;
+        }
+    }
+    let mut out = HashSet::new();
+    pick(&f.body, &reads, &mut out);
+    for c in conds() {
+        pick(&c.ops, &reads, &mut out);
+    }
+    out
 }
 
 /// Whether a proof of the theorem of `goal` lets its check be left out.
@@ -356,6 +427,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         label: 0,
         proofs,
         unsafes: 0,
+        taken: Rc::new(HashSet::new()),
         out: String::new(),
     };
     let depth = crate::vm::MAX_CALL_DEPTH;
@@ -601,6 +673,7 @@ impl<'m> Emit<'m> {
 
     /// Writes one function.
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
+        self.taken = Rc::new(taken(f));
         let mut params = String::new();
         for p in &f.params {
             let _ = write!(params, ", mut r{p}: {}", self.ty(reg_ty(f, *p)?)?);
@@ -668,6 +741,8 @@ impl<'m> Emit<'m> {
     }
 
     fn op(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+        let taken = Rc::clone(&self.taken);
+        let read = |f: &Func, r: Reg| own(f, &taken, r);
         match op {
             Op::If(c, then, other) => {
                 self.line(depth, &format!("if r{c} {{"));
@@ -747,7 +822,13 @@ impl<'m> Emit<'m> {
 
     /// The register an operation writes and the expression of its value.
     fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
-        let reads = |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
+        let taken = Rc::clone(&self.taken);
+        // A built-in is given copies: its text is written by hand and
+        // is not looked at here.
+        let copies =
+            |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
+        let reads =
+            |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
             let (d, value, unsafes) = proven(f, op, id)?;
             self.unsafes += unsafes;
@@ -755,7 +836,7 @@ impl<'m> Emit<'m> {
         }
         Ok(match op {
             Op::Const(d, c) => (*d, constant(c)),
-            Op::Move(d, a) => (*d, read(f, *a)?),
+            Op::Move(d, a) => (*d, own(f, &taken, *a)?),
             Op::Bin(d, op, a, b) => (*d, bin(*op, reg_ty(f, *a)?, *a, *b)?),
             Op::Un(d, op, a) => (*d, un(*op, reg_ty(f, *a)?, *a)?),
             Op::Call(d, name, args) => {
@@ -765,7 +846,7 @@ impl<'m> Emit<'m> {
             }
             Op::Prim(d, name, args) => {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
-                (*d, self.prim(name, &reads(args)?, &tys?, reg_ty(f, *d)?)?)
+                (*d, self.prim(name, &copies(args)?, &tys?, reg_ty(f, *d)?)?)
             }
             Op::CallReg(d, g, args) => {
                 let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
@@ -837,7 +918,7 @@ impl<'m> Emit<'m> {
         let mut lets = String::new();
         let mut args = String::new();
         for (k, r) in held.iter().enumerate() {
-            let _ = write!(lets, "let c{k} = {}; ", read(f, *r)?);
+            let _ = write!(lets, "let c{k} = {}; ", own(f, &self.taken, *r)?);
             let _ = write!(args, ", c{k}.clone()");
         }
         let mut takes = String::new();
@@ -928,7 +1009,16 @@ fn reg_ty(f: &Func, r: Reg) -> R<&Ty> {
     t.ok_or_else(|| format!("the register {r} has no type"))
 }
 
-/// The value of a register, to own.
+/// The value of a register, to own: the value itself where the read is
+/// the one in [`taken`], and a copy elsewhere.
+fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
+    if taken.contains(&r) {
+        return Ok(format!("r{r}"));
+    }
+    read(f, r)
+}
+
+/// A copy of the value of a register.
 fn read(f: &Func, r: Reg) -> R<String> {
     Ok(if copied(reg_ty(f, r)?) {
         format!("r{r}")
@@ -1093,5 +1183,64 @@ mod tests {
         };
         let names: Vec<&str> = variants.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["NotFound", "Denied", "NotText", "IoFailed"]);
+    }
+
+    /// The lines of the emitted Rust that call the first function.
+    fn calls(src: &str) -> Vec<String> {
+        let prog = crate::parse::parse(src).unwrap();
+        let module = crate::lower::lower(&crate::check::check(&prog).unwrap());
+        let text = super::emit(&module, "t.ruchy").unwrap();
+        let calls = text.lines().filter(|l| l.contains("= f0(rt"));
+        calls.map(str::to_string).collect()
+    }
+
+    const LEN: &str = "type L := | Nil | Cons Int L\n\
+        def len (l : L) (n : Int) : Int := match l | Nil => n | Cons x rest => len rest (n + 1)\n";
+
+    /// A value made and then read at one place is handed over, not
+    /// copied.
+    #[test]
+    fn a_value_read_at_one_place_is_taken() {
+        let calls = calls(&format!("{LEN}def main : Int := len (Cons 1 Nil) 0\n"));
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        for call in &calls {
+            assert!(!call.contains(".clone()"), "{call}");
+        }
+    }
+
+    /// A value read at two places, or handed in from outside the list
+    /// that reads it, is copied at each.
+    #[test]
+    fn a_value_read_at_two_places_is_copied() {
+        let two = "def main : Int :=\n  let a := Cons 1 Nil\n  len a 0 + len a 0\n";
+        let calls = calls(&format!("{LEN}{two}"));
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(!calls[0].contains(".clone()"), "{}", calls[0]);
+        assert!(calls[1].contains(".clone()"), "{}", calls[1]);
+        assert!(calls[2].contains(".clone()"), "{}", calls[2]);
+        let param = "def again (l : L) : Int := len l 0\ndef main : Int := again Nil\n";
+        let calls = super::tests::calls(&format!("{LEN}{param}"));
+        assert!(calls[1].contains(".clone()"), "{}", calls[1]);
+    }
+
+    /// A register written in a list and read once inside a loop in it
+    /// is read each time round, so it is not taken.
+    #[test]
+    fn a_value_read_in_a_loop_it_was_made_outside_is_not_taken() {
+        use crate::ir::Op;
+        // Register 0 is read at one place, inside the loop; register 1
+        // at one place, after its write in the same list.
+        let reads = [1, 1, 1];
+        let made = Op::List(0, Vec::new());
+        let inside = Op::Loop(vec![Op::Move(1, 0), Op::Move(2, 1), Op::Break(0)]);
+        let mut out = std::collections::HashSet::new();
+        super::pick(&[made, inside], &reads, &mut out);
+        assert_eq!(out.into_iter().collect::<Vec<_>>(), [1]);
+        let mut reads = [0; 3];
+        super::count(
+            &[Op::Loop(vec![Op::Move(1, 0), Op::Ret(1)]), Op::Move(2, 0)],
+            &mut reads,
+        );
+        assert_eq!(reads, [2, 1, 0]);
     }
 }
