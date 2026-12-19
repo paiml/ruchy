@@ -1,4 +1,6 @@
-//! The JIT: machine code for the bytecode, on x86-64 Linux.
+//! The JIT: machine code for the bytecode, on x86-64 and arm64 Linux.
+//! The templates in this file are those for x86-64; `a64` has the same
+//! templates for arm64.
 //!
 //! One pass, one template per instruction, no register allocation: the
 //! values stay in the interpreter's frame, and machine code and the
@@ -33,16 +35,28 @@
 //! A read of a part of a record or tuple that is a number or a `Bool`
 //! has a template too, and leaves when the value has no such part.
 //!
-//! Float templates use SSE2 scalar operations, one per instruction: the
-//! same operations the interpreter's Rust compiles to.
+//! Float templates use scalar operations, SSE2 on x86-64, one per
+//! instruction: the same operations the interpreter's Rust compiles to.
 
-use crate::ast::{BinOp, UnOp};
-use crate::code::{Args, Code, Ins, Program};
+#[cfg(any(target_arch = "x86_64", test))]
+use crate::ast::BinOp;
+#[cfg(target_arch = "x86_64")]
+use crate::ast::UnOp;
+#[cfg(any(target_arch = "x86_64", test))]
+use crate::code::Ins;
+use crate::code::Program;
+#[cfg(target_arch = "x86_64")]
+use crate::code::{Args, Code};
 use crate::ir::{Module, Reg};
 use crate::types::Ty;
 use crate::value::Value;
 
+#[cfg(target_arch = "aarch64")]
+mod a64;
 mod exe;
+
+#[cfg(target_arch = "aarch64")]
+use a64::{link, start, Asm};
 
 pub(crate) use exe::Rec;
 
@@ -64,12 +78,30 @@ pub(crate) enum Stop {
 /// record from `esi`, `eax` and `ecx`: `mov r9, [r8 + 16]`,
 /// `mov [r9], esi`, `mov [r9 + 4], eax`, `mov [r9 + 8], ecx`,
 /// `add qword [r8 + 16], 12`, `ret`.
+#[cfg(target_arch = "x86_64")]
 const START: [u8; 26] = [
     0x49, 0x89, 0xD0, 0xFF, 0xE6, 0x4D, 0x8B, 0x48, 0x10, 0x41, 0x89, 0x31, 0x41, 0x89, 0x41, 0x04,
     0x41, 0x89, 0x49, 0x08, 0x49, 0x83, 0x40, 0x10, 0x0C, 0xC3,
 ];
 /// Where the code that writes a record starts.
+#[cfg(target_arch = "x86_64")]
 const RECORD: usize = 5;
+
+/// The code every program starts with.
+#[cfg(target_arch = "x86_64")]
+fn start() -> Vec<u8> {
+    START.to_vec()
+}
+
+/// Sets the distance of the call at `place` to the code at `target`.
+#[cfg(target_arch = "x86_64")]
+fn link(bytes: &mut [u8], place: usize, target: usize) -> Option<()> {
+    let distance = (target as i64 - (place as i64 + 4)) as i32;
+    bytes
+        .get_mut(place..place + 4)?
+        .copy_from_slice(&distance.to_le_bytes());
+    Some(())
+}
 const _: () = assert!(std::mem::size_of::<Rec>() == 12);
 
 /// A `ret` has a template in a function with no more registers than
@@ -144,21 +176,34 @@ enum To {
 }
 
 // Conditions, as the low four bits of `jcc` and `setcc`.
+#[cfg(target_arch = "x86_64")]
 const O: u8 = 0x0;
+#[cfg(target_arch = "x86_64")]
 const B: u8 = 0x2;
+#[cfg(target_arch = "x86_64")]
 const AE: u8 = 0x3;
+#[cfg(target_arch = "x86_64")]
 const E: u8 = 0x4;
+#[cfg(target_arch = "x86_64")]
 const NE: u8 = 0x5;
+#[cfg(target_arch = "x86_64")]
 const BE: u8 = 0x6;
+#[cfg(target_arch = "x86_64")]
 const A: u8 = 0x7;
+#[cfg(target_arch = "x86_64")]
 const P: u8 = 0xA;
+#[cfg(target_arch = "x86_64")]
 const L: u8 = 0xC;
+#[cfg(target_arch = "x86_64")]
 const GE: u8 = 0xD;
+#[cfg(target_arch = "x86_64")]
 const LE: u8 = 0xE;
+#[cfg(target_arch = "x86_64")]
 const G: u8 = 0xF;
 
 /// The machine code of one function as it is assembled. Every memory
 /// operand of a register is `[rdi + disp32]`: `rdi` is the frame.
+#[cfg(target_arch = "x86_64")]
 struct Asm<'c> {
     prog: &'c Program,
     /// What the registers of each function hold.
@@ -183,6 +228,7 @@ struct Asm<'c> {
     calls: Vec<(usize, u32)>,
 }
 
+#[cfg(target_arch = "x86_64")]
 impl Asm<'_> {
     fn kind(&self, r: Reg) -> Kind {
         let mine = self.kinds.get(self.func as usize);
@@ -829,6 +875,12 @@ impl Asm<'_> {
             .extend_from_slice(&[0xBA, 0x02, 0x00, 0x00, 0x00, 0xC3]);
     }
 
+    /// Assembles the function, as `function` does.
+    #[allow(clippy::unnecessary_wraps)]
+    fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
+        Some(self.function())
+    }
+
     /// Assembles the function. Gives, for each instruction, where its
     /// code starts and whether it has a template.
     fn function(&mut self) -> Vec<(u32, bool)> {
@@ -896,7 +948,7 @@ impl Jit {
         let kinds: Vec<Vec<Kind>> = module.fns.iter().map(regs).collect();
         let rets: Vec<Kind> = module.fns.iter().map(|f| Kind::of(&f.ret)).collect();
         let shape = exe::shape();
-        let mut bytes = START.to_vec();
+        let mut bytes = start();
         let mut fns = Vec::new();
         let mut entries = Vec::new();
         let mut calls = Vec::new();
@@ -919,7 +971,7 @@ impl Jit {
                 seen: Vec::new(),
                 calls,
             };
-            let at = asm.function();
+            let at = asm.assembled()?;
             bytes = asm.bytes;
             calls = asm.calls;
             if bytes.len() > i32::MAX as usize {
@@ -930,8 +982,7 @@ impl Jit {
         }
         // A call goes to the first instruction of its function.
         for (place, callee) in calls {
-            let distance = (*entries.get(callee as usize)? as i64 - (place as i64 + 4)) as i32;
-            bytes[place..place + 4].copy_from_slice(&distance.to_le_bytes());
+            link(&mut bytes, place, *entries.get(callee as usize)?)?;
         }
         let exe = exe::Exe::new(&bytes)?;
         Some(Jit { exe, fns })

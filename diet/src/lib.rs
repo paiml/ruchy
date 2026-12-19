@@ -15,7 +15,10 @@ pub mod english;
 mod fft;
 mod io;
 pub mod ir;
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux"
+))]
 mod jit;
 pub mod json;
 #[cfg(not(target_family = "wasm"))]

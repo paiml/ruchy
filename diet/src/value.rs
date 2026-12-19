@@ -29,7 +29,10 @@ pub(crate) enum Value {
 
 /// The tags of the values without a reference count: no other value
 /// has a tag this low.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux"
+))]
 impl Value {
     pub(crate) const TAG_INT: u8 = 0;
     pub(crate) const TAG_NAT: u8 = 1;
