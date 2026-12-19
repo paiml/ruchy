@@ -1194,6 +1194,21 @@ mod tests {
         secret_safe || !open
     }
 
+    /// A built-in that calls aprender has a check of its own, and that
+    /// check must never read a secret: none is marked secret-safe, so
+    /// by the test below none has a type that could take one, called
+    /// or handed on as a value.
+    #[test]
+    fn no_builtin_that_calls_aprender_can_be_given_a_secret() {
+        for entry in APRENDER {
+            let found = PRIMS.iter().find(|(name, ..)| *name == entry.name);
+            let (_, text, secret_safe) = found.unwrap_or_else(|| panic!("{}", entry.name));
+            assert!(!secret_safe, "{}", entry.name);
+            assert!(mark_ok(text, false), "{}", entry.name);
+        }
+        assert!(!APRENDER.is_empty());
+    }
+
     #[test]
     fn only_a_secret_safe_builtin_can_be_given_a_secret() {
         for (name, text, secret_safe) in PRIMS {
