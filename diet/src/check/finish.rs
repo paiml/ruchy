@@ -123,13 +123,20 @@ impl Fx<'_> {
 
     /// A built-in that is given a secret gives a secret back. Its type
     /// lets it take one only if it is marked secret-safe. The one that
-    /// gives back what is not secret is `prelude::RELEASES`.
+    /// gives back what is not secret is `prelude::RELEASES`. `fin` reads
+    /// the length of its vector and no element, and neither its vector
+    /// nor its number can be `secret` (no public type takes one), so the
+    /// place it gives is not secret when the elements are.
     fn prim_use(&self, name: &str, params: &[Ty], ret: &Ty, pos: Pos) -> R<()> {
         let holds = |t: &Ty| {
             let t = self.st.zonk(t, false);
             self.env.holds_secret(&t, &mut Vec::new())
         };
-        if !crate::prelude::RELEASES.contains(&name) && params.iter().any(holds) && !holds(ret) {
+        if name != "fin"
+            && !crate::prelude::RELEASES.contains(&name)
+            && params.iter().any(holds)
+            && !holds(ret)
+        {
             let ret = self.st.zonk(ret, false);
             return Err(Error::at(
                 pos,

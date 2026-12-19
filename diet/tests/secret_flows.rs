@@ -563,3 +563,27 @@ fn a_secret_that_a_program_ends_with_is_not_printed() {
         );
     }
 }
+
+/// What is not a flow: a place in a vector whose elements are secret
+/// is not secret, and the element read there is.
+#[test]
+fn a_place_among_secret_elements_is_not_secret() {
+    let reads = "def f (xs : Vec (secret Int) 4) (i : Nat) : secret Int := xs[fin xs i]\n";
+    assert_eq!(
+        ruchy("check", "place", &format!("{reads}{MAIN}")),
+        (OK, String::new())
+    );
+    for (n, src) in [
+        "def f (xs : Vec (secret Int) 4) (i : Nat) : Int := xs[fin xs i]\n",
+        "def f (xs : secret (Vec Int 4)) (i : Nat) : Fin 4 := fin xs i\n",
+        "def f (xs : Vec Int 4) (i : secret Nat) : Fin 4 := fin xs i\n",
+        "def f (xs : Vec Int 4) (i : secret Nat) : secret (Fin 4) := fin xs i\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (status, err) = ruchy("check", &format!("place-{n}"), &format!("{src}{MAIN}"));
+        assert_eq!(status, REJECTED, "{src}");
+        assert!(err.contains(TYPE), "{src}{err}");
+    }
+}
