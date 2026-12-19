@@ -1,0 +1,22 @@
+-- Flagship Deterministic WASM Simulation 5.0:
+-- 2D 16x16 explicit Jacobi heat-equation PDE solver using native WASM
+-- elementwise `Vec f64` addition (`grid + delta`), `sum`, and `--export laplacian`.
+
+def laplacian (c : f64) (l : f64) (r : f64) (u : f64) (d : f64) : f64 :=
+  l + r + u + d - 4.0 * c
+
+def main : f64 :=
+  let n : Nat := 16
+  let alpha : f64 := 0.2
+  let ⟨sz, g0⟩ := zeros 256
+  let mut grid := g0
+  let mut delta := g0 - g0
+  grid[8 * 16 + 8] := 100.0
+  for step in 0..80 do
+    for y in 1..15 do
+      for x in 1..15 do
+        let idx : Nat := y * n + x
+        let lap : f64 := laplacian grid[idx] grid[idx - 1] grid[idx + 1] grid[idx - n] grid[idx + n]
+        delta[idx] := alpha * lap
+    grid := grid + delta
+  sum grid
