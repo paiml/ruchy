@@ -269,3 +269,22 @@ fn obligations_of_another_function_are_not_asked_about_secrets() {
     assert_eq!(ruchy::oblige::secret(&one, &all(&other, &[])), own);
     assert_eq!(ruchy::oblige::secret(&other, &all(&one, &[])), own);
 }
+
+/// Arithmetic on vectors is done to each element, and on whole numbers
+/// each can fault: such an operation is a site as one on numbers is.
+#[test]
+fn arithmetic_on_vectors_of_whole_numbers_is_a_site() {
+    use Kind::{Add, Div, Mul, Neg, Rem, Sub};
+    assert_eq!(
+        kinds("def f (a b : Vec Int 3) : Vec Int 3 := -(a + b - a * b / a % b)"),
+        [Add, Mul, Div, Rem, Sub, Neg]
+    );
+    assert_eq!(
+        kinds("def f (a b : Vec Nat 3) : Vec Nat 3 := a + b - a * b / a % b"),
+        [Add, Mul, Div, Rem, Sub]
+    );
+    assert_eq!(
+        kinds("def f (a b : Vec f64 3) : Vec f64 3 := -(a + b - a * b / a)"),
+        []
+    );
+}

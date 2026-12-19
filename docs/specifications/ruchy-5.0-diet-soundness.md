@@ -39,13 +39,13 @@ Not seen, by this argument: time, memory, the process from outside (its memory, 
 ### 3.2 Built-ins
 
 - **B1.** A built-in can be given a `secret` only if its type has a type variable or the word `secret`. Those are marked secret-safe in `prelude::PRIMS`, and a unit test holds that no other entry could take one (`only_a_secret_safe_builtin_can_be_given_a_secret`). Every built-in with an effect that writes (`print`, `write_file`, the path of `read_file`, the arguments of a tool) has public parameter types.
-- **B2.** When a built-in is given a type that holds a `secret`, its result type must hold one too (`check/finish.rs`, `prim_use`). The four built-ins with type variables are `map`, `fold`, `fill` and `fin`. The first three never look at a value of a variable type; they move it or pass it to the function given, whose own type is bound by 3.1. `fin` reads the length of its vector and a public number, and is exempt from B2 for that reason.
+- **B2.** When a built-in is given a type that holds a `secret`, its result type must hold one too (`check/finish.rs`, `prim_use`). Five built-ins have type variables: `map`, `fold`, `fill`, `fin` and `tool`. `tool` is not marked secret-safe and cannot be written in a program: the reader makes it from a function marked `tool`, and the parameters and result of such a function hold no `secret` (B4), so its variables are never fixed to one. Of the other four, the first three never look at a value of a variable type; they move it or pass it to the function given, whose own type is bound by 3.1. `fin` reads the length of its vector and a public number, and is exempt from B2 for that reason.
 - **B3, the releases.** `secret.matches` gives a public `Bool`. `declassify authorization` gives a public `Result () McpError` and keeps the token for the `Authorization` header of later tool calls, sent only when the connected peer address is loopback. These two are named in `prelude::RELEASES` and are the only exemptions from B2 besides `fin`.
 - **B4, tools.** A function marked `tool` has no `secret` anywhere in its parameter or result types, looking through declared types (`check/mod.rs`, `holds_secret`).
 
 ### 3.3 Faults
 
-A check the compiler inserts (overflow, division, index, `fin`) can stop the run, and where a run stops is seen.
+A check the compiler inserts (overflow, division, index, `fin`) can stop the run, and where a run stops is seen. Arithmetic on a vector of whole numbers is done to each element and carries the same check as arithmetic on one number. The first draft of this text was reviewed against code in which it carried none, so `xs / ys` on `secret` vectors was accepted and could fault on a zero; the review found it, and `oblige::whole` now counts vectors (`arithmetic_on_vectors_of_whole_numbers_is_a_site`, and three flows in the negative suite).
 
 - **F1.** If such a check reads a register whose type is `secret` and is not proven, the program is rejected (`oblige::secret`). `run`, `check`, `test`, `serve` and `wasm` start no prover, so for them every such check is unproven and every such program is rejected. `prove` and `transpile` accept it only when Lean proves the check cannot fail.
 - **F2.** Float arithmetic has no check and cannot fault.
@@ -54,7 +54,7 @@ A check the compiler inserts (overflow, division, index, `fin`) can stop the run
 ### 3.4 Memory
 
 - **M1.** A value is built from values that already exist, and is not changed afterwards, with one exception in M2. There is no reference type and no cell in the language or in `value.rs`.
-- **M2.** `xs[i] := v` writes in place when the vector has one owner (`Rc::get_mut`), and copies first otherwise.
+- **M2.** `xs[i] := v` writes in place when the vector has one owner, and copies first otherwise (`Rc::make_mut` in `vm.rs`; `Rc::get_mut` in `value.rs`, which gives nothing when there is a second owner).
 - **M3.** A closure copies the values it captures when it is made. It cannot name itself: the name bound by `let g := fun ...` is not in scope in the function. Recursion is through declared functions, which are code.
 
 ## 4. The argument
@@ -73,7 +73,9 @@ Call two stores *alike* when they agree on every value whose type holds no `secr
 - *A step that chooses.* By T3 and T5, what is tested, matched, indexed, opened or called has a public type, so both runs choose the same way. By induction the two runs execute the same sequence of operations. This is why S3 needs no rule about assignments under a branch: there is no branch on a `secret` for an assignment to sit under.
 - *A step that may fault.* By F1 a check that could fail reads only public values, which agree, so both runs fault or neither does, with the same text. By F2 and F3 nothing else stops a run differently.
 - *A step that writes.* By B1 and B4 everything written or sent has a public type and so agrees.
-- *A built-in given a secret.* By B1 it is one of `map`, `fold`, `fill`, `fin` or a release. By B2 the first three give a result that holds a `secret`, and they act the same on alike arguments since they read no value of variable type. `fin` reads public values. A release gives the same public result in both runs by the assumption of S3.
+- *A step that writes into a vector.* The place is public (T3) and its check reads public values (F1), so both runs write at the same place or fault alike. The value written has the element type; where the runs differ in it, that type holds a `secret`, and the stores stay alike.
+- *A step that reads from outside.* `read_file`, `secret_file`, `secret_env` and a tool call take public arguments (B1), so both runs ask for the same thing. What comes back is part of the store the runs start alike on: the public results agree, and the two `secret` readers give a `secret`.
+- *A built-in given a secret.* By B1 and B2 it is one of `map`, `fold`, `fill`, `fin` or a release. By B2 the first three give a result that holds a `secret`, and they act the same on alike arguments since they read no value of variable type. `fin` reads public values. A release gives the same public result in both runs by the assumption of S3.
 - *The end.* What `main` gives is printed with each `secret` part as `<secret>`, so alike results print the same.
 
 So the runs are the same to the observer of section 2.

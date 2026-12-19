@@ -274,6 +274,27 @@ const FLOWS: &[Flow] = &[
     ),
     (
         "fall-back check",
+        "a vector of divisors",
+        "def f (xs ys : secret (Vec Int 2)) : secret (Vec Int 2) := xs / ys\n",
+        "the divisor of a `/` is not zero, and the result fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a sum of vectors that may not fit",
+        "def f (xs : secret (Vec Nat 2)) : secret (Vec Nat 2) := xs + xs\n",
+        "the result of a `+` fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
+        "a negated vector that may not fit",
+        "def f (xs : secret (Vec Int 2)) : secret (Vec Int 2) := -xs\n",
+        "the result of a negation fits: checked at run time, and it reads a `secret`",
+        true,
+    ),
+    (
+        "fall-back check",
         "a remainder",
         "def f (k : secret Int) : secret Int := 7 % k\n",
         "it reads a `secret`: a fault there would tell of the secret",
