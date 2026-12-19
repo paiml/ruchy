@@ -117,3 +117,8 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **100% `aprender` Transpilation (61 built-ins total):** Every single one of the 45 `aprender` scientific built-ins (`aprender-solve`, `aprender-fft`, `aprender-rand`, `aprender-sparse`, `aprender-tensor`) now transpiles to `#![forbid(unsafe_code)]` std-only Rust (`tests/wave3_p4_einsum.rs::all_45_aprender_builtins_are_transpiled`). Only MCP network RPC built-ins (`tool`, `declassify.authorization`) are refused by standalone `ruchy transpile`.
 - **Direct WASM 4.0 (`src/wasm/emit.rs`):** Added native WASM `fill` for `Int`/`Nat`/`f64`/`f32`/`Bool` vectors (`examples/wasm/rule110_ca.ruchy` verified bit-exact under `wasmtime 51.0.2 -W nan-canonicalization=n`).
 - **Prover 4.0 (`src/vc.rs`):** Unary `-v` preserves `Val::Vector(n)` and `fin(v, i)` records `0 <= result < len(v)` after its runtime bounds check (`tests/wave3_p6_prover.rs`).
+
+## Wave v5.10.0 Additions
+- **Direct WASM 5.0 (`src/wasm/emit.rs`):** Native elementwise `Vec<f64>` `+`/`-`/`*`/`/` with canonical NaN (`examples/wasm/heat_diffusion_2d.ruchy` verified bit-exact under `wasmtime 51.0.2 -W nan-canonicalization=n`).
+- **Prover 5.0 (`src/vc.rs`):** Symbolic `Nat` modulo/division postconditions (`0 <= x % y < y` after non-zero check) prove dynamic ring-buffer indexing `buf[i % buf.len]` in Lean 4.15.0 (`tests/wave4_p3_ringbuf_prover.rs`).
+- **MCP 3.0 (`src/mcp.rs`):** Pure tools emit full 4-field MCP 2025-06-18 annotations derived strictly from the compiler's effect checker.

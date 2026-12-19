@@ -491,6 +491,20 @@ impl Walk<'_> {
         };
         self.checked(kind, Some(goal));
         self.unknown(dst);
+        if lo == 0 {
+            // For unsigned `Nat`, if `self.checked` did not fault then `y > 0`,
+            // so `0 <= x % y < y` and `0 <= x / y <= x` hold for ANY symbolic `y` (e.g. `buf.len`).
+            if let Some(r) = self.whole(dst) {
+                let zero = lit(0);
+                self.facts.push(rel(&zero, "<=", &r));
+                if kind == Kind::Rem {
+                    self.facts.push(rel(&r, "<", y));
+                } else {
+                    self.facts.push(rel(&r, "<=", x));
+                }
+                return;
+            }
+        }
         let (Some(r), Some(k)) = (self.whole(dst), y.lit.filter(|k| *k >= 1)) else {
             return;
         };

@@ -337,3 +337,45 @@ fn rule110_ca_with_dynamic_fill_and_export_matches_interpreter() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn heat_diffusion_2d_with_vec_f64_arithmetic_matches_interpreter() {
+    let src = include_str!("../examples/wasm/heat_diffusion_2d.ruchy");
+    let parsed = parse(src).expect("parse heat_diffusion_2d");
+    let checked = check(&parsed).expect("check heat_diffusion_2d");
+    let module = lower(&checked);
+    let vm_out = vm::run_with(&module, &mut Vec::new(), Engine::Interpreter).expect("vm heat");
+
+    let bytes = emit_direct(&module, &["laplacian"]).expect("emit_direct heat");
+    assert!(
+        bytes.len() < 4096,
+        "heat_diffusion_2d.wasm should be < 4 KiB, got {} bytes",
+        bytes.len()
+    );
+
+    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
+        let dir = std::env::temp_dir().join(format!("ruchy-heat2d-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wasm_path = dir.join("heat_diffusion_2d.wasm");
+        std::fs::write(&wasm_path, &bytes).unwrap();
+
+        let out = std::process::Command::new(&wasmtime)
+            .args(["run", "-W", "nan-canonicalization=n", "--invoke", "main"])
+            .arg(&wasm_path)
+            .output()
+            .expect("wasmtime");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let vm_f: f64 = vm_out.parse().unwrap();
+        let wasm_f: f64 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        assert_eq!(
+            vm_f.to_bits(),
+            wasm_f.to_bits(),
+            "2D heat PDE VM vs WASM bit-exact mismatch"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

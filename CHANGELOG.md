@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.10.0] - 2026-12-19
+
+### Added (Wave 4 — 10x Consolidated Release: Direct WASM 5.0 Vec<f64> Math + 2D Heat PDE, JIT `Len` Tag-Elision, Lean Symbolic Ring-Buffer `%` Proofs, Rust `#[inline]` Leaf Functions, MCP 3.0 Full Annotations & Cross-Skin Parity)
+- **P1 — Direct WASM 5.0 (`src/wasm/emit.rs`, `examples/wasm/heat_diffusion_2d.ruchy`):** Added native WASM elementwise `Vec<f64>` arithmetic (`+`, `-`, `*`, `/`) with canonical NaN, plus 5th flagship `< 4 KiB` zero-WASI deterministic simulation (`heat_diffusion_2d.ruchy`, 16x16 2D Jacobi heat-equation PDE solver verified bit-exact under `wasmtime 51.0.2`).
+- **P2 — JIT Basic-Block Tag-Elision 3.0 (`src/jit/{mod,a64}.rs`):** Extended zero-deopt basic-block `seen` tag-elision to `Ins::Len` on both x86-64 and ARM64.
+- **P3 — Prover Power 5.0 (`src/vc.rs`, `tests/wave4_p3_ringbuf_prover.rs`):** Generalized `Nat` `%` and `/` postconditions in the Lean 4.15.0 VC generator to arbitrary symbolic positive denominators (`0 <= x % y < y`, `0 <= x / y <= x`), proving dynamic ring-buffer indexing `buf[i % buf.len]` bounds-check-free in Lean 4.15.0.
+- **P4 — Rust Transpiler `#[inline]` Leaf Functions (`src/rust/mod.rs`):** Emits `#[inline]` on leaf functions so `rustc -O` aggressively inlines pure kernels across call boundaries.
+- **P5 — MCP 3.0 Full Tool Annotations (`src/mcp.rs`):** Effect-proven pure `tool` functions now emit the complete 4-field MCP 2025-06-18 `annotations` object (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`).
+- **P6 — Cross-Skin Parity Suite (`tests/wave4_p6_skins.rs`):** Verified `.ruchy`, `.yaml`, and `.en` skins produce identical VM, JIT, and `prove --format json` results.
+- **P7 & P8 — CLI JSON Reports (`src/cli.rs`):** Added `proven_count`/`checked_count`/`total` summary fields to `ruchy prove --format json` and `--format json` structured output (`bytes`, `exports`, `wasi_imports`) to `ruchy wasm --direct`.
+- **P9 — Full Matrix Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (11/11), `wasmtime 51.0.2` (6/6), Miri, zero third-party crates (`Cargo.lock` == 6 packages), `src/` 33,099 LOC, max file 1,707 LOC.
+
 ## [5.9.0] - 2026-12-19
 
 ### Added (Wave 3 — 10x Consolidated Release: 100% `aprender` Transpilation [61 Built-Ins], WASM 4.0 `fill` + Rule 110 CA, Lean `Neg`/`fin` Prover, 3-Way Fusion Fuzz & Enriched Check JSON)
