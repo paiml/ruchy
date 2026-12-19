@@ -227,22 +227,20 @@ pub fn file(
             let _ = writeln!(text, "  lean_theorem: {}", entry.id);
         }
     }
-    text.push_str(if entries.is_empty() {
-        "falsification_tests: []\n"
-    } else {
-        "falsification_tests:\n"
-    });
-    for entry in &entries {
-        let [prediction, harness, expected, fails] = test(entry, file, stem);
-        let _ = write!(
-            text,
-            "- id: FALSIFY-{id}\n  name: {id}\n  prediction: {}\n  test_harness: {}\n  expected_output: {}\n  if_fails: {}\n",
-            quoted(&prediction),
-            quoted(&harness),
-            quoted(&expected),
-            quoted(&fails),
-            id = entry.id,
-        );
+    if !entries.is_empty() {
+        text.push_str("falsification_tests:\n");
+        for entry in &entries {
+            let [prediction, harness, expected, fails] = test(entry, file, stem);
+            let _ = write!(
+                text,
+                "- id: FALSIFY-{id}\n  name: {id}\n  prediction: {}\n  test_harness: {}\n  expected_output: {}\n  if_fails: {}\n",
+                quoted(&prediction),
+                quoted(&harness),
+                quoted(&expected),
+                quoted(&fails),
+                id = entry.id,
+            );
+        }
     }
     Ok(text)
 }
@@ -397,9 +395,7 @@ proof_obligations:\n\
     fn a_program_with_no_obligation_has_empty_lists() {
         let module = module("def main : f64 := 1.5\n");
         let text = file(&module, &[], "one.ruchy", "one").expect("a contract");
-        assert!(
-            text.contains("proof_obligations: []\nfalsification_tests: []\n"),
-            "{text}"
-        );
+        assert!(text.contains("proof_obligations: []\n"), "{text}");
+        assert!(!text.contains("falsification_tests:"), "{text}");
     }
 }
