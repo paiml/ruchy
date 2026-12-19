@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.11.0] - 2026-12-19
+
+### Added (Wave 5 — 10x Consolidated Release: Direct WASM 6.0/7.0 `Vec<f32>` Math + `Vec<f64>`/`Vec<f32>` Unary `-v` + Game of Life & 1D Boids, Lean Signed `Int` Symbolic `%`/`/` Prover, JIT `Get` Guard, Full JSON CLI & 3-Way Flagship Parity Matrix)
+- **P1 — Direct WASM 6.0 (`src/wasm/emit.rs`, `examples/wasm/game_of_life.ruchy`):** Added native WASM elementwise `Vec<f32>` arithmetic (`+`, `-`, `*`, `/`) with canonical NaN, plus 6th flagship `< 4 KiB` zero-WASI deterministic simulation (`game_of_life.ruchy`, 16x16 toroidal Conway's Game of Life with `--export next_cell`, verified bit-exact under `wasmtime 51.0.2`).
+- **P2 — Prover Power 6.0 (`src/vc.rs`, `tests/wave5_p2_prover.rs`):** Added signed `Int` symbolic `%` bounds (`0 <= x /\ 0 < y -> 0 <= x % y < y`) to the Lean 4.15.0 VC generator, proving `100 / (k + 1)` and `100 / (n - k)` bounds-check-free in live Lean 4.15.0.
+- **P3 — JIT Basic-Block Tag-Elision 4.0 (`src/jit/{mod,a64}.rs`):** Extended zero-deopt basic-block `seen` tag-elision guard to `Ins::Get` on both x86-64 and ARM64.
+- **P4 — Structured IR CLI (`src/cli.rs`):** Added `ruchy ir --format json` emitting `{"file", "functions": [{name, params, regs, total, tool}]}`.
+- **P5 — 3-Way Flagship Sim Parity Matrix (`tests/wave5_p6_sim_matrix.rs`):** Automated 3-way `bench --runs 1 --rust` parity verification (VM == JIT == transpiled `rustc -O`) across `verlet_spring`, `rule110_ca`, `heat_diffusion_2d`, and `game_of_life`.
+- **P6 — Direct WASM 7.0 (`src/wasm/emit.rs`, `examples/wasm/boids_1d.ruchy`):** Added native WASM elementwise unary `-v` on `Vec<f64>` and `Vec<f32>` with canonical NaN, plus 7th flagship `< 4 KiB` zero-WASI deterministic simulation (`boids_1d.ruchy`, 32-agent 1D consensus/flocking with `--export step`, verified bit-exact under `wasmtime 51.0.2`).
+- **P7 — Prover Power 7.0 (`src/vc.rs`, `tests/wave5_p6_p9.rs`):** Added signed `Int` symbolic `/` bounds (`0 <= x /\ 0 < y -> 0 <= x / y <= x`) proven in live Lean 4.15.0.
+- **P8 — Structured Lean CLI (`src/cli.rs`):** Added `ruchy lean --format json` emitting `{"file", "obligations", "lean"}` so every inspection subcommand (`check`, `ir`, `lean`, `prove`, `test`, `bench`, `wasm --direct`) provides machine-readable JSON output.
+- **P9 & P10 — Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (8 suites / 13 proofs), `wasmtime 51.0.2` (7 flagship sims bit-exact), Miri, zero third-party crates (`Cargo.lock` == 6 packages), `src/` 33,298 LOC, max file 1,707 LOC.
+
 ## [5.10.0] - 2026-12-19
 
 ### Added (Wave 4 — 10x Consolidated Release: Direct WASM 5.0 Vec<f64> Math + 2D Heat PDE, JIT `Len` Tag-Elision, Lean Symbolic Ring-Buffer `%` Proofs, Rust `#[inline]` Leaf Functions, MCP 3.0 Full Annotations & Cross-Skin Parity)

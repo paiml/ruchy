@@ -1,0 +1,26 @@
+-- Flagship Direct-WASM Simulation 7.0: 32-Agent 1D Consensus / Flocking (f64)
+-- Uses native Direct-WASM Vec<f64> elementwise arithmetic (`+`, `-`, `*`), unary `-v`, and `sum`.
+-- Deterministic across VM, JIT (x86-64/ARM64), Direct WASM, and transpiled Rust.
+
+def step (neg_p : f64) (l : f64) (r : f64) (v : f64) : f64 :=
+  (((l + r) * 0.5 + neg_p) * 0.25 - v * 0.1) * 0.25
+
+def main : f64 :=
+  let ⟨sz, z⟩ := zeros 32
+  let mut pos := z
+  let mut vel := z - z
+  let mut dv := z - z
+  for i in 0..32 do
+    if i % 2 == 0 then
+      pos[i] := 1.0
+    else
+      pos[i] := -1.0
+  for _t in 0..40 do
+    let neg_pos := -pos
+    for i in 0..32 do
+      let left : Nat := if i == 0 then 31 else i - 1
+      let right : Nat := if i + 1 == 32 then 0 else i + 1
+      dv[i] := step neg_pos[i] pos[left] pos[right] vel[i]
+    vel := vel + dv
+    pos := pos + vel
+  sum (pos * pos + vel * vel)
