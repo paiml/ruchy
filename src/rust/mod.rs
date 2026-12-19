@@ -55,6 +55,9 @@
 //! can use that up before the count is reached, and the program is then
 //! stopped by the system and not by the fault.
 
+mod aprender;
+mod fusion;
+
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
@@ -64,7 +67,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 16] = [
+pub const PRIMS: [&str; 21] = [
     "sum",
     "map",
     "fold",
@@ -81,6 +84,11 @@ pub const PRIMS: [&str; 16] = [
     "secret_file",
     "secret_env",
     "secret.matches",
+    "cholesky",
+    "cholesky_solve",
+    "cholesky_f32",
+    "cholesky_solve_f32",
+    "lu_solve",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -301,14 +309,21 @@ fn assemble_runtime(body: &str) -> String {
     let need_each = body.contains("each(");
     let need_wrap = body.contains("wrap(");
     let need_quoted = body.contains("quoted(");
+    let need_aprender = body.contains("cholesky_f64(")
+        || body.contains("cholesky_solve_f64(")
+        || body.contains("cholesky_f32(")
+        || body.contains("cholesky_solve_f32(")
+        || body.contains("lu_solve_f32(");
     let need_rc = need_io
         || need_zeros
         || need_fill
         || need_zip
         || need_each
+        || need_aprender
         || body.contains("Rc<")
         || body.contains("Rc::");
-    let need_try_from = need_at || need_zeros || need_fill || body.contains("try_from(");
+    let need_try_from =
+        need_at || need_zeros || need_fill || need_aprender || body.contains("try_from(");
 
     let mut rt = String::new();
     if need_try_from {
@@ -348,6 +363,7 @@ fn assemble_runtime(body: &str) -> String {
     if need_quoted {
         rt.push_str(RUNTIME_QUOTED);
     }
+    aprender::append_needed(body, &mut rt);
     rt
 }
 
@@ -406,6 +422,7 @@ struct Emit<'m> {
     taken: Rc<HashSet<Reg>>,
     /// The vectors held as `h5` for the loops being written: see `held`.
     held: Vec<Reg>,
+    plan: fusion::FusionPlan,
     out: String,
 }
 
@@ -624,6 +641,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         unsafes: 0,
         taken: Rc::new(HashSet::new()),
         held: Vec::new(),
+        plan: fusion::FusionPlan::default(),
         out: String::new(),
     };
     // Emit body first so `assemble_runtime` includes only the helpers this module uses.
@@ -893,15 +911,22 @@ impl<'m> Emit<'m> {
     /// Writes one function.
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
         self.taken = Rc::new(taken(f));
+        self.plan = fusion::analyze(f);
+        let leaf = fusion::is_leaf(f);
         let mut params = String::new();
         for p in &f.params {
             let _ = write!(params, ", mut r{p}: {}", self.ty(reg_ty(f, *p)?)?);
         }
         let ret = self.ty(&f.ret)?;
         let nregs = f.regs.len();
+        let enter = if leaf {
+            format!("if rt.depth >= MAX_CALL_DEPTH {{ return Err(Box::new(Fault::Depth)); }} if {nregs} > MAX_STACK_REGISTERS - rt.regs {{ return Err(Box::new(Fault::Registers)); }}")
+        } else {
+            format!("rt.enter({nregs})?;")
+        };
         let _ = writeln!(
             self.out,
-            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    rt.enter({nregs})?;",
+            "\n// {}\nfn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    {enter}",
             f.name
         );
         for (r, t) in f.regs.iter().enumerate() {
@@ -923,10 +948,14 @@ impl<'m> Emit<'m> {
             self.conds(f, &f.ensures, "Ensures")?;
         }
         let nregs = f.regs.len();
-        let _ = writeln!(
-            self.out,
-            "    rt.depth -= 1;\n    rt.regs -= {nregs};\n    Ok(ret)\n}}"
-        );
+        if leaf {
+            let _ = writeln!(self.out, "    Ok(ret)\n}}");
+        } else {
+            let _ = writeln!(
+                self.out,
+                "    rt.depth -= 1;\n    rt.regs -= {nregs};\n    Ok(ret)\n}}"
+            );
+        }
         Ok(())
     }
 
@@ -1128,6 +1157,63 @@ impl<'m> Emit<'m> {
                 let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
                 (*d, format!("f{at}(rt{args})?"))
             }
+            Op::Prim(d, name, _) if name == "map" && self.plan.skip_map_dsts.contains(d) => {
+                // Fused into downstream `sum(map(..))`; no intermediate Vec allocated.
+                (*d, "Rc::new(Vec::new())".to_string())
+            }
+            Op::Prim(d, name, args)
+                if name == "sum"
+                    && args.len() == 1
+                    && self.plan.fused_maps.contains_key(&args[0]) =>
+            {
+                let (fn_name, xs_reg) = self.plan.fused_maps[&args[0]].clone();
+                let at = *self
+                    .fns
+                    .get(fn_name.as_str())
+                    .ok_or_else(|| format!("no function `{fn_name}`"))?;
+                let xs = read(f, xs_reg)?;
+                (
+                    *d,
+                    format!(
+                        "{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ t += f{at}(rt, x.clone())?; }} t }}"
+                    ),
+                )
+            }
+            Op::Prim(d, name, args)
+                if name == "map" && args.len() == 2 && self.plan.fn_refs.contains_key(&args[0]) =>
+            {
+                let fn_name = self.plan.fn_refs[&args[0]].clone();
+                let at = *self
+                    .fns
+                    .get(fn_name.as_str())
+                    .ok_or_else(|| format!("no function `{fn_name}`"))?;
+                let xs = read(f, args[1])?;
+                (
+                    *d,
+                    format!(
+                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ out.push(f{at}(rt, x.clone())?); }} Rc::new(out) }}"
+                    ),
+                )
+            }
+            Op::Prim(d, name, args)
+                if name == "fold"
+                    && args.len() == 3
+                    && self.plan.fn_refs.contains_key(&args[0]) =>
+            {
+                let fn_name = self.plan.fn_refs[&args[0]].clone();
+                let at = *self
+                    .fns
+                    .get(fn_name.as_str())
+                    .ok_or_else(|| format!("no function `{fn_name}`"))?;
+                let init = own(f, &self.taken, args[1])?;
+                let xs = read(f, args[2])?;
+                (
+                    *d,
+                    format!(
+                        "{{ let mut acc = {init}; let xs = {xs}; for x in xs.iter() {{ acc = f{at}(rt, acc, x.clone())?; }} acc }}"
+                    ),
+                )
+            }
             Op::Prim(d, name, args) => {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
                 (*d, self.prim(name, &copies(args)?, &tys?, reg_ty(f, *d)?)?)
@@ -1292,8 +1378,51 @@ impl<'m> Emit<'m> {
                 arg(0)?,
                 arg(1)?
             ),
+            "cholesky" => {
+                self.solve_result(&format!("cholesky_f64(&{}, {})", arg(0)?, arg(1)?), ret)?
+            }
+            "cholesky_solve" => self.solve_result(
+                &format!(
+                    "cholesky_solve_f64(&{}, &{}, {})",
+                    arg(0)?,
+                    arg(2)?,
+                    arg(1)?
+                ),
+                ret,
+            )?,
+            "cholesky_f32" => {
+                self.solve_result(&format!("cholesky_f32(&{}, {})", arg(0)?, arg(1)?), ret)?
+            }
+            "cholesky_solve_f32" => self.solve_result(
+                &format!(
+                    "cholesky_solve_f32(&{}, &{}, {})",
+                    arg(0)?,
+                    arg(2)?,
+                    arg(1)?
+                ),
+                ret,
+            )?,
+            "lu_solve" => self.solve_result(
+                &format!("lu_solve_f32(&{}, &{}, {})", arg(0)?, arg(2)?, arg(1)?),
+                ret,
+            )?,
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
+    }
+
+    /// A linear-algebra built-in: its `Result a SolveError` from `(code, index)`.
+    fn solve_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let failed = match bare(ret) {
+            Ty::Named(_, args) => args.get(1),
+            _ => None,
+        };
+        let Some(failed) = failed else {
+            return Err("a solve built-in gives a value that is no `Result`".to_string());
+        };
+        let (result, error) = (self.made(ret), self.made(failed));
+        Ok(format!(
+            "{{ match {call}? {{              Ok(v) => Rc::new({result}::V0(v)),              Err((0, _)) => Rc::new({result}::V1(Rc::new({error}::V0()))),              Err((1, k)) => Rc::new({result}::V1(Rc::new({error}::V1(k)))),              Err((2, _)) => Rc::new({result}::V1(Rc::new({error}::V2()))),              Err((3, k)) => Rc::new({result}::V1(Rc::new({error}::V3(k)))),              Err((_, _)) => Rc::new({result}::V1(Rc::new({error}::V4()))) }} }}"
+        ))
     }
 
     /// An `io` built-in: its `Result a IoError` from what the runtime

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.3.0] - 2026-12-19
+
+### Added (M6 — Modular Transpiler, Pure-Pipeline Fusion, `aprender` Transpilation & LLM Inference Slice, #457)
+- Modularized Rust backend into `src/rust/{mod,fusion,aprender}.rs` (every file well under the 2,000 LOC budget).
+- Zero-`dyn Fn` specialization for `map(fn_ref, xs)` / `fold(fn_ref, init, xs)`, bit-identical pure-pipeline fusion for `sum(map(fn_ref, xs))`, and leaf-function depth/register fast-path.
+- Standalone zero-dependency transpilation for `aprender` linear algebra built-ins (`cholesky`, `cholesky_solve`, `cholesky_f32`, `cholesky_solve_f32`, `lu_solve`).
+- Zero-dependency deterministic LLM inference slice (`examples/llm/tiny_transformer.ruchy`: RMSNorm, SiLU, numerically-stable Softmax, Q4 matvec) verified bit-identical across Interpreter, JIT, and Transpiled Rust (`tests/m6_aprender_fusion_llm.rs`).
+
 ## [5.2.0] - 2026-12-19
 
 ### Added (M5 — Direct IR-to-WASM Simulation & Zero-WASI Sandbox + Crown Jewel `lockstep-cosmos`, #456)
