@@ -31,12 +31,19 @@
 //! precondition of a built-in, negation on a `Nat`, and any place where
 //! a value the statement needs is not tracked.
 //!
-//! The lengths the types state (`Vec T n`) are not used.
+//! A length the type of a register states is taken as true of the
+//! vector in it: `Vec T 3` has three elements, and every `Vec T n` of
+//! one function has the same number, whatever it is. The checker is
+//! what makes this so. It gives a length to a type only where the
+//! length is known, a call needs the lengths of its arguments to agree
+//! with the names of the parameters, and a vector is opened under a new
+//! name only in the outermost block of a function, so that one name is
+//! one length for the whole of a call.
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
-use crate::types::Ty;
+use crate::types::{Size, Ty};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -254,6 +261,8 @@ struct Walk<'a> {
     goals: Vec<Goal>,
     /// Set while the walk only gathers facts.
     quiet: bool,
+    /// The unknown that stands for each size name of the function.
+    sizes: BTreeMap<String, Term>,
 }
 
 impl Walk<'_> {
@@ -284,6 +293,19 @@ impl Walk<'_> {
             Ty::Bool => {
                 let v = self.var();
                 Val::Bool(rel(&v, "=", &lit(1)))
+            }
+            Ty::Vec(_, Size::Const(n)) => Val::Vector(lit(i128::from(*n))),
+            Ty::Vec(_, Size::Param(name)) => {
+                let v = match self.sizes.get(name) {
+                    Some(v) => v.clone(),
+                    None => {
+                        let v = self.var();
+                        self.sizes.insert(name.clone(), v.clone());
+                        v
+                    }
+                };
+                self.facts.push(rel(&lit(0), "<=", &v));
+                Val::Vector(v)
             }
             Ty::Vec(..) => {
                 let v = self.var();
@@ -741,6 +763,7 @@ pub fn goals(func: &Func) -> Vec<Goal> {
         next: 0,
         goals: Vec::new(),
         quiet: true,
+        sizes: BTreeMap::new(),
     };
     let enter = |walk: &mut Walk| {
         walk.state = vec![Val::Other; func.regs.len()];

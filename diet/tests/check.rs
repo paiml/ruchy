@@ -1011,3 +1011,79 @@ fn a_contract_may_use_what_cannot_hold_a_function() {
           ensures result > 0 := 1\n");
     assert_eq!(func(&c, "all").effects.to_string(), "pure");
 }
+
+/// The proofs take the length a type states as the length of the
+/// vector (`src/vc.rs`). These are the ways a vector of another length
+/// could come to have such a type, each refused.
+#[test]
+fn a_vector_never_gets_a_type_that_states_another_length() {
+    let two = "def f (d : Vec f64 n) (e : Vec f64 n) : f64 := d[0]\n";
+    let cases = [
+        // Arguments of two lengths for one size name.
+        (
+            format!("{two}def main : f64 := f [1.0, 2.0] [1.0]\n"),
+            "expected Vec f64 2, found Vec f64 1",
+        ),
+        (
+            format!("{two}def main : f64 := f (zeros 2) (zeros 3)\n"),
+            "expected Vec f64 _, found Vec f64 ?",
+        ),
+        (
+            format!(
+                "{two}def main : f64 :=\n  let ⟨n, d⟩ := zeros 2\n  let ⟨m, e⟩ := zeros 3\n  f d e\n"
+            ),
+            "expected Vec f64 n, found Vec f64 m",
+        ),
+        // One size name for two opened vectors.
+        (
+            format!(
+                "{two}def main : f64 :=\n  let ⟨n, d⟩ := zeros 2\n  let ⟨n, e⟩ := zeros 3\n  f d e\n"
+            ),
+            "the name `n` is already in use",
+        ),
+        // A size name opened more than once in a call.
+        (
+            "def main : f64 :=\n  let mut s := 0.0\n  for i in 0..3 do\n    let ⟨n, d⟩ := zeros i\n    s := s + 1.0\n  s\n"
+                .to_string(),
+            "a vector can be opened only in the outermost block of a function",
+        ),
+        // A literal size.
+        (
+            "def f (d : Vec f64 3) : f64 := d[2]\ndef main : f64 := f (zeros 2)\n".to_string(),
+            "expected Vec f64 3, found Vec f64 ?",
+        ),
+        (
+            "def f (d : Vec f64 3) : f64 := d[2]\ndef main : f64 := f [1.0, 2.0]\n".to_string(),
+            "expected Vec f64 3, found Vec f64 2",
+        ),
+        // A local of a named size written with a vector of another.
+        (
+            format!("{two}def g (d : Vec f64 n) : f64 :=\n  let mut w := d\n  w := zeros 9\n  w[0]\n"),
+            "expected Vec f64 n, found Vec f64 ?",
+        ),
+        (
+            "def g (d : Vec f64 n) (e : Vec f64 m) : f64 :=\n  let mut w := d\n  w := e\n  w[0]\n"
+                .to_string(),
+            "expected Vec f64 n, found Vec f64 m",
+        ),
+        (
+            "def g (d : Vec f64 n) : f64 :=\n  let mut w := d\n  if true then\n    w := [1.0]\n  w[0]\n"
+                .to_string(),
+            "expected Vec f64 n, found Vec f64 1",
+        ),
+        // A result of a named size.
+        (
+            "def g (d : Vec f64 n) : Vec f64 n := zeros 1\n".to_string(),
+            "expected Vec f64 n, found Vec f64 ?",
+        ),
+        // Rows of two lengths under one name.
+        (
+            "def g (d : Vec (Vec f64 n) 2) : f64 := d[1][0]\ndef main : f64 := g [[1.0], [1.0, 2.0]]\n"
+                .to_string(),
+            "expected Vec f64 1, found Vec f64 2",
+        ),
+    ];
+    for (src, wanted) in &cases {
+        assert_eq!(&err(src), wanted, "{src}");
+    }
+}
