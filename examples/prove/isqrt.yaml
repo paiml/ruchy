@@ -1,0 +1,13 @@
+def: isqrt
+args: {n: Int}
+returns: Int
+requires: n >= 0
+body: |
+  let mut r := 0
+  while (r + 1) * (r + 1) <= n do
+    r := r + 1
+  r
+---
+def: main
+returns: Int
+body: isqrt 1000000

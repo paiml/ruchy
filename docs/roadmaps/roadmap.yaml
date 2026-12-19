@@ -4187,3 +4187,25 @@ roadmap:
   labels:
   - kind:maintenance
   notes: 'parent: PMAT-275'
+- id: PMAT-482
+  github_issue: 482
+  item_type: task
+  title: "feat(examples): add examples/prove/ Ruchy 5.0 proof script and CI job"
+  status: planned
+  priority: high
+  assigned_to: null
+  created: "2026-12-19T17:34:42Z"
+  updated: "2026-12-19T17:34:42Z"
+  spec: null
+  acceptance_criteria:
+  - "[ ] `examples/prove/prove-ruchy-5.sh` (sha256 `64bd7a0f83cf3ac5391abf047c8c505d0dfe5bd633143266fbcb5feca83e685e`), `examples/prove/isqrt.yaml` (sha256 `f8869f2e7fa667055085b2f6db9aad739db88d4e0809570c967af89c553bd2ed`), `examples/prove/README.md`, and `examples/prove/.gitignore` are committed."
+  - "[ ] `bashrs lint --level error examples/prove/prove-ruchy-5.sh` exits 0 with 0 errors."
+  - "[ ] `QUIET=1 bash examples/prove/prove-ruchy-5.sh` exits 0 with `95 passed, 0 failed`."
+  - "[ ] Self-hosted CI job runs both checks on PRs and pushes to `main`."
+  phases: []
+  subtasks: []
+  estimated_effort: null
+  labels:
+  - kind:code
+  notes: null
+  epic: 451

@@ -67,11 +67,31 @@ jobs:
       - name: README contract against the built binary
         run: cargo test --test readme_contract
 
+  examples-prove:
+    name: examples-prove
+    runs-on: [self-hosted, clean-room]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint examples/prove/prove-ruchy-5.sh with bashrs (0 errors)
+        run: |
+          export PATH="${HOME}/.cargo/bin:${PATH}"
+          if ! command -v bashrs >/dev/null 2>&1; then
+            cargo install --locked bashrs
+          fi
+          bashrs lint --level error examples/prove/prove-ruchy-5.sh
+      - name: Run examples/prove/prove-ruchy-5.sh (QUIET=1)
+        run: |
+          export PATH="${HOME}/.cargo/bin:${PATH}"
+          WORK_BASE="${GITHUB_WORKSPACE}/.work-prove"
+          mkdir -p "${WORK_BASE}"
+          QUIET=1 WORK_BASE="${WORK_BASE}" bash examples/prove/prove-ruchy-5.sh
+
   gate:
     name: gate
     runs-on: ubuntu-latest
     if: always()
-    needs: [ci, readme-contract]
+    needs: [ci, readme-contract, examples-prove]
     steps:
       - name: Check called workflow result
         run: |
@@ -83,4 +103,8 @@ jobs:
             echo "::error::readme-contract did not succeed (result: ${{ needs.readme-contract.result }})"
             exit 1
           fi
-          echo "sovereign-ci and readme-contract succeeded"
+          if [ "${{ needs.examples-prove.result }}" != "success" ]; then
+            echo "::error::examples-prove did not succeed (result: ${{ needs.examples-prove.result }})"
+            exit 1
+          fi
+          echo "sovereign-ci, readme-contract, and examples-prove succeeded"
