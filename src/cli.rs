@@ -188,8 +188,13 @@ pub fn run_with(
         }
     };
     let (text, status) = match rest.as_slice() {
-        [flag] if flag == "--version" => (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK),
-        [flag] if flag == "--help" => (Ok(HELP.to_string()), OK),
+        [flag] if flag == "--version" || flag == "-V" => {
+            (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK)
+        }
+        [flag] if flag == "--help" || flag == "-h" => (Ok(HELP.to_string()), OK),
+        [command, flag] if (flag == "--help" || flag == "-h") && is_command(command) => {
+            (Ok(subcommand_help(command)), OK)
+        }
         [command, file] => command_on(command, file, false, engine, input, out),
         [command, flag, file] if flag == "--strict" => {
             command_on(command, file, true, engine, input, out)
@@ -221,6 +226,38 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
+const COMMANDS: [&str; 9] = [
+    "run",
+    "check",
+    "ir",
+    "prove",
+    "lean",
+    "wasm",
+    "transpile",
+    "test",
+    "serve",
+];
+
+fn is_command(command: &str) -> bool {
+    COMMANDS.contains(&command)
+}
+
+fn subcommand_help(command: &str) -> String {
+    let summary = match command {
+        "run" => "usage: ruchy run [--engine vm|jit] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
+        "test" => "usage: ruchy test [--engine vm|jit] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
+        "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
+        "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
+        "ir" => "usage: ruchy ir [--strict] <file>\n\nPrint the typed IR of the program.\n",
+        "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.15.0) or checked at run time.\n",
+        "lean" => "usage: ruchy lean [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
+        "transpile" => "usage: ruchy transpile [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
+        "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
+        _ => HELP,
+    };
+    summary.to_string()
+}
+
 fn command_on(
     command: &str,
     file: &str,
@@ -229,18 +266,7 @@ fn command_on(
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
-    const COMMANDS: [&str; 9] = [
-        "run",
-        "check",
-        "ir",
-        "prove",
-        "lean",
-        "wasm",
-        "transpile",
-        "test",
-        "serve",
-    ];
-    if !COMMANDS.contains(&command) {
+    if !is_command(command) {
         return usage(&format!("unknown command `{command}`"));
     }
     let src = match std::fs::read_to_string(file) {

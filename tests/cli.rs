@@ -949,3 +949,27 @@ fn corpus_matches_between_vm_and_jit_via_cli() {
     }
     assert!(count >= 8, "expected >= 8 corpus .ruchy files, got {count}");
 }
+
+#[test]
+fn every_subcommand_accepts_help_flags() {
+    for cmd in [
+        "run",
+        "test",
+        "serve",
+        "check",
+        "ir",
+        "prove",
+        "lean",
+        "transpile",
+        "wasm",
+    ] {
+        for flag in ["--help", "-h"] {
+            let (status, out, err) = ruchy(&[cmd, flag]);
+            assert_eq!((status, err.as_str()), (OK, ""), "{cmd} {flag}");
+            assert!(out.contains(&format!("ruchy {cmd}")), "{cmd} {flag}: {out}");
+        }
+    }
+    let (status, out, err) = ruchy(&["-h"]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    assert!(out.contains("usage: ruchy"));
+}
