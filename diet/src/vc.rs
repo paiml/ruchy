@@ -305,6 +305,8 @@ impl Walk<'_> {
                 Val::Whole(v)
             }
             // Below its size: the checker gives the type to nothing else.
+            // For `Fin 0` the two facts cannot both hold, and no run
+            // that has not faulted holds a value of that type.
             Ty::Fin(size) => {
                 let v = self.var();
                 self.facts.push(within(&v, 0, NAT_MAX));

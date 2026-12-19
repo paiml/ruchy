@@ -101,7 +101,6 @@ fn module(body: &str) -> Module {
     lower(&checked)
 }
 
-#[track_caller]
 /// `fin a i` is `i` as a place in `a`, or the fault an index gives;
 /// a place indexes a vector, and `nat` gives its number back.
 #[test]
@@ -127,6 +126,11 @@ fn fin_makes_a_place_in_a_vector() {
          let ⟨k, d⟩ := xs\n  last d (fin d 2)",
         "4.5",
     );
+    // A place is written through as it is read through.
+    gives(
+        "def main : Vec f64 3 :=\n  let mut d := [1.0, 2.0, 3.0]\n  let i := fin d 2\n  d[i] := 9.0\n  d",
+        "[1.0, 2.0, 9.0]",
+    );
     // A place of one size is only a number to a vector of another.
     faults(
         "def at (d : Vec f64 2) (i : Fin 3) : f64 := d[i]\n\
@@ -148,6 +152,7 @@ fn fin_makes_a_place_in_a_vector() {
     );
 }
 
+#[track_caller]
 fn gives(body: &str, want: &str) {
     match in_all(&module(body)) {
         Ok(got) => assert!(got == want, "got {got}, want {want}\n{body}"),

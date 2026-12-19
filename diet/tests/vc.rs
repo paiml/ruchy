@@ -267,6 +267,17 @@ const CASES: &[(&str, &str)] = &[
          def main : f64 := long [1.0, 2.0, 3.0, 4.0] (fin [0, 0, 0] 0)\n",
         "PP",
     ),
+    // A write through a place is proven as a read is.
+    (
+        "def set (d : Vec f64 n) (i : Fin n) : Vec f64 n :=\n  \
+           let mut e := d\n  \
+           e[i] := 9.0\n  \
+           e\n\
+         def main : Vec f64 2 :=\n  \
+           let a := [1.0, 2.0]\n  \
+           set a (fin a 1)\n",
+        "PP",
+    ),
     // `fin` of a number that is not known to be a place is checked.
     (
         "def place (d : Vec f64 n) (i : Nat) : Fin n := fin d i\n\
@@ -605,7 +616,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (47, 23), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (48, 23), "{faulted:?}");
 }
 
 #[test]

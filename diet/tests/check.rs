@@ -1012,9 +1012,6 @@ fn a_contract_may_use_what_cannot_hold_a_function() {
     assert_eq!(func(&c, "all").effects.to_string(), "pure");
 }
 
-/// The proofs take the length a type states as the length of the
-/// vector (`src/vc.rs`). These are the ways a vector of another length
-/// could come to have such a type, each refused.
 /// Only `fin` makes a `Fin`, and one is a place in vectors of its own
 /// size alone: each other way to one is refused.
 #[test]
@@ -1099,6 +1096,9 @@ fn a_fin_comes_only_from_fin() {
     }
 }
 
+/// The proofs take the length a type states as the length of the
+/// vector (`src/vc.rs`). These are the ways a vector of another length
+/// could come to have such a type, each refused.
 #[test]
 fn a_vector_never_gets_a_type_that_states_another_length() {
     let two = "def f (d : Vec f64 n) (e : Vec f64 n) : f64 := d[0]\n";
