@@ -1,0 +1,11 @@
+define main giving f64 as begin
+  let changing xs be zeros of 1000
+  let changing acc be 0.0
+  for each round from 0 up to 500 do
+    for each i from 0 up to 1000 do
+      set xs at i to xs at i times 0.5 plus 1.0
+      set acc to acc plus xs at i
+    end
+  end
+  give acc
+end

@@ -1,0 +1,8 @@
+define main giving f64 as begin
+  let xs be zeros of 1000
+  let changing acc be 0.0
+  for each round from 0 up to 1000 do
+    set acc to fold of (function of a x giving a plus x plus 1.0) and acc and xs
+  end
+  give acc
+end

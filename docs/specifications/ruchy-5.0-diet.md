@@ -145,12 +145,18 @@ tool def classify (text : Str) : Result Label Err
   model "sentiment" |> predict text
 ```
 
-English-style skin. Rule: `of` takes everything to its right as one argument, so the line below can only mean `sum (a * b)`. `(the sum of a) times b` needs the parentheses.
+English-style skin. Rule: `of` takes everything to its right as its last argument, so the line below can only mean `sum (a * b)`. `(sum of a) times b` needs the parentheses.
 
 ```
-to dot with a and b, vectors of n numbers
-  give the sum of a times b
+define inner taking a as (Vec of f64 and n) and b as (Vec of f64 and n) giving f64 as
+  sum of a times b
 ```
+
+Rules of the English skin as built (`diet/src/english.rs`, `diet/grammar/english.grammar`):
+- A file named `.en` or `.voice` is read as this skin. The grammar file holds every word, the order of the words, and the terse tokens they stand for; the program reads that file and nothing else.
+- Each declaration is read every way the grammar allows. Exactly one way: its tokens go to the parser of the terse form. None or more than one: the text is refused. So a second reading is found on every run, not only in a test.
+- Line ends, indentation, commas and full stops mean nothing; `(` and `)` are the words `open` and `close`. Blocks are closed by `end`. A number is digits or number words (`twenty seven`, `five million`, `zero point nine nine nine`), the longest run that is one number. So a spoken transcript, with no punctuation and numbers in words, is a text of this skin.
+- Status: each of the eight benchmark programs has an English form and a spoken transcript in `diet/corpus/`; tests compare the IR dump of each with the terse form's, byte for byte, and count the readings of every example. Not done: strings, tuples, `|>`, `?`, `->` types, type parameters, `if` without `else`, tool addresses and some patterns have no English form; `ruchy wasm` refuses an English file; names are spelled as in the terse form, so a transcript writes `total_of` and `f64` as one word each.
 
 YAML skin. YAML carries structure only (names, arguments, types, contracts, tool metadata). Expression bodies are terse-form strings.
 

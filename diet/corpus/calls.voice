@@ -1,0 +1,1 @@
+define fib taking n as Int giving Int as if n is less than two then n else open fib of n minus one close plus open fib of n minus two close define main giving Int as fib of twenty seven

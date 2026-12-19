@@ -1,0 +1,3 @@
+define fib taking n as Int giving Int as
+  if n is less than 2 then n else (fib of n minus 1) plus (fib of n minus 2)
+define main giving Int as fib of 27

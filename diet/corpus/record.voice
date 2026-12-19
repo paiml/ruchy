@@ -1,0 +1,1 @@
+type Pt is record with x as Int and y as Int end define step taking p as Pt giving Pt as record with x as p dot y plus one and y as p dot x end define main giving Int as begin let changing p be record with x as zero and y as zero end for each i from zero up to one million do set p to step of p end give p dot x plus p dot y end

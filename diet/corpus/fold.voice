@@ -1,0 +1,1 @@
+define main giving f64 as begin let xs be zeros of one thousand let changing acc be zero point zero for each round from zero up to one thousand do set acc to fold of open function of a x giving a plus x plus one point zero close and acc and xs end give acc end

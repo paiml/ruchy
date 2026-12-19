@@ -1,0 +1,9 @@
+define main giving f64 as begin
+  let changing x be 0.0
+  let changing i be 0
+  while i is less than 5000000 do
+    set x to x times 0.999 plus 1.5
+    set i to i plus 1
+  end
+  give x
+end

@@ -1,0 +1,1 @@
+define main giving f64 as begin let changing acc be zero point zero for each i from zero up to twenty thousand do set acc to acc plus open match cholesky of list four point zero and two point zero and two point zero and five point zero end and two when Ok l give l at zero plus l at three when Err anything give zero point zero end close end give acc end
