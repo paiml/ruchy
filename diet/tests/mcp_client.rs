@@ -626,6 +626,11 @@ fn a_line_end_in_the_address_does_not_compile() {
             ),
             "{end:?}: {said}"
         );
+        // The line end is shown as written, so the message stays on its line.
+        assert!(
+            said.contains(&format!("`http://127.0.0.1:8080/a{end}X:y`")),
+            "{said}"
+        );
     }
 }
 

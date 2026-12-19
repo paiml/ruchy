@@ -8,8 +8,9 @@
 //! low byte first, one byte that says which form the text is in (`TERSE`,
 //! `YAML` or `ENGLISH`), then the text. A runtime that finds a length
 //! there runs that program and nothing else (`main.rs`). A runtime from
-//! before the forms reads the four bytes as a length: for a text not in
-//! the terse form that is more than the block holds, and it runs nothing.
+//! before the forms reads the four bytes as a length: for any text not
+//! in the terse form, however short, that is more than the block holds,
+//! and it runs nothing.
 //!
 //! The program is checked before it is packed, so the module holds only
 //! a program that compiles, and one whose `main` is `pure`.

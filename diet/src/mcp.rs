@@ -997,8 +997,9 @@ impl Refused {
 pub fn peer(url: &str) -> Result<(std::net::SocketAddr, &str), String> {
     let refuse = |why: &str| {
         Err(format!(
-            "`{url}` {why}: the address of a tool is `http://`, a loopback address and a port \
-             in numbers, and a path, as in `http://127.0.0.1:8080/mcp`"
+            "`{}` {why}: the address of a tool is `http://`, a loopback address and a port \
+             in numbers, and a path, as in `http://127.0.0.1:8080/mcp`",
+            url.escape_debug()
         ))
     };
     let Some(rest) = url.strip_prefix("http://") else {

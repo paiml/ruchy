@@ -463,7 +463,10 @@ fn a_request_that_is_not_a_post_of_json_to_mcp_is_refused() {
         .expect("the end of the request");
     let mut back = String::new();
     stream.read_to_string(&mut back).expect("a reply");
-    assert_eq!(parts(&back), (400, "the request ends before its body\n"));
+    assert_eq!(
+        parts(&back),
+        (400, "the request ends before its headers do\n")
+    );
     // A body shorter than it says.
     let short = request(
         "POST /mcp HTTP/1.1",
