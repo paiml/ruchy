@@ -56,6 +56,7 @@
 //! stopped by the system and not by the fault.
 
 mod aprender;
+mod fft;
 mod fusion;
 
 use crate::ast::{BinOp, UnOp};
@@ -67,7 +68,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 21] = [
+pub const PRIMS: [&str; 32] = [
     "sum",
     "map",
     "fold",
@@ -89,6 +90,17 @@ pub const PRIMS: [&str; 21] = [
     "cholesky_f32",
     "cholesky_solve_f32",
     "lu_solve",
+    "lu_l",
+    "lu_u",
+    "lu_p",
+    "qr_r",
+    "qr_q",
+    "qr_solve",
+    "fft",
+    "ifft",
+    "rfft",
+    "irfft",
+    "dft",
 ];
 
 /// The start of the message when a built-in is not written as Rust.
@@ -313,7 +325,17 @@ fn assemble_runtime(body: &str) -> String {
         || body.contains("cholesky_solve_f64(")
         || body.contains("cholesky_f32(")
         || body.contains("cholesky_solve_f32(")
-        || body.contains("lu_solve_f32(");
+        || body.contains("lu_solve_f32(")
+        || body.contains("lu_l_f32(")
+        || body.contains("lu_u_f32(")
+        || body.contains("lu_p_f32(")
+        || body.contains("qr_r_f32(")
+        || body.contains("qr_q_f32(")
+        || body.contains("qr_solve_f32(")
+        || body.contains("fft_f32(")
+        || body.contains("dft_f32(")
+        || body.contains("rfft_f32(")
+        || body.contains("irfft_f32(");
     let need_rc = need_io
         || need_zeros
         || need_fill
@@ -364,6 +386,7 @@ fn assemble_runtime(body: &str) -> String {
         rt.push_str(RUNTIME_QUOTED);
     }
     aprender::append_needed(body, &mut rt);
+    fft::append_needed(body, &mut rt);
     rt
 }
 
@@ -1406,6 +1429,42 @@ impl<'m> Emit<'m> {
                 &format!("lu_solve_f32(&{}, &{}, {})", arg(0)?, arg(2)?, arg(1)?),
                 ret,
             )?,
+            "lu_l" => self.solve_result(&format!("lu_l_f32(&{}, {})", arg(0)?, arg(1)?), ret)?,
+            "lu_u" => self.solve_result(&format!("lu_u_f32(&{}, {})", arg(0)?, arg(1)?), ret)?,
+            "lu_p" => self.solve_result(&format!("lu_p_f32(&{}, {})", arg(0)?, arg(1)?), ret)?,
+            "qr_r" => self.solve_result(
+                &format!("qr_r_f32(&{}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "qr_q" => self.solve_result(
+                &format!("qr_q_f32(&{}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "qr_solve" => self.solve_result(
+                &format!(
+                    "qr_solve_f32(&{}, {}, {}, &{})",
+                    arg(0)?,
+                    arg(1)?,
+                    arg(2)?,
+                    arg(3)?
+                ),
+                ret,
+            )?,
+            "fft" => {
+                self.fft_pair_result(&format!("fft_f32(&{}, &{}, false)", arg(0)?, arg(1)?), ret)?
+            }
+            "ifft" => {
+                self.fft_pair_result(&format!("fft_f32(&{}, &{}, true)", arg(0)?, arg(1)?), ret)?
+            }
+            "dft" => self.fft_pair_result(
+                &format!("dft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
+            "rfft" => self.fft_pair_result(&format!("rfft_f32(&{})", arg(0)?), ret)?,
+            "irfft" => self.fft_vec_result(
+                &format!("irfft_f32(&{}, &{}, {})", arg(0)?, arg(1)?, arg(2)?),
+                ret,
+            )?,
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
     }
@@ -1422,6 +1481,33 @@ impl<'m> Emit<'m> {
         let (result, error) = (self.made(ret), self.made(failed));
         Ok(format!(
             "{{ match {call}? {{              Ok(v) => Rc::new({result}::V0(v)),              Err((0, _)) => Rc::new({result}::V1(Rc::new({error}::V0()))),              Err((1, k)) => Rc::new({result}::V1(Rc::new({error}::V1(k)))),              Err((2, _)) => Rc::new({result}::V1(Rc::new({error}::V2()))),              Err((3, k)) => Rc::new({result}::V1(Rc::new({error}::V3(k)))),              Err((_, _)) => Rc::new({result}::V1(Rc::new({error}::V4()))) }} }}"
+        ))
+    }
+
+    /// An FFT built-in returning `Result (Vec f32 ?, Vec f32 ?) FftError`.
+    fn fft_pair_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let (ok_ty, failed) = match bare(ret) {
+            Ty::Named(_, args) if args.len() == 2 => (&args[0], &args[1]),
+            _ => return Err("an FFT built-in gives a value that is no `Result`".to_string()),
+        };
+        let (result, pair, error) = (self.made(ret), self.made(ok_ty), self.made(failed));
+        Ok(format!(
+            "{{ match {call}? {{              Ok((a, b)) => Rc::new({result}::V0({pair}(a, b))),              Err((0, _)) => Rc::new({result}::V1(Rc::new({error}::V0()))),              Err((1, n)) => Rc::new({result}::V1(Rc::new({error}::V1(n)))),              Err((_, _)) => Rc::new({result}::V1(Rc::new({error}::V2()))) }} }}"
+        ))
+    }
+
+    /// An FFT built-in returning `Result (Vec f32 ?) FftError`.
+    fn fft_vec_result(&mut self, call: &str, ret: &Ty) -> R<String> {
+        let failed = match bare(ret) {
+            Ty::Named(_, args) => args.get(1),
+            _ => None,
+        };
+        let Some(failed) = failed else {
+            return Err("an FFT built-in gives a value that is no `Result`".to_string());
+        };
+        let (result, error) = (self.made(ret), self.made(failed));
+        Ok(format!(
+            "{{ match {call}? {{              Ok(v) => Rc::new({result}::V0(v)),              Err((0, _)) => Rc::new({result}::V1(Rc::new({error}::V0()))),              Err((1, n)) => Rc::new({result}::V1(Rc::new({error}::V1(n)))),              Err((_, _)) => Rc::new({result}::V1(Rc::new({error}::V2()))) }} }}"
         ))
     }
 
