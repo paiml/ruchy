@@ -128,19 +128,37 @@ pub fn run_with(
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    stack::deep(|| run_here(module, &write, engine))
+    let mut ran = stack::deep(|| run_here(module, &write, engine, &["main"]))?;
+    ran.pop().unwrap_or_else(|| Err(bad("nothing ran")))
 }
 
-fn run_here(module: &Module, out: crate::io::Out, engine: Engine) -> Result<String, Fault> {
+/// Runs each of the functions named, one after another and each from a
+/// fresh start, and gives for each the canonical text of its value or
+/// its fault, in the order of the names. What they print goes to `out`.
+/// The outer fault is of the module itself, before anything ran.
+pub fn run_each(
+    module: &Module,
+    out: &mut (dyn Write + Send),
+    engine: Engine,
+    names: &[&str],
+) -> Result<Vec<Result<String, Fault>>, Fault> {
+    let out = Mutex::new(out);
+    let write = |bytes: &[u8]| {
+        out.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .write_all(bytes)
+    };
+    stack::deep(|| run_here(module, &write, engine, names))
+}
+
+fn run_here(
+    module: &Module,
+    out: crate::io::Out,
+    engine: Engine,
+    names: &[&str],
+) -> Result<Vec<Result<String, Fault>>, Fault> {
     module.verify().map_err(Fault::Internal)?;
     let prog = compile(module).map_err(Fault::Internal)?;
-    let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
-        return Err(Fault::Entry("the program has no `main`".to_string()));
-    };
-    let f = &module.fns[main];
-    if !f.params.is_empty() {
-        return Err(Fault::Entry("`main` takes parameters".to_string()));
-    }
     #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
     let jit = match engine {
         Engine::Jit => crate::jit::Jit::compile(&prog, module),
@@ -148,13 +166,42 @@ fn run_here(module: &Module, out: crate::io::Out, engine: Engine) -> Result<Stri
     };
     #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
     let _ = engine;
+    let mut ran = Vec::new();
+    for name in names {
+        ran.push(run_one(
+            module,
+            &prog,
+            out,
+            #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+            jit.as_ref(),
+            name,
+        ));
+    }
+    Ok(ran)
+}
+
+/// Runs the function `name` of a compiled module from a fresh start.
+fn run_one(
+    module: &Module,
+    prog: &Program,
+    out: crate::io::Out,
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))] jit: Option<&crate::jit::Jit>,
+    name: &str,
+) -> Result<String, Fault> {
+    let Some(main) = module.fns.iter().position(|f| f.name == name) else {
+        return Err(Fault::Entry(format!("the program has no `{name}`")));
+    };
+    let f = &module.fns[main];
+    if !f.params.is_empty() {
+        return Err(Fault::Entry(format!("`{name}` takes parameters")));
+    }
     let mut vm = Vm {
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        jit: jit.as_ref(),
-        prog: &prog,
+        jit,
+        prog,
         out,
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-        recs: vec![crate::jit::Rec::default(); jit.as_ref().map_or(0, |_| MACHINE_CALLS + 1)],
+        recs: vec![crate::jit::Rec::default(); jit.map_or(0, |_| MACHINE_CALLS + 1)],
         stack: Vec::new(),
         top: 0,
         waits: Vec::new(),
