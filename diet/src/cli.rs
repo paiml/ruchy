@@ -434,7 +434,7 @@ fn serve_http(addr: &str, file: &str, err: &mut dyn Write) -> Outcome {
         Ok(listener) => listener,
         Err(problem) => return rejected(problem),
     };
-    let (token, made) = match token(std::env::var(TOKEN_VAR).ok()) {
+    let (token, made) = match token(crate::io::env(TOKEN_VAR).ok()) {
         Ok(token) => token,
         Err(problem) => return rejected(problem),
     };

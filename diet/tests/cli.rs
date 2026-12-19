@@ -883,3 +883,29 @@ fn a_proven_check_on_a_secret_is_taken_by_prove_and_transpile() {
         assert!(err.contains("it reads a `secret`"), "{err}");
     }
 }
+
+/// The `io` built-ins are written as Rust: the tests that run a
+/// program on each engine pass over one that is refused, so this
+/// holds that these are not.
+#[test]
+fn transpile_writes_the_io_built_ins() {
+    for (n, body) in [
+        "Result Str IoError := read_file \"x\"",
+        "Result Nat IoError := write_file \"x\" \"y\"",
+        "Result Nat IoError := print \"x\"",
+        "Result (secret Str) IoError := secret_file \"x\"",
+        "Result (secret Str) IoError := secret_env \"x\"",
+        "Bool := secret.matches \"x\" \"y\"",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let f = file(
+            &format!("rust-io-{n}.ruchy"),
+            &format!("def main : {body}\n"),
+        );
+        let (status, out, err) = ruchy(&["transpile", &f]);
+        assert_eq!((status, err.as_str()), (OK, ""), "{body}");
+        assert!(out.contains("fn main()"), "{body}");
+    }
+}
