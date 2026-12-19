@@ -75,3 +75,36 @@ fn bench_runs_vm_and_jit_with_parity_in_text_and_json() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn bench_rust_flag_compares_vm_jit_and_transpiled_rust_with_parity() {
+    let dir = std::env::temp_dir().join(format!("ruchy_w2p8_rust_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("b.ruchy");
+    std::fs::write(
+        &file,
+        "def fib (n : Int) : Int := if n <= 1 then n else fib (n - 1) + fib (n - 2)\ndef main : Int := fib 12\n",
+    )
+    .unwrap();
+    let path = file.to_str().unwrap();
+
+    let (code, out, err) = run_cli(&["bench", "--runs", "3", "--rust", path]);
+    assert_eq!(code, 0, "bench --rust failed: {err}");
+    assert!(
+        out.contains("vm:")
+            && out.contains("jit:")
+            && out.contains("rust:")
+            && out.contains("parity: ok"),
+        "unexpected bench --rust text output: {out}"
+    );
+
+    let (code_j, out_j, err_j) = run_cli(&["bench", "--runs=3", "--rust", "--format=json", path]);
+    assert_eq!(code_j, 0, "bench --rust json failed: {err_j}");
+    assert!(
+        out_j.contains(r#""rust_median_ms":"#)
+            && out_j.contains(r#""rust_speedup":"#)
+            && out_j.contains(r#""parity":true"#),
+        "unexpected bench --rust json output: {out_j}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

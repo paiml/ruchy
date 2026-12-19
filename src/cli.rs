@@ -148,6 +148,7 @@ struct CliOpts {
     format_json: bool,
     only: Option<String>,
     runs: Option<usize>,
+    bench_rust: bool,
 }
 
 fn parse_runs(val: &str) -> Result<usize, String> {
@@ -157,7 +158,14 @@ fn parse_runs(val: &str) -> Result<usize, String> {
     }
 }
 
-type StrippedOpts = (vm::Engine, bool, Option<String>, Option<usize>, Vec<String>);
+type StrippedOpts = (
+    vm::Engine,
+    bool,
+    Option<String>,
+    Option<usize>,
+    bool,
+    Vec<String>,
+);
 
 fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
     let mut opts = CliOpts::default();
@@ -216,6 +224,9 @@ fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
         } else if let Some(val) = args[i].strip_prefix("--runs=") {
             opts.runs = Some(parse_runs(val)?);
             i += 1;
+        } else if args[i] == "--rust" {
+            opts.bench_rust = true;
+            i += 1;
         } else {
             rest.push(args[i].clone());
             i += 1;
@@ -228,7 +239,14 @@ fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
             _ => vm::Engine::Jit,
         },
     };
-    Ok((engine, opts.format_json, opts.only, opts.runs, rest))
+    Ok((
+        engine,
+        opts.format_json,
+        opts.only,
+        opts.runs,
+        opts.bench_rust,
+        rest,
+    ))
 }
 
 #[allow(dead_code)]
@@ -267,7 +285,7 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    let (engine, format_json, only, runs, rest) = match strip_opts(args) {
+    let (engine, format_json, only, runs, bench_rust, rest) = match strip_opts(args) {
         Ok(parsed) => parsed,
         Err(problem) => {
             let (text, status) = usage(&problem);
@@ -293,6 +311,7 @@ pub fn run_with(
             format_json,
             only.as_deref(),
             runs.unwrap_or(11),
+            bench_rust,
             input,
             out,
         ),
@@ -304,6 +323,7 @@ pub fn run_with(
             format_json,
             only.as_deref(),
             runs.unwrap_or(11),
+            bench_rust,
             input,
             out,
         ),
@@ -362,7 +382,7 @@ fn subcommand_help(command: &str) -> String {
     let summary = match command {
         "run" => "usage: ruchy run [--engine vm|jit] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
         "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
-        "bench" => "usage: ruchy bench [--runs N] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (default median of 11 runs) and verify exact parity.\n",
+        "bench" => "usage: ruchy bench [--runs N] [--rust] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (and transpiled `rustc -O` with `--rust`) with exact parity verification.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--strict] <file>\n\nPrint the typed IR of the program.\n",
@@ -384,6 +404,7 @@ fn command_on(
     format_json: bool,
     only: Option<&str>,
     runs: usize,
+    bench_rust: bool,
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
@@ -420,7 +441,7 @@ fn command_on(
     match command {
         "run" => ran(file, &module, engine, out),
         "test" => tested(file, &module, engine, format_json, out),
-        "bench" => benched(file, &module, runs, format_json),
+        "bench" => benched(file, &module, runs, bench_rust, format_json),
         "serve" if tools.is_empty() => {
             let none = format!("{file}: no function is marked `tool`\n");
             (Err(none), REJECTED)
@@ -860,7 +881,69 @@ fn tested(
     (Ok(text), status)
 }
 
-fn benched(file: &str, module: &Module, runs: usize, format_json: bool) -> Outcome {
+fn bench_transpiled_rust(
+    file: &str,
+    module: &Module,
+    runs: usize,
+) -> Result<(f64, String), String> {
+    let rs = crate::rust::emit(module, file).map_err(|e| format!("{file}: {e}\n"))?;
+    let dir = std::env::temp_dir().join(format!(
+        "ruchy_bench_rust_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{file}: {e}\n"))?;
+    let rs_path = dir.join("prog.rs");
+    let bin_path = dir.join("prog");
+    std::fs::write(&rs_path, &rs).map_err(|e| format!("{file}: {e}\n"))?;
+    let compile = std::process::Command::new("rustc")
+        .args(["-O", "--edition=2021"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .map_err(|e| format!("{file}: failed to run `rustc`: {e}\n"))?;
+    if !compile.status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(format!(
+            "{file}: `rustc -O` failed: {}\n",
+            String::from_utf8_lossy(&compile.stderr)
+        ));
+    }
+    let mut times = Vec::with_capacity(runs);
+    let mut last = String::new();
+    for _ in 0..runs {
+        let t0 = std::time::Instant::now();
+        let out = std::process::Command::new(&bin_path)
+            .output()
+            .map_err(|e| format!("{file}: failed to run compiled binary: {e}\n"))?;
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(format!(
+                "{file}: compiled Rust exited with {}: {}\n",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            ));
+        }
+        times.push(ms);
+        last = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    times.sort_by(|a, b| a.total_cmp(b));
+    Ok((times[times.len() / 2], last))
+}
+
+fn benched(
+    file: &str,
+    module: &Module,
+    runs: usize,
+    bench_rust: bool,
+    format_json: bool,
+) -> Outcome {
     let measure = |engine: vm::Engine| -> Result<(f64, String), String> {
         let mut times = Vec::with_capacity(runs);
         let mut last = String::new();
@@ -884,9 +967,7 @@ fn benched(file: &str, module: &Module, runs: usize, format_json: bool) -> Outco
         Ok(v) => v,
         Err(e) => return (Err(e), FAULTED),
     };
-    let parity = vm_out == jit_out;
-    let speedup = if jit_ms > 0.0 { vm_ms / jit_ms } else { 1.0 };
-    if !parity {
+    if vm_out != jit_out {
         return (
             Err(format!(
                 "{file}: parity mismatch between vm (`{vm_out}`) and jit (`{jit_out}`)\n"
@@ -894,20 +975,52 @@ fn benched(file: &str, module: &Module, runs: usize, format_json: bool) -> Outco
             FAULTED,
         );
     }
+    let speedup = if jit_ms > 0.0 { vm_ms / jit_ms } else { 1.0 };
+    let rust_res = if bench_rust {
+        match bench_transpiled_rust(file, module, runs) {
+            Ok((r_ms, r_out)) => {
+                if r_out != vm_out {
+                    return (
+                        Err(format!(
+                            "{file}: parity mismatch between vm (`{vm_out}`) and rust (`{r_out}`)\n"
+                        )),
+                        FAULTED,
+                    );
+                }
+                let r_speedup = if r_ms > 0.0 { vm_ms / r_ms } else { 1.0 };
+                Some((r_ms, r_speedup))
+            }
+            Err(e) => return (Err(e), FAULTED),
+        }
+    } else {
+        None
+    };
     if format_json {
-        let doc = crate::json::Json::Object(vec![
+        let mut fields = vec![
             ("file".into(), crate::json::Json::Str(file.to_string())),
             ("runs".into(), crate::json::Json::Int(runs as i64)),
             ("vm_median_ms".into(), crate::json::Json::Float(vm_ms)),
             ("jit_median_ms".into(), crate::json::Json::Float(jit_ms)),
             ("speedup".into(), crate::json::Json::Float(speedup)),
             ("parity".into(), crate::json::Json::Bool(true)),
-        ]);
+        ];
+        if let Some((r_ms, r_speedup)) = rust_res {
+            fields.push(("rust_median_ms".into(), crate::json::Json::Float(r_ms)));
+            fields.push(("rust_speedup".into(), crate::json::Json::Float(r_speedup)));
+        }
+        let doc = crate::json::Json::Object(fields);
         return (Ok(format!("{}\n", doc.write())), OK);
     }
-    let text = format!(
-        "bench {file} (runs={runs})\n  vm:  {vm_ms:.3} ms (median)\n  jit: {jit_ms:.3} ms (median)\n  speedup: {speedup:.2}x (parity: ok)\n"
+    let mut text = format!(
+        "bench {file} (runs={runs})\n  vm:  {vm_ms:.3} ms (median)\n  jit: {jit_ms:.3} ms (median)\n"
     );
+    if let Some((r_ms, r_speedup)) = rust_res {
+        text.push_str(&format!(
+            "  rust: {r_ms:.3} ms (median, {r_speedup:.2}x vs vm)\n  speedup: {speedup:.2}x jit, {r_speedup:.2}x rust (parity: ok)\n"
+        ));
+    } else {
+        text.push_str(&format!("  speedup: {speedup:.2}x (parity: ok)\n"));
+    }
     (Ok(text), OK)
 }
 
