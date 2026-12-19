@@ -1110,12 +1110,19 @@ impl<'m> Emit<'m> {
             Op::Payload(d, a, v, k) => (*d, self.payload(reg_ty(f, *a)?, *a, *v, *k)?),
             Op::Len(d, a) => match bare(reg_ty(f, *a)?) {
                 Ty::Vec(..) => (*d, format!("{}.len() as u64", self.vector(*a))),
-                _ => return Err("the length of a value that is not a vector".to_string()),
+                Ty::Str => (*d, format!("r{a}.len() as u64")),
+                _ => return Err("the length of a value that is not a vector or string".to_string()),
             },
-            Op::Index(d, a, i) => {
-                let a = self.vector(*a);
-                (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
-            }
+            Op::Index(d, a, i) => match bare(reg_ty(f, *a)?) {
+                Ty::Str => (
+                    *d,
+                    format!("u64::from(r{a}.as_bytes()[at(i128::from(r{i}), r{a}.len())?])"),
+                ),
+                _ => {
+                    let a = self.vector(*a);
+                    (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
+                }
+            },
             _ => return Err("an operation that gives no value".to_string()),
         })
     }

@@ -142,6 +142,77 @@ fn parse_engine(name: &str) -> Result<vm::Engine, String> {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct CliOpts {
+    engine: Option<vm::Engine>,
+    format_json: bool,
+    only: Option<String>,
+}
+
+fn strip_opts(args: &[String]) -> Result<(vm::Engine, bool, Option<String>, Vec<String>), String> {
+    let mut opts = CliOpts::default();
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--engine" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--engine` requires a value (`vm` or `jit`)".to_string());
+            };
+            opts.engine = Some(parse_engine(val)?);
+            i += 2;
+        } else if let Some(val) = args[i].strip_prefix("--engine=") {
+            opts.engine = Some(parse_engine(val)?);
+            i += 1;
+        } else if args[i] == "--format" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--format` requires a value (`text` or `json`)".to_string());
+            };
+            match val.as_str() {
+                "json" => opts.format_json = true,
+                "text" => opts.format_json = false,
+                other => {
+                    return Err(format!(
+                        "unknown format `{other}`: expected `text` or `json`"
+                    ))
+                }
+            }
+            i += 2;
+        } else if let Some(val) = args[i].strip_prefix("--format=") {
+            match val {
+                "json" => opts.format_json = true,
+                "text" => opts.format_json = false,
+                other => {
+                    return Err(format!(
+                        "unknown format `{other}`: expected `text` or `json`"
+                    ))
+                }
+            }
+            i += 1;
+        } else if args[i] == "--only" {
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--only` requires a function prefix".to_string());
+            };
+            opts.only = Some(val.clone());
+            i += 2;
+        } else if let Some(val) = args[i].strip_prefix("--only=") {
+            opts.only = Some(val.to_string());
+            i += 1;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    let engine = match opts.engine {
+        Some(e) => e,
+        None => match std::env::var(ENGINE_VAR) {
+            Ok(v) if !v.is_empty() => parse_engine(&v)?,
+            _ => vm::Engine::Jit,
+        },
+    };
+    Ok((engine, opts.format_json, opts.only, rest))
+}
+
+#[allow(dead_code)]
 fn strip_engine(args: &[String]) -> Result<(vm::Engine, Vec<String>), String> {
     let mut engine: Option<vm::Engine> = None;
     let mut rest = Vec::with_capacity(args.len());
@@ -177,7 +248,7 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    let (engine, rest) = match strip_engine(args) {
+    let (engine, format_json, only, rest) = match strip_opts(args) {
         Ok(parsed) => parsed,
         Err(problem) => {
             let (text, status) = usage(&problem);
@@ -195,10 +266,26 @@ pub fn run_with(
         [command, flag] if (flag == "--help" || flag == "-h") && is_command(command) => {
             (Ok(subcommand_help(command)), OK)
         }
-        [command, file] => command_on(command, file, false, engine, input, out),
-        [command, flag, file] if flag == "--strict" => {
-            command_on(command, file, true, engine, input, out)
-        }
+        [command, file] => command_on(
+            command,
+            file,
+            false,
+            engine,
+            format_json,
+            only.as_deref(),
+            input,
+            out,
+        ),
+        [command, flag, file] if flag == "--strict" => command_on(
+            command,
+            file,
+            true,
+            engine,
+            format_json,
+            only.as_deref(),
+            input,
+            out,
+        ),
         #[cfg(not(target_family = "wasm"))]
         [command, flag, addr, file] if command == "serve" && flag == "--http" => {
             serve_http(addr, file, err)
@@ -258,11 +345,14 @@ fn subcommand_help(command: &str) -> String {
     summary.to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn command_on(
     command: &str,
     file: &str,
     strict: bool,
     engine: vm::Engine,
+    format_json: bool,
+    only: Option<&str>,
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
@@ -284,7 +374,17 @@ fn command_on(
     });
     let (module, notes, fell, tools) = match compiled {
         Ok(compiled) => compiled,
-        Err(problem) => return (Err(format!("{file}:{problem}\n")), REJECTED),
+        Err(problem) => {
+            if format_json && matches!(command, "check" | "prove") {
+                let doc = crate::json::Json::Object(vec![
+                    ("file".into(), crate::json::Json::Str(file.to_string())),
+                    ("ok".into(), crate::json::Json::Bool(false)),
+                    ("error".into(), crate::json::Json::Str(problem)),
+                ]);
+                return (Ok(format!("{}\n", doc.write())), REJECTED);
+            }
+            return (Err(format!("{file}:{problem}\n")), REJECTED);
+        }
     };
     match command {
         "run" => ran(file, &module, engine, out),
@@ -302,13 +402,21 @@ fn command_on(
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
         "transpile" => transpiled(file, &module, &fell),
+        "check" if format_json => {
+            let doc = crate::json::Json::Object(vec![
+                ("file".into(), crate::json::Json::Str(file.to_string())),
+                ("ok".into(), crate::json::Json::Bool(true)),
+                ("notes".into(), crate::json::Json::Str(notes)),
+            ]);
+            (Ok(format!("{}\n", doc.write())), OK)
+        }
         "check" if !notes.is_empty() => (Err(notes), OK),
         "check" => (Ok(String::new()), OK),
         "lean" => {
             let found = crate::oblige::all(&module, &fell);
             (Ok(crate::vc::file(&module, &found)), OK)
         }
-        "prove" => proved(file, &module, &fell, strict),
+        "prove" => proved(file, &module, &fell, strict, format_json, only),
         _ => (Ok(module.dump()), OK),
     }
 }
@@ -338,17 +446,72 @@ fn no_secret_fault(compiled: Compiled) -> Result<Compiled, String> {
 }
 
 /// `ruchy prove`: the obligation report.
-fn proved(file: &str, module: &Module, fell: &[String], strict: bool) -> Outcome {
+fn proved(
+    file: &str,
+    module: &Module,
+    fell: &[String],
+    strict: bool,
+    format_json: bool,
+    only: Option<&str>,
+) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
-    let checked = match with_lean(module, &mut found) {
-        Ok(line) => line,
-        Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
+    let filtered_mod = only.map(|prefix| Module {
+        types: module.types.clone(),
+        fns: module
+            .fns
+            .iter()
+            .filter(|f| f.name.starts_with(prefix))
+            .cloned()
+            .collect(),
+    });
+    let target_mod = filtered_mod.as_ref().unwrap_or(module);
+    if let Some(prefix) = only {
+        found.retain(|o| o.func.starts_with(prefix));
+    }
+    let checked = if found.is_empty() {
+        String::new()
+    } else {
+        match with_lean(target_mod, &mut found) {
+            Ok(line) => line,
+            Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
+        }
     };
-    if let Err(problem) = crate::oblige::secret(module, &found) {
+    if let Err(problem) = crate::oblige::secret(target_mod, &found) {
         return (Err(format!("{file}: {problem}\n")), REJECTED);
     }
     let proven = found.iter().all(|o| o.status == Status::Proven);
     let status = if strict && !proven { REJECTED } else { OK };
+    if format_json {
+        let items: Vec<crate::json::Json> = found
+            .iter()
+            .map(|o| {
+                let st = if o.status == Status::Proven {
+                    "proven"
+                } else {
+                    "checked"
+                };
+                crate::json::Json::Object(vec![
+                    (
+                        "id".into(),
+                        crate::json::Json::Str(format!("{}#{}", o.func, o.number)),
+                    ),
+                    ("func".into(), crate::json::Json::Str(o.func.clone())),
+                    ("status".into(), crate::json::Json::Str(st.into())),
+                    (
+                        "description".into(),
+                        crate::json::Json::Str(format!("{:?}", o.kind)),
+                    ),
+                ])
+            })
+            .collect();
+        let doc = crate::json::Json::Object(vec![
+            ("file".into(), crate::json::Json::Str(file.to_string())),
+            ("ok".into(), crate::json::Json::Bool(status == OK)),
+            ("all_proven".into(), crate::json::Json::Bool(proven)),
+            ("obligations".into(), crate::json::Json::Array(items)),
+        ]);
+        return (Ok(format!("{}\n", doc.write())), status);
+    }
     let given = crate::oblige::assumptions(module);
     let hint = if checked.is_empty() && !proven {
         "hint: set RUCHY_LEAN=/path/to/lean-4.15.0 to discharge obligations with Lean 4.15.0\n"

@@ -445,6 +445,11 @@ impl Parser {
                 self.next();
                 &mut ensures
             };
+            // Optional Rattle-style named contract clause: `requires small: n < 100`
+            if matches!(self.peek(), Tok::Lower(_)) && *self.peek2() == Tok::Sym(":") {
+                self.next();
+                self.next();
+            }
             list.push(self.expr()?);
             if header_block && self.is(&Tok::Newline) && !matches!(self.peek2(), Tok::Sym(":=")) {
                 self.next();

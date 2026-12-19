@@ -387,6 +387,7 @@ impl<'a> Fx<'a> {
         };
         let elem = match self.st.shallow(&txs.ty) {
             Ty::Vec(elem, _) => *elem,
+            Ty::Str => Ty::Nat,
             Ty::Var(_) => {
                 let elem = self.st.fresh();
                 let shape = Ty::Vec(Box::new(elem.clone()), self.st.fresh_size());
