@@ -134,3 +134,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM `fin(v, i)` and `sum` on `Vec<f32>`**: `fin` enforces unsigned `i64.ge_u` bounds check against the vector length header, returning `FAULT_INDEX` on exact boundary `i == len` and above; `sum` accumulates left-to-right with canonical NaN matching the interpreter bit-for-bit.
 - **Lean 4.15.0 signed `Int` symbolic `*` non-negativity**: Emits the sound guarded implication `0 <= x /\ 0 <= y -> 0 <= x * y` for symbolic products, verified in live Lean 4.15.0 (`tests/wave6_suite.rs`).
 - **Chaotic RK4 Lorenz & 4-Body Gravity 4-way IEEE-754 parity**: Verified bit-exact (0-ULP divergence) across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and transpiled `rustc -O`.
+
+## Wave v5.13.0 Additions
+
+- **Direct WASM `Vec<Int>`/`Vec<Nat>` `+/-` and `Vec<Int>` unary `-v`**: Performs exact signed/unsigned overflow and `i64::MIN` negation checks per element, emitting `FAULT_OVERFLOW` matching the interpreter bit-for-bit; verified under `wasmtime 51.0.2` (`tests/wave7_suite.rs`, `tests/wave7_p7_p9.rs`).
+- **Lean 4.15.0 strict positivity for symbolic `*`**: Emits the sound guarded implication `0 < x /\ 0 < y -> 0 < x * y`, verified in live Lean 4.15.0 (`tests/wave7_suite.rs`).
+- **10th Flagship Direct-WASM Simulation (`examples/wasm/gray_scott_rd.ruchy`)**: `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity across VM, JIT, Direct WASM, and `rustc -O`.
