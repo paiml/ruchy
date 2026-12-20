@@ -1,0 +1,19 @@
+-- Signed max/min-tracking Maximum Product Subarray on 8 integers
+def max2 (a : Int) (b : Int) : Int := if a > b then a else b
+def min2 (a : Int) (b : Int) : Int := if a < b then a else b
+
+def main : Int :=
+  let a := [2, 3, -2, 4, -1, 2, -3, 2]
+  let mut hi := a[0]
+  let mut lo := a[0]
+  let mut best := a[0]
+  for i in 1..8 do
+    let x := a[i]
+    let p1 := hi * x
+    let p2 := lo * x
+    let nhi := max2 x (max2 p1 p2)
+    let nlo := min2 x (min2 p1 p2)
+    hi := nhi
+    lo := nlo
+    best := max2 best hi
+  best

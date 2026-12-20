@@ -372,6 +372,7 @@ struct FnEmit<'a> {
     code: Vec<u8>,
     /// Stack of breakable depth offsets (how many WASM blocks each IR breakable occupies)
     block_depths: Vec<u32>,
+    block_broken: Vec<bool>,
     fn_refs: BTreeMap<Reg, String>,
     closures: BTreeMap<Reg, (String, Vec<Reg>)>,
     prim_refs: BTreeMap<Reg, String>,
@@ -433,6 +434,7 @@ fn emit_func(
         tmp_f32,
         code: Vec::new(),
         block_depths: Vec::new(),
+        block_broken: Vec::new(),
         fn_refs: BTreeMap::new(),
         closures: BTreeMap::new(),
         prim_refs: BTreeMap::new(),
@@ -675,22 +677,26 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_ops(&mut self, ops: &[Op]) -> Result<(), String> {
+    /// Emits `ops` sequentially, stopping after an unconditional `Op::Break` or `Op::Ret`.
+    /// Returns `Some(u32::MAX)` on `Ret`, `Some(n)` on `Break(n)`, or `None` if control falls through.
+    fn emit_ops(&mut self, ops: &[Op]) -> Result<Option<u32>, String> {
         for op in ops {
-            self.emit_op(op)?;
+            if let Some(ex) = self.emit_op(op)? {
+                return Ok(Some(ex));
+            }
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn emit_op(&mut self, op: &Op) -> Result<(), String> {
+    fn emit_op(&mut self, op: &Op) -> Result<Option<u32>, String> {
         if matches!(op, Op::Block(ops) if ops.is_empty())
             || matches!(op, Op::If(_, t, e) if t.is_empty() && e.is_empty())
         {
-            return Ok(());
+            return Ok(None);
         }
         if let Op::Move(d, a) = op {
             if d == a {
-                return Ok(());
+                return Ok(None);
             }
         }
         if let Op::For(var, lo, hi, _) = op {
@@ -703,7 +709,7 @@ impl FnEmit<'_> {
                     lo_v >= hi_v
                 };
                 if zero_trip {
-                    return Ok(());
+                    return Ok(None);
                 }
             }
         }
@@ -868,7 +874,10 @@ impl FnEmit<'_> {
                     }
                     (UnOp::Neg, Ty::Vec(elem, _)) => {
                         let elem = elem.as_ref().clone();
-                        return self.emit_vec_neg(*d, *a, &elem);
+                        {
+                            self.emit_vec_neg(*d, *a, &elem)?;
+                            return Ok(None);
+                        }
                     }
                     _ => return Err(format!("direct WASM unsupported unary op on `{ta}`")),
                 }
@@ -991,7 +1000,12 @@ impl FnEmit<'_> {
                 self.emit_variant(*d, *v_idx, args)?;
             }
             Op::IsVariant(d, a, v_idx) => {
-                self.emit_is_variant(*d, *a, *v_idx);
+                if let Some(&actual) = self.consts.variants.get(a) {
+                    self.i32_const(i32::from(actual == *v_idx));
+                    self.local_set(self.reg_local[*d as usize]);
+                } else {
+                    self.emit_is_variant(*d, *a, *v_idx);
+                }
             }
             Op::Payload(d, a, _v_idx, f_idx) => {
                 self.emit_payload(*d, *a, *f_idx)?;
@@ -1031,10 +1045,13 @@ impl FnEmit<'_> {
             }
             Op::If(c, then_ops, else_ops) => {
                 if let Some(&known) = self.consts.bools.get(c) {
-                    if known {
-                        self.emit_ops(then_ops)?;
+                    let exited = if known {
+                        self.emit_ops(then_ops)?
                     } else {
-                        self.emit_ops(else_ops)?;
+                        self.emit_ops(else_ops)?
+                    };
+                    if let Some(ex) = exited {
+                        return Ok(Some(ex));
                     }
                 } else {
                     self.consts.clear();
@@ -1081,12 +1098,24 @@ impl FnEmit<'_> {
                     *d += 1;
                 }
                 self.block_depths.push(0);
-                self.emit_ops(ops)?;
+                self.block_broken.push(false);
+                let exited = self.emit_ops(ops)?;
                 self.block_depths.pop();
+                let broken_here = self.block_broken.pop().unwrap_or(true);
                 for d in &mut self.block_depths {
                     *d -= 1;
                 }
                 self.code.push(0x0b);
+                self.consts.post_op(op, pending_const);
+                return Ok(if broken_here {
+                    None
+                } else {
+                    match exited {
+                        Some(u32::MAX) => Some(u32::MAX),
+                        Some(n) if n > 0 => Some(n - 1),
+                        _ => None,
+                    }
+                });
             }
             Op::Loop(ops) => {
                 self.code.push(0x02); // outer block (break target)
@@ -1097,10 +1126,12 @@ impl FnEmit<'_> {
                     *d += 2;
                 }
                 self.block_depths.push(1);
+                self.block_broken.push(false);
                 self.emit_ops(ops)?;
                 self.code.push(0x0c); // br 0 (continue loop)
                 uleb(&mut self.code, 0);
                 self.block_depths.pop();
+                self.block_broken.pop();
                 for d in &mut self.block_depths {
                     *d -= 2;
                 }
@@ -1126,8 +1157,10 @@ impl FnEmit<'_> {
                     *d += 2;
                 }
                 self.block_depths.push(1);
+                self.block_broken.push(false);
                 self.emit_ops(ops)?;
                 self.block_depths.pop();
+                self.block_broken.pop();
                 for d in &mut self.block_depths {
                     *d -= 2;
                 }
@@ -1148,9 +1181,12 @@ impl FnEmit<'_> {
                     .len()
                     .checked_sub(*n as usize + 1)
                     .ok_or_else(|| format!("invalid break {n}"))?;
+                self.block_broken[idx] = true;
                 let depth = self.block_depths[idx];
                 self.code.push(0x0c); // br
                 uleb(&mut self.code, u64::from(depth));
+                self.consts.post_op(op, pending_const);
+                return Ok(Some(*n));
             }
             Op::Ret(a) => {
                 self.global_get(G_DEPTH);
@@ -1159,10 +1195,12 @@ impl FnEmit<'_> {
                 self.global_set(G_DEPTH);
                 self.local_get(self.reg_local[*a as usize]);
                 self.code.push(0x0f); // return
+                self.consts.post_op(op, pending_const);
+                return Ok(Some(u32::MAX));
             }
         }
         self.consts.post_op(op, pending_const);
-        Ok(())
+        Ok(None)
     }
 
     fn emit_prim(&mut self, d: Reg, name: &str, args: &[Reg]) -> Result<(), String> {

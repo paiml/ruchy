@@ -1,0 +1,18 @@
+-- Exact Farey sequence F_12 length (fractions in [0, 1] with denominator <= 12)
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..16 do
+    if b != 0 then
+      let r := a % b
+      a := b
+      b := r
+  a
+
+def main : Int :=
+  let mut count := 2
+  for q in 2..13 do
+    for p in 1..13 do
+      if p < q && gcd p q == 1 then
+        count := count + 1
+  count

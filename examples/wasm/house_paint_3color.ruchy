@@ -1,0 +1,18 @@
+-- 3-color minimum-cost Paint House DP across 8 houses
+def min2 (a : Int) (b : Int) : Int := if a < b then a else b
+
+def main : Int :=
+  let c0 := [17, 16, 14, 11, 20, 9, 13, 15]
+  let c1 := [2, 16, 3, 18, 7, 14, 10, 6]
+  let c2 := [17, 5, 19, 8, 12, 11, 4, 18]
+  let mut r := c0[0]
+  let mut g := c1[0]
+  let mut b := c2[0]
+  for i in 1..8 do
+    let nr := c0[i] + min2 g b
+    let ng := c1[i] + min2 r b
+    let nb := c2[i] + min2 r g
+    r := nr
+    g := ng
+    b := nb
+  min2 r (min2 g b)

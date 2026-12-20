@@ -665,6 +665,29 @@ impl Walk<'_> {
             );
             return;
         }
+        if lo < 0 && y.lit == Some(-1) {
+            let val = if kind == Kind::Rem {
+                lit(0)
+            } else if let Some(inner) = x
+                .text
+                .strip_prefix("((0 : Int) - ")
+                .and_then(|s| s.strip_suffix(')'))
+            {
+                Term {
+                    text: inner.to_string(),
+                    lit: None,
+                    vars: x.vars.clone(),
+                }
+            } else {
+                Term {
+                    text: format!("((0 : Int) - {})", x.text),
+                    lit: None,
+                    vars: x.vars.clone(),
+                }
+            };
+            self.set(dst, Val::Whole(val));
+            return;
+        }
         if x.lit == Some(0) {
             self.set(dst, Val::Whole(lit(0)));
             return;
