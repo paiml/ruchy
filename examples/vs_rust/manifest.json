@@ -448,6 +448,78 @@
       "wasm_direct": true,
       "skip_stdout_eq": true,
       "description": "Pure-YAML spring-damper vehicle suspension step (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "secret_nonce_bucket",
+      "mechanism": "secret_taint_nonleak",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "secret_nonce_bucket.ruchy",
+      "naive_rs": "secret_nonce_bucket_naive.rs",
+      "idiomatic_rs": "secret_nonce_bucket_idiomatic.rs",
+      "expert_rs": "secret_nonce_bucket_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Public bucket index calculation isolated from Secret-tainted key material"
+    },
+    {
+      "id": "cholesky_diag_scaled",
+      "mechanism": "aprender_cholesky_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "cholesky_diag_scaled.ruchy",
+      "naive_rs": "cholesky_diag_scaled_naive.rs",
+      "idiomatic_rs": "cholesky_diag_scaled_idiomatic.rs",
+      "expert_rs": "cholesky_diag_scaled_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Built-in aprender-solve Cholesky determinant trace on diagonally dominant SPD matrix"
+    },
+    {
+      "id": "fft_nyquist_4pt",
+      "mechanism": "aprender_fft_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "fft_nyquist_4pt.ruchy",
+      "naive_rs": "fft_nyquist_4pt_naive.rs",
+      "idiomatic_rs": "fft_nyquist_4pt_idiomatic.rs",
+      "expert_rs": "fft_nyquist_4pt_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Built-in aprender-fft 4-point Nyquist alternating wave bin-2 magnitude"
+    },
+    {
+      "id": "threefry_variance_4",
+      "mechanism": "aprender_threefry_prng",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "threefry_variance_4.ruchy",
+      "naive_rs": "threefry_variance_4_naive.rs",
+      "idiomatic_rs": "threefry_variance_4_idiomatic.rs",
+      "expert_rs": "threefry_variance_4_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Counter-based threefry_f64 4-lane sample variance with proven index bounds"
+    },
+    {
+      "id": "ceil_div_positive",
+      "mechanism": "checked_div_nonzero",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "ceil_div_positive.ruchy",
+      "naive_rs": "ceil_div_positive_naive.rs",
+      "idiomatic_rs": "ceil_div_positive_idiomatic.rs",
+      "expert_rs": "ceil_div_positive_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Positive integer ceiling division with statically proven nonzero divisor"
+    },
+    {
+      "id": "total_lucas_seq",
+      "mechanism": "total_termination",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "total_lucas_seq.ruchy",
+      "naive_rs": "total_lucas_seq_naive.rs",
+      "idiomatic_rs": "total_lucas_seq_idiomatic.rs",
+      "expert_rs": "total_lucas_seq_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Total structural recursion computing Lucas numbers with compile-time termination proof"
     }
   ]
 }
