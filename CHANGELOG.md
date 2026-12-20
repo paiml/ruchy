@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.80.0] - 2026-12-20
+
+### Added (PAIML Dogfooding Overhaul + Latest `aprender 0.82.0` + Self-Improving `.apr` RL Policy)
+- **Latest `aprender 0.82.0` Upgrade (`Cargo.toml`, `Cargo.lock`):** Upgraded all 5 zero-dependency leaf crates (`aprender-{fft,rand,solve,sparse,tensor}`) from `0.81.0` to `0.82.0` (`Cargo.lock` stays at exactly 6 packages).
+- **Zero-Theater `pv`, `probador`, & Direct WASM CI (`.github/workflows/ci.yml`, `tests/wasm_direct.rs`):** `lean-and-pv` now installs pinned `aprender-contracts-cli` (`pv`), validates `contracts/ruchy-readme-v1.yaml` + `contracts/ruchy-5-soundness-v1.yaml`, and runs both previously-skipped `pv` integration tests; `wasm-and-arm64` now executes `wasm_direct` + `m1`/`m3`/`m4` gates (with `CI=true` panicking on missing `RUCHY_WASMTIME`).
+- **Contract Reconciliation (`contracts/MIGRATION.md`, `contracts/ruchy-5-soundness-v1.yaml`):** Accounted for all 46 pre-diet Ruchy 4.x contracts (`ported`/`superseded` in `contracts/archive/`) and bound `contracts/ruchy-readme-v1.yaml` to live `tests/readme_contract.rs` names.
+- **Self-Testing PAIML Gates (`scripts/check-paiml-versions.sh`, `scripts/probar-wasm-smoke.sh`):** `bash -n`, `shellcheck -S error`, and `bashrs lint` clean scripts with `--self-test` & anti-vacuity enforcing `0.8X+` version equality and out-of-band `probador` Direct-WASM smoke verification.
+- **Self-Improving `aprender` RL Policy (`src/policy.rs`, `tests/p3_rl_policy_gate.rs`):** `#![forbid(unsafe_code)]`, zero-dep Ridge Linear Contextual Bandit (dogfooding `aprender-solve 0.82.0`'s `cholesky_f64`), Root-Cause-Deduped EXP3 adaptive fuzzing allocator, SHA-256-verified `.apr` Untrusted Hint format, and all 5 of Fable52's pre-registered RL falsification tests.
+
 ## [5.79.0] - 2026-12-20
 
 ### Added (Milestone 3 — Determinism Core & `ruchy bake`)

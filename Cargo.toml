@@ -2,7 +2,7 @@
 # See docs/specifications/ruchy-5.0-diet.md.
 [package]
 name = "ruchy"
-version = "5.79.0"
+version = "5.80.0"
 edition = "2021"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -37,11 +37,11 @@ path = "src/main.rs"
 
 [dependencies]
 # paiml crates only (allowlist.txt), each with no third-party dependency.
-aprender-fft = "=0.81.0"
-aprender-rand = "=0.81.0"
-aprender-solve = "=0.81.0"
-aprender-sparse = "=0.81.0"
-aprender-tensor = "=0.81.0"
+aprender-fft = "=0.82.0"
+aprender-rand = "=0.82.0"
+aprender-solve = "=0.82.0"
+aprender-sparse = "=0.82.0"
+aprender-tensor = "=0.82.0"
 
 [workspace]
 
