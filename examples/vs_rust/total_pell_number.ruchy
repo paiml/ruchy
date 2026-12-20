@@ -1,0 +1,6 @@
+total def pell_acc (n : Nat) (a : Int) (b : Int) : Int :=
+  if n == 0 then a
+  else pell_acc (n - 1) b (2 * b + a)
+
+def main : Int :=
+  pell_acc 11 0 1

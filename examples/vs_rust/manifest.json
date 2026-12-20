@@ -592,6 +592,78 @@
       "wasm_direct": false,
       "skip_stdout_eq": false,
       "description": "Public epoch shard routing isolated from Secret-tainted HMAC key"
+    },
+    {
+      "id": "avg_window_stride",
+      "mechanism": "checked_div_nonzero",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "avg_window_stride.ruchy",
+      "naive_rs": "avg_window_stride_naive.rs",
+      "idiomatic_rs": "avg_window_stride_idiomatic.rs",
+      "expert_rs": "avg_window_stride_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Rounded window stride average with statically proven nonzero divisor"
+    },
+    {
+      "id": "det_swish_beta_eval",
+      "mechanism": "det_math_libm_parity",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "det_swish_beta_eval.ruchy",
+      "naive_rs": "det_swish_beta_eval_naive.rs",
+      "idiomatic_rs": "det_swish_beta_eval_idiomatic.rs",
+      "expert_rs": "det_swish_beta_eval_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Deterministic zero-FMA Swish-beta activation with 0-ULP cross-arch parity"
+    },
+    {
+      "id": "total_pell_number",
+      "mechanism": "total_termination",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "total_pell_number.ruchy",
+      "naive_rs": "total_pell_number_naive.rs",
+      "idiomatic_rs": "total_pell_number_idiomatic.rs",
+      "expert_rs": "total_pell_number_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Total structural recursion computing Pell numbers with compile-time termination proof"
+    },
+    {
+      "id": "hsv_luma_wasm",
+      "mechanism": "zero_wasi_direct_wasm_size",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "hsv_luma_wasm.ruchy",
+      "naive_rs": "hsv_luma_wasm_naive.rs",
+      "idiomatic_rs": "hsv_luma_wasm_idiomatic.rs",
+      "expert_rs": "hsv_luma_wasm_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Sub-1 KiB Direct WASM Rec.709 luminance kernel with clamped output"
+    },
+    {
+      "id": "yaml_rms_norm_2d",
+      "mechanism": "pure_yaml_provable_kernel",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_rms_norm_2d.yaml",
+      "naive_rs": "yaml_rms_norm_2d_naive.rs",
+      "idiomatic_rs": "yaml_rms_norm_2d_idiomatic.rs",
+      "expert_rs": "yaml_rms_norm_2d_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML 2-lane RMSNorm ML kernel compiled to <2 KiB Direct WASM"
+    },
+    {
+      "id": "yaml_asteroid_thrust_step",
+      "mechanism": "pure_yaml_provable_game",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_asteroid_thrust_step.yaml",
+      "naive_rs": "yaml_asteroid_thrust_step_naive.rs",
+      "idiomatic_rs": "yaml_asteroid_thrust_step_idiomatic.rs",
+      "expert_rs": "yaml_asteroid_thrust_step_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML deterministic 2D asteroid thruster physics step for browser replay"
     }
   ]
 }
