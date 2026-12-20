@@ -1,0 +1,5 @@
+def ceil_div (n : Int) (d : Int) : Int requires n >= 0 requires d > 0 :=
+  (n + d - 1) / d
+
+def main : Int :=
+  ceil_div 100 7 + ceil_div 64 8 + ceil_div 13 5

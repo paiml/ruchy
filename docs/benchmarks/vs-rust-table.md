@@ -42,5 +42,11 @@
 | `det_normal_cdf_erf` | `det_math_libm_parity` | `PROVED-ELIDED` | 297.4 KiB | 4413.6 KiB | 4413.7 KiB | 4413.9 KiB | 1174 B | 0 |
 | `yaml_rope_rotary_2d` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 301.5 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 1706 B | 0 |
 | `yaml_spring_damper_step` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 297.4 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 936 B | 0 |
+| `secret_nonce_bucket` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.6 KiB | 4387.8 KiB | 4387.2 KiB | 4387.2 KiB | N/A (native) | 0 |
+| `cholesky_diag_scaled` | `aprender_cholesky_builtin` | `CHECKED-FAULT` | 303.3 KiB | 4412.4 KiB | 4412.4 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `fft_nyquist_4pt` | `aprender_fft_builtin` | `CHECKED-FAULT` | 302.9 KiB | 4413.6 KiB | 4413.7 KiB | 4413.6 KiB | N/A (native) | 0 |
+| `threefry_variance_4` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.2 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | N/A (native) | 0 |
+| `ceil_div_positive` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.5 KiB | 4387.7 KiB | 4387.2 KiB | 4387.2 KiB | 649 B | 0 |
+| `total_lucas_seq` | `total_termination` | `PROVED-ELIDED` | 301.8 KiB | 4387.9 KiB | 4387.7 KiB | 4387.7 KiB | 498 B | 0 |
 
-<!-- table_sha256: 8289392be6af41efa3974ba283b4962ed53f2fc0f8132c4b8a82989585c5f536 -->
+<!-- table_sha256: 341d9ed8763c990c85cfbd6f342a61e6e92e9d280567b6f18c7d4530680f67d1 -->

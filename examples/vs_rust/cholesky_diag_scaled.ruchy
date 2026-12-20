@@ -1,0 +1,13 @@
+def spd_trace_and_subdiag (a : Vec f64 9) (n : Nat) : f64 :=
+  match cholesky a n
+  | Ok l =>
+    let d0 := l[0]
+    let d1 := l[4]
+    let d2 := l[8]
+    let s10 := l[3]
+    d0 + d1 + d2 + s10
+  | Err _ => -1.0
+
+def main : f64 :=
+  let mat := [4.0, 2.0, 0.0, 2.0, 5.0, 1.0, 0.0, 1.0, 6.0]
+  spd_trace_and_subdiag mat 3

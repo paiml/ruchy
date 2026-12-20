@@ -1,0 +1,7 @@
+total def lucas (n : Nat) : Int :=
+  match n
+  | 0 => 2
+  | 1 => 1
+  | k => lucas (k - 1) + lucas (k - 2)
+
+def main : Int := lucas 14
