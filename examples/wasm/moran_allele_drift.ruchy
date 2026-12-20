@@ -1,0 +1,11 @@
+-- Deterministic selection-mutation replicator-Moran allele frequency trajectory.
+def main : f64 :=
+  let s_sel : f64 := 0.085
+  let mu_fwd : f64 := 0.002
+  let mu_rev : f64 := 0.0005
+  let mut p : f64 := 0.12
+  for i in 0..50 do
+    let w_bar : f64 := 1.0 + s_sel * p
+    let p_sel : f64 := (p * (1.0 + s_sel)) / w_bar
+    p := p_sel * (1.0 - mu_fwd) + (1.0 - p_sel) * mu_rev
+  p

@@ -150,7 +150,7 @@ def main : Int := safe_neg_cancel 10 7
     let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
     let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
     assert!(
-        last_states.contains("(v0 + v0)"),
+        last_states.contains("(v0 * (2 : Int))") || last_states.contains("(v0 + v0)"),
         "expected (x+k)+(-k) and (x-k)-(-k) to both cancel to v0, got:\n{last_states}"
     );
     if let Ok(lean) = std::env::var("RUCHY_LEAN") {

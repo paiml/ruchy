@@ -1,0 +1,12 @@
+-- Cooperative Hill-equation receptor occupancy integral across ligand concentrations.
+def main : f64 :=
+  let kd4 : f64 := 0.42 * 0.42 * 0.42 * 0.42
+  let mut area : f64 := 0.0
+  let mut l : f64 := 0.05
+  let dl : f64 := 0.05
+  for i in 0..40 do
+    let l4 : f64 := l * l * l * l
+    let theta : f64 := l4 / (kd4 + l4)
+    area := area + theta * dl
+    l := l + dl
+  area

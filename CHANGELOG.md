@@ -1,5 +1,14 @@
 # Changelog
 
+## [5.77.0] - 2026-12-20
+
+### Added
+- **470-Flagship-Sim Milestone (Waves 76–77, Sims `451..=470`):** 20 new `< 4 KiB` zero-WASI Direct-WASM simulations with 4-way VM/JIT/Direct-WASM/ARM64 parity across Robotics/GNC/Aerospace/Control (`diff_drive_odom`, `pure_pursuit_path`, `ackermann_turn`, `quadrotor_alt_pd`, `reaction_wheel_sat`, `magnetic_torquer`, `solar_sail_spiral`, `aerobrake_entry`, `kalman_imu_tilt`, `lqr_cart_pole_lin`) and Biophysics/Chemistry/Epidemiology (`michaelis_menten_ode`, `hill_binding_curve`, `lotka_volterra_2sp`, `sis_endemic_ode`, `seir_vaccine_wave`, `fitzhugh_nagumo_spike`, `hodgkin_huxley_gate`, `moran_allele_drift`, `chemostat_monod`, `pharmacokinetic_2comp`).
+- **Direct WASM Zero-Length `map`/`fold` Fast-Path & `ConstEnv` Propagation (`src/wasm/vec_ops.rs`, `src/wasm/const_fold.rs`):** `map` on known-empty vectors emits a bare 8-byte header with zero loop/call; `fold` on known-empty vectors copies `init` directly and propagates all `ConstEnv` facts; `map` propagates `vec_lens`.
+- **Direct WASM `sum` `f32` Constant Folding & Loop-Free `sum(1..=4)` Unrolling (`src/wasm/const_fold.rs`, `src/wasm/prim_ops.rs`):** Constant-folds `sum(Vec f32)` at compile time and unrolls `sum` on known-length `1..=4` `Vec f64`/`Vec f32` without loop or counter overhead while preserving IEEE-754 `-0.0` canonicalization.
+- **Prover Power 61.0 (`src/vc.rs`):** Zero-length `fold(f, init, xs)` (`len == 0`) preserves exact symbolic `Val` of `init`.
+- **Prover Power 62.0 (`src/vc_alg.rs`, `src/vc.rs`):** `combine_like_terms` folds linear integer combinations `(x * c1) ± (x * c2) -> x * (c1 ± c2)` (and `±x`) in `BinOp::Add`/`BinOp::Sub`.
+
 ## [5.75.0] - 2026-12-20
 
 ### Added — 450-Flagship-Sim + Prover Power 60.0 Diamond Milestone

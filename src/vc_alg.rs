@@ -192,3 +192,38 @@ pub(super) fn cancel_bin_left(expr: &Term, op: &str, lhs: &Term) -> Option<Term>
         vars: expr.vars.clone(),
     })
 }
+
+fn term_coeff(t: &Term) -> (&str, i128) {
+    if let Some((base, k)) = split_const_mul(t) {
+        return (base, k);
+    }
+    if let Some(inner) = t
+        .text
+        .strip_prefix("((0 : Int) - ")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if parens_balanced(inner) {
+            return (inner, -1);
+        }
+    }
+    (t.text.as_str(), 1)
+}
+
+pub(super) fn combine_like_terms(x: &Term, sign_y: i128, y: &Term) -> Option<Term> {
+    if x.lit.is_some() || y.lit.is_some() {
+        return None;
+    }
+    let (bx, cx) = term_coeff(x);
+    let (by, cy) = term_coeff(y);
+    if bx != by {
+        return None;
+    }
+    let net = cx.checked_add(cy.checked_mul(sign_y)?)?;
+    let (text, lit, vars) = match net {
+        0 => ("(0 : Int)".to_string(), Some(0), BTreeSet::new()),
+        1 => (bx.to_string(), None, x.vars.clone()),
+        -1 => (format!("((0 : Int) - {bx})"), None, x.vars.clone()),
+        k => (format!("({bx} * ({k} : Int))"), None, x.vars.clone()),
+    };
+    Some(Term { text, lit, vars })
+}

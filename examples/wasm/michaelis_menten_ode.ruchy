@@ -1,0 +1,15 @@
+-- Michaelis-Menten enzyme-substrate depletion ODE integrated by explicit midpoint.
+def main : f64 :=
+  let vmax : f64 := 2.4
+  let km : f64 := 1.35
+  let dt : f64 := 0.08
+  let mut s : f64 := 8.5
+  let mut prod : f64 := 0.0
+  for i in 0..40 do
+    let rate1 : f64 := (vmax * s) / (km + s)
+    let s_mid : f64 := s - 0.5 * rate1 * dt
+    let rate2 : f64 := (vmax * s_mid) / (km + s_mid)
+    let ds : f64 := rate2 * dt
+    s := s - ds
+    prod := prod + ds
+  s + prod * 0.25
