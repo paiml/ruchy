@@ -1,0 +1,39 @@
+---
+def: sdf_scene
+args:
+  px: f64
+  py: f64
+  pz: f64
+returns: f64
+export: true
+total: true
+body: |
+  let d_sphere := sqrt_f64 (px * px + (py - 0.5) * (py - 0.5) + (pz - 3.0) * (pz - 3.0)) - 1.0
+  let d_plane := py + 0.5
+  min_f64 d_sphere d_plane
+---
+def: shade_ray_2step
+args:
+  dx: f64
+  dy: f64
+  dz: f64
+returns: f64
+export: true
+total: true
+body: |
+  let t1 := max_f64 (sdf_scene 0.0 0.0 0.0) 0.0
+  let t2 := t1 + max_f64 (sdf_scene (dx * t1) (dy * t1) (dz * t1)) 0.0
+  let hx := dx * t2
+  let hy := dy * t2
+  let hz := dz * t2
+  let rim := clamp_f64 (1.0 - sdf_scene hx hy hz) 0.0 1.0
+  let diffuse := clamp_f64 (0.6 * hy + 0.4 * (3.0 - hz) * 0.25) 0.0 1.0
+  0.7 * diffuse + 0.3 * rim
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  shade_ray_2step 0.0 0.1 0.995
+    + shade_ray_2step 0.25 (0.0 - 0.15) 0.956
