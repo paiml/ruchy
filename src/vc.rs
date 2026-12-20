@@ -581,6 +581,7 @@ impl Walk<'_> {
                         .or_else(|| cancel_bin(&y, "-", &x))
                         .or_else(|| combine_const_offset(&x, 1, &y))
                         .or_else(|| combine_const_offset(&y, 1, &x))
+                        .or_else(|| combine_like_terms(&x, 1, &y))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;
                             cancel_bin(&x, "+", &inner)
@@ -608,6 +609,7 @@ impl Walk<'_> {
                                 .map(|inner| canonical_neg(&inner))
                         })
                         .or_else(|| combine_const_offset(&x, -1, &y))
+                        .or_else(|| combine_like_terms(&x, -1, &y))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;
                             cancel_bin(&x, "-", &inner).or_else(|| {

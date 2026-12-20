@@ -1,0 +1,19 @@
+-- Two-species Lotka-Volterra predator-prey dynamics via RK2 midpoint step.
+def main : f64 :=
+  let alpha : f64 := 1.1
+  let beta : f64 := 0.42
+  let delta : f64 := 0.18
+  let gamma : f64 := 0.45
+  let dt : f64 := 0.05
+  let mut x : f64 := 4.2
+  let mut y : f64 := 1.8
+  for i in 0..50 do
+    let dx1 : f64 := alpha * x - beta * x * y
+    let dy1 : f64 := delta * x * y - gamma * y
+    let xm : f64 := x + 0.5 * dx1 * dt
+    let ym : f64 := y + 0.5 * dy1 * dt
+    let dx2 : f64 := alpha * xm - beta * xm * ym
+    let dy2 : f64 := delta * xm * ym - gamma * ym
+    x := x + dx2 * dt
+    y := y + dy2 * dt
+  x + y

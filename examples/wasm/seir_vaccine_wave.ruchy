@@ -1,0 +1,21 @@
+-- SEIR epidemic wave with continuous vaccination rollout.
+def main : f64 :=
+  let beta : f64 := 0.55
+  let sigma : f64 := 0.25
+  let gamma : f64 := 0.14
+  let vax : f64 := 0.015
+  let dt : f64 := 0.2
+  let mut s : f64 := 0.96
+  let mut e : f64 := 0.025
+  let mut inf : f64 := 0.015
+  let mut rec : f64 := 0.0
+  for i in 0..55 do
+    let ds : f64 := -beta * s * inf - vax * s
+    let de : f64 := beta * s * inf - sigma * e
+    let di : f64 := sigma * e - gamma * inf
+    let dr : f64 := gamma * inf + vax * s
+    s := s + ds * dt
+    e := e + de * dt
+    inf := inf + di * dt
+    rec := rec + dr * dt
+  s + e * 2.0 + inf * 3.0 + rec * 0.5

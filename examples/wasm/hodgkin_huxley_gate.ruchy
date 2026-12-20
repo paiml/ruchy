@@ -1,0 +1,18 @@
+-- Reduced Hodgkin-Huxley potassium/sodium gating variable relaxation kinetics.
+def main : f64 :=
+  let dt : f64 := 0.05
+  let mut m : f64 := 0.06
+  let mut h : f64 := 0.58
+  let mut n : f64 := 0.32
+  let mut g_peak : f64 := 0.0
+  for i in 0..60 do
+    let dm : f64 := 1.45 * (1.0 - m) - 0.32 * m
+    let dh : f64 := 0.04 * (1.0 - h) - 0.48 * h
+    let dn : f64 := 0.18 * (1.0 - n) - 0.11 * n
+    m := m + dm * dt
+    h := h + dh * dt
+    n := n + dn * dt
+    let g_na : f64 := 120.0 * m * m * m * h
+    if g_na > g_peak then
+      g_peak := g_na
+  m + h + n + g_peak * 0.05

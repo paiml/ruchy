@@ -114,6 +114,31 @@ impl ConstEnv {
         acc.is_finite().then_some(acc)
     }
 
+    pub(super) fn fold_vec_sum_f32(&self, v: Reg) -> Option<f32> {
+        let len = *self.vec_lens.get(&v)?;
+        if !(0..=1024).contains(&len) {
+            return None;
+        }
+        let mut acc: f32 = 0.0;
+        for k in 0..len {
+            let elem = match self
+                .vec_elems
+                .get(&v)
+                .and_then(|m| m.get(&k))
+                .copied()
+                .unwrap_or_else(|| self.vec_fill.get(&v).copied())?
+            {
+                ScalarConst::F32(x) => x,
+                _ => return None,
+            };
+            acc += elem;
+            if !acc.is_finite() {
+                return None;
+            }
+        }
+        Some(acc)
+    }
+
     pub(super) fn fold_vec_eq(&self, a: Reg, b: Reg) -> Option<bool> {
         let (&la, &lb) = (self.vec_lens.get(&a)?, self.vec_lens.get(&b)?);
         if la != lb {
@@ -611,6 +636,9 @@ impl ConstEnv {
                     .map(|&x| x as f32)
                     .filter(|x| x.is_finite()),
             )),
+            Op::Prim(d, name, args) if name == "sum" && args.len() == 1 => {
+                Some((*d, self.fold_vec_sum_f32(args[0])))
+            }
             _ => dst.map(|d| (d, None)),
         };
         let vlen = match op {

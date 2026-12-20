@@ -1,0 +1,20 @@
+-- Two-compartment oral-to-plasma pharmacokinetic drug clearance curve & AUC.
+def main : f64 :=
+  let ka : f64 := 1.15
+  let k12 : f64 := 0.34
+  let k21 : f64 := 0.22
+  let ke : f64 := 0.19
+  let dt : f64 := 0.1
+  let mut gut : f64 := 100.0
+  let mut c1 : f64 := 0.0
+  let mut c2 : f64 := 0.0
+  let mut auc : f64 := 0.0
+  for i in 0..70 do
+    let dgut : f64 := -ka * gut
+    let dc1 : f64 := ka * gut - (ke + k12) * c1 + k21 * c2
+    let dc2 : f64 := k12 * c1 - k21 * c2
+    gut := gut + dgut * dt
+    c1 := c1 + dc1 * dt
+    c2 := c2 + dc2 * dt
+    auc := auc + c1 * dt
+  c1 + c2 + auc * 0.01

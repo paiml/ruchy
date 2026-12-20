@@ -1,0 +1,17 @@
+-- Continuous stirred-tank chemostat bioreactor with Monod microbial growth kinetics.
+def main : f64 :=
+  let d_rate : f64 := 0.28
+  let s_in : f64 := 10.0
+  let mu_max : f64 := 0.65
+  let ks : f64 := 1.4
+  let y_xs : f64 := 0.45
+  let dt : f64 := 0.12
+  let mut x : f64 := 0.8
+  let mut s : f64 := 6.5
+  for i in 0..60 do
+    let mu : f64 := (mu_max * s) / (ks + s)
+    let dx : f64 := (mu - d_rate) * x
+    let ds : f64 := d_rate * (s_in - s) - (mu * x) / y_xs
+    x := x + dx * dt
+    s := s + ds * dt
+  x + s

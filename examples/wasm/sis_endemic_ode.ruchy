@@ -1,0 +1,13 @@
+-- SIS endemic infectious disease model approaching non-trivial equilibrium.
+def main : f64 :=
+  let beta : f64 := 0.62
+  let gamma : f64 := 0.24
+  let dt : f64 := 0.15
+  let mut inf : f64 := 0.03
+  let mut cum_inf : f64 := 0.0
+  for i in 0..60 do
+    let s : f64 := 1.0 - inf
+    let di : f64 := beta * s * inf - gamma * inf
+    inf := inf + di * dt
+    cum_inf := cum_inf + inf * dt
+  inf + cum_inf * 0.1

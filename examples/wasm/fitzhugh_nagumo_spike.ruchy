@@ -1,0 +1,18 @@
+-- FitzHugh-Nagumo excitable neuron action potential membrane voltage simulation.
+def main : f64 :=
+  let a : f64 := 0.7
+  let b : f64 := 0.8
+  let tau : f64 := 12.5
+  let i_ext : f64 := 0.52
+  let dt : f64 := 0.1
+  let mut v : f64 := -1.1
+  let mut w : f64 := -0.5
+  let mut v_max : f64 := -2.0
+  for i in 0..80 do
+    let dv : f64 := v - (v * v * v) / 3.0 - w + i_ext
+    let dw : f64 := (v + a - b * w) / tau
+    v := v + dv * dt
+    w := w + dw * dt
+    if v > v_max then
+      v_max := v
+  v + w + v_max
