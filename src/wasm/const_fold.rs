@@ -12,6 +12,7 @@ pub(super) struct ConstEnv {
     pub(super) ints: BTreeMap<Reg, i64>,
     pub(super) f64s: BTreeMap<Reg, f64>,
     pub(super) f32s: BTreeMap<Reg, f32>,
+    pub(super) vec_lens: BTreeMap<Reg, i64>,
 }
 
 pub(super) struct PendingConst {
@@ -19,6 +20,7 @@ pub(super) struct PendingConst {
     i: Option<(Reg, Option<i64>)>,
     f64: Option<(Reg, Option<f64>)>,
     f32: Option<(Reg, Option<f32>)>,
+    vlen: Option<(Reg, Option<i64>)>,
 }
 
 impl ConstEnv {
@@ -27,6 +29,7 @@ impl ConstEnv {
         self.ints.clear();
         self.f64s.clear();
         self.f32s.clear();
+        self.vec_lens.clear();
     }
 
     pub(super) fn fold_int_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<i64> {
@@ -193,6 +196,7 @@ impl ConstEnv {
                 i: None,
                 f64: None,
                 f32: None,
+                vlen: None,
             };
         }
         let dst = crate::verify::parts(op).0;
@@ -232,6 +236,7 @@ impl ConstEnv {
             Op::Prim(d, name, args) if name == "nat" && args.len() == 1 => {
                 Some((*d, self.ints.get(&args[0]).copied()))
             }
+            Op::Len(d, a) => Some((*d, self.vec_lens.get(a).copied())),
             _ => dst.map(|d| (d, None)),
         };
         let f64 = match op {
@@ -269,7 +274,23 @@ impl ConstEnv {
             )),
             _ => dst.map(|d| (d, None)),
         };
-        PendingConst { b, i, f64, f32 }
+        let vlen = match op {
+            Op::List(d, args) => Some((*d, Some(args.len() as i64))),
+            Op::Move(d, a) | Op::SetIndex(d, a, ..) => Some((*d, self.vec_lens.get(a).copied())),
+            Op::Prim(d, name, args)
+                if (name == "zeros" && args.len() == 1) || (name == "fill" && args.len() == 2) =>
+            {
+                Some((*d, self.ints.get(&args[0]).copied().filter(|&n| n >= 0)))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        PendingConst {
+            b,
+            i,
+            f64,
+            f32,
+            vlen,
+        }
     }
 
     pub(super) fn post_op(&mut self, op: &Op, p: PendingConst) {
@@ -303,6 +324,13 @@ impl ConstEnv {
                 self.f32s.insert(d, v);
             } else {
                 self.f32s.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.vlen {
+            if let Some(v) = val {
+                self.vec_lens.insert(d, v);
+            } else {
+                self.vec_lens.remove(&d);
             }
         }
     }

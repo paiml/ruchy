@@ -1,0 +1,30 @@
+-- Carmichael lambda(n) sum for n = 1..16 via multiplicative order of coprime units
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..16 do
+    if b != 0 then
+      let r := a % b
+      a := b
+      b := r
+  a
+
+def lcm (a : Int) (b : Int) : Int :=
+  (a / gcd a b) * b
+
+def main : Int :=
+  let mut sum_lam := 0
+  for n in 1..17 do
+    let mut lam := 1
+    for a in 1..17 do
+      if a < n then
+        if gcd a n == 1 then
+          let mut cur := a % n
+          let mut ord := 1
+          for step in 0..17 do
+            if cur != 1 then
+              cur := (cur * a) % n
+              ord := ord + 1
+          lam := lcm lam ord
+    sum_lam := sum_lam + lam
+  sum_lam

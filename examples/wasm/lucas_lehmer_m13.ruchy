@@ -1,0 +1,7 @@
+-- Lucas-Lehmer primality test for Mersenne prime M_13 = 2^13 - 1 = 8191
+def main : Int :=
+  let m := 8191
+  let mut s := 4
+  for step in 0..11 do
+    s := (s * s - 2) % m
+  if s == 0 then m else s

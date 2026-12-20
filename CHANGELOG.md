@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.48.0] - 2026-12-20
+
+### Added
+- **180-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave48_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`timsort_runs_10`, `stooge_sort_8`, `binary_search_lower`, `lis_patience_10`, `coin_change_dp_30`, `matrix_chain_4`, `lucas_lehmer_m13`, `carmichael_totient_16`, `adams_bashforth_2`, `boole_quadrature_1d`), bringing the verified 4-way bit-exact flagship suite to **180 simulations**.
+- **Direct WASM Known-Length `Op::Len` Constant Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks known vector lengths across `Op::List`, `zeros`, `fill`, `Move`, and `SetIndex` (cleared across blocks/loops for soundness), emitting `i64.const n` directly on `Op::Len` and feeding into downstream dead-branch `Op::If` elimination.
+- **Prover Power 33.0 (`src/vc.rs`):** Exact symbolic division/remainder identities (`x / 1 == x`, `x % 1 == 0`, `0 / y == 0`, `0 % y == 0`) in `vc::divided` after division-by-zero verification, preserving zero claim weakening under live Lean `4.15.0 --strict`.
+
 ## [5.47.0] - 2026-12-20
 
 ### Added

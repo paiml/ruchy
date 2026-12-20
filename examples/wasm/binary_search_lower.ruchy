@@ -1,0 +1,33 @@
+-- Lower-bound and upper-bound binary search batch on a 12-element sorted array
+def lower_bound (a : Vec Int 12) (target : Int) : Nat :=
+  let mut lo := 0
+  let mut hi := 12
+  for step in 0..6 do
+    if lo < hi then
+      let mid := lo + (hi - lo) / 2
+      if a[mid] < target then
+        lo := mid + 1
+      else
+        hi := mid
+  lo
+
+def upper_bound (a : Vec Int 12) (target : Int) : Nat :=
+  let mut lo := 0
+  let mut hi := 12
+  for step in 0..6 do
+    if lo < hi then
+      let mid := lo + (hi - lo) / 2
+      if a[mid] <= target then
+        lo := mid + 1
+      else
+        hi := mid
+  lo
+
+def main : Nat :=
+  let a := [2, 5, 5, 5, 9, 14, 14, 21, 30, 30, 30, 42]
+  let lb5 := lower_bound a 5
+  let ub5 := upper_bound a 5
+  let lb30 := lower_bound a 30
+  let ub30 := upper_bound a 30
+  let lb25 := lower_bound a 25
+  lb5 * 10000 + ub5 * 1000 + lb30 * 100 + ub30 * 10 + lb25

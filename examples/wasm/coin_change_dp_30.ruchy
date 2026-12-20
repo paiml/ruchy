@@ -1,0 +1,16 @@
+-- Minimum coins and exact number of ways to make 30 cents with [1, 5, 10, 25]
+def main : Int :=
+  let coins := [1, 5, 10, 25]
+  let mut minc := fill 31 999
+  let mut ways := fill 31 0
+  minc[0] := 0
+  ways[0] := 1
+  for c in 0..4 do
+    let coin := coins[c]
+    for amt in 1..31 do
+      if amt >= coin then
+        let prev := minc[amt - coin] + 1
+        if prev < minc[amt] then
+          minc[amt] := prev
+        ways[amt] := ways[amt] + ways[amt - coin]
+  ways[30] * 100 + minc[30] * 10 + minc[27]

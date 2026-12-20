@@ -1,0 +1,36 @@
+-- Natural-run merge sort (Timsort-style two-pass merge) on 10 elements
+def main : Int :=
+  let mut a := [45, 12, 78, 3, 91, 27, 64, 8, 53, 19]
+  let mut tmp := fill 10 0
+  -- Insertion-sort two 5-element runs
+  for run in 0..2 do
+    let lo := run * 5
+    for k in 1..5 do
+      let idx := lo + k
+      let key := a[idx]
+      let mut j := idx
+      for step in 0..5 do
+        if j > lo then
+          if a[j - 1] > key then
+            a[j] := a[j - 1]
+            j := j - 1
+      a[j] := key
+  -- Merge the two sorted 5-element runs
+  let mut i := 0
+  let mut j := 5
+  for out in 0..10 do
+    if i < 5 then
+      if j < 10 then
+        if a[i] <= a[j] then
+          tmp[out] := a[i]
+          i := i + 1
+        else
+          tmp[out] := a[j]
+          j := j + 1
+      else
+        tmp[out] := a[i]
+        i := i + 1
+    else
+      tmp[out] := a[j]
+      j := j + 1
+  tmp[0] * 10000 + tmp[5] * 100 + tmp[9]
