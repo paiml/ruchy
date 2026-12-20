@@ -1,0 +1,10 @@
+def hot_gather (n : Nat) (table : Vec Int 16) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    let idx := (i * 7 + 3) % 16
+    acc := acc + table[idx]
+  acc
+
+def main : Int :=
+  let t := [11, 23, 37, 41, 53, 67, 71, 83, 97, 101, 113, 127, 131, 137, 149, 157]
+  hot_gather 20000000 t

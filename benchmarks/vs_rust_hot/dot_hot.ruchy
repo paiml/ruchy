@@ -1,0 +1,11 @@
+def hot_dot (n : Nat) (a : Vec Int 16) (b : Vec Int 16) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    let k := (i * 3 + 1) % 16
+    acc := acc + a[k] * b[k]
+  acc
+
+def main : Int :=
+  let a := [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]
+  let b := [5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61]
+  hot_dot 20000000 a b
