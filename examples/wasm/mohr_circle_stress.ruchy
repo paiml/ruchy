@@ -1,0 +1,21 @@
+-- Flagship #444: 2D plane-stress Mohr circle principal stresses & von Mises stress over 6 load cases
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let sx := [100.0, 120.0, 80.0, 150.0, 90.0, 110.0]
+  let sy := [40.0, -20.0, 60.0, 30.0, 90.0, -50.0]
+  let txy := [30.0, 50.0, 20.0, 40.0, 15.0, 60.0]
+  let mut acc := 0.0
+  for i in 0..6 do
+    let avg := 0.5 * (sx[i] + sy[i])
+    let half_d := 0.5 * (sx[i] - sy[i])
+    let rad := sqrt_h (half_d * half_d + txy[i] * txy[i])
+    let s1 := avg + rad
+    let s2 := avg - rad
+    let vm := sqrt_h (s1 * s1 - s1 * s2 + s2 * s2)
+    acc := acc + vm
+  acc

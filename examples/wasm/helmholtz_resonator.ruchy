@@ -1,0 +1,20 @@
+-- Flagship #450 (450-Sim Milestone!): Helmholtz acoustic resonator frequency & Q-factor sweep
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let c_air := 343.0
+  let two_pi := 6.283185307179586
+  let area := 0.002
+  let neck := 0.05
+  let mut acc := 0.0
+  let mut vol := 0.001
+  for _i in 0..8 do
+    let f0 := (c_air / two_pi) * sqrt_h (area / (vol * neck))
+    let q_fac := two_pi * sqrt_h (vol * neck * neck * neck / (area * area * area))
+    acc := acc + f0 + q_fac * 0.01
+    vol := vol + 0.0005
+  acc

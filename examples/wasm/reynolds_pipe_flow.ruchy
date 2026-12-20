@@ -1,0 +1,15 @@
+-- Flagship #431: Darcy-Weisbach laminar/turbulent pipe pressure-drop sweep across 8 velocities
+def main : f64 :=
+  let rho := 1000.0
+  let mu := 0.001
+  let d := 0.05
+  let l := 10.0
+  let mut acc := 0.0
+  let mut v := 0.02
+  for _i in 0..8 do
+    let re := rho * v * d / mu
+    let f := if re < 2300.0 then 64.0 / re else 0.025
+    let dp := f * (l / d) * 0.5 * rho * v * v
+    acc := acc + dp
+    v := v + 0.05
+  acc

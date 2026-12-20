@@ -1,0 +1,18 @@
+-- Flagship #440: Averaged DC-DC buck converter inductor current & output voltage RK2 (40 ticks)
+def main : f64 :=
+  let dt := 0.00005
+  let v_in := 24.0
+  let duty := 0.5
+  let l := 0.001
+  let c := 0.0002
+  let r_load := 6.0
+  let mut il := 0.0
+  let mut vc := 0.0
+  for _t in 0..40 do
+    let di1 := (duty * v_in - vc) / l
+    let dv1 := (il - vc / r_load) / c
+    let ilm := il + 0.5 * dt * di1
+    let vcm := vc + 0.5 * dt * dv1
+    il := il + dt * ((duty * v_in - vcm) / l)
+    vc := vc + dt * ((ilm - vcm / r_load) / c)
+  vc * 10.0 + il

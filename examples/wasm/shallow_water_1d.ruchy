@@ -1,0 +1,25 @@
+-- Flagship #434: 1D linearized shallow-water wave height & momentum leapfrog on 12 periodic cells
+def main : f64 :=
+  let dt := 0.05
+  let g := 9.81
+  let h0 := 2.0
+  let mut eta := [0.0, 0.1, 0.3, 0.5, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut u := zeros 12
+  let mut neta := zeros 12
+  let mut nu := zeros 12
+  for _step in 0..15 do
+    for i in 0..12 do
+      let r := if i == 11 then 0 else i + 1
+      let l := if i == 0 then 11 else i - 1
+      nu[i] := u[i] - 0.5 * dt * g * (eta[r] - eta[l])
+    for i in 0..12 do
+      let r := if i == 11 then 0 else i + 1
+      let l := if i == 0 then 11 else i - 1
+      neta[i] := eta[i] - 0.5 * dt * h0 * (nu[r] - nu[l])
+    for i in 0..12 do
+      u[i] := nu[i]
+      eta[i] := neta[i]
+  let mut energy := 0.0
+  for i in 0..12 do
+    energy := energy + g * eta[i] * eta[i] + h0 * u[i] * u[i]
+  energy

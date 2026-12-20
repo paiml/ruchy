@@ -1,0 +1,18 @@
+-- Flagship #445: Composite 2-material constrained bar thermal expansion stress sweep over 8 delta-Ts
+def main : f64 :=
+  -- Steel + Aluminum in series between rigid walls
+  let e1 := 200.0
+  let a1 := 0.000012
+  let l1 := 1.2
+  let e2 := 70.0
+  let a2 := 0.000023
+  let l2 := 0.8
+  let mut acc := 0.0
+  let mut dt := 10.0
+  for _i in 0..8 do
+    let free_exp := (a1 * l1 + a2 * l2) * dt
+    let compliance := l1 / e1 + l2 / e2
+    let stress := free_exp / compliance
+    acc := acc + stress * 1000.0
+    dt := dt + 10.0
+  acc

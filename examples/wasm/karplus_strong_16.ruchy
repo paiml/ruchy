@@ -1,0 +1,11 @@
+-- Flagship #448: Karplus-Strong plucked-string delay-line waveguide synthesis (32 samples)
+def main : f64 :=
+  let mut buf := [0.8, -0.6, 0.9, -0.3, 0.5, -0.7, 0.4, -0.2]
+  let mut energy := 0.0
+  for t in 0..32 do
+    let idx := t % 8
+    let nxt := (t + 1) % 8
+    let y := 0.495 * (buf[idx] + buf[nxt])
+    buf[idx] := y
+    energy := energy + y * y
+  energy * 10.0
