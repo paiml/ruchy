@@ -1,0 +1,38 @@
+-- Iterative Lomuto Quicksort on 10 integers using explicit stack + sorted check
+def main : Int :=
+  let mut a := [64, 25, 12, 22, 11, 90, 34, 78, 5, 43]
+  let mut lo_st : Vec Nat ? := fill 16 0
+  let mut hi_st : Vec Nat ? := fill 16 0
+  let mut top : Nat := 1
+  lo_st[0] := 0
+  hi_st[0] := 9
+  while top > 0 do
+    top := top - 1
+    let lo := lo_st[top]
+    let hi := hi_st[top]
+    if lo < hi then
+      let pivot := a[hi]
+      let mut i := lo
+      for j in lo..hi do
+        if a[j] <= pivot then
+          let tmp := a[i]
+          a[i] := a[j]
+          a[j] := tmp
+          i := i + 1
+      let tmp := a[i]
+      a[i] := a[hi]
+      a[hi] := tmp
+      if i > lo + 1 then
+        lo_st[top] := lo
+        hi_st[top] := i - 1
+        top := top + 1
+      if i + 1 < hi then
+        lo_st[top] := i + 1
+        hi_st[top] := hi
+        top := top + 1
+  let mut ok := 1
+  for k in 0..9 do
+    if a[k] > a[k + 1] then
+      ok := 0
+  -- Sorted: [5, 11, 12, 22, 25, 34, 43, 64, 78, 90] -> 590
+  ok * (a[0] * 100 + a[9])
