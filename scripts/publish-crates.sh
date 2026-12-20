@@ -41,6 +41,11 @@ if [ -z "$DRY_RUN" ]; then
     fi
 fi
 
+# Enforce deploy cadence: AT MOST once per 24 hours (86,400s)
+if [ -z "$DRY_RUN" ]; then
+    bash "$(dirname "$0")/deploy-cadence-gate.sh"
+fi
+
 # Step 1: Publish the library crate
 echo -e "\n${GREEN}Step 1: Publishing ruchy library${NC}"
 echo "-----------------------------------"
