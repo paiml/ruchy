@@ -143,6 +143,11 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/brent_golden_min.ruchy",
         "examples/wasm/warshall_transitive.ruchy",
         "examples/wasm/rle_compress_checksum.ruchy",
+        "examples/wasm/heapsort_10.ruchy",
+        "examples/wasm/kmp_pattern_count.ruchy",
+        "examples/wasm/newton_sqrt_batch.ruchy",
+        "examples/wasm/simpson_2d_integral.ruchy",
+        "examples/wasm/markov_stationary_4.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));

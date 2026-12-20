@@ -1,0 +1,19 @@
+-- 2D Tensor-Product Simpson's Rule quadrature of f(x, y) = x^2 + y^2 on [0,1]x[0,1]
+-- Exact value = 2/3 = 0.6666666666666666
+def simpson_w (i : Int) (n : Int) : f64 :=
+  if i == 0 || i == n then 1.0
+  else if i % 2 == 1 then 4.0
+  else 2.0
+
+def main : f64 :=
+  let n : Int := 8
+  let h := 1.0 / 8.0
+  let mut acc := 0.0
+  for i in 0..9 do
+    let x := int_to_f64 i * h
+    let wx := simpson_w i n
+    for j in 0..9 do
+      let y := int_to_f64 j * h
+      let wy := simpson_w j n
+      acc := acc + wx * wy * (x * x + y * y)
+  acc * (h / 3.0) * (h / 3.0)

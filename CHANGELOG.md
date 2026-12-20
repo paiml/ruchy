@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.30.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::SetIndex` & `Ins::SetField` with `Value::Agg` & `Value::Variant` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Unified heap-element writes into `write_other_to_rdx` / `write_other_to_vector`, executing writes of `Vec`/record/tuple (`Value::TAG_AGG`) and tagged enum (`Value::TAG_VARIANT`) values into plain slots 100% in native machine code with inline `strong += 1` and `checked_add(1)` overflow guard. Verified in machine code alone on both x86-64 and ARM64 by `jit::tests::set_index_and_set_field_other_run_in_machine_code_without_deopt`.
+- **85-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (85 total): `heapsort_10.ruchy`, `kmp_pattern_count.ruchy`, `newton_sqrt_batch.ruchy`, `simpson_2d_integral.ruchy`, and `markov_stationary_4.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.29.0] - 2026-12-20
 
 ### Added

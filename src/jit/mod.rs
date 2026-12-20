@@ -1224,37 +1224,95 @@ impl Asm<'_> {
     /// The element at the index in `i` of the vector in `a` becomes the
     /// value of `v`, in place: only when the vector goes back to the
     /// register it came from.
+    /// Writes a `Value::TAG_AGG` or `Value::TAG_VARIANT` from register `v` into the
+    /// plain destination slot at `[rdx]`, incrementing `v`'s `AggRc` strong count inline.
+    fn write_other_to_rdx(&mut self, shape: exe::Shape, v: Reg) {
+        self.seen.clear();
+        // Check [rdx] <= LAST_PLAIN
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0x3A, LAST_PLAIN]);
+        self.exit_if(A);
+        // mov rax, [v + 0]
+        self.tag(&[0x48, 0x8B, 0x87], v);
+        // cmp rax, TAG_AGG; je agg_path
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
+        self.bytes.extend_from_slice(&[0x74, 0x00]);
+        let je_agg = self.bytes.len() - 1;
+        // cmp rax, TAG_VARIANT; jne exit
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
+        self.exit_if(NE);
+        // Variant: mov rax, [v + 16]; inc strong; copy vtag [v + 8] -> [rdx + 8], ptr -> [rdx + 16], tag -> [rdx]
+        self.mem(&[0x48, 0x8B, 0x87], v, 16);
+        self.inc_agg_strong_rax(shape);
+        self.val(&[0x48, 0x8B, 0x8F], v);
+        self.bytes.extend_from_slice(&[0x48, 0x89, 0x4A, 0x08]);
+        self.bytes.extend_from_slice(&[0x48, 0x89, 0x42, 0x10]);
+        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
+        self.bytes
+            .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
+        self.bytes.extend_from_slice(&[0xEB, 0x00]);
+        let jmp_done = self.bytes.len() - 1;
+        // agg_path:
+        let agg_disp = self.bytes.len() - (je_agg + 1);
+        self.bytes[je_agg] = agg_disp as u8;
+        // mov rax, [v + 8]; inc strong; store into [rdx + 8], tag -> [rdx]
+        self.val(&[0x48, 0x8B, 0x87], v);
+        self.inc_agg_strong_rax(shape);
+        self.bytes.extend_from_slice(&[0x48, 0x89, 0x42, 0x08]);
+        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
+        self.bytes
+            .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
+        // done:
+        let done_disp = self.bytes.len() - (jmp_done + 1);
+        self.bytes[jmp_done] = done_disp as u8;
+        self.seen.clear();
+    }
+
     fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+        let (Some(shape), true) = (self.shape, d == a) else {
             return false;
         };
-        self.guard(v, tag);
-        if !self.element(shape, a, i, true) {
-            return false;
+        if let Some(tag) = self.kind(v).tag() {
+            self.guard(v, tag);
+            if !self.element(shape, a, i, true) {
+                return false;
+            }
+            // cmp qword [rdx + rax * 8], the last plain tag: the element
+            // written over must need no drop.
+            self.bytes
+                .extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, LAST_PLAIN]);
+            self.exit_if(A);
+            // mov rcx, [v + 8]; mov [rdx + rax * 8 + 8], rcx; mov qword
+            // [rdx + rax * 8], tag
+            self.val(&[0x48, 0x8B, 0x8F], v);
+            self.bytes
+                .extend_from_slice(&[0x48, 0x89, 0x4C, 0xC2, 0x08, 0x48, 0xC7, 0x04, 0xC2]);
+            self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        } else {
+            if !self.element(shape, a, i, true) {
+                return false;
+            }
+            // lea rdx, [rdx + rax * 8]
+            self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
+            self.write_other_to_rdx(shape, v);
         }
-        // cmp qword [rdx + rax * 8], the last plain tag: the element
-        // written over must need no drop.
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, LAST_PLAIN]);
-        self.exit_if(A);
-        // mov rcx, [v + 8]; mov [rdx + rax * 8 + 8], rcx; mov qword
-        // [rdx + rax * 8], tag
-        self.val(&[0x48, 0x8B, 0x8F], v);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x89, 0x4C, 0xC2, 0x08, 0x48, 0xC7, 0x04, 0xC2]);
-        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
         true
     }
 
     /// Native in-place COW `Ins::SetField(d, a, k, v)` when uniquely owned (`strong == 1 && weak == 1`).
     fn set_field(&mut self, d: Reg, a: Reg, k: u32, v: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+        let (Some(shape), true) = (self.shape, d == a) else {
             return false;
         };
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
             return false;
         };
-        self.guard(v, tag);
+        let v_tag = self.kind(v).tag();
+        if let Some(tag) = v_tag {
+            self.guard(v, tag);
+        }
         self.guard(a, Value::TAG_AGG);
         // mov rdx, [a + 8]
         self.val(&[0x48, 0x8B, 0x97], a);
@@ -1270,19 +1328,27 @@ impl Asm<'_> {
         self.exit_if(BE);
         // mov rdx, [rdx + ptr]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        // cmp qword [rdx + part], LAST_PLAIN; ja exit
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
-        self.bytes.extend_from_slice(&part.to_le_bytes());
-        self.bytes.push(LAST_PLAIN);
-        self.exit_if(A);
-        // mov rcx, [v + 8]; mov [rdx + part + 8], rcx
-        self.val(&[0x48, 0x8B, 0x8F], v);
-        self.bytes.extend_from_slice(&[0x48, 0x89, 0x8A]);
-        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
-        // mov qword [rdx + part], tag
-        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x82]);
-        self.bytes.extend_from_slice(&part.to_le_bytes());
-        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        if let Some(tag) = v_tag {
+            // cmp qword [rdx + part], LAST_PLAIN; ja exit
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+            self.bytes.extend_from_slice(&part.to_le_bytes());
+            self.bytes.push(LAST_PLAIN);
+            self.exit_if(A);
+            // mov rcx, [v + 8]; mov [rdx + part + 8], rcx
+            self.val(&[0x48, 0x8B, 0x8F], v);
+            self.bytes.extend_from_slice(&[0x48, 0x89, 0x8A]);
+            self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+            // mov qword [rdx + part], tag
+            self.bytes.extend_from_slice(&[0x48, 0xC7, 0x82]);
+            self.bytes.extend_from_slice(&part.to_le_bytes());
+            self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        } else {
+            if part > 0 {
+                self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
+                self.bytes.extend_from_slice(&part.to_le_bytes());
+            }
+            self.write_other_to_rdx(shape, v);
+        }
         true
     }
 
