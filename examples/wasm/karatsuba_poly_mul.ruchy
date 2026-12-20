@@ -1,0 +1,14 @@
+-- Degree-3 polynomial multiplication & Horner evaluation at x = 2
+def main : Int :=
+  let p := [1, 2, 3, 4]
+  let q := [5, 6, 7, 8]
+  let mut c := [0, 0, 0, 0, 0, 0, 0]
+  for i in 0..4 do
+    for j in 0..4 do
+      c[i + j] := c[i + j] + p[i] * q[j]
+  let mut val := 0
+  let mut idx : Nat := 6
+  for step in 0..7 do
+    val := val * 2 + c[idx]
+    idx := if idx > 0 then idx - 1 else 0
+  val

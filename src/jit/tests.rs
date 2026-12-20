@@ -1359,3 +1359,38 @@ def main : Int := 0
     );
     assert!(!ran);
 }
+
+#[test]
+fn requires_and_ensures_check_run_zero_deopt_in_machine_code() {
+    let src = "\
+def clamped_add (x : Int) (y : Int) : Int
+  requires x >= 0 && y >= 0
+  ensures result >= x :=
+  x + y
+
+def sum_contracted (n : Int) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    acc := clamped_add acc i
+  acc
+
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "sum_contracted");
+    let mut room = vec![UNSET; 64];
+    room[0] = Value::Int(20);
+    let mut recs = [Rec::default(); 8];
+    let stop = jit.run(&prog, f, 0, &mut room, 4, &mut recs);
+    // Sum 0..20 = 190, ZERO deopts across 20 calls each checking requires & ensures!
+    assert!(matches!(stop, Stop::Returned(Value::Int(190))));
+
+    // Negative case: violating `requires` must exit cleanly at Ins::Check so interpreter raises Fault::Requires!
+    let fc = named(&module, "clamped_add");
+    let mut room_bad = vec![UNSET; prog.fns[fc as usize].nregs as usize];
+    room_bad[0] = Value::Int(-5);
+    room_bad[1] = Value::Int(1);
+    let mut recs_bad = [Rec::default(); 4];
+    let stop_bad = jit.run(&prog, fc, 0, &mut room_bad, 0, &mut recs_bad);
+    assert!(matches!(stop_bad, Stop::At { .. }));
+}

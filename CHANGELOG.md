@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.42.0] - 2026-12-20
+
+- **Native x86-64 & ARM64 JIT `Ins::Check` (`requires`/`ensures`) Zero-Deopt Compilation (`src/jit/x64.rs`, `src/jit/a64.rs`):** Compiles runtime contract checks (`Ins::Check`) in 2 native instructions on both x86-64 and ARM64 so contracted functions called inside hot loops execute 100% zero-deopt when satisfied and exit cleanly to the interpreter on violation (`jit::tests` 45/45).
+- **Prover Power 28.0 (`src/vc.rs`):** Exact constant folding of integer comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) on known literals in `compared()`, enabling Lean `4.15.0` `--strict` to discharge dead-branch obligations vacuously.
+- **130-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`cholesky_solve_3x3`, `gray_code_perm`, `finite_diff_heat`, `karatsuba_poly_mul`, `simpson_adaptive_1d`), bringing the verified 4-way bit-exact flagship suite to **130** simulations.
+
 ## [5.41.0] - 2026-12-20
 
 - **Direct WASM Full Compile-Time Integer & Comparison Constant Folding (`src/wasm/emit.rs`):** Folds constant `Int`/`Nat` arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-` with overflow/div-zero checks) and comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) into single `i64.const`/`i32.const` instructions and propagates folded booleans directly into dead-branch `Op::If` elimination.

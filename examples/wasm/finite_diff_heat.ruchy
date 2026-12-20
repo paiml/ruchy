@@ -1,0 +1,14 @@
+-- 1D explicit FTCS heat equation solver (10 nodes, 40 time steps, r = 0.25)
+def main : f64 :=
+  let r := 0.25
+  let mut u := [0.0, 0.0, 0.0, 0.0, 100.0, 100.0, 0.0, 0.0, 0.0, 0.0]
+  let mut nxt := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  for step in 0..40 do
+    for i in 1..9 do
+      nxt[i] := u[i] + r * (u[i - 1] - 2.0 * u[i] + u[i + 1])
+    for i in 1..9 do
+      u[i] := nxt[i]
+  let mut total_heat := 0.0
+  for i in 0..10 do
+    total_heat := total_heat + u[i]
+  total_heat
