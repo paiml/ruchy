@@ -1,7 +1,7 @@
 # Ruchy Generated Rust vs Hand-Written Rust (`examples/vs_rust/`)
 
 - **Host:** `Linux x86_64` | **Compiler:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`
-- **Pairs:** `16` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
+- **Pairs:** `24` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
 - **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/vs_rust_gate.rs`)
 
 | Pair ID | Mechanism | Safety | Ruchy `--size` ELF | Naive `rustc -O` | Idiomatic `rustc -O` | Expert `rustc -O` | Direct WASM | Ruchy `panic_bounds_check` |
@@ -22,6 +22,13 @@
 | `yaml_lander_touchdown` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 300.9 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 910 B | 0 |
 | `pid_antiwindup_wasm` | `zero_wasi_direct_wasm_size` | `PROVED-ELIDED` | 301.1 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 913 B | 0 |
 | `yaml_lora_rank1_residual` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 297.4 KiB | 4413.9 KiB | 4413.9 KiB | 4413.9 KiB | 1344 B | 0 |
+| `harmonic_div_safe` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.6 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | 771 B | 0 |
+| `total_fib_iter` | `total_termination` | `PROVED-ELIDED` | 301.8 KiB | 4387.9 KiB | 4387.7 KiB | 4387.7 KiB | 587 B | 0 |
+| `bezier_cubic_wasm` | `zero_wasi_direct_wasm_size` | `PROVED-ELIDED` | 297.4 KiB | 4413.6 KiB | 4413.7 KiB | 4413.6 KiB | 580 B | 0 |
+| `det_logsumexp_pair` | `det_math_libm_parity` | `PROVED-ELIDED` | 302.2 KiB | 4413.6 KiB | 4413.7 KiB | 4413.7 KiB | 1478 B | 0 |
+| `yaml_orbit_symplectic` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 297.4 KiB | 4413.9 KiB | 4413.9 KiB | 4413.9 KiB | 1062 B | 0 |
+| `yaml_dpo_preference_loss` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 302.1 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 1705 B | 0 |
+| `proven_dot4_bounds` | `indirect_gather_bounds` | `PROVED-ELIDED` | 281.7 KiB | 4387.7 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
+| `bilinear_2x2_patch` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 281.1 KiB | 4387.7 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
 
-
-<!-- table_sha256: 6286c9196eeadf526ab74953cb55f5915eff45f05c533b6627a3c320beb12398 -->
+<!-- table_sha256: e348db191dfe7864305e389c31873d88c5c35626c71cd85580edd904b25d6a55 -->

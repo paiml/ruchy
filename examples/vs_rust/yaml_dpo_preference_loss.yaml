@@ -1,0 +1,22 @@
+---
+def: dpo_loss
+args:
+  pi_w: f64
+  pi_l: f64
+  ref_w: f64
+  ref_l: f64
+  beta: f64
+returns: f64
+export: true
+total: true
+body: |
+  let margin := beta * ((pi_w - ref_w) - (pi_l - ref_l))
+  softplus_f64 (0.0 - margin)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  dpo_loss (0.0 - 1.2) (0.0 - 2.4) (0.0 - 1.5) (0.0 - 2.0) 0.1
+  + dpo_loss (0.0 - 0.8) (0.0 - 1.9) (0.0 - 1.1) (0.0 - 1.7) 0.2
