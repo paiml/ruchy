@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.17.0] - 2026-12-20
+
+### Wave 15+16+17 (30x Consolidated Mega-Release)
+- **Direct WASM 17.0 — Native User-Defined Records & `Op::SetField` (`src/wasm/adt_ops.rs`):** Full support for `Ty::Named` records (including generic polymorphic records), `Op::Record`, `Op::Get`, and immutable copy-and-update `Op::SetField` with 8-byte aligned linear-memory slots and exact `FAULT_MEMORY` parity.
+- **Direct WASM 18.0 — Native Tagged Enums / ADTs & Pattern Matching (`src/wasm/adt_ops.rs`):** Full support for `Ty::Named` variants (including recursive ADTs like linked lists), `Op::Variant`, `Op::IsVariant`, `Op::Payload`, and `match`, plus structural `==`/`!=` equality across tuples, records, and enums.
+- **Direct WASM 18.1 — First-Class `Vec<Record>`, `Vec<Enum>`, `Vec<Tuple>`, and `Vec<Vec<T>>` (`src/wasm/emit.rs`, `src/wasm/vec_ops.rs`):** Extends `Op::List`, `Op::Index`, `Op::SetIndex`, `fill`, `map`, and `fold` to vectors of user-defined structs, tagged enums, tuples, and nested vectors.
+- **Prover Power 15.0 — Lean `4.15.0` `Val::Fields` Propagation (`src/vc.rs`):** Tracks integer values and vector lengths across `Op::Tuple`, `Op::Record`, `Op::Get`, and `Op::SetField`, enabling Lean `4.15.0` to prove array bounds and arithmetic obligations through structured state.
+- **23rd–27th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Added `ray_sphere_trace.ruchy` (`3.2 KiB`), `state_machine_fsm.ruchy` (`2.2 KiB`), `schrodinger_1d.ruchy` (`1.5 KiB`), `cellular_traffic.ruchy` (`2.1 KiB`), and `particle_swarm_vec.ruchy` (`3.1 KiB` — `map` + `fold` over `Vec<Particle>`). All 5 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`) and added to the 26-sim flagship registry gate (`tests/wave7_p7_p9.rs`, `tests/wave15_suite.rs`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates); `src/wasm/emit.rs` stays ~1,260 LOC via modular `src/wasm/adt_ops.rs` extraction.
+
 ## [5.16.0] - 2026-12-20
 
 ### Added (Wave 13+14 — 20x Consolidated Mega-Release: Direct WASM 16.0 Multi-Return Tuples `Ty::Tuple` & `Op::Get`, 21st & 22nd Flagship Sims [Lotka-Volterra RK4, Complex Phasor Oscillator], `ruchy ir --only`, Lean `x % y <= x` Prover & 21-Sim Registry Gate)

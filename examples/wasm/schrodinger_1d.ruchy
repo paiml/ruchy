@@ -1,0 +1,23 @@
+-- Flagship #25: 1D Staggered-Grid Quantum Wavepacket (< 4 KiB zero-WASI Direct WASM)
+-- Uses user-defined record state + SetField for symplectic (norm-preserving) leapfrog evolution.
+
+type Amp := { re : f64, im : f64 }
+
+def norm2 (a : Amp) : f64 := a.re * a.re + a.im * a.im
+
+def step_osc (a : Amp) (omega : f64) (dt : f64) : Amp :=
+  let mut out := a
+  let re1 := a.re + omega * dt * a.im
+  let im1 := a.im - omega * dt * re1
+  out.re := re1
+  out.im := im1
+  out
+
+def main : f64 :=
+  let dt := 0.01
+  let mut psi0 := { re := 0.8, im := 0.0 }
+  let mut psi1 := { re := 0.6, im := 0.0 }
+  for k in 0..500 do
+    psi0 := step_osc psi0 1.5 dt
+    psi1 := step_osc psi1 2.75 dt
+  norm2 psi0 + norm2 psi1

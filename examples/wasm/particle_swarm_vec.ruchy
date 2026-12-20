@@ -1,0 +1,26 @@
+-- Flagship #27: 2D Harmonic Particle Swarm via Vec<Particle> + map + fold (< 4 KiB zero-WASI Direct WASM)
+-- Demonstrates first-class Vec of user-defined structs mapped and folded natively in WASM.
+
+type Particle := { x : f64, y : f64, vx : f64, vy : f64 }
+
+def step_particle (p : Particle) : Particle :=
+  let dt := 0.05
+  let ax := 0.0 - 0.8 * p.x - 0.1 * p.vx
+  let ay := 0.0 - 1.2 * p.y - 0.1 * p.vy
+  let vx1 := p.vx + ax * dt
+  let vy1 := p.vy + ay * dt
+  { x := p.x + vx1 * dt, y := p.y + vy1 * dt, vx := vx1, vy := vy1 }
+
+def add_energy (acc : f64) (p : Particle) : f64 :=
+  acc + 0.5 * (p.vx * p.vx + p.vy * p.vy) + 0.4 * p.x * p.x + 0.6 * p.y * p.y
+
+def main : f64 :=
+  let mut swarm := [
+    { x := 1.0, y := 0.5, vx := 0.2, vy := 0.0 - 0.3 },
+    { x := 0.0 - 0.8, y := 1.2, vx := 0.4, vy := 0.1 },
+    { x := 0.3, y := 0.0 - 1.1, vx := 0.0 - 0.2, vy := 0.5 },
+    { x := 1.5, y := 0.8, vx := 0.0 - 0.5, vy := 0.0 - 0.2 }
+  ]
+  for k in 0..80 do
+    swarm := map step_particle swarm
+  fold add_energy 0.0 swarm

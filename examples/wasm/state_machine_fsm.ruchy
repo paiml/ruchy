@@ -1,0 +1,27 @@
+-- Flagship #24: Deterministic Tagged-Enum Finite State Machine (< 4 KiB zero-WASI Direct WASM)
+-- Exercises Op::Variant, Op::IsVariant, Op::Payload, Op::Record, Op::Get, and Op::SetField.
+
+type Mode := | Idle Int | Active Int Int | Cooldown Int
+type Machine := { mode : Mode, energy : Int, cycles : Int }
+
+def tick (m : Machine) (signal : Int) : Machine :=
+  let next_mode := match m.mode
+    | Idle n => if signal > 3 then Active (n + 1) (signal * 2) else Idle (n + 1)
+    | Active id rem => if rem <= 1 then Cooldown (id + 2) else Active id (rem - 1)
+    | Cooldown c => if c <= 1 then Idle 0 else Cooldown (c - 1)
+  let delta := match next_mode
+    | Idle _ => 1
+    | Active _ rem => rem
+    | Cooldown c => 0 - c
+  let mut out := m
+  out.mode := next_mode
+  out.energy := m.energy + delta
+  out.cycles := m.cycles + 1
+  out
+
+def main : Int :=
+  let mut m := { mode := Idle 0, energy := 100, cycles := 0 }
+  for i in 0..200 do
+    let sig := (i * 7 + 3) % 11
+    m := tick m sig
+  m.energy + m.cycles

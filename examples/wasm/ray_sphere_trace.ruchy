@@ -1,0 +1,43 @@
+-- Flagship #23: 3D Ray-Sphere Intersection Tracer (< 4 KiB zero-WASI Direct WASM)
+-- Uses user-defined records (Vec3, Sphere) and tagged enum (Hit) with pattern matching.
+
+type Vec3 := { x : f64, y : f64, z : f64 }
+type Sphere := { cx : f64, cy : f64, cz : f64, r : f64 }
+type Hit := | Miss | Hit f64
+
+def dot (a : Vec3) (b : Vec3) : f64 := a.x * b.x + a.y * b.y + a.z * b.z
+
+def sub (a : Vec3) (b : Vec3) : Vec3 := { x := a.x - b.x, y := a.y - b.y, z := a.z - b.z }
+
+def sqrt_nr (x : f64) : f64 :=
+  if x <= 0.0 then 0.0
+  else
+    let mut g := x * 0.5 + 0.5
+    for i in 0..12 do
+      g := 0.5 * (g + x / g)
+    g
+
+def intersect (orig : Vec3) (dir : Vec3) (s : Sphere) : Hit :=
+  let oc := sub orig { x := s.cx, y := s.cy, z := s.cz }
+  let a := dot dir dir
+  let b := 2.0 * dot oc dir
+  let c := dot oc oc - s.r * s.r
+  let disc := b * b - 4.0 * a * c
+  if disc < 0.0 then Miss
+  else
+    let t := (0.0 - b - sqrt_nr disc) / (2.0 * a)
+    if t > 0.0 then Hit t else Miss
+
+def main : f64 :=
+  let orig := { x := 0.0, y := 0.0, z := 0.0 }
+  let sphere := { cx := 0.0, cy := 0.0, cz := 5.0, r := 1.5 }
+  let mut acc := 0.0
+  for iy in 0..8 do
+    for ix in 0..8 do
+      let u := (int_to_f64 ix - 3.5) * 0.15
+      let v := (int_to_f64 iy - 3.5) * 0.15
+      let dir := { x := u, y := v, z := 1.0 }
+      let h := intersect orig dir sphere
+      let d := match h | Miss => 0.0 | Hit t => t
+      acc := acc + d
+  acc

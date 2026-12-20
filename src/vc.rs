@@ -85,6 +85,8 @@ enum Val {
     Bool(Prop),
     /// A vector, by its length.
     Vector(Term),
+    /// A tuple or record, by what is known of each field.
+    Fields(Vec<Val>),
     Other,
 }
 
@@ -860,6 +862,28 @@ impl Walk<'_> {
             Op::List(d, items) if matches!(bare(self.ty(*d)), Ty::Vec(..)) => {
                 self.set(*d, Val::Vector(lit(items.len() as i128)));
             }
+            Op::Tuple(d, items) | Op::Record(d, items) => {
+                let fs = items.iter().map(|r| self.get(*r)).collect();
+                self.set(*d, Val::Fields(fs));
+            }
+            Op::Get(d, a, idx) => match self.get(*a) {
+                Val::Fields(mut fs) if (*idx as usize) < fs.len() => {
+                    let v = fs.swap_remove(*idx as usize);
+                    if matches!(v, Val::Other) {
+                        self.unknown(*d);
+                    } else {
+                        self.set(*d, v);
+                    }
+                }
+                _ => self.unknown(*d),
+            },
+            Op::SetField(d, a, idx, val) => match self.get(*a) {
+                Val::Fields(mut fs) if (*idx as usize) < fs.len() => {
+                    fs[*idx as usize] = self.get(*val);
+                    self.set(*d, Val::Fields(fs));
+                }
+                _ => self.unknown(*d),
+            },
             Op::Prim(d, name, args) => self.called(*d, name, args),
             Op::PrimRef(d, name) => {
                 self.builtin(name);
