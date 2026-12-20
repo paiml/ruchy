@@ -1,0 +1,21 @@
+-- 4x4 matrix row/col zero-propagation algorithm
+def main : Int :=
+  let m := [
+    1, 2, 3, 4,
+    5, 0, 7, 8,
+    9, 10, 11, 12,
+    13, 14, 0, 16
+  ]
+  let mut rzero := fill 4 0
+  let mut czero := fill 4 0
+  for r in 0..4 do
+    for c in 0..4 do
+      if m[r * 4 + c] == 0 then
+        rzero[r] := 1
+        czero[c] := 1
+  let mut sum_nz := 0
+  for r in 0..4 do
+    for c in 0..4 do
+      if rzero[r] == 0 && czero[c] == 0 then
+        sum_nz := sum_nz + m[r * 4 + c]
+  sum_nz

@@ -1,0 +1,9 @@
+-- LCG spectral uniformity 4-bucket chi-square-style balance checksum over 64 draws
+def main : Int :=
+  let mut x := 1234567
+  let mut b := fill 4 0
+  for i in 0..64 do
+    x := (x * 1103515245 + 12345) % 2147483648
+    let slot := (x / 65536) % 4
+    b[slot] := b[slot] + 1
+  b[0] * 1000000 + b[1] * 10000 + b[2] * 100 + b[3]

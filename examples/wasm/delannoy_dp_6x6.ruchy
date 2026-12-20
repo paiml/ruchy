@@ -1,0 +1,10 @@
+-- Delannoy lattice path numbers D(6, 6) DP (steps E, N, NE; D(6,6) = 8989)
+def main : Int :=
+  let mut d := fill 49 0
+  for i in 0..7 do
+    d[i * 7] := 1
+    d[i] := 1
+  for i in 1..7 do
+    for j in 1..7 do
+      d[i * 7 + j] := d[(i - 1) * 7 + j] + d[i * 7 + (j - 1)] + d[(i - 1) * 7 + (j - 1)]
+  d[48]

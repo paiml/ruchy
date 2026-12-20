@@ -683,7 +683,9 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<(), String> {
-        if matches!(op, Op::Block(ops) if ops.is_empty()) {
+        if matches!(op, Op::Block(ops) if ops.is_empty())
+            || matches!(op, Op::If(_, t, e) if t.is_empty() && e.is_empty())
+        {
             return Ok(());
         }
         if let Op::Move(d, a) = op {
