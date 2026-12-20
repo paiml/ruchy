@@ -75,6 +75,81 @@ pub(super) struct Asm<'c> {
     pub(super) helpers: exe::Helpers,
 }
 
+/// Computes & validates Granlund-Montgomery signed 64-bit magic `(m, shift, add_n)`
+/// for positive constant divisor `d >= 2` (Hacker's Delight Fig. 10-1).
+/// Returns `None` if `d < 2` or compile-time `i128` edge validation fails.
+fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
+    if d < 2 {
+        return None;
+    }
+    let du = d as u128;
+    let two63: u128 = 1u128 << 63;
+    let nc = two63 - 1 - (two63 % du);
+    let mut p: u32 = 63;
+    let mut q1 = two63 / nc;
+    let mut r1 = two63 - q1 * nc;
+    let mut q2 = two63 / du;
+    let mut r2 = two63 - q2 * du;
+    loop {
+        p += 1;
+        q1 <<= 1;
+        r1 <<= 1;
+        if r1 >= nc {
+            q1 += 1;
+            r1 -= nc;
+        }
+        q2 <<= 1;
+        r2 <<= 1;
+        if r2 >= du {
+            q2 += 1;
+            r2 -= du;
+        }
+        let delta = du - r2;
+        if q1 < delta || (q1 == delta && r1 == 0) {
+            if p >= 127 {
+                return None;
+            }
+            continue;
+        }
+        break;
+    }
+    let q = q2 + 1;
+    let add_n = q >= two63;
+    let m = (q as u64) as i64;
+    let shift = (p - 64) as u8;
+    if shift >= 64 {
+        return None;
+    }
+    for n in [
+        i64::MIN,
+        i64::MIN + 1,
+        -d.saturating_add(1),
+        -d,
+        -d + 1,
+        -1,
+        0,
+        1,
+        d - 1,
+        d,
+        d.saturating_add(1),
+        i64::MAX - 1,
+        i64::MAX,
+    ] {
+        let mut t = ((n as i128 * m as i128) >> 64) as i64;
+        if add_n {
+            t = t.wrapping_add(n);
+        }
+        if shift > 0 {
+            t >>= shift;
+        }
+        let q_sim = t.wrapping_add(((t as u64) >> 63) as i64);
+        if q_sim != n / d {
+            return None;
+        }
+    }
+    Some((m, shift, add_n))
+}
+
 impl Asm<'_> {
     fn kind(&self, r: Reg) -> Kind {
         let mine = self.kinds.get(self.func as usize);
@@ -170,7 +245,7 @@ impl Asm<'_> {
     }
 
     /// `Int` or `Nat` arithmetic. `false` when there is no template.
-    fn whole(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool) -> bool {
+    fn whole(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool, const_div: Option<i64>) -> bool {
         let rax_a: &[u8] = &[0x48, 0x8B, 0x87];
         let rcx_b: &[u8] = &[0x48, 0x8B, 0x8F];
         let carry = if signed { O } else { B };
@@ -193,6 +268,73 @@ impl Asm<'_> {
                 // mul rcx
                 self.bytes.extend_from_slice(&[0x48, 0xF7, 0xE1]);
                 self.exit_if(O);
+            }
+            BinOp::Div | BinOp::Rem if signed && const_div.is_some() => {
+                let div = const_div.unwrap();
+                if div & (div - 1) == 0 {
+                    let k = div.trailing_zeros() as u8;
+                    self.val(rax_a, a);
+                    if op == BinOp::Rem {
+                        self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
+                    }
+                    // mov rdx, rax; sar rdx, 63; shr rdx, (64-k); add rax, rdx; sar rax, k
+                    self.bytes.extend_from_slice(&[
+                        0x48,
+                        0x89,
+                        0xC2,
+                        0x48,
+                        0xC1,
+                        0xFA,
+                        63,
+                        0x48,
+                        0xC1,
+                        0xEA,
+                        64 - k,
+                        0x48,
+                        0x01,
+                        0xD0,
+                        0x48,
+                        0xC1,
+                        0xF8,
+                        k,
+                    ]);
+                    if op == BinOp::Rem {
+                        // shl rax, k; sub r9, rax; mov rax, r9
+                        self.bytes.extend_from_slice(&[
+                            0x48, 0xC1, 0xE0, k, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8,
+                        ]);
+                    }
+                } else if let Some((m, shift, add_n)) = signed_div_magic(div) {
+                    self.val(rax_a, a);
+                    if add_n || op == BinOp::Rem {
+                        self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
+                    }
+                    // mov rcx, imm64(m); imul rcx
+                    self.bytes.extend_from_slice(&[0x48, 0xB9]);
+                    self.bytes.extend_from_slice(&m.to_le_bytes());
+                    self.bytes.extend_from_slice(&[0x48, 0xF7, 0xE9]);
+                    if add_n {
+                        self.bytes.extend_from_slice(&[0x4C, 0x01, 0xCA]); // add rdx, r9
+                    }
+                    if shift > 0 {
+                        self.bytes.extend_from_slice(&[0x48, 0xC1, 0xFA, shift]);
+                        // sar rdx, shift
+                    }
+                    // mov rax, rdx; shr rdx, 63; add rax, rdx
+                    self.bytes.extend_from_slice(&[
+                        0x48, 0x89, 0xD0, 0x48, 0xC1, 0xEA, 63, 0x48, 0x01, 0xD0,
+                    ]);
+                    if op == BinOp::Rem {
+                        // mov rcx, imm64(div); imul rax, rcx; sub r9, rax; mov rax, r9
+                        self.bytes.extend_from_slice(&[0x48, 0xB9]);
+                        self.bytes.extend_from_slice(&div.to_le_bytes());
+                        self.bytes.extend_from_slice(&[
+                            0x48, 0x0F, 0xAF, 0xC1, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8,
+                        ]);
+                    }
+                } else {
+                    return self.whole(op, a, b, signed, None);
+                }
             }
             BinOp::Div | BinOp::Rem => {
                 self.val(rcx_b, b);
@@ -306,6 +448,17 @@ impl Asm<'_> {
     }
 
     fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
+        let const_div = if self.pc > 0 && !self.seen.is_empty() && a != b {
+            match self.code.ins.get((self.pc - 1) as usize) {
+                Some(Ins::Const(r, k)) if *r == b => match self.code.consts.get(*k as usize) {
+                    Some(Value::Int(v)) if *v >= 2 => Some(*v),
+                    _ => None,
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
         let kind = self.kind(a);
         if kind == Kind::Bool {
             if self.kind(b) != Kind::Bool || !matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -337,7 +490,7 @@ impl Asm<'_> {
         }
         match kind {
             Kind::Int | Kind::Nat => {
-                let made = self.whole(op, a, b, kind == Kind::Int);
+                let made = self.whole(op, a, b, kind == Kind::Int, const_div);
                 if made {
                     self.store(d, tag);
                 }
@@ -1478,5 +1631,19 @@ impl Asm<'_> {
             self.bytes[place..place + 4].copy_from_slice(&distance.to_le_bytes());
         }
         at
+    }
+}
+
+#[cfg(test)]
+mod gm_tests {
+    use super::signed_div_magic;
+    #[test]
+    fn magic_succeeds_for_all_small_and_prime_divisors() {
+        for d in (3..=200)
+            .chain([1000, 65537, 1_000_000_007])
+            .filter(|d| d & (d - 1) != 0)
+        {
+            assert!(signed_div_magic(d).is_some(), "missing magic for d={d}");
+        }
     }
 }
