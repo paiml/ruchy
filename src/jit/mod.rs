@@ -750,8 +750,28 @@ impl Asm<'_> {
     }
 
     fn moved(&mut self, d: Reg, a: Reg) -> bool {
+        if d == a {
+            return true;
+        }
         let Some(tag) = self.kind(a).tag() else {
-            return false;
+            let Some(shape) = self.shape else {
+                return false;
+            };
+            self.guard(a, Value::TAG_AGG);
+            self.guard_plain(d);
+            // mov rax, [a + 8]
+            self.val(&[0x48, 0x8B, 0x87], a);
+            // mov rcx, [rax + shape.strong]
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+            // add rcx, 1; je exit (checked_add(1) overflow guard)
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+            self.exit_if(E);
+            // mov [rax + shape.strong], rcx
+            self.bytes
+                .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
+            self.store(d, Value::TAG_AGG);
+            return true;
         };
         self.guard(a, tag);
         self.guard_plain(d);

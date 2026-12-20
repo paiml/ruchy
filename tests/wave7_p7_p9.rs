@@ -113,6 +113,11 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/levenshtein_edit.ruchy",
         "examples/wasm/conjugate_gradient.ruchy",
         "examples/wasm/mandelbrot_escape.ruchy",
+        "examples/wasm/fwht_transform.ruchy",
+        "examples/wasm/viterbi_hmm.ruchy",
+        "examples/wasm/qr_householder_3x3.ruchy",
+        "examples/wasm/svd_2x2_jacobi.ruchy",
+        "examples/wasm/advection_1d_upwind.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));

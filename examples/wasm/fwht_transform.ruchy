@@ -1,0 +1,27 @@
+-- Fast Walsh-Hadamard Transform (length 8) + Parseval energy identity
+def fwht_step (a : Vec f64 8) (h : Nat) : Vec f64 8 :=
+  let mut out := a
+  let mut i : Nat := 0
+  while i < 8 do
+    for j in 0..h do
+      let x := out[i + j]
+      let y := out[i + j + h]
+      out[i + j] := x + y
+      out[i + j + h] := x - y
+    i := i + h * 2
+  out
+
+def energy (v : Vec f64 8) : f64 :=
+  let mut s := 0.0
+  for i in 0..8 do
+    s := s + v[i] * v[i]
+  s
+
+def main : f64 :=
+  let x := [1.0, 2.0, -1.0, 3.0, 0.5, -2.5, 4.0, -1.5]
+  let e_in := energy x
+  let h1 := fwht_step x 1
+  let h2 := fwht_step h1 2
+  let h3 := fwht_step h2 4
+  let e_out := energy h3
+  h3[0] + (e_out - 8.0 * e_in)

@@ -1,0 +1,26 @@
+-- 2x2 SVD via analytic symmetric eigen-decomposition of A^T A
+def sqrt_nr (x : f64) : f64 :=
+  if x <= 0.0 then 0.0
+  else
+    let mut g := if x > 1.0 then x * 0.5 else 1.0
+    for _i in 0..18 do
+      g := 0.5 * (g + x / g)
+    g
+
+def main : f64 :=
+  -- Matrix A = [[3.0, 2.0], [2.0, 3.0]] -> singular values 5.0 and 1.0
+  -- Plus non-symmetric perturbation [[3.0, 1.0], [1.0, 2.0]]
+  let a := 3.0
+  let b := 1.0
+  let c := 1.0
+  let d := 2.0
+  let g00 := a * a + c * c
+  let g01 := a * b + c * d
+  let g11 := b * b + d * d
+  let tr := g00 + g11
+  let diff := g00 - g11
+  let disc := sqrt_nr (diff * diff + 4.0 * g01 * g01)
+  let s1 := sqrt_nr (0.5 * (tr + disc))
+  let s2 := sqrt_nr (0.5 * (tr - disc))
+  -- Frobenius norm squared check: s1^2 + s2^2 == tr
+  s1 + s2 + (s1 * s1 + s2 * s2 - tr)
