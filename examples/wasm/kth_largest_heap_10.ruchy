@@ -1,0 +1,27 @@
+-- Streaming top-3 min-heap tracking the 3rd largest element across 10 values
+def main : Int :=
+  let a := [31, 88, 12, 64, 95, 47, 73, 19, 82, 56]
+  let mut h := [a[0], a[1], a[2]]
+  -- Sort initial 3-element min-heap
+  if h[0] > h[1] then
+    let t := h[0]
+    h[0] := h[1]
+    h[1] := t
+  if h[1] > h[2] then
+    let t := h[1]
+    h[1] := h[2]
+    h[2] := t
+  if h[0] > h[1] then
+    let t := h[0]
+    h[0] := h[1]
+    h[1] := t
+  for i in 3..10 do
+    if a[i] > h[0] then
+      h[0] := a[i]
+      -- Sift down root in 3-element heap
+      let sm := if h[1] < h[2] then 1 else 2
+      if h[0] > h[sm] then
+        let t := h[0]
+        h[0] := h[sm]
+        h[sm] := t
+  h[0] * 10000 + h[1] * 100 + h[2]

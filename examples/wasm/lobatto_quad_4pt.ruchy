@@ -1,0 +1,8 @@
+-- 4-point Gauss-Lobatto quadrature of 1 / (1 + x*x) on [-1, 1]
+def f (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let r := 0.4472135954999579
+  let w_end := 1.0 / 6.0
+  let w_mid := 5.0 / 6.0
+  (w_end * (f (-1.0) + f 1.0) + w_mid * (f (-r) + f r)) * 2.0
