@@ -1,0 +1,24 @@
+-- Romberg Richardson-extrapolated quadrature of 4 / (1 + x^2) on [0, 1] (~ pi)
+def f (x : f64) : f64 :=
+  4.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let mut r := [0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut prev := [0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut h := 1.0
+  let mut n : Int := 1
+  prev[0] := 0.5 * (f 0.0 + f 1.0)
+  for i in 1..5 do
+    h := h * 0.5
+    let mut sum := 0.0
+    for k in 0..n do
+      sum := sum + f (int_to_f64 (k * 2 + 1) * h)
+    r[0] := 0.5 * prev[0] + h * sum
+    let mut pow4 := 4.0
+    for j in 1..i + 1 do
+      r[j] := r[j - 1] + (r[j - 1] - prev[j - 1]) / (pow4 - 1.0)
+      pow4 := pow4 * 4.0
+    for j in 0..i + 1 do
+      prev[j] := r[j]
+    n := n * 2
+  prev[4]

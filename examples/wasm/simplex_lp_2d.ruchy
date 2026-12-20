@@ -1,0 +1,42 @@
+-- 2-variable Simplex Linear Program solver:
+-- maximize 3x + 5y subject to x <= 4, 2y <= 12, 3x + 2y <= 18, x,y >= 0
+-- Tableau stored as 4x6 flat row-major vector (3 constraints + objective row)
+def main : f64 :=
+  let cols : Nat := 6
+  let mut tab := [
+    1.0, 0.0, 1.0, 0.0, 0.0, 4.0,
+    0.0, 2.0, 0.0, 1.0, 0.0, 12.0,
+    3.0, 2.0, 0.0, 0.0, 1.0, 18.0,
+    -3.0, -5.0, 0.0, 0.0, 0.0, 0.0
+  ]
+  for _iter in 0..4 do
+    -- Find entering column (most negative in objective row 3)
+    let mut pcol : Nat := 0
+    let mut min_c := 0.0
+    for c in 0..5 do
+      let v := tab[3 * cols + c]
+      if v < min_c then
+        min_c := v
+        pcol := c
+    if min_c < -0.000001 then
+      -- Minimum ratio test for leaving row
+      let mut prow : Nat := 0
+      let mut min_r := 1000000000.0
+      for r in 0..3 do
+        let a := tab[r * cols + pcol]
+        if a > 0.000001 then
+          let ratio := tab[r * cols + 5] / a
+          if ratio < min_r then
+            min_r := ratio
+            prow := r
+      -- Normalize pivot row
+      let piv := tab[prow * cols + pcol]
+      for c in 0..6 do
+        tab[prow * cols + c] := tab[prow * cols + c] / piv
+      -- Eliminate entering column in other rows
+      for r in 0..4 do
+        if r != prow then
+          let factor := tab[r * cols + pcol]
+          for c in 0..6 do
+            tab[r * cols + c] := tab[r * cols + c] - factor * tab[prow * cols + c]
+  tab[3 * cols + 5]

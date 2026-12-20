@@ -865,3 +865,27 @@ def main : Int := 0
         Stop::Returned(Value::F64(v)) if v.to_bits() == (-9.5f64).to_bits()
     ));
 }
+
+#[test]
+fn move_variant_increments_refcount_in_machine_code_without_deopt() {
+    let src = "\
+type Boxed := | Empty | Full Int
+def copy_and_unwrap (o : Boxed) : Int :=
+  let a := o
+  let b := a
+  match b
+  | Full x => x + 1
+  | Empty => 0
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "copy_and_unwrap");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let v = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(41)]));
+    room[0] = v.clone();
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    assert!(matches!(stop, Stop::Returned(Value::Int(42))));
+    drop(room);
+    assert!(matches!(v, Value::Variant(1, _)));
+}

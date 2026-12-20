@@ -1,0 +1,30 @@
+-- Dijkstra shortest paths on a 6-node weighted directed graph (0 -> all)
+def main : Int :=
+  let inf := 999999
+  -- 6x6 adjacency matrix (0 = no edge except self)
+  let adj := [
+    0, 7, 9, 0, 0, 14,
+    7, 0, 10, 15, 0, 0,
+    9, 10, 0, 11, 0, 2,
+    0, 15, 11, 0, 6, 0,
+    0, 0, 0, 6, 0, 9,
+    14, 0, 2, 0, 9, 0
+  ]
+  let mut dist := [0, inf, inf, inf, inf, inf]
+  let mut vis := [0, 0, 0, 0, 0, 0]
+  for _step in 0..6 do
+    let mut u : Nat := 0
+    let mut best := inf
+    for i in 0..6 do
+      if vis[i] == 0 && dist[i] < best then
+        best := dist[i]
+        u := i
+    vis[u] := 1
+    for v in 0..6 do
+      let w := adj[u * 6 + v]
+      if w > 0 && vis[v] == 0 then
+        let nd := dist[u] + w
+        if nd < dist[v] then
+          dist[v] := nd
+  -- Sum of shortest path distances from node 0: 0 + 7 + 9 + 20 + 20 + 11 = 67
+  dist[0] + dist[1] + dist[2] + dist[3] + dist[4] + dist[5]

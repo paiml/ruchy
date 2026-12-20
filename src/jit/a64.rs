@@ -606,15 +606,45 @@ impl Asm<'_> {
             let Some(shape) = self.shape else {
                 return false;
             };
-            self.guard(a, Value::TAG_AGG);
             self.guard_plain(d);
+            self.seen.clear();
+            self.slot(false, Size::Quad, TAG, a as usize, 0);
+            self.cmp_imm(TAG, Value::TAG_AGG.into());
+            let beq_agg_at = self.bytes.len();
+            self.word(0x5400_0000 | EQ);
+            self.cmp_imm(TAG, Value::TAG_VARIANT.into());
+            self.exit_if(NE);
+            // Variant path: load AggRc ptr from [a + 16] into VECTOR
+            self.slot(false, Size::Quad, VECTOR, a as usize, 16);
+            self.access(false, Size::Quad, TAG, VECTOR, shape.strong.into());
+            self.word(0xB100_0400 | TAG << 5 | TAG);
+            self.exit_if(EQ);
+            self.access(true, Size::Quad, TAG, VECTOR, shape.strong.into());
+            // Copy vtag ([a + 8] -> [d + 8]), AggRc ptr (VECTOR -> [d + 16]), tag = TAG_VARIANT
+            self.load(Size::Quad, A, a);
+            self.slot(true, Size::Quad, A, d as usize, 8);
+            self.slot(true, Size::Quad, VECTOR, d as usize, 16);
+            self.number(TAG, Value::TAG_VARIANT.into());
+            self.slot(true, Size::Quad, TAG, d as usize, 0);
+            let b_done_at = self.bytes.len();
+            self.word(0x1400_0000);
+            // agg_path:
+            let agg_words = ((self.bytes.len() - beq_agg_at) / 4) as u32;
+            let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
+            self.bytes[beq_agg_at..beq_agg_at + 4].copy_from_slice(&beq_word.to_le_bytes());
             self.load(Size::Quad, A, a);
             self.access(false, Size::Quad, TAG, A, shape.strong.into());
-            // adds TAG, TAG, #1; beq exit (checked_add(1) overflow guard)
             self.word(0xB100_0400 | TAG << 5 | TAG);
             self.exit_if(EQ);
             self.access(true, Size::Quad, TAG, A, shape.strong.into());
-            self.store(d, Value::TAG_AGG);
+            self.slot(true, Size::Quad, A, d as usize, 8);
+            self.number(TAG, Value::TAG_AGG.into());
+            self.slot(true, Size::Quad, TAG, d as usize, 0);
+            // done:
+            let done_words = ((self.bytes.len() - b_done_at) / 4) as u32;
+            let b_word = 0x1400_0000 | done_words;
+            self.bytes[b_done_at..b_done_at + 4].copy_from_slice(&b_word.to_le_bytes());
+            self.seen.clear();
             return true;
         };
         self.guard(a, tag);
