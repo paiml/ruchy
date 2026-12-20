@@ -32,23 +32,37 @@ fn collect_corpus(dir: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn eval_corpus(lm: &TinyLm, files: &[PathBuf]) -> f64 {
-    let (mut total_loss, mut n) = (0.0, 0usize);
-    for f in files.iter().take(16) {
+fn windows_of(files: &[PathBuf]) -> Vec<Vec<usize>> {
+    let stride = (CTX / 2).max(1);
+    let mut out = Vec::new();
+    for f in files {
         if let Ok(src) = std::fs::read_to_string(f) {
             let toks = encode(&src);
-            if toks.len() >= 2 {
-                let (l, _) = lm.forward_loss_and_grad(&toks[..toks.len().min(CTX + 1)]);
-                total_loss += l;
-                n += 1;
+            if toks.len() < 2 {
+                continue;
+            }
+            let mut pos = 0;
+            while pos + 1 < toks.len() {
+                let end = (pos + CTX + 1).min(toks.len());
+                out.push(toks[pos..end].to_vec());
+                if end == toks.len() {
+                    break;
+                }
+                pos += stride;
             }
         }
     }
-    if n > 0 {
-        total_loss / n as f64
-    } else {
-        0.0
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn eval_corpus(lm: &TinyLm, files: &[PathBuf]) -> f64 {
+    let wins = windows_of(files);
+    if wins.is_empty() {
+        return 0.0;
     }
+    let total: f64 = wins.iter().map(|w| lm.forward_loss_and_grad(w).0).sum();
+    total / wins.len() as f64
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -82,20 +96,22 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 Ok(v) => v,
                 Err(e) => return (Err(format!("{e}\n")), REJECTED),
             };
+            let wins = windows_of(&files);
+            if wins.is_empty() {
+                return (
+                    Err("lm --pretrain: no token windows in corpus\n".into()),
+                    REJECTED,
+                );
+            }
             let before = eval_corpus(&lm, &files);
             for step in 0..n_steps {
-                let f = &files[step % files.len()];
-                if let Ok(src) = std::fs::read_to_string(f) {
-                    let toks = encode(&src);
-                    if toks.len() >= 2 {
-                        let (loss, g) = lm.forward_loss_and_grad(&toks[..toks.len().min(CTX + 1)]);
-                        if !loss.is_finite() || !lm.step_sgd(&g, 0.08) {
-                            return (
-                                Err("lm --pretrain: non-finite loss or gradient\n".into()),
-                                REJECTED,
-                            );
-                        }
-                    }
+                let w = &wins[step % wins.len()];
+                let (loss, g) = lm.forward_loss_and_grad(w);
+                if !loss.is_finite() || !lm.step_sgd(&g, 0.08) {
+                    return (
+                        Err("lm --pretrain: non-finite loss or gradient\n".into()),
+                        REJECTED,
+                    );
                 }
             }
             let after = eval_corpus(&lm, &files);

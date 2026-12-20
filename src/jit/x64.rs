@@ -1643,7 +1643,19 @@ mod gm_tests {
             .chain([1000, 65537, 1_000_000_007])
             .filter(|d| d & (d - 1) != 0)
         {
-            assert!(signed_div_magic(d).is_some(), "missing magic for d={d}");
+            let (m, shift, add_n) =
+                signed_div_magic(d).unwrap_or_else(|| panic!("missing magic for d={d}"));
+            for n in (-256..=256).chain([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX]) {
+                let mut t = ((n as i128 * m as i128) >> 64) as i64;
+                if add_n {
+                    t = t.wrapping_add(n);
+                }
+                if shift > 0 {
+                    t >>= shift;
+                }
+                let q = t.wrapping_add(((t as u64) >> 63) as i64);
+                assert_eq!(q, n / d, "GM quotient mismatch for {n} / {d}");
+            }
         }
     }
 }
