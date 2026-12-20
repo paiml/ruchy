@@ -1,0 +1,8 @@
+def gbm (k : Nat) (s : f64) : f64 :=
+  if k == 0 then s
+  else
+    let u := threefry_f64 [101, 202, 303, 404] [k, 3, 0, 0]
+    let z := (u[0] + u[1] - 1.0) * 2.449489742783178
+    gbm (k - 1) (s * exp_f64 (0.002 + 0.04 * z))
+
+def main : f64 := gbm 20 50.0

@@ -1,0 +1,6 @@
+def sharpe (w : f64) (r1 : f64) (r2 : f64) (s1 : f64) (s2 : f64) (rho : f64) : f64 :=
+  let ret := w * r1 + (1.0 - w) * r2
+  let var := w * w * s1 * s1 + (1.0 - w) * (1.0 - w) * s2 * s2 + 2.0 * w * (1.0 - w) * rho * s1 * s2
+  (ret - 0.03) / sqrt_f64 var
+
+def main : f64 := sharpe 0.45 0.11 0.07 0.22 0.14 0.25

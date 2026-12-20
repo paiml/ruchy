@@ -1,0 +1,12 @@
+def qstep (k : Nat) (w : f64) (x : f64) (y : f64) (z : f64) : f64 :=
+  if k == 0 then w + x + y + z
+  else
+    let dt := 0.02
+    let nw := w - 0.5 * dt * (x * 0.3 + y * 0.2 + z * 0.1)
+    let nx := x + 0.5 * dt * (w * 0.3 + y * 0.1 - z * 0.2)
+    let ny := y + 0.5 * dt * (w * 0.2 - x * 0.1 + z * 0.3)
+    let nz := z + 0.5 * dt * (w * 0.1 + x * 0.2 - y * 0.3)
+    let nrm := sqrt_f64 (nw * nw + nx * nx + ny * ny + nz * nz)
+    qstep (k - 1) (nw / nrm) (nx / nrm) (ny / nrm) (nz / nrm)
+
+def main : f64 := qstep 24 1.0 0.0 0.0 0.0

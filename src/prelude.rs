@@ -560,6 +560,22 @@ pub const APRENDER: &[Entry] = &[
         ),
     },
     Entry {
+        name: "threefry_f64",
+        covers: &["rand::threefry::Threefry4x64::generate_at"],
+        contract: "contracts/rand-counter-v1.yaml",
+        audit: RAND_AUDIT,
+        atol: 0.0,
+        rtol: 0.0,
+        call: (
+            "def main : Vec f64 4 := threefry_f64 [0, 0, 0, 0] [0, 0, 0, 0]",
+            "[0.03566829811350769, 0.334291417710888, 0.2961787036985164, 0.9303272078794396]",
+        ),
+        breaks: (
+            "def main : Vec f64 4 := threefry_f64 [0, 0, 0] [0, 0, 0, 0]",
+            "refused: 1:38: expected Vec Nat 4, found Vec Nat 3",
+        ),
+    },
+    Entry {
         name: "tensor",
         covers: &["tensor::tensor::Tensor::new"],
         contract: "contracts/tensor-einsum-f32-v1.yaml",
@@ -1007,6 +1023,7 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("threefry", "Vec Nat 4 -> Vec Nat 4 -> Vec Nat 4", false),
+    ("threefry_f64", "Vec Nat 4 -> Vec Nat 4 -> Vec f64 4", false),
     (
         "tensor",
         "Vec Nat ? -> Vec f32 ? -> Result (Vec f32 ?) TensorError",

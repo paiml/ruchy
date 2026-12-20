@@ -1,0 +1,10 @@
+def sirv (k : Nat) (s : f64) (i : f64) (r : f64) (v : f64) : f64 :=
+  if k == 0 then s + i + r + v + i * 10.0
+  else
+    let ds := (0.0 - 0.35 * s * i) - 0.04 * s
+    let di := 0.35 * s * i - 0.12 * i
+    let dr := 0.12 * i
+    let dv := 0.04 * s
+    sirv (k - 1) (s + ds * 0.2) (i + di * 0.2) (r + dr * 0.2) (v + dv * 0.2)
+
+def main : f64 := sirv 24 0.95 0.05 0.0 0.0

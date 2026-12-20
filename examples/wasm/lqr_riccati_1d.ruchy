@@ -1,0 +1,11 @@
+def dare (k : Nat) (p : f64) : f64 :=
+  if k == 0 then p
+  else
+    let a := 1.05
+    let b := 0.2
+    let q := 1.0
+    let r := 0.5
+    let gain := (a * a * p * b * b * p) / (r + b * b * p)
+    dare (k - 1) (q + a * a * p - gain)
+
+def main : f64 := dare 24 1.0

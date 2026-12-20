@@ -62,6 +62,7 @@ pub(crate) enum Prim {
     Dft,
     Philox,
     Threefry,
+    ThreefryF64,
     Tensor,
     Reshape,
     Einsum,
@@ -144,6 +145,7 @@ impl Prim {
             "dft" => Prim::Dft,
             "philox" => Prim::Philox,
             "threefry" => Prim::Threefry,
+            "threefry_f64" => Prim::ThreefryF64,
             "tensor" => Prim::Tensor,
             "reshape" => Prim::Reshape,
             "einsum" => Prim::Einsum,
@@ -210,6 +212,7 @@ impl Prim {
             | Prim::Ifft
             | Prim::Philox
             | Prim::Threefry
+            | Prim::ThreefryF64
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches

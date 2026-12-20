@@ -1,0 +1,9 @@
+def pend (k : Nat) (th : f64) (w : f64) : f64 :=
+  if k == 0 then th + w
+  else
+    let e := 0.5 * w * w - 9.81 * (1.0 - 0.5 * th * th)
+    let u := 0.3 * (0.0 - e) * w
+    let acc := (0.0 - 9.81 * th) + u - 0.15 * w
+    pend (k - 1) (th + w * 0.04) (w + acc * 0.04)
+
+def main : f64 := pend 24 0.4 0.5

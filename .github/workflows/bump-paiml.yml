@@ -1,0 +1,41 @@
+name: PAIML Version Audit (0.8X+ latest)
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-latest-paiml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Self-test and run local PAIML version-equality gate
+        run: |
+          bash scripts/check-paiml-versions.sh --self-test
+          bash scripts/check-paiml-versions.sh
+
+      - name: Check crates.io for newer aprender-* leaf releases
+        run: |
+          set -euo pipefail
+          pinned="$(awk -F\" '/aprender-fft[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          echo "Pinned aprender-* version: ${pinned}"
+          drift=0
+          for crate in aprender-fft aprender-rand aprender-solve aprender-sparse aprender-tensor; do
+            latest="$(curl -fsSL -H "User-Agent: ruchy-paiml-audit/1.0" \
+              "https://crates.io/api/v1/crates/${crate}" | jq -r ".crate.max_stable_version")"
+            echo "${crate}: pinned=${pinned} latest=${latest}"
+            if [ "${latest}" != "${pinned}" ]; then
+              echo "::warning::${crate} has newer stable release ${latest} (pinned ${pinned})"
+              drift=1
+            fi
+          done
+          if [ "${drift}" -ne 0 ]; then
+            echo "Newer aprender-* release detected on crates.io — bump Cargo.toml, Cargo.lock, and src/prelude.rs::APRENDER_VERSION."
+          else
+            echo "All 5 aprender-* leaf crates match latest crates.io stable (${pinned})."
+          fi

@@ -1,0 +1,8 @@
+def imu (k : Nat) (angle : f64) : f64 :=
+  if k == 0 then angle
+  else
+    let gyro := 0.12
+    let accel := 0.35 + nat_to_f64 (20 - k) * 0.01
+    imu (k - 1) (0.96 * (angle + gyro * 0.02) + 0.04 * accel)
+
+def main : f64 := imu 20 0.05

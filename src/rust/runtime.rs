@@ -235,6 +235,7 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("fft_batched_f32(")
         || body.contains("philox4x32_10(")
         || body.contains("threefry4x64_20(")
+        || body.contains("threefry4x64_20_f64(")
         || body.contains("csr_f32(")
         || body.contains("sparse_identity_f32(")
         || body.contains("sparse_dense_f32(")

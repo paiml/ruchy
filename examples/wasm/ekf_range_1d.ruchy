@@ -1,0 +1,10 @@
+def ekf (k : Nat) (x : f64) (p : f64) : f64 :=
+  if k == 0 then x + p
+  else
+    let xp := x + 0.15
+    let pp := p + 0.02
+    let z := 1.0 + nat_to_f64 (16 - k) * 0.15
+    let kg := pp / (pp + 0.08)
+    ekf (k - 1) (xp + kg * (z - xp)) ((1.0 - kg) * pp)
+
+def main : f64 := ekf 16 0.9 0.5

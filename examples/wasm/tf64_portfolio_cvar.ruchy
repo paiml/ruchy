@@ -1,0 +1,11 @@
+def cvar (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 20.0
+  else
+    let u := threefry_f64 [12, 24, 36, 48] [k, 9, 0, 0]
+    let r1 := (u[0] - 0.5) * 0.3
+    let r2 := (u[1] - 0.5) * 0.2
+    let loss := 0.0 - (0.6 * r1 + 0.4 * r2)
+    let tail := if loss > 0.02 then loss else 0.0
+    cvar (k - 1) (acc + tail)
+
+def main : f64 := cvar 20 0.0

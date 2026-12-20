@@ -428,6 +428,7 @@ impl<'m> Emit<'m> {
                 )
             }
             "threefry" => format!("threefry4x64_20(&{}, &{})?", arg(0)?, arg(1)?),
+            "threefry_f64" => format!("threefry4x64_20_f64(&{}, &{})?", arg(0)?, arg(1)?),
             _ => return Err(format!("{NOT_YET} `{name}`")),
         })
     }

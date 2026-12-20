@@ -1,0 +1,10 @@
+def quad (k : Nat) (z : f64) (vz : f64) (integ : f64) : f64 :=
+  if k == 0 then z
+  else
+    let err := 5.0 - z
+    let ni := integ + err * 0.05
+    let thrust := 9.81 + 3.2 * err + 0.4 * ni - 2.1 * vz
+    let az := thrust - 9.81
+    quad (k - 1) (z + vz * 0.05) (vz + az * 0.05) ni
+
+def main : f64 := quad 30 1.0 0.0 0.0

@@ -1,0 +1,10 @@
+def c_approx (s : f64) (k : f64) (sig : f64) : f64 :=
+  let d := (ln_f64 (s / k) + 0.05) / sig
+  let nd := 1.0 / (1.0 + exp_f64 (0.0 - 1.702 * d))
+  s * nd - k * exp_f64 (0.0 - 0.03) * (1.0 / (1.0 + exp_f64 (0.0 - 1.702 * (d - sig))))
+
+def main : f64 :=
+  let p0 := c_approx 100.0 95.0 0.25
+  let pp := c_approx 100.5 95.0 0.25
+  let pm := c_approx 99.5 95.0 0.25
+  (pp - pm) + (pp - 2.0 * p0 + pm)

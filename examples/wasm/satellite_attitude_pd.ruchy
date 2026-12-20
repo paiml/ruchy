@@ -1,0 +1,8 @@
+def sat (k : Nat) (th : f64) (w : f64) : f64 :=
+  if k == 0 then th + w
+  else
+    let tau := (0.0 - 1.8 * th) - 2.4 * w
+    let alpha := tau / 4.5
+    sat (k - 1) (th + w * 0.1) (w + alpha * 0.1)
+
+def main : f64 := sat 24 0.8 0.25

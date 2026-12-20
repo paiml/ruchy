@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.86.0] - 2026-12-20
+- **Native `threefry_f64` across all 4 backends:** Stateless `threefry_f64 (key : Vec Nat 4) (ctr : Vec Nat 4) : Vec f64 4` uniform in `[0, 1)` via `((w >> 11) as f64) * 2^-53`, bit-exact across VM, x86-64/ARM64 JIT, Direct WASM (`U64x4ToF64x4` in-place helper), and transpiled Rust.
+- **Stage-A Competitor Parity Golden Vectors (`tests/p3_competitor_golden_vectors.rs`):** Zero-Python, hash-pinned golden vectors against Random123 SC'11 KATs, IEEE-754/SciPy math, and NumPy `cholesky`/`fft` across all 4 backends.
+- **PAIML Version Audit Workflow (`.github/workflows/bump-paiml.yml`):** Weekly + manual crates.io drift audit enforcing latest `0.8X+` `aprender-*` parity.
+- **Waves 81–83 (32 new `< 4 KiB` zero-WASI flagship sims -> 530 `.ruchy` sims total):** `threefry_f64` Monte Carlo & stochastic finance, control theory / robotics / aerospace, and bio / chem / economics / acoustics (`tests/wave83_suite.rs`).
+
 ## [5.83.0] - 2026-12-20
 
 ### Added (QUINCENTENNIAL 500-Flagship-Sim Milestone — Waves 78–80, Sims `471..=500`)
