@@ -1,0 +1,15 @@
+-- Longest Increasing Subsequence (LIS) exact length via O(n^2) DP on 10 elements
+def main : Int :=
+  let a := [10, 9, 2, 5, 3, 7, 101, 18, 25, 19]
+  let mut dp := fill 10 1
+  let mut best := 1
+  for i in 1..10 do
+    for j in 0..10 do
+      if j < i then
+        if a[j] < a[i] then
+          let cand := dp[j] + 1
+          if cand > dp[i] then
+            dp[i] := cand
+    if dp[i] > best then
+      best := dp[i]
+  best * 100 + dp[8] * 10 + dp[9]

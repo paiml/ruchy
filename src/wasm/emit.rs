@@ -875,12 +875,16 @@ impl FnEmit<'_> {
             }
             Op::Prim(d, name, args) => self.emit_prim(*d, name, args)?,
             Op::Len(d, a) => {
-                // Vector layout: [len: i32 at offset 0, pad: i32, data...]
-                self.local_get(self.reg_local[*a as usize]);
-                self.code.push(0x28); // i32.load
-                self.code.push(0x02); // align 4
-                self.code.push(0x00); // offset 0
-                self.code.push(0xad); // i64.extend_i32_u
+                if let Some(&n) = self.consts.vec_lens.get(a) {
+                    self.i64_const(n);
+                } else {
+                    // Vector layout: [len: i32 at offset 0, pad: i32, data...]
+                    self.local_get(self.reg_local[*a as usize]);
+                    self.code.push(0x28); // i32.load
+                    self.code.push(0x02); // align 4
+                    self.code.push(0x00); // offset 0
+                    self.code.push(0xad); // i64.extend_i32_u
+                }
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::Index(d, a, i) => {

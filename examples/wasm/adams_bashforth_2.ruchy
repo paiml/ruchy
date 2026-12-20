@@ -1,0 +1,17 @@
+-- 2-step Adams-Bashforth linear multistep ODE integrator for y' = -0.5 * y + 0.5
+def rhs (y : f64) : f64 := -0.5 * y + 0.5
+
+def main : f64 :=
+  let h := 0.05
+  let mut y0 := 3.0
+  -- Seed step 1 with RK2 midpoint
+  let k1 := rhs y0
+  let k2 := rhs (y0 + 0.5 * h * k1)
+  let mut y1 := y0 + h * k2
+  for step in 0..39 do
+    let f1 := rhs y1
+    let f0 := rhs y0
+    let y2 := y1 + h * (1.5 * f1 - 0.5 * f0)
+    y0 := y1
+    y1 := y2
+  y1

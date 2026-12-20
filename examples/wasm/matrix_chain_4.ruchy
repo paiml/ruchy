@@ -1,0 +1,17 @@
+-- Matrix chain multiplication optimal parenthesization DP for 4 matrices (10x30, 30x5, 5x60, 60x10)
+def main : Int :=
+  let dims := [10, 30, 5, 60, 10]
+  let mut dp := fill 16 0
+  for len in 2..5 do
+    for i in 0..4 do
+      let j := i + len - 1
+      if j < 4 then
+        let mut best := 999999999
+        for k in 0..4 do
+          if k >= i then
+            if k < j then
+              let cost := dp[i * 4 + k] + dp[(k + 1) * 4 + j] + dims[i] * dims[k + 1] * dims[j + 1]
+              if cost < best then
+                best := cost
+        dp[i * 4 + j] := best
+  dp[3]

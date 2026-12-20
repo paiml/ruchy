@@ -1,0 +1,17 @@
+-- Composite Boole 5-point Newton-Cotes quadrature of 1 / (1 + x*x) on [0, 1]
+def f (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let panels := 4
+  let n := panels * 4
+  let h := 1.0 / int_to_f64 n
+  let mut acc := 0.0
+  for p in 0..4 do
+    let x0 := int_to_f64 (p * 4) * h
+    let y0 := f x0
+    let y1 := f (x0 + h)
+    let y2 := f (x0 + 2.0 * h)
+    let y3 := f (x0 + 3.0 * h)
+    let y4 := f (x0 + 4.0 * h)
+    acc := acc + (2.0 * h / 45.0) * (7.0 * y0 + 32.0 * y1 + 12.0 * y2 + 32.0 * y3 + 7.0 * y4)
+  acc * 4.0
