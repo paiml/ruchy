@@ -1065,34 +1065,83 @@ impl Asm<'_> {
     /// The element at the index in `i` of the vector in `a` becomes the
     /// value of `v`, in place: only when the vector goes back to the
     /// register it came from.
-    fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
-            return false;
-        };
-        self.guard(v, tag);
-        if !self.element(shape, a, i, true) {
-            return false;
-        }
-        // The element written over must need no drop.
+    /// Writes a `Value::TAG_AGG` or `Value::TAG_VARIANT` from register `v` into the
+    /// plain destination slot at `[VECTOR]`, incrementing `v`'s `AggRc` strong count inline.
+    fn write_other_to_vector(&mut self, shape: super::exe::Shape, v: Reg) {
+        self.seen.clear();
         self.access(false, Size::Quad, TAG, VECTOR, 0);
         self.cmp_imm(TAG, LAST_PLAIN.into());
         self.exit_if(HI);
-        self.load(Size::Quad, A, v);
-        self.access(true, Size::Quad, A, VECTOR, 8);
-        self.number(TAG, tag.into());
+        self.slot(false, Size::Quad, TAG, v as usize, 0);
+        self.cmp_imm(TAG, Value::TAG_AGG.into());
+        let beq_agg = self.bytes.len();
+        self.word(0x5400_0000 | EQ);
+        self.cmp_imm(TAG, Value::TAG_VARIANT.into());
+        self.exit_if(NE);
+        // Variant: load AggRc ptr from [v + 16] into A, inc strong, copy vtag + ptr + tag
+        self.slot(false, Size::Quad, A, v as usize, 16);
+        self.inc_agg_strong_a(shape);
+        self.load(Size::Quad, SECOND, v);
+        self.access(true, Size::Quad, SECOND, VECTOR, 8);
+        self.access(true, Size::Quad, A, VECTOR, 16);
+        self.number(TAG, Value::TAG_VARIANT.into());
         self.access(true, Size::Quad, TAG, VECTOR, 0);
+        let b_done = self.bytes.len();
+        self.word(0x1400_0000);
+        // agg_path:
+        let agg_words = ((self.bytes.len() - beq_agg) / 4) as u32;
+        let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
+        self.bytes[beq_agg..beq_agg + 4].copy_from_slice(&beq_word.to_le_bytes());
+        self.load(Size::Quad, A, v);
+        self.inc_agg_strong_a(shape);
+        self.access(true, Size::Quad, A, VECTOR, 8);
+        self.number(TAG, Value::TAG_AGG.into());
+        self.access(true, Size::Quad, TAG, VECTOR, 0);
+        // done:
+        let done_words = ((self.bytes.len() - b_done) / 4) as u32;
+        let b_word = 0x1400_0000 | done_words;
+        self.bytes[b_done..b_done + 4].copy_from_slice(&b_word.to_le_bytes());
+        self.seen.clear();
+    }
+
+    fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
+        let (Some(shape), true) = (self.shape, d == a) else {
+            return false;
+        };
+        if let Some(tag) = self.kind(v).tag() {
+            self.guard(v, tag);
+            if !self.element(shape, a, i, true) {
+                return false;
+            }
+            // The element written over must need no drop.
+            self.access(false, Size::Quad, TAG, VECTOR, 0);
+            self.cmp_imm(TAG, LAST_PLAIN.into());
+            self.exit_if(HI);
+            self.load(Size::Quad, A, v);
+            self.access(true, Size::Quad, A, VECTOR, 8);
+            self.number(TAG, tag.into());
+            self.access(true, Size::Quad, TAG, VECTOR, 0);
+        } else {
+            if !self.element(shape, a, i, true) {
+                return false;
+            }
+            self.write_other_to_vector(shape, v);
+        }
         true
     }
 
     /// Native in-place COW `Ins::SetField(d, a, k, v)` when uniquely owned (`strong == 1 && weak == 1`).
     fn set_field(&mut self, d: Reg, a: Reg, k: u32, v: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+        let (Some(shape), true) = (self.shape, d == a) else {
             return false;
         };
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
             return false;
         };
-        self.guard(v, tag);
+        let v_tag = self.kind(v).tag();
+        if let Some(tag) = v_tag {
+            self.guard(v, tag);
+        }
         self.guard(a, Value::TAG_AGG);
         self.load(Size::Quad, VECTOR, a);
         for count in [shape.strong, shape.weak] {
@@ -1105,13 +1154,21 @@ impl Asm<'_> {
         self.cmp(TAG, SECOND);
         self.exit_if(LS);
         self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
-        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
-        self.cmp_imm(TAG, LAST_PLAIN.into());
-        self.exit_if(HI);
-        self.load(Size::Quad, A, v);
-        self.access(true, Size::Quad, A, VECTOR, part as usize + 8);
-        self.number(TAG, tag.into());
-        self.access(true, Size::Quad, TAG, VECTOR, part as usize);
+        if let Some(tag) = v_tag {
+            self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+            self.cmp_imm(TAG, LAST_PLAIN.into());
+            self.exit_if(HI);
+            self.load(Size::Quad, A, v);
+            self.access(true, Size::Quad, A, VECTOR, part as usize + 8);
+            self.number(TAG, tag.into());
+            self.access(true, Size::Quad, TAG, VECTOR, part as usize);
+        } else {
+            if part > 0 {
+                self.number(SECOND, part.into());
+                self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
+            }
+            self.write_other_to_vector(shape, v);
+        }
         true
     }
 

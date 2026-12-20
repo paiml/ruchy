@@ -1,0 +1,20 @@
+-- 4-state Discrete-Time Markov Chain power iteration to stationary distribution pi * P = pi
+def main : f64 :=
+  let p := [
+    0.5, 0.3, 0.2, 0.0,
+    0.2, 0.5, 0.2, 0.1,
+    0.1, 0.2, 0.4, 0.3,
+    0.0, 0.1, 0.3, 0.6
+  ]
+  let mut pi := [0.25, 0.25, 0.25, 0.25]
+  let mut next := [0.0, 0.0, 0.0, 0.0]
+  for _step in 0..40 do
+    for j in 0..4 do
+      let mut s := 0.0
+      for i in 0..4 do
+        s := s + pi[i] * p[i * 4 + j]
+      next[j] := s
+    for j in 0..4 do
+      pi[j] := next[j]
+  -- Weighted state index expectation + probability sum conservation (sum pi == 1.0)
+  pi[0] * 1.0 + pi[1] * 2.0 + pi[2] * 3.0 + pi[3] * 4.0 + (sum pi - 1.0)

@@ -1034,3 +1034,59 @@ def main : Int := 0
     drop(room3);
     assert!(matches!(alive, Value::Variant(1, _)));
 }
+
+#[test]
+fn set_index_and_set_field_other_run_in_machine_code_without_deopt() {
+    let src = "\
+type Cell := | Dead | Alive Int
+type Holder := { row : Vec Int 2, cell : Cell }
+
+def put_row (m : Vec (Vec Int 2) 2) (r : Vec Int 2) : Vec (Vec Int 2) 2 :=
+  let mut out := m
+  out[0] := r
+  out
+
+def put_cell (h : Holder) (c : Cell) : Holder :=
+  let mut out := h
+  out.cell := c
+  out
+
+def main : Int := 0
+";
+    let pick_idx = |ins: &Ins| match ins {
+        Ins::SetIndex(d, a, i, v) if d == a => Some(vec![*a, *i, *v]),
+        _ => None,
+    };
+    let row = Value::agg(vec![Value::Int(11), Value::Int(22)]);
+    let (ran, after) = one(
+        src,
+        "put_row",
+        pick_idx,
+        vec![
+            Value::agg(vec![Value::Bool(false), Value::Bool(false)]),
+            Value::Nat(0),
+            row.clone(),
+        ],
+    );
+    assert!(ran);
+    drop(after);
+    assert_eq!(ints(&row), [11, 22]);
+
+    let pick_fld = |ins: &Ins| match ins {
+        Ins::SetField(d, a, 1, v) if d == a => Some(vec![*a, *v]),
+        _ => None,
+    };
+    let cell = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(77)]));
+    let (ran, after) = one(
+        src,
+        "put_cell",
+        pick_fld,
+        vec![
+            Value::agg(vec![Value::Bool(false), Value::Bool(false)]),
+            cell.clone(),
+        ],
+    );
+    assert!(ran);
+    drop(after);
+    assert!(matches!(cell, Value::Variant(1, _)));
+}

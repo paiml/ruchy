@@ -1,0 +1,41 @@
+-- In-place Heapsort on 10 integers + sorted-order checksum
+def sift_down (a : Vec Int 10) (start : Nat) (end : Nat) : Vec Int 10 :=
+  let mut arr := a
+  let mut root := start
+  let mut cont := 1
+  while cont == 1 && root * 2 + 1 <= end do
+    let child := root * 2 + 1
+    let mut swap := root
+    if arr[swap] < arr[child] then
+      swap := child
+    if child + 1 <= end && arr[swap] < arr[child + 1] then
+      swap := child + 1
+    if swap == root then
+      cont := 0
+    else
+      let tmp := arr[root]
+      arr[root] := arr[swap]
+      arr[swap] := tmp
+      root := swap
+  arr
+
+def main : Int :=
+  let mut a := [31, 41, 59, 26, 53, 58, 97, 93, 23, 84]
+  let mut s : Nat := 4
+  a := sift_down a s 9
+  while s > 0 do
+    s := s - 1
+    a := sift_down a s 9
+  let mut end : Nat := 9
+  while end > 0 do
+    let tmp := a[end]
+    a[end] := a[0]
+    a[0] := tmp
+    end := end - 1
+    a := sift_down a 0 end
+  let mut ok := 1
+  for i in 0..9 do
+    if a[i] > a[i + 1] then
+      ok := 0
+  -- Sorted: [23, 26, 31, 41, 53, 58, 59, 84, 93, 97] -> a[0]*100 + a[9] = 2397
+  ok * (a[0] * 100 + a[9])
