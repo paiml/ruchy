@@ -1,0 +1,1 @@
+def main : f64 := sinh_f64 2.800 + ln1p_f64 2.800 + sigmoid_f64 2.800

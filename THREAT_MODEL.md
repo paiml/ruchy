@@ -197,3 +197,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.190.0 Sesquimillennial 1,500 Flagship Sims, 150 Pure-YAML Modules & `ruchy run --policy <file.apr>`**: Closed the full self-improving RL loop by wiring SHA-256-verified `.apr` Untrusted Hint engine selection directly into `ruchy run --policy <file.apr> <program.ruchy|.yaml>` (refusing any 1-byte tamper). Reached **150 pure-YAML** modules and **1,500 `< 4 KiB` zero-WASI flagship sims**.
 
 - **v5.200.0 Bicentennial 200 Pure-YAML Modules, 1,600 Flagship Sims & `ruchy policy --inspect`**: Added SHA-256-verified JSON telemetry inspection (`ruchy policy --inspect <file.apr>`), reached **200 pure-YAML** provable games & ML kernels (batch-baked & tamper-verified via `ruchy bake --dir` / `--verify-dir`), and **1,600 `< 4 KiB` zero-WASI flagship sims**.
+
+- **v5.210.0 Modular `policy::cli` Refactor, 225 Pure-YAML Modules & 1,750 Flagship Sims**: Extracted `policy_cli` from `src/cli.rs` into `src/policy.rs::cli` (reducing max file size back below 1,790 LOC), reached **225 pure-YAML** provable games/ML kernels and **1,750 `< 4 KiB` zero-WASI flagship sims**.
