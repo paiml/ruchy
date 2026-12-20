@@ -1,0 +1,51 @@
+{
+  "schema": "ruchy-bench-receipt-v1",
+  "host": "gx10",
+  "arch": "aarch64",
+  "cpu_model": "aarch64",
+  "governor": "performance",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "commit": "40d731810",
+  "benchmarks": [
+    {
+      "file": "corpus/loop.ruchy",
+      "runs": 11,
+      "vm_median_ms": 764.55673,
+      "jit_median_ms": 33.878463999999994,
+      "speedup": 22.56763264119649,
+      "parity": true,
+      "rust_median_ms": 7.039054,
+      "rust_speedup": 108.6164035678658
+    },
+    {
+      "file": "corpus/calls.ruchy",
+      "runs": 11,
+      "vm_median_ms": 66.874957,
+      "jit_median_ms": 4.685988,
+      "speedup": 14.271260831227053,
+      "parity": true,
+      "rust_median_ms": 2.510666,
+      "rust_speedup": 26.636341512570766
+    },
+    {
+      "file": "examples/yaml/millennial_1000_yaml_sovereign_apex.yaml",
+      "runs": 11,
+      "vm_median_ms": 0.205457,
+      "jit_median_ms": 0.24732900000000002,
+      "speedup": 0.8307032333450586,
+      "parity": true,
+      "rust_median_ms": 0.667379,
+      "rust_speedup": 0.3078565552706933
+    },
+    {
+      "file": "examples/wasm/septemmillennial_7000_sovereign_apex.ruchy",
+      "runs": 11,
+      "vm_median_ms": 0.254129,
+      "jit_median_ms": 0.261745,
+      "speedup": 0.9709029780893618,
+      "parity": true,
+      "rust_median_ms": 0.7467710000000001,
+      "rust_speedup": 0.3403037879082074
+    }
+  ]
+}
