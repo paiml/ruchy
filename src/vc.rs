@@ -365,6 +365,7 @@ impl Walk<'_> {
                 self.facts.push(rel(&lit(0), "<=", &v));
                 Val::Vector(v)
             }
+            Ty::Tuple(ts) => Val::Fields(ts.iter().map(|t| self.fresh(t)).collect()),
             _ => Val::Other,
         }
     }
