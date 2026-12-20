@@ -9,6 +9,7 @@
 //! - Codegen is a pure deterministic function of `(source, apr_sha256)`.
 
 use std::collections::BTreeSet;
+#[cfg(not(target_family = "wasm"))]
 use std::fmt::Write as _;
 
 /// Context feature dimension for kernel/schedule selection.
@@ -210,6 +211,9 @@ impl AprPolicy {
                 if theta.len() != dim {
                     return Err("policy refused: arm weight dim mismatch".to_string());
                 }
+                if theta.iter().any(|x| !x.is_finite()) {
+                    return Err("policy refused: non-finite arm weight (NaN/Inf)".to_string());
+                }
                 let mut arm = BanditArm::new(name, dim, 1.0);
                 arm.b_vec = theta.clone();
                 arm.theta = theta;
@@ -217,11 +221,59 @@ impl AprPolicy {
                 arms.push(arm);
             }
         }
-        if schema != "aprender-rl-policy-v1" || dim == 0 || arms.is_empty() {
-            return Err("policy refused: invalid schema, dim, or empty arms".to_string());
+        if schema != "aprender-rl-policy-v1"
+            || dim == 0
+            || dim > 16
+            || arms.is_empty()
+            || arms.len() > 16
+        {
+            return Err(
+                "policy refused: invalid schema, dim (1..=16), or arms (1..=16)".to_string(),
+            );
         }
         Ok((Self { schema, dim, arms }, actual_sha))
     }
+}
+
+/// Static module features `[log_ops, log_fns, log_static_trip_count, fp_vec_density]`,
+/// sliced/padded to `dim` so both legacy dim=2 and v2 dim=4 .apr policies work seamlessly.
+pub fn module_features(module: &crate::ir::Module, dim: usize) -> Vec<f64> {
+    fn scan(ops: &[crate::ir::Op], depth: i32, total: &mut usize, loops: &mut f64, fp: &mut usize) {
+        for op in ops {
+            *total += 1;
+            match op {
+                crate::ir::Op::For(_, _, _, body) => {
+                    *loops += 100.0_f64.powi(depth + 1);
+                    scan(body, depth + 1, total, loops, fp);
+                }
+                crate::ir::Op::Loop(body) => {
+                    *loops += 50.0_f64.powi(depth + 1);
+                    scan(body, depth + 1, total, loops, fp);
+                }
+                crate::ir::Op::If(_, then, other) => {
+                    scan(then, depth, total, loops, fp);
+                    scan(other, depth, total, loops, fp);
+                }
+                crate::ir::Op::Prim(..) | crate::ir::Op::List(..) => *fp += 1,
+                _ => {}
+            }
+        }
+    }
+    let (mut total, mut loops, mut fp) = (0usize, 0.0_f64, 0usize);
+    for f in &module.fns {
+        scan(&f.body, 0, &mut total, &mut loops, &mut fp);
+    }
+    let full = [
+        (total as f64).ln_1p() / 10.0,
+        (module.fns.len() as f64).ln_1p() / 5.0,
+        loops.ln_1p() / 10.0,
+        if total > 0 {
+            fp as f64 / total as f64
+        } else {
+            0.0
+        },
+    ];
+    (0..dim).map(|i| *full.get(i).unwrap_or(&0.0)).collect()
 }
 
 /// Root-Cause-Deduped EXP3 adaptive fuzzing stratum allocator.
@@ -397,7 +449,12 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             let ctx: Result<Vec<f64>, _> =
                 ctx_s.split(',').map(|x| x.trim().parse::<f64>()).collect();
             let ctx = match ctx {
-                Ok(v) if v.len() == pol.dim && v.iter().all(|x| x.is_finite()) => v,
+                Ok(mut v)
+                    if !v.is_empty() && v.len() <= pol.dim && v.iter().all(|x| x.is_finite()) =>
+                {
+                    v.resize(pol.dim, 0.0);
+                    v
+                }
                 _ => {
                     return (
                         Err(format!(
@@ -446,7 +503,12 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             let ctx: Result<Vec<f64>, _> =
                 ctx_s.split(',').map(|x| x.trim().parse::<f64>()).collect();
             let ctx = match ctx {
-                Ok(v) if v.len() == pol.dim && v.iter().all(|x| x.is_finite()) => v,
+                Ok(mut v)
+                    if !v.is_empty() && v.len() <= pol.dim && v.iter().all(|x| x.is_finite()) =>
+                {
+                    v.resize(pol.dim, 0.0);
+                    v
+                }
                 _ => {
                     return (
                         Err(format!(
@@ -495,18 +557,13 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 }
             };
             let module = crate::lower::lower(&typed);
-            let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
-            let ctx = [
-                (op_count as f64).ln_1p() / 10.0,
-                (module.fns.len() as f64).ln_1p() / 5.0,
-            ];
             let mut pol = if std::path::Path::new(apr_path).exists() {
                 let text = match std::fs::read_to_string(apr_path) {
                     Ok(t) => t,
                     Err(e) => return (Err(format!("policy train: read {apr_path}: {e}\n")), 1),
                 };
                 match AprPolicy::from_apr_text(&text) {
-                    Ok((p, _)) if p.dim == 2 && p.arms.len() >= 2 => p,
+                    Ok((p, _)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => p,
                     Ok(_) => {
                         return (
                             Err("policy train: .apr must have dim=2 and >=2 arms\n".into()),
@@ -516,7 +573,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     Err(e) => return (Err(format!("policy train: {e}\n")), REJECTED),
                 }
             } else {
-                AprPolicy::new(2, 1.0, &["vm", "jit"])
+                AprPolicy::new(4, 1.0, &["vm", "jit"])
             };
             let mut vm_sink = Vec::new();
             let t0 = std::time::Instant::now();
@@ -541,6 +598,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 four_engine_bit_exact: bit_exact,
                 oracle_ulp_within_budget: bit_exact,
             };
+            let ctx = module_features(&module, pol.dim);
             let r_vm = 1.0 / (1.0 + vm_us / 100.0);
             let r_jit = 1.0 / (1.0 + jit_us / 100.0);
             if !pol.arms[0].observe(&ctx, r_vm, gate) || !pol.arms[1].observe(&ctx, r_jit, gate) {
@@ -653,7 +711,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 Err(e) => return (Err(format!("policy eval: read {apr_path}: {e}\n")), 1),
             };
             let (pol, digest) = match AprPolicy::from_apr_text(&text) {
-                Ok((p, d)) if p.dim == 2 && p.arms.len() >= 2 => (p, d),
+                Ok((p, d)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => (p, d),
                 Ok(_) => {
                     return (
                         Err("policy eval: requires dim=2 policy with >=2 arms\n".into()),
@@ -713,11 +771,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     Err(e) => return (Err(format!("policy eval: check {p_s}: {e}\n")), REJECTED),
                 };
                 let module = crate::lower::lower(&typed);
-                let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
-                let ctx = [
-                    (op_count as f64).ln_1p() / 10.0,
-                    (module.fns.len() as f64).ln_1p() / 5.0,
-                ];
+                let ctx = module_features(&module, pol.dim);
                 let arm = pol.select_arm(&ctx);
                 let mut vm_sink = Vec::new();
                 let t0 = std::time::Instant::now();
