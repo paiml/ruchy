@@ -1,0 +1,30 @@
+---
+def: q4k_block4_dot
+args:
+  scale: f64
+  dmin: f64
+  q0: f64
+  q1: f64
+  q2: f64
+  q3: f64
+  x0: f64
+  x1: f64
+  x2: f64
+  x3: f64
+returns: f64
+export: true
+total: true
+body: |
+  let w0 := scale * clamp_f64 q0 0.0 15.0 - dmin
+  let w1 := scale * clamp_f64 q1 0.0 15.0 - dmin
+  let w2 := scale * clamp_f64 q2 0.0 15.0 - dmin
+  let w3 := scale * clamp_f64 q3 0.0 15.0 - dmin
+  w0 * x0 + w1 * x1 + w2 * x2 + w3 * x3
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  q4k_block4_dot 0.0625 0.5 3.0 11.0 7.0 14.0 1.2 (0.0 - 0.8) 0.5 2.1
+    + q4k_block4_dot 0.03125 0.25 9.0 2.0 15.0 6.0 (0.0 - 1.5) 0.9 1.1 (0.0 - 0.4)
