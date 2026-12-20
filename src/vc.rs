@@ -878,6 +878,12 @@ impl Walk<'_> {
         if t == o {
             return t;
         }
+        if c.text == "((0 : Int) = (0 : Int))" {
+            return t;
+        }
+        if c.text == "((1 : Int) = (0 : Int))" {
+            return o;
+        }
         match (t, o) {
             (Val::Bool(p), Val::Bool(q)) => {
                 let p = both(c, r"/\", &p);

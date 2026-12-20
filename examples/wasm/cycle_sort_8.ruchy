@@ -1,0 +1,11 @@
+-- Selection-style minimum-write rank sort on 8 distinct elements
+def main : Int :=
+  let src := [54, 18, 79, 6, 42, 91, 27, 63]
+  let mut dst := [0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..8 do
+    let mut rank := 0
+    for j in 0..8 do
+      if src[j] < src[i] then
+        rank := rank + 1
+    dst[rank] := src[i]
+  dst[0] * 10000 + dst[3] * 100 + dst[7]

@@ -1,0 +1,21 @@
+-- Euler criterion: count quadratic residues mod p = 97 via modular exponentiation
+def modpow (base0 : Int) (exp0 : Int) (m : Int) : Int :=
+  let mut res := 1
+  let mut b := base0 % m
+  let mut e := exp0
+  for step in 0..16 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := (res * b) % m
+      b := (b * b) % m
+      e := e / 2
+  res
+
+def main : Int :=
+  let p := 97
+  let half := (p - 1) / 2
+  let mut qr := 0
+  for a in 1..97 do
+    if modpow a half p == 1 then
+      qr := qr + 1
+  qr

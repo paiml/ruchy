@@ -1124,20 +1124,38 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[d as usize]);
             }
             "int_to_f64" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.code.push(0xb9); // f64.convert_i64_s
+                if let Some(&x) = self.consts.ints.get(&args[0]) {
+                    self.f64_const(x as f64);
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xb9); // f64.convert_i64_s
+                }
                 self.local_set(self.reg_local[d as usize]);
             }
             "f64_to_f32" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.code.push(0xb6); // f32.demote_f64
-                self.emit_canon_f32();
+                if let Some(x) = self
+                    .consts
+                    .f64s
+                    .get(&args[0])
+                    .map(|&v| v as f32)
+                    .filter(|v| v.is_finite())
+                {
+                    self.f32_const(x);
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xb6); // f32.demote_f64
+                    self.emit_canon_f32();
+                }
                 self.local_set(self.reg_local[d as usize]);
             }
             "f32_to_f64" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.code.push(0xbb); // f64.promote_f32
-                self.emit_canon_f64();
+                if let Some(&x) = self.consts.f32s.get(&args[0]) {
+                    self.f64_const(f64::from(x));
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xbb); // f64.promote_f32
+                    self.emit_canon_f64();
+                }
                 self.local_set(self.reg_local[d as usize]);
             }
             "fill" => {

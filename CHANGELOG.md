@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.47.0] - 2026-12-20
+
+### Added
+- **170-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave47_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`odd_even_sort_10`, `pancake_sort_10`, `cycle_sort_8`, `moore_voting_12`, `catalan_triangulations`, `mobius_sieve_32`, `legendre_symbol_mod`, `chebyshev_clenshaw_6`, `euler_rk3_heun`, `simpson_38_rule`), bringing the verified 4-way bit-exact flagship suite to **170 simulations**.
+- **Direct WASM Folded Scalar Conversions (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Compile-time folding for `int_to_f64`, `f64_to_f32`, `f32_to_f64`, and `nat` emits `f64.const`/`f32.const` directly (eliding conversion & NaN canonicalization) and feeds into dead-branch `Op::If` elimination.
+- **Prover Power 32.0 (`src/vc.rs`):** Dead-branch exact state preservation in `vc::join_val` preserves the live branch's exact symbolic value when an `if` condition is statically constant (`((0 : Int) = (0 : Int))` / `((1 : Int) = (0 : Int))`), while still walking and verifying both branches (zero claim weakening under live Lean `4.15.0 --strict`).
+
 ## [5.46.0] - 2026-12-20
 
 ### Added

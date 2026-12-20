@@ -1,0 +1,13 @@
+-- Odd-even transposition (brick) sort on 10 elements
+def main : Int :=
+  let mut a := [73, 12, 88, 5, 41, 67, 23, 94, 16, 39]
+  for phase in 0..10 do
+    let start := phase % 2
+    for k in 0..5 do
+      let i := start + 2 * k
+      if i + 1 < 10 then
+        if a[i] > a[i + 1] then
+          let t := a[i]
+          a[i] := a[i + 1]
+          a[i + 1] := t
+  a[0] * 10000 + a[5] * 100 + a[9]
