@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.43.0] - 2026-12-20
+
+- **Direct WASM IEEE-754 Bit-Exact `f64` Constant Folding (`src/wasm/emit.rs`):** Tracks finite `f64` constants with sound pre/post-loop & post-block invalidation and folds constant `f64` `+`, `-`, `*`, `/`, and unary `-` at compile time into single `f64.const` instructions (shrinking numerical physics sims while preserving exact IEEE-754 bit parity).
+- **Prover Power 29.0 (`src/vc.rs`):** Canonical constant boolean folding on `Op::Un(Not)` so negated constant comparisons (e.g., `if !(16 / 2 == 8)`) discharge unreachable dead-branch obligations vacuously in live Lean `4.15.0` `--strict`.
+- **135-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`dijkstra_sparse_6`, `montecarlo_lcg_pi`, `convolution_1d_valid`, `newton_cbrt_batch`, `knapsack_01_dp`), bringing the verified 4-way bit-exact flagship suite to **135** simulations.
+
 ## [5.42.0] - 2026-12-20
 
 - **Native x86-64 & ARM64 JIT `Ins::Check` (`requires`/`ensures`) Zero-Deopt Compilation (`src/jit/x64.rs`, `src/jit/a64.rs`):** Compiles runtime contract checks (`Ins::Check`) in 2 native instructions on both x86-64 and ARM64 so contracted functions called inside hot loops execute 100% zero-deopt when satisfied and exit cleanly to the interpreter on violation (`jit::tests` 45/45).

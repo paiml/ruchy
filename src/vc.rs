@@ -1016,7 +1016,20 @@ impl Walk<'_> {
             Op::Un(d, UnOp::Neg, a) => self.negated(*d, *a),
             Op::Un(d, UnOp::Not, a) => {
                 let p = self.truth(*a);
-                self.set(*d, Val::Bool(not(&p)));
+                let inv = if p.text == "((0 : Int) = (0 : Int))" {
+                    Prop {
+                        text: "((1 : Int) = (0 : Int))".to_string(),
+                        vars: BTreeSet::new(),
+                    }
+                } else if p.text == "((1 : Int) = (0 : Int))" {
+                    Prop {
+                        text: "((0 : Int) = (0 : Int))".to_string(),
+                        vars: BTreeSet::new(),
+                    }
+                } else {
+                    not(&p)
+                };
+                self.set(*d, Val::Bool(inv));
             }
             Op::Len(d, a) => match (self.get(*a), range(self.ty(*d))) {
                 (Val::Vector(len), Some(_)) => self.set(*d, Val::Whole(len)),
