@@ -1,0 +1,8 @@
+def te10 (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let x := nat_to_f64 k / 17.0
+    let ez := sin_f64 (3.141592653589793 * x) * cos_f64 (1.2 * x)
+    te10 (k - 1) (acc + ez * ez)
+
+def main : f64 := te10 16 0.0

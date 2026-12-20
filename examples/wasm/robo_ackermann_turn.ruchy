@@ -1,0 +1,10 @@
+def ack (k : Nat) (x : f64) (y : f64) (th : f64) : f64 :=
+  if k == 0 then x + y + th
+  else
+    let v := 4.0
+    let delta := 0.22
+    let wb := 2.6
+    let dt := 0.05
+    ack (k - 1) (x + v * cos_f64 th * dt) (y + v * sin_f64 th * dt) (th + (v / wb) * (sin_f64 delta / cos_f64 delta) * dt)
+
+def main : f64 := ack 24 0.0 0.0 0.1

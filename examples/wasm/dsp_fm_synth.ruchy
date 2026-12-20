@@ -1,0 +1,8 @@
+def fm (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 32.0
+  else
+    let t := nat_to_f64 k * 0.01
+    let s := sin_f64 (440.0 * t + 2.5 * sin_f64 (110.0 * t))
+    fm (k - 1) (acc + s * s)
+
+def main : f64 := fm 32 0.0

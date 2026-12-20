@@ -990,7 +990,9 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::IsFiniteF64
         | Prim::IsFiniteF32
         | Prim::ExpF64
-        | Prim::LnF64 => converted(prim, &args[0])?,
+        | Prim::LnF64
+        | Prim::SinF64
+        | Prim::CosF64 => converted(prim, &args[0])?,
         Prim::SumF32 => sum_f32(&args[0])?,
         Prim::Zeros => {
             let Value::Nat(n) = &args[0] else {
@@ -1080,6 +1082,10 @@ fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
         (Prim::ExpF64, _) => Err(bad("`exp_f64` of a value that is not an f64")),
         (Prim::LnF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::ln_f64(*x))),
         (Prim::LnF64, _) => Err(bad("`ln_f64` of a value that is not an f64")),
+        (Prim::SinF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::sin_f64(*x))),
+        (Prim::SinF64, _) => Err(bad("`sin_f64` of a value that is not an f64")),
+        (Prim::CosF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::cos_f64(*x))),
+        (Prim::CosF64, _) => Err(bad("`cos_f64` of a value that is not an f64")),
         _ => Err(bad("a conversion that is not one")),
     }
 }

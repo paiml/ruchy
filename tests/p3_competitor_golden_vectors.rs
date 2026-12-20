@@ -153,6 +153,42 @@ fn det_math_matches_scipy_ieee754_golden_vectors_bit_exact_across_backends() {
             std::f64::consts::SQRT_2,
             1e-15,
         ),
+        (
+            "sin_1",
+            "def main : f64 := sin_f64 1.0",
+            1.0_f64.sin(),
+            1e-14,
+        ),
+        (
+            "sin_neg2_5",
+            "def main : f64 := sin_f64 (0.0 - 2.5)",
+            (-2.5_f64).sin(),
+            1e-14,
+        ),
+        (
+            "sin_100",
+            "def main : f64 := sin_f64 100.0",
+            100.0_f64.sin(),
+            1e-12,
+        ),
+        (
+            "cos_1",
+            "def main : f64 := cos_f64 1.0",
+            1.0_f64.cos(),
+            1e-14,
+        ),
+        (
+            "cos_neg3_7",
+            "def main : f64 := cos_f64 (0.0 - 3.7)",
+            (-3.7_f64).cos(),
+            1e-14,
+        ),
+        (
+            "pythag_trig",
+            "def main : f64 :=\n  let s := sin_f64 2.345\n  let c := cos_f64 2.345\n  s * s + c * c",
+            1.0,
+            1e-14,
+        ),
     ];
     for &(label, src, golden, tol) in cases {
         let got = run_vm_jit_wasm_f64(src, label);

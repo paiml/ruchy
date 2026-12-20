@@ -1,0 +1,7 @@
+def malus (k : Nat) (inten : f64) : f64 :=
+  if k == 0 then inten
+  else
+    let c := cos_f64 0.3141592653589793
+    malus (k - 1) (inten * c * c)
+
+def main : f64 := malus 6 100.0

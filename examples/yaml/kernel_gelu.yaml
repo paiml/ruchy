@@ -1,0 +1,16 @@
+# Pure-YAML Provable GeLU Activation Kernel (zero-WASI < 4 KiB, export: true).
+def: gelu_approx
+total: true
+export: true
+args:
+  x: f64
+returns: f64
+body: |
+  let s := 1.0 / (1.0 + exp_f64 (0.0 - 1.702 * x))
+  x * s
+---
+def: main
+total: true
+returns: f64
+body: |
+  gelu_approx (0.0 - 1.0) + gelu_approx 0.0 + gelu_approx 1.0 + gelu_approx 2.0

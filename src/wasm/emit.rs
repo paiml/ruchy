@@ -355,6 +355,14 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
                     type_sigs.push((vec![F64], F64));
                     fn_bodies.push(rand_ops::build_ln_f64_helper_body());
                 }
+                HelperKind::SinF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(trig_ops::build_trig_helper_body(0));
+                }
+                HelperKind::CosF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(trig_ops::build_trig_helper_body(1));
+                }
             }
             helper_type_idxs.push(tidx);
         }
@@ -408,6 +416,8 @@ pub(super) enum HelperKind {
     U64x4ToF64x4,
     ExpF64,
     LnF64,
+    SinF64,
+    CosF64,
 }
 
 struct FnEmit<'a> {
@@ -1396,6 +1406,8 @@ mod arith_ops;
 mod prim_ops;
 #[path = "rand_ops.rs"]
 mod rand_ops;
+#[path = "trig_ops.rs"]
+mod trig_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
 

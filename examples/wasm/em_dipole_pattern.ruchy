@@ -1,0 +1,10 @@
+def dipole (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let th := nat_to_f64 k * 0.18
+    let s := sin_f64 th
+    let c := cos_f64 (1.5707963267948966 * cos_f64 th)
+    let pat := c / (s + 0.0001)
+    dipole (k - 1) (acc + pat * pat)
+
+def main : f64 := dipole 16 0.0

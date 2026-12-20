@@ -310,6 +310,20 @@ impl FnEmit<'_> {
                 uleb(&mut self.code, u64::from(idx));
                 self.local_set(self.reg_local[d as usize]);
             }
+            "sin_f64" => {
+                let idx = self.helper_idx(HelperKind::SinF64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "cos_f64" => {
+                let idx = self.helper_idx(HelperKind::CosF64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
             "threefry" => {
                 let idx = self.helper_idx(HelperKind::Threefry);
                 self.local_get(self.reg_local[args[0] as usize]);

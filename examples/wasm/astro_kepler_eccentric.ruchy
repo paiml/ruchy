@@ -1,0 +1,8 @@
+def kepler (k : Nat) (e_anom : f64) (m : f64) (ecc : f64) : f64 :=
+  if k == 0 then e_anom
+  else
+    let f := e_anom - ecc * sin_f64 e_anom - m
+    let df := 1.0 - ecc * cos_f64 e_anom
+    kepler (k - 1) (e_anom - f / df) m ecc
+
+def main : f64 := kepler 10 1.2 1.2 0.25

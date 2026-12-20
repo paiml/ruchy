@@ -1,0 +1,7 @@
+def hav (lat1 : f64) (lon1 : f64) (lat2 : f64) (lon2 : f64) : f64 :=
+  let s1 := sin_f64 (0.5 * (lat2 - lat1))
+  let s2 := sin_f64 (0.5 * (lon2 - lon1))
+  let a := s1 * s1 + cos_f64 lat1 * cos_f64 lat2 * s2 * s2
+  2.0 * 6371.0 * sqrt_f64 a
+
+def main : f64 := hav 0.6593 0.0 0.7105 0.0524

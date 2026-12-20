@@ -1,0 +1,7 @@
+def dubins (k : Nat) (x : f64) (y : f64) (th : f64) : f64 :=
+  if k == 0 then sqrt_f64 (x * x + y * y)
+  else
+    let u := if k > 12 then 0.35 else 0.0 - 0.25
+    dubins (k - 1) (x + cos_f64 th * 0.1) (y + sin_f64 th * 0.1) (th + u * 0.1)
+
+def main : f64 := dubins 24 0.0 0.0 0.0

@@ -1,0 +1,8 @@
+def biquad (k : Nat) (y1 : f64) (y2 : f64) (acc : f64) : f64 :=
+  if k == 0 then acc / 24.0
+  else
+    let x := sin_f64 (nat_to_f64 k * 0.35) + 0.4 * sin_f64 (nat_to_f64 k * 1.9)
+    let y := 0.25 * x + 0.9 * y1 - 0.15 * y2
+    biquad (k - 1) y y1 (acc + y * y)
+
+def main : f64 := biquad 24 0.0 0.0 0.0

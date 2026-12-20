@@ -1,0 +1,6 @@
+def rlc (w : f64) (r : f64) (l : f64) (c : f64) : f64 :=
+  let x := w * l - 1.0 / (w * c)
+  let z := sqrt_f64 (r * r + x * x)
+  (120.0 / z) * cos_f64 (x / z)
+
+def main : f64 := rlc 377.0 15.0 0.08 0.0001

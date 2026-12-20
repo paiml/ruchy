@@ -1,0 +1,9 @@
+def env (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 20.0
+  else
+    let t := nat_to_f64 k * 0.12
+    let re := exp_f64 (0.0 - 0.05 * t) * cos_f64 (4.0 * t)
+    let im := exp_f64 (0.0 - 0.05 * t) * sin_f64 (4.0 * t)
+    env (k - 1) (acc + sqrt_f64 (re * re + im * im))
+
+def main : f64 := env 20 0.0

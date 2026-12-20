@@ -306,7 +306,11 @@ pub(super) fn assemble_runtime(body: &str) -> String {
     aprender::append_needed(body, &mut rt);
     fft::append_needed(body, &mut rt);
     rand::append_needed(body, &mut rt);
-    if body.contains("det_exp_f64(") || body.contains("det_ln_f64(") {
+    if body.contains("det_exp_f64(")
+        || body.contains("det_ln_f64(")
+        || body.contains("det_sin_f64(")
+        || body.contains("det_cos_f64(")
+    {
         rt.push_str(crate::det_math::RUNTIME_DET_MATH);
     }
     sparse::append_needed(body, &mut rt);

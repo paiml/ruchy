@@ -1,0 +1,24 @@
+# Pure-YAML Provable Lunar Lander Physics Stepper (zero-WASI < 4 KiB, export: true).
+def: step_lander
+total: true
+export: true
+args:
+  alt: f64
+  vel: f64
+  fuel: f64
+  thrust: f64
+  dt: f64
+returns: f64
+body: |
+  let active := if fuel > 0.0 then thrust else 0.0
+  let acc := active - 1.62
+  let nvel := vel + acc * dt
+  let nalt := alt + nvel * dt
+  let clamped := if nalt > 0.0 then nalt else 0.0
+  clamped + nvel * 0.1
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_lander 120.0 (0.0 - 4.5) 50.0 2.8 0.5

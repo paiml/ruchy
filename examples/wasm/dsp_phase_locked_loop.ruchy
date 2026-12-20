@@ -1,0 +1,9 @@
+def pll (k : Nat) (ph : f64) (freq : f64) : f64 :=
+  if k == 0 then ph + freq
+  else
+    let t := nat_to_f64 (24 - k) * 0.1
+    let err := sin_f64 (1.25 * t - ph)
+    let nf := freq + 0.08 * err
+    pll (k - 1) (ph + nf * 0.1 + 0.2 * err) nf
+
+def main : f64 := pll 24 0.0 1.0

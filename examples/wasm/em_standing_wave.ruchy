@@ -1,0 +1,8 @@
+def sw (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 20.0
+  else
+    let x := nat_to_f64 k * 0.15
+    let u := 2.0 * sin_f64 (2.5 * x) * cos_f64 0.7
+    sw (k - 1) (acc + u * u)
+
+def main : f64 := sw 20 0.0

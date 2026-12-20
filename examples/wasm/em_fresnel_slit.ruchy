@@ -1,0 +1,8 @@
+def slit (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let b := nat_to_f64 k * 0.35
+    let sinc := sin_f64 b / b
+    slit (k - 1) (acc + sinc * sinc)
+
+def main : f64 := slit 16 0.0

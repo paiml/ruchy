@@ -1,0 +1,8 @@
+def radar (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let t := nat_to_f64 k * 0.05
+    let beat := cos_f64 (12.5 * t + 0.3) * exp_f64 (0.0 - 0.04 * t)
+    radar (k - 1) (acc + beat * beat)
+
+def main : f64 := radar 16 0.0
