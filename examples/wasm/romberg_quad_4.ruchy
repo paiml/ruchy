@@ -1,0 +1,22 @@
+-- Flagship #338: 4-level Romberg Richardson-extrapolation quadrature of 1/(1+x^2) on [0, 1]
+def f (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let mut r := zeros 16
+  r[0] := 0.5 * (f 0.0 + f 1.0)
+  let mut n : Nat := 1
+  let mut h := 1.0
+  for k in 1..4 do
+    h := h * 0.5
+    let mut s := 0.0
+    let mut fi := 1.0
+    for _i in 0..n do
+      s := s + f (fi * h)
+      fi := fi + 2.0
+    r[k * 4] := 0.5 * r[(k - 1) * 4] + h * s
+    let mut pow4 := 4.0
+    for j in 1..(k + 1) do
+      r[k * 4 + j] := r[k * 4 + (j - 1)] + (r[k * 4 + (j - 1)] - r[(k - 1) * 4 + (j - 1)]) / (pow4 - 1.0)
+      pow4 := pow4 * 4.0
+    n := n * 2
+  r[15] * 4.0

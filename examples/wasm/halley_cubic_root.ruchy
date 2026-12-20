@@ -1,0 +1,9 @@
+-- Flagship #334: Cubic-convergence Halley method for x^3 - 2x - 5 = 0
+def main : f64 :=
+  let mut x := 2.0
+  for _i in 0..6 do
+    let fx := x * x * x - 2.0 * x - 5.0
+    let df := 3.0 * x * x - 2.0
+    let d2f := 6.0 * x
+    x := x - (2.0 * fx * df) / (2.0 * df * df - fx * d2f)
+  x

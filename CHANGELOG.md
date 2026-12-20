@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.64.0] - 2026-12-20
+
+### Added — 340-Flagship-Sim Milestone
+- **340 Flagship Zero-WASI Direct-WASM Simulations (`331..=340`):** Added 10 new `< 4 KiB` zero-WASI deterministic numerical analysis simulations (`newton_sqrt_heron`, `secant_root_cubic`, `brent_bisect_poly`, `halley_cubic_root`, `chebyshev_eval_8`, `lagrange_interp_5`, `neville_interp_5`, `romberg_quad_4`, `gauss_legendre_4pt`, `simpson_composite_16`), all verified 4-way bit-exact (`tests/wave64_suite.rs`).
+- **Direct WASM Known-Tuple & Mismatched-Variant Structural `==`/`!=` Folding (`src/wasm/const_fold.rs`):** Folds `Ty::Tuple` `==`/`!=` across known scalar fields (`fold_tuple_eq`) and `Ty::Named` enum `==`/`!=` on mismatched known variant tags directly to `i32.const 0/1` with dead-branch elimination.
+- **Prover Power 49.0 (`src/vc.rs`):** Folds `Val::Variant(ta, _)` vs `Val::Variant(tb, _)` `==`/`!=` when tags differ (`Eq -> False`, `Ne -> True`) in `vc::compared`, allowing Lean `4.15.0` to prove unreachable branches vacuously safe.
+
 ## [5.63.0] - 2026-12-20
 
 ### Added — 330-Flagship-Sim Milestone

@@ -1,0 +1,13 @@
+-- Flagship #333: Bracketed bisection root solver for x^3 - 3x + 1 = 0 on [0, 1]
+def f (x : f64) : f64 := x * x * x - 3.0 * x + 1.0
+
+def main : f64 :=
+  let mut lo := 0.0
+  let mut hi := 1.0
+  for _i in 0..40 do
+    let mid := 0.5 * (lo + hi)
+    if f mid > 0.0 then
+      lo := mid
+    else
+      hi := mid
+  0.5 * (lo + hi)

@@ -201,6 +201,24 @@ impl ConstEnv {
         }
     }
 
+    pub(super) fn fold_tuple_eq(&self, arity: u32, a: Reg, b: Reg) -> Option<bool> {
+        let (ma, mb) = (self.fields.get(&a)?, self.fields.get(&b)?);
+        for k in 0..arity {
+            let (&ea, &eb) = (ma.get(&k)?, mb.get(&k)?);
+            let eq = match (ea, eb) {
+                (ScalarConst::Bool(x), ScalarConst::Bool(y)) => x == y,
+                (ScalarConst::Int(x), ScalarConst::Int(y)) => x == y,
+                (ScalarConst::F64(x), ScalarConst::F64(y)) => x == y,
+                (ScalarConst::F32(x), ScalarConst::F32(y)) => x == y,
+                _ => return None,
+            };
+            if !eq {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
         if matches!(ta, Ty::Vec(..)) {
             let eq = self.fold_vec_eq(a, b)?;
@@ -209,6 +227,25 @@ impl ConstEnv {
                 BinOp::Ne => Some(!eq),
                 _ => None,
             };
+        }
+        if let Ty::Tuple(ts) = ta {
+            let eq = self.fold_tuple_eq(ts.len() as u32, a, b)?;
+            return match bop {
+                BinOp::Eq => Some(eq),
+                BinOp::Ne => Some(!eq),
+                _ => None,
+            };
+        }
+        if matches!(ta, Ty::Named(..)) {
+            if let (Some(&va), Some(&vb)) = (self.variants.get(&a), self.variants.get(&b)) {
+                if va != vb {
+                    return match bop {
+                        BinOp::Eq => Some(false),
+                        BinOp::Ne => Some(true),
+                        _ => None,
+                    };
+                }
+            }
         }
         if matches!(ta, Ty::Bool) {
             if a == b {

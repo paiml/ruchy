@@ -1,0 +1,15 @@
+-- Flagship #336: 5-node Lagrange polynomial interpolation & multi-point sum
+def lagrange (xs : Vec f64 ?) (ys : Vec f64 ?) (xq : f64) : f64 :=
+  let mut acc := 0.0
+  for i in 0..5 do
+    let mut li := 1.0
+    for j in 0..5 do
+      if i != j then
+        li := li * (xq - xs[j]) / (xs[i] - xs[j])
+    acc := acc + ys[i] * li
+  acc
+
+def main : f64 :=
+  let xs : Vec f64 ? := [0.0, 1.0, 2.0, 3.0, 4.0]
+  let ys : Vec f64 ? := [1.0, 2.0, 9.0, 28.0, 65.0]
+  lagrange xs ys 1.5 + lagrange xs ys 2.25

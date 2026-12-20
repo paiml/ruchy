@@ -917,6 +917,17 @@ impl Walk<'_> {
                 };
                 Val::Bool(res)
             }
+            (Val::Variant(ta, _), Val::Variant(tb, _)) if ta != tb => match op {
+                BinOp::Eq => Val::Bool(Prop {
+                    text: "((1 : Int) = (0 : Int))".to_string(),
+                    vars: BTreeSet::new(),
+                }),
+                BinOp::Ne => Val::Bool(Prop {
+                    text: "((0 : Int) = (0 : Int))".to_string(),
+                    vars: BTreeSet::new(),
+                }),
+                _ => self.fresh(&Ty::Bool),
+            },
             (Val::Vector(x), Val::Vector(y)) => match (x.lit, y.lit, op) {
                 (Some(xl), Some(yl), BinOp::Eq) if xl != yl => Val::Bool(Prop {
                     text: "((1 : Int) = (0 : Int))".to_string(),
