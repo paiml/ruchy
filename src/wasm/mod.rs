@@ -474,5 +474,6 @@ mod tests {
     }
 }
 
+mod const_fold;
 pub mod emit;
 pub use emit::emit_direct;

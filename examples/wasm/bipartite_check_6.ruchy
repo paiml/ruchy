@@ -1,0 +1,25 @@
+-- 6-node undirected graph 2-coloring / bipartiteness verifier
+def main : Int :=
+  let u : Vec Nat 7 := [0, 0, 1, 2, 3, 3, 4]
+  let v : Vec Nat 7 := [1, 3, 2, 3, 4, 5, 5]
+  let mut color := [1, 0, 0, 0, 0, 0]
+  let mut ok := 1
+  for step in 0..6 do
+    for e in 0..7 do
+      let a := u[e]
+      let b := v[e]
+      if color[a] != 0 then
+        let opp := 3 - color[a]
+        if color[b] == 0 then
+          color[b] := opp
+        else
+          if color[b] != opp then
+            ok := 0
+      if color[b] != 0 then
+        let opp := 3 - color[b]
+        if color[a] == 0 then
+          color[a] := opp
+        else
+          if color[a] != opp then
+            ok := 0
+  ok
