@@ -330,8 +330,39 @@ impl ConstEnv {
                 _ => None,
             };
         }
-        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
         let is_int = matches!(ta, Ty::Int);
+        if !is_int {
+            if self.ints.get(&b) == Some(&0) {
+                match bop {
+                    BinOp::Ge => return Some(true),
+                    BinOp::Lt => return Some(false),
+                    _ => {}
+                }
+            }
+            if self.ints.get(&a) == Some(&0) {
+                match bop {
+                    BinOp::Le => return Some(true),
+                    BinOp::Gt => return Some(false),
+                    _ => {}
+                }
+            }
+        } else {
+            if self.ints.get(&b) == Some(&i64::MIN) {
+                match bop {
+                    BinOp::Ge => return Some(true),
+                    BinOp::Lt => return Some(false),
+                    _ => {}
+                }
+            }
+            if self.ints.get(&b) == Some(&i64::MAX) {
+                match bop {
+                    BinOp::Le => return Some(true),
+                    BinOp::Gt => return Some(false),
+                    _ => {}
+                }
+            }
+        }
+        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
         match bop {
             BinOp::Eq => Some(if is_int {
                 x == y

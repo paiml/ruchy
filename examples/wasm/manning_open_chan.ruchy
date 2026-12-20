@@ -1,0 +1,27 @@
+-- Flagship #435: Manning open-channel trapezoidal discharge sweep across 8 water depths
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let b := 4.0
+  let z := 1.5
+  let n_man := 0.025
+  let slope := 0.001
+  let s_half := sqrt_h slope
+  let mut acc := 0.0
+  let mut y := 0.5
+  for _i in 0..8 do
+    let area := (b + z * y) * y
+    let perim := b + 2.0 * y * sqrt_h (1.0 + z * z)
+    let rh := area / perim
+    -- Approximate rh^(2/3) via cube root Newton
+    let mut cbrt := rh * 0.5 + 0.5
+    for _k in 0..10 do
+      cbrt := (2.0 * cbrt + rh / (cbrt * cbrt)) / 3.0
+    let q := (1.0 / n_man) * area * (cbrt * cbrt) * s_half
+    acc := acc + q
+    y := y + 0.25
+  acc

@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.74.0] - 2026-12-20
+
+### Added — 440-Flagship-Sim Milestone + `src/vc_alg.rs` Modularization
+- **440 Flagship Zero-WASI Direct-WASM Simulations (`431..=440`):** Added 10 new `< 4 KiB` zero-WASI deterministic fluid mechanics, hydrology & power-electronics simulations (`reynolds_pipe_flow`, `bernoulli_venturi`, `stokes_settling_vel`, `shallow_water_1d`, `manning_open_chan`, `darcy_groundwater`, `muskingum_flood`, `kalman_battery_soc`, `mppt_solar_pv`, `dc_buck_converter`), all verified 4-way bit-exact (`tests/wave74_suite.rs`).
+- **Direct WASM Tautological `Nat`/`Fin` & `Int` Boundary Comparison Folding (`src/wasm/const_fold.rs`):** Statically folds `n >= 0 -> true`, `n < 0 -> false`, `0 <= n -> true`, `0 > n -> false` on `Nat`/`Fin` (and `i64::MIN`/`i64::MAX` bounds on `Int`) with dead-branch elimination even for dynamic operands.
+- **Prover Modularization (`src/vc_alg.rs`) & Prover Power 59.0 (`src/vc.rs`):** Extracted pure algebraic simplification helpers (~195 LOC) into `src/vc_alg.rs` (shrinking `src/vc.rs` to `~1,710` LOC `<= 2,000` LOC cap) and added exact `(q * k) / (-k) == -q` & `(q * k) % (-k) == 0` cancellation in `vc::divided`.
+
 ## [5.73.0] - 2026-12-20
 
 ### Added — 430-Flagship-Sim Milestone

@@ -1,0 +1,19 @@
+-- Flagship #439: Perturb-and-Observe (P&O) Solar PV Maximum Power Point Tracker (30 ticks)
+def pv_power (v : f64) : f64 :=
+  -- Unimodal PV curve peaking near Vmpp = 18.0 V
+  let d := v - 18.0
+  let p := 100.0 - 0.35 * d * d
+  if p > 0.0 then p else 0.0
+
+def main : f64 :=
+  let mut v := 10.0
+  let mut step := 0.8
+  let mut prev_p := pv_power v
+  v := v + step
+  for _t in 0..30 do
+    let p := pv_power v
+    if p < prev_p then
+      step := -step * 0.75
+    prev_p := p
+    v := v + step
+  v * 10.0 + pv_power v

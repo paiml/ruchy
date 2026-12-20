@@ -1,0 +1,13 @@
+-- Flagship #432: Venturi nozzle Bernoulli throat velocity & pressure drop across 8 area ratios
+def main : f64 :=
+  let rho := 1000.0
+  let v1 := 2.0
+  let p1 := 150000.0
+  let mut acc := 0.0
+  let mut ratio := 1.5
+  for _i in 0..8 do
+    let v2 := v1 * ratio
+    let p2 := p1 + 0.5 * rho * (v1 * v1 - v2 * v2)
+    acc := acc + p2 * 0.001 + v2
+    ratio := ratio + 0.25
+  acc

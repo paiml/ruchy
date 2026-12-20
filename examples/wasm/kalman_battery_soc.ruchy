@@ -1,0 +1,20 @@
+-- Flagship #438: Lithium-ion battery State-of-Charge (SoC) OCV-Kalman estimator over 30 ticks
+def main : f64 :=
+  let dt := 1.0
+  let cap := 3600.0
+  let r_int := 0.05
+  let mut soc := 0.85
+  let mut p := 0.01
+  for k in 0..30 do
+    let curr := if k % 5 == 0 then 4.0 else 2.0
+    -- Predict Coulomb counting
+    soc := soc - (curr * dt) / cap
+    p := p + 0.0001
+    -- Linearized OCV measurement: v_meas = 3.0 + 1.2 * true_soc - r_int * curr
+    let v_meas := 3.0 + 1.2 * (0.85 - 0.0007 * (int_to_f64 k)) - r_int * curr
+    let v_pred := 3.0 + 1.2 * soc - r_int * curr
+    let s := 1.44 * p + 0.0025
+    let gain := (1.2 * p) / s
+    soc := soc + gain * (v_meas - v_pred)
+    p := (1.0 - 1.2 * gain) * p
+  soc * 100.0 + p * 1000.0

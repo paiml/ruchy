@@ -1,0 +1,14 @@
+-- Flagship #433: Stokes terminal settling velocity & Reynolds number across 8 particle radii
+def main : f64 :=
+  let g := 9.81
+  let rho_p := 2650.0
+  let rho_f := 1000.0
+  let mu := 0.001
+  let mut acc := 0.0
+  let mut r := 0.0001
+  for _i in 0..8 do
+    let vt := (2.0 / 9.0) * (rho_p - rho_f) * g * r * r / mu
+    let re := 2.0 * rho_f * vt * r / mu
+    acc := acc + vt * 100.0 + re
+    r := r + 0.00005
+  acc

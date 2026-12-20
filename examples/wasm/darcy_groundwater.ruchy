@@ -1,0 +1,9 @@
+-- Flagship #436: 1D steady Darcy groundwater head relaxation with uniform recharge on 12 nodes
+def main : f64 :=
+  let mut h := fill 12 10.0
+  h[0] := 12.0
+  h[11] := 8.0
+  for _iter in 0..25 do
+    for i in 1..11 do
+      h[i] := 0.5 * (h[i - 1] + h[i + 1] + 0.15)
+  sum h

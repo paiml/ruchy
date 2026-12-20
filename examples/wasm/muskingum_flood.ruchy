@@ -1,0 +1,15 @@
+-- Flagship #437: Muskingum river flood-routing outflow hydrograph over 16 storm hours
+def main : f64 :=
+  let inflow := [10.0, 15.0, 30.0, 55.0, 80.0, 95.0, 85.0, 65.0, 45.0, 30.0, 22.0, 16.0, 13.0, 11.0, 10.0, 10.0]
+  let c0 := 0.08
+  let c1 := 0.48
+  let c2 := 0.44
+  let mut q_out := 10.0
+  let mut peak := 0.0
+  let mut vol := 0.0
+  for t in 1..16 do
+    q_out := c0 * inflow[t] + c1 * inflow[t - 1] + c2 * q_out
+    vol := vol + q_out
+    if q_out > peak then
+      peak := q_out
+  peak * 10.0 + vol
