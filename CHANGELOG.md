@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.71.0] - 2026-12-20
+
+### Added — 410-Flagship-Sim Milestone + `src/wasm/prim_ops.rs` Modularization
+- **410 Flagship Zero-WASI Direct-WASM Simulations (`401..=410`):** Added 10 new `< 4 KiB` zero-WASI deterministic bioinformatics, genetics, chemistry & ecology simulations (`dna_gc_content_16`, `dna_revcomp_match`, `needleman_wunsch_6`, `smith_waterman_6`, `hardy_weinberg_gen`, `michaelis_menten`, `arrhenius_kinetics`, `ph_titration_curve`, `logistic_harvest`, `leslie_age_matrix`), all verified 4-way bit-exact (`tests/wave71_suite.rs`).
+- **Direct WASM Modularization (`src/wasm/prim_ops.rs`) & Unrolled `zeros 2` Fast-Path:** Extracted `emit_prim` (~308 LOC) into `src/wasm/prim_ops.rs`, shrinking `src/wasm/emit.rs` to `1,676` LOC (`<= 2,000` LOC budget), and added a loop-free unrolled fast-path for `zeros 2`.
+- **Prover Power 56.0 (`src/vc.rs`):** Added `x - (x - y) == y`, `x - (x + y) == -y`, and `x - (y + x) == -y` cancellation in `vc::arith`.
+
 ## [5.70.0] - 2026-12-20
 
 ### Added — Quadricentennial 400-Flagship-Sim Milestone

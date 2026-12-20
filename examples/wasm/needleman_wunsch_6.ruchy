@@ -1,0 +1,21 @@
+-- Flagship #403: Needleman-Wunsch global pairwise sequence alignment DP on 6x6 bases
+def main : Int :=
+  let a := [0, 1, 2, 3, 1, 2]
+  let b := [0, 2, 3, 1, 2, 2]
+  let cols : Nat := 7
+  let mut dp := fill 49 0
+  let mut neg := 0
+  for i in 0..7 do
+    dp[i * cols] := neg
+    dp[i] := neg
+    neg := neg - 1
+  for i in 1..7 do
+    for j in 1..7 do
+      let sc := if a[i - 1] == b[j - 1] then 2 else -1
+      let diag := dp[(i - 1) * cols + (j - 1)] + sc
+      let up := dp[(i - 1) * cols + j] - 1
+      let left := dp[i * cols + (j - 1)] - 1
+      let m1 := if diag > up then diag else up
+      let m2 := if m1 > left then m1 else left
+      dp[i * cols + j] := m2
+  dp[48] * 100 + dp[24]

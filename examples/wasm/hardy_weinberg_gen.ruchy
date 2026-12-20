@@ -1,0 +1,11 @@
+-- Flagship #405: Hardy-Weinberg allele frequency natural selection over 25 generations
+def main : f64 :=
+  let w_aa := 1.0
+  let w_ab := 0.95
+  let w_bb := 0.80
+  let mut p := 0.2
+  for _gen in 0..25 do
+    let q := 1.0 - p
+    let w_bar := p * p * w_aa + 2.0 * p * q * w_ab + q * q * w_bb
+    p := (p * p * w_aa + p * q * w_ab) / w_bar
+  p * 100.0

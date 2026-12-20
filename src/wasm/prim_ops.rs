@@ -1,0 +1,307 @@
+//! Direct-WASM primitive codegen (`zeros`, `fill`, `int_to_f64`, `f64_to_f32`,
+//! `f32_to_f64`, `nat`, `fin`, `sum`, `map`, `fold`) extracted from `src/wasm/emit.rs`.
+
+use super::{elem_size, FnEmit, FAULT_INDEX};
+use crate::ir::Reg;
+use crate::types::Ty;
+
+impl FnEmit<'_> {
+    pub(super) fn emit_prim(&mut self, d: Reg, name: &str, args: &[Reg]) -> Result<(), String> {
+        match name {
+            "zeros" => {
+                // zeros(n : Nat) -> Vec f64
+                if self.consts.ints.get(&args[0]) == Some(&0) {
+                    self.i32_const(8);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(0);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                if self.consts.ints.get(&args[0]) == Some(&1) {
+                    self.i32_const(16);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 1
+                    self.local_get(self.tmp_i32_a);
+                    self.f64_const(0.0);
+                    self.code.extend_from_slice(&[0x39, 0x03, 0x08]); // f64.store offset=8
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                if self.consts.ints.get(&args[0]) == Some(&2) {
+                    self.i32_const(24);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(2);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 2
+                    self.local_get(self.tmp_i32_a);
+                    self.f64_const(0.0);
+                    self.code.extend_from_slice(&[0x39, 0x03, 0x08]); // [0] = 0.0
+                    self.local_get(self.tmp_i32_a);
+                    self.f64_const(0.0);
+                    self.code.extend_from_slice(&[0x39, 0x03, 0x10]); // [1] = 0.0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xa7); // i32.wrap_i64
+                self.local_tee(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c); // n * 8
+                self.i32_const(8);
+                self.code.push(0x6a); // + 8 header
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                // store len
+                self.local_get(self.tmp_i32_a);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xa7);
+                self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+                // zero-fill loop (fresh WASM memory is zero, but explicit zero-fill ensures safety on reuse)
+                self.local_get(self.tmp_i32_a);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "int_to_f64" => {
+                if let Some(&x) = self.consts.ints.get(&args[0]) {
+                    self.f64_const(x as f64);
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xb9); // f64.convert_i64_s
+                }
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "f64_to_f32" => {
+                if let Some(x) = self
+                    .consts
+                    .f64s
+                    .get(&args[0])
+                    .map(|&v| v as f32)
+                    .filter(|v| v.is_finite())
+                {
+                    self.f32_const(x);
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xb6); // f32.demote_f64
+                    self.emit_canon_f32();
+                }
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "f32_to_f64" => {
+                if let Some(&x) = self.consts.f32s.get(&args[0]) {
+                    self.f64_const(f64::from(x));
+                } else {
+                    self.local_get(self.reg_local[args[0] as usize]);
+                    self.code.push(0xbb); // f64.promote_f32
+                    self.emit_canon_f64();
+                }
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "fill" => {
+                // fill(n : Nat, v : T) -> Vec T
+                let elem = match &self.f.regs[d as usize] {
+                    Ty::Vec(e, _) => e.as_ref().clone(),
+                    other => return Err(format!("direct WASM `fill` non-Vec `{other}`")),
+                };
+                if self.consts.ints.get(&args[0]) == Some(&0) {
+                    self.i32_const(8);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(0);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                if self.consts.ints.get(&args[0]) == Some(&1) && !matches!(elem, Ty::Vec(..)) {
+                    let esz = elem_size(&elem)?;
+                    self.i32_const(8 + esz);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 1
+                    self.local_get(self.tmp_i32_a);
+                    self.local_get(self.reg_local[args[1] as usize]);
+                    match &elem {
+                        Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]),
+                        Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]),
+                        Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                            self.code.extend_from_slice(&[0x37, 0x03, 0x08])
+                        }
+                        _ => self.code.extend_from_slice(&[0x36, 0x02, 0x08]),
+                    }
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                let esz = elem_size(&elem)?;
+                let n_loc = self.reg_local[args[0] as usize];
+                let v_loc = self.reg_local[args[1] as usize];
+                let dst_loc = self.reg_local[d as usize];
+                // When filling a Vec with a heap-allocated Vec, mark the prototype shared
+                // so mutating any row triggers COW instead of aliasing all rows.
+                if matches!(elem, Ty::Vec(..)) {
+                    self.local_get(v_loc);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x04]); // i32.store offset=4
+                }
+                // total bytes = n * esz + 8
+                self.local_get(n_loc);
+                self.code.push(0xa7); // i32.wrap_i64
+                self.i32_const(esz);
+                self.code.push(0x6c);
+                self.i32_const(8);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                // tmp_i32_a = ptr; store len at [ptr]
+                self.local_get(self.tmp_i32_a);
+                self.local_get(n_loc);
+                self.code.push(0xa7);
+                self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // i32.store len
+                                                                  // dst_loc = ptr
+                self.local_get(self.tmp_i32_a);
+                self.local_set(dst_loc);
+                // tmp_i32_a = len, tmp_i32_b = 0
+                self.local_get(n_loc);
+                self.code.push(0xa7);
+                self.local_set(self.tmp_i32_a);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                // block { loop { br_if 1 (i >= len); store(dst + 8 + i*esz, v); i += 1; br 0 } }
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]);
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(esz);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                self.local_get(v_loc);
+                match elem {
+                    Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                        self.code.extend_from_slice(&[0x37, 0x03, 0x08])
+                    } // i64.store offset=8
+                    Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]), // f64.store offset=8
+                    Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]), // f32.store offset=8
+                    Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                        self.code.extend_from_slice(&[0x36, 0x02, 0x08])
+                    } // i32.store offset=8
+                    other => {
+                        return Err(format!("direct WASM `fill` unsupported element `{other}`"))
+                    }
+                }
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]);
+                self.code.extend_from_slice(&[0x0b, 0x0b]);
+            }
+            "nat" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "fin" => {
+                // fin(v : Vec T, i : Nat) -> Fin n: traps with FAULT_INDEX if i >= v.len.
+                let vec_loc = self.reg_local[args[0] as usize];
+                let idx_loc = self.reg_local[args[1] as usize];
+                let dst_loc = self.reg_local[d as usize];
+                let known = self
+                    .consts
+                    .vec_lens
+                    .get(&args[0])
+                    .zip(self.consts.ints.get(&args[1]))
+                    .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx));
+                if let Some(idx) = known {
+                    self.i64_const(idx);
+                } else {
+                    self.local_get(idx_loc);
+                    self.local_get(vec_loc);
+                    self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+                    self.code.push(0xad); // i64.extend_i32_u
+                    self.code.push(0x59); // i64.ge_u
+                    self.code.extend_from_slice(&[0x04, 0x40]); // if
+                    self.emit_fault_return(FAULT_INDEX)?;
+                    self.code.push(0x0b); // end if
+                    self.local_get(idx_loc);
+                }
+                self.local_set(dst_loc);
+            }
+            "sum" => {
+                // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
+                let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);
+                let dst_loc = self.reg_local[d as usize];
+                if !is_f32 {
+                    if let Some(v) = self.consts.fold_vec_sum(args[0]) {
+                        self.f64_const(v);
+                        self.local_set(dst_loc);
+                        return Ok(());
+                    }
+                }
+                let stride: i32 = if is_f32 { 4 } else { 8 };
+                let vec_loc = self.reg_local[args[0] as usize];
+                self.local_get(vec_loc);
+                self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+                self.local_set(self.tmp_i32_a);
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b);
+                if is_f32 {
+                    self.code.push(0x43); // f32.const 0.0
+                    self.code.extend_from_slice(&0.0f32.to_le_bytes());
+                } else {
+                    self.code.push(0x44); // f64.const 0.0
+                    self.code.extend_from_slice(&0.0f64.to_le_bytes());
+                }
+                self.local_set(dst_loc);
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]); // br_if 1
+                self.local_get(dst_loc);
+                self.local_get(vec_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(stride);
+                self.code.push(0x6c);
+                self.code.push(0x6a);
+                if is_f32 {
+                    self.code.extend_from_slice(&[0x2a, 0x02, 0x08]); // f32.load offset=8
+                    self.code.push(0x92); // f32.add
+                    self.emit_canon_f32();
+                } else {
+                    self.code.extend_from_slice(&[0x2b, 0x03, 0x08]); // f64.load offset=8
+                    self.code.push(0xa0); // f64.add
+                    self.emit_canon_f64();
+                }
+                self.local_set(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a);
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]); // br 0
+                self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end block
+            }
+            "map" => self.emit_vec_map(d, args)?,
+            "fold" => self.emit_vec_fold(d, args)?,
+            other => {
+                return Err(format!(
+                    "direct WASM refuses unsupported built-in `{other}` (use explicit linking in M6 or `ruchy wasm` with RUCHY_WASM_RUNTIME)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}

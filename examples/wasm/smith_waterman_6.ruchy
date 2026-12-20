@@ -1,0 +1,20 @@
+-- Flagship #404: Smith-Waterman local sequence alignment DP maximum score on 6x6 bases
+def main : Int :=
+  let a := [1, 2, 0, 3, 1, 2]
+  let b := [3, 2, 0, 3, 1, 0]
+  let cols : Nat := 7
+  let mut dp := fill 49 0
+  let mut best := 0
+  for i in 1..7 do
+    for j in 1..7 do
+      let sc := if a[i - 1] == b[j - 1] then 3 else -2
+      let diag := dp[(i - 1) * cols + (j - 1)] + sc
+      let up := dp[(i - 1) * cols + j] - 2
+      let left := dp[i * cols + (j - 1)] - 2
+      let m1 := if diag > up then diag else up
+      let m2 := if m1 > left then m1 else left
+      let v := if m2 > 0 then m2 else 0
+      dp[i * cols + j] := v
+      if v > best then
+        best := v
+  best * 100 + dp[48]

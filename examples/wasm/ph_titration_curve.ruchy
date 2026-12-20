@@ -1,0 +1,17 @@
+-- Flagship #408: Weak-acid buffer H+ concentration quadratic equilibrium sweep across 10 additions
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let ka := 0.00018
+  let mut acc := 0.0
+  let mut ca := 0.1
+  for _i in 0..10 do
+    -- [H+]^2 + ka*[H+] - ka*ca = 0
+    let h_plus := 0.5 * (-ka + sqrt_h (ka * ka + 4.0 * ka * ca))
+    acc := acc + h_plus * 1000.0
+    ca := ca + 0.05
+  acc

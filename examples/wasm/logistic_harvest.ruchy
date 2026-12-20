@@ -1,0 +1,15 @@
+-- Flagship #409: Logistic fishery population dynamics with proportional harvesting RK2 (40 ticks)
+def main : f64 :=
+  let dt := 0.1
+  let r := 0.6
+  let k := 100.0
+  let h := 0.15
+  let mut pop := 20.0
+  let mut yield_sum := 0.0
+  for _t in 0..40 do
+    let dp1 := r * pop * (1.0 - pop / k) - h * pop
+    let pm := pop + 0.5 * dt * dp1
+    let dp2 := r * pm * (1.0 - pm / k) - h * pm
+    pop := pop + dt * dp2
+    yield_sum := yield_sum + h * pop * dt
+  pop + yield_sum

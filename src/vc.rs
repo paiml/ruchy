@@ -783,6 +783,12 @@ impl Walk<'_> {
                     BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
                     BinOp::Sub => cancel_bin(&x, "+", &y)
                         .or_else(|| cancel_bin_left(&x, "+", &y))
+                        .or_else(|| cancel_bin_left(&y, "-", &x))
+                        .or_else(|| {
+                            cancel_bin_left(&y, "+", &x)
+                                .or_else(|| cancel_bin(&y, "+", &x))
+                                .map(|inner| canonical_neg(&inner))
+                        })
                         .or_else(|| combine_const_offset(&x, -1, &y))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;

@@ -1,0 +1,18 @@
+-- Flagship #401: DNA sequence GC-content, AT-skew & CpG dinucleotide counter (A=0, C=1, G=2, T=3)
+def main : Nat :=
+  let seq : Vec Nat ? := [0, 1, 2, 3, 1, 2, 1, 2, 0, 0, 3, 2, 1, 2, 3, 1]
+  let mut gc : Nat := 0
+  let mut a_cnt : Nat := 0
+  let mut t_cnt : Nat := 0
+  let mut cpg : Nat := 0
+  for i in 0..16 do
+    let b := seq[i]
+    if b == 1 || b == 2 then
+      gc := gc + 1
+    if b == 0 then
+      a_cnt := a_cnt + 1
+    if b == 3 then
+      t_cnt := t_cnt + 1
+    if i + 1 < 16 && b == 1 && seq[i + 1] == 2 then
+      cpg := cpg + 1
+  gc * 1000 + cpg * 100 + a_cnt * 10 + t_cnt

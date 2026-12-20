@@ -1,0 +1,13 @@
+-- Flagship #410: 3-age-class Leslie population projection matrix over 15 years
+def main : f64 :=
+  let mut n0 := 100.0
+  let mut n1 := 60.0
+  let mut n2 := 30.0
+  for _yr in 0..15 do
+    let nn0 := 0.4 * n0 + 1.2 * n1 + 0.8 * n2
+    let nn1 := 0.5 * n0
+    let nn2 := 0.6 * n1
+    n0 := nn0
+    n1 := nn1
+    n2 := nn2
+  (n0 + n1 + n2) * 0.01
