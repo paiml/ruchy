@@ -137,9 +137,14 @@ self_test() {
         exit 1
     fi
 
-    tr '\n' ' ' < "$tmp/forged_speedup.json" > "$tmp/forged_oneline.json"
+    awk '
+        /"hosts"/ { collapse = 1 }
+        collapse { printf "%s ", $0; next }
+        { print }
+        END { if (collapse) print "" }
+    ' "$tmp/forged_speedup.json" > "$tmp/forged_oneline.json"
     if verify_receipt "$tmp/forged_oneline.json" 0 >/dev/null 2>&1; then
-        echo "SELF-TEST FAIL: one-line forged speedup ratio was accepted" >&2
+        echo "SELF-TEST FAIL: collapsed-host forged speedup ratio was accepted" >&2
         exit 1
     fi
 

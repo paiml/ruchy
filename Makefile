@@ -1274,7 +1274,7 @@ crate-release: wasm-build
 	case "$$REPLY" in \
 		[yY]*) \
 			echo "📦 Publishing ruchy to crates.io..."; \
-			cargo publish; \
+			bash scripts/deploy-cadence-gate.sh && cargo publish --locked; \
 			echo ""; \
 			echo "🌐 WASM binaries built at: pkg/"; \
 			echo "   - ruchy_bg.wasm (~3.1MB)"; \

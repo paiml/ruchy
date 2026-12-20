@@ -34,19 +34,25 @@ verify_and_copy_triples() {
   local parsed pair fname expected status actual
   parsed=$(awk '
     {
-      s = $0; row_c = 0
+      s = $0; row_c = 0; delete seen
       while (match(s, /"file":"[^"]+","sha256":"[0-9a-f]+","status":"[^"]+"/)) {
         m = substr(s, RSTART, RLENGTH)
         sub(/^"file":"/, "", m)
         sub(/","sha256":"/, "|", m)
         sub(/","status":"/, "|", m)
         sub(/"$/, "", m)
+        split(m, p, "|")
+        if (p[1] in seen) {
+          printf("export-hf-bundle: duplicate artifact %s on line %d\n", p[1], NR) > "/dev/stderr"
+          exit 1
+        }
+        seen[p[1]] = 1
         print m
         row_c++
         s = substr(s, RSTART + RLENGTH)
       }
       if (NF > 0 && row_c != 5) {
-        printf("export-hf-bundle: expected 5 artifacts on line %d, got %d\n", NR, row_c) > "/dev/stderr"
+        printf("export-hf-bundle: expected 5 distinct artifacts on line %d, got %d\n", NR, row_c) > "/dev/stderr"
         exit 1
       }
     }
@@ -201,6 +207,11 @@ if [ "$SELF_TEST" -eq 1 ]; then
   printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"%s","status":"vm-jit-parity"}}\n' "$good_sha" > "$tmp_empty/bad_triples/triples.jsonl"
   if export_bundle "$tmp_out/badt" "" "" "$tmp_empty/bad_triples" corpus 2>/dev/null; then
     echo "self-test FAIL: valid-hash <5-artifact triples row was accepted" >&2
+    exit 1
+  fi
+  printf '{"round":1,"a":{"file":"round_1.ruchy","sha256":"%s","status":"vm-jit-parity"},"b":{"file":"round_1.ruchy","sha256":"%s","status":"emitted-checked"},"c":{"file":"round_1.ruchy","sha256":"%s","status":"no-obligations"},"d":{"file":"round_1.ruchy","sha256":"%s","status":"stub-unchecked"},"e":{"file":"round_1.ruchy","sha256":"%s","status":"schema-checked"}}\n' "$good_sha" "$good_sha" "$good_sha" "$good_sha" "$good_sha" > "$tmp_empty/bad_triples/triples.jsonl"
+  if export_bundle "$tmp_out/dup" "" "" "$tmp_empty/bad_triples" corpus 2>/dev/null; then
+    echo "self-test FAIL: duplicate-file 5-seat triples row was accepted" >&2
     exit 1
   fi
   export_bundle "$tmp_out/ok" "" "" "" corpus >/dev/null
