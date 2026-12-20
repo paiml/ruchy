@@ -1,0 +1,4 @@
+def noise_w (temp : f64) (bw : f64) : f64 :=
+  1.380649e-23 * temp * bw * 1.0e12
+
+def main : f64 := noise_w 290.0 1.0e6 + noise_w 310.0 2.5e6

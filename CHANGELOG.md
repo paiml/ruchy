@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.98.0] - 2026-12-20
+- **Deterministic `pow_f64` across all 4 backends:** Zero-`libm`, zero-FMA `pow_f64(base, exp)` in `src/det_math.rs`, Direct WASM (`src/wasm/prim_ops.rs` reusing `HelperKind::LnF64` + `HelperKind::ExpF64`), and transpiled Rust (`det_pow_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **3 New Pure-YAML Flagship Modules:** `examples/yaml/kernel_adamw_step.yaml`, `examples/yaml/kernel_silu_mlp.yaml`, and `examples/yaml/asteroids_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify` tamper-verified).
+- **Waves 94–96 (30 new `< 4 KiB` zero-WASI sims -> 661 `.ruchy` flagship sims total):** Power laws/scaling (Wave 94), RF/audio propagation (Wave 95), and materials/chemistry/geophysics (Wave 96) (`tests/wave96_pow_suite.rs`).
+
 ## [5.95.0] - 2026-12-20
 - **Deterministic `atan2_f64` across all 4 backends:** Zero-`libm`, zero-FMA `atan2_f64(y, x)` using `tan(pi/12)` range reduction + degree-21 Horner polynomial in `src/det_math.rs`, Direct WASM `src/wasm/trig_ops.rs`, and transpiled Rust (`det_atan2_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
 - **3 New Pure-YAML Flagship Modules:** `examples/yaml/kernel_rope.yaml`, `examples/yaml/kernel_cross_entropy.yaml`, and `examples/yaml/turret_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify` tamper-verified).

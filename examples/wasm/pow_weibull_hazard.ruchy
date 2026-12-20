@@ -1,0 +1,4 @@
+def weibull_s (t : f64) (lam : f64) (k : f64) : f64 :=
+  exp_f64 (0.0 - pow_f64 (t / lam) k)
+
+def main : f64 := weibull_s 5.0 10.0 1.5 + weibull_s 12.0 10.0 2.2

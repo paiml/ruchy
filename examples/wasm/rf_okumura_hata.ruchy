@@ -1,0 +1,7 @@
+def log10_f (x : f64) : f64 :=
+  ln_f64 x / 2.302585092994046
+
+def hata (f_mhz : f64) (d_km : f64) (hb : f64) : f64 :=
+  69.55 + 26.16 * log10_f f_mhz - 13.82 * log10_f hb + (44.9 - 6.55 * log10_f hb) * log10_f d_km
+
+def main : f64 := hata 900.0 5.0 30.0

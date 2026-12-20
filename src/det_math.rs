@@ -265,6 +265,24 @@ pub fn atan2_f64(y: f64, x: f64) -> f64 {
     }
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `pow_f64(base, exp)`.
+/// Exact 0-ULP bit-identical across VM, JIT, Direct WASM, and Rust.
+pub fn pow_f64(base: f64, exp: f64) -> f64 {
+    if exp == 0.0 || base == 1.0 {
+        return 1.0;
+    }
+    if base.is_nan() || exp.is_nan() {
+        return f64::NAN;
+    }
+    if base == 0.0 {
+        return if exp > 0.0 { 0.0 } else { f64::INFINITY };
+    }
+    if base < 0.0 {
+        return f64::NAN;
+    }
+    exp_f64(exp * ln_f64(base))
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -424,5 +442,20 @@ fn det_atan2_f64(y: f64, x: f64) -> f64 {
     }
     let a = if x < 0.0 { PI - base } else { base };
     if y < 0.0 { 0.0 - a } else { a }
+}
+fn det_pow_f64(base: f64, exp: f64) -> f64 {
+    if exp == 0.0 || base == 1.0 {
+        return 1.0;
+    }
+    if base.is_nan() || exp.is_nan() {
+        return f64::NAN;
+    }
+    if base == 0.0 {
+        return if exp > 0.0 { 0.0 } else { f64::INFINITY };
+    }
+    if base < 0.0 {
+        return f64::NAN;
+    }
+    det_exp_f64(exp * det_ln_f64(base))
 }
 "##;

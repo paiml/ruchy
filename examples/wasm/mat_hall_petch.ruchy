@@ -1,0 +1,4 @@
+def yield_s (s0 : f64) (ky : f64) (d : f64) : f64 :=
+  s0 + ky * pow_f64 d (0.0 - 0.5)
+
+def main : f64 := yield_s 70.0 0.74 0.00005 + yield_s 70.0 0.74 0.00001

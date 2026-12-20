@@ -1,0 +1,4 @@
+def friis (pt : f64) (gt : f64) (gr : f64) (lam : f64) (d : f64) : f64 :=
+  pt * gt * gr * pow_f64 (lam / (12.566370614359172 * d)) 2.0
+
+def main : f64 := friis 10.0 4.0 2.0 0.125 1000.0

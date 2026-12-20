@@ -1,0 +1,25 @@
+# Pure-YAML Provable AdamW Optimizer Step Kernel (zero-WASI < 4 KiB, export: true).
+def: adamw_update
+total: true
+export: true
+args:
+  w: f64
+  grad: f64
+  m: f64
+  v: f64
+  lr: f64
+  wd: f64
+returns: f64
+body: |
+  let nm := 0.9 * m + 0.1 * grad
+  let nv := 0.999 * v + 0.001 * grad * grad
+  let mhat := nm / 0.1
+  let vhat := nv / 0.001
+  let decayed := w * (1.0 - lr * wd)
+  decayed - lr * (mhat / (sqrt_f64 vhat + 0.00000001))
+---
+def: main
+total: true
+returns: f64
+body: |
+  adamw_update 0.5 0.12 0.0 0.0 0.001 0.01

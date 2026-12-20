@@ -1,0 +1,4 @@
+def sens (stim : f64) (exp : f64) : f64 :=
+  pow_f64 stim exp
+
+def main : f64 := sens 15.0 0.33 + sens 15.0 0.67 + sens 15.0 1.2

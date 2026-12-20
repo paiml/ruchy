@@ -39,6 +39,7 @@ pub(crate) enum Prim {
     CosF64,
     TanhF64,
     Atan2F64,
+    PowF64,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -126,6 +127,7 @@ impl Prim {
             "cos_f64" => Prim::CosF64,
             "tanh_f64" => Prim::TanhF64,
             "atan2_f64" => Prim::Atan2F64,
+            "pow_f64" => Prim::PowF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -225,6 +227,7 @@ impl Prim {
             | Prim::Threefry
             | Prim::ThreefryF64
             | Prim::Atan2F64
+            | Prim::PowF64
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches

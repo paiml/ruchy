@@ -1,0 +1,4 @@
+def srgb (lin : f64) : f64 :=
+  1.055 * pow_f64 lin (1.0 / 2.4) - 0.055
+
+def main : f64 := srgb 0.18 + srgb 0.5 + srgb 0.82

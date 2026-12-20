@@ -999,6 +999,10 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             (Value::F64(y), Value::F64(x)) => Value::F64(crate::det_math::atan2_f64(*y, *x)),
             _ => return Err(bad("`atan2_f64` of values that are not f64")),
         },
+        Prim::PowF64 => match (&args[0], &args[1]) {
+            (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
+            _ => return Err(bad("`pow_f64` of values that are not f64")),
+        },
         Prim::Zeros => {
             let Value::Nat(n) = &args[0] else {
                 return Err(bad("`zeros` of a value that is not a Nat"));

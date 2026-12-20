@@ -1,0 +1,4 @@
+def prod (a : f64) (cap : f64) (lab : f64) (alpha : f64) : f64 :=
+  a * pow_f64 cap alpha * pow_f64 lab (1.0 - alpha)
+
+def main : f64 := prod 2.5 120.0 80.0 0.35 + prod 2.5 200.0 95.0 0.35

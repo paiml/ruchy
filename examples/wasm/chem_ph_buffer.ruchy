@@ -1,0 +1,4 @@
+def ph (pka : f64) (base : f64) (acid : f64) : f64 :=
+  pka + ln_f64 (base / acid) / 2.302585092994046
+
+def main : f64 := ph 4.76 0.15 0.10 + ph 7.21 0.08 0.12
