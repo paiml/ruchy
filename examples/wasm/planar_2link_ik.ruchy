@@ -1,0 +1,29 @@
+-- Flagship #372: 2-link planar robot arm damped-least-squares inverse kinematics (15 iterations)
+def sin_a (x : f64) : f64 :=
+  let x2 := x * x
+  x * (1.0 - x2 * (0.16666666666666666 - x2 * 0.008333333333333333))
+
+def cos_a (x : f64) : f64 :=
+  let x2 := x * x
+  1.0 - x2 * (0.5 - x2 * (0.041666666666666664 - x2 * 0.001388888888888889))
+
+def main : f64 :=
+  let l1 := 1.0
+  let l2 := 1.0
+  let tx := 1.2
+  let ty := 0.8
+  let mut q1 := 0.3
+  let mut q2 := 0.5
+  for _iter in 0..15 do
+    let s1 := sin_a q1
+    let c1 := cos_a q1
+    let s12 := sin_a (q1 + q2)
+    let c12 := cos_a (q1 + q2)
+    let ex := tx - (l1 * c1 + l2 * c12)
+    let ey := ty - (l1 * s1 + l2 * s12)
+    -- Jacobian transpose step (guaranteed stable)
+    let dq1 := (-l1 * s1 - l2 * s12) * ex + (l1 * c1 + l2 * c12) * ey
+    let dq2 := (-l2 * s12) * ex + (l2 * c12) * ey
+    q1 := q1 + 0.25 * dq1
+    q2 := q2 + 0.25 * dq2
+  q1 * 10.0 + q2

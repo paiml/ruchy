@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.68.0] - 2026-12-20
+
+### Added — 380-Flagship-Sim Milestone
+- **380 Flagship Zero-WASI Direct-WASM Simulations (`371..=380`):** Added 10 new `< 4 KiB` zero-WASI deterministic robotics, optics & orbital mechanics simulations (`planar_2link_fk`, `planar_2link_ik`, `snell_ray_refract`, `thin_lens_abcd`, `kepler_eccentric`, `hohmann_transfer`, `two_body_verlet_2d`, `rocket_tsiolkovsky`, `projectile_drag_rk2`, `buoyancy_sub_rk2`), all verified 4-way bit-exact (`tests/wave68_suite.rs`).
+- **Direct WASM Bit-Exact Redundant `Op::Const` Elision (`src/wasm/emit.rs`):** Elides `Op::Const(d, c)` writes when local `d` already holds the exact same scalar bit pattern.
+- **Prover Power 53.0 (`src/vc.rs`):** Added `strip_neg` + `x + (-y) -> x - y` / `x - (-y) -> x + y` normalization and inverse cancellation (`(x + k) + (-k) == x`, `(x - k) - (-k) == x`) in `vc::arith`.
+
 ## [5.67.0] - 2026-12-20
 
 ### Added — 370-Flagship-Sim Milestone

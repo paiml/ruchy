@@ -1,0 +1,22 @@
+-- Flagship #375: Newton-Raphson Kepler equation M = E - e*sin(E) solver over 8 mean anomalies
+def sin_k (x : f64) : f64 :=
+  let x2 := x * x
+  x * (1.0 - x2 * (0.16666666666666666 - x2 * (0.008333333333333333 - x2 * 0.0001984126984126984)))
+
+def cos_k (x : f64) : f64 :=
+  let x2 := x * x
+  1.0 - x2 * (0.5 - x2 * (0.041666666666666664 - x2 * 0.001388888888888889))
+
+def main : f64 :=
+  let ecc := 0.25
+  let mut acc := 0.0
+  let mut m := 0.15
+  for _k in 0..8 do
+    let mut e := m
+    for _iter in 0..8 do
+      let f := e - ecc * sin_k e - m
+      let df := 1.0 - ecc * cos_k e
+      e := e - f / df
+    acc := acc + e
+    m := m + 0.15
+  acc

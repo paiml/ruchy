@@ -147,24 +147,24 @@ fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
     }))
 }
 
-fn canonical_neg(t: &Term) -> Term {
-    if let Some(inner) = t
+fn strip_neg(t: &Term) -> Option<Term> {
+    let inner = t
         .text
         .strip_prefix("((0 : Int) - ")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        Term {
-            text: inner.to_string(),
-            lit: None,
-            vars: t.vars.clone(),
-        }
-    } else {
-        Term {
-            text: format!("((0 : Int) - {})", t.text),
-            lit: None,
-            vars: t.vars.clone(),
-        }
-    }
+        .and_then(|s| s.strip_suffix(')'))?;
+    parens_balanced(inner).then(|| Term {
+        text: inner.to_string(),
+        lit: None,
+        vars: t.vars.clone(),
+    })
+}
+
+fn canonical_neg(t: &Term) -> Term {
+    strip_neg(t).unwrap_or_else(|| Term {
+        text: format!("((0 : Int) - {})", t.text),
+        lit: None,
+        vars: t.vars.clone(),
+    })
 }
 
 fn parens_balanced(s: &str) -> bool {
@@ -681,10 +681,34 @@ impl Walk<'_> {
                     {
                         Some(lit(0))
                     }
-                    BinOp::Add => cancel_bin(&x, "-", &y).or_else(|| cancel_bin(&y, "-", &x)),
+                    BinOp::Add => cancel_bin(&x, "-", &y)
+                        .or_else(|| cancel_bin(&y, "-", &x))
+                        .or_else(|| {
+                            let inner = strip_neg(&y)?;
+                            cancel_bin(&x, "+", &inner)
+                                .or_else(|| cancel_bin_left(&x, "+", &inner))
+                                .or_else(|| {
+                                    Some(Term {
+                                        text: format!("({} - {})", x.text, inner.text),
+                                        lit: None,
+                                        vars: join(&x.vars, &inner.vars),
+                                    })
+                                })
+                        }),
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
-                    BinOp::Sub => cancel_bin(&x, "+", &y).or_else(|| cancel_bin_left(&x, "+", &y)),
+                    BinOp::Sub => cancel_bin(&x, "+", &y)
+                        .or_else(|| cancel_bin_left(&x, "+", &y))
+                        .or_else(|| {
+                            let inner = strip_neg(&y)?;
+                            cancel_bin(&x, "-", &inner).or_else(|| {
+                                Some(Term {
+                                    text: format!("({} + {})", x.text, inner.text),
+                                    lit: None,
+                                    vars: join(&x.vars, &inner.vars),
+                                })
+                            })
+                        }),
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),

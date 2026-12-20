@@ -1,0 +1,19 @@
+-- Flagship #376: Hohmann orbital transfer delta-v budget across 5 orbit pairs
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..12 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let mu := 398600.4418
+  let r1s := [6700.0, 7000.0, 7500.0, 8000.0, 9000.0]
+  let r2s := [42164.0, 26560.0, 20000.0, 35786.0, 42164.0]
+  let mut total_dv := 0.0
+  for i in 0..5 do
+    let r1 := r1s[i]
+    let r2 := r2s[i]
+    let dv1 := sqrt_h (mu / r1) * (sqrt_h (2.0 * r2 / (r1 + r2)) - 1.0)
+    let dv2 := sqrt_h (mu / r2) * (1.0 - sqrt_h (2.0 * r1 / (r1 + r2)))
+    total_dv := total_dv + dv1 + dv2
+  total_dv

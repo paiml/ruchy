@@ -1,0 +1,17 @@
+-- Flagship #380: Underwater ROV depth-control buoyancy & quadratic drag RK2 (40 ticks)
+def main : f64 :=
+  let dt := 0.1
+  let target := 50.0
+  let mut z := 0.0
+  let mut vz := 0.0
+  for _t in 0..40 do
+    let u1 := 0.6 * (target - z) - 1.2 * vz
+    let drag1 := if vz >= 0.0 then 0.08 * vz * vz else -0.08 * vz * vz
+    let a1 := u1 - drag1
+    let zm := z + 0.5 * dt * vz
+    let vzm := vz + 0.5 * dt * a1
+    let u2 := 0.6 * (target - zm) - 1.2 * vzm
+    let drag2 := if vzm >= 0.0 then 0.08 * vzm * vzm else -0.08 * vzm * vzm
+    z := z + dt * vzm
+    vz := vz + dt * (u2 - drag2)
+  z * 10.0 + vz

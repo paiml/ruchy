@@ -709,6 +709,35 @@ impl FnEmit<'_> {
             if d == a {
                 return Ok(None);
             }
+            if let (Some(cd), Some(ca)) = (
+                self.consts.scalar_of(*d, &self.f.regs[*d as usize]),
+                self.consts.scalar_of(*a, &self.f.regs[*a as usize]),
+            ) {
+                if super::const_fold::ConstEnv::scalar_same_bits(cd, ca) {
+                    return Ok(None);
+                }
+            }
+        }
+        if let Op::Const(d, c) = op {
+            let same = match c {
+                Const::Bool(b) => self.consts.bools.get(d) == Some(b),
+                Const::Int(n) => self.consts.ints.get(d) == Some(n),
+                Const::Nat(n) => self.consts.ints.get(d) == Some(&(*n as i64)),
+                Const::F64(x) => self
+                    .consts
+                    .f64s
+                    .get(d)
+                    .is_some_and(|v| v.to_bits() == x.to_bits()),
+                Const::F32(x) => self
+                    .consts
+                    .f32s
+                    .get(d)
+                    .is_some_and(|v| v.to_bits() == x.to_bits()),
+                _ => false,
+            };
+            if same {
+                return Ok(None);
+            }
         }
         if let Op::For(var, lo, hi, _) = op {
             if lo == hi {

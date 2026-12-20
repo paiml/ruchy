@@ -1,0 +1,22 @@
+-- Flagship #371: 2-link planar robot arm forward kinematics & Jacobian determinant sweep
+def sin_approx (x : f64) : f64 :=
+  let x2 := x * x
+  x * (1.0 - x2 * (0.16666666666666666 - x2 * 0.008333333333333333))
+
+def cos_approx (x : f64) : f64 :=
+  let x2 := x * x
+  1.0 - x2 * (0.5 - x2 * (0.041666666666666664 - x2 * 0.001388888888888889))
+
+def main : f64 :=
+  let l1 := 1.2
+  let l2 := 0.9
+  let mut acc := 0.0
+  let mut q1 := 0.1
+  for _i in 0..10 do
+    let q2 := q1 * 0.7 + 0.2
+    let x := l1 * cos_approx q1 + l2 * cos_approx (q1 + q2)
+    let y := l1 * sin_approx q1 + l2 * sin_approx (q1 + q2)
+    let det_j := l1 * l2 * sin_approx q2
+    acc := acc + x + y + det_j
+    q1 := q1 + 0.08
+  acc

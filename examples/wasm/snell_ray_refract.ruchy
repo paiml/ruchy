@@ -1,0 +1,20 @@
+-- Flagship #373: Multi-layer Snell law optical slab ray tracer across 6 dielectric layers
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let ns := [1.0, 1.33, 1.5, 1.62, 1.46, 1.0]
+  let ds := [1.0, 0.5, 0.8, 0.4, 0.6, 1.0]
+  let mut sin_t := 0.5
+  let mut x_pos := 0.0
+  let mut opl := 0.0
+  for i in 0..5 do
+    let cos_t := sqrt_h (1.0 - sin_t * sin_t)
+    let tan_t := sin_t / cos_t
+    x_pos := x_pos + ds[i] * tan_t
+    opl := opl + ns[i] * ds[i] / cos_t
+    sin_t := sin_t * ns[i] / ns[i + 1]
+  x_pos * 10.0 + opl
