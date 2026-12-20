@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.75.0] - 2026-12-20
+
+### Added — 450-Flagship-Sim + Prover Power 60.0 Diamond Milestone
+- **450 Flagship Zero-WASI Direct-WASM Simulations (`441..=450`):** Added 10 new `< 4 KiB` zero-WASI deterministic geodesy, structural mechanics, seismic & acoustic synthesis simulations (`haversine_geodesic`, `truss_3bar_fem`, `cantilever_beam_ei`, `mohr_circle_stress`, `thermal_stress_bar`, `spring_mass_3dof`, `seismic_ricker_1d`, `karplus_strong_16`, `schroeder_reverb_16`, `helmholtz_resonator`), all verified 4-way bit-exact (`tests/wave75_suite.rs`).
+- **Direct WASM Symmetric `Int` Left-Operand Boundary Comparison Folding (`src/wasm/const_fold.rs`):** Folds `i64::MIN <= y`, `i64::MIN > y`, `i64::MAX >= y`, and `i64::MAX < y` directly to compile-time booleans with dead-branch elimination.
+- **Prover Power 60.0 — Diamond Milestone (`src/vc.rs`):** Folds tautological type-range boundary comparisons (`n < 0 -> False`, `n >= 0 -> True` on `Nat`, and `lo`/`hi` bounds on `Int`) directly in `vc::compared`, enabling `vc::join_val` to preserve exact symbolic state across dead branches.
+
 ## [5.74.0] - 2026-12-20
 
 ### Added — 440-Flagship-Sim Milestone + `src/vc_alg.rs` Modularization

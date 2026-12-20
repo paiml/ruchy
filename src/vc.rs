@@ -903,6 +903,32 @@ impl Walk<'_> {
                         .to_string(),
                         vars: BTreeSet::new(),
                     })
+                } else if let Some(taut) = range(self.ty(a)).and_then(|(lo, hi)| {
+                    if y.lit == Some(lo) || x.lit == Some(hi) {
+                        match op {
+                            BinOp::Ge => Some(true),
+                            BinOp::Lt => Some(false),
+                            _ => None,
+                        }
+                    } else if y.lit == Some(hi) || x.lit == Some(lo) {
+                        match op {
+                            BinOp::Le => Some(true),
+                            BinOp::Gt => Some(false),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    }
+                }) {
+                    Some(Prop {
+                        text: if taut {
+                            "((0 : Int) = (0 : Int))"
+                        } else {
+                            "((1 : Int) = (0 : Int))"
+                        }
+                        .to_string(),
+                        vars: BTreeSet::new(),
+                    })
                 } else {
                     match op {
                         BinOp::Eq => Some(rel(&x, "=", &y)),

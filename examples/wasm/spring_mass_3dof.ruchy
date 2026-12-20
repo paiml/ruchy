@@ -1,0 +1,27 @@
+-- Flagship #446: 3-DOF coupled mass-spring chain velocity-Verlet integration (40 ticks)
+def main : f64 :=
+  let dt := 0.04
+  let k := 5.0
+  let mut x1 := 1.0
+  let mut x2 := 0.0
+  let mut x3 := -0.5
+  let mut v1 := 0.0
+  let mut v2 := 0.3
+  let mut v3 := 0.0
+  let mut a1 := -k * x1 + k * (x2 - x1)
+  let mut a2 := k * (x1 - x2) + k * (x3 - x2)
+  let mut a3 := k * (x2 - x3) - k * x3
+  for _t in 0..40 do
+    x1 := x1 + v1 * dt + 0.5 * a1 * dt * dt
+    x2 := x2 + v2 * dt + 0.5 * a2 * dt * dt
+    x3 := x3 + v3 * dt + 0.5 * a3 * dt * dt
+    let na1 := -k * x1 + k * (x2 - x1)
+    let na2 := k * (x1 - x2) + k * (x3 - x2)
+    let na3 := k * (x2 - x3) - k * x3
+    v1 := v1 + 0.5 * (a1 + na1) * dt
+    v2 := v2 + 0.5 * (a2 + na2) * dt
+    v3 := v3 + 0.5 * (a3 + na3) * dt
+    a1 := na1
+    a2 := na2
+    a3 := na3
+  x1 * 100.0 + x2 * 10.0 + x3

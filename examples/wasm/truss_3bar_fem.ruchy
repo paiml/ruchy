@@ -1,0 +1,19 @@
+-- Flagship #442: 2D 3-bar pin-jointed truss stiffness assembly & 2-DOF displacement solve
+def main : f64 :=
+  -- 3 bars meeting at free node: angles (cos, sin) = (1,0), (0.6,0.8), (0,1); EA/L = [100, 120, 80]
+  let cx := [1.0, 0.6, 0.0]
+  let cy := [0.0, 0.8, 1.0]
+  let ks := [100.0, 120.0, 80.0]
+  let mut k00 := 0.0
+  let mut k01 := 0.0
+  let mut k11 := 0.0
+  for i in 0..3 do
+    k00 := k00 + ks[i] * cx[i] * cx[i]
+    k01 := k01 + ks[i] * cx[i] * cy[i]
+    k11 := k11 + ks[i] * cy[i] * cy[i]
+  let det := k00 * k11 - k01 * k01
+  let fx := 15.0
+  let fy := -25.0
+  let ux := (k11 * fx - k01 * fy) / det
+  let uy := (-k01 * fx + k00 * fy) / det
+  (ux * 100.0 + uy * 100.0)

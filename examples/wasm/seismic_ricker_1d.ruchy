@@ -1,0 +1,21 @@
+-- Flagship #447: 1D seismic acoustic wave with Ricker wavelet source on 16 nodes (20 ticks)
+def main : f64 :=
+  let c2 := 0.25
+  let mut prev := zeros 16
+  let mut cur := zeros 16
+  let mut next := zeros 16
+  let mut ft := -2.0
+  for _step in 0..20 do
+    let u := ft * ft
+    let src := (1.0 - 2.0 * u) / (1.0 + u + 0.5 * u * u)
+    cur[8] := cur[8] + 0.1 * src
+    for i in 1..15 do
+      next[i] := 2.0 * cur[i] - prev[i] + c2 * (cur[i - 1] - 2.0 * cur[i] + cur[i + 1])
+    for i in 1..15 do
+      prev[i] := cur[i]
+      cur[i] := next[i]
+    ft := ft + 0.25
+  let mut energy := 0.0
+  for i in 1..15 do
+    energy := energy + cur[i] * cur[i]
+  energy * 100.0

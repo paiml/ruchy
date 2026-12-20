@@ -1,0 +1,12 @@
+-- Flagship #449: Schroeder feedback comb-filter audio reverb energy (32 samples)
+def main : f64 :=
+  let mut delay := zeros 6
+  let g := 0.72
+  let mut energy := 0.0
+  for t in 0..32 do
+    let inp := if t < 4 then 1.0 else 0.0
+    let idx := t % 6
+    let out := delay[idx]
+    delay[idx] := inp + g * out
+    energy := energy + out * out
+  energy

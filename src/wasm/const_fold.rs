@@ -361,6 +361,20 @@ impl ConstEnv {
                     _ => {}
                 }
             }
+            if self.ints.get(&a) == Some(&i64::MIN) {
+                match bop {
+                    BinOp::Le => return Some(true),
+                    BinOp::Gt => return Some(false),
+                    _ => {}
+                }
+            }
+            if self.ints.get(&a) == Some(&i64::MAX) {
+                match bop {
+                    BinOp::Ge => return Some(true),
+                    BinOp::Lt => return Some(false),
+                    _ => {}
+                }
+            }
         }
         let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
         match bop {
