@@ -1,0 +1,18 @@
+-- 1D Discounted Bellman Value Iteration MDP (5 states, 2 actions: stay/advance, gamma=0.9)
+def max2 (a : f64) (b : f64) : f64 :=
+  if a > b then a else b
+
+def main : f64 :=
+  let gamma := 0.9
+  let reward := [0.0, 1.0, 2.0, 4.0, 10.0]
+  let mut v := [0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut nv := [0.0, 0.0, 0.0, 0.0, 0.0]
+  for _iter in 0..30 do
+    for s in 0..5 do
+      let next_s := if s < 4 then s + 1 else 4
+      let q_stay := reward[s] + gamma * v[s]
+      let q_move := reward[s] - 0.5 + gamma * v[next_s]
+      nv[s] := max2 q_stay q_move
+    for s in 0..5 do
+      v[s] := nv[s]
+  sum v

@@ -529,14 +529,72 @@ impl Asm<'_> {
 
     /// Native scalar conversion primitives (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
     fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
-        let Some(&[a]) = self
+        let Some(slice) = self
             .code
             .args
             .get(args.0 as usize..(args.0 as usize + args.1 as usize))
         else {
             return false;
         };
+        if let (Prim::Fin, &[a, i]) = (p, slice) {
+            let Some(shape) = self.shape else {
+                return false;
+            };
+            self.guard(a, Value::TAG_AGG);
+            self.guard(i, Value::TAG_NAT);
+            self.guard_plain(d);
+            self.load(Size::Quad, VECTOR, a);
+            self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
+            self.load(Size::Quad, A, i);
+            self.cmp(A, TAG);
+            self.exit_if(HS);
+            self.store(d, Value::TAG_NAT);
+            return true;
+        }
+        let &[a] = slice else {
+            return false;
+        };
         match p {
+            Prim::Sum if self.kind(d) == Kind::F64 => {
+                let Some(shape) = self.shape else {
+                    return false;
+                };
+                self.guard(a, Value::TAG_AGG);
+                self.guard_plain(d);
+                self.load(Size::Quad, VECTOR, a);
+                self.access(false, Size::Quad, SECOND, VECTOR, shape.len.into());
+                self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+                // fmov d0, xzr (0.0)
+                self.word(0x9E67_03E0);
+                // cbz SECOND, done
+                let cbz_done_at = self.bytes.len();
+                self.word(0xB400_0000 | SECOND);
+                let loop_top = self.bytes.len();
+                self.access(false, Size::Quad, TAG, VECTOR, 0);
+                self.cmp_imm(TAG, Value::TAG_F64.into());
+                self.exit_if(NE);
+                // ldr d1, [VECTOR, #8]
+                self.word(0xFD40_0401 | VECTOR << 5);
+                // fadd d0, d0, d1
+                self.word(0x1E61_2800);
+                // add VECTOR, VECTOR, #24
+                self.word(0x9100_6000 | VECTOR << 5 | VECTOR);
+                // subs SECOND, SECOND, #1
+                self.word(0xF100_0400 | SECOND << 5 | SECOND);
+                // b.ne loop_top
+                let back_words = ((loop_top as isize - self.bytes.len() as isize) / 4) as i32;
+                self.word(0x5400_0000 | (((back_words as u32) & 0x7_FFFF) << 5) | NE);
+                // done: patch cbz
+                let done_words = ((self.bytes.len() - cbz_done_at) / 4) as u32;
+                let cbz_word = 0xB400_0000 | (done_words << 5) | SECOND;
+                self.bytes[cbz_done_at..cbz_done_at + 4].copy_from_slice(&cbz_word.to_le_bytes());
+                // Canonical NaN guard + store f64
+                self.compare_float(Kind::F64, 0, 0);
+                self.exit_if(VS);
+                self.slot_float(true, Kind::F64, 0, d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
             Prim::IntToF64 => {
                 self.guard(a, Value::TAG_INT);
                 self.guard_plain(d);
