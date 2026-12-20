@@ -1,0 +1,16 @@
+---
+def: bce_with_logits
+args:
+  logit: f64
+  target: f64
+returns: f64
+total: true
+body: |
+  softplus_f64 logit - target * logit
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  bce_with_logits 2.0 1.0 + bce_with_logits (0.0 - 1.5) 0.0

@@ -1,0 +1,16 @@
+---
+def: growth_factor
+args:
+  rate: f64
+  years: f64
+returns: f64
+total: true
+body: |
+  expm1_f64 (rate * years) + ln1p_f64 rate
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  growth_factor 0.05 10.0

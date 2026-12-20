@@ -1032,6 +1032,36 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             Value::F64(x) => Value::F64(crate::det_math::log10_f64(*x)),
             _ => return Err(bad("`log10_f64` of a value that is not f64")),
         },
+        Prim::TanF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::tan_f64(*x)),
+            _ => return Err(bad("`tan_f64` of a value that is not f64")),
+        },
+        Prim::HypotF64 => match (&args[0], &args[1]) {
+            (Value::F64(x), Value::F64(y)) => Value::F64(crate::det_math::hypot_f64(*x, *y)),
+            _ => return Err(bad("`hypot_f64` of values that are not f64")),
+        },
+        Prim::Expm1F64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::expm1_f64(*x)),
+            _ => return Err(bad("`expm1_f64` of a value that is not f64")),
+        },
+        Prim::Ln1pF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::ln1p_f64(*x)),
+            _ => return Err(bad("`ln1p_f64` of a value that is not f64")),
+        },
+        Prim::SigmoidF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::sigmoid_f64(*x)),
+            _ => return Err(bad("`sigmoid_f64` of a value that is not f64")),
+        },
+        Prim::SoftplusF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::softplus_f64(*x)),
+            _ => return Err(bad("`softplus_f64` of a value that is not f64")),
+        },
+        Prim::ClampF64 => match (&args[0], &args[1], &args[2]) {
+            (Value::F64(x), Value::F64(lo), Value::F64(hi)) => {
+                Value::F64(crate::det_math::clamp_f64(*x, *lo, *hi))
+            }
+            _ => return Err(bad("`clamp_f64` of values that are not f64")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

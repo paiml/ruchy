@@ -1,0 +1,1 @@
+def main : f64 := softplus_f64 25.0 - softplus_f64 0.0

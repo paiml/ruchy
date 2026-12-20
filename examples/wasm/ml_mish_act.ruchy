@@ -1,0 +1,1 @@
+def main : f64 := 1.5 * tanh_f64 (softplus_f64 1.5)

@@ -466,6 +466,130 @@ impl FnEmit<'_> {
                 self.code.push(0xa2); // f64.mul
                 self.local_set(self.reg_local[d as usize]);
             }
+            "tan_f64" => {
+                let sin_idx = self.helper_idx(HelperKind::SinF64);
+                let cos_idx = self.helper_idx(HelperKind::CosF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(sin_idx));
+                self.local_get(x);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(cos_idx));
+                self.code.push(0xa3); // f64.div
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "hypot_f64" => {
+                let x = self.reg_local[args[0] as usize];
+                let y = self.reg_local[args[1] as usize];
+                self.local_get(x);
+                self.local_get(x);
+                self.code.push(0xa2); // f64.mul
+                self.local_get(y);
+                self.local_get(y);
+                self.code.push(0xa2); // f64.mul
+                self.code.push(0xa0); // f64.add
+                self.code.push(0x9f); // f64.sqrt
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "expm1_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.code.push(0x99); // f64.abs
+                self.f64_const(1.0e-4);
+                self.code.push(0x63); // f64.lt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.f64_const(0.5);
+                self.local_get(x);
+                self.f64_const(1.0 / 6.0);
+                self.code.push(0xa2);
+                self.code.push(0xa0);
+                self.code.push(0xa2);
+                self.code.push(0xa0);
+                self.code.push(0xa2);
+                self.code.push(0x05);
+                self.local_get(x);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.f64_const(1.0);
+                self.code.push(0xa1); // f64.sub
+                self.code.push(0x0b);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "ln1p_f64" => {
+                let ln_idx = self.helper_idx(HelperKind::LnF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.code.push(0x99); // f64.abs
+                self.f64_const(1.0e-4);
+                self.code.push(0x63); // f64.lt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.f64_const(0.5);
+                self.local_get(x);
+                self.f64_const(1.0 / 3.0);
+                self.code.push(0xa2);
+                self.code.push(0xa1);
+                self.code.push(0xa2);
+                self.code.push(0xa1);
+                self.code.push(0xa2);
+                self.code.push(0x05);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.code.push(0xa0); // f64.add
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(ln_idx));
+                self.code.push(0x0b);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "sigmoid_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let x = self.reg_local[args[0] as usize];
+                self.f64_const(1.0);
+                self.f64_const(1.0);
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.code.push(0xa1); // f64.sub
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0xa0); // f64.add
+                self.code.push(0xa3); // f64.div
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "softplus_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let ln_idx = self.helper_idx(HelperKind::LnF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.f64_const(20.0);
+                self.code.push(0x64); // f64.gt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.code.push(0x05);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0xa0); // f64.add
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(ln_idx));
+                self.code.push(0x0b);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "clamp_f64" => {
+                self.local_get(self.reg_local[args[2] as usize]); // hi
+                self.local_get(self.reg_local[args[1] as usize]); // lo
+                self.local_get(self.reg_local[args[0] as usize]); // x
+                self.code.push(0xa5); // f64.max(lo, x)
+                self.code.push(0xa4); // f64.min(hi, ...)
+                self.local_set(self.reg_local[d as usize]);
+            }
             "pow_f64" => {
                 let ln_idx = self.helper_idx(HelperKind::LnF64);
                 let exp_idx = self.helper_idx(HelperKind::ExpF64);

@@ -55,6 +55,13 @@ pub(crate) enum Prim {
     CoshF64,
     Log2F64,
     Log10F64,
+    TanF64,
+    HypotF64,
+    Expm1F64,
+    Ln1pF64,
+    SigmoidF64,
+    SoftplusF64,
+    ClampF64,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -158,6 +165,13 @@ impl Prim {
             "cosh_f64" => Prim::CoshF64,
             "log2_f64" => Prim::Log2F64,
             "log10_f64" => Prim::Log10F64,
+            "tan_f64" => Prim::TanF64,
+            "hypot_f64" => Prim::HypotF64,
+            "expm1_f64" => Prim::Expm1F64,
+            "ln1p_f64" => Prim::Ln1pF64,
+            "sigmoid_f64" => Prim::SigmoidF64,
+            "softplus_f64" => Prim::SoftplusF64,
+            "clamp_f64" => Prim::ClampF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -248,6 +262,11 @@ impl Prim {
             | Prim::CoshF64
             | Prim::Log2F64
             | Prim::Log10F64
+            | Prim::TanF64
+            | Prim::Expm1F64
+            | Prim::Ln1pF64
+            | Prim::SigmoidF64
+            | Prim::SoftplusF64
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile
@@ -273,11 +292,13 @@ impl Prim {
             | Prim::MinF64
             | Prim::MaxF64
             | Prim::CopysignF64
+            | Prim::HypotF64
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches
             | Prim::WriteFile => 2,
             Prim::Fold
+            | Prim::ClampF64
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
             | Prim::LuSolve

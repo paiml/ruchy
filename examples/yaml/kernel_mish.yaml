@@ -1,0 +1,15 @@
+---
+def: mish
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  x * tanh_f64 (softplus_f64 x)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  mish 1.2 + mish (0.0 - 0.4)

@@ -1,0 +1,16 @@
+---
+def: screen_offset
+args:
+  dist: f64
+  angle: f64
+returns: f64
+total: true
+body: |
+  dist * tan_f64 angle
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  screen_offset 10.0 0.5

@@ -1,0 +1,15 @@
+---
+def: silu
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  x * sigmoid_f64 x
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  silu 1.5 + silu (0.0 - 0.5)
