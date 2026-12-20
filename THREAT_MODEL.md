@@ -143,3 +143,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM `Vec<Int>`/`Vec<Nat>` `*` and `src/wasm/vec_ops.rs`**: Checks signed `i64::MIN * -1` and `(a * b) / b != a` (and unsigned `(a * b) /u b != a`) per element, returning `FAULT_OVERFLOW` matching the interpreter bit-for-bit.
 - **Lean 4.15.0 unconditional square non-negativity**: Emits `0 <= x * x` whenever `x.text == y.text` in `Op::Bin(_, BinOp::Mul, a, b)`; sound for all signed `Int` and `Nat` values.
 - **11th & 12th Flagship Direct-WASM Simulations (`wave_2d_fdtd.ruchy`, `ising_2d.ruchy`)**: Both `< 4 KiB`, zero WASI imports, 4-way bit-exact parity.
+
+## Wave v5.14.0 Additions
+
+- **Direct WASM `Vec<Int>`/`Vec<Nat>` `/` & `%` and `Vec<T>` `==`/`!=`**: Checks `b == 0 -> FAULT_DIV_ZERO` and `a == i64::MIN && b == -1 -> FAULT_OVERFLOW` per element, and compares vector lengths then elements in order matching the interpreter bit-for-bit.
+- **Lean 4.15.0 full 4-quadrant symbolic `*` sign axioms**: Emits sound guarded implications for `(-,-) -> > 0`, `(-,+) -> < 0`, and `(+,-) -> < 0` alongside `(+,+) -> > 0` and `x * x >= 0`; verified in live Lean 4.15.0 (`tests/wave9_suite.rs`).
+- **13th–16th Flagship Direct-WASM Simulations (`lattice_boltzmann_1d`, `kalman_1d`, `pid_controller`, `option_binomial`)**: All `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity.

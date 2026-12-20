@@ -483,6 +483,16 @@ impl Walk<'_> {
                                 let pos = both(&rel(&zero, "<", &x), r"/\", &rel(&zero, "<", &y));
                                 self.facts
                                     .push(both(&not(&pos), r"\/", &rel(&zero, "<", &v)));
+                                let neg_pos =
+                                    both(&rel(&x, "<", &zero), r"/\", &rel(&y, "<", &zero));
+                                self.facts
+                                    .push(both(&not(&neg_pos), r"\/", &rel(&zero, "<", &v)));
+                                let mix1 = both(&rel(&x, "<", &zero), r"/\", &rel(&zero, "<", &y));
+                                self.facts
+                                    .push(both(&not(&mix1), r"\/", &rel(&v, "<", &zero)));
+                                let mix2 = both(&rel(&zero, "<", &x), r"/\", &rel(&y, "<", &zero));
+                                self.facts
+                                    .push(both(&not(&mix2), r"\/", &rel(&v, "<", &zero)));
                             }
                         }
                         self.set(dst, Val::Whole(v));

@@ -1,7 +1,7 @@
 //! Direct-WASM vector elementwise codegen (`+`, `-`, `*`, `/`, unary `-v`)
 //! extracted from `src/wasm/emit.rs` to keep every source module compact.
 
-use super::{FnEmit, FAULT_OVERFLOW};
+use super::{FnEmit, FAULT_DIV_ZERO, FAULT_OVERFLOW};
 use crate::ast::BinOp;
 use crate::ir::Reg;
 use crate::types::Ty;
@@ -134,6 +134,9 @@ impl FnEmit<'_> {
         lb: u32,
         elem: &Ty,
     ) -> Result<(), String> {
+        if matches!(bop, BinOp::Eq | BinOp::Ne) {
+            return self.emit_vec_eq(d, bop == BinOp::Ne, la, lb, elem);
+        }
         match elem {
             Ty::F64 | Ty::F32 => {
                 let is_f64 = matches!(elem, Ty::F64);
@@ -236,7 +239,10 @@ impl FnEmit<'_> {
             }
             Ty::Int | Ty::Nat => {
                 let is_int = matches!(elem, Ty::Int);
-                if !matches!(bop, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                if !matches!(
+                    bop,
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                ) {
                     return Err(format!("direct WASM unsupported Vec whole op `{bop:?}`"));
                 }
                 let dst_loc = self.reg_local[d as usize];
@@ -370,6 +376,25 @@ impl FnEmit<'_> {
                             self.code.push(0x0b);
                             self.code.push(0x0b);
                         }
+                        BinOp::Div | BinOp::Rem => {
+                            // b == 0 -> FAULT_DIV_ZERO
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x50); // i64.eqz
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_DIV_ZERO)?;
+                            self.code.push(0x0b);
+                            // a == MIN && b == -1 -> FAULT_OVERFLOW
+                            self.local_get(self.tmp_i64_a);
+                            self.i64_const(i64::MIN);
+                            self.code.push(0x51);
+                            self.local_get(self.tmp_i64_b);
+                            self.i64_const(-1);
+                            self.code.push(0x51);
+                            self.code.push(0x71);
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                        }
                         _ => unreachable!(),
                     }
                 } else {
@@ -409,6 +434,13 @@ impl FnEmit<'_> {
                             self.code.push(0x0b);
                             self.code.push(0x0b);
                         }
+                        BinOp::Div | BinOp::Rem => {
+                            self.local_get(self.tmp_i64_b);
+                            self.code.push(0x50); // i64.eqz
+                            self.code.extend_from_slice(&[0x04, 0x40]);
+                            self.emit_fault_return(FAULT_DIV_ZERO)?;
+                            self.code.push(0x0b);
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -419,10 +451,14 @@ impl FnEmit<'_> {
                 self.code.push(0x6a);
                 self.local_get(self.tmp_i64_a);
                 self.local_get(self.tmp_i64_b);
-                self.code.push(match bop {
-                    BinOp::Add => 0x7c,
-                    BinOp::Sub => 0x7d,
-                    BinOp::Mul => 0x7e,
+                self.code.push(match (bop, is_int) {
+                    (BinOp::Add, _) => 0x7c,
+                    (BinOp::Sub, _) => 0x7d,
+                    (BinOp::Mul, _) => 0x7e,
+                    (BinOp::Div, true) => 0x7f,
+                    (BinOp::Div, false) => 0x80,
+                    (BinOp::Rem, true) => 0x81,
+                    (BinOp::Rem, false) => 0x82,
                     _ => unreachable!(),
                 });
                 self.code.extend_from_slice(&[0x37, 0x03, 0x08]);
@@ -438,5 +474,100 @@ impl FnEmit<'_> {
                 "direct WASM unsupported binary op `{bop:?}` on `Vec {other}`"
             )),
         }
+    }
+
+    fn emit_vec_eq(
+        &mut self,
+        d: Reg,
+        invert: bool,
+        la: u32,
+        lb: u32,
+        elem: &Ty,
+    ) -> Result<(), String> {
+        let stride: i32 = match elem {
+            Ty::Int | Ty::Nat | Ty::F64 => 8,
+            Ty::F32 | Ty::Bool => 4,
+            other => return Err(format!("direct WASM unsupported `Vec {other}` equality")),
+        };
+        let dst_loc = self.reg_local[d as usize];
+        // Default result = true (1); break out with 0 on length or element mismatch.
+        self.i32_const(1);
+        self.local_set(dst_loc);
+        // block $done {
+        self.code.extend_from_slice(&[0x02, 0x40]);
+        // if len_a != len_b { dst = 0; br $done }
+        self.local_get(la);
+        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+        self.local_tee(self.tmp_i32_a);
+        self.local_get(lb);
+        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+        self.code.push(0x47); // i32.ne
+        self.code.extend_from_slice(&[0x04, 0x40]);
+        self.i32_const(0);
+        self.local_set(dst_loc);
+        self.code.extend_from_slice(&[0x0c, 0x01]); // br $done
+        self.code.push(0x0b);
+        // loop i = 0..len
+        self.i32_const(0);
+        self.local_set(self.tmp_i32_b);
+        self.code.extend_from_slice(&[0x03, 0x40]);
+        self.local_get(self.tmp_i32_b);
+        self.local_get(self.tmp_i32_a);
+        self.code.push(0x4f); // i32.ge_u
+        self.code.extend_from_slice(&[0x0d, 0x01]); // br_if $done
+                                                    // load a[i], b[i]
+        self.local_get(la);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(stride);
+        self.code.push(0x6c);
+        self.code.push(0x6a);
+        match elem {
+            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
+            Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x08]),
+            Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x08]),
+            Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x08]),
+            _ => unreachable!(),
+        }
+        self.local_get(lb);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(stride);
+        self.code.push(0x6c);
+        self.code.push(0x6a);
+        match elem {
+            Ty::Int | Ty::Nat => {
+                self.code.extend_from_slice(&[0x29, 0x03, 0x08]);
+                self.code.push(0x52); // i64.ne
+            }
+            Ty::F64 => {
+                self.code.extend_from_slice(&[0x2b, 0x03, 0x08]);
+                self.code.push(0x62); // f64.ne
+            }
+            Ty::F32 => {
+                self.code.extend_from_slice(&[0x2a, 0x02, 0x08]);
+                self.code.push(0x5c); // f32.ne
+            }
+            Ty::Bool => {
+                self.code.extend_from_slice(&[0x28, 0x02, 0x08]);
+                self.code.push(0x47); // i32.ne
+            }
+            _ => unreachable!(),
+        }
+        self.code.extend_from_slice(&[0x04, 0x40]);
+        self.i32_const(0);
+        self.local_set(dst_loc);
+        self.code.extend_from_slice(&[0x0c, 0x02]); // br $done
+        self.code.push(0x0b);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(1);
+        self.code.push(0x6a);
+        self.local_set(self.tmp_i32_b);
+        self.code.extend_from_slice(&[0x0c, 0x00]); // br loop
+        self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end $done
+        if invert {
+            self.local_get(dst_loc);
+            self.code.push(0x45); // i32.eqz
+            self.local_set(dst_loc);
+        }
+        Ok(())
     }
 }

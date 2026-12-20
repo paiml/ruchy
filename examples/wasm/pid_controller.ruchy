@@ -1,0 +1,31 @@
+-- Flagship Direct-WASM Simulation 15.0: Discrete PID Controller with Anti-Windup
+-- 100-step closed-loop 1st-order thermal plant, `--export pid_step`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def pid_step (err : f64) (integ : f64) (deriv : f64) : f64 :=
+  1.8 * err + 0.4 * integ + 0.15 * deriv
+
+def main : f64 :=
+  let setpoint : f64 := 75.0
+  let dt : f64 := 0.1
+  let mut temp : f64 := 20.0
+  let mut integ : f64 := 0.0
+  let mut prev_err : f64 := setpoint - temp
+  let mut history : Vec f64 ? := fill 100 0.0
+  for k in 0..100 do
+    let err : f64 := setpoint - temp
+    integ := integ + err * dt
+    if integ > 50.0 then
+      integ := 50.0
+    else if integ < -50.0 then
+      integ := -50.0
+    let deriv : f64 := (err - prev_err) / dt
+    let mut u : f64 := pid_step err integ deriv
+    if u > 100.0 then
+      u := 100.0
+    else if u < 0.0 then
+      u := 0.0
+    temp := temp + dt * (0.2 * u - 0.1 * (temp - 20.0))
+    prev_err := err
+    history[k] := temp
+  sum history

@@ -1,0 +1,34 @@
+-- Flagship Direct-WASM Simulation 13.0: 32-Cell 1D D1Q3 Lattice Boltzmann Fluid (BGK)
+-- Collision + streaming + periodic boundaries, `--export collide`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def collide (f : f64) (feq : f64) : f64 :=
+  f - 0.8 * (f - feq)
+
+def main : f64 :=
+  let n : Nat := 32
+  let mut f0 : Vec f64 ? := fill 32 0.6666666666666666
+  let mut fp : Vec f64 ? := fill 32 0.16666666666666666
+  let mut fm : Vec f64 ? := fill 32 0.16666666666666666
+  let mut np : Vec f64 ? := fill 32 0.0
+  let mut nm : Vec f64 ? := fill 32 0.0
+  f0[16] := 1.2
+  fp[16] := 0.3
+  fm[16] := 0.3
+  for _step in 0..50 do
+    for i in 0..32 do
+      let v0 : f64 := f0[i]
+      let vp : f64 := fp[i]
+      let vm : f64 := fm[i]
+      let rho : f64 := v0 + vp + vm
+      let u : f64 := (vp - vm) / rho
+      let u2 : f64 := u * u
+      f0[i] := collide v0 ((2.0 / 3.0) * rho * (1.0 - 1.5 * u2))
+      let rp : Nat := if i + 1 == n then 0 else i + 1
+      let lm : Nat := if i == 0 then n - 1 else i - 1
+      np[rp] := collide vp ((1.0 / 6.0) * rho * (1.0 + 3.0 * u + 3.0 * u2))
+      nm[lm] := collide vm ((1.0 / 6.0) * rho * (1.0 - 3.0 * u + 3.0 * u2))
+    for i in 0..32 do
+      fp[i] := np[i]
+      fm[i] := nm[i]
+  sum f0 + sum fp + sum fm
