@@ -1,0 +1,21 @@
+-- Flagship #325: 3-compartment SIR epidemic ODE RK2 integration over 40 days
+def main : f64 :=
+  let dt := 0.25
+  let beta := 0.35
+  let gamma := 0.1
+  let mut s := 0.99
+  let mut i := 0.01
+  let mut r := 0.0
+  for _step in 0..40 do
+    let ds1 := -beta * s * i
+    let di1 := beta * s * i - gamma * i
+    let dr1 := gamma * i
+    let sm := s + 0.5 * dt * ds1
+    let im := i + 0.5 * dt * di1
+    let ds2 := -beta * sm * im
+    let di2 := beta * sm * im - gamma * im
+    let dr2 := gamma * im
+    s := s + dt * ds2
+    i := i + dt * di2
+    r := r + dt * dr2
+  s * 100.0 + i * 10.0 + r

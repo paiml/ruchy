@@ -1151,9 +1151,11 @@ impl FnEmit<'_> {
                 }
                 self.block_depths.push(1);
                 self.block_broken.push(false);
-                self.emit_ops(ops)?;
-                self.code.push(0x0c); // br 0 (continue loop)
-                uleb(&mut self.code, 0);
+                let exited = self.emit_ops(ops)?;
+                if exited.is_none() {
+                    self.code.push(0x0c); // br 0 (continue loop)
+                    uleb(&mut self.code, 0);
+                }
                 self.block_depths.pop();
                 self.block_broken.pop();
                 for d in &mut self.block_depths {
@@ -1182,20 +1184,22 @@ impl FnEmit<'_> {
                 }
                 self.block_depths.push(1);
                 self.block_broken.push(false);
-                self.emit_ops(ops)?;
+                let exited = self.emit_ops(ops)?;
                 self.block_depths.pop();
                 self.block_broken.pop();
                 for d in &mut self.block_depths {
                     *d -= 2;
                 }
 
-                // var = var + 1; br 0
-                self.local_get(self.reg_local[*var as usize]);
-                self.i64_const(1);
-                self.code.push(0x7c); // i64.add
-                self.local_set(self.reg_local[*var as usize]);
-                self.code.push(0x0c);
-                uleb(&mut self.code, 0);
+                if exited.is_none() {
+                    // var = var + 1; br 0
+                    self.local_get(self.reg_local[*var as usize]);
+                    self.i64_const(1);
+                    self.code.push(0x7c); // i64.add
+                    self.local_set(self.reg_local[*var as usize]);
+                    self.code.push(0x0c);
+                    uleb(&mut self.code, 0);
+                }
                 self.code.push(0x0b); // end loop
                 self.code.push(0x0b); // end block
             }

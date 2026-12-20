@@ -1,0 +1,14 @@
+-- Flagship #327: Nonlinear Van der Pol limit-cycle oscillator RK2 integration (60 ticks)
+def main : f64 :=
+  let dt := 0.05
+  let mu := 1.2
+  let mut x := 0.5
+  let mut v := 0.0
+  for _t in 0..60 do
+    let dv1 := mu * (1.0 - x * x) * v - x
+    let xm := x + 0.5 * dt * v
+    let vm := v + 0.5 * dt * dv1
+    let dv2 := mu * (1.0 - xm * xm) * vm - xm
+    x := x + dt * vm
+    v := v + dt * dv2
+  x * 10.0 + v

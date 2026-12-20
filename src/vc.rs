@@ -917,6 +917,17 @@ impl Walk<'_> {
                 };
                 Val::Bool(res)
             }
+            (Val::Vector(x), Val::Vector(y)) => match (x.lit, y.lit, op) {
+                (Some(xl), Some(yl), BinOp::Eq) if xl != yl => Val::Bool(Prop {
+                    text: "((1 : Int) = (0 : Int))".to_string(),
+                    vars: BTreeSet::new(),
+                }),
+                (Some(xl), Some(yl), BinOp::Ne) if xl != yl => Val::Bool(Prop {
+                    text: "((0 : Int) = (0 : Int))".to_string(),
+                    vars: BTreeSet::new(),
+                }),
+                _ => self.fresh(&Ty::Bool),
+            },
             _ => self.fresh(&Ty::Bool),
         };
         self.set(dst, val);
@@ -1142,22 +1153,8 @@ impl Walk<'_> {
                     .filter(|n| *n >= lo && *n <= hi);
                 let result = if let Some(n) = neg_lit {
                     lit(n)
-                } else if let Some(inner) = x
-                    .text
-                    .strip_prefix("((0 : Int) - ")
-                    .and_then(|s| s.strip_suffix(')'))
-                {
-                    Term {
-                        text: inner.to_string(),
-                        lit: None,
-                        vars: x.vars.clone(),
-                    }
                 } else {
-                    Term {
-                        text: format!("((0 : Int) - {})", x.text),
-                        lit: None,
-                        vars: x.vars.clone(),
-                    }
+                    canonical_neg(&x)
                 };
                 self.checked(Kind::Neg, Some(within(&result, lo, hi)));
                 self.set(dst, Val::Whole(result));
@@ -1244,6 +1241,12 @@ impl Walk<'_> {
                 let val = self.get(*a);
                 self.set(*d, val);
             }
+            Op::Move(d, a) => match (self.get(*a), bare(self.ty(*d)), bare(self.ty(*a))) {
+                (Val::Vector(len), Ty::Vec(ed, _), Ty::Vec(ea, _)) if ed == ea => {
+                    self.set(*d, Val::Vector(len));
+                }
+                _ => self.unknown(*d),
+            },
             Op::Bin(d, op, a, b) => match op {
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                     self.arith(*d, *op, *a, *b);

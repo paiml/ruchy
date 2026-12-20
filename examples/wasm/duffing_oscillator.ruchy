@@ -1,0 +1,13 @@
+-- Flagship #326: Nonlinear Duffing oscillator velocity-Verlet integration (60 ticks)
+def main : f64 :=
+  let dt := 0.05
+  let mut x := 1.2
+  let mut v := 0.0
+  let mut a := x - x * x * x - 0.15 * v
+  for _t in 0..60 do
+    x := x + v * dt + 0.5 * a * dt * dt
+    let v_half := v + 0.5 * a * dt
+    let na := x - x * x * x - 0.15 * v_half
+    v := v + 0.5 * (a + na) * dt
+    a := na
+  x * 10.0 + v

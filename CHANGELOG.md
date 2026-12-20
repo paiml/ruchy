@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.63.0] - 2026-12-20
+
+### Added — 330-Flagship-Sim Milestone
+- **330 Flagship Zero-WASI Direct-WASM Simulations (`321..=330`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`poisson_sor_4x4`, `biharmonic_beam_1d`, `diffusion_reaction_1d`, `lotka_volterra_rk2`, `sir_epidemic_rk2`, `duffing_oscillator`, `van_der_pol_rk2`, `lorenz_attractor_rk2`, `rossler_chaos_rk2`, `pendulum_cart_rk2`), all verified 4-way bit-exact (`tests/wave63_suite.rs`).
+- **Direct WASM Known-Length `Vec` Structural `==`/`!=` Folding & Dead-Continue Elision (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Folds `Vec` `==`/`!=` on mismatched known lengths (even for dynamic elements) or known scalar elements (`len <= 256`) directly to `i32.const 0/1`, and elides unreachable trailing `br 0` / loop-counter updates in `Op::Loop` and `Op::For`.
+- **Prover Power 48.0 (`src/vc.rs`):** Folds `Val::Vector` `==`/`!=` when literal lengths differ (`Eq -> False`, `Ne -> True`) in `vc::compared`, enabling Lean `4.15.0` to discharge unreachable branches vacuously, and deduplicates `vc::negated` via `canonical_neg`.
+
 ## [5.62.0] - 2026-12-20
 
 ### Added — 320-Flagship-Sim Milestone
