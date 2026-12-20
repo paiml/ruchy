@@ -1,0 +1,9 @@
+-- Flagship #363: Fletcher-16 modular checksum over a 16-byte block
+def main : Nat :=
+  let data : Vec Nat ? := [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]
+  let mut s1 : Nat := 0
+  let mut s2 : Nat := 0
+  for i in 0..16 do
+    s1 := (s1 + data[i]) % 255
+    s2 := (s2 + s1) % 255
+  s2 * 256 + s1

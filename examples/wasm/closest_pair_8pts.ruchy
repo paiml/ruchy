@@ -1,0 +1,15 @@
+-- Flagship #354: Closest pair of 2D points squared-distance & pair checksum on 8 points
+def main : Int :=
+  let xs := [2, 12, 40, 5, 12, 3, 18, 7]
+  let ys := [3, 30, 50, 1, 10, 4, 15, 6]
+  let mut best_d := 999999
+  let mut best_pair : Nat := 0
+  for i in 0..8 do
+    for j in (i + 1)..8 do
+      let dx := xs[i] - xs[j]
+      let dy := ys[i] - ys[j]
+      let d2 := dx * dx + dy * dy
+      if d2 < best_d then
+        best_d := d2
+        best_pair := i * 10 + j
+  best_d * 100 + (if best_pair == 5 then 5 else 1)

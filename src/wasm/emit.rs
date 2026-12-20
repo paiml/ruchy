@@ -711,6 +711,9 @@ impl FnEmit<'_> {
             }
         }
         if let Op::For(var, lo, hi, _) = op {
+            if lo == hi {
+                return Ok(None);
+            }
             if let (Some(&lo_v), Some(&hi_v)) = (self.consts.ints.get(lo), self.consts.ints.get(hi))
             {
                 let is_nat = matches!(self.f.regs[*var as usize], Ty::Nat | Ty::Fin(_));
@@ -1001,7 +1004,22 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::SetIndex(d, a, i, v) => {
-                self.emit_vec_set_index(*d, *a, *i, *v)?;
+                let noop = self
+                    .consts
+                    .get_vec_elem(*a, *i)
+                    .zip(self.consts.scalar_of(*v, &self.f.regs[*v as usize]))
+                    .is_some_and(|(cur, nv)| {
+                        super::const_fold::ConstEnv::scalar_same_bits(cur, nv)
+                    });
+                if noop {
+                    if d != a {
+                        self.emit_mark_vec_shared(*a);
+                        self.local_get(self.reg_local[*a as usize]);
+                        self.local_set(self.reg_local[*d as usize]);
+                    }
+                } else {
+                    self.emit_vec_set_index(*d, *a, *i, *v)?;
+                }
             }
             Op::Tuple(d, args) | Op::Record(d, args) => {
                 self.emit_tuple_or_record(*d, args)?;
@@ -1014,7 +1032,21 @@ impl FnEmit<'_> {
                 }
             }
             Op::SetField(d, a, idx, val) => {
-                self.emit_set_field(*d, *a, *idx, *val)?;
+                let noop = self
+                    .consts
+                    .get_field(*a, *idx)
+                    .zip(self.consts.scalar_of(*val, &self.f.regs[*val as usize]))
+                    .is_some_and(|(cur, nv)| {
+                        super::const_fold::ConstEnv::scalar_same_bits(cur, nv)
+                    });
+                if noop {
+                    if d != a {
+                        self.local_get(self.reg_local[*a as usize]);
+                        self.local_set(self.reg_local[*d as usize]);
+                    }
+                } else {
+                    self.emit_set_field(*d, *a, *idx, *val)?;
+                }
             }
             Op::Variant(d, v_idx, args) => {
                 self.emit_variant(*d, *v_idx, args)?;

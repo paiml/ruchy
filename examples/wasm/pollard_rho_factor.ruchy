@@ -1,0 +1,24 @@
+-- Flagship #367: Pollard rho cycle-finding nontrivial factor sum on 4 semiprimes
+def gcd_nat (a0 : Nat) (b0 : Nat) : Nat :=
+  let mut a := a0
+  let mut b := b0
+  while b > 0 do
+    let t := a % b
+    a := b
+    b := t
+  a
+
+def rho_factor (n : Nat) : Nat :=
+  let mut x : Nat := 2
+  let mut y : Nat := 2
+  let mut d : Nat := 1
+  while d == 1 do
+    x := (x * x + 1) % n
+    y := (y * y + 1) % n
+    y := (y * y + 1) % n
+    let diff := if x >= y then x - y else y - x
+    d := gcd_nat diff n
+  d
+
+def main : Nat :=
+  rho_factor 91 + rho_factor 221 + rho_factor 8051 + rho_factor 10403

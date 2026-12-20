@@ -1,0 +1,26 @@
+-- Flagship #352: Monotone-chain 2D convex hull (lower + upper) vertex count & cross checksum on 8 sorted points
+def cross (ox : Int) (oy : Int) (ax : Int) (ay : Int) (bx : Int) (by : Int) : Int :=
+  (ax - ox) * (by - oy) - (ay - oy) * (bx - ox)
+
+def main : Nat :=
+  let px := [0, 1, 2, 2, 3, 4, 5, 6]
+  let py := [2, 0, 2, 5, 3, 1, 4, 2]
+  let mut hull : Vec Nat ? := fill 16 0
+  let mut k : Nat := 0
+  for i in 0..8 do
+    while k >= 2 && cross px[hull[k - 2]] py[hull[k - 2]] px[hull[k - 1]] py[hull[k - 1]] px[i] py[i] <= 0 do
+      k := k - 1
+    hull[k] := i
+    k := k + 1
+  let lower_k := k
+  let mut idx : Nat := 7
+  while idx > 0 do
+    idx := idx - 1
+    while k > lower_k && cross px[hull[k - 2]] py[hull[k - 2]] px[hull[k - 1]] py[hull[k - 1]] px[idx] py[idx] <= 0 do
+      k := k - 1
+    hull[k] := idx
+    k := k + 1
+  let mut acc : Nat := 0
+  for i in 0..k do
+    acc := acc + hull[i] * (i + 1)
+  k * 1000 + acc

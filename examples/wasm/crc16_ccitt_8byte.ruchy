@@ -1,0 +1,25 @@
+-- Flagship #361: CRC-16/CCITT-FALSE bitwise polynomial checksum over an 8-byte message
+def xor16 (a : Nat) (b : Nat) : Nat :=
+  let mut res : Nat := 0
+  let mut bit : Nat := 1
+  let mut x := a
+  let mut y := b
+  for _k in 0..16 do
+    if (x % 2) != (y % 2) then
+      res := res + bit
+    x := x / 2
+    y := y / 2
+    bit := bit * 2
+  res
+
+def main : Nat :=
+  let msg : Vec Nat ? := [49, 50, 51, 52, 53, 54, 55, 56]
+  let mut crc : Nat := 65535
+  for i in 0..8 do
+    crc := xor16 crc (msg[i] * 256)
+    for _b in 0..8 do
+      if crc >= 32768 then
+        crc := xor16 ((crc - 32768) * 2) 4129
+      else
+        crc := crc * 2
+  crc

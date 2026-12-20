@@ -1,0 +1,9 @@
+-- Flagship #362: Adler-32 rolling checksum over a 16-byte stream
+def main : Nat :=
+  let data : Vec Nat ? := [82, 117, 99, 104, 121, 53, 46, 48, 87, 65, 83, 77, 83, 105, 109, 33]
+  let mut a : Nat := 1
+  let mut b : Nat := 0
+  for i in 0..16 do
+    a := (a + data[i]) % 65521
+    b := (b + a) % 65521
+  b * 65536 + a

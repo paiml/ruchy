@@ -1,0 +1,18 @@
+-- Flagship #359: Direct Form II Transposed IIR biquad lowpass filter on 16 samples
+def main : f64 :=
+  let x := [1.0, 0.0, -1.0, 0.5, 1.5, -0.5, 0.25, 0.75, -1.25, 0.0, 1.0, 0.5, -0.5, 0.25, -0.25, 0.5]
+  let b0 := 0.2
+  let b1 := 0.4
+  let b2 := 0.2
+  let a1 := -0.3
+  let a2 := 0.1
+  let mut z1 := 0.0
+  let mut z2 := 0.0
+  let mut energy := 0.0
+  for i in 0..16 do
+    let xi := x[i]
+    let y := b0 * xi + z1
+    z1 := b1 * xi - a1 * y + z2
+    z2 := b2 * xi - a2 * y
+    energy := energy + y * y
+  energy

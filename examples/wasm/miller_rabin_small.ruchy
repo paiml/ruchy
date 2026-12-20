@@ -1,0 +1,39 @@
+-- Flagship #366: Deterministic modular-exponentiation Fermat/Miller-Rabin prime count on [3..50]
+def pow_mod (base0 : Nat) (exp0 : Nat) (m : Nat) : Nat :=
+  let mut res : Nat := 1
+  let mut b := base0 % m
+  let mut e := exp0
+  while e > 0 do
+    if e % 2 == 1 then
+      res := (res * b) % m
+    b := (b * b) % m
+    e := e / 2
+  res
+
+def is_prime_cand (n : Nat) : Nat :=
+  let mut d := n - 1
+  let mut s : Nat := 0
+  while d % 2 == 0 do
+    d := d / 2
+    s := s + 1
+  let a : Nat := 2
+  let mut x := pow_mod a d n
+  if x == 1 || x == n - 1 then
+    1
+  else
+    let mut ok : Nat := 0
+    for _r in 1..s do
+      x := (x * x) % n
+      if x == n - 1 then
+        ok := 1
+    ok
+
+def main : Nat :=
+  let mut count : Nat := 1
+  let mut sum_p : Nat := 2
+  for n in 3..51 do
+    if n % 2 == 1 then
+      if is_prime_cand n == 1 then
+        count := count + 1
+        sum_p := sum_p + n
+  count * 1000 + sum_p

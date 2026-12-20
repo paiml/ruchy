@@ -1,0 +1,23 @@
+-- Flagship #353: Ray-casting point-in-polygon inside/outside classifier on a 6-gon (6 queries)
+def pip (px : Vec f64 ?) (py : Vec f64 ?) (qx : f64) (qy : f64) : Int :=
+  let mut inside := 0
+  for i in 0..6 do
+    let j := if i == 5 then 0 else i + 1
+    let yi := py[i]
+    let yj := py[j]
+    let cond := (yi > qy && yj <= qy) || (yj > qy && yi <= qy)
+    if cond then
+      let x_int := px[i] + (qy - yi) * (px[j] - px[i]) / (yj - yi)
+      if qx < x_int then
+        inside := 1 - inside
+  inside
+
+def main : Int :=
+  let px : Vec f64 ? := [0.0, 4.0, 5.0, 3.0, 1.0, -1.0]
+  let py : Vec f64 ? := [0.0, 0.0, 3.0, 5.0, 4.0, 2.0]
+  let qx := [2.0, 4.5, 0.0, 2.0, 6.0, 1.0]
+  let qy := [2.0, 0.5, 3.5, 4.5, 2.0, 1.0]
+  let mut mask := 0
+  for k in 0..6 do
+    mask := mask * 2 + pip px py qx[k] qy[k]
+  mask

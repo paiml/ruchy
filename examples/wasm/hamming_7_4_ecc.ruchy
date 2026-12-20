@@ -1,0 +1,25 @@
+-- Flagship #364: Hamming(7,4) encode + single-bit flip + syndrome error correction over 16 nibbles
+def main : Nat :=
+  let mut fixed_sum : Nat := 0
+  for nib in 0..16 do
+    let d0 := nib % 2
+    let d1 := (nib / 2) % 2
+    let d2 := (nib / 4) % 2
+    let d3 := (nib / 8) % 2
+    let p1 := (d0 + d1 + d3) % 2
+    let p2 := (d0 + d2 + d3) % 2
+    let p4 := (d1 + d2 + d3) % 2
+    let mut cw : Vec Nat ? := [p1, p2, d0, p4, d1, d2, d3]
+    -- Inject a single-bit error at position (nib % 7)
+    let err_pos := nib % 7
+    cw[err_pos] := 1 - cw[err_pos]
+    -- Compute 3-bit syndrome
+    let s1 := (cw[0] + cw[2] + cw[4] + cw[6]) % 2
+    let s2 := (cw[1] + cw[2] + cw[5] + cw[6]) % 2
+    let s4 := (cw[3] + cw[4] + cw[5] + cw[6]) % 2
+    let syn := s1 + s2 * 2 + s4 * 4
+    if syn > 0 then
+      cw[syn - 1] := 1 - cw[syn - 1]
+    let dec := cw[2] + cw[4] * 2 + cw[5] * 4 + cw[6] * 8
+    fixed_sum := fixed_sum + dec
+  fixed_sum

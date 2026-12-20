@@ -1,0 +1,27 @@
+-- Flagship #370: Quadratic reciprocity Jacobi symbol (a / n) checksum over odd moduli
+def jacobi (a0 : Int) (n0 : Int) : Int :=
+  let mut a := a0 % n0
+  let mut n := n0
+  let mut res := 1
+  while a != 0 do
+    while a % 2 == 0 do
+      a := a / 2
+      let r := n % 8
+      if r == 3 || r == 5 then
+        res := -res
+    let tmp := a
+    a := n
+    n := tmp
+    if a % 4 == 3 && n % 4 == 3 then
+      res := -res
+    a := a % n
+  if n == 1 then res else 0
+
+def main : Int :=
+  let mods := [3, 5, 7, 9, 11, 15]
+  let mut acc := 0
+  for i in 0..6 do
+    let m := mods[i]
+    for a in 1..7 do
+      acc := acc + jacobi a m * (a + 1)
+  acc

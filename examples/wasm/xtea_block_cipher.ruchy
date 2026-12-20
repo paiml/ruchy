@@ -1,0 +1,15 @@
+-- Flagship #365: 16-round Feistel modular ARX block mixer (deterministic 2-word cipher)
+def main : Nat :=
+  let k : Vec Nat ? := [1664525, 1013904223, 22695477, 1103515245]
+  let m : Nat := 2147483647
+  let mut v0 : Nat := 123456789
+  let mut v1 : Nat := 987654321
+  let mut acc : Nat := 0
+  let delta : Nat := 265443576
+  for r in 0..16 do
+    let f0 := (v1 * 17 + (v1 / 32) + acc + k[acc % 4]) % m
+    v0 := (v0 + f0) % m
+    acc := (acc + delta) % m
+    let f1 := (v0 * 17 + (v0 / 32) + acc + k[(acc / 2048) % 4]) % m
+    v1 := (v1 + f1) % m
+  (v0 % 100000) * 100000 + (v1 % 100000)

@@ -1,0 +1,17 @@
+-- Flagship #351: Shoelace formula signed area & centroid of an 8-vertex polygon
+def main : f64 :=
+  let xs := [0.0, 3.0, 5.0, 6.0, 4.0, 2.0, -1.0, -2.0]
+  let ys := [0.0, -1.0, 1.0, 4.0, 6.0, 5.0, 4.0, 2.0]
+  let mut a2 := 0.0
+  let mut cx := 0.0
+  let mut cy := 0.0
+  for i in 0..8 do
+    let j := if i == 7 then 0 else i + 1
+    let cross := xs[i] * ys[j] - xs[j] * ys[i]
+    a2 := a2 + cross
+    cx := cx + (xs[i] + xs[j]) * cross
+    cy := cy + (ys[i] + ys[j]) * cross
+  let area := 0.5 * a2
+  let gx := cx / (3.0 * a2)
+  let gy := cy / (3.0 * a2)
+  area * 10.0 + gx + gy

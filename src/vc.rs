@@ -776,6 +776,10 @@ impl Walk<'_> {
             self.set(dst, Val::Whole(lit(if kind == Kind::Div { 1 } else { 0 })));
             return;
         }
+        if let Some(q) = cancel_bin(x, "*", y).or_else(|| cancel_bin_left(x, "*", y)) {
+            self.set(dst, Val::Whole(if kind == Kind::Div { q } else { lit(0) }));
+            return;
+        }
         self.unknown(dst);
         if lo == 0 {
             // For unsigned `Nat`, if `self.checked` did not fault then `y > 0`,
@@ -1190,18 +1194,18 @@ impl Walk<'_> {
         written(body, &mut regs);
         let (low, high) = (self.whole(lo), self.whole(hi));
         if let (Some(l), Some(h)) = (&low, &high) {
-            if let (Some(lv), Some(hv)) = (l.lit, h.lit) {
-                if lv >= hv {
-                    // Zero-trip loop: body never executes at runtime. Still walk body under
-                    // `False` so all obligation sites are counted, then restore exact state.
-                    let saved_state = self.state.clone();
-                    let base = self.facts.len();
-                    self.facts.push(fixed("False"));
-                    self.ops(body);
-                    self.facts.truncate(base);
-                    self.state = saved_state;
-                    return;
-                }
+            let zero_trip =
+                l.text == h.text || matches!((l.lit, h.lit), (Some(lv), Some(hv)) if lv >= hv);
+            if zero_trip {
+                // Zero-trip loop: body never executes at runtime. Still walk body under
+                // `False` so all obligation sites are counted, then restore exact state.
+                let saved_state = self.state.clone();
+                let base = self.facts.len();
+                self.facts.push(fixed("False"));
+                self.ops(body);
+                self.facts.truncate(base);
+                self.state = saved_state;
+                return;
             }
         }
         let steady = !regs.contains_key(&var) && !regs.contains_key(&hi);

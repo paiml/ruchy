@@ -1,0 +1,11 @@
+-- Flagship #360: Goertzel single-bin DFT magnitude-squared detector on a 16-sample signal
+def main : f64 :=
+  let x := [1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071]
+  let coeff := 1.4142135623730951
+  let mut s1 := 0.0
+  let mut s2 := 0.0
+  for i in 0..16 do
+    let s0 := x[i] + coeff * s1 - s2
+    s2 := s1
+    s1 := s0
+  s1 * s1 + s2 * s2 - coeff * s1 * s2
