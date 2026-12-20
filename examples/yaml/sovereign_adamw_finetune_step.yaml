@@ -1,0 +1,28 @@
+---
+def: adamw_step
+args:
+  w: f64
+  g: f64
+  m: f64
+  v: f64
+  lr: f64
+  wd: f64
+returns: f64
+export: true
+total: true
+body: |
+  let g_clip := clamp_f64 g (0.0 - 1.0) 1.0
+  let m1 := 0.9 * m + 0.1 * g_clip
+  let v1 := 0.999 * v + 0.001 * g_clip * g_clip
+  let m_hat := m1 / 0.1
+  let v_hat := v1 / 0.001
+  let w_decayed := w * (1.0 - lr * wd)
+  w_decayed - lr * m_hat / (sqrt_f64 v_hat + 0.00000001)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  adamw_step 0.5 0.25 0.0 0.0 0.001 0.01
+    + adamw_step (0.0 - 0.3) (0.0 - 1.8) 0.05 0.02 0.001 0.01
