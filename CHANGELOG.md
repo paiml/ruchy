@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.34.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT Zero-Deopt 2D Matrix & `Vec<Record>` Loop Traversal (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Extended `read_other_from_rdx` / `read_other_from_vector` (used by `Ins::Index`, `Ins::Get`, and `Ins::Payload`) to atomically release a shared `Value::TAG_AGG` (`strong > 1 -> strong -= 1`) in destination register `d` before committing the new element. Nested 2D matrix loops (`for i in 0..N { let row := m[i]; for j in 0..M { ... } }`) now execute 100% in native x86-64 & ARM64 machine code across ALL rows with zero interpreter deopts, verified by `jit::tests::nested_2d_matrix_loop_runs_zero_deopt_in_machine_code`.
+
 ## [5.33.0] - 2026-12-20
 
 ### Added

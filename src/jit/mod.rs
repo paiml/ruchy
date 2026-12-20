@@ -1208,45 +1208,74 @@ impl Asm<'_> {
             .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
     }
 
-    /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[rdx]` into plain register `d`,
-    /// incrementing its `AggRc` strong count inline. Exits to interpreter on any other tag.
+    /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[rdx]` into register `d`
+    /// (which may be plain or hold a shared `Value::TAG_AGG` with `strong > 1`),
+    /// atomically checking source overflow and releasing `d` before committing.
     fn read_other_from_rdx(&mut self, shape: exe::Shape, d: Reg) {
         self.seen.clear();
-        // mov rax, [rdx]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x02]);
-        // cmp rax, TAG_AGG; je agg_path
+        // Save source slot pointer in r10 (mov r10, rdx)
+        self.bytes.extend_from_slice(&[0x49, 0x89, 0xD2]);
+        // mov rax, [r10]
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x02]);
+        // cmp rax, TAG_AGG; je rel32 agg_path
         self.bytes
             .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-        self.bytes.extend_from_slice(&[0x74, 0x00]);
-        let je_agg = self.bytes.len() - 1;
+        self.bytes
+            .extend_from_slice(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]);
+        let je_agg = self.bytes.len() - 4;
         // cmp rax, TAG_VARIANT; jne exit
         self.bytes
             .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
         self.exit_if(NE);
-        // Variant: mov rax, [rdx + 16]; inc strong; copy vtag [rdx + 8] -> [d + 8], ptr -> [d + 16]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, 0x10]);
-        self.inc_agg_strong_rax(shape);
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x4A, 0x08]);
+        // Variant: check source strong != usize::MAX before touching d
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x10]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+        self.exit_if(E);
+        // Release d (plain or shared TAG_AGG); deopts cleanly before mutating source
+        self.release_shared_agg_or_plain(d, shape);
+        // Commit source strong += 1 and store Variant into d
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x10]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x4A, 0x08]);
         self.val(&[0x48, 0x89, 0x8F], d);
         self.mem(&[0x48, 0x89, 0x87], d, 16);
         self.tag(&[0x48, 0xC7, 0x87], d);
         self.bytes
             .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
-        self.bytes.extend_from_slice(&[0xEB, 0x00]);
-        let jmp_done = self.bytes.len() - 1;
+        self.bytes
+            .extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
+        let jmp_done = self.bytes.len() - 4;
         // agg_path:
-        let agg_disp = self.bytes.len() - (je_agg + 1);
-        self.bytes[je_agg] = agg_disp as u8;
-        // mov rax, [rdx + 8]; inc strong; store into d
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, 0x08]);
-        self.inc_agg_strong_rax(shape);
+        let agg_disp = (self.bytes.len() - (je_agg + 4)) as i32;
+        self.bytes[je_agg..je_agg + 4].copy_from_slice(&agg_disp.to_le_bytes());
+        // Check source strong != usize::MAX before touching d
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x08]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+        self.exit_if(E);
+        // Release d (plain or shared TAG_AGG); deopts cleanly before mutating source
+        self.release_shared_agg_or_plain(d, shape);
+        // Commit source strong += 1 and store Agg into d
+        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x08]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
         self.val(&[0x48, 0x89, 0x87], d);
         self.tag(&[0x48, 0xC7, 0x87], d);
         self.bytes
             .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
         // done:
-        let done_disp = self.bytes.len() - (jmp_done + 1);
-        self.bytes[jmp_done] = done_disp as u8;
+        let done_disp = (self.bytes.len() - (jmp_done + 4)) as i32;
+        self.bytes[jmp_done..jmp_done + 4].copy_from_slice(&done_disp.to_le_bytes());
         self.seen.clear();
     }
 
@@ -1257,8 +1286,8 @@ impl Asm<'_> {
         if !self.element(shape, a, i, false) {
             return false;
         }
-        self.guard_plain(d);
         if let Some(tag) = self.kind(d).tag() {
+            self.guard_plain(d);
             // cmp qword [rdx + rax * 8], tag
             self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
             self.exit_if(NE);
@@ -1433,7 +1462,9 @@ impl Asm<'_> {
             return false;
         };
         self.guard(a, Value::TAG_AGG);
-        self.guard_plain(d);
+        if !is_agg {
+            self.guard_plain(d);
+        }
         // mov rdx, [a + 8]; cmp qword [rdx + len], k: leaves when the
         // value has `k` parts or fewer.
         self.val(&[0x48, 0x8B, 0x97], a);
@@ -1492,7 +1523,9 @@ impl Asm<'_> {
             return false;
         };
         self.guard(a, Value::TAG_VARIANT);
-        self.guard_plain(d);
+        if !is_agg {
+            self.guard_plain(d);
+        }
         // mov eax, [rdi + a*24 + 8]; cmp eax, want; jne exit
         self.val(&[0x8B, 0x87], a);
         self.bytes.push(0x3D);

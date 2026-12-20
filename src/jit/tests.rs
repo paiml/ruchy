@@ -1140,3 +1140,52 @@ def main : Int := 0
     assert_eq!(ints(&va), [3, 0]);
     assert_eq!(ints(&vb), [5, 0]);
 }
+
+#[test]
+fn nested_2d_matrix_loop_runs_zero_deopt_in_machine_code() {
+    let src = "\
+def sum_mat (m : Vec (Vec Int 4) 4) : Int :=
+  let mut acc := 0
+  for i in 0..4 do
+    let row := m[i]
+    for j in 0..4 do
+      acc := acc + row[j]
+  acc
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "sum_mat");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let r0 = Value::agg(vec![
+        Value::Int(1),
+        Value::Int(2),
+        Value::Int(3),
+        Value::Int(4),
+    ]);
+    let r1 = Value::agg(vec![
+        Value::Int(5),
+        Value::Int(6),
+        Value::Int(7),
+        Value::Int(8),
+    ]);
+    let r2 = Value::agg(vec![
+        Value::Int(9),
+        Value::Int(10),
+        Value::Int(11),
+        Value::Int(12),
+    ]);
+    let r3 = Value::agg(vec![
+        Value::Int(13),
+        Value::Int(14),
+        Value::Int(15),
+        Value::Int(16),
+    ]);
+    room[0] = Value::agg(vec![r0.clone(), r1, r2, r3.clone()]);
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    // Sum 1..=16 = 136, ZERO deopts across all 4 rows and all 16 elements!
+    assert!(matches!(stop, Stop::Returned(Value::Int(136))));
+    drop(room);
+    assert_eq!(ints(&r0), [1, 2, 3, 4]);
+    assert_eq!(ints(&r3), [13, 14, 15, 16]);
+}
