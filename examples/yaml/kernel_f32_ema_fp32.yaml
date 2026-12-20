@@ -1,0 +1,17 @@
+---
+def: ema32
+args:
+  s: f32
+  w: f32
+  beta: f32
+returns: f32
+total: true
+body: |
+  lerp_f32 w s (clamp_f32 beta 0.0 1.0)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  ema32 1.0 2.0 0.9

@@ -1,0 +1,19 @@
+---
+def: clip2d
+args:
+  gx: f32
+  gy: f32
+  max_n: f32
+returns: f32
+total: true
+body: |
+  let n := hypot_f32 gx gy
+  let s := clamp_f32 (max_n / max_f32 n 0.0001) 0.0 1.0
+  hypot_f32 (gx * s) (gy * s)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  clip2d 6.0 8.0 5.0

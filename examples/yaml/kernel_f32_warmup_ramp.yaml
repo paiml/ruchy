@@ -1,0 +1,16 @@
+---
+def: ramp32
+args:
+  step: f32
+  warm: f32
+returns: f32
+total: true
+body: |
+  0.001 * smoothstep_f32 0.0 warm step
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  ramp32 50.0 100.0

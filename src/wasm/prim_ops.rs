@@ -321,6 +321,68 @@ impl FnEmit<'_> {
                 self.code.push(0x98); // f32.copysign
                 self.local_set(self.reg_local[d as usize]);
             }
+            "clamp_f32" => {
+                self.local_get(self.reg_local[args[2] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x97); // f32.max
+                self.code.push(0x96); // f32.min
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "lerp_f32" => {
+                let a = self.reg_local[args[0] as usize];
+                let b = self.reg_local[args[1] as usize];
+                let t = self.reg_local[args[2] as usize];
+                self.local_get(a);
+                self.local_get(b);
+                self.local_get(a);
+                self.code.push(0x93); // f32.sub
+                self.local_get(t);
+                self.code.push(0x94); // f32.mul
+                self.code.push(0x92); // f32.add
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "smoothstep_f32" => {
+                let e0 = self.reg_local[args[0] as usize];
+                let e1 = self.reg_local[args[1] as usize];
+                let x = self.reg_local[args[2] as usize];
+                let dst = self.reg_local[d as usize];
+                self.f32_const(1.0);
+                self.f32_const(0.0);
+                self.local_get(x);
+                self.local_get(e0);
+                self.code.push(0x93); // x - e0
+                self.local_get(e1);
+                self.local_get(e0);
+                self.code.push(0x93); // e1 - e0
+                self.code.push(0x95); // f32.div
+                self.code.push(0x97); // f32.max
+                self.code.push(0x96); // f32.min
+                self.local_set(dst);
+                self.local_get(dst);
+                self.local_get(dst);
+                self.code.push(0x94); // t * t
+                self.f32_const(3.0);
+                self.f32_const(2.0);
+                self.local_get(dst);
+                self.code.push(0x94); // 2 * t
+                self.code.push(0x93); // 3 - 2 * t
+                self.code.push(0x94); // t * t * (3 - 2 * t)
+                self.local_set(dst);
+            }
+            "hypot_f32" => {
+                let x = self.reg_local[args[0] as usize];
+                let y = self.reg_local[args[1] as usize];
+                self.local_get(x);
+                self.local_get(x);
+                self.code.push(0x94); // f32.mul
+                self.local_get(y);
+                self.local_get(y);
+                self.code.push(0x94); // f32.mul
+                self.code.push(0x92); // f32.add
+                self.code.push(0x91); // f32.sqrt
+                self.local_set(self.reg_local[d as usize]);
+            }
             "is_finite_f64" => {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xbd); // i64.reinterpret_f64

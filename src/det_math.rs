@@ -489,6 +489,28 @@ pub fn copysign_f32(a: f32, b: f32) -> f32 {
     a.copysign(b)
 }
 
+/// Deterministic IEEE-754 `clamp_f32(x, lo, hi) = min(hi, max(lo, x))`.
+#[inline]
+pub fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    min_f32(hi, max_f32(lo, x))
+}
+/// Deterministic zero-FMA `lerp_f32(a, b, t) = a + (b - a) * t`.
+#[inline]
+pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+/// Deterministic zero-FMA Hermite `smoothstep_f32(e0, e1, x)`.
+#[inline]
+pub fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+/// Deterministic zero-FMA `hypot_f32(x, y) = sqrt(x*x + y*y)`.
+#[inline]
+pub fn hypot_f32(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -707,4 +729,11 @@ fn det_max_f32(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { return f32::NAN; }
     if a > b { a } else if b > a { b } else if a.is_sign_positive() { a } else { b }
 }
+fn det_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { det_min_f32(hi, det_max_f32(lo, x)) }
+fn det_lerp_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn det_smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = det_clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn det_hypot_f32(x: f32, y: f32) -> f32 { (x * x + y * y).sqrt() }
 "##;

@@ -304,3 +304,114 @@ pub fn verify(target: &Path) -> Result<String, String> {
         kv["wasm_sha256"]
     ))
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let digest = crate::lean::sha256(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Batch-bakes every `.yaml` / `.ruchy` file in `src_dir` into `out_dir/<stem>/`
+/// and writes a SHA-256-sealed `INDEX.txt` manifest (refusing empty directories).
+pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, String> {
+    let entries = std::fs::read_dir(src_dir)
+        .map_err(|e| format!("bake --dir: cannot read {}: {e}", src_dir.display()))?;
+    let mut files = Vec::new();
+    for ent in entries {
+        let ent = ent.map_err(|e| format!("bake --dir: {e}"))?;
+        let path = ent.path();
+        if path.is_file()
+            && matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("yaml" | "ruchy")
+            )
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        return Err(format!(
+            "bake --dir: refused empty directory {} (no .yaml or .ruchy files found)",
+            src_dir.display()
+        ));
+    }
+    std::fs::create_dir_all(out_dir)
+        .map_err(|e| format!("bake --dir: cannot create {}: {e}", out_dir.display()))?;
+
+    let mut index_body = String::new();
+    for path in &files {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("bake --dir: non-UTF8 filename {}", path.display()))?;
+        let bundle_dir = out_dir.join(stem);
+        let path_s = path.to_string_lossy();
+        bake(&path_s, &bundle_dir, None, strict)?;
+        let manifest_bytes =
+            std::fs::read(bundle_dir.join(format!("{stem}.bake.yaml"))).map_err(|e| {
+                format!(
+                    "bake --dir: missing .bake.yaml in {}: {e}",
+                    bundle_dir.display()
+                )
+            })?;
+        let m_sha = sha256_hex(&manifest_bytes);
+        index_body.push_str(&format!("{stem} {m_sha}\n"));
+    }
+    let idx_sha = sha256_hex(index_body.as_bytes());
+    let index_text = format!("{index_body}index_sha256: {idx_sha}\n");
+    std::fs::write(out_dir.join("INDEX.txt"), index_text.as_bytes())
+        .map_err(|e| format!("bake --dir: cannot write INDEX.txt: {e}"))?;
+    Ok(format!(
+        "baked {} bundles into {} (index_sha256={idx_sha})",
+        files.len(),
+        out_dir.display()
+    ))
+}
+
+/// Verifies `out_dir/INDEX.txt` (SHA-256 tamper check) and every listed bundle.
+pub fn verify_dir(out_dir: &Path) -> Result<String, String> {
+    let idx_path = out_dir.join("INDEX.txt");
+    let text = std::fs::read_to_string(&idx_path)
+        .map_err(|e| format!("bake --verify-dir: cannot read {}: {e}", idx_path.display()))?;
+    let (body, footer) = text
+        .rsplit_once("index_sha256: ")
+        .ok_or_else(|| "bake --verify-dir: missing index_sha256 footer".to_string())?;
+    let expected_idx = footer.trim();
+    let actual_idx = sha256_hex(body.as_bytes());
+    if actual_idx != expected_idx {
+        return Err(format!(
+            "bake --verify-dir: INDEX.txt SHA-256 mismatch (expected {expected_idx}, got {actual_idx})"
+        ));
+    }
+    let mut count = 0usize;
+    for line in body.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(stem), Some(expected_sha), None) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(format!("bake --verify-dir: malformed index line `{line}`"));
+        };
+        let bundle_dir = out_dir.join(stem);
+        let manifest_bytes = std::fs::read(bundle_dir.join(format!("{stem}.bake.yaml")))
+            .map_err(|e| format!("bake --verify-dir: missing .bake.yaml for `{stem}`: {e}"))?;
+        let actual_sha = sha256_hex(&manifest_bytes);
+        if actual_sha != expected_sha {
+            return Err(format!(
+                "bake --verify-dir: `{stem}` manifest SHA-256 mismatch"
+            ));
+        }
+        verify(&bundle_dir)?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err("bake --verify-dir: refused empty INDEX.txt".to_string());
+    }
+    Ok(format!(
+        "verified {count} bundles in {} (index_sha256={actual_idx})",
+        out_dir.display()
+    ))
+}
