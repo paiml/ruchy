@@ -122,6 +122,7 @@ def main : f64 :=
 | `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
+| `ruchy build <file>` | Transpile and compile a standalone native binary via `rustc` (`-o <out>`, `--prove` for Lean 4.15.0 check elimination, `--size`, `--native`, `--asm`) |
 | `ruchy bake <file>` | Bake (`--out <dir>` / `--archive <file.tar>` / `--dir <src> --out <out>`) or tamper-verify (`--verify` / `--verify-dir <out>` / `--stats <out>`) deterministic, content-addressed `< 4 KiB` zero-WASI bundles (`ruchy-sim-bake-v1`) |
 | `ruchy policy <flag>` | Self-test (`--self-test`), emit (`--emit`), SHA-256 verify (`--verify`), ridge-update (`--observe`), select (`--select`), benchmark-train (`--train` / `--train-dir`), JSON-inspect (`--inspect`), Stage-A parity-eval (`--eval`), promotion-diff (`--diff`), atomic promotion gate (`--promote`), or adaptive EXP3 differential fuzzer (`--fuzz <rounds>`) `.apr` Untrusted Hint RL policy bundles |
 

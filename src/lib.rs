@@ -9,6 +9,8 @@ mod aprender;
 pub mod ast;
 #[cfg(not(target_family = "wasm"))]
 pub mod bake;
+#[cfg(not(target_family = "wasm"))]
+mod build;
 pub mod check;
 pub mod cli;
 mod code;

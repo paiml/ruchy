@@ -233,7 +233,7 @@ fn strict_changes_nothing_for_a_proven_program() {
 fn a_flag_other_than_strict_and_an_unknown_command_are_bad_command_lines() {
     let f = file("flag.ruchy", "def main : Int := 1\n");
     assert_eq!(ruchy(&["run", "--fast", &f]).0, USAGE);
-    assert_eq!(ruchy(&["build", "--strict", &f]).0, USAGE);
+    assert_eq!(ruchy(&["nonexistent", "--strict", &f]).0, USAGE);
     assert_eq!(ruchy(&["run", &f, "--strict"]).0, USAGE);
 }
 

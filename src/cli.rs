@@ -310,6 +310,10 @@ pub fn run_with(
             crate::policy::cli(tail, &subcommand_help("policy"))
         }
         #[cfg(not(target_family = "wasm"))]
+        [command, tail @ ..] if command == "build" => {
+            crate::build::cli(tail, &subcommand_help("build"))
+        }
+        #[cfg(not(target_family = "wasm"))]
         [command, flag, apr_path, file] if command == "run" && flag == "--policy" => {
             run_with_policy(apr_path, file, format_json, out)
         }
@@ -373,7 +377,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 12] = [
+const COMMANDS: [&str; 13] = [
     "run",
     "check",
     "ir",
@@ -385,6 +389,7 @@ const COMMANDS: [&str; 12] = [
     "bench",
     "serve",
     "bake",
+    "build",
     "policy",
 ];
 
@@ -404,6 +409,7 @@ fn subcommand_help(command: &str) -> String {
         "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
+        "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.15.0 proven check elimination under --prove).\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
         "policy" => "usage: ruchy policy --self-test | --emit <apr> | --verify <apr> | --inspect <apr>\n       ruchy policy --observe <apr> <arm> <reward> <ctx> | --select <apr> <ctx>\n       ruchy policy --train <apr> <file> | --train-dir <apr> <dir> | --eval <apr> <dir> | --diff <old> <new> | --promote <old> <new> <dir> | --fuzz <rounds>\n\nManage, train, evaluate, diff, and promote SHA-256-sealed .apr Untrusted Hint RL policy bundles.\n",
         _ => HELP,

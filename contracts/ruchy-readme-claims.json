@@ -24,7 +24,8 @@
     "compile",
     "lint",
     "test",
-    "wasm"
+    "wasm",
+    "build"
   ],
   "shell_commands": [
     "ruchy examples/readme/hello.ruchy",
