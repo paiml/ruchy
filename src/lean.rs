@@ -71,6 +71,7 @@ fn write_cache(dir: &Path, key: &str, out: &str) {
 pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<String, String> {
     check_mode(lean, file, budget, true)
 }
+/// Like `check`, bypassing the disk proof cache.
 pub fn check_uncached(
     lean: &std::ffi::OsStr,
     file: &str,
