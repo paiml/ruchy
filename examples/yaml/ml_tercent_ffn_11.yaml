@@ -1,0 +1,15 @@
+---
+def: ffn_11
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  silu_f64 x + relu_f64 (x - 1.10)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  ffn_11 2.75

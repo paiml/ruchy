@@ -383,6 +383,50 @@ impl FnEmit<'_> {
                 self.code.push(0x91); // f32.sqrt
                 self.local_set(self.reg_local[d as usize]);
             }
+            "silu_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.f64_const(1.0);
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.code.push(0xa1); // 0.0 - x
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0xa0); // 1.0 + exp(-x)
+                self.code.push(0xa3); // x / (...)
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "sign_f64" => {
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.f64_const(0.0);
+                self.code.push(0x61); // x == 0.0
+                self.local_get(x);
+                self.local_get(x);
+                self.code.push(0x62); // x != x (NaN)
+                self.code.push(0x72); // i32.or
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.code.push(0x05);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.code.push(0xa6); // f64.copysign
+                self.code.push(0x0b);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "relu_f64" => {
+                self.f64_const(0.0);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xa5); // f64.max
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "relu_f32" => {
+                self.f32_const(0.0);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x97); // f32.max
+                self.local_set(self.reg_local[d as usize]);
+            }
             "exp2_f64" => {
                 let exp_idx = self.helper_idx(HelperKind::ExpF64);
                 self.local_get(self.reg_local[args[0] as usize]);

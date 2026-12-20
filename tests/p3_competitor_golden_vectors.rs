@@ -765,3 +765,43 @@ fn stage_a_golden_erf_gelu_cbrt_exp2_four_way_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stage_a_golden_120_builtins_silu_sign_relu_four_way_bit_exact() {
+    let cases: &[(&str, &str, f64, f64)] = &[
+        ("silu_0", "def main : f64 := silu_f64 0.0\n", 0.0, 1e-15),
+        (
+            "silu_2",
+            "def main : f64 := silu_f64 2.0\n",
+            1.7615941559557646,
+            1e-12,
+        ),
+        (
+            "sign_neg",
+            "def main : f64 := sign_f64 (0.0 - 42.5)\n",
+            -1.0,
+            1e-15,
+        ),
+        ("sign_pos", "def main : f64 := sign_f64 9.25\n", 1.0, 1e-15),
+        ("sign_zero", "def main : f64 := sign_f64 0.0\n", 0.0, 1e-15),
+        (
+            "relu64_neg",
+            "def main : f64 := relu_f64 (0.0 - 3.5)\n",
+            0.0,
+            1e-15,
+        ),
+        (
+            "relu64_pos",
+            "def main : f64 := relu_f64 7.25\n",
+            7.25,
+            1e-15,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected}"
+        );
+    }
+}

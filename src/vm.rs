@@ -1144,6 +1144,22 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             Value::F64(x) => Value::F64(crate::det_math::gelu_f64(*x)),
             _ => return Err(bad("`gelu_f64` of a value that is not f64")),
         },
+        Prim::SiluF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::silu_f64(*x)),
+            _ => return Err(bad("`silu_f64` of a value that is not f64")),
+        },
+        Prim::SignF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::sign_f64(*x)),
+            _ => return Err(bad("`sign_f64` of a value that is not f64")),
+        },
+        Prim::ReluF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::relu_f64(*x)),
+            _ => return Err(bad("`relu_f64` of a value that is not f64")),
+        },
+        Prim::ReluF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::relu_f32(*x)),
+            _ => return Err(bad("`relu_f32` of a value that is not f32")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

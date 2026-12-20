@@ -1,0 +1,2 @@
+def main : f64 :=
+  silu_f64 2.0 + gelu_f64 2.0 + relu_f64 3.5 + sign_f64 (0.0 - 9.0) + erf_f64 1.0

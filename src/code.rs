@@ -80,6 +80,10 @@ pub(crate) enum Prim {
     CbrtF64,
     ErfF64,
     GeluF64,
+    SiluF64,
+    SignF64,
+    ReluF64,
+    ReluF32,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -208,6 +212,10 @@ impl Prim {
             "cbrt_f64" => Prim::CbrtF64,
             "erf_f64" => Prim::ErfF64,
             "gelu_f64" => Prim::GeluF64,
+            "silu_f64" => Prim::SiluF64,
+            "sign_f64" => Prim::SignF64,
+            "relu_f64" => Prim::ReluF64,
+            "relu_f32" => Prim::ReluF32,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -312,6 +320,10 @@ impl Prim {
             | Prim::CbrtF64
             | Prim::ErfF64
             | Prim::GeluF64
+            | Prim::SiluF64
+            | Prim::SignF64
+            | Prim::ReluF64
+            | Prim::ReluF32
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile
