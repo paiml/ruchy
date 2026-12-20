@@ -1,0 +1,28 @@
+---
+def: rope_qk_score
+args:
+  q0: f64
+  q1: f64
+  k0: f64
+  k1: f64
+  pos_q: f64
+  pos_k: f64
+  inv_freq: f64
+returns: f64
+export: true
+total: true
+body: |
+  let theta := (pos_q - pos_k) * inv_freq
+  let c := cos_f64 theta
+  let s := sin_f64 theta
+  let rk0 := k0 * c + k1 * s
+  let rk1 := k1 * c - k0 * s
+  (q0 * rk0 + q1 * rk1) * 0.7071067811865476
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  rope_qk_score 0.9 (0.0 - 0.4) 0.7 0.5 12.0 8.0 0.01
+    + rope_qk_score (0.0 - 0.3) 1.2 0.6 (0.0 - 0.8) 25.0 19.0 0.01
