@@ -177,3 +177,20 @@ bash scripts/export-hf-bundle.sh --out /tmp/hf-bundle --lm /tmp/out.apr --triple
 bash scripts/verify-vs-rust-speedup.sh --self-test
 bash scripts/verify-vs-rust-speedup.sh
 ```
+
+## 11. Pure-YAML `< 2 KiB` Direct WASM ML Kernels & HTML5 Canvas Sim/Shader Bake
+
+File: [`examples/11_pure_yaml_ml_kernels_and_html_bake.yaml`](examples/11_pure_yaml_ml_kernels_and_html_bake.yaml)
+
+```bash
+# 1. Run and verify zero-FMA deterministic output
+ruchy run docs/tutorials/examples/11_pure_yaml_ml_kernels_and_html_bake.yaml
+
+# 2. Bake a < 2 KiB Direct WASM ML inference/fine-tuning kernel bundle (verified byte-identical x86_64 == ARM64)
+ruchy bake --out /tmp/adamw-bundle examples/yaml/sovereign_adamw_finetune_step.yaml
+ruchy bake --verify /tmp/adamw-bundle
+
+# 3. Bake a zero-framework offline HTML5 Canvas + < 2 KiB Direct WASM game/sim/shader
+ruchy bake --strict --html /tmp/breakout.html examples/yaml/sovereign_breakout_game.yaml
+ruchy bake --strict --html /tmp/nbody.html examples/yaml/sovereign_nbody_leapfrog_sim.yaml
+```
