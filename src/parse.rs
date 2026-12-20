@@ -476,6 +476,7 @@ impl Parser {
             name,
             total,
             tool,
+            export: false,
             params,
             ret,
             requires,

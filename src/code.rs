@@ -605,6 +605,7 @@ mod tests {
             name: "main".to_string(),
             total: false,
             tool: false,
+            export: false,
             effects: crate::effect::Effects::PURE,
             params: Vec::new(),
             regs: vec![crate::types::Ty::Int],

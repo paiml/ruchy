@@ -1,5 +1,18 @@
 # Changelog
 
+## [5.78.0] - 2026-12-20
+
+### Fixed (Milestone 1 — Soundness & Modularity Gate)
+- **Direct WASM Contract Enforcement (`src/wasm/emit.rs`):** `emit_func` now enforces every `requires` clause at function entry and every `ensures` clause at every `Op::Ret`, setting `__ruchy_fault = 6` (`FAULT_CONTRACT`) on violation (matching the interpreter specification), and tree-shakes callees referenced inside contracts.
+- **Direct WASM Checked `Int`/`Nat` Overflow (`src/wasm/arith_ops.rs`):** Extracted `emit_bin` out of `src/wasm/emit.rs` into `src/wasm/arith_ops.rs` and added exact overflow/underflow checks for `Int` `+`/`-`/`*`/`/`/`%` (including `i64::MIN / -1` and `i64::MIN % -1`) and `Nat` `+`/`-`/`*` setting `__ruchy_fault = 1` (`FAULT_OVERFLOW`).
+- **Direct WASM `zeros(n > 4)` Explicit Zero-Fill (`src/wasm/prim_ops.rs`):** Emits an explicit `i64.store 0` loop over `0..n` so heap/arena reuse never exposes dirty bytes.
+- **Hot-File Modularization:** Split `src/wasm/arith_ops.rs` out of `src/wasm/emit.rs` and `src/vc_tests.rs` out of `src/vc.rs`.
+
+### Added (Milestone 2 — Integer Proof Core & YAML `export: true`)
+- **Lean 4.15.0 Contract Proving (`src/vc_contract.rs`):** Proves `Kind::Ensures` across every `Op::Ret` path (`ens_{f}_{idx}_{k}`) and `Kind::Requires` across every `Op::Call` site for non-public, non-escaping callees (`req_{f}_{idx}_{k}`), enabling `ruchy prove --strict` on contracted programs.
+- **Bilinear 2D Tensor Indexing (`lean/prelude_proofs.lean`, `src/vc.rs`):** Added zero-`sorry` Lean 4.15.0 theorems `rect_mul_step` and `rect_index_in_bounds`, plus `mul_atoms` linear step implications in `src/vc.rs` proving `0 <= i * cols + j < rows * cols` for flat 2D tensors.
+- **YAML `export: true` & Main-Less Direct WASM Modules (`src/yaml.rs`, `src/wasm/emit.rs`):** Functions marked `export: true` in YAML are auto-exported by `ruchy wasm --direct`, relaxing the `main` requirement for library/game/kernel modules.
+
 ## [5.77.0] - 2026-12-20
 
 ### Added

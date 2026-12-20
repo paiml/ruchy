@@ -32,6 +32,7 @@ pub struct Func {
     pub name: String,
     pub total: bool,
     pub tool: bool,
+    pub export: bool,
     /// What it can do besides compute. Written in the dump, in brackets
     /// after the header, unless it is `pure`.
     pub effects: crate::effect::Effects,

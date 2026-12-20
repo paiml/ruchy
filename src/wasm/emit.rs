@@ -157,25 +157,36 @@ fn elem_size(ty: &Ty) -> Result<i32, String> {
 /// directly from a verified pure Ruchy IR `Module`.
 pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, String> {
     module.verify()?;
-    let main_fn = module
-        .fns
-        .iter()
-        .find(|f| f.name == "main")
-        .ok_or_else(|| "the program has no `main`".to_string())?;
-    if !main_fn.effects.is_pure() {
-        return Err(format!("{} `{}`", super::REFUSED, main_fn.effects));
-    }
-
-    // Reachability-based dead-function elimination (tree-shaking) from `main` + `extra_exports`.
+    // Reachability-based dead-function elimination (tree-shaking) from `main` + `export: true` + `extra_exports`.
     let by_name: BTreeMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    let mut worklist: Vec<&str> = vec!["main"];
+    let mut root_exports: Vec<&str> = Vec::new();
+    if let Some(main_fn) = by_name.get("main") {
+        if !main_fn.effects.is_pure() {
+            return Err(format!("{} `{}`", super::REFUSED, main_fn.effects));
+        }
+        root_exports.push("main");
+    }
+    for f in &module.fns {
+        if f.export && f.name != "main" {
+            if !f.effects.is_pure() {
+                return Err(format!("{} `{}`", super::REFUSED, f.effects));
+            }
+            root_exports.push(f.name.as_str());
+        }
+    }
     for &name in extra_exports {
         if !by_name.contains_key(name) {
             return Err(format!("--export `{name}` is not a function of the module"));
         }
-        worklist.push(name);
+        if !root_exports.contains(&name) {
+            root_exports.push(name);
+        }
     }
+    if root_exports.is_empty() {
+        return Err("the program has no `main`".to_string());
+    }
+    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut worklist: Vec<&str> = root_exports.clone();
     while let Some(name) = worklist.pop() {
         if !reachable.insert(name) {
             continue;
@@ -273,12 +284,8 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         ("__ruchy_heap".into(), 0x03, G_HEAP),
     ];
     let mut exported_fns: BTreeMap<&str, u32> = BTreeMap::new();
-    exported_fns.insert("main", fn_index["main"]);
-    for &name in extra_exports {
-        let idx = *fn_index
-            .get(name)
-            .ok_or_else(|| format!("--export `{name}` is not a function of the module"))?;
-        exported_fns.insert(name, idx);
+    for &name in &root_exports {
+        exported_fns.insert(name, fn_index[name]);
     }
     for (name, idx) in exported_fns {
         exports.push((name.to_string(), 0x00, idx));

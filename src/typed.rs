@@ -31,6 +31,7 @@ pub struct TFn {
     pub name: String,
     pub total: bool,
     pub tool: bool,
+    pub export: bool,
     pub params: Vec<(String, Ty)>,
     pub ret: Ty,
     pub requires: Vec<TExpr>,

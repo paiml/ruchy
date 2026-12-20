@@ -40,6 +40,24 @@ theorem cholesky_square_size (n : Int) (h : 1 <= n) : 1 <= n * n := by
 theorem fft_len_positive (n : Int) (h : 1 <= n) : 0 < n := by
   omega
 
+
+theorem rect_mul_step (i r c : Int)
+    (hi0 : 0 <= i) (hir : i < r) (hc0 : 0 <= c) :
+    0 <= i * c /\ i * c + c <= r * c := by
+  constructor
+  · exact Int.mul_nonneg hi0 hc0
+  · have h1 : i + 1 <= r := by omega
+    have hmul : (i + 1) * c <= r * c := Int.mul_le_mul_of_nonneg_right h1 hc0
+    have hdist : (i + 1) * c = i * c + c := by rw [Int.add_mul, Int.one_mul]
+    omega
+
+theorem rect_index_in_bounds (i r j c : Int)
+    (hi0 : 0 <= i) (hir : i < r) (hj0 : 0 <= j) (hjc : j < c) :
+    0 <= i * c + j /\ i * c + j < r * c := by
+  have hc0 : 0 <= c := by omega
+  have hstep := rect_mul_step i r c hi0 hir hc0
+  omega
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -50,3 +68,5 @@ theorem fft_len_positive (n : Int) (h : 1 <= n) : 0 < n := by
 #print axioms nat_add_one_no_overflow
 #print axioms cholesky_square_size
 #print axioms fft_len_positive
+#print axioms rect_mul_step
+#print axioms rect_index_in_bounds

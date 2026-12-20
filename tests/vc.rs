@@ -525,6 +525,7 @@ fn by_hand(body: Vec<Op>) -> (String, bool) {
         name: "main".to_string(),
         total: false,
         tool: false,
+        export: false,
         effects: ruchy::effect::Effects::PURE,
         params: Vec::new(),
         regs: vec![

@@ -824,6 +824,7 @@ fn main_of(regs: Vec<Ty>, body: Vec<Op>) -> Func {
         name: "main".to_string(),
         total: false,
         tool: false,
+        export: false,
         effects: ruchy::effect::Effects::PURE,
         params: Vec::new(),
         regs,
