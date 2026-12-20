@@ -1,0 +1,21 @@
+---
+def: rms_norm_pair
+args:
+  x0: f64
+  x1: f64
+  g0: f64
+  g1: f64
+returns: f64
+export: true
+total: true
+body: |
+  let ms := 0.5 * (x0 * x0 + x1 * x1) + 0.00001
+  let inv := 1.0 / sqrt_f64 ms
+  (x0 * inv) * g0 + (x1 * inv) * g1
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  rms_norm_pair 1.5 (0.0 - 0.5) 0.8 1.2 + rms_norm_pair 0.4 2.1 1.1 0.9

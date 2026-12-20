@@ -54,5 +54,11 @@
 | `proven_crc_lut8` | `indirect_gather_bounds` | `PROVED-ELIDED` | 280.6 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
 | `sobel_3x3_gx` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 280.7 KiB | 4387.7 KiB | 4387.7 KiB | 4387.7 KiB | N/A (native) | 0 |
 | `secret_hmac_epoch` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.4 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `avg_window_stride` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.6 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | 580 B | 0 |
+| `det_swish_beta_eval` | `det_math_libm_parity` | `PROVED-ELIDED` | 297.4 KiB | 4412.3 KiB | 4412.4 KiB | 4412.3 KiB | 1044 B | 0 |
+| `total_pell_number` | `total_termination` | `PROVED-ELIDED` | 301.7 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | 495 B | 0 |
+| `hsv_luma_wasm` | `zero_wasi_direct_wasm_size` | `PROVED-ELIDED` | 297.4 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | 650 B | 0 |
+| `yaml_rms_norm_2d` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 297.4 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | 886 B | 0 |
+| `yaml_asteroid_thrust_step` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 301.1 KiB | 4412.4 KiB | 4412.6 KiB | 4412.4 KiB | 1024 B | 0 |
 
-<!-- table_sha256: 37d7e819262650b374e6189b71bc7292258eb99ad50df70741bf69901e33bb32 -->
+<!-- table_sha256: f5b5eede59229b12aae3848436eafbdb86c0f1fb22720bd45df92efbbcd47687 -->

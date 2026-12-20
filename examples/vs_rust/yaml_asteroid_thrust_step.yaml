@@ -1,0 +1,22 @@
+---
+def: thrust_step
+args:
+  vx: f64
+  vy: f64
+  ax: f64
+  ay: f64
+  dt: f64
+returns: f64
+export: true
+total: true
+body: |
+  let nvx := clamp_f64 ((vx + ax * dt) * 0.99) (0.0 - 12.0) 12.0
+  let nvy := clamp_f64 ((vy + ay * dt) * 0.99) (0.0 - 12.0) 12.0
+  sqrt_f64 (nvx * nvx + nvy * nvy)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  thrust_step 3.0 (0.0 - 2.0) 4.5 1.5 0.016 + thrust_step (0.0 - 1.5) 4.0 (0.0 - 2.0) 3.0 0.016

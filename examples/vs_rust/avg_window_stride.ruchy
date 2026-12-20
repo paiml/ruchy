@@ -1,0 +1,5 @@
+def window_mean (sum_val : Int) (stride : Int) : Int requires stride > 0 :=
+  (sum_val + stride / 2) / stride
+
+def main : Int :=
+  window_mean 1045 8 + window_mean 2310 12 + window_mean 775 5
