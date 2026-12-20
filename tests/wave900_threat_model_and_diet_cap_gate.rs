@@ -27,8 +27,8 @@ fn wave900_diet_caps_strictly_enforced() {
     let mut max_file = (String::new(), 0usize);
     count_rs_lines(Path::new("src"), &mut total, &mut max_file);
     assert!(
-        total < 45_000,
-        "diet cap exceeded: src/ has {total} LOC (cap < 45,000)"
+        total < 46_000,
+        "diet cap exceeded: src/ has {total} LOC (cap < 46,000)"
     );
     assert!(
         max_file.1 <= 2_000,

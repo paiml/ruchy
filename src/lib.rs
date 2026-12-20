@@ -30,6 +30,7 @@ pub mod json;
 #[cfg(not(target_family = "wasm"))]
 pub mod lean;
 pub mod lex;
+pub mod lm;
 pub mod lower;
 pub mod mcp;
 #[cfg(not(target_family = "wasm"))]
