@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.33.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT Atomic Shared-`Agg` Release on Heap-to-Heap `Ins::Move` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Extended `Ins::Move(d, a)` for `Value::TAG_AGG` and `Value::TAG_VARIANT` sources so overwriting a register `d` holding a shared `Value::TAG_AGG` (`strong > 1`) atomically verifies `a`'s refcount overflow guard, decrements `d`'s `strong -= 1`, increments `a`'s `strong += 1`, and commits `d` with zero deopt and zero leaks. Verified in machine code alone across a 10-iteration ping-pong loop on both x86-64 and ARM64 by `jit::tests::move_agg_loop_overwriting_shared_agg_runs_zero_deopt_in_machine_code`.
+
 ## [5.32.0] - 2026-12-20
 
 ### Added

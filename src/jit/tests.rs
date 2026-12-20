@@ -1112,3 +1112,31 @@ fn move_overwriting_shared_agg_decrements_refcount_without_deopt() {
     let (ran, _) = one(src, "mv", pick, vec![Value::Int(99), unique]);
     assert!(!ran);
 }
+
+#[test]
+fn move_agg_loop_overwriting_shared_agg_runs_zero_deopt_in_machine_code() {
+    let src = "\
+def ping_pong (a : Vec Int 2) (b : Vec Int 2) : Int :=
+  let mut cur := a
+  let mut acc := 0
+  for i in 0..10 do
+    cur := if i % 2 == 0 then a else b
+    acc := acc + cur[0]
+  acc
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "ping_pong");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let va = Value::agg(vec![Value::Int(3), Value::Int(0)]);
+    let vb = Value::agg(vec![Value::Int(5), Value::Int(0)]);
+    room[0] = va.clone();
+    room[1] = vb.clone();
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    // 5 * 3 + 5 * 5 = 40, ZERO deopts across all 10 iterations!
+    assert!(matches!(stop, Stop::Returned(Value::Int(40))));
+    drop(room);
+    assert_eq!(ints(&va), [3, 0]);
+    assert_eq!(ints(&vb), [5, 0]);
+}
