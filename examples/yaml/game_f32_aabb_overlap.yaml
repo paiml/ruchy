@@ -1,0 +1,18 @@
+---
+def: overlap_1d
+args:
+  a0: f32
+  a1: f32
+  b0: f32
+  b1: f32
+returns: f32
+total: true
+body: |
+  max_f32 0.0 (min_f32 a1 b1 - max_f32 a0 b0)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  overlap_1d 0.0 10.0 6.0 14.0

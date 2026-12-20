@@ -426,6 +426,69 @@ pub fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Deterministic IEEE-754-2019 / WASM `f32.abs`.
+#[inline]
+pub fn abs_f32(x: f32) -> f32 {
+    x.abs()
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.ceil`.
+#[inline]
+pub fn ceil_f32(x: f32) -> f32 {
+    x.ceil()
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.floor`.
+#[inline]
+pub fn floor_f32(x: f32) -> f32 {
+    x.floor()
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.trunc`.
+#[inline]
+pub fn trunc_f32(x: f32) -> f32 {
+    x.trunc()
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.nearest` (round ties to even).
+#[inline]
+pub fn nearest_f32(x: f32) -> f32 {
+    x.round_ties_even()
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.min` (NaN-propagating, -0.0 < +0.0).
+#[inline]
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    if a < b {
+        a
+    } else if b < a {
+        b
+    } else if a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.max` (NaN-propagating, +0.0 > -0.0).
+#[inline]
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    if a > b {
+        a
+    } else if b > a {
+        b
+    } else if a.is_sign_positive() {
+        a
+    } else {
+        b
+    }
+}
+/// Deterministic IEEE-754-2019 / WASM `f32.copysign`.
+#[inline]
+pub fn copysign_f32(a: f32, b: f32) -> f32 {
+    a.copysign(b)
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -635,5 +698,13 @@ fn det_lerp_f64(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
 fn det_smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
     let t = det_clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+fn det_min_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() { return f32::NAN; }
+    if a < b { a } else if b < a { b } else if a.is_sign_negative() { a } else { b }
+}
+fn det_max_f32(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() { return f32::NAN; }
+    if a > b { a } else if b > a { b } else if a.is_sign_positive() { a } else { b }
 }
 "##;

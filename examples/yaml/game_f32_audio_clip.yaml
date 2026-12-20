@@ -1,0 +1,15 @@
+---
+def: hard_clip
+args:
+  sample: f32
+returns: f32
+total: true
+body: |
+  min_f32 1.0 (max_f32 (0.0 - 1.0) sample)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  hard_clip 1.75 + hard_clip (0.0 - 0.5)

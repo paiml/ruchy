@@ -1,0 +1,1 @@
+def main : f32 := copysign_f32 20.250 (0.0 - 1.0)

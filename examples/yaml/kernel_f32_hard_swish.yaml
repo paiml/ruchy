@@ -1,0 +1,15 @@
+---
+def: hswish
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  x * min_f32 6.0 (max_f32 0.0 (x + 3.0)) / 6.0
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  hswish 1.5

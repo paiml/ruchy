@@ -1,0 +1,15 @@
+---
+def: int_pts
+args:
+  raw: f32
+returns: f32
+total: true
+body: |
+  trunc_f32 raw
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  int_pts 99.95 + int_pts (0.0 - 4.8)

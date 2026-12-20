@@ -1,0 +1,15 @@
+---
+def: lrelu
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  max_f32 x (0.01 * x)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  lrelu (0.0 - 10.0) + lrelu 4.0

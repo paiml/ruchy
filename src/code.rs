@@ -64,6 +64,14 @@ pub(crate) enum Prim {
     ClampF64,
     LerpF64,
     SmoothstepF64,
+    AbsF32,
+    CeilF32,
+    FloorF32,
+    TruncF32,
+    NearestF32,
+    MinF32,
+    MaxF32,
+    CopysignF32,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -176,6 +184,14 @@ impl Prim {
             "clamp_f64" => Prim::ClampF64,
             "lerp_f64" => Prim::LerpF64,
             "smoothstep_f64" => Prim::SmoothstepF64,
+            "abs_f32" => Prim::AbsF32,
+            "ceil_f32" => Prim::CeilF32,
+            "floor_f32" => Prim::FloorF32,
+            "trunc_f32" => Prim::TruncF32,
+            "nearest_f32" => Prim::NearestF32,
+            "min_f32" => Prim::MinF32,
+            "max_f32" => Prim::MaxF32,
+            "copysign_f32" => Prim::CopysignF32,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -271,6 +287,11 @@ impl Prim {
             | Prim::Ln1pF64
             | Prim::SigmoidF64
             | Prim::SoftplusF64
+            | Prim::AbsF32
+            | Prim::CeilF32
+            | Prim::FloorF32
+            | Prim::TruncF32
+            | Prim::NearestF32
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile
@@ -297,6 +318,9 @@ impl Prim {
             | Prim::MaxF64
             | Prim::CopysignF64
             | Prim::HypotF64
+            | Prim::MinF32
+            | Prim::MaxF32
+            | Prim::CopysignF32
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches

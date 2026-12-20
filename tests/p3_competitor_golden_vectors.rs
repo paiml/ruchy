@@ -606,3 +606,107 @@ fn stage_a_golden_centennial_100_builtins_lerp_smoothstep_four_way_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stage_a_golden_complete_wasm_f32_hardware_ops_four_way_bit_exact() {
+    let wt = wasmtime_bin();
+    let dir = std::env::temp_dir().join(format!("ruchy-p3-f32-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let cases: &[(&str, &str, f32)] = &[
+        (
+            "abs_f32_neg",
+            "def main : f32 := abs_f32 (0.0 - 3.5)\n",
+            3.5,
+        ),
+        ("ceil_f32_pos", "def main : f32 := ceil_f32 2.25\n", 3.0),
+        (
+            "floor_f32_neg",
+            "def main : f32 := floor_f32 (0.0 - 2.25)\n",
+            -3.0,
+        ),
+        (
+            "trunc_f32_neg",
+            "def main : f32 := trunc_f32 (0.0 - 2.75)\n",
+            -2.0,
+        ),
+        (
+            "nearest_f32_even",
+            "def main : f32 := nearest_f32 2.5\n",
+            2.0,
+        ),
+        (
+            "nearest_f32_odd",
+            "def main : f32 := nearest_f32 3.5\n",
+            4.0,
+        ),
+        (
+            "min_f32_cmp",
+            "def main : f32 := min_f32 4.5 (0.0 - 1.5)\n",
+            -1.5,
+        ),
+        (
+            "max_f32_cmp",
+            "def main : f32 := max_f32 4.5 (0.0 - 1.5)\n",
+            4.5,
+        ),
+        (
+            "copysign_f32_neg",
+            "def main : f32 := copysign_f32 7.25 (0.0 - 1.0)\n",
+            -7.25,
+        ),
+    ];
+    for &(label, src, expected) in cases {
+        let ast = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("{label}: parse: {e}"));
+        let typed = ruchy::check::check(&ast).unwrap_or_else(|e| panic!("{label}: check: {e}"));
+        let module = ruchy::lower::lower(&typed);
+
+        let vm_out = ruchy::vm::run(&module)
+            .unwrap_or_else(|e| panic!("{label}: vm: {e}"))
+            .trim()
+            .to_string();
+        let mut sink = Vec::new();
+        let jit_out = ruchy::vm::run_with(&module, &mut sink, ruchy::vm::Engine::Jit)
+            .unwrap_or_else(|e| panic!("{label}: jit: {e}"))
+            .trim()
+            .to_string();
+        assert_eq!(vm_out, jit_out, "{label}: VM != JIT");
+        let vm_f: f32 = vm_out.parse().expect("parse f32");
+        assert_eq!(
+            vm_f.to_bits(),
+            expected.to_bits(),
+            "{label}: got {vm_f}, expected {expected}"
+        );
+
+        let rs = ruchy::rust::emit(&module, label).unwrap_or_else(|e| panic!("{label}: rust: {e}"));
+        assert!(!rs.is_empty());
+
+        let wasm = ruchy::wasm::emit::emit_direct(&module, &[])
+            .unwrap_or_else(|e| panic!("{label}: wasm: {e}"));
+        assert!(
+            wasm.len() < 4096,
+            "{label}: wasm size {} >= 4096",
+            wasm.len()
+        );
+
+        if let Some(ref wt_bin) = wt {
+            let wf = dir.join(format!("{label}.wasm"));
+            std::fs::write(&wf, &wasm).expect("write wasm");
+            let out = Command::new(wt_bin)
+                .args(["--invoke", "main"])
+                .arg(&wf)
+                .output()
+                .expect("wasmtime");
+            assert!(
+                out.status.success(),
+                "{label}: wasmtime failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let w_f: f32 = String::from_utf8_lossy(&out.stdout)
+                .trim()
+                .parse()
+                .expect("parse wasm f32");
+            assert_eq!(vm_f.to_bits(), w_f.to_bits(), "{label}: VM != WASM");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

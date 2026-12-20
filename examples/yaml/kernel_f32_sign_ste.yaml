@@ -1,0 +1,15 @@
+---
+def: sign_f32
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  copysign_f32 1.0 x
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  sign_f32 (0.0 - 0.25) + sign_f32 4.5

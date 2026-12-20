@@ -1,0 +1,17 @@
+---
+def: f32_apex
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  let a := abs_f32 x
+  let r := nearest_f32 (sqrt_f32 a)
+  copysign_f32 (min_f32 100.0 (max_f32 0.0 r)) x
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  f32_apex (0.0 - 16.0) + f32_apex 25.0

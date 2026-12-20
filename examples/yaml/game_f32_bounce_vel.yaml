@@ -1,0 +1,16 @@
+---
+def: reflect_v
+args:
+  spd: f32
+  dir: f32
+returns: f32
+total: true
+body: |
+  copysign_f32 (abs_f32 spd * 0.85) (0.0 - dir)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  reflect_v 10.0 1.0
