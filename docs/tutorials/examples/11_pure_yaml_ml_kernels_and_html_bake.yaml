@@ -1,0 +1,19 @@
+---
+def: swiglu_logit
+args:
+  x: f64
+  gate: f64
+  temp: f64
+returns: f64
+total: true
+body: |
+  let h := silu_f64 gate * x
+  let inv_t := if temp > 0.05 then 1.0 / temp else 20.0
+  exp_f64 (clamp_f64 (h * inv_t) (-10.0) 10.0)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  swiglu_logit 1.25 0.8 0.5
