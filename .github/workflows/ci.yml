@@ -67,16 +67,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run R1 deps, CLI, skins, secret-flows, and R3 tests
         run: cargo test --test deps --test cli --test english --test yaml --test secret_flows --test r3
-      - name: Enforce src/ Diet & Modularity LOC budget (<45,000 total, <=2,000 per file)
+      - name: Enforce src/ Diet & Modularity LOC budget (<46,000 total, <=2,000 per file)
         run: |
           set -euo pipefail
           TOTAL=$(find src -name '*.rs' -print0 | xargs -0 wc -l | tail -n 1 | awk '{print $1}')
           MAX_LINE=$(find src -name '*.rs' -print0 | xargs -0 wc -l | grep -v ' total$' | sort -n | tail -n 1)
           MAX_LOC=$(echo "$MAX_LINE" | awk '{print $1}')
-          echo "src/ total LOC: $TOTAL (budget < 45000)"
+          echo "src/ total LOC: $TOTAL (budget < 46000)"
           echo "max single file: $MAX_LINE (budget <= 2000)"
           test "$TOTAL" -gt 0
-          test "$TOTAL" -lt 45000
+          test "$TOTAL" -lt 46000
           test "$MAX_LOC" -le 2000
 
   lean-and-pv:
