@@ -1,7 +1,8 @@
 # Ruchy Generated Rust vs Hand-Written Rust (`examples/vs_rust/`)
 
 - **Host:** `Linux x86_64` | **Compiler:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`
-- **Pairs:** `36` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
+- **Pairs:** `60` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
+- **Flags:** Ruchy `--size` uses `-C opt-level=z -C panic=abort -C lto=fat -C codegen-units=1 -C strip=symbols`; baseline Rust columns use default unstripped `rustc -O`.
 - **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/vs_rust_gate.rs`)
 
 | Pair ID | Mechanism | Safety | Ruchy `--size` ELF | Naive `rustc -O` | Idiomatic `rustc -O` | Expert `rustc -O` | Direct WASM | Ruchy `panic_bounds_check` |
@@ -67,4 +68,4 @@
 | `blur_box_3x3_sum` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 280.7 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
 | `secret_audit_partition` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.5 KiB | 4387.8 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
 
-<!-- table_sha256: 6016bab5e3c3a468106d5a80a90aff3473cfd59fc541bd37cc099aceb9be1ab7 -->
+<!-- table_sha256: e6cebad02ec5dcb8f51e422850c72387d79d762a3d56e1f962ca7cabe4f6cb4b -->

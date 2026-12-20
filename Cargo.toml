@@ -18,13 +18,13 @@ include = [
   "wasm/**",
   "corpus/**",
   "bench/**",
-  "allowlist.txt",
-  "README.md",
-  "CHANGELOG.md",
-  "THREAT_MODEL.md",
-  "LICENSE*",
-  "Cargo.toml",
-  "Cargo.lock",
+  "/allowlist.txt",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/THREAT_MODEL.md",
+  "/LICENSE*",
+  "/Cargo.toml",
+  "/Cargo.lock",
 ]
 
 [lib]
