@@ -1,7 +1,7 @@
 # Ruchy Generated Rust vs Hand-Written Rust (`examples/vs_rust/`)
 
 - **Host:** `Linux x86_64` | **Compiler:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`
-- **Pairs:** `24` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
+- **Pairs:** `30` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
 - **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/vs_rust_gate.rs`)
 
 | Pair ID | Mechanism | Safety | Ruchy `--size` ELF | Naive `rustc -O` | Idiomatic `rustc -O` | Expert `rustc -O` | Direct WASM | Ruchy `panic_bounds_check` |
@@ -30,5 +30,11 @@
 | `yaml_dpo_preference_loss` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 302.1 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 1705 B | 0 |
 | `proven_dot4_bounds` | `indirect_gather_bounds` | `PROVED-ELIDED` | 281.7 KiB | 4387.7 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
 | `bilinear_2x2_patch` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 281.1 KiB | 4387.7 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
+| `secret_hmac_length_guard` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.4 KiB | 4387.8 KiB | 4387.2 KiB | 4387.8 KiB | N/A (native) | 0 |
+| `cholesky_spd_3x3` | `aprender_cholesky_builtin` | `CHECKED-FAULT` | 303.4 KiB | 4413.6 KiB | 4413.7 KiB | 4413.6 KiB | N/A (native) | 0 |
+| `fft_impulse_8pt` | `aprender_fft_builtin` | `CHECKED-FAULT` | 303.2 KiB | 4413.6 KiB | 4413.7 KiB | 4413.6 KiB | N/A (native) | 0 |
+| `threefry_uniform_mean` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.9 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | N/A (native) | 0 |
+| `weighted_avg_nonzero` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.6 KiB | 4387.8 KiB | 4387.8 KiB | 4387.8 KiB | 763 B | 0 |
+| `total_jacobsthal` | `total_termination` | `PROVED-ELIDED` | 301.9 KiB | 4387.9 KiB | 4387.8 KiB | 4387.7 KiB | 587 B | 0 |
 
-<!-- table_sha256: e348db191dfe7864305e389c31873d88c5c35626c71cd85580edd904b25d6a55 -->
+<!-- table_sha256: ddbfbd4d3b43bc55ed4e16013c7b5f91b795870fddcf887cb7087b6f3b2a091c -->
