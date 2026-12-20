@@ -1,5 +1,5 @@
 ---
-def: relu_f32
+def: apply_relu_f32
 args:
   x: f32
 returns: f32
@@ -12,4 +12,4 @@ returns: f32
 export: true
 total: true
 body: |
-  relu_f32 (0.0 - 2.5) + relu_f32 3.25
+  apply_relu_f32 (0.0 - 2.5) + apply_relu_f32 3.25
