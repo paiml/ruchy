@@ -1057,15 +1057,6 @@ impl Asm<'_> {
         true
     }
 
-    /// `d` takes the element of the vector in `a` at the index in `i`.
-    /// Increments `strong` on the `*const AggInner` currently in `A`, exiting on overflow.
-    fn inc_agg_strong_a(&mut self, shape: super::exe::Shape) {
-        self.access(false, Size::Quad, TAG, A, shape.strong.into());
-        self.word(0xB100_0400 | TAG << 5 | TAG);
-        self.exit_if(EQ);
-        self.access(true, Size::Quad, TAG, A, shape.strong.into());
-    }
-
     /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[VECTOR]` into register `d`
     /// (which may be plain or hold a shared `Value::TAG_AGG` with `strong > 1`),
     /// atomically checking source overflow and releasing `d` before committing.
@@ -1149,20 +1140,61 @@ impl Asm<'_> {
     /// register it came from.
     /// Writes a `Value::TAG_AGG` or `Value::TAG_VARIANT` from register `v` into the
     /// plain destination slot at `[VECTOR]`, incrementing `v`'s `AggRc` strong count inline.
-    fn write_other_to_vector(&mut self, shape: super::exe::Shape, v: Reg) {
+    /// Releases a plain or shared (`strong > 1`) `Value::TAG_AGG` / `Value::TAG_VARIANT`
+    /// in the destination slot at `[VECTOR]` without clobbering `A` or `VECTOR`.
+    fn release_shared_at_vector(&mut self, shape: super::exe::Shape) {
         self.seen.clear();
         self.access(false, Size::Quad, TAG, VECTOR, 0);
         self.cmp_imm(TAG, LAST_PLAIN.into());
-        self.exit_if(HI);
+        let bls_done = self.bytes.len();
+        self.word(0x5400_0000 | LS);
+        self.cmp_imm(TAG, Value::TAG_AGG.into());
+        let beq_agg = self.bytes.len();
+        self.word(0x5400_0000 | EQ);
+        self.cmp_imm(TAG, Value::TAG_VARIANT.into());
+        self.exit_if(NE);
+        // Variant: load AggRc ptr from [VECTOR + 16] into SECOND
+        self.access(false, Size::Quad, SECOND, VECTOR, 16);
+        let b_dec = self.bytes.len();
+        self.word(0x1400_0000);
+        // agg_ptr:
+        let agg_words = ((self.bytes.len() - beq_agg) / 4) as u32;
+        let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
+        self.bytes[beq_agg..beq_agg + 4].copy_from_slice(&beq_word.to_le_bytes());
+        self.access(false, Size::Quad, SECOND, VECTOR, 8);
+        // dec_strong:
+        let dec_words = ((self.bytes.len() - b_dec) / 4) as u32;
+        let b_word = 0x1400_0000 | dec_words;
+        self.bytes[b_dec..b_dec + 4].copy_from_slice(&b_word.to_le_bytes());
+        self.access(false, Size::Quad, TAG, SECOND, shape.strong.into());
+        self.cmp_imm(TAG, 1);
+        self.exit_if(LS);
+        // sub TAG, TAG, #1
+        self.word(0xD100_0400 | TAG << 5 | TAG);
+        self.access(true, Size::Quad, TAG, SECOND, shape.strong.into());
+        let done_words = ((self.bytes.len() - bls_done) / 4) as u32;
+        let bls_word = 0x5400_0000 | (done_words << 5) | LS;
+        self.bytes[bls_done..bls_done + 4].copy_from_slice(&bls_word.to_le_bytes());
+    }
+
+    fn write_other_to_vector(&mut self, shape: super::exe::Shape, v: Reg) {
+        self.seen.clear();
         self.slot(false, Size::Quad, TAG, v as usize, 0);
         self.cmp_imm(TAG, Value::TAG_AGG.into());
         let beq_agg = self.bytes.len();
         self.word(0x5400_0000 | EQ);
         self.cmp_imm(TAG, Value::TAG_VARIANT.into());
         self.exit_if(NE);
-        // Variant: load AggRc ptr from [v + 16] into A, inc strong, copy vtag + ptr + tag
+        // Variant: load ptr -> A; check strong != usize::MAX before mutating [VECTOR]
         self.slot(false, Size::Quad, A, v as usize, 16);
-        self.inc_agg_strong_a(shape);
+        self.access(false, Size::Quad, TAG, A, shape.strong.into());
+        self.word(0xB100_0400 | TAG << 5 | TAG);
+        self.exit_if(EQ);
+        self.release_shared_at_vector(shape);
+        // Commit atomically: inc strong, copy vtag + ptr + tag
+        self.access(false, Size::Quad, TAG, A, shape.strong.into());
+        self.word(0x9100_0400 | TAG << 5 | TAG);
+        self.access(true, Size::Quad, TAG, A, shape.strong.into());
         self.load(Size::Quad, SECOND, v);
         self.access(true, Size::Quad, SECOND, VECTOR, 8);
         self.access(true, Size::Quad, A, VECTOR, 16);
@@ -1175,7 +1207,13 @@ impl Asm<'_> {
         let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
         self.bytes[beq_agg..beq_agg + 4].copy_from_slice(&beq_word.to_le_bytes());
         self.load(Size::Quad, A, v);
-        self.inc_agg_strong_a(shape);
+        self.access(false, Size::Quad, TAG, A, shape.strong.into());
+        self.word(0xB100_0400 | TAG << 5 | TAG);
+        self.exit_if(EQ);
+        self.release_shared_at_vector(shape);
+        self.access(false, Size::Quad, TAG, A, shape.strong.into());
+        self.word(0x9100_0400 | TAG << 5 | TAG);
+        self.access(true, Size::Quad, TAG, A, shape.strong.into());
         self.access(true, Size::Quad, A, VECTOR, 8);
         self.number(TAG, Value::TAG_AGG.into());
         self.access(true, Size::Quad, TAG, VECTOR, 0);
@@ -1195,10 +1233,7 @@ impl Asm<'_> {
             if !self.element(shape, a, i, true) {
                 return false;
             }
-            // The element written over must need no drop.
-            self.access(false, Size::Quad, TAG, VECTOR, 0);
-            self.cmp_imm(TAG, LAST_PLAIN.into());
-            self.exit_if(HI);
+            self.release_shared_at_vector(shape);
             self.load(Size::Quad, A, v);
             self.access(true, Size::Quad, A, VECTOR, 8);
             self.number(TAG, tag.into());
@@ -1236,19 +1271,17 @@ impl Asm<'_> {
         self.cmp(TAG, SECOND);
         self.exit_if(LS);
         self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+        if part > 0 {
+            self.number(SECOND, part.into());
+            self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
+        }
         if let Some(tag) = v_tag {
-            self.access(false, Size::Quad, TAG, VECTOR, part as usize);
-            self.cmp_imm(TAG, LAST_PLAIN.into());
-            self.exit_if(HI);
+            self.release_shared_at_vector(shape);
             self.load(Size::Quad, A, v);
-            self.access(true, Size::Quad, A, VECTOR, part as usize + 8);
+            self.access(true, Size::Quad, A, VECTOR, 8);
             self.number(TAG, tag.into());
-            self.access(true, Size::Quad, TAG, VECTOR, part as usize);
+            self.access(true, Size::Quad, TAG, VECTOR, 0);
         } else {
-            if part > 0 {
-                self.number(SECOND, part.into());
-                self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
-            }
             self.write_other_to_vector(shape, v);
         }
         true
