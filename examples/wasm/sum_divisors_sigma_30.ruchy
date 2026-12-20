@@ -1,0 +1,16 @@
+-- Sum-of-divisors sigma_1(1..30) sieve & perfect-number count (6 and 28 -> 2)
+def main : Nat :=
+  let mut sig := fill 31 0
+  for d in 1..31 do
+    let mut m := d
+    for step in 0..31 do
+      if m <= 30 then
+        sig[m] := sig[m] + d
+        m := m + d
+  let mut acc := 0
+  let mut perf := 0
+  for n in 1..31 do
+    acc := acc + sig[n]
+    if sig[n] == 2 * n then
+      perf := perf + 1
+  acc * 10 + perf

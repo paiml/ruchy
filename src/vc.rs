@@ -558,6 +558,44 @@ impl Walk<'_> {
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
+                    BinOp::Mul if y.lit == Some(-1) => Some(
+                        if let Some(inner) = x
+                            .text
+                            .strip_prefix("((0 : Int) - ")
+                            .and_then(|s| s.strip_suffix(')'))
+                        {
+                            Term {
+                                text: inner.to_string(),
+                                lit: None,
+                                vars: x.vars.clone(),
+                            }
+                        } else {
+                            Term {
+                                text: format!("((0 : Int) - {})", x.text),
+                                lit: None,
+                                vars: x.vars.clone(),
+                            }
+                        },
+                    ),
+                    BinOp::Mul if x.lit == Some(-1) => Some(
+                        if let Some(inner) = y
+                            .text
+                            .strip_prefix("((0 : Int) - ")
+                            .and_then(|s| s.strip_suffix(')'))
+                        {
+                            Term {
+                                text: inner.to_string(),
+                                lit: None,
+                                vars: y.vars.clone(),
+                            }
+                        } else {
+                            Term {
+                                text: format!("((0 : Int) - {})", y.text),
+                                lit: None,
+                                vars: y.vars.clone(),
+                            }
+                        },
+                    ),
                     _ => None,
                 };
                 // A product of two unknowns is given a name: the

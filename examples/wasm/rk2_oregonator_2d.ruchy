@@ -1,0 +1,14 @@
+-- Reduced 2D Oregonator chemical oscillator RK2 midpoint integration
+def du (u : f64) (v : f64) : f64 := u * (1.0 - u) - 0.5 * v * (u - 0.02) / (u + 0.02)
+def dv (u : f64) (v : f64) : f64 := 0.2 * (u - v)
+
+def main : f64 :=
+  let h := 0.02
+  let mut u := 0.5
+  let mut v := 0.2
+  for step in 0..40 do
+    let u2 := u + 0.5 * h * du u v
+    let v2 := v + 0.5 * h * dv u v
+    u := u + h * du u2 v2
+    v := v + h * dv u2 v2
+  u + v

@@ -1,0 +1,9 @@
+-- Perrin sequence P(n) = P(n-2) + P(n-3) with P(0)=3, P(1)=0, P(2)=2 up to n = 24
+def main : Int :=
+  let mut p := fill 25 0
+  p[0] := 3
+  p[1] := 0
+  p[2] := 2
+  for n in 3..25 do
+    p[n] := p[n - 2] + p[n - 3]
+  p[24] * 10 + (if p[23] % 23 == 0 then 1 else 0)

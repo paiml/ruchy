@@ -1038,24 +1038,40 @@ impl FnEmit<'_> {
                     }
                 } else {
                     self.consts.clear();
-                    self.local_get(self.reg_local[*c as usize]);
-                    self.code.push(0x04); // if void
-                    self.code.push(0x40);
-                    // Track an extra 1 WASM nesting depth for inner breaks
-                    for d in &mut self.block_depths {
-                        *d += 1;
-                    }
-                    self.emit_ops(then_ops)?;
-                    if !else_ops.is_empty() {
-                        self.consts.clear();
-                        self.code.push(0x05); // else
+                    if then_ops.is_empty() && !else_ops.is_empty() {
+                        self.local_get(self.reg_local[*c as usize]);
+                        self.code.push(0x45); // i32.eqz
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        for d in &mut self.block_depths {
+                            *d += 1;
+                        }
                         self.emit_ops(else_ops)?;
+                        for d in &mut self.block_depths {
+                            *d -= 1;
+                        }
+                        self.code.push(0x0b); // end if
+                        self.consts.clear();
+                    } else {
+                        self.local_get(self.reg_local[*c as usize]);
+                        self.code.push(0x04); // if void
+                        self.code.push(0x40);
+                        // Track an extra 1 WASM nesting depth for inner breaks
+                        for d in &mut self.block_depths {
+                            *d += 1;
+                        }
+                        self.emit_ops(then_ops)?;
+                        if !else_ops.is_empty() {
+                            self.consts.clear();
+                            self.code.push(0x05); // else
+                            self.emit_ops(else_ops)?;
+                        }
+                        for d in &mut self.block_depths {
+                            *d -= 1;
+                        }
+                        self.code.push(0x0b); // end if
+                        self.consts.clear();
                     }
-                    for d in &mut self.block_depths {
-                        *d -= 1;
-                    }
-                    self.code.push(0x0b); // end if
-                    self.consts.clear();
                 }
             }
             Op::Block(ops) => {

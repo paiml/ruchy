@@ -1,0 +1,19 @@
+-- Interval merging & total covered length on 6 sorted intervals
+def main : Int :=
+  let starts := [1, 2, 6, 8, 12, 15]
+  let ends := [4, 5, 10, 9, 16, 18]
+  let mut cur_s := starts[0]
+  let mut cur_e := ends[0]
+  let mut covered := 0
+  let mut merged_cnt := 1
+  for i in 1..6 do
+    if starts[i] <= cur_e then
+      if ends[i] > cur_e then
+        cur_e := ends[i]
+    else
+      covered := covered + (cur_e - cur_s)
+      cur_s := starts[i]
+      cur_e := ends[i]
+      merged_cnt := merged_cnt + 1
+  covered := covered + (cur_e - cur_s)
+  merged_cnt * 100 + covered

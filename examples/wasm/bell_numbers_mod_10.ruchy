@@ -1,0 +1,17 @@
+-- Bell numbers B(0..9) via binomial recurrence B(n+1) = sum C(n,k)*B(k) (B(9) = 21147)
+def main : Nat :=
+  let mut c := fill 100 0
+  for n in 0..10 do
+    c[n * 10] := 1
+    for k in 1..10 do
+      if k <= n then
+        c[n * 10 + k] := c[(n - 1) * 10 + (k - 1)] + c[(n - 1) * 10 + k]
+  let mut b := fill 10 0
+  b[0] := 1
+  for n in 0..9 do
+    let mut s := 0
+    for k in 0..10 do
+      if k <= n then
+        s := s + c[n * 10 + k] * b[k]
+    b[n + 1] := s
+  b[9]
