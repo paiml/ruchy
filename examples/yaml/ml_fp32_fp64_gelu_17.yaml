@@ -1,0 +1,15 @@
+---
+def: mp_gelu_17
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  f64_to_f32 (gelu_f64 (f32_to_f64 x))
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  mp_gelu_17 2.125

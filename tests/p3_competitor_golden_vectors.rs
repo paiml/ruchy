@@ -805,3 +805,34 @@ fn stage_a_golden_120_builtins_silu_sign_relu_four_way_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stage_a_golden_mixed_precision_f32_f64_conversions_four_way_bit_exact() {
+    let cases: &[(&str, &str, f64, f64)] = &[
+        (
+            "f32_to_f64_exact",
+            "def main : f64 := f32_to_f64 3.25\n",
+            3.25,
+            1e-15,
+        ),
+        (
+            "mixed_gelu_rt",
+            "def main : f64 := f32_to_f64 (f64_to_f32 (gelu_f64 1.5))\n",
+            (1.3997898_f32 as f64),
+            1e-6,
+        ),
+        (
+            "mixed_silu_rt",
+            "def main : f64 := f32_to_f64 (f64_to_f32 (silu_f64 2.0))\n",
+            (1.7615942_f32 as f64),
+            1e-6,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected}"
+        );
+    }
+}
