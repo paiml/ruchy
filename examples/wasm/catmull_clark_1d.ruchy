@@ -1,0 +1,14 @@
+-- Flagship #428: Chaikin corner-cutting 1D curve subdivision (2 levels on 6 control points)
+def main : f64 :=
+  let p0 := [0.0, 1.0, 3.0, 2.5, 4.0, 1.5]
+  -- Level 1: 10 points
+  let mut p1 := zeros 10
+  for i in 0..5 do
+    p1[i * 2] := 0.75 * p0[i] + 0.25 * p0[i + 1]
+    p1[i * 2 + 1] := 0.25 * p0[i] + 0.75 * p0[i + 1]
+  -- Level 2: 18 points
+  let mut p2 := zeros 18
+  for i in 0..9 do
+    p2[i * 2] := 0.75 * p1[i] + 0.25 * p1[i + 1]
+    p2[i * 2 + 1] := 0.25 * p1[i] + 0.75 * p1[i + 1]
+  sum p2

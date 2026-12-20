@@ -1,0 +1,19 @@
+-- Flagship #424: 3D signed-distance-field (SDF) sphere-tracing raymarcher onto a torus
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  -- Torus centered at origin: major R = 1.5, minor r = 0.4; ray from (0, 0.2, 4.0) dir (0, 0, -1)
+  let mut t := 0.0
+  for _step in 0..24 do
+    let px := 0.5
+    let py := 0.2
+    let pz := 4.0 - t
+    let qx := sqrt_h (px * px + pz * pz) - 1.5
+    let dist := sqrt_h (qx * qx + py * py) - 0.4
+    if dist > 0.0001 then
+      t := t + dist
+  t

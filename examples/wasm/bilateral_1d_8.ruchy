@@ -1,0 +1,17 @@
+-- Flagship #429: Edge-preserving 1D bilateral filter on an 8-pixel noisy step edge
+def main : f64 :=
+  let sig := [1.0, 1.1, 0.9, 1.05, 5.0, 4.9, 5.1, 5.0]
+  let mut out_sum := 0.0
+  for i in 0..8 do
+    let mut num := 0.0
+    let mut den := 0.0
+    for j in 0..8 do
+      let di := if i >= j then i - j else j - i
+      let ws := 1.0 / (1.0 + (int_to_f64 (if di == 0 then 0 else if di == 1 then 1 else 4)))
+      let dv := sig[i] - sig[j]
+      let wr := 1.0 / (1.0 + dv * dv * 2.0)
+      let w := ws * wr
+      num := num + w * sig[j]
+      den := den + w
+    out_sum := out_sum + num / den
+  out_sum

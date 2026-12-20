@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.73.0] - 2026-12-20
+
+### Added — 430-Flagship-Sim Milestone
+- **430 Flagship Zero-WASI Direct-WASM Simulations (`421..=430`):** Added 10 new `< 4 KiB` zero-WASI deterministic 3D graphics, shading, raymarching & image-processing simulations (`quat_slerp_norm`, `rodrigues_rot_3d`, `phong_brdf_shade`, `sdf_torus_march`, `barycentric_tri`, `aabb_ray_slab`, `rgb_to_hsv_luma`, `catmull_clark_1d`, `bilateral_1d_8`, `sobel_edge_4x4`), all verified 4-way bit-exact (`tests/wave73_suite.rs`).
+- **Direct WASM Unified Loop-Free `zeros(1..=4)` & `fill(1..=4)` Fast-Path (`src/wasm/prim_ops.rs`):** Unrolls 1D/2D/3D/4D vector initialization into straight-line stores with zero WASM loop control flow.
+- **Prover Power 58.0 (`src/vc.rs`):** Exact `(-x) / x == -1`, `x / (-x) == -1`, `(-x) % x == 0`, `x % (-x) == 0`, and `(-(q * k)) / k == -q` / `(-(q * k)) % k == 0` in `vc::divided`.
+
 ## [5.72.0] - 2026-12-20
 
 ### Added — 420-Flagship-Sim Milestone

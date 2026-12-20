@@ -1,0 +1,18 @@
+-- Flagship #427: sRGB to HSV saturation/value + Rec.709 luminance checksum over 8 colors
+def main : f64 :=
+  let rs := [1.0, 0.2, 0.8, 0.5, 0.1, 0.9, 0.4, 0.6]
+  let gs := [0.3, 0.9, 0.8, 0.2, 0.4, 0.5, 0.7, 0.6]
+  let bs := [0.2, 0.4, 0.1, 0.8, 0.9, 0.2, 0.3, 0.6]
+  let mut acc := 0.0
+  for i in 0..8 do
+    let r := rs[i]
+    let g := gs[i]
+    let b := bs[i]
+    let mx1 := if r > g then r else g
+    let mx := if mx1 > b then mx1 else b
+    let mn1 := if r < g then r else g
+    let mn := if mn1 < b then mn1 else b
+    let sat := if mx > 0.0 then (mx - mn) / mx else 0.0
+    let luma := 0.2126 * r + 0.7152 * g + 0.0722 * b
+    acc := acc + mx + sat + luma
+  acc
