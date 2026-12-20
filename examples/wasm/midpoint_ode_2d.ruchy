@@ -1,0 +1,11 @@
+-- Explicit midpoint 2D harmonic oscillator (x' = v, v' = -x) energy check after 60 steps
+def main : f64 :=
+  let h := 0.05
+  let mut x := 1.0
+  let mut v := 0.0
+  for step in 0..60 do
+    let xm := x + 0.5 * h * v
+    let vm := v - 0.5 * h * x
+    x := x + h * vm
+    v := v - h * xm
+  x * x + v * v

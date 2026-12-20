@@ -1,0 +1,30 @@
+-- 4-bucket distribution sort on 8 integers in [0, 39]
+def main : Nat :=
+  let a := [34, 7, 22, 15, 3, 29, 11, 38]
+  let mut b := fill 32 0
+  let mut cnt := fill 4 0
+  for i in 0..8 do
+    let bi := a[i] / 10
+    let c := cnt[bi]
+    b[bi * 8 + c] := a[i]
+    cnt[bi] := c + 1
+  for bi in 0..4 do
+    let c := cnt[bi]
+    for i in 0..8 do
+      for j in 0..8 do
+        if i < c then
+          if j > i then
+            if j < c then
+              if b[bi * 8 + i] > b[bi * 8 + j] then
+                let t := b[bi * 8 + i]
+                b[bi * 8 + i] := b[bi * 8 + j]
+                b[bi * 8 + j] := t
+  let mut out := fill 8 0
+  let mut pos := 0
+  for bi in 0..4 do
+    let c := cnt[bi]
+    for j in 0..8 do
+      if j < c then
+        out[pos] := b[bi * 8 + j]
+        pos := pos + 1
+  out[0] * 10000 + out[4] * 100 + out[7]

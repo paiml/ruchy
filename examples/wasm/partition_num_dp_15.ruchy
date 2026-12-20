@@ -1,0 +1,9 @@
+-- Integer partition function p(15) via dynamic programming (p(15) = 176)
+def main : Int :=
+  let mut p := fill 16 0
+  p[0] := 1
+  for k in 1..16 do
+    for n in 1..16 do
+      if n >= k then
+        p[n] := p[n] + p[n - k]
+  p[15] * 1000 + p[10]

@@ -1,0 +1,19 @@
+-- Collatz stopping-time maximum and argmax over 1..=32
+def steps (n0 : Int) : Int :=
+  let mut n := n0
+  let mut c := 0
+  for iter in 0..200 do
+    if n > 1 then
+      n := if n % 2 == 0 then n / 2 else 3 * n + 1
+      c := c + 1
+  c
+
+def main : Int :=
+  let mut best_c := 0
+  let mut best_n := 1
+  for n in 1..33 do
+    let c := steps n
+    if c > best_c then
+      best_c := c
+      best_n := n
+  best_n * 1000 + best_c

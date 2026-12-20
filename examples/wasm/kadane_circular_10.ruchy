@@ -1,0 +1,19 @@
+-- Maximum circular subarray sum via dual Kadane (max & min subarray) on 10 elements
+def main : Int :=
+  let a := [8, -1, 3, 4, -12, 2, 5, -3, 6, 4]
+  let mut sum_all := 0
+  let mut cur_max := a[0]
+  let mut best_max := a[0]
+  let mut cur_min := a[0]
+  let mut best_min := a[0]
+  for i in 0..10 do
+    sum_all := sum_all + a[i]
+    if i > 0 then
+      cur_max := if cur_max + a[i] > a[i] then cur_max + a[i] else a[i]
+      if cur_max > best_max then
+        best_max := cur_max
+      cur_min := if cur_min + a[i] < a[i] then cur_min + a[i] else a[i]
+      if cur_min < best_min then
+        best_min := cur_min
+  let wrap := sum_all - best_min
+  if wrap > best_max then wrap else best_max

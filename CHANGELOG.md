@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.49.0] - 2026-12-20
+
+### Added
+- **190-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave49_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`pigeonhole_sort_10`, `bucket_rank_sort_8`, `kadane_circular_10`, `rod_cutting_dp_12`, `subset_sum_dp_24`, `partition_num_dp_15`, `pell_equation_iter`, `collatz_max_steps_32`, `midpoint_ode_2d`, `gauss_legendre_3pt`), bringing the verified 4-way bit-exact flagship suite to **190 simulations**.
+- **Direct WASM Known-Bounds `Op::Index` Check & Offset Folding (`src/wasm/emit.rs`):** When a vector's length (`consts.vec_lens`) and index (`consts.ints`) are both statically known and `0 <= idx < len`, elides the runtime bounds check and folds `8 + idx * esz` into a single `i32.const` offset while preserving exact fault semantics for dynamic or out-of-bounds indices.
+- **Prover Power 34.0 (`src/vc.rs`):** Exact symbolic self-division (`x / x == 1`) and self-remainder (`x % x == 0`) simplification in `vc::divided` after division-by-zero verification, preserving zero claim weakening under live Lean `4.15.0 --strict`.
+
 ## [5.48.0] - 2026-12-20
 
 ### Added

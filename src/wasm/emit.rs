@@ -892,32 +892,48 @@ impl FnEmit<'_> {
                     return Err("direct WASM Index on non-Vec".into());
                 };
                 let esz = elem_size(elem)?;
-                // Bounds check: idx < 0 || idx >= len
-                self.local_get(self.reg_local[*i as usize]);
-                self.local_tee(self.tmp_i64_a);
-                self.i64_const(0);
-                self.code.push(0x53); // i64.lt_s
-                self.local_get(self.tmp_i64_a);
-                self.local_get(self.reg_local[*a as usize]);
-                self.code.push(0x28);
-                self.code.push(0x02);
-                self.code.push(0x00);
-                self.code.push(0xad); // i64.extend_i32_u
-                self.code.push(0x59); // i64.ge_u
-                self.code.push(0x72); // i32.or
-                self.code.push(0x04);
-                self.code.push(0x40);
-                self.emit_fault_return(FAULT_INDEX)?;
-                self.code.push(0x0b);
-                // addr = ptr + 8 + idx * esz
-                self.local_get(self.reg_local[*a as usize]);
-                self.i32_const(8);
-                self.code.push(0x6a);
-                self.local_get(self.tmp_i64_a);
-                self.code.push(0xa7); // i32.wrap_i64
-                self.i32_const(esz);
-                self.code.push(0x6c); // i32.mul
-                self.code.push(0x6a); // i32.add
+                let known_in_bounds = self
+                    .consts
+                    .vec_lens
+                    .get(a)
+                    .zip(self.consts.ints.get(i))
+                    .and_then(|(&len, &idx)| {
+                        (idx >= 0 && idx < len)
+                            .then(|| (idx as i32).checked_mul(esz)?.checked_add(8))
+                            .flatten()
+                    });
+                if let Some(off) = known_in_bounds {
+                    self.local_get(self.reg_local[*a as usize]);
+                    self.i32_const(off);
+                    self.code.push(0x6a); // i32.add
+                } else {
+                    // Bounds check: idx < 0 || idx >= len
+                    self.local_get(self.reg_local[*i as usize]);
+                    self.local_tee(self.tmp_i64_a);
+                    self.i64_const(0);
+                    self.code.push(0x53); // i64.lt_s
+                    self.local_get(self.tmp_i64_a);
+                    self.local_get(self.reg_local[*a as usize]);
+                    self.code.push(0x28);
+                    self.code.push(0x02);
+                    self.code.push(0x00);
+                    self.code.push(0xad); // i64.extend_i32_u
+                    self.code.push(0x59); // i64.ge_u
+                    self.code.push(0x72); // i32.or
+                    self.code.push(0x04);
+                    self.code.push(0x40);
+                    self.emit_fault_return(FAULT_INDEX)?;
+                    self.code.push(0x0b);
+                    // addr = ptr + 8 + idx * esz
+                    self.local_get(self.reg_local[*a as usize]);
+                    self.i32_const(8);
+                    self.code.push(0x6a);
+                    self.local_get(self.tmp_i64_a);
+                    self.code.push(0xa7); // i32.wrap_i64
+                    self.i32_const(esz);
+                    self.code.push(0x6c); // i32.mul
+                    self.code.push(0x6a); // i32.add
+                }
                 match elem.as_ref() {
                     Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x00]), // f64.load
                     Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x00]), // f32.load

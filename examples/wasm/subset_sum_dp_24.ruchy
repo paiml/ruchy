@@ -1,0 +1,12 @@
+-- Exact subset-sum count DP: number of subsets of [2, 3, 5, 6, 8, 10, 11, 13] summing to 24
+def main : Int :=
+  let nums := [2, 3, 5, 6, 8, 10, 11, 13]
+  let mut dp := fill 25 0
+  dp[0] := 1
+  for i in 0..8 do
+    let v := nums[i]
+    for step in 0..25 do
+      let s := 24 - step
+      if s >= v then
+        dp[s] := dp[s] + dp[s - v]
+  dp[24] * 100 + dp[16]

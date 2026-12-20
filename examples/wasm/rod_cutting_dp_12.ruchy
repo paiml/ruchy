@@ -1,0 +1,13 @@
+-- Rod cutting optimal revenue DP for rod length 12
+def main : Int :=
+  let price := [0, 1, 5, 8, 9, 10, 17, 17, 20, 24, 30, 31, 35]
+  let mut dp := fill 13 0
+  for len in 1..13 do
+    let mut best := 0
+    for cut in 1..13 do
+      if cut <= len then
+        let cand := price[cut] + dp[len - cut]
+        if cand > best then
+          best := cand
+    dp[len] := best
+  dp[12] * 100 + dp[7]
