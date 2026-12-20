@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.19.0] - 2026-12-20
+
+### Wave 21+22+23 (30x Consolidated Mega-Release — 100% Exhaustive Direct-WASM IR Coverage!)
+- **Direct WASM 20.0 — 100% Exhaustive `ir::Op` Coverage & First-Class `Op::PrimRef` (`src/wasm/emit.rs`, `src/wasm/vec_ops.rs`):** Every single `ir::Op` variant in the Ruchy 5.0 typed IR is now handled exhaustively (compile-time verified by `rustc` with zero catch-all fallback). Adds first-class `Op::PrimRef` for `int_to_f64`, `f64_to_f32`, `f32_to_f64`, and `nat` inside `Op::CallReg` and `map` (inline WASM conversion opcodes with canonical NaN normalization).
+- **Direct WASM 20.1 — Nested Structural Equality (`src/wasm/adt_ops.rs`):** Supports 2-level nested structural `==` and `!=` on tuples, user-defined records, and tagged enums containing nested tuple/record/enum fields.
+- **Prover Power 17.0 — Lean `4.15.0` `Op::IsVariant` Static Tag Elimination (`src/vc.rs`):** Resolves `Op::IsVariant` against known `Val::Variant(tag, _)` values to `True`/`False`, enabling Lean `4.15.0` to prove unreachable `match` arms vacuously safe (`False -> ...`).
+- **32nd–35th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Added `dft_spectrum.ruchy` (`3.0 KiB` — `map int_to_f64` via `Op::PrimRef`), `monte_carlo_pi.ruchy` (`698 B` — LCG PRNG Monte Carlo π), `verlet_pendulum_2d.ruchy` (`2.9 KiB` — nested records & nested `==`/`!=`), and `pagerank_graph.ruchy` (`3.0 KiB` — 4-node PageRank power iteration on `Vec<Vec<f64>>`), bringing the flagship registry gate to **34 `.ruchy` Direct-WASM simulations** (all 4-way bit-exact).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.18.0] - 2026-12-20
 
 ### Wave 18+19+20 (30x Consolidated Mega-Release — 30-Flagship-Sim Milestone!)

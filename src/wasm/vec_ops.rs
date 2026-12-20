@@ -574,6 +574,7 @@ impl FnEmit<'_> {
     }
 
     pub(super) fn emit_vec_map(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
+        let prim_ref = self.prim_refs.get(&args[0]).cloned();
         let closure = self.closures.get(&args[0]).cloned();
         let fn_ref = self.fn_refs.get(&args[0]).cloned();
         let in_elem = match &self.f.regs[args[1] as usize] {
@@ -640,7 +641,9 @@ impl FnEmit<'_> {
             }
             other => return Err(format!("direct WASM `map` unsupported input `{other}`")),
         }
-        if let Some((ref name, _)) = closure {
+        if let Some(ref pname) = prim_ref {
+            self.emit_prim_unary_op(pname)?;
+        } else if let Some((ref name, _)) = closure {
             let callee_idx = self.fn_index[name.as_str()];
             self.code.push(0x10);
             uleb(&mut self.code, u64::from(callee_idx));

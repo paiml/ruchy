@@ -1,0 +1,17 @@
+-- Flagship #33: Deterministic LCG Monte Carlo Pi Estimator (< 4 KiB zero-WASI Direct WASM)
+-- Exercises 64-bit integer LCG PRNG + float quarter-circle hit counting.
+
+def main : f64 :=
+  let mut state := 123456789
+  let m := 2147483647
+  let mut inside := 0
+  let samples := 2000
+  for i in 0..samples do
+    state := (state * 48271) % m
+    let x := int_to_f64 state / int_to_f64 m
+    state := (state * 48271) % m
+    let y := int_to_f64 state / int_to_f64 m
+    if x * x + y * y <= 1.0 then
+      inside := inside + 1
+    else ()
+  4.0 * int_to_f64 inside / int_to_f64 samples
