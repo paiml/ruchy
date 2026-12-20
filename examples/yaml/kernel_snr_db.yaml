@@ -1,0 +1,16 @@
+---
+def: snr_db
+args:
+  sig_pow: f64
+  noise_pow: f64
+returns: f64
+total: true
+body: |
+  10.0 * log10_f64 (sig_pow / noise_pow)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  snr_db 1000.0 1.0

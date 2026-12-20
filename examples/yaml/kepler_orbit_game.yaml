@@ -1,0 +1,17 @@
+---
+def: true_anomaly_approx
+args:
+  e: f64
+  ecc_anom: f64
+returns: f64
+total: true
+body: |
+  let s := sqrt_f64 ((1.0 + e) / (1.0 - e))
+  2.0 * atan_f64 (s * sin_f64 (ecc_anom * 0.5) / cos_f64 (ecc_anom * 0.5))
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  true_anomaly_approx 0.25 1.0

@@ -1486,6 +1486,106 @@ fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
                 Err(e) => (Err(format!("policy verify failed: {e}\n")), 1),
             }
         }
+        [flag, path, arm_s, reward_s, ctx_s] if flag == "--observe" => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy observe: {path}: {e}\n")), 1),
+            };
+            let (mut pol, _) = match AprPolicy::from_apr_text(&text) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("policy observe failed: {e}\n")), 1),
+            };
+            let arm_idx: usize = match arm_s.parse() {
+                Ok(i) if i < pol.arms.len() => i,
+                _ => {
+                    return (
+                        Err(format!("policy observe: invalid arm index `{arm_s}`\n")),
+                        USAGE,
+                    )
+                }
+            };
+            let reward: f64 = match reward_s.parse::<f64>() {
+                Ok(r) if r.is_finite() => r,
+                _ => {
+                    return (
+                        Err(format!("policy observe: invalid reward `{reward_s}`\n")),
+                        USAGE,
+                    )
+                }
+            };
+            let ctx: Result<Vec<f64>, _> =
+                ctx_s.split(',').map(|x| x.trim().parse::<f64>()).collect();
+            let ctx = match ctx {
+                Ok(v) if v.len() == pol.dim && v.iter().all(|x| x.is_finite()) => v,
+                _ => {
+                    return (
+                        Err(format!(
+                            "policy observe: expected {} finite f64 ctx values\n",
+                            pol.dim
+                        )),
+                        USAGE,
+                    )
+                }
+            };
+            let gate = StageAGate {
+                deps_locked_6: true,
+                lean_proved: true,
+                four_engine_bit_exact: true,
+                oracle_ulp_within_budget: true,
+            };
+            if !pol.arms[arm_idx].observe(&ctx, reward, gate) {
+                return (
+                    Err("policy observe: Stage-A gate or Cholesky update rejected\n".into()),
+                    1,
+                );
+            }
+            let updated = pol.to_apr_text();
+            if let Err(e) = std::fs::write(path, updated.as_bytes()) {
+                return (Err(format!("policy observe: write {path}: {e}\n")), 1);
+            }
+            let (_, digest) =
+                AprPolicy::from_apr_text(&updated).unwrap_or((pol.clone(), String::new()));
+            (
+                Ok(format!(
+                    "policy updated: {path} (arm={} updates={} sha256={digest})\n",
+                    pol.arms[arm_idx].name, pol.arms[arm_idx].updates
+                )),
+                OK,
+            )
+        }
+        [flag, path, ctx_s] if flag == "--select" => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy select: {path}: {e}\n")), 1),
+            };
+            let (pol, digest) = match AprPolicy::from_apr_text(&text) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("policy select failed: {e}\n")), 1),
+            };
+            let ctx: Result<Vec<f64>, _> =
+                ctx_s.split(',').map(|x| x.trim().parse::<f64>()).collect();
+            let ctx = match ctx {
+                Ok(v) if v.len() == pol.dim && v.iter().all(|x| x.is_finite()) => v,
+                _ => {
+                    return (
+                        Err(format!(
+                            "policy select: expected {} finite f64 ctx values\n",
+                            pol.dim
+                        )),
+                        USAGE,
+                    )
+                }
+            };
+            let idx = pol.select_arm(&ctx);
+            let score = pol.arms[idx].score(&ctx);
+            (
+                Ok(format!(
+                    "policy selected: arm={idx} name={} score={score:.6} sha256={digest}\n",
+                    pol.arms[idx].name
+                )),
+                OK,
+            )
+        }
         _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
 }

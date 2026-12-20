@@ -1,0 +1,16 @@
+---
+def: lorentz_inner
+args:
+  u: f64
+  v: f64
+returns: f64
+total: true
+body: |
+  cosh_f64 u * cosh_f64 v - sinh_f64 u * sinh_f64 v
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  lorentz_inner 0.8 0.3

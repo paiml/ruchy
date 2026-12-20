@@ -1,0 +1,1 @@
+def main : f64 := cosh_f64 0.8 + sinh_f64 0.8
