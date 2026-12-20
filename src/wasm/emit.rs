@@ -814,8 +814,12 @@ impl FnEmit<'_> {
                 let ta = &self.f.regs[*a as usize];
                 match (uop, ta) {
                     (UnOp::Not, Ty::Bool) => {
-                        self.local_get(self.reg_local[*a as usize]);
-                        self.code.push(0x45); // i32.eqz
+                        if let Some(&v) = self.consts.bools.get(a) {
+                            self.i32_const(i32::from(!v));
+                        } else {
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.code.push(0x45); // i32.eqz
+                        }
                     }
                     (UnOp::Neg, Ty::Int) => {
                         if let Some(neg) = self.consts.ints.get(a).and_then(|v| v.checked_neg()) {
@@ -1524,16 +1528,34 @@ impl FnEmit<'_> {
                 }
                 match bop {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(match bop {
-                            BinOp::Add => 0xa0,
-                            BinOp::Sub => 0xa1,
-                            BinOp::Mul => 0xa2,
-                            BinOp::Div => 0xa3,
-                            _ => unreachable!(),
-                        });
-                        self.emit_canon_f64();
+                        let fa = self.consts.f64s.get(&a).copied();
+                        let fb = self.consts.f64s.get(&b).copied();
+                        if bop == BinOp::Mul && fb == Some(1.0)
+                            || bop == BinOp::Div && fb == Some(1.0)
+                        {
+                            self.local_get(la);
+                        } else if bop == BinOp::Mul && fa == Some(1.0) {
+                            self.local_get(lb);
+                        } else if bop == BinOp::Mul && fb == Some(-1.0) {
+                            self.local_get(la);
+                            self.code.push(0x9a); // f64.neg
+                            self.emit_canon_f64();
+                        } else if bop == BinOp::Mul && fa == Some(-1.0) {
+                            self.local_get(lb);
+                            self.code.push(0x9a); // f64.neg
+                            self.emit_canon_f64();
+                        } else {
+                            self.local_get(la);
+                            self.local_get(lb);
+                            self.code.push(match bop {
+                                BinOp::Add => 0xa0,
+                                BinOp::Sub => 0xa1,
+                                BinOp::Mul => 0xa2,
+                                BinOp::Div => 0xa3,
+                                _ => unreachable!(),
+                            });
+                            self.emit_canon_f64();
+                        }
                         self.local_set(self.reg_local[d as usize]);
                     }
                     BinOp::Rem => {
@@ -1574,16 +1596,34 @@ impl FnEmit<'_> {
                 }
                 match bop {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(match bop {
-                            BinOp::Add => 0x92,
-                            BinOp::Sub => 0x93,
-                            BinOp::Mul => 0x94,
-                            BinOp::Div => 0x95,
-                            _ => unreachable!(),
-                        });
-                        self.emit_canon_f32();
+                        let fa = self.consts.f32s.get(&a).copied();
+                        let fb = self.consts.f32s.get(&b).copied();
+                        if bop == BinOp::Mul && fb == Some(1.0)
+                            || bop == BinOp::Div && fb == Some(1.0)
+                        {
+                            self.local_get(la);
+                        } else if bop == BinOp::Mul && fa == Some(1.0) {
+                            self.local_get(lb);
+                        } else if bop == BinOp::Mul && fb == Some(-1.0) {
+                            self.local_get(la);
+                            self.code.push(0x8c); // f32.neg
+                            self.emit_canon_f32();
+                        } else if bop == BinOp::Mul && fa == Some(-1.0) {
+                            self.local_get(lb);
+                            self.code.push(0x8c); // f32.neg
+                            self.emit_canon_f32();
+                        } else {
+                            self.local_get(la);
+                            self.local_get(lb);
+                            self.code.push(match bop {
+                                BinOp::Add => 0x92,
+                                BinOp::Sub => 0x93,
+                                BinOp::Mul => 0x94,
+                                BinOp::Div => 0x95,
+                                _ => unreachable!(),
+                            });
+                            self.emit_canon_f32();
+                        }
                         self.local_set(self.reg_local[d as usize]);
                     }
                     BinOp::Rem => {

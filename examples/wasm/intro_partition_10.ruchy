@@ -1,0 +1,40 @@
+-- Median-of-three partition + insertion sort hybrid (Introsort kernel) on 10 elements
+def main : Int :=
+  let mut a := [84, 21, 57, 9, 93, 36, 68, 14, 72, 45]
+  -- Sort (0, 4, 9) for median-of-three pivot
+  if a[0] > a[4] then
+    let t := a[0]
+    a[0] := a[4]
+    a[4] := t
+  if a[4] > a[9] then
+    let t := a[4]
+    a[4] := a[9]
+    a[9] := t
+  if a[0] > a[4] then
+    let t := a[0]
+    a[0] := a[4]
+    a[4] := t
+  let piv := a[4]
+  a[4] := a[9]
+  a[9] := piv
+  let mut s := 0
+  for i in 0..9 do
+    if a[i] < piv then
+      let t := a[s]
+      a[s] := a[i]
+      a[i] := t
+      s := s + 1
+  let t := a[s]
+  a[s] := a[9]
+  a[9] := t
+  -- Finish with insertion sort on the partitioned array
+  for i in 1..10 do
+    let key := a[i]
+    let mut j := i
+    for step in 0..10 do
+      if j > 0 then
+        if a[j - 1] > key then
+          a[j] := a[j - 1]
+          j := j - 1
+    a[j] := key
+  a[0] * 10000 + a[5] * 100 + a[9]

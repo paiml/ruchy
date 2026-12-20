@@ -1,0 +1,12 @@
+-- Modular square roots x^2 == n (mod 41) sum of minimal roots for quadratic residues
+def main : Int :=
+  let p := 41
+  let mut acc := 0
+  for n in 1..20 do
+    let mut root := 0
+    for x in 1..21 do
+      if root == 0 then
+        if (x * x) % p == n then
+          root := x
+    acc := acc + root
+  acc

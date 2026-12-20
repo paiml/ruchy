@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.52.0] - 2026-12-20
+
+### Added
+- **220-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave52_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`intro_partition_10`, `kth_largest_heap_10`, `trapping_rain_12`, `jump_game_min_10`, `burst_balloons_dp_6`, `word_break_dp_12`, `tonelli_shanks_mod`, `lucas_numbers_mat`, `rk4_duffing_osc`, `lobatto_quad_4pt`), bringing the verified 4-way bit-exact flagship suite to **220 simulations**.
+- **Direct WASM Folded `UnOp::Not` & IEEE-754 Exact Float Identity Peepholes (`src/wasm/emit.rs`):** Emits `i32.const` directly on `UnOp::Not` of known constant booleans, and optimizes exact IEEE-754 `f64`/`f32` `* 1.0`, `/ 1.0`, and `* -1.0` (`f64.neg`/`f32.neg`) while preserving canonical NaN and `-0.0` bit-for-bit.
+- **Prover Power 37.0 (`src/vc.rs`):** Exact symbolic double-negation cancellation (`-(-x) == x`) in `vc::negated` after overflow verification, preserving zero claim weakening under live Lean `4.15.0`.
+
 ## [5.51.0] - 2026-12-20
 
 ### Added

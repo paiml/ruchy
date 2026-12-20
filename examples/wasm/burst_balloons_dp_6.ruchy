@@ -1,0 +1,17 @@
+-- Interval DP: Burst Balloons optimal score on [3, 1, 5, 8] padded with 1s
+def main : Int :=
+  let a := [1, 3, 1, 5, 8, 1]
+  let mut dp := fill 36 0
+  for len in 2..6 do
+    for l in 0..6 do
+      let r := l + len
+      if r < 6 then
+        let mut best := 0
+        for k in 1..5 do
+          if k > l then
+            if k < r then
+              let score := dp[l * 6 + k] + dp[k * 6 + r] + a[l] * a[k] * a[r]
+              if score > best then
+                best := score
+        dp[l * 6 + r] := best
+  dp[5]

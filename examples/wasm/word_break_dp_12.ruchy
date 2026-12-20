@@ -1,0 +1,14 @@
+-- Prefix-segmentation DP: count ways to tile length-12 stream with token lengths [2, 3, 5]
+def main : Int :=
+  let mut dp := fill 13 0
+  dp[0] := 1
+  for i in 1..13 do
+    let mut ways := 0
+    if i >= 2 then
+      ways := ways + dp[i - 2]
+    if i >= 3 then
+      ways := ways + dp[i - 3]
+    if i >= 5 then
+      ways := ways + dp[i - 5]
+    dp[i] := ways
+  dp[12] * 100 + dp[10]

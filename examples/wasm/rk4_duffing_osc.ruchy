@@ -1,0 +1,24 @@
+-- Nonlinear Duffing oscillator (x'' + 0.15*x' - x + x^3 = 0) RK4 integration
+def main : f64 :=
+  let d := 0.15
+  let h := 0.05
+  let mut x := 0.5
+  let mut v := 0.2
+  for step in 0..40 do
+    let k1x := v
+    let k1v := x - x * x * x - d * v
+    let x2 := x + 0.5 * h * k1x
+    let v2 := v + 0.5 * h * k1v
+    let k2x := v2
+    let k2v := x2 - x2 * x2 * x2 - d * v2
+    let x3 := x + 0.5 * h * k2x
+    let v3 := v + 0.5 * h * k2v
+    let k3x := v3
+    let k3v := x3 - x3 * x3 * x3 - d * v3
+    let x4 := x + h * k3x
+    let v4 := v + h * k3v
+    let k4x := v4
+    let k4v := x4 - x4 * x4 * x4 - d * v4
+    x := x + (h / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    v := v + (h / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
+  x + v

@@ -983,6 +983,16 @@ impl Walk<'_> {
                     .filter(|n| *n >= lo && *n <= hi);
                 let result = if let Some(n) = neg_lit {
                     lit(n)
+                } else if let Some(inner) = x
+                    .text
+                    .strip_prefix("((0 : Int) - ")
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    Term {
+                        text: inner.to_string(),
+                        lit: None,
+                        vars: x.vars.clone(),
+                    }
                 } else {
                     Term {
                         text: format!("((0 : Int) - {})", x.text),
