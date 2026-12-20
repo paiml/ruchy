@@ -688,14 +688,35 @@ impl Walk<'_> {
         let same = bare(self.ty(a)) == bare(self.ty(b));
         let val = match (self.get(a), self.get(b)) {
             (Val::Whole(x), Val::Whole(y)) if same => {
-                let p = match op {
-                    BinOp::Eq => Some(rel(&x, "=", &y)),
-                    BinOp::Ne => Some(not(&rel(&x, "=", &y))),
-                    BinOp::Lt => Some(rel(&x, "<", &y)),
-                    BinOp::Le => Some(rel(&x, "<=", &y)),
-                    BinOp::Gt => Some(rel(&y, "<", &x)),
-                    BinOp::Ge => Some(rel(&y, "<=", &x)),
-                    _ => None,
+                let p = if let (Some(xv), Some(yv)) = (x.lit, y.lit) {
+                    let b = match op {
+                        BinOp::Eq => Some(xv == yv),
+                        BinOp::Ne => Some(xv != yv),
+                        BinOp::Lt => Some(xv < yv),
+                        BinOp::Le => Some(xv <= yv),
+                        BinOp::Gt => Some(xv > yv),
+                        BinOp::Ge => Some(xv >= yv),
+                        _ => None,
+                    };
+                    b.map(|t| Prop {
+                        text: if t {
+                            "((0 : Int) = (0 : Int))"
+                        } else {
+                            "((1 : Int) = (0 : Int))"
+                        }
+                        .to_string(),
+                        vars: BTreeSet::new(),
+                    })
+                } else {
+                    match op {
+                        BinOp::Eq => Some(rel(&x, "=", &y)),
+                        BinOp::Ne => Some(not(&rel(&x, "=", &y))),
+                        BinOp::Lt => Some(rel(&x, "<", &y)),
+                        BinOp::Le => Some(rel(&x, "<=", &y)),
+                        BinOp::Gt => Some(rel(&y, "<", &x)),
+                        BinOp::Ge => Some(rel(&y, "<=", &x)),
+                        _ => None,
+                    }
                 };
                 match p {
                     Some(p) => Val::Bool(p),

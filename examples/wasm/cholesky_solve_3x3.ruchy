@@ -1,0 +1,24 @@
+-- 3x3 SPD Cholesky solve L L^T x = b via Newton sqrt
+def sqrt_n (x : f64) : f64 :=
+  let mut g := if x > 1.0 then x * 0.5 else 1.0
+  for step in 0..12 do
+    g := 0.5 * (g + x / g)
+  g
+
+def main : f64 :=
+  -- SPD matrix A = [[4, 2, 2], [2, 5, 3], [2, 3, 6]], b = [8, 10, 11]
+  let l00 := sqrt_n 4.0
+  let l10 := 2.0 / l00
+  let l20 := 2.0 / l00
+  let l11 := sqrt_n (5.0 - l10 * l10)
+  let l21 := (3.0 - l20 * l10) / l11
+  let l22 := sqrt_n (6.0 - l20 * l20 - l21 * l21)
+  -- Forward solve L y = b
+  let y0 := 8.0 / l00
+  let y1 := (10.0 - l10 * y0) / l11
+  let y2 := (11.0 - l20 * y0 - l21 * y1) / l22
+  -- Backward solve L^T x = y
+  let x2 := y2 / l22
+  let x1 := (y1 - l21 * x2) / l11
+  let x0 := (y0 - l10 * x1 - l20 * x2) / l00
+  x0 + x1 + x2

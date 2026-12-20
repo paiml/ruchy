@@ -842,6 +842,13 @@ impl Asm<'_> {
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
             Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
             Ins::Prim(d, p, args) => self.prim(d, p, args),
+            Ins::Check(c, _) if self.kind(c) == Kind::Bool => {
+                self.guard(c, Value::TAG_BOOL);
+                self.load(Size::Byte, A, c);
+                self.cmp_imm(A, 1);
+                self.exit_if(NE);
+                true
+            }
             _ => self.branch(ins),
         }
     }

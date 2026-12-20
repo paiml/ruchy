@@ -1,0 +1,22 @@
+-- 4-bit reflected binary Gray code sequence & XOR transition checksum
+def xor_bit (a : Nat) (b : Nat) : Nat :=
+  if a == b then 0 else 1
+
+def gray4 (n : Nat) : Nat :=
+  let b0 := n % 2
+  let b1 := (n / 2) % 2
+  let b2 := (n / 4) % 2
+  let b3 := (n / 8) % 2
+  let g3 := b3
+  let g2 := xor_bit b3 b2
+  let g1 := xor_bit b2 b1
+  let g0 := xor_bit b1 b0
+  g3 * 8 + g2 * 4 + g1 * 2 + g0
+
+def main : Nat :=
+  let mut acc : Nat := 0
+  let mut w : Nat := 1
+  for i in 0..16 do
+    acc := acc + gray4 i * w
+    w := w + 1
+  acc
