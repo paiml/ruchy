@@ -867,10 +867,49 @@ impl Asm<'_> {
             return true;
         };
         self.guard(a, tag);
-        self.guard_plain(d);
+        if let Some(shape) = self.shape {
+            self.release_shared_agg_or_plain(d, shape);
+        } else {
+            self.guard_plain(d);
+        }
         self.val(&[0x48, 0x8B, 0x87], a);
         self.store(d, tag);
         true
+    }
+
+    /// Ensures register `d` can be overwritten without calling Rust `Drop`:
+    /// either `[d] <= LAST_PLAIN`, or `[d] == TAG_AGG` with `strong > 1` (decremented inline).
+    fn release_shared_agg_or_plain(&mut self, d: Reg, shape: exe::Shape) {
+        if self
+            .seen
+            .iter()
+            .any(|(r, t)| *r == d && t.is_some_and(|t| t <= LAST_PLAIN))
+        {
+            return;
+        }
+        self.seen.clear();
+        // mov rax, [d + 0]; cmp rax, LAST_PLAIN; jbe done
+        self.tag(&[0x48, 0x8B, 0x87], d);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, LAST_PLAIN]);
+        self.bytes.extend_from_slice(&[0x76, 0x00]);
+        let jbe_done = self.bytes.len() - 1;
+        // cmp rax, TAG_AGG; jne exit
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
+        self.exit_if(NE);
+        // mov rdx, [d + 8]; mov rcx, [rdx + shape.strong]; cmp rcx, 1; jbe exit
+        self.val(&[0x48, 0x8B, 0x97], d);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0x01]);
+        self.exit_if(BE);
+        // sub rcx, 1; mov [rdx + shape.strong], rcx
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
+        let done_disp = self.bytes.len() - (jbe_done + 1);
+        self.bytes[jbe_done] = done_disp as u8;
     }
 
     /// The tag of a `for` counter and whether it is signed.

@@ -1,0 +1,42 @@
+-- Bottom-up iterative Mergesort on 8 integers + sorted-order invariant
+def min_nat (a : Nat) (b : Nat) : Nat :=
+  if a < b then a else b
+
+def main : Int :=
+  let mut a := [73, 12, 48, 5, 91, 29, 64, 18]
+  let mut tmp := [0, 0, 0, 0, 0, 0, 0, 0]
+  let mut width : Nat := 1
+  while width < 8 do
+    let mut left : Nat := 0
+    while left < 8 do
+      let mid := min_nat (left + width) 8
+      let right := min_nat (left + width * 2) 8
+      let mut i := left
+      let mut j := mid
+      let mut k := left
+      while i < mid && j < right do
+        if a[i] <= a[j] then
+          tmp[k] := a[i]
+          i := i + 1
+        else
+          tmp[k] := a[j]
+          j := j + 1
+        k := k + 1
+      while i < mid do
+        tmp[k] := a[i]
+        i := i + 1
+        k := k + 1
+      while j < right do
+        tmp[k] := a[j]
+        j := j + 1
+        k := k + 1
+      left := left + width * 2
+    for idx in 0..8 do
+      a[idx] := tmp[idx]
+    width := width * 2
+  let mut ok := 1
+  for idx in 0..7 do
+    if a[idx] > a[idx + 1] then
+      ok := 0
+  -- Sorted: [5, 12, 18, 29, 48, 64, 73, 91] => a[0]*100 + a[7] = 591
+  ok * (a[0] * 100 + a[7])

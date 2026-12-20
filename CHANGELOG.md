@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.31.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT Inline Shared-`Agg` Release on `Ins::Move` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Added `release_shared_agg_or_plain` so overwriting a register holding a shared `Value::TAG_AGG` (`strong > 1`) decrements `strong -= 1` inline in native machine code without deopting to Rust `Drop` (while unique `strong == 1` still deopts cleanly). Verified in machine code alone on both x86-64 and ARM64 by `jit::tests::move_overwriting_shared_agg_decrements_refcount_without_deopt`.
+- **90-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (90 total): `mergesort_8.ruchy`, `lcs_dp_6x6.ruchy`, `cubic_spline_eval.ruchy`, `newton_poly_complex.ruchy`, and `floyd_cycle_rho.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.30.0] - 2026-12-20
 
 ### Added

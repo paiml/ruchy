@@ -195,7 +195,8 @@ fn a_register_that_holds_a_reference_is_not_written() {
 
 #[test]
 fn a_ret_does_not_clear_a_frame_that_holds_a_reference() {
-    let (module, prog, jit) = built("def main : Int :=\n  let x := 7\n  let y := x\n  y\n");
+    let (module, prog, jit) =
+        built("def main : Int :=\n  let x := 7\n  let mut y := 0\n  y := x\n  y\n");
     let main = named(&module, "main");
     let code = &prog.fns[main as usize];
     let ret = code.ins.len() as u32 - 1;
@@ -1089,4 +1090,25 @@ def main : Int := 0
     assert!(ran);
     drop(after);
     assert!(matches!(cell, Value::Variant(1, _)));
+}
+
+#[test]
+fn move_overwriting_shared_agg_decrements_refcount_without_deopt() {
+    let src = "def mv (x : Int) : Int :=\n  let mut y := 0\n  y := x\n  y\ndef main : Int := 0\n";
+    let pick = |ins: &Ins| match ins {
+        Ins::Move(d, a) if d != a => Some(vec![*a, *d]),
+        _ => None,
+    };
+    // Destination holds a shared Agg (strong == 2): Move decrements strong to 1 in machine code!
+    let shared = Value::agg(vec![Value::Int(5), Value::Int(6)]);
+    let (ran, after) = one(src, "mv", pick, vec![Value::Int(42), shared.clone()]);
+    assert!(ran);
+    assert!(matches!(after[1], Value::Int(42)));
+    drop(after);
+    assert_eq!(ints(&shared), [5, 6]);
+
+    // Destination holds a unique Agg (strong == 1): deopts cleanly so Rust Drop frees it!
+    let unique = Value::agg(vec![Value::Int(7), Value::Int(8)]);
+    let (ran, _) = one(src, "mv", pick, vec![Value::Int(99), unique]);
+    assert!(!ran);
 }

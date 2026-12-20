@@ -706,7 +706,11 @@ impl Asm<'_> {
             return true;
         };
         self.guard(a, tag);
-        self.guard_plain(d);
+        if let Some(shape) = self.shape {
+            self.release_shared_agg_or_plain(d, shape);
+        } else {
+            self.guard_plain(d);
+        }
         if matches!(kind, Kind::F64 | Kind::F32) {
             self.slot_float(false, kind, 0, a);
             self.slot_float(true, kind, 0, d);
@@ -716,6 +720,35 @@ impl Asm<'_> {
             self.store(d, tag);
         }
         true
+    }
+
+    /// Ensures register `d` can be overwritten without calling Rust `Drop`:
+    /// either `[d] <= LAST_PLAIN`, or `[d] == TAG_AGG` with `strong > 1` (decremented inline).
+    fn release_shared_agg_or_plain(&mut self, d: Reg, shape: super::exe::Shape) {
+        if self
+            .seen
+            .iter()
+            .any(|(r, t)| *r == d && t.is_some_and(|t| t <= LAST_PLAIN))
+        {
+            return;
+        }
+        self.seen.clear();
+        self.slot(false, Size::Quad, TAG, d as usize, 0);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        let bls_done = self.bytes.len();
+        self.word(0x5400_0000 | LS);
+        self.cmp_imm(TAG, Value::TAG_AGG.into());
+        self.exit_if(NE);
+        self.load(Size::Quad, VECTOR, d);
+        self.access(false, Size::Quad, TAG, VECTOR, shape.strong.into());
+        self.cmp_imm(TAG, 1);
+        self.exit_if(LS);
+        // sub TAG, TAG, #1
+        self.word(0xD100_0400 | TAG << 5 | TAG);
+        self.access(true, Size::Quad, TAG, VECTOR, shape.strong.into());
+        let done_words = ((self.bytes.len() - bls_done) / 4) as u32;
+        let bls_word = 0x5400_0000 | (done_words << 5) | LS;
+        self.bytes[bls_done..bls_done + 4].copy_from_slice(&bls_word.to_le_bytes());
     }
 
     /// The tag of a `for` counter and whether it is signed.
