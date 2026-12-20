@@ -3,6 +3,8 @@ name: self-improve-policy
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -35,3 +37,5 @@ jobs:
           ./target/release/ruchy policy --eval /tmp/aprender-tuner.apr /tmp/rl-seed
           ./target/release/ruchy policy --diff /tmp/baseline.apr /tmp/aprender-tuner.apr
           ./target/release/ruchy policy --promote /tmp/baseline.apr /tmp/aprender-tuner.apr /tmp/rl-seed
+          ./target/release/ruchy bake --dir /tmp/rl-seed --out /tmp/rl-baked
+          ./target/release/ruchy bake --stats /tmp/rl-baked
