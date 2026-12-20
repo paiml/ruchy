@@ -1,0 +1,18 @@
+-- 3-species food-chain Lotka-Volterra (prey x, meso-predator y, apex z) RK2 midpoint integration
+def dx (x : f64) (y : f64) : f64 := x - 0.8 * x * y
+def dy (x : f64) (y : f64) (z : f64) : f64 := 0.6 * x * y - 0.5 * y - 0.4 * y * z
+def dz (y : f64) (z : f64) : f64 := 0.3 * y * z - 0.4 * z
+
+def main : f64 :=
+  let h := 0.02
+  let mut x := 1.0
+  let mut y := 0.5
+  let mut z := 0.2
+  for step in 0..40 do
+    let x2 := x + 0.5 * h * dx x y
+    let y2 := y + 0.5 * h * dy x y z
+    let z2 := z + 0.5 * h * dz y z
+    x := x + h * dx x2 y2
+    y := y + h * dy x2 y2 z2
+    z := z + h * dz y2 z2
+  x + y + z

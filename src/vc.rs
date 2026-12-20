@@ -775,7 +775,17 @@ impl Walk<'_> {
                 let is_f =
                     |x: &Prop| matches!(x.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
                 let eq = op == BinOp::Eq;
-                let res = if is_t(&q) {
+                let res = if p.text == q.text {
+                    Prop {
+                        text: if eq {
+                            "((0 : Int) = (0 : Int))"
+                        } else {
+                            "((1 : Int) = (0 : Int))"
+                        }
+                        .to_string(),
+                        vars: BTreeSet::new(),
+                    }
+                } else if is_t(&q) {
                     if eq {
                         p
                     } else {

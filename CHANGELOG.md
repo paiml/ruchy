@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.55.0] - 2026-12-20
+
+### Added
+- **250-Flagship-Sim Quarter-Millennium Milestone (`examples/wasm/*.ruchy`, `tests/wave55_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`two_sum_sorted_12`, `majority_n3_vote`, `min_edit_cost_5`, `knapsack_unbounded_20`, `perfect_squares_dp_28`, `catalan_parens_9`, `fermat_factor_5959`, `jacobsthal_mat_pow`, `rk4_predator_3sp`, `gauss_laguerre_2pt`), reaching **250 verified 4-way bit-exact flagship simulations**.
+- **Direct WASM `Nat`/`Fin` Algebraic Identity Peepholes (`src/wasm/emit.rs`):** Mirrors `+ 0`, `- 0`, and `* 1` identity elimination to `Ty::Nat` and `Ty::Fin(_)`, shrinking unsigned index arithmetic across Direct WASM modules.
+- **Prover Power 40.0 (`src/vc.rs`):** Reflexive boolean equality/inequality (`p == p -> True`, `p != p -> False`) in `vc::compared`, combining with `vc::join_val` to discharge statically-decided boolean branches under live Lean `4.15.0 --strict`.
+
 ## [5.54.0] - 2026-12-20
 
 ### Added

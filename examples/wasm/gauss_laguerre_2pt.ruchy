@@ -1,0 +1,9 @@
+-- 2-point Gauss-Laguerre quadrature of (1 + 2*x + 3*x*x) * exp(-x) on [0, inf) (exact = 9.0)
+def f (x : f64) : f64 := 1.0 + 2.0 * x + 3.0 * x * x
+
+def main : f64 :=
+  let x1 := 0.585786437626905
+  let x2 := 3.414213562373095
+  let w1 := 0.8535533905932737
+  let w2 := 0.1464466094067262
+  w1 * f x1 + w2 * f x2

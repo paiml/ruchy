@@ -1,0 +1,21 @@
+-- Weighted edit distance (ins=2, del=3, sub=4) DP on two 5-symbol sequences
+def min3 (a : Nat) (b : Nat) (c : Nat) : Nat :=
+  let m := if a < b then a else b
+  if m < c then m else c
+
+def main : Nat :=
+  let a := [1, 2, 3, 4, 5]
+  let b := [1, 3, 2, 5, 6]
+  let mut dp := fill 36 0
+  for i in 1..6 do
+    dp[i * 6] := i * 3
+  for j in 1..6 do
+    dp[j] := j * 2
+  for i in 1..6 do
+    for j in 1..6 do
+      let cost := if a[i - 1] == b[j - 1] then 0 else 4
+      let del_c := dp[(i - 1) * 6 + j] + 3
+      let ins_c := dp[i * 6 + (j - 1)] + 2
+      let sub_c := dp[(i - 1) * 6 + (j - 1)] + cost
+      dp[i * 6 + j] := min3 del_c ins_c sub_c
+  dp[35]

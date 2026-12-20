@@ -1,0 +1,21 @@
+-- 2x2 matrix exponentiation for Jacobsthal number J(24) (J(n) = J(n-1) + 2*J(n-2))
+def matmul2 (a : Vec Int 4) (b : Vec Int 4) : Vec Int 4 :=
+  [
+    a[0] * b[0] + a[1] * b[2],
+    a[0] * b[1] + a[1] * b[3],
+    a[2] * b[0] + a[3] * b[2],
+    a[2] * b[1] + a[3] * b[3]
+  ]
+
+def main : Int :=
+  let mut res := [1, 0, 0, 1]
+  let mut base := [1, 2, 1, 0]
+  let mut e := 23
+  for step in 0..8 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := matmul2 res base
+      base := matmul2 base base
+      e := e / 2
+  -- [J(1), J(0)] = [1, 0] -> J(24) = res[0]
+  res[0]
