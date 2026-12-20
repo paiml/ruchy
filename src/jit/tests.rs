@@ -977,3 +977,60 @@ def main : Int := 0
     let stop_oob = jit.run(&prog, f, 0, &mut room_oob, 0, &mut recs);
     assert!(!matches!(stop_oob, Stop::Returned(_)));
 }
+
+#[test]
+fn index_get_and_payload_variant_run_in_machine_code_without_deopt() {
+    let src = "\
+type Cell := | Dead | Alive Int
+type BoxCell := { c : Cell }
+type Tree := | Leaf Int | Node Cell
+
+def vec_variant (v : Vec Cell 2) : Int :=
+  match v[1]
+  | Alive x => x
+  | Dead => 0
+
+def field_variant (b : BoxCell) : Int :=
+  match b.c
+  | Alive x => x
+  | Dead => 0
+
+def payload_variant (t : Tree) : Int :=
+  match t
+  | Node c => match c
+    | Alive x => x
+    | Dead => 0
+  | Leaf x => x
+
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let mut recs = [Rec::default()];
+    let alive = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(42)]));
+    let dead = Value::Variant(0, crate::agg::AggRc::new(vec![]));
+
+    // 1. Vec<Variant> index in machine code alone
+    let f1 = named(&module, "vec_variant");
+    let mut room1 = vec![UNSET; prog.fns[f1 as usize].nregs as usize];
+    room1[0] = Value::agg(vec![dead, alive.clone()]);
+    let stop1 = jit.run(&prog, f1, 0, &mut room1, 0, &mut recs);
+    assert!(matches!(stop1, Stop::Returned(Value::Int(42))));
+    drop(room1);
+
+    // 2. Record -> Variant field read in machine code alone
+    let f2 = named(&module, "field_variant");
+    let mut room2 = vec![UNSET; prog.fns[f2 as usize].nregs as usize];
+    room2[0] = Value::agg(vec![alive.clone()]);
+    let stop2 = jit.run(&prog, f2, 0, &mut room2, 0, &mut recs);
+    assert!(matches!(stop2, Stop::Returned(Value::Int(42))));
+    drop(room2);
+
+    // 3. Variant -> Variant payload read in machine code alone
+    let f3 = named(&module, "payload_variant");
+    let mut room3 = vec![UNSET; prog.fns[f3 as usize].nregs as usize];
+    room3[0] = Value::Variant(1, crate::agg::AggRc::new(vec![alive.clone()]));
+    let stop3 = jit.run(&prog, f3, 0, &mut room3, 0, &mut recs);
+    assert!(matches!(stop3, Stop::Returned(Value::Int(42))));
+    drop(room3);
+    assert!(matches!(alive, Value::Variant(1, _)));
+}
