@@ -1,0 +1,16 @@
+---
+def: damp
+args:
+  x: f64
+  v: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 x (x + v * 0.016) (smoothstep_f64 0.0 1.0 0.54)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  damp 10.0 (0.0 - 5.0)

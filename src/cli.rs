@@ -307,6 +307,10 @@ pub fn run_with(
         [command, tail @ ..] if command == "bake" => bake_cli(tail),
         #[cfg(not(target_family = "wasm"))]
         [command, tail @ ..] if command == "policy" => policy_cli(tail),
+        #[cfg(not(target_family = "wasm"))]
+        [command, flag, apr_path, file] if command == "run" && flag == "--policy" => {
+            run_with_policy(apr_path, file, format_json, out)
+        }
         [command, file] => command_on(
             command,
             file,
@@ -1767,4 +1771,54 @@ fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
         }
         _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_with_policy(
+    apr_path: &str,
+    file: &str,
+    format_json: bool,
+    out: &mut (dyn Write + Send),
+) -> (Result<String, String>, u8) {
+    let text = match std::fs::read_to_string(apr_path) {
+        Ok(t) => t,
+        Err(e) => return (Err(format!("run --policy: {apr_path}: {e}\n")), 1),
+    };
+    let (pol, _) = match crate::policy::AprPolicy::from_apr_text(&text) {
+        Ok(v) => v,
+        Err(e) => return (Err(format!("run --policy: {e}\n")), REJECTED),
+    };
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => return (Err(format!("{file}: {e}\n")), 1),
+    };
+    let ast = match if crate::yaml::names(file) {
+        crate::yaml::parse(&src)
+    } else {
+        crate::parse::parse(&src)
+    } {
+        Ok(a) => a,
+        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    };
+    let typed = match crate::check::check(&ast) {
+        Ok(t) => t,
+        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    };
+    let module = crate::lower::lower(&typed);
+    let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
+    let ctx = [
+        (op_count as f64).ln_1p() / 10.0,
+        (module.fns.len() as f64).ln_1p() / 5.0,
+    ];
+    let engine = if pol.dim == 2 && !pol.arms.is_empty() {
+        let idx = pol.select_arm(&ctx);
+        if pol.arms[idx].name == "vm" {
+            vm::Engine::Interpreter
+        } else {
+            vm::Engine::Jit
+        }
+    } else {
+        vm::Engine::Jit
+    };
+    ran(file, &module, engine, format_json, out)
 }
