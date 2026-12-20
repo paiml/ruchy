@@ -1,0 +1,5 @@
+def guarded_scale (x : Int) : Int :=
+  if x >= 0 && x <= 1000 then x * 7 + 1 else 0
+
+def main : Int :=
+  guarded_scale 6 + guarded_scale 10
