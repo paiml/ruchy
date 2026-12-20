@@ -1,0 +1,14 @@
+-- Flagship #301: Successive Over-Relaxation (SOR, omega = 1.15) on a 3x3 linear system
+def main : f64 :=
+  let w := 1.15
+  let mut x := 0.0
+  let mut y := 0.0
+  let mut z := 0.0
+  for _iter in 0..20 do
+    let gx := (6.0 + y - 2.0 * z) / 10.0
+    x := (1.0 - w) * x + w * gx
+    let gy := (25.0 + x + z) / 11.0
+    y := (1.0 - w) * y + w * gy
+    let gz := (-11.0 - 2.0 * x + y) / 10.0
+    z := (1.0 - w) * z + w * gz
+  x * 100.0 + y * 10.0 + z

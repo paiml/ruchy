@@ -1,0 +1,22 @@
+-- Flagship #294: Kruskal MST with Disjoint-Set Union on a 6-node pre-sorted edge list
+def dsu_find (par : Vec Nat ?) (x : Nat) : Nat :=
+  let mut cur := x
+  while par[cur] != cur do
+    cur := par[cur]
+  cur
+
+def main : Int :=
+  let eu : Vec Nat ? := [3, 0, 2, 0, 1, 4, 3, 2, 1]
+  let ev : Vec Nat ? := [5, 2, 3, 1, 2, 5, 4, 4, 3]
+  let ew := [1, 2, 3, 4, 5, 6, 7, 8, 10]
+  let mut par : Vec Nat ? := [0, 1, 2, 3, 4, 5]
+  let mut weight := 0
+  let mut picked := 0
+  for e in 0..9 do
+    let ru := dsu_find par eu[e]
+    let rv := dsu_find par ev[e]
+    if ru != rv then
+      par[ru] := rv
+      weight := weight + ew[e]
+      picked := picked + 1
+  weight * 100 + picked

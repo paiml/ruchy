@@ -1,0 +1,31 @@
+-- Flagship #306: Fenwick Tree (Binary Indexed Tree) updates and prefix sums on 16 slots
+def lowbit (x : Nat) : Nat :=
+  let mut p : Nat := 1
+  while x % (p * 2) == 0 do
+    p := p * 2
+  p
+
+def bit_add (tree : Vec Int ?) (idx0 : Nat) (delta : Int) : Vec Int ? :=
+  let mut t := tree
+  let mut i : Nat := idx0
+  while i <= 16 do
+    t[i] := t[i] + delta
+    i := i + lowbit i
+  t
+
+def bit_sum (tree : Vec Int ?) (idx0 : Nat) : Int :=
+  let mut s := 0
+  let mut i : Nat := idx0
+  while i > 0 do
+    s := s + tree[i]
+    i := i - lowbit i
+  s
+
+def main : Int :=
+  let vals := [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3]
+  let mut tree := fill 17 0
+  for i in 0..16 do
+    tree := bit_add tree (i + 1) vals[i]
+  tree := bit_add tree 5 10
+  tree := bit_add tree 12 (-4)
+  bit_sum tree 16 + bit_sum tree 10 * 100 + bit_sum tree 5 * 10000

@@ -1,0 +1,23 @@
+-- Flagship #295: Knuth-Morris-Pratt prefix function and pattern match count
+def main : Nat :=
+  let pat : Vec Nat ? := [1, 2, 1, 3]
+  let txt : Vec Nat ? := [1, 2, 1, 2, 1, 3, 1, 2, 1, 3, 1, 2]
+  let mut pi : Vec Nat ? := [0, 0, 0, 0]
+  let mut k : Nat := 0
+  for i in 1..4 do
+    while k > 0 && pat[k] != pat[i] do
+      k := pi[k - 1]
+    if pat[k] == pat[i] then
+      k := k + 1
+    pi[i] := k
+  let mut q : Nat := 0
+  let mut hits : Nat := 0
+  for i in 0..12 do
+    while q > 0 && pat[q] != txt[i] do
+      q := pi[q - 1]
+    if pat[q] == txt[i] then
+      q := q + 1
+    if q == 4 then
+      hits := hits + 1
+      q := pi[3]
+  hits * 1000 + pi[0] + pi[1] * 10 + pi[2] * 100 + pi[3] * 10000

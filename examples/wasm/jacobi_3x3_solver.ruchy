@@ -1,0 +1,14 @@
+-- Flagship #299: Iterative Jacobi linear solver on a strictly diagonally dominant 3x3 system
+def main : f64 :=
+  -- 10x - y + 2z = 6; -x + 11y - z = 25; 2x - y + 10z = -11
+  let mut x := 0.0
+  let mut y := 0.0
+  let mut z := 0.0
+  for _iter in 0..25 do
+    let nx := (6.0 + y - 2.0 * z) / 10.0
+    let ny := (25.0 + x + z) / 11.0
+    let nz := (-11.0 - 2.0 * x + y) / 10.0
+    x := nx
+    y := ny
+    z := nz
+  x * 100.0 + y * 10.0 + z

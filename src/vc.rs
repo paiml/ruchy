@@ -96,6 +96,63 @@ enum Val {
 /// type as a natural number, and a statement that holds only such
 /// numbers as one about natural numbers, where `0 - 4` is 0: a false
 /// statement about the integers is then proven.
+fn canonical_neg(t: &Term) -> Term {
+    if let Some(inner) = t
+        .text
+        .strip_prefix("((0 : Int) - ")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        Term {
+            text: inner.to_string(),
+            lit: None,
+            vars: t.vars.clone(),
+        }
+    } else {
+        Term {
+            text: format!("((0 : Int) - {})", t.text),
+            lit: None,
+            vars: t.vars.clone(),
+        }
+    }
+}
+
+fn parens_balanced(s: &str) -> bool {
+    let mut depth = 0i32;
+    for b in s.bytes() {
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+fn cancel_bin(expr: &Term, op: &str, rhs: &Term) -> Option<Term> {
+    let suffix = format!(" {op} {})", rhs.text);
+    let inner = expr.text.strip_prefix('(')?.strip_suffix(&suffix)?;
+    parens_balanced(inner).then(|| Term {
+        text: inner.to_string(),
+        lit: None,
+        vars: expr.vars.clone(),
+    })
+}
+
+fn cancel_bin_left(expr: &Term, op: &str, lhs: &Term) -> Option<Term> {
+    let prefix = format!("({} {op} ", lhs.text);
+    let inner = expr.text.strip_prefix(&prefix)?.strip_suffix(')')?;
+    parens_balanced(inner).then(|| Term {
+        text: inner.to_string(),
+        lit: None,
+        vars: expr.vars.clone(),
+    })
+}
+
 fn lit(n: i128) -> Term {
     Term {
         text: format!("({n} : Int)"),
@@ -549,53 +606,15 @@ impl Walk<'_> {
                     {
                         Some(lit(0))
                     }
+                    BinOp::Add => cancel_bin(&x, "-", &y).or_else(|| cancel_bin(&y, "-", &x)),
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
-                    BinOp::Sub if x.lit == Some(0) => Some(Term {
-                        text: format!("((0 : Int) - {})", y.text),
-                        lit: None,
-                        vars: y.vars.clone(),
-                    }),
+                    BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
+                    BinOp::Sub => cancel_bin(&x, "+", &y).or_else(|| cancel_bin_left(&x, "+", &y)),
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
-                    BinOp::Mul if y.lit == Some(-1) => Some(
-                        if let Some(inner) = x
-                            .text
-                            .strip_prefix("((0 : Int) - ")
-                            .and_then(|s| s.strip_suffix(')'))
-                        {
-                            Term {
-                                text: inner.to_string(),
-                                lit: None,
-                                vars: x.vars.clone(),
-                            }
-                        } else {
-                            Term {
-                                text: format!("((0 : Int) - {})", x.text),
-                                lit: None,
-                                vars: x.vars.clone(),
-                            }
-                        },
-                    ),
-                    BinOp::Mul if x.lit == Some(-1) => Some(
-                        if let Some(inner) = y
-                            .text
-                            .strip_prefix("((0 : Int) - ")
-                            .and_then(|s| s.strip_suffix(')'))
-                        {
-                            Term {
-                                text: inner.to_string(),
-                                lit: None,
-                                vars: y.vars.clone(),
-                            }
-                        } else {
-                            Term {
-                                text: format!("((0 : Int) - {})", y.text),
-                                lit: None,
-                                vars: y.vars.clone(),
-                            }
-                        },
-                    ),
+                    BinOp::Mul if y.lit == Some(-1) => Some(canonical_neg(&x)),
+                    BinOp::Mul if x.lit == Some(-1) => Some(canonical_neg(&y)),
                     _ => None,
                 };
                 // A product of two unknowns is given a name: the
@@ -668,22 +687,8 @@ impl Walk<'_> {
         if lo < 0 && y.lit == Some(-1) {
             let val = if kind == Kind::Rem {
                 lit(0)
-            } else if let Some(inner) = x
-                .text
-                .strip_prefix("((0 : Int) - ")
-                .and_then(|s| s.strip_suffix(')'))
-            {
-                Term {
-                    text: inner.to_string(),
-                    lit: None,
-                    vars: x.vars.clone(),
-                }
             } else {
-                Term {
-                    text: format!("((0 : Int) - {})", x.text),
-                    lit: None,
-                    vars: x.vars.clone(),
-                }
+                canonical_neg(x)
             };
             self.set(dst, Val::Whole(val));
             return;
@@ -1017,9 +1022,23 @@ impl Walk<'_> {
         }
         match (t, o) {
             (Val::Bool(p), Val::Bool(q)) => {
-                let p = both(c, r"/\", &p);
-                let q = both(&not(c), r"/\", &q);
-                Val::Bool(both(&p, r"\/", &q))
+                let p_true = matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))");
+                let p_false = matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
+                let q_true = matches!(q.text.as_str(), "True" | "((0 : Int) = (0 : Int))");
+                let q_false = matches!(q.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
+                if q_false || q.text == c.text {
+                    Val::Bool(both(c, r"/\", &p))
+                } else if p_true || p.text == c.text {
+                    Val::Bool(both(c, r"\/", &q))
+                } else if p_false {
+                    Val::Bool(both(&not(c), r"/\", &q))
+                } else if q_true {
+                    Val::Bool(both(&not(c), r"\/", &p))
+                } else {
+                    let lp = both(c, r"/\", &p);
+                    let rq = both(&not(c), r"/\", &q);
+                    Val::Bool(both(&lp, r"\/", &rq))
+                }
             }
             (Val::Whole(x), Val::Whole(y)) => {
                 let v = self.var();

@@ -1,0 +1,18 @@
+-- Flagship #291: Bellman-Ford shortest paths on a 6-node directed weighted graph (with negative edge)
+def main : Int :=
+  -- 8 directed edges: (u, v, w)
+  let eu := [0, 0, 1, 1, 2, 3, 4, 2]
+  let ev := [1, 2, 2, 3, 4, 4, 5, 3]
+  let ew := [6, 7, 8, 5, -4, 2, 3, -2]
+  let mut dist := [0, 9999, 9999, 9999, 9999, 9999]
+  for _iter in 0..5 do
+    for e in 0..8 do
+      let u := eu[e]
+      let v := ev[e]
+      let w := ew[e]
+      let du := dist[u]
+      if du < 9999 then
+        let cand := du + w
+        if cand < dist[v] then
+          dist[v] := cand
+  dist[1] + dist[2] * 10 + dist[3] * 100 + dist[4] * 1000 + dist[5] * 10000

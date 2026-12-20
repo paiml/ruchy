@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.61.0] - 2026-12-20
+
+### Added — 310-Flagship-Sim Milestone
+- **310 Flagship Zero-WASI Direct-WASM Simulations (`301..=310`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`sor_relax_3x3`, `power_iter_3x3`, `qr_gram_schmidt_3x3`, `ldl_transpose_3x3`, `conjugate_grad_3x3`, `fenwick_bit_16`, `segtree_sum_16`, `sparse_table_rmq_16`, `euler_tour_tree_7`, `suffix_rank_8`), all verified 4-way bit-exact (`tests/wave61_suite.rs`).
+- **Direct WASM Known-Vector-Element Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks uniform `vec_fill` (`zeros`/`fill`) and sparse `vec_elems` (`Op::List`, `Op::SetIndex`, `Op::Move`) to fold in-bounds `Op::Index` directly to scalar constants with zero bounds check and zero heap load.
+- **Prover Power 46.0 (`src/vc.rs`):** Eliminated exponential `O(2^N)` Lean VC blowup on short-circuit `&&` / `||` contracts in `vc::join_val`, reducing multi-clause `requires` formulas to linear `O(N)` conjunctions/disjunctions.
+
+## [5.60.0] - 2026-12-20
+
+### Added — Tricentennial 300-Flagship-Sim Milestone
+- **300 Flagship Zero-WASI Direct-WASM Simulations (`291..=300`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`bellman_ford_6node`, `floyd_warshall_5node`, `boruvka_mst_6node`, `kruskal_dsu_6node`, `kmp_prefix_match_12`, `z_algo_pattern_12`, `manacher_palin_11`, `levenshtein_dp_6x6`, `jacobi_3x3_solver`, `gauss_seidel_3x3`), all verified 4-way bit-exact across VM, JIT (x86-64 + ARM64), Transpiled Rust, and Direct WASM (`tests/wave60_suite.rs`).
+- **Direct WASM Known Scalar Field & Payload Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks known `ScalarConst` (`Bool`/`Int`/`F64`/`F32`) fields across `Op::Tuple`, `Op::Record`, `Op::Variant`, `Op::SetField`, and `Op::Move`, folding `Op::Get` and variant-guarded `Op::Payload` directly to WASM constants with zero heap loads and feeding constants back into `ConstEnv`.
+- **Prover Power 45.0 (`src/vc.rs`):** Unified `canonical_neg` helper (cancelling `0 - (0 - x)` -> `x`) plus paren-balanced additive/subtractive inverse cancellation `(a + b) - b == a`, `(b + a) - b == a`, `(a - b) + b == a`, and `b + (a - b) == a` in `vc::arith`.
+
 ## [5.59.0] - 2026-12-20
 
 ### Added
