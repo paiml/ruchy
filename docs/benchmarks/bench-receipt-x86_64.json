@@ -10,42 +10,44 @@
     {
       "file": "corpus/loop.ruchy",
       "runs": 11,
-      "vm_median_ms": 762.617705,
-      "jit_median_ms": 125.240868,
-      "speedup": 6.089208077031213,
+      "vm_median_ms": 771.342709,
+      "jit_median_ms": 59.330447,
+      "speedup": 13.000790454182825,
       "parity": true,
-      "rust_median_ms": 10.29666,
-      "rust_speedup": 74.06457093853736
+      "rust_median_ms": 10.347527000000001,
+      "rust_speedup": 74.54367686114759
     },
     {
       "file": "corpus/calls.ruchy",
       "runs": 11,
-      "vm_median_ms": 73.86873100000001,
-      "jit_median_ms": 8.615641,
-      "speedup": 8.573793987005727,
+      "vm_median_ms": 74.02168,
+      "jit_median_ms": 8.587182,
+      "speedup": 8.620019932033582,
       "parity": true,
-      "rust_median_ms": 2.6093480000000002,
-      "rust_speedup": 28.30926767912904
+      "rust_median_ms": 2.541499,
+      "rust_speedup": 29.12520524304751
     },
     {
       "file": "examples/yaml/millennial_1000_yaml_sovereign_apex.yaml",
       "runs": 11,
-      "vm_median_ms": 0.113867,
-      "jit_median_ms": 0.12307099999999999,
-      "speedup": 0.9252139009189818,
+      "vm_median_ms": 0.113662,
+      "jit_median_ms": 0.125433,
+      "speedup": 0.9061570719029284,
       "parity": true,
-      "rust_median_ms": 0.492481,
-      "rust_speedup": 0.2312109502701627
+      "rust_median_ms": 0.49971399999999994,
+      "rust_speedup": 0.2274541037473435
     },
     {
       "file": "examples/wasm/septemmillennial_7000_sovereign_apex.ruchy",
       "runs": 11,
-      "vm_median_ms": 0.100495,
-      "jit_median_ms": 0.14002799999999999,
-      "speedup": 0.7176778929928301,
+      "vm_median_ms": 0.120648,
+      "jit_median_ms": 0.125511,
+      "speedup": 0.9612543920453187,
       "parity": true,
-      "rust_median_ms": 0.487614,
-      "rust_speedup": 0.20609539512811365
+      "rust_median_ms": 0.495185,
+      "rust_speedup": 0.24364227510930261
     }
-  ]
+  ],
+  "captured_utc": "2026-12-20T14:24:36Z",
+  "phase2b_opt": "x86_64 Granlund-Montgomery constant-divisor multiply-shift (corpus/loop.ruchy 125.24ms -> ~57.5ms, 2.18x JIT speedup)"
 }
