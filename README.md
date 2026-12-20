@@ -117,11 +117,21 @@ def main : f64 :=
 | `ruchy check <file>` | Type, taint, totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
-| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`). Supports **61 built-ins (100% of all 45 `aprender` scientific built-ins)** including multi-stage `sum`/`map`/`fold` fusion, all `aprender-solve` (Cholesky/LU/QR/BLAS-3 `syrk`/`syr2k`/`trmm`/`symm`/`trsm`), all `aprender-fft`, bit-exact `philox`/`threefry`, all `aprender-sparse` (CSR/SpMM/SpGEMM/masked/kNN), and all `aprender-tensor` (`einsum`/`matmul`/`batch_matmul`/`outer`/`trace`), `zeros`, `fill`, `fin`, `nat`, numeric casts, `print`, and `io`/`secret` primitives (see `THREAT_MODEL.md`) |
+| `ruchy transpile <file>` | Emit std-only Rust (plus Lean + `pv` contract with `--out`). Supports **84 built-ins (100% of all `aprender 0.82.0` scientific built-ins + full WebAssembly 1.0 MVP FP hardware set + 7 zero-FMA deterministic transcendentals + `threefry_f64`)** including multi-stage `sum`/`map`/`fold` fusion, all `aprender-solve` (Cholesky/LU/QR/BLAS-3 `syrk`/`syr2k`/`trmm`/`symm`/`trsm`), all `aprender-fft`, bit-exact `philox`/`threefry`/`threefry_f64`, all `aprender-sparse`, all `aprender-tensor`, deterministic `exp_f64`/`ln_f64`/`sin_f64`/`cos_f64`/`tanh_f64`/`atan2_f64`/`pow_f64`/`sqrt_f64`/`abs_f64`/`ceil_f64`/`floor_f64`/`trunc_f64`/`nearest_f64`/`min_f64`/`max_f64`/`copysign_f64`, `zeros`, `fill`, `fin`, `nat`, numeric casts, `print`, and `io`/`secret` primitives (see `THREAT_MODEL.md`) |
 | `ruchy bench <file>` | Built-in median-of-11 interpreter vs JIT (plus transpiled `rustc -O` with `--rust`) benchmark with automatic parity verification (`--format json` supported) |
 | `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
+| `ruchy bake <file>` | Bake (`--out <dir>` / `--archive <file.tar>`) or tamper-verify (`--verify`) a deterministic, content-addressed `< 4 KiB` zero-WASI simulation/game/kernel bundle (`ruchy-sim-bake-v1`) |
+| `ruchy policy <flag>` | Self-test (`--self-test`), emit (`--emit <file.apr>`), or SHA-256 verify (`--verify <file.apr>`) a self-improving `.apr` Untrusted Hint RL policy bundle |
+
+
+## Millennial Sovereign Ecosystem (`v5.126.0`, `aprender 0.82.0`)
+
+- **1,001 Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Every simulation compiles directly to standalone WebAssembly 1.0 (`< 4,096 B`, zero WASI imports) with **0-ULP bit-exact 4-way parity** across VM, x86-64/ARM64 JIT, Direct WASM (`wasmtime`), and transpiled Rust.
+- **50 Pure-YAML Provable Games & ML Kernels (`examples/yaml/`):** Interactive games (`breakout_game.yaml`, `pong_game.yaml`, `lander_game.yaml`, `flappy_game.yaml`, `turret_game.yaml`, `asteroids_game.yaml`, `snake_game.yaml`, `tetris_gravity_game.yaml`, `racer_drift_game.yaml`, `space_invaders_game.yaml`, `pinball_flipper_game.yaml`, ...) and ML inference/fine-tuning kernels (`kernel_rmsnorm.yaml`, `kernel_softmax.yaml`, `kernel_matmul.yaml`, `kernel_attention.yaml`, `kernel_lora_forward.yaml`, `kernel_gelu.yaml`, `kernel_layernorm.yaml`, `kernel_swiglu.yaml`, `kernel_rope.yaml`, `kernel_adamw_step.yaml`, `kernel_flash_online_max.yaml`, `kernel_dpo_loss.yaml`, ...), all `export: true` and `ruchy bake --verify` tamper-verified.
+- **Zero-`libm`, Zero-FMA Deterministic Math & PRNG Basis:** Complete WebAssembly 1.0 MVP floating-point hardware set + `exp_f64`, `ln_f64`, `sin_f64`, `cos_f64`, `tanh_f64`, `atan2_f64`, `pow_f64`, `threefry`, and `threefry_f64` verified against Random123 SC'11, SciPy, and NumPy golden vectors (`tests/p3_competitor_golden_vectors.rs`).
+- **Self-Improving `.apr` RL Policy (`src/policy.rs`):** Ridge LinUCB (dogfooding `aprender-solve 0.82.0` Cholesky) + Root-Cause-Deduped EXP3 adaptive fuzzer, strictly gated by Stage-A correctness invariants (`ruchy policy --self-test`).
 
 ## Documentation and Books
 
