@@ -1,0 +1,3 @@
+def main : f64 :=
+  let v := erf_f64 0.650 + sigmoid_f64 1.000 + softplus_f64 2.250
+  clamp_f64 v (0.0 - 1000.0) 1000.0

@@ -1,0 +1,19 @@
+---
+def: mixed_mlp_gate
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  let xf := f64_to_f32 x
+  let gf := f64_to_f32 g
+  let h := f32_to_f64 (xf * gf)
+  gelu_f64 h + silu_f64 (x - g)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  mixed_mlp_gate 1.450 1.250 + sigmoid_f64 1.450

@@ -1,0 +1,3 @@
+def main : f64 :=
+  let v := hypot_f64 0.750 3.450 + clamp_f64 0.750 0.0 5.0
+  clamp_f64 v (0.0 - 1000.0) 1000.0
