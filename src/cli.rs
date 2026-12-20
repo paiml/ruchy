@@ -1363,6 +1363,7 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     let mut verify_target: Option<String> = None;
     let mut batch_dir: Option<String> = None;
     let mut verify_dir_target: Option<String> = None;
+    let mut stats_dir_target: Option<String> = None;
     let mut file: Option<String> = None;
     let mut i = 0;
     while i < tail.len() {
@@ -1406,6 +1407,13 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
                 };
                 verify_dir_target = Some(d.clone());
             }
+            "--stats" => {
+                i += 1;
+                let Some(d) = tail.get(i) else {
+                    return (Err("bake: --stats needs a directory\n".into()), USAGE);
+                };
+                stats_dir_target = Some(d.clone());
+            }
             other if !other.starts_with('-') && file.is_none() => file = Some(other.to_string()),
             other => return (Err(format!("bake: unexpected argument `{other}`\n")), USAGE),
         }
@@ -1419,6 +1427,12 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     }
     if let Some(target) = verify_dir_target {
         return match crate::bake::verify_dir(std::path::Path::new(&target)) {
+            Ok(msg) => (Ok(format!("{msg}\n")), OK),
+            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+        };
+    }
+    if let Some(target) = stats_dir_target {
+        return match crate::bake::stats_dir(std::path::Path::new(&target)) {
             Ok(msg) => (Ok(format!("{msg}\n")), OK),
             Err(msg) => (Err(format!("{msg}\n")), REJECTED),
         };

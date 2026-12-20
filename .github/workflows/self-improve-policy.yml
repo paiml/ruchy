@@ -34,3 +34,4 @@ jobs:
           ./target/release/ruchy policy --inspect /tmp/aprender-tuner.apr
           ./target/release/ruchy policy --eval /tmp/aprender-tuner.apr /tmp/rl-seed
           ./target/release/ruchy policy --diff /tmp/baseline.apr /tmp/aprender-tuner.apr
+          ./target/release/ruchy policy --promote /tmp/baseline.apr /tmp/aprender-tuner.apr /tmp/rl-seed

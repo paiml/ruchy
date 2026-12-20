@@ -1,0 +1,19 @@
+---
+def: gated_gelu_f32
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  let a := f64_to_f32 x
+  let b := f64_to_f32 g
+  let r := f32_to_f64 (clamp_f32 (a + b) (f64_to_f32 0.0) (f64_to_f32 10.0))
+  gelu_f64 r + sigmoid_f64 x
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  gated_gelu_f32 0.150 1.330 + tanh_f64 1.330
