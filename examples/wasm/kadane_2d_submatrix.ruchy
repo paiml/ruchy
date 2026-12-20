@@ -1,0 +1,22 @@
+-- 4x4 Maximum-sum submatrix via 2D Kadane's algorithm
+def main : Int :=
+  let m := [
+    1, 2, -1, -4,
+    -8, -3, 4, 2,
+    3, 8, 10, 1,
+    -4, -1, 1, 7
+  ]
+  let mut best := -999999
+  for top in 0..4 do
+    let mut col := [0, 0, 0, 0]
+    for bot in top..4 do
+      for c in 0..4 do
+        col[c] := col[c] + m[bot * 4 + c]
+      let mut cur := col[0]
+      let mut loc := col[0]
+      for c in 1..4 do
+        let ext := cur + col[c]
+        cur := if col[c] > ext then col[c] else ext
+        loc := if cur > loc then cur else loc
+      best := if loc > best then loc else best
+  best

@@ -1,0 +1,18 @@
+-- Modular exponentiation & Fermat/Euler checksum over prime p = 1000003
+def mod_pow (base : Int) (exp : Int) (m : Int) : Int :=
+  let mut res := 1
+  let mut b := base % m
+  let mut e := exp
+  for step in 0..32 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := (res * b) % m
+      b := (b * b) % m
+      e := e / 2
+  res
+
+def main : Int :=
+  let p := 1000003
+  let a := mod_pow 7 12345 p
+  let b := mod_pow 13 67890 p
+  (a + b) % p

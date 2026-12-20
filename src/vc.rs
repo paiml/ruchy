@@ -289,6 +289,7 @@ fn breaks(ops: &[Op]) -> bool {
 struct Walk<'a> {
     func: &'a Func,
     types: &'a BTreeMap<String, TypeDef>,
+    fns: &'a BTreeMap<String, &'a Func>,
     state: Vec<Val>,
     /// What holds where the walk is.
     facts: Vec<Prop>,
@@ -1067,6 +1068,54 @@ impl Walk<'_> {
             Op::Block(body) => self.left(body, false),
             Op::Loop(body) => self.left(body, true),
             Op::For(var, lo, hi, body) => self.counted(*var, *lo, *hi, body),
+            Op::Call(d, callee_name, args) => {
+                self.unknown(*d);
+                if let Some(&callee) = self.fns.get(callee_name.as_str()) {
+                    if !callee.ensures.is_empty() && callee.params.len() == args.len() {
+                        if let Some(res_reg) = callee.result {
+                            let mut body_writes = BTreeMap::new();
+                            written(&callee.body, &mut body_writes);
+                            let params_immutable =
+                                callee.params.iter().all(|p| !body_writes.contains_key(p));
+                            if params_immutable {
+                                let empty_fns = BTreeMap::new();
+                                let mut sub = Walk {
+                                    func: callee,
+                                    types: self.types,
+                                    fns: &empty_fns,
+                                    state: vec![Val::Other; callee.regs.len()],
+                                    facts: Vec::new(),
+                                    next: self.next,
+                                    goals: Vec::new(),
+                                    quiet: true,
+                                    sizes: BTreeMap::new(),
+                                };
+                                for (p, a) in callee.params.iter().zip(args.iter()) {
+                                    let av = self.get(*a);
+                                    if matches!(av, Val::Other) {
+                                        sub.unknown(*p);
+                                    } else {
+                                        sub.set(*p, av);
+                                    }
+                                }
+                                let dv = self.get(*d);
+                                if matches!(dv, Val::Other) {
+                                    sub.unknown(res_reg);
+                                } else {
+                                    sub.set(res_reg, dv);
+                                }
+                                for cond in &callee.ensures {
+                                    sub.ops(&cond.ops);
+                                    if let Val::Bool(prop) = sub.get(cond.holds) {
+                                        self.facts.push(prop);
+                                    }
+                                }
+                                self.next = sub.next;
+                            }
+                        }
+                    }
+                }
+            }
             Op::Break(_) | Op::Ret(_) => return false,
             other => {
                 if let (Some(d), _) = crate::verify::parts(other) {
@@ -1086,9 +1135,24 @@ pub fn goals(func: &Func) -> Vec<Goal> {
 }
 
 pub fn goals_in(func: &Func, types: &BTreeMap<String, TypeDef>) -> Vec<Goal> {
+    let empty_fns = BTreeMap::new();
+    goals_with(func, types, &empty_fns)
+}
+
+pub fn goals_in_module(func: &Func, module: &Module) -> Vec<Goal> {
+    let fns: BTreeMap<String, &Func> = module.fns.iter().map(|f| (f.name.clone(), f)).collect();
+    goals_with(func, &module.types, &fns)
+}
+
+fn goals_with(
+    func: &Func,
+    types: &BTreeMap<String, TypeDef>,
+    fns: &BTreeMap<String, &Func>,
+) -> Vec<Goal> {
     let mut walk = Walk {
         func,
         types,
+        fns,
         state: Vec::new(),
         facts: Vec::new(),
         next: 0,
@@ -1149,7 +1213,7 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
     );
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = goals_in(func, &module.types);
+        let goals = goals_in_module(func, module);
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;
@@ -1217,7 +1281,7 @@ pub fn mark(module: &Module, found: &mut [Obligation], printed: &str) -> Result<
     let mut marks = Vec::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = goals_in(func, &module.types);
+        let goals = goals_in_module(func, module);
         let own = found[at..]
             .iter()
             .take_while(|o| o.func == func.name)

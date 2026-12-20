@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.39.0] - 2026-12-20
+
+- **Prover Power 25.0 — Interprocedural `ensures` Postcondition Propagation (`src/vc.rs`, `src/rust/mod.rs`, `src/contract.rs`):** Added `vc::goals_in_module(func, module)` so `Op::Call(d, callee, args)` propagates runtime-enforced callee `ensures` postconditions (with parameter-immutability verification) into the caller's Lean `4.15.0` proof context, discharging cross-function bounds and division-by-zero obligations under `--strict`.
+- **Direct WASM Compile-Time Constant-Folded `Op::If` Dead-Branch Elimination (`src/wasm/emit.rs`):** Tracks statically known `Bool` constants through `Const`/`Move`/`Not`/`And`/`Or` with sound loop/branch invalidation, emitting 0 bytes for dead branches and omitting the WASM `if`/`else`/`end` wrapper.
+- **115-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`gram_schmidt_3x3`, `kadane_2d_submatrix`, `polynomial_gcd_mod`, `rk2_lotka_volterra`, `radix_count_sort_8`), bringing the verified 4-way bit-exact flagship suite to **115** simulations.
+
 ## [5.38.0] - 2026-12-20
 
 - **Prover Power 24.0 (`src/vc.rs`, `src/rust/mod.rs`, `src/contract.rs`):** Added `vc::goals_in(func, &module.types)` so `Ty::Named` record parameters and record-returning `Op::Call` results (including generic parameterized records) recursively populate `Val::Fields` and discharge field `Vec`/`Fin` bounds in live Lean `4.15.0` `--strict`.
