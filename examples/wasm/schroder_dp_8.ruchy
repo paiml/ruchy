@@ -1,0 +1,11 @@
+-- Large Schroder numbers S(0..7) convolution DP (S(0)=1, S(1)=2, S(2)=6, S(3)=22, S(4)=90, S(5)=394, S(6)=1806)
+def main : Int :=
+  let mut s := fill 8 0
+  s[0] := 1
+  for n in 1..8 do
+    let mut acc := s[n - 1]
+    for k in 0..8 do
+      if k < n then
+        acc := acc + s[k] * s[n - 1 - k]
+    s[n] := acc
+  s[6] * 100 + s[4]

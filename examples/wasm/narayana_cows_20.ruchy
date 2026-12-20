@@ -1,0 +1,9 @@
+-- Narayana cows recurrence a(n) = a(n-1) + a(n-3) up to n = 20
+def main : Int :=
+  let mut a := fill 21 0
+  a[0] := 1
+  a[1] := 1
+  a[2] := 1
+  for n in 3..21 do
+    a[n] := a[n - 1] + a[n - 3]
+  a[20] * 100 + a[12]

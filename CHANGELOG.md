@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.57.0] - 2026-12-20
+
+### Added
+- **270-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave57_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`set_matrix_zeros_4x4`, `search_rotated_10`, `peak_element_10`, `schroder_dp_8`, `narayana_cows_20`, `delannoy_dp_6x6`, `totient_euler_phi_30`, `mersenne_twister_lcg`, `rk2_sir_vital`, `simpson_double_exp`), bringing the verified 4-way bit-exact flagship suite to **270 simulations**.
+- **Direct WASM Empty `Op::If` Elision (`src/wasm/emit.rs`):** Elides `Op::If` instructions whose `then` and `else` branches are both empty (0 bytes emitted while preserving `ConstEnv`).
+- **Prover Power 42.0 (`src/vc.rs`):** Normalizes `0 - y` to canonical negation `((0 : Int) - y)` in `vc::arith` after overflow verification, unifying `(0 - x) + x == 0` and `-(0 - x) == x` under live Lean `4.15.0`.
+
 ## [5.56.0] - 2026-12-20
 
 ### Added

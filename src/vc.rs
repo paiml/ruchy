@@ -550,6 +550,11 @@ impl Walk<'_> {
                         Some(lit(0))
                     }
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
+                    BinOp::Sub if x.lit == Some(0) => Some(Term {
+                        text: format!("((0 : Int) - {})", y.text),
+                        lit: None,
+                        vars: y.vars.clone(),
+                    }),
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),

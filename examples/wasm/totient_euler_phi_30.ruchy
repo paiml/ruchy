@@ -1,0 +1,16 @@
+-- Euler totient phi(1..30) via multiplicative sieve sum
+def main : Nat :=
+  let mut phi := fill 31 0
+  for i in 0..31 do
+    phi[i] := i
+  for p in 2..31 do
+    if phi[p] == p then
+      let mut m := p
+      for step in 0..31 do
+        if m <= 30 then
+          phi[m] := phi[m] - phi[m] / p
+          m := m + p
+  let mut acc := 0
+  for i in 1..31 do
+    acc := acc + phi[i]
+  acc

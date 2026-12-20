@@ -1,0 +1,14 @@
+-- SIR epidemic model with vital dynamics (birth = death = mu) RK2 midpoint integration
+def ds (s : f64) (i : f64) : f64 := 0.02 * (1.0 - s) - 0.5 * s * i
+def di (s : f64) (i : f64) : f64 := 0.5 * s * i - 0.12 * i
+
+def main : f64 :=
+  let h := 0.1
+  let mut s := 0.95
+  let mut i := 0.05
+  for step in 0..40 do
+    let s2 := s + 0.5 * h * ds s i
+    let i2 := i + 0.5 * h * di s i
+    s := s + h * ds s2 i2
+    i := i + h * di s2 i2
+  s + i

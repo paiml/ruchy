@@ -1,0 +1,13 @@
+-- O(log n) binary-search local peak finder on a 10-element unimodal array
+def main : Nat :=
+  let a := [3, 9, 17, 28, 41, 63, 52, 34, 18, 7]
+  let mut lo := 0
+  let mut hi := 9
+  for step in 0..5 do
+    if lo < hi then
+      let mid := lo + (hi - lo) / 2
+      if a[mid] < a[mid + 1] then
+        lo := mid + 1
+      else
+        hi := mid
+  lo * 100 + a[lo]
