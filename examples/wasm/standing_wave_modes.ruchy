@@ -1,0 +1,26 @@
+-- Flagship #390: 5-harmonic vibrating string standing-wave superposition energy on 16 nodes
+def sin_m (x : f64) : f64 :=
+  let pi := 3.141592653589793
+  let mut t := x
+  while t > pi do
+    t := t - 2.0 * pi
+  while t < -pi do
+    t := t + 2.0 * pi
+  let t2 := t * t
+  t * (1.0 - t2 * (0.16666666666666666 - t2 * (0.008333333333333333 - t2 * 0.0001984126984126984)))
+
+def main : f64 :=
+  let pi := 3.141592653589793
+  let amps := [1.0, 0.5, 0.333, 0.25, 0.2]
+  let mut energy := 0.0
+  let mut fx := 0.0
+  for _i in 0..16 do
+    let x := fx / 15.0
+    let mut y := 0.0
+    let mut fk := 1.0
+    for k in 0..5 do
+      y := y + amps[k] * sin_m (fk * pi * x)
+      fk := fk + 1.0
+    energy := energy + y * y
+    fx := fx + 1.0
+  energy

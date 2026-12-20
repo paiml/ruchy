@@ -184,6 +184,41 @@ fn parens_balanced(s: &str) -> bool {
     depth == 0
 }
 
+fn split_const_offset(expr: &Term) -> Option<(&str, i128)> {
+    let body = expr.text.strip_prefix('(')?.strip_suffix(" : Int))")?;
+    for (sep, sign) in [(" + (", 1i128), (" - (", -1i128)] {
+        if let Some(pos) = body.rfind(sep) {
+            let base = &body[..pos];
+            let num_s = &body[pos + sep.len()..];
+            if parens_balanced(base) {
+                if let Ok(k) = num_s.parse::<i128>() {
+                    return k.checked_mul(sign).map(|off| (base, off));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn combine_const_offset(x: &Term, sign_y: i128, y: &Term) -> Option<Term> {
+    let c2 = y.lit?.checked_mul(sign_y)?;
+    let (base, c1) = split_const_offset(x)?;
+    let net = c1.checked_add(c2)?;
+    let text = if net == 0 {
+        base.to_string()
+    } else if net > 0 {
+        format!("({base} + ({net} : Int))")
+    } else {
+        let abs_n = net.checked_neg()?;
+        format!("({base} - ({abs_n} : Int))")
+    };
+    Some(Term {
+        text,
+        lit: None,
+        vars: x.vars.clone(),
+    })
+}
+
 fn cancel_bin(expr: &Term, op: &str, rhs: &Term) -> Option<Term> {
     let suffix = format!(" {op} {})", rhs.text);
     let inner = expr.text.strip_prefix('(')?.strip_suffix(&suffix)?;
@@ -683,6 +718,8 @@ impl Walk<'_> {
                     }
                     BinOp::Add => cancel_bin(&x, "-", &y)
                         .or_else(|| cancel_bin(&y, "-", &x))
+                        .or_else(|| combine_const_offset(&x, 1, &y))
+                        .or_else(|| combine_const_offset(&y, 1, &x))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;
                             cancel_bin(&x, "+", &inner)
@@ -699,6 +736,7 @@ impl Walk<'_> {
                     BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
                     BinOp::Sub => cancel_bin(&x, "+", &y)
                         .or_else(|| cancel_bin_left(&x, "+", &y))
+                        .or_else(|| combine_const_offset(&x, -1, &y))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;
                             cancel_bin(&x, "-", &inner).or_else(|| {

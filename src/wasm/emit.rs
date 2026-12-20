@@ -1296,6 +1296,17 @@ impl FnEmit<'_> {
         match name {
             "zeros" => {
                 // zeros(n : Nat) -> Vec f64
+                if self.consts.ints.get(&args[0]) == Some(&0) {
+                    self.i32_const(8);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(0);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xa7); // i32.wrap_i64
                 self.local_tee(self.tmp_i32_b);
@@ -1355,6 +1366,17 @@ impl FnEmit<'_> {
                     Ty::Vec(e, _) => e.as_ref().clone(),
                     other => return Err(format!("direct WASM `fill` non-Vec `{other}`")),
                 };
+                if self.consts.ints.get(&args[0]) == Some(&0) {
+                    self.i32_const(8);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(0);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
                 let esz = elem_size(&elem)?;
                 let n_loc = self.reg_local[args[0] as usize];
                 let v_loc = self.reg_local[args[1] as usize];

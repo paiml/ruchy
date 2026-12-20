@@ -1,0 +1,23 @@
+-- Flagship #385: 2D Boris pusher charged-particle cyclotron orbit in crossed E x B fields (40 ticks)
+def main : f64 :=
+  let dt := 0.05
+  let ex := 0.2
+  let bz := 1.5
+  let t_mag := 0.5 * bz * dt
+  let s_mag := 2.0 * t_mag / (1.0 + t_mag * t_mag)
+  let mut x := 0.0
+  let mut y := 0.0
+  let mut vx := 1.0
+  let mut vy := 0.0
+  for _k in 0..40 do
+    let vxm := vx + 0.5 * ex * dt
+    let vym := vy
+    let vxp := vxm + vym * t_mag
+    let vyp := vym - vxm * t_mag
+    let vx_rot := vxm + vyp * s_mag
+    let vy_rot := vym - vxp * s_mag
+    vx := vx_rot + 0.5 * ex * dt
+    vy := vy_rot
+    x := x + vx * dt
+    y := y + vy * dt
+  x * 10.0 + y + vx * vx + vy * vy

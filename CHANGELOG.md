@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.69.0] - 2026-12-20
+
+### Added — 390-Flagship-Sim Milestone
+- **390 Flagship Zero-WASI Direct-WASM Simulations (`381..=390`):** Added 10 new `< 4 KiB` zero-WASI deterministic electromagnetism, circuits, acoustics & thermodynamics simulations (`rc_lowpass_step`, `rlc_damped_circuit`, `wheatstone_bridge`, `coulomb_3charge_2d`, `lorentz_boris_2d`, `blackbody_planck`, `carnot_otto_cycle`, `newton_cooling_cup`, `doppler_radar_shift`, `standing_wave_modes`), all verified 4-way bit-exact (`tests/wave69_suite.rs`).
+- **Direct WASM Zero-Length `zeros 0` / `fill 0 v` Fast-Path (`src/wasm/emit.rs`):** Emits a minimal 8-byte header allocation with zero fill loop when `n == 0` is statically known.
+- **Prover Power 54.0 (`src/vc.rs`):** Chained constant-offset combining (`(x +/- c1) +/- c2`) in `vc::arith`, collapsing multi-step index shifts such as `((x + 3) + 4) - 7 -> x` into flat canonical Lean terms.
+
 ## [5.68.0] - 2026-12-20
 
 ### Added — 380-Flagship-Sim Milestone

@@ -1,0 +1,16 @@
+-- Flagship #383: Wheatstone bridge voltage & power sweep across 10 sensor resistances
+def main : f64 :=
+  let vs := 10.0
+  let r1 := 100.0
+  let r2 := 100.0
+  let r3 := 100.0
+  let mut acc := 0.0
+  let mut rx := 80.0
+  for _i in 0..10 do
+    let va := vs * r2 / (r1 + r2)
+    let vb := vs * rx / (r3 + rx)
+    let vg := va - vb
+    let p_tot := vs * vs / (r1 + r2) + vs * vs / (r3 + rx)
+    acc := acc + vg * vg + p_tot
+    rx := rx + 5.0
+  acc

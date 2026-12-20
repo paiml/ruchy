@@ -1,0 +1,15 @@
+-- Flagship #381: RC low-pass circuit step response & capacitor energy over 40 ticks
+def main : f64 :=
+  let dt := 0.05
+  let r := 1000.0
+  let c := 0.001
+  let tau := r * c
+  let v_in := 5.0
+  let mut vc := 0.0
+  let mut q_sum := 0.0
+  for _t in 0..40 do
+    let dvc := (v_in - vc) / tau
+    let vm := vc + 0.5 * dt * dvc
+    vc := vc + dt * ((v_in - vm) / tau)
+    q_sum := q_sum + 0.5 * c * vc * vc
+  vc * 10.0 + q_sum

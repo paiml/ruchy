@@ -1,0 +1,13 @@
+-- Flagship #387: Ideal Otto & Carnot thermodynamic efficiency checksum over 8 compression ratios
+def main : f64 :=
+  let mut acc := 0.0
+  let mut r := 5.0
+  for _i in 0..8 do
+    let mut sr := r * 0.5 + 0.5
+    for _k in 0..10 do
+      sr := 0.5 * (sr + r / sr)
+    let eta_otto := 1.0 - 1.0 / sr
+    let eta_carnot := 1.0 - 300.0 / (300.0 * sr + 500.0)
+    acc := acc + eta_otto * 10.0 + eta_carnot * 10.0
+    r := r + 1.0
+  acc

@@ -1,0 +1,19 @@
+-- Flagship #389: Acoustic & relativistic Doppler frequency shift sweep over 12 target velocities
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let c_sound := 343.0
+  let f0 := 1000.0
+  let mut acc := 0.0
+  let mut v := -50.0
+  for _i in 0..12 do
+    let f_ac := f0 * (c_sound / (c_sound - v))
+    let beta := v / 1000.0
+    let f_rel := f0 * sqrt_h ((1.0 + beta) / (1.0 - beta))
+    acc := acc + (f_ac - f0) * 0.01 + (f_rel - f0) * 0.01
+    v := v + 10.0
+  acc
