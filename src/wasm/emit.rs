@@ -308,11 +308,12 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         uleb(&mut sec_elem, i as u64);
     }
 
-    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & COW helper can append)
+    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & on-demand helpers can append)
     let mut used_table = false;
     let mut used_cow = false;
-    let cow_fn_idx = live_fns.len() as u32;
-    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 1);
+    let mut helpers: Vec<HelperKind> = Vec::new();
+    let base_helper_idx = live_fns.len() as u32;
+    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 4);
     for f in &live_fns {
         let body = emit_func(
             f,
@@ -321,21 +322,46 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
             &mut type_sigs,
             &mut used_table,
             &mut used_cow,
-            cow_fn_idx,
+            &mut helpers,
+            base_helper_idx,
         )?;
         fn_bodies.push(body);
     }
-    if used_cow {
-        let cow_type_idx = type_sigs.len() as u32;
-        type_sigs.push((vec![I32, I32, I32], I32));
-        fn_bodies.push(vec_ops::build_cow_helper_body());
-        // Rebuild sec_func with the appended COW helper function
+    if used_cow && !helpers.contains(&HelperKind::Cow) {
+        helpers.insert(0, HelperKind::Cow);
+    }
+    if !helpers.is_empty() {
+        let mut helper_type_idxs = Vec::with_capacity(helpers.len());
+        for &hk in &helpers {
+            let tidx = type_sigs.len() as u32;
+            match hk {
+                HelperKind::Cow => {
+                    type_sigs.push((vec![I32, I32, I32], I32));
+                    fn_bodies.push(vec_ops::build_cow_helper_body());
+                }
+                HelperKind::Threefry => {
+                    type_sigs.push((vec![I32, I32], I32));
+                    fn_bodies.push(rand_ops::build_threefry_helper_body());
+                }
+                HelperKind::ExpF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(rand_ops::build_exp_f64_helper_body());
+                }
+                HelperKind::LnF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(rand_ops::build_ln_f64_helper_body());
+                }
+            }
+            helper_type_idxs.push(tidx);
+        }
         sec_func.clear();
-        uleb(&mut sec_func, (live_fns.len() + 1) as u64);
+        uleb(&mut sec_func, (live_fns.len() + helpers.len()) as u64);
         for &tidx in &fn_type_idxs {
             uleb(&mut sec_func, u64::from(tidx));
         }
-        uleb(&mut sec_func, u64::from(cow_type_idx));
+        for tidx in helper_type_idxs {
+            uleb(&mut sec_func, u64::from(tidx));
+        }
     }
     let mut sec_code = Vec::new();
     uleb(&mut sec_code, fn_bodies.len() as u64);
@@ -371,6 +397,14 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HelperKind {
+    Cow,
+    Threefry,
+    ExpF64,
+    LnF64,
+}
+
 struct FnEmit<'a> {
     f: &'a Func,
     fn_index: &'a BTreeMap<&'a str, u32>,
@@ -393,11 +427,15 @@ struct FnEmit<'a> {
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
     used_cow: &'a mut bool,
+    helpers: &'a mut Vec<HelperKind>,
+    base_helper_idx: u32,
+    #[allow(dead_code)]
     cow_fn_idx: u32,
     aliased_vecs: HashSet<Reg>,
     consts: super::const_fold::ConstEnv,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_func(
     f: &Func,
     fn_index: &BTreeMap<&str, u32>,
@@ -405,7 +443,8 @@ fn emit_func(
     type_sigs: &mut Vec<(Vec<u8>, u8)>,
     used_table: &mut bool,
     used_cow: &mut bool,
-    cow_fn_idx: u32,
+    helpers: &mut Vec<HelperKind>,
+    base_helper_idx: u32,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -455,7 +494,9 @@ fn emit_func(
         type_sigs,
         used_table,
         used_cow,
-        cow_fn_idx,
+        helpers,
+        base_helper_idx,
+        cow_fn_idx: base_helper_idx,
         aliased_vecs: vec_ops::collect_aliased_vecs(f),
         consts: super::const_fold::ConstEnv::default(),
     };
@@ -591,6 +632,15 @@ impl FnEmit<'_> {
         self.emit_default_ret()?;
         self.code.push(0x0f); // return
         Ok(())
+    }
+
+    pub(super) fn helper_idx(&mut self, kind: HelperKind) -> u32 {
+        if let Some(pos) = self.helpers.iter().position(|&k| k == kind) {
+            return self.base_helper_idx + (pos as u32);
+        }
+        let pos = self.helpers.len() as u32;
+        self.helpers.push(kind);
+        self.base_helper_idx + pos
     }
 
     fn emit_depth_enter(&mut self) -> Result<(), String> {
@@ -1339,6 +1389,8 @@ mod adt_ops;
 mod arith_ops;
 #[path = "prim_ops.rs"]
 mod prim_ops;
+#[path = "rand_ops.rs"]
+mod rand_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
 

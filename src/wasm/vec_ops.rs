@@ -978,7 +978,8 @@ impl FnEmit<'_> {
             self.i32_const(esz);
             self.i32_const(if d != a { 1 } else { 0 });
             self.code.push(0x10); // call __ruchy_cow_vec
-            uleb(&mut self.code, u64::from(self.cow_fn_idx));
+            let cidx = self.helper_idx(super::HelperKind::Cow);
+            uleb(&mut self.code, u64::from(cidx));
             self.local_set(d_loc);
             // Propagate FAULT_MEMORY if __ruchy_cow_vec faulted
             self.global_get(G_FAULT);

@@ -303,6 +303,8 @@ pub fn run_with(
         [command, flag] if (flag == "--help" || flag == "-h") && is_command(command) => {
             (Ok(subcommand_help(command)), OK)
         }
+        #[cfg(not(target_family = "wasm"))]
+        [command, tail @ ..] if command == "bake" => bake_cli(tail),
         [command, file] => command_on(
             command,
             file,
@@ -363,7 +365,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 10] = [
+const COMMANDS: [&str; 11] = [
     "run",
     "check",
     "ir",
@@ -374,6 +376,7 @@ const COMMANDS: [&str; 10] = [
     "test",
     "bench",
     "serve",
+    "bake",
 ];
 
 fn is_command(command: &str) -> bool {
@@ -392,6 +395,7 @@ fn subcommand_help(command: &str) -> String {
         "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
+        "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --verify <dir | file.tar>\n\nBake or verify a deterministic, content-addressed simulation/kernel bundle.\n",
         _ => HELP,
     };
     summary.to_string()
@@ -1339,4 +1343,65 @@ fn compile(src: &str, file: &str, strict: bool) -> Result<Compiled, String> {
         .collect();
     let tools = tools.map_err(|e| e.to_string())?;
     Ok((lower(&checked), notes.collect(), fell.collect(), tools))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
+    let mut strict = false;
+    let mut out_dir: Option<String> = None;
+    let mut archive: Option<String> = None;
+    let mut verify_target: Option<String> = None;
+    let mut file: Option<String> = None;
+    let mut i = 0;
+    while i < tail.len() {
+        match tail[i].as_str() {
+            "--strict" => strict = true,
+            "--out" => {
+                i += 1;
+                let Some(d) = tail.get(i) else {
+                    return (Err("bake: --out needs a directory\n".into()), USAGE);
+                };
+                out_dir = Some(d.clone());
+            }
+            "--archive" => {
+                i += 1;
+                let Some(a) = tail.get(i) else {
+                    return (Err("bake: --archive needs a path\n".into()), USAGE);
+                };
+                archive = Some(a.clone());
+            }
+            "--verify" => {
+                i += 1;
+                let Some(v) = tail.get(i) else {
+                    return (
+                        Err("bake: --verify needs a directory or .tar path\n".into()),
+                        USAGE,
+                    );
+                };
+                verify_target = Some(v.clone());
+            }
+            other if !other.starts_with('-') && file.is_none() => file = Some(other.to_string()),
+            other => return (Err(format!("bake: unexpected argument `{other}`\n")), USAGE),
+        }
+        i += 1;
+    }
+    if let Some(target) = verify_target {
+        return match crate::bake::verify(std::path::Path::new(&target)) {
+            Ok(msg) => (Ok(format!("{msg}\n")), OK),
+            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+        };
+    }
+    let Some(file) = file else {
+        return (Err("bake: missing input file\n".into()), USAGE);
+    };
+    let out_path = out_dir.unwrap_or_else(|| ".".to_string());
+    match crate::bake::bake(
+        &file,
+        std::path::Path::new(&out_path),
+        archive.as_deref().map(std::path::Path::new),
+        strict,
+    ) {
+        Ok(msg) => (Ok(format!("{msg}\n")), OK),
+        Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+    }
 }

@@ -26,6 +26,15 @@ pub(crate) enum Prim {
     IntToF64,
     F64ToF32,
     F32ToF64,
+    NatToF64,
+    NatToF32,
+    SumF32,
+    SqrtF64,
+    SqrtF32,
+    IsFiniteF64,
+    IsFiniteF32,
+    ExpF64,
+    LnF64,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -99,6 +108,15 @@ impl Prim {
             "int_to_f64" => Prim::IntToF64,
             "f64_to_f32" => Prim::F64ToF32,
             "f32_to_f64" => Prim::F32ToF64,
+            "nat_to_f64" => Prim::NatToF64,
+            "nat_to_f32" => Prim::NatToF32,
+            "sum_f32" => Prim::SumF32,
+            "sqrt_f64" => Prim::SqrtF64,
+            "sqrt_f32" => Prim::SqrtF32,
+            "is_finite_f64" => Prim::IsFiniteF64,
+            "is_finite_f32" => Prim::IsFiniteF32,
+            "exp_f64" => Prim::ExpF64,
+            "ln_f64" => Prim::LnF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -164,6 +182,15 @@ impl Prim {
             | Prim::IntToF64
             | Prim::F64ToF32
             | Prim::F32ToF64
+            | Prim::NatToF64
+            | Prim::NatToF32
+            | Prim::SumF32
+            | Prim::SqrtF64
+            | Prim::SqrtF32
+            | Prim::IsFiniteF64
+            | Prim::IsFiniteF32
+            | Prim::ExpF64
+            | Prim::LnF64
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile

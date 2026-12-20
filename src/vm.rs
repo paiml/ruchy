@@ -980,7 +980,18 @@ impl Vm<'_> {
 /// values as the built-in takes.
 fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
     Ok(match prim {
-        Prim::IntToF64 | Prim::F64ToF32 | Prim::F32ToF64 => converted(prim, &args[0])?,
+        Prim::IntToF64
+        | Prim::F64ToF32
+        | Prim::F32ToF64
+        | Prim::NatToF64
+        | Prim::NatToF32
+        | Prim::SqrtF64
+        | Prim::SqrtF32
+        | Prim::IsFiniteF64
+        | Prim::IsFiniteF32
+        | Prim::ExpF64
+        | Prim::LnF64 => converted(prim, &args[0])?,
+        Prim::SumF32 => sum_f32(&args[0])?,
         Prim::Zeros => {
             let Value::Nat(n) = &args[0] else {
                 return Err(bad("`zeros` of a value that is not a Nat"));
@@ -1027,6 +1038,20 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
 }
 
 /// A number as a number of another type.
+fn sum_f32(v: &Value) -> Result<Value, Fault> {
+    let Value::Agg(xs) = v else {
+        return Err(bad("`sum_f32` of a value that is not a vector"));
+    };
+    let mut acc = 0.0f32;
+    for x in xs.as_slice() {
+        let Value::F32(f) = x else {
+            return Err(bad("`sum_f32` of a vector that is not f32"));
+        };
+        acc = crate::det_math::canon_f32(acc + *f);
+    }
+    Ok(Value::F32(acc))
+}
+
 fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
     match (prim, a) {
         // Rounds to the nearest f64, ties to even.
@@ -1039,6 +1064,22 @@ fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
         // Exact.
         (Prim::F32ToF64, Value::F32(x)) => Ok(Value::F64(canon(f64::from(*x)))),
         (Prim::F32ToF64, _) => Err(bad("`f32_to_f64` of a value that is not an f32")),
+        (Prim::NatToF64, Value::Nat(n)) => Ok(Value::F64(*n as f64)),
+        (Prim::NatToF64, _) => Err(bad("`nat_to_f64` of a value that is not a Nat")),
+        (Prim::NatToF32, Value::Nat(n)) => Ok(Value::F32(*n as f32)),
+        (Prim::NatToF32, _) => Err(bad("`nat_to_f32` of a value that is not a Nat")),
+        (Prim::SqrtF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::sqrt_f64(*x))),
+        (Prim::SqrtF64, _) => Err(bad("`sqrt_f64` of a value that is not an f64")),
+        (Prim::SqrtF32, Value::F32(x)) => Ok(Value::F32(crate::det_math::sqrt_f32(*x))),
+        (Prim::SqrtF32, _) => Err(bad("`sqrt_f32` of a value that is not an f32")),
+        (Prim::IsFiniteF64, Value::F64(x)) => Ok(Value::Bool(crate::det_math::is_finite_f64(*x))),
+        (Prim::IsFiniteF64, _) => Err(bad("`is_finite_f64` of a value that is not an f64")),
+        (Prim::IsFiniteF32, Value::F32(x)) => Ok(Value::Bool(crate::det_math::is_finite_f32(*x))),
+        (Prim::IsFiniteF32, _) => Err(bad("`is_finite_f32` of a value that is not an f32")),
+        (Prim::ExpF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::exp_f64(*x))),
+        (Prim::ExpF64, _) => Err(bad("`exp_f64` of a value that is not an f64")),
+        (Prim::LnF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::ln_f64(*x))),
+        (Prim::LnF64, _) => Err(bad("`ln_f64` of a value that is not an f64")),
         _ => Err(bad("a conversion that is not one")),
     }
 }
