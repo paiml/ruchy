@@ -10,42 +10,44 @@
     {
       "file": "corpus/loop.ruchy",
       "runs": 11,
-      "vm_median_ms": 764.55673,
-      "jit_median_ms": 33.878463999999994,
-      "speedup": 22.56763264119649,
+      "vm_median_ms": 523.194712,
+      "jit_median_ms": 32.839267,
+      "speedup": 15.931985083589106,
       "parity": true,
-      "rust_median_ms": 7.039054,
-      "rust_speedup": 108.6164035678658
+      "rust_median_ms": 11.636128000000001,
+      "rust_speedup": 44.962956062360256
     },
     {
       "file": "corpus/calls.ruchy",
       "runs": 11,
-      "vm_median_ms": 66.874957,
-      "jit_median_ms": 4.685988,
-      "speedup": 14.271260831227053,
+      "vm_median_ms": 53.444754999999994,
+      "jit_median_ms": 4.665242,
+      "speedup": 11.455944836302166,
       "parity": true,
-      "rust_median_ms": 2.510666,
-      "rust_speedup": 26.636341512570766
+      "rust_median_ms": 2.772255,
+      "rust_speedup": 19.27844119678745
     },
     {
       "file": "examples/yaml/millennial_1000_yaml_sovereign_apex.yaml",
       "runs": 11,
-      "vm_median_ms": 0.205457,
-      "jit_median_ms": 0.24732900000000002,
-      "speedup": 0.8307032333450586,
+      "vm_median_ms": 0.200481,
+      "jit_median_ms": 0.23056100000000002,
+      "speedup": 0.8695356109662952,
       "parity": true,
-      "rust_median_ms": 0.667379,
-      "rust_speedup": 0.3078565552706933
+      "rust_median_ms": 0.599924,
+      "rust_speedup": 0.33417732912835624
     },
     {
       "file": "examples/wasm/septemmillennial_7000_sovereign_apex.ruchy",
       "runs": 11,
-      "vm_median_ms": 0.254129,
-      "jit_median_ms": 0.261745,
-      "speedup": 0.9709029780893618,
+      "vm_median_ms": 0.152161,
+      "jit_median_ms": 0.231729,
+      "speedup": 0.6566333950433481,
       "parity": true,
-      "rust_median_ms": 0.7467710000000001,
-      "rust_speedup": 0.3403037879082074
+      "rust_median_ms": 0.807124,
+      "rust_speedup": 0.1885224575158216
     }
-  ]
+  ],
+  "captured_utc": "2026-12-20T15:13:35Z",
+  "phase2b_arm64_opt": "aarch64 Granlund-Montgomery smulh/power-of-2 constant-divisor multiply-shift (shared signed_div_magic, corpus/loop.ruchy 33.89ms -> ~32.8ms, 0-branch parity)"
 }

@@ -75,81 +75,6 @@ pub(super) struct Asm<'c> {
     pub(super) helpers: exe::Helpers,
 }
 
-/// Computes & validates Granlund-Montgomery signed 64-bit magic `(m, shift, add_n)`
-/// for positive constant divisor `d >= 2` (Hacker's Delight Fig. 10-1).
-/// Returns `None` if `d < 2` or compile-time `i128` edge validation fails.
-fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
-    if d < 2 {
-        return None;
-    }
-    let du = d as u128;
-    let two63: u128 = 1u128 << 63;
-    let nc = two63 - 1 - (two63 % du);
-    let mut p: u32 = 63;
-    let mut q1 = two63 / nc;
-    let mut r1 = two63 - q1 * nc;
-    let mut q2 = two63 / du;
-    let mut r2 = two63 - q2 * du;
-    loop {
-        p += 1;
-        q1 <<= 1;
-        r1 <<= 1;
-        if r1 >= nc {
-            q1 += 1;
-            r1 -= nc;
-        }
-        q2 <<= 1;
-        r2 <<= 1;
-        if r2 >= du {
-            q2 += 1;
-            r2 -= du;
-        }
-        let delta = du - r2;
-        if q1 < delta || (q1 == delta && r1 == 0) {
-            if p >= 127 {
-                return None;
-            }
-            continue;
-        }
-        break;
-    }
-    let q = q2 + 1;
-    let add_n = q >= two63;
-    let m = (q as u64) as i64;
-    let shift = (p - 64) as u8;
-    if shift >= 64 {
-        return None;
-    }
-    for n in [
-        i64::MIN,
-        i64::MIN + 1,
-        -d.saturating_add(1),
-        -d,
-        -d + 1,
-        -1,
-        0,
-        1,
-        d - 1,
-        d,
-        d.saturating_add(1),
-        i64::MAX - 1,
-        i64::MAX,
-    ] {
-        let mut t = ((n as i128 * m as i128) >> 64) as i64;
-        if add_n {
-            t = t.wrapping_add(n);
-        }
-        if shift > 0 {
-            t >>= shift;
-        }
-        let q_sim = t.wrapping_add(((t as u64) >> 63) as i64);
-        if q_sim != n / d {
-            return None;
-        }
-    }
-    Some((m, shift, add_n))
-}
-
 impl Asm<'_> {
     fn kind(&self, r: Reg) -> Kind {
         let mine = self.kinds.get(self.func as usize);
@@ -304,7 +229,7 @@ impl Asm<'_> {
                             0x48, 0xC1, 0xE0, k, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8,
                         ]);
                     }
-                } else if let Some((m, shift, add_n)) = signed_div_magic(div) {
+                } else if let Some((m, shift, add_n)) = super::signed_div_magic(div) {
                     self.val(rax_a, a);
                     if add_n || op == BinOp::Rem {
                         self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
@@ -448,17 +373,7 @@ impl Asm<'_> {
     }
 
     fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
-        let const_div = if self.pc > 0 && !self.seen.is_empty() && a != b {
-            match self.code.ins.get((self.pc - 1) as usize) {
-                Some(Ins::Const(r, k)) if *r == b => match self.code.consts.get(*k as usize) {
-                    Some(Value::Int(v)) if *v >= 2 => Some(*v),
-                    _ => None,
-                },
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let const_div = super::const_div_rhs(self.code, self.pc, !self.seen.is_empty(), a, b);
         let kind = self.kind(a);
         if kind == Kind::Bool {
             if self.kind(b) != Kind::Bool || !matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -1636,7 +1551,7 @@ impl Asm<'_> {
 
 #[cfg(test)]
 mod gm_tests {
-    use super::signed_div_magic;
+    use super::super::signed_div_magic;
     #[test]
     fn magic_succeeds_for_all_small_and_prime_divisors() {
         for d in (3..=200)

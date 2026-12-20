@@ -363,3 +363,99 @@ impl Jit {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+/// Computes & validates Granlund-Montgomery signed 64-bit magic `(m, shift, add_n)`
+/// for positive constant divisor `d >= 2` (Hacker's Delight Fig. 10-1).
+/// Returns `None` if `d < 2` or compile-time `i128` edge validation fails.
+pub(super) fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
+    if d < 2 {
+        return None;
+    }
+    let du = d as u128;
+    let two63: u128 = 1u128 << 63;
+    let nc = two63 - 1 - (two63 % du);
+    let mut p: u32 = 63;
+    let mut q1 = two63 / nc;
+    let mut r1 = two63 - q1 * nc;
+    let mut q2 = two63 / du;
+    let mut r2 = two63 - q2 * du;
+    loop {
+        p += 1;
+        q1 <<= 1;
+        r1 <<= 1;
+        if r1 >= nc {
+            q1 += 1;
+            r1 -= nc;
+        }
+        q2 <<= 1;
+        r2 <<= 1;
+        if r2 >= du {
+            q2 += 1;
+            r2 -= du;
+        }
+        let delta = du - r2;
+        if q1 < delta || (q1 == delta && r1 == 0) {
+            if p >= 127 {
+                return None;
+            }
+            continue;
+        }
+        break;
+    }
+    let q = q2 + 1;
+    let add_n = q >= two63;
+    let m = (q as u64) as i64;
+    let shift = (p - 64) as u8;
+    if shift >= 64 {
+        return None;
+    }
+    for n in [
+        i64::MIN,
+        i64::MIN + 1,
+        -d.saturating_add(1),
+        -d,
+        -d + 1,
+        -1,
+        0,
+        1,
+        d - 1,
+        d,
+        d.saturating_add(1),
+        i64::MAX - 1,
+        i64::MAX,
+    ] {
+        let mut t = ((n as i128 * m as i128) >> 64) as i64;
+        if add_n {
+            t = t.wrapping_add(n);
+        }
+        if shift > 0 {
+            t >>= shift;
+        }
+        let q_sim = t.wrapping_add(((t as u64) >> 63) as i64);
+        if q_sim != n / d {
+            return None;
+        }
+    }
+    Some((m, shift, add_n))
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(super) fn const_div_rhs(
+    code: &Code,
+    pc: u32,
+    seen_nonempty: bool,
+    a: Reg,
+    b: Reg,
+) -> Option<i64> {
+    if pc == 0 || !seen_nonempty || a == b {
+        return None;
+    }
+    match code.ins.get((pc - 1) as usize) {
+        Some(Ins::Const(r, k)) if *r == b => match code.consts.get(*k as usize) {
+            Some(Value::Int(v)) if *v >= 2 => Some(*v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
