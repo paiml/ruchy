@@ -1,0 +1,13 @@
+-- Flagship #600 (SEXCENTENNIAL MILESTONE!):
+-- Unified Deterministic Cosmology + Threefry-f64 + Trig + Tanh + Exp/Ln!
+def cosmos (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let u := threefry_f64 [600, 5, 92, 0] [k, 0, 0, 600]
+    let z := 0.5 + 2.5 * u[0]
+    let hz := 70.0 * sqrt_f64 (0.3 * (1.0 + z) * (1.0 + z) * (1.0 + z) + 0.7)
+    let wave := sin_f64 (z * 1.2) * sin_f64 (u[1] * 3.141592653589793 + 1.5707963267948966)
+    let act := tanh_f64 (0.01 * hz) + exp_f64 (0.0 - 0.1 * z)
+    cosmos (k - 1) (acc + act + 0.1 * wave)
+
+def main : f64 := cosmos 16 0.0

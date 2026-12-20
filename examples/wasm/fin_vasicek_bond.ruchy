@@ -1,0 +1,6 @@
+def vasicek_p (r0 : f64) (a : f64) (b : f64) (sig : f64) (t : f64) : f64 :=
+  let bt := (1.0 - exp_f64 (0.0 - a * t)) / a
+  let at := (b - (sig * sig) / (2.0 * a * a)) * (bt - t) - (sig * sig * bt * bt) / (4.0 * a)
+  exp_f64 (at - bt * r0)
+
+def main : f64 := vasicek_p 0.045 0.25 0.05 0.015 5.0

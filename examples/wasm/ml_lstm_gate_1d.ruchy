@@ -1,0 +1,12 @@
+def lstm (k : Nat) (h : f64) (c : f64) : f64 :=
+  if k == 0 then h + c
+  else
+    let x := cos_f64 (nat_to_f64 k * 0.35)
+    let f := 1.0 / (1.0 + exp_f64 (0.0 - (0.4 * x + 0.5 * h + 0.2)))
+    let i := 1.0 / (1.0 + exp_f64 (0.0 - (0.6 * x + 0.3 * h)))
+    let o := 1.0 / (1.0 + exp_f64 (0.0 - (0.5 * x + 0.4 * h)))
+    let g := tanh_f64 (0.7 * x + 0.4 * h)
+    let nc := f * c + i * g
+    lstm (k - 1) (o * tanh_f64 nc) nc
+
+def main : f64 := lstm 20 0.0 0.0

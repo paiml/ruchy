@@ -1,0 +1,4 @@
+def surv (age : f64) (a : f64) (b : f64) : f64 :=
+  exp_f64 ((0.0 - a / b) * (exp_f64 (b * age) - 1.0))
+
+def main : f64 := surv 65.0 0.00005 0.085 + surv 80.0 0.00005 0.085

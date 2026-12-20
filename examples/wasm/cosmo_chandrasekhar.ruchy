@@ -1,0 +1,4 @@
+def chandra (mu_e : f64) : f64 :=
+  5.83 / (mu_e * mu_e)
+
+def main : f64 := chandra 2.0 + chandra 2.15

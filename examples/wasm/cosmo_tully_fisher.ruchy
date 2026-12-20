@@ -1,0 +1,5 @@
+def tf_lum (v_rot : f64) : f64 :=
+  let v := v_rot / 200.0
+  v * v * v * v
+
+def main : f64 := tf_lum 220.0 + tf_lum 160.0

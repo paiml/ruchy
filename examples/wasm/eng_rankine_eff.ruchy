@@ -1,0 +1,7 @@
+def rankine (h1 : f64) (h2 : f64) (h3 : f64) (h4 : f64) : f64 :=
+  let w_turb := h1 - h2
+  let w_pump := h4 - h3
+  let q_in := h1 - h4
+  (w_turb - w_pump) / q_in
+
+def main : f64 := rankine 3200.0 2150.0 190.0 200.0

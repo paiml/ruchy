@@ -1,0 +1,4 @@
+def cop (tc : f64) (th : f64) : f64 :=
+  (tc / (th - tc)) + (th / (th - tc))
+
+def main : f64 := cop 275.0 315.0

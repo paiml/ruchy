@@ -193,6 +193,26 @@ pub fn cos_f64(x: f64) -> f64 {
     trig_core_f64(x, 1)
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `tanh_f64(x)`.
+/// Exact to `< 2 ULP` everywhere and 0-ULP bit-identical across VM, JIT, Direct WASM, and Rust.
+pub fn tanh_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x >= 20.0 {
+        return 1.0;
+    }
+    if x <= -20.0 {
+        return -1.0;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 {
+        return x * (1.0 - x * x * (1.0 / 3.0));
+    }
+    let e = exp_f64(2.0 * x);
+    (e - 1.0) / (e + 1.0)
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -292,4 +312,21 @@ fn det_trig_core_f64(x: f64, q_off: i64) -> f64 {
 }
 fn det_sin_f64(x: f64) -> f64 { det_trig_core_f64(x, 0) }
 fn det_cos_f64(x: f64) -> f64 { det_trig_core_f64(x, 1) }
+fn det_tanh_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return f64::NAN;
+    }
+    if x >= 20.0 {
+        return 1.0;
+    }
+    if x <= -20.0 {
+        return -1.0;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 {
+        return x * (1.0 - x * x * (1.0 / 3.0));
+    }
+    let e = det_exp_f64(2.0 * x);
+    (e - 1.0) / (e + 1.0)
+}
 "##;

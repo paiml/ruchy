@@ -1,0 +1,25 @@
+# Pure-YAML Provable Flappy Physics Stepper (zero-WASI < 4 KiB, export: true).
+def: step_flappy
+total: true
+export: true
+args:
+  y: f64
+  vy: f64
+  flap: f64
+  pipe_gap_y: f64
+  dt: f64
+returns: f64
+body: |
+  let nvy := if flap > 0.5 then 4.5 else vy - 9.8 * dt
+  let ny := y + nvy * dt
+  let clamped := if ny < 0.0 then 0.0 else if ny > 20.0 then 20.0 else ny
+  let dist := clamped - pipe_gap_y
+  let abs_d := if dist < 0.0 then 0.0 - dist else dist
+  let alive := if abs_d < 3.0 then 1.0 else 0.0
+  clamped + alive
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_flappy 10.0 (0.0 - 1.0) 1.0 11.0 0.1

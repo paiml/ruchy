@@ -1,0 +1,12 @@
+def sech2 (u : f64) : f64 :=
+  let t := tanh_f64 u
+  1.0 - t * t
+
+def kdv (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let x := nat_to_f64 k * 0.3 - 2.4
+    let amp := 2.0 * sech2 (0.8 * (x - 1.2))
+    kdv (k - 1) (acc + amp)
+
+def main : f64 := kdv 16 0.0

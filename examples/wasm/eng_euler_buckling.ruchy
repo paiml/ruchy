@@ -1,0 +1,5 @@
+def p_crit (e_mod : f64) (inertia : f64) (k_eff : f64) (len : f64) : f64 :=
+  let pi := 3.141592653589793
+  (pi * pi * e_mod * inertia) / (k_eff * len * k_eff * len)
+
+def main : f64 := p_crit 200.0e9 0.000012 1.0 3.2

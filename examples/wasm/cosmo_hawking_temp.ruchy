@@ -1,0 +1,4 @@
+def t_hawk (mass_solar : f64) : f64 :=
+  6.169e-8 / mass_solar
+
+def main : f64 := t_hawk 1.0 + t_hawk 10.0

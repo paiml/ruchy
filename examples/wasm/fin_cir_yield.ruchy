@@ -1,0 +1,10 @@
+def cir_rate (k : Nat) (r : f64) : f64 :=
+  if k == 0 then r
+  else
+    let u := threefry_f64 [31, 37, 41, 43] [k, 0, 1, 0]
+    let z := (u[0] + u[1] - 1.0) * 2.449489742783178
+    let rp := if r > 0.0001 then r else 0.0001
+    let nr := rp + 0.4 * (0.05 - rp) * 0.05 + 0.08 * sqrt_f64 rp * 0.22360679774997896 * z
+    cir_rate (k - 1) (if nr > 0.0001 then nr else 0.0001)
+
+def main : f64 := cir_rate 20 0.04

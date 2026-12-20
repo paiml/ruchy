@@ -1,0 +1,7 @@
+def r_s (mass_solar : f64) : f64 :=
+  let g := 6.67430e-11
+  let c := 299792458.0
+  let m := mass_solar * 1.98847e30
+  (2.0 * g * m) / (c * c)
+
+def main : f64 := r_s 10.0 + r_s 4.15e6

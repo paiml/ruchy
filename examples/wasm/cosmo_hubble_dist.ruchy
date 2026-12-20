@@ -1,0 +1,9 @@
+def comoving (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then 4282.75 * acc
+  else
+    let z := (nat_to_f64 k - 0.5) * 0.1
+    let zp := 1.0 + z
+    let ez := sqrt_f64 (0.3 * zp * zp * zp + 0.7)
+    comoving (k - 1) (acc + 0.1 / ez)
+
+def main : f64 := comoving 20 0.0

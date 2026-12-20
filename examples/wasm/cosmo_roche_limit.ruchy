@@ -1,0 +1,4 @@
+def roche (r_prim : f64) (rho_p : f64) (rho_s : f64) : f64 :=
+  2.44 * r_prim * exp_f64 ((1.0 / 3.0) * ln_f64 (rho_p / rho_s))
+
+def main : f64 := roche 60268.0 687.0 917.0

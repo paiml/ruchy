@@ -1,0 +1,4 @@
+def fin_eff (m : f64) (len : f64) : f64 :=
+  tanh_f64 (m * len) / (m * len)
+
+def main : f64 := fin_eff 12.5 0.08 + fin_eff 18.0 0.05

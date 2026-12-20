@@ -1,0 +1,25 @@
+# Pure-YAML Provable LayerNorm Kernel (zero-WASI < 4 KiB, export: true).
+def: layernorm4
+total: true
+export: true
+args:
+  x0: f64
+  x1: f64
+  x2: f64
+  x3: f64
+  eps: f64
+returns: f64
+body: |
+  let mean := 0.25 * (x0 + x1 + x2 + x3)
+  let d0 := x0 - mean
+  let d1 := x1 - mean
+  let d2 := x2 - mean
+  let d3 := x3 - mean
+  let inv := 1.0 / sqrt_f64 (0.25 * (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3) + eps)
+  (d0 * inv) * 0.1 + (d1 * inv) * 0.2 + (d2 * inv) * 0.3 + (d3 * inv) * 0.4
+---
+def: main
+total: true
+returns: f64
+body: |
+  layernorm4 1.0 2.0 3.0 5.0 0.00001

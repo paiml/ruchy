@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.92.0] - 2026-12-20
+- **SEXCENTENNIAL 600-Flagship-Sim Milestone (Waves 87–90, 40 new `< 4 KiB` zero-WASI sims -> 601 `.ruchy` sims total):** Deep learning/RL/solitons (Wave 87), structural/fluid/thermal engineering (Wave 88), quantitative finance/actuarial/risk (Wave 89), and astrophysics/relativity/cosmology culminating in `#600 sexcentennial_600_universe` (Wave 90).
+- **Deterministic `tanh_f64` across all 4 backends:** Zero-`libm`, zero-FMA `tanh_f64` in `src/det_math.rs`, Direct WASM (`src/wasm/prim_ops.rs` reusing `HelperKind::ExpF64`), and transpiled Rust (`det_tanh_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **3 New Pure-YAML Flagship Modules:** `examples/yaml/kernel_layernorm.yaml`, `examples/yaml/kernel_swiglu.yaml`, and `examples/yaml/flappy_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify` tamper-verified).
+
 ## [5.89.0] - 2026-12-20
 - **Deterministic `sin_f64` & `cos_f64` across all 4 backends:** Zero-`libm`, zero-FMA Cody-Waite range reduction + degree-15/14 Horner polynomials in `src/det_math.rs`, Direct WASM `src/wasm/trig_ops.rs`, and transpiled Rust (`det_sin_f64`, `det_cos_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
 - **2 New Pure-YAML Interactive Games + GeLU ML Kernel:** `examples/yaml/pong_game.yaml`, `examples/yaml/lander_game.yaml`, and `examples/yaml/kernel_gelu.yaml` (`< 4 KiB` zero-WASI, `ruchy bake --verify` tamper-verified).

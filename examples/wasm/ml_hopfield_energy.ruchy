@@ -1,0 +1,10 @@
+def hop (k : Nat) (u1 : f64) (u2 : f64) : f64 :=
+  if k == 0 then tanh_f64 u1 + tanh_f64 u2
+  else
+    let v1 := tanh_f64 (2.0 * u1)
+    let v2 := tanh_f64 (2.0 * u2)
+    let du1 := (0.0 - u1) + 0.8 * v2 + 0.15
+    let du2 := (0.0 - u2) + 0.8 * v1 - 0.1
+    hop (k - 1) (u1 + du1 * 0.1) (u2 + du2 * 0.1)
+
+def main : f64 := hop 24 0.3 (0.0 - 0.2)

@@ -1,0 +1,6 @@
+def boltz (k : Nat) (m : f64) (beta : f64) : f64 :=
+  if k == 0 then m
+  else
+    boltz (k - 1) (0.7 * m + 0.3 * tanh_f64 (beta * (1.2 * m + 0.1))) beta
+
+def main : f64 := boltz 24 0.2 1.35

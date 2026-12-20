@@ -1,0 +1,5 @@
+def mish (x : f64) : f64 :=
+  x * tanh_f64 (ln_f64 (1.0 + exp_f64 x))
+
+def main : f64 :=
+  mish (0.0 - 1.5) + mish (0.0 - 0.25) + mish 0.5 + mish 1.75

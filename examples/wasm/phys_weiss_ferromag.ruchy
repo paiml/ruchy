@@ -1,0 +1,5 @@
+def weiss (k : Nat) (m : f64) (tc_ratio : f64) : f64 :=
+  if k == 0 then m
+  else weiss (k - 1) (tanh_f64 (tc_ratio * m + 0.05)) tc_ratio
+
+def main : f64 := weiss 30 0.1 1.4

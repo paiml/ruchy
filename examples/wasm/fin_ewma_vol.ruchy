@@ -1,0 +1,7 @@
+def ewma (k : Nat) (var : f64) : f64 :=
+  if k == 0 then sqrt_f64 var
+  else
+    let r := 0.015 * sin_f64 (nat_to_f64 k * 0.9)
+    ewma (k - 1) (0.94 * var + 0.06 * r * r)
+
+def main : f64 := ewma 24 0.0004

@@ -1,0 +1,4 @@
+def deflect (w : f64) (len : f64) (e_mod : f64) (inertia : f64) : f64 :=
+  (5.0 * w * len * len * len * len) / (384.0 * e_mod * inertia)
+
+def main : f64 := deflect 12000.0 6.0 210.0e9 0.000045

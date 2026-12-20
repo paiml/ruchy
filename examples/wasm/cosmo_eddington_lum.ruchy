@@ -1,0 +1,4 @@
+def l_edd (mass_solar : f64) : f64 :=
+  3.2e4 * mass_solar
+
+def main : f64 := l_edd 15.0 + l_edd 100.0

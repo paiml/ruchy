@@ -1,0 +1,9 @@
+def rollout (k : Nat) (s : f64) (ret : f64) : f64 :=
+  if k == 0 then ret
+  else
+    let act := tanh_f64 (0.0 - 1.4 * s + 0.2)
+    let ns := 0.85 * s + 0.35 * act
+    let rew := 0.0 - (ns * ns + 0.1 * act * act)
+    rollout (k - 1) ns (ret * 0.95 + rew)
+
+def main : f64 := rollout 24 2.5 0.0

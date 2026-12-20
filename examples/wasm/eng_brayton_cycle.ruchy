@@ -1,0 +1,4 @@
+def brayton (rp : f64) (gam : f64) : f64 :=
+  1.0 - exp_f64 ((0.0 - (gam - 1.0) / gam) * ln_f64 rp)
+
+def main : f64 := brayton 14.0 1.4 + brayton 20.0 1.38

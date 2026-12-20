@@ -1,0 +1,4 @@
+def otto (r : f64) (gam : f64) : f64 :=
+  1.0 - exp_f64 ((0.0 - (gam - 1.0)) * ln_f64 r)
+
+def main : f64 := otto 9.5 1.4 + otto 11.0 1.35

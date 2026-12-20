@@ -1,0 +1,10 @@
+def gru (k : Nat) (h : f64) : f64 :=
+  if k == 0 then h
+  else
+    let x := sin_f64 (nat_to_f64 k * 0.4)
+    let z := 1.0 / (1.0 + exp_f64 (0.0 - (0.6 * x + 0.4 * h)))
+    let r := 1.0 / (1.0 + exp_f64 (0.0 - (0.5 * x + 0.5 * h)))
+    let cand := tanh_f64 (0.8 * x + 0.7 * r * h)
+    gru (k - 1) ((1.0 - z) * h + z * cand)
+
+def main : f64 := gru 24 0.1

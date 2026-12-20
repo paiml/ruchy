@@ -1,0 +1,9 @@
+def bond_dur (k : Nat) (y : f64) (pv : f64) (wpv : f64) : f64 :=
+  if k == 0 then wpv / pv
+  else
+    let t := nat_to_f64 k
+    let cf := if k == 10 then 105.0 else 5.0
+    let df := exp_f64 ((0.0 - t) * ln_f64 (1.0 + y))
+    bond_dur (k - 1) y (pv + cf * df) (wpv + t * cf * df)
+
+def main : f64 := bond_dur 10 0.045 0.0 0.0

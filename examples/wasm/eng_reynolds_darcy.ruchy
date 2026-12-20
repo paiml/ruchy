@@ -1,0 +1,4 @@
+def head_loss (f : f64) (len : f64) (diam : f64) (vel : f64) : f64 :=
+  f * (len / diam) * (vel * vel) / (2.0 * 9.80665)
+
+def main : f64 := head_loss 0.021 150.0 0.25 2.4

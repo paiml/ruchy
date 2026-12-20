@@ -1,0 +1,7 @@
+def garch (k : Nat) (h : f64) : f64 :=
+  if k == 0 then sqrt_f64 h
+  else
+    let r := 0.018 * cos_f64 (nat_to_f64 k * 0.7)
+    garch (k - 1) (0.00001 + 0.09 * r * r + 0.88 * h)
+
+def main : f64 := garch 24 0.0003

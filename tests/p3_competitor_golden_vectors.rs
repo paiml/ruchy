@@ -184,6 +184,30 @@ fn det_math_matches_scipy_ieee754_golden_vectors_bit_exact_across_backends() {
             1e-14,
         ),
         (
+            "tanh_0_75",
+            "def main : f64 := tanh_f64 0.75",
+            0.75_f64.tanh(),
+            1e-14,
+        ),
+        (
+            "tanh_neg1_5",
+            "def main : f64 := tanh_f64 (0.0 - 1.5)",
+            (-1.5_f64).tanh(),
+            1e-14,
+        ),
+        (
+            "tanh_tiny",
+            "def main : f64 := tanh_f64 0.00005",
+            0.00005_f64.tanh(),
+            1e-15,
+        ),
+        (
+            "tanh_sat",
+            "def main : f64 := tanh_f64 25.0",
+            1.0,
+            1e-15,
+        ),
+        (
             "pythag_trig",
             "def main : f64 :=\n  let s := sin_f64 2.345\n  let c := cos_f64 2.345\n  s * s + c * c",
             1.0,

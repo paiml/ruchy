@@ -1,0 +1,6 @@
+def gelu (x : f64) : f64 :=
+  let c := 0.7978845608028654 * (x + 0.044715 * x * x * x)
+  0.5 * x * (1.0 + tanh_f64 c)
+
+def main : f64 :=
+  gelu (0.0 - 2.0) + gelu (0.0 - 0.5) + gelu 0.5 + gelu 1.5 + gelu 3.0
