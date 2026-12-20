@@ -1,0 +1,1 @@
+def main : f32 := f64_to_f32 (silu_f64 (f32_to_f64 1.160))

@@ -1,0 +1,15 @@
+---
+def: qk_24
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 (silu_f64 x) (softplus_f64 x) 0.4706
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  qk_24 1.920

@@ -1,0 +1,17 @@
+---
+def: q500
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  let a := silu_f64 x + gelu_f64 x + erf_f64 x
+  let b := f32_to_f64 (f64_to_f32 (hypot_f64 3.0 4.0))
+  a + b + log2_f64 32.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  q500 2.0
