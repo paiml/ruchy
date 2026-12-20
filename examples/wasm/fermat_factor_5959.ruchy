@@ -1,0 +1,23 @@
+-- Fermat difference-of-squares factorization of N = 5959 (= 59 * 101)
+def isqrt (n : Int) : Int :=
+  let mut r := 0
+  for step in 0..120 do
+    if (r + 1) * (r + 1) <= n then
+      r := r + 1
+  r
+
+def main : Int :=
+  let n := 5959
+  let mut a := isqrt n + 1
+  let mut found_p := 1
+  let mut found_q := n
+  for step in 0..40 do
+    if found_p == 1 then
+      let b2 := a * a - n
+      let b := isqrt b2
+      if b * b == b2 then
+        found_p := a - b
+        found_q := a + b
+      else
+        a := a + 1
+  found_p * 1000 + found_q

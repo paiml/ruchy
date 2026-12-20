@@ -1,0 +1,12 @@
+-- Lagrange minimum-number-of-perfect-squares DP up to n = 28
+def main : Int :=
+  let mut dp := fill 29 999
+  dp[0] := 0
+  for n in 1..29 do
+    for k in 1..6 do
+      let sq := k * k
+      if sq <= n then
+        let cand := dp[n - sq] + 1
+        if cand < dp[n] then
+          dp[n] := cand
+  dp[28] * 1000 + dp[23] * 100 + dp[12] * 10 + dp[7]

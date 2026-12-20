@@ -1477,16 +1477,39 @@ impl FnEmit<'_> {
                 _ => return Err("unlowered logical op".into()),
             },
             Ty::Nat | Ty::Fin(_) => match bop {
-                BinOp::Add | BinOp::Sub | BinOp::Mul => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(match bop {
-                        BinOp::Add => 0x7c,
-                        BinOp::Sub => 0x7d,
-                        BinOp::Mul => 0x7e,
-                        _ => unreachable!(),
-                    });
-                    self.local_set(self.reg_local[d as usize]);
+                BinOp::Add => {
+                    if kb == Some(0) {
+                        self.local_get(la);
+                    } else if ka == Some(0) {
+                        self.local_get(lb);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7c); // i64.add
+                    }
+                    self.local_set(ld);
+                }
+                BinOp::Sub => {
+                    if kb == Some(0) {
+                        self.local_get(la);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7d); // i64.sub
+                    }
+                    self.local_set(ld);
+                }
+                BinOp::Mul => {
+                    if kb == Some(1) {
+                        self.local_get(la);
+                    } else if ka == Some(1) {
+                        self.local_get(lb);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7e); // i64.mul
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Div | BinOp::Rem => {
                     let ku = kb.map(|k| k as u64);

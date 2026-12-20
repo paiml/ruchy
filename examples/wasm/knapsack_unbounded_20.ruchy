@@ -1,0 +1,15 @@
+-- Unbounded knapsack maximum value DP for capacity 20
+def main : Int :=
+  let wt := [3, 4, 7, 9]
+  let val := [10, 14, 26, 35]
+  let mut dp := fill 21 0
+  for cap in 1..21 do
+    let mut best := dp[cap - 1]
+    for i in 0..4 do
+      let w := wt[i]
+      if cap >= w then
+        let cand := dp[cap - w] + val[i]
+        if cand > best then
+          best := cand
+    dp[cap] := best
+  dp[20] * 100 + dp[13]

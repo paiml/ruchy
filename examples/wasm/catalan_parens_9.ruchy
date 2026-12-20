@@ -1,0 +1,11 @@
+-- Catalan number C_9 = 4862 via convolution recurrence DP
+def main : Int :=
+  let mut c := fill 10 0
+  c[0] := 1
+  for n in 1..10 do
+    let mut s := 0
+    for i in 0..10 do
+      if i < n then
+        s := s + c[i] * c[n - 1 - i]
+    c[n] := s
+  c[9] * 100 + c[5]
