@@ -1,0 +1,20 @@
+-- 4-point Newton divided-difference polynomial interpolation
+def main : f64 :=
+  let xs := [0.0, 1.0, 2.0, 4.0]
+  let mut dd := [1.0, 2.0, 5.0, 17.0]
+  for j in 1..4 do
+    let mut k : Nat := 3
+    for step in 0..3 do
+      if k >= j then
+        let prev := k - 1
+        let lo := k - j
+        dd[k] := (dd[k] - dd[prev]) / (xs[k] - xs[lo])
+      k := if k > 0 then k - 1 else 0
+  -- Evaluate at x = 3.0 via nested Horner form (exact for x^2 + 1 -> 10.0)
+  let x := 3.0
+  let mut val := dd[3]
+  let mut m : Nat := 2
+  for step in 0..3 do
+    val := val * (x - xs[m]) + dd[m]
+    m := if m > 0 then m - 1 else 0
+  val

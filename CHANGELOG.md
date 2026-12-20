@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.37.0] - 2026-12-20
+
+- **Direct WASM Reachability-Based Dead-Function Elimination (`src/wasm/emit.rs`):** Computes transitive call-graph reachability from `main` and `--export` roots across `Op::Call`, `Op::FnRef`, and `Op::Closure`; unreachable helper functions emit 0 bytes into `SEC_TYPE`, `SEC_FUNC`, `SEC_TABLE`, `SEC_ELEM`, and `SEC_CODE`.
+- **Prover Power 23.0 (`src/vc.rs`):** `fresh(&Ty::Tuple(ts))` recursively constructs `Val::Fields` so tuple parameters and tuple-returning `Op::Call` results propagate component `Vec` lengths and `Fin` bounds automatically to Lean `4.15.0` `--strict`.
+- **105-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`dijkstra_heap_8`, `runge_kutta_lorenz`, `bezier_de_casteljau`, `crc32_bitwise`, `vander_interp_4`), bringing the verified 4-way bit-exact flagship suite to **105** simulations.
+
 ## [5.36.0] - 2026-12-20
 
 - **JIT Modularization (`src/jit/x64.rs`):** Extracted the x86-64 native code generator from `src/jit/mod.rs` (`1,813` LOC -> `365` LOC) into `src/jit/x64.rs`, symmetrically mirroring `src/jit/a64.rs` and keeping every source file well under the 2,000-LOC modularity budget.

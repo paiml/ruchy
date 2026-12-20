@@ -1,0 +1,19 @@
+-- Cubic Bezier curve evaluation via de Casteljau's algorithm
+def lerp (a : f64) (b : f64) (t : f64) : f64 := a + (b - a) * t
+
+def bezier3 (p0 : f64) (p1 : f64) (p2 : f64) (p3 : f64) (t : f64) : f64 :=
+  let q0 := lerp p0 p1 t
+  let q1 := lerp p1 p2 t
+  let q2 := lerp p2 p3 t
+  let r0 := lerp q0 q1 t
+  let r1 := lerp q1 q2 t
+  lerp r0 r1 t
+
+def main : f64 :=
+  let mut acc := 0.0
+  for i in 0..11 do
+    let t := int_to_f64 i / 10.0
+    let x := bezier3 0.0 1.5 3.5 5.0 t
+    let y := bezier3 0.0 4.0 (-2.0) 3.0 t
+    acc := acc + x + y
+  acc

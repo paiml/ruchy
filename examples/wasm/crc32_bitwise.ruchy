@@ -1,0 +1,18 @@
+-- Polynomial rolling checksum (CRC-style GF(2) division) over 8-byte payload
+def crc_step (crc : Int) (byte : Int) : Int :=
+  let mut c := crc + byte * 16777216
+  for step in 0..8 do
+    if c >= 2147483648 then
+      c := (c - 2147483648) * 2
+      c := if c >= 79764919 then c - 79764919 else c + 79764919
+    else
+      c := c * 2
+    c := c % 4294967296
+  c
+
+def main : Int :=
+  let msg := [82, 117, 99, 104, 121, 53, 48, 33]
+  let mut crc := 65535
+  for i in 0..8 do
+    crc := crc_step crc msg[i]
+  crc

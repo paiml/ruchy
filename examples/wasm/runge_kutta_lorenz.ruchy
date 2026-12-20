@@ -1,0 +1,38 @@
+-- 3D Lorenz chaotic attractor RK4 integrator (sigma=10, rho=28, beta=8/3)
+def dx (x : f64) (y : f64) : f64 := 10.0 * (y - x)
+def dy (x : f64) (y : f64) (z : f64) : f64 := x * (28.0 - z) - y
+def dz (x : f64) (y : f64) (z : f64) : f64 := x * y - (8.0 / 3.0) * z
+
+def main : f64 :=
+  let dt := 0.01
+  let h := 0.5 * dt
+  let mut x := 1.0
+  let mut y := 1.0
+  let mut z := 1.0
+  for step in 0..50 do
+    let k1x := dx x y
+    let k1y := dy x y z
+    let k1z := dz x y z
+    let x2 := x + h * k1x
+    let y2 := y + h * k1y
+    let z2 := z + h * k1z
+    let k2x := dx x2 y2
+    let k2y := dy x2 y2 z2
+    let k2z := dz x2 y2 z2
+    let x3 := x + h * k2x
+    let y3 := y + h * k2y
+    let z3 := z + h * k2z
+    let k3x := dx x3 y3
+    let k3y := dy x3 y3 z3
+    let k3z := dz x3 y3 z3
+    let x4 := x + dt * k3x
+    let y4 := y + dt * k3y
+    let z4 := z + dt * k3z
+    let k4x := dx x4 y4
+    let k4y := dy x4 y4 z4
+    let k4z := dz x4 y4 z4
+    let w := dt / 6.0
+    x := x + w * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    y := y + w * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
+    z := z + w * (k1z + 2.0 * k2z + 2.0 * k3z + k4z)
+  x + y + z

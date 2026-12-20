@@ -165,9 +165,33 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         return Err(format!("{} `{}`", super::REFUSED, main_fn.effects));
     }
 
-    // Deterministic function index table (BTreeMap for reproducible ordering)
+    // Reachability-based dead-function elimination (tree-shaking) from `main` + `extra_exports`.
+    let by_name: BTreeMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut worklist: Vec<&str> = vec!["main"];
+    for &name in extra_exports {
+        if !by_name.contains_key(name) {
+            return Err(format!("--export `{name}` is not a function of the module"));
+        }
+        worklist.push(name);
+    }
+    while let Some(name) = worklist.pop() {
+        if !reachable.insert(name) {
+            continue;
+        }
+        if let Some(f) = by_name.get(name) {
+            collect_callees(&f.body, &mut worklist);
+        }
+    }
+    let live_fns: Vec<&Func> = module
+        .fns
+        .iter()
+        .filter(|f| reachable.contains(f.name.as_str()))
+        .collect();
+
+    // Deterministic function index table over live reachable functions only.
     let mut fn_index: BTreeMap<&str, u32> = BTreeMap::new();
-    for (i, f) in module.fns.iter().enumerate() {
+    for (i, f) in live_fns.iter().enumerate() {
         if !f.effects.is_pure() {
             return Err(format!(
                 "direct WASM refuses non-pure function `{}`",
@@ -177,9 +201,9 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         fn_index.insert(f.name.as_str(), i as u32);
     }
 
-    // Collect initial function signatures (one per function so func i has type idx i).
-    let mut type_sigs: Vec<(Vec<u8>, u8)> = Vec::with_capacity(module.fns.len());
-    for f in &module.fns {
+    // Collect initial function signatures (one per live function so func i has type idx i).
+    let mut type_sigs: Vec<(Vec<u8>, u8)> = Vec::with_capacity(live_fns.len());
+    for f in &live_fns {
         let mut ps = Vec::with_capacity(f.params.len());
         for p in &f.params {
             ps.push(wasm_ty_in(
@@ -194,18 +218,18 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
 
     // Section 3: Function section
     let mut sec_func = Vec::new();
-    uleb(&mut sec_func, module.fns.len() as u64);
-    for i in 0..module.fns.len() {
+    uleb(&mut sec_func, live_fns.len() as u64);
+    for i in 0..live_fns.len() {
         uleb(&mut sec_func, i as u64);
     }
 
-    // Section 4: Table section (funcref table with all module functions for call_indirect)
+    // Section 4: Table section (funcref table with live module functions for call_indirect)
     let mut sec_table = Vec::new();
     uleb(&mut sec_table, 1);
     sec_table.push(0x70); // funcref
     sec_table.push(0x01); // has max
-    uleb(&mut sec_table, module.fns.len() as u64);
-    uleb(&mut sec_table, module.fns.len() as u64);
+    uleb(&mut sec_table, live_fns.len() as u64);
+    uleb(&mut sec_table, live_fns.len() as u64);
 
     // Section 5: Memory section (1 initial page = 64 KiB, max 64 pages = 4 MiB)
     let mut sec_mem = Vec::new();
@@ -251,22 +275,22 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         uleb(&mut sec_export, u64::from(*idx));
     }
 
-    // Section 9: Element section (populate funcref table 0 at offset 0 with 0..fns.len())
+    // Section 9: Element section (populate funcref table 0 at offset 0 with 0..live_fns.len())
     let mut sec_elem = Vec::new();
     uleb(&mut sec_elem, 1);
     uleb(&mut sec_elem, 0); // table 0
     sec_elem.extend_from_slice(&[0x41, 0x00, 0x0b]); // i32.const 0; end
-    uleb(&mut sec_elem, module.fns.len() as u64);
-    for i in 0..module.fns.len() {
+    uleb(&mut sec_elem, live_fns.len() as u64);
+    for i in 0..live_fns.len() {
         uleb(&mut sec_elem, i as u64);
     }
 
     // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & COW helper can append)
     let mut used_table = false;
     let mut used_cow = false;
-    let cow_fn_idx = module.fns.len() as u32;
-    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(module.fns.len() + 1);
-    for f in &module.fns {
+    let cow_fn_idx = live_fns.len() as u32;
+    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 1);
+    for f in &live_fns {
         let body = emit_func(
             f,
             &fn_index,
@@ -284,8 +308,8 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         fn_bodies.push(vec_ops::build_cow_helper_body());
         // Rebuild sec_func with the appended COW helper function
         sec_func.clear();
-        uleb(&mut sec_func, (module.fns.len() + 1) as u64);
-        for i in 0..module.fns.len() {
+        uleb(&mut sec_func, (live_fns.len() + 1) as u64);
+        for i in 0..live_fns.len() {
             uleb(&mut sec_func, i as u64);
         }
         uleb(&mut sec_func, u64::from(cow_type_idx));
@@ -1450,3 +1474,21 @@ impl FnEmit<'_> {
 mod adt_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
+
+fn collect_callees<'a>(ops: &'a [Op], out: &mut Vec<&'a str>) {
+    for op in ops {
+        match op {
+            Op::Call(_, name, _) | Op::FnRef(_, name) | Op::Closure(_, name, _) => {
+                out.push(name.as_str());
+            }
+            Op::If(_, then, other) => {
+                collect_callees(then, out);
+                collect_callees(other, out);
+            }
+            Op::Block(body) | Op::Loop(body) | Op::For(_, _, _, body) => {
+                collect_callees(body, out);
+            }
+            _ => {}
+        }
+    }
+}

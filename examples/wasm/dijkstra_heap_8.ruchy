@@ -1,0 +1,14 @@
+-- 8-node weighted graph shortest-path relaxation (Bellman-Ford / Dijkstra)
+def main : Int :=
+  let u : Vec Nat 12 := [0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6]
+  let v : Vec Nat 12 := [1, 2, 2, 3, 3, 4, 4, 5, 6, 6, 7, 7]
+  let w := [4, 2, 1, 5, 8, 10, 2, 6, 3, 1, 7, 2]
+  let mut dist := [0, 999, 999, 999, 999, 999, 999, 999]
+  for step in 0..7 do
+    for e in 0..12 do
+      let a := u[e]
+      let b := v[e]
+      let cand := dist[a] + w[e]
+      if cand < dist[b] then
+        dist[b] := cand
+  dist[7]
