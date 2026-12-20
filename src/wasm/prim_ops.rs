@@ -53,9 +53,33 @@ impl FnEmit<'_> {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xa7);
                 self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
-                // zero-fill loop (fresh WASM memory is zero, but explicit zero-fill ensures safety on reuse)
+                // Explicit zero-fill loop so arena/heap reuse never exposes dirty bytes
+                let dst_loc = self.reg_local[d as usize];
                 self.local_get(self.tmp_i32_a);
-                self.local_set(self.reg_local[d as usize]);
+                self.local_set(dst_loc);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xa7); // i32.wrap_i64
+                self.local_set(self.tmp_i32_a); // len
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b); // i = 0
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]); // block { loop {
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]); // br_if 1
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c); // i * 8
+                self.code.push(0x6a); // dst + i*8
+                self.i64_const(0);
+                self.code.extend_from_slice(&[0x37, 0x03, 0x08]); // i64.store offset=8
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a); // i + 1
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]); // br 0
+                self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end block
             }
             "int_to_f64" => {
                 if let Some(&x) = self.consts.ints.get(&args[0]) {
