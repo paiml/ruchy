@@ -1,13 +1,10 @@
 //! Thin native compiler driver (`ruchy build`) over `crate::rust::emit` / `emit_proven` and `rustc`.
 //! Strictly capped at <= 300 LOC (Fable52 diet audit).
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
 const OK: u8 = 0;
 const USAGE: u8 = 2;
 const REJECTED: u8 = 1;
-
 fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
     let mut flags = if size {
         vec![
@@ -30,7 +27,6 @@ fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
     }
     flags
 }
-
 fn rustc_version() -> Result<String, String> {
     let out = Command::new("rustc")
         .arg("-V")
@@ -41,7 +37,6 @@ fn rustc_version() -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
-
 fn default_out_path(file: &str) -> PathBuf {
     let p = Path::new(file);
     let stem = p
@@ -50,7 +45,6 @@ fn default_out_path(file: &str) -> PathBuf {
         .unwrap_or("ruchy_out");
     p.with_file_name(stem)
 }
-
 pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
     let (mut prove, mut native, mut size, mut emit_asm, mut strict) =
         (false, false, false, false, false);
@@ -105,7 +99,6 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
         Err(e) => return (Err(format!("build: check {file}: {e}\n")), REJECTED),
     };
     let module = crate::lower::lower(&typed);
-
     let (rs, proved_n, total_n) = if prove {
         let Some(lean) = std::env::var_os(crate::lean::LEAN_VAR) else {
             return (
@@ -156,7 +149,6 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             Err(e) => return (Err(format!("build: transpile {file}: {e}\n")), REJECTED),
         }
     };
-
     let rustc_ver = match rustc_version() {
         Ok(v) => v,
         Err(e) => return (Err(format!("{e}\n")), REJECTED),
@@ -167,15 +159,18 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             let _ = std::fs::create_dir_all(parent);
         }
     }
-    let tmp_rs = std::env::temp_dir().join(format!(
-        "ruchy-build-{}-{}.rs",
-        std::process::id(),
-        dest.file_name().and_then(|s| s.to_str()).unwrap_or("out")
-    ));
+    let safe_stem: String = dest
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("out")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let tmp_rs =
+        std::env::temp_dir().join(format!("ruchy_build_{}_{safe_stem}.rs", std::process::id()));
     if let Err(e) = std::fs::write(&tmp_rs, rs.as_bytes()) {
         return (Err(format!("build: write temp rs: {e}\n")), REJECTED);
     }
-
     let flags = rustc_flags(size, native);
     let comp = Command::new("rustc")
         .args(&flags)
@@ -200,7 +195,6 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             REJECTED,
         );
     }
-
     let mut asm_note = String::new();
     if emit_asm {
         let asm_path = PathBuf::from(format!("{}.s", dest.display()));
@@ -240,7 +234,6 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
         }
     }
     let _ = std::fs::remove_file(&tmp_rs);
-
     let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     (
         Ok(format!(
