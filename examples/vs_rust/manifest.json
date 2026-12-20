@@ -664,6 +664,78 @@
       "wasm_direct": true,
       "skip_stdout_eq": true,
       "description": "Pure-YAML deterministic 2D asteroid thruster physics step for browser replay"
+    },
+    {
+      "id": "cholesky_spd_cond_3x3",
+      "mechanism": "aprender_cholesky_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "cholesky_spd_cond_3x3.ruchy",
+      "naive_rs": "cholesky_spd_cond_3x3_naive.rs",
+      "idiomatic_rs": "cholesky_spd_cond_3x3_idiomatic.rs",
+      "expert_rs": "cholesky_spd_cond_3x3_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "3x3 SPD Cholesky diagonal condition ratio via aprender-solve"
+    },
+    {
+      "id": "fft_sine_quad_8pt",
+      "mechanism": "aprender_fft_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "fft_sine_quad_8pt.ruchy",
+      "naive_rs": "fft_sine_quad_8pt_naive.rs",
+      "idiomatic_rs": "fft_sine_quad_8pt_idiomatic.rs",
+      "expert_rs": "fft_sine_quad_8pt_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "8-point quadrature sine wave bin-2 imaginary magnitude via aprender-fft"
+    },
+    {
+      "id": "threefry_range_8",
+      "mechanism": "aprender_threefry_prng",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "threefry_range_8.ruchy",
+      "naive_rs": "threefry_range_8_naive.rs",
+      "idiomatic_rs": "threefry_range_8_idiomatic.rs",
+      "expert_rs": "threefry_range_8_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "8-lane Threefry counter-based PRNG sample min/max span"
+    },
+    {
+      "id": "proven_sbox_sub16",
+      "mechanism": "indirect_gather_bounds",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "proven_sbox_sub16.ruchy",
+      "naive_rs": "proven_sbox_sub16_naive.rs",
+      "idiomatic_rs": "proven_sbox_sub16_idiomatic.rs",
+      "expert_rs": "proven_sbox_sub16_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "16-entry S-box substitution rounds with statically proven gather bounds"
+    },
+    {
+      "id": "blur_box_3x3_sum",
+      "mechanism": "runtime_stride_2d_stencil",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "blur_box_3x3_sum.ruchy",
+      "naive_rs": "blur_box_3x3_sum_naive.rs",
+      "idiomatic_rs": "blur_box_3x3_sum_idiomatic.rs",
+      "expert_rs": "blur_box_3x3_sum_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "3x3 Gaussian-weighted box blur stencil with proven 2D patch indexing"
+    },
+    {
+      "id": "secret_audit_partition",
+      "mechanism": "secret_taint_nonleak",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "secret_audit_partition.ruchy",
+      "naive_rs": "secret_audit_partition_naive.rs",
+      "idiomatic_rs": "secret_audit_partition_idiomatic.rs",
+      "expert_rs": "secret_audit_partition_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Public tenant audit partition calculation isolated from Secret-tainted credentials"
     }
   ]
 }

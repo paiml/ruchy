@@ -1,0 +1,12 @@
+def sample_span (seed : Nat) : f64 :=
+  let mut lo := 1.0
+  let mut hi := 0.0
+  for i in 0..8 do
+    let v := threefry_f64 [seed, 7, 11, 13] [i, 1, 2, 3]
+    let x := v[0]
+    lo := if x < lo then x else lo
+    hi := if x > hi then x else hi
+  hi - lo
+
+def main : f64 :=
+  sample_span 777

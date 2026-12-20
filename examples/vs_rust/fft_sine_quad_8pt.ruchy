@@ -1,0 +1,11 @@
+def quad_wave_imag_bin2 (hi : f32) (lo : f32) (z : f32) : f64 :=
+  let res := fft [z, hi, z, lo, z, hi, z, lo] [z, z, z, z, z, z, z, z]
+  match res
+  | Ok spec =>
+    let im := spec.1
+    let re := spec.0
+    abs_f64 (f32_to_f64 im[2]) + abs_f64 (f32_to_f64 re[0])
+  | Err _ => -1.0
+
+def main : f64 :=
+  quad_wave_imag_bin2 (f64_to_f32 1.0) (f64_to_f32 (0.0 - 1.0)) (f64_to_f32 0.0)

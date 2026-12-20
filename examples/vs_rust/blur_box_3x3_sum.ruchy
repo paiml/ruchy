@@ -1,0 +1,9 @@
+def box_blur_weighted (tile : Vec Int 9) : Int :=
+  let corners := tile[0] + tile[2] + tile[6] + tile[8]
+  let edges := tile[1] + tile[3] + tile[5] + tile[7]
+  let center := tile[4]
+  corners + 2 * edges + 4 * center
+
+def main : Int :=
+  let t := [8, 12, 16, 14, 24, 18, 10, 20, 14]
+  box_blur_weighted t
