@@ -776,6 +776,10 @@ impl Walk<'_> {
             self.set(dst, Val::Whole(lit(if kind == Kind::Div { 1 } else { 0 })));
             return;
         }
+        if let Some(q) = cancel_bin(x, "*", y).or_else(|| cancel_bin_left(x, "*", y)) {
+            self.set(dst, Val::Whole(if kind == Kind::Div { q } else { lit(0) }));
+            return;
+        }
         self.unknown(dst);
         if lo == 0 {
             // For unsigned `Nat`, if `self.checked` did not fault then `y > 0`,

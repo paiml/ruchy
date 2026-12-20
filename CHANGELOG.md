@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.67.0] - 2026-12-20
+
+### Added — 370-Flagship-Sim Milestone
+- **370 Flagship Zero-WASI Direct-WASM Simulations (`361..=370`):** Added 10 new `< 4 KiB` zero-WASI deterministic hashing, ECC, cipher & number-theory simulations (`crc16_ccitt_8byte`, `adler32_checksum`, `fletcher16_stream`, `hamming_7_4_ecc`, `xtea_block_cipher`, `miller_rabin_small`, `pollard_rho_factor`, `ext_gcd_bezout_pairs`, `pell_convergent_sqrt3`, `jacobi_symbol_grid`), all verified 4-way bit-exact (`tests/wave67_suite.rs`).
+- **Direct WASM Bit-Exact No-Op `Op::SetField` Elision (`src/wasm/emit.rs`):** Elides `Op::SetField` heap allocation and field copying when writing a known `ScalarConst` that already matches the existing exact bit pattern (`scalar_same_bits`).
+- **Prover Power 52.0 (`src/vc.rs`):** Exact `(q * k) / k == q`, `(k * q) / k == q`, `(q * k) % k == 0`, and `(k * q) % k == 0` multiplicative-division cancellation in `vc::divided` (after emitting the division obligation).
+
 ## [5.66.0] - 2026-12-20
 
 ### Added — 360-Flagship-Sim Milestone

@@ -1,0 +1,19 @@
+-- Flagship #369: Continued-fraction convergents of sqrt(3) & Pell equation x^2 - 3 y^2 = 1 checksum
+def main : Int :=
+  -- sqrt(3) = [1; 1, 2, 1, 2, ...]
+  let mut p_prev := 1
+  let mut p_cur := 1
+  let mut q_prev := 0
+  let mut q_cur := 1
+  let mut acc := 0
+  for k in 1..12 do
+    let a := if k % 2 == 1 then 1 else 2
+    let p_next := a * p_cur + p_prev
+    let q_next := a * q_cur + q_prev
+    p_prev := p_cur
+    p_cur := p_next
+    q_prev := q_cur
+    q_cur := q_next
+    let pell := p_cur * p_cur - 3 * q_cur * q_cur
+    acc := acc + pell * k
+  p_cur + q_cur + acc

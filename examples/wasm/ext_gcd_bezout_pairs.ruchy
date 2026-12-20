@@ -1,0 +1,18 @@
+-- Flagship #368: Extended Euclidean Algorithm Bezout coefficients & identity check across 6 pairs
+def bezout_x (a0 : Int) (b0 : Int) : Int :=
+  let mut old_r := a0
+  let mut r := b0
+  let mut old_s := 1
+  let mut s := 0
+  while r != 0 do
+    let q := old_r / r
+    let nr := old_r - q * r
+    old_r := r
+    r := nr
+    let ns := old_s - q * s
+    old_s := s
+    s := ns
+  old_r * 100 + old_s
+
+def main : Int :=
+  bezout_x 240 46 + bezout_x 99 78 + bezout_x 1071 462 + bezout_x 35 15 + bezout_x 101 37 + bezout_x 84 30

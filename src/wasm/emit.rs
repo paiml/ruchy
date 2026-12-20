@@ -1032,7 +1032,21 @@ impl FnEmit<'_> {
                 }
             }
             Op::SetField(d, a, idx, val) => {
-                self.emit_set_field(*d, *a, *idx, *val)?;
+                let noop = self
+                    .consts
+                    .get_field(*a, *idx)
+                    .zip(self.consts.scalar_of(*val, &self.f.regs[*val as usize]))
+                    .is_some_and(|(cur, nv)| {
+                        super::const_fold::ConstEnv::scalar_same_bits(cur, nv)
+                    });
+                if noop {
+                    if d != a {
+                        self.local_get(self.reg_local[*a as usize]);
+                        self.local_set(self.reg_local[*d as usize]);
+                    }
+                } else {
+                    self.emit_set_field(*d, *a, *idx, *val)?;
+                }
             }
             Op::Variant(d, v_idx, args) => {
                 self.emit_variant(*d, *v_idx, args)?;
