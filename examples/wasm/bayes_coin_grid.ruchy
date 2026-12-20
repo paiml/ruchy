@@ -1,0 +1,19 @@
+-- Flagship #346: Discrete 11-bin Bayesian posterior mean update for 7 heads, 3 tails
+def main : f64 :=
+  let mut post := fill 11 1.0
+  let flips := [1, 1, 0, 1, 1, 1, 0, 1, 0, 1]
+  for t in 0..10 do
+    let mut fp := 0.0
+    for i in 0..11 do
+      let p := fp / 10.0
+      let lik := if flips[t] == 1 then p else 1.0 - p
+      post[i] := post[i] * lik
+      fp := fp + 1.0
+  let mut norm := 0.0
+  let mut mean := 0.0
+  let mut fp := 0.0
+  for i in 0..11 do
+    norm := norm + post[i]
+    mean := mean + post[i] * (fp / 10.0)
+    fp := fp + 1.0
+  mean / norm

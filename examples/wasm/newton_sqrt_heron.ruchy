@@ -1,0 +1,9 @@
+-- Flagship #331: Heron/Newton-Raphson square root convergence checksum
+def sqrt_heron (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..12 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  sqrt_heron 2.0 + sqrt_heron 3.0 + sqrt_heron 5.0 + sqrt_heron 7.0

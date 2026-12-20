@@ -1,0 +1,15 @@
+-- Flagship #347: Alpha-Beta radar tracking filter over 25 range ticks
+def main : f64 :=
+  let dt := 0.5
+  let alpha := 0.4
+  let beta := 0.1
+  let mut x := 0.0
+  let mut v := 2.0
+  for k in 1..26 do
+    let xp := x + v * dt
+    let noise := if k % 3 == 0 then 0.15 else -0.075
+    let z := 1.0 * (int_to_f64 k) + noise
+    let rk := z - xp
+    x := xp + alpha * rk
+    v := v + (beta * rk) / dt
+  x * 10.0 + v

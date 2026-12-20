@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.65.0] - 2026-12-20
+
+### Added — 350-Flagship-Sim + Prover Power 50.0 Golden Jubilee Milestone
+- **350 Flagship Zero-WASI Direct-WASM Simulations (`341..=350`):** Added 10 new `< 4 KiB` zero-WASI deterministic stochastic/quant/probabilistic simulations (`monte_carlo_pi_lcg`, `box_muller_approx`, `markov_chain_3state`, `pagerank_4node`, `hmm_forward_2state`, `bayes_coin_grid`, `kalman_alpha_beta`, `ema_macd_signal`, `black_scholes_crr`, `kelly_bankroll_sim`), all verified 4-way bit-exact (`tests/wave65_suite.rs`).
+- **Direct WASM Partial-Tuple & Named-Record/Variant Known-Field Mismatch Folding (`src/wasm/const_fold.rs`):** Immediately folds `==` to `false` (and `!=` to `true`) whenever ANY known scalar field pair mismatches on tuples, records, or same-tag enums, even when other fields are dynamic.
+- **Prover Power 50.0 — Golden Jubilee (`src/vc.rs`):** Recursive structural equality decomposition (`fields_eq_prop`) for `Val::Fields` (tuples & records) and same-tag `Val::Variant` in `vc::compared`, letting Lean `4.15.0` learn exact component equalities (`x = 10 /\ y = 20`) from `if (x, y) == (10, 20)` and `if Wrap x == Wrap 10`.
+
+## [5.64.0] - 2026-12-20
+
+### Added — 340-Flagship-Sim Milestone
+- **340 Flagship Zero-WASI Direct-WASM Simulations (`331..=340`):** Added 10 new `< 4 KiB` zero-WASI deterministic numerical analysis simulations (`newton_sqrt_heron`, `secant_root_cubic`, `brent_bisect_poly`, `halley_cubic_root`, `chebyshev_eval_8`, `lagrange_interp_5`, `neville_interp_5`, `romberg_quad_4`, `gauss_legendre_4pt`, `simpson_composite_16`), all verified 4-way bit-exact (`tests/wave64_suite.rs`).
+- **Direct WASM Known-Tuple & Mismatched-Variant Structural `==`/`!=` Folding (`src/wasm/const_fold.rs`):** Folds `Ty::Tuple` `==`/`!=` across known scalar fields (`fold_tuple_eq`) and `Ty::Named` enum `==`/`!=` on mismatched known variant tags directly to `i32.const 0/1` with dead-branch elimination.
+- **Prover Power 49.0 (`src/vc.rs`):** Folds `Val::Variant(ta, _)` vs `Val::Variant(tb, _)` `==`/`!=` when tags differ (`Eq -> False`, `Ne -> True`) in `vc::compared`, allowing Lean `4.15.0` to prove unreachable branches vacuously safe.
+
 ## [5.63.0] - 2026-12-20
 
 ### Added — 330-Flagship-Sim Milestone

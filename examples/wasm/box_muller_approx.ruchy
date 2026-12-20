@@ -1,0 +1,16 @@
+-- Flagship #342: Irwin-Hall Central Limit Theorem Gaussian sample mean & variance (32 samples)
+def main : f64 :=
+  let mut s : Int := 424242
+  let mut sum_z := 0.0
+  let mut sum_z2 := 0.0
+  for _i in 0..32 do
+    let mut u := 0.0
+    for _j in 0..12 do
+      s := (1103515245 * s + 12345) % 2147483647
+      u := u + int_to_f64 (s % 10000) / 10000.0
+    let z := u - 6.0
+    sum_z := sum_z + z
+    sum_z2 := sum_z2 + z * z
+  let mean := sum_z / 32.0
+  let var := sum_z2 / 32.0 - mean * mean
+  var * 10.0 + mean

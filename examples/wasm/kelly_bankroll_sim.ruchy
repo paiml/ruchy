@@ -1,0 +1,11 @@
+-- Flagship #350 (350-Sim Milestone!): Fractional Kelly criterion deterministic wealth trajectory
+def main : f64 :=
+  let f_kelly := 0.12
+  let mut wealth := 1000.0
+  for k in 0..40 do
+    let win := k % 5 != 0 && k % 7 != 0
+    if win then
+      wealth := wealth * (1.0 + f_kelly * 0.9)
+    else
+      wealth := wealth * (1.0 - f_kelly)
+  wealth

@@ -1,0 +1,14 @@
+-- Flagship #345: 2-state Hidden Markov Model forward algorithm likelihood on 8 observations
+def main : f64 :=
+  let obs := [0, 1, 1, 0, 1, 0, 0, 1]
+  -- Initial probs [0.6, 0.4]; Trans [[0.7,0.3],[0.4,0.6]]; Emit [[0.8,0.2],[0.3,0.7]]
+  let mut a0 := 0.6 * 0.8
+  let mut a1 := 0.4 * 0.3
+  for t in 1..8 do
+    let e0 := if obs[t] == 0 then 0.8 else 0.2
+    let e1 := if obs[t] == 0 then 0.3 else 0.7
+    let n0 := (a0 * 0.7 + a1 * 0.4) * e0
+    let n1 := (a0 * 0.3 + a1 * 0.6) * e1
+    a0 := n0
+    a1 := n1
+  (a0 + a1) * 1000.0

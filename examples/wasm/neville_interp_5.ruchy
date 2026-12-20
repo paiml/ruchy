@@ -1,0 +1,15 @@
+-- Flagship #337: Neville triangular-table polynomial interpolation on 5 nodes
+def neville (xs : Vec f64 ?) (ys : Vec f64 ?) (xq : f64) : f64 :=
+  let mut p := ys
+  for k in 1..5 do
+    let mut next := p
+    for i in 0..(5 - k) do
+      let num := (xq - xs[i + k]) * p[i] - (xq - xs[i]) * p[i + 1]
+      next[i] := num / (xs[i] - xs[i + k])
+    p := next
+  p[0]
+
+def main : f64 :=
+  let xs : Vec f64 ? := [0.0, 0.5, 1.0, 1.5, 2.0]
+  let ys : Vec f64 ? := [1.0, 1.125, 2.0, 4.375, 9.0]
+  neville xs ys 0.75 + neville xs ys 1.25

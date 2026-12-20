@@ -1,0 +1,13 @@
+-- Flagship #332: Secant method root solver for x^3 - 2x - 5 = 0
+def f (x : f64) : f64 := x * x * x - 2.0 * x - 5.0
+
+def main : f64 :=
+  let mut x0 := 2.0
+  let mut x1 := 3.0
+  for _i in 0..10 do
+    let f0 := f x0
+    let f1 := f x1
+    let x2 := x1 - f1 * (x1 - x0) / (f1 - f0)
+    x0 := x1
+    x1 := x2
+  x1

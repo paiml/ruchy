@@ -1,0 +1,15 @@
+-- Flagship #335: Clenshaw recurrence evaluation of an 8-term Chebyshev polynomial series
+def clenshaw (c : Vec f64 ?) (x : f64) : f64 :=
+  let mut b1 := 0.0
+  let mut b2 := 0.0
+  let mut k : Nat := 7
+  while k > 0 do
+    let b0 := 2.0 * x * b1 - b2 + c[k]
+    b2 := b1
+    b1 := b0
+    k := k - 1
+  x * b1 - b2 + c[0]
+
+def main : f64 :=
+  let c : Vec f64 ? := [1.0, 0.5, -0.25, 0.125, -0.0625, 0.03125, -0.015625, 0.0078125]
+  clenshaw c (-0.6) + clenshaw c 0.25 + clenshaw c 0.8
