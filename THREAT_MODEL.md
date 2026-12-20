@@ -1,6 +1,6 @@
 # Threat model
 
-This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1200.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
+This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1300.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
 
 We do not defend against a hostile program, a hostile dependency or an attacker on the machine that builds or runs ruchy.
 
@@ -227,3 +227,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.1100.0 Exhaustive 7,010-Sim Gate & Verified Tutorials 7–8**: Added `tests/wave1100_exhaustive_7010_sims_gate.rs` parsing and type-checking all 7,010+ flagship sims in `examples/wasm/` plus `examples/llm/tiny_transformer.ruchy`, `examples/prove/isqrt.yaml`, and all 8 tutorials in `docs/tutorials/examples/` (`scripts/verify-tutorials.sh` updated for `5.x` and verified clean).
 
 - **v5.1200.0 Live Adaptive EXP3 Differential Fuzzer (`ruchy policy --fuzz <rounds>`)**: Exposes `DedupedExp3` directly on the CLI (and in `.github/workflows/self-improve-policy.yml`) to run deterministic stratified differential fuzzing across VM, JIT, and `< 4 KiB` Direct WASM, failing loudly on any 0-ULP divergence.
+
+- **v5.1300.0 Self-Testing Dogfood Script Suite Gate**: Added `--self-test` to `scripts/dogfood-gates.sh` (asserting anti-vacuity empty-manifest refusal, missing-gate refusal, and comment-safe TOML extraction) and `tests/wave1300_dogfood_scripts_self_test_gate.rs` verifying `bash -n` and `--self-test` across all 4 PAIML dogfood/verifier scripts in CI.

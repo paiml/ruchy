@@ -27,7 +27,7 @@ ROOT=$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)
 MANIFEST="$ROOT/Cargo.toml"
 
 usage() {
-    echo "usage: bash scripts/dogfood-gates.sh [--list] [--manifest <Cargo.toml>]" >&2
+    echo "usage: bash scripts/dogfood-gates.sh [--list] [--self-test] [--manifest <Cargo.toml>]" >&2
 }
 
 # Print the strings of the `gates` array in [package.metadata.dogfood], one per line.
@@ -65,11 +65,41 @@ run_gate() {
     return 1
 }
 
+
+self_test() {
+    local tmp empty_m bad_m ok_m
+    tmp=$(mktemp -d)
+    trap 'rm -rf "$tmp"' RETURN
+    empty_m="$tmp/empty.toml"
+    printf '[package]\nname = "demo"\n' > "$empty_m"
+    if bash "$0" --list --manifest "$empty_m" >/dev/null 2>&1; then
+        echo "SELF-TEST FAIL: empty manifest must fail" >&2
+        return 1
+    fi
+    bad_m="$tmp/bad.toml"
+    printf '[package.metadata.dogfood]\ngates = ["scripts/does-not-exist-999.sh"]\n' > "$bad_m"
+    if bash "$0" --manifest "$bad_m" >/dev/null 2>&1; then
+        echo "SELF-TEST FAIL: missing gate script must fail" >&2
+        return 1
+    fi
+    ok_m="$tmp/ok.toml"
+    printf '[package.metadata.dogfood]\n# comment with "fake.sh" ]\ngates = ["scripts/check-paiml-versions.sh"]\n' > "$ok_m"
+    local listed
+    listed=$(bash "$0" --list --manifest "$ok_m")
+    if [ "$listed" != "scripts/check-paiml-versions.sh" ]; then
+        echo "SELF-TEST FAIL: unexpected list output: $listed" >&2
+        return 1
+    fi
+    echo "SELF-TEST OK: dogfood-gates assertions passed"
+    return 0
+}
+
 main() {
     local mode=run gates failed gate
     while [ $# -gt 0 ]; do
         case "$1" in
             --list) mode="list"; shift ;;
+            --self-test) self_test; exit $? ;;
             --manifest) MANIFEST=${2:-}; [ -n "$MANIFEST" ] || { usage; exit 2; }; shift 2 ;;
             run) shift ;;
             *) usage; exit 2 ;;

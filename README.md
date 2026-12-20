@@ -126,7 +126,7 @@ def main : f64 :=
 | `ruchy policy <flag>` | Self-test (`--self-test`), emit (`--emit`), SHA-256 verify (`--verify`), ridge-update (`--observe`), select (`--select`), benchmark-train (`--train` / `--train-dir`), JSON-inspect (`--inspect`), Stage-A parity-eval (`--eval`), promotion-diff (`--diff`), atomic promotion gate (`--promote`), or adaptive EXP3 differential fuzzer (`--fuzz <rounds>`) `.apr` Untrusted Hint RL policy bundles |
 
 
-## Millennial YAML & Septemmillennial Sovereign Ecosystem (`v5.1200.0`, `aprender 0.82.0`)
+## Millennial YAML & Septemmillennial Sovereign Ecosystem (`v5.1300.0`, `aprender 0.82.0`)
 
 - **7,000+ Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Every simulation compiles directly to standalone WebAssembly 1.0 (`< 4,096 B`, zero WASI imports) with **0-ULP bit-exact 4-way parity** across VM, x86-64/ARM64 JIT, Direct WASM (`wasmtime`), and transpiled Rust.
 - **1,000+ Pure-YAML Provable Games & ML Kernels (`examples/yaml/`):** Interactive games (`breakout_game.yaml`, `pong_game.yaml`, `lander_game.yaml`, `flappy_game.yaml`, `turret_game.yaml`, `asteroids_game.yaml`, `snake_game.yaml`, `tetris_gravity_game.yaml`, `racer_drift_game.yaml`, `space_invaders_game.yaml`, `pinball_flipper_game.yaml`, ...) and ML inference/fine-tuning kernels (`kernel_rmsnorm.yaml`, `kernel_softmax.yaml`, `kernel_matmul.yaml`, `kernel_attention.yaml`, `kernel_lora_forward.yaml`, `kernel_gelu.yaml`, `kernel_layernorm.yaml`, `kernel_swiglu.yaml`, `kernel_rope.yaml`, `kernel_adamw_step.yaml`, `kernel_flash_online_max.yaml`, `kernel_dpo_loss.yaml`, ...), all `export: true` and batch-baked & tamper-verified via `ruchy bake --dir` / `--verify-dir`.
