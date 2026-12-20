@@ -1,0 +1,22 @@
+-- Flagship Direct-WASM Simulation 11.0: 16x16 2D Acoustic Wave FDTD Solver
+-- 2nd-order leapfrog in time, 5-point spatial Laplacian, `--export stencil`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def stencil (c : f64) (prev : f64) (l : f64) (r : f64) (u : f64) (d : f64) : f64 :=
+  2.0 * c - prev + 0.2 * (l + r + u + d - 4.0 * c)
+
+def main : f64 :=
+  let n : Nat := 16
+  let mut p0 : Vec f64 ? := fill 256 0.0
+  let mut p1 : Vec f64 ? := fill 256 0.0
+  let mut p2 : Vec f64 ? := fill 256 0.0
+  p1[8 * n + 8] := 10.0
+  for _step in 0..40 do
+    for y in 1..15 do
+      for x in 1..15 do
+        let i : Nat := y * n + x
+        p2[i] := stencil p1[i] p0[i] p1[i - 1] p1[i + 1] p1[i - n] p1[i + n]
+    for i in 0..256 do
+      p0[i] := p1[i]
+      p1[i] := p2[i]
+  sum p1

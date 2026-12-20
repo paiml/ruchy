@@ -1,0 +1,30 @@
+-- Flagship Direct-WASM Simulation 12.0: 16x16 2D Ising Ferromagnet Spin Lattice
+-- Deterministic Glauber-style sweep using native WASM `Vec<Int>` arithmetic (`*`, `+`, `-`).
+-- Bit-exact across VM, JIT (x86-64/ARM64), Direct WASM, and transpiled rustc -O.
+
+def local_field (l : Int) (r : Int) (u : Int) (d : Int) : Int :=
+  l + r + u + d
+
+def main : Int :=
+  let n : Nat := 16
+  let mut spins : Vec Int ? := fill 256 1
+  -- Seed an inverted 8x8 central magnetic domain
+  for y in 4..12 do
+    for x in 4..12 do
+      spins[y * n + x] := -1
+  for _sweep in 0..20 do
+    for y in 0..16 do
+      for x in 0..16 do
+        let ym : Nat := if y == 0 then 15 else y - 1
+        let yp : Nat := if y == 15 then 0 else y + 1
+        let xm : Nat := if x == 0 then 15 else x - 1
+        let xp : Nat := if x == 15 then 0 else x + 1
+        let i : Nat := y * n + x
+        let h : Int := local_field spins[y * n + xm] spins[y * n + xp] spins[ym * n + x] spins[yp * n + x]
+        let s : Int := spins[i]
+        if s * h < 0 then
+          spins[i] := -s
+  let mut mag : Int := 0
+  for i in 0..256 do
+    mag := mag + spins[i]
+  mag
