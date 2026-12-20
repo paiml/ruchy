@@ -1,0 +1,7 @@
+def cat_ang (x : f64) (a : f64) : f64 :=
+  let ep := exp_f64 (x / a)
+  let em := exp_f64 (0.0 - x / a)
+  let slope := 0.5 * (ep - em)
+  atan2_f64 slope 1.0
+
+def main : f64 := cat_ang 2.0 3.0 + cat_ang 4.5 3.0

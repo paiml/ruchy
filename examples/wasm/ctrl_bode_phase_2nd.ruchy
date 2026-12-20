@@ -1,0 +1,4 @@
+def phase2 (w : f64) (wn : f64) (zeta : f64) : f64 :=
+  0.0 - atan2_f64 (2.0 * zeta * w * wn) (wn * wn - w * w)
+
+def main : f64 := phase2 4.0 10.0 0.3 + phase2 10.0 10.0 0.3 + phase2 18.0 10.0 0.3

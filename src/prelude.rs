@@ -895,6 +895,7 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("sin_f64", "f64 -> f64", false),
     ("cos_f64", "f64 -> f64", false),
     ("tanh_f64", "f64 -> f64", false),
+    ("atan2_f64", "f64 -> f64 -> f64", false),
     (
         "cholesky",
         "Vec f64 ? -> Nat -> Result (Vec f64 ?) SolveError",

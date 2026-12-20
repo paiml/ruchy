@@ -1,0 +1,4 @@
+def normal_ang (x : f64) (f : f64) : f64 :=
+  atan2_f64 (2.0 * f) x
+
+def main : f64 := normal_ang 0.5 1.2 + normal_ang 1.5 1.2

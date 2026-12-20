@@ -1,0 +1,5 @@
+def turn_ang (v_inf : f64) (mu : f64) (rp : f64) : f64 :=
+  let e := 1.0 + (rp * v_inf * v_inf) / mu
+  2.0 * atan2_f64 1.0 (sqrt_f64 (e * e - 1.0))
+
+def main : f64 := turn_ang 8.5 1.26686534e8 700000.0

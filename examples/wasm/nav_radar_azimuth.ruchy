@@ -1,0 +1,9 @@
+def az (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 12.0
+  else
+    let t := nat_to_f64 k * 0.2
+    let x := 10.0 * cos_f64 t - 3.0
+    let y := 8.0 * sin_f64 t + 2.0
+    az (k - 1) (acc + atan2_f64 y x)
+
+def main : f64 := az 12 0.0

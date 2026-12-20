@@ -1,0 +1,8 @@
+def gamma_ang (r : f64) (x : f64) : f64 :=
+  let nr := r - 1.0
+  let dr := r + 1.0
+  let re := (nr * dr + x * x) / (dr * dr + x * x)
+  let im := (2.0 * x) / (dr * dr + x * x)
+  atan2_f64 im re
+
+def main : f64 := gamma_ang 1.5 0.8 + gamma_ang 0.6 (0.0 - 1.2)

@@ -1,0 +1,7 @@
+def los (k : Nat) (x : f64) (y : f64) : f64 :=
+  if k == 0 then x + y
+  else
+    let desired := atan2_f64 (0.0 - y) 4.0
+    los (k - 1) (x + 0.8 * cos_f64 desired) (y + 0.8 * sin_f64 desired)
+
+def main : f64 := los 20 0.0 3.5

@@ -1,0 +1,4 @@
+def doa (re : f64) (im : f64) : f64 :=
+  atan2_f64 im re * 57.29577951308232
+
+def main : f64 := doa 0.85 0.52 + doa (0.0 - 0.3) 0.95

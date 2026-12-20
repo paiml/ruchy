@@ -1,0 +1,7 @@
+def intercept (k : Nat) (x : f64) (y : f64) (tx : f64) (ty : f64) : f64 :=
+  if k == 0 then sqrt_f64 ((tx - x) * (tx - x) + (ty - y) * (ty - y))
+  else
+    let ang := atan2_f64 (ty - y) (tx - x)
+    intercept (k - 1) (x + 1.2 * cos_f64 ang) (y + 1.2 * sin_f64 ang) (tx + 0.5) (ty + 0.2)
+
+def main : f64 := intercept 16 0.0 0.0 20.0 12.0

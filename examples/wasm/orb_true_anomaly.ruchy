@@ -1,0 +1,6 @@
+def true_anom (ecc : f64) (e_anom : f64) : f64 :=
+  let s := sqrt_f64 (1.0 - ecc * ecc) * sin_f64 e_anom
+  let c := cos_f64 e_anom - ecc
+  atan2_f64 s c
+
+def main : f64 := true_anom 0.25 1.1 + true_anom 0.6 2.0

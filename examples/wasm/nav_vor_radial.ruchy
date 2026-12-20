@@ -1,0 +1,5 @@
+def radial (dx : f64) (dy : f64) : f64 :=
+  let a := atan2_f64 dx dy
+  if a < 0.0 then a + 6.283185307179586 else a
+
+def main : f64 := radial 12.0 8.0 + radial (0.0 - 5.0) 9.0 + radial (0.0 - 7.0) (0.0 - 4.0)

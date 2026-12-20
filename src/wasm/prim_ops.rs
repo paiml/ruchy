@@ -324,6 +324,14 @@ impl FnEmit<'_> {
                 uleb(&mut self.code, u64::from(idx));
                 self.local_set(self.reg_local[d as usize]);
             }
+            "atan2_f64" => {
+                let idx = self.helper_idx(HelperKind::Atan2F64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
             "tanh_f64" => {
                 let exp_idx = self.helper_idx(HelperKind::ExpF64);
                 let x = self.reg_local[args[0] as usize];

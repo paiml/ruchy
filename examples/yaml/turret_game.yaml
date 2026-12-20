@@ -1,0 +1,23 @@
+# Pure-YAML Provable 2D Turret Aiming & Ballistic Stepper (zero-WASI < 4 KiB).
+def: aim_turret
+total: true
+export: true
+args:
+  tx: f64
+  ty: f64
+  speed: f64
+  dt: f64
+returns: f64
+body: |
+  let ang := atan2_f64 ty tx
+  let vx := speed * cos_f64 ang
+  let vy := speed * sin_f64 ang
+  let bx := vx * dt
+  let by := vy * dt - 4.905 * dt * dt
+  ang + bx + by
+---
+def: main
+total: true
+returns: f64
+body: |
+  aim_turret 35.0 18.0 45.0 0.6

@@ -1,0 +1,8 @@
+def pn (k : Nat) (los : f64) (hdg : f64) : f64 :=
+  if k == 0 then hdg
+  else
+    let nlos := atan2_f64 (10.0 - nat_to_f64 k * 0.4) (15.0 - nat_to_f64 k * 0.5)
+    let dlos := nlos - los
+    pn (k - 1) nlos (hdg + 3.0 * dlos)
+
+def main : f64 := pn 16 0.5 0.4

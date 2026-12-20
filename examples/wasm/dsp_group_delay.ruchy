@@ -1,0 +1,7 @@
+def gd (w : f64) (tau : f64) : f64 :=
+  let dw := 0.001
+  let p1 := 0.0 - atan2_f64 ((w + dw) * tau) 1.0
+  let p0 := 0.0 - atan2_f64 ((w - dw) * tau) 1.0
+  (0.0 - (p1 - p0)) / (2.0 * dw)
+
+def main : f64 := gd 1.0 0.4 + gd 3.0 0.4

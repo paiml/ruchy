@@ -1,0 +1,21 @@
+# Pure-YAML Provable Rotary Positional Embedding (RoPE) Kernel (zero-WASI < 4 KiB).
+def: rope_pair
+total: true
+export: true
+args:
+  q0: f64
+  q1: f64
+  theta: f64
+returns: f64
+body: |
+  let c := cos_f64 theta
+  let s := sin_f64 theta
+  let r0 := q0 * c - q1 * s
+  let r1 := q0 * s + q1 * c
+  r0 + r1
+---
+def: main
+total: true
+returns: f64
+body: |
+  rope_pair 1.25 (0.0 - 0.75) 0.5 + rope_pair 0.4 0.9 1.1

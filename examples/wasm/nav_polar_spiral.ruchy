@@ -1,0 +1,10 @@
+def spiral (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let r := nat_to_f64 k * 0.5
+    let th := nat_to_f64 k * 0.35
+    let x := r * cos_f64 th
+    let y := r * sin_f64 th
+    spiral (k - 1) (acc + atan2_f64 y x)
+
+def main : f64 := spiral 16 0.0

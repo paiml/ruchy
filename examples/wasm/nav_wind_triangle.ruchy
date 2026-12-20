@@ -1,0 +1,6 @@
+def crab (tas : f64) (wx : f64) (wy : f64) : f64 :=
+  let gx := tas + wx
+  let gy := wy
+  atan2_f64 gy gx + sqrt_f64 (gx * gx + gy * gy) * 0.01
+
+def main : f64 := crab 120.0 (0.0 - 15.0) 22.0 + crab 140.0 10.0 (0.0 - 18.0)

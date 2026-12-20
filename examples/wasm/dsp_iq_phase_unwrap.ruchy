@@ -1,0 +1,9 @@
+def iq_ph (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let t := nat_to_f64 k * 0.25
+    let i := cos_f64 t + 0.05 * sin_f64 (3.0 * t)
+    let q := sin_f64 t - 0.05 * cos_f64 (3.0 * t)
+    iq_ph (k - 1) (acc + atan2_f64 q i)
+
+def main : f64 := iq_ph 16 0.0
