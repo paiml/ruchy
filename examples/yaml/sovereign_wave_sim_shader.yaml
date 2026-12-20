@@ -1,0 +1,38 @@
+---
+def: wave_step_cell
+args:
+  u_c: f64
+  u_prev: f64
+  u_l: f64
+  u_r: f64
+  u_u: f64
+  u_d: f64
+  c2: f64
+  damp: f64
+returns: f64
+total: true
+body: |
+  let safe_c2 := clamp_f64 c2 0.0 0.24
+  let safe_damp := clamp_f64 damp 0.8 1.0
+  let lap := u_l + u_r + u_u + u_d - 4.0 * u_c
+  let next := (2.0 * u_c - u_prev + safe_c2 * lap) * safe_damp
+  clamp_f64 next (-10.0) 10.0
+---
+def: wave_energy_3step
+args:
+  u0: f64
+  v0: f64
+returns: f64
+total: true
+body: |
+  let u1 := wave_step_cell u0 v0 (u0 * 0.5) (u0 * 0.5) (u0 * 0.25) (u0 * 0.25) 0.2 0.99
+  let u2 := wave_step_cell u1 u0 (u1 * 0.5) (u1 * 0.5) (u1 * 0.25) (u1 * 0.25) 0.2 0.99
+  let u3 := wave_step_cell u2 u1 (u2 * 0.5) (u2 * 0.5) (u2 * 0.25) (u2 * 0.25) 0.2 0.99
+  u3 * u3 + (u3 - u2) * (u3 - u2)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  wave_energy_3step 1.0 0.8
