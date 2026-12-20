@@ -1,0 +1,27 @@
+---
+def: grpo_clipped_obj
+args:
+  lp_new: f64
+  lp_old: f64
+  lp_ref: f64
+  adv: f64
+  eps: f64
+  beta: f64
+returns: f64
+export: true
+total: true
+body: |
+  let ratio := exp_f64 (clamp_f64 (lp_new - lp_old) (0.0 - 10.0) 10.0)
+  let clipped := clamp_f64 ratio (1.0 - eps) (1.0 + eps)
+  let surr := min_f64 (ratio * adv) (clipped * adv)
+  let dref := clamp_f64 (lp_ref - lp_new) (0.0 - 10.0) 10.0
+  let kl := exp_f64 dref - dref - 1.0
+  surr - beta * kl
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  grpo_clipped_obj (0.0 - 1.2) (0.0 - 1.35) (0.0 - 1.4) 0.85 0.2 0.04
+    + grpo_clipped_obj (0.0 - 2.1) (0.0 - 1.8) (0.0 - 1.9) (0.0 - 0.6) 0.2 0.04
