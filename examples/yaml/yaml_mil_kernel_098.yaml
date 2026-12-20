@@ -1,0 +1,19 @@
+---
+def: swiglu_mixed
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  let xf := f64_to_f32 x
+  let gf := f64_to_f32 g
+  let gate := silu_f64 (f32_to_f64 gf)
+  f32_to_f64 (f64_to_f32 (f32_to_f64 xf * gate)) + erf_f64 0.25
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  swiglu_mixed 2.280 1.280 + gelu_f64 2.280

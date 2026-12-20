@@ -394,7 +394,7 @@ fn is_command(command: &str) -> bool {
 
 fn subcommand_help(command: &str) -> String {
     let summary = match command {
-        "run" => "usage: ruchy run [--engine vm|jit] [--format text|json] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
+        "run" => "usage: ruchy run [--engine vm|jit] [--policy <file.apr>] [--format text|json] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
         "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--only <prefix>] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
         "bench" => "usage: ruchy bench [--runs N] [--rust] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (and transpiled `rustc -O` with `--rust`) with exact parity verification.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
@@ -404,8 +404,8 @@ fn subcommand_help(command: &str) -> String {
         "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
-        "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --verify <dir | file.tar>\n\nBake or verify a deterministic, content-addressed simulation/kernel bundle.\n",
-        "policy" => "usage: ruchy policy --self-test\n       ruchy policy --emit <file.apr>\n       ruchy policy --verify <file.apr>\n\nSelf-test, emit, or SHA-256 verify a self-improving .apr Untrusted Hint policy bundle.\n",
+        "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
+        "policy" => "usage: ruchy policy --self-test | --emit <apr> | --verify <apr> | --inspect <apr>\n       ruchy policy --observe <apr> <arm> <reward> <ctx> | --select <apr> <ctx>\n       ruchy policy --train <apr> <file> | --train-dir <apr> <dir> | --eval <apr> <dir> | --diff <old> <new> | --promote <old> <new> <dir>\n\nManage, train, evaluate, diff, and promote SHA-256-sealed .apr Untrusted Hint RL policy bundles.\n",
         _ => HELP,
     };
     summary.to_string()

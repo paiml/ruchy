@@ -1,0 +1,17 @@
+---
+def: sovereign_step
+args:
+  x: f64
+  y: f64
+returns: f64
+total: true
+body: |
+  let h := f32_to_f64 (hypot_f32 (f64_to_f32 x) (f64_to_f32 y))
+  lerp_f64 (gelu_f64 h) (silu_f64 h) (smoothstep_f64 0.0 10.0 h)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  sovereign_step 3.0 4.0 + erf_f64 1.0 + cbrt_f64 64.0
