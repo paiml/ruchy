@@ -360,6 +360,59 @@ pub fn log10_f64(x: f64) -> f64 {
     ln_f64(x) * std::f64::consts::LOG10_E
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `tan_f64(x)` via `sin_f64(x) / cos_f64(x)`.
+#[inline]
+pub fn tan_f64(x: f64) -> f64 {
+    sin_f64(x) / cos_f64(x)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `hypot_f64(x, y)` via `sqrt(x*x + y*y)`.
+#[inline]
+pub fn hypot_f64(x: f64, y: f64) -> f64 {
+    (x * x + y * y).sqrt()
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `expm1_f64(x)` with small-x Taylor branch.
+#[inline]
+pub fn expm1_f64(x: f64) -> f64 {
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 {
+        return x * (1.0 + x * (0.5 + x * (1.0 / 6.0)));
+    }
+    exp_f64(x) - 1.0
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `ln1p_f64(x)` with small-x Taylor branch.
+#[inline]
+pub fn ln1p_f64(x: f64) -> f64 {
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 {
+        return x * (1.0 - x * (0.5 - x * (1.0 / 3.0)));
+    }
+    ln_f64(1.0 + x)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `sigmoid_f64(x) = 1 / (1 + exp(-x))`.
+#[inline]
+pub fn sigmoid_f64(x: f64) -> f64 {
+    1.0 / (1.0 + exp_f64(0.0 - x))
+}
+
+/// Deterministic, zero-`libm`, zero-FMA overflow-safe `softplus_f64(x)`.
+#[inline]
+pub fn softplus_f64(x: f64) -> f64 {
+    if x > 20.0 {
+        return x;
+    }
+    ln_f64(1.0 + exp_f64(x))
+}
+
+/// Deterministic IEEE-754 `clamp_f64(x, lo, hi) = min(hi, max(lo, x))`.
+#[inline]
+pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    min_f64(hi, max_f64(lo, x))
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -550,4 +603,19 @@ fn det_sinh_f64(x: f64) -> f64 { if x == 0.0 { x } else { 0.5 * (det_exp_f64(x) 
 fn det_cosh_f64(x: f64) -> f64 { 0.5 * (det_exp_f64(x) + det_exp_f64(-x)) }
 fn det_log2_f64(x: f64) -> f64 { det_ln_f64(x) * std::f64::consts::LOG2_E }
 fn det_log10_f64(x: f64) -> f64 { det_ln_f64(x) * std::f64::consts::LOG10_E }
+fn det_tan_f64(x: f64) -> f64 { det_sin_f64(x) / det_cos_f64(x) }
+fn det_hypot_f64(x: f64, y: f64) -> f64 { (x * x + y * y).sqrt() }
+fn det_expm1_f64(x: f64) -> f64 {
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 { return x * (1.0 + x * (0.5 + x * (1.0 / 6.0))); }
+    det_exp_f64(x) - 1.0
+}
+fn det_ln1p_f64(x: f64) -> f64 {
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax < 1.0e-4 { return x * (1.0 - x * (0.5 - x * (1.0 / 3.0))); }
+    det_ln_f64(1.0 + x)
+}
+fn det_sigmoid_f64(x: f64) -> f64 { 1.0 / (1.0 + det_exp_f64(0.0 - x)) }
+fn det_softplus_f64(x: f64) -> f64 { if x > 20.0 { x } else { det_ln_f64(1.0 + det_exp_f64(x)) } }
+fn det_clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { det_min_f64(hi, det_max_f64(lo, x)) }
 "##;

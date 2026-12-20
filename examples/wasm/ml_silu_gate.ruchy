@@ -1,0 +1,1 @@
+def main : f64 := 2.0 * sigmoid_f64 2.0

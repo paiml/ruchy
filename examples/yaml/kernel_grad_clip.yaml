@@ -1,0 +1,19 @@
+---
+def: clip_norm_2d
+args:
+  gx: f64
+  gy: f64
+  max_norm: f64
+returns: f64
+total: true
+body: |
+  let n := hypot_f64 gx gy
+  let scale := clamp_f64 (max_norm / max_f64 n 1.0e-8) 0.0 1.0
+  hypot_f64 (gx * scale) (gy * scale)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  clip_norm_2d 6.0 8.0 5.0

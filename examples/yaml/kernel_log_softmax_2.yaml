@@ -1,0 +1,17 @@
+---
+def: log_softmax_first
+args:
+  a: f64
+  b: f64
+returns: f64
+total: true
+body: |
+  let m := max_f64 a b
+  (a - m) - ln1p_f64 (exp_f64 (min_f64 a b - m))
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  log_softmax_first 3.0 1.0

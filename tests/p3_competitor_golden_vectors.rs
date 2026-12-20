@@ -452,3 +452,102 @@ fn stage_a_golden_inverse_trig_hyperbolic_and_base_logs_four_way_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stage_a_golden_ml_and_game_math_four_way_bit_exact() {
+    let cases: &[(&str, &str, f64, f64)] = &[
+        ("tan_0", "def main : f64 := tan_f64 0.0\n", 0.0, 1e-15),
+        (
+            "tan_pi4",
+            "def main : f64 := tan_f64 0.7853981633974483\n",
+            1.0,
+            1e-12,
+        ),
+        (
+            "hypot_3_4",
+            "def main : f64 := hypot_f64 3.0 4.0\n",
+            5.0,
+            1e-15,
+        ),
+        (
+            "hypot_5_12",
+            "def main : f64 := hypot_f64 5.0 12.0\n",
+            13.0,
+            1e-15,
+        ),
+        (
+            "expm1_small",
+            "def main : f64 := expm1_f64 0.00001\n",
+            1.0000050000166668e-5,
+            1e-15,
+        ),
+        (
+            "expm1_1",
+            "def main : f64 := expm1_f64 1.0\n",
+            std::f64::consts::E - 1.0,
+            1e-12,
+        ),
+        (
+            "ln1p_small",
+            "def main : f64 := ln1p_f64 0.00001\n",
+            9.99995000033333e-6,
+            1e-15,
+        ),
+        (
+            "ln1p_1",
+            "def main : f64 := ln1p_f64 1.0\n",
+            std::f64::consts::LN_2,
+            1e-12,
+        ),
+        (
+            "sigmoid_0",
+            "def main : f64 := sigmoid_f64 0.0\n",
+            0.5,
+            1e-15,
+        ),
+        (
+            "sigmoid_2",
+            "def main : f64 := sigmoid_f64 2.0\n",
+            0.8807970779778823,
+            1e-12,
+        ),
+        (
+            "softplus_0",
+            "def main : f64 := softplus_f64 0.0\n",
+            std::f64::consts::LN_2,
+            1e-12,
+        ),
+        (
+            "softplus_25",
+            "def main : f64 := softplus_f64 25.0\n",
+            25.0,
+            1e-15,
+        ),
+        (
+            "clamp_lo",
+            "def main : f64 := clamp_f64 (0.0 - 5.0) 0.0 10.0\n",
+            0.0,
+            1e-15,
+        ),
+        (
+            "clamp_mid",
+            "def main : f64 := clamp_f64 4.5 0.0 10.0\n",
+            4.5,
+            1e-15,
+        ),
+        (
+            "clamp_hi",
+            "def main : f64 := clamp_f64 99.0 0.0 10.0\n",
+            10.0,
+            1e-15,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected} (diff={})",
+            (got - expected).abs()
+        );
+    }
+}

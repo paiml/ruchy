@@ -1,0 +1,17 @@
+---
+def: seek_speed
+args:
+  dx: f64
+  dy: f64
+  max_spd: f64
+returns: f64
+total: true
+body: |
+  clamp_f64 (hypot_f64 dx dy * 0.25) 0.0 max_spd
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  seek_speed 30.0 40.0 10.0

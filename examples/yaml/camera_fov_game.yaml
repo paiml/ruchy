@@ -1,0 +1,16 @@
+---
+def: focal_length
+args:
+  fov_rad: f64
+returns: f64
+total: true
+body: |
+  let half := clamp_f64 (fov_rad * 0.5) 0.1 1.4
+  1.0 / tan_f64 half
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  focal_length 1.0471975511965976
