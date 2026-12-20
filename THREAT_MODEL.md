@@ -1,6 +1,6 @@
 # Threat model
 
-This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1300.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
+This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1400.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
 
 We do not defend against a hostile program, a hostile dependency or an attacker on the machine that builds or runs ruchy.
 
@@ -229,3 +229,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.1200.0 Live Adaptive EXP3 Differential Fuzzer (`ruchy policy --fuzz <rounds>`)**: Exposes `DedupedExp3` directly on the CLI (and in `.github/workflows/self-improve-policy.yml`) to run deterministic stratified differential fuzzing across VM, JIT, and `< 4 KiB` Direct WASM, failing loudly on any 0-ULP divergence.
 
 - **v5.1300.0 Self-Testing Dogfood Script Suite Gate**: Added `--self-test` to `scripts/dogfood-gates.sh` (asserting anti-vacuity empty-manifest refusal, missing-gate refusal, and comment-safe TOML extraction) and `tests/wave1300_dogfood_scripts_self_test_gate.rs` verifying `bash -n` and `--self-test` across all 4 PAIML dogfood/verifier scripts in CI.
+
+- **v5.1400.0 Daily Deploy Cadence Gate (AT MOST once/day)**: Added `scripts/deploy-cadence-gate.sh` (enforcing >= 86,400s between `v*` release tags with 6/6 `--self-test` assertions, `bash -n`, `shellcheck -S error`, and `bashrs lint` 0-error clean), wired into `scripts/publish-crates.sh`, documented in `AGENTS.md` Rule 5, and gated in `tests/wave1300_dogfood_scripts_self_test_gate.rs`.

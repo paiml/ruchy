@@ -24,3 +24,6 @@ must preserve `pv` contracts and `THREAT_MODEL.md` claims.
    - `cargo test`
    - Lean proofs: `RUCHY_LEAN=/path/to/lean-4.15.0 cargo test --test vc --test prelude_proofs -- --ignored`
    - WASM: `wasm/build.sh` + `RUCHY_WASM_RUNTIME=... RUCHY_WASMTIME=... cargo test --test wasm -- --ignored`
+5. **Deploy cadence (AT MOST once/day)**: never publish or release more than
+   once per 24 hours (enforced by `scripts/deploy-cadence-gate.sh` and
+   `scripts/publish-crates.sh`).
