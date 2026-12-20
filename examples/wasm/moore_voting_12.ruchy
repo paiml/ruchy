@@ -1,0 +1,19 @@
+-- Boyer-Moore majority vote algorithm with exact count verification on 12 elements
+def main : Int :=
+  let a := [7, 3, 7, 9, 7, 2, 7, 7, 4, 7, 1, 7]
+  let mut cand := 0
+  let mut count := 0
+  for i in 0..12 do
+    if count == 0 then
+      cand := a[i]
+      count := 1
+    else
+      if a[i] == cand then
+        count := count + 1
+      else
+        count := count - 1
+  let mut freq := 0
+  for i in 0..12 do
+    if a[i] == cand then
+      freq := freq + 1
+  if freq * 2 > 12 then cand * 100 + freq else 0

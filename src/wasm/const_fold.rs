@@ -229,6 +229,9 @@ impl ConstEnv {
             Op::Bin(d, bop, a, b) => {
                 Some((*d, self.fold_int_bin(&regs[*a as usize], *bop, *a, *b)))
             }
+            Op::Prim(d, name, args) if name == "nat" && args.len() == 1 => {
+                Some((*d, self.ints.get(&args[0]).copied()))
+            }
             _ => dst.map(|d| (d, None)),
         };
         let f64 = match op {
@@ -239,6 +242,12 @@ impl ConstEnv {
             }
             Op::Bin(d, bop, a, b) if matches!(regs[*a as usize], Ty::F64) => {
                 Some((*d, self.fold_f64_bin(*bop, *a, *b)))
+            }
+            Op::Prim(d, name, args) if name == "int_to_f64" && args.len() == 1 => {
+                Some((*d, self.ints.get(&args[0]).map(|&x| x as f64)))
+            }
+            Op::Prim(d, name, args) if name == "f32_to_f64" && args.len() == 1 => {
+                Some((*d, self.f32s.get(&args[0]).map(|&x| f64::from(x))))
             }
             _ => dst.map(|d| (d, None)),
         };
@@ -251,6 +260,13 @@ impl ConstEnv {
             Op::Bin(d, bop, a, b) if matches!(regs[*a as usize], Ty::F32) => {
                 Some((*d, self.fold_f32_bin(*bop, *a, *b)))
             }
+            Op::Prim(d, name, args) if name == "f64_to_f32" && args.len() == 1 => Some((
+                *d,
+                self.f64s
+                    .get(&args[0])
+                    .map(|&x| x as f32)
+                    .filter(|x| x.is_finite()),
+            )),
             _ => dst.map(|d| (d, None)),
         };
         PendingConst { b, i, f64, f32 }

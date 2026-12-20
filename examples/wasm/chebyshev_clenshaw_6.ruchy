@@ -1,0 +1,12 @@
+-- Clenshaw recurrence for degree-6 Chebyshev series expansion at x = 0.6
+def main : f64 :=
+  let x := 0.6
+  let c := [1.0, 0.5, -0.25, 0.125, -0.0625, 0.03125, -0.015625]
+  let mut b1 := 0.0
+  let mut b2 := 0.0
+  for step in 0..6 do
+    let k := 6 - step
+    let b0 := 2.0 * x * b1 - b2 + c[k]
+    b2 := b1
+    b1 := b0
+  x * b1 - b2 + c[0]

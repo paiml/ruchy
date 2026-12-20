@@ -1,0 +1,13 @@
+-- Narayana triangle N(7, k) summing to Catalan number C_7 = 429
+def main : Nat :=
+  let mut c := fill 64 0
+  for n in 0..8 do
+    c[n * 8] := 1
+    for k in 1..8 do
+      if k <= n then
+        c[n * 8 + k] := c[(n - 1) * 8 + (k - 1)] + c[(n - 1) * 8 + k]
+  let mut acc := 0
+  for k in 1..8 do
+    let nar := (c[7 * 8 + k] * c[7 * 8 + (k - 1)]) / 7
+    acc := acc + nar
+  acc * 1000 + (c[7 * 8 + 3] * c[7 * 8 + 2]) / 7

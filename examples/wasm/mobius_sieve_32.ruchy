@@ -1,0 +1,14 @@
+-- Mobius function mu(1..32) via divisor-sum recurrence and Mertens function M(32)
+def main : Int :=
+  let mut mu := fill 33 0
+  mu[1] := 1
+  for n in 1..33 do
+    let mut k := 2 * n
+    for step in 0..33 do
+      if k <= 32 then
+        mu[k] := mu[k] - mu[n]
+        k := k + n
+  let mut mertens := 0
+  for n in 1..33 do
+    mertens := mertens + mu[n]
+  mertens * 100 + mu[30] * 10 + mu[6]

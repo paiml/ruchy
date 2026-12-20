@@ -1,0 +1,12 @@
+-- Composite Simpson 3/8 numerical quadrature of 1 / (1 + x*x) on [0, 1] (approximates pi/4)
+def g (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let n := 18
+  let h := 1.0 / int_to_f64 n
+  let mut s := g 0.0 + g 1.0
+  for i in 1..18 do
+    let x := int_to_f64 i * h
+    let w := if i % 3 == 0 then 2.0 else 3.0
+    s := s + w * g x
+  (3.0 * h / 8.0) * s * 4.0

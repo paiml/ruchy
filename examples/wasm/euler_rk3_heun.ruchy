@@ -1,0 +1,12 @@
+-- Heun 3rd-order Runge-Kutta ODE integrator for y' = -0.5 * y + 0.25
+def f (y : f64) : f64 := -0.5 * y + 0.25
+
+def main : f64 :=
+  let h := 0.05
+  let mut y := 2.0
+  for step in 0..40 do
+    let k1 := f y
+    let k2 := f (y + (h / 3.0) * k1)
+    let k3 := f (y + (2.0 * h / 3.0) * k2)
+    y := y + (h / 4.0) * (k1 + 3.0 * k3)
+  y
