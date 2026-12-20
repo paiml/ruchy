@@ -1,0 +1,26 @@
+-- Jacobi symbol (a / n) batch via Law of Quadratic Reciprocity for odd n = 45
+def jacobi (a0 : Int) (n0 : Int) : Int :=
+  let mut a := a0 % n0
+  let mut n := n0
+  let mut r := 1
+  for step in 0..32 do
+    if a != 0 then
+      for s2 in 0..16 do
+        if a % 2 == 0 then
+          a := a / 2
+          let m8 := n % 8
+          if m8 == 3 || m8 == 5 then
+            r := -r
+      let t := a
+      a := n
+      n := t
+      if a % 4 == 3 && n % 4 == 3 then
+        r := -r
+      a := a % n
+  if n == 1 then r else 0
+
+def main : Int :=
+  let mut acc := 0
+  for a in 1..20 do
+    acc := acc + jacobi a 45 * a
+  acc

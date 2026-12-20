@@ -1,0 +1,9 @@
+-- Sliding-window maximum (k = 3) weighted checksum over 10 elements
+def main : Int :=
+  let a := [4, 2, 9, 1, 7, 3, 8, 5, 6, 2]
+  let mut acc := 0
+  for i in 0..8 do
+    let m1 := if a[i] > a[i + 1] then a[i] else a[i + 1]
+    let m2 := if m1 > a[i + 2] then m1 else a[i + 2]
+    acc := acc * 10 + m2
+  acc

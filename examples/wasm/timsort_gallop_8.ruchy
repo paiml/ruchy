@@ -1,0 +1,21 @@
+-- Binary-insertion sort on 8 elements (Timsort mini-run kernel)
+def main : Int :=
+  let mut a := [44, 17, 89, 6, 52, 31, 73, 19]
+  for i in 1..8 do
+    let key := a[i]
+    let mut lo := 0
+    let mut hi := i
+    for step in 0..4 do
+      if lo < hi then
+        let mid := lo + (hi - lo) / 2
+        if a[mid] <= key then
+          lo := mid + 1
+        else
+          hi := mid
+    for step in 0..8 do
+      if i > step then
+        let pos := i - step
+        if pos > lo then
+          a[pos] := a[pos - 1]
+    a[lo] := key
+  a[0] * 10000 + a[3] * 100 + a[7]

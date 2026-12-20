@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.51.0] - 2026-12-20
+
+### Added
+- **210-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave51_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`timsort_gallop_8`, `quickselect_kth_10`, `sliding_window_max_10`, `stock_cooldown_dp_10`, `house_robber_ring_10`, `tribonacci_mat_pow`, `jacobi_symbol_mod`, `wilson_factorial_mod`, `rk4_van_der_pol`, `clenshaw_curtis_5pt`), bringing the verified 4-way bit-exact flagship suite to **210 simulations**.
+- **Direct WASM Zero-Trip `Op::For` Elimination & Float `Rem` Folding (`src/wasm/emit.rs`, `src/wasm/const_fold.rs`):** Elides `Op::For` loops with statically known `lo >= hi` (0 bytes emitted while preserving `ConstEnv`), and folds finite `f64`/`f32` `BinOp::Rem` (`x - trunc(x / y) * y`) at compile time.
+- **Prover Power 36.0 (`src/vc.rs`):** Zero-trip `Op::For` (`lo >= hi`) exact state & fact preservation in `vc::counted` (walks loop body under `False` so all obligation sites are still counted — zero claim weakening under live Lean `4.15.0 --strict`).
+
 ## [5.50.0] - 2026-12-20
 
 ### Added

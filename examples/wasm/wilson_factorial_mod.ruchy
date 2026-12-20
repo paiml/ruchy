@@ -1,0 +1,11 @@
+-- Wilson theorem: count integers n in 2..=49 where (n-1)! == n-1 (mod n) (exact prime count = 15)
+def main : Int :=
+  let mut primes := 0
+  for n in 2..50 do
+    let mut fact := 1
+    for k in 1..50 do
+      if k < n then
+        fact := (fact * k) % n
+    if fact == n - 1 then
+      primes := primes + 1
+  primes

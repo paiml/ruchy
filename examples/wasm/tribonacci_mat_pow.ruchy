@@ -1,0 +1,23 @@
+-- 3x3 matrix exponentiation for Tribonacci T(20)
+def matmul3 (a : Vec Int 9) (b : Vec Int 9) : Vec Int 9 :=
+  let mut c := [0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..3 do
+    for j in 0..3 do
+      let mut s := 0
+      for k in 0..3 do
+        s := s + a[i * 3 + k] * b[k * 3 + j]
+      c[i * 3 + j] := s
+  c
+
+def main : Int :=
+  let mut res := [1, 0, 0, 0, 1, 0, 0, 0, 1]
+  let mut base := [1, 1, 1, 1, 0, 0, 0, 1, 0]
+  let mut e := 18
+  for step in 0..8 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := matmul3 res base
+      base := matmul3 base base
+      e := e / 2
+  -- [T(2), T(1), T(0)] = [1, 1, 0] -> T(20) = res[0]*1 + res[1]*1 + res[2]*0
+  res[0] + res[1]

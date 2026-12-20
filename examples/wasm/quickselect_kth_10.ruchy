@@ -1,0 +1,30 @@
+-- Lomuto partition Quickselect for exact 5th smallest element (k = 4) of 10 elements
+def main : Int :=
+  let mut a := [71, 24, 93, 15, 48, 62, 9, 85, 33, 57]
+  let target := 4
+  let mut lo := 0
+  let mut hi := 9
+  for iter in 0..10 do
+    if lo < hi then
+      let pivot := a[hi]
+      let mut store := lo
+      for j in 0..10 do
+        if j >= lo then
+          if j < hi then
+            if a[j] < pivot then
+              let t := a[store]
+              a[store] := a[j]
+              a[j] := t
+              store := store + 1
+      let t := a[store]
+      a[store] := a[hi]
+      a[hi] := t
+      if store == target then
+        lo := store
+        hi := store
+      else
+        if store < target then
+          lo := store + 1
+        else
+          hi := store - 1
+  a[target]
