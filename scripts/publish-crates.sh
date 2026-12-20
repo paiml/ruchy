@@ -49,14 +49,14 @@ fi
 # Mandatory pre-release teaching/learning + Hugging Face bundle export
 echo -e "\n${GREEN}Step 0: Pre-release self-play teaching/learning & HF bundle export${NC}"
 echo "------------------------------------------------------------------"
-cargo build --release -q
 LEARN_TMP=$(mktemp -d)
-./target/release/ruchy lm --init "$LEARN_TMP/student.apr" --seed 42
-./target/release/ruchy lm --pretrain "$LEARN_TMP/student.apr" corpus --steps 32 --out "$LEARN_TMP/teacher.apr"
-./target/release/ruchy lm --self-play "$LEARN_TMP/student.apr" "$LEARN_TMP/teacher.apr" --rounds 8 --out "$LEARN_TMP/promoted.apr"
-./target/release/ruchy policy --train "$LEARN_TMP/policy.apr" corpus/loop.ruchy
-bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
-rm -f "$LEARN_TMP/student.apr" "$LEARN_TMP/teacher.apr" "$LEARN_TMP/promoted.apr" "$LEARN_TMP/policy.apr"
+cargo build --release --target-dir "$LEARN_TMP/target" -q
+RUCHY_BIN="$LEARN_TMP/target/release/ruchy"
+"$RUCHY_BIN" lm --init "$LEARN_TMP/init.apr" --seed 42
+"$RUCHY_BIN" lm --pretrain "$LEARN_TMP/init.apr" corpus --steps 32 --out "$LEARN_TMP/teacher.apr"
+"$RUCHY_BIN" lm --self-play "$LEARN_TMP/teacher.apr" "$LEARN_TMP/teacher.apr" --rounds 8 --out "$LEARN_TMP/promoted.apr"
+"$RUCHY_BIN" policy --train "$LEARN_TMP/policy.apr" corpus/loop.ruchy
+env -u HF_TOKEN -u HF_REPO bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
 
 
 # Step 1: Publish the library crate
@@ -92,6 +92,9 @@ if [ -z "$DRY_RUN" ]; then
     echo "You can now install Ruchy with:"
     echo -e "${YELLOW}cargo install ruchy${NC}"
 
+    if [ -n "${HF_TOKEN:-}" ] && [ -n "${HF_REPO:-}" ]; then
+        bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
+    fi
     echo -e "\n${GREEN}🎉 Publication complete!${NC}"
     echo ""
     echo "Next steps:"

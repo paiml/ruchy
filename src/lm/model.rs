@@ -49,10 +49,10 @@ pub fn encode(src: &str) -> Vec<usize> {
     let bytes = src.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        let rest = &src[i..];
+        let rest = &bytes[i..];
         let mut matched = None;
         for (k, kw) in KW.iter().enumerate() {
-            if rest.starts_with(kw) {
+            if rest.starts_with(kw.as_bytes()) {
                 matched = Some((k + 2, kw.len()));
                 break;
             }
@@ -336,12 +336,22 @@ impl TinyLm {
         (loss, g)
     }
 
-    pub fn step_sgd(&mut self, grads: &[f64], lr: f64) {
+    pub fn step_sgd(&mut self, grads: &[f64], lr: f64) -> bool {
+        if !lr.is_finite()
+            || grads.len() != self.params.len()
+            || grads.iter().any(|g| !g.is_finite())
+        {
+            return false;
+        }
         for (w, &gr) in self.params.iter_mut().zip(grads.iter()) {
-            let clipped = gr.clamp(-5.0, 5.0);
-            *w -= lr * clipped;
+            let next = *w - lr * gr.clamp(-5.0, 5.0);
+            if !next.is_finite() {
+                return false;
+            }
+            *w = next;
         }
         self.steps += 1;
+        true
     }
 
     pub fn next_token_greedy(&self, prefix: &[usize]) -> (usize, f64) {

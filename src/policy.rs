@@ -190,7 +190,13 @@ impl AprPolicy {
                     .trim()
                     .parse()
                     .map_err(|_| "policy refused: invalid dim".to_string())?;
+                if dim == 0 || dim > 16 {
+                    return Err("policy refused: dim out of bounds (1..=16)".to_string());
+                }
             } else if let Some(v) = line.strip_prefix("arm: ") {
+                if dim == 0 || arms.len() >= 16 {
+                    return Err("policy refused: arm before valid dim or >16 arms".to_string());
+                }
                 let parts: Vec<&str> = v.split_whitespace().collect();
                 if parts.len() != 3 {
                     return Err("policy refused: malformed arm line".to_string());
@@ -566,7 +572,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     Ok((p, _)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => p,
                     Ok(_) => {
                         return (
-                            Err("policy train: .apr must have dim=2 and >=2 arms\n".into()),
+                            Err("policy train: .apr must have dim in 2..=16 and >=2 arms\n".into()),
                             REJECTED,
                         )
                     }
@@ -714,7 +720,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 Ok((p, d)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => (p, d),
                 Ok(_) => {
                     return (
-                        Err("policy eval: requires dim=2 policy with >=2 arms\n".into()),
+                        Err("policy eval: requires dim in 2..=16 policy with >=2 arms\n".into()),
                         REJECTED,
                     )
                 }

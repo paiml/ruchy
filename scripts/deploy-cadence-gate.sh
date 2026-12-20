@@ -56,10 +56,10 @@ latest_release_tag_ts() {
     local ts
     ts=$(git for-each-ref --sort=-creatordate --format='%(creatordate:unix)' 'refs/tags/v*' 2>/dev/null | head -n 1 || true)
     if [ -z "$ts" ]; then
-        echo "0"
-    else
-        echo "$ts"
+        echo "FAIL deploy-cadence: no v* release tags found (shallow clone? run git fetch --tags)" >&2
+        return 1
     fi
+    echo "$ts"
 }
 
 self_test() {
