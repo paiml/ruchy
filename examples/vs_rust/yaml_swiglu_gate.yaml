@@ -1,0 +1,16 @@
+---
+def: swiglu_scalar
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  x * silu_f64 g
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  swiglu_scalar 2.0 1.5

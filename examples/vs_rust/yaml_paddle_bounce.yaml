@@ -1,0 +1,18 @@
+---
+def: reflect_ball
+args:
+  x: f64
+  vx: f64
+  dt: f64
+returns: f64
+total: true
+body: |
+  let nx := x + vx * dt
+  clamp_f64 (abs_f64 nx) 0.0 800.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  reflect_ball 400.0 120.0 0.016

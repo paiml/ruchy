@@ -1,0 +1,6 @@
+total def tri (n : Nat) : Nat :=
+  match n
+  | 0 => 0
+  | k + 1 => (k + 1) + tri k
+
+def main : Nat := tri 100

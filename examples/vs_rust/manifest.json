@@ -1,0 +1,141 @@
+{
+  "schema": "ruchy-vs-rust-v1",
+  "mechanisms_closed_taxonomy": [
+    "indirect_gather_bounds",
+    "runtime_stride_2d_stencil",
+    "checked_div_nonzero",
+    "total_termination",
+    "secret_taint_nonleak",
+    "zero_wasi_direct_wasm_size",
+    "det_math_libm_parity",
+    "aprender_cholesky_builtin",
+    "aprender_fft_builtin",
+    "aprender_threefry_prng",
+    "pure_yaml_provable_kernel",
+    "pure_yaml_provable_game"
+  ],
+  "max_per_mechanism": 5,
+  "max_jaccard_similarity": 0.85,
+  "pairs": [
+    {
+      "id": "gather_sum",
+      "mechanism": "indirect_gather_bounds",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "gather_sum.ruchy",
+      "naive_rs": "gather_sum_naive.rs",
+      "idiomatic_rs": "gather_sum_idiomatic.rs",
+      "expert_rs": "gather_sum_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Indirect gather over fixed-size lookup table with Fin bounds"
+    },
+    {
+      "id": "stencil_2d_row",
+      "mechanism": "runtime_stride_2d_stencil",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "stencil_2d_row.ruchy",
+      "naive_rs": "stencil_2d_row_naive.rs",
+      "idiomatic_rs": "stencil_2d_row_idiomatic.rs",
+      "expert_rs": "stencil_2d_row_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "3-point 1D/2D stencil with proven interior index bounds"
+    },
+    {
+      "id": "safe_ratio_sum",
+      "mechanism": "checked_div_nonzero",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "safe_ratio_sum.ruchy",
+      "naive_rs": "safe_ratio_sum_naive.rs",
+      "idiomatic_rs": "safe_ratio_sum_idiomatic.rs",
+      "expert_rs": "safe_ratio_sum_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Integer division with statically positive divisor contract"
+    },
+    {
+      "id": "total_triangular",
+      "mechanism": "total_termination",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "total_triangular.ruchy",
+      "naive_rs": "total_triangular_naive.rs",
+      "idiomatic_rs": "total_triangular_idiomatic.rs",
+      "expert_rs": "total_triangular_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Structurally recursive total def proven to terminate at compile time"
+    },
+    {
+      "id": "secret_constant_mask",
+      "mechanism": "secret_taint_nonleak",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "secret_constant_mask.ruchy",
+      "naive_rs": "secret_constant_mask_naive.rs",
+      "idiomatic_rs": "secret_constant_mask_idiomatic.rs",
+      "expert_rs": "secret_constant_mask_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Compile-time Secret taint isolation preventing accidental output leakage"
+    },
+    {
+      "id": "ballistic_sim_size",
+      "mechanism": "zero_wasi_direct_wasm_size",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "ballistic_sim_size.ruchy",
+      "naive_rs": "ballistic_sim_size_naive.rs",
+      "idiomatic_rs": "ballistic_sim_size_idiomatic.rs",
+      "expert_rs": "ballistic_sim_size_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Standalone <4 KiB zero-WASI Direct WASM ballistic integrator vs native/WASM Rust"
+    },
+    {
+      "id": "det_gelu_silu_parity",
+      "mechanism": "det_math_libm_parity",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "det_gelu_silu_parity.ruchy",
+      "naive_rs": "det_gelu_silu_parity_naive.rs",
+      "idiomatic_rs": "det_gelu_silu_parity_idiomatic.rs",
+      "expert_rs": "det_gelu_silu_parity_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Zero-libm deterministic GELU+SiLU bit-exact across x86-64, ARM64, and WASM"
+    },
+    {
+      "id": "cholesky_spd_2x2",
+      "mechanism": "aprender_cholesky_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "cholesky_spd_2x2.ruchy",
+      "naive_rs": "cholesky_spd_2x2_naive.rs",
+      "idiomatic_rs": "cholesky_spd_2x2_idiomatic.rs",
+      "expert_rs": "cholesky_spd_2x2_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Built-in aprender-solve Cholesky factorization with zero third-party crates"
+    },
+    {
+      "id": "yaml_swiglu_gate",
+      "mechanism": "pure_yaml_provable_kernel",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_swiglu_gate.yaml",
+      "naive_rs": "yaml_swiglu_gate_naive.rs",
+      "idiomatic_rs": "yaml_swiglu_gate_idiomatic.rs",
+      "expert_rs": "yaml_swiglu_gate_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML exportable ML activation kernel compiled to <4 KiB WASM and native ELF"
+    },
+    {
+      "id": "yaml_paddle_bounce",
+      "mechanism": "pure_yaml_provable_game",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_paddle_bounce.yaml",
+      "naive_rs": "yaml_paddle_bounce_naive.rs",
+      "idiomatic_rs": "yaml_paddle_bounce_idiomatic.rs",
+      "expert_rs": "yaml_paddle_bounce_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Pure-YAML deterministic paddle reflection step (<4 KiB WASM + native ELF)"
+    }
+  ]
+}
