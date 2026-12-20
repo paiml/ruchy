@@ -1,0 +1,7 @@
+def main : f64 :=
+  let a := f64_to_f32 0.850
+  let b := f64_to_f32 2.050
+  let z := f64_to_f32 0.0
+  let o := f64_to_f32 1.0
+  let t := f64_to_f32 0.580
+  f32_to_f64 (lerp_f32 a b (smoothstep_f32 z o t))

@@ -113,7 +113,7 @@ def main : f64 :=
 
 | Command | Description |
 |---------|-------------|
-| `ruchy run <file>` | Run a program (`.ruchy`, `.yaml`, `.en`, `.voice`) via JIT/VM |
+| `ruchy run <file>` | Run a program (`.ruchy`, `.yaml`, `.en`, `.voice`) via JIT/VM (`--engine vm\|jit`, `--policy <file.apr>`) |
 | `ruchy check <file>` | Type, taint, totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | List and discharge obligations (Lean 4.15.0 when `RUCHY_LEAN` is set) |
@@ -122,16 +122,16 @@ def main : f64 :=
 | `ruchy wasm <file>` | Emit a WebAssembly module for `pure` programs (requires `RUCHY_WASM_RUNTIME`, built via `wasm/build.sh`) |
 | `ruchy serve <file>` | Serve `tool` functions over MCP (stdio or loopback HTTP) |
 | `ruchy test <file>` | Run `test_*` functions in fresh states |
-| `ruchy bake <file>` | Bake (`--out <dir>` / `--archive <file.tar>`) or tamper-verify (`--verify`) a deterministic, content-addressed `< 4 KiB` zero-WASI simulation/game/kernel bundle (`ruchy-sim-bake-v1`) |
-| `ruchy policy <flag>` | Self-test (`--self-test`), emit (`--emit <file.apr>`), or SHA-256 verify (`--verify <file.apr>`) a self-improving `.apr` Untrusted Hint RL policy bundle |
+| `ruchy bake <file>` | Bake (`--out <dir>` / `--archive <file.tar>` / `--dir <src> --out <out>`) or tamper-verify (`--verify` / `--verify-dir <out>`) deterministic, content-addressed `< 4 KiB` zero-WASI bundles (`ruchy-sim-bake-v1`) |
+| `ruchy policy <flag>` | Self-test (`--self-test`), emit (`--emit`), SHA-256 verify (`--verify`), ridge-update (`--observe`), select (`--select`), benchmark-train (`--train` / `--train-dir`), or JSON-inspect (`--inspect`) `.apr` Untrusted Hint RL policy bundles |
 
 
-## Millennial Sovereign Ecosystem (`v5.126.0`, `aprender 0.82.0`)
+## Quinquemillennial Sovereign Ecosystem (`v5.500.0`, `aprender 0.82.0`)
 
-- **1,001 Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Every simulation compiles directly to standalone WebAssembly 1.0 (`< 4,096 B`, zero WASI imports) with **0-ULP bit-exact 4-way parity** across VM, x86-64/ARM64 JIT, Direct WASM (`wasmtime`), and transpiled Rust.
-- **50 Pure-YAML Provable Games & ML Kernels (`examples/yaml/`):** Interactive games (`breakout_game.yaml`, `pong_game.yaml`, `lander_game.yaml`, `flappy_game.yaml`, `turret_game.yaml`, `asteroids_game.yaml`, `snake_game.yaml`, `tetris_gravity_game.yaml`, `racer_drift_game.yaml`, `space_invaders_game.yaml`, `pinball_flipper_game.yaml`, ...) and ML inference/fine-tuning kernels (`kernel_rmsnorm.yaml`, `kernel_softmax.yaml`, `kernel_matmul.yaml`, `kernel_attention.yaml`, `kernel_lora_forward.yaml`, `kernel_gelu.yaml`, `kernel_layernorm.yaml`, `kernel_swiglu.yaml`, `kernel_rope.yaml`, `kernel_adamw_step.yaml`, `kernel_flash_online_max.yaml`, `kernel_dpo_loss.yaml`, ...), all `export: true` and `ruchy bake --verify` tamper-verified.
-- **Zero-`libm`, Zero-FMA Deterministic Math & PRNG Basis:** Complete WebAssembly 1.0 MVP floating-point hardware set + `exp_f64`, `ln_f64`, `sin_f64`, `cos_f64`, `tanh_f64`, `atan2_f64`, `pow_f64`, `threefry`, and `threefry_f64` verified against Random123 SC'11, SciPy, and NumPy golden vectors (`tests/p3_competitor_golden_vectors.rs`).
-- **Self-Improving `.apr` RL Policy (`src/policy.rs`):** Ridge LinUCB (dogfooding `aprender-solve 0.82.0` Cholesky) + Root-Cause-Deduped EXP3 adaptive fuzzer, strictly gated by Stage-A correctness invariants (`ruchy policy --self-test`).
+- **5,000 Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Every simulation compiles directly to standalone WebAssembly 1.0 (`< 4,096 B`, zero WASI imports) with **0-ULP bit-exact 4-way parity** across VM, x86-64/ARM64 JIT, Direct WASM (`wasmtime`), and transpiled Rust.
+- **600+ Pure-YAML Provable Games & ML Kernels (`examples/yaml/`):** Interactive games (`breakout_game.yaml`, `pong_game.yaml`, `lander_game.yaml`, `flappy_game.yaml`, `turret_game.yaml`, `asteroids_game.yaml`, `snake_game.yaml`, `tetris_gravity_game.yaml`, `racer_drift_game.yaml`, `space_invaders_game.yaml`, `pinball_flipper_game.yaml`, ...) and ML inference/fine-tuning kernels (`kernel_rmsnorm.yaml`, `kernel_softmax.yaml`, `kernel_matmul.yaml`, `kernel_attention.yaml`, `kernel_lora_forward.yaml`, `kernel_gelu.yaml`, `kernel_layernorm.yaml`, `kernel_swiglu.yaml`, `kernel_rope.yaml`, `kernel_adamw_step.yaml`, `kernel_flash_online_max.yaml`, `kernel_dpo_loss.yaml`, ...), all `export: true` and batch-baked & tamper-verified via `ruchy bake --dir` / `--verify-dir`.
+- **120 Transpiled Built-ins & Zero-`libm`, Zero-FMA Deterministic Math/PRNG Basis:** Complete **18/18** WebAssembly 1.0 MVP floating-point hardware instruction set (`f64` & `f32`) + mixed-precision `f32_to_f64`/`f64_to_f32` + deterministic `exp_f64`, `exp2_f64`, `ln_f64`, `log2_f64`, `log10_f64`, `sin_f64`, `cos_f64`, `tan_f64`, `tanh_f64`, `sinh_f64`, `cosh_f64`, `atan2_f64`, `atan_f64`, `asin_f64`, `acos_f64`, `pow_f64`, `cbrt_f64`, `hypot_f64`/`hypot_f32`, `expm1_f64`, `ln1p_f64`, `erf_f64`, `gelu_f64`, `silu_f64`, `sigmoid_f64`, `softplus_f64`, `sign_f64`, `relu_f64`/`relu_f32`, `clamp_f64`/`clamp_f32`, `lerp_f64`/`lerp_f32`, `smoothstep_f64`/`smoothstep_f32`, `threefry`, and `threefry_f64` verified against Random123 SC'11, SciPy, and NumPy golden vectors (`tests/p3_competitor_golden_vectors.rs`).
+- **Closed-Loop Self-Improving `.apr` RL Policy (`src/policy.rs`, `.github/workflows/self-improve-policy.yml`):** Ridge LinUCB (dogfooding `aprender-solve 0.82.0` Cholesky) + Root-Cause-Deduped EXP3 adaptive fuzzer, strictly gated by Stage-A correctness invariants (`ruchy policy --self-test`, `--train`, `--train-dir`, `--inspect`, and `ruchy run --policy <file.apr>`).
 
 ## Documentation and Books
 

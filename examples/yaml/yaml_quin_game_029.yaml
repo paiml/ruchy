@@ -1,0 +1,19 @@
+---
+def: tick_entity
+args:
+  pos: f64
+  vel: f64
+  dt: f64
+returns: f64
+total: true
+body: |
+  let damp := exp_f64 (0.0 - (0.080 * dt))
+  clamp_f64 (pos + vel * damp * dt) 0.0 1000.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  let p1 := tick_entity 25.0 22.50 0.016
+  tick_entity p1 (22.50 * 0.95) 0.016 + expm1_f64 0.25

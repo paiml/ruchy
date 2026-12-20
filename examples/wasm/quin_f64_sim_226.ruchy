@@ -1,0 +1,3 @@
+def main : f64 :=
+  let v := atan_f64 4.750 + asin_f64 0.180 + acos_f64 0.180
+  clamp_f64 v (0.0 - 1000.0) 1000.0
