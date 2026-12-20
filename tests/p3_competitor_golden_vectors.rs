@@ -232,6 +232,42 @@ fn det_math_matches_scipy_ieee754_golden_vectors_bit_exact_across_backends() {
             1e-14,
         ),
         (
+            "pow_2_10",
+            "def main : f64 := pow_f64 2.0 10.0",
+            1024.0,
+            1e-11,
+        ),
+        (
+            "pow_3_0_75",
+            "def main : f64 := pow_f64 3.5 0.75",
+            3.5_f64.powf(0.75),
+            1e-13,
+        ),
+        (
+            "pow_neg_exp",
+            "def main : f64 := pow_f64 2.5 (0.0 - 1.5)",
+            2.5_f64.powf(-1.5),
+            1e-13,
+        ),
+        (
+            "abs_neg",
+            "def main : f64 := abs_f64 (0.0 - 3.75)",
+            3.75,
+            0.0,
+        ),
+        (
+            "floor_neg",
+            "def main : f64 := floor_f64 (0.0 - 2.3)",
+            -3.0,
+            0.0,
+        ),
+        (
+            "ceil_pos",
+            "def main : f64 := ceil_f64 2.1",
+            3.0,
+            0.0,
+        ),
+        (
             "pythag_trig",
             "def main : f64 :=\n  let s := sin_f64 2.345\n  let c := cos_f64 2.345\n  s * s + c * c",
             1.0,

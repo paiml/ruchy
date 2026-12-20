@@ -1,0 +1,6 @@
+def quant (x : f64) (scale : f64) : f64 :=
+  let q := floor_f64 (x / scale + 0.5)
+  let c := if q > 127.0 then 127.0 else if q < (0.0 - 127.0) then (0.0 - 127.0) else q
+  c * scale
+
+def main : f64 := quant 0.43 0.01 + quant (0.0 - 0.87) 0.01 + quant 1.12 0.01

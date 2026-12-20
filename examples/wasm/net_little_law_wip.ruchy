@@ -1,0 +1,4 @@
+def wip (tput : f64) (lat_ms : f64) : f64 :=
+  tput * (lat_ms / 1000.0)
+
+def main : f64 := wip 12000.0 4.5 + wip 8500.0 12.0

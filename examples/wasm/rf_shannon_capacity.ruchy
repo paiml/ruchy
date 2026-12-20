@@ -1,0 +1,5 @@
+def cap (bw : f64) (snr_db : f64) : f64 :=
+  let snr := pow_f64 10.0 (snr_db / 10.0)
+  bw * (ln_f64 (1.0 + snr) / 0.6931471805599453)
+
+def main : f64 := cap 20.0 15.0 + cap 40.0 22.0

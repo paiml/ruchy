@@ -1,0 +1,4 @@
+def eq_temp (flux : f64) (eps : f64) : f64 :=
+  pow_f64 (flux / (eps * 5.670374419e-8)) 0.25
+
+def main : f64 := eq_temp 1361.0 0.9 + eq_temp 589.0 0.85

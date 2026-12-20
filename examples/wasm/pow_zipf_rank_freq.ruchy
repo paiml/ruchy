@@ -1,0 +1,5 @@
+def zipf (k : Nat) (s : f64) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else zipf (k - 1) s (acc + pow_f64 (nat_to_f64 k) (0.0 - s))
+
+def main : f64 := zipf 16 1.07 0.0

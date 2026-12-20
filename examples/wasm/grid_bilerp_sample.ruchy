@@ -1,0 +1,6 @@
+def bilerp (x : f64) (y : f64) : f64 :=
+  let fx := x - floor_f64 x
+  let fy := y - floor_f64 y
+  (1.0 - fx) * (1.0 - fy) * 1.0 + fx * (1.0 - fy) * 2.5 + (1.0 - fx) * fy * 3.0 + fx * fy * 4.2
+
+def main : f64 := bilerp 2.35 4.72 + bilerp 1.8 0.25

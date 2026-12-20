@@ -1,0 +1,4 @@
+def t_core (x : f64) (nu : f64) : f64 :=
+  pow_f64 (1.0 + (x * x) / nu) (0.0 - 0.5 * (nu + 1.0))
+
+def main : f64 := t_core 1.2 5.0 + t_core 2.1 5.0

@@ -1,0 +1,9 @@
+def rto (k : Nat) (srtt : f64) (rttvar : f64) : f64 :=
+  if k == 0 then srtt + 4.0 * rttvar
+  else
+    let sample := 25.0 + 4.0 * sin_f64 (nat_to_f64 k * 0.8)
+    let nvar := 0.75 * rttvar + 0.25 * abs_f64 (srtt - sample)
+    let nsrtt := 0.875 * srtt + 0.125 * sample
+    rto (k - 1) nsrtt nvar
+
+def main : f64 := rto 16 20.0 5.0

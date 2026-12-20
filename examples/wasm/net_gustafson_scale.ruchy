@@ -1,0 +1,4 @@
+def gustafson (p : f64) (n : f64) : f64 :=
+  (1.0 - p) + p * n
+
+def main : f64 := gustafson 0.92 32.0 + gustafson 0.96 64.0

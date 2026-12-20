@@ -1,0 +1,8 @@
+def simp (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc * (0.1 / 3.0)
+  else
+    let x := nat_to_f64 k * 0.1
+    let w := if k == 20 then 1.0 else if (k % 2) == 1 then 4.0 else 2.0
+    simp (k - 1) (acc + w * sin_f64 x)
+
+def main : f64 := simp 20 0.0

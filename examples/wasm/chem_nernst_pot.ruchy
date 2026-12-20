@@ -1,0 +1,4 @@
+def nernst (e0 : f64) (temp : f64) (n : f64) (q : f64) : f64 :=
+  e0 - ((8.314462618 * temp) / (n * 96485.33212)) * ln_f64 q
+
+def main : f64 := nernst 1.10 298.15 2.0 0.05 + nernst 0.77 310.0 1.0 2.5

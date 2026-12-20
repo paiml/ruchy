@@ -1,0 +1,8 @@
+def tri (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 20.0
+  else
+    let t := nat_to_f64 k * 0.13
+    let w := 2.0 * abs_f64 (2.0 * (t - floor_f64 (t + 0.5))) - 1.0
+    tri (k - 1) (acc + w * w)
+
+def main : f64 := tri 20 0.0

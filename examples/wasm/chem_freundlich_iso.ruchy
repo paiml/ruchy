@@ -1,0 +1,4 @@
+def adsorb (kf : f64) (conc : f64) (inv_n : f64) : f64 :=
+  kf * pow_f64 conc inv_n
+
+def main : f64 := adsorb 4.2 12.5 0.45 + adsorb 4.2 35.0 0.45

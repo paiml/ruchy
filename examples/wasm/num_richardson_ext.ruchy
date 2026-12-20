@@ -1,0 +1,7 @@
+def rich (x : f64) (h : f64) : f64 :=
+  let d1 := (sin_f64 (x + h) - sin_f64 (x - h)) / (2.0 * h)
+  let h2 := 0.5 * h
+  let d2 := (sin_f64 (x + h2) - sin_f64 (x - h2)) / (2.0 * h2)
+  (4.0 * d2 - d1) / 3.0
+
+def main : f64 := rich 0.8 0.1 + rich 1.5 0.1

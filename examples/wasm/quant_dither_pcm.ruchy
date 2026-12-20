@@ -1,0 +1,9 @@
+def dither (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let u := threefry_f64 [1, 2, 3, 4] [k, 0, 0, 97]
+    let x := 5.0 * sin_f64 (nat_to_f64 k * 0.3)
+    let q := floor_f64 (x + u[0] - 0.5 + 0.5)
+    dither (k - 1) (acc + abs_f64 (x - q))
+
+def main : f64 := dither 16 0.0

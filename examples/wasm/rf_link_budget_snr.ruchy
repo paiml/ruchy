@@ -1,0 +1,4 @@
+def snr_lin (tx_dbm : f64) (loss_db : f64) (nf_db : f64) : f64 :=
+  pow_f64 10.0 ((tx_dbm - loss_db - nf_db + 110.0) / 10.0)
+
+def main : f64 := snr_lin 23.0 115.0 5.0 + snr_lin 30.0 120.0 4.0

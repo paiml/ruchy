@@ -1,0 +1,11 @@
+def rk4 (k : Nat) (y : f64) : f64 :=
+  if k == 0 then y
+  else
+    let h := 0.1
+    let k1 := 0.0 - 0.5 * y
+    let k2 := 0.0 - 0.5 * (y + 0.5 * h * k1)
+    let k3 := 0.0 - 0.5 * (y + 0.5 * h * k2)
+    let k4 := 0.0 - 0.5 * (y + h * k3)
+    rk4 (k - 1) (y + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4))
+
+def main : f64 := rk4 20 10.0

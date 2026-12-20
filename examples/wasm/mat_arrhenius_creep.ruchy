@@ -1,0 +1,4 @@
+def creep (a : f64) (sig : f64) (n : f64) (q : f64) (temp : f64) : f64 :=
+  a * pow_f64 sig n * exp_f64 ((0.0 - q) / (8.314462618 * temp))
+
+def main : f64 := creep 1.0e4 85.0 4.5 140000.0 900.0

@@ -1,0 +1,27 @@
+# Pure-YAML Provable Asteroids Thrust & Wraparound Stepper (zero-WASI < 4 KiB, export: true).
+def: step_ship
+total: true
+export: true
+args:
+  x: f64
+  y: f64
+  vx: f64
+  vy: f64
+  angle: f64
+  thrust: f64
+  dt: f64
+returns: f64
+body: |
+  let nvx := vx + thrust * cos_f64 angle * dt
+  let nvy := vy + thrust * sin_f64 angle * dt
+  let nx := x + nvx * dt
+  let ny := y + nvy * dt
+  let wx := if nx > 100.0 then nx - 100.0 else if nx < 0.0 then nx + 100.0 else nx
+  let wy := if ny > 100.0 then ny - 100.0 else if ny < 0.0 then ny + 100.0 else ny
+  wx + wy + sqrt_f64 (nvx * nvx + nvy * nvy)
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_ship 98.5 45.0 12.0 (0.0 - 3.0) 0.4 8.0 0.25

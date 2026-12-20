@@ -1,0 +1,4 @@
+def quake_j (mag : f64) : f64 :=
+  pow_f64 10.0 (4.8 + 1.5 * mag) * 1.0e-12
+
+def main : f64 := quake_j 5.5 + quake_j 6.8

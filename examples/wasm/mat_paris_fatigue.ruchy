@@ -1,0 +1,4 @@
+def dadn (c : f64) (dk : f64) (m : f64) : f64 :=
+  c * pow_f64 dk m
+
+def main : f64 := dadn 1.2e-11 25.0 3.1 + dadn 1.2e-11 40.0 3.1

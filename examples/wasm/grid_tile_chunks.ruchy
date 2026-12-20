@@ -1,0 +1,4 @@
+def tiles (w : f64) (h : f64) (ts : f64) : f64 :=
+  ceil_f64 (w / ts) * ceil_f64 (h / ts)
+
+def main : f64 := tiles 1920.0 1080.0 64.0 + tiles 3840.0 2160.0 128.0

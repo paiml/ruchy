@@ -1,0 +1,26 @@
+# Pure-YAML Provable 2-Layer SiLU MLP Forward Kernel (zero-WASI < 4 KiB, export: true).
+def: silu
+total: true
+args:
+  x: f64
+returns: f64
+body: |
+  x / (1.0 + exp_f64 (0.0 - x))
+---
+def: mlp_forward
+total: true
+export: true
+args:
+  x0: f64
+  x1: f64
+returns: f64
+body: |
+  let h0 := silu (0.6 * x0 - 0.4 * x1 + 0.1)
+  let h1 := silu (0.3 * x0 + 0.8 * x1 - 0.2)
+  0.7 * h0 + 0.5 * h1 + 0.05
+---
+def: main
+total: true
+returns: f64
+body: |
+  mlp_forward 1.2 (0.0 - 0.8) + mlp_forward 0.5 1.5

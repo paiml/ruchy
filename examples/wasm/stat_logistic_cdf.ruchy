@@ -1,0 +1,4 @@
+def log_cdf (x : f64) (mu : f64) (s : f64) : f64 :=
+  1.0 / (1.0 + exp_f64 ((mu - x) / s))
+
+def main : f64 := log_cdf 2.0 1.0 0.8 + log_cdf 0.5 1.0 0.8

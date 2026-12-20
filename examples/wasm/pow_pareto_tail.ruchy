@@ -1,0 +1,4 @@
+def pareto (x : f64) (xm : f64) (alpha : f64) : f64 :=
+  pow_f64 (xm / x) alpha
+
+def main : f64 := pareto 10.0 2.0 1.8 + pareto 25.0 2.0 1.8

@@ -1,0 +1,8 @@
+def kl2 (p : f64) (q : f64) : f64 :=
+  p * ln_f64 (p / q) + (1.0 - p) * ln_f64 ((1.0 - p) / (1.0 - q))
+
+def jsd (p : f64) (q : f64) : f64 :=
+  let m := 0.5 * (p + q)
+  0.5 * kl2 p m + 0.5 * kl2 q m
+
+def main : f64 := jsd 0.8 0.3 + jsd 0.15 0.65

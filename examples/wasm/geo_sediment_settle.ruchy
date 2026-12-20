@@ -1,0 +1,4 @@
+def stokes (diam : f64) (rho_s : f64) (rho_f : f64) (mu : f64) : f64 :=
+  ((rho_s - rho_f) * 9.80665 * pow_f64 diam 2.0) / (18.0 * mu)
+
+def main : f64 := stokes 0.0002 2650.0 1000.0 0.001 + stokes 0.0005 2650.0 1000.0 0.001

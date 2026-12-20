@@ -1,0 +1,4 @@
+def period_yr (au : f64) : f64 :=
+  pow_f64 au 1.5
+
+def main : f64 := period_yr 1.524 + period_yr 5.203 + period_yr 9.537

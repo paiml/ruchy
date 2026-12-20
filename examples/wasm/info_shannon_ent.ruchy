@@ -1,0 +1,5 @@
+def ent (p : f64) : f64 :=
+  let h := (0.0 - p * ln_f64 p) - (1.0 - p) * ln_f64 (1.0 - p)
+  h / 0.6931471805599453
+
+def main : f64 := ent 0.5 + ent 0.25 + ent 0.1

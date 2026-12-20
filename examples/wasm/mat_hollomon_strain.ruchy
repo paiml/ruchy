@@ -1,0 +1,4 @@
+def stress (k_val : f64) (eps : f64) (n : f64) : f64 :=
+  k_val * pow_f64 eps n
+
+def main : f64 := stress 530.0 0.05 0.26 + stress 530.0 0.15 0.26

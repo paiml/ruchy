@@ -1,0 +1,5 @@
+def comp (in_db : f64) (thresh : f64) (ratio : f64) : f64 :=
+  let out_db := if in_db > thresh then thresh + (in_db - thresh) / ratio else in_db
+  pow_f64 10.0 ((out_db - in_db) / 20.0)
+
+def main : f64 := comp (0.0 - 6.0) (0.0 - 18.0) 4.0 + comp (0.0 - 24.0) (0.0 - 18.0) 4.0

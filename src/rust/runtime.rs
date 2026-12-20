@@ -312,6 +312,7 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("det_cos_f64(")
         || body.contains("det_tanh_f64(")
         || body.contains("det_atan2_f64(")
+        || body.contains("det_pow_f64(")
     {
         rt.push_str(crate::det_math::RUNTIME_DET_MATH);
     }

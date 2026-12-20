@@ -993,11 +993,18 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::LnF64
         | Prim::SinF64
         | Prim::CosF64
-        | Prim::TanhF64 => converted(prim, &args[0])?,
+        | Prim::TanhF64
+        | Prim::AbsF64
+        | Prim::FloorF64
+        | Prim::CeilF64 => converted(prim, &args[0])?,
         Prim::SumF32 => sum_f32(&args[0])?,
         Prim::Atan2F64 => match (&args[0], &args[1]) {
             (Value::F64(y), Value::F64(x)) => Value::F64(crate::det_math::atan2_f64(*y, *x)),
             _ => return Err(bad("`atan2_f64` of values that are not f64")),
+        },
+        Prim::PowF64 => match (&args[0], &args[1]) {
+            (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
+            _ => return Err(bad("`pow_f64` of values that are not f64")),
         },
         Prim::Zeros => {
             let Value::Nat(n) = &args[0] else {
@@ -1093,6 +1100,12 @@ fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
         (Prim::CosF64, _) => Err(bad("`cos_f64` of a value that is not an f64")),
         (Prim::TanhF64, Value::F64(x)) => Ok(Value::F64(crate::det_math::tanh_f64(*x))),
         (Prim::TanhF64, _) => Err(bad("`tanh_f64` of a value that is not an f64")),
+        (Prim::AbsF64, Value::F64(x)) => Ok(Value::F64(x.abs())),
+        (Prim::AbsF64, _) => Err(bad("`abs_f64` of a value that is not an f64")),
+        (Prim::FloorF64, Value::F64(x)) => Ok(Value::F64(x.floor())),
+        (Prim::FloorF64, _) => Err(bad("`floor_f64` of a value that is not an f64")),
+        (Prim::CeilF64, Value::F64(x)) => Ok(Value::F64(x.ceil())),
+        (Prim::CeilF64, _) => Err(bad("`ceil_f64` of a value that is not an f64")),
         _ => Err(bad("a conversion that is not one")),
     }
 }

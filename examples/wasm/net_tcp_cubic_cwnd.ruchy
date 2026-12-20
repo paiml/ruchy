@@ -1,0 +1,6 @@
+def cubic (t : f64) (wmax : f64) : f64 :=
+  let k := pow_f64 (wmax * 0.3 / 0.4) (1.0 / 3.0)
+  let dt := t - k
+  0.4 * dt * dt * dt + wmax
+
+def main : f64 := cubic 2.0 100.0 + cubic 6.0 100.0

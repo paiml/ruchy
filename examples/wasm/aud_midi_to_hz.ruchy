@@ -1,0 +1,4 @@
+def midi_hz (note : f64) : f64 :=
+  440.0 * pow_f64 2.0 ((note - 69.0) / 12.0)
+
+def main : f64 := midi_hz 60.0 + midi_hz 64.0 + midi_hz 67.0 + midi_hz 72.0

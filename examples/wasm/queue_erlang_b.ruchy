@@ -1,0 +1,8 @@
+def erlang_b (k : Nat) (a : f64) (b : f64) : f64 :=
+  if k == 0 then b
+  else
+    let n := nat_to_f64 (9 - k)
+    let nb := (a * b) / (n + a * b)
+    erlang_b (k - 1) a nb
+
+def main : f64 := erlang_b 8 5.0 1.0

@@ -1,0 +1,18 @@
+# Pure-YAML Provable Symmetric INT8 Quantize-Dequantize Kernel (zero-WASI < 4 KiB).
+def: qdq_int8
+total: true
+export: true
+args:
+  x: f64
+  scale: f64
+returns: f64
+body: |
+  let q := floor_f64 (x / scale + 0.5)
+  let c := if q > 127.0 then 127.0 else if q < (0.0 - 127.0) then (0.0 - 127.0) else q
+  c * scale
+---
+def: main
+total: true
+returns: f64
+body: |
+  qdq_int8 0.73 0.01 + qdq_int8 (0.0 - 1.19) 0.01 + qdq_int8 0.04 0.01

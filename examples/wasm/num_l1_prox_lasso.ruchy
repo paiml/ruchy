@@ -1,0 +1,7 @@
+def soft_thresh (x : f64) (lam : f64) : f64 :=
+  let a := abs_f64 x - lam
+  let m := if a > 0.0 then a else 0.0
+  if x >= 0.0 then m else 0.0 - m
+
+def main : f64 :=
+  soft_thresh 1.4 0.5 + soft_thresh (0.0 - 0.3) 0.5 + soft_thresh (0.0 - 1.8) 0.5

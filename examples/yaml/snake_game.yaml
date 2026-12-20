@@ -1,0 +1,26 @@
+# Pure-YAML Provable Grid Snake Stepper (zero-WASI < 4 KiB, export: true).
+def: step_snake
+total: true
+export: true
+args:
+  hx: f64
+  hy: f64
+  dx: f64
+  dy: f64
+  fx: f64
+  fy: f64
+returns: f64
+body: |
+  let nx := floor_f64 (hx + dx)
+  let ny := floor_f64 (hy + dy)
+  let wx := if nx < 0.0 then 19.0 else if nx >= 20.0 then 0.0 else nx
+  let wy := if ny < 0.0 then 19.0 else if ny >= 20.0 then 0.0 else ny
+  let dist := abs_f64 (wx - fx) + abs_f64 (wy - fy)
+  let ate := if dist < 0.5 then 1.0 else 0.0
+  wx + wy * 0.1 + ate * 100.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_snake 9.0 10.0 1.0 0.0 10.0 10.0

@@ -324,6 +324,21 @@ impl FnEmit<'_> {
                 uleb(&mut self.code, u64::from(idx));
                 self.local_set(self.reg_local[d as usize]);
             }
+            "abs_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x99); // f64.abs
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "ceil_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x9b); // f64.ceil
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "floor_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x9c); // f64.floor
+                self.local_set(self.reg_local[d as usize]);
+            }
             "atan2_f64" => {
                 let idx = self.helper_idx(HelperKind::Atan2F64);
                 self.local_get(self.reg_local[args[0] as usize]);
@@ -331,6 +346,69 @@ impl FnEmit<'_> {
                 self.code.push(0x10);
                 uleb(&mut self.code, u64::from(idx));
                 self.local_set(self.reg_local[d as usize]);
+            }
+            "pow_f64" => {
+                let ln_idx = self.helper_idx(HelperKind::LnF64);
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let b = self.reg_local[args[0] as usize];
+                let e = self.reg_local[args[1] as usize];
+                let dst = self.reg_local[d as usize];
+                // if e == 0.0 || b == 1.0 { 1.0 }
+                // else if b != b || e != e { NaN }
+                // else if b == 0.0 { if e > 0.0 { 0.0 } else { inf } }
+                // else if b < 0.0 { NaN }
+                // else { exp_f64(e * ln_f64(b)) }
+                self.local_get(e);
+                self.f64_const(0.0);
+                self.code.push(0x61); // f64.eq
+                self.local_get(b);
+                self.f64_const(1.0);
+                self.code.push(0x61);
+                self.code.push(0x72); // i32.or
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(1.0);
+                self.code.push(0x05);
+                self.local_get(b);
+                self.local_get(b);
+                self.code.push(0x62);
+                self.local_get(e);
+                self.local_get(e);
+                self.code.push(0x62);
+                self.code.push(0x72);
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(f64::NAN);
+                self.code.push(0x05);
+                self.local_get(b);
+                self.f64_const(0.0);
+                self.code.push(0x61);
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(e);
+                self.f64_const(0.0);
+                self.code.push(0x64); // f64.gt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(0.0);
+                self.code.push(0x05);
+                self.f64_const(f64::INFINITY);
+                self.code.push(0x0b);
+                self.code.push(0x05);
+                self.local_get(b);
+                self.f64_const(0.0);
+                self.code.push(0x63); // f64.lt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(f64::NAN);
+                self.code.push(0x05);
+                self.local_get(e);
+                self.local_get(b);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(ln_idx));
+                self.code.push(0xa2); // e * ln_f64(b)
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.local_set(dst);
             }
             "tanh_f64" => {
                 let exp_idx = self.helper_idx(HelperKind::ExpF64);
