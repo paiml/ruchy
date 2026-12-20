@@ -1,0 +1,23 @@
+-- Open-channel trapezoidal river discharge via Manning equation across stage depths.
+def cbrt_newton (x : f64) : f64 :=
+  let mut y : f64 := 1.0
+  for k in 0..8 do
+    y := (2.0 * y + x / (y * y)) / 3.0
+  y
+
+def main : f64 :=
+  let n_man : f64 := 0.032
+  let slope : f64 := 0.0014
+  let b_bot : f64 := 6.5
+  let z_side : f64 := 1.5
+  let s_sqrt : f64 := sqrt_f64 slope
+  let mut q_sum : f64 := 0.0
+  for i in 1..25 do
+    let h : f64 := (nat_to_f64 i) * 0.12
+    let area : f64 := (b_bot + z_side * h) * h
+    let perim : f64 := b_bot + 2.0 * h * (sqrt_f64 (1.0 + z_side * z_side))
+    let r_hyd : f64 := area / perim
+    let r_23 : f64 := cbrt_newton (r_hyd * r_hyd)
+    let q : f64 := (1.0 / n_man) * area * r_23 * s_sqrt
+    q_sum := q_sum + q * 0.01
+  q_sum

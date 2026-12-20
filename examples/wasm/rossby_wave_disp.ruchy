@@ -1,0 +1,11 @@
+-- Barotropic planetary Rossby wave phase speed dispersion across wavenumbers.
+def main : f64 :=
+  let beta : f64 := 0.000016
+  let u_bar : f64 := 12.5
+  let l_y : f64 := 0.0012
+  let mut acc : f64 := 0.0
+  for i in 1..25 do
+    let k_x : f64 := (nat_to_f64 i) * 0.00025
+    let c_phase : f64 := u_bar - beta / (k_x * k_x + l_y * l_y)
+    acc := acc + c_phase * 0.1
+  acc

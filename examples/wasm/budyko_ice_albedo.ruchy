@@ -1,0 +1,18 @@
+-- Zero-dimensional Budyko-Sellers ice-albedo feedback climate energy balance.
+def main : f64 :=
+  let s0 : f64 := 341.3
+  let a_olr : f64 := 203.3
+  let b_olr : f64 := 2.09
+  let c_cap : f64 := 12.5
+  let dt : f64 := 0.2
+  let mut t : f64 := 11.5
+  for i in 0..60 do
+    let mut albedo : f64 := 0.30
+    if t < 0.0 then
+      albedo := 0.62
+    else
+      if t < 15.0 then
+        albedo := 0.62 - (0.32 * t) / 15.0
+    let net_flux : f64 := s0 * (1.0 - albedo) - (a_olr + b_olr * t)
+    t := t + (net_flux / c_cap) * dt
+  t

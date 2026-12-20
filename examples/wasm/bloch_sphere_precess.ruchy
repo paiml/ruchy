@@ -1,0 +1,17 @@
+-- Larmor precession with T1/T2 Bloch relaxation damping.
+def main : f64 :=
+  let w0 : f64 := 2.2
+  let t1 : f64 := 4.5
+  let t2 : f64 := 1.8
+  let dt : f64 := 0.05
+  let mut mx : f64 := 0.85
+  let mut my : f64 := 0.25
+  let mut mz : f64 := 0.1
+  for i in 0..50 do
+    let dmx : f64 := w0 * my - mx / t2
+    let dmy : f64 := -w0 * mx - my / t2
+    let dmz : f64 := (1.0 - mz) / t1
+    mx := mx + dmx * dt
+    my := my + dmy * dt
+    mz := mz + dmz * dt
+  mx + my + mz

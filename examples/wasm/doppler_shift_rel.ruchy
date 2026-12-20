@@ -1,0 +1,9 @@
+-- Relativistic longitudinal Doppler factor sweep across beta = v/c.
+def main : f64 :=
+  let f0 : f64 := 1420.405
+  let mut acc : f64 := 0.0
+  for i in 1..35 do
+    let beta : f64 := (nat_to_f64 i) * 0.022
+    let shift : f64 := f0 * (sqrt_f64 ((1.0 + beta) / (1.0 - beta)))
+    acc := acc + shift * 0.001
+  acc

@@ -1,0 +1,22 @@
+-- AdamW decoupled weight-decay optimizer minimizing shifted quadratic objective.
+def main : f64 :=
+  let lr : f64 := 0.12
+  let beta1 : f64 := 0.9
+  let beta2 : f64 := 0.999
+  let wd : f64 := 0.02
+  let eps : f64 := 0.00000001
+  let mut w : f64 := 4.5
+  let mut m : f64 := 0.0
+  let mut v : f64 := 0.0
+  let mut b1t : f64 := 1.0
+  let mut b2t : f64 := 1.0
+  for t in 0..45 do
+    let g : f64 := 2.0 * (w - 1.35)
+    m := beta1 * m + (1.0 - beta1) * g
+    v := beta2 * v + (1.0 - beta2) * g * g
+    b1t := b1t * beta1
+    b2t := b2t * beta2
+    let mh : f64 := m / (1.0 - b1t)
+    let vh : f64 := v / (1.0 - b2t)
+    w := w - lr * (mh / ((sqrt_f64 vh) + eps) + wd * w)
+  w

@@ -1,0 +1,15 @@
+-- Fabry-Perot optical resonator Airy transmission spectrum integral.
+def sin2_approx (x : f64) : f64 :=
+  let s : f64 := x - (x * x * x) / 6.0 + (x * x * x * x * x) / 120.0
+  s * s
+
+def main : f64 :=
+  let f_coeff : f64 := 18.5
+  let mut area : f64 := 0.0
+  let mut phi : f64 := 0.02
+  let dphi : f64 := 0.03
+  for i in 0..40 do
+    let t : f64 := 1.0 / (1.0 + f_coeff * (sin2_approx phi))
+    area := area + t * dphi
+    phi := phi + dphi
+  area

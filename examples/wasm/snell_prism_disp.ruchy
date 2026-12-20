@@ -1,0 +1,13 @@
+-- Cauchy dispersion refraction across 20 optical wavelengths in crown glass.
+def main : f64 :=
+  let a : f64 := 1.5046
+  let b : f64 := 0.0042
+  let sin_i : f64 := 0.58
+  let mut sum_sin_t : f64 := 0.0
+  for k in 0..20 do
+    let lam : f64 := 0.40 + (nat_to_f64 k) * 0.015
+    let n : f64 := a + b / (lam * lam)
+    let sin_t : f64 := sin_i / n
+    let cos_t : f64 := sqrt_f64 (1.0 - sin_t * sin_t)
+    sum_sin_t := sum_sin_t + sin_t + cos_t * 0.1
+  sum_sin_t

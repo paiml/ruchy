@@ -1,0 +1,24 @@
+-- Counter-based Monte Carlo geometric Asian call option via native Direct-WASM Threefry.
+def u01 (w : Nat) : f64 :=
+  (nat_to_f64 (w / 2048)) * (1.0 / 9007199254740992.0)
+
+def main : f64 :=
+  let key : Vec Nat 4 := [101, 202, 303, 404]
+  let s0 : f64 := 100.0
+  let strike : f64 := 98.5
+  let r_rate : f64 := 0.05
+  let sigma : f64 := 0.22
+  let dt : f64 := 0.25
+  let mut payoff_sum : f64 := 0.0
+  for p in 0..32 do
+    let mut s : f64 := s0
+    let mut avg : f64 := 0.0
+    for step in 0..4 do
+      let ctr : Vec Nat 4 := [p, step, 0, 7]
+      let rv := threefry key ctr
+      let z : f64 := ((u01 rv[0]) + (u01 rv[1]) + (u01 rv[2]) + (u01 rv[3]) - 2.0) * 1.73205
+      s := s * (exp_f64 ((r_rate - 0.5 * sigma * sigma) * dt + sigma * (sqrt_f64 dt) * z))
+      avg := avg + s * 0.25
+    if avg > strike then
+      payoff_sum := payoff_sum + (avg - strike)
+  (payoff_sum / 32.0) * (exp_f64 (-r_rate))

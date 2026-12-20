@@ -1,0 +1,13 @@
+-- Single-diode solar photovoltaic IV/PV maximum power point sweep.
+def main : f64 :=
+  let i_ph : f64 := 8.6
+  let i_0 : f64 := 0.000000012
+  let v_t : f64 := 0.032
+  let mut p_max : f64 := 0.0
+  for k in 1..30 do
+    let v : f64 := (nat_to_f64 k) * 0.022
+    let i_cur : f64 := i_ph - i_0 * ((exp_f64 (v / v_t)) - 1.0)
+    let p : f64 := v * i_cur
+    if p > p_max then
+      p_max := p
+  p_max

@@ -1,0 +1,21 @@
+-- Two-layer radiative-convective atmospheric equilibrium relaxation.
+def main : f64 :=
+  let eps1 : f64 := 0.72
+  let eps2 : f64 := 0.45
+  let s_in : f64 := 239.0
+  let sigma : f64 := 0.0000000567
+  let dt : f64 := 0.15
+  let mut ts : f64 := 282.0
+  let mut t1 : f64 := 252.0
+  let mut t2 : f64 := 222.0
+  for i in 0..45 do
+    let fs : f64 := sigma * ts * ts * ts * ts
+    let f1 : f64 := sigma * t1 * t1 * t1 * t1
+    let f2 : f64 := sigma * t2 * t2 * t2 * t2
+    let dts : f64 := (s_in + eps1 * f1 + (1.0 - eps1) * eps2 * f2 - fs) * 0.01
+    let dt1 : f64 := (eps1 * fs + eps1 * eps2 * f2 - 2.0 * eps1 * f1) * 0.02
+    let dt2 : f64 := (eps2 * (1.0 - eps1) * fs + eps2 * eps1 * f1 - 2.0 * eps2 * f2) * 0.02
+    ts := ts + dts * dt
+    t1 := t1 + dt1 * dt
+    t2 := t2 + dt2 * dt
+  (ts + t1 + t2) * 0.01

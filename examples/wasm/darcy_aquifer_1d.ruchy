@@ -1,0 +1,14 @@
+-- 1D confined aquifer groundwater head diffusion (explicit FTCS Darcy flow).
+def main : f64 :=
+  let mut h := zeros 12
+  for i in 0..12 do
+    h[i] := 10.0 + (nat_to_f64 i) * 0.45
+  let alpha : f64 := 0.18
+  for step in 0..25 do
+    let mut next := zeros 12
+    next[0] := 10.0
+    next[11] := 15.2
+    for i in 1..11 do
+      next[i] := h[i] + alpha * (h[i - 1] - 2.0 * h[i] + h[i + 1])
+    h := next
+  sum h

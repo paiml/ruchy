@@ -1,0 +1,10 @@
+-- Dimensionless Planck blackbody radiance integral x^3 / (exp(x) - 1).
+def main : f64 :=
+  let dx : f64 := 0.25
+  let mut integral : f64 := 0.0
+  for i in 1..40 do
+    let x : f64 := (nat_to_f64 i) * dx
+    let ex : f64 := exp_f64 x
+    let val : f64 := (x * x * x) / (ex - 1.0)
+    integral := integral + val * dx
+  integral

@@ -1,0 +1,16 @@
+-- Heavy-ball momentum SGD on 2D Rosenbrock banana valley.
+def main : f64 :=
+  let lr : f64 := 0.0018
+  let mu : f64 := 0.85
+  let mut x : f64 := -1.1
+  let mut y : f64 := 1.4
+  let mut vx : f64 := 0.0
+  let mut vy : f64 := 0.0
+  for i in 0..60 do
+    let gx : f64 := -2.0 * (1.0 - x) - 400.0 * x * (y - x * x)
+    let gy : f64 := 200.0 * (y - x * x)
+    vx := mu * vx + gx
+    vy := mu * vy + gy
+    x := x - lr * vx
+    y := y - lr * vy
+  x + y
