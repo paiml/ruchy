@@ -1,0 +1,18 @@
+---
+def: fused_norm_act
+args:
+  x: f64
+  scale: f64
+returns: f64
+total: true
+body: |
+  let inv := 1.0 / sqrt_f64 (x * x + 0.00001)
+  let h := x * inv * scale
+  silu_f64 h + erf_f64 (h * 0.5)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  fused_norm_act 0.500 0.540 + softplus_f64 0.500
