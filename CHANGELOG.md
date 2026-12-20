@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.53.0] - 2026-12-20
+
+### Added
+- **230-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave53_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`merge_k_sorted_3x4`, `next_permutation_8`, `container_water_10`, `decode_ways_dp_10`, `unique_paths_grid_6`, `min_path_sum_5x5`, `binary_gcd_stein`, `continued_frac_sqrt2`, `rk4_brusselator_2d`, `radau_quad_3pt`), bringing the verified 4-way bit-exact flagship suite to **230 simulations**.
+- **Direct WASM Empty `Op::Block` & Self-`Op::Move` Elision (`src/wasm/emit.rs`):** Elides empty `Op::Block` (preserving `ConstEnv`) and no-op `Op::Move(d, d)` instructions (0 bytes emitted).
+- **Prover Power 38.0 (`src/vc.rs`):** Simplifies boolean equality/inequality against constant `True`/`False` (`p == true -> p`, `p == false -> ¬p`, `p != true -> ¬p`, `p != false -> p`) in `vc::compared`, discharging chained boolean guards under live Lean `4.15.0 --strict`.
+
 ## [5.52.0] - 2026-12-20
 
 ### Added

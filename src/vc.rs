@@ -770,8 +770,42 @@ impl Walk<'_> {
                     None => self.fresh(&Ty::Bool),
                 }
             }
-            (Val::Bool(p), Val::Bool(q)) if op == BinOp::Eq => Val::Bool(both(&p, "<->", &q)),
-            (Val::Bool(p), Val::Bool(q)) if op == BinOp::Ne => Val::Bool(not(&both(&p, "<->", &q))),
+            (Val::Bool(p), Val::Bool(q)) if matches!(op, BinOp::Eq | BinOp::Ne) => {
+                let is_t = |x: &Prop| matches!(x.text.as_str(), "True" | "((0 : Int) = (0 : Int))");
+                let is_f =
+                    |x: &Prop| matches!(x.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
+                let eq = op == BinOp::Eq;
+                let res = if is_t(&q) {
+                    if eq {
+                        p
+                    } else {
+                        not(&p)
+                    }
+                } else if is_f(&q) {
+                    if eq {
+                        not(&p)
+                    } else {
+                        p
+                    }
+                } else if is_t(&p) {
+                    if eq {
+                        q
+                    } else {
+                        not(&q)
+                    }
+                } else if is_f(&p) {
+                    if eq {
+                        not(&q)
+                    } else {
+                        q
+                    }
+                } else if eq {
+                    both(&p, "<->", &q)
+                } else {
+                    not(&both(&p, "<->", &q))
+                };
+                Val::Bool(res)
+            }
             _ => self.fresh(&Ty::Bool),
         };
         self.set(dst, val);

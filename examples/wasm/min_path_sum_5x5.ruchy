@@ -1,0 +1,26 @@
+-- 5x5 weighted grid minimum path sum DP
+def main : Int :=
+  let g := [
+    1, 3, 1, 5, 2,
+    2, 1, 4, 2, 1,
+    4, 2, 1, 3, 2,
+    3, 5, 2, 1, 4,
+    2, 1, 3, 2, 1
+  ]
+  let mut dp := fill 25 0
+  for r in 0..5 do
+    for c in 0..5 do
+      let idx := r * 5 + c
+      if r == 0 && c == 0 then
+        dp[idx] := g[idx]
+      else
+        if r == 0 then
+          dp[idx] := dp[idx - 1] + g[idx]
+        else
+          if c == 0 then
+            dp[idx] := dp[idx - 5] + g[idx]
+          else
+            let up := dp[idx - 5]
+            let lf := dp[idx - 1]
+            dp[idx] := (if up < lf then up else lf) + g[idx]
+  dp[24]

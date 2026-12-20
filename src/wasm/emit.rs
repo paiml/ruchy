@@ -683,6 +683,14 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<(), String> {
+        if matches!(op, Op::Block(ops) if ops.is_empty()) {
+            return Ok(());
+        }
+        if let Op::Move(d, a) = op {
+            if d == a {
+                return Ok(());
+            }
+        }
         if let Op::For(var, lo, hi, _) = op {
             if let (Some(&lo_v), Some(&hi_v)) = (self.consts.ints.get(lo), self.consts.ints.get(hi))
             {
