@@ -1,0 +1,17 @@
+-- 4-mass coupled harmonic spring chain symplectic Euler integrator
+def main : f64 :=
+  let dt := 0.02
+  let mut x := [1.0, 0.0, 0.0, 0.0]
+  let mut v := [0.0, 0.0, 0.0, 0.0]
+  for step in 0..100 do
+    let f0 := -2.0 * x[0] + x[1]
+    let f1 := x[0] - 2.0 * x[1] + x[2]
+    let f2 := x[1] - 2.0 * x[2] + x[3]
+    let f3 := x[2] - 2.0 * x[3]
+    v[0] := v[0] + f0 * dt
+    v[1] := v[1] + f1 * dt
+    v[2] := v[2] + f2 * dt
+    v[3] := v[3] + f3 * dt
+    for i in 0..4 do
+      x[i] := x[i] + v[i] * dt
+  0.5 * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3])

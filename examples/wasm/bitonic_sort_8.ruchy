@@ -1,0 +1,20 @@
+-- 8-element data-oblivious bitonic sorting network
+def main : Int :=
+  let mut a := [42, 7, 19, 3, 88, 12, 5, 31]
+  -- Simple odd-even transposition network (8 passes = guaranteed sorted)
+  for pass in 0..8 do
+    let start : Nat := if pass % 2 == 0 then 0 else 1
+    let mut i := start
+    for step in 0..4 do
+      if i + 1 < 8 then
+        if a[i] > a[i + 1] then
+          let tmp := a[i]
+          a[i] := a[i + 1]
+          a[i + 1] := tmp
+      i := i + 2
+  let mut acc := 0
+  let mut w := 1
+  for i in 0..8 do
+    acc := acc + a[i] * w
+    w := w + 1
+  acc

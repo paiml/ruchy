@@ -710,13 +710,115 @@ impl FnEmit<'_> {
             }
             _ => crate::verify::parts(op).0.map(|d| (d, None)),
         };
-        let next_const_int = match op {
+        let (folded_int, folded_cmp_bool) = match op {
+            Op::Un(d, UnOp::Neg, a) if matches!(self.f.regs[*a as usize], Ty::Int) => (
+                Some((*d, self.const_ints.get(a).and_then(|v| v.checked_neg()))),
+                None,
+            ),
+            Op::Bin(d, bop, a, b)
+                if matches!(self.f.regs[*a as usize], Ty::Int | Ty::Nat | Ty::Fin(_)) =>
+            {
+                let is_int = matches!(self.f.regs[*a as usize], Ty::Int);
+                match (
+                    self.const_ints.get(a).copied(),
+                    self.const_ints.get(b).copied(),
+                ) {
+                    (Some(x), Some(y)) => match bop {
+                        BinOp::Add => (
+                            Some((
+                                *d,
+                                if is_int {
+                                    x.checked_add(y)
+                                } else {
+                                    (x as u64).checked_add(y as u64).map(|v| v as i64)
+                                },
+                            )),
+                            None,
+                        ),
+                        BinOp::Sub => (
+                            Some((
+                                *d,
+                                if is_int {
+                                    x.checked_sub(y)
+                                } else {
+                                    (x as u64).checked_sub(y as u64).map(|v| v as i64)
+                                },
+                            )),
+                            None,
+                        ),
+                        BinOp::Mul => (
+                            Some((
+                                *d,
+                                if is_int {
+                                    x.checked_mul(y)
+                                } else {
+                                    (x as u64).checked_mul(y as u64).map(|v| v as i64)
+                                },
+                            )),
+                            None,
+                        ),
+                        BinOp::Div => (
+                            Some((
+                                *d,
+                                if is_int {
+                                    x.checked_div(y)
+                                } else {
+                                    (x as u64).checked_div(y as u64).map(|v| v as i64)
+                                },
+                            )),
+                            None,
+                        ),
+                        BinOp::Rem => (
+                            Some((
+                                *d,
+                                if is_int {
+                                    x.checked_rem(y)
+                                } else {
+                                    (x as u64).checked_rem(y as u64).map(|v| v as i64)
+                                },
+                            )),
+                            None,
+                        ),
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                            let res = if is_int {
+                                match bop {
+                                    BinOp::Eq => x == y,
+                                    BinOp::Ne => x != y,
+                                    BinOp::Lt => x < y,
+                                    BinOp::Le => x <= y,
+                                    BinOp::Gt => x > y,
+                                    BinOp::Ge => x >= y,
+                                    _ => unreachable!(),
+                                }
+                            } else {
+                                let (ux, uy) = (x as u64, y as u64);
+                                match bop {
+                                    BinOp::Eq => ux == uy,
+                                    BinOp::Ne => ux != uy,
+                                    BinOp::Lt => ux < uy,
+                                    BinOp::Le => ux <= uy,
+                                    BinOp::Gt => ux > uy,
+                                    BinOp::Ge => ux >= uy,
+                                    _ => unreachable!(),
+                                }
+                            };
+                            (Some((*d, None)), Some((*d, Some(res))))
+                        }
+                        _ => (Some((*d, None)), None),
+                    },
+                    _ => (Some((*d, None)), None),
+                }
+            }
+            _ => (None, None),
+        };
+        let next_const_bool = folded_cmp_bool.or(next_const_bool);
+        let next_const_int = folded_int.or_else(|| match op {
             Op::Const(d, Const::Int(n)) => Some((*d, Some(*n))),
             Op::Const(d, Const::Nat(n)) => Some((*d, Some(*n as i64))),
             Op::Move(d, a) => Some((*d, self.const_ints.get(a).copied())),
             Op::Block(_) | Op::Loop(_) | Op::For(..) => None,
             _ => crate::verify::parts(op).0.map(|d| (d, None)),
-        };
+        });
         match op {
             Op::Const(d, c) => {
                 match c {
@@ -1340,6 +1442,94 @@ impl FnEmit<'_> {
         let ld = self.reg_local[d as usize];
         let ka = self.const_ints.get(&a).copied();
         let kb = self.const_ints.get(&b).copied();
+        if let (Some(x), Some(y)) = (ka, kb) {
+            if matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
+                let is_int = matches!(ta, Ty::Int);
+                let c_int = match bop {
+                    BinOp::Add => {
+                        if is_int {
+                            x.checked_add(y)
+                        } else {
+                            (x as u64).checked_add(y as u64).map(|v| v as i64)
+                        }
+                    }
+                    BinOp::Sub => {
+                        if is_int {
+                            x.checked_sub(y)
+                        } else {
+                            (x as u64).checked_sub(y as u64).map(|v| v as i64)
+                        }
+                    }
+                    BinOp::Mul => {
+                        if is_int {
+                            x.checked_mul(y)
+                        } else {
+                            (x as u64).checked_mul(y as u64).map(|v| v as i64)
+                        }
+                    }
+                    BinOp::Div => {
+                        if is_int {
+                            x.checked_div(y)
+                        } else {
+                            (x as u64).checked_div(y as u64).map(|v| v as i64)
+                        }
+                    }
+                    BinOp::Rem => {
+                        if is_int {
+                            x.checked_rem(y)
+                        } else {
+                            (x as u64).checked_rem(y as u64).map(|v| v as i64)
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(val) = c_int {
+                    self.code.push(0x42);
+                    sleb(&mut self.code, val);
+                    self.local_set(ld);
+                    return Ok(());
+                }
+                let c_bool = match bop {
+                    BinOp::Eq => Some(if is_int {
+                        x == y
+                    } else {
+                        (x as u64) == (y as u64)
+                    }),
+                    BinOp::Ne => Some(if is_int {
+                        x != y
+                    } else {
+                        (x as u64) != (y as u64)
+                    }),
+                    BinOp::Lt => Some(if is_int {
+                        x < y
+                    } else {
+                        (x as u64) < (y as u64)
+                    }),
+                    BinOp::Le => Some(if is_int {
+                        x <= y
+                    } else {
+                        (x as u64) <= (y as u64)
+                    }),
+                    BinOp::Gt => Some(if is_int {
+                        x > y
+                    } else {
+                        (x as u64) > (y as u64)
+                    }),
+                    BinOp::Ge => Some(if is_int {
+                        x >= y
+                    } else {
+                        (x as u64) >= (y as u64)
+                    }),
+                    _ => None,
+                };
+                if let Some(bval) = c_bool {
+                    self.code.push(0x41);
+                    sleb(&mut self.code, i64::from(bval));
+                    self.local_set(ld);
+                    return Ok(());
+                }
+            }
+        }
         match ta {
             Ty::Int => match bop {
                 BinOp::Add => {

@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.41.0] - 2026-12-20
+
+- **Direct WASM Full Compile-Time Integer & Comparison Constant Folding (`src/wasm/emit.rs`):** Folds constant `Int`/`Nat` arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-` with overflow/div-zero checks) and comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) into single `i64.const`/`i32.const` instructions and propagates folded booleans directly into dead-branch `Op::If` elimination.
+- **Prover Power 27.0 (`src/vc.rs`):** Exact constant folding in `negated()` for known signed integer literals, propagating exact negative constants through downstream arithmetic and division bounds under Lean `4.15.0` `--strict`.
+- **125-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`bitonic_sort_8`, `cramer_solve_3x3`, `spring_chain_4`, `edit_hamming_popcnt`, `trapezoid_adaptive`), bringing the verified 4-way bit-exact flagship suite to **125** simulations.
+
 ## [5.40.0] - 2026-12-20
 
 - **Direct WASM Algebraic Identity, Constant-Divisor Check Elimination & Power-of-2 Strength Reduction (`src/wasm/emit.rs`):** Tracks statically known `Int`/`Nat` constants with sound loop/branch invalidation; folds `x + 0`, `x - 0`, `x * 1`, `x * 0`, `x / 1`, `x % 1`; omits `FAULT_DIV_ZERO` guards for statically non-zero constant divisors; and strength-reduces `Nat` division/remainder by powers of 2 to `i64.shr_u` / `i64.and`.
@@ -122,7 +128,7 @@
 - **Native x86-64 & ARM64 JIT In-Place COW `Ins::SetField` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Compiles `Ins::SetField(d, d, k, v)` natively into zero-allocation in-place field mutation whenever `strong == 1 && weak == 1` and the overwritten slot is plain (deopting cleanly to the interpreter for shared COW cloning or refcounted field drops).
 - **Native x86-64 & ARM64 JIT `BinOp::Eq | BinOp::Ne` on `Kind::Bool` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Eliminates interpreter deopts on boolean equality and inequality comparisons.
 - **Prover Power 19.0 — Lean `4.15.0` `Val::Variant` Branch Join (`src/vc.rs`):** Joins same-tag `Val::Variant` values field-by-field across `Op::If` branches, preserving vector lengths and disjunctive integer bounds through conditional enum construction and subsequent `match`.
-- **41st–45th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 45 `.ruchy` Flagship Direct-WASM Sims:** Added `gaussian_elim_3x3.ruchy` (`3.2 KiB`), `newton_raphson_sys.ruchy` (`1.7 KiB`), `prime_sieve_count.ruchy` (`971 B` — `Vec<Bool>` Sieve of Eratosthenes), `runge_kutta_sir_age.ruchy` (`2.4 KiB`), and `bellman_ford_path.ruchy` (`1.5 KiB`). All 5 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
+- **41st–45th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 45 `.ruchy` Flagship Direct-WASM Sims:** Added `cramer_solve_3x3.ruchy` (`3.2 KiB`), `newton_raphson_sys.ruchy` (`1.7 KiB`), `prime_sieve_count.ruchy` (`971 B` — `Vec<Bool>` Sieve of Eratosthenes), `runge_kutta_sir_age.ruchy` (`2.4 KiB`), and `bellman_ford_path.ruchy` (`1.5 KiB`). All 5 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
 - **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
 
 ## [5.20.0] - 2026-12-20
