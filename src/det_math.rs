@@ -547,6 +547,34 @@ pub fn gelu_f64(x: f64) -> f64 {
     0.5 * x * (1.0 + erf_f64(z))
 }
 
+/// Deterministic zero-`libm`, zero-FMA `silu_f64(x) = x / (1 + exp(-x))` (Swish/SiLU).
+#[inline]
+pub fn silu_f64(x: f64) -> f64 {
+    x / (1.0 + exp_f64(0.0 - x))
+}
+
+/// Deterministic IEEE-754 `sign_f64(x)` (preserves ±0.0 and NaN).
+#[inline]
+pub fn sign_f64(x: f64) -> f64 {
+    if x == 0.0 || x.is_nan() {
+        x
+    } else {
+        1.0_f64.copysign(x)
+    }
+}
+
+/// Deterministic IEEE-754 `relu_f64(x) = max_f64(0.0, x)`.
+#[inline]
+pub fn relu_f64(x: f64) -> f64 {
+    max_f64(0.0, x)
+}
+
+/// Deterministic IEEE-754 `relu_f32(x) = max_f32(0.0, x)`.
+#[inline]
+pub fn relu_f32(x: f32) -> f32 {
+    max_f32(0.0, x)
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -785,4 +813,8 @@ fn det_gelu_f64(x: f64) -> f64 {
     let z = x * std::f64::consts::FRAC_1_SQRT_2;
     0.5 * x * (1.0 + det_erf_f64(z))
 }
+fn det_silu_f64(x: f64) -> f64 { x / (1.0 + det_exp_f64(0.0 - x)) }
+fn det_sign_f64(x: f64) -> f64 { if x == 0.0 || x.is_nan() { x } else { 1.0_f64.copysign(x) } }
+fn det_relu_f64(x: f64) -> f64 { det_max_f64(0.0, x) }
+fn det_relu_f32(x: f32) -> f32 { det_max_f32(0.0, x) }
 "##;

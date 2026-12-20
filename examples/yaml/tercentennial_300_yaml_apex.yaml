@@ -1,0 +1,15 @@
+---
+def: apex300
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  silu_f64 x + gelu_f64 x + relu_f64 x * sign_f64 x
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  apex300 2.0

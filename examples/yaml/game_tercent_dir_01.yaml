@@ -1,0 +1,15 @@
+---
+def: steer_01
+args:
+  dx: f64
+returns: f64
+total: true
+body: |
+  sign_f64 dx * relu_f64 (abs_f64 dx - 0.5)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  steer_01 (0.0 - 1.0)
