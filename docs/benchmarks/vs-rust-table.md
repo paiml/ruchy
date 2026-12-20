@@ -60,5 +60,11 @@
 | `hsv_luma_wasm` | `zero_wasi_direct_wasm_size` | `PROVED-ELIDED` | 297.4 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | 650 B | 0 |
 | `yaml_rms_norm_2d` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 297.4 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | 886 B | 0 |
 | `yaml_asteroid_thrust_step` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 301.1 KiB | 4412.4 KiB | 4412.6 KiB | 4412.4 KiB | 1024 B | 0 |
+| `cholesky_spd_cond_3x3` | `aprender_cholesky_builtin` | `CHECKED-FAULT` | 303.4 KiB | 4412.4 KiB | 4412.4 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `fft_sine_quad_8pt` | `aprender_fft_builtin` | `CHECKED-FAULT` | 303.3 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `threefry_range_8` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.4 KiB | 4412.3 KiB | 4412.4 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `proven_sbox_sub16` | `indirect_gather_bounds` | `PROVED-ELIDED` | 280.6 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `blur_box_3x3_sum` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 280.7 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `secret_audit_partition` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.5 KiB | 4387.8 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
 
-<!-- table_sha256: f5b5eede59229b12aae3848436eafbdb86c0f1fb22720bd45df92efbbcd47687 -->
+<!-- table_sha256: 6016bab5e3c3a468106d5a80a90aff3473cfd59fc541bd37cc099aceb9be1ab7 -->
