@@ -558,6 +558,19 @@ impl Walk<'_> {
                 self.facts.push(rel(&r, "<=", x));
                 if kind == Kind::Rem {
                     self.facts.push(rel(&r, "<", y));
+                } else if let Some(k) = y.lit.filter(|k| *k >= 1) {
+                    let kr = Term {
+                        text: format!("({k} * {})", r.text),
+                        lit: None,
+                        vars: r.vars.clone(),
+                    };
+                    let hi = Term {
+                        text: format!("({} + ({} : Int))", kr.text, k - 1),
+                        lit: None,
+                        vars: r.vars.clone(),
+                    };
+                    self.facts.push(rel(&kr, "<=", x));
+                    self.facts.push(rel(x, "<=", &hi));
                 }
                 return;
             }
@@ -592,10 +605,32 @@ impl Walk<'_> {
         let up = rel(&zero, "<=", x);
         let down = rel(x, "<=", &zero);
         let (when_up, when_down) = if kind == Kind::Div {
-            (
-                both(&rel(&zero, "<=", &r), "/\\", &rel(&r, "<=", x)),
-                both(&rel(x, "<=", &r), "/\\", &rel(&r, "<=", &zero)),
-            )
+            let kr = Term {
+                text: format!("({k} * {})", r.text),
+                lit: None,
+                vars: r.vars.clone(),
+            };
+            let hi = Term {
+                text: format!("({} + ({} : Int))", kr.text, k - 1),
+                lit: None,
+                vars: r.vars.clone(),
+            };
+            let lo_neg = Term {
+                text: format!("({} - ({} : Int))", kr.text, k - 1),
+                lit: None,
+                vars: r.vars.clone(),
+            };
+            let up_bounds = both(
+                &both(&rel(&zero, "<=", &r), "/\\", &rel(&r, "<=", x)),
+                "/\\",
+                &both(&rel(&kr, "<=", x), "/\\", &rel(x, "<=", &hi)),
+            );
+            let down_bounds = both(
+                &both(&rel(x, "<=", &r), "/\\", &rel(&r, "<=", &zero)),
+                "/\\",
+                &both(&rel(&lo_neg, "<=", x), "/\\", &rel(x, "<=", &kr)),
+            );
+            (up_bounds, down_bounds)
         } else {
             self.facts
                 .push(both(&rel(&lit(-k), "<", &r), "/\\", &rel(&r, "<", &lit(k))));

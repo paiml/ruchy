@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.25.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::Move` on `Value::Variant` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Zero-deopt machine-code emission for copying refcounted tagged enum values (`Value::TAG_VARIANT`) into plain destination registers via inline `strong += 1` with `checked_add(1)` overflow guard alongside `Value::TAG_AGG`. Verified in machine code alone by `jit::tests::move_variant_increments_refcount_in_machine_code_without_deopt`.
+- **Prover Power 21.0 (`src/vc.rs`):** Exact linear Presburger division bounds (`k * (x / k) <= x /\ x <= k * (x / k) + (k - 1)` for `x >= 0`, and symmetric truncated bounds for `x <= 0`) on constant positive divisors `k >= 1` for both `Nat` and `Int`. Enables Lean 4.15.0 `omega` to discharge binary-search midpoint bounds (`lo + (hi - lo) / 2 < hi`) and strided array indexing under `ruchy prove --strict`.
+- **60-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (60 total): `simplex_lp_2d.ruchy`, `cholesky_3x3_manual.ruchy`, `kalman_filter_1d.ruchy`, `romberg_integration.ruchy`, and `dijkstra_6node.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.24.0] - 2026-12-20
 
 ### Added

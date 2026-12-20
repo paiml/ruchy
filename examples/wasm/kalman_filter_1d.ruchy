@@ -1,0 +1,19 @@
+-- 1D Discrete Kalman Filter (20 noisy measurements around true state 10.0)
+def main : f64 :=
+  let q := 0.05
+  let r := 0.5
+  let mut x := 0.0
+  let mut p := 5.0
+  let mut seed : Int := 1337
+  for _k in 0..20 do
+    -- Deterministic LCG measurement noise in [-0.5, 0.5]
+    seed := (seed * 1103515245 + 12345) % 2147483647
+    let noise := int_to_f64 (seed % 1001 - 500) * 0.001
+    let z := 10.0 + noise
+    -- Predict
+    let p_pred := p + q
+    -- Update
+    let gain := p_pred / (p_pred + r)
+    x := x + gain * (z - x)
+    p := (1.0 - gain) * p_pred
+  x + p

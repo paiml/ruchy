@@ -757,20 +757,58 @@ impl Asm<'_> {
             let Some(shape) = self.shape else {
                 return false;
             };
-            self.guard(a, Value::TAG_AGG);
             self.guard_plain(d);
-            // mov rax, [a + 8]
-            self.val(&[0x48, 0x8B, 0x87], a);
-            // mov rcx, [rax + shape.strong]
+            self.seen.clear();
+            // mov rax, [a + 0]
+            self.tag(&[0x48, 0x8B, 0x87], a);
+            // cmp rax, TAG_AGG; je agg_path
             self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-            // add rcx, 1; je exit (checked_add(1) overflow guard)
+                .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
+            self.bytes.extend_from_slice(&[0x74, 0x00]);
+            let je_agg_patch = self.bytes.len() - 1;
+            // cmp rax, TAG_VARIANT; jne exit
+            self.bytes
+                .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
+            self.exit_if(NE);
+            // Variant path: mov rdx, [a + 16]
+            self.mem(&[0x48, 0x8B, 0x97], a, 16);
+            // mov rcx, [rdx + shape.strong]; add rcx, 1; je exit; mov [rdx + shape.strong], rcx
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
             self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
             self.exit_if(E);
-            // mov [rax + shape.strong], rcx
+            self.bytes
+                .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
+            // Copy vtag ([a + 8] -> [d + 8]), AggRc ptr (rdx -> [d + 16]), tag = TAG_VARIANT
+            self.val(&[0x48, 0x8B, 0x87], a);
+            self.val(&[0x48, 0x89, 0x87], d);
+            self.mem(&[0x48, 0x89, 0x97], d, 16);
+            self.tag(&[0x48, 0xC7, 0x87], d);
+            self.bytes
+                .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
+            // jmp done
+            self.bytes.extend_from_slice(&[0xEB, 0x00]);
+            let jmp_done_patch = self.bytes.len() - 1;
+            // agg_path:
+            let agg_disp = self.bytes.len() - (je_agg_patch + 1);
+            self.bytes[je_agg_patch] = agg_disp as u8;
+            // mov rax, [a + 8]
+            self.val(&[0x48, 0x8B, 0x87], a);
+            // mov rcx, [rax + shape.strong]; add rcx, 1; je exit; mov [rax + shape.strong], rcx
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+            self.exit_if(E);
             self.bytes
                 .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
-            self.store(d, Value::TAG_AGG);
+            self.val(&[0x48, 0x89, 0x87], d);
+            self.tag(&[0x48, 0xC7, 0x87], d);
+            self.bytes
+                .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
+            // done:
+            let done_disp = self.bytes.len() - (jmp_done_patch + 1);
+            self.bytes[jmp_done_patch] = done_disp as u8;
+            self.seen.clear();
             return true;
         };
         self.guard(a, tag);
