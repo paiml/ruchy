@@ -380,6 +380,7 @@ struct FnEmit<'a> {
     used_cow: &'a mut bool,
     cow_fn_idx: u32,
     aliased_vecs: HashSet<Reg>,
+    const_bools: BTreeMap<Reg, bool>,
 }
 
 fn emit_func(
@@ -440,6 +441,7 @@ fn emit_func(
         used_cow,
         cow_fn_idx,
         aliased_vecs: vec_ops::collect_aliased_vecs(f),
+        const_bools: BTreeMap::new(),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -681,6 +683,37 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<(), String> {
+        let next_const_bool = match op {
+            Op::Const(d, Const::Bool(b)) => Some((*d, Some(*b))),
+            Op::Move(d, a) => Some((*d, self.const_bools.get(a).copied())),
+            Op::Un(d, UnOp::Not, a) => Some((*d, self.const_bools.get(a).map(|b| !b))),
+            Op::Bin(d, BinOp::And, a, b) => Some((
+                *d,
+                self.const_bools
+                    .get(a)
+                    .zip(self.const_bools.get(b))
+                    .map(|(x, y)| *x && *y),
+            )),
+            Op::Bin(d, BinOp::Or, a, b) => Some((
+                *d,
+                self.const_bools
+                    .get(a)
+                    .zip(self.const_bools.get(b))
+                    .map(|(x, y)| *x || *y),
+            )),
+            Op::Block(_) | Op::Loop(_) | Op::For(..) => {
+                self.const_bools.clear();
+                None
+            }
+            _ => crate::verify::parts(op).0.map(|d| (d, None)),
+        };
+        if let Some((d, val)) = next_const_bool {
+            if let Some(b) = val {
+                self.const_bools.insert(d, b);
+            } else {
+                self.const_bools.remove(&d);
+            }
+        }
         match op {
             Op::Const(d, c) => {
                 match c {
@@ -967,22 +1000,33 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::If(c, then_ops, else_ops) => {
-                self.local_get(self.reg_local[*c as usize]);
-                self.code.push(0x04); // if void
-                self.code.push(0x40);
-                // Track an extra 1 WASM nesting depth for inner breaks
-                for d in &mut self.block_depths {
-                    *d += 1;
+                if let Some(&known) = self.const_bools.get(c) {
+                    if known {
+                        self.emit_ops(then_ops)?;
+                    } else {
+                        self.emit_ops(else_ops)?;
+                    }
+                } else {
+                    self.const_bools.clear();
+                    self.local_get(self.reg_local[*c as usize]);
+                    self.code.push(0x04); // if void
+                    self.code.push(0x40);
+                    // Track an extra 1 WASM nesting depth for inner breaks
+                    for d in &mut self.block_depths {
+                        *d += 1;
+                    }
+                    self.emit_ops(then_ops)?;
+                    if !else_ops.is_empty() {
+                        self.const_bools.clear();
+                        self.code.push(0x05); // else
+                        self.emit_ops(else_ops)?;
+                    }
+                    for d in &mut self.block_depths {
+                        *d -= 1;
+                    }
+                    self.code.push(0x0b); // end if
+                    self.const_bools.clear();
                 }
-                self.emit_ops(then_ops)?;
-                if !else_ops.is_empty() {
-                    self.code.push(0x05); // else
-                    self.emit_ops(else_ops)?;
-                }
-                for d in &mut self.block_depths {
-                    *d -= 1;
-                }
-                self.code.push(0x0b); // end if
             }
             Op::Block(ops) => {
                 self.code.push(0x02); // block void

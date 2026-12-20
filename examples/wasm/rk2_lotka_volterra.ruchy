@@ -1,0 +1,19 @@
+-- Predator-prey Lotka-Volterra RK2 midpoint integrator
+def main : f64 :=
+  let alpha := 1.1
+  let beta := 0.4
+  let delta := 0.1
+  let gamma := 0.4
+  let dt := 0.05
+  let mut x := 10.0
+  let mut y := 5.0
+  for step in 0..100 do
+    let dx1 := alpha * x - beta * x * y
+    let dy1 := delta * x * y - gamma * y
+    let xm := x + 0.5 * dt * dx1
+    let ym := y + 0.5 * dt * dy1
+    let dx2 := alpha * xm - beta * xm * ym
+    let dy2 := delta * xm * ym - gamma * ym
+    x := x + dt * dx2
+    y := y + dt * dy2
+  x + y

@@ -1,0 +1,26 @@
+-- Counting sort on 8-element bounded integer array [0..7]
+def main : Int :=
+  let a : Vec Nat 8 := [5, 2, 7, 1, 5, 0, 3, 2]
+  let mut cnt := [0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..8 do
+    let k := a[i]
+    cnt[k] := cnt[k] + 1
+  let mut out := [0, 0, 0, 0, 0, 0, 0, 0]
+  let mut pos : Nat := 0
+  let mut val := 0
+  for bucket in 0..8 do
+    let n := cnt[bucket]
+    let mut s := 0
+    for step in 0..8 do
+      if s < n then
+        out[pos] := val
+        pos := pos + 1
+      s := s + 1
+    val := val + 1
+  -- Weighted checksum verifying sorted order [0, 1, 2, 2, 3, 5, 5, 7]
+  let mut acc := 0
+  let mut w := 1
+  for i in 0..8 do
+    acc := acc + out[i] * w
+    w := w + 1
+  acc
