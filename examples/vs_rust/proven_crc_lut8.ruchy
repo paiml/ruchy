@@ -1,0 +1,10 @@
+def mix_lut8 (lut : Vec Int 8) (rounds : Nat) : Int :=
+  let mut h := 17
+  for i in 0..rounds do
+    let slot := (i * 5 + 3) % 8
+    h := h + lut[slot] * 3
+  h
+
+def main : Int :=
+  let lut := [7, 13, 19, 29, 31, 37, 43, 53]
+  mix_lut8 lut 12

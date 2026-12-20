@@ -1,0 +1,10 @@
+def dc_energy (hi : f32) (lo : f32) (z : f32) : f64 :=
+  let res := fft [hi, lo, hi, lo, hi, lo, hi, lo] [z, z, z, z, z, z, z, z]
+  match res
+  | Ok spec =>
+    let re := spec.0
+    f32_to_f64 re[0] + f32_to_f64 re[4]
+  | Err _ => -1.0
+
+def main : f64 :=
+  dc_energy (f64_to_f32 2.0) (f64_to_f32 1.0) (f64_to_f32 0.0)

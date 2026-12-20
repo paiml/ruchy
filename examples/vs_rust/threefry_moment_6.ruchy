@@ -1,0 +1,10 @@
+def sample_third_moment (seed : Nat) : f64 :=
+  let mut s := 0.0
+  for k in 0..6 do
+    let u := threefry_f64 [seed, 1, 2, 3] [k, 10, 20, 30]
+    let lane := u[0]
+    s := s + lane * lane * lane
+  s / 6.0
+
+def main : f64 :=
+  sample_third_moment 9001
