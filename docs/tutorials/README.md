@@ -1,6 +1,6 @@
 # Ruchy 5.0 Tutorials
 
-Every example in `docs/tutorials/examples/` is verified against the `ruchy 5.0.0`
+Every example in `docs/tutorials/examples/` is verified against the `ruchy 5.x`
 binary by `scripts/verify-tutorials.sh`.
 
 ## 1. Basics: Functions, Loops, and `let mut`
@@ -58,7 +58,7 @@ def main : f64 :=
 
 Inspect obligations: `ruchy prove docs/tutorials/examples/03_contracts_and_fin.ruchy`
 
-## 4. Built-In `aprender 0.81.0` Prelude
+## 4. Built-In `aprender 0.82.0` Prelude
 
 File: `examples/04_aprender_prelude.ruchy` (output: `4.0`)
 
@@ -90,6 +90,48 @@ Run tests: `ruchy test docs/tutorials/examples/05_tests.ruchy`
 Files: `examples/06_skins.{ruchy,yaml,en,voice}` — all three skins (including
 both written and spoken English forms) lower to byte-identical canonical IR
 (`ruchy ir`).
+
+## 7. Pure-YAML Provable ML Kernel & Deterministic Sim Bake (`ruchy bake`)
+
+File: `examples/07_yaml_bake_kernel.yaml` (output: `1.1525744017685635`)
+
+```yaml
+---
+def: gated_activation
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  gelu_f64 x + silu_f64 g
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  gated_activation 1.0 0.5
+```
+
+Bake & verify: `ruchy bake --out /tmp/kernel-bundle docs/tutorials/examples/07_yaml_bake_kernel.yaml && ruchy bake --verify /tmp/kernel-bundle`
+
+## 8. Mixed-Precision FP32/FP64 & Self-Improving `.apr` RL Policy (`ruchy policy`)
+
+File: `examples/08_mixed_precision_shader.ruchy` (output: `2.921350344873795`)
+
+```ruchy
+def main : f64 :=
+  let h := f32_to_f64 (hypot_f32 (f64_to_f32 3.0) (f64_to_f32 4.0))
+  lerp_f64 h (erf_f64 1.0) 0.5
+```
+
+Train, verify, evaluate & run with policy:
+```bash
+ruchy policy --train /tmp/tuner.apr docs/tutorials/examples/08_mixed_precision_shader.ruchy
+ruchy policy --verify /tmp/tuner.apr
+ruchy run --policy /tmp/tuner.apr docs/tutorials/examples/08_mixed_precision_shader.ruchy
+```
 
 ## Verification
 

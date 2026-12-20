@@ -1,0 +1,3 @@
+def main : f64 :=
+  let h := f32_to_f64 (hypot_f32 (f64_to_f32 3.0) (f64_to_f32 4.0))
+  lerp_f64 h (erf_f64 1.0) 0.5

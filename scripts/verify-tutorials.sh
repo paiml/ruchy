@@ -13,9 +13,9 @@ require_ruchy_5() {
     return 1
   }
   case "$ver" in
-    *"5.0.0"*) ;;
+    *"5."*) ;;
     *)
-      echo "FAIL: expected ruchy 5.0.0, got: $ver" >&2
+      echo "FAIL: expected ruchy 5.x, got: $ver" >&2
       return 1
       ;;
   esac

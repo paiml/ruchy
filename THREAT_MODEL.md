@@ -1,6 +1,6 @@
 # Threat model
 
-This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1000.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
+This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.1100.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
 
 We do not defend against a hostile program, a hostile dependency or an attacker on the machine that builds or runs ruchy.
 
@@ -223,3 +223,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.900.0 Automated Diet-Cap, Threat-Model & Cross-Engine Integrity Gate**: Added `tests/wave900_threat_model_and_diet_cap_gate.rs` enforcing `src/ < 45,000` LOC, max `src/*.rs <= 2,000` LOC, `THREAT_MODEL.md` freshness, `Cargo.toml` == `contracts/ruchy-readme-claims.json` version sync, `ruchy policy --self-test`, and 4-way bit-exact parity on both Apex `#1000` YAML and Apex `#7000` WASM sim.
 
 - **v5.1000.0 Grand Millennial Sovereign Gate**: Exhaustive parse + type-check gate over all 1,001+ pure-YAML modules (`tests/wave1000_grand_millennial_sovereign_gate.rs`), PR-gated `.github/workflows/self-improve-policy.yml` (running `--train-dir`, `--verify`, `--inspect`, `--eval`, `--diff`, `--promote`, and `bake --dir`/`--stats` on every PR and `main` commit).
+
+- **v5.1100.0 Exhaustive 7,010-Sim Gate & Verified Tutorials 7–8**: Added `tests/wave1100_exhaustive_7010_sims_gate.rs` parsing and type-checking all 7,010+ flagship sims in `examples/wasm/` plus `examples/llm/tiny_transformer.ruchy`, `examples/prove/isqrt.yaml`, and all 8 tutorials in `docs/tutorials/examples/` (`scripts/verify-tutorials.sh` updated for `5.x` and verified clean).
