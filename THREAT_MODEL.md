@@ -1,6 +1,6 @@
 # Threat model
 
-This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.0.1 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
+This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.900.0 release, and it changes with each pull request that changes a claim. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
 
 We do not defend against a hostile program, a hostile dependency or an attacker on the machine that builds or runs ruchy.
 
@@ -211,3 +211,13 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.350.0 Mixed-Precision FP32<->FP64 (`f32_to_f64`/`f64_to_f32`, 120 built-ins), 400 YAML & 3,500 Sims**: Added 1-byte WASM hardware float conversions (`f64.promote_f32` `0xbb`, `f32.demote_f64` `0xb6`) with 0-ULP 4-way bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust, enabling mixed-precision FP32/FP64 ML kernels. Reached **400 pure-YAML** provable modules and **3,500 `< 4 KiB` zero-WASI flagship sims**.
 
 - **v5.400.0 QUADRIMILLENNIAL 4,000 Flagship Sims & QUINGENTENNIAL 500 Pure-YAML Modules**: Reached **4,000 `< 4 KiB` zero-WASI flagship sims** (culminating in `quadrimillennial_4000_sovereign.ruchy`, 0-ULP 4-way bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, Rust) and **500 pure-YAML** provable games & ML kernels (`quingentennial_500_yaml_sovereign.yaml`, all batch-baked & tamper-verified via `ruchy bake --dir`/`--verify-dir`).
+
+- **v5.500.0 QUINQUEMILLENNIAL 5,000+ Sims, 600+ Pure-YAML & Prover Power 64.0**: Reached **5,000+ `< 4 KiB` zero-WASI flagship sims** (Apex `#5000` 4-way bit-exact including `rustc -O` & `wasmtime 51.0.2`), **601 pure-YAML** provable modules, live Lean `4.15.0` verification (`prelude_proofs` 1/1, `vc` 6/6, `wave500_prover_power_64` 1/1), and real ARM64 `gx10` hardware verification.
+
+- **v5.600.0 Closed-Loop RL Policy `--eval` & `--diff`, 700+ Pure-YAML & 5,500+ Sims**: Added `ruchy policy --eval <apr> <dir>` (SHA-256 verification + anti-vacuity empty-dir refusal + 0-ULP Stage-A VM-vs-JIT parity enforcement) and `ruchy policy --diff <old.apr> <new.apr>` (SHA-256 verification + L2 weight shift + `updates_delta` + arm/dim mismatch refusal). Any 1-byte tamper or parity divergence exits non-zero (`REJECTED`).
+
+- **v5.700.0 `ruchy bake --stats`, `ruchy policy --promote`, 6,000+ Sims & 800+ Pure-YAML**: Added `ruchy bake --stats <out-dir>` (SHA-256-verified JSON bundle size telemetry enforcing `all_sub_4kib`) and `ruchy policy --promote <old.apr> <new.apr> <dir>` (atomic promotion gate combining `--diff` and Stage-A parity `--eval` on both policies, wired into `.github/workflows/self-improve-policy.yml`).
+
+- **v5.800.0 MILLENNIAL 1,000+ Pure-YAML Modules, SEPTEMMILLENNIAL 7,000+ Sims & Complete CLI `--help`**: Reached **1,001 pure-YAML** provable games & ML kernels (Apex `#1000`, all `ruchy bake --stats` `all_sub_4kib: true`), **7,010 `< 4 KiB` zero-WASI sims** (Apex `#7000` 4-way bit-exact), and complete CLI `--help` for `run`, `bake`, and `policy`.
+
+- **v5.900.0 Automated Diet-Cap, Threat-Model & Cross-Engine Integrity Gate**: Added `tests/wave900_threat_model_and_diet_cap_gate.rs` enforcing `src/ < 45,000` LOC, max `src/*.rs <= 2,000` LOC, `THREAT_MODEL.md` freshness, `Cargo.toml` == `contracts/ruchy-readme-claims.json` version sync, `ruchy policy --self-test`, and 4-way bit-exact parity on both Apex `#1000` YAML and Apex `#7000` WASM sim.
