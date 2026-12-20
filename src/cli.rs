@@ -1716,6 +1716,55 @@ fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
                 OK,
             )
         }
+        [flag, apr_path, src_dir] if flag == "--train-dir" => {
+            let entries = match std::fs::read_dir(src_dir) {
+                Ok(e) => e,
+                Err(e) => return (Err(format!("policy train-dir: {src_dir}: {e}\n")), 1),
+            };
+            let mut files = Vec::new();
+            for ent in entries.flatten() {
+                let path = ent.path();
+                if path.is_file()
+                    && matches!(
+                        path.extension().and_then(|x| x.to_str()),
+                        Some("yaml" | "ruchy")
+                    )
+                {
+                    files.push(path);
+                }
+            }
+            files.sort();
+            if files.is_empty() {
+                return (
+                    Err(format!(
+                        "policy train-dir: refused empty directory `{src_dir}`\n"
+                    )),
+                    REJECTED,
+                );
+            }
+            let mut trained = 0usize;
+            let mut last_sha = String::new();
+            for path in &files {
+                let p_s = path.to_string_lossy().to_string();
+                let args = vec!["--train".to_string(), apr_path.clone(), p_s];
+                let (res, code) = policy_cli(&args);
+                if code != OK {
+                    return (res, code);
+                }
+                if let Ok(msg) = res {
+                    if let Some((_, sha)) = msg.rsplit_once("sha256=") {
+                        last_sha = sha.trim().to_string();
+                    }
+                }
+                trained += 1;
+            }
+            (
+                Ok(format!(
+                    "policy train-dir ok: {apr_path} trained={trained} sha256={last_sha}\n"
+                )),
+                OK,
+            )
+        }
         _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
 }
