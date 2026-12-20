@@ -219,6 +219,53 @@ fn combine_const_offset(x: &Term, sign_y: i128, y: &Term) -> Option<Term> {
     })
 }
 
+fn split_const_mul(expr: &Term) -> Option<(&str, i128)> {
+    let body = expr.text.strip_prefix('(')?.strip_suffix(')')?;
+    if let Some(pos) = body.rfind(" * (") {
+        let base = &body[..pos];
+        let num_s = body[pos + 4..].strip_suffix(" : Int)")?;
+        if parens_balanced(base) {
+            if let Ok(k) = num_s.parse::<i128>() {
+                return Some((base, k));
+            }
+        }
+    }
+    if let Some(pos) = body.find(" : Int) * ") {
+        let num_s = body[..pos].strip_prefix('(')?;
+        let base = &body[pos + 10..];
+        if parens_balanced(base) {
+            if let Ok(k) = num_s.parse::<i128>() {
+                return Some((base, k));
+            }
+        }
+    }
+    None
+}
+
+fn combine_const_mul(x: &Term, y: &Term) -> Option<Term> {
+    let c2 = y.lit?;
+    let (base, c1) = split_const_mul(x)?;
+    let prod = c1.checked_mul(c2)?;
+    let text = if prod == 0 {
+        "(0 : Int)".to_string()
+    } else if prod == 1 {
+        base.to_string()
+    } else if prod == -1 {
+        format!("((0 : Int) - {base})")
+    } else {
+        format!("({base} * ({prod} : Int))")
+    };
+    Some(Term {
+        text,
+        lit: (prod == 0).then_some(0),
+        vars: if prod == 0 {
+            BTreeSet::new()
+        } else {
+            x.vars.clone()
+        },
+    })
+}
+
 fn cancel_bin(expr: &Term, op: &str, rhs: &Term) -> Option<Term> {
     let suffix = format!(" {op} {})", rhs.text);
     let inner = expr.text.strip_prefix('(')?.strip_suffix(&suffix)?;
@@ -752,6 +799,7 @@ impl Walk<'_> {
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
                     BinOp::Mul if y.lit == Some(-1) => Some(canonical_neg(&x)),
                     BinOp::Mul if x.lit == Some(-1) => Some(canonical_neg(&y)),
+                    BinOp::Mul => combine_const_mul(&x, &y).or_else(|| combine_const_mul(&y, &x)),
                     _ => None,
                 };
                 // A product of two unknowns is given a name: the

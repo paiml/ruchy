@@ -1307,6 +1307,20 @@ impl FnEmit<'_> {
                     self.local_set(self.reg_local[d as usize]);
                     return Ok(());
                 }
+                if self.consts.ints.get(&args[0]) == Some(&1) {
+                    self.i32_const(16);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 1
+                    self.local_get(self.tmp_i32_a);
+                    self.f64_const(0.0);
+                    self.code.extend_from_slice(&[0x39, 0x03, 0x08]); // f64.store offset=8
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xa7); // i32.wrap_i64
                 self.local_tee(self.tmp_i32_b);
@@ -1373,6 +1387,28 @@ impl FnEmit<'_> {
                     self.local_get(self.tmp_i32_a);
                     self.i32_const(0);
                     self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 0
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
+                if self.consts.ints.get(&args[0]) == Some(&1) && !matches!(elem, Ty::Vec(..)) {
+                    let esz = elem_size(&elem)?;
+                    self.i32_const(8 + esz);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 1
+                    self.local_get(self.tmp_i32_a);
+                    self.local_get(self.reg_local[args[1] as usize]);
+                    match &elem {
+                        Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]),
+                        Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]),
+                        Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                            self.code.extend_from_slice(&[0x37, 0x03, 0x08])
+                        }
+                        _ => self.code.extend_from_slice(&[0x36, 0x02, 0x08]),
+                    }
                     self.local_get(self.tmp_i32_a);
                     self.local_set(self.reg_local[d as usize]);
                     return Ok(());

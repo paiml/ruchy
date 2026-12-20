@@ -1,0 +1,21 @@
+-- Flagship #391: 1D discrete Schrodinger wave-packet time evolution norm checksum on 12 nodes
+def main : f64 :=
+  let dt := 0.02
+  let mut re := [0.0, 0.1, 0.3, 0.6, 0.8, 0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0]
+  let mut im := zeros 12
+  let mut nre := zeros 12
+  let mut nim := zeros 12
+  for _step in 0..15 do
+    for i in 1..11 do
+      let lap_im := im[i - 1] - 2.0 * im[i] + im[i + 1]
+      nre[i] := re[i] - dt * lap_im
+    for i in 1..11 do
+      let lap_re := nre[i - 1] - 2.0 * nre[i] + nre[i + 1]
+      nim[i] := im[i] + dt * lap_re
+    for i in 1..11 do
+      re[i] := nre[i]
+      im[i] := nim[i]
+  let mut norm := 0.0
+  for i in 0..12 do
+    norm := norm + re[i] * re[i] + im[i] * im[i]
+  norm

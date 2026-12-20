@@ -1,0 +1,17 @@
+-- Flagship #395: Stellar structure Lane-Emden n = 2 polytrope ODE RK2 integration (30 steps)
+def main : f64 :=
+  -- d2th/dxi2 + (2/xi)*dth/dxi + th^2 = 0
+  let h := 0.1
+  let mut xi := 0.1
+  let mut th := 1.0 - xi * xi / 6.0
+  let mut dth := -xi / 3.0
+  for _k in 0..30 do
+    let a1 := -(2.0 / xi) * dth - th * th
+    let xim := xi + 0.5 * h
+    let thm := th + 0.5 * h * dth
+    let dthm := dth + 0.5 * h * a1
+    let a2 := -(2.0 / xim) * dthm - thm * thm
+    th := th + h * dthm
+    dth := dth + h * a2
+    xi := xi + h
+  th * 10.0 + dth

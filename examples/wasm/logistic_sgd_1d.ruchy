@@ -1,0 +1,23 @@
+-- Flagship #396: 1D logistic regression gradient descent (25 epochs on 8 labeled points)
+def sig_approx (z : f64) : f64 :=
+  -- Rational sigmoid approximation 0.5 + 0.5 * z / (1 + |z|)
+  let az := if z >= 0.0 then z else -z
+  0.5 + 0.5 * z / (1.0 + az)
+
+def main : f64 :=
+  let xs := [-3.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 3.0]
+  let ys := [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]
+  let lr := 0.2
+  let mut w := 0.0
+  let mut b := 0.0
+  for _ep in 0..25 do
+    let mut gw := 0.0
+    let mut gb := 0.0
+    for i in 0..8 do
+      let p := sig_approx (w * xs[i] + b)
+      let err := p - ys[i]
+      gw := gw + err * xs[i]
+      gb := gb + err
+    w := w - lr * gw / 8.0
+    b := b - lr * gb / 8.0
+  w * 10.0 + b

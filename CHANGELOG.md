@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.70.0] - 2026-12-20
+
+### Added — Quadricentennial 400-Flagship-Sim Milestone
+- **400 Flagship Zero-WASI Direct-WASM Simulations (`391..=400`):** Added 10 new `< 4 KiB` zero-WASI deterministic quantum, relativity, astrophysics & ML simulations (`schrodinger_1d_split`, `harmonic_osc_qm`, `lorentz_gamma_boost`, `schwarzschild_orbit`, `lane_emden_polytrope`, `logistic_sgd_1d`, `linear_ridge_gd`, `perceptron_2d_train`, `kmeans_1d_3clust`, `softmax_cross_ent`), all verified 4-way bit-exact (`tests/wave70_suite.rs`).
+- **Direct WASM Single-Element `zeros 1` / `fill 1 v` Unrolled Fast-Path (`src/wasm/emit.rs`):** Emits a straight-line header + single element store with zero loop control flow when `n == 1` is statically known.
+- **Prover Power 55.0 (`src/vc.rs`):** Chained constant-multiplier combining `(x * c1) * c2 -> x * (c1 * c2)` in `vc::arith`, composing with Prover Power 52.0 so `((x * 2) * 3) / 6` collapses directly to `x`.
+
 ## [5.69.0] - 2026-12-20
 
 ### Added — 390-Flagship-Sim Milestone

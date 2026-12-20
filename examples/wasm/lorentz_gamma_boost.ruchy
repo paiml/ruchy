@@ -1,0 +1,23 @@
+-- Flagship #393: Special-relativity Lorentz boost 4-momentum invariant E^2 - p^2 check over 8 boosts
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let m0 := 2.5
+  let mut e := 3.0
+  let mut p := sqrt_h (e * e - m0 * m0)
+  let mut acc := 0.0
+  let mut beta := 0.1
+  for _i in 0..8 do
+    let gamma := 1.0 / sqrt_h (1.0 - beta * beta)
+    let ne := gamma * (e - beta * p)
+    let np := gamma * (p - beta * e)
+    let inv := ne * ne - np * np
+    acc := acc + inv
+    e := ne
+    p := np
+    beta := beta + 0.05
+  acc
