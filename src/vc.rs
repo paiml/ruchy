@@ -1343,6 +1343,7 @@ impl Walk<'_> {
         }
         let length = match (name, args) {
             ("zeros", [n]) | ("fill", [n, _]) => self.whole(*n),
+            ("threefry", [_, _]) | ("threefry_f64", [_, _]) => Some(lit(4)),
             ("map", [_, xs]) => match self.get(*xs) {
                 Val::Vector(n) => Some(n),
                 _ => None,

@@ -305,6 +305,8 @@ pub fn run_with(
         }
         #[cfg(not(target_family = "wasm"))]
         [command, tail @ ..] if command == "bake" => bake_cli(tail),
+        #[cfg(not(target_family = "wasm"))]
+        [command, tail @ ..] if command == "policy" => policy_cli(tail),
         [command, file] => command_on(
             command,
             file,
@@ -365,7 +367,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 11] = [
+const COMMANDS: [&str; 12] = [
     "run",
     "check",
     "ir",
@@ -377,6 +379,7 @@ const COMMANDS: [&str; 11] = [
     "bench",
     "serve",
     "bake",
+    "policy",
 ];
 
 fn is_command(command: &str) -> bool {
@@ -396,6 +399,7 @@ fn subcommand_help(command: &str) -> String {
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --verify <dir | file.tar>\n\nBake or verify a deterministic, content-addressed simulation/kernel bundle.\n",
+        "policy" => "usage: ruchy policy --self-test\n       ruchy policy --emit <file.apr>\n       ruchy policy --verify <file.apr>\n\nSelf-test, emit, or SHA-256 verify a self-improving .apr Untrusted Hint policy bundle.\n",
         _ => HELP,
     };
     summary.to_string()
@@ -1403,5 +1407,85 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     ) {
         Ok(msg) => (Ok(format!("{msg}\n")), OK),
         Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
+    use crate::policy::{AprPolicy, DedupedExp3, StageAGate};
+
+    match args {
+        [flag] if flag == "--self-test" => {
+            let mut pol = AprPolicy::new(2, 1.0, &["fast", "slow"]);
+            let ok_gate = StageAGate {
+                deps_locked_6: true,
+                lean_proved: true,
+                four_engine_bit_exact: true,
+                oracle_ulp_within_budget: true,
+            };
+            pol.arms[0].observe(&[1.0, 0.0], 0.9, ok_gate);
+            pol.arms[1].observe(&[0.0, 1.0], 0.2, ok_gate);
+            if pol.select_arm(&[1.0, 0.0]) != 0 {
+                return (Err("policy self-test: LinUCB selection failed\n".into()), 1);
+            }
+            let mut exp3 = DedupedExp3::new(2, 0.15);
+            if !exp3.observe(0, Some("rc-1")) || exp3.observe(0, Some("rc-1")) {
+                return (Err("policy self-test: EXP3 dedup failed\n".into()), 1);
+            }
+            let text = pol.to_apr_text();
+            let (_parsed, digest) = match AprPolicy::from_apr_text(&text) {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("policy self-test: {e}\n")), 1),
+            };
+            let mut tampered = text.into_bytes();
+            tampered[0] ^= 0x01;
+            let tampered_s = String::from_utf8_lossy(&tampered);
+            if AprPolicy::from_apr_text(&tampered_s).is_ok() {
+                return (
+                    Err("policy self-test: 1-byte tamper was not rejected\n".into()),
+                    1,
+                );
+            }
+            (
+                Ok(format!(
+                    "policy self-test ok: arms={} sha256={digest}\n",
+                    pol.arms.len()
+                )),
+                OK,
+            )
+        }
+        [flag, path] if flag == "--emit" => {
+            let pol = AprPolicy::new(2, 1.0, &["fast", "safe"]);
+            let text = pol.to_apr_text();
+            if let Err(e) = std::fs::write(path, text.as_bytes()) {
+                return (Err(format!("policy emit: {path}: {e}\n")), 1);
+            }
+            let (_, digest) = AprPolicy::from_apr_text(&text).unwrap_or((pol, String::new()));
+            (
+                Ok(format!(
+                    "policy emitted: {path} ({} bytes, sha256={digest})\n",
+                    text.len()
+                )),
+                OK,
+            )
+        }
+        [flag, path] if flag == "--verify" => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy verify: {path}: {e}\n")), 1),
+            };
+            match AprPolicy::from_apr_text(&text) {
+                Ok((pol, digest)) => (
+                    Ok(format!(
+                        "policy verified: {path} (arms={}, dim={}, sha256={digest})\n",
+                        pol.arms.len(),
+                        pol.dim
+                    )),
+                    OK,
+                ),
+                Err(e) => (Err(format!("policy verify failed: {e}\n")), 1),
+            }
+        }
+        _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
 }

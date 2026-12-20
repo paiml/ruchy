@@ -170,3 +170,93 @@ fn p3_apr_policy_serialization_determinism_and_1byte_tamper_detection() {
         "1-byte tampered .apr MUST be rejected"
     );
 }
+
+#[test]
+fn p3_ruchy_policy_cli_self_test_emit_verify_and_tamper() {
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    let st = std::process::Command::new(bin)
+        .args(["policy", "--self-test"])
+        .output()
+        .expect("run ruchy policy --self-test");
+    assert!(
+        st.status.success(),
+        "policy --self-test failed: {}",
+        String::from_utf8_lossy(&st.stderr)
+    );
+    assert!(String::from_utf8_lossy(&st.stdout).contains("policy self-test ok"));
+
+    let dir = std::env::temp_dir().join(format!("ruchy-policy-cli-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let apr = dir.join("hint.apr");
+
+    let emit = std::process::Command::new(bin)
+        .args(["policy", "--emit"])
+        .arg(&apr)
+        .output()
+        .expect("run policy --emit");
+    assert!(emit.status.success());
+
+    let ver = std::process::Command::new(bin)
+        .args(["policy", "--verify"])
+        .arg(&apr)
+        .output()
+        .expect("run policy --verify");
+    assert!(ver.status.success());
+
+    // Tamper 1 byte -> must fail verification!
+    let mut bytes = std::fs::read(&apr).expect("read apr");
+    bytes[0] ^= 0x01;
+    std::fs::write(&apr, &bytes).expect("write tampered");
+    let bad = std::process::Command::new(bin)
+        .args(["policy", "--verify"])
+        .arg(&apr)
+        .output()
+        .expect("run policy --verify tampered");
+    assert!(
+        !bad.status.success(),
+        "1-byte tampered .apr must be rejected"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prover_power_63_threefry_f64_indexing_emits_provable_length_4_facts() {
+    let src = r#"
+def main : f64 :=
+  let u := threefry_f64 [1, 2, 3, 4] [0, 0, 0, 0]
+  u[0] + u[1] + u[2] + u[3]
+"#;
+    let ast = ruchy::parse::parse(src).expect("parse");
+    let typed = ruchy::check::check(&ast).expect("check");
+    let module = ruchy::lower::lower(&typed);
+    let lean = ruchy::vc::file(&module, &ruchy::oblige::all(&module, &[]));
+    // All 4 index obligations (u[0]..u[3]) must be stated with concrete `((4 : Int))` length!
+    assert!(
+        lean.contains("(4 : Int)"),
+        "expected length-4 proof obligation in generated Lean:\n{lean}"
+    );
+    // If Lean 4.15.0 is available, verify 100% (4/4) obligations are proved!
+    if let Ok(lean_bin) = std::env::var("RUCHY_LEAN") {
+        if !lean_bin.is_empty() && std::path::Path::new(&lean_bin).exists() {
+            let dir = std::env::temp_dir().join(format!("ruchy-p63-lean-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let f = dir.join("tf64.ruchy");
+            std::fs::write(&f, src).expect("write");
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_ruchy"))
+                .args(["prove"])
+                .arg(&f)
+                .env("RUCHY_LEAN", &lean_bin)
+                .output()
+                .expect("run ruchy prove");
+            let _ = std::fs::remove_dir_all(&dir);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("4 proven"),
+                "Prover Power 63.0: all 4 threefry_f64 index bounds must be proven by Lean 4.15.0:
+{stdout}
+{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
