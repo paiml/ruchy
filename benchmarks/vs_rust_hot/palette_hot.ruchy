@@ -1,0 +1,12 @@
+def hot_palette (n : Nat) (pal : Vec Int 32) : Int :=
+  let mut luma := 0
+  for i in 0..n do
+    let r := (i * 3) % 32
+    let g := (i * 3 + 1) % 32
+    let b := (i * 3 + 2) % 32
+    luma := luma + pal[r] * 3 + pal[g] * 6 + pal[b]
+  luma
+
+def main : Int :=
+  let p := [12, 45, 78, 23, 56, 89, 34, 67, 90, 11, 44, 77, 22, 55, 88, 33, 66, 99, 14, 47, 80, 25, 58, 91, 36, 69, 92, 13, 46, 79, 24, 57]
+  hot_palette 15000000 p
