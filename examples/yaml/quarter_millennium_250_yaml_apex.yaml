@@ -1,0 +1,16 @@
+---
+def: apex250
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  let s := smoothstep_f64 0.0 2.0 x
+  lerp_f64 (sigmoid_f64 x) (softplus_f64 x) s + log2_f64 8.0 + log10_f64 100.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  apex250 1.25

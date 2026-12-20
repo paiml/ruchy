@@ -1,0 +1,16 @@
+---
+def: radar_11
+args:
+  dx: f32
+  dy: f32
+returns: f32
+total: true
+body: |
+  smoothstep_f32 0.0 110.0 (hypot_f32 dx dy)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  radar_11 3.0 4.0

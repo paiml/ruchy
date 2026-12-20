@@ -199,3 +199,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **v5.200.0 Bicentennial 200 Pure-YAML Modules, 1,600 Flagship Sims & `ruchy policy --inspect`**: Added SHA-256-verified JSON telemetry inspection (`ruchy policy --inspect <file.apr>`), reached **200 pure-YAML** provable games & ML kernels (batch-baked & tamper-verified via `ruchy bake --dir` / `--verify-dir`), and **1,600 `< 4 KiB` zero-WASI flagship sims**.
 
 - **v5.210.0 Modular `policy::cli` Refactor, 225 Pure-YAML Modules & 1,750 Flagship Sims**: Extracted `policy_cli` from `src/cli.rs` into `src/policy.rs::cli` (reducing max file size back below 1,790 LOC), reached **225 pure-YAML** provable games/ML kernels and **1,750 `< 4 KiB` zero-WASI flagship sims**.
+
+- **v5.220.0 BIMILLENNIAL 2,000 Flagship Sims & 250 Pure-YAML Modules**: Reached **2,000 `< 4 KiB` zero-WASI flagship sims** (culminating in `bimillennial_2000_sovereign_apex.ruchy`, 0-ULP 4-way bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, Rust) and **250 pure-YAML** provable games & ML kernels (batch-baked & tamper-verified via `ruchy bake --dir` / `--verify-dir`).
