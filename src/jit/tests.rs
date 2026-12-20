@@ -1223,3 +1223,139 @@ def main : Int := 0
     assert!(matches!(c0, Value::Variant(1, _)));
     assert!(matches!(c4, Value::Variant(1, _)));
 }
+
+#[test]
+fn set_index_and_set_field_overwriting_shared_agg_and_variant_run_zero_deopt() {
+    let src = "\
+type Cell := | Dead | Alive Int
+type State := { row : Vec Int 2, cell : Cell }
+
+def put_row (mat : Vec (Vec Int 2) 2) (i : Nat) (r : Vec Int 2) : Vec (Vec Int 2) 2 :=
+  let mut m := mat
+  m[i] := r
+  m
+
+def put_cell (cells : Vec Cell 2) (i : Nat) (c : Cell) : Vec Cell 2 :=
+  let mut v := cells
+  v[i] := c
+  v
+
+def set_row (st : State) (r : Vec Int 2) : State :=
+  let mut s := st
+  s.row := r
+  s
+
+def set_cell (st : State) (c : Cell) : State :=
+  let mut s := st
+  s.cell := c
+  s
+
+def main : Int := 0
+";
+    let pick_si = |ins: &Ins| match ins {
+        Ins::SetIndex(d, a, i, v) if d == a => Some(vec![*a, *i, *v]),
+        _ => None,
+    };
+    let pick_sf0 = |ins: &Ins| match ins {
+        Ins::SetField(d, a, 0, v) if d == a => Some(vec![*a, *v]),
+        _ => None,
+    };
+    let pick_sf1 = |ins: &Ins| match ins {
+        Ins::SetField(d, a, 1, v) if d == a => Some(vec![*a, *v]),
+        _ => None,
+    };
+
+    let r_old = Value::agg(vec![Value::Int(1), Value::Int(2)]);
+    let r_new = Value::agg(vec![Value::Int(10), Value::Int(20)]);
+    let c_old = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(5)]));
+    let c_new = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(30)]));
+
+    // 1. SetIndex overwriting a shared Agg slot (strong == 2) runs zero-deopt.
+    let (ran, after) = one(
+        src,
+        "put_row",
+        pick_si,
+        vec![
+            Value::agg(vec![r_old.clone(), r_old.clone()]),
+            Value::Nat(0),
+            r_new.clone(),
+        ],
+    );
+    assert!(ran);
+    if let Value::Agg(m) = &after[0] {
+        assert_eq!(ints(&m.as_slice()[0]), [10, 20]);
+        assert_eq!(ints(&m.as_slice()[1]), [1, 2]);
+    } else {
+        panic!("expected Agg");
+    }
+
+    // 2. SetIndex overwriting a shared Variant slot (strong == 2) runs zero-deopt.
+    let (ran, after) = one(
+        src,
+        "put_cell",
+        pick_si,
+        vec![
+            Value::agg(vec![c_old.clone(), c_old.clone()]),
+            Value::Nat(1),
+            c_new.clone(),
+        ],
+    );
+    assert!(ran);
+    if let Value::Agg(v) = &after[0] {
+        assert!(
+            matches!(&v.as_slice()[1], Value::Variant(1, rc) if ints(&Value::Agg(rc.clone())) == [30])
+        );
+    } else {
+        panic!("expected Agg");
+    }
+
+    // 3. SetField overwriting a shared Agg field runs zero-deopt.
+    let (ran, after) = one(
+        src,
+        "set_row",
+        pick_sf0,
+        vec![
+            Value::agg(vec![r_old.clone(), c_old.clone()]),
+            r_new.clone(),
+        ],
+    );
+    assert!(ran);
+    if let Value::Agg(st) = &after[0] {
+        assert_eq!(ints(&st.as_slice()[0]), [10, 20]);
+    } else {
+        panic!("expected Agg");
+    }
+
+    // 4. SetField overwriting a shared Variant field runs zero-deopt.
+    let (ran, after) = one(
+        src,
+        "set_cell",
+        pick_sf1,
+        vec![
+            Value::agg(vec![r_old.clone(), c_old.clone()]),
+            c_new.clone(),
+        ],
+    );
+    assert!(ran);
+    if let Value::Agg(st) = &after[0] {
+        assert!(
+            matches!(&st.as_slice()[1], Value::Variant(1, rc) if ints(&Value::Agg(rc.clone())) == [30])
+        );
+    } else {
+        panic!("expected Agg");
+    }
+
+    // 5. Safety negative case: uniquely owned (strong == 1) slot MUST deopt so it is dropped, never leaked!
+    let unique_row = Value::agg(vec![Value::Int(7), Value::Int(8)]);
+    let (ran, _) = one(
+        src,
+        "put_row",
+        pick_si,
+        vec![
+            Value::agg(vec![unique_row, r_old.clone()]),
+            Value::Nat(0),
+            r_new.clone(),
+        ],
+    );
+    assert!(!ran);
+}

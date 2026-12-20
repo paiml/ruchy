@@ -1,11 +1,10 @@
 # Changelog
 
-All notable changes to the Ruchy programming language will be documented in this file.
+## [5.36.0] - 2026-12-20
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
-
-## [Unreleased]
+- **JIT Modularization (`src/jit/x64.rs`):** Extracted the x86-64 native code generator from `src/jit/mod.rs` (`1,813` LOC -> `365` LOC) into `src/jit/x64.rs`, symmetrically mirroring `src/jit/a64.rs` and keeping every source file well under the 2,000-LOC modularity budget.
+- **Native x86-64 & ARM64 JIT (`Ins::SetIndex` & `Ins::SetField` zero-deopt shared-slot overwrites):** Added `release_shared_at_rdx` (`src/jit/x64.rs`) and `release_shared_at_vector` (`src/jit/a64.rs`) with atomic overflow-check-before-release ordering so overwriting shared `Value::Agg` and `Value::Variant` slots in 2D matrices and records runs 100% zero-deopt on both x86-64 and ARM64 (`jit::tests` 44/44).
+- **Threat Model & Release Benchmark Receipt (`THREAT_MODEL.md`):** Documented the 100-flagship-sim Century Milestone and committed the `intel` x86-64 release benchmark receipt (`nbody_gravity.ruchy`: JIT `0.571 ms` — 4.37x vs VM and 1.56x faster than `rustc -O` `0.889 ms`; `corpus/loop.ruchy`: JIT 6.01x vs VM, `rustc -O` 71.23x vs VM).
 
 ## [5.35.0] - 2026-12-20
 
