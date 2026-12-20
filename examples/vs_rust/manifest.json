@@ -136,6 +136,78 @@
       "wasm_direct": true,
       "skip_stdout_eq": false,
       "description": "Pure-YAML deterministic paddle reflection step (<4 KiB WASM + native ELF)"
+    },
+    {
+      "id": "threefry_monte_carlo",
+      "mechanism": "aprender_threefry_prng",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "threefry_monte_carlo.ruchy",
+      "naive_rs": "threefry_monte_carlo_naive.rs",
+      "idiomatic_rs": "threefry_monte_carlo_idiomatic.rs",
+      "expert_rs": "threefry_monte_carlo_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Counter-based threefry_f64 Monte Carlo circle estimate (0-ULP cross-platform PRNG)"
+    },
+    {
+      "id": "fft_dc_energy",
+      "mechanism": "aprender_fft_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "fft_dc_energy.ruchy",
+      "naive_rs": "fft_dc_energy_naive.rs",
+      "idiomatic_rs": "fft_dc_energy_idiomatic.rs",
+      "expert_rs": "fft_dc_energy_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Built-in aprender-fft radix-2 spectrum DC energy with zero external crates"
+    },
+    {
+      "id": "det_rmsnorm_pair",
+      "mechanism": "det_math_libm_parity",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "det_rmsnorm_pair.ruchy",
+      "naive_rs": "det_rmsnorm_pair_naive.rs",
+      "idiomatic_rs": "det_rmsnorm_pair_idiomatic.rs",
+      "expert_rs": "det_rmsnorm_pair_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Deterministic zero-FMA RMSNorm scaling bit-exact across VM, JIT, WASM, and Rust"
+    },
+    {
+      "id": "yaml_lander_touchdown",
+      "mechanism": "pure_yaml_provable_game",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_lander_touchdown.yaml",
+      "naive_rs": "yaml_lander_touchdown_naive.rs",
+      "idiomatic_rs": "yaml_lander_touchdown_idiomatic.rs",
+      "expert_rs": "yaml_lander_touchdown_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML lunar lander thrust/fuel/touchdown physics (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "pid_antiwindup_wasm",
+      "mechanism": "zero_wasi_direct_wasm_size",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "pid_antiwindup_wasm.ruchy",
+      "naive_rs": "pid_antiwindup_wasm_naive.rs",
+      "idiomatic_rs": "pid_antiwindup_wasm_idiomatic.rs",
+      "expert_rs": "pid_antiwindup_wasm_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Closed-loop PID controller with clamp_f64 anti-windup (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "yaml_lora_rank1_residual",
+      "mechanism": "pure_yaml_provable_kernel",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_lora_rank1_residual.yaml",
+      "naive_rs": "yaml_lora_rank1_residual_naive.rs",
+      "idiomatic_rs": "yaml_lora_rank1_residual_idiomatic.rs",
+      "expert_rs": "yaml_lora_rank1_residual_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML rank-1 LoRA residual adapter + GELU (<1 KiB Direct WASM)"
     }
   ]
 }

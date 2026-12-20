@@ -1,0 +1,7 @@
+def rmsnorm_dot (a : f64) (b : f64) (eps : f64) : f64 :=
+  let ms := (a * a + b * b) * 0.5 + eps
+  let inv := 1.0 / sqrt_f64 ms
+  (a * inv) + (b * inv)
+
+def main : f64 :=
+  rmsnorm_dot 3.0 4.0 0.00001 + rmsnorm_dot 1.25 (0.0 - 2.5) 0.00001

@@ -1,0 +1,6 @@
+def main : f64 :=
+  let u0 := threefry_f64 [1, 2, 3, 4] [0, 0, 0, 0]
+  let u1 := threefry_f64 [1, 2, 3, 4] [0, 0, 0, 1]
+  let d0 := u0[0] * u0[0] + u0[1] * u0[1]
+  let d1 := u1[0] * u1[0] + u1[1] * u1[1]
+  d0 + d1
