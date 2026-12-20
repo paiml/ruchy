@@ -1,0 +1,10 @@
+def hot_conv3 (n : Nat) (sig : Vec Int 16) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    let b := i % 13
+    acc := acc + sig[b] + sig[b + 1] * 2 + sig[b + 2] + sig[b + 3]
+  acc
+
+def main : Int :=
+  let s := [3, 7, 11, 5, 13, 2, 17, 9, 4, 19, 6, 15, 8, 12, 1, 10]
+  hot_conv3 10000000 s
