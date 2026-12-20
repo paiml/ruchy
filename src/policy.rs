@@ -858,6 +858,106 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 OK,
             )
         }
+        [flag, rounds_s] if flag == "--fuzz" => {
+            let rounds: usize = match rounds_s.parse::<usize>() {
+                Ok(n) if (1..=5000).contains(&n) => n,
+                _ => {
+                    return (
+                        Err(format!(
+                            "policy fuzz: expected rounds in 1..=5000, got `{rounds_s}`\n"
+                        )),
+                        USAGE,
+                    )
+                }
+            };
+            let mut exp3 = DedupedExp3::new(4, 0.2);
+            let mut state: u64 = 0x517cc1b727220a95;
+            let mut next_u64 = || -> u64 {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                state
+            };
+            for r in 0..rounds {
+                let u = ((next_u64() >> 11) as f64) / ((1u64 << 53) as f64);
+                let stratum = exp3.select(u);
+                let a = ((next_u64() % 100) as f64) * 0.05 + 0.1;
+                let b = ((next_u64() % 100) as f64) * 0.05 + 0.2;
+                let src = match stratum {
+                    0 => format!("def main : f64 := gelu_f64 {a:.3} + silu_f64 {b:.3}\n"),
+                    1 => format!("def main : f64 := erf_f64 {a:.3} + sigmoid_f64 {b:.3}\n"),
+                    2 => format!("def main : f64 := f32_to_f64 (hypot_f32 (f64_to_f32 {a:.3}) (f64_to_f32 {b:.3}))\n"),
+                    _ => format!("def main : f64 := lerp_f64 {a:.3} {b:.3} (smoothstep_f64 0.0 5.0 {a:.3})\n"),
+                };
+                let ast = match crate::parse::parse(&src) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        return (
+                            Err(format!("policy fuzz round {r}: parse: {e}\n")),
+                            REJECTED,
+                        )
+                    }
+                };
+                let typed = match crate::check::check(&ast) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        return (
+                            Err(format!("policy fuzz round {r}: check: {e}\n")),
+                            REJECTED,
+                        )
+                    }
+                };
+                let module = crate::lower::lower(&typed);
+                let mut vm_sink = Vec::new();
+                let vm_out = match crate::vm::run_with(
+                    &module,
+                    &mut vm_sink,
+                    crate::vm::Engine::Interpreter,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => return (Err(format!("policy fuzz round {r}: vm: {e}\n")), REJECTED),
+                };
+                let mut jit_sink = Vec::new();
+                let jit_out =
+                    match crate::vm::run_with(&module, &mut jit_sink, crate::vm::Engine::Jit) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            return (Err(format!("policy fuzz round {r}: jit: {e}\n")), REJECTED)
+                        }
+                    };
+                if vm_out != jit_out || vm_sink != jit_sink {
+                    exp3.observe(stratum, Some(&format!("divergence:{stratum}")));
+                    return (
+                        Err(format!(
+                            "policy fuzz round {r}: VM != JIT divergence ({vm_out} vs {jit_out})\n"
+                        )),
+                        REJECTED,
+                    );
+                }
+                let wasm = match crate::wasm::emit::emit_direct(&module, &[]) {
+                    Ok(w) if w.len() < 4096 => w,
+                    Ok(w) => {
+                        return (
+                            Err(format!("policy fuzz round {r}: wasm {} >= 4096\n", w.len())),
+                            REJECTED,
+                        )
+                    }
+                    Err(e) => {
+                        return (Err(format!("policy fuzz round {r}: wasm: {e}\n")), REJECTED)
+                    }
+                };
+                let _ = wasm;
+                exp3.observe(stratum, None);
+            }
+            let probs: Vec<String> = exp3.probs().iter().map(|x| format!("{x:.4}")).collect();
+            (
+                Ok(format!(
+                    "{{\"rounds\":{rounds},\"parity_ok\":{rounds},\"divergences\":0,\"strata_probs\":[{}]}}\n",
+                    probs.join(",")
+                )),
+                OK,
+            )
+        }
         _ => (Err(help.to_string()), USAGE),
     }
 }
