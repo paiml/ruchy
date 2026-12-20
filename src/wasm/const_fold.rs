@@ -85,6 +85,21 @@ impl ConstEnv {
     }
 
     pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
+        if matches!(ta, Ty::Bool) {
+            if a == b {
+                return match bop {
+                    BinOp::Eq => Some(true),
+                    BinOp::Ne => Some(false),
+                    _ => None,
+                };
+            }
+            let (&x, &y) = (self.bools.get(&a)?, self.bools.get(&b)?);
+            return match bop {
+                BinOp::Eq => Some(x == y),
+                BinOp::Ne => Some(x != y),
+                _ => None,
+            };
+        }
         if matches!(ta, Ty::F64) {
             let (&x, &y) = (self.f64s.get(&a)?, self.f64s.get(&b)?);
             return match bop {

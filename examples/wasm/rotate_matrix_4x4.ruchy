@@ -1,0 +1,18 @@
+-- In-place 90-degree clockwise rotation of a 4x4 matrix (applied twice = 180 deg)
+def main : Int :=
+  let mut m := [
+    1, 2, 3, 4,
+    5, 6, 7, 8,
+    9, 10, 11, 12,
+    13, 14, 15, 16
+  ]
+  for rot in 0..2 do
+    for i in 0..2 do
+      for j in 0..4 do
+        if j >= i && j < 3 - i then
+          let t := m[i * 4 + j]
+          m[i * 4 + j] := m[(3 - j) * 4 + i]
+          m[(3 - j) * 4 + i] := m[(3 - i) * 4 + (3 - j)]
+          m[(3 - i) * 4 + (3 - j)] := m[j * 4 + (3 - i)]
+          m[j * 4 + (3 - i)] := t
+  m[0] * 10000 + m[5] * 100 + m[15]

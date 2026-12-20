@@ -1,0 +1,12 @@
+-- Motzkin numbers M(0..10) convolution DP (M(10) = 2188)
+def main : Int :=
+  let mut m := fill 11 0
+  m[0] := 1
+  m[1] := 1
+  for n in 2..11 do
+    let mut s := m[n - 1]
+    for k in 0..10 do
+      if k <= n - 2 then
+        s := s + m[k] * m[n - 2 - k]
+    m[n] := s
+  m[10] * 100 + m[6]

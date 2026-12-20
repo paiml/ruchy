@@ -1,0 +1,12 @@
+-- Bertrand ballot problem DP: count valid vote sequences where A(7) strictly leads B(5)
+def main : Nat :=
+  let mut dp := fill 64 0
+  dp[1 * 8 + 0] := 1
+  for a in 1..8 do
+    for b in 0..6 do
+      if a > b then
+        if a > 1 || b > 0 then
+          let from_a := if a - 1 > b then dp[(a - 1) * 8 + b] else 0
+          let from_b := if b > 0 then dp[a * 8 + (b - 1)] else 0
+          dp[a * 8 + b] := from_a + from_b
+  dp[7 * 8 + 5]

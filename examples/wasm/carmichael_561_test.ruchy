@@ -1,0 +1,25 @@
+-- Carmichael number 561 (= 3*11*17): Fermat base-2 passes, Miller-Rabin base-2 catches composite
+def modpow (base0 : Int) (exp0 : Int) (m : Int) : Int :=
+  let mut res := 1
+  let mut b := base0 % m
+  let mut e := exp0
+  for step in 0..16 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := (res * b) % m
+      b := (b * b) % m
+      e := e / 2
+  res
+
+def main : Int :=
+  let n := 561
+  let fermat_ok := if modpow 2 (n - 1) n == 1 then 1 else 0
+  -- 560 = 16 * 35 = 2^4 * 35
+  let mut x := modpow 2 35 n
+  let mut mr_pass := if x == 1 || x == n - 1 then 1 else 0
+  for r in 0..3 do
+    if mr_pass == 0 then
+      x := (x * x) % n
+      if x == n - 1 then
+        mr_pass := 1
+  fermat_ok * 10 + mr_pass

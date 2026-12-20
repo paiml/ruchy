@@ -1,0 +1,21 @@
+-- 2x2 matrix exponentiation for Pell-Lucas number Q(14) (Q(n) = 2*Q(n-1) + Q(n-2), Q(0)=2, Q(1)=2)
+def matmul2 (a : Vec Int 4) (b : Vec Int 4) : Vec Int 4 :=
+  [
+    a[0] * b[0] + a[1] * b[2],
+    a[0] * b[1] + a[1] * b[3],
+    a[2] * b[0] + a[3] * b[2],
+    a[2] * b[1] + a[3] * b[3]
+  ]
+
+def main : Int :=
+  let mut res := [1, 0, 0, 1]
+  let mut base := [2, 1, 1, 0]
+  let mut e := 13
+  for step in 0..8 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := matmul2 res base
+      base := matmul2 base base
+      e := e / 2
+  -- [Q(1), Q(0)] = [2, 2]
+  2 * res[0] + 2 * res[1]

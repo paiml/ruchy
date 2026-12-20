@@ -1,0 +1,38 @@
+-- 4x4 spiral order traversal weighted checksum
+def main : Int :=
+  let m := [
+    1, 2, 3, 4,
+    5, 6, 7, 8,
+    9, 10, 11, 12,
+    13, 14, 15, 16
+  ]
+  let mut top := 0
+  let mut bot := 3
+  let mut left := 0
+  let mut right := 3
+  let mut acc := 0
+  let mut step := 1
+  for layer in 0..2 do
+    for c in 0..4 do
+      if c >= left && c <= right then
+        acc := acc + m[top * 4 + c] * step
+        step := step + 1
+    top := top + 1
+    for r in 0..4 do
+      if r >= top && r <= bot then
+        acc := acc + m[r * 4 + right] * step
+        step := step + 1
+    right := right - 1
+    for k in 0..4 do
+      let c := 3 - k
+      if c >= left && c <= right then
+        acc := acc + m[bot * 4 + c] * step
+        step := step + 1
+    bot := bot - 1
+    for k in 0..4 do
+      let r := 3 - k
+      if r >= top && r <= bot then
+        acc := acc + m[r * 4 + left] * step
+        step := step + 1
+    left := left + 1
+  acc

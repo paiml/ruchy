@@ -1,0 +1,16 @@
+-- Shallow diagonal sums of Pascal triangle verifying Fibonacci F(1..10)
+def main : Nat :=
+  let mut c := fill 121 0
+  for n in 0..11 do
+    c[n * 11] := 1
+    for k in 1..11 do
+      if k <= n then
+        c[n * 11 + k] := c[(n - 1) * 11 + (k - 1)] + c[(n - 1) * 11 + k]
+  let mut total_fib := 0
+  for d in 0..10 do
+    let mut diag := 0
+    for k in 0..6 do
+      if d >= 2 * k then
+        diag := diag + c[(d - k) * 11 + k]
+    total_fib := total_fib + diag
+  total_fib

@@ -1,0 +1,22 @@
+-- Exact 4-SUM zero-quadruplet counter on 8 sorted integers
+def main : Int :=
+  let a := [-5, -3, -1, 0, 1, 2, 3, 5]
+  let mut count := 0
+  for i in 0..5 do
+    for j in 0..6 do
+      if j > i then
+        let mut lo := j + 1
+        let mut hi := 7
+        for step in 0..8 do
+          if lo < hi then
+            let s := a[i] + a[j] + a[lo] + a[hi]
+            if s == 0 then
+              count := count + 1
+              lo := lo + 1
+              hi := hi - 1
+            else
+              if s < 0 then
+                lo := lo + 1
+              else
+                hi := hi - 1
+  count
