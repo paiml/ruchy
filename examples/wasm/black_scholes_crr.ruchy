@@ -1,0 +1,24 @@
+-- Flagship #349: Cox-Ross-Rubinstein 8-step binomial European call option pricing tree
+def main : f64 :=
+  let s0 := 100.0
+  let strike := 100.0
+  let u := 1.05
+  let d := 0.9523809523809523
+  let disc := 0.9937694902267022
+  let p := 0.55
+  let q := 1.0 - p
+  let mut vals := zeros 9
+  let mut up_pow := 1.0
+  for i in 0..9 do
+    let mut dn_pow := 1.0
+    for _j in 0..(8 - i) do
+      dn_pow := dn_pow * d
+    let st := s0 * up_pow * dn_pow
+    vals[i] := if st > strike then st - strike else 0.0
+    up_pow := up_pow * u
+  let mut step : Nat := 8
+  while step > 0 do
+    for i in 0..step do
+      vals[i] := disc * (p * vals[i + 1] + q * vals[i])
+    step := step - 1
+  vals[0]

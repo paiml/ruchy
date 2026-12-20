@@ -1,0 +1,19 @@
+-- Flagship #344: 4-node directed graph PageRank damping iteration (d = 0.85, 25 steps)
+def main : f64 :=
+  let d := 0.85
+  let base := (1.0 - d) / 4.0
+  let mut r0 := 0.25
+  let mut r1 := 0.25
+  let mut r2 := 0.25
+  let mut r3 := 0.25
+  -- Edges: 0->1,2; 1->2; 2->0,3; 3->0
+  for _iter in 0..25 do
+    let n0 := base + d * (0.5 * r2 + r3)
+    let n1 := base + d * (0.5 * r0)
+    let n2 := base + d * (0.5 * r0 + r1)
+    let n3 := base + d * (0.5 * r2)
+    r0 := n0
+    r1 := n1
+    r2 := n2
+    r3 := n3
+  r0 * 1000.0 + r1 * 100.0 + r2 * 10.0 + r3

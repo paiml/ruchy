@@ -1,0 +1,17 @@
+-- Flagship #348: Dual Exponential Moving Average (EMA-12 / EMA-26 MACD) signal checksum
+def main : f64 :=
+  let a12 := 2.0 / 13.0
+  let a26 := 2.0 / 27.0
+  let a9 := 2.0 / 10.0
+  let mut ema12 := 100.0
+  let mut ema26 := 100.0
+  let mut sig := 0.0
+  let mut price := 100.0
+  for k in 0..30 do
+    let delta := if k % 4 == 0 then -1.2 else 0.7
+    price := price + delta
+    ema12 := a12 * price + (1.0 - a12) * ema12
+    ema26 := a26 * price + (1.0 - a26) * ema26
+    let macd := ema12 - ema26
+    sig := a9 * macd + (1.0 - a9) * sig
+  (ema12 - ema26) * 10.0 + sig

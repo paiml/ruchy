@@ -201,22 +201,44 @@ impl ConstEnv {
         }
     }
 
+    fn scalar_eq(ea: ScalarConst, eb: ScalarConst) -> Option<bool> {
+        match (ea, eb) {
+            (ScalarConst::Bool(x), ScalarConst::Bool(y)) => Some(x == y),
+            (ScalarConst::Int(x), ScalarConst::Int(y)) => Some(x == y),
+            (ScalarConst::F64(x), ScalarConst::F64(y)) => Some(x == y),
+            (ScalarConst::F32(x), ScalarConst::F32(y)) => Some(x == y),
+            _ => None,
+        }
+    }
+
     pub(super) fn fold_tuple_eq(&self, arity: u32, a: Reg, b: Reg) -> Option<bool> {
         let (ma, mb) = (self.fields.get(&a)?, self.fields.get(&b)?);
+        let mut all_known = true;
         for k in 0..arity {
-            let (&ea, &eb) = (ma.get(&k)?, mb.get(&k)?);
-            let eq = match (ea, eb) {
-                (ScalarConst::Bool(x), ScalarConst::Bool(y)) => x == y,
-                (ScalarConst::Int(x), ScalarConst::Int(y)) => x == y,
-                (ScalarConst::F64(x), ScalarConst::F64(y)) => x == y,
-                (ScalarConst::F32(x), ScalarConst::F32(y)) => x == y,
-                _ => return None,
-            };
-            if !eq {
-                return Some(false);
+            match (ma.get(&k).copied(), mb.get(&k).copied()) {
+                (Some(ea), Some(eb)) => {
+                    if !Self::scalar_eq(ea, eb)? {
+                        return Some(false);
+                    }
+                }
+                _ => all_known = false,
             }
         }
-        Some(true)
+        all_known.then_some(true)
+    }
+
+    pub(super) fn fold_fields_mismatch(&self, a: Reg, b: Reg) -> bool {
+        let (Some(ma), Some(mb)) = (self.fields.get(&a), self.fields.get(&b)) else {
+            return false;
+        };
+        for (&k, &ea) in ma {
+            if let Some(&eb) = mb.get(&k) {
+                if Self::scalar_eq(ea, eb) == Some(false) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
@@ -237,14 +259,16 @@ impl ConstEnv {
             };
         }
         if matches!(ta, Ty::Named(..)) {
-            if let (Some(&va), Some(&vb)) = (self.variants.get(&a), self.variants.get(&b)) {
-                if va != vb {
-                    return match bop {
-                        BinOp::Eq => Some(false),
-                        BinOp::Ne => Some(true),
-                        _ => None,
-                    };
-                }
+            let mismatch = match (self.variants.get(&a), self.variants.get(&b)) {
+                (Some(&va), Some(&vb)) if va != vb => true,
+                _ => self.fold_fields_mismatch(a, b),
+            };
+            if mismatch {
+                return match bop {
+                    BinOp::Eq => Some(false),
+                    BinOp::Ne => Some(true),
+                    _ => None,
+                };
             }
         }
         if matches!(ta, Ty::Bool) {

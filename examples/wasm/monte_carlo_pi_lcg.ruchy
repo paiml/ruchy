@@ -1,0 +1,12 @@
+-- Flagship #341: Deterministic LCG Monte Carlo quarter-circle pi estimator (256 samples)
+def main : f64 :=
+  let mut s : Int := 12345
+  let mut inside := 0.0
+  for _i in 0..256 do
+    s := (1103515245 * s + 12345) % 2147483647
+    let x := int_to_f64 (s % 10000) / 10000.0
+    s := (1103515245 * s + 12345) % 2147483647
+    let y := int_to_f64 (s % 10000) / 10000.0
+    if x * x + y * y <= 1.0 then
+      inside := inside + 1.0
+  4.0 * inside / 256.0

@@ -96,6 +96,57 @@ enum Val {
 /// type as a natural number, and a statement that holds only such
 /// numbers as one about natural numbers, where `0 - 4` is 0: a false
 /// statement about the integers is then proven.
+fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
+    let mut acc: Option<Prop> = None;
+    for (va, vb) in fa.iter().zip(fb.iter()) {
+        let step = match (va, vb) {
+            (Val::Whole(x), Val::Whole(y)) => {
+                if let (Some(xl), Some(yl)) = (x.lit, y.lit) {
+                    if xl != yl {
+                        return Some(Prop {
+                            text: "((1 : Int) = (0 : Int))".to_string(),
+                            vars: BTreeSet::new(),
+                        });
+                    }
+                    continue;
+                }
+                if x.text == y.text {
+                    continue;
+                }
+                rel(x, "=", y)
+            }
+            (Val::Bool(p), Val::Bool(q)) => {
+                if p.text == q.text {
+                    continue;
+                }
+                both(p, "<->", q)
+            }
+            (Val::Fields(sa), Val::Fields(sb)) if sa.len() == sb.len() => fields_eq_prop(sa, sb)?,
+            (Val::Variant(ta, sa), Val::Variant(tb, sb)) => {
+                if ta != tb {
+                    return Some(Prop {
+                        text: "((1 : Int) = (0 : Int))".to_string(),
+                        vars: BTreeSet::new(),
+                    });
+                }
+                if sa.len() != sb.len() {
+                    return None;
+                }
+                fields_eq_prop(sa, sb)?
+            }
+            _ => return None,
+        };
+        acc = Some(match acc {
+            Some(prev) => both(&prev, r"/\", &step),
+            None => step,
+        });
+    }
+    Some(acc.unwrap_or_else(|| Prop {
+        text: "((0 : Int) = (0 : Int))".to_string(),
+        vars: BTreeSet::new(),
+    }))
+}
+
 fn canonical_neg(t: &Term) -> Term {
     if let Some(inner) = t
         .text
@@ -928,6 +979,22 @@ impl Walk<'_> {
                 }),
                 _ => self.fresh(&Ty::Bool),
             },
+            (Val::Variant(ta, fa), Val::Variant(tb, fb))
+                if ta == tb && fa.len() == fb.len() && matches!(op, BinOp::Eq | BinOp::Ne) =>
+            {
+                match fields_eq_prop(&fa, &fb) {
+                    Some(eq_p) => Val::Bool(if op == BinOp::Eq { eq_p } else { not(&eq_p) }),
+                    None => self.fresh(&Ty::Bool),
+                }
+            }
+            (Val::Fields(fa), Val::Fields(fb))
+                if same && fa.len() == fb.len() && matches!(op, BinOp::Eq | BinOp::Ne) =>
+            {
+                match fields_eq_prop(&fa, &fb) {
+                    Some(eq_p) => Val::Bool(if op == BinOp::Eq { eq_p } else { not(&eq_p) }),
+                    None => self.fresh(&Ty::Bool),
+                }
+            }
             (Val::Vector(x), Val::Vector(y)) => match (x.lit, y.lit, op) {
                 (Some(xl), Some(yl), BinOp::Eq) if xl != yl => Val::Bool(Prop {
                     text: "((1 : Int) = (0 : Int))".to_string(),
