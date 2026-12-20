@@ -26,7 +26,7 @@
 use super::exe;
 use super::{Kind, To, LAST_PLAIN, MAX_CLEARED, SLOT};
 use crate::ast::{BinOp, UnOp};
-use crate::code::{Args, Code, Ins, Program};
+use crate::code::{Args, Code, Ins, Prim, Program};
 use crate::ir::Reg;
 use crate::value::Value;
 
@@ -527,6 +527,61 @@ impl Asm<'_> {
         }
     }
 
+    /// Native scalar conversion primitives (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
+    fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
+        let Some(&[a]) = self
+            .code
+            .args
+            .get(args.0 as usize..(args.0 as usize + args.1 as usize))
+        else {
+            return false;
+        };
+        match p {
+            Prim::IntToF64 => {
+                self.guard(a, Value::TAG_INT);
+                self.guard_plain(d);
+                self.load(Size::Quad, A, a);
+                // scvtf d0, x0
+                self.word(0x9E62_0000 | A << 5);
+                self.slot_float(true, Kind::F64, 0, d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
+            Prim::F64ToF32 => {
+                self.guard(a, Value::TAG_F64);
+                self.guard_plain(d);
+                self.load_float(Kind::F64, 0, a);
+                self.compare_float(Kind::F64, 0, 0);
+                self.exit_if(VS);
+                // fcvt s0, d0
+                self.word(0x1E62_4000);
+                self.slot_float(true, Kind::F32, 0, d);
+                self.set_tag(d, Value::TAG_F32);
+                true
+            }
+            Prim::F32ToF64 => {
+                self.guard(a, Value::TAG_F32);
+                self.guard_plain(d);
+                self.load_float(Kind::F32, 0, a);
+                self.compare_float(Kind::F32, 0, 0);
+                self.exit_if(VS);
+                // fcvt d0, s0
+                self.word(0x1E22_C000);
+                self.slot_float(true, Kind::F64, 0, d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
+            Prim::Nat => {
+                self.guard(a, Value::TAG_NAT);
+                self.guard_plain(d);
+                self.load(Size::Quad, A, a);
+                self.store(d, Value::TAG_NAT);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn constant(&mut self, d: Reg, k: u32) -> bool {
         let (bits, tag) = match self.code.consts.get(k as usize) {
             Some(Value::Int(x)) => (*x as u64, Value::TAG_INT),
@@ -623,6 +678,7 @@ impl Asm<'_> {
             Ins::Get(d, a, k) => self.get(d, a, k),
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
             Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
+            Ins::Prim(d, p, args) => self.prim(d, p, args),
             _ => self.branch(ins),
         }
     }
@@ -1076,6 +1132,7 @@ impl Asm<'_> {
                     | Ins::Get(..)
                     | Ins::IsVariant(..)
                     | Ins::Payload(..)
+                    | Ins::Prim(..)
             ) && self.fixups.len() == fixups
             {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.

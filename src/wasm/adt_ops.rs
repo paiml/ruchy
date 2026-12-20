@@ -160,6 +160,15 @@ impl<'a> FnEmit<'a> {
             self.local_set(self.reg_local[d as usize]);
             return Ok(());
         }
+        // Fast path: uniquely-owned local tuple/record mutates slot `idx` in place (0 bytes allocated).
+        if d == a && !self.aliased_vecs.contains(&a) {
+            let off = u64::from(idx) * 8;
+            let wty = wasm_ty_in(&fields[idx as usize], self.types, &mut Vec::new())?;
+            self.local_get(self.reg_local[a as usize]);
+            self.local_get(self.reg_local[val as usize]);
+            self.emit_store_slot(wty, off);
+            return Ok(());
+        }
         let bytes = (fields.len() as i32) * 8;
         self.i32_const(bytes);
         self.local_set(self.tmp_i32_b);

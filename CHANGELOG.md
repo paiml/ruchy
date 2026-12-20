@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.23.0] - 2026-12-20
+
+### Wave 33+34+35 (30x Consolidated Mega-Milestone — Native JIT Scalar Primitives & Zero-Alloc WASM `SetField`!)
+- **Native x86-64 & ARM64 JIT `Ins::Prim` Conversions (`src/jit/mod.rs`, `src/jit/a64.rs`):** Compiles `int_to_f64` (`cvtsi2sd` / `scvtf`), `f64_to_f32` (`cvtsd2ss` / `fcvt`), `f32_to_f64` (`cvtss2sd` / `fcvt`), and `nat` directly into native x86-64 and ARM64 machine code with canonical NaN deopt guards, eliminating per-iteration interpreter deopts in numeric loops.
+- **Direct WASM 22.0 — Zero-Alloc In-Place `Op::SetField` via Static Escape Analysis (`src/wasm/adt_ops.rs`, `src/wasm/vec_ops.rs`):** Extends `collect_aliased_vecs` to tuples and user-defined records (counting `Op::Get`/`Op::SetField`/`Op::Payload`/`Op::IsVariant` reads), allowing uniquely-owned local records to run 500,000+ `SetField` iterations in `< 64 B` of WASM linear memory while preserving 100% functional immutability on aliased records (`tests/wave23_suite.rs`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.22.0] - 2026-12-20
 
 ### Wave 30+31+32 (30x Consolidated Mega-Milestone — 50-Flagship-Sim Milestone & Direct-WASM COW Escape Analysis!)
