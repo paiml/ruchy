@@ -1128,6 +1128,22 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             (Value::F32(x), Value::F32(y)) => Value::F32(crate::det_math::hypot_f32(*x, *y)),
             _ => return Err(bad("`hypot_f32` of values that are not f32")),
         },
+        Prim::Exp2F64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::exp2_f64(*x)),
+            _ => return Err(bad("`exp2_f64` of a value that is not f64")),
+        },
+        Prim::CbrtF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::cbrt_f64(*x)),
+            _ => return Err(bad("`cbrt_f64` of a value that is not f64")),
+        },
+        Prim::ErfF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::erf_f64(*x)),
+            _ => return Err(bad("`erf_f64` of a value that is not f64")),
+        },
+        Prim::GeluF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::gelu_f64(*x)),
+            _ => return Err(bad("`gelu_f64` of a value that is not f64")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

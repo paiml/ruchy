@@ -511,6 +511,42 @@ pub fn hypot_f32(x: f32, y: f32) -> f32 {
     (x * x + y * y).sqrt()
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `exp2_f64(x) = exp_f64(x * LN_2)`.
+#[inline]
+pub fn exp2_f64(x: f64) -> f64 {
+    exp_f64(x * std::f64::consts::LN_2)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA signed cube root `cbrt_f64(x)`.
+#[inline]
+pub fn cbrt_f64(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
+    exp_f64(ln_f64(x.abs()) * (1.0 / 3.0)).copysign(x)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA Gauss error function `erf_f64(x)` (A&S 7.1.26).
+#[inline]
+pub fn erf_f64(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = t
+        * (0.254829592
+            + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    (1.0 - poly * exp_f64(0.0 - ax * ax)).copysign(x)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA exact Gaussian Error Linear Unit `gelu_f64(x)`.
+#[inline]
+pub fn gelu_f64(x: f64) -> f64 {
+    let z = x * std::f64::consts::FRAC_1_SQRT_2;
+    0.5 * x * (1.0 + erf_f64(z))
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -736,4 +772,17 @@ fn det_smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 fn det_hypot_f32(x: f32, y: f32) -> f32 { (x * x + y * y).sqrt() }
+fn det_exp2_f64(x: f64) -> f64 { det_exp_f64(x * std::f64::consts::LN_2) }
+fn det_cbrt_f64(x: f64) -> f64 { if x == 0.0 { x } else { det_exp_f64(det_ln_f64(x.abs()) * (1.0 / 3.0)).copysign(x) } }
+fn det_erf_f64(x: f64) -> f64 {
+    if x == 0.0 { return x; }
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+    (1.0 - poly * det_exp_f64(0.0 - ax * ax)).copysign(x)
+}
+fn det_gelu_f64(x: f64) -> f64 {
+    let z = x * std::f64::consts::FRAC_1_SQRT_2;
+    0.5 * x * (1.0 + det_erf_f64(z))
+}
 "##;

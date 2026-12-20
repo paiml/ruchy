@@ -367,6 +367,10 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
                     type_sigs.push((vec![F64, F64], F64));
                     fn_bodies.push(trig_ops::build_atan2_f64_helper_body());
                 }
+                HelperKind::ErfF64 => {
+                    type_sigs.push((vec![F64, F64], F64));
+                    fn_bodies.push(trig_ops::build_erf_f64_helper_body());
+                }
             }
             helper_type_idxs.push(tidx);
         }
@@ -423,6 +427,7 @@ pub(super) enum HelperKind {
     SinF64,
     CosF64,
     Atan2F64,
+    ErfF64,
 }
 
 struct FnEmit<'a> {

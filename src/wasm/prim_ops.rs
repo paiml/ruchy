@@ -383,6 +383,88 @@ impl FnEmit<'_> {
                 self.code.push(0x91); // f32.sqrt
                 self.local_set(self.reg_local[d as usize]);
             }
+            "exp2_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.f64_const(std::f64::consts::LN_2);
+                self.code.push(0xa2); // f64.mul
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "cbrt_f64" => {
+                let ln_idx = self.helper_idx(HelperKind::LnF64);
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.f64_const(0.0);
+                self.code.push(0x61); // f64.eq
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.code.push(0x05);
+                self.local_get(x);
+                self.code.push(0x99); // f64.abs
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(ln_idx));
+                self.f64_const(1.0 / 3.0);
+                self.code.push(0xa2);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.local_get(x);
+                self.code.push(0xa6); // f64.copysign
+                self.code.push(0x0b);
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "erf_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let erf_idx = self.helper_idx(HelperKind::ErfF64);
+                let x = self.reg_local[args[0] as usize];
+                self.local_get(x);
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.code.push(0x99); // abs(x)
+                self.local_get(x);
+                self.code.push(0x99); // abs(x)
+                self.code.push(0xa2); // ax * ax
+                self.code.push(0xa1); // 0.0 - ax * ax
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(erf_idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "gelu_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let erf_idx = self.helper_idx(HelperKind::ErfF64);
+                let x = self.reg_local[args[0] as usize];
+                self.f64_const(0.5);
+                self.local_get(x);
+                self.code.push(0xa2); // 0.5 * x
+                self.f64_const(1.0);
+                // z = x * FRAC_1_SQRT_2
+                self.local_get(x);
+                self.f64_const(std::f64::consts::FRAC_1_SQRT_2);
+                self.code.push(0xa2);
+                // exp(0.0 - abs(z) * abs(z))
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.f64_const(std::f64::consts::FRAC_1_SQRT_2);
+                self.code.push(0xa2);
+                self.code.push(0x99);
+                self.local_get(x);
+                self.f64_const(std::f64::consts::FRAC_1_SQRT_2);
+                self.code.push(0xa2);
+                self.code.push(0x99);
+                self.code.push(0xa2);
+                self.code.push(0xa1);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(erf_idx));
+                self.code.push(0xa0); // 1.0 + erf(z)
+                self.code.push(0xa2); // 0.5 * x * (1.0 + erf(z))
+                self.local_set(self.reg_local[d as usize]);
+            }
             "is_finite_f64" => {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xbd); // i64.reinterpret_f64

@@ -1,0 +1,15 @@
+---
+def: mlp_12
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  gelu_f64 x + 0.5 * (1.0 + erf_f64 (x * 0.7071067811865476))
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  mlp_12 2.40
