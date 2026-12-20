@@ -32,6 +32,17 @@ fn started(src: &str) -> (Program, Stop, Vec<Value>) {
     (prog, stop, room)
 }
 
+fn run_fn(src: &str, func: &str, args: &[Value]) -> Stop {
+    let (module, prog, jit) = built(src);
+    let f = named(&module, func);
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    for (i, v) in args.iter().enumerate() {
+        room[i] = v.clone();
+    }
+    let mut recs = [Rec::default(); 4];
+    jit.run(&prog, f, 0, &mut room, 0, &mut recs)
+}
+
 fn unset(room: &[Value]) -> bool {
     room.iter().all(|v| matches!(v, Value::Bool(false)))
 }
@@ -801,13 +812,14 @@ def unwrap_or (o : Boxed) (d : Int) : Int :=
   | Empty => d
 def main : Int := 0
 ";
-    let (module, prog, jit) = built(src);
-    let f = named(&module, "unwrap_or");
-    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
-    room[0] = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(41)]));
-    room[1] = Value::Int(99);
-    let mut recs = [Rec::default()];
-    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    let stop = run_fn(
+        src,
+        "unwrap_or",
+        &[
+            Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(41)])),
+            Value::Int(99),
+        ],
+    );
     assert!(matches!(stop, Stop::Returned(Value::Int(42))));
 }
 
@@ -855,12 +867,7 @@ def conv (k : Fin 10) : f64 :=
   if eq && n == 3 then x + f32_to_f64 s else 0.0
 def main : Int := 0
 ";
-    let (module, prog, jit) = built(src);
-    let f = named(&module, "conv");
-    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
-    room[0] = Value::Nat(3);
-    let mut recs = [Rec::default()];
-    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    let stop = run_fn(src, "conv", &[Value::Nat(3)]);
     assert!(matches!(
         stop,
         Stop::Returned(Value::F64(v)) if v.to_bits() == (-9.5f64).to_bits()

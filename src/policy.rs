@@ -290,6 +290,62 @@ impl DedupedExp3 {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn collect_sources(tag: &str, src_dir: &str) -> Result<Vec<std::path::PathBuf>, (String, u8)> {
+    let entries =
+        std::fs::read_dir(src_dir).map_err(|e| (format!("policy {tag}: {src_dir}: {e}\n"), 1u8))?;
+    let mut files: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && matches!(
+                    p.extension().and_then(|x| x.to_str()),
+                    Some("yaml" | "ruchy")
+                )
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err((
+            format!("policy {tag}: refused empty directory `{src_dir}`\n"),
+            2u8,
+        ));
+    }
+    Ok(files)
+}
+
+type BenchObs = ([f64; 2], u128, u128, bool);
+
+fn bench_source(tag: &str, src_path: &str) -> Result<BenchObs, (String, u8)> {
+    let src = std::fs::read_to_string(src_path)
+        .map_err(|e| (format!("policy {tag}: read {src_path}: {e}\n"), 1u8))?;
+    let ast = (if crate::yaml::names(src_path) {
+        crate::yaml::parse(&src)
+    } else {
+        crate::parse::parse(&src)
+    })
+    .map_err(|e| (format!("policy {tag}: parse {src_path}: {e}\n"), 2u8))?;
+    let typed = crate::check::check(&ast)
+        .map_err(|e| (format!("policy {tag}: check {src_path}: {e}\n"), 2u8))?;
+    let module = crate::lower::lower(&typed);
+    let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
+    let ctx = [
+        (op_count as f64).ln_1p() / 10.0,
+        (module.fns.len() as f64).ln_1p() / 5.0,
+    ];
+    let mut vm_sink = Vec::new();
+    let t0 = std::time::Instant::now();
+    let vm_out = crate::vm::run_with(&module, &mut vm_sink, crate::vm::Engine::Interpreter)
+        .map_err(|e| (format!("policy {tag}: vm fault on {src_path}: {e}\n"), 1u8))?;
+    let vm_us = t0.elapsed().as_micros().max(1);
+    let mut jit_sink = Vec::new();
+    let t1 = std::time::Instant::now();
+    let jit_out = crate::vm::run_with(&module, &mut jit_sink, crate::vm::Engine::Jit)
+        .map_err(|e| (format!("policy {tag}: jit fault on {src_path}: {e}\n"), 1u8))?;
+    let jit_us = t1.elapsed().as_micros().max(1);
+    Ok((ctx, vm_us, jit_us, vm_out == jit_out && vm_sink == jit_sink))
+}
+
 pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
     const OK: u8 = 0;
     const USAGE: u8 = 2;
@@ -468,38 +524,11 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             )
         }
         [flag, apr_path, src_path] if flag == "--train" => {
-            let src = match std::fs::read_to_string(src_path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy train: {src_path}: {e}\n")), 1),
+            let (ctx, vm_us_u, jit_us_u, bit_exact) = match bench_source("train", src_path) {
+                Ok(v) => v,
+                Err((msg, code)) => return (Err(msg), code),
             };
-            let ast = match if crate::yaml::names(src_path) {
-                crate::yaml::parse(&src)
-            } else {
-                crate::parse::parse(&src)
-            } {
-                Ok(a) => a,
-                Err(e) => {
-                    return (
-                        Err(format!("policy train: parse {src_path}: {e}\n")),
-                        REJECTED,
-                    )
-                }
-            };
-            let typed = match crate::check::check(&ast) {
-                Ok(t) => t,
-                Err(e) => {
-                    return (
-                        Err(format!("policy train: check {src_path}: {e}\n")),
-                        REJECTED,
-                    )
-                }
-            };
-            let module = crate::lower::lower(&typed);
-            let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
-            let ctx = [
-                (op_count as f64).ln_1p() / 10.0,
-                (module.fns.len() as f64).ln_1p() / 5.0,
-            ];
+            let (vm_us, jit_us) = (vm_us_u as f64, jit_us_u as f64);
             let mut pol = if std::path::Path::new(apr_path).exists() {
                 let text = match std::fs::read_to_string(apr_path) {
                     Ok(t) => t,
@@ -509,41 +538,32 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     Ok((p, _)) if p.dim == 2 && p.arms.len() >= 2 => p,
                     Ok(_) => {
                         return (
-                            Err("policy train: .apr must have dim=2 and >=2 arms\n".into()),
+                            Err(
+                                "policy train: existing policy must have dim=2 and >=2 arms\n"
+                                    .into(),
+                            ),
                             REJECTED,
                         )
                     }
-                    Err(e) => return (Err(format!("policy train: {e}\n")), REJECTED),
+                    Err(e) => {
+                        return (
+                            Err(format!("policy train: verify {apr_path}: {e}\n")),
+                            REJECTED,
+                        )
+                    }
                 }
             } else {
                 AprPolicy::new(2, 1.0, &["vm", "jit"])
             };
-            let mut vm_sink = Vec::new();
-            let t0 = std::time::Instant::now();
-            let vm_out =
-                match crate::vm::run_with(&module, &mut vm_sink, crate::vm::Engine::Interpreter) {
-                    Ok(v) => v,
-                    Err(e) => return (Err(format!("policy train: vm fault: {e}\n")), 1),
-                };
-            let vm_us = t0.elapsed().as_micros().max(1) as f64;
-            let mut jit_sink = Vec::new();
-            let t1 = std::time::Instant::now();
-            let jit_out = match crate::vm::run_with(&module, &mut jit_sink, crate::vm::Engine::Jit)
-            {
-                Ok(v) => v,
-                Err(e) => return (Err(format!("policy train: jit fault: {e}\n")), 1),
-            };
-            let jit_us = t1.elapsed().as_micros().max(1) as f64;
-            let bit_exact = vm_out == jit_out && vm_sink == jit_sink;
             let gate = StageAGate {
                 deps_locked_6: true,
                 lean_proved: true,
                 four_engine_bit_exact: bit_exact,
                 oracle_ulp_within_budget: bit_exact,
             };
-            let r_vm = 1.0 / (1.0 + vm_us / 100.0);
-            let r_jit = 1.0 / (1.0 + jit_us / 100.0);
-            if !pol.arms[0].observe(&ctx, r_vm, gate) || !pol.arms[1].observe(&ctx, r_jit, gate) {
+            if !pol.arms[0].observe(&ctx, 1.0 / (1.0 + vm_us / 100.0), gate)
+                || !pol.arms[1].observe(&ctx, 1.0 / (1.0 + jit_us / 100.0), gate)
+            {
                 return (
                     Err("policy train: Stage-A gate rejected observation\n".into()),
                     REJECTED,
@@ -556,45 +576,20 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             let (_, digest) =
                 AprPolicy::from_apr_text(&out_text).unwrap_or((pol.clone(), String::new()));
             let best = pol.select_arm(&ctx);
-            (
-                Ok(format!(
-                    "policy trained: {apr_path} src={src_path} vm_us={vm_us:.0} jit_us={jit_us:.0} best={} sha256={digest}\n",
-                    pol.arms[best].name
-                )),
-                OK,
-            )
+            (Ok(format!("policy trained: {apr_path} src={src_path} vm_us={vm_us:.0} jit_us={jit_us:.0} best={} sha256={digest}\n", pol.arms[best].name)), OK)
         }
         [flag, apr_path, src_dir] if flag == "--train-dir" => {
-            let entries = match std::fs::read_dir(src_dir) {
-                Ok(e) => e,
-                Err(e) => return (Err(format!("policy train-dir: {src_dir}: {e}\n")), 1),
+            let files = match collect_sources("train-dir", src_dir) {
+                Ok(f) => f,
+                Err((msg, code)) => return (Err(msg), code),
             };
-            let mut files = Vec::new();
-            for ent in entries.flatten() {
-                let path = ent.path();
-                if path.is_file()
-                    && matches!(
-                        path.extension().and_then(|x| x.to_str()),
-                        Some("yaml" | "ruchy")
-                    )
-                {
-                    files.push(path);
-                }
-            }
-            files.sort();
-            if files.is_empty() {
-                return (
-                    Err(format!(
-                        "policy train-dir: refused empty directory `{src_dir}`\n"
-                    )),
-                    REJECTED,
-                );
-            }
-            let mut trained = 0usize;
             let mut last_sha = String::new();
             for path in &files {
-                let p_s = path.to_string_lossy().to_string();
-                let args = vec!["--train".to_string(), apr_path.clone(), p_s];
+                let args = vec![
+                    "--train".to_string(),
+                    apr_path.clone(),
+                    path.to_string_lossy().to_string(),
+                ];
                 let (res, code) = cli(&args, help);
                 if code != OK {
                     return (res, code);
@@ -604,11 +599,11 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         last_sha = sha.trim().to_string();
                     }
                 }
-                trained += 1;
             }
             (
                 Ok(format!(
-                    "policy train-dir ok: {apr_path} trained={trained} sha256={last_sha}\n"
+                    "policy train-dir ok: {apr_path} trained={} sha256={last_sha}\n",
+                    files.len()
                 )),
                 OK,
             )
@@ -667,80 +662,19 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     )
                 }
             };
-            let entries = match std::fs::read_dir(src_dir) {
-                Ok(e) => e,
-                Err(e) => return (Err(format!("policy eval: {src_dir}: {e}\n")), 1),
+            let files = match collect_sources("eval", src_dir) {
+                Ok(f) => f,
+                Err((msg, code)) => return (Err(msg), code),
             };
-            let mut files = Vec::new();
-            for ent in entries.flatten() {
-                let path = ent.path();
-                if path.is_file()
-                    && matches!(
-                        path.extension().and_then(|x| x.to_str()),
-                        Some("yaml" | "ruchy")
-                    )
-                {
-                    files.push(path);
-                }
-            }
-            files.sort();
-            if files.is_empty() {
-                return (
-                    Err(format!(
-                        "policy eval: refused empty directory `{src_dir}`\n"
-                    )),
-                    REJECTED,
-                );
-            }
-            let (mut evaluated, mut selected_vm, mut selected_jit) = (0usize, 0usize, 0usize);
+            let (mut selected_vm, mut selected_jit) = (0usize, 0usize);
             let (mut total_vm_us, mut total_jit_us, mut total_policy_us) = (0u128, 0u128, 0u128);
             for path in &files {
                 let p_s = path.to_string_lossy().to_string();
-                let src = match std::fs::read_to_string(path) {
-                    Ok(t) => t,
-                    Err(e) => return (Err(format!("policy eval: read {p_s}: {e}\n")), 1),
-                };
-                let ast = match if crate::yaml::names(&p_s) {
-                    crate::yaml::parse(&src)
-                } else {
-                    crate::parse::parse(&src)
-                } {
-                    Ok(a) => a,
-                    Err(e) => return (Err(format!("policy eval: parse {p_s}: {e}\n")), REJECTED),
-                };
-                let typed = match crate::check::check(&ast) {
-                    Ok(t) => t,
-                    Err(e) => return (Err(format!("policy eval: check {p_s}: {e}\n")), REJECTED),
-                };
-                let module = crate::lower::lower(&typed);
-                let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
-                let ctx = [
-                    (op_count as f64).ln_1p() / 10.0,
-                    (module.fns.len() as f64).ln_1p() / 5.0,
-                ];
-                let arm = pol.select_arm(&ctx);
-                let mut vm_sink = Vec::new();
-                let t0 = std::time::Instant::now();
-                let vm_out = match crate::vm::run_with(
-                    &module,
-                    &mut vm_sink,
-                    crate::vm::Engine::Interpreter,
-                ) {
+                let (ctx, vm_us, jit_us, bit_exact) = match bench_source("eval", &p_s) {
                     Ok(v) => v,
-                    Err(e) => return (Err(format!("policy eval: vm fault on {p_s}: {e}\n")), 1),
+                    Err((msg, code)) => return (Err(msg), code),
                 };
-                let vm_us = t0.elapsed().as_micros().max(1);
-                let mut jit_sink = Vec::new();
-                let t1 = std::time::Instant::now();
-                let jit_out =
-                    match crate::vm::run_with(&module, &mut jit_sink, crate::vm::Engine::Jit) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            return (Err(format!("policy eval: jit fault on {p_s}: {e}\n")), 1)
-                        }
-                    };
-                let jit_us = t1.elapsed().as_micros().max(1);
-                if vm_out != jit_out || vm_sink != jit_sink {
+                if !bit_exact {
                     return (
                         Err(format!("policy eval: Stage-A parity divergence on {p_s}\n")),
                         REJECTED,
@@ -748,21 +682,16 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 }
                 total_vm_us += vm_us;
                 total_jit_us += jit_us;
-                if arm == 0 {
+                if pol.select_arm(&ctx) == 0 {
                     selected_vm += 1;
                     total_policy_us += vm_us;
                 } else {
                     selected_jit += 1;
                     total_policy_us += jit_us;
                 }
-                evaluated += 1;
             }
-            (
-                Ok(format!(
-                    "{{\"evaluated\":{evaluated},\"parity_ok\":{evaluated},\"selected_vm\":{selected_vm},\"selected_jit\":{selected_jit},\"total_vm_us\":{total_vm_us},\"total_jit_us\":{total_jit_us},\"total_policy_us\":{total_policy_us},\"sha256\":\"{digest}\"}}\n"
-                )),
-                OK,
-            )
+            let evaluated = files.len();
+            (Ok(format!("{{\"evaluated\":{evaluated},\"parity_ok\":{evaluated},\"selected_vm\":{selected_vm},\"selected_jit\":{selected_jit},\"total_vm_us\":{total_vm_us},\"total_jit_us\":{total_jit_us},\"total_policy_us\":{total_policy_us},\"sha256\":\"{digest}\"}}\n")), OK)
         }
         [flag, old_path, new_path] if flag == "--diff" => {
             let old_text = match std::fs::read_to_string(old_path) {
