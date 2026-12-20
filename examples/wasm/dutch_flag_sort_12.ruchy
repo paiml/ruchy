@@ -1,0 +1,27 @@
+-- Dijkstra 3-way Dutch National Flag partition on 12 ternary elements {0, 1, 2}
+def main : Int :=
+  let mut a := [2, 0, 1, 2, 1, 0, 0, 2, 1, 0, 2, 1]
+  let mut lo := 0
+  let mut mid := 0
+  let mut hi := 11
+  for step in 0..12 do
+    if mid <= hi then
+      if a[mid] == 0 then
+        let t := a[lo]
+        a[lo] := a[mid]
+        a[mid] := t
+        lo := lo + 1
+        mid := mid + 1
+      else
+        if a[mid] == 1 then
+          mid := mid + 1
+        else
+          let t := a[mid]
+          a[mid] := a[hi]
+          a[hi] := t
+          if hi > 0 then
+            hi := hi - 1
+  let mut h := 0
+  for i in 0..12 do
+    h := h * 3 + a[i]
+  h

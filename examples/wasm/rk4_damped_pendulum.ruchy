@@ -1,0 +1,31 @@
+-- Nonlinear RK4 damped pendulum via 7th-order Taylor sin(theta)
+def sin_t (x : f64) : f64 :=
+  let x2 := x * x
+  let x3 := x * x2
+  let x5 := x3 * x2
+  let x7 := x5 * x2
+  x - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0
+
+def main : f64 :=
+  let h := 0.05
+  let b := 0.2
+  let mut th := 0.8
+  let mut w := 0.0
+  for step in 0..40 do
+    let k1t := w
+    let k1w := -sin_t th - b * w
+    let th2 := th + 0.5 * h * k1t
+    let w2 := w + 0.5 * h * k1w
+    let k2t := w2
+    let k2w := -sin_t th2 - b * w2
+    let th3 := th + 0.5 * h * k2t
+    let w3 := w + 0.5 * h * k2w
+    let k3t := w3
+    let k3w := -sin_t th3 - b * w3
+    let th4 := th + h * k3t
+    let w4 := w + h * k3w
+    let k4t := w4
+    let k4w := -sin_t th4 - b * w4
+    th := th + (h / 6.0) * (k1t + 2.0 * k2t + 2.0 * k3t + k4t)
+    w := w + (h / 6.0) * (k1w + 2.0 * k2w + 2.0 * k3w + k4w)
+  th + w

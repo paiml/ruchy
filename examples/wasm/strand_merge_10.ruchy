@@ -1,0 +1,34 @@
+-- Bottom-up iterative 2-way merge sort on 10 elements
+def main : Int :=
+  let mut a := [68, 15, 92, 4, 51, 29, 83, 11, 47, 76]
+  let mut b := fill 10 0
+  let mut width := 1
+  for pass in 0..4 do
+    for start_idx in 0..10 do
+      if start_idx % (2 * width) == 0 then
+        let lo := start_idx
+        let mid := if lo + width < 10 then lo + width else 10
+        let hi := if lo + 2 * width < 10 then lo + 2 * width else 10
+        let mut i := lo
+        let mut j := mid
+        for k in 0..10 do
+          if k >= lo then
+            if k < hi then
+              if i < mid then
+                if j < hi then
+                  if a[i] <= a[j] then
+                    b[k] := a[i]
+                    i := i + 1
+                  else
+                    b[k] := a[j]
+                    j := j + 1
+                else
+                  b[k] := a[i]
+                  i := i + 1
+              else
+                b[k] := a[j]
+                j := j + 1
+    for idx in 0..10 do
+      a[idx] := b[idx]
+    width := width * 2
+  a[0] * 10000 + a[5] * 100 + a[9]

@@ -1,0 +1,20 @@
+-- Fermat base-2 primality test across odd candidates 3..=99
+def modpow (base0 : Int) (exp0 : Int) (m : Int) : Int :=
+  let mut res := 1
+  let mut b := base0 % m
+  let mut e := exp0
+  for step in 0..16 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := (res * b) % m
+      b := (b * b) % m
+      e := e / 2
+  res
+
+def main : Int :=
+  let mut count := 0
+  for k in 1..50 do
+    let n := 2 * k + 1
+    if modpow 2 (n - 1) n == 1 then
+      count := count + 1
+  count

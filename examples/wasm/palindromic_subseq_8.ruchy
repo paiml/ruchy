@@ -1,0 +1,18 @@
+-- Longest Palindromic Subsequence (LPS) DP on an 8-symbol sequence
+def main : Int :=
+  let s := [1, 2, 3, 2, 4, 2, 1, 5]
+  let mut dp := fill 64 0
+  for i in 0..8 do
+    dp[i * 8 + i] := 1
+  for len in 2..9 do
+    for i in 0..8 do
+      let j := i + len - 1
+      if j < 8 then
+        if s[i] == s[j] then
+          let inner := if len == 2 then 0 else dp[(i + 1) * 8 + (j - 1)]
+          dp[i * 8 + j] := inner + 2
+        else
+          let a := dp[(i + 1) * 8 + j]
+          let b := dp[i * 8 + (j - 1)]
+          dp[i * 8 + j] := if a > b then a else b
+  dp[7] * 100 + dp[6]
