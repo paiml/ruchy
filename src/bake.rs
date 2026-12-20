@@ -415,3 +415,34 @@ pub fn verify_dir(out_dir: &Path) -> Result<String, String> {
         out_dir.display()
     ))
 }
+
+/// Verifies `out_dir/INDEX.txt` and emits deterministic JSON bundle size telemetry.
+pub fn stats_dir(out_dir: &Path) -> Result<String, String> {
+    verify_dir(out_dir)?;
+    let idx_path = out_dir.join("INDEX.txt");
+    let text = std::fs::read_to_string(&idx_path)
+        .map_err(|e| format!("bake --stats: cannot read {}: {e}", idx_path.display()))?;
+    let (body, footer) = text
+        .rsplit_once("index_sha256: ")
+        .ok_or_else(|| "bake --stats: missing index_sha256 footer".to_string())?;
+    let idx_sha = footer.trim();
+    let (mut bundles, mut total_bytes, mut max_bytes) = (0usize, 0usize, 0usize);
+    for line in body.lines() {
+        let Some(stem) = line.split_whitespace().next() else {
+            continue;
+        };
+        let wasm_path = out_dir.join(stem).join(format!("{stem}.wasm"));
+        let sz = std::fs::metadata(&wasm_path)
+            .map_err(|e| format!("bake --stats: missing {}: {e}", wasm_path.display()))?
+            .len() as usize;
+        bundles += 1;
+        total_bytes += sz;
+        if sz > max_bytes {
+            max_bytes = sz;
+        }
+    }
+    let all_sub_4kib = max_bytes < 4096;
+    Ok(format!(
+        "{{\"bundles\":{bundles},\"total_wasm_bytes\":{total_bytes},\"max_wasm_bytes\":{max_bytes},\"all_sub_4kib\":{all_sub_4kib},\"index_sha256\":\"{idx_sha}\"}}"
+    ))
+}

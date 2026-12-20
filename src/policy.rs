@@ -825,6 +825,39 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 OK,
             )
         }
+        [flag, old_path, new_path, src_dir] if flag == "--promote" => {
+            let (diff_res, diff_code) = cli(
+                &["--diff".to_string(), old_path.clone(), new_path.clone()],
+                help,
+            );
+            if diff_code != OK {
+                return (diff_res, diff_code);
+            }
+            let (old_ev, old_code) = cli(
+                &["--eval".to_string(), old_path.clone(), src_dir.clone()],
+                help,
+            );
+            if old_code != OK {
+                return (old_ev, old_code);
+            }
+            let (new_ev, new_code) = cli(
+                &["--eval".to_string(), new_path.clone(), src_dir.clone()],
+                help,
+            );
+            if new_code != OK {
+                return (new_ev, new_code);
+            }
+            let diff_json = diff_res.unwrap_or_default();
+            let new_json = new_ev.unwrap_or_default();
+            (
+                Ok(format!(
+                    "{{\"promoted\":true,\"diff\":{},\"eval\":{}}}\n",
+                    diff_json.trim(),
+                    new_json.trim()
+                )),
+                OK,
+            )
+        }
         _ => (Err(help.to_string()), USAGE),
     }
 }

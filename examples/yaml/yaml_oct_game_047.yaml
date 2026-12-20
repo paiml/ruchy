@@ -1,0 +1,19 @@
+---
+def: bounce_step
+args:
+  y: f64
+  vy: f64
+  dt: f64
+returns: f64
+total: true
+body: |
+  let yn := y + vy * dt - 4.905 * dt * dt
+  clamp_f64 (abs_f64 yn) 0.0 500.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  let y1 := bounce_step 33.50 11.00 0.016
+  bounce_step y1 4.0 0.016 + lerp_f64 0.0 y1 0.5

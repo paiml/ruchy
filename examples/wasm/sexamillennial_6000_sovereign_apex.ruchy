@@ -1,0 +1,4 @@
+def main : f64 :=
+  let x := f32_to_f64 (hypot_f32 (f64_to_f32 6.0) (f64_to_f32 8.0))
+  let y := gelu_f64 2.0 + silu_f64 1.5 + erf_f64 1.0 + cbrt_f64 27.0
+  lerp_f64 x y (smoothstep_f64 0.0 1.0 0.5)
