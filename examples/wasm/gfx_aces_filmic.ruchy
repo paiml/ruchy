@@ -1,0 +1,6 @@
+def aces (x : f64) : f64 :=
+  let num := x * (2.51 * x + 0.03)
+  let den := x * (2.43 * x + 0.59) + 0.14
+  min_f64 1.0 (max_f64 0.0 (num / den))
+
+def main : f64 := aces 0.18 + aces 1.0 + aces 3.5

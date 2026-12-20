@@ -1,0 +1,4 @@
+def mttdl (mtbf : f64) (mttr : f64) (n : f64) : f64 :=
+  (mtbf * mtbf) / (n * (n - 1.0) * mttr)
+
+def main : f64 := mttdl 100000.0 24.0 6.0 * 1.0e-6

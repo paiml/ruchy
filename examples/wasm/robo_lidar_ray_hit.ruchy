@@ -1,0 +1,6 @@
+def ray_slab (ox : f64) (dx : f64) (bmin : f64) (bmax : f64) : f64 :=
+  let t1 := (bmin - ox) / dx
+  let t2 := (bmax - ox) / dx
+  max_f64 0.0 (min_f64 t1 t2)
+
+def main : f64 := ray_slab 0.0 0.8 4.0 8.0 + ray_slab 10.0 (0.0 - 0.5) 2.0 6.0

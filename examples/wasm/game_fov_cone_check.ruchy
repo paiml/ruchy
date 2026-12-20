@@ -1,0 +1,5 @@
+def in_fov (fx : f64) (fy : f64) (tx : f64) (ty : f64) (half_ang : f64) : f64 :=
+  let ang := abs_f64 (atan2_f64 (fx * ty - fy * tx) (fx * tx + fy * ty))
+  max_f64 0.0 (half_ang - ang)
+
+def main : f64 := in_fov 1.0 0.0 3.0 1.0 0.785 + in_fov 1.0 0.0 (0.0 - 1.0) 1.0 0.785

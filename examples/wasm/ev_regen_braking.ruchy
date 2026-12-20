@@ -1,0 +1,5 @@
+def regen_e (mass : f64) (v1 : f64) (v2 : f64) (eff : f64) : f64 :=
+  let dk := max_f64 0.0 (0.5 * mass * (v1 * v1 - v2 * v2))
+  dk * eff * 0.001
+
+def main : f64 := regen_e 1850.0 28.0 8.0 0.72 + regen_e 1850.0 15.0 0.0 0.68

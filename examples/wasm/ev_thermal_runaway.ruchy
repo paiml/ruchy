@@ -1,0 +1,8 @@
+def temp_step (k : Nat) (temp : f64) : f64 :=
+  if k == 0 then temp
+  else
+    let q_gen := 15.0 * exp_f64 (0.04 * (temp - 300.0))
+    let q_cool := 0.8 * (temp - 298.0)
+    temp_step (k - 1) (temp + (q_gen - q_cool) * 0.05)
+
+def main : f64 := temp_step 16 310.0

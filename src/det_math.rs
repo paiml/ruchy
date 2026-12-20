@@ -283,6 +283,38 @@ pub fn pow_f64(base: f64, exp: f64) -> f64 {
     exp_f64(exp * ln_f64(base))
 }
 
+/// Deterministic IEEE-754-2019 `min_f64(a, b)` bit-identical to WASM 1.0 `f64.min` (`0xa4`).
+pub fn min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
+    if a < b {
+        a
+    } else if b < a {
+        b
+    } else if a.is_sign_negative() {
+        a
+    } else {
+        b
+    }
+}
+
+/// Deterministic IEEE-754-2019 `max_f64(a, b)` bit-identical to WASM 1.0 `f64.max` (`0xa5`).
+pub fn max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return f64::NAN;
+    }
+    if a > b {
+        a
+    } else if b > a {
+        b
+    } else if a.is_sign_positive() {
+        a
+    } else {
+        b
+    }
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -457,5 +489,13 @@ fn det_pow_f64(base: f64, exp: f64) -> f64 {
         return f64::NAN;
     }
     det_exp_f64(exp * det_ln_f64(base))
+}
+fn det_min_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return f64::NAN; }
+    if a < b { a } else if b < a { b } else if a.is_sign_negative() { a } else { b }
+}
+fn det_max_f64(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { return f64::NAN; }
+    if a > b { a } else if b > a { b } else if a.is_sign_positive() { a } else { b }
 }
 "##;

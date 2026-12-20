@@ -1,0 +1,21 @@
+# Pure-YAML Provable Huber Loss + Clipped Gradient Kernel (zero-WASI < 4 KiB).
+def: huber_grad
+total: true
+export: true
+args:
+  pred: f64
+  target: f64
+  delta: f64
+returns: f64
+body: |
+  let r := pred - target
+  let a := abs_f64 r
+  let loss := if a <= delta then 0.5 * a * a else delta * (a - 0.5 * delta)
+  let grad := min_f64 delta (max_f64 (0.0 - delta) r)
+  loss + grad * 0.1
+---
+def: main
+total: true
+returns: f64
+body: |
+  huber_grad 2.8 1.0 1.0 + huber_grad 0.7 1.0 1.0

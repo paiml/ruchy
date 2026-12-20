@@ -1,0 +1,4 @@
+def pity (pull : f64) : f64 :=
+  min_f64 1.0 (0.006 + max_f64 0.0 (pull - 73.0) * 0.06)
+
+def main : f64 := pity 50.0 + pity 76.0 + pity 85.0 + pity 90.0

@@ -1,0 +1,5 @@
+def cos_lr (step : f64) (total_s : f64) (lr_max : f64) (lr_min : f64) : f64 :=
+  let t := min_f64 1.0 (max_f64 0.0 (step / total_s))
+  lr_min + 0.5 * (lr_max - lr_min) * (1.0 + cos_f64 (3.141592653589793 * t))
+
+def main : f64 := cos_lr 250.0 1000.0 0.003 0.0001 + cos_lr 750.0 1000.0 0.003 0.0001

@@ -1,0 +1,5 @@
+def ocv (soc : f64) : f64 :=
+  let s := min_f64 1.0 (max_f64 0.0 soc)
+  3.0 + 1.15 * s + 0.08 * ln_f64 (s + 0.02) - 0.04 * ln_f64 (1.02 - s)
+
+def main : f64 := ocv 0.15 + ocv 0.5 + ocv 0.9

@@ -1,0 +1,5 @@
+def sd_torus (x : f64) (y : f64) (z : f64) (r_maj : f64) (r_min : f64) : f64 :=
+  let qx := sqrt_f64 (x * x + z * z) - r_maj
+  sqrt_f64 (qx * qx + y * y) - r_min
+
+def main : f64 := sd_torus 1.8 0.4 0.6 1.5 0.35 + sd_torus 0.5 0.2 0.5 1.5 0.35

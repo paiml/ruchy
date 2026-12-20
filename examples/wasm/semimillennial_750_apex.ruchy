@@ -1,0 +1,12 @@
+-- Flagship #750 (THREE-QUARTERS OF A THOUSAND MILESTONE!):
+-- Unified Deterministic Sovereign Stack Kernel: min/max/trunc/abs + pow + trig + tanh!
+def apex (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let x := nat_to_f64 k * 0.2
+    let clamped := min_f64 2.5 (max_f64 0.2 (x + 0.3 * sin_f64 x))
+    let q := trunc_f64 (clamped * 4.0) * 0.25
+    let gain := pow_f64 (1.0 + abs_f64 (tanh_f64 q)) 0.65
+    apex (k - 1) (acc + gain)
+
+def main : f64 := apex 16 0.0

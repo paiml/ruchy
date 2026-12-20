@@ -1,0 +1,5 @@
+def ppo_obj (ratio : f64) (adv : f64) (eps : f64) : f64 :=
+  let clipped := min_f64 (1.0 + eps) (max_f64 (1.0 - eps) ratio)
+  min_f64 (ratio * adv) (clipped * adv)
+
+def main : f64 := ppo_obj 1.35 2.0 0.2 + ppo_obj 0.7 (0.0 - 1.5) 0.2 + ppo_obj 1.05 1.2 0.2

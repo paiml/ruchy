@@ -1,0 +1,5 @@
+def dmg (raw : f64) (armor : f64) (pen : f64) : f64 :=
+  let eff := max_f64 0.0 (armor - pen)
+  raw * (100.0 / (100.0 + eff))
+
+def main : f64 := dmg 120.0 80.0 20.0 + dmg 120.0 15.0 30.0

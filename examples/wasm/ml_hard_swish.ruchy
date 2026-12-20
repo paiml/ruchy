@@ -1,0 +1,4 @@
+def hswish (x : f64) : f64 :=
+  x * min_f64 6.0 (max_f64 0.0 (x + 3.0)) / 6.0
+
+def main : f64 := hswish (0.0 - 4.0) + hswish (0.0 - 1.0) + hswish 1.5 + hswish 4.0

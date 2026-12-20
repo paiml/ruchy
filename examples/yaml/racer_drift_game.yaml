@@ -1,0 +1,25 @@
+# Pure-YAML Provable 2D Drift Racer Physics Stepper (zero-WASI < 4 KiB).
+def: step_racer
+total: true
+export: true
+args:
+  x: f64
+  y: f64
+  speed: f64
+  hdg: f64
+  steer: f64
+  accel: f64
+  dt: f64
+returns: f64
+body: |
+  let nspd := min_f64 60.0 (max_f64 0.0 (speed + accel * dt - 0.02 * speed * speed * dt))
+  let nhdg := hdg + steer * min_f64 1.0 (nspd / 10.0) * dt
+  let nx := x + nspd * cos_f64 nhdg * dt
+  let ny := y + nspd * sin_f64 nhdg * dt
+  nx + ny + nspd
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_racer 10.0 5.0 24.0 0.3 0.6 8.0 0.1

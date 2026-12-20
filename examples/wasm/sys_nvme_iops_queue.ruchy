@@ -1,0 +1,4 @@
+def iops (qd : f64) (lat_us : f64) (cap : f64) : f64 :=
+  min_f64 cap ((qd * 1.0e6) / max_f64 1.0 lat_us)
+
+def main : f64 := iops 32.0 85.0 666000.0 + iops 128.0 95.0 666000.0

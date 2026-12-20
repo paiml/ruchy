@@ -1,0 +1,9 @@
+def pid (k : Nat) (x : f64) (integ : f64) : f64 :=
+  if k == 0 then x
+  else
+    let err := 10.0 - x
+    let ni := min_f64 5.0 (max_f64 (0.0 - 5.0) (integ + err * 0.1))
+    let u := min_f64 4.0 (max_f64 (0.0 - 4.0) (0.8 * err + 0.3 * ni))
+    pid (k - 1) (x + u * 0.2) ni
+
+def main : f64 := pid 20 0.0 0.0
