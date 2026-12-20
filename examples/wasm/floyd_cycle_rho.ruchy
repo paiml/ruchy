@@ -1,0 +1,24 @@
+-- Floyd's tortoise-and-hare cycle detection + cycle length on f(x) = (x*x + 1) % 97
+def step (x : Int) : Int :=
+  (x * x + 1) % 97
+
+def main : Int :=
+  let mut tort := step 2
+  let mut hare := step (step 2)
+  while tort != hare do
+    tort := step tort
+    hare := step (step hare)
+  -- Find start of cycle (mu)
+  let mut mu := 0
+  tort := 2
+  while tort != hare do
+    tort := step tort
+    hare := step hare
+    mu := mu + 1
+  -- Find cycle length (lam)
+  let mut lam := 1
+  hare := step tort
+  while tort != hare do
+    hare := step hare
+    lam := lam + 1
+  mu * 100 + lam

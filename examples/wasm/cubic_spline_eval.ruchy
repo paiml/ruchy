@@ -1,0 +1,22 @@
+-- Natural cubic spline evaluation on 4 uniformly spaced knots x = [0, 1, 2, 3]
+def eval_seg (a : f64) (b : f64) (c : f64) (d : f64) (t : f64) : f64 :=
+  a + t * (b + t * (c + t * d))
+
+def main : f64 :=
+  -- Knots y = [0.0, 1.0, 0.5, 2.0] with h = 1.0
+  -- Natural spline tridiagonal system for second derivatives m1, m2 (m0 = m3 = 0):
+  -- 4*m1 + m2 = 6*(0.5 - 2*1 + 0) = -9.0
+  -- m1 + 4*m2 = 6*(2 - 2*0.5 + 1) = 12.0
+  let m1 := (-9.0 * 4.0 - 12.0) / 15.0
+  let m2 := (4.0 * 12.0 - (-9.0)) / 15.0
+  let y := [0.0, 1.0, 0.5, 2.0]
+  let m := [0.0, m1, m2, 0.0]
+  -- Evaluate at midpoints t = 0.5 of all 3 segments
+  let mut acc := 0.0
+  for i in 0..3 do
+    let a := y[i]
+    let b := (y[i + 1] - y[i]) - (2.0 * m[i] + m[i + 1]) / 6.0
+    let c := 0.5 * m[i]
+    let d := (m[i + 1] - m[i]) / 6.0
+    acc := acc + eval_seg a b c d 0.5
+  acc

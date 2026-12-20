@@ -1,0 +1,23 @@
+-- 2D Complex Newton's method for z^3 - 1 = 0 starting from z0 = -0.3 + 0.8i
+-- Converges to omega = -0.5 + i*sqrt(3)/2
+def main : f64 :=
+  let mut re := -0.3
+  let mut im := 0.8
+  for _iter in 0..15 do
+    -- z^2 = (re^2 - im^2) + i*(2*re*im)
+    let r2 := re * re - im * im
+    let i2 := 2.0 * re * im
+    -- f(z) = z^3 - 1
+    let fr := r2 * re - i2 * im - 1.0
+    let fi := r2 * im + i2 * re
+    -- f'(z) = 3 * z^2
+    let dr := 3.0 * r2
+    let di := 3.0 * i2
+    let denom := dr * dr + di * di
+    -- step = f(z) / f'(z)
+    let sr := (fr * dr + fi * di) / denom
+    let si := (fi * dr - fr * di) / denom
+    re := re - sr
+    im := im - si
+  -- Return re + im (~ -0.5 + 0.8660254 = 0.3660254)
+  re + im

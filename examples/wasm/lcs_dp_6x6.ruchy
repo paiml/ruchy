@@ -1,0 +1,17 @@
+-- Longest Common Subsequence (LCS) dynamic programming on two 6-symbol sequences
+def max_int (a : Int) (b : Int) : Int :=
+  if a > b then a else b
+
+def main : Int :=
+  let s1 := [1, 2, 3, 2, 4, 1]
+  let s2 := [2, 4, 3, 1, 2, 1]
+  -- (6+1)x(6+1) = 49 flat DP table
+  let mut dp := fill 49 0
+  for i in 1..7 do
+    for j in 1..7 do
+      if s1[i - 1] == s2[j - 1] then
+        dp[i * 7 + j] := dp[(i - 1) * 7 + (j - 1)] + 1
+      else
+        dp[i * 7 + j] := max_int dp[(i - 1) * 7 + j] dp[i * 7 + (j - 1)]
+  -- LCS length is 4 ([2, 3, 2, 1])
+  dp[48]
