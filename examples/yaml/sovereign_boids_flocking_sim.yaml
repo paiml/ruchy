@@ -1,0 +1,34 @@
+---
+def: boid_steer_step
+args:
+  px: f64
+  py: f64
+  vx: f64
+  vy: f64
+  nx: f64
+  ny: f64
+  nvx: f64
+  nvy: f64
+  dt: f64
+returns: f64
+total: true
+body: |
+  let safe_dt := clamp_f64 dt 0.001 0.1
+  let dx := nx - px
+  let dy := ny - py
+  let dist := sqrt_f64 (dx * dx + dy * dy + 1e-6)
+  let sep_scale := if dist < 2.0 then (-0.5) / dist else 0.0
+  let ax := dx * 0.15 + (nvx - vx) * 0.2 + dx * sep_scale
+  let ay := dy * 0.15 + (nvy - vy) * 0.2 + dy * sep_scale
+  let vx1 := clamp_f64 (vx + ax * safe_dt) (-5.0) 5.0
+  let vy1 := clamp_f64 (vy + ay * safe_dt) (-5.0) 5.0
+  let px1 := px + vx1 * safe_dt
+  let py1 := py + vy1 * safe_dt
+  hypot_f64 px1 py1 + hypot_f64 vx1 vy1
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  boid_steer_step 1.0 0.5 0.8 (-0.2) 2.2 1.1 0.6 0.4 0.016
