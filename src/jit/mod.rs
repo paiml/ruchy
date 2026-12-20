@@ -812,26 +812,32 @@ impl Asm<'_> {
             let Some(shape) = self.shape else {
                 return false;
             };
-            self.guard_plain(d);
             self.seen.clear();
             // mov rax, [a + 0]
             self.tag(&[0x48, 0x8B, 0x87], a);
-            // cmp rax, TAG_AGG; je agg_path
+            // cmp rax, TAG_AGG; je rel32 agg_path
             self.bytes
                 .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-            self.bytes.extend_from_slice(&[0x74, 0x00]);
-            let je_agg_patch = self.bytes.len() - 1;
+            self.bytes
+                .extend_from_slice(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]);
+            let je_agg_patch = self.bytes.len() - 4;
             // cmp rax, TAG_VARIANT; jne exit
             self.bytes
                 .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
             self.exit_if(NE);
-            // Variant path: mov rdx, [a + 16]
+            // Variant path: check a's strong != usize::MAX before touching d
             self.mem(&[0x48, 0x8B, 0x97], a, 16);
-            // mov rcx, [rdx + shape.strong]; add rcx, 1; je exit; mov [rdx + shape.strong], rcx
             self.bytes
                 .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
             self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
             self.exit_if(E);
+            // Release d (either plain or shared TAG_AGG with strong > 1); deopts cleanly before mutating a
+            self.release_shared_agg_or_plain(d, shape);
+            // Commit a.strong += 1
+            self.mem(&[0x48, 0x8B, 0x97], a, 16);
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
             self.bytes
                 .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
             // Copy vtag ([a + 8] -> [d + 8]), AggRc ptr (rdx -> [d + 16]), tag = TAG_VARIANT
@@ -841,19 +847,26 @@ impl Asm<'_> {
             self.tag(&[0x48, 0xC7, 0x87], d);
             self.bytes
                 .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
-            // jmp done
-            self.bytes.extend_from_slice(&[0xEB, 0x00]);
-            let jmp_done_patch = self.bytes.len() - 1;
+            // jmp rel32 done
+            self.bytes
+                .extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
+            let jmp_done_patch = self.bytes.len() - 4;
             // agg_path:
-            let agg_disp = self.bytes.len() - (je_agg_patch + 1);
-            self.bytes[je_agg_patch] = agg_disp as u8;
-            // mov rax, [a + 8]
+            let agg_disp = (self.bytes.len() - (je_agg_patch + 4)) as i32;
+            self.bytes[je_agg_patch..je_agg_patch + 4].copy_from_slice(&agg_disp.to_le_bytes());
+            // Check a's strong != usize::MAX before touching d
             self.val(&[0x48, 0x8B, 0x87], a);
-            // mov rcx, [rax + shape.strong]; add rcx, 1; je exit; mov [rax + shape.strong], rcx
             self.bytes
                 .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
             self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
             self.exit_if(E);
+            // Release d (either plain or shared TAG_AGG with strong > 1); deopts cleanly before mutating a
+            self.release_shared_agg_or_plain(d, shape);
+            // Commit a.strong += 1
+            self.val(&[0x48, 0x8B, 0x87], a);
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
             self.bytes
                 .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
             self.val(&[0x48, 0x89, 0x87], d);
@@ -861,8 +874,9 @@ impl Asm<'_> {
             self.bytes
                 .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
             // done:
-            let done_disp = self.bytes.len() - (jmp_done_patch + 1);
-            self.bytes[jmp_done_patch] = done_disp as u8;
+            let done_disp = (self.bytes.len() - (jmp_done_patch + 4)) as i32;
+            self.bytes[jmp_done_patch..jmp_done_patch + 4]
+                .copy_from_slice(&done_disp.to_le_bytes());
             self.seen.clear();
             return true;
         };

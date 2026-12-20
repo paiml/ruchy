@@ -664,7 +664,6 @@ impl Asm<'_> {
             let Some(shape) = self.shape else {
                 return false;
             };
-            self.guard_plain(d);
             self.seen.clear();
             self.slot(false, Size::Quad, TAG, a as usize, 0);
             self.cmp_imm(TAG, Value::TAG_AGG.into());
@@ -672,11 +671,17 @@ impl Asm<'_> {
             self.word(0x5400_0000 | EQ);
             self.cmp_imm(TAG, Value::TAG_VARIANT.into());
             self.exit_if(NE);
-            // Variant path: load AggRc ptr from [a + 16] into VECTOR
+            // Variant path: check a.strong != usize::MAX before touching d
             self.slot(false, Size::Quad, VECTOR, a as usize, 16);
             self.access(false, Size::Quad, TAG, VECTOR, shape.strong.into());
             self.word(0xB100_0400 | TAG << 5 | TAG);
             self.exit_if(EQ);
+            // Release d (either plain or shared TAG_AGG with strong > 1)
+            self.release_shared_agg_or_plain(d, shape);
+            // Commit a.strong += 1
+            self.slot(false, Size::Quad, VECTOR, a as usize, 16);
+            self.access(false, Size::Quad, TAG, VECTOR, shape.strong.into());
+            self.word(0x9100_0400 | TAG << 5 | TAG);
             self.access(true, Size::Quad, TAG, VECTOR, shape.strong.into());
             // Copy vtag ([a + 8] -> [d + 8]), AggRc ptr (VECTOR -> [d + 16]), tag = TAG_VARIANT
             self.load(Size::Quad, A, a);
@@ -690,10 +695,17 @@ impl Asm<'_> {
             let agg_words = ((self.bytes.len() - beq_agg_at) / 4) as u32;
             let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
             self.bytes[beq_agg_at..beq_agg_at + 4].copy_from_slice(&beq_word.to_le_bytes());
+            // Check a.strong != usize::MAX before touching d
             self.load(Size::Quad, A, a);
             self.access(false, Size::Quad, TAG, A, shape.strong.into());
             self.word(0xB100_0400 | TAG << 5 | TAG);
             self.exit_if(EQ);
+            // Release d (either plain or shared TAG_AGG with strong > 1)
+            self.release_shared_agg_or_plain(d, shape);
+            // Commit a.strong += 1
+            self.load(Size::Quad, A, a);
+            self.access(false, Size::Quad, TAG, A, shape.strong.into());
+            self.word(0x9100_0400 | TAG << 5 | TAG);
             self.access(true, Size::Quad, TAG, A, shape.strong.into());
             self.slot(true, Size::Quad, A, d as usize, 8);
             self.number(TAG, Value::TAG_AGG.into());
