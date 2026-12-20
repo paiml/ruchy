@@ -208,6 +208,102 @@
       "wasm_direct": true,
       "skip_stdout_eq": true,
       "description": "Pure-YAML rank-1 LoRA residual adapter + GELU (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "harmonic_div_safe",
+      "mechanism": "checked_div_nonzero",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "harmonic_div_safe.ruchy",
+      "naive_rs": "harmonic_div_safe_naive.rs",
+      "idiomatic_rs": "harmonic_div_safe_idiomatic.rs",
+      "expert_rs": "harmonic_div_safe_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Integer harmonic ratio with statically proven nonzero denominator"
+    },
+    {
+      "id": "total_fib_iter",
+      "mechanism": "total_termination",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "total_fib_iter.ruchy",
+      "naive_rs": "total_fib_iter_naive.rs",
+      "idiomatic_rs": "total_fib_iter_idiomatic.rs",
+      "expert_rs": "total_fib_iter_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Total structural recursion computing Pell numbers with compile-time termination proof"
+    },
+    {
+      "id": "bezier_cubic_wasm",
+      "mechanism": "zero_wasi_direct_wasm_size",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "bezier_cubic_wasm.ruchy",
+      "naive_rs": "bezier_cubic_wasm_naive.rs",
+      "idiomatic_rs": "bezier_cubic_wasm_idiomatic.rs",
+      "expert_rs": "bezier_cubic_wasm_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "De Casteljau cubic Bezier evaluation via lerp_f64 (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "det_logsumexp_pair",
+      "mechanism": "det_math_libm_parity",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "det_logsumexp_pair.ruchy",
+      "naive_rs": "det_logsumexp_pair_naive.rs",
+      "idiomatic_rs": "det_logsumexp_pair_idiomatic.rs",
+      "expert_rs": "det_logsumexp_pair_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Zero-libm numerically stable log-sum-exp (0-ULP bit-exact across x86-64/ARM64/WASM)"
+    },
+    {
+      "id": "yaml_orbit_symplectic",
+      "mechanism": "pure_yaml_provable_game",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_orbit_symplectic.yaml",
+      "naive_rs": "yaml_orbit_symplectic_naive.rs",
+      "idiomatic_rs": "yaml_orbit_symplectic_idiomatic.rs",
+      "expert_rs": "yaml_orbit_symplectic_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML symplectic Euler 2-body orbital integrator (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "yaml_dpo_preference_loss",
+      "mechanism": "pure_yaml_provable_kernel",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_dpo_preference_loss.yaml",
+      "naive_rs": "yaml_dpo_preference_loss_naive.rs",
+      "idiomatic_rs": "yaml_dpo_preference_loss_idiomatic.rs",
+      "expert_rs": "yaml_dpo_preference_loss_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML Direct Preference Optimization (DPO) loss via softplus_f64 (<1 KiB WASM)"
+    },
+    {
+      "id": "proven_dot4_bounds",
+      "mechanism": "indirect_gather_bounds",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "proven_dot4_bounds.ruchy",
+      "naive_rs": "proven_dot4_bounds_naive.rs",
+      "idiomatic_rs": "proven_dot4_bounds_idiomatic.rs",
+      "expert_rs": "proven_dot4_bounds_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "4-element integer dot product with Lean-proven length-4 bounds (0 panic_bounds_check)"
+    },
+    {
+      "id": "bilinear_2x2_patch",
+      "mechanism": "runtime_stride_2d_stencil",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "bilinear_2x2_patch.ruchy",
+      "naive_rs": "bilinear_2x2_patch_naive.rs",
+      "idiomatic_rs": "bilinear_2x2_patch_idiomatic.rs",
+      "expert_rs": "bilinear_2x2_patch_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "2x2 strided patch weighted sum with Lean-proven index bounds"
     }
   ]
 }

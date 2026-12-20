@@ -1,0 +1,5 @@
+def lse3 (a : f64) (b : f64) (c : f64) : f64 :=
+  let m := max_f64 a (max_f64 b c)
+  m + ln_f64 (exp_f64 (a - m) + exp_f64 (b - m) + exp_f64 (c - m))
+
+def main : f64 := lse3 1.2 (0.0 - 0.5) 2.7 + lse3 10.0 10.5 9.8

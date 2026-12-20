@@ -1,0 +1,4 @@
+def patch2x2 (grid : Vec Int n) : Int requires n == 9 :=
+  grid[0] + 2 * grid[1] + 2 * grid[3] + 4 * grid[4]
+
+def main : Int := patch2x2 [1, 2, 3, 4, 5, 6, 7, 8, 9]

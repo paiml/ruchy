@@ -1,0 +1,26 @@
+---
+def: orbit_step
+args:
+  rx: f64
+  ry: f64
+  vx: f64
+  vy: f64
+  dt: f64
+returns: f64
+export: true
+total: true
+body: |
+  let r2 := rx * rx + ry * ry + 0.01
+  let inv_r3 := 1.0 / (r2 * sqrt_f64 r2)
+  let nvx := vx - rx * inv_r3 * dt
+  let nvy := vy - ry * inv_r3 * dt
+  let nrx := rx + nvx * dt
+  let nry := ry + nvy * dt
+  hypot_f64 nrx nry
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  orbit_step 1.0 0.0 0.0 1.0 0.05 + orbit_step 0.0 1.5 (0.0 - 0.8) 0.0 0.05

@@ -1,0 +1,7 @@
+total def pell (n : Nat) : Int :=
+  match n
+  | 0 => 0
+  | 1 => 1
+  | k => 2 * pell (k - 1) + pell (k - 2)
+
+def main : Int := pell 10

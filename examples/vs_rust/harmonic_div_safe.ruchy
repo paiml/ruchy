@@ -1,0 +1,5 @@
+def harm_int (a : Int) (b : Int) : Int requires a > 0 requires b > 0 :=
+  (2 * a * b) / (a + b)
+
+def main : Int :=
+  harm_int 60 120 + harm_int 30 90 + harm_int 15 45
