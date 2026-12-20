@@ -1501,11 +1501,7 @@ fn run_with_policy(
         Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
     };
     let module = crate::lower::lower(&typed);
-    let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
-    let ctx = [
-        (op_count as f64).ln_1p() / 10.0,
-        (module.fns.len() as f64).ln_1p() / 5.0,
-    ];
+    let ctx = crate::policy::module_features(&module, pol.dim);
     let engine = if pol.dim == 2 && !pol.arms.is_empty() {
         let idx = pol.select_arm(&ctx);
         if pol.arms[idx].name == "vm" {
