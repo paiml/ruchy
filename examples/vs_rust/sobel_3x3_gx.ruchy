@@ -1,0 +1,12 @@
+def sobel_gx (img : Vec Int 9) : Int :=
+  let tl := img[0]
+  let tr := img[2]
+  let ml := img[3]
+  let mr := img[5]
+  let bl := img[6]
+  let br := img[8]
+  (tr - tl) + 2 * (mr - ml) + (br - bl)
+
+def main : Int :=
+  let patch := [10, 20, 40, 15, 25, 55, 12, 22, 48]
+  sobel_gx patch

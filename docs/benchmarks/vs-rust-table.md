@@ -48,5 +48,11 @@
 | `threefry_variance_4` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.2 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | N/A (native) | 0 |
 | `ceil_div_positive` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.5 KiB | 4387.7 KiB | 4387.2 KiB | 4387.2 KiB | 649 B | 0 |
 | `total_lucas_seq` | `total_termination` | `PROVED-ELIDED` | 301.8 KiB | 4387.9 KiB | 4387.7 KiB | 4387.7 KiB | 498 B | 0 |
+| `cholesky_tridiag_4x4` | `aprender_cholesky_builtin` | `CHECKED-FAULT` | 303.5 KiB | 4412.4 KiB | 4412.4 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `fft_dc_8pt` | `aprender_fft_builtin` | `CHECKED-FAULT` | 303.2 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `threefry_moment_6` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.4 KiB | 4412.3 KiB | 4412.3 KiB | 4412.3 KiB | N/A (native) | 0 |
+| `proven_crc_lut8` | `indirect_gather_bounds` | `PROVED-ELIDED` | 280.6 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `sobel_3x3_gx` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 280.7 KiB | 4387.7 KiB | 4387.7 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `secret_hmac_epoch` | `secret_taint_nonleak` | `PROVED-ELIDED` | 276.4 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
 
-<!-- table_sha256: 341d9ed8763c990c85cfbd6f342a61e6e92e9d280567b6f18c7d4530680f67d1 -->
+<!-- table_sha256: 37d7e819262650b374e6189b71bc7292258eb99ad50df70741bf69901e33bb32 -->

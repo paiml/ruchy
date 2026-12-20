@@ -520,6 +520,78 @@
       "wasm_direct": true,
       "skip_stdout_eq": false,
       "description": "Total structural recursion computing Lucas numbers with compile-time termination proof"
+    },
+    {
+      "id": "cholesky_tridiag_4x4",
+      "mechanism": "aprender_cholesky_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "cholesky_tridiag_4x4.ruchy",
+      "naive_rs": "cholesky_tridiag_4x4_naive.rs",
+      "idiomatic_rs": "cholesky_tridiag_4x4_idiomatic.rs",
+      "expert_rs": "cholesky_tridiag_4x4_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "4x4 tridiagonal SPD Cholesky diagonal determinant product via aprender-solve"
+    },
+    {
+      "id": "fft_dc_8pt",
+      "mechanism": "aprender_fft_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "fft_dc_8pt.ruchy",
+      "naive_rs": "fft_dc_8pt_naive.rs",
+      "idiomatic_rs": "fft_dc_8pt_idiomatic.rs",
+      "expert_rs": "fft_dc_8pt_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "8-point real FFT DC + fundamental bin energy via aprender-fft"
+    },
+    {
+      "id": "threefry_moment_6",
+      "mechanism": "aprender_threefry_prng",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "threefry_moment_6.ruchy",
+      "naive_rs": "threefry_moment_6_naive.rs",
+      "idiomatic_rs": "threefry_moment_6_idiomatic.rs",
+      "expert_rs": "threefry_moment_6_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "6-lane Threefry counter-based PRNG third sample moment"
+    },
+    {
+      "id": "proven_crc_lut8",
+      "mechanism": "indirect_gather_bounds",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "proven_crc_lut8.ruchy",
+      "naive_rs": "proven_crc_lut8_naive.rs",
+      "idiomatic_rs": "proven_crc_lut8_idiomatic.rs",
+      "expert_rs": "proven_crc_lut8_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "8-entry LUT hash mixer with statically proven modular gather bounds"
+    },
+    {
+      "id": "sobel_3x3_gx",
+      "mechanism": "runtime_stride_2d_stencil",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "sobel_3x3_gx.ruchy",
+      "naive_rs": "sobel_3x3_gx_naive.rs",
+      "idiomatic_rs": "sobel_3x3_gx_idiomatic.rs",
+      "expert_rs": "sobel_3x3_gx_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "3x3 Sobel horizontal gradient stencil with proven 2D patch indexing"
+    },
+    {
+      "id": "secret_hmac_epoch",
+      "mechanism": "secret_taint_nonleak",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "secret_hmac_epoch.ruchy",
+      "naive_rs": "secret_hmac_epoch_naive.rs",
+      "idiomatic_rs": "secret_hmac_epoch_idiomatic.rs",
+      "expert_rs": "secret_hmac_epoch_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Public epoch shard routing isolated from Secret-tainted HMAC key"
     }
   ]
 }
