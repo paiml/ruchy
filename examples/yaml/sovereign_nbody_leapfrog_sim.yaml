@@ -1,0 +1,33 @@
+---
+def: leapfrog_orbit_step
+args:
+  x: f64
+  y: f64
+  vx: f64
+  vy: f64
+  mu: f64
+  dt: f64
+returns: f64
+export: true
+total: true
+body: |
+  let r2 := x * x + y * y + 0.01
+  let k0 := (0.0 - 0.5) * mu * dt / (r2 * sqrt_f64 r2)
+  let vxh := vx + x * k0
+  let vyh := vy + y * k0
+  let nx := x + vxh * dt
+  let ny := y + vyh * dt
+  let nr2 := nx * nx + ny * ny + 0.01
+  let nr := sqrt_f64 nr2
+  let k1 := (0.0 - 0.5) * mu * dt / (nr2 * nr)
+  let nvx := vxh + nx * k1
+  let nvy := vyh + ny * k1
+  0.5 * (nvx * nvx + nvy * nvy) - mu / nr
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  leapfrog_orbit_step 1.0 0.0 0.0 1.0 1.0 0.01
+    + leapfrog_orbit_step 0.6 0.8 (0.0 - 0.7) 0.5 1.0 0.01
