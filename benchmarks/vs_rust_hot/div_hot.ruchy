@@ -1,0 +1,9 @@
+def hot_div (n : Nat) (d : Nat) : Nat :=
+  let mut acc := 0
+  let denom := d + 1
+  for i in 0..n do
+    acc := acc + (i * 13 + 5) / denom + (i % 7)
+  acc
+
+def main : Nat :=
+  hot_div 20000000 6
