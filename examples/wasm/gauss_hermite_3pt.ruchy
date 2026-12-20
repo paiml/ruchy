@@ -1,0 +1,10 @@
+-- 3-point Gauss-Hermite quadrature of (1 + x^2 + x^4) * exp(-x^2) on (-inf, inf)
+def f (x : f64) : f64 :=
+  let x2 := x * x
+  1.0 + x2 + x2 * x2
+
+def main : f64 :=
+  let r := 1.224744871391589
+  let w_mid := 1.1816359006036774
+  let w_side := 0.29540897515091935
+  w_side * (f (-r) + f r) + w_mid * f 0.0

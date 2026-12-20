@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.56.0] - 2026-12-20
+
+### Added
+- **260-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave56_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`four_sum_count_8`, `spiral_matrix_4x4`, `rotate_matrix_4x4`, `pascal_diag_fib`, `catalan_ballot_7`, `motzkin_dp_10`, `carmichael_561_test`, `pell_lucas_mat_pow`, `rk2_rossler_3d`, `gauss_hermite_3pt`), bringing the verified 4-way bit-exact flagship suite to **260 simulations**.
+- **Direct WASM `Ty::Bool` Equality/Inequality Folding (`src/wasm/const_fold.rs`):** Compile-time reflexive (`b == b -> true`, `b != b -> false`) and constant-pair boolean comparisons fold directly into `consts.bools` and prune dead `Op::If` branches.
+- **Prover Power 41.0 (`src/vc.rs`):** Symbolic additive-inverse cancellation (`x + (-x) == 0`, `(-x) + x == 0`) in `vc::arith` after overflow verification, preserving zero claim weakening under live Lean `4.15.0`.
+
 ## [5.55.0] - 2026-12-20
 
 ### Added

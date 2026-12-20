@@ -543,6 +543,12 @@ impl Walk<'_> {
                 let identity = match op {
                     BinOp::Add if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Add if x.lit == Some(0) => Some(y.clone()),
+                    BinOp::Add
+                        if y.text == format!("((0 : Int) - {})", x.text)
+                            || x.text == format!("((0 : Int) - {})", y.text) =>
+                    {
+                        Some(lit(0))
+                    }
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
