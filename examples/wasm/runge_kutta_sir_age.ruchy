@@ -1,0 +1,23 @@
+-- Flagship #44: 2-Group Age-Structured Epidemic SIR (< 4 KiB zero-WASI Direct WASM)
+
+type Group := { s : f64, i : f64, r : f64 }
+
+def main : f64 :=
+  let mut g0 := { s := 0.99, i := 0.01, r := 0.0 }
+  let mut g1 := { s := 0.995, i := 0.005, r := 0.0 }
+  let dt := 0.1
+  let gamma := 0.12
+  for step in 0..100 do
+    let inf0 := 0.35 * g0.i + 0.10 * g1.i
+    let inf1 := 0.10 * g0.i + 0.25 * g1.i
+    let ds0 := (0.0 - inf0 * g0.s) * dt
+    let dr0 := gamma * g0.i * dt
+    g0.s := g0.s + ds0
+    g0.i := g0.i - ds0 - dr0
+    g0.r := g0.r + dr0
+    let ds1 := (0.0 - inf1 * g1.s) * dt
+    let dr1 := gamma * g1.i * dt
+    g1.s := g1.s + ds1
+    g1.i := g1.i - ds1 - dr1
+    g1.r := g1.r + dr1
+  g0.r + g1.r

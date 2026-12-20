@@ -1,0 +1,23 @@
+-- Flagship #43: Sieve of Eratosthenes Prime Counter (< 4 KiB zero-WASI Direct WASM)
+-- Uses Vec<Bool> and Bool == true (zero-deopt native JIT Bool equality + Direct WASM).
+
+def main : Int :=
+  let n : Nat := 200
+  let mut is_prime := fill 200 true
+  is_prime[0] := false
+  is_prime[1] := false
+  for p in 2..15 do
+    if is_prime[p] == true then
+      let mut m : Nat := p * p
+      for step in 0..200 do
+        if m < n then
+          is_prime[m] := false
+          m := m + p
+        else ()
+    else ()
+  let mut count := 0
+  for i in 0..200 do
+    if is_prime[i] == true then
+      count := count + 1
+    else ()
+  count

@@ -1,0 +1,17 @@
+-- Flagship #42: 2D Nonlinear System Newton-Raphson Solver (< 4 KiB zero-WASI Direct WASM)
+-- Solves x^2 + y^2 = 4, x^2 - y = 1 using in-place COW SetField in native JIT + Direct WASM.
+
+type Pt2 := { x : f64, y : f64 }
+
+def main : f64 :=
+  let mut p := { x := 1.5, y := 1.0 }
+  for k in 0..12 do
+    let f1 := p.x * p.x + p.y * p.y - 4.0
+    let f2 := p.x * p.x - p.y - 1.0
+    -- Jacobian: [[2x, 2y], [2x, -1]], det = -2x - 4xy
+    let det := 0.0 - 2.0 * p.x - 4.0 * p.x * p.y
+    let dx := (0.0 - f1 - 2.0 * p.y * f2) / det
+    let dy := (2.0 * p.x * f2 - 2.0 * p.x * f1) / det
+    p.x := p.x - dx
+    p.y := p.y - dy
+  p.x + p.y
