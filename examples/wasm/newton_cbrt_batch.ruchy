@@ -1,0 +1,13 @@
+-- Newton cube-root batch solver across 5 positive targets
+def cbrt_newton (a : f64) : f64 :=
+  let mut x := if a > 1.0 then a / 3.0 else 1.0
+  for step in 0..14 do
+    x := (2.0 * x + a / (x * x)) / 3.0
+  x
+
+def main : f64 :=
+  let xs := [1.0, 8.0, 27.0, 64.0, 125.0]
+  let mut s := 0.0
+  for i in 0..5 do
+    s := s + cbrt_newton xs[i]
+  s

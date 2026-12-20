@@ -1,20 +1,16 @@
--- Flagship #47: 0/1 Knapsack Dynamic Programming (< 4 KiB zero-WASI Direct WASM)
-
+-- 0/1 Knapsack dynamic programming (5 items, capacity 10)
 def main : Int :=
-  let weights := [2, 3, 4, 5, 6]
-  let values := [3, 4, 5, 8, 10]
-  let cap : Nat := 11
-  let mut dp := fill 12 0
-  for item in 0..5 do
-    let w : Nat := weights[item]
-    let v := values[item]
-    let mut next_dp := dp
-    for c in 0..12 do
-      if c >= w then
-        let cand := dp[c - w] + v
-        if cand > next_dp[c] then
-          next_dp[c] := cand
-        else ()
-      else ()
-    dp := next_dp
-  dp[cap]
+  let wt : Vec Nat 5 := [2, 3, 4, 5, 6]
+  let val := [3, 4, 5, 8, 9]
+  let mut dp := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for i in 0..5 do
+    let w := wt[i]
+    let v := val[i]
+    let mut cap : Nat := 10
+    for step in 0..11 do
+      if cap >= w then
+        let take := dp[cap - w] + v
+        if take > dp[cap] then
+          dp[cap] := take
+      cap := if cap > 0 then cap - 1 else 0
+  dp[10]

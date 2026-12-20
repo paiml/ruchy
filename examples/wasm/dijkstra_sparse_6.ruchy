@@ -1,0 +1,16 @@
+-- 6-node CSR-style sparse adjacency list shortest-path relaxation
+def main : Int :=
+  let row_ptr : Vec Nat 7 := [0, 2, 4, 6, 7, 8, 8]
+  let col_idx : Vec Nat 8 := [1, 2, 2, 3, 3, 4, 5, 5]
+  let weight := [3, 8, 2, 5, 1, 6, 4, 2]
+  let mut dist := [0, 999, 999, 999, 999, 999]
+  for step in 0..5 do
+    for u in 0..6 do
+      let start := row_ptr[u]
+      let stop := row_ptr[u + 1]
+      for e in start..stop do
+        let v := col_idx[e]
+        let cand := dist[u] + weight[e]
+        if cand < dist[v] then
+          dist[v] := cand
+  dist[5]

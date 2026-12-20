@@ -1,0 +1,12 @@
+-- Deterministic LCG Monte-Carlo quarter-circle pi estimator (256 samples)
+def main : f64 :=
+  let mut seed := 12345
+  let mut inside := 0
+  for step in 0..256 do
+    seed := (seed * 1103515245 + 12345) % 2147483648
+    let x := int_to_f64 (seed % 10000) / 10000.0
+    seed := (seed * 1103515245 + 12345) % 2147483648
+    let y := int_to_f64 (seed % 10000) / 10000.0
+    if x * x + y * y <= 1.0 then
+      inside := inside + 1
+  4.0 * int_to_f64 inside / 256.0
