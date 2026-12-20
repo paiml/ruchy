@@ -45,7 +45,8 @@ pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<
         return None;
     }
     module.verify().ok()?;
-    let mut found = crate::oblige::all(&module, &[]);
+    let fell = crate::total::fallback_names(&typed);
+    let mut found = crate::oblige::all(&module, &fell);
     crate::sites::check(&module.dump(), &found).ok()?;
     let lean_src = crate::vc::file(&module, &found);
     let lean_ran = std::env::var_os(crate::lean::LEAN_VAR).is_some_and(|lean| {

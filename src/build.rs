@@ -2,11 +2,9 @@
 //! Enforces `module.verify()`, `sites::check`, `oblige::secret`, and uncached Lean 4.15.0 proofs.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
 fn rej(msg: String) -> (String, u8) {
     (msg, 1)
 }
-
 fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
     let mut f = if size {
         vec![
@@ -30,7 +28,6 @@ fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
     }
     f
 }
-
 fn run_rustc(
     flags: &[&str],
     extra: Option<&str>,
@@ -108,7 +105,8 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     module
         .verify()
         .map_err(|e| rej(format!("build: verify {file}: {e}\n")))?;
-    let mut found = crate::oblige::all(&module, &[]);
+    let fell = crate::total::fallback_names(&typed);
+    let mut found = crate::oblige::all(&module, &fell);
     crate::sites::check(&module.dump(), &found)
         .map_err(|e| rej(format!("build: sites {file}: {e}\n")))?;
     let (rs, proved_n, total_n) = if prove {

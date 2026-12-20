@@ -1,10 +1,14 @@
 //! Fable52 P0/P1 Soundness Gate:
-//! 1. `ruchy build` and `ruchy build --prove` MUST reject secret-dependent fault programs (P0-1).
+//! 1. `ruchy build`, `ruchy build --prove`, `ruchy bake`, and `lm::self_play::verify_bundle`
+//!    MUST reject real `SECRET_DIV` programs at `oblige::secret` ("would tell of the secret") (P0-1).
 //! 2. `ruchy build --strict` without `--prove` MUST fail loudly (P1-8).
 //! 3. `ruchy lm --self-play --emit-dir` MUST label 0-obligation rounds `no-obligations` (never `proved`)
-//!    and Rattle stubs `stub-unchecked` (never `checked`) (P1-9), and reject secret-dependent faults.
+//!    and Rattle stubs `stub-unchecked` (never `checked`) (P1-9).
 
 use std::process::Command;
+
+const SECRET_DIV: &str = "def f (k : secret Int) (d : Int) : secret Int := d / k\n\
+                          def main : Int := 1\n";
 
 #[test]
 fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
@@ -13,13 +17,9 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
     let _ = std::fs::remove_dir_all(&td);
     std::fs::create_dir_all(&td).expect("mkdir");
 
-    // 1. Secret-dependent division by zero must be rejected by `ruchy build` (and `--prove`)
+    // 1. Real SECRET_DIV syntax must pass parse+check and fail specifically at oblige::secret
     let secret_src = td.join("secret_div.ruchy");
-    std::fs::write(
-        &secret_src,
-        "def f (s : Secret Int) : Int := 10 / reveal s\ndef main : Int := f (secret 2)\n",
-    )
-    .expect("write secret_src");
+    std::fs::write(&secret_src, SECRET_DIV).expect("write secret_src");
     let out_bin = td.join("secret_bin");
     let b1 = Command::new(bin)
         .args([
@@ -30,9 +30,11 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
         ])
         .output()
         .expect("build secret");
+    assert!(!b1.status.success(), "ruchy build MUST reject SECRET_DIV");
+    let b1_err = String::from_utf8_lossy(&b1.stderr);
     assert!(
-        !b1.status.success(),
-        "ruchy build MUST reject secret-dependent fault program"
+        b1_err.contains("would tell of the secret"),
+        "ruchy build must fail at oblige::secret, got: {b1_err}"
     );
 
     if std::env::var_os("RUCHY_LEAN").is_some() {
@@ -48,9 +50,40 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
             .expect("build --prove secret");
         assert!(
             !b2.status.success(),
-            "ruchy build --prove MUST reject secret-dependent fault program"
+            "ruchy build --prove MUST reject SECRET_DIV"
+        );
+        let b2_err = String::from_utf8_lossy(&b2.stderr);
+        assert!(
+            b2_err.contains("would tell of the secret"),
+            "ruchy build --prove must fail at oblige::secret, got: {b2_err}"
         );
     }
+
+    // bake must also reject SECRET_DIV at oblige::secret
+    let bake_out = Command::new(bin)
+        .args([
+            "bake",
+            secret_src.to_str().unwrap(),
+            "--out",
+            td.join("bake_secret").to_str().unwrap(),
+        ])
+        .output()
+        .expect("bake secret");
+    assert!(
+        !bake_out.status.success(),
+        "ruchy bake MUST reject SECRET_DIV"
+    );
+    let bake_err = String::from_utf8_lossy(&bake_out.stderr);
+    assert!(
+        bake_err.contains("would tell of the secret"),
+        "ruchy bake must fail at oblige::secret, got: {bake_err}"
+    );
+
+    // self_play::verify_bundle must reject SECRET_DIV
+    assert!(
+        ruchy::lm::self_play::verify_bundle(SECRET_DIV, None, false).is_none(),
+        "self_play::verify_bundle MUST reject SECRET_DIV"
+    );
 
     // 2. `ruchy build --strict` without `--prove` must fail loudly (P1-8)
     let ok_src = td.join("ok.ruchy");
@@ -105,15 +138,6 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
         .expect("0-obligation program verifies");
     assert_eq!(b0.total, 0);
     assert_eq!(b0.lean_status, "no-obligations");
-    assert!(
-        ruchy::lm::self_play::verify_bundle(
-            "def f (s : Secret Int) : Int := 10 / reveal s\ndef main : Int := f (secret 2)\n",
-            None,
-            false
-        )
-        .is_none(),
-        "self_play::verify_bundle MUST reject secret-dependent fault program"
-    );
     assert!(
         manifest.contains("\"rattle\":{\"file\":\"round_1.rt\"")
             && manifest.contains("\"status\":\"stub-unchecked\""),
