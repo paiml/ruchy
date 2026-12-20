@@ -1526,7 +1526,7 @@ fn run_with_policy(
     };
     let module = crate::lower::lower(&typed);
     let ctx = crate::policy::module_features(&module, pol.dim);
-    let engine = if pol.dim == 2 && !pol.arms.is_empty() {
+    let engine = if !pol.arms.is_empty() {
         let idx = pol.select_arm(&ctx);
         if pol.arms[idx].name == "vm" {
             vm::Engine::Interpreter

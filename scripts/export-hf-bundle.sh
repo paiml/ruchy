@@ -11,9 +11,9 @@ POLICY_APR=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --self-test) SELF_TEST=1; shift ;;
-    --out) OUT_DIR="$2"; shift 2 ;;
-    --lm) LM_APR="$2"; shift 2 ;;
-    --policy) POLICY_APR="$2"; shift 2 ;;
+    --out) [ "$#" -ge 2 ] || { echo "export-hf-bundle: --out needs a value" >&2; exit 2; }; OUT_DIR="$2"; shift 2 ;;
+    --lm) [ "$#" -ge 2 ] || { echo "export-hf-bundle: --lm needs a value" >&2; exit 2; }; LM_APR="$2"; shift 2 ;;
+    --policy) [ "$#" -ge 2 ] || { echo "export-hf-bundle: --policy needs a value" >&2; exit 2; }; POLICY_APR="$2"; shift 2 ;;
     -h|--help)
       echo "usage: $0 [--self-test] --out <dir> [--lm <lm.apr>] [--policy <policy.apr>]"
       exit 0
@@ -40,9 +40,9 @@ export_bundle() {
     sha=$(sha256sum "$f" | awk '{print $1}')
     bytes=$(wc -c < "$f" | awk '{print $1}')
     awk -v path="$f" -v sha="$sha" -v bytes="$bytes" '
-      BEGIN { ORS=""; printf "{\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":%s,\"source\":\"", path, sha, bytes }
+      BEGIN { ORS=""; gsub(/\\/, "\\\\", path); gsub(/"/, "\\\"", path); printf "{\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":%s,\"source\":\"", path, sha, bytes }
       {
-        gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\r/, "")
+        gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, ""); gsub(/[[:cntrl:]]/, "")
         printf "%s\\n", $0
       }
       END { printf "\"}\n" }
@@ -92,7 +92,7 @@ tags:
   - rlvr
 ---
 # Ruchy Embedded Deterministic LM & RL Policy (.apr)
-SHA-256-sealed \`.apr\` weights trained with \`det_math\` (zero FMA, byte-identical across x86-64 and ARM64).
+SHA-256-sealed \`.apr\` weights: \`ruchy-lm.apr\` is trained with zero-FMA \`det_math\` (byte-identical across x86-64 and ARM64); \`ruchy-policy.apr\` is host-tuned from local benchmark timings.
 Reproduce with \`ruchy lm --pretrain\` and \`ruchy lm --self-play\`.
 MCARD
 

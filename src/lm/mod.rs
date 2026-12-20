@@ -88,8 +88,13 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 if let Ok(src) = std::fs::read_to_string(f) {
                     let toks = encode(&src);
                     if toks.len() >= 2 {
-                        let (_, g) = lm.forward_loss_and_grad(&toks[..toks.len().min(CTX + 1)]);
-                        lm.step_sgd(&g, 0.08);
+                        let (loss, g) = lm.forward_loss_and_grad(&toks[..toks.len().min(CTX + 1)]);
+                        if !loss.is_finite() || !lm.step_sgd(&g, 0.08) {
+                            return (
+                                Err("lm --pretrain: non-finite loss or gradient\n".into()),
+                                REJECTED,
+                            );
+                        }
                     }
                 }
             }
