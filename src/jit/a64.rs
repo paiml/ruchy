@@ -497,6 +497,23 @@ impl Asm<'_> {
                 self.store(d, Value::TAG_INT);
                 true
             }
+            (UnOp::Neg, kind @ (Kind::F64 | Kind::F32)) => {
+                let tag = if kind == Kind::F64 {
+                    Value::TAG_F64
+                } else {
+                    Value::TAG_F32
+                };
+                self.guard(a, tag);
+                self.guard_plain(d);
+                self.load_float(kind, 0, a);
+                self.compare_float(kind, 0, 0);
+                self.exit_if(VS);
+                // fneg d0, d0 (or s0, s0)
+                self.word(0x1E21_4000 | Self::double(kind));
+                self.slot_float(true, kind, 0, d);
+                self.set_tag(d, tag);
+                true
+            }
             (UnOp::Not, Kind::Bool) => {
                 self.guard(a, Value::TAG_BOOL);
                 self.guard_plain(d);

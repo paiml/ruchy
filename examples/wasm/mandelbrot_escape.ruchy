@@ -1,0 +1,29 @@
+-- Flagship #50: 16x16 Mandelbrot Fractal Escape-Time Counter (< 4 KiB zero-WASI Direct WASM)
+-- THE 50 `.ruchy` FLAGSHIP DIRECT-WASM SIMULATIONS MILESTONE!
+
+def escape_steps (cr : f64) (ci : f64) : Int :=
+  let mut zr := 0.0
+  let mut zi := 0.0
+  let mut steps := 0
+  let mut escaped := false
+  for k in 0..32 do
+    if !escaped then
+      let zr2 := zr * zr
+      let zi2 := zi * zi
+      if zr2 + zi2 > 4.0 then
+        escaped := true
+      else
+        zi := 2.0 * zr * zi + ci
+        zr := zr2 - zi2 + cr
+        steps := steps + 1
+    else ()
+  steps
+
+def main : Int :=
+  let mut acc := 0
+  for iy in 0..16 do
+    for ix in 0..16 do
+      let cr := -2.0 + int_to_f64 ix * 0.2
+      let ci := -1.5 + int_to_f64 iy * 0.2
+      acc := acc + escape_steps cr ci
+  acc

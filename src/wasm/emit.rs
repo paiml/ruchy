@@ -12,7 +12,7 @@
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
@@ -261,14 +261,40 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         uleb(&mut sec_elem, i as u64);
     }
 
-    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect can intern sigs)
+    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & COW helper can append)
     let mut used_table = false;
-    let mut sec_code = Vec::new();
-    uleb(&mut sec_code, module.fns.len() as u64);
+    let mut used_cow = false;
+    let cow_fn_idx = module.fns.len() as u32;
+    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(module.fns.len() + 1);
     for f in &module.fns {
-        let body = emit_func(f, &fn_index, &module.types, &mut type_sigs, &mut used_table)?;
+        let body = emit_func(
+            f,
+            &fn_index,
+            &module.types,
+            &mut type_sigs,
+            &mut used_table,
+            &mut used_cow,
+            cow_fn_idx,
+        )?;
+        fn_bodies.push(body);
+    }
+    if used_cow {
+        let cow_type_idx = type_sigs.len() as u32;
+        type_sigs.push((vec![I32, I32, I32], I32));
+        fn_bodies.push(vec_ops::build_cow_helper_body());
+        // Rebuild sec_func with the appended COW helper function
+        sec_func.clear();
+        uleb(&mut sec_func, (module.fns.len() + 1) as u64);
+        for i in 0..module.fns.len() {
+            uleb(&mut sec_func, i as u64);
+        }
+        uleb(&mut sec_func, u64::from(cow_type_idx));
+    }
+    let mut sec_code = Vec::new();
+    uleb(&mut sec_code, fn_bodies.len() as u64);
+    for body in &fn_bodies {
         uleb(&mut sec_code, body.len() as u64);
-        sec_code.extend_from_slice(&body);
+        sec_code.extend_from_slice(body);
     }
 
     // Section 1: Type section (serialized after codegen with all interned call_indirect sigs)
@@ -318,6 +344,9 @@ struct FnEmit<'a> {
     prim_refs: BTreeMap<Reg, String>,
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
+    used_cow: &'a mut bool,
+    cow_fn_idx: u32,
+    aliased_vecs: HashSet<Reg>,
 }
 
 fn emit_func(
@@ -326,6 +355,8 @@ fn emit_func(
     types: &BTreeMap<String, TypeDef>,
     type_sigs: &mut Vec<(Vec<u8>, u8)>,
     used_table: &mut bool,
+    used_cow: &mut bool,
+    cow_fn_idx: u32,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -373,6 +404,9 @@ fn emit_func(
         prim_refs: BTreeMap::new(),
         type_sigs,
         used_table,
+        used_cow,
+        cow_fn_idx,
+        aliased_vecs: vec_ops::collect_aliased_vecs(f),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -646,6 +680,9 @@ impl FnEmit<'_> {
                     self.closures.remove(d);
                     self.prim_refs.remove(d);
                 }
+                if d != a {
+                    self.emit_mark_vec_shared(*a);
+                }
                 self.local_get(self.reg_local[*a as usize]);
                 self.local_set(self.reg_local[*d as usize]);
             }
@@ -768,6 +805,9 @@ impl FnEmit<'_> {
                     .get(name.as_str())
                     .ok_or_else(|| format!("unknown function `{name}`"))?;
                 for &arg in args {
+                    self.emit_mark_vec_shared(arg);
+                }
+                for &arg in args {
                     self.local_get(self.reg_local[arg as usize]);
                 }
                 self.code.push(0x10); // call
@@ -840,49 +880,7 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::SetIndex(d, a, i, v) => {
-                let Ty::Vec(elem, _) = &self.f.regs[*a as usize] else {
-                    return Err("direct WASM SetIndex on non-Vec".into());
-                };
-                let esz = elem_size(elem)?;
-                self.local_get(self.reg_local[*i as usize]);
-                self.local_tee(self.tmp_i64_a);
-                self.i64_const(0);
-                self.code.push(0x53); // i64.lt_s
-                self.local_get(self.tmp_i64_a);
-                self.local_get(self.reg_local[*a as usize]);
-                self.code.push(0x28);
-                self.code.push(0x02);
-                self.code.push(0x00);
-                self.code.push(0xad);
-                self.code.push(0x59);
-                self.code.push(0x72);
-                self.code.push(0x04);
-                self.code.push(0x40);
-                self.emit_fault_return(FAULT_INDEX)?;
-                self.code.push(0x0b);
-                // In-place store at ptr + 8 + idx * esz
-                self.local_get(self.reg_local[*a as usize]);
-                self.i32_const(8);
-                self.code.push(0x6a);
-                self.local_get(self.tmp_i64_a);
-                self.code.push(0xa7);
-                self.i32_const(esz);
-                self.code.push(0x6c);
-                self.code.push(0x6a);
-                self.local_get(self.reg_local[*v as usize]);
-                match elem.as_ref() {
-                    Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x00]), // f64.store
-                    Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x00]), // f32.store
-                    Ty::Int | Ty::Nat | Ty::Fin(_) => {
-                        self.code.extend_from_slice(&[0x37, 0x03, 0x00])
-                    } // i64.store
-                    Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
-                        self.code.extend_from_slice(&[0x36, 0x02, 0x00])
-                    } // i32.store
-                    _ => unreachable!(),
-                }
-                self.local_get(self.reg_local[*a as usize]);
-                self.local_set(self.reg_local[*d as usize]);
+                self.emit_vec_set_index(*d, *a, *i, *v)?;
             }
             Op::Tuple(d, args) | Op::Record(d, args) => {
                 self.emit_tuple_or_record(*d, args)?;
