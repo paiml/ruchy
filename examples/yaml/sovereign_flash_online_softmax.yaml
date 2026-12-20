@@ -1,0 +1,27 @@
+---
+def: flash_online_merge
+args:
+  m_a: f64
+  l_a: f64
+  o_a: f64
+  m_b: f64
+  l_b: f64
+  o_b: f64
+returns: f64
+export: true
+total: true
+body: |
+  let m_new := max_f64 m_a m_b
+  let scale_a := exp_f64 (m_a - m_new)
+  let scale_b := exp_f64 (m_b - m_new)
+  let l_new := l_a * scale_a + l_b * scale_b
+  let o_new := (o_a * l_a * scale_a + o_b * l_b * scale_b) / max_f64 l_new 0.00000001
+  o_new + ln_f64 (max_f64 l_new 0.00000001) * 0.01
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  flash_online_merge 1.4 2.5 0.65 1.9 1.8 0.82
+    + flash_online_merge (0.0 - 0.5) 3.1 0.25 0.7 2.2 0.91
