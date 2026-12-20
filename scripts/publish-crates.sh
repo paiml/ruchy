@@ -46,6 +46,19 @@ if [ -z "$DRY_RUN" ]; then
     bash "$(dirname "$0")/deploy-cadence-gate.sh"
 fi
 
+# Mandatory pre-release teaching/learning + Hugging Face bundle export
+echo -e "\n${GREEN}Step 0: Pre-release self-play teaching/learning & HF bundle export${NC}"
+echo "------------------------------------------------------------------"
+cargo build --release -q
+LEARN_TMP=$(mktemp -d)
+./target/release/ruchy lm --init "$LEARN_TMP/student.apr" --seed 42
+./target/release/ruchy lm --pretrain "$LEARN_TMP/student.apr" corpus --steps 32 --out "$LEARN_TMP/teacher.apr"
+./target/release/ruchy lm --self-play "$LEARN_TMP/student.apr" "$LEARN_TMP/teacher.apr" --rounds 8 --out "$LEARN_TMP/promoted.apr"
+./target/release/ruchy policy --train "$LEARN_TMP/policy.apr" corpus/loop.ruchy
+bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
+rm -f "$LEARN_TMP/student.apr" "$LEARN_TMP/teacher.apr" "$LEARN_TMP/promoted.apr" "$LEARN_TMP/policy.apr"
+
+
 # Step 1: Publish the library crate
 echo -e "\n${GREEN}Step 1: Publishing ruchy library${NC}"
 echo "-----------------------------------"
