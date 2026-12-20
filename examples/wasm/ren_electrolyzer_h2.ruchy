@@ -1,0 +1,2 @@
+def h2_kg (kwh : f64) (eff : f64) : f64 := (kwh * eff) / 33.33
+def main : f64 := h2_kg 1000.0 0.68 + h2_kg 5000.0 0.72

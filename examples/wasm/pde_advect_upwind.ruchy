@@ -1,0 +1,6 @@
+def adv3 (k : Nat) (u0 : f64) (u1 : f64) (u2 : f64) : f64 :=
+  if k == 0 then u0 + u1 + u2
+  else
+    let c := 0.3
+    adv3 (k - 1) (u0 - c * (u0 - u2)) (u1 - c * (u1 - u0)) (u2 - c * (u2 - u1))
+def main : f64 := adv3 16 2.0 0.5 0.1

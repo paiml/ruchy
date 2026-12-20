@@ -1,0 +1,4 @@
+def obs (k : Nat) (xhat : f64) (x : f64) : f64 :=
+  if k == 0 then abs_f64 (x - xhat)
+  else obs (k - 1) (0.9 * xhat + 0.35 * (x - xhat)) (0.9 * x + 0.1)
+def main : f64 := obs 16 0.0 2.5

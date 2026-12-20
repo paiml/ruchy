@@ -1,0 +1,4 @@
+def fkpp (k : Nat) (u : f64) : f64 :=
+  if k == 0 then u
+  else fkpp (k - 1) (u + 0.1 * (u * (1.0 - u) + 0.05 * (0.5 - u)))
+def main : f64 := fkpp 20 0.2

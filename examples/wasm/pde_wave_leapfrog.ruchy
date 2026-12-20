@@ -1,0 +1,6 @@
+def wave (k : Nat) (u_prev : f64) (u_cur : f64) : f64 :=
+  if k == 0 then u_cur
+  else
+    let u_next := 2.0 * u_cur - u_prev - 0.16 * u_cur
+    wave (k - 1) u_cur u_next
+def main : f64 := wave 20 1.0 0.92

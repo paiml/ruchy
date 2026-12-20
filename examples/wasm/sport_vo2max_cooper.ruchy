@@ -1,0 +1,2 @@
+def vo2 (dist_m : f64) : f64 := (dist_m - 504.9) / 44.73
+def main : f64 := vo2 2800.0 + vo2 3400.0

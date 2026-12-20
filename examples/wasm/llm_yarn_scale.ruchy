@@ -1,0 +1,2 @@
+def yarn_t (scale : f64) : f64 := 0.1 * ln_f64 scale + 1.0
+def main : f64 := yarn_t 4.0 + yarn_t 16.0 + yarn_t 32.0

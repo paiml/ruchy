@@ -1,0 +1,2 @@
+def df_khz (f_ghz : f64) (v_rad : f64) : f64 := (f_ghz * 1.0e6 * v_rad) / 299792458.0
+def main : f64 := df_khz 12.0 6500.0 + df_khz 20.0 4200.0

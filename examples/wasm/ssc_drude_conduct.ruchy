@@ -1,0 +1,2 @@
+def sigma (n : f64) (tau : f64) : f64 := (n * 2.567e-38 * tau) / 9.109e-31 * 1.0e-6
+def main : f64 := sigma 8.5e28 2.5e-14 + sigma 5.9e28 4.0e-14

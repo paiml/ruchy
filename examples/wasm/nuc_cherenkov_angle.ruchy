@@ -1,0 +1,2 @@
+def cos_ch (n : f64) (beta : f64) : f64 := min_f64 1.0 (1.0 / (n * beta))
+def main : f64 := cos_ch 1.333 0.95 + cos_ch 1.5 0.9

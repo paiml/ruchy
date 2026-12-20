@@ -1,0 +1,3 @@
+def p_pv (irrad : f64) (area : f64) (eff : f64) (temp_c : f64) : f64 :=
+  irrad * area * eff * (1.0 - 0.004 * max_f64 0.0 (temp_c - 25.0))
+def main : f64 := p_pv 950.0 20.0 0.21 45.0 * 0.001

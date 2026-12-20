@@ -1,0 +1,4 @@
+def jac (k : Nat) (a : f64) (b : f64) : f64 :=
+  if k == 0 then a + b
+  else jac (k - 1) (0.25 * (10.0 + b + 0.0 + 0.0)) (0.25 * (a + 20.0 + 0.0 + 0.0))
+def main : f64 := jac 20 0.0 0.0

@@ -1,0 +1,4 @@
+def slant (re : f64) (h : f64) (el : f64) : f64 :=
+  let s := sin_f64 el
+  sqrt_f64 ((re + h) * (re + h) - re * re * cos_f64 el * cos_f64 el) - re * s
+def main : f64 := slant 6371.0 550.0 0.5235987755982988 + slant 6371.0 550.0 1.2

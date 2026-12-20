@@ -1,0 +1,23 @@
+# Pure-YAML Provable Alpine Ski Slalom Carving Stepper (zero-WASI < 4 KiB).
+def: step_ski
+total: true
+export: true
+args:
+  x: f64
+  vx: f64
+  vy: f64
+  edge: f64
+  dt: f64
+returns: f64
+body: |
+  let ax := 14.0 * sin_f64 edge
+  let ay := 9.81 * 0.28 - 0.02 * vy * vy
+  let nvx := min_f64 18.0 (max_f64 (0.0 - 18.0) (vx + ax * dt))
+  let nvy := min_f64 35.0 (max_f64 0.0 (vy + ay * dt))
+  (x + nvx * dt) + nvy
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_ski 4.0 2.5 18.0 0.45 0.1

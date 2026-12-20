@@ -1,0 +1,3 @@
+def be (e_ev : f64) (kt_ev : f64) : f64 :=
+  1.0 / max_f64 1.0e-9 (exp_f64 (min_f64 40.0 (e_ev / kt_ev)) - 1.0)
+def main : f64 := be 0.05 0.02585 + be 0.02 0.02585

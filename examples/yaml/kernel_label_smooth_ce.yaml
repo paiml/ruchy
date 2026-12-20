@@ -1,0 +1,19 @@
+# Pure-YAML Provable Label-Smoothed Binary Cross-Entropy Kernel (zero-WASI < 4 KiB).
+def: ls_bce
+total: true
+export: true
+args:
+  logit: f64
+  y: f64
+  eps: f64
+returns: f64
+body: |
+  let ys := y * (1.0 - eps) + 0.5 * eps
+  let p := 1.0 / (1.0 + exp_f64 (0.0 - logit))
+  0.0 - (ys * ln_f64 (max_f64 1.0e-12 p) + (1.0 - ys) * ln_f64 (max_f64 1.0e-12 (1.0 - p)))
+---
+def: main
+total: true
+returns: f64
+body: |
+  ls_bce 1.8 1.0 0.1 + ls_bce (0.0 - 1.2) 0.0 0.1

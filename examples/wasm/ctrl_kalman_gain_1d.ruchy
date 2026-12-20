@@ -1,0 +1,2 @@
+def kg (p : f64) (r : f64) : f64 := p / (p + r)
+def main : f64 := kg 0.8 0.2 + kg 0.1 0.5 + kg 2.0 0.4

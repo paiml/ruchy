@@ -1,0 +1,17 @@
+# Pure-YAML Provable Stochastic Weight Averaging (SWA) Kernel (zero-WASI < 4 KiB).
+def: swa_upd
+total: true
+export: true
+args:
+  w_swa: f64
+  w_cur: f64
+  n_models: f64
+returns: f64
+body: |
+  (w_swa * n_models + w_cur) / (n_models + 1.0)
+---
+def: main
+total: true
+returns: f64
+body: |
+  swa_upd 0.45 0.62 4.0 + swa_upd (0.0 - 0.3) (0.0 - 0.15) 9.0

@@ -1,0 +1,7 @@
+def bstep (k : Nat) (x1 : f64) (x2 : f64) : f64 :=
+  if k == 0 then x1 * x1 + x2 * x2
+  else
+    let z2 := x2 + x1
+    let u := (0.0 - x1) - 2.0 * z2 - x2
+    bstep (k - 1) (x1 + x2 * 0.05) (x2 + u * 0.05)
+def main : f64 := bstep 20 1.2 0.4

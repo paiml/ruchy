@@ -1,0 +1,7 @@
+def bach (f : f64) (k_str : f64) (sig : f64) (t : f64) : f64 :=
+  let s := sig * sqrt_f64 t
+  let d := (f - k_str) / s
+  let nd := 1.0 / (1.0 + exp_f64 (0.0 - 1.702 * d))
+  let pdf := 0.3989422804014327 * exp_f64 (0.0 - 0.5 * d * d)
+  (f - k_str) * nd + s * pdf
+def main : f64 := bach 100.0 98.0 12.0 0.5

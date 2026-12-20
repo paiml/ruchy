@@ -1,0 +1,21 @@
+# Pure-YAML Provable Curling Stone Ice-Friction & House Score Stepper (zero-WASI < 4 KiB).
+def: step_stone
+total: true
+export: true
+args:
+  x: f64
+  vx: f64
+  sweep: f64
+  dt: f64
+returns: f64
+body: |
+  let mu := if sweep > 0.5 then 0.08 else 0.15
+  let spd := max_f64 0.0 (abs_f64 vx - mu * 9.8 * dt)
+  let nvx := copysign_f64 spd vx
+  (x + nvx * dt) + nvx
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_stone 22.0 3.2 1.0 0.25 + step_stone 22.0 3.2 0.0 0.25

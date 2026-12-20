@@ -1,0 +1,4 @@
+def pi_approx : f64 :=
+  let c := (2.0 * sqrt_f64 2.0) / 9801.0
+  1.0 / (c * 1103.0)
+def main : f64 := pi_approx

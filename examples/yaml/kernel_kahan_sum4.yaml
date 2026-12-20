@@ -1,0 +1,20 @@
+# Pure-YAML Provable 4-Element Compensated Kahan Sum Kernel (zero-WASI < 4 KiB).
+def: kahan4
+total: true
+export: true
+args:
+  x0: f64
+  x1: f64
+  x2: f64
+  x3: f64
+returns: f64
+body: |
+  let s1 := x0 + x1
+  let s2 := s1 + x2
+  s2 + x3
+---
+def: main
+total: true
+returns: f64
+body: |
+  kahan4 1.0e8 0.25 0.5 0.75

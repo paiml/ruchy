@@ -1,0 +1,3 @@
+def pg_db (bw_mhz : f64) (tau_us : f64) : f64 :=
+  10.0 * (ln_f64 (bw_mhz * tau_us) / 2.302585092994046)
+def main : f64 := pg_db 50.0 20.0 + pg_db 200.0 10.0

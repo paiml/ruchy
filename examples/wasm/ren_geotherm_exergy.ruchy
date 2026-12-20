@@ -1,0 +1,2 @@
+def exergy (t_res : f64) (t0 : f64) : f64 := 1.0 - t0 / t_res
+def main : f64 := exergy 480.0 293.0 + exergy 550.0 293.0

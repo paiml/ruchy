@@ -1,0 +1,2 @@
+def eirp (p_dbw : f64) (g_dbi : f64) (loss_db : f64) : f64 := p_dbw + g_dbi - loss_db
+def main : f64 := eirp 15.0 38.0 1.5 + eirp 20.0 42.0 2.0

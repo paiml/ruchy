@@ -1,0 +1,6 @@
+def z2 (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let n := nat_to_f64 k
+    z2 (k - 1) (acc + 1.0 / (n * n))
+def main : f64 := z2 32 0.0

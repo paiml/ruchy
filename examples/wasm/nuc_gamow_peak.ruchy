@@ -1,0 +1,3 @@
+def gamow (e : f64) (eg : f64) (kt : f64) : f64 :=
+  exp_f64 ((0.0 - e / kt) - sqrt_f64 (eg / e))
+def main : f64 := gamow 15.0 493.0 10.0 + gamow 25.0 493.0 10.0

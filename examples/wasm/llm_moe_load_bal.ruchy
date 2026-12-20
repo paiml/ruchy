@@ -1,0 +1,3 @@
+def aux_loss (f0 : f64) (p0 : f64) (f1 : f64) (p1 : f64) : f64 :=
+  2.0 * (f0 * p0 + f1 * p1)
+def main : f64 := aux_loss 0.6 0.55 0.4 0.45 + aux_loss 0.5 0.5 0.5 0.5

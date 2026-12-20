@@ -1,0 +1,2 @@
+def trey (rp : f64) (rf : f64) (beta : f64) : f64 := (rp - rf) / beta
+def main : f64 := trey 0.14 0.04 1.2 + trey 0.11 0.04 0.8

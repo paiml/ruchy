@@ -1,0 +1,2 @@
+def f_drag (v : f64) : f64 := 28.0 * v * v
+def main : f64 := f_drag 1.5 + f_drag 2.0

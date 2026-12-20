@@ -1,0 +1,2 @@
+def cds_bps (pd : f64) (rec : f64) : f64 := pd * (1.0 - rec) * 10000.0
+def main : f64 := cds_bps 0.015 0.4 + cds_bps 0.04 0.35

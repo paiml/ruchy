@@ -1,0 +1,2 @@
+def kcal (met : f64) (mass : f64) (hrs : f64) : f64 := met * mass * hrs
+def main : f64 := kcal 9.8 72.0 0.75 + kcal 6.0 72.0 1.2

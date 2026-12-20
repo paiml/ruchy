@@ -1,0 +1,2 @@
+def h_next (h0 : f64) (cor : f64) (n : f64) : f64 := h0 * pow_f64 (cor * cor) n
+def main : f64 := h_next 2.0 0.8 3.0 + h_next 2.0 0.65 4.0

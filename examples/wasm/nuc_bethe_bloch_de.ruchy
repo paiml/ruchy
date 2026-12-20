@@ -1,0 +1,4 @@
+def bb (beta : f64) (z : f64) : f64 :=
+  let b2 := max_f64 0.01 (beta * beta)
+  (z * z / b2) * (ln_f64 (1000.0 * b2 / max_f64 0.01 (1.0 - b2)) - b2)
+def main : f64 := bb 0.6 1.0 + bb 0.85 2.0

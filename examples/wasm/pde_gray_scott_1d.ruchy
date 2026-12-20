@@ -1,0 +1,8 @@
+def gs (k : Nat) (u : f64) (v : f64) : f64 :=
+  if k == 0 then u + v
+  else
+    let uvv := u * v * v
+    let du := (0.0 - uvv) + 0.04 * (1.0 - u)
+    let dv := uvv - 0.10 * v
+    gs (k - 1) (u + du * 0.5) (v + dv * 0.5)
+def main : f64 := gs 20 0.8 0.25

@@ -1,0 +1,2 @@
+def calmar (cagr : f64) (mdd : f64) : f64 := cagr / max_f64 0.01 mdd
+def main : f64 := calmar 0.18 0.12 + calmar 0.24 0.15

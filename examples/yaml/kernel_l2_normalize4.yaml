@@ -1,0 +1,19 @@
+# Pure-YAML Provable 4D L2 Normalization Kernel (zero-WASI < 4 KiB).
+def: l2_norm4
+total: true
+export: true
+args:
+  x0: f64
+  x1: f64
+  x2: f64
+  x3: f64
+returns: f64
+body: |
+  let inv := 1.0 / max_f64 1.0e-12 (sqrt_f64 (x0 * x0 + x1 * x1 + x2 * x2 + x3 * x3))
+  (x0 + x1 + x2 + x3) * inv
+---
+def: main
+total: true
+returns: f64
+body: |
+  l2_norm4 3.0 4.0 0.0 0.0 + l2_norm4 1.0 1.0 1.0 1.0

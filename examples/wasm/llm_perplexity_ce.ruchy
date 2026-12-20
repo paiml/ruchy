@@ -1,0 +1,2 @@
+def ppl (ce : f64) : f64 := exp_f64 ce
+def main : f64 := ppl 1.8 + ppl 2.3 + ppl 3.1

@@ -1,0 +1,2 @@
+def hw_b (a : f64) (t : f64) : f64 := (1.0 - exp_f64 (0.0 - a * t)) / a
+def main : f64 := hw_b 0.1 2.0 + hw_b 0.1 10.0

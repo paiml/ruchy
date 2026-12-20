@@ -1,0 +1,2 @@
+def tustin (s : f64) (dt : f64) : f64 := (1.0 + 0.5 * s * dt) / (1.0 - 0.5 * s * dt)
+def main : f64 := tustin (0.0 - 2.0) 0.1 + tustin (0.0 - 4.0) 0.05

@@ -1,0 +1,4 @@
+def bragg (n : f64) (lam : f64) (d : f64) : f64 :=
+  let s := min_f64 0.999 ((n * lam) / (2.0 * d))
+  atan2_f64 s (sqrt_f64 (1.0 - s * s))
+def main : f64 := bragg 1.0 1.54 2.82 + bragg 2.0 1.54 2.82

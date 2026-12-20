@@ -1,0 +1,14 @@
+-- Flagship #1000 (MILLENNIAL 1,000-FLAGSHIP-SIM MILESTONE!):
+-- Ruchy 5.0 Sovereign Deterministic Zero-WASI < 4 KiB Computing Apotheosis!
+def apotheosis (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let x := nat_to_f64 k * 0.25
+    let r := nearest_f64 (x * 2.0) * 0.5
+    let s := sin_f64 r + cos_f64 (r * 0.5)
+    let p := pow_f64 (1.0 + abs_f64 s) 0.5
+    let t := tanh_f64 (0.25 * x)
+    let c := min_f64 3.0 (max_f64 0.1 (p * t + 0.5))
+    apotheosis (k - 1) (acc + copysign_f64 c s)
+
+def main : f64 := apotheosis 16 0.0

@@ -1,0 +1,7 @@
+def lw (k : Nat) (u0 : f64) (u1 : f64) (u2 : f64) : f64 :=
+  if k == 0 then u1
+  else
+    let c := 0.4
+    let nu1 := u1 - 0.5 * c * (u2 - u0) + 0.5 * c * c * (u2 - 2.0 * u1 + u0)
+    lw (k - 1) u0 nu1 u2
+def main : f64 := lw 16 1.2 0.8 0.3

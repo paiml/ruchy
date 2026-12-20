@@ -1,0 +1,3 @@
+def kvar (p_kw : f64) (phi1 : f64) (phi2 : f64) : f64 :=
+  p_kw * ((sin_f64 phi1 / cos_f64 phi1) - (sin_f64 phi2 / cos_f64 phi2))
+def main : f64 := kvar 500.0 0.6435 0.3175

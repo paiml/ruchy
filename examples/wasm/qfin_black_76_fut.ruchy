@@ -1,0 +1,7 @@
+def b76 (f : f64) (k_str : f64) (sig : f64) (t : f64) : f64 :=
+  let s := sig * sqrt_f64 t
+  let d1 := (ln_f64 (f / k_str) + 0.5 * s * s) / s
+  let n1 := 1.0 / (1.0 + exp_f64 (0.0 - 1.702 * d1))
+  let n2 := 1.0 / (1.0 + exp_f64 (0.0 - 1.702 * (d1 - s)))
+  exp_f64 (0.0 - 0.04 * t) * (f * n1 - k_str * n2)
+def main : f64 := b76 102.0 100.0 0.22 1.0

@@ -1,0 +1,4 @@
+def sabr (alpha : f64) (f : f64) (beta : f64) (rho : f64) (nu : f64) (t : f64) : f64 :=
+  let fb := pow_f64 f (1.0 - beta)
+  (alpha / fb) * (1.0 + ((2.0 - 3.0 * rho * rho) / 24.0) * nu * nu * t)
+def main : f64 := sabr 0.25 1.0 0.5 (0.0 - 0.3) 0.4 1.0

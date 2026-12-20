@@ -1,0 +1,4 @@
+def smith (y : f64) (ym : f64) (ym_d : f64) (r : f64) : f64 :=
+  let fb := y - ym_d + ym
+  1.5 * (r - fb)
+def main : f64 := smith 0.8 0.95 0.75 1.0 + smith 0.4 0.6 0.35 1.0

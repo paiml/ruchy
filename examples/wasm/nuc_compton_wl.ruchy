@@ -1,0 +1,2 @@
+def dlam_pm (theta : f64) : f64 := 2.42631023867 * (1.0 - cos_f64 theta)
+def main : f64 := dlam_pm 1.5707963267948966 + dlam_pm 3.141592653589793

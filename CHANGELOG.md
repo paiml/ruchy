@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.120.0] - 2026-12-20
+- **MILLENNIAL 1,000-FLAGSHIP-SIM MILESTONE (Waves 121–130, 100 new `< 4 KiB` zero-WASI sims -> 1,001 `.ruchy` flagship sims total!):** Control/estimation (Wave 121), nuclear/plasma physics (Wave 122), solid-state/superconductivity (Wave 123), numerical PDEs (Wave 124), quant derivatives/fixed income (Wave 125), LLM/Transformers (Wave 126), satellite/radar comms (Wave 127), biomechanics/sports (Wave 128), renewable energy/grid (Wave 129), and sovereign math culminating in **#1000 `millennial_1000_apotheosis`** (Wave 130).
+- **50 Total Pure-YAML Provable Games & ML Kernels (10 new):** `kernel_kahan_sum4`, `kernel_l2_normalize4`, `kernel_temperature_scale`, `kernel_label_smooth_ce`, `kernel_swa_blend`, `curling_stone_game`, `archery_wind_game`, `ski_slalom_game`, `drone_ring_game`, `millennial_1000_game` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify`).
+
 ## [5.115.0] - 2026-12-20
 - **NONINGENTENNIAL 900-Flagship-Sim Milestone (Waves 111–120, 100 new `< 4 KiB` zero-WASI sims -> 901 `.ruchy` flagship sims total):** Aerodynamics (Wave 111), structural mechanics (Wave 112), thermal/chemical engineering (Wave 113), optics/lasers/photonics (Wave 114), economics/OR (Wave 115), music/psychoacoustics (Wave 116), civil/hydraulic engineering (Wave 117), astronomy/celestial mechanics (Wave 118), coding theory/graphs (Wave 119), and mathematical biology culminating in `#900 noningentennial_900_zenith` (Wave 120).
 - **10 New Pure-YAML Flagship Modules (40 total pure-YAML provable games & ML kernels):** `kernel_rms_scale`, `kernel_flash_online_max`, `kernel_dpo_loss`, `kernel_spec_decode_accept`, `kernel_top_p_entropy`, `golf_putt_game`, `tower_defense_game`, `platformer_jump_game`, `submarine_depth_game`, `orbital_docking_game` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify`).
