@@ -1,0 +1,10 @@
+def hot_sbox (n : Nat) (sbox : Vec Int 16) : Int :=
+  let mut state := 5
+  for i in 0..n do
+    let k := (i * 5 + 1) % 16
+    state := state + sbox[k] * 3
+  state
+
+def main : Int :=
+  let s := [14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7]
+  hot_sbox 20000000 s
