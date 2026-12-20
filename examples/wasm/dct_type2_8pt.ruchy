@@ -1,0 +1,23 @@
+-- Flagship #312: 8-point Discrete Cosine Transform (DCT-II) via polynomial cos approximation
+def cos_approx (x : f64) : f64 :=
+  let x2 := x * x
+  1.0 - x2 * (0.5 - x2 * (0.041666666666666664 - x2 * 0.001388888888888889))
+
+def main : f64 :=
+  let sig := [1.0, 2.5, 3.0, 1.5, -0.5, -2.0, 0.25, 1.75]
+  let pi := 3.141592653589793
+  let mut acc := 0.0
+  let mut fk := 0.0
+  for _k in 0..8 do
+    let mut ck := 0.0
+    let mut fn_v := 0.5
+    for n in 0..8 do
+      let ang := pi * fk * fn_v / 8.0
+      let mut t := ang
+      while t > pi do
+        t := t - 2.0 * pi
+      ck := ck + sig[n] * cos_approx t
+      fn_v := fn_v + 1.0
+    acc := acc + ck * ck
+    fk := fk + 1.0
+  acc

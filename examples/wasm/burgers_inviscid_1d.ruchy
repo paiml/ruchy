@@ -1,0 +1,18 @@
+-- Flagship #319: 1D nonlinear Burgers conservation-law Lax-Friedrichs solver on 12 cells
+def main : f64 :=
+  let lam := 0.25
+  let mut u := [0.2, 0.5, 0.9, 1.0, 0.8, 0.4, 0.1, 0.0, -0.2, -0.4, -0.2, 0.0]
+  let mut next := zeros 12
+  for _step in 0..12 do
+    for i in 0..12 do
+      let l := if i == 0 then 11 else i - 1
+      let r := if i == 11 then 0 else i + 1
+      let fl := 0.5 * u[l] * u[l]
+      let fr := 0.5 * u[r] * u[r]
+      next[i] := 0.5 * (u[l] + u[r]) - 0.5 * lam * (fr - fl)
+    for i in 0..12 do
+      u[i] := next[i]
+  let mut energy := 0.0
+  for i in 0..12 do
+    energy := energy + u[i] * u[i]
+  energy

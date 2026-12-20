@@ -1151,9 +1151,11 @@ impl FnEmit<'_> {
                 }
                 self.block_depths.push(1);
                 self.block_broken.push(false);
-                self.emit_ops(ops)?;
-                self.code.push(0x0c); // br 0 (continue loop)
-                uleb(&mut self.code, 0);
+                let exited = self.emit_ops(ops)?;
+                if exited.is_none() {
+                    self.code.push(0x0c); // br 0 (continue loop)
+                    uleb(&mut self.code, 0);
+                }
                 self.block_depths.pop();
                 self.block_broken.pop();
                 for d in &mut self.block_depths {
@@ -1182,20 +1184,22 @@ impl FnEmit<'_> {
                 }
                 self.block_depths.push(1);
                 self.block_broken.push(false);
-                self.emit_ops(ops)?;
+                let exited = self.emit_ops(ops)?;
                 self.block_depths.pop();
                 self.block_broken.pop();
                 for d in &mut self.block_depths {
                     *d -= 2;
                 }
 
-                // var = var + 1; br 0
-                self.local_get(self.reg_local[*var as usize]);
-                self.i64_const(1);
-                self.code.push(0x7c); // i64.add
-                self.local_set(self.reg_local[*var as usize]);
-                self.code.push(0x0c);
-                uleb(&mut self.code, 0);
+                if exited.is_none() {
+                    // var = var + 1; br 0
+                    self.local_get(self.reg_local[*var as usize]);
+                    self.i64_const(1);
+                    self.code.push(0x7c); // i64.add
+                    self.local_set(self.reg_local[*var as usize]);
+                    self.code.push(0x0c);
+                    uleb(&mut self.code, 0);
+                }
                 self.code.push(0x0b); // end loop
                 self.code.push(0x0b); // end block
             }
@@ -1389,9 +1393,16 @@ impl FnEmit<'_> {
             "sum" => {
                 // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
                 let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);
+                let dst_loc = self.reg_local[d as usize];
+                if !is_f32 {
+                    if let Some(v) = self.consts.fold_vec_sum(args[0]) {
+                        self.f64_const(v);
+                        self.local_set(dst_loc);
+                        return Ok(());
+                    }
+                }
                 let stride: i32 = if is_f32 { 4 } else { 8 };
                 let vec_loc = self.reg_local[args[0] as usize];
-                let dst_loc = self.reg_local[d as usize];
                 self.local_get(vec_loc);
                 self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
                 self.local_set(self.tmp_i32_a);

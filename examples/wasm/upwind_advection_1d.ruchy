@@ -1,0 +1,17 @@
+-- Flagship #318: 1D first-order upwind advection PDE solver on 16 periodic cells (20 steps)
+def main : f64 :=
+  let cfl := 0.4
+  let mut u := [0.0, 0.2, 0.8, 1.0, 0.8, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut next := zeros 16
+  for _step in 0..20 do
+    for i in 0..16 do
+      let prev := if i == 0 then 15 else i - 1
+      next[i] := u[i] - cfl * (u[i] - u[prev])
+    for i in 0..16 do
+      u[i] := next[i]
+  let mut weighted := 0.0
+  let mut fi := 1.0
+  for i in 0..16 do
+    weighted := weighted + u[i] * fi
+    fi := fi + 1.0
+  weighted

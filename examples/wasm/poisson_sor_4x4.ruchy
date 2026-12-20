@@ -1,0 +1,11 @@
+-- Flagship #321: 2D Poisson equation SOR solver on a 6x6 grid (4x4 interior, Dirichlet 0 BC)
+def main : f64 :=
+  let w := 1.25
+  let mut u := zeros 36
+  for _iter in 0..20 do
+    for r in 1..5 do
+      for c in 1..5 do
+        let idx := r * 6 + c
+        let avg := 0.25 * (u[idx - 6] + u[idx + 6] + u[idx - 1] + u[idx + 1] + 1.0)
+        u[idx] := (1.0 - w) * u[idx] + w * avg
+  sum u

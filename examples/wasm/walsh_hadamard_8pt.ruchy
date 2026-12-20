@@ -1,0 +1,18 @@
+-- Flagship #311: 8-point Fast Walsh-Hadamard Transform (FWHT) butterfly energy checksum
+def main : f64 :=
+  let mut a := [1.0, 2.0, -1.0, 3.0, 0.5, -2.0, 4.0, 1.25]
+  let mut h : Nat := 1
+  while h < 8 do
+    let mut i : Nat := 0
+    while i < 8 do
+      for j in 0..h do
+        let u := a[i + j]
+        let v := a[i + j + h]
+        a[i + j] := u + v
+        a[i + j + h] := u - v
+      i := i + h * 2
+    h := h * 2
+  let mut energy := 0.0
+  for k in 0..8 do
+    energy := energy + a[k] * a[k]
+  energy

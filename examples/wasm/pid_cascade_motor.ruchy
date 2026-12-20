@@ -1,0 +1,22 @@
+-- Flagship #314: Cascaded outer-position + inner-velocity PID DC-motor controller (40 ticks)
+def main : f64 :=
+  let dt := 0.05
+  let target := 10.0
+  let mut pos := 0.0
+  let mut vel := 0.0
+  let mut int_pos := 0.0
+  let mut int_vel := 0.0
+  let mut prev_ep := target
+  for _t in 0..40 do
+    let ep := target - pos
+    int_pos := int_pos + ep * dt
+    let dep := (ep - prev_ep) / dt
+    prev_ep := ep
+    let v_ref := 1.5 * ep + 0.2 * int_pos + 0.05 * dep
+    let ev := v_ref - vel
+    int_vel := int_vel + ev * dt
+    let u := 2.0 * ev + 0.5 * int_vel
+    let acc := u - 0.3 * vel
+    vel := vel + acc * dt
+    pos := pos + vel * dt
+  pos * 10.0 + vel

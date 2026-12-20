@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.63.0] - 2026-12-20
+
+### Added — 330-Flagship-Sim Milestone
+- **330 Flagship Zero-WASI Direct-WASM Simulations (`321..=330`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`poisson_sor_4x4`, `biharmonic_beam_1d`, `diffusion_reaction_1d`, `lotka_volterra_rk2`, `sir_epidemic_rk2`, `duffing_oscillator`, `van_der_pol_rk2`, `lorenz_attractor_rk2`, `rossler_chaos_rk2`, `pendulum_cart_rk2`), all verified 4-way bit-exact (`tests/wave63_suite.rs`).
+- **Direct WASM Known-Length `Vec` Structural `==`/`!=` Folding & Dead-Continue Elision (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Folds `Vec` `==`/`!=` on mismatched known lengths (even for dynamic elements) or known scalar elements (`len <= 256`) directly to `i32.const 0/1`, and elides unreachable trailing `br 0` / loop-counter updates in `Op::Loop` and `Op::For`.
+- **Prover Power 48.0 (`src/vc.rs`):** Folds `Val::Vector` `==`/`!=` when literal lengths differ (`Eq -> False`, `Ne -> True`) in `vc::compared`, enabling Lean `4.15.0` to discharge unreachable branches vacuously, and deduplicates `vc::negated` via `canonical_neg`.
+
+## [5.62.0] - 2026-12-20
+
+### Added — 320-Flagship-Sim Milestone
+- **320 Flagship Zero-WASI Direct-WASM Simulations (`311..=320`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`walsh_hadamard_8pt`, `dct_type2_8pt`, `kalman_2d_posvel`, `pid_cascade_motor`, `lqr_scalar_riccati`, `verlet_double_mass`, `adi_heat_1d_8pt`, `upwind_advection_1d`, `burgers_inviscid_1d`, `wave_leapfrog_1d`), all verified 4-way bit-exact (`tests/wave62_suite.rs`).
+- **Direct WASM Known-Vector `sum` Constant Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Folds `sum` on known finite `Vec f64` values (`len <= 1024`) via exact left-to-right IEEE-754 accumulation into a single `f64.const` with zero runtime loop, and propagates `f64` constants through `Op::Get`, `Op::Payload`, `Op::Index`, and `sum`.
+- **Prover Power 47.0 (`src/vc.rs`):** Paren-balanced `(Not (Not p)) -> p` double-negation cancellation and boolean literal negation directly inside `vc::not()`, eliminating nested negations across `if !c` and `!!p` contracts.
+
 ## [5.61.0] - 2026-12-20
 
 ### Added — 310-Flagship-Sim Milestone

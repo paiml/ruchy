@@ -1,0 +1,23 @@
+-- Flagship #330: Small-angle inverted pendulum on a cart with PD stabilizer RK2 (30 ticks)
+def main : f64 :=
+  let dt := 0.02
+  let g := 9.81
+  let l := 1.0
+  let mut x := 0.0
+  let mut xd := 0.0
+  let mut th := 0.1
+  let mut thd := 0.0
+  for _t in 0..30 do
+    let u := 25.0 * th + 8.0 * thd + 1.0 * x + 1.5 * xd
+    let xdd1 := u
+    let thdd1 := (g * th - u) / l
+    let xm := x + 0.5 * dt * xd
+    let xdm := xd + 0.5 * dt * xdd1
+    let thm := th + 0.5 * dt * thd
+    let thdm := thd + 0.5 * dt * thdd1
+    let um := 25.0 * thm + 8.0 * thdm + 1.0 * xm + 1.5 * xdm
+    x := x + dt * xdm
+    xd := xd + dt * um
+    th := th + dt * thdm
+    thd := thd + dt * ((g * thm - um) / l)
+  x * 10.0 + th * 100.0 + thd

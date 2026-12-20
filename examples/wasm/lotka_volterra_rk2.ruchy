@@ -1,0 +1,19 @@
+-- Flagship #324: 2-species Lotka-Volterra predator-prey RK2 midpoint integration (60 steps)
+def main : f64 :=
+  let dt := 0.05
+  let a := 1.1
+  let b := 0.4
+  let c := 0.4
+  let d := 0.1
+  let mut x := 10.0
+  let mut y := 2.0
+  for _t in 0..60 do
+    let dx1 := a * x - b * x * y
+    let dy1 := d * x * y - c * y
+    let xm := x + 0.5 * dt * dx1
+    let ym := y + 0.5 * dt * dy1
+    let dx2 := a * xm - b * xm * ym
+    let dy2 := d * xm * ym - c * ym
+    x := x + dt * dx2
+    y := y + dt * dy2
+  x * 10.0 + y

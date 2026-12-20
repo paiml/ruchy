@@ -1,0 +1,20 @@
+-- Flagship #329: 3D Rossler chaotic attractor RK2 integration (50 steps)
+def main : f64 :=
+  let dt := 0.05
+  let a := 0.2
+  let b := 0.2
+  let c := 5.7
+  let mut x := 1.0
+  let mut y := 0.5
+  let mut z := 0.1
+  for _t in 0..50 do
+    let dx1 := -y - z
+    let dy1 := x + a * y
+    let dz1 := b + z * (x - c)
+    let xm := x + 0.5 * dt * dx1
+    let ym := y + 0.5 * dt * dy1
+    let zm := z + 0.5 * dt * dz1
+    x := x + dt * (-ym - zm)
+    y := y + dt * (xm + a * ym)
+    z := z + dt * (b + zm * (xm - c))
+  x + y * 0.1 + z * 0.01

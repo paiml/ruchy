@@ -1,0 +1,16 @@
+-- Flagship #320: 1D acoustic wave equation leapfrog FDTD on 16 fixed-end nodes (25 steps)
+def main : f64 :=
+  let c2 := 0.25
+  let mut prev := [0.0, 0.1, 0.3, 0.6, 0.9, 1.0, 0.9, 0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut cur := [0.0, 0.1, 0.3, 0.6, 0.9, 1.0, 0.9, 0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut next := zeros 16
+  for _step in 0..25 do
+    for i in 1..15 do
+      next[i] := 2.0 * cur[i] - prev[i] + c2 * (cur[i - 1] - 2.0 * cur[i] + cur[i + 1])
+    for i in 1..15 do
+      prev[i] := cur[i]
+      cur[i] := next[i]
+  let mut energy := 0.0
+  for i in 1..15 do
+    energy := energy + cur[i] * cur[i]
+  energy

@@ -1,0 +1,11 @@
+-- Flagship #322: 1D 4th-order Euler-Bernoulli clamped beam relaxation on 10 nodes
+def main : f64 :=
+  let mut w := zeros 10
+  let mut next := zeros 10
+  for _iter in 0..30 do
+    for i in 2..8 do
+      let rhs := 0.1 + 4.0 * (w[i - 1] + w[i + 1]) - (w[i - 2] + w[i + 2])
+      next[i] := 0.5 * w[i] + 0.5 * (rhs / 6.0)
+    for i in 2..8 do
+      w[i] := next[i]
+  sum w

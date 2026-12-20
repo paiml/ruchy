@@ -1,0 +1,16 @@
+-- Flagship #323: 1D Fisher-KPP reaction-diffusion traveling wave on 16 nodes
+def main : f64 :=
+  let dt := 0.05
+  let d := 0.2
+  let mut u := [1.0, 1.0, 0.9, 0.6, 0.3, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut next := zeros 16
+  for _step in 0..25 do
+    next[0] := 1.0
+    next[15] := 0.0
+    for i in 1..15 do
+      let lap := u[i - 1] - 2.0 * u[i] + u[i + 1]
+      let react := u[i] * (1.0 - u[i])
+      next[i] := u[i] + dt * (d * lap + react)
+    for i in 0..16 do
+      u[i] := next[i]
+  sum u

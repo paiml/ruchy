@@ -1,0 +1,20 @@
+-- Flagship #328: Chaotic 3D Lorenz attractor RK2 integration (40 steps)
+def main : f64 :=
+  let dt := 0.01
+  let sigma := 10.0
+  let rho := 28.0
+  let beta := 2.6666666666666665
+  let mut x := 1.0
+  let mut y := 1.0
+  let mut z := 1.0
+  for _t in 0..40 do
+    let dx1 := sigma * (y - x)
+    let dy1 := x * (rho - z) - y
+    let dz1 := x * y - beta * z
+    let xm := x + 0.5 * dt * dx1
+    let ym := y + 0.5 * dt * dy1
+    let zm := z + 0.5 * dt * dz1
+    x := x + dt * (sigma * (ym - xm))
+    y := y + dt * (xm * (rho - zm) - ym)
+    z := z + dt * (xm * ym - beta * zm)
+  x + y * 0.1 + z * 0.01
