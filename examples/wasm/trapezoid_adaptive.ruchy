@@ -1,0 +1,15 @@
+-- Composite trapezoidal rule with Richardson extrapolation on f(x) = x^3 + x on [0, 2]
+def f (x : f64) : f64 := x * x * x + x
+
+def trap (n : Int) : f64 :=
+  let h := 2.0 / int_to_f64 n
+  let mut s := 0.5 * (f 0.0 + f 2.0)
+  for i in 1..n do
+    s := s + f (int_to_f64 i * h)
+  s * h
+
+def main : f64 :=
+  let t1 := trap 8
+  let t2 := trap 16
+  -- Richardson extrapolation (exact integral of x^3 + x on [0, 2] is 4 + 2 = 6.0)
+  (4.0 * t2 - t1) / 3.0

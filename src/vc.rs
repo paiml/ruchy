@@ -888,10 +888,18 @@ impl Walk<'_> {
     fn negated(&mut self, dst: Reg, a: Reg) {
         match (range(self.ty(dst)), self.whole(a)) {
             (Some((lo, hi)), Some(x)) if lo < 0 => {
-                let result = Term {
-                    text: format!("((0 : Int) - {})", x.text),
-                    lit: None,
-                    vars: x.vars.clone(),
+                let neg_lit = x
+                    .lit
+                    .and_then(|n| n.checked_neg())
+                    .filter(|n| *n >= lo && *n <= hi);
+                let result = if let Some(n) = neg_lit {
+                    lit(n)
+                } else {
+                    Term {
+                        text: format!("((0 : Int) - {})", x.text),
+                        lit: None,
+                        vars: x.vars.clone(),
+                    }
                 };
                 self.checked(Kind::Neg, Some(within(&result, lo, hi)));
                 self.set(dst, Val::Whole(result));

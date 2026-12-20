@@ -1,0 +1,22 @@
+-- 3x3 linear system solver via Cramer's rule determinants
+def det3 (a : f64) (b : f64) (c : f64) (d : f64) (e : f64) (f : f64) (g : f64) (h : f64) (i : f64) : f64 :=
+  a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+def main : f64 :=
+  let a := 3.0
+  let b := 1.0
+  let c := -1.0
+  let d := 2.0
+  let e := -1.0
+  let f := 1.0
+  let g := 1.0
+  let h := 2.0
+  let i := 3.0
+  let r0 := 4.0
+  let r1 := 3.0
+  let r2 := 14.0
+  let denom := det3 a b c d e f g h i
+  let x := det3 r0 b c r1 e f r2 h i / denom
+  let y := det3 a r0 c d r1 f g r2 i / denom
+  let z := det3 a b r0 d e r1 g h r2 / denom
+  x + 2.0 * y + 3.0 * z

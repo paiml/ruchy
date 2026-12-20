@@ -1,0 +1,16 @@
+-- Bitwise popcount (Kernighan / division) & Hamming distance over 8-word vector
+def popcnt (x0 : Nat) : Nat :=
+  let mut x := x0
+  let mut c : Nat := 0
+  for step in 0..32 do
+    if x > 0 then
+      c := c + (x % 2)
+      x := x / 2
+  c
+
+def main : Nat :=
+  let a : Vec Nat 8 := [255, 170, 85, 1023, 15, 240, 7, 128]
+  let mut tot : Nat := 0
+  for i in 0..8 do
+    tot := tot + popcnt a[i]
+  tot
