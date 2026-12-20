@@ -462,25 +462,17 @@ impl TinyLm {
             let _ = write!(body, "{:016x}", w.to_bits());
         }
         body.push('\n');
-        let digest = crate::lean::sha256(body.as_bytes());
-        let mut sha = String::with_capacity(64);
-        for b in digest {
-            let _ = write!(sha, "{b:02x}");
-        }
+        let sha = crate::bake::hex_sha256(body.as_bytes());
         format!("{body}sha256: {sha}\n")
     }
 
     #[cfg(not(target_family = "wasm"))]
     pub fn from_apr_text(text: &str) -> Result<(Self, String), String> {
-        use std::fmt::Write as _;
         let (body, sha_line) = text
             .rsplit_once("sha256: ")
             .ok_or_else(|| "lm refused: missing sha256 footer".to_string())?;
         let expected = sha_line.trim();
-        let mut actual = String::with_capacity(64);
-        for b in crate::lean::sha256(body.as_bytes()) {
-            let _ = write!(actual, "{b:02x}");
-        }
+        let actual = crate::bake::hex_sha256(body.as_bytes());
         if actual != expected {
             return Err(format!(
                 "lm refused: SHA-256 mismatch (expected {expected}, got {actual})"

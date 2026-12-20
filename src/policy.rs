@@ -24,6 +24,13 @@ pub struct StageAGate {
     pub oracle_ulp_within_budget: bool,
 }
 
+#[cfg(not(target_family = "wasm"))]
+const OK_GATE: StageAGate = StageAGate {
+    deps_locked_6: true,
+    lean_proved: true,
+    four_engine_bit_exact: true,
+    oracle_ulp_within_budget: true,
+};
 impl StageAGate {
     pub fn passes(self) -> bool {
         self.deps_locked_6
@@ -154,11 +161,7 @@ impl AprPolicy {
                 weights.join(",")
             );
         }
-        let digest = crate::lean::sha256(body.as_bytes());
-        let mut hex = String::with_capacity(64);
-        for b in digest {
-            let _ = write!(hex, "{b:02x}");
-        }
+        let hex = crate::bake::hex_sha256(body.as_bytes());
         format!("{body}sha256: {hex}\n")
     }
 
@@ -169,11 +172,7 @@ impl AprPolicy {
             .rsplit_once("sha256: ")
             .ok_or_else(|| "policy refused: missing `sha256:` footer".to_string())?;
         let expected_sha = sha_line.trim().to_string();
-        let digest = crate::lean::sha256(body.as_bytes());
-        let mut actual_sha = String::with_capacity(64);
-        for b in digest {
-            let _ = write!(actual_sha, "{b:02x}");
-        }
+        let actual_sha = crate::bake::hex_sha256(body.as_bytes());
         if actual_sha != expected_sha {
             return Err(format!(
                 "policy refused: SHA-256 mismatch (expected {expected_sha}, got {actual_sha})"
@@ -437,12 +436,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
     match args {
         [flag] if flag == "--self-test" => {
             let mut pol = AprPolicy::new(2, 1.0, &["fast", "slow"]);
-            let ok_gate = StageAGate {
-                deps_locked_6: true,
-                lean_proved: true,
-                four_engine_bit_exact: true,
-                oracle_ulp_within_budget: true,
-            };
+            let ok_gate = OK_GATE;
             pol.arms[0].observe(&[1.0, 0.0], 0.9, ok_gate);
             pol.arms[1].observe(&[0.0, 1.0], 0.2, ok_gate);
             if pol.select_arm(&[1.0, 0.0]) != 0 {
@@ -489,23 +483,17 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 OK,
             )
         }
-        [flag, path] if flag == "--verify" => {
-            let text = match std::fs::read_to_string(path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy verify: {path}: {e}\n")), 1),
-            };
-            match AprPolicy::from_apr_text(&text) {
-                Ok((pol, digest)) => (
-                    Ok(format!(
-                        "policy verified: {path} (arms={}, dim={}, sha256={digest})\n",
-                        pol.arms.len(),
-                        pol.dim
-                    )),
-                    OK,
-                ),
-                Err(e) => (Err(format!("policy verify failed: {e}\n")), 1),
-            }
-        }
+        [flag, path] if flag == "--verify" => match read_apr(path, "verify") {
+            Ok((pol, digest)) => (
+                Ok(format!(
+                    "policy verified: {path} (arms={}, dim={}, sha256={digest})\n",
+                    pol.arms.len(),
+                    pol.dim
+                )),
+                OK,
+            ),
+            Err(e) => e,
+        },
         [flag, path, arm_s, reward_s, ctx_s] if flag == "--observe" => {
             let (mut pol, _) = match read_apr(path, "observe") {
                 Ok(v) => v,
@@ -548,12 +536,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                     )
                 }
             };
-            let gate = StageAGate {
-                deps_locked_6: true,
-                lean_proved: true,
-                four_engine_bit_exact: true,
-                oracle_ulp_within_budget: true,
-            };
+            let gate = OK_GATE;
             if !pol.arms[arm_idx].observe(&ctx, reward, gate) {
                 return (
                     Err("policy observe: Stage-A gate or Cholesky update rejected\n".into()),
@@ -694,46 +677,35 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 OK,
             )
         }
-        [flag, path] if flag == "--inspect" => {
-            let text = match std::fs::read_to_string(path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy inspect: {path}: {e}\n")), 1),
-            };
-            match AprPolicy::from_apr_text(&text) {
-                Ok((pol, digest)) => {
-                    let arms_json: Vec<String> = pol
-                        .arms
-                        .iter()
-                        .map(|a| {
-                            let th: Vec<String> =
-                                a.theta.iter().map(|w| format!("{w:.6}")).collect();
-                            format!(
-                                "{{\"name\":\"{}\",\"updates\":{},\"theta\":[{}]}}",
-                                a.name,
-                                a.updates,
-                                th.join(",")
-                            )
-                        })
-                        .collect();
-                    (
-                        Ok(format!(
-                            "{{\"schema\":\"{}\",\"dim\":{},\"sha256\":\"{digest}\",\"arms\":[{}]}}\n",
-                            pol.schema,
-                            pol.dim,
-                            arms_json.join(",")
-                        )),
-                        OK,
-                    )
-                }
-                Err(e) => (Err(format!("policy inspect failed: {e}\n")), REJECTED),
+        [flag, path] if flag == "--inspect" => match read_apr(path, "inspect") {
+            Ok((pol, digest)) => {
+                let arms_json: Vec<String> = pol
+                    .arms
+                    .iter()
+                    .map(|a| {
+                        let th: Vec<String> = a.theta.iter().map(|w| format!("{w:.6}")).collect();
+                        format!(
+                            "{{\"name\":\"{}\",\"updates\":{},\"theta\":[{}]}}",
+                            a.name,
+                            a.updates,
+                            th.join(",")
+                        )
+                    })
+                    .collect();
+                (
+                    Ok(format!(
+                        "{{\"schema\":\"{}\",\"dim\":{},\"sha256\":\"{digest}\",\"arms\":[{}]}}\n",
+                        pol.schema,
+                        pol.dim,
+                        arms_json.join(",")
+                    )),
+                    OK,
+                )
             }
-        }
+            Err(e) => e,
+        },
         [flag, apr_path, src_dir] if flag == "--eval" => {
-            let text = match std::fs::read_to_string(apr_path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy eval: read {apr_path}: {e}\n")), 1),
-            };
-            let (pol, digest) = match AprPolicy::from_apr_text(&text) {
+            let (pol, digest) = match read_apr(apr_path, "eval") {
                 Ok((p, d)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => (p, d),
                 Ok(_) => {
                     return (
@@ -741,12 +713,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         REJECTED,
                     )
                 }
-                Err(e) => {
-                    return (
-                        Err(format!("policy eval: verify {apr_path}: {e}\n")),
-                        REJECTED,
-                    )
-                }
+                Err(e) => return e,
             };
             let files = match collect_policy_sources(src_dir, "eval") {
                 Ok(v) => v,
@@ -785,31 +752,13 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             )
         }
         [flag, old_path, new_path] if flag == "--diff" => {
-            let old_text = match std::fs::read_to_string(old_path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy diff: read {old_path}: {e}\n")), 1),
-            };
-            let new_text = match std::fs::read_to_string(new_path) {
-                Ok(t) => t,
-                Err(e) => return (Err(format!("policy diff: read {new_path}: {e}\n")), 1),
-            };
-            let (old_pol, old_sha) = match AprPolicy::from_apr_text(&old_text) {
+            let (old_pol, old_sha) = match read_apr(old_path, "diff") {
                 Ok(v) => v,
-                Err(e) => {
-                    return (
-                        Err(format!("policy diff: verify {old_path}: {e}\n")),
-                        REJECTED,
-                    )
-                }
+                Err(e) => return e,
             };
-            let (new_pol, new_sha) = match AprPolicy::from_apr_text(&new_text) {
+            let (new_pol, new_sha) = match read_apr(new_path, "diff") {
                 Ok(v) => v,
-                Err(e) => {
-                    return (
-                        Err(format!("policy diff: verify {new_path}: {e}\n")),
-                        REJECTED,
-                    )
-                }
+                Err(e) => return e,
             };
             if old_pol.dim != new_pol.dim || old_pol.arms.len() != new_pol.arms.len() {
                 return (
