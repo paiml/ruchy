@@ -414,7 +414,7 @@ fn plain(text: &str, pos: Pos, bracketed: bool) -> Res<Text> {
 }
 
 const FN_KEYS: &[&str] = &[
-    "def", "total", "tool", "args", "returns", "requires", "ensures", "body", "at",
+    "def", "total", "tool", "export", "args", "returns", "requires", "ensures", "body", "at",
 ];
 const TYPE_KEYS: &[&str] = &["type", "params", "record", "variants"];
 
@@ -554,6 +554,7 @@ fn fn_decl(mut e: Entries) -> Res<FnDecl> {
     let ret = e.need("returns")?;
     let fn_name = name(&named, false, "a function name")?;
     let tool = e.mark("tool")?;
+    let export = e.mark("export")?;
     // `at:` is the address of a tool that another server runs; it
     // stands where `body:` does, and only on a tool.
     let body = match e.take("at") {
@@ -582,6 +583,7 @@ fn fn_decl(mut e: Entries) -> Res<FnDecl> {
         name: fn_name,
         total: e.mark("total")?,
         tool,
+        export,
         params,
         ret: ty(ret, "returns")?,
         requires: contracts(e.take("requires"), "requires")?,

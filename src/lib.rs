@@ -7,10 +7,13 @@
 mod agg;
 mod aprender;
 pub mod ast;
+#[cfg(not(target_family = "wasm"))]
+pub mod bake;
 pub mod check;
 pub mod cli;
 mod code;
 pub mod contract;
+pub mod det_math;
 pub mod effect;
 pub mod english;
 mod fft;

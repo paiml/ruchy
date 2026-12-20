@@ -582,6 +582,7 @@ fn func(regs: Vec<Ty>, params: Vec<u32>, body: Vec<Op>) -> Func {
         name: "f".to_string(),
         total: false,
         tool: false,
+        export: false,
         effects: ruchy::effect::Effects::PURE,
         params,
         regs,

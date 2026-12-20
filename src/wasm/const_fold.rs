@@ -16,7 +16,7 @@ pub(super) enum ScalarConst {
     F32(f32),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct ConstEnv {
     pub(super) bools: BTreeMap<Reg, bool>,
     pub(super) ints: BTreeMap<Reg, i64>,

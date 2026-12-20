@@ -1,0 +1,44 @@
+# Provable YAML ML Kernel 3/5: Flat 2D Matrix Multiply with Lean-proved `i * cols + j < rows * cols`.
+# kind: lean (2D rect_mul_step index bounds & totality) | runtime (is_finite_f64) | falsify (4-way bit parity)
+def: matmul_trace
+total: true
+export: true
+args:
+  m: Nat
+  k: Nat
+  n: Nat
+returns: f64
+requires:
+  - m >= 1
+  - k >= 1
+  - n >= 1
+  - m <= 32
+  - k <= 32
+  - n <= 32
+body: |
+  let a_len : Nat := m * k
+  let b_len : Nat := k * n
+  let c_len : Nat := m * n
+  let mut a := zeros a_len
+  let mut b := zeros b_len
+  let mut c := zeros c_len
+  for i in 0..m do
+    for p in 0..k do
+      a[i * k + p] := (nat_to_f64 (i + p + 1)) * 0.25
+  for p in 0..k do
+    for j in 0..n do
+      b[p * n + j] := (nat_to_f64 (p + 2 * j + 1)) * 0.15
+  for i in 0..m do
+    for j in 0..n do
+      let mut s : f64 := 0.0
+      for p in 0..k do
+        s := s + a[i * k + p] * b[p * n + j]
+      c[i * n + j] := s
+  let out_sum : f64 := sum c
+  if is_finite_f64 out_sum then out_sum else 0.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  matmul_trace 4 4 4

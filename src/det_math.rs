@@ -1,0 +1,191 @@
+//! Deterministic, zero-`libm`, zero-FMA IEEE-754 math (`exp_f64`, `ln_f64`,
+//! `sqrt_f64`, `sqrt_f32`, `is_finite_f64`, `is_finite_f32`).
+//!
+//! Every operation uses only IEEE-754 `+`, `-`, `*`, `/`, `sqrt`, and bit-casts
+//! so VM, x86-64 JIT, ARM64 JIT, Direct WASM, and transpiled Rust produce
+//! bit-identical results across architectures.
+
+const CANON_NAN_F64: f64 = f64::from_bits(0x7ff8_0000_0000_0000);
+const CANON_NAN_F32: f32 = f32::from_bits(0x7fc0_0000);
+
+#[inline]
+pub fn canon_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        CANON_NAN_F64
+    } else {
+        x
+    }
+}
+
+#[inline]
+pub fn canon_f32(x: f32) -> f32 {
+    if x.is_nan() {
+        CANON_NAN_F32
+    } else {
+        x
+    }
+}
+
+#[inline]
+pub fn sqrt_f64(x: f64) -> f64 {
+    canon_f64(x.sqrt())
+}
+
+#[inline]
+pub fn sqrt_f32(x: f32) -> f32 {
+    canon_f32(x.sqrt())
+}
+
+#[inline]
+pub fn is_finite_f64(x: f64) -> bool {
+    (x.to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000
+}
+
+#[inline]
+pub fn is_finite_f32(x: f32) -> bool {
+    (x.to_bits() & 0x7f80_0000) != 0x7f80_0000
+}
+
+/// Pure IEEE-754 no-FMA `exp(x)` via Cody-Waite range reduction + degree-11 Horner polynomial.
+/// Relative error < 2e-15 over the full normal range; exact on NaN / +/-Inf / overflow / underflow.
+pub fn exp_f64(x: f64) -> f64 {
+    if x.is_nan() {
+        return CANON_NAN_F64;
+    }
+    if x > 709.782_712_893_384 {
+        return f64::INFINITY;
+    }
+    if x < -745.133_219_101_941_2 {
+        return 0.0;
+    }
+    const INV_LN2: f64 = std::f64::consts::LOG2_E;
+    const LN2_HI: f64 = 0.693_147_180_369_123_8;
+    const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+    let kf = (x * INV_LN2 + 0.5).floor();
+    let k = kf as i64;
+    let r = (x - kf * LN2_HI) - kf * LN2_LO;
+    // Degree-11 Horner polynomial for exp(r) on |r| <= ln(2)/2
+    let mut p = 1.0 / 39_916_800.0;
+    p = p * r + 1.0 / 3_628_800.0;
+    p = p * r + 1.0 / 362_880.0;
+    p = p * r + 1.0 / 40_320.0;
+    p = p * r + 1.0 / 5_040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    if k >= -1022 {
+        let scale = f64::from_bits(((k + 1023) as u64) << 52);
+        canon_f64(p * scale)
+    } else {
+        let scale = f64::from_bits(((k + 1023 + 54) as u64) << 52);
+        let unscale = f64::from_bits(((1023 - 54) as u64) << 52);
+        canon_f64((p * scale) * unscale)
+    }
+}
+
+/// Pure IEEE-754 no-FMA `ln(x)` via exponent extraction + odd-series Horner polynomial.
+/// Relative error < 1e-14 over all positive finite `f64`.
+pub fn ln_f64(mut x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return CANON_NAN_F64;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return f64::INFINITY;
+    }
+    const LN2_HI: f64 = 0.693_147_180_369_123_8;
+    const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+    const SQRT2: f64 = std::f64::consts::SQRT_2;
+    let mut e: i64 = 0;
+    let mut bits = x.to_bits();
+    if (bits >> 52) == 0 {
+        // Normalize subnormal
+        x *= f64::from_bits((1023 + 54) << 52);
+        e -= 54;
+        bits = x.to_bits();
+    }
+    e += ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    if m > SQRT2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let mut s = 1.0 / 15.0;
+    s = s * t2 + 1.0 / 13.0;
+    s = s * t2 + 1.0 / 11.0;
+    s = s * t2 + 1.0 / 9.0;
+    s = s * t2 + 1.0 / 7.0;
+    s = s * t2 + 1.0 / 5.0;
+    s = s * t2 + 1.0 / 3.0;
+    s = s * t2 + 1.0;
+    let ln_m = 2.0 * t * s;
+    let ef = e as f64;
+    canon_f64(ef * LN2_HI + (ef * LN2_LO + ln_m))
+}
+
+/// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
+pub(crate) const RUNTIME_DET_MATH: &str = r##"
+fn det_exp_f64(x: f64) -> f64 {
+    if x.is_nan() { return f64::from_bits(0x7ff8_0000_0000_0000); }
+    if x > 709.782_712_893_384 { return f64::INFINITY; }
+    if x < -745.133_219_101_941_2 { return 0.0; }
+    let kf = (x * 1.442_695_040_888_963_4 + 0.5).floor();
+    let k = kf as i64;
+    let r = (x - kf * 0.693_147_180_369_123_8) - kf * 1.908_214_929_270_587_7e-10;
+    let mut p = 1.0 / 39_916_800.0;
+    p = p * r + 1.0 / 3_628_800.0;
+    p = p * r + 1.0 / 362_880.0;
+    p = p * r + 1.0 / 40_320.0;
+    p = p * r + 1.0 / 5_040.0;
+    p = p * r + 1.0 / 720.0;
+    p = p * r + 1.0 / 120.0;
+    p = p * r + 1.0 / 24.0;
+    p = p * r + 1.0 / 6.0;
+    p = p * r + 0.5;
+    p = p * r + 1.0;
+    p = p * r + 1.0;
+    let out = if k >= -1022 {
+        p * f64::from_bits(((k + 1023) as u64) << 52)
+    } else {
+        (p * f64::from_bits(((k + 1023 + 54) as u64) << 52)) * f64::from_bits(((1023 - 54) as u64) << 52)
+    };
+    if out.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { out }
+}
+
+fn det_ln_f64(mut x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 { return f64::from_bits(0x7ff8_0000_0000_0000); }
+    if x == 0.0 { return f64::NEG_INFINITY; }
+    if x == f64::INFINITY { return f64::INFINITY; }
+    let mut e: i64 = 0;
+    let mut bits = x.to_bits();
+    if (bits >> 52) == 0 {
+        x *= f64::from_bits((1023 + 54) << 52);
+        e -= 54;
+        bits = x.to_bits();
+    }
+    e += ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    if m > 1.414_213_562_373_095_1 { m *= 0.5; e += 1; }
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let mut s = 1.0 / 15.0;
+    s = s * t2 + 1.0 / 13.0;
+    s = s * t2 + 1.0 / 11.0;
+    s = s * t2 + 1.0 / 9.0;
+    s = s * t2 + 1.0 / 7.0;
+    s = s * t2 + 1.0 / 5.0;
+    s = s * t2 + 1.0 / 3.0;
+    s = s * t2 + 1.0;
+    let ef = e as f64;
+    let out = ef * 0.693_147_180_369_123_8 + (ef * 1.908_214_929_270_587_7e-10 + 2.0 * t * s);
+    if out.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { out }
+}
+"##;

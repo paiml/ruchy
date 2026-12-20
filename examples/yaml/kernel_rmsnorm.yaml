@@ -1,0 +1,32 @@
+# Provable YAML ML Kernel 1/5: RMSNorm (Llama/Qwen architecture).
+# kind: lean (loop/index bounds & totality) | runtime (is_finite_f64) | falsify (4-way bit parity)
+def: rmsnorm_sum
+total: true
+export: true
+args:
+  n: Nat
+  eps: f64
+returns: f64
+requires:
+  - n >= 1
+  - n <= 256
+body: |
+  let mut x := zeros n
+  for i in 0..n do
+    x[i] := (nat_to_f64 i) * 0.35 - 0.7
+  let mut sq : f64 := 0.0
+  for i in 0..n do
+    let v : f64 := x[i]
+    sq := sq + v * v
+  let rms : f64 := sqrt_f64 (sq / (nat_to_f64 n) + eps)
+  let mut acc : f64 := 0.0
+  for i in 0..n do
+    let y : f64 := x[i] / rms
+    acc := acc + y * ((nat_to_f64 i) * 0.1 + 1.0)
+  if is_finite_f64 acc then acc else 0.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  rmsnorm_sum 16 0.00001

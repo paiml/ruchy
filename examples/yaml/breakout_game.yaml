@@ -1,0 +1,98 @@
+# Flagship Provable YAML Game (`interactive.paiml.com`-compatible, zero-WASI < 4 KiB).
+# kind: lean (score/lives invariants & totality) | runtime (overflow/contract) | falsify (4-way replay parity)
+type: GameState
+record:
+  bx: f64
+  by: f64
+  vx: f64
+  vy: f64
+  px: f64
+  score: Int
+  lives: Int
+---
+def: init
+total: true
+export: true
+returns: GameState
+ensures:
+  - result.score >= 0
+  - result.lives >= 0
+body: |
+  { bx := 8.0, by := 12.0, vx := 0.65, vy := -0.85, px := 8.0, score := 0, lives := 3 }
+---
+def: step
+total: true
+export: true
+args:
+  s: GameState
+  dir: Int
+returns: GameState
+requires:
+  - s.score >= 0
+  - s.score <= 100000
+  - s.lives >= 0
+  - s.lives <= 10
+ensures:
+  - result.score >= s.score
+  - result.lives >= 0
+body: |
+  let mut px : f64 := s.px + (int_to_f64 dir) * 0.75
+  if px < 2.0 then
+    px := 2.0
+  if px > 14.0 then
+    px := 14.0
+  let mut bx : f64 := s.bx + s.vx
+  let mut by : f64 := s.by + s.vy
+  let mut vx : f64 := s.vx
+  let mut vy : f64 := s.vy
+  let mut score : Int := s.score
+  let mut lives : Int := s.lives
+  if bx < 0.5 then
+    bx := 0.5
+    vx := -vx
+  if bx > 15.5 then
+    bx := 15.5
+    vx := -vx
+  if by > 19.5 then
+    by := 19.5
+    vy := -vy
+    score := score + 10
+  if by < 1.5 && vy < 0.0 then
+    let dx : f64 := bx - px
+    if dx >= -2.2 && dx <= 2.2 then
+      by := 1.5
+      vy := -vy
+      score := score + 5
+    else
+      if lives > 0 then
+        lives := lives - 1
+      bx := 8.0
+      by := 12.0
+      vy := 0.85
+  { bx := bx, by := by, vx := vx, vy := vy, px := px, score := score, lives := lives }
+---
+def: render
+total: true
+export: true
+args:
+  s: GameState
+returns: Vec f32 8
+body: |
+  let bx : f32 := f64_to_f32 s.bx
+  let by : f32 := f64_to_f32 s.by
+  let px : f32 := f64_to_f32 s.px
+  let sc : f32 := f64_to_f32 (int_to_f64 s.score)
+  [bx, by, f64_to_f32 0.5, f64_to_f32 0.5, px, f64_to_f32 1.0, f64_to_f32 4.0, sc]
+---
+def: main
+total: true
+returns: Int
+body: |
+  let mut st : GameState := init
+  for t in 0..60 do
+    let dir : Int := if t % 3 == 0 then 1 else -1
+    if st.score <= 100000 && st.lives >= 0 && st.lives <= 10 then
+      st := step st dir
+  let buf := render st
+  let chk : f64 := f32_to_f64 (sum_f32 buf)
+  if is_finite_f64 chk then st.score * 10 + st.lives else -1

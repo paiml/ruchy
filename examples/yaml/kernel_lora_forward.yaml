@@ -1,0 +1,58 @@
+# Provable YAML ML Kernel 5/5: LoRA Fine-Tuning Forward Pass y = W x + (alpha / r) * B (A x).
+# kind: lean (2D rect_mul_step index bounds & totality) | runtime (is_finite_f64) | falsify (4-way bit parity)
+def: lora_forward_sum
+total: true
+export: true
+args:
+  d_in: Nat
+  d_out: Nat
+  rank: Nat
+  alpha: f64
+returns: f64
+requires:
+  - d_in >= 1
+  - d_out >= 1
+  - rank >= 1
+  - d_in <= 32
+  - d_out <= 32
+  - rank <= 8
+body: |
+  let mut x := zeros d_in
+  for j in 0..d_in do
+    x[j] := (nat_to_f64 (j + 1)) * 0.2
+  let mut w := zeros (d_out * d_in)
+  for i in 0..d_out do
+    for j in 0..d_in do
+      w[i * d_in + j] := (nat_to_f64 (i + j + 1)) * 0.05
+  let mut a := zeros (rank * d_in)
+  for r in 0..rank do
+    for j in 0..d_in do
+      a[r * d_in + j] := (nat_to_f64 (r + j + 1)) * 0.03
+  let mut b := zeros (d_out * rank)
+  for i in 0..d_out do
+    for r in 0..rank do
+      b[i * rank + r] := (nat_to_f64 (i + 2 * r + 1)) * 0.04
+  let mut h := zeros rank
+  for r in 0..rank do
+    let mut s : f64 := 0.0
+    for j in 0..d_in do
+      s := s + a[r * d_in + j] * x[j]
+    h[r] := s
+  let scale : f64 := alpha / (nat_to_f64 rank)
+  let mut y := zeros d_out
+  for i in 0..d_out do
+    let mut base : f64 := 0.0
+    for j in 0..d_in do
+      base := base + w[i * d_in + j] * x[j]
+    let mut delta : f64 := 0.0
+    for r in 0..rank do
+      delta := delta + b[i * rank + r] * h[r]
+    y[i] := base + scale * delta
+  let out_sum : f64 := sum y
+  if is_finite_f64 out_sum then out_sum else 0.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  lora_forward_sum 8 6 2 4.0

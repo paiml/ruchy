@@ -1,0 +1,55 @@
+# Provable YAML ML Kernel 4/5: Scaled Dot-Product Attention (Q K^T / sqrt(d) + Softmax + V).
+# kind: lean (index bounds & totality) | runtime (is_finite_f64) | falsify (4-way bit parity)
+def: sdpa_head
+total: true
+export: true
+args:
+  seq: Nat
+  dim: Nat
+returns: f64
+requires:
+  - seq >= 1
+  - dim >= 1
+  - seq <= 16
+  - dim <= 16
+body: |
+  let n : Nat := seq * dim
+  let mut q := zeros n
+  let mut k := zeros n
+  let mut v := zeros n
+  for i in 0..seq do
+    for d in 0..dim do
+      let idx : Nat := i * dim + d
+      q[idx] := (nat_to_f64 (i + d + 1)) * 0.12
+      k[idx] := (nat_to_f64 (2 * i + d + 1)) * 0.09
+      v[idx] := (nat_to_f64 (i + 3 * d + 1)) * 0.15
+  let inv_s : f64 := 1.0 / (sqrt_f64 (nat_to_f64 dim))
+  let mut out_sum : f64 := 0.0
+  for i in 0..seq do
+    let mut scores := zeros seq
+    let mut mx : f64 := -1000000.0
+    for j in 0..seq do
+      let mut dot : f64 := 0.0
+      for d in 0..dim do
+        dot := dot + q[i * dim + d] * k[j * dim + d]
+      let sc : f64 := dot * inv_s
+      scores[j] := sc
+      if sc > mx then
+        mx := sc
+    let mut denom : f64 := 0.0
+    for j in 0..seq do
+      let w : f64 := exp_f64 (scores[j] - mx)
+      scores[j] := w
+      denom := denom + w
+    for d in 0..dim do
+      let mut acc : f64 := 0.0
+      for j in 0..seq do
+        acc := acc + (scores[j] / denom) * v[j * dim + d]
+      out_sum := out_sum + acc
+  if is_finite_f64 out_sum then out_sum else 0.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  sdpa_head 4 4

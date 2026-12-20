@@ -9,7 +9,7 @@
 //! - Zero `relaxed-simd` opcodes (`0xfd`).
 //! - Loud compile-time refusal on unsupported constructs (zero silent fallback).
 
-use crate::ast::{BinOp, UnOp};
+use crate::ast::UnOp;
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -46,6 +46,7 @@ const FAULT_DIV_ZERO: i32 = 2;
 const FAULT_INDEX: i32 = 3;
 const FAULT_DEPTH: i32 = 4;
 const FAULT_MEMORY: i32 = 5;
+const FAULT_CONTRACT: i32 = 6;
 
 fn uleb(out: &mut Vec<u8>, mut n: u64) {
     loop {
@@ -156,31 +157,48 @@ fn elem_size(ty: &Ty) -> Result<i32, String> {
 /// directly from a verified pure Ruchy IR `Module`.
 pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, String> {
     module.verify()?;
-    let main_fn = module
-        .fns
-        .iter()
-        .find(|f| f.name == "main")
-        .ok_or_else(|| "the program has no `main`".to_string())?;
-    if !main_fn.effects.is_pure() {
-        return Err(format!("{} `{}`", super::REFUSED, main_fn.effects));
-    }
-
-    // Reachability-based dead-function elimination (tree-shaking) from `main` + `extra_exports`.
+    // Reachability-based dead-function elimination (tree-shaking) from `main` + `export: true` + `extra_exports`.
     let by_name: BTreeMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    let mut worklist: Vec<&str> = vec!["main"];
+    let mut root_exports: Vec<&str> = Vec::new();
+    if let Some(main_fn) = by_name.get("main") {
+        if !main_fn.effects.is_pure() {
+            return Err(format!("{} `{}`", super::REFUSED, main_fn.effects));
+        }
+        root_exports.push("main");
+    }
+    for f in &module.fns {
+        if f.export && f.name != "main" {
+            if !f.effects.is_pure() {
+                return Err(format!("{} `{}`", super::REFUSED, f.effects));
+            }
+            root_exports.push(f.name.as_str());
+        }
+    }
     for &name in extra_exports {
         if !by_name.contains_key(name) {
             return Err(format!("--export `{name}` is not a function of the module"));
         }
-        worklist.push(name);
+        if !root_exports.contains(&name) {
+            root_exports.push(name);
+        }
     }
+    if root_exports.is_empty() {
+        return Err("the program has no `main`".to_string());
+    }
+    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+    let mut worklist: Vec<&str> = root_exports.clone();
     while let Some(name) = worklist.pop() {
         if !reachable.insert(name) {
             continue;
         }
         if let Some(f) = by_name.get(name) {
             collect_callees(&f.body, &mut worklist);
+            for c in &f.requires {
+                collect_callees(&c.ops, &mut worklist);
+            }
+            for c in &f.ensures {
+                collect_callees(&c.ops, &mut worklist);
+            }
         }
     }
     let live_fns: Vec<&Func> = module
@@ -266,12 +284,8 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         ("__ruchy_heap".into(), 0x03, G_HEAP),
     ];
     let mut exported_fns: BTreeMap<&str, u32> = BTreeMap::new();
-    exported_fns.insert("main", fn_index["main"]);
-    for &name in extra_exports {
-        let idx = *fn_index
-            .get(name)
-            .ok_or_else(|| format!("--export `{name}` is not a function of the module"))?;
-        exported_fns.insert(name, idx);
+    for &name in &root_exports {
+        exported_fns.insert(name, fn_index[name]);
     }
     for (name, idx) in exported_fns {
         exports.push((name.to_string(), 0x00, idx));
@@ -294,11 +308,12 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         uleb(&mut sec_elem, i as u64);
     }
 
-    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & COW helper can append)
+    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect & on-demand helpers can append)
     let mut used_table = false;
     let mut used_cow = false;
-    let cow_fn_idx = live_fns.len() as u32;
-    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 1);
+    let mut helpers: Vec<HelperKind> = Vec::new();
+    let base_helper_idx = live_fns.len() as u32;
+    let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 4);
     for f in &live_fns {
         let body = emit_func(
             f,
@@ -307,21 +322,46 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
             &mut type_sigs,
             &mut used_table,
             &mut used_cow,
-            cow_fn_idx,
+            &mut helpers,
+            base_helper_idx,
         )?;
         fn_bodies.push(body);
     }
-    if used_cow {
-        let cow_type_idx = type_sigs.len() as u32;
-        type_sigs.push((vec![I32, I32, I32], I32));
-        fn_bodies.push(vec_ops::build_cow_helper_body());
-        // Rebuild sec_func with the appended COW helper function
+    if used_cow && !helpers.contains(&HelperKind::Cow) {
+        helpers.insert(0, HelperKind::Cow);
+    }
+    if !helpers.is_empty() {
+        let mut helper_type_idxs = Vec::with_capacity(helpers.len());
+        for &hk in &helpers {
+            let tidx = type_sigs.len() as u32;
+            match hk {
+                HelperKind::Cow => {
+                    type_sigs.push((vec![I32, I32, I32], I32));
+                    fn_bodies.push(vec_ops::build_cow_helper_body());
+                }
+                HelperKind::Threefry => {
+                    type_sigs.push((vec![I32, I32], I32));
+                    fn_bodies.push(rand_ops::build_threefry_helper_body());
+                }
+                HelperKind::ExpF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(rand_ops::build_exp_f64_helper_body());
+                }
+                HelperKind::LnF64 => {
+                    type_sigs.push((vec![F64], F64));
+                    fn_bodies.push(rand_ops::build_ln_f64_helper_body());
+                }
+            }
+            helper_type_idxs.push(tidx);
+        }
         sec_func.clear();
-        uleb(&mut sec_func, (live_fns.len() + 1) as u64);
+        uleb(&mut sec_func, (live_fns.len() + helpers.len()) as u64);
         for &tidx in &fn_type_idxs {
             uleb(&mut sec_func, u64::from(tidx));
         }
-        uleb(&mut sec_func, u64::from(cow_type_idx));
+        for tidx in helper_type_idxs {
+            uleb(&mut sec_func, u64::from(tidx));
+        }
     }
     let mut sec_code = Vec::new();
     uleb(&mut sec_code, fn_bodies.len() as u64);
@@ -357,6 +397,14 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HelperKind {
+    Cow,
+    Threefry,
+    ExpF64,
+    LnF64,
+}
+
 struct FnEmit<'a> {
     f: &'a Func,
     fn_index: &'a BTreeMap<&'a str, u32>,
@@ -379,11 +427,15 @@ struct FnEmit<'a> {
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
     used_cow: &'a mut bool,
+    helpers: &'a mut Vec<HelperKind>,
+    base_helper_idx: u32,
+    #[allow(dead_code)]
     cow_fn_idx: u32,
     aliased_vecs: HashSet<Reg>,
     consts: super::const_fold::ConstEnv,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_func(
     f: &Func,
     fn_index: &BTreeMap<&str, u32>,
@@ -391,7 +443,8 @@ fn emit_func(
     type_sigs: &mut Vec<(Vec<u8>, u8)>,
     used_table: &mut bool,
     used_cow: &mut bool,
-    cow_fn_idx: u32,
+    helpers: &mut Vec<HelperKind>,
+    base_helper_idx: u32,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -441,13 +494,23 @@ fn emit_func(
         type_sigs,
         used_table,
         used_cow,
-        cow_fn_idx,
+        helpers,
+        base_helper_idx,
+        cow_fn_idx: base_helper_idx,
         aliased_vecs: vec_ops::collect_aliased_vecs(f),
         consts: super::const_fold::ConstEnv::default(),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
     em.emit_depth_enter()?;
+    for cond in &f.requires {
+        em.emit_ops(&cond.ops)?;
+        em.local_get(em.reg_local[cond.holds as usize]);
+        em.code.push(0x45); // i32.eqz
+        em.code.extend_from_slice(&[0x04, 0x40]); // if
+        em.emit_fault_return(FAULT_CONTRACT)?;
+        em.code.push(0x0b); // end if
+    }
     em.emit_ops(&f.body)?;
     // Fallback return zero (unreachable for verified IR)
     em.emit_default_ret()?;
@@ -569,6 +632,15 @@ impl FnEmit<'_> {
         self.emit_default_ret()?;
         self.code.push(0x0f); // return
         Ok(())
+    }
+
+    pub(super) fn helper_idx(&mut self, kind: HelperKind) -> u32 {
+        if let Some(pos) = self.helpers.iter().position(|&k| k == kind) {
+            return self.base_helper_idx + (pos as u32);
+        }
+        let pos = self.helpers.len() as u32;
+        self.helpers.push(kind);
+        self.base_helper_idx + pos
     }
 
     fn emit_depth_enter(&mut self) -> Result<(), String> {
@@ -1278,6 +1350,24 @@ impl FnEmit<'_> {
                 return Ok(Some(*n));
             }
             Op::Ret(a) => {
+                if !self.f.ensures.is_empty() {
+                    if let Some(res_reg) = self.f.result {
+                        if res_reg != *a {
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.local_set(self.reg_local[res_reg as usize]);
+                        }
+                    }
+                    let saved_consts = self.consts.clone();
+                    for cond in &self.f.ensures {
+                        self.emit_ops(&cond.ops)?;
+                        self.local_get(self.reg_local[cond.holds as usize]);
+                        self.code.push(0x45); // i32.eqz
+                        self.code.extend_from_slice(&[0x04, 0x40]); // if
+                        self.emit_fault_return(FAULT_CONTRACT)?;
+                        self.code.push(0x0b); // end if
+                    }
+                    self.consts = saved_consts;
+                }
                 self.global_get(G_DEPTH);
                 self.i32_const(1);
                 self.code.push(0x6b);
@@ -1291,369 +1381,16 @@ impl FnEmit<'_> {
         self.consts.post_op(op, pending_const);
         Ok(None)
     }
-
-    fn emit_bin(&mut self, d: Reg, bop: BinOp, a: Reg, b: Reg) -> Result<(), String> {
-        let ta = &self.f.regs[a as usize];
-        let la = self.reg_local[a as usize];
-        let lb = self.reg_local[b as usize];
-        let ld = self.reg_local[d as usize];
-        let ka = self.consts.ints.get(&a).copied();
-        let kb = self.consts.ints.get(&b).copied();
-        if let Some(val) = self.consts.fold_int_bin(ta, bop, a, b) {
-            self.code.push(0x42);
-            sleb(&mut self.code, val);
-            self.local_set(ld);
-            return Ok(());
-        }
-        if let Some(bval) = self.consts.fold_cmp_bin(ta, bop, a, b) {
-            self.code.push(0x41);
-            sleb(&mut self.code, i64::from(bval));
-            self.local_set(ld);
-            return Ok(());
-        }
-        match ta {
-            Ty::Int => match bop {
-                BinOp::Add => {
-                    if kb == Some(0) {
-                        self.local_get(la);
-                    } else if ka == Some(0) {
-                        self.local_get(lb);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7c); // i64.add
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Sub => {
-                    if kb == Some(0) {
-                        self.local_get(la);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7d); // i64.sub
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Mul => {
-                    if ka == Some(0) || kb == Some(0) {
-                        self.code.push(0x42);
-                        sleb(&mut self.code, 0);
-                    } else if kb == Some(1) {
-                        self.local_get(la);
-                    } else if ka == Some(1) {
-                        self.local_get(lb);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7e); // i64.mul
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Div => {
-                    if kb == Some(1) {
-                        self.local_get(la);
-                    } else {
-                        if !matches!(kb, Some(k) if k != 0 && k != -1) {
-                            // Check div by zero
-                            self.local_get(lb);
-                            self.code.push(0x50); // i64.eqz
-                            self.code.push(0x04);
-                            self.code.push(0x40);
-                            self.emit_fault_return(FAULT_DIV_ZERO)?;
-                            self.code.push(0x0b);
-                        }
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7f); // i64.div_s
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Rem => {
-                    if kb == Some(1) {
-                        self.code.push(0x42);
-                        sleb(&mut self.code, 0);
-                    } else {
-                        if !matches!(kb, Some(k) if k != 0 && k != -1) {
-                            self.local_get(lb);
-                            self.code.push(0x50); // i64.eqz
-                            self.code.push(0x04);
-                            self.code.push(0x40);
-                            self.emit_fault_return(FAULT_DIV_ZERO)?;
-                            self.code.push(0x0b);
-                        }
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x81); // i64.rem_s
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(match bop {
-                        BinOp::Eq => 0x51,
-                        BinOp::Ne => 0x52,
-                        BinOp::Lt => 0x53,
-                        BinOp::Le => 0x57,
-                        BinOp::Gt => 0x55,
-                        BinOp::Ge => 0x59,
-                        _ => unreachable!(),
-                    });
-                    self.local_set(self.reg_local[d as usize]);
-                }
-                _ => return Err("unlowered logical op".into()),
-            },
-            Ty::Nat | Ty::Fin(_) => match bop {
-                BinOp::Add => {
-                    if kb == Some(0) {
-                        self.local_get(la);
-                    } else if ka == Some(0) {
-                        self.local_get(lb);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7c); // i64.add
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Sub => {
-                    if kb == Some(0) {
-                        self.local_get(la);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7d); // i64.sub
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Mul => {
-                    if kb == Some(1) {
-                        self.local_get(la);
-                    } else if ka == Some(1) {
-                        self.local_get(lb);
-                    } else {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x7e); // i64.mul
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Div | BinOp::Rem => {
-                    let ku = kb.map(|k| k as u64);
-                    if ku == Some(1) {
-                        if bop == BinOp::Div {
-                            self.local_get(la);
-                        } else {
-                            self.code.push(0x42);
-                            sleb(&mut self.code, 0);
-                        }
-                    } else if let Some(k) = ku.filter(|k| *k != 0 && k.is_power_of_two()) {
-                        self.local_get(la);
-                        self.code.push(0x42);
-                        if bop == BinOp::Div {
-                            sleb(&mut self.code, i64::from(k.trailing_zeros()));
-                            self.code.push(0x88); // i64.shr_u
-                        } else {
-                            sleb(&mut self.code, (k - 1) as i64);
-                            self.code.push(0x83); // i64.and
-                        }
-                    } else {
-                        if !matches!(ku, Some(k) if k != 0) {
-                            self.local_get(lb);
-                            self.code.push(0x50);
-                            self.code.push(0x04);
-                            self.code.push(0x40);
-                            self.emit_fault_return(FAULT_DIV_ZERO)?;
-                            self.code.push(0x0b);
-                        }
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(if bop == BinOp::Div { 0x80 } else { 0x82 });
-                    }
-                    self.local_set(ld);
-                }
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(match bop {
-                        BinOp::Eq => 0x51,
-                        BinOp::Ne => 0x52,
-                        BinOp::Lt => 0x54,
-                        BinOp::Le => 0x58,
-                        BinOp::Gt => 0x56,
-                        BinOp::Ge => 0x5a,
-                        _ => unreachable!(),
-                    });
-                    self.local_set(self.reg_local[d as usize]);
-                }
-                _ => return Err("unlowered logical op".into()),
-            },
-            Ty::F64 => {
-                if let Some(r) = self.consts.fold_f64_bin(bop, a, b) {
-                    self.f64_const(r);
-                    self.local_set(ld);
-                    return Ok(());
-                }
-                match bop {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        let fa = self.consts.f64s.get(&a).copied();
-                        let fb = self.consts.f64s.get(&b).copied();
-                        if bop == BinOp::Mul && fb == Some(1.0)
-                            || bop == BinOp::Div && fb == Some(1.0)
-                        {
-                            self.local_get(la);
-                        } else if bop == BinOp::Mul && fa == Some(1.0) {
-                            self.local_get(lb);
-                        } else if bop == BinOp::Mul && fb == Some(-1.0) {
-                            self.local_get(la);
-                            self.code.push(0x9a); // f64.neg
-                            self.emit_canon_f64();
-                        } else if bop == BinOp::Mul && fa == Some(-1.0) {
-                            self.local_get(lb);
-                            self.code.push(0x9a); // f64.neg
-                            self.emit_canon_f64();
-                        } else {
-                            self.local_get(la);
-                            self.local_get(lb);
-                            self.code.push(match bop {
-                                BinOp::Add => 0xa0,
-                                BinOp::Sub => 0xa1,
-                                BinOp::Mul => 0xa2,
-                                BinOp::Div => 0xa3,
-                                _ => unreachable!(),
-                            });
-                            self.emit_canon_f64();
-                        }
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    BinOp::Rem => {
-                        // a - trunc(a / b) * b
-                        self.local_get(la);
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0xa3); // f64.div
-                        self.code.push(0x9d); // f64.trunc
-                        self.local_get(lb);
-                        self.code.push(0xa2); // f64.mul
-                        self.code.push(0xa1); // f64.sub
-                        self.emit_canon_f64();
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(match bop {
-                            BinOp::Eq => 0x61,
-                            BinOp::Ne => 0x62,
-                            BinOp::Lt => 0x63,
-                            BinOp::Le => 0x65,
-                            BinOp::Gt => 0x64,
-                            BinOp::Ge => 0x66,
-                            _ => unreachable!(),
-                        });
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    _ => return Err(format!("direct WASM unsupported f64 op `{bop:?}`")),
-                }
-            }
-            Ty::F32 => {
-                if let Some(r) = self.consts.fold_f32_bin(bop, a, b) {
-                    self.f32_const(r);
-                    self.local_set(ld);
-                    return Ok(());
-                }
-                match bop {
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                        let fa = self.consts.f32s.get(&a).copied();
-                        let fb = self.consts.f32s.get(&b).copied();
-                        if bop == BinOp::Mul && fb == Some(1.0)
-                            || bop == BinOp::Div && fb == Some(1.0)
-                        {
-                            self.local_get(la);
-                        } else if bop == BinOp::Mul && fa == Some(1.0) {
-                            self.local_get(lb);
-                        } else if bop == BinOp::Mul && fb == Some(-1.0) {
-                            self.local_get(la);
-                            self.code.push(0x8c); // f32.neg
-                            self.emit_canon_f32();
-                        } else if bop == BinOp::Mul && fa == Some(-1.0) {
-                            self.local_get(lb);
-                            self.code.push(0x8c); // f32.neg
-                            self.emit_canon_f32();
-                        } else {
-                            self.local_get(la);
-                            self.local_get(lb);
-                            self.code.push(match bop {
-                                BinOp::Add => 0x92,
-                                BinOp::Sub => 0x93,
-                                BinOp::Mul => 0x94,
-                                BinOp::Div => 0x95,
-                                _ => unreachable!(),
-                            });
-                            self.emit_canon_f32();
-                        }
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    BinOp::Rem => {
-                        self.local_get(la);
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(0x95); // f32.div
-                        self.code.push(0x8f); // f32.trunc
-                        self.local_get(lb);
-                        self.code.push(0x94); // f32.mul
-                        self.code.push(0x93); // f32.sub
-                        self.emit_canon_f32();
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        self.local_get(la);
-                        self.local_get(lb);
-                        self.code.push(match bop {
-                            BinOp::Eq => 0x5b,
-                            BinOp::Ne => 0x5c,
-                            BinOp::Lt => 0x5d,
-                            BinOp::Le => 0x5f,
-                            BinOp::Gt => 0x5e,
-                            BinOp::Ge => 0x60,
-                            _ => unreachable!(),
-                        });
-                        self.local_set(self.reg_local[d as usize]);
-                    }
-                    _ => return Err(format!("direct WASM unsupported f32 op `{bop:?}`")),
-                }
-            }
-            Ty::Bool => {
-                self.local_get(la);
-                self.local_get(lb);
-                self.code.push(match bop {
-                    BinOp::Eq => 0x46,
-                    BinOp::Ne => 0x47,
-                    _ => return Err(format!("direct WASM unsupported Bool op `{bop:?}`")),
-                });
-                self.local_set(self.reg_local[d as usize]);
-            }
-            Ty::Vec(elem, _) => {
-                let elem = elem.as_ref().clone();
-                self.emit_vec_bin(d, bop, la, lb, &elem)?;
-            }
-            Ty::Tuple(_) | Ty::Named(_, _) => match bop {
-                BinOp::Eq | BinOp::Ne => {
-                    self.emit_adt_eq(d, la, lb, ta, bop == BinOp::Ne)?;
-                }
-                _ => return Err(format!("direct WASM unsupported binop `{bop:?}` on `{ta}`")),
-            },
-            other => return Err(format!("direct WASM unsupported binop type `{other}`")),
-        }
-        Ok(())
-    }
 }
 
 #[path = "adt_ops.rs"]
 mod adt_ops;
+#[path = "arith_ops.rs"]
+mod arith_ops;
 #[path = "prim_ops.rs"]
 mod prim_ops;
+#[path = "rand_ops.rs"]
+mod rand_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
 

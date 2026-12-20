@@ -32,6 +32,7 @@ pub struct FnDecl {
     pub name: String,
     pub total: bool,
     pub tool: bool,
+    pub export: bool,
     pub params: Vec<(String, TyExpr)>,
     pub ret: TyExpr,
     pub requires: Vec<Expr>,

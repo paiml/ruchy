@@ -1,0 +1,37 @@
+# Provable YAML ML Kernel 2/5: Numerically-Stable Softmax via deterministic no-FMA exp_f64.
+# kind: lean (index bounds & totality) | runtime (is_finite_f64) | falsify (4-way bit parity)
+def: softmax_entropy
+total: true
+export: true
+args:
+  n: Nat
+returns: f64
+requires:
+  - n >= 1
+  - n <= 128
+body: |
+  let mut logits := zeros n
+  for i in 0..n do
+    logits[i] := (nat_to_f64 i) * 0.45 - 1.2
+  let mut mx : f64 := logits[0]
+  for i in 1..n do
+    if logits[i] > mx then
+      mx := logits[i]
+  let mut exps := zeros n
+  let mut denom : f64 := 0.0
+  for i in 0..n do
+    let e : f64 := exp_f64 (logits[i] - mx)
+    exps[i] := e
+    denom := denom + e
+  let mut ent : f64 := 0.0
+  for i in 0..n do
+    let p : f64 := exps[i] / denom
+    if p > 0.0 then
+      ent := ent - p * (ln_f64 p)
+  if is_finite_f64 ent then ent else 0.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  softmax_entropy 12

@@ -1,5 +1,29 @@
 # Changelog
 
+## [5.79.0] - 2026-12-20
+
+### Added (Milestone 3 — Determinism Core & `ruchy bake`)
+- **Zero-`libm`, Zero-FMA Deterministic Math (`src/det_math.rs`, `src/wasm/rand_ops.rs`):** Added `sqrt_f64`, `sqrt_f32`, `is_finite_f64`, `is_finite_f32`, `nat_to_f64`, `nat_to_f32`, `sum_f32`, `exp_f64`, and `ln_f64` with 0-ULP bit-exact parity across VM, x86-64 JIT, ARM64 JIT, Direct WASM, and transpiled Rust.
+- **Native Direct-WASM `threefry` (`src/wasm/rand_ops.rs`):** Pure WASM 1.0 MVP Threefry-4x64-20 helper bit-identical to `aprender-rand 0.81.0` and Salmon et al. SC'11 Random123 KATs (`0x09218ebde6c85537`), with 0 WASI imports.
+- **`ruchy bake` & `ruchy bake --verify` (`src/bake.rs`, `src/cli.rs`):** Content-addressed, deterministic simulation & kernel baking (`schema: ruchy-sim-bake-v1`, reusing `src/lean.rs::sha256`), emitting `<stem>.wasm`, `<stem>.lean`, `<stem>.contract.yaml`, `<stem>.bake.yaml`, and optional deterministic POSIX ustar `.tar` archives (`mtime=0`, `uid/gid=0`, sorted entries) with 1-byte tamper detection.
+
+### Added (Milestone 4 — Flagship All-YAML Provable Game & 5 ML Inference/Fine-Tuning Kernels)
+- **Flagship Provable YAML Game (`examples/yaml/breakout_game.yaml`):** `interactive.paiml.com`-compatible zero-JS, `< 4 KiB` zero-WASI Breakout game (`init`, `step`, `render -> Vec f32 8`, `main`) with Lean-proved `ensures` and 4-way deterministic replay parity.
+- **5 Flagship Provable YAML ML Kernels (`examples/yaml/kernel_{rmsnorm,softmax,matmul,attention,lora_forward}.yaml`):** Pure YAML inference & fine-tuning kernels (`< 8 KiB` zero-WASI Direct WASM) with Lean-proved 2D bounds, runtime `is_finite_f64` guards, `ruchy bake --verify` receipts, and 4-way bit-exact parity.
+
+## [5.78.0] - 2026-12-20
+
+### Fixed (Milestone 1 — Soundness & Modularity Gate)
+- **Direct WASM Contract Enforcement (`src/wasm/emit.rs`):** `emit_func` now enforces every `requires` clause at function entry and every `ensures` clause at every `Op::Ret`, setting `__ruchy_fault = 6` (`FAULT_CONTRACT`) on violation (matching the interpreter specification), and tree-shakes callees referenced inside contracts.
+- **Direct WASM Checked `Int`/`Nat` Overflow (`src/wasm/arith_ops.rs`):** Extracted `emit_bin` out of `src/wasm/emit.rs` into `src/wasm/arith_ops.rs` and added exact overflow/underflow checks for `Int` `+`/`-`/`*`/`/`/`%` (including `i64::MIN / -1` and `i64::MIN % -1`) and `Nat` `+`/`-`/`*` setting `__ruchy_fault = 1` (`FAULT_OVERFLOW`).
+- **Direct WASM `zeros(n > 4)` Explicit Zero-Fill (`src/wasm/prim_ops.rs`):** Emits an explicit `i64.store 0` loop over `0..n` so heap/arena reuse never exposes dirty bytes.
+- **Hot-File Modularization:** Split `src/wasm/arith_ops.rs` out of `src/wasm/emit.rs` and `src/vc_tests.rs` out of `src/vc.rs`.
+
+### Added (Milestone 2 — Integer Proof Core & YAML `export: true`)
+- **Lean 4.15.0 Contract Proving (`src/vc_contract.rs`):** Proves `Kind::Ensures` across every `Op::Ret` path (`ens_{f}_{idx}_{k}`) and `Kind::Requires` across every `Op::Call` site for non-public, non-escaping callees (`req_{f}_{idx}_{k}`), enabling `ruchy prove --strict` on contracted programs.
+- **Bilinear 2D Tensor Indexing (`lean/prelude_proofs.lean`, `src/vc.rs`):** Added zero-`sorry` Lean 4.15.0 theorems `rect_mul_step` and `rect_index_in_bounds`, plus `mul_atoms` linear step implications in `src/vc.rs` proving `0 <= i * cols + j < rows * cols` for flat 2D tensors.
+- **YAML `export: true` & Main-Less Direct WASM Modules (`src/yaml.rs`, `src/wasm/emit.rs`):** Functions marked `export: true` in YAML are auto-exported by `ruchy wasm --direct`, relaxing the `main` requirement for library/game/kernel modules.
+
 ## [5.77.0] - 2026-12-20
 
 ### Added

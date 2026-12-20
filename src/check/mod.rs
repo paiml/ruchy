@@ -525,6 +525,7 @@ fn check_fn(env: &Env, f: &FnDecl) -> R<TFn> {
         name: f.name.clone(),
         total: f.total,
         tool: f.tool,
+        export: f.export,
         params,
         ret,
         requires,

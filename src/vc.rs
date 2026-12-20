@@ -99,6 +99,8 @@ enum Val {
 #[path = "vc_alg.rs"]
 mod alg;
 use alg::*;
+#[path = "vc_contract.rs"]
+mod contract;
 
 fn lit(n: i128) -> Term {
     Term {
@@ -327,6 +329,12 @@ struct Walk<'a> {
     quiet: bool,
     /// The unknown that stands for each size name of the function.
     sizes: BTreeMap<String, Term>,
+    /// Nonlinear products `(x, y, v)` where `v = x * y`, for `rect_mul_step` bilinear bounds.
+    mul_atoms: Vec<(Term, Term, Term)>,
+    /// Per-`ensures` Lean proof statements collected at every `Op::Ret`.
+    ensures_checks: Vec<Option<Vec<contract::SiteGoal>>>,
+    /// Per-`Op::Call` `requires` Lean proof statements collected in body.
+    req_checks: Vec<(String, Vec<Option<contract::SiteGoal>>)>,
 }
 
 impl Walk<'_> {
@@ -476,38 +484,40 @@ impl Walk<'_> {
     /// Records a place that can fault. Its theorem has the unknowns the
     /// statement names, and every fact that shares an unknown with it,
     /// directly or through another fact.
+    pub(super) fn format_lean(&self, goal: &Prop) -> String {
+        let mut vars = goal.vars.clone();
+        let mut used = vec![false; self.facts.len()];
+        loop {
+            let before = vars.len();
+            for (fact, used) in self.facts.iter().zip(&mut used) {
+                if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
+                    *used = true;
+                    vars.extend(&fact.vars);
+                }
+            }
+            if vars.len() == before {
+                break;
+            }
+        }
+        let mut text = String::new();
+        if !vars.is_empty() {
+            let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
+            let _ = write!(text, " ({} : Int)", names.join(" "));
+        }
+        let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
+        for (n, (fact, _)) in held.enumerate() {
+            let _ = write!(text, "\n    (h{n} : {})", fact.text);
+        }
+        let _ = write!(text, " :\n    {}", goal.text);
+        text
+    }
+
     fn site(&mut self, kind: Kind, goal: Option<Prop>) {
         if self.quiet {
             return;
         }
         let states = goal.as_ref().map(|goal| goal.text.clone());
-        let lean = goal.map(|goal| {
-            let mut vars = goal.vars.clone();
-            let mut used = vec![false; self.facts.len()];
-            loop {
-                let before = vars.len();
-                for (fact, used) in self.facts.iter().zip(&mut used) {
-                    if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
-                        *used = true;
-                        vars.extend(&fact.vars);
-                    }
-                }
-                if vars.len() == before {
-                    break;
-                }
-            }
-            let mut text = String::new();
-            if !vars.is_empty() {
-                let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
-                let _ = write!(text, " ({} : Int)", names.join(" "));
-            }
-            let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
-            for (n, (fact, _)) in held.enumerate() {
-                let _ = write!(text, "\n    (h{n} : {})", fact.text);
-            }
-            let _ = write!(text, " :\n    {}", goal.text);
-            text
-        });
+        let lean = goal.map(|goal| self.format_lean(&goal));
         self.goals.push(Goal { kind, lean, states });
     }
 
@@ -680,6 +690,43 @@ impl Walk<'_> {
                                 self.facts
                                     .push(both(&not(&mix2), r"\/", &rel(&v, "<", &zero)));
                             }
+                            let add_step = |facts: &mut Vec<Prop>,
+                                            i_t: &Term,
+                                            r_t: &Term,
+                                            c_t: &Term,
+                                            ic: &Term,
+                                            rc: &Term| {
+                                let zero = lit(0);
+                                let cond = both(
+                                    &rel(&zero, "<=", i_t),
+                                    r"/\",
+                                    &both(&rel(i_t, "<", r_t), r"/\", &rel(&zero, "<=", c_t)),
+                                );
+                                let ic_plus_c = Term {
+                                    text: format!("({} + {})", ic.text, c_t.text),
+                                    lit: None,
+                                    vars: join(&ic.vars, &c_t.vars),
+                                };
+                                let concl =
+                                    both(&rel(&zero, "<=", ic), r"/\", &rel(&ic_plus_c, "<=", rc));
+                                facts.push(both(&not(&cond), r"\/", &concl));
+                            };
+                            for (px, py, pv) in &self.mul_atoms {
+                                if x.text == px.text && y.text != py.text {
+                                    add_step(&mut self.facts, &y, py, &x, &v, pv);
+                                    add_step(&mut self.facts, py, &y, &x, pv, &v);
+                                } else if x.text == py.text && y.text != px.text {
+                                    add_step(&mut self.facts, &y, px, &x, &v, pv);
+                                    add_step(&mut self.facts, px, &y, &x, pv, &v);
+                                } else if y.text == px.text && x.text != py.text {
+                                    add_step(&mut self.facts, &x, py, &y, &v, pv);
+                                    add_step(&mut self.facts, py, &x, &y, pv, &v);
+                                } else if y.text == py.text && x.text != px.text {
+                                    add_step(&mut self.facts, &x, px, &y, &v, pv);
+                                    add_step(&mut self.facts, px, &x, &y, pv, &v);
+                                }
+                            }
+                            self.mul_atoms.push((x.clone(), y.clone(), v.clone()));
                         }
                         self.set(dst, Val::Whole(v));
                     }
@@ -1448,6 +1495,9 @@ impl Walk<'_> {
             Op::Loop(body) => self.left(body, true),
             Op::For(var, lo, hi, body) => self.counted(*var, *lo, *hi, body),
             Op::Call(d, callee_name, args) => {
+                if let Some(&callee) = self.fns.get(callee_name.as_str()) {
+                    self.record_requires(callee, args);
+                }
                 self.unknown(*d);
                 if let Some(&callee) = self.fns.get(callee_name.as_str()) {
                     if !callee.ensures.is_empty() && callee.params.len() == args.len() {
@@ -1468,6 +1518,9 @@ impl Walk<'_> {
                                     goals: Vec::new(),
                                     quiet: true,
                                     sizes: BTreeMap::new(),
+                                    mul_atoms: Vec::new(),
+                                    ensures_checks: Vec::new(),
+                                    req_checks: Vec::new(),
                                 };
                                 for (p, a) in callee.params.iter().zip(args.iter()) {
                                     let av = self.get(*a);
@@ -1495,7 +1548,11 @@ impl Walk<'_> {
                     }
                 }
             }
-            Op::Break(_) | Op::Ret(_) => return false,
+            Op::Ret(a) => {
+                self.record_ensures(*a);
+                return false;
+            }
+            Op::Break(_) => return false,
             other => {
                 if let (Some(d), _) = crate::verify::parts(other) {
                     self.unknown(d);
@@ -1523,31 +1580,28 @@ pub fn goals_in_module(func: &Func, module: &Module) -> Vec<Goal> {
     goals_with(func, &module.types, &fns)
 }
 
-fn goals_with(
-    func: &Func,
-    types: &BTreeMap<String, TypeDef>,
-    fns: &BTreeMap<String, &Func>,
-) -> Vec<Goal> {
+fn walk_body<'a>(
+    func: &'a Func,
+    types: &'a BTreeMap<String, TypeDef>,
+    fns: &'a BTreeMap<String, &'a Func>,
+) -> Walk<'a> {
     let mut walk = Walk {
         func,
         types,
         fns,
-        state: Vec::new(),
+        state: vec![Val::Other; func.regs.len()],
         facts: Vec::new(),
         next: 0,
         goals: Vec::new(),
         quiet: true,
         sizes: BTreeMap::new(),
+        mul_atoms: Vec::new(),
+        ensures_checks: vec![Some(Vec::new()); func.ensures.len()],
+        req_checks: Vec::new(),
     };
-    let enter = |walk: &mut Walk| {
-        walk.state = vec![Val::Other; func.regs.len()];
-        walk.facts.clear();
-        for p in &func.params {
-            walk.unknown(*p);
-        }
-    };
-    // The body, under each `requires`.
-    enter(&mut walk);
+    for p in &func.params {
+        walk.unknown(*p);
+    }
     for cond in &func.requires {
         walk.ops(&cond.ops);
         let holds = walk.truth(cond.holds);
@@ -1555,6 +1609,23 @@ fn goals_with(
     }
     walk.quiet = false;
     walk.ops(&func.body);
+    walk
+}
+
+fn goals_with(
+    func: &Func,
+    types: &BTreeMap<String, TypeDef>,
+    fns: &BTreeMap<String, &Func>,
+) -> Vec<Goal> {
+    let mut walk = walk_body(func, types, fns);
+    let enter = |walk: &mut Walk| {
+        walk.state = vec![Val::Other; func.regs.len()];
+        walk.facts.clear();
+        walk.mul_atoms.clear();
+        for p in &func.params {
+            walk.unknown(*p);
+        }
+    };
     // Each `requires`, under those before it.
     enter(&mut walk);
     for cond in &func.requires {
@@ -1575,6 +1646,11 @@ fn goals_with(
     walk.goals
 }
 
+/// The theorem IDs (`ob_{f}_n{number}`) emitted for `requires`/`ensures` contracts.
+pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTreeSet<String> {
+    contract::contract_theorem_ids(module, found)
+}
+
 /// The name of the theorem of place `goal` of function `func`, both
 /// counted from 0.
 pub fn name(func: usize, goal: usize) -> String {
@@ -1590,12 +1666,22 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
          -- Each theorem is one place where the program could fault. A place\n\
          -- whose theorem `omega` proves cannot.\n"
     );
+    let cctx = contract::contract_ctx(module);
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
         let goals = goals_in_module(func, module);
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;
+        contract::emit_fn_contract_theorems(
+            f,
+            func,
+            &cctx.all[f],
+            mine,
+            &cctx.by_callee,
+            &cctx.escaped,
+            &mut text,
+        );
         let first = mine.len().saturating_sub(goals.len());
         for (g, goal) in goals.iter().enumerate() {
             let what = match mine.get(first + g) {
@@ -1682,63 +1768,10 @@ pub fn mark(module: &Module, found: &mut [Obligation], printed: &str) -> Result<
     for slot in marks {
         found[slot].status = Status::Proven;
     }
+    contract::mark_contracts(module, found, &proved);
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_whole_statement_of_an_index_allows_an_unchecked_access() {
-        assert!(inside("(((0 : Int) <= v1) /\\ (v1 < v2))"));
-        assert!(inside("(((0 : Int) <= (v1 + 1)) /\\ ((v1 + 1) < 4))"));
-        assert!(inside(
-            "(((0 : Int) <= ((v1 * (-3)) / 2 % 5)) /\\ (((v1 * (-3)) / 2 % 5) < (v2 - 1)))"
-        ));
-        for less in [
-            "(v1 < v2)",
-            "(((0 : Int) <= v1) /\\ (v1 <= v2))",
-            "(((0 : Int) <= v1) /\\ (v3 < v2))",
-            "(((0 : Int) <= v1) /\\ (v1 < v2)",
-            "(((0 : Int) <= v1) \\/ (v1 < v2))",
-            "(((0 : Int) <= v1) /\\ (v1 < v2) /\\ (0 < 1))",
-            "(((0 : Int) <= v1) /\\ (v1 < v2) \\/ (v3 < 4))",
-            "(((0 : Int) <= v1) /\\ (v1 < v2) <-> (v3 < 4))",
-            "(((0 : Int) <= v1 < v2) /\\ (v1 < v2 < v3))",
-            "(((0 : Int) <= v1) /\\ (v1 < v2 -> False))",
-            "(((0 : Int) <= ) /\\ ( < v2))",
-            "(((1 : Int) <= v1) /\\ (v1 < v2))",
-            // The 0 without its type: Lean could read it as a natural number.
-            "((0 <= v1) /\\ (v1 < v2))",
-            "",
-        ] {
-            assert!(!inside(less), "{less}");
-        }
-    }
-
-    #[test]
-    fn a_proof_is_one_that_rests_only_on_the_axioms_of_the_logic() {
-        let printed = "'ob_0_0' depends on axioms: [propext, Classical.choice, Quot.sound]\n\
-                       'ob_0_1' depends on axioms: [propext, sorryAx]\n\
-                       x.lean:9:2: error: omega could not prove the goal\n\
-                       'ob_0_2' does not depend on any axioms\n\
-                       'ob_0_3' depends on axioms: [propext,\n Quot.sound]\n\
-                       'ob_0_4' depends on axioms: [propext, mine]\n\
-                       'ob_0_5' depends on axioms: [propext\n";
-        let names: Vec<String> = proved(printed).into_iter().collect();
-        assert_eq!(names, ["ob_0_0", "ob_0_2", "ob_0_3"]);
-        assert!(proved("").is_empty());
-        assert!(proved("'ob_0_0").is_empty());
-    }
-
-    #[test]
-    fn a_literal_is_written_with_its_type() {
-        assert_eq!(lit(-3).text, "(-3 : Int)");
-        assert_eq!(lit(3).text, "(3 : Int)");
-        assert_eq!(
-            within(&lit(1), -2, 2).text,
-            "(((-2 : Int) <= (1 : Int)) /\\ ((1 : Int) <= (2 : Int)))"
-        );
-    }
-}
+#[path = "vc_tests.rs"]
+mod tests;

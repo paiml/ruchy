@@ -1,7 +1,7 @@
 //! Direct-WASM primitive codegen (`zeros`, `fill`, `int_to_f64`, `f64_to_f32`,
 //! `f32_to_f64`, `nat`, `fin`, `sum`, `map`, `fold`) extracted from `src/wasm/emit.rs`.
 
-use super::{elem_size, FnEmit, FAULT_INDEX};
+use super::{elem_size, uleb, FnEmit, HelperKind, FAULT_INDEX, G_FAULT};
 use crate::ir::Reg;
 use crate::types::Ty;
 
@@ -53,9 +53,33 @@ impl FnEmit<'_> {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xa7);
                 self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
-                // zero-fill loop (fresh WASM memory is zero, but explicit zero-fill ensures safety on reuse)
+                // Explicit zero-fill loop so arena/heap reuse never exposes dirty bytes
+                let dst_loc = self.reg_local[d as usize];
                 self.local_get(self.tmp_i32_a);
-                self.local_set(self.reg_local[d as usize]);
+                self.local_set(dst_loc);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xa7); // i32.wrap_i64
+                self.local_set(self.tmp_i32_a); // len
+                self.i32_const(0);
+                self.local_set(self.tmp_i32_b); // i = 0
+                self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]); // block { loop {
+                self.local_get(self.tmp_i32_b);
+                self.local_get(self.tmp_i32_a);
+                self.code.push(0x4f); // i32.ge_u
+                self.code.extend_from_slice(&[0x0d, 0x01]); // br_if 1
+                self.local_get(dst_loc);
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(8);
+                self.code.push(0x6c); // i * 8
+                self.code.push(0x6a); // dst + i*8
+                self.i64_const(0);
+                self.code.extend_from_slice(&[0x37, 0x03, 0x08]); // i64.store offset=8
+                self.local_get(self.tmp_i32_b);
+                self.i32_const(1);
+                self.code.push(0x6a); // i + 1
+                self.local_set(self.tmp_i32_b);
+                self.code.extend_from_slice(&[0x0c, 0x00]); // br 0
+                self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end block
             }
             "int_to_f64" => {
                 if let Some(&x) = self.consts.ints.get(&args[0]) {
@@ -232,7 +256,74 @@ impl FnEmit<'_> {
                 }
                 self.local_set(dst_loc);
             }
-            "sum" => {
+            "nat_to_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xba); // f64.convert_i64_u
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "nat_to_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xb5); // f32.convert_i64_u
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "sqrt_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x9f); // f64.sqrt
+                self.emit_canon_f64();
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "sqrt_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x91); // f32.sqrt
+                self.emit_canon_f32();
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "is_finite_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xbd); // i64.reinterpret_f64
+                self.i64_const(0x7ff0_0000_0000_0000);
+                self.code.push(0x83); // i64.and
+                self.i64_const(0x7ff0_0000_0000_0000);
+                self.code.push(0x52); // i64.ne
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "is_finite_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0xbc); // i32.reinterpret_f32
+                self.i32_const(0x7f80_0000);
+                self.code.push(0x71); // i32.and
+                self.i32_const(0x7f80_0000);
+                self.code.push(0x47); // i32.ne
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "exp_f64" => {
+                let idx = self.helper_idx(HelperKind::ExpF64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "ln_f64" => {
+                let idx = self.helper_idx(HelperKind::LnF64);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "threefry" => {
+                let idx = self.helper_idx(HelperKind::Threefry);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(idx));
+                self.local_set(self.reg_local[d as usize]);
+                self.global_get(G_FAULT);
+                self.code.extend_from_slice(&[0x04, 0x40]);
+                self.emit_default_ret()?;
+                self.code.push(0x0f);
+                self.code.push(0x0b);
+            }
+            "sum" | "sum_f32" => {
                 // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
                 let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);
                 let dst_loc = self.reg_local[d as usize];

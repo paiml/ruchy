@@ -40,6 +40,18 @@ impl<'m> Emit<'m> {
             "int_to_f64" => format!("({} as f64)", arg(0)?),
             "f64_to_f32" => format!("({} as f32)", arg(0)?),
             "f32_to_f64" => format!("f64::from({})", arg(0)?),
+            "nat_to_f64" => format!("({} as f64)", arg(0)?),
+            "nat_to_f32" => format!("({} as f32)", arg(0)?),
+            "sum_f32" => format!(
+                "{{ let xs = {}; let mut t = 0.0f32; for x in xs.iter() {{ t += *x; }} if t.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ t }} }}",
+                arg(0)?
+            ),
+            "sqrt_f64" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f64::from_bits(0x7ff8_0000_0000_0000) }} else {{ r }} }}", arg(0)?),
+            "sqrt_f32" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ r }} }}", arg(0)?),
+            "is_finite_f64" => format!("(({}).to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000", arg(0)?),
+            "is_finite_f32" => format!("(({}).to_bits() & 0x7f80_0000) != 0x7f80_0000", arg(0)?),
+            "exp_f64" => format!("det_exp_f64({})", arg(0)?),
+            "ln_f64" => format!("det_ln_f64({})", arg(0)?),
             "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
             "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,

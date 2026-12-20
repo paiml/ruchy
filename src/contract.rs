@@ -90,6 +90,7 @@ struct Entry<'a> {
 /// Refused: obligations that are not those of the module, which would
 /// give an entry the theorem of another.
 fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Result<Vec<Entry<'a>>, String> {
+    let contract_thms = crate::vc::contract_theorem_ids(module, found);
     let mut all = Vec::new();
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
@@ -108,11 +109,13 @@ fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Result<Vec<Entry<'a>
         for (at, of) in mine.iter().enumerate() {
             let goal = at.checked_sub(first).and_then(|g| Some((g, goals.get(g)?)));
             let stated = goal.filter(|(_, goal)| goal.lean.is_some());
+            let entry_id = id(f, of.number, stated.map(|(g, _)| g));
+            let has_thm = stated.is_some() || contract_thms.contains(&entry_id);
             all.push(Entry {
-                id: id(f, of.number, stated.map(|(g, _)| g)),
+                id: entry_id,
                 of,
                 states: stated.and_then(|(_, goal)| goal.states.clone()),
-                theorem: stated.is_some(),
+                theorem: has_thm,
             });
         }
     }
@@ -294,7 +297,7 @@ references:\n  - \"small.rs\"\n  - \"small.lean\"\n\
 equations:\n  \"at\":\n    formula: \"at : Vec Int 3 -> Nat -> Int\"\n  \"main\":\n    formula: \"main : Int\"\n\
 proof_obligations:\n\
 - id: ob_0_n0\n  type: termination\n  property: \"the function ends\"\n  formal: \"at#0 the function ends\"\n  applies_to: \"at\"\n  status: proven\n\
-- id: ob_0_n1\n  type: precondition\n  property: \"`requires` 1 holds at each call\"\n  formal: \"at#1 `requires` 1 holds at each call\"\n  applies_to: \"at\"\n  status: checked\n\
+- id: ob_0_n1\n  type: precondition\n  property: \"`requires` 1 holds at each call\"\n  formal: \"at#1 `requires` 1 holds at each call\"\n  applies_to: \"at\"\n  status: checked\n  lean_theorem: ob_0_n1\n\
 - id: ob_0_0\n  type: bound\n  property: \"an index is inside its vector\"\n  formal: \"ob_0_0 : (((0 : Int) <= v0) /\\\\ (v0 < (3 : Int)))\"\n  applies_to: \"at\"\n  status: checked\n  lean_theorem: ob_0_0\n\
 - id: ob_1_n0\n  type: termination\n  property: \"the function ends\"\n  formal: \"main#0 the function ends\"\n  applies_to: \"main\"\n  status: proven\n";
         assert!(text.starts_with(want), "{text}");
