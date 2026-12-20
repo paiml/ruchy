@@ -201,6 +201,16 @@ impl ConstEnv {
         }
     }
 
+    pub(super) fn scalar_same_bits(ea: ScalarConst, eb: ScalarConst) -> bool {
+        match (ea, eb) {
+            (ScalarConst::Bool(x), ScalarConst::Bool(y)) => x == y,
+            (ScalarConst::Int(x), ScalarConst::Int(y)) => x == y,
+            (ScalarConst::F64(x), ScalarConst::F64(y)) => x.to_bits() == y.to_bits(),
+            (ScalarConst::F32(x), ScalarConst::F32(y)) => x.to_bits() == y.to_bits(),
+            _ => false,
+        }
+    }
+
     fn scalar_eq(ea: ScalarConst, eb: ScalarConst) -> Option<bool> {
         match (ea, eb) {
             (ScalarConst::Bool(x), ScalarConst::Bool(y)) => Some(x == y),

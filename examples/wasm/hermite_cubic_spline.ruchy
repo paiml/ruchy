@@ -1,0 +1,19 @@
+-- Flagship #356: Cubic Hermite spline evaluation & sum over 16 samples
+def main : f64 :=
+  let p0 := 0.0
+  let p1 := 2.5
+  let m0 := 1.2
+  let m1 := -0.8
+  let mut acc := 0.0
+  let mut ft := 0.0
+  for _i in 0..16 do
+    let t := ft / 15.0
+    let t2 := t * t
+    let t3 := t2 * t
+    let h00 := 2.0 * t3 - 3.0 * t2 + 1.0
+    let h10 := t3 - 2.0 * t2 + t
+    let h01 := -2.0 * t3 + 3.0 * t2
+    let h11 := t3 - t2
+    acc := acc + h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1
+    ft := ft + 1.0
+  acc
