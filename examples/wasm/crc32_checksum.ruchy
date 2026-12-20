@@ -1,0 +1,10 @@
+-- Flagship #39: Deterministic Integer Polynomial Checksum (< 4 KiB zero-WASI Direct WASM)
+
+def main : Nat :=
+  let data := [82, 117, 99, 104, 121, 53, 46, 50, 48, 45, 87, 65, 83, 77]
+  let mut h := 2166136261
+  let prime := 16777619
+  let modulus := 4294967296
+  for i in 0..14 do
+    h := ((h + data[i] * 31 + i * 17) * prime) % modulus
+  h

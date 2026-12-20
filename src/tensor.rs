@@ -284,7 +284,7 @@ mod tests {
         let Value::Variant(which, fields) = v else {
             panic!("not a Result");
         };
-        let inner = &fields.0[0];
+        let inner = &fields[0];
         if *which == ERR {
             let Value::Variant(index, _) = inner else {
                 panic!("not a TensorError");

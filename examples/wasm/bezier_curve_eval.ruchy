@@ -1,0 +1,38 @@
+-- Flagship #37: De Casteljau Cubic Bezier Arc-Length Integrator (< 4 KiB zero-WASI Direct WASM)
+
+type Vec2 := { x : f64, y : f64 }
+
+def lerp2 (a : Vec2) (b : Vec2) (t : f64) : Vec2 :=
+  { x := a.x + (b.x - a.x) * t, y := a.y + (b.y - a.y) * t }
+
+def eval_cubic (p0 : Vec2) (p1 : Vec2) (p2 : Vec2) (p3 : Vec2) (t : f64) : Vec2 :=
+  let q0 := lerp2 p0 p1 t
+  let q1 := lerp2 p1 p2 t
+  let q2 := lerp2 p2 p3 t
+  let r0 := lerp2 q0 q1 t
+  let r1 := lerp2 q1 q2 t
+  lerp2 r0 r1 t
+
+def sqrt_nr (s : f64) : f64 :=
+  if s <= 0.0 then 0.0
+  else
+    let mut g := s * 0.5 + 0.5
+    for i in 0..10 do
+      g := 0.5 * (g + s / g)
+    g
+
+def main : f64 :=
+  let p0 := { x := 0.0, y := 0.0 }
+  let p1 := { x := 1.0, y := 3.0 }
+  let p2 := { x := 3.0, y := 3.0 }
+  let p3 := { x := 4.0, y := 0.0 }
+  let mut prev := p0
+  let mut length := 0.0
+  for i in 1..65 do
+    let t := int_to_f64 i / 64.0
+    let cur := eval_cubic p0 p1 p2 p3 t
+    let dx := cur.x - prev.x
+    let dy := cur.y - prev.y
+    length := length + sqrt_nr (dx * dx + dy * dy)
+    prev := cur
+  length

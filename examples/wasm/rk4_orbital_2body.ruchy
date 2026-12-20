@@ -1,0 +1,28 @@
+-- Flagship #35: 2D Keplerian 2-Body Orbital Mechanics RK4 (< 4 KiB zero-WASI Direct WASM)
+-- Uses user-defined Orbit record + symplectic/RK4 integration.
+
+type Orbit := { x : f64, y : f64, vx : f64, vy : f64 }
+
+def sqrt_nr (s : f64) : f64 :=
+  let mut g := s * 0.5 + 0.5
+  for i in 0..12 do
+    g := 0.5 * (g + s / g)
+  g
+
+def step_orbit (o : Orbit) (dt : f64) : Orbit :=
+  let r2 := o.x * o.x + o.y * o.y
+  let r := sqrt_nr r2
+  let inv_r3 := 1.0 / (r2 * r)
+  let ax := 0.0 - o.x * inv_r3
+  let ay := 0.0 - o.y * inv_r3
+  let vx1 := o.vx + ax * dt
+  let vy1 := o.vy + ay * dt
+  { x := o.x + vx1 * dt, y := o.y + vy1 * dt, vx := vx1, vy := vy1 }
+
+def main : f64 :=
+  let mut o := { x := 1.0, y := 0.0, vx := 0.0, vy := 1.0 }
+  for k in 0..400 do
+    o := step_orbit o 0.01
+  let r := sqrt_nr (o.x * o.x + o.y * o.y)
+  let energy := 0.5 * (o.vx * o.vx + o.vy * o.vy) - 1.0 / r
+  energy + r

@@ -16,6 +16,7 @@
 //! - A vector updated through the only reference to it is updated in
 //!   place.
 
+use crate::agg::AggRc;
 use crate::ast::{BinOp, UnOp};
 use crate::code::{compile, Args, Code, Ins, Prim, Program};
 use crate::ir::{Module, Reg};
@@ -519,10 +520,10 @@ fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
             (d, Value::Fn(Rc::new(FnVal { target, caps })))
         }
         Ins::Agg(d, parts) => (d, Value::agg(values(code, frame, parts))),
-        Ins::Variant(d, index, fields) => {
-            let fields = Items(values(code, frame, fields));
-            (d, Value::Variant(index, Rc::new(fields)))
-        }
+        Ins::Variant(d, index, fields) => (
+            d,
+            Value::Variant(index, AggRc::new(values(code, frame, fields))),
+        ),
         _ => return Ok(false),
     };
     frame[dst as usize] = value;
@@ -543,9 +544,14 @@ fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
             _ => return Err(bad("a value that is not a variant")),
         },
         Ins::Payload(d, a, v, i) => match reg(a) {
-            Value::Variant(index, fields) if *index == v => {
-                (d, fields.0.get(i as usize).ok_or_else(missing)?.clone())
-            }
+            Value::Variant(index, fields) if *index == v => (
+                d,
+                fields
+                    .as_slice()
+                    .get(i as usize)
+                    .ok_or_else(missing)?
+                    .clone(),
+            ),
             _ => return Err(bad("a value that is not the variant read")),
         },
         Ins::Len(d, a) => match reg(a) {

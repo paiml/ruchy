@@ -504,12 +504,12 @@ mod tests {
             panic!("not a Result");
         };
         if *which == ERR {
-            let Value::Variant(index, _) = &fields.0[0] else {
+            let Value::Variant(index, _) = &fields[0] else {
                 panic!("not an error");
             };
             return Err(*index);
         }
-        Ok(&fields.0[0])
+        Ok(&fields[0])
     }
 
     #[track_caller]
