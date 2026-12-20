@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "date_utc": "2026-12-20",
+  "trials": 11,
+  "metric": "median_wall_ms",
+  "sources_sha256": {
+    "benchmarks/vs_rust_hot/gather_hot.ruchy": "f48d372fda0b22973e8b56333853b3c1b2ffc29cdd51ab1fe4c7deff8c1a0aca",
+    "benchmarks/vs_rust_hot/gather_hot_naive.rs": "29ae6c29541e0d0d9251d38d2a15936d0448c2f26965ca3bcd4a45a47c075b5f",
+    "benchmarks/vs_rust_hot/gather_hot_idiomatic.rs": "d170582bf8ab139a2ae73b709674f1af0494479ed7c9ef3d935895ad67e9a719",
+    "benchmarks/vs_rust_hot/gather_hot_expert.rs": "cecb6ed20d1e39a19136fc758fa3c55dba53ba59b902d6044e8b0c0b1c29b128",
+    "benchmarks/vs_rust_hot/stencil_hot.ruchy": "2620d8e1df5a1ab55591f446a7afeb3b566203e0e8106ef0f6c41c362933b3a6",
+    "benchmarks/vs_rust_hot/stencil_hot_naive.rs": "db7063dfb2127ea91f2bf3ec1723c962b87d73420b5b5eeb647e608a99c48a4e",
+    "benchmarks/vs_rust_hot/stencil_hot_idiomatic.rs": "ec150c02db085c50f11760e1653d9ad658bf85e41f0692c97f076de83e889c65",
+    "benchmarks/vs_rust_hot/stencil_hot_expert.rs": "167a5d56ab835fc4471e525c1ef6eca4ee7e50b6cd46e585a65d280a5561424b",
+    "benchmarks/vs_rust_hot/div_hot.ruchy": "d64265f6edb5fe5a3fd54eebe36544d48794e7dc125ceb7e8c8a3862bf972208",
+    "benchmarks/vs_rust_hot/div_hot_naive.rs": "b9dd1c2237371fd7022d2fc2d30212df8ff7855b0e4dec174118b537eab502cd",
+    "benchmarks/vs_rust_hot/div_hot_idiomatic.rs": "ad7848760c6f1a8ea9f5edfeaf22f76c8a380f364222cadec01e66d2e790f260",
+    "benchmarks/vs_rust_hot/div_hot_expert.rs": "4630dde916901c822f885a60b3879be4f48f1497a75891c877dd8cbefa8b529e",
+    "benchmarks/vs_rust_hot/dot_hot.ruchy": "9603a3d13d2c7e5002326b0934eed8a0add2733bb76b80622c3f62d6218ab8f2",
+    "benchmarks/vs_rust_hot/dot_hot_naive.rs": "3167baa6578f6857454e01cbf54e8a3e83166c8f9264ca97534657efb25cfada",
+    "benchmarks/vs_rust_hot/dot_hot_idiomatic.rs": "e004fc38b300bec87c5b488e3f2b36d88d39b0a9f0679157dd9f43dc51a856aa",
+    "benchmarks/vs_rust_hot/dot_hot_expert.rs": "e73f4fd20dfe33657a4ee1708287a4dfa72ae8b19504b92a25af6791d2b0ba56"
+  },
+  "hosts": [
+    {
+      "host": "intel",
+      "arch": "x86_64",
+      "ruchy_flags": "ruchy build --prove --native (Lean 4.15.0)",
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+      "benchmarks": [
+        {
+          "id": "gather_hot",
+          "iterations": 20000000,
+          "proved": "2/5",
+          "stdout": "1747500000",
+          "ruchy_ms": 17.755,
+          "naive_ms": 34.753,
+          "idiomatic_ms": 39.914,
+          "expert_ms": 16.146,
+          "speedup_vs_naive": 1.96,
+          "speedup_vs_idiomatic": 2.25
+        },
+        {
+          "id": "stencil_hot",
+          "iterations": 10000000,
+          "proved": "15/20",
+          "stdout": "-39999994",
+          "ruchy_ms": 40.522,
+          "naive_ms": 80.677,
+          "idiomatic_ms": 41.467,
+          "expert_ms": 42.452,
+          "speedup_vs_naive": 1.99,
+          "speedup_vs_idiomatic": 1.02
+        },
+        {
+          "id": "div_hot",
+          "iterations": 20000000,
+          "proved": "2/7",
+          "stdout": "371428618571426",
+          "ruchy_ms": 125.805,
+          "naive_ms": 124.721,
+          "idiomatic_ms": 107.938,
+          "expert_ms": 116.453,
+          "speedup_vs_naive": 0.99,
+          "speedup_vs_idiomatic": 0.86
+        },
+        {
+          "id": "dot_hot",
+          "iterations": 20000000,
+          "proved": "3/7",
+          "stdout": "20516250000",
+          "ruchy_ms": 38.666,
+          "naive_ms": 35.878,
+          "idiomatic_ms": 37.592,
+          "expert_ms": 21.065,
+          "speedup_vs_naive": 0.93,
+          "speedup_vs_idiomatic": 0.97
+        }
+      ]
+    },
+    {
+      "host": "gx10",
+      "arch": "aarch64",
+      "ruchy_flags": "ruchy build --native",
+      "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+      "benchmarks": [
+        {
+          "id": "gather_hot",
+          "iterations": 20000000,
+          "proved": "0/5",
+          "stdout": "1747500000",
+          "ruchy_ms": 11.508,
+          "naive_ms": 18.247,
+          "idiomatic_ms": 15.229,
+          "expert_ms": 5.53,
+          "speedup_vs_naive": 1.59,
+          "speedup_vs_idiomatic": 1.32
+        },
+        {
+          "id": "stencil_hot",
+          "iterations": 10000000,
+          "proved": "0/20",
+          "stdout": "-39999994",
+          "ruchy_ms": 21.92,
+          "naive_ms": 13.857,
+          "idiomatic_ms": 20.645,
+          "expert_ms": 10.28,
+          "speedup_vs_naive": 0.63,
+          "speedup_vs_idiomatic": 0.94
+        },
+        {
+          "id": "div_hot",
+          "iterations": 20000000,
+          "proved": "0/7",
+          "stdout": "371428618571426",
+          "ruchy_ms": 21.09,
+          "naive_ms": 56.754,
+          "idiomatic_ms": 56.313,
+          "expert_ms": 64.179,
+          "speedup_vs_naive": 2.69,
+          "speedup_vs_idiomatic": 2.67
+        },
+        {
+          "id": "dot_hot",
+          "iterations": 20000000,
+          "proved": "0/7",
+          "stdout": "20516250000",
+          "ruchy_ms": 11.206,
+          "naive_ms": 11.374,
+          "idiomatic_ms": 10.579,
+          "expert_ms": 5.556,
+          "speedup_vs_naive": 1.01,
+          "speedup_vs_idiomatic": 0.94
+        }
+      ]
+    }
+  ]
+}
