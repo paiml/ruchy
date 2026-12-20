@@ -590,6 +590,47 @@ impl FnEmit<'_> {
                 self.code.push(0xa4); // f64.min(hi, ...)
                 self.local_set(self.reg_local[d as usize]);
             }
+            "lerp_f64" => {
+                let a = self.reg_local[args[0] as usize];
+                let b = self.reg_local[args[1] as usize];
+                let t = self.reg_local[args[2] as usize];
+                self.local_get(a);
+                self.local_get(b);
+                self.local_get(a);
+                self.code.push(0xa1); // b - a
+                self.local_get(t);
+                self.code.push(0xa2); // (b - a) * t
+                self.code.push(0xa0); // a + ...
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "smoothstep_f64" => {
+                let e0 = self.reg_local[args[0] as usize];
+                let e1 = self.reg_local[args[1] as usize];
+                let x = self.reg_local[args[2] as usize];
+                let dst = self.reg_local[d as usize];
+                self.f64_const(1.0);
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.local_get(e0);
+                self.code.push(0xa1); // x - e0
+                self.local_get(e1);
+                self.local_get(e0);
+                self.code.push(0xa1); // e1 - e0
+                self.code.push(0xa3); // (x - e0) / (e1 - e0)
+                self.code.push(0xa5); // max(0.0, ...)
+                self.code.push(0xa4); // min(1.0, ...)
+                self.local_set(dst); // t
+                self.local_get(dst);
+                self.local_get(dst);
+                self.code.push(0xa2); // t * t
+                self.f64_const(3.0);
+                self.f64_const(2.0);
+                self.local_get(dst);
+                self.code.push(0xa2); // 2.0 * t
+                self.code.push(0xa1); // 3.0 - 2.0 * t
+                self.code.push(0xa2); // t * t * (3.0 - 2.0 * t)
+                self.local_set(dst);
+            }
             "pow_f64" => {
                 let ln_idx = self.helper_idx(HelperKind::LnF64);
                 let exp_idx = self.helper_idx(HelperKind::ExpF64);

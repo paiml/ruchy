@@ -1,0 +1,17 @@
+---
+def: ease_pos
+args:
+  a: f64
+  b: f64
+  t: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 a b (smoothstep_f64 0.0 1.0 t)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  ease_pos 0.0 100.0 0.25 + ease_pos 0.0 100.0 0.75

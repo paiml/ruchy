@@ -326,6 +326,8 @@ pub(super) fn assemble_runtime(body: &str) -> String {
         || body.contains("det_sigmoid_f64(")
         || body.contains("det_softplus_f64(")
         || body.contains("det_clamp_f64(")
+        || body.contains("det_lerp_f64(")
+        || body.contains("det_smoothstep_f64(")
         || body.contains("det_pow_f64(")
         || body.contains("det_min_f64(")
         || body.contains("det_max_f64(")

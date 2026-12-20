@@ -551,3 +551,58 @@ fn stage_a_golden_ml_and_game_math_four_way_bit_exact() {
         );
     }
 }
+
+#[test]
+fn stage_a_golden_centennial_100_builtins_lerp_smoothstep_four_way_bit_exact() {
+    let cases: &[(&str, &str, f64, f64)] = &[
+        (
+            "lerp_0",
+            "def main : f64 := lerp_f64 10.0 20.0 0.0\n",
+            10.0,
+            1e-15,
+        ),
+        (
+            "lerp_half",
+            "def main : f64 := lerp_f64 10.0 20.0 0.5\n",
+            15.0,
+            1e-15,
+        ),
+        (
+            "lerp_1",
+            "def main : f64 := lerp_f64 10.0 20.0 1.0\n",
+            20.0,
+            1e-15,
+        ),
+        (
+            "smooth_lo",
+            "def main : f64 := smoothstep_f64 0.0 10.0 (0.0 - 2.0)\n",
+            0.0,
+            1e-15,
+        ),
+        (
+            "smooth_mid",
+            "def main : f64 := smoothstep_f64 0.0 10.0 5.0\n",
+            0.5,
+            1e-15,
+        ),
+        (
+            "smooth_qtr",
+            "def main : f64 := smoothstep_f64 0.0 10.0 2.5\n",
+            0.15625,
+            1e-15,
+        ),
+        (
+            "smooth_hi",
+            "def main : f64 := smoothstep_f64 0.0 10.0 15.0\n",
+            1.0,
+            1e-15,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected}"
+        );
+    }
+}

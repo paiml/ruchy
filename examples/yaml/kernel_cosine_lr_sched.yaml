@@ -1,0 +1,18 @@
+---
+def: cosine_lr
+args:
+  lr_min: f64
+  lr_max: f64
+  prog: f64
+returns: f64
+total: true
+body: |
+  let w := 0.5 * (1.0 + cos_f64 (3.141592653589793 * clamp_f64 prog 0.0 1.0))
+  lerp_f64 lr_min lr_max w
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  cosine_lr 0.0001 0.01 0.5

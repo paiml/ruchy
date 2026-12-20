@@ -915,6 +915,8 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("sigmoid_f64", "f64 -> f64", false),
     ("softplus_f64", "f64 -> f64", false),
     ("clamp_f64", "f64 -> f64 -> f64 -> f64", false),
+    ("lerp_f64", "f64 -> f64 -> f64 -> f64", false),
+    ("smoothstep_f64", "f64 -> f64 -> f64 -> f64", false),
     ("pow_f64", "f64 -> f64 -> f64", false),
     ("min_f64", "f64 -> f64 -> f64", false),
     ("max_f64", "f64 -> f64 -> f64", false),

@@ -62,6 +62,8 @@ pub(crate) enum Prim {
     SigmoidF64,
     SoftplusF64,
     ClampF64,
+    LerpF64,
+    SmoothstepF64,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -172,6 +174,8 @@ impl Prim {
             "sigmoid_f64" => Prim::SigmoidF64,
             "softplus_f64" => Prim::SoftplusF64,
             "clamp_f64" => Prim::ClampF64,
+            "lerp_f64" => Prim::LerpF64,
+            "smoothstep_f64" => Prim::SmoothstepF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -299,6 +303,8 @@ impl Prim {
             | Prim::WriteFile => 2,
             Prim::Fold
             | Prim::ClampF64
+            | Prim::LerpF64
+            | Prim::SmoothstepF64
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
             | Prim::LuSolve

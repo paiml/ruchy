@@ -1,0 +1,17 @@
+---
+def: xfade
+args:
+  a: f64
+  b: f64
+  u: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 a b (smoothstep_f64 0.0 1.0 u)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  xfade 0.8 0.2 0.35

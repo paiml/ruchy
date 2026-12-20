@@ -1,0 +1,15 @@
+---
+def: biome_snow
+args:
+  elev: f64
+returns: f64
+total: true
+body: |
+  smoothstep_f64 1200.0 2400.0 elev
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  lerp_f64 0.2 0.95 (biome_snow 1800.0)

@@ -413,6 +413,19 @@ pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
     min_f64(hi, max_f64(lo, x))
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `lerp_f64(a, b, t) = a + (b - a) * t`.
+#[inline]
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+/// Deterministic, zero-`libm`, zero-FMA Hermite `smoothstep_f64(e0, e1, x)`.
+#[inline]
+pub fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -618,4 +631,9 @@ fn det_ln1p_f64(x: f64) -> f64 {
 fn det_sigmoid_f64(x: f64) -> f64 { 1.0 / (1.0 + det_exp_f64(0.0 - x)) }
 fn det_softplus_f64(x: f64) -> f64 { if x > 20.0 { x } else { det_ln_f64(1.0 + det_exp_f64(x)) } }
 fn det_clamp_f64(x: f64, lo: f64, hi: f64) -> f64 { det_min_f64(hi, det_max_f64(lo, x)) }
+fn det_lerp_f64(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+fn det_smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = det_clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 "##;

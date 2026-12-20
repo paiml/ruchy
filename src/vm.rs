@@ -1062,6 +1062,18 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             }
             _ => return Err(bad("`clamp_f64` of values that are not f64")),
         },
+        Prim::LerpF64 => match (&args[0], &args[1], &args[2]) {
+            (Value::F64(a), Value::F64(b), Value::F64(t)) => {
+                Value::F64(crate::det_math::lerp_f64(*a, *b, *t))
+            }
+            _ => return Err(bad("`lerp_f64` of values that are not f64")),
+        },
+        Prim::SmoothstepF64 => match (&args[0], &args[1], &args[2]) {
+            (Value::F64(e0), Value::F64(e1), Value::F64(x)) => {
+                Value::F64(crate::det_math::smoothstep_f64(*e0, *e1, *x))
+            }
+            _ => return Err(bad("`smoothstep_f64` of values that are not f64")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),
