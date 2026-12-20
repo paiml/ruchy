@@ -1,0 +1,4 @@
+def main : f64 :=
+  let a := gelu_f64 3.670 + silu_f64 1.190 + sigmoid_f64 3.670
+  let b := f32_to_f64 (clamp_f32 (f64_to_f32 3.670 + f64_to_f32 1.190) (f64_to_f32 0.0) (f64_to_f32 10.0))
+  lerp_f64 a b 0.5
