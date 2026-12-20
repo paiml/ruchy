@@ -890,6 +890,21 @@ impl Walk<'_> {
                 let fs = items.iter().map(|r| self.get(*r)).collect();
                 self.set(*d, Val::Variant(*tag, fs));
             }
+            Op::IsVariant(d, a, tag) => match self.get(*a) {
+                Val::Variant(t, _) => {
+                    let p = Prop {
+                        text: if t == *tag {
+                            "((0 : Int) = (0 : Int))"
+                        } else {
+                            "((1 : Int) = (0 : Int))"
+                        }
+                        .to_string(),
+                        vars: BTreeSet::new(),
+                    };
+                    self.set(*d, Val::Bool(p));
+                }
+                _ => self.unknown(*d),
+            },
             Op::Payload(d, a, tag, idx) => match self.get(*a) {
                 Val::Variant(t, mut fs) if t == *tag && (*idx as usize) < fs.len() => {
                     let v = fs.swap_remove(*idx as usize);

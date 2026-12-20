@@ -233,23 +233,117 @@ impl<'a> FnEmit<'a> {
     }
 
     fn emit_scalar_slot_eq(&mut self, la: u32, lb: u32, fty: &Ty, off: u64) -> Result<(), String> {
-        let (wty, eq_op) = match fty {
-            Ty::Int | Ty::Nat | Ty::Fin(_) => (I64, 0x51u8), // i64.eq
-            Ty::F64 => (F64, 0x61u8),                        // f64.eq
-            Ty::F32 => (F32, 0x5bu8),                        // f32.eq
-            Ty::Bool => (I32, 0x46u8),                       // i32.eq
-            other => {
-                return Err(format!(
-                    "direct WASM structural equality does not yet support nested `{other}` fields"
-                ))
+        match fty {
+            Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                self.local_get(la);
+                self.emit_load_slot(I64, off);
+                self.local_get(lb);
+                self.emit_load_slot(I64, off);
+                self.code.push(0x51); // i64.eq
+                Ok(())
             }
-        };
-        self.local_get(la);
-        self.emit_load_slot(wty, off);
-        self.local_get(lb);
-        self.emit_load_slot(wty, off);
-        self.code.push(eq_op);
-        Ok(())
+            Ty::F64 => {
+                self.local_get(la);
+                self.emit_load_slot(F64, off);
+                self.local_get(lb);
+                self.emit_load_slot(F64, off);
+                self.code.push(0x61); // f64.eq
+                Ok(())
+            }
+            Ty::F32 => {
+                self.local_get(la);
+                self.emit_load_slot(F32, off);
+                self.local_get(lb);
+                self.emit_load_slot(F32, off);
+                self.code.push(0x5b); // f32.eq
+                Ok(())
+            }
+            Ty::Bool => {
+                self.local_get(la);
+                self.emit_load_slot(I32, off);
+                self.local_get(lb);
+                self.emit_load_slot(I32, off);
+                self.code.push(0x46); // i32.eq
+                Ok(())
+            }
+            Ty::Tuple(_) | Ty::Named(_, _) if la != self.tmp_i32_a && lb != self.tmp_i32_b => {
+                // Load nested tuple/record/enum pointers into tmp_i32_a & tmp_i32_b and compare fields
+                self.local_get(la);
+                self.emit_load_slot(I32, off);
+                self.local_set(self.tmp_i32_a);
+                self.local_get(lb);
+                self.emit_load_slot(I32, off);
+                self.local_set(self.tmp_i32_b);
+                self.emit_nested_adt_eq_push(self.tmp_i32_a, self.tmp_i32_b, fty)
+            }
+            other => Err(format!(
+                "direct WASM structural equality does not yet support nested `{other}` fields"
+            )),
+        }
+    }
+
+    /// Push an i32 (0/1) comparing two nested tuple/record/enum pointers onto the WASM stack.
+    fn emit_nested_adt_eq_push(&mut self, la: u32, lb: u32, ty: &Ty) -> Result<(), String> {
+        match ty {
+            Ty::Tuple(ts) if ts.is_empty() => {
+                self.i32_const(1);
+                Ok(())
+            }
+            Ty::Tuple(ts) => {
+                self.i32_const(1);
+                for (i, fty) in ts.iter().enumerate() {
+                    self.emit_scalar_slot_eq(la, lb, fty, (i as u64) * 8)?;
+                    self.code.push(0x71); // i32.and
+                }
+                Ok(())
+            }
+            Ty::Named(name, _) => {
+                let is_record = matches!(
+                    self.types.get(name).map(|td| &td.body),
+                    Some(TypeDefBody::Record(_))
+                );
+                if is_record {
+                    let fields = resolve_record_fields(ty, self.types)?;
+                    self.i32_const(1);
+                    for (i, fty) in fields.iter().enumerate() {
+                        self.emit_scalar_slot_eq(la, lb, fty, (i as u64) * 8)?;
+                        self.code.push(0x71); // i32.and
+                    }
+                    Ok(())
+                } else {
+                    let variants = resolve_variant_fields(ty, self.types)?;
+                    self.local_get(la);
+                    self.emit_load_slot(I64, 0);
+                    self.local_get(lb);
+                    self.emit_load_slot(I64, 0);
+                    self.code.push(0x51); // i64.eq (tags equal)
+                    for (v_idx, fs) in variants.iter().enumerate() {
+                        if fs.is_empty() {
+                            continue;
+                        }
+                        // If tag == v_idx, AND all payload fields
+                        self.local_get(la);
+                        self.emit_load_slot(I64, 0);
+                        self.i64_const(v_idx as i64);
+                        self.code.push(0x51);
+                        self.code.extend_from_slice(&[0x04, I32]); // if (result i32)
+                        self.i32_const(1);
+                        for (k, fty) in fs.iter().enumerate() {
+                            self.emit_scalar_slot_eq(la, lb, fty, ((1 + k) as u64) * 8)?;
+                            self.code.push(0x71);
+                        }
+                        self.code.push(0x05); // else
+                        self.i32_const(1);
+                        self.code.push(0x0b); // end
+                        self.code.push(0x71); // i32.and
+                    }
+                    Ok(())
+                }
+            }
+            other => Err(format!(
+                "direct WASM unsupported nested equality on `{other}`"
+            )),
+        }
     }
 
     /// Emit structural `==` / `!=` on tuples, records, and enums with scalar fields.

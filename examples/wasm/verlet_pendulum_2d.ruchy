@@ -1,0 +1,23 @@
+-- Flagship #34: Coupled Harmonic Oscillators with Nested Records (< 4 KiB zero-WASI Direct WASM)
+-- Exercises nested user-defined records + 2-level nested structural equality (`==`, `!=`).
+
+type Osc := { q : f64, p : f64 }
+type Couple := { a : Osc, b : Osc }
+
+def step_couple (c : Couple) (dt : f64) : Couple :=
+  let fa := 0.0 - 2.0 * c.a.q + 0.5 * (c.b.q - c.a.q)
+  let fb := 0.0 - 2.0 * c.b.q + 0.5 * (c.a.q - c.b.q)
+  let pa1 := c.a.p + fa * dt
+  let pb1 := c.b.p + fb * dt
+  let qa1 := c.a.q + pa1 * dt
+  let qb1 := c.b.q + pb1 * dt
+  { a := { q := qa1, p := pa1 }, b := { q := qb1, p := pb1 } }
+
+def main : f64 :=
+  let init := { a := { q := 1.0, p := 0.0 }, b := { q := 0.0 - 0.5, p := 0.2 } }
+  let copy := { a := { q := 1.0, p := 0.0 }, b := { q := 0.0 - 0.5, p := 0.2 } }
+  let mut c := init
+  for k in 0..200 do
+    c := step_couple c 0.02
+  let eq_bonus := if init == copy && c != init then 1.0 else 0.0
+  c.a.q * c.a.q + c.b.q * c.b.q + eq_bonus

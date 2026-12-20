@@ -315,6 +315,7 @@ struct FnEmit<'a> {
     block_depths: Vec<u32>,
     fn_refs: BTreeMap<Reg, String>,
     closures: BTreeMap<Reg, (String, Vec<Reg>)>,
+    prim_refs: BTreeMap<Reg, String>,
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
 }
@@ -369,6 +370,7 @@ fn emit_func(
         block_depths: Vec::new(),
         fn_refs: BTreeMap::new(),
         closures: BTreeMap::new(),
+        prim_refs: BTreeMap::new(),
         type_sigs,
         used_table,
     };
@@ -404,6 +406,38 @@ impl FnEmit<'_> {
         let idx = self.type_sigs.len() as u32;
         self.type_sigs.push((params, ret));
         idx
+    }
+
+    pub(super) fn emit_prim_unary_op(&mut self, pname: &str) -> Result<(), String> {
+        match pname {
+            "int_to_f64" => self.code.push(0xb9), // f64.convert_i64_s
+            "f64_to_f32" => {
+                self.code.push(0xb6); // f32.demote_f64
+                self.emit_canon_f32();
+            }
+            "f32_to_f64" => {
+                self.code.push(0xbb); // f64.promote_f32
+                self.emit_canon_f64();
+            }
+            "nat" => {} // Fin -> Nat is identity on i64
+            other => {
+                return Err(format!(
+                    "direct WASM does not yet support built-in value `{other}`"
+                ))
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_prim_unary_inline(&mut self, pname: &str, args: &[Reg]) -> Result<(), String> {
+        if args.len() != 1 {
+            return Err(format!(
+                "direct WASM built-in value `{pname}` expected 1 arg, got {}",
+                args.len()
+            ));
+        }
+        self.local_get(self.reg_local[args[0] as usize]);
+        self.emit_prim_unary_op(pname)
     }
     fn local_get(&mut self, l: u32) {
         self.code.push(0x20);
@@ -598,14 +632,28 @@ impl FnEmit<'_> {
                 if let Some(name) = self.fn_refs.get(a).cloned() {
                     self.fn_refs.insert(*d, name);
                     self.closures.remove(d);
+                    self.prim_refs.remove(d);
                 } else if let Some(cl) = self.closures.get(a).cloned() {
                     self.closures.insert(*d, cl);
                     self.fn_refs.remove(d);
+                    self.prim_refs.remove(d);
+                } else if let Some(pr) = self.prim_refs.get(a).cloned() {
+                    self.prim_refs.insert(*d, pr);
+                    self.fn_refs.remove(d);
+                    self.closures.remove(d);
                 } else {
                     self.fn_refs.remove(d);
                     self.closures.remove(d);
+                    self.prim_refs.remove(d);
                 }
                 self.local_get(self.reg_local[*a as usize]);
+                self.local_set(self.reg_local[*d as usize]);
+            }
+            Op::PrimRef(d, name) => {
+                self.prim_refs.insert(*d, name.clone());
+                self.fn_refs.remove(d);
+                self.closures.remove(d);
+                self.i32_const(0);
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::FnRef(d, name) => {
@@ -628,7 +676,9 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::CallReg(d, f_reg, args) => {
-                if let Some((name, caps)) = self.closures.get(f_reg).cloned() {
+                if let Some(pname) = self.prim_refs.get(f_reg).cloned() {
+                    self.emit_prim_unary_inline(&pname, args)?;
+                } else if let Some((name, caps)) = self.closures.get(f_reg).cloned() {
                     let callee_idx = self.fn_index[name.as_str()];
                     for c in &caps {
                         self.local_get(self.reg_local[*c as usize]);
@@ -988,11 +1038,6 @@ impl FnEmit<'_> {
                 self.global_set(G_DEPTH);
                 self.local_get(self.reg_local[*a as usize]);
                 self.code.push(0x0f); // return
-            }
-            other => {
-                return Err(format!(
-                    "direct WASM does not yet support IR op `{other:?}`"
-                ));
             }
         }
         Ok(())
