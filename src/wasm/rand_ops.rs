@@ -419,3 +419,28 @@ pub(super) fn build_ln_f64_helper_body() -> Vec<u8> {
     out.extend_from_slice(&c);
     out
 }
+
+/// Pure WASM 1.0 helper `(ptr: i32) -> i32`: converts a freshly allocated
+/// 4-element `Vec Nat 4` at `ptr` in-place into `Vec f64 4` uniform in `[0, 1)`
+/// via `((w >> 11) as f64) * 2^-53`. Bit-exact with `threefry_f64` across VM/JIT/Rust.
+pub(super) fn build_u64x4_to_f64x4_helper_body() -> Vec<u8> {
+    const SCALE: f64 = 1.0 / 9_007_199_254_740_992.0;
+    let mut c = Vec::new();
+    for off in [8u8, 16, 24, 32] {
+        lget(&mut c, 0);
+        lget(&mut c, 0);
+        c.extend_from_slice(&[0x29, 0x03, off]); // i64.load align=3 offset=off
+        i64c(&mut c, 11);
+        c.push(0x88); // i64.shr_u
+        c.push(0xba); // f64.convert_i64_u
+        f64c(&mut c, SCALE);
+        c.push(0xa2); // f64.mul
+        c.extend_from_slice(&[0x39, 0x03, off]); // f64.store align=3 offset=off
+    }
+    lget(&mut c, 0);
+    c.push(0x0b);
+    let mut out = Vec::new();
+    uleb(&mut out, 0);
+    out.extend_from_slice(&c);
+    out
+}

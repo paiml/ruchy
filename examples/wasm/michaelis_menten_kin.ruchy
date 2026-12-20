@@ -1,0 +1,8 @@
+def mm (k : Nat) (s : f64) : f64 :=
+  if k == 0 then s
+  else
+    let rate := (1.8 * s) / (0.6 + s)
+    let ns := s - rate * 0.05
+    mm (k - 1) (if ns > 0.0 then ns else 0.0)
+
+def main : f64 := mm 24 3.5

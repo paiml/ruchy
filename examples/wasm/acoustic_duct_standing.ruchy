@@ -1,0 +1,5 @@
+def duct_mode (c : f64) (len : f64) (n : f64) (damp : f64) : f64 :=
+  let freq := (n * c) / (2.0 * len)
+  freq * exp_f64 (0.0 - damp * 0.25)
+
+def main : f64 := duct_mode 343.0 1.25 3.0 0.18 + duct_mode 343.0 1.25 5.0 0.22

@@ -343,6 +343,10 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
                     type_sigs.push((vec![I32, I32], I32));
                     fn_bodies.push(rand_ops::build_threefry_helper_body());
                 }
+                HelperKind::U64x4ToF64x4 => {
+                    type_sigs.push((vec![I32], I32));
+                    fn_bodies.push(rand_ops::build_u64x4_to_f64x4_helper_body());
+                }
                 HelperKind::ExpF64 => {
                     type_sigs.push((vec![F64], F64));
                     fn_bodies.push(rand_ops::build_exp_f64_helper_body());
@@ -401,6 +405,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
 pub(super) enum HelperKind {
     Cow,
     Threefry,
+    U64x4ToF64x4,
     ExpF64,
     LnF64,
 }

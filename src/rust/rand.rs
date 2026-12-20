@@ -80,10 +80,21 @@ fn threefry4x64_20(key: &[u64], ctr: &[u64]) -> Result<Rc<Vec<u64>>, Fault> {
     }
     Ok(Rc::new(x.to_vec()))
 }
+
+fn threefry4x64_20_f64(key: &[u64], ctr: &[u64]) -> Result<Rc<Vec<f64>>, Fault> {
+    const SCALE: f64 = 1.0 / 9_007_199_254_740_992.0;
+    let words = threefry4x64_20(key, ctr)?;
+    Ok(Rc::new(
+        words.iter().map(|&w| ((w >> 11) as f64) * SCALE).collect(),
+    ))
+}
 "##;
 
 pub(crate) fn append_needed(body: &str, rt: &mut String) {
-    if body.contains("philox4x32_10(") || body.contains("threefry4x64_20(") {
+    if body.contains("philox4x32_10(")
+        || body.contains("threefry4x64_20(")
+        || body.contains("threefry4x64_20_f64(")
+    {
         rt.push_str(RUNTIME_RAND);
     }
 }

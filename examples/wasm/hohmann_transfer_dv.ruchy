@@ -1,0 +1,9 @@
+def hohmann (mu : f64) (r1 : f64) (r2 : f64) : f64 :=
+  let v1 := sqrt_f64 (mu / r1)
+  let v2 := sqrt_f64 (mu / r2)
+  let a := 0.5 * (r1 + r2)
+  let vt1 := sqrt_f64 (mu * (2.0 / r1 - 1.0 / a))
+  let vt2 := sqrt_f64 (mu * (2.0 / r2 - 1.0 / a))
+  (vt1 - v1) + (v2 - vt2)
+
+def main : f64 := hohmann 398600.4418 6678.0 42164.0

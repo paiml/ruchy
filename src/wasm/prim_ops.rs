@@ -323,6 +323,24 @@ impl FnEmit<'_> {
                 self.code.push(0x0f);
                 self.code.push(0x0b);
             }
+            "threefry_f64" => {
+                let tf_idx = self.helper_idx(HelperKind::Threefry);
+                let cvt_idx = self.helper_idx(HelperKind::U64x4ToF64x4);
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(tf_idx));
+                self.local_set(self.reg_local[d as usize]);
+                self.global_get(G_FAULT);
+                self.code.extend_from_slice(&[0x04, 0x40]);
+                self.emit_default_ret()?;
+                self.code.push(0x0f);
+                self.code.push(0x0b);
+                self.local_get(self.reg_local[d as usize]);
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(cvt_idx));
+                self.local_set(self.reg_local[d as usize]);
+            }
             "sum" | "sum_f32" => {
                 // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
                 let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);

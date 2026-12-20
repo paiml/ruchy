@@ -1,0 +1,12 @@
+def sa (k : Nat) (x : f64) (temp : f64) : f64 :=
+  if k == 0 then x
+  else
+    let u := threefry_f64 [9, 18, 27, 36] [k, 6, 0, 0]
+    let prop := x + (u[0] - 0.5) * 0.8
+    let e0 := (x - 1.7) * (x - 1.7) + 0.1 * x * x
+    let e1 := (prop - 1.7) * (prop - 1.7) + 0.1 * prop * prop
+    let accept := if e1 < e0 then true else u[1] < exp_f64 ((e0 - e1) / temp)
+    let nx := if accept then prop else x
+    sa (k - 1) nx (temp * 0.92)
+
+def main : f64 := sa 24 4.0 1.5

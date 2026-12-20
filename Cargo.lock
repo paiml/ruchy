@@ -34,7 +34,7 @@ checksum = "dd73ee2c0183b99956581041a51f94b840eccd418435e861d6adeffd95c56f32"
 
 [[package]]
 name = "ruchy"
-version = "5.83.0"
+version = "5.86.0"
 dependencies = [
  "aprender-fft",
  "aprender-rand",

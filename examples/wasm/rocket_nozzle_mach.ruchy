@@ -1,0 +1,5 @@
+def isentropic_p (m : f64) (gam : f64) : f64 :=
+  let t_ratio := 1.0 + 0.5 * (gam - 1.0) * m * m
+  exp_f64 ((0.0 - gam / (gam - 1.0)) * ln_f64 t_ratio)
+
+def main : f64 := isentropic_p 2.5 1.4 + isentropic_p 1.8 1.3

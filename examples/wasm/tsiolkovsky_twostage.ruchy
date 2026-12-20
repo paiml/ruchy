@@ -1,0 +1,5 @@
+def stage_dv (isp : f64) (m0 : f64) (mf : f64) : f64 :=
+  isp * 9.80665 * ln_f64 (m0 / mf)
+
+def main : f64 :=
+  stage_dv 310.0 500000.0 120000.0 + stage_dv 380.0 100000.0 18000.0

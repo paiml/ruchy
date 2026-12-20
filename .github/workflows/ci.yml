@@ -181,7 +181,7 @@ jobs:
           RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
             cargo test --test wasm -- --ignored
           RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
-            cargo test --test wasm_direct --test m1_soundness_gate --test m3_determinism_bake_gate --test m4_yaml_game_and_kernels_gate
+            cargo test --test wasm_direct --test m1_soundness_gate --test m3_determinism_bake_gate --test m4_yaml_game_and_kernels_gate --test p3_competitor_golden_vectors
       - name: Run ARM64 Linux JIT parity suite (run + fuzz)
         if: matrix.run_arm64_jit == 'true'
         run: cargo test --test run --test fuzz

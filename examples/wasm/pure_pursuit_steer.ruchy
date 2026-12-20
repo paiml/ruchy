@@ -1,0 +1,9 @@
+def pursuit (k : Nat) (y : f64) (hdg : f64) : f64 :=
+  if k == 0 then y + hdg
+  else
+    let ld := 2.5
+    let curv := (2.0 * (0.0 - y)) / (ld * ld)
+    let nh := hdg + 0.5 * curv * 0.1
+    pursuit (k - 1) (y + 0.5 * nh * 0.1) nh
+
+def main : f64 := pursuit 24 1.2 0.0

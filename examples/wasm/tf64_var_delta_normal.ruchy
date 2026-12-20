@@ -1,0 +1,10 @@
+def var_mc (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let u := threefry_f64 [71, 73, 79, 83] [k, 10, 0, 0]
+    let z := (u[0] + u[1] + u[2] + u[3] - 2.0) * 1.7320508075688772
+    let pnl := 1000.0 * (0.001 + 0.025 * z)
+    let loss := if pnl < 0.0 then 0.0 - pnl else 0.0
+    var_mc (k - 1) (acc + loss)
+
+def main : f64 := var_mc 16 0.0

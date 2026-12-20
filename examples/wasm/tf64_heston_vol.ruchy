@@ -1,0 +1,13 @@
+def heston (k : Nat) (s : f64) (v : f64) : f64 :=
+  if k == 0 then s + v
+  else
+    let u := threefry_f64 [7, 13, 19, 29] [k, 1, 0, 0]
+    let z1 := (u[0] + u[1] - 1.0) * 2.449489742783178
+    let z2 := (u[2] + u[3] - 1.0) * 2.449489742783178
+    let vp := if v > 0.0001 then v else 0.0001
+    let sv := sqrt_f64 vp
+    let v1 := vp + 2.0 * (0.04 - vp) * 0.05 + 0.3 * sv * 0.22360679774997896 * z2
+    let s1 := s * exp_f64 ((0.05 - 0.5 * vp) * 0.05 + sv * 0.22360679774997896 * z1)
+    heston (k - 1) s1 (if v1 > 0.0001 then v1 else 0.0001)
+
+def main : f64 := heston 16 100.0 0.04

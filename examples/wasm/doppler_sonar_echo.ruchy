@@ -1,0 +1,4 @@
+def sonar_freq (f0 : f64) (c : f64) (vr : f64) (vs : f64) : f64 :=
+  f0 * ((c + vr) / (c - vs))
+
+def main : f64 := sonar_freq 40000.0 1500.0 6.5 4.2

@@ -23,6 +23,7 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
     Some(match prim {
         Prim::Philox => philox(&args[0], &args[1]),
         Prim::Threefry => threefry(&args[0], &args[1]),
+        Prim::ThreefryF64 => threefry_f64(&args[0], &args[1]),
         _ => return crate::tensor::call(prim, args),
     })
 }
@@ -74,6 +75,18 @@ fn philox(key: &Value, counter: &Value) -> Answer {
 fn threefry(key: &Value, counter: &Value) -> Answer {
     let out = Threefry4x64::generate_at(words(key)?, words(counter)?);
     Ok(vector(out.into_iter()))
+}
+
+/// `threefry_f64 key counter`: four uniform `f64` values in `[0.0, 1.0)`
+/// derived from Threefry 4x64-20 via `((word >> 11) as f64) * 2^-53`.
+fn threefry_f64(key: &Value, counter: &Value) -> Answer {
+    const SCALE: f64 = 1.0 / 9_007_199_254_740_992.0;
+    let out = Threefry4x64::generate_at(words(key)?, words(counter)?);
+    Ok(Value::agg(
+        out.into_iter()
+            .map(|w| Value::F64(((w >> 11) as f64) * SCALE))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

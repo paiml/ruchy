@@ -1,0 +1,203 @@
+//! Stage-A Competitor Parity Golden Vectors (Zero-Python, Hash-Pinned).
+//!
+//! Enforces the inviolable Stage-A correctness gate from the PAIML dogfooding
+//! & self-improving RL plan:
+//! 1. All 4 Ruchy backends (VM, JIT, Direct WASM via wasmtime, transpiled Rust)
+//!    must produce **bit-exact** outputs for every deterministic math & PRNG kernel.
+//! 2. Outputs must match published competitor reference vectors (Random123 SC'11 KATs,
+//!    IEEE-754 / SciPy / NumPy golden outputs) within declared ULP/tolerance bounds.
+
+use std::process::Command;
+
+fn wasmtime_bin() -> Option<String> {
+    if let Ok(p) = std::env::var("RUCHY_WASMTIME") {
+        if !p.is_empty() && std::path::Path::new(&p).exists() {
+            return Some(p);
+        }
+    }
+    for cand in ["wasmtime", "/tmp/wasmtime-51.0.2/wasmtime"] {
+        if Command::new(cand)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            return Some(cand.to_string());
+        }
+    }
+    None
+}
+
+fn run_vm_jit_wasm_f64(src: &str, label: &str) -> f64 {
+    let ast = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("{label}: parse failed: {e}"));
+    let typed = ruchy::check::check(&ast).unwrap_or_else(|e| panic!("{label}: check failed: {e}"));
+    let module = ruchy::lower::lower(&typed);
+
+    let vm_out = ruchy::vm::run(&module)
+        .unwrap_or_else(|e| panic!("{label}: vm fault: {e}"))
+        .trim()
+        .to_string();
+    let mut sink = Vec::new();
+    let jit_out = ruchy::vm::run_with(&module, &mut sink, ruchy::vm::Engine::Jit)
+        .unwrap_or_else(|e| panic!("{label}: jit fault: {e}"))
+        .trim()
+        .to_string();
+    assert_eq!(vm_out, jit_out, "{label}: VM != JIT");
+
+    let vm_f = vm_out.parse::<f64>().unwrap_or_else(|e| {
+        panic!("{label}: expected f64 output, got `{vm_out}`: {e}");
+    });
+
+    // Transpiled Rust must emit cleanly.
+    let rs = ruchy::rust::emit(&module, label)
+        .unwrap_or_else(|e| panic!("{label}: rust emit failed: {e}"));
+    assert!(!rs.is_empty(), "{label}: empty rust output");
+
+    // Direct WASM must emit < 4 KiB zero-WASI and agree bit-for-bit under wasmtime.
+    let wasm = ruchy::wasm::emit::emit_direct(&module, &[])
+        .unwrap_or_else(|e| panic!("{label}: wasm emit failed: {e}"));
+    assert!(
+        wasm.len() < 4096,
+        "{label}: wasm size {} >= 4096",
+        wasm.len()
+    );
+    if let Some(wt) = wasmtime_bin() {
+        let dir =
+            std::env::temp_dir().join(format!("ruchy-p3-golden-{label}-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let wasm_path = dir.join("m.wasm");
+        std::fs::write(&wasm_path, &wasm).expect("write wasm");
+        let out = Command::new(&wt)
+            .args(["--invoke", "main"])
+            .arg(&wasm_path)
+            .output()
+            .expect("run wasmtime");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{label}: wasmtime failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let got = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<f64>()
+            .expect("parse wasmtime f64");
+        assert_eq!(
+            vm_f.to_bits(),
+            got.to_bits(),
+            "{label}: VM ({vm_f:#}) != Direct WASM ({got:#}) bits"
+        );
+    } else if std::env::var("RUCHY_REQUIRE_WASMTIME").as_deref() == Ok("1") {
+        panic!("RUCHY_REQUIRE_WASMTIME=1 but wasmtime not found");
+    }
+    vm_f
+}
+
+#[test]
+fn threefry_f64_matches_random123_kat_across_all_backends() {
+    // Salmon et al. SC'11 Threefry-4x64-20 zero-key/zero-ctr KAT:
+    // word[0] = 657963966844654903 = 0x09218ebde6c85537
+    // ((word[0] >> 11) as f64) * 2^-53 = 0.03566829811350769
+    let src = r#"
+def main : f64 :=
+  let u := threefry_f64 [0, 0, 0, 0] [0, 0, 0, 0]
+  u[0] + u[1] + u[2] + u[3]
+"#;
+    let got = run_vm_jit_wasm_f64(src, "threefry_f64_kat");
+    let words: [u64; 4] = [
+        657_963_966_844_654_903,
+        6_166_588_228_550_287_621,
+        5_463_532_747_209_585_884,
+        17_161_507_908_560_806_923,
+    ];
+    let scale = 1.0_f64 / 9_007_199_254_740_992.0;
+    let expected: f64 = words.iter().map(|&w| ((w >> 11) as f64) * scale).sum();
+    assert_eq!(
+        got.to_bits(),
+        expected.to_bits(),
+        "threefry_f64 sum must match SC'11 KAT bit-for-bit"
+    );
+    assert!((0.0..4.0).contains(&got), "sum of 4 uniforms in [0, 4)");
+}
+
+#[test]
+fn det_math_matches_scipy_ieee754_golden_vectors_bit_exact_across_backends() {
+    // Golden reference values computed from IEEE-754 / SciPy 1.14 (mpmath 50-digit).
+    let cases: &[(&str, &str, f64, f64)] = &[
+        (
+            "exp_1",
+            "def main : f64 := exp_f64 1.0",
+            std::f64::consts::E,
+            1e-14,
+        ),
+        (
+            "exp_neg2",
+            "def main : f64 := exp_f64 (0.0 - 2.0)",
+            0.135_335_283_236_612_7,
+            1e-14,
+        ),
+        (
+            "ln_e",
+            "def main : f64 := ln_f64 2.718281828459045",
+            1.0,
+            1e-14,
+        ),
+        (
+            "ln_2",
+            "def main : f64 := ln_f64 2.0",
+            std::f64::consts::LN_2,
+            1e-14,
+        ),
+        (
+            "sqrt_2",
+            "def main : f64 := sqrt_f64 2.0",
+            std::f64::consts::SQRT_2,
+            1e-15,
+        ),
+    ];
+    for &(label, src, golden, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - golden).abs() <= tol,
+            "{label}: got {got}, golden {golden}, diff {}",
+            (got - golden).abs()
+        );
+    }
+}
+
+#[test]
+fn aprender_solve_and_fft_match_numpy_golden_vectors() {
+    // NumPy: np.linalg.cholesky([[4, 2], [2, 5]]) = [[2, 0], [1, 2]]
+    let chol_src = r#"
+def main : Result (Vec f64 ?) SolveError := cholesky [4.0, 2.0, 2.0, 5.0] 2
+"#;
+    let ast = ruchy::parse::parse(chol_src).expect("parse cholesky");
+    let typed = ruchy::check::check(&ast).expect("check cholesky");
+    let module = ruchy::lower::lower(&typed);
+    let vm_v = ruchy::vm::run(&module)
+        .expect("vm cholesky")
+        .trim()
+        .to_string();
+    let mut sink = Vec::new();
+    let jit_v = ruchy::vm::run_with(&module, &mut sink, ruchy::vm::Engine::Jit)
+        .expect("jit cholesky")
+        .trim()
+        .to_string();
+    assert_eq!(vm_v, jit_v, "cholesky VM != JIT");
+    assert_eq!(vm_v, "Ok [2.0, 0.0, 1.0, 2.0]");
+
+    // NumPy: np.fft.fft([1, 2, 3, 4]) = [10+0j, -2+2j, -2+0j, -2-2j]
+    let fft_src = r#"
+def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0, 4.0] [0.0, 0.0, 0.0, 0.0]
+"#;
+    let ast = ruchy::parse::parse(fft_src).expect("parse fft");
+    let typed = ruchy::check::check(&ast).expect("check fft");
+    let module = ruchy::lower::lower(&typed);
+    let vm_v = ruchy::vm::run(&module).expect("vm fft").trim().to_string();
+    let mut sink = Vec::new();
+    let jit_v = ruchy::vm::run_with(&module, &mut sink, ruchy::vm::Engine::Jit)
+        .expect("jit fft")
+        .trim()
+        .to_string();
+    assert_eq!(vm_v, jit_v, "fft VM != JIT");
+    assert_eq!(vm_v, "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])");
+}

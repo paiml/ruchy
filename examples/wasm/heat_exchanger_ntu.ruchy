@@ -1,0 +1,5 @@
+def ntu_eff (ntu : f64) (cr : f64) : f64 :=
+  let e := exp_f64 ((0.0 - ntu) * (1.0 - cr))
+  (1.0 - e) / (1.0 - cr * e)
+
+def main : f64 := ntu_eff 2.4 0.65 + ntu_eff 1.2 0.4

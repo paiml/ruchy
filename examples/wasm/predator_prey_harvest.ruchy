@@ -1,0 +1,8 @@
+def lv (k : Nat) (x : f64) (y : f64) : f64 :=
+  if k == 0 then x + y
+  else
+    let dx := 1.1 * x - 0.4 * x * y - 0.15 * x
+    let dy := 0.1 * x * y - 0.4 * y - 0.05 * y
+    lv (k - 1) (x + dx * 0.05) (y + dy * 0.05)
+
+def main : f64 := lv 24 4.0 1.5

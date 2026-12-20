@@ -1,0 +1,9 @@
+def hh_m (k : Nat) (m : f64) (v : f64) : f64 :=
+  if k == 0 then m
+  else
+    let am := 0.1 * (25.0 - v) / (exp_f64 ((25.0 - v) / 10.0) - 1.0)
+    let bm := 4.0 * exp_f64 ((0.0 - v) / 18.0)
+    let dm := am * (1.0 - m) - bm * m
+    hh_m (k - 1) (m + dm * 0.05) v
+
+def main : f64 := hh_m 20 0.05 15.0
