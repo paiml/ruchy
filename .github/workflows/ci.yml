@@ -117,6 +117,28 @@ jobs:
             ./target/debug/ruchy transpile --out "$OUT_DIR" "$prog"
             ./target/debug/ruchy transpile --check "$OUT_DIR" "$prog"
           done
+      - name: Verify PAIML 0.8X+ version equality and self-test gate
+        run: |
+          set -euo pipefail
+          bash scripts/check-paiml-versions.sh --self-test
+          bash scripts/check-paiml-versions.sh
+      - name: Install pinned pv (aprender-contracts-cli) and validate emitted + repo contracts
+        run: |
+          set -euo pipefail
+          APR_VER=$(awk -F'"' '/^aprender-fft = /{gsub(/^=/,"",$2); print $2; exit}' Cargo.toml)
+          test -n "$APR_VER"
+          if ! command -v pv >/dev/null 2>&1; then
+            cargo install aprender-contracts-cli --version "$APR_VER" --locked
+          fi
+          PV_BIN=$(command -v pv)
+          "$PV_BIN" --version
+          "$PV_BIN" validate contracts/ruchy-readme-v1.yaml
+          "$PV_BIN" validate contracts/ruchy-5-soundness-v1.yaml
+          export PATH="$HOME/.elan/bin:$PATH"
+          RUCHY_LEAN=$(command -v lean) RUCHY_PV="$PV_BIN" \
+            cargo test --test cli pv_and_lean_take_what_transpile_out_writes -- --ignored
+          cargo test --test readme_contract readme_emitted_pv_contracts_pass_pv_validate -- --ignored
+          RUCHY_LEAN=$(command -v lean) cargo test --test m2_proof_core_gate
 
   wasm-and-arm64:
     name: wasm-and-arm64 (${{ matrix.os }})
@@ -158,6 +180,8 @@ jobs:
           RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
           RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
             cargo test --test wasm -- --ignored
+          CI=true RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
+            cargo test --test wasm_direct --test m1_soundness_gate --test m3_determinism_bake_gate --test m4_yaml_game_and_kernels_gate
       - name: Run ARM64 Linux JIT parity suite (run + fuzz)
         if: matrix.run_arm64_jit == 'true'
         run: cargo test --test run --test fuzz

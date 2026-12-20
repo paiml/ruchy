@@ -38,7 +38,10 @@ fn direct_wasm_has_zero_wasi_imports_zero_relaxed_simd_and_is_reproducible() {
 #[test]
 fn direct_wasm_matches_interpreter_on_corpus_repro_and_100k_tick_simulation() {
     let Some(wasmtime) = std::env::var_os("RUCHY_WASMTIME") else {
-        return; // Run unconditionally when RUCHY_WASMTIME is set (intel / M2 CI)
+        if std::env::var("CI").is_ok() {
+            panic!("CI=true requires RUCHY_WASMTIME to execute Direct WASM parity tests (no silent skip)");
+        }
+        return;
     };
     let tmp = std::env::temp_dir().join(format!("ruchy-m5-wasm-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).unwrap();

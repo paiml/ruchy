@@ -1,0 +1,84 @@
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  author: "PAIML Engineering"
+  description: >-
+    Ruchy 5.0 core soundness, zero-third-party-crate, Direct WASM parity, Lean 4.15.0
+    contract proving, deterministic math/Threefry, and ruchy bake verification contract.
+  crate: "ruchy"
+  references:
+    - "AGENTS.md"
+    - "THREAT_MODEL.md"
+    - "docs/specifications/ruchy-5.0-diet.md"
+
+equations:
+  zero_third_party_crates:
+    formula: "packages(Cargo.lock) == {ruchy, aprender-{fft,rand,solve,sparse,tensor}}"
+    domain: "Cargo.lock"
+    invariants:
+      - "Exactly 6 packages resolve in Cargo.lock across all targets and dev-dependencies"
+  interpreter_is_specification:
+    formula: "∀ p: eval_vm(p) == eval_jit(p) == eval_wasm(p) == eval_rust(p)"
+    domain: "Well-typed pure Ruchy 5.0 programs (including YAML)"
+    invariants:
+      - "Direct WASM enforces requires/ensures with FAULT_CONTRACT=6 and Int/Nat overflow with FAULT_OVERFLOW=1"
+      - "Direct WASM zeros(n > 4) explicitly zero-fills memory on reuse"
+  deterministic_bake_and_proof:
+    formula: "bake(src) == bake(src) ∧ verify(tamper(bake(src))) = Err"
+    domain: "Pure Ruchy / YAML simulations and ML kernels"
+    invariants:
+      - "Lean 4.15.0 proves requires/ensures and 2D rect_index_in_bounds with standard axioms only"
+      - "ruchy bake emits byte-identical .wasm, .bake.yaml, and POSIX ustar .tar"
+
+proof_obligations:
+  - type: invariant
+    property: "Cargo.lock contains only ruchy and 5 aprender leaf crates"
+    formal: "|Cargo.lock| == 6"
+    applies_to: all
+  - type: equivalence
+    property: "VM, JIT, Direct WASM, and transpiled Rust match bit-for-bit on output and faults"
+    formal: "VM == JIT == DirectWASM == Rust"
+    applies_to: all
+  - type: soundness
+    property: "Lean 4.15.0 proves contracts and 2D tensor bounds without sorry"
+    formal: "axioms(thm) ⊆ {propext, Classical.choice, Quot.sound}"
+    applies_to: all
+
+falsification_tests:
+  - id: FALSIFY-R5-DEPS-001
+    rule: "Zero third-party crates"
+    test: "cargo_metadata_locked_resolves_only_allowed_packages"
+    prediction: "verified"
+    if_fails: "Cargo.lock gained a non-allowlisted dependency"
+  - id: FALSIFY-R5-M1-001
+    rule: "Direct WASM contract, overflow, and zeros soundness"
+    test: "m1_hole_a1_direct_wasm_enforces_requires_and_ensures_with_fault_6"
+    prediction: "verified"
+    if_fails: "Direct WASM diverged from interpreter fault semantics"
+  - id: FALSIFY-R5-M2-001
+    rule: "Lean 4.15.0 contract proving and 2D rect_index_in_bounds"
+    test: "m2_rect_index_in_bounds_2d_tensor_proven_and_falsified"
+    prediction: "verified"
+    if_fails: "Lean failed to prove valid 2D bounds or accepted mutated i <= rows"
+  - id: FALSIFY-R5-M3-001
+    rule: "Deterministic math, Threefry-4x64-20 KAT, and ruchy bake tamper detection"
+    test: "m3_ruchy_bake_repeatability_tar_and_tamper_falsification"
+    prediction: "verified"
+    if_fails: "Bake output is non-deterministic or failed to catch 1-byte tamper"
+  - id: FALSIFY-R5-M4-001
+    rule: "All-YAML flagship Breakout game and 5 ML kernels pass 4-way parity and bake"
+    test: "m4_flagship_yaml_game_and_five_ml_kernels_4way_and_bake"
+    prediction: "verified"
+    if_fails: "A flagship YAML game or ML kernel broke parity, size budget, or bake verification"
+
+qa_gate:
+  id: QA-RUCHY-5-SOUNDNESS
+  name: "Ruchy 5.0 Soundness & Dogfooding Gate"
+  min_coverage: 1.00
+  max_complexity: 25
+  required_tests:
+    - "cargo_metadata_locked_resolves_only_allowed_packages"
+    - "m1_hole_a1_direct_wasm_enforces_requires_and_ensures_with_fault_6"
+    - "m2_rect_index_in_bounds_2d_tensor_proven_and_falsified"
+    - "m3_ruchy_bake_repeatability_tar_and_tamper_falsification"
+    - "m4_flagship_yaml_game_and_five_ml_kernels_4way_and_bake"
