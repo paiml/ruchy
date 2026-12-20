@@ -1,0 +1,30 @@
+-- 4x4 weighted grid shortest path relaxation from (0,0) to (3,3)
+def main : Int :=
+  let cost := [
+    1, 3, 1, 5,
+    2, 1, 4, 2,
+    5, 2, 1, 3,
+    4, 3, 2, 1
+  ]
+  let mut d := [
+    1, 999, 999, 999,
+    999, 999, 999, 999,
+    999, 999, 999, 999,
+    999, 999, 999, 999
+  ]
+  for step in 0..8 do
+    for r in 0..4 do
+      for c in 0..4 do
+        let idx := r * 4 + c
+        let cur := d[idx]
+        if c + 1 < 4 then
+          let nr := idx + 1
+          let cand := cur + cost[nr]
+          if cand < d[nr] then
+            d[nr] := cand
+        if r + 1 < 4 then
+          let nd := idx + 4
+          let cand := cur + cost[nd]
+          if cand < d[nd] then
+            d[nd] := cand
+  d[15]

@@ -381,6 +381,7 @@ struct FnEmit<'a> {
     cow_fn_idx: u32,
     aliased_vecs: HashSet<Reg>,
     const_bools: BTreeMap<Reg, bool>,
+    const_ints: BTreeMap<Reg, i64>,
 }
 
 fn emit_func(
@@ -442,6 +443,7 @@ fn emit_func(
         cow_fn_idx,
         aliased_vecs: vec_ops::collect_aliased_vecs(f),
         const_bools: BTreeMap::new(),
+        const_ints: BTreeMap::new(),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -703,17 +705,18 @@ impl FnEmit<'_> {
             )),
             Op::Block(_) | Op::Loop(_) | Op::For(..) => {
                 self.const_bools.clear();
+                self.const_ints.clear();
                 None
             }
             _ => crate::verify::parts(op).0.map(|d| (d, None)),
         };
-        if let Some((d, val)) = next_const_bool {
-            if let Some(b) = val {
-                self.const_bools.insert(d, b);
-            } else {
-                self.const_bools.remove(&d);
-            }
-        }
+        let next_const_int = match op {
+            Op::Const(d, Const::Int(n)) => Some((*d, Some(*n))),
+            Op::Const(d, Const::Nat(n)) => Some((*d, Some(*n as i64))),
+            Op::Move(d, a) => Some((*d, self.const_ints.get(a).copied())),
+            Op::Block(_) | Op::Loop(_) | Op::For(..) => None,
+            _ => crate::verify::parts(op).0.map(|d| (d, None)),
+        };
         match op {
             Op::Const(d, c) => {
                 match c {
@@ -1008,6 +1011,7 @@ impl FnEmit<'_> {
                     }
                 } else {
                     self.const_bools.clear();
+                    self.const_ints.clear();
                     self.local_get(self.reg_local[*c as usize]);
                     self.code.push(0x04); // if void
                     self.code.push(0x40);
@@ -1018,6 +1022,8 @@ impl FnEmit<'_> {
                     self.emit_ops(then_ops)?;
                     if !else_ops.is_empty() {
                         self.const_bools.clear();
+                        self.const_ints.clear();
+                        self.const_ints.clear();
                         self.code.push(0x05); // else
                         self.emit_ops(else_ops)?;
                     }
@@ -1026,6 +1032,7 @@ impl FnEmit<'_> {
                     }
                     self.code.push(0x0b); // end if
                     self.const_bools.clear();
+                    self.const_ints.clear();
                 }
             }
             Op::Block(ops) => {
@@ -1113,6 +1120,25 @@ impl FnEmit<'_> {
                 self.global_set(G_DEPTH);
                 self.local_get(self.reg_local[*a as usize]);
                 self.code.push(0x0f); // return
+            }
+        }
+        if matches!(op, Op::Block(_) | Op::Loop(_) | Op::For(..)) {
+            self.const_bools.clear();
+            self.const_ints.clear();
+        } else {
+            if let Some((d, val)) = next_const_bool {
+                if let Some(b) = val {
+                    self.const_bools.insert(d, b);
+                } else {
+                    self.const_bools.remove(&d);
+                }
+            }
+            if let Some((d, val)) = next_const_int {
+                if let Some(n) = val {
+                    self.const_ints.insert(d, n);
+                } else {
+                    self.const_ints.remove(&d);
+                }
             }
         }
         Ok(())
@@ -1311,50 +1337,85 @@ impl FnEmit<'_> {
         let ta = &self.f.regs[a as usize];
         let la = self.reg_local[a as usize];
         let lb = self.reg_local[b as usize];
+        let ld = self.reg_local[d as usize];
+        let ka = self.const_ints.get(&a).copied();
+        let kb = self.const_ints.get(&b).copied();
         match ta {
             Ty::Int => match bop {
                 BinOp::Add => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x7c); // i64.add
-                    self.local_set(self.reg_local[d as usize]);
+                    if kb == Some(0) {
+                        self.local_get(la);
+                    } else if ka == Some(0) {
+                        self.local_get(lb);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7c); // i64.add
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Sub => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x7d); // i64.sub
-                    self.local_set(self.reg_local[d as usize]);
+                    if kb == Some(0) {
+                        self.local_get(la);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7d); // i64.sub
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Mul => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x7e); // i64.mul
-                    self.local_set(self.reg_local[d as usize]);
+                    if ka == Some(0) || kb == Some(0) {
+                        self.code.push(0x42);
+                        sleb(&mut self.code, 0);
+                    } else if kb == Some(1) {
+                        self.local_get(la);
+                    } else if ka == Some(1) {
+                        self.local_get(lb);
+                    } else {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7e); // i64.mul
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Div => {
-                    // Check div by zero
-                    self.local_get(lb);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04);
-                    self.code.push(0x40);
-                    self.emit_fault_return(FAULT_DIV_ZERO)?;
-                    self.code.push(0x0b);
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x7f); // i64.div_s
-                    self.local_set(self.reg_local[d as usize]);
+                    if kb == Some(1) {
+                        self.local_get(la);
+                    } else {
+                        if !matches!(kb, Some(k) if k != 0 && k != -1) {
+                            // Check div by zero
+                            self.local_get(lb);
+                            self.code.push(0x50); // i64.eqz
+                            self.code.push(0x04);
+                            self.code.push(0x40);
+                            self.emit_fault_return(FAULT_DIV_ZERO)?;
+                            self.code.push(0x0b);
+                        }
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x7f); // i64.div_s
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Rem => {
-                    self.local_get(lb);
-                    self.code.push(0x50); // i64.eqz
-                    self.code.push(0x04);
-                    self.code.push(0x40);
-                    self.emit_fault_return(FAULT_DIV_ZERO)?;
-                    self.code.push(0x0b);
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x81); // i64.rem_s
-                    self.local_set(self.reg_local[d as usize]);
+                    if kb == Some(1) {
+                        self.code.push(0x42);
+                        sleb(&mut self.code, 0);
+                    } else {
+                        if !matches!(kb, Some(k) if k != 0 && k != -1) {
+                            self.local_get(lb);
+                            self.code.push(0x50); // i64.eqz
+                            self.code.push(0x04);
+                            self.code.push(0x40);
+                            self.emit_fault_return(FAULT_DIV_ZERO)?;
+                            self.code.push(0x0b);
+                        }
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x81); // i64.rem_s
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     self.local_get(la);
@@ -1385,16 +1446,38 @@ impl FnEmit<'_> {
                     self.local_set(self.reg_local[d as usize]);
                 }
                 BinOp::Div | BinOp::Rem => {
-                    self.local_get(lb);
-                    self.code.push(0x50);
-                    self.code.push(0x04);
-                    self.code.push(0x40);
-                    self.emit_fault_return(FAULT_DIV_ZERO)?;
-                    self.code.push(0x0b);
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(if bop == BinOp::Div { 0x80 } else { 0x82 });
-                    self.local_set(self.reg_local[d as usize]);
+                    let ku = kb.map(|k| k as u64);
+                    if ku == Some(1) {
+                        if bop == BinOp::Div {
+                            self.local_get(la);
+                        } else {
+                            self.code.push(0x42);
+                            sleb(&mut self.code, 0);
+                        }
+                    } else if let Some(k) = ku.filter(|k| *k != 0 && k.is_power_of_two()) {
+                        self.local_get(la);
+                        self.code.push(0x42);
+                        if bop == BinOp::Div {
+                            sleb(&mut self.code, i64::from(k.trailing_zeros()));
+                            self.code.push(0x88); // i64.shr_u
+                        } else {
+                            sleb(&mut self.code, (k - 1) as i64);
+                            self.code.push(0x83); // i64.and
+                        }
+                    } else {
+                        if !matches!(ku, Some(k) if k != 0) {
+                            self.local_get(lb);
+                            self.code.push(0x50);
+                            self.code.push(0x04);
+                            self.code.push(0x40);
+                            self.emit_fault_return(FAULT_DIV_ZERO)?;
+                            self.code.push(0x0b);
+                        }
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(if bop == BinOp::Div { 0x80 } else { 0x82 });
+                    }
+                    self.local_set(ld);
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                     self.local_get(la);

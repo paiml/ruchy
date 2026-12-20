@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.40.0] - 2026-12-20
+
+- **Direct WASM Algebraic Identity, Constant-Divisor Check Elimination & Power-of-2 Strength Reduction (`src/wasm/emit.rs`):** Tracks statically known `Int`/`Nat` constants with sound loop/branch invalidation; folds `x + 0`, `x - 0`, `x * 1`, `x * 0`, `x / 1`, `x % 1`; omits `FAULT_DIV_ZERO` guards for statically non-zero constant divisors; and strength-reduces `Nat` division/remainder by powers of 2 to `i64.shr_u` / `i64.and`.
+- **Prover Power 26.0 (`src/vc.rs`):** Exact compile-time constant folding in `divided()` for `BinOp::Div` and `BinOp::Rem` when both operands are known literals, propagating exact constants to downstream indexing, `zeros`/`fill` vector lengths, and divisors under Lean `4.15.0` `--strict`.
+- **120-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`ring_buffer_hash`, `cellular_rule110`, `matrix_exp_taylor`, `dijkstra_grid_4x4`, `jacobi_eigen_2x2`), bringing the verified 4-way bit-exact flagship suite to **120** simulations.
+
 ## [5.39.0] - 2026-12-20
 
 - **Prover Power 25.0 — Interprocedural `ensures` Postcondition Propagation (`src/vc.rs`, `src/rust/mod.rs`, `src/contract.rs`):** Added `vc::goals_in_module(func, module)` so `Op::Call(d, callee, args)` propagates runtime-enforced callee `ensures` postconditions (with parameter-immutability verification) into the caller's Lean `4.15.0` proof context, discharging cross-function bounds and division-by-zero obligations under `--strict`.
