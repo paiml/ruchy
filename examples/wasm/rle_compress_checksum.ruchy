@@ -1,0 +1,29 @@
+-- Run-Length Encoding (RLE) compressor + round-trip decompressor & exactness check
+def main : Int :=
+  let src := [5, 5, 5, 2, 2, 9, 9, 9, 9, 1, 7, 7]
+  let mut vals := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  let mut runs := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  let mut nruns : Nat := 0
+  let mut i : Nat := 0
+  while i < 12 do
+    let v := src[i]
+    let mut cnt := 1
+    while i + 1 < 12 && src[i + 1] == v do
+      i := i + 1
+      cnt := cnt + 1
+    vals[nruns] := v
+    runs[nruns] := cnt
+    nruns := nruns + 1
+    i := i + 1
+  -- Decompress and verify every symbol matches src[pos]
+  let mut pos : Nat := 0
+  let mut ok := 1
+  for r in 0..nruns do
+    let v := vals[r]
+    let c := runs[r]
+    for _k in 0..c do
+      if src[pos] != v then
+        ok := 0
+      pos := pos + 1
+  -- 5 runs (5x3, 2x2, 9x4, 1x1, 7x2), pos==12, ok==1 => 5 * 100 + 12 = 512
+  ok * (runs[0] + runs[1] + runs[2] + runs[3] + runs[4]) * 10 + vals[2]

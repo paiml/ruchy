@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.29.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::Index`, `Ins::Get`, and `Ins::Payload` on `Value::Variant` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Unified heap-element reads into `read_other_from_rdx` / `read_other_from_vector`, executing `Vec<Variant>` indexing, record-of-enum field reads, and recursive enum-of-enum payload extractions 100% in native machine code with inline `strong += 1` and `checked_add(1)` overflow guard. Verified in machine code alone on both x86-64 and ARM64 by `jit::tests::index_get_and_payload_variant_run_in_machine_code_without_deopt`.
+- **80-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (80 total): `crank_nicolson_1d.ruchy`, `chebyshev_eval.ruchy`, `brent_golden_min.ruchy`, `warshall_transitive.ruchy`, and `rle_compress_checksum.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.28.0] - 2026-12-20
 
 ### Added

@@ -1155,28 +1155,69 @@ impl Asm<'_> {
             .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
     }
 
+    /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[rdx]` into plain register `d`,
+    /// incrementing its `AggRc` strong count inline. Exits to interpreter on any other tag.
+    fn read_other_from_rdx(&mut self, shape: exe::Shape, d: Reg) {
+        self.seen.clear();
+        // mov rax, [rdx]
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x02]);
+        // cmp rax, TAG_AGG; je agg_path
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
+        self.bytes.extend_from_slice(&[0x74, 0x00]);
+        let je_agg = self.bytes.len() - 1;
+        // cmp rax, TAG_VARIANT; jne exit
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
+        self.exit_if(NE);
+        // Variant: mov rax, [rdx + 16]; inc strong; copy vtag [rdx + 8] -> [d + 8], ptr -> [d + 16]
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, 0x10]);
+        self.inc_agg_strong_rax(shape);
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x4A, 0x08]);
+        self.val(&[0x48, 0x89, 0x8F], d);
+        self.mem(&[0x48, 0x89, 0x87], d, 16);
+        self.tag(&[0x48, 0xC7, 0x87], d);
+        self.bytes
+            .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
+        self.bytes.extend_from_slice(&[0xEB, 0x00]);
+        let jmp_done = self.bytes.len() - 1;
+        // agg_path:
+        let agg_disp = self.bytes.len() - (je_agg + 1);
+        self.bytes[je_agg] = agg_disp as u8;
+        // mov rax, [rdx + 8]; inc strong; store into d
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, 0x08]);
+        self.inc_agg_strong_rax(shape);
+        self.val(&[0x48, 0x89, 0x87], d);
+        self.tag(&[0x48, 0xC7, 0x87], d);
+        self.bytes
+            .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
+        // done:
+        let done_disp = self.bytes.len() - (jmp_done + 1);
+        self.bytes[jmp_done] = done_disp as u8;
+        self.seen.clear();
+    }
+
     fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
         let (Some(shape), true) = (self.shape, d != a) else {
             return false;
-        };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
         };
         if !self.element(shape, a, i, false) {
             return false;
         }
         self.guard_plain(d);
-        // cmp qword [rdx + rax * 8], tag
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
-        self.exit_if(NE);
-        // mov rax, [rdx + rax * 8 + 8]
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
-        if is_agg {
-            self.inc_agg_strong_rax(shape);
+        if let Some(tag) = self.kind(d).tag() {
+            // cmp qword [rdx + rax * 8], tag
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
+            self.exit_if(NE);
+            // mov rax, [rdx + rax * 8 + 8]
+            self.bytes
+                .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
+            self.store(d, tag);
+        } else {
+            // lea rdx, [rdx + rax * 8]
+            self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
+            self.read_other_from_rdx(shape, d);
         }
-        self.store(d, tag);
         true
     }
 
@@ -1280,19 +1321,24 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
         self.bytes.extend_from_slice(&k.to_le_bytes());
         self.exit_if(BE);
-        // mov rdx, [rdx + ptr]; cmp qword [rdx + part], tag
+        // mov rdx, [rdx + ptr]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
-        self.bytes.extend_from_slice(&part.to_le_bytes());
-        self.bytes.push(tag);
-        self.exit_if(NE);
-        // mov rax, [rdx + part + 8]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
-        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
-        if is_agg {
-            self.inc_agg_strong_rax(shape);
+        if !is_agg {
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+            self.bytes.extend_from_slice(&part.to_le_bytes());
+            self.bytes.push(tag);
+            self.exit_if(NE);
+            self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
+            self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+            self.store(d, tag);
+        } else {
+            if part > 0 {
+                // add rdx, part
+                self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
+                self.bytes.extend_from_slice(&part.to_le_bytes());
+            }
+            self.read_other_from_rdx(shape, d);
         }
-        self.store(d, tag);
         true
     }
 
@@ -1341,19 +1387,24 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
         self.bytes.extend_from_slice(&k.to_le_bytes());
         self.exit_if(BE);
-        // mov rdx, [rdx + shape.ptr]; cmp qword [rdx + part], tag; jne exit
+        // mov rdx, [rdx + shape.ptr]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
-        self.bytes.extend_from_slice(&part.to_le_bytes());
-        self.bytes.push(tag);
-        self.exit_if(NE);
-        // mov rax, [rdx + part + 8]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
-        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
-        if is_agg {
-            self.inc_agg_strong_rax(shape);
+        if !is_agg {
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+            self.bytes.extend_from_slice(&part.to_le_bytes());
+            self.bytes.push(tag);
+            self.exit_if(NE);
+            self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
+            self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+            self.store(d, tag);
+        } else {
+            if part > 0 {
+                // add rdx, part
+                self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
+                self.bytes.extend_from_slice(&part.to_le_bytes());
+            }
+            self.read_other_from_rdx(shape, d);
         }
-        self.store(d, tag);
         true
     }
 

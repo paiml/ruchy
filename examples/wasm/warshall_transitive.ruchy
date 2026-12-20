@@ -1,0 +1,19 @@
+-- Warshall Boolean transitive closure on a 5-node directed graph
+def main : Int :=
+  let mut reach := [
+    0, 1, 0, 0, 0,
+    0, 0, 1, 0, 0,
+    0, 0, 0, 1, 0,
+    0, 1, 0, 0, 1,
+    0, 0, 0, 0, 0
+  ]
+  for k in 0..5 do
+    for i in 0..5 do
+      if reach[i * 5 + k] == 1 then
+        for j in 0..5 do
+          if reach[k * 5 + j] == 1 then
+            reach[i * 5 + j] := 1
+  let mut count := 0
+  for idx in 0..25 do
+    count := count + reach[idx]
+  count

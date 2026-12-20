@@ -1,0 +1,27 @@
+-- Golden-section 1D minimization of f(x) = (x - 1.3)^2 + 0.5 on [0.0, 3.0]
+def f (x : f64) : f64 :=
+  let d := x - 1.3
+  d * d + 0.5
+
+def main : f64 :=
+  let invphi := 0.6180339887498949
+  let mut a := 0.0
+  let mut b := 3.0
+  let mut c := b - invphi * (b - a)
+  let mut d := a + invphi * (b - a)
+  let mut fc := f c
+  let mut fd := f d
+  for _iter in 0..35 do
+    if fc < fd then
+      b := d
+      d := c
+      fd := fc
+      c := b - invphi * (b - a)
+      fc := f c
+    else
+      a := c
+      c := d
+      fc := fd
+      d := a + invphi * (b - a)
+      fd := f d
+  0.5 * (a + b)

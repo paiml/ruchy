@@ -1006,26 +1006,59 @@ impl Asm<'_> {
         self.access(true, Size::Quad, TAG, A, shape.strong.into());
     }
 
+    /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[VECTOR]` into plain register `d`,
+    /// incrementing its `AggRc` strong count inline. Exits to interpreter on any other tag.
+    fn read_other_from_vector(&mut self, shape: super::exe::Shape, d: Reg) {
+        self.seen.clear();
+        self.access(false, Size::Quad, TAG, VECTOR, 0);
+        self.cmp_imm(TAG, Value::TAG_AGG.into());
+        let beq_agg = self.bytes.len();
+        self.word(0x5400_0000 | EQ);
+        self.cmp_imm(TAG, Value::TAG_VARIANT.into());
+        self.exit_if(NE);
+        // Variant: load AggRc ptr from [VECTOR + 16] into A, inc strong, copy vtag + ptr
+        self.access(false, Size::Quad, A, VECTOR, 16);
+        self.inc_agg_strong_a(shape);
+        self.access(false, Size::Quad, SECOND, VECTOR, 8);
+        self.slot(true, Size::Quad, SECOND, d as usize, 8);
+        self.slot(true, Size::Quad, A, d as usize, 16);
+        self.number(TAG, Value::TAG_VARIANT.into());
+        self.slot(true, Size::Quad, TAG, d as usize, 0);
+        let b_done = self.bytes.len();
+        self.word(0x1400_0000);
+        // agg_path:
+        let agg_words = ((self.bytes.len() - beq_agg) / 4) as u32;
+        let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
+        self.bytes[beq_agg..beq_agg + 4].copy_from_slice(&beq_word.to_le_bytes());
+        self.access(false, Size::Quad, A, VECTOR, 8);
+        self.inc_agg_strong_a(shape);
+        self.slot(true, Size::Quad, A, d as usize, 8);
+        self.number(TAG, Value::TAG_AGG.into());
+        self.slot(true, Size::Quad, TAG, d as usize, 0);
+        // done:
+        let done_words = ((self.bytes.len() - b_done) / 4) as u32;
+        let b_word = 0x1400_0000 | done_words;
+        self.bytes[b_done..b_done + 4].copy_from_slice(&b_word.to_le_bytes());
+        self.seen.clear();
+    }
+
     fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
         let (Some(shape), true) = (self.shape, d != a) else {
             return false;
-        };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
         };
         if !self.element(shape, a, i, false) {
             return false;
         }
         self.guard_plain(d);
-        self.access(false, Size::Quad, TAG, VECTOR, 0);
-        self.cmp_imm(TAG, tag.into());
-        self.exit_if(NE);
-        self.access(false, Size::Quad, A, VECTOR, 8);
-        if is_agg {
-            self.inc_agg_strong_a(shape);
+        if let Some(tag) = self.kind(d).tag() {
+            self.access(false, Size::Quad, TAG, VECTOR, 0);
+            self.cmp_imm(TAG, tag.into());
+            self.exit_if(NE);
+            self.access(false, Size::Quad, A, VECTOR, 8);
+            self.store(d, tag);
+        } else {
+            self.read_other_from_vector(shape, d);
         }
-        self.store(d, tag);
         true
     }
 
@@ -1117,14 +1150,20 @@ impl Asm<'_> {
         self.cmp(TAG, SECOND);
         self.exit_if(LS);
         self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
-        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
-        self.cmp_imm(TAG, tag.into());
-        self.exit_if(NE);
-        self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
-        if is_agg {
-            self.inc_agg_strong_a(shape);
+        if !is_agg {
+            self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+            self.cmp_imm(TAG, tag.into());
+            self.exit_if(NE);
+            self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+            self.store(d, tag);
+        } else {
+            if part > 0 {
+                self.number(SECOND, part.into());
+                // add VECTOR, VECTOR, SECOND
+                self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
+            }
+            self.read_other_from_vector(shape, d);
         }
-        self.store(d, tag);
         true
     }
 
@@ -1166,14 +1205,20 @@ impl Asm<'_> {
         self.cmp(TAG, SECOND);
         self.exit_if(LS);
         self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
-        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
-        self.cmp_imm(TAG, tag.into());
-        self.exit_if(NE);
-        self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
-        if is_agg {
-            self.inc_agg_strong_a(shape);
+        if !is_agg {
+            self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+            self.cmp_imm(TAG, tag.into());
+            self.exit_if(NE);
+            self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+            self.store(d, tag);
+        } else {
+            if part > 0 {
+                self.number(SECOND, part.into());
+                // add VECTOR, VECTOR, SECOND
+                self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
+            }
+            self.read_other_from_vector(shape, d);
         }
-        self.store(d, tag);
         true
     }
 
