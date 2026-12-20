@@ -1,0 +1,27 @@
+-- Nonlinear FitzHugh-Nagumo excitable neuron model RK4 integration
+def main : f64 :=
+  let a := 0.7
+  let b := 0.8
+  let tau := 12.5
+  let i_ext := 0.5
+  let h := 0.1
+  let mut v := -1.0
+  let mut w := -0.5
+  for step in 0..40 do
+    let k1v := v - (v * v * v) / 3.0 - w + i_ext
+    let k1w := (v + a - b * w) / tau
+    let v2 := v + 0.5 * h * k1v
+    let w2 := w + 0.5 * h * k1w
+    let k2v := v2 - (v2 * v2 * v2) / 3.0 - w2 + i_ext
+    let k2w := (v2 + a - b * w2) / tau
+    let v3 := v + 0.5 * h * k2v
+    let w3 := w + 0.5 * h * k2w
+    let k3v := v3 - (v3 * v3 * v3) / 3.0 - w3 + i_ext
+    let k3w := (v3 + a - b * w3) / tau
+    let v4 := v + h * k3v
+    let w4 := w + h * k3w
+    let k4v := v4 - (v4 * v4 * v4) / 3.0 - w4 + i_ext
+    let k4w := (v4 + a - b * w4) / tau
+    v := v + (h / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
+    w := w + (h / 6.0) * (k1w + 2.0 * k2w + 2.0 * k3w + k4w)
+  v + w

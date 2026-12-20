@@ -1,0 +1,20 @@
+-- Bottom-up 6-row minimum triangle path sum DP (21 cells packed)
+def main : Int :=
+  let tri := [
+    2,
+    3, 4,
+    6, 5, 7,
+    4, 1, 8, 3,
+    7, 6, 2, 4, 5,
+    3, 9, 4, 1, 6, 2
+  ]
+  let mut dp := [3, 9, 4, 1, 6, 2]
+  let starts := [0, 1, 3, 6, 10, 15]
+  for step in 0..5 do
+    let row := 4 - step
+    let base := starts[row]
+    for c in 0..6 do
+      if c <= row then
+        let below := if dp[c] < dp[c + 1] then dp[c] else dp[c + 1]
+        dp[c] := tri[base + c] + below
+  dp[0]

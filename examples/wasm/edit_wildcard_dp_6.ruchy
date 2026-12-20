@@ -1,0 +1,15 @@
+-- Shortest Common Supersequence (SCS) length DP on two 6-symbol sequences
+def main : Int :=
+  let a := [1, 2, 3, 4, 5, 6]
+  let b := [2, 3, 5, 4, 6, 7]
+  let mut dp := fill 49 0
+  for i in 1..7 do
+    for j in 1..7 do
+      if a[i - 1] == b[j - 1] then
+        dp[i * 7 + j] := dp[(i - 1) * 7 + (j - 1)] + 1
+      else
+        let u := dp[(i - 1) * 7 + j]
+        let l := dp[i * 7 + (j - 1)]
+        dp[i * 7 + j] := if u > l then u else l
+  let lcs := dp[48]
+  (6 + 6 - lcs) * 100 + lcs

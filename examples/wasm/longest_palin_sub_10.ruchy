@@ -1,0 +1,36 @@
+-- Expand-around-center Longest Palindromic Substring on a 10-symbol sequence
+def main : Nat :=
+  let s := [1, 2, 3, 2, 1, 4, 5, 5, 4, 9]
+  let mut best := 1
+  for c in 0..10 do
+    -- Odd length center
+    let mut r := 0
+    let mut ok := true
+    for step in 1..6 do
+      if ok then
+        if c >= step && c + step < 10 then
+          if s[c - step] == s[c + step] then
+            r := step
+          else
+            ok := false
+        else
+          ok := false
+    let odd_len := 2 * r + 1
+    if odd_len > best then
+      best := odd_len
+    -- Even length center (c, c + 1)
+    let mut e := 0
+    let mut ok2 := true
+    for step in 0..5 do
+      if ok2 then
+        if c >= step && c + 1 + step < 10 then
+          if s[c - step] == s[c + 1 + step] then
+            e := step + 1
+          else
+            ok2 := false
+        else
+          ok2 := false
+    let even_len := 2 * e
+    if even_len > best then
+      best := even_len
+  best

@@ -1,0 +1,9 @@
+-- 4-point Gauss-Chebyshev weighted quadrature of (1 + x*x) / sqrt(1 - x*x) on [-1, 1]
+def main : f64 :=
+  let pi := 3.141592653589793
+  let x1 := 0.9238795325112867
+  let x2 := 0.3826834323650898
+  let w := pi / 4.0
+  let f1 := 1.0 + x1 * x1
+  let f2 := 1.0 + x2 * x2
+  w * (f1 + f2 + f2 + f1)

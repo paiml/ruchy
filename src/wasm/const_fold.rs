@@ -238,6 +238,14 @@ impl ConstEnv {
             Op::Prim(d, name, args) if name == "nat" && args.len() == 1 => {
                 Some((*d, self.ints.get(&args[0]).copied()))
             }
+            Op::Prim(d, name, args) if name == "fin" && args.len() == 2 => {
+                let val = self
+                    .vec_lens
+                    .get(&args[0])
+                    .zip(self.ints.get(&args[1]))
+                    .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx));
+                Some((*d, val))
+            }
             Op::Len(d, a) => Some((*d, self.vec_lens.get(a).copied())),
             _ => dst.map(|d| (d, None)),
         };

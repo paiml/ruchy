@@ -1,0 +1,24 @@
+-- 3-way Bentley-McIlroy partition around pivot 50 on 10 elements
+def main : Nat :=
+  let mut a := [72, 50, 19, 85, 50, 31, 64, 12, 50, 43]
+  let mut lt := 0
+  let mut i := 0
+  let mut gt := 9
+  for step in 0..10 do
+    if i <= gt then
+      if a[i] < 50 then
+        let t := a[lt]
+        a[lt] := a[i]
+        a[i] := t
+        lt := lt + 1
+        i := i + 1
+      else
+        if a[i] > 50 then
+          let t := a[i]
+          a[i] := a[gt]
+          a[gt] := t
+          if gt > 0 then
+            gt := gt - 1
+        else
+          i := i + 1
+  lt * 10000 + gt * 100 + a[lt]
