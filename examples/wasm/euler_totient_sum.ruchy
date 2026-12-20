@@ -1,0 +1,23 @@
+-- Euler's totient phi(n) summatory function over 1..=30
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..16 do
+    if b != 0 then
+      let t := a % b
+      a := b
+      b := t
+  a
+
+def phi (n : Int) : Int :=
+  let mut c := 0
+  for k in 1..(n + 1) do
+    if gcd k n == 1 then
+      c := c + 1
+  c
+
+def main : Int :=
+  let mut s := 0
+  for n in 1..31 do
+    s := s + phi n
+  s

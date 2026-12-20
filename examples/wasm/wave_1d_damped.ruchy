@@ -1,0 +1,18 @@
+-- 1D damped wave equation explicit finite-difference solver (10 nodes, 30 steps)
+def main : f64 :=
+  let c2 := 0.25
+  let damp := 0.98
+  let mut prev := [0.0, 0.2, 0.5, 0.8, 1.0, 0.8, 0.5, 0.2, 0.0, 0.0]
+  let mut cur := [0.0, 0.2, 0.5, 0.8, 1.0, 0.8, 0.5, 0.2, 0.0, 0.0]
+  let mut nxt := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  for step in 0..30 do
+    for i in 1..9 do
+      let lap := cur[i - 1] - 2.0 * cur[i] + cur[i + 1]
+      nxt[i] := damp * (2.0 * cur[i] - prev[i] + c2 * lap)
+    for i in 1..9 do
+      prev[i] := cur[i]
+      cur[i] := nxt[i]
+  let mut e := 0.0
+  for i in 0..10 do
+    e := e + cur[i] * cur[i]
+  e

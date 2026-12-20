@@ -380,9 +380,7 @@ struct FnEmit<'a> {
     used_cow: &'a mut bool,
     cow_fn_idx: u32,
     aliased_vecs: HashSet<Reg>,
-    const_bools: BTreeMap<Reg, bool>,
-    const_ints: BTreeMap<Reg, i64>,
-    const_f64s: BTreeMap<Reg, f64>,
+    consts: super::const_fold::ConstEnv,
 }
 
 fn emit_func(
@@ -443,9 +441,7 @@ fn emit_func(
         used_cow,
         cow_fn_idx,
         aliased_vecs: vec_ops::collect_aliased_vecs(f),
-        const_bools: BTreeMap::new(),
-        const_ints: BTreeMap::new(),
-        const_f64s: BTreeMap::new(),
+        consts: super::const_fold::ConstEnv::default(),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -687,171 +683,7 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<(), String> {
-        let next_const_bool = match op {
-            Op::Const(d, Const::Bool(b)) => Some((*d, Some(*b))),
-            Op::Move(d, a) => Some((*d, self.const_bools.get(a).copied())),
-            Op::Un(d, UnOp::Not, a) => Some((*d, self.const_bools.get(a).map(|b| !b))),
-            Op::Bin(d, BinOp::And, a, b) => Some((
-                *d,
-                self.const_bools
-                    .get(a)
-                    .zip(self.const_bools.get(b))
-                    .map(|(x, y)| *x && *y),
-            )),
-            Op::Bin(d, BinOp::Or, a, b) => Some((
-                *d,
-                self.const_bools
-                    .get(a)
-                    .zip(self.const_bools.get(b))
-                    .map(|(x, y)| *x || *y),
-            )),
-            Op::Block(_) | Op::Loop(_) | Op::For(..) => {
-                self.const_bools.clear();
-                self.const_ints.clear();
-                self.const_f64s.clear();
-                None
-            }
-            _ => crate::verify::parts(op).0.map(|d| (d, None)),
-        };
-        let (folded_int, folded_cmp_bool) = match op {
-            Op::Un(d, UnOp::Neg, a) if matches!(self.f.regs[*a as usize], Ty::Int) => (
-                Some((*d, self.const_ints.get(a).and_then(|v| v.checked_neg()))),
-                None,
-            ),
-            Op::Bin(d, bop, a, b)
-                if matches!(self.f.regs[*a as usize], Ty::Int | Ty::Nat | Ty::Fin(_)) =>
-            {
-                let is_int = matches!(self.f.regs[*a as usize], Ty::Int);
-                match (
-                    self.const_ints.get(a).copied(),
-                    self.const_ints.get(b).copied(),
-                ) {
-                    (Some(x), Some(y)) => match bop {
-                        BinOp::Add => (
-                            Some((
-                                *d,
-                                if is_int {
-                                    x.checked_add(y)
-                                } else {
-                                    (x as u64).checked_add(y as u64).map(|v| v as i64)
-                                },
-                            )),
-                            None,
-                        ),
-                        BinOp::Sub => (
-                            Some((
-                                *d,
-                                if is_int {
-                                    x.checked_sub(y)
-                                } else {
-                                    (x as u64).checked_sub(y as u64).map(|v| v as i64)
-                                },
-                            )),
-                            None,
-                        ),
-                        BinOp::Mul => (
-                            Some((
-                                *d,
-                                if is_int {
-                                    x.checked_mul(y)
-                                } else {
-                                    (x as u64).checked_mul(y as u64).map(|v| v as i64)
-                                },
-                            )),
-                            None,
-                        ),
-                        BinOp::Div => (
-                            Some((
-                                *d,
-                                if is_int {
-                                    x.checked_div(y)
-                                } else {
-                                    (x as u64).checked_div(y as u64).map(|v| v as i64)
-                                },
-                            )),
-                            None,
-                        ),
-                        BinOp::Rem => (
-                            Some((
-                                *d,
-                                if is_int {
-                                    x.checked_rem(y)
-                                } else {
-                                    (x as u64).checked_rem(y as u64).map(|v| v as i64)
-                                },
-                            )),
-                            None,
-                        ),
-                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                            let res = if is_int {
-                                match bop {
-                                    BinOp::Eq => x == y,
-                                    BinOp::Ne => x != y,
-                                    BinOp::Lt => x < y,
-                                    BinOp::Le => x <= y,
-                                    BinOp::Gt => x > y,
-                                    BinOp::Ge => x >= y,
-                                    _ => unreachable!(),
-                                }
-                            } else {
-                                let (ux, uy) = (x as u64, y as u64);
-                                match bop {
-                                    BinOp::Eq => ux == uy,
-                                    BinOp::Ne => ux != uy,
-                                    BinOp::Lt => ux < uy,
-                                    BinOp::Le => ux <= uy,
-                                    BinOp::Gt => ux > uy,
-                                    BinOp::Ge => ux >= uy,
-                                    _ => unreachable!(),
-                                }
-                            };
-                            (Some((*d, None)), Some((*d, Some(res))))
-                        }
-                        _ => (Some((*d, None)), None),
-                    },
-                    _ => (Some((*d, None)), None),
-                }
-            }
-            _ => (None, None),
-        };
-        let next_const_bool = folded_cmp_bool.or(next_const_bool);
-        let next_const_int = folded_int.or_else(|| match op {
-            Op::Const(d, Const::Int(n)) => Some((*d, Some(*n))),
-            Op::Const(d, Const::Nat(n)) => Some((*d, Some(*n as i64))),
-            Op::Move(d, a) => Some((*d, self.const_ints.get(a).copied())),
-            Op::Block(_) | Op::Loop(_) | Op::For(..) => None,
-            _ => crate::verify::parts(op).0.map(|d| (d, None)),
-        });
-        let next_const_f64 = match op {
-            Op::Const(d, Const::F64(x)) if x.is_finite() => Some((*d, Some(*x))),
-            Op::Move(d, a) => Some((*d, self.const_f64s.get(a).copied())),
-            Op::Un(d, UnOp::Neg, a) if matches!(self.f.regs[*a as usize], Ty::F64) => {
-                Some((*d, self.const_f64s.get(a).map(|x| -*x)))
-            }
-            Op::Bin(d, bop, a, b) if matches!(self.f.regs[*a as usize], Ty::F64) => {
-                let folded =
-                    self.const_f64s
-                        .get(a)
-                        .zip(self.const_f64s.get(b))
-                        .and_then(|(&x, &y)| {
-                            let r = match bop {
-                                BinOp::Add => x + y,
-                                BinOp::Sub => x - y,
-                                BinOp::Mul => x * y,
-                                BinOp::Div => x / y,
-                                _ => return None,
-                            };
-                            if r.is_finite() {
-                                Some(r)
-                            } else {
-                                None
-                            }
-                        });
-                Some((*d, folded))
-            }
-            Op::Block(_) | Op::Loop(_) | Op::For(..) => None,
-            _ => crate::verify::parts(op).0.map(|d| (d, None)),
-        };
+        let pending_const = self.consts.pre_op(op, &self.f.regs);
         match op {
             Op::Const(d, c) => {
                 match c {
@@ -1138,16 +970,14 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::If(c, then_ops, else_ops) => {
-                if let Some(&known) = self.const_bools.get(c) {
+                if let Some(&known) = self.consts.bools.get(c) {
                     if known {
                         self.emit_ops(then_ops)?;
                     } else {
                         self.emit_ops(else_ops)?;
                     }
                 } else {
-                    self.const_bools.clear();
-                    self.const_ints.clear();
-                    self.const_f64s.clear();
+                    self.consts.clear();
                     self.local_get(self.reg_local[*c as usize]);
                     self.code.push(0x04); // if void
                     self.code.push(0x40);
@@ -1157,11 +987,7 @@ impl FnEmit<'_> {
                     }
                     self.emit_ops(then_ops)?;
                     if !else_ops.is_empty() {
-                        self.const_bools.clear();
-                        self.const_ints.clear();
-                        self.const_f64s.clear();
-                        self.const_ints.clear();
-                        self.const_f64s.clear();
+                        self.consts.clear();
                         self.code.push(0x05); // else
                         self.emit_ops(else_ops)?;
                     }
@@ -1169,9 +995,7 @@ impl FnEmit<'_> {
                         *d -= 1;
                     }
                     self.code.push(0x0b); // end if
-                    self.const_bools.clear();
-                    self.const_ints.clear();
-                    self.const_f64s.clear();
+                    self.consts.clear();
                 }
             }
             Op::Block(ops) => {
@@ -1261,33 +1085,7 @@ impl FnEmit<'_> {
                 self.code.push(0x0f); // return
             }
         }
-        if matches!(op, Op::Block(_) | Op::Loop(_) | Op::For(..)) {
-            self.const_bools.clear();
-            self.const_ints.clear();
-            self.const_f64s.clear();
-        } else {
-            if let Some((d, val)) = next_const_bool {
-                if let Some(b) = val {
-                    self.const_bools.insert(d, b);
-                } else {
-                    self.const_bools.remove(&d);
-                }
-            }
-            if let Some((d, val)) = next_const_int {
-                if let Some(n) = val {
-                    self.const_ints.insert(d, n);
-                } else {
-                    self.const_ints.remove(&d);
-                }
-            }
-            if let Some((d, val)) = next_const_f64 {
-                if let Some(x) = val {
-                    self.const_f64s.insert(d, x);
-                } else {
-                    self.const_f64s.remove(&d);
-                }
-            }
-        }
+        self.consts.post_op(op, pending_const);
         Ok(())
     }
 
@@ -1485,95 +1283,19 @@ impl FnEmit<'_> {
         let la = self.reg_local[a as usize];
         let lb = self.reg_local[b as usize];
         let ld = self.reg_local[d as usize];
-        let ka = self.const_ints.get(&a).copied();
-        let kb = self.const_ints.get(&b).copied();
-        if let (Some(x), Some(y)) = (ka, kb) {
-            if matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
-                let is_int = matches!(ta, Ty::Int);
-                let c_int = match bop {
-                    BinOp::Add => {
-                        if is_int {
-                            x.checked_add(y)
-                        } else {
-                            (x as u64).checked_add(y as u64).map(|v| v as i64)
-                        }
-                    }
-                    BinOp::Sub => {
-                        if is_int {
-                            x.checked_sub(y)
-                        } else {
-                            (x as u64).checked_sub(y as u64).map(|v| v as i64)
-                        }
-                    }
-                    BinOp::Mul => {
-                        if is_int {
-                            x.checked_mul(y)
-                        } else {
-                            (x as u64).checked_mul(y as u64).map(|v| v as i64)
-                        }
-                    }
-                    BinOp::Div => {
-                        if is_int {
-                            x.checked_div(y)
-                        } else {
-                            (x as u64).checked_div(y as u64).map(|v| v as i64)
-                        }
-                    }
-                    BinOp::Rem => {
-                        if is_int {
-                            x.checked_rem(y)
-                        } else {
-                            (x as u64).checked_rem(y as u64).map(|v| v as i64)
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(val) = c_int {
-                    self.code.push(0x42);
-                    sleb(&mut self.code, val);
-                    self.local_set(ld);
-                    return Ok(());
-                }
-                let c_bool = match bop {
-                    BinOp::Eq => Some(if is_int {
-                        x == y
-                    } else {
-                        (x as u64) == (y as u64)
-                    }),
-                    BinOp::Ne => Some(if is_int {
-                        x != y
-                    } else {
-                        (x as u64) != (y as u64)
-                    }),
-                    BinOp::Lt => Some(if is_int {
-                        x < y
-                    } else {
-                        (x as u64) < (y as u64)
-                    }),
-                    BinOp::Le => Some(if is_int {
-                        x <= y
-                    } else {
-                        (x as u64) <= (y as u64)
-                    }),
-                    BinOp::Gt => Some(if is_int {
-                        x > y
-                    } else {
-                        (x as u64) > (y as u64)
-                    }),
-                    BinOp::Ge => Some(if is_int {
-                        x >= y
-                    } else {
-                        (x as u64) >= (y as u64)
-                    }),
-                    _ => None,
-                };
-                if let Some(bval) = c_bool {
-                    self.code.push(0x41);
-                    sleb(&mut self.code, i64::from(bval));
-                    self.local_set(ld);
-                    return Ok(());
-                }
-            }
+        let ka = self.consts.ints.get(&a).copied();
+        let kb = self.consts.ints.get(&b).copied();
+        if let Some(val) = self.consts.fold_int_bin(ta, bop, a, b) {
+            self.code.push(0x42);
+            sleb(&mut self.code, val);
+            self.local_set(ld);
+            return Ok(());
+        }
+        if let Some(bval) = self.consts.fold_cmp_bin(ta, bop, a, b) {
+            self.code.push(0x41);
+            sleb(&mut self.code, i64::from(bval));
+            self.local_set(ld);
+            return Ok(());
         }
         match ta {
             Ty::Int => match bop {
@@ -1731,20 +1453,10 @@ impl FnEmit<'_> {
                 _ => return Err("unlowered logical op".into()),
             },
             Ty::F64 => {
-                if let (Some(&x), Some(&y)) = (self.const_f64s.get(&a), self.const_f64s.get(&b)) {
-                    let folded = match bop {
-                        BinOp::Add => Some(x + y),
-                        BinOp::Sub => Some(x - y),
-                        BinOp::Mul => Some(x * y),
-                        BinOp::Div => Some(x / y),
-                        _ => None,
-                    };
-                    if let Some(r) = folded.filter(|r| r.is_finite()) {
-                        self.code.push(0x44); // f64.const
-                        self.code.extend_from_slice(&r.to_le_bytes());
-                        self.local_set(ld);
-                        return Ok(());
-                    }
+                if let Some(r) = self.consts.fold_f64_bin(bop, a, b) {
+                    self.f64_const(r);
+                    self.local_set(ld);
+                    return Ok(());
                 }
                 match bop {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
@@ -1790,48 +1502,55 @@ impl FnEmit<'_> {
                     _ => return Err(format!("direct WASM unsupported f64 op `{bop:?}`")),
                 }
             }
-            Ty::F32 => match bop {
-                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(match bop {
-                        BinOp::Add => 0x92,
-                        BinOp::Sub => 0x93,
-                        BinOp::Mul => 0x94,
-                        BinOp::Div => 0x95,
-                        _ => unreachable!(),
-                    });
-                    self.emit_canon_f32();
-                    self.local_set(self.reg_local[d as usize]);
+            Ty::F32 => {
+                if let Some(r) = self.consts.fold_f32_bin(bop, a, b) {
+                    self.f32_const(r);
+                    self.local_set(ld);
+                    return Ok(());
                 }
-                BinOp::Rem => {
-                    self.local_get(la);
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(0x95); // f32.div
-                    self.code.push(0x8f); // f32.trunc
-                    self.local_get(lb);
-                    self.code.push(0x94); // f32.mul
-                    self.code.push(0x93); // f32.sub
-                    self.emit_canon_f32();
-                    self.local_set(self.reg_local[d as usize]);
+                match bop {
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(match bop {
+                            BinOp::Add => 0x92,
+                            BinOp::Sub => 0x93,
+                            BinOp::Mul => 0x94,
+                            BinOp::Div => 0x95,
+                            _ => unreachable!(),
+                        });
+                        self.emit_canon_f32();
+                        self.local_set(self.reg_local[d as usize]);
+                    }
+                    BinOp::Rem => {
+                        self.local_get(la);
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(0x95); // f32.div
+                        self.code.push(0x8f); // f32.trunc
+                        self.local_get(lb);
+                        self.code.push(0x94); // f32.mul
+                        self.code.push(0x93); // f32.sub
+                        self.emit_canon_f32();
+                        self.local_set(self.reg_local[d as usize]);
+                    }
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                        self.local_get(la);
+                        self.local_get(lb);
+                        self.code.push(match bop {
+                            BinOp::Eq => 0x5b,
+                            BinOp::Ne => 0x5c,
+                            BinOp::Lt => 0x5d,
+                            BinOp::Le => 0x5f,
+                            BinOp::Gt => 0x5e,
+                            BinOp::Ge => 0x60,
+                            _ => unreachable!(),
+                        });
+                        self.local_set(self.reg_local[d as usize]);
+                    }
+                    _ => return Err(format!("direct WASM unsupported f32 op `{bop:?}`")),
                 }
-                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    self.local_get(la);
-                    self.local_get(lb);
-                    self.code.push(match bop {
-                        BinOp::Eq => 0x5b,
-                        BinOp::Ne => 0x5c,
-                        BinOp::Lt => 0x5d,
-                        BinOp::Le => 0x5f,
-                        BinOp::Gt => 0x5e,
-                        BinOp::Ge => 0x60,
-                        _ => unreachable!(),
-                    });
-                    self.local_set(self.reg_local[d as usize]);
-                }
-                _ => return Err(format!("direct WASM unsupported f32 op `{bop:?}`")),
-            },
+            }
             Ty::Bool => {
                 self.local_get(la);
                 self.local_get(lb);

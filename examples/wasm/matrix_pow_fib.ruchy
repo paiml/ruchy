@@ -1,0 +1,32 @@
+-- 2x2 matrix exponentiation computing Fibonacci F(30) in O(log n)
+def main : Int :=
+  let mut r00 := 1
+  let mut r01 := 0
+  let mut r10 := 0
+  let mut r11 := 1
+  let mut a00 := 1
+  let mut a01 := 1
+  let mut a10 := 1
+  let mut a11 := 0
+  let mut n := 30
+  for step in 0..8 do
+    if n > 0 then
+      if n % 2 == 1 then
+        let t00 := r00 * a00 + r01 * a10
+        let t01 := r00 * a01 + r01 * a11
+        let t10 := r10 * a00 + r11 * a10
+        let t11 := r10 * a01 + r11 * a11
+        r00 := t00
+        r01 := t01
+        r10 := t10
+        r11 := t11
+      let b00 := a00 * a00 + a01 * a10
+      let b01 := a00 * a01 + a01 * a11
+      let b10 := a10 * a00 + a11 * a10
+      let b11 := a10 * a01 + a11 * a11
+      a00 := b00
+      a01 := b01
+      a10 := b10
+      a11 := b11
+      n := n / 2
+  r01

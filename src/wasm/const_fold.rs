@@ -1,0 +1,256 @@
+//! Sound compile-time constant-folding environment for Direct WASM emission.
+
+use std::collections::BTreeMap;
+
+use crate::ast::{BinOp, UnOp};
+use crate::ir::{Const, Op, Reg};
+use crate::types::Ty;
+
+#[derive(Default)]
+pub(super) struct ConstEnv {
+    pub(super) bools: BTreeMap<Reg, bool>,
+    pub(super) ints: BTreeMap<Reg, i64>,
+    pub(super) f64s: BTreeMap<Reg, f64>,
+    pub(super) f32s: BTreeMap<Reg, f32>,
+}
+
+pub(super) struct PendingConst {
+    b: Option<(Reg, Option<bool>)>,
+    i: Option<(Reg, Option<i64>)>,
+    f64: Option<(Reg, Option<f64>)>,
+    f32: Option<(Reg, Option<f32>)>,
+}
+
+impl ConstEnv {
+    pub(super) fn clear(&mut self) {
+        self.bools.clear();
+        self.ints.clear();
+        self.f64s.clear();
+        self.f32s.clear();
+    }
+
+    pub(super) fn fold_int_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<i64> {
+        if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
+            return None;
+        }
+        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
+        let is_int = matches!(ta, Ty::Int);
+        match bop {
+            BinOp::Add => {
+                if is_int {
+                    x.checked_add(y)
+                } else {
+                    (x as u64).checked_add(y as u64).map(|v| v as i64)
+                }
+            }
+            BinOp::Sub => {
+                if is_int {
+                    x.checked_sub(y)
+                } else {
+                    (x as u64).checked_sub(y as u64).map(|v| v as i64)
+                }
+            }
+            BinOp::Mul => {
+                if is_int {
+                    x.checked_mul(y)
+                } else {
+                    (x as u64).checked_mul(y as u64).map(|v| v as i64)
+                }
+            }
+            BinOp::Div => {
+                if is_int {
+                    x.checked_div(y)
+                } else {
+                    (x as u64).checked_div(y as u64).map(|v| v as i64)
+                }
+            }
+            BinOp::Rem => {
+                if is_int {
+                    x.checked_rem(y)
+                } else {
+                    (x as u64).checked_rem(y as u64).map(|v| v as i64)
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
+        if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
+            return None;
+        }
+        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
+        let is_int = matches!(ta, Ty::Int);
+        match bop {
+            BinOp::Eq => Some(if is_int {
+                x == y
+            } else {
+                (x as u64) == (y as u64)
+            }),
+            BinOp::Ne => Some(if is_int {
+                x != y
+            } else {
+                (x as u64) != (y as u64)
+            }),
+            BinOp::Lt => Some(if is_int {
+                x < y
+            } else {
+                (x as u64) < (y as u64)
+            }),
+            BinOp::Le => Some(if is_int {
+                x <= y
+            } else {
+                (x as u64) <= (y as u64)
+            }),
+            BinOp::Gt => Some(if is_int {
+                x > y
+            } else {
+                (x as u64) > (y as u64)
+            }),
+            BinOp::Ge => Some(if is_int {
+                x >= y
+            } else {
+                (x as u64) >= (y as u64)
+            }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn fold_f64_bin(&self, bop: BinOp, a: Reg, b: Reg) -> Option<f64> {
+        let (&x, &y) = (self.f64s.get(&a)?, self.f64s.get(&b)?);
+        let r = match bop {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            _ => return None,
+        };
+        if r.is_finite() {
+            Some(r)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn fold_f32_bin(&self, bop: BinOp, a: Reg, b: Reg) -> Option<f32> {
+        let (&x, &y) = (self.f32s.get(&a)?, self.f32s.get(&b)?);
+        let r = match bop {
+            BinOp::Add => x + y,
+            BinOp::Sub => x - y,
+            BinOp::Mul => x * y,
+            BinOp::Div => x / y,
+            _ => return None,
+        };
+        if r.is_finite() {
+            Some(r)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn pre_op(&mut self, op: &Op, regs: &[Ty]) -> PendingConst {
+        if matches!(op, Op::Block(_) | Op::Loop(_) | Op::For(..)) {
+            self.clear();
+            return PendingConst {
+                b: None,
+                i: None,
+                f64: None,
+                f32: None,
+            };
+        }
+        let dst = crate::verify::parts(op).0;
+        let b = match op {
+            Op::Const(d, Const::Bool(v)) => Some((*d, Some(*v))),
+            Op::Move(d, a) => Some((*d, self.bools.get(a).copied())),
+            Op::Un(d, UnOp::Not, a) => Some((*d, self.bools.get(a).map(|v| !v))),
+            Op::Bin(d, BinOp::And, a, b) => Some((
+                *d,
+                self.bools
+                    .get(a)
+                    .zip(self.bools.get(b))
+                    .map(|(x, y)| *x && *y),
+            )),
+            Op::Bin(d, BinOp::Or, a, b) => Some((
+                *d,
+                self.bools
+                    .get(a)
+                    .zip(self.bools.get(b))
+                    .map(|(x, y)| *x || *y),
+            )),
+            Op::Bin(d, bop, a, b) => {
+                Some((*d, self.fold_cmp_bin(&regs[*a as usize], *bop, *a, *b)))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        let i = match op {
+            Op::Const(d, Const::Int(n)) => Some((*d, Some(*n))),
+            Op::Const(d, Const::Nat(n)) => Some((*d, Some(*n as i64))),
+            Op::Move(d, a) => Some((*d, self.ints.get(a).copied())),
+            Op::Un(d, UnOp::Neg, a) if matches!(regs[*a as usize], Ty::Int) => {
+                Some((*d, self.ints.get(a).and_then(|v| v.checked_neg())))
+            }
+            Op::Bin(d, bop, a, b) => {
+                Some((*d, self.fold_int_bin(&regs[*a as usize], *bop, *a, *b)))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        let f64 = match op {
+            Op::Const(d, Const::F64(x)) if x.is_finite() => Some((*d, Some(*x))),
+            Op::Move(d, a) => Some((*d, self.f64s.get(a).copied())),
+            Op::Un(d, UnOp::Neg, a) if matches!(regs[*a as usize], Ty::F64) => {
+                Some((*d, self.f64s.get(a).map(|x| -*x)))
+            }
+            Op::Bin(d, bop, a, b) if matches!(regs[*a as usize], Ty::F64) => {
+                Some((*d, self.fold_f64_bin(*bop, *a, *b)))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        let f32 = match op {
+            Op::Const(d, Const::F32(x)) if x.is_finite() => Some((*d, Some(*x))),
+            Op::Move(d, a) => Some((*d, self.f32s.get(a).copied())),
+            Op::Un(d, UnOp::Neg, a) if matches!(regs[*a as usize], Ty::F32) => {
+                Some((*d, self.f32s.get(a).map(|x| -*x)))
+            }
+            Op::Bin(d, bop, a, b) if matches!(regs[*a as usize], Ty::F32) => {
+                Some((*d, self.fold_f32_bin(*bop, *a, *b)))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        PendingConst { b, i, f64, f32 }
+    }
+
+    pub(super) fn post_op(&mut self, op: &Op, p: PendingConst) {
+        if matches!(op, Op::Block(_) | Op::Loop(_) | Op::For(..)) {
+            self.clear();
+            return;
+        }
+        if let Some((d, val)) = p.b {
+            if let Some(v) = val {
+                self.bools.insert(d, v);
+            } else {
+                self.bools.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.i {
+            if let Some(v) = val {
+                self.ints.insert(d, v);
+            } else {
+                self.ints.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.f64 {
+            if let Some(v) = val {
+                self.f64s.insert(d, v);
+            } else {
+                self.f64s.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.f32 {
+            if let Some(v) = val {
+                self.f32s.insert(d, v);
+            } else {
+                self.f32s.remove(&d);
+            }
+        }
+    }
+}

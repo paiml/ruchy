@@ -1,0 +1,13 @@
+-- Laguerre orthogonal polynomial L_n(x) via 3-term recurrence (n = 0..8, x = 1.5)
+def main : f64 :=
+  let x := 1.5
+  let mut l_prev := 1.0
+  let mut l_cur := 1.0 - x
+  let mut acc := l_prev + l_cur
+  for k in 1..8 do
+    let kf := int_to_f64 k
+    let l_next := ((2.0 * kf + 1.0 - x) * l_cur - kf * l_prev) / (kf + 1.0)
+    l_prev := l_cur
+    l_cur := l_next
+    acc := acc + l_cur
+  acc

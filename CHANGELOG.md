@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.44.0] - 2026-12-20
+
+- **Direct WASM Constant-Folding Modularization & `f32` Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Extracted `ConstEnv` into `src/wasm/const_fold.rs` (shrinking `src/wasm/emit.rs` from `1,882` LOC to `~1,660` LOC, well under the 2,000-LOC modularity budget) and added IEEE-754 bit-exact `f32` compile-time constant folding alongside `f64`, `Int`, `Nat`, and `Bool`.
+- **Prover Power 30.0 (`src/vc.rs`):** Added symbolic self-cancellation (`x - x == 0`) and reflexive comparison folding (`x == x -> true`, `x != x -> false`, `x <= x -> true`, `x < x -> false`) for arbitrary symbolic integers under live Lean `4.15.0` `--strict`.
+- **140-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`bipartite_check_6`, `euler_totient_sum`, `matrix_pow_fib`, `wave_1d_damped`, `laguerre_poly_eval`), bringing the verified 4-way bit-exact flagship suite to **140** simulations.
+
 ## [5.43.0] - 2026-12-20
 
 - **Direct WASM IEEE-754 Bit-Exact `f64` Constant Folding (`src/wasm/emit.rs`):** Tracks finite `f64` constants with sound pre/post-loop & post-block invalidation and folds constant `f64` `+`, `-`, `*`, `/`, and unary `-` at compile time into single `f64.const` instructions (shrinking numerical physics sims while preserving exact IEEE-754 bit parity).

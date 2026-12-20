@@ -524,7 +524,14 @@ impl Walk<'_> {
             BinOp::Add | BinOp::Sub | BinOp::Mul => {
                 let (word, value) = match op {
                     BinOp::Add => ("+", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_add(q))),
-                    BinOp::Sub => ("-", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_sub(q))),
+                    BinOp::Sub => (
+                        "-",
+                        if x.text == y.text {
+                            Some(0)
+                        } else {
+                            x.lit.zip(y.lit).and_then(|(p, q)| p.checked_sub(q))
+                        },
+                    ),
                     _ => ("*", x.lit.zip(y.lit).and_then(|(p, q)| p.checked_mul(q))),
                 };
                 let result = Term {
@@ -696,6 +703,21 @@ impl Walk<'_> {
                         BinOp::Le => Some(xv <= yv),
                         BinOp::Gt => Some(xv > yv),
                         BinOp::Ge => Some(xv >= yv),
+                        _ => None,
+                    };
+                    b.map(|t| Prop {
+                        text: if t {
+                            "((0 : Int) = (0 : Int))"
+                        } else {
+                            "((1 : Int) = (0 : Int))"
+                        }
+                        .to_string(),
+                        vars: BTreeSet::new(),
+                    })
+                } else if x.text == y.text {
+                    let b = match op {
+                        BinOp::Eq | BinOp::Le | BinOp::Ge => Some(true),
+                        BinOp::Ne | BinOp::Lt | BinOp::Gt => Some(false),
                         _ => None,
                     };
                     b.map(|t| Prop {
