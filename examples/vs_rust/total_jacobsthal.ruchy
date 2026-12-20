@@ -1,0 +1,7 @@
+total def jacobsthal (n : Nat) : Int :=
+  match n
+  | 0 => 0
+  | 1 => 1
+  | k => jacobsthal (k - 1) + 2 * jacobsthal (k - 2)
+
+def main : Int := jacobsthal 12

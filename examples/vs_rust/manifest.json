@@ -304,6 +304,78 @@
       "wasm_direct": false,
       "skip_stdout_eq": false,
       "description": "2x2 strided patch weighted sum with Lean-proven index bounds"
+    },
+    {
+      "id": "secret_hmac_length_guard",
+      "mechanism": "secret_taint_nonleak",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "secret_hmac_length_guard.ruchy",
+      "naive_rs": "secret_hmac_length_guard_naive.rs",
+      "idiomatic_rs": "secret_hmac_length_guard_idiomatic.rs",
+      "expert_rs": "secret_hmac_length_guard_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "Compile-time Secret taint isolation returning only public non-secret status code"
+    },
+    {
+      "id": "cholesky_spd_3x3",
+      "mechanism": "aprender_cholesky_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "cholesky_spd_3x3.ruchy",
+      "naive_rs": "cholesky_spd_3x3_naive.rs",
+      "idiomatic_rs": "cholesky_spd_3x3_idiomatic.rs",
+      "expert_rs": "cholesky_spd_3x3_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Built-in aprender-solve 3x3 SPD Cholesky factorization with zero external crates"
+    },
+    {
+      "id": "fft_impulse_8pt",
+      "mechanism": "aprender_fft_builtin",
+      "safety_tag": "CHECKED-FAULT",
+      "ruchy_file": "fft_impulse_8pt.ruchy",
+      "naive_rs": "fft_impulse_8pt_naive.rs",
+      "idiomatic_rs": "fft_impulse_8pt_idiomatic.rs",
+      "expert_rs": "fft_impulse_8pt_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Built-in aprender-fft 8-point unit impulse spectrum sum with zero external crates"
+    },
+    {
+      "id": "threefry_uniform_mean",
+      "mechanism": "aprender_threefry_prng",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "threefry_uniform_mean.ruchy",
+      "naive_rs": "threefry_uniform_mean_naive.rs",
+      "idiomatic_rs": "threefry_uniform_mean_idiomatic.rs",
+      "expert_rs": "threefry_uniform_mean_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": true,
+      "description": "Counter-based threefry_f64 4-lane uniform mean with Lean-proven index bounds"
+    },
+    {
+      "id": "weighted_avg_nonzero",
+      "mechanism": "checked_div_nonzero",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "weighted_avg_nonzero.ruchy",
+      "naive_rs": "weighted_avg_nonzero_naive.rs",
+      "idiomatic_rs": "weighted_avg_nonzero_idiomatic.rs",
+      "expert_rs": "weighted_avg_nonzero_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Integer weighted average with statically positive weight sum contract"
+    },
+    {
+      "id": "total_jacobsthal",
+      "mechanism": "total_termination",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "total_jacobsthal.ruchy",
+      "naive_rs": "total_jacobsthal_naive.rs",
+      "idiomatic_rs": "total_jacobsthal_idiomatic.rs",
+      "expert_rs": "total_jacobsthal_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": false,
+      "description": "Total structural recursion computing Jacobsthal numbers with compile-time termination proof"
     }
   ]
 }

@@ -1,0 +1,9 @@
+def main : f64 :=
+  let o := f64_to_f32 1.0
+  let z := f64_to_f32 0.0
+  let r := fft [o, z, z, z, z, z, z, z] [z, z, z, z, z, z, z, z]
+  match r
+  | Ok pair =>
+    let re := pair.0
+    f32_to_f64 re[0] + f32_to_f64 re[4]
+  | Err _ => 0.0

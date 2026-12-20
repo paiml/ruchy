@@ -1,0 +1,5 @@
+def wavg (x : Int) (y : Int) (wx : Int) (wy : Int) : Int requires wx > 0 requires wy > 0 :=
+  (x * wx + y * wy) / (wx + wy)
+
+def main : Int :=
+  wavg 80 100 3 7 + wavg 50 90 2 6
