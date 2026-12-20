@@ -140,3 +140,6 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM `Vec<Int>`/`Vec<Nat>` `+/-` and `Vec<Int>` unary `-v`**: Performs exact signed/unsigned overflow and `i64::MIN` negation checks per element, emitting `FAULT_OVERFLOW` matching the interpreter bit-for-bit; verified under `wasmtime 51.0.2` (`tests/wave7_suite.rs`, `tests/wave7_p7_p9.rs`).
 - **Lean 4.15.0 strict positivity for symbolic `*`**: Emits the sound guarded implication `0 < x /\ 0 < y -> 0 < x * y`, verified in live Lean 4.15.0 (`tests/wave7_suite.rs`).
 - **10th Flagship Direct-WASM Simulation (`examples/wasm/gray_scott_rd.ruchy`)**: `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity across VM, JIT, Direct WASM, and `rustc -O`.
+- **Direct WASM `Vec<Int>`/`Vec<Nat>` `*` and `src/wasm/vec_ops.rs`**: Checks signed `i64::MIN * -1` and `(a * b) / b != a` (and unsigned `(a * b) /u b != a`) per element, returning `FAULT_OVERFLOW` matching the interpreter bit-for-bit.
+- **Lean 4.15.0 unconditional square non-negativity**: Emits `0 <= x * x` whenever `x.text == y.text` in `Op::Bin(_, BinOp::Mul, a, b)`; sound for all signed `Int` and `Nat` values.
+- **11th & 12th Flagship Direct-WASM Simulations (`wave_2d_fdtd.ruchy`, `ising_2d.ruchy`)**: Both `< 4 KiB`, zero WASI imports, 4-way bit-exact parity.
