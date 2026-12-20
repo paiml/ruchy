@@ -1,0 +1,12 @@
+-- 2D composite trapezoidal integral of (x * y + 1.0) on [0, 1]^2 (exact = 1.25)
+def main : f64 :=
+  let h := 0.25
+  let xs := [0.0, 0.25, 0.5, 0.75, 1.0]
+  let w := [0.5, 1.0, 1.0, 1.0, 0.5]
+  let mut acc := 0.0
+  for i in 0..5 do
+    let x := xs[i]
+    for j in 0..5 do
+      let y := xs[j]
+      acc := acc + w[i] * w[j] * (x * y + 1.0)
+  acc * h * h

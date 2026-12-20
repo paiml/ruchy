@@ -1,0 +1,26 @@
+-- Gray code encode/decode bijection verification over 0..16 using arithmetic bit operations
+def bit_xor4 (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  let mut out := 0
+  let mut w := 1
+  for bit in 0..5 do
+    if (a % 2) != (b % 2) then
+      out := out + w
+    a := a / 2
+    b := b / 2
+    w := w * 2
+  out
+
+def main : Int :=
+  let mut ok := 0
+  for n in 0..16 do
+    let g := bit_xor4 n (n / 2)
+    let mut b := g
+    let mut sh := g / 2
+    for step in 0..4 do
+      b := bit_xor4 b sh
+      sh := sh / 2
+    if b == n then
+      ok := ok + 1
+  ok

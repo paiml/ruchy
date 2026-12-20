@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.58.0] - 2026-12-20
+
+### Added
+- **280-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave58_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`merge_intervals_6`, `product_except_self_8`, `subarray_sum_k_10`, `super_catalan_8`, `perrin_sequence_24`, `bell_numbers_mod_10`, `sum_divisors_sigma_30`, `gray_to_binary_16`, `rk2_oregonator_2d`, `trapezoid_2d_plate`), bringing the verified 4-way bit-exact flagship suite to **280 simulations**.
+- **Direct WASM Inverted-Empty-Then `Op::If` Optimization (`src/wasm/emit.rs`):** Emits `i32.eqz; if ... end` when an `Op::If` has an empty `then` branch and non-empty `else` branch, eliminating the dead `else` block.
+- **Prover Power 43.0 (`src/vc.rs`):** Normalizes `x * (-1)` and `(-1) * x` to canonical negation (with double-negation cancellation) in `vc::arith` after overflow verification, preserving zero claim weakening under live Lean `4.15.0`.
+
 ## [5.57.0] - 2026-12-20
 
 ### Added

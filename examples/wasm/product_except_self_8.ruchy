@@ -1,0 +1,14 @@
+-- O(n) prefix/suffix product-except-self without division on 8 elements
+def main : Int :=
+  let a := [1, 2, 3, 4, 2, 1, 3, 2]
+  let mut out := fill 8 1
+  let mut pref := 1
+  for i in 0..8 do
+    out[i] := pref
+    pref := pref * a[i]
+  let mut suff := 1
+  for step in 0..8 do
+    let i := 7 - step
+    out[i] := out[i] * suff
+    suff := suff * a[i]
+  out[0] + out[3] + out[7]
