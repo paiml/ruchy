@@ -1,0 +1,26 @@
+---
+def: rmsnorm_proj_4
+args:
+  x0: f64
+  x1: f64
+  x2: f64
+  x3: f64
+  g0: f64
+  g1: f64
+  g2: f64
+  g3: f64
+  eps: f64
+returns: f64
+total: true
+body: |
+  let safe_eps := if eps > 1e-12 then eps else 1e-12
+  let ms := (x0 * x0 + x1 * x1 + x2 * x2 + x3 * x3) * 0.25 + safe_eps
+  let inv_rms := 1.0 / sqrt_f64 ms
+  (x0 * inv_rms) * g0 + (x1 * inv_rms) * g1 + (x2 * inv_rms) * g2 + (x3 * inv_rms) * g3
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  rmsnorm_proj_4 1.5 (-0.75) 2.25 0.5 1.1 0.9 1.2 0.8 1e-6
