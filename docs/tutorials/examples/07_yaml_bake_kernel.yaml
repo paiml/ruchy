@@ -1,0 +1,16 @@
+---
+def: gated_activation
+args:
+  x: f64
+  g: f64
+returns: f64
+total: true
+body: |
+  gelu_f64 x + silu_f64 g
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  gated_activation 1.0 0.5
