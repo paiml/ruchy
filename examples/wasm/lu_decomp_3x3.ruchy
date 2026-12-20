@@ -1,0 +1,26 @@
+-- 3x3 Doolittle LU Decomposition A = L * U + forward/backward solve
+def main : f64 :=
+  -- A = [[2, -1, -2], [-4, 6, 3], [-4, -2, 8]], b = [-1, 13, -6]
+  let a := [2.0, -1.0, -2.0, -4.0, 6.0, 3.0, -4.0, -2.0, 8.0]
+  let mut l := [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+  let mut u := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  for i in 0..3 do
+    let ri := i * 3
+    for k in i..3 do
+      let mut s := 0.0
+      for j in 0..i do
+        s := s + l[ri + j] * u[j * 3 + k]
+      u[ri + k] := a[ri + k] - s
+    for k in i + 1..3 do
+      let rk := k * 3
+      let mut s := 0.0
+      for j in 0..i do
+        s := s + l[rk + j] * u[j * 3 + i]
+      l[rk + i] := (a[rk + i] - s) / u[ri + i]
+  let y0 := -1.0
+  let y1 := 13.0 - l[3] * y0
+  let y2 := -6.0 - l[6] * y0 - l[7] * y1
+  let x2 := y2 / u[8]
+  let x1 := (y1 - u[5] * x2) / u[4]
+  let x0 := (y0 - u[1] * x1 - u[2] * x2) / u[0]
+  x0 + x1 + x2

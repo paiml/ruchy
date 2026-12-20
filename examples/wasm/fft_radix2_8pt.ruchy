@@ -1,0 +1,38 @@
+-- 8-point Radix-2 Cooley-Tukey FFT on real/imag vectors + Parseval energy identity
+def main : f64 :=
+  -- Bit-reversed input [x0, x4, x2, x6, x1, x5, x3, x7]
+  let mut re := [1.0, 3.0, -1.0, 1.5, 2.0, -2.0, 0.5, -0.5]
+  let mut im := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut e_in := 0.0
+  for i in 0..8 do
+    e_in := e_in + re[i] * re[i]
+  let s2 := 0.7071067811865476
+  let wr := [1.0, s2, 0.0, -s2]
+  let wi := [0.0, -s2, -1.0, -s2]
+  let mut half : Nat := 1
+  let mut step : Nat := 4
+  for _stage in 0..3 do
+    let stride := half * 2
+    let mut base : Nat := 0
+    while base < 8 do
+      for k in 0..half do
+        let i0 := base + k
+        let i1 := i0 + half
+        let tw := k * step
+        let ur := re[i0]
+        let ui := im[i0]
+        let vr := re[i1]
+        let vi := im[i1]
+        let tr := wr[tw] * vr - wi[tw] * vi
+        let ti := wr[tw] * vi + wi[tw] * vr
+        re[i0] := ur + tr
+        im[i0] := ui + ti
+        re[i1] := ur - tr
+        im[i1] := ui - ti
+      base := base + stride
+    half := stride
+    step := step / 2
+  let mut e_out := 0.0
+  for i in 0..8 do
+    e_out := e_out + re[i] * re[i] + im[i] * im[i]
+  re[0] + (e_out - 8.0 * e_in)

@@ -1090,6 +1090,13 @@ impl FnEmit<'_> {
                 let n_loc = self.reg_local[args[0] as usize];
                 let v_loc = self.reg_local[args[1] as usize];
                 let dst_loc = self.reg_local[d as usize];
+                // When filling a Vec with a heap-allocated Vec, mark the prototype shared
+                // so mutating any row triggers COW instead of aliasing all rows.
+                if matches!(elem, Ty::Vec(..)) {
+                    self.local_get(v_loc);
+                    self.i32_const(1);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x04]); // i32.store offset=4
+                }
                 // total bytes = n * esz + 8
                 self.local_get(n_loc);
                 self.code.push(0xa7); // i32.wrap_i64
