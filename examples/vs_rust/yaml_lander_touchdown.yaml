@@ -1,0 +1,22 @@
+---
+def: touchdown_step
+args:
+  alt: f64
+  vel: f64
+  fuel: f64
+  thr: f64
+returns: f64
+export: true
+total: true
+body: |
+  let burn := if fuel > 0.0 then min_f64 fuel (clamp_f64 thr 0.0 1.0) else 0.0
+  let nvel := vel + (burn * 3.2 - 1.62) * 0.1
+  let nalt := max_f64 0.0 (alt + nvel * 0.1)
+  nalt + abs_f64 nvel
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  touchdown_step 40.0 (0.0 - 1.5) 12.0 0.75 + touchdown_step 0.02 (0.0 - 0.5) 5.0 1.0
