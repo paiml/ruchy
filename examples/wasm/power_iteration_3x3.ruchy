@@ -1,0 +1,24 @@
+-- 3x3 Power Iteration for dominant eigenvalue (Rayleigh quotient, 25 iterations)
+def sqrt_nr (x : f64) : f64 :=
+  let mut g := if x > 1.0 then x * 0.5 else 1.0
+  for _i in 0..16 do
+    g := 0.5 * (g + x / g)
+  g
+
+def main : f64 :=
+  -- Symmetric 3x3 matrix [[4, 1, 1], [1, 3, 0], [1, 0, 2]]
+  let a := [4.0, 1.0, 1.0, 1.0, 3.0, 0.0, 1.0, 0.0, 2.0]
+  let mut v := [1.0, 1.0, 1.0]
+  let mut w := [0.0, 0.0, 0.0]
+  for _iter in 0..25 do
+    for i in 0..3 do
+      w[i] := a[i * 3] * v[0] + a[i * 3 + 1] * v[1] + a[i * 3 + 2] * v[2]
+    let n := sqrt_nr (w[0] * w[0] + w[1] * w[1] + w[2] * w[2])
+    for i in 0..3 do
+      v[i] := w[i] / n
+  -- Rayleigh quotient v^T A v
+  let mut rq := 0.0
+  for i in 0..3 do
+    let av := a[i * 3] * v[0] + a[i * 3 + 1] * v[1] + a[i * 3 + 2] * v[2]
+    rq := rq + v[i] * av
+  rq

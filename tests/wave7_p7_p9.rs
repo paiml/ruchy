@@ -123,6 +123,11 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/kalman_filter_1d.ruchy",
         "examples/wasm/romberg_integration.ruchy",
         "examples/wasm/dijkstra_6node.ruchy",
+        "examples/wasm/power_iteration_3x3.ruchy",
+        "examples/wasm/tridiagonal_thomas.ruchy",
+        "examples/wasm/lagrange_interp.ruchy",
+        "examples/wasm/gaussian_quadrature_5pt.ruchy",
+        "examples/wasm/prim_mst_6node.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));

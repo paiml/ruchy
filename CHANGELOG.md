@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.26.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::Index`, `Ins::Get`, and `Ins::Payload` on `Value::Agg` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Zero-deopt machine-code emission for reading nested `Vec`/record/tuple values (`Value::TAG_AGG`) from 2D matrices (`Vec<Vec<T>>`), record fields (`st.data`), and enum variant payloads (`match p | Data v => ...`) via inline `strong += 1` with `checked_add(1)` overflow guard. Verified in machine code alone on both x86-64 and ARM64 by `jit::tests::index_get_and_payload_agg_run_in_machine_code_without_deopt`.
+- **65-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (65 total): `power_iteration_3x3.ruchy`, `tridiagonal_thomas.ruchy`, `lagrange_interp.ruchy`, `gaussian_quadrature_5pt.ruchy`, and `prim_mst_6node.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.25.0] - 2026-12-20
 
 ### Added

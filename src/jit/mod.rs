@@ -1090,9 +1090,23 @@ impl Asm<'_> {
     }
 
     /// `d` takes the element of the vector in `a` at the index in `i`.
+    /// Increments `strong` on the `*const AggInner` currently in `rax`, exiting on overflow.
+    fn inc_agg_strong_rax(&mut self, shape: exe::Shape) {
+        self.bytes
+            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
+        self.exit_if(E);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
+    }
+
     fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         if !self.element(shape, a, i, false) {
             return false;
@@ -1104,6 +1118,9 @@ impl Asm<'_> {
         // mov rax, [rdx + rax * 8 + 8]
         self.bytes
             .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
+        if is_agg {
+            self.inc_agg_strong_rax(shape);
+        }
         self.store(d, tag);
         true
     }
@@ -1189,8 +1206,12 @@ impl Asm<'_> {
 
     /// `d` takes part `k` of the record or tuple in `a`.
     fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         // Where the part is from the first: three words each.
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
@@ -1213,6 +1234,9 @@ impl Asm<'_> {
         // mov rax, [rdx + part + 8]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
         self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+        if is_agg {
+            self.inc_agg_strong_rax(shape);
+        }
         self.store(d, tag);
         true
     }
@@ -1237,8 +1261,12 @@ impl Asm<'_> {
 
     /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
     fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
             return false;
@@ -1267,6 +1295,9 @@ impl Asm<'_> {
         // mov rax, [rdx + part + 8]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
         self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+        if is_agg {
+            self.inc_agg_strong_rax(shape);
+        }
         self.store(d, tag);
         true
     }

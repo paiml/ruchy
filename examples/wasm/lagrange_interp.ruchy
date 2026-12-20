@@ -1,0 +1,16 @@
+-- 5-node Chebyshev Lagrange polynomial interpolation of Runge's function 1/(1 + 25x^2)
+def runge (x : f64) : f64 :=
+  1.0 / (1.0 + 25.0 * x * x)
+
+def main : f64 :=
+  let xs := [-0.9510565162951535, -0.5877852522924731, 0.0, 0.5877852522924731, 0.9510565162951535]
+  let ys := [runge xs[0], runge xs[1], runge xs[2], runge xs[3], runge xs[4]]
+  let xq := 0.35
+  let mut val := 0.0
+  for i in 0..5 do
+    let mut basis := 1.0
+    for j in 0..5 do
+      if j != i then
+        basis := basis * (xq - xs[j]) / (xs[i] - xs[j])
+    val := val + ys[i] * basis
+  val

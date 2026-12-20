@@ -1,0 +1,23 @@
+-- Thomas algorithm O(n) tridiagonal solver (n = 8, 1D Poisson -u'' = 1)
+def main : f64 :=
+  let n : Nat := 8
+  let mut c := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut d := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut x := [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  -- Tridiagonal: sub=-1, diag=2, sup=-1, rhs=1.0
+  c[0] := -1.0 / 2.0
+  d[0] := 1.0 / 2.0
+  for i in 1..n do
+    let denom := 2.0 - (-1.0) * c[i - 1]
+    if i < n - 1 then
+      c[i] := -1.0 / denom
+    d[i] := (1.0 - (-1.0) * d[i - 1]) / denom
+  x[n - 1] := d[n - 1]
+  let mut k : Nat := n - 1
+  while k > 0 do
+    k := k - 1
+    x[k] := d[k] - c[k] * x[k + 1]
+  let mut sum := 0.0
+  for i in 0..n do
+    sum := sum + x[i]
+  sum

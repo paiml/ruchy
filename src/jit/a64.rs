@@ -940,9 +940,21 @@ impl Asm<'_> {
     }
 
     /// `d` takes the element of the vector in `a` at the index in `i`.
+    /// Increments `strong` on the `*const AggInner` currently in `A`, exiting on overflow.
+    fn inc_agg_strong_a(&mut self, shape: super::exe::Shape) {
+        self.access(false, Size::Quad, TAG, A, shape.strong.into());
+        self.word(0xB100_0400 | TAG << 5 | TAG);
+        self.exit_if(EQ);
+        self.access(true, Size::Quad, TAG, A, shape.strong.into());
+    }
+
     fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         if !self.element(shape, a, i, false) {
             return false;
@@ -952,6 +964,9 @@ impl Asm<'_> {
         self.cmp_imm(TAG, tag.into());
         self.exit_if(NE);
         self.access(false, Size::Quad, A, VECTOR, 8);
+        if is_agg {
+            self.inc_agg_strong_a(shape);
+        }
         self.store(d, tag);
         true
     }
@@ -1024,8 +1039,12 @@ impl Asm<'_> {
 
     /// `d` takes part `k` of the record or tuple in `a`.
     fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         // Where the part is from the first: three words each.
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
@@ -1044,6 +1063,9 @@ impl Asm<'_> {
         self.cmp_imm(TAG, tag.into());
         self.exit_if(NE);
         self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+        if is_agg {
+            self.inc_agg_strong_a(shape);
+        }
         self.store(d, tag);
         true
     }
@@ -1064,8 +1086,12 @@ impl Asm<'_> {
 
     /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
     fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
-        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+        let (Some(shape), true) = (self.shape, d != a) else {
             return false;
+        };
+        let (tag, is_agg) = match self.kind(d).tag() {
+            Some(t) => (t, false),
+            None => (Value::TAG_AGG, true),
         };
         let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
             return false;
@@ -1086,6 +1112,9 @@ impl Asm<'_> {
         self.cmp_imm(TAG, tag.into());
         self.exit_if(NE);
         self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+        if is_agg {
+            self.inc_agg_strong_a(shape);
+        }
         self.store(d, tag);
         true
     }
