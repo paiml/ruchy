@@ -1,0 +1,17 @@
+-- Flagship #419: Weighted Shortest Processing Time (WSPT) 8-job weighted completion sum
+def main : Nat :=
+  let p : Vec Nat ? := [4, 2, 5, 1, 3, 6, 2, 3]
+  let w : Vec Nat ? := [10, 8, 9, 5, 12, 7, 6, 11]
+  let mut done : Vec Nat ? := fill 8 0
+  let mut time : Nat := 0
+  let mut wcomp : Nat := 0
+  for _step in 0..8 do
+    let mut best : Nat := 8
+    for i in 0..8 do
+      if done[i] == 0 then
+        if best == 8 || w[i] * p[best] > w[best] * p[i] then
+          best := i
+    done[best] := 1
+    time := time + p[best]
+    wcomp := wcomp + w[best] * time
+  wcomp

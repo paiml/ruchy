@@ -144,6 +144,30 @@ impl FnEmit<'_> {
                     self.local_set(self.reg_local[d as usize]);
                     return Ok(());
                 }
+                if self.consts.ints.get(&args[0]) == Some(&2) && !matches!(elem, Ty::Vec(..)) {
+                    let esz = elem_size(&elem)?;
+                    self.i32_const(8 + 2 * esz);
+                    self.local_set(self.tmp_i32_b);
+                    self.emit_alloc()?;
+                    self.local_get(self.tmp_i32_a);
+                    self.i32_const(2);
+                    self.code.extend_from_slice(&[0x36, 0x02, 0x00]); // len = 2
+                    for off in [8u8, (8 + esz) as u8] {
+                        self.local_get(self.tmp_i32_a);
+                        self.local_get(self.reg_local[args[1] as usize]);
+                        match &elem {
+                            Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, off]),
+                            Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, off]),
+                            Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                                self.code.extend_from_slice(&[0x37, 0x03, off])
+                            }
+                            _ => self.code.extend_from_slice(&[0x36, 0x02, off]),
+                        }
+                    }
+                    self.local_get(self.tmp_i32_a);
+                    self.local_set(self.reg_local[d as usize]);
+                    return Ok(());
+                }
                 let esz = elem_size(&elem)?;
                 let n_loc = self.reg_local[args[0] as usize];
                 let v_loc = self.reg_local[args[1] as usize];

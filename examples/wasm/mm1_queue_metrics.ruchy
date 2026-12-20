@@ -1,0 +1,14 @@
+-- Flagship #417: 3-node Jackson M/M/1 queueing network total sojourn time sweep over 8 arrival rates
+def main : f64 :=
+  let mu1 := 10.0
+  let mu2 := 12.0
+  let mu3 := 15.0
+  let mut acc := 0.0
+  let mut lam := 1.0
+  for _i in 0..8 do
+    let w1 := 1.0 / (mu1 - lam)
+    let w2 := 1.0 / (mu2 - 0.6 * lam)
+    let w3 := 1.0 / (mu3 - 0.8 * lam)
+    acc := acc + w1 + w2 + w3
+    lam := lam + 0.9
+  acc * 100.0

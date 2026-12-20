@@ -1,0 +1,22 @@
+-- Flagship #412: 3-strategy Rock-Paper-Scissors replicator dynamics RK2 over 40 ticks
+def main : f64 :=
+  let dt := 0.05
+  let mut x := 0.5
+  let mut y := 0.3
+  let mut z := 0.2
+  for _t in 0..40 do
+    let fx := z - y
+    let fy := x - z
+    let fz := y - x
+    let avg := x * fx + y * fy + z * fz
+    let xm := x + 0.5 * dt * x * (fx - avg)
+    let ym := y + 0.5 * dt * y * (fy - avg)
+    let zm := z + 0.5 * dt * z * (fz - avg)
+    let fxm := zm - ym
+    let fym := xm - zm
+    let fzm := ym - xm
+    let avgm := xm * fxm + ym * fym + zm * fzm
+    x := x + dt * xm * (fxm - avgm)
+    y := y + dt * ym * (fym - avgm)
+    z := z + dt * zm * (fzm - avgm)
+  x * 100.0 + y * 10.0 + z

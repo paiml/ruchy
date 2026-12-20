@@ -1,0 +1,11 @@
+-- Flagship #414: Agricultural cobweb supply-demand price convergence over 25 seasons
+def main : f64 :=
+  let mut p := 20.0
+  let mut acc := 0.0
+  for _s in 0..25 do
+    -- Supply reacts to previous price: Qs = 5 + 0.6 * p
+    let qs := 5.0 + 0.6 * p
+    -- Market clears demand: P = (40 - Qs) / 1.2
+    p := (40.0 - qs) / 1.2
+    acc := acc + p
+  p * 100.0 + acc

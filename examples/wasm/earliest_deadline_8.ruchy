@@ -1,0 +1,21 @@
+-- Flagship #418: Earliest-Deadline-First (EDF) 8-task schedule tardiness & completion sum
+def main : Nat :=
+  let dur : Vec Nat ? := [3, 2, 4, 1, 5, 2, 3, 2]
+  let ddl : Vec Nat ? := [10, 4, 14, 3, 20, 7, 12, 18]
+  let mut used : Vec Nat ? := fill 8 0
+  let mut time : Nat := 0
+  let mut tardy : Nat := 0
+  let mut comp_sum : Nat := 0
+  for _step in 0..8 do
+    let mut best : Nat := 8
+    let mut best_d : Nat := 9999
+    for i in 0..8 do
+      if used[i] == 0 && ddl[i] < best_d then
+        best := i
+        best_d := ddl[i]
+    used[best] := 1
+    time := time + dur[best]
+    comp_sum := comp_sum + time
+    if time > ddl[best] then
+      tardy := tardy + (time - ddl[best])
+  comp_sum * 100 + tardy

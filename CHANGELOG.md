@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.72.0] - 2026-12-20
+
+### Added — 420-Flagship-Sim Milestone
+- **420 Flagship Zero-WASI Direct-WASM Simulations (`411..=420`):** Added 10 new `< 4 KiB` zero-WASI deterministic game-theory, economics, queueing & scheduling simulations (`nash_2x2_replicator`, `rps_replicator_3sp`, `cournot_duopoly_eq`, `cobweb_price_model`, `solow_growth_model`, `eoq_inventory_sim`, `mm1_queue_metrics`, `earliest_deadline_8`, `smith_ratio_sched_8`, `bin_pack_firstfit_12`), all verified 4-way bit-exact (`tests/wave72_suite.rs`).
+- **Direct WASM Unrolled `fill 2 v` Fast-Path (`src/wasm/prim_ops.rs`):** Emits straight-line 2-element stores with zero loop control flow when `n == 2` is statically known.
+- **Prover Power 57.0 (`src/vc.rs`):** Normalizes `(-x) * (-c) -> (x * c)` (composing with Prover Power 52.0) and cancels `(-k) + (x + k) == x` / `(-k) + (k + x) == x` in `vc::arith`.
+
 ## [5.71.0] - 2026-12-20
 
 ### Added — 410-Flagship-Sim Milestone + `src/wasm/prim_ops.rs` Modularization

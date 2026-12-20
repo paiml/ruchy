@@ -1,0 +1,15 @@
+-- Flagship #411: 2x2 evolutionary Hawk-Dove replicator dynamics RK2 over 40 ticks
+def main : f64 :=
+  let dt := 0.1
+  let v := 4.0
+  let c := 6.0
+  let mut p := 0.2
+  for _t in 0..40 do
+    let f_h := p * (0.5 * (v - c)) + (1.0 - p) * v
+    let f_d := (1.0 - p) * (0.5 * v)
+    let dp1 := p * (1.0 - p) * (f_h - f_d)
+    let pm := p + 0.5 * dt * dp1
+    let fm_h := pm * (0.5 * (v - c)) + (1.0 - pm) * v
+    let fm_d := (1.0 - pm) * (0.5 * v)
+    p := p + dt * (pm * (1.0 - pm) * (fm_h - fm_d))
+  p * 100.0
