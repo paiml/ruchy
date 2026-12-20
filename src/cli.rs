@@ -1769,6 +1769,40 @@ fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
                 OK,
             )
         }
+        [flag, path] if flag == "--inspect" => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy inspect: {path}: {e}\n")), 1),
+            };
+            match AprPolicy::from_apr_text(&text) {
+                Ok((pol, digest)) => {
+                    let arms_json: Vec<String> = pol
+                        .arms
+                        .iter()
+                        .map(|a| {
+                            let th: Vec<String> =
+                                a.theta.iter().map(|w| format!("{w:.6}")).collect();
+                            format!(
+                                "{{\"name\":\"{}\",\"updates\":{},\"theta\":[{}]}}",
+                                a.name,
+                                a.updates,
+                                th.join(",")
+                            )
+                        })
+                        .collect();
+                    (
+                        Ok(format!(
+                            "{{\"schema\":\"{}\",\"dim\":{},\"sha256\":\"{digest}\",\"arms\":[{}]}}\n",
+                            pol.schema,
+                            pol.dim,
+                            arms_json.join(",")
+                        )),
+                        OK,
+                    )
+                }
+                Err(e) => (Err(format!("policy inspect failed: {e}\n")), REJECTED),
+            }
+        }
         _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
 }

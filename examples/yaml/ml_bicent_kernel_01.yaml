@@ -1,0 +1,15 @@
+---
+def: act_01
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 (sigmoid_f64 x) (tanh_f64 x) 0.0385
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  act_01 0.10

@@ -1,0 +1,15 @@
+---
+def: apex
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 (sigmoid_f64 x) (softplus_f64 x) (smoothstep_f64 0.0 2.0 x)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  apex 1.0 + hypot_f64 3.0 4.0

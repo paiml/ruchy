@@ -1,0 +1,16 @@
+---
+def: step_06
+args:
+  p: f32
+  v: f32
+returns: f32
+total: true
+body: |
+  clamp_f32 (p + v * 0.016) (0.0 - 100.0) 100.0
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  step_06 6.0 12.5
