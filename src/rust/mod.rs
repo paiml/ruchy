@@ -897,7 +897,7 @@ impl<'m> Emit<'m> {
                 let text = if let Some(id) = self.proofs.get(&(op as *const Op)) {
                     self.unsafes += 1;
                     format!(
-                        "{{ let v = {value}; /* PROOF: {id} */ unsafe {{ \
+                        "{{ let v = {value}; debug_assert!((r{i} as usize) < h{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
                          *h{d}.get_unchecked_mut(r{i} as usize) = v; }} }}"
                     )
                 } else {
@@ -915,7 +915,7 @@ impl<'m> Emit<'m> {
                 };
                 if let Some(id) = self.proofs.get(&(op as *const Op)) {
                     let text = format!(
-                        "{{ let v = {}; {from}/* PROOF: {id} */ unsafe {{ \
+                        "{{ let v = {}; {from}debug_assert!((r{i} as usize) < r{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
                          *Rc::make_mut(&mut r{d}).get_unchecked_mut(r{i} as usize) = v; }} }}",
                         read(f, *v)?
                     );
@@ -1364,7 +1364,7 @@ fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> 
         Op::Index(d, a, i) => {
             let letter = if held.contains(a) { 'h' } else { 'r' };
             let value = format!(
-                "/* PROOF: {id} */ unsafe {{ core::hint::assert_unchecked((r{i} as usize) < {letter}{a}.len()); {letter}{a}.get_unchecked(r{i} as usize) }}.clone()"
+                "{{ debug_assert!((r{i} as usize) < {letter}{a}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ core::hint::assert_unchecked((r{i} as usize) < {letter}{a}.len()); {letter}{a}.get_unchecked(r{i} as usize) }}.clone() }}"
             );
             (*d, value, 1)
         }
