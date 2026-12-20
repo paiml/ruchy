@@ -521,10 +521,9 @@ impl Walk<'_> {
             if let Some(r) = self.whole(dst) {
                 let zero = lit(0);
                 self.facts.push(rel(&zero, "<=", &r));
+                self.facts.push(rel(&r, "<=", x));
                 if kind == Kind::Rem {
                     self.facts.push(rel(&r, "<", y));
-                } else {
-                    self.facts.push(rel(&r, "<=", x));
                 }
                 return;
             }
@@ -537,6 +536,7 @@ impl Walk<'_> {
             let pos = both(&rel(&zero, "<=", x), r"/\", &rel(&zero, "<", y));
             let range_ok = both(&rel(&zero, "<=", &r), r"/\", &rel(&r, "<", y));
             self.facts.push(both(&not(&pos), r"\/", &range_ok));
+            self.facts.push(both(&not(&pos), r"\/", &rel(&r, "<=", x)));
             return;
         }
         if kind == Kind::Div && y.lit.is_none() {

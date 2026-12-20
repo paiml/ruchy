@@ -155,3 +155,8 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM higher-order `map` and `fold`**: Only accepts statically resolved direct `Op::FnRef` targets (no dynamic indirect function pointers or unverified tables); propagates `G_FAULT` and restores `G_DEPTH` immediately on any callee fault, verified under `wasmtime 51.0.2` (`tests/wave11_suite.rs`).
 - **Lean 4.15.0 symbolic `Int` quotient lower bound**: Emits the sound guarded implication `0 < y /\ y <= x -> 1 <= x / y` for symbolic `Int` division, verified in live Lean 4.15.0 (`tests/wave11_suite.rs`).
 - **17th–20th Flagship Direct-WASM Simulations (`signal_fir_filter`, `markov_chain`, `pendulum_rk4`, `epidemic_sir`)**: All `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity.
+
+## Wave v5.16.0 Additions
+
+- **Direct WASM `Ty::Tuple`, `Op::Tuple`, and `Op::Get`**: Allocates `8 * arity` bytes in bump-allocated linear memory (with OOM `FAULT_MEMORY` check) and accesses statically-typed field indices at offset `idx * 8`; verified 4-way bit-exact under `wasmtime 51.0.2` (`tests/wave13_suite.rs`).
+- **Lean 4.15.0 `x % y <= x` bound**: Sound for all unsigned `Nat` (`y > 0`) and non-negative signed `Int` (`0 <= x /\ 0 < y`); verified in live Lean 4.15.0 (`tests/wave13_suite.rs`).

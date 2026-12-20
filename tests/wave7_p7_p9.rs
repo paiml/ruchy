@@ -82,6 +82,8 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/markov_chain.ruchy",
         "examples/wasm/pendulum_rk4.ruchy",
         "examples/wasm/epidemic_sir.ruchy",
+        "examples/wasm/lotka_volterra.ruchy",
+        "examples/wasm/complex_oscillator.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));

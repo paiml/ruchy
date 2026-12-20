@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.16.0] - 2026-12-20
+
+### Added (Wave 13+14 — 20x Consolidated Mega-Release: Direct WASM 16.0 Multi-Return Tuples `Ty::Tuple` & `Op::Get`, 21st & 22nd Flagship Sims [Lotka-Volterra RK4, Complex Phasor Oscillator], `ruchy ir --only`, Lean `x % y <= x` Prover & 21-Sim Registry Gate)
+- **Direct WASM 16.0 (`src/wasm/emit.rs`):** Added native WASM support for arbitrary fixed-size `Ty::Tuple`, `Op::Tuple` (8-byte aligned linear-memory allocation), and `Op::Get` projection, unlocking multi-return functions (`def rk4_step (...) : (f64, f64)`) in `< 4 KiB` zero-WASI Direct WASM.
+- **21st & 22nd Flagship `< 4 KiB` Zero-WASI Sims (Multi-Return Tuples):**
+  - `examples/wasm/lotka_volterra.ruchy` (200-step RK4 Lotka-Volterra predator-prey ecosystem returning `(f64, f64)` state & derivative tuples)
+  - `examples/wasm/complex_oscillator.ruchy` (200-step complex phasor rotation oscillator with `(f64, f64)` `cmul` helper)
+  - Both verified `< 4 KiB`, zero WASI imports, and 4-way bit-exact IEEE-754 across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.
+- **Prover Power 14.0 (`src/vc.rs`, `tests/wave13_suite.rs`):** Added `x % y <= x` bound for both `Nat` and non-negative `Int` symbolic `%` in the Lean 4.15.0 VC generator, proving `v[i % k]` 100% bounds-check-free whenever `i < v.len` and `k > 0` (even when `k` is unrelated to `v.len`).
+- **CLI `ruchy ir --only <prefix>` (`src/cli.rs`):** Filters emitted IR by function prefix in both text and `--format json` output (completing `--only` across `test`, `prove`, `lean`, and `ir`).
+- **21-Sim Flagship Registry Gate (`tests/wave7_p7_p9.rs`):** Automated `< 4 KiB`, zero-WASI, and VM == JIT JSON parity gate across all 21 `.ruchy` flagship Direct-WASM simulations.
+- **Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (14 suites / 20 proofs), `wasmtime 51.0.2`, Miri, zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.15.0] - 2026-12-20
 
 ### Added (Wave 11+12 — 20x Consolidated Mega-Release: Direct WASM 15.0 Higher-Order `map` & `fold` with Fault Propagation, 17th–20th Flagship Sims [20-Sim Milestone!], Lean Symbolic Quotient Lower Bound & 19-Sim Automated Registry Gate)
