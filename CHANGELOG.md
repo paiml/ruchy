@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.32.0] - 2026-12-20
+
+### Added
+- **100-Flagship-Sim Century Milestone (`examples/wasm/`):** Added 10 new `< 4 KiB` zero-WASI Direct-WASM simulations bringing the verified flagship catalog to **100** programs (`quicksort_10.ruchy`, `convex_hull_area.ruchy`, `bessel_j0_series.ruchy`, `erf_taylor_approx.ruchy`, `levinson_durbin_4.ruchy`, `sobel_edge_5x5.ruchy`, `median_filter_1d.ruchy`, `ackermann_bounded.ruchy`, `extended_gcd_inv.ruchy`, `damped_spring_rk4.ruchy`), all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.31.0] - 2026-12-20
 
 ### Added

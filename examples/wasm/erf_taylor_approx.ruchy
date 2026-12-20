@@ -1,0 +1,14 @@
+-- Gauss error function erf(x) via Maclaurin power series (18 terms)
+def erf_series (x : f64) : f64 :=
+  let mut term := x
+  let mut acc := x
+  let x2 := x * x
+  for n in 1..19 do
+    let nf := int_to_f64 n
+    term := -term * x2 / nf
+    acc := acc + term / (2.0 * nf + 1.0)
+  -- 2 / sqrt(pi) = 1.1283791670955126
+  1.1283791670955126 * acc
+
+def main : f64 :=
+  erf_series 0.5 + erf_series 1.0

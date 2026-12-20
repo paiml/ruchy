@@ -1,0 +1,19 @@
+-- 5x5 2D Sobel gradient squared-magnitude edge detector on interior 3x3 pixels
+def main : Int :=
+  let img := [
+    10, 10, 10, 80, 80,
+    10, 10, 10, 80, 80,
+    10, 10, 50, 80, 80,
+    10, 50, 80, 80, 80,
+    50, 80, 80, 80, 80
+  ]
+  let mut energy := 0
+  for r in 1..4 do
+    let r0 := (r - 1) * 5
+    let r1 := r * 5
+    let r2 := (r + 1) * 5
+    for c in 1..4 do
+      let gx := (img[r0 + c + 1] - img[r0 + c - 1]) + 2 * (img[r1 + c + 1] - img[r1 + c - 1]) + (img[r2 + c + 1] - img[r2 + c - 1])
+      let gy := (img[r2 + c - 1] - img[r0 + c - 1]) + 2 * (img[r2 + c] - img[r0 + c]) + (img[r2 + c + 1] - img[r0 + c + 1])
+      energy := energy + gx * gx + gy * gy
+  energy

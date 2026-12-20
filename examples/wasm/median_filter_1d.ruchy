@@ -1,0 +1,16 @@
+-- 1D 3-tap median filter impulse-noise denoiser on 12 samples
+def med3 (a : Int) (b : Int) (c : Int) : Int :=
+  if a <= b then
+    if b <= c then b else if a <= c then c else a
+  else
+    if a <= c then a else if b <= c then c else b
+
+def main : Int :=
+  let sig := [10, 11, 999, 13, 14, -500, 16, 17, 18, 888, 20, 21]
+  let mut out := [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 21]
+  for i in 1..11 do
+    out[i] := med3 sig[i - 1] sig[i] sig[i + 1]
+  let mut acc := 0
+  for i in 0..12 do
+    acc := acc + out[i]
+  acc

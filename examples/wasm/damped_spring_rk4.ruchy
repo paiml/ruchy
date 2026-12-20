@@ -1,0 +1,20 @@
+-- 4th-order Runge-Kutta damped harmonic oscillator x'' + 2*zeta*w*x' + w^2*x = 0 (50 steps)
+def accel (x : f64) (v : f64) : f64 :=
+  -0.4 * v - 4.0 * x
+
+def main : f64 :=
+  let dt := 0.05
+  let mut x := 1.0
+  let mut v := 0.0
+  for _step in 0..50 do
+    let k1x := v
+    let k1v := accel x v
+    let k2x := v + 0.5 * dt * k1v
+    let k2v := accel (x + 0.5 * dt * k1x) k2x
+    let k3x := v + 0.5 * dt * k2v
+    let k3v := accel (x + 0.5 * dt * k2x) k3x
+    let k4x := v + dt * k3v
+    let k4v := accel (x + dt * k3x) k4x
+    x := x + (dt / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    v := v + (dt / 6.0) * (k1v + 2.0 * k2v + 2.0 * k3v + k4v)
+  x + v

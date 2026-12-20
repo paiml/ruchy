@@ -1,0 +1,22 @@
+-- Extended Euclidean Algorithm + modular multiplicative inverse (a * inv) % m == 1
+def mod_inv (a : Int) (m : Int) : Int :=
+  let mut old_r := a
+  let mut r := m
+  let mut old_s := 1
+  let mut s := 0
+  while r != 0 do
+    let q := old_r / r
+    let nr := old_r - q * r
+    old_r := r
+    r := nr
+    let ns := old_s - q * s
+    old_s := s
+    s := ns
+  if old_s < 0 then old_s + m else old_s
+
+def main : Int :=
+  let inv1 := mod_inv 17 1000000007
+  let inv2 := mod_inv 37 997
+  let check1 := (17 * inv1) % 1000000007
+  let check2 := (37 * inv2) % 997
+  inv2 * 10 + check1 + check2

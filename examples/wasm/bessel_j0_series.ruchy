@@ -1,0 +1,13 @@
+-- Bessel function of the first kind J_0(x) via alternating power series (12 terms)
+def bessel_j0 (x : f64) : f64 :=
+  let mut term := 1.0
+  let mut acc := 1.0
+  let x2 := x * x
+  for k in 1..13 do
+    let kf := int_to_f64 k
+    term := -term * x2 / (4.0 * kf * kf)
+    acc := acc + term
+  acc
+
+def main : f64 :=
+  bessel_j0 1.0 + bessel_j0 2.404825557695773
