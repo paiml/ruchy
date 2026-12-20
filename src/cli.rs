@@ -249,36 +249,6 @@ fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
     ))
 }
 
-#[allow(dead_code)]
-fn strip_engine(args: &[String]) -> Result<(vm::Engine, Vec<String>), String> {
-    let mut engine: Option<vm::Engine> = None;
-    let mut rest = Vec::with_capacity(args.len());
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--engine" {
-            let Some(val) = args.get(i + 1) else {
-                return Err("`--engine` requires a value (`vm` or `jit`)".to_string());
-            };
-            engine = Some(parse_engine(val)?);
-            i += 2;
-        } else if let Some(val) = args[i].strip_prefix("--engine=") {
-            engine = Some(parse_engine(val)?);
-            i += 1;
-        } else {
-            rest.push(args[i].clone());
-            i += 1;
-        }
-    }
-    let engine = match engine {
-        Some(e) => e,
-        None => match std::env::var(ENGINE_VAR) {
-            Ok(v) if !v.is_empty() => parse_engine(&v)?,
-            _ => vm::Engine::Jit,
-        },
-    };
-    Ok((engine, rest))
-}
-
 pub fn run_with(
     args: &[String],
     input: &mut (dyn BufRead + Send),

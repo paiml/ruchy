@@ -1,5 +1,5 @@
-//! Runs Lean on the theorems of a module. Only `ruchy prove` does, and
-//! only when `RUCHY_LEAN` names the Lean binary: `run` never starts it.
+//! Runs Lean on a module when `RUCHY_LEAN` names the Lean binary
+//! (`prove`, `transpile`, `build --prove`, and `lm --self-play`); `run` never starts it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -69,6 +69,24 @@ fn write_cache(dir: &Path, key: &str, out: &str) {
 /// What `lean` printed for the Lean source `file`, within `budget`. The
 /// binary must say it is the release the statements are written for.
 pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<String, String> {
+    check_mode(lean, file, budget, true)
+}
+
+/// Like `check`, but always invokes Lean live (bypassing the unauthenticated disk cache).
+pub fn check_uncached(
+    lean: &std::ffi::OsStr,
+    file: &str,
+    budget: Duration,
+) -> Result<String, String> {
+    check_mode(lean, file, budget, false)
+}
+
+fn check_mode(
+    lean: &std::ffi::OsStr,
+    file: &str,
+    budget: Duration,
+    allow_cache: bool,
+) -> Result<String, String> {
     let said = Command::new(lean)
         .arg("--version")
         .stdin(Stdio::null())
@@ -85,7 +103,7 @@ pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<Str
     }
     let key = cache_key(file);
     // Bypass the cache for sub-second budgets so timeout enforcement is always live.
-    let cdir = if budget >= Duration::from_secs(1) {
+    let cdir = if allow_cache && budget >= Duration::from_secs(1) {
         cache_dir()
     } else {
         None

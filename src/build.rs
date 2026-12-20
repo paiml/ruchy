@@ -1,5 +1,5 @@
 //! Thin native compiler driver (`ruchy build`) over `crate::rust::emit` / `emit_proven` and `rustc`.
-//! Strictly capped at <= 300 LOC (Fable52 diet audit).
+//! Enforces `module.verify()`, `sites::check`, `oblige::secret`, and uncached Lean 4.15.0 proofs.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -8,7 +8,7 @@ fn rej(msg: String) -> (String, u8) {
 }
 
 fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
-    let mut flags = if size {
+    let mut f = if size {
         vec![
             "-C",
             "opt-level=z",
@@ -25,20 +25,36 @@ fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
         vec!["-C", "opt-level=3"]
     };
     if native {
-        flags.extend(["-C", "target-cpu=native"]);
+        f.push("-C");
+        f.push("target-cpu=native");
     }
-    flags
+    f
 }
 
-fn rustc_version() -> Result<String, (String, u8)> {
-    let out = Command::new("rustc")
-        .arg("-V")
-        .output()
-        .map_err(|e| rej(format!("build: cannot run `rustc -V`: {e}\n")))?;
-    if !out.status.success() {
-        return Err(rej("build: `rustc -V` failed\n".into()));
+fn run_rustc(
+    flags: &[&str],
+    extra: Option<&str>,
+    src: &Path,
+    out: &Path,
+    tmp: &Path,
+) -> Result<(), (String, u8)> {
+    let mut cmd = Command::new("rustc");
+    cmd.args(flags);
+    if let Some(x) = extra {
+        cmd.arg(x);
     }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let r = cmd.arg(src).arg("-o").arg(out).output().map_err(|e| {
+        let _ = std::fs::remove_dir_all(tmp);
+        rej(format!("build: invoke rustc: {e}\n"))
+    })?;
+    if !r.status.success() {
+        let _ = std::fs::remove_dir_all(tmp);
+        return Err(rej(format!(
+            "build: rustc failed:\n{}\n",
+            String::from_utf8_lossy(&r.stderr)
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
@@ -62,15 +78,18 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
             "--strict" => strict = true,
             "-o" | "--out" => {
                 i += 1;
-                let p = args
-                    .get(i)
-                    .ok_or_else(|| ("build: -o/--out requires a path\n".into(), 2))?;
-                out_path = Some(PathBuf::from(p));
+                out_path =
+                    Some(PathBuf::from(args.get(i).ok_or_else(|| {
+                        ("build: -o/--out requires a path\n".into(), 2)
+                    })?));
             }
             other if !other.starts_with('-') && file.is_none() => file = Some(other.to_string()),
             other => return Err((format!("build: unexpected argument `{other}`\n"), 2)),
         }
         i += 1;
+    }
+    if strict && !prove {
+        return Err(("build: --strict requires --prove\n".into(), 2));
     }
     let file = file.ok_or_else(|| (help.to_string(), 2))?;
     let src =
@@ -86,6 +105,12 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     let typed =
         crate::check::check(&ast).map_err(|e| rej(format!("build: check {file}: {e}\n")))?;
     let module = crate::lower::lower(&typed);
+    module
+        .verify()
+        .map_err(|e| rej(format!("build: verify {file}: {e}\n")))?;
+    let mut found = crate::oblige::all(&module, &[]);
+    crate::sites::check(&module.dump(), &found)
+        .map_err(|e| rej(format!("build: sites {file}: {e}\n")))?;
     let (rs, proved_n, total_n) = if prove {
         let lean = std::env::var_os(crate::lean::LEAN_VAR).ok_or_else(|| {
             rej(format!(
@@ -94,10 +119,12 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
                 crate::vc::LEAN_VERSION
             ))
         })?;
-        let mut found = crate::oblige::all(&module, &[]);
-        let lean_src = crate::vc::file(&module, &found);
-        let printed = crate::lean::check(&lean, &lean_src, crate::lean::BUDGET)
-            .map_err(|e| rej(format!("build: lean check failed: {e}\n")))?;
+        let printed = crate::lean::check_uncached(
+            &lean,
+            &crate::vc::file(&module, &found),
+            crate::lean::BUDGET,
+        )
+        .map_err(|e| rej(format!("build: lean check failed: {e}\n")))?;
         crate::vc::mark(&module, &mut found, &printed)
             .map_err(|f| rej(format!("build: `{f}` theorem mismatch; nothing proven\n")))?;
         let pn = found
@@ -110,84 +137,69 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
                 found.len()
             )));
         }
-        let code = crate::rust::emit_proven(&module, &file, &found)
-            .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?;
-        (code, pn, found.len())
+        crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
+        (
+            crate::rust::emit_proven(&module, &file, &found)
+                .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
+            pn,
+            found.len(),
+        )
     } else {
-        let tn = crate::oblige::all(&module, &[]).len();
-        let code = crate::rust::emit(&module, &file)
-            .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?;
-        (code, 0, tn)
+        crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
+        (
+            crate::rust::emit(&module, &file)
+                .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
+            0,
+            found.len(),
+        )
     };
-    let rustc_ver = rustc_version()?;
+    let rv = Command::new("rustc")
+        .arg("-V")
+        .output()
+        .map_err(|e| rej(format!("build: cannot run `rustc -V`: {e}\n")))?;
+    if !rv.status.success() {
+        return Err(rej("build: `rustc -V` failed\n".into()));
+    }
+    let rustc_ver = String::from_utf8_lossy(&rv.stdout).trim().to_string();
     let dest = out_path.unwrap_or_else(|| {
-        let p = Path::new(&file);
-        p.with_file_name(
-            p.file_stem()
+        Path::new(&file).with_file_name(
+            Path::new(&file)
+                .file_stem()
                 .and_then(|s| s.to_str())
                 .unwrap_or("ruchy_out"),
         )
     });
-    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(p) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(p)
+            .map_err(|e| rej(format!("build: mkdir {}: {e}\n", p.display())))?;
     }
-    let safe_stem: String = dest
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("out")
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    let tmp_rs =
-        std::env::temp_dir().join(format!("ruchy_build_{}_{safe_stem}.rs", std::process::id()));
-    std::fs::write(&tmp_rs, rs.as_bytes())
-        .map_err(|e| rej(format!("build: write temp rs: {e}\n")))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let tmp = std::env::temp_dir().join(format!("ruchy-build-{}-{nanos}", std::process::id()));
+    std::fs::create_dir(&tmp).map_err(|e| rej(format!("build: mkdir {}: {e}\n", tmp.display())))?;
+    let tmp_rs = tmp.join("main.rs");
+    std::fs::write(&tmp_rs, rs.as_bytes()).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        rej(format!("build: write temp rs: {e}\n"))
+    })?;
     let flags = rustc_flags(size, native);
-    let comp = Command::new("rustc")
-        .args(&flags)
-        .arg(&tmp_rs)
-        .arg("-o")
-        .arg(&dest)
-        .output()
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_rs);
-            rej(format!("build: invoke rustc: {e}\n"))
-        })?;
-    if !comp.status.success() {
-        let _ = std::fs::remove_file(&tmp_rs);
-        return Err(rej(format!(
-            "build: rustc failed:\n{}\n",
-            String::from_utf8_lossy(&comp.stderr)
-        )));
-    }
+    run_rustc(&flags, None, &tmp_rs, &dest, &tmp)?;
     let mut asm_note = String::new();
     if emit_asm {
         let asm_path = PathBuf::from(format!("{}.s", dest.display()));
-        let ao = Command::new("rustc")
-            .args(&flags)
-            .arg("--emit=asm")
-            .arg(&tmp_rs)
-            .arg("-o")
-            .arg(&asm_path)
-            .output()
-            .map_err(|e| {
-                let _ = std::fs::remove_file(&tmp_rs);
-                rej(format!("build: invoke rustc --emit=asm: {e}\n"))
-            })?;
-        if !ao.status.success() {
-            let _ = std::fs::remove_file(&tmp_rs);
-            return Err(rej(format!(
-                "build: rustc --emit=asm failed:\n{}\n",
-                String::from_utf8_lossy(&ao.stderr)
-            )));
-        }
-        let bc = std::fs::read_to_string(&asm_path)
-            .unwrap_or_default()
-            .matches("panic_bounds_check")
-            .count();
-        asm_note = format!(" asm={} panic_bounds_checks={bc}", asm_path.display());
+        run_rustc(&flags, Some("--emit=asm"), &tmp_rs, &asm_path, &tmp)?;
+        let asm_txt = std::fs::read_to_string(&asm_path).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            rej(format!("build: read asm {}: {e}\n", asm_path.display()))
+        })?;
+        asm_note = format!(
+            " asm={} panic_bounds_checks={}",
+            asm_path.display(),
+            asm_txt.matches("panic_bounds_check").count()
+        );
     }
-    let _ = std::fs::remove_file(&tmp_rs);
+    let _ = std::fs::remove_dir_all(&tmp);
     let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
     Ok(format!("built {} ({bytes} bytes, proved={proved_n}/{total_n}, flags=\"{}\", rustc=\"{rustc_ver}\"{asm_note})\n", dest.display(), flags.join(" ")))
 }
