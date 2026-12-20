@@ -1,0 +1,4 @@
+def chsh (a : f64) (ap : f64) (b : f64) (bp : f64) : f64 :=
+  abs_f64 (cos_f64 (a - b) - cos_f64 (a - bp) + cos_f64 (ap - b) + cos_f64 (ap - bp))
+
+def main : f64 := chsh 0.0 1.5707963267948966 0.7853981633974483 2.356194490192345

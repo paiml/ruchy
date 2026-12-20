@@ -1,0 +1,4 @@
+def depol (p : f64) (f0 : f64) : f64 :=
+  (1.0 - p) * f0 + p * 0.5
+
+def main : f64 := depol 0.05 0.98 + depol 0.15 0.92

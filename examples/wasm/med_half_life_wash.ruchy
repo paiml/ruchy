@@ -1,0 +1,4 @@
+def rem_amt (a0 : f64) (t : f64) (t_half : f64) : f64 :=
+  a0 * pow_f64 0.5 (t / t_half)
+
+def main : f64 := rem_amt 100.0 6.0 4.5 + rem_amt 100.0 18.0 4.5

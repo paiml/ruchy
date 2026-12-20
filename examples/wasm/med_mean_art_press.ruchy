@@ -1,0 +1,4 @@
+def map_bp (sbp : f64) (dbp : f64) : f64 :=
+  dbp + (sbp - dbp) / 3.0
+
+def main : f64 := map_bp 120.0 80.0 + map_bp 145.0 92.0

@@ -1,0 +1,5 @@
+def sao2 (po2 : f64) : f64 :=
+  let p := pow_f64 po2 2.7
+  p / (p + pow_f64 26.8 2.7)
+
+def main : f64 := sao2 40.0 + sao2 60.0 + sao2 95.0

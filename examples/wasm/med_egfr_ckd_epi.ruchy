@@ -1,0 +1,5 @@
+def egfr (scr : f64) (age : f64) : f64 :=
+  let r := scr / 0.9
+  142.0 * pow_f64 (min_f64 r 1.0) (0.0 - 0.302) * pow_f64 (max_f64 r 1.0) (0.0 - 1.2) * pow_f64 0.9938 age
+
+def main : f64 := egfr 0.85 45.0 + egfr 1.35 65.0

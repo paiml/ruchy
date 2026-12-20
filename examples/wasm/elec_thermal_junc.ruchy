@@ -1,0 +1,3 @@
+def tj (ta : f64) (pd : f64) (rja : f64) : f64 := ta + pd * rja
+
+def main : f64 := tj 40.0 2.5 32.0 + tj 25.0 15.0 4.2

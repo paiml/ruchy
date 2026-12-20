@@ -1,0 +1,3 @@
+def pip (rate : f64) : f64 := nearest_f64 (rate * 10000.0) / 10000.0
+
+def main : f64 := pip 1.08425 + pip 1.08435 + pip 0.85765

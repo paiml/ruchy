@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.110.0] - 2026-12-20
+- **OCTOCENTENNIAL 800-Flagship-Sim Milestone (Waves 106–110, 50 new `< 4 KiB` zero-WASI sims -> 801 `.ruchy` flagship sims total):** Banker's rounding & companding (Wave 106), quantum computing gates & decoherence (Wave 107), biomechanics & pharmacology (Wave 108), power electronics & semiconductors (Wave 109), and Earth/ocean/atmosphere culminating in `#800 octocentennial_800_omega` (Wave 110).
+- **Complete WASM 1.0 MVP Floating-Point Hardware Set:** Added `nearest_f64` (`0x9e`, IEEE-754 round-to-nearest-even) and `copysign_f64` (`0xa6`), 0-ULP bit-exact across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **5 New Pure-YAML Flagship Modules (30 total pure-YAML provable games & ML kernels):** `kernel_round_quant_nf4.yaml`, `kernel_kl_rlhf.yaml`, `kernel_gqa_score.yaml`, `space_invaders_game.yaml`, and `pinball_flipper_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify`).
+
 ## [5.105.0] - 2026-12-20
 - **750-Flagship-Sim Milestone (Waves 101–105, 50 new `< 4 KiB` zero-WASI sims -> 751 `.ruchy` flagship sims total):** ML activations/RL losses (Wave 101), computer graphics/SDFs/tonemapping (Wave 102), game physics/steering/rating (Wave 103), EV/battery & robotics motion profiles (Wave 104), and systems/LLM scaling culminating in `#750 semimillennial_750_apex` (Wave 105).
 - **Deterministic `trunc_f64`, `min_f64`, `max_f64` across all 4 backends:** Native 1-byte WASM 1.0 hardware instructions (`0x9d`, `0xa4`, `0xa5`), IEEE-754-2019 bit-exact across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.

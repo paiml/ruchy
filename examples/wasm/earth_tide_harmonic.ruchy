@@ -1,0 +1,4 @@
+def tide (t_hr : f64) : f64 :=
+  1.2 * cos_f64 (0.505868 * t_hr) + 0.45 * cos_f64 (0.523599 * t_hr - 0.4)
+
+def main : f64 := tide 3.0 + tide 9.0 + tide 15.0

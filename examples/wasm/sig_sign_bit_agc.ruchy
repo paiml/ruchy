@@ -1,0 +1,4 @@
+def agc (x : f64) (lim : f64) : f64 :=
+  copysign_f64 (min_f64 lim (abs_f64 x)) x
+
+def main : f64 := agc 3.5 2.0 + agc (0.0 - 4.2) 2.0 + agc (0.0 - 0.8) 2.0

@@ -1,0 +1,27 @@
+# Pure-YAML Provable Pinball Bumper & Flipper Impulse Stepper (zero-WASI < 4 KiB).
+def: step_pinball
+total: true
+export: true
+args:
+  bx: f64
+  by: f64
+  vx: f64
+  vy: f64
+  bumper_x: f64
+  bumper_y: f64
+  dt: f64
+returns: f64
+body: |
+  let dx := bx - bumper_x
+  let dy := by - bumper_y
+  let dist := sqrt_f64 (dx * dx + dy * dy)
+  let hit := if dist < 3.0 then 1.0 else 0.0
+  let nvx := if hit > 0.5 then copysign_f64 (abs_f64 vx + 6.0) dx else vx
+  let nvy := if hit > 0.5 then copysign_f64 (abs_f64 vy + 6.0) dy else vy - 9.8 * dt
+  (bx + nvx * dt) + (by + nvy * dt) + hit * 25.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_pinball 11.5 21.0 (0.0 - 4.0) (0.0 - 3.0) 10.0 20.0 0.05

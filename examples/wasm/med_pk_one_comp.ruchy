@@ -1,0 +1,4 @@
+def conc (dose : f64) (vd : f64) (ke : f64) (t : f64) : f64 :=
+  (dose / vd) * exp_f64 (0.0 - ke * t)
+
+def main : f64 := conc 500.0 35.0 0.12 4.0 + conc 500.0 35.0 0.12 12.0

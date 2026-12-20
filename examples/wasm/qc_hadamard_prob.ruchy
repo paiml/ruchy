@@ -1,0 +1,7 @@
+def h_prob (a : f64) (b : f64) : f64 :=
+  let s := 0.7071067811865475
+  let p0 := (s * (a + b)) * (s * (a + b))
+  let p1 := (s * (a - b)) * (s * (a - b))
+  p0 + p1 * 0.5
+
+def main : f64 := h_prob 0.8 0.6 + h_prob 0.6 (0.0 - 0.8)

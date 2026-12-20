@@ -1,0 +1,8 @@
+def hyst (k : Nat) (state : f64) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let x := sin_f64 (nat_to_f64 k * 0.5)
+    let ns := if x > 0.3 then 1.0 else if x < (0.0 - 0.3) then (0.0 - 1.0) else state
+    hyst (k - 1) ns (acc + ns)
+
+def main : f64 := hyst 20 1.0 0.0

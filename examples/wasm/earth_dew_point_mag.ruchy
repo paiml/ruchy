@@ -1,0 +1,5 @@
+def dew (temp_c : f64) (rh : f64) : f64 :=
+  let gam := ln_f64 (rh / 100.0) + (17.625 * temp_c) / (243.04 + temp_c)
+  (243.04 * gam) / (17.625 - gam)
+
+def main : f64 := dew 25.0 60.0 + dew 32.0 80.0

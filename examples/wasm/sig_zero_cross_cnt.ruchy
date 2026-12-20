@@ -1,0 +1,8 @@
+def zcr (k : Nat) (prev : f64) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let cur := sin_f64 (nat_to_f64 k * 0.85)
+    let cross := if copysign_f64 1.0 cur == copysign_f64 1.0 prev then 0.0 else 1.0
+    zcr (k - 1) cur (acc + cross)
+
+def main : f64 := zcr 24 0.1 0.0

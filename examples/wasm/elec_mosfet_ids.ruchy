@@ -1,0 +1,5 @@
+def ids (kn : f64) (vgs : f64) (vth : f64) (vds : f64) : f64 :=
+  let vov := max_f64 0.0 (vgs - vth)
+  if vds < vov then kn * (vov * vds - 0.5 * vds * vds) else 0.5 * kn * vov * vov
+
+def main : f64 := ids 0.02 3.5 1.2 1.0 + ids 0.02 3.5 1.2 4.0

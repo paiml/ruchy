@@ -42,10 +42,12 @@ pub(crate) enum Prim {
     FloorF64,
     CeilF64,
     TruncF64,
+    NearestF64,
     Atan2F64,
     PowF64,
     MinF64,
     MaxF64,
+    CopysignF64,
     Cholesky,
     CholeskySolve,
     CholeskyF32,
@@ -136,10 +138,12 @@ impl Prim {
             "floor_f64" => Prim::FloorF64,
             "ceil_f64" => Prim::CeilF64,
             "trunc_f64" => Prim::TruncF64,
+            "nearest_f64" => Prim::NearestF64,
             "atan2_f64" => Prim::Atan2F64,
             "pow_f64" => Prim::PowF64,
             "min_f64" => Prim::MinF64,
             "max_f64" => Prim::MaxF64,
+            "copysign_f64" => Prim::CopysignF64,
             "cholesky" => Prim::Cholesky,
             "cholesky_solve" => Prim::CholeskySolve,
             "cholesky_f32" => Prim::CholeskyF32,
@@ -222,6 +226,7 @@ impl Prim {
             | Prim::FloorF64
             | Prim::CeilF64
             | Prim::TruncF64
+            | Prim::NearestF64
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile
@@ -246,6 +251,7 @@ impl Prim {
             | Prim::PowF64
             | Prim::MinF64
             | Prim::MaxF64
+            | Prim::CopysignF64
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches

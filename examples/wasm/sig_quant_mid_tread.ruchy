@@ -1,0 +1,4 @@
+def qmt (x : f64) (step : f64) : f64 :=
+  nearest_f64 (x / step) * step
+
+def main : f64 := qmt 1.37 0.25 + qmt (0.0 - 0.62) 0.25 + qmt 2.13 0.25

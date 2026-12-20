@@ -1,0 +1,3 @@
+def c_wave (depth_m : f64) : f64 := sqrt_f64 (9.80665 * depth_m)
+
+def main : f64 := c_wave 4000.0 + c_wave 200.0 + c_wave 15.0

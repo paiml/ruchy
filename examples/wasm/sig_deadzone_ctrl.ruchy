@@ -1,0 +1,4 @@
+def dz (x : f64) (band : f64) : f64 :=
+  copysign_f64 (max_f64 0.0 (abs_f64 x - band)) x
+
+def main : f64 := dz 1.4 0.5 + dz (0.0 - 0.3) 0.5 + dz (0.0 - 2.1) 0.5

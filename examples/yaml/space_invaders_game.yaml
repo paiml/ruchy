@@ -1,0 +1,25 @@
+# Pure-YAML Provable Space Invaders Formation & Laser Stepper (zero-WASI < 4 KiB).
+def: step_invader
+total: true
+export: true
+args:
+  ax: f64
+  ay: f64
+  dir: f64
+  lx: f64
+  ly: f64
+  dt: f64
+returns: f64
+body: |
+  let nax := ax + dir * 12.0 * dt
+  let edge := if nax > 90.0 then 1.0 else if nax < 10.0 then 1.0 else 0.0
+  let nay := if edge > 0.5 then ay - 4.0 else ay
+  let nly := ly + 40.0 * dt
+  let hit := if abs_f64 (lx - nax) < 3.0 then (if abs_f64 (nly - nay) < 3.0 then 1.0 else 0.0) else 0.0
+  nax + nay + hit * 50.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_invader 50.0 60.0 1.0 51.0 52.0 0.2
