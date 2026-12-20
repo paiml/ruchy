@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.35.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT Zero-Deopt `Vec<Variant>` Loop Traversal (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Extended `release_shared_agg_or_plain` to also release shared `Value::TAG_VARIANT` values (`strong > 1 -> strong -= 1` via `[d + 16]`). Loops iterating over `Vec<Variant>` with pattern matching (`for i in 0..N { let c := cells[i]; match c ... }`) now execute 100% in native x86-64 & ARM64 machine code across ALL iterations with zero deopts, verified by `jit::tests::vec_of_variants_loop_runs_zero_deopt_in_machine_code`.
+
 ## [5.34.0] - 2026-12-20
 
 ### Added

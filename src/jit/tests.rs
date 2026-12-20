@@ -1189,3 +1189,37 @@ def main : Int := 0
     assert_eq!(ints(&r0), [1, 2, 3, 4]);
     assert_eq!(ints(&r3), [13, 14, 15, 16]);
 }
+
+#[test]
+fn vec_of_variants_loop_runs_zero_deopt_in_machine_code() {
+    let src = "\
+type Cell := | Dead | Alive Int
+
+def score_all (cells : Vec Cell 5) : Int :=
+  let mut s := 0
+  for i in 0..5 do
+    let c := cells[i]
+    let v := match c
+      | Alive x => x
+      | Dead => 0
+    s := s + v
+  s
+
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "score_all");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let c0 = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(10)]));
+    let c1 = Value::Variant(0, crate::agg::AggRc::new(vec![]));
+    let c2 = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(20)]));
+    let c3 = Value::Variant(0, crate::agg::AggRc::new(vec![]));
+    let c4 = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(12)]));
+    room[0] = Value::agg(vec![c0.clone(), c1, c2, c3, c4.clone()]);
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    assert!(matches!(stop, Stop::Returned(Value::Int(42))));
+    drop(room);
+    assert!(matches!(c0, Value::Variant(1, _)));
+    assert!(matches!(c4, Value::Variant(1, _)));
+}

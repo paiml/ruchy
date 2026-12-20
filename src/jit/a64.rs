@@ -750,8 +750,23 @@ impl Asm<'_> {
         let bls_done = self.bytes.len();
         self.word(0x5400_0000 | LS);
         self.cmp_imm(TAG, Value::TAG_AGG.into());
+        let beq_agg = self.bytes.len();
+        self.word(0x5400_0000 | EQ);
+        self.cmp_imm(TAG, Value::TAG_VARIANT.into());
         self.exit_if(NE);
+        // Variant: load AggRc ptr from [d + 16] into VECTOR
+        self.slot(false, Size::Quad, VECTOR, d as usize, 16);
+        let b_dec = self.bytes.len();
+        self.word(0x1400_0000);
+        // agg_ptr:
+        let agg_words = ((self.bytes.len() - beq_agg) / 4) as u32;
+        let beq_word = 0x5400_0000 | (agg_words << 5) | EQ;
+        self.bytes[beq_agg..beq_agg + 4].copy_from_slice(&beq_word.to_le_bytes());
         self.load(Size::Quad, VECTOR, d);
+        // dec_strong:
+        let dec_words = ((self.bytes.len() - b_dec) / 4) as u32;
+        let b_word = 0x1400_0000 | dec_words;
+        self.bytes[b_dec..b_dec + 4].copy_from_slice(&b_word.to_le_bytes());
         self.access(false, Size::Quad, TAG, VECTOR, shape.strong.into());
         self.cmp_imm(TAG, 1);
         self.exit_if(LS);

@@ -902,28 +902,43 @@ impl Asm<'_> {
             return;
         }
         self.seen.clear();
-        // mov rax, [d + 0]; cmp rax, LAST_PLAIN; jbe done
+        // mov rax, [d + 0]; cmp rax, LAST_PLAIN; jbe rel32 done
         self.tag(&[0x48, 0x8B, 0x87], d);
         self.bytes
             .extend_from_slice(&[0x48, 0x83, 0xF8, LAST_PLAIN]);
-        self.bytes.extend_from_slice(&[0x76, 0x00]);
-        let jbe_done = self.bytes.len() - 1;
-        // cmp rax, TAG_AGG; jne exit
+        self.bytes
+            .extend_from_slice(&[0x0F, 0x86, 0x00, 0x00, 0x00, 0x00]);
+        let jbe_done = self.bytes.len() - 4;
+        // cmp rax, TAG_AGG; je agg_ptr
         self.bytes
             .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
+        self.bytes.extend_from_slice(&[0x74, 0x00]);
+        let je_agg = self.bytes.len() - 1;
+        // cmp rax, TAG_VARIANT; jne exit
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
         self.exit_if(NE);
-        // mov rdx, [d + 8]; mov rcx, [rdx + shape.strong]; cmp rcx, 1; jbe exit
+        // Variant: mov rdx, [d + 16]; jmp dec_strong
+        self.mem(&[0x48, 0x8B, 0x97], d, 16);
+        self.bytes.extend_from_slice(&[0xEB, 0x00]);
+        let jmp_dec = self.bytes.len() - 1;
+        // agg_ptr: mov rdx, [d + 8]
+        let agg_disp = self.bytes.len() - (je_agg + 1);
+        self.bytes[je_agg] = agg_disp as u8;
         self.val(&[0x48, 0x8B, 0x97], d);
+        // dec_strong: mov rcx, [rdx + shape.strong]; cmp rcx, 1; jbe exit; sub rcx, 1; mov [rdx + shape.strong], rcx
+        let dec_disp = self.bytes.len() - (jmp_dec + 1);
+        self.bytes[jmp_dec] = dec_disp as u8;
         self.bytes
             .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
         self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0x01]);
         self.exit_if(BE);
-        // sub rcx, 1; mov [rdx + shape.strong], rcx
         self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
         self.bytes
             .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
-        let done_disp = self.bytes.len() - (jbe_done + 1);
-        self.bytes[jbe_done] = done_disp as u8;
+        // done:
+        let done_disp = (self.bytes.len() - (jbe_done + 4)) as i32;
+        self.bytes[jbe_done..jbe_done + 4].copy_from_slice(&done_disp.to_le_bytes());
     }
 
     /// The tag of a `for` counter and whether it is signed.
