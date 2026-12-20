@@ -1,0 +1,37 @@
+-- Flagship #293: Boruvka-style component-merging MST on a 6-node undirected weighted graph
+def find_root (par : Vec Nat ?) (x : Nat) : Nat :=
+  let mut cur := x
+  while par[cur] != cur do
+    cur := par[cur]
+  cur
+
+def main : Int :=
+  let eu : Vec Nat ? := [0, 0, 1, 1, 2, 2, 3, 3, 4]
+  let ev : Vec Nat ? := [1, 2, 2, 3, 3, 4, 4, 5, 5]
+  let ew := [4, 2, 5, 10, 3, 8, 7, 1, 6]
+  let mut par : Vec Nat ? := [0, 1, 2, 3, 4, 5]
+  let mut mst_w := 0
+  let mut comps := 6
+  for _round in 0..6 do
+    if comps > 1 then
+      let mut best_e : Vec Nat ? := [9, 9, 9, 9, 9, 9]
+      for e in 0..9 do
+        let ru := find_root par eu[e]
+        let rv := find_root par ev[e]
+        if ru != rv then
+          let bu := best_e[ru]
+          if bu == 9 || ew[e] < ew[bu] then
+            best_e[ru] := e
+          let bv := best_e[rv]
+          if bv == 9 || ew[e] < ew[bv] then
+            best_e[rv] := e
+      for c in 0..6 do
+        let e := best_e[c]
+        if e < 9 then
+          let ru := find_root par eu[e]
+          let rv := find_root par ev[e]
+          if ru != rv then
+            par[ru] := rv
+            mst_w := mst_w + ew[e]
+            comps := comps - 1
+  mst_w * 10 + comps

@@ -679,6 +679,17 @@ impl FnEmit<'_> {
 
     /// Emits `ops` sequentially, stopping after an unconditional `Op::Break` or `Op::Ret`.
     /// Returns `Some(u32::MAX)` on `Ret`, `Some(n)` on `Break(n)`, or `None` if control falls through.
+    fn emit_scalar_const(&mut self, d: Reg, sc: super::const_fold::ScalarConst) {
+        use super::const_fold::ScalarConst;
+        match sc {
+            ScalarConst::Bool(v) => self.i32_const(i32::from(v)),
+            ScalarConst::Int(v) => self.i64_const(v),
+            ScalarConst::F64(v) => self.f64_const(v),
+            ScalarConst::F32(v) => self.f32_const(v),
+        }
+        self.local_set(self.reg_local[d as usize]);
+    }
+
     fn emit_ops(&mut self, ops: &[Op]) -> Result<Option<u32>, String> {
         for op in ops {
             if let Some(ex) = self.emit_op(op)? {
@@ -991,7 +1002,11 @@ impl FnEmit<'_> {
                 self.emit_tuple_or_record(*d, args)?;
             }
             Op::Get(d, a, idx) => {
-                self.emit_get(*d, *a, *idx)?;
+                if let Some(sc) = self.consts.get_field(*a, *idx) {
+                    self.emit_scalar_const(*d, sc);
+                } else {
+                    self.emit_get(*d, *a, *idx)?;
+                }
             }
             Op::SetField(d, a, idx, val) => {
                 self.emit_set_field(*d, *a, *idx, *val)?;
@@ -1007,8 +1022,12 @@ impl FnEmit<'_> {
                     self.emit_is_variant(*d, *a, *v_idx);
                 }
             }
-            Op::Payload(d, a, _v_idx, f_idx) => {
-                self.emit_payload(*d, *a, *f_idx)?;
+            Op::Payload(d, a, v_idx, f_idx) => {
+                if let Some(sc) = self.consts.get_payload(*a, *v_idx, *f_idx) {
+                    self.emit_scalar_const(*d, sc);
+                } else {
+                    self.emit_payload(*d, *a, *f_idx)?;
+                }
             }
             Op::List(d, args) => {
                 let Ty::Vec(elem, _) = &self.f.regs[*d as usize] else {

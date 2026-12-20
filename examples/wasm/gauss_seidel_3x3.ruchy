@@ -1,0 +1,11 @@
+-- Flagship #300 (Tricentennial Milestone!): Gauss-Seidel iterative 3x3 linear solver
+def main : f64 :=
+  -- 10x - y + 2z = 6; -x + 11y - z = 25; 2x - y + 10z = -11
+  let mut x := 0.0
+  let mut y := 0.0
+  let mut z := 0.0
+  for _iter in 0..20 do
+    x := (6.0 + y - 2.0 * z) / 10.0
+    y := (25.0 + x + z) / 11.0
+    z := (-11.0 - 2.0 * x + y) / 10.0
+  x * 100.0 + y * 10.0 + z

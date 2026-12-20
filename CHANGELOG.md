@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.60.0] - 2026-12-20
+
+### Added — Tricentennial 300-Flagship-Sim Milestone
+- **300 Flagship Zero-WASI Direct-WASM Simulations (`291..=300`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`bellman_ford_6node`, `floyd_warshall_5node`, `boruvka_mst_6node`, `kruskal_dsu_6node`, `kmp_prefix_match_12`, `z_algo_pattern_12`, `manacher_palin_11`, `levenshtein_dp_6x6`, `jacobi_3x3_solver`, `gauss_seidel_3x3`), all verified 4-way bit-exact across VM, JIT (x86-64 + ARM64), Transpiled Rust, and Direct WASM (`tests/wave60_suite.rs`).
+- **Direct WASM Known Scalar Field & Payload Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks known `ScalarConst` (`Bool`/`Int`/`F64`/`F32`) fields across `Op::Tuple`, `Op::Record`, `Op::Variant`, `Op::SetField`, and `Op::Move`, folding `Op::Get` and variant-guarded `Op::Payload` directly to WASM constants with zero heap loads and feeding constants back into `ConstEnv`.
+- **Prover Power 45.0 (`src/vc.rs`):** Unified `canonical_neg` helper (cancelling `0 - (0 - x)` -> `x`) plus paren-balanced additive/subtractive inverse cancellation `(a + b) - b == a`, `(b + a) - b == a`, `(a - b) + b == a`, and `b + (a - b) == a` in `vc::arith`.
+
 ## [5.59.0] - 2026-12-20
 
 ### Added

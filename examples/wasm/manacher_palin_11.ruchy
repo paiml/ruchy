@@ -1,0 +1,28 @@
+-- Flagship #297: Manacher odd-length palindrome radius sweep on an 11-element sequence
+def main : Nat :=
+  let s : Vec Nat ? := [2, 1, 2, 3, 2, 1, 2, 1, 2, 3, 2]
+  let n : Nat := 11
+  let mut rad : Vec Nat ? := fill 11 0
+  let mut c : Nat := 0
+  let mut r : Nat := 0
+  for i in 0..n do
+    let mut d : Nat := 1
+    if i < r then
+      let mir := c + c - i
+      let rm := rad[mir]
+      let lim := r - i + 1
+      d := if rm < lim then rm else lim
+    while i >= d && i + d < n && s[i - d] == s[i + d] do
+      d := d + 1
+    rad[i] := d
+    if i + d - 1 > r then
+      c := i
+      r := i + d - 1
+  let mut best : Nat := 0
+  let mut acc : Nat := 0
+  for i in 0..n do
+    let v := rad[i]
+    acc := acc + v
+    if v > best then
+      best := v
+  best * 100 + acc
