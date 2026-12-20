@@ -1,0 +1,15 @@
+---
+def: fog_factor
+args:
+  dist: f64
+returns: f64
+total: true
+body: |
+  smoothstep_f64 10.0 80.0 dist
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  lerp_f64 1.0 0.15 (fog_factor 45.0)

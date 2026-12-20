@@ -1,0 +1,17 @@
+---
+def: smooth_label
+args:
+  y: f64
+  eps: f64
+  k: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 y (1.0 / k) eps
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  smooth_label 1.0 0.1 10.0

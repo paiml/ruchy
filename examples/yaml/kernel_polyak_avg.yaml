@@ -1,0 +1,17 @@
+---
+def: polyak_step
+args:
+  shadow: f64
+  param: f64
+  decay: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 param shadow decay
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  polyak_step 1.0 2.0 0.99

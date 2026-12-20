@@ -1,0 +1,17 @@
+---
+def: warmup_lr
+args:
+  step: f64
+  warm: f64
+  peak: f64
+returns: f64
+total: true
+body: |
+  peak * smoothstep_f64 0.0 warm step
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  warmup_lr 50.0 100.0 0.003

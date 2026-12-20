@@ -1,0 +1,4 @@
+def main : f64 :=
+  let a := lerp_f64 1.0 10.0 (smoothstep_f64 0.0 1.0 0.5)
+  let b := sigmoid_f64 1.0 + hypot_f64 3.0 4.0
+  a + b + log2_f64 8.0 + log10_f64 100.0

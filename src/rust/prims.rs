@@ -75,6 +75,8 @@ impl<'m> Emit<'m> {
             "sigmoid_f64" => format!("det_sigmoid_f64({})", arg(0)?),
             "softplus_f64" => format!("det_softplus_f64({})", arg(0)?),
             "clamp_f64" => format!("det_clamp_f64({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
+            "lerp_f64" => format!("det_lerp_f64({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
+            "smoothstep_f64" => format!("det_smoothstep_f64({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
             "pow_f64" => format!("det_pow_f64({}, {})", arg(0)?, arg(1)?),
             "min_f64" => format!("det_min_f64({}, {})", arg(0)?, arg(1)?),
             "max_f64" => format!("det_max_f64({}, {})", arg(0)?, arg(1)?),

@@ -1,0 +1,1 @@
+def main : f64 := smoothstep_f64 0.0 10.0 7.5000
