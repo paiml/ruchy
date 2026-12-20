@@ -1,0 +1,15 @@
+-- Householder reflection preserving L2 norm squared
+def main : f64 :=
+  let x := [3.0, 4.0, 0.0, 12.0]
+  let v := [1.0, -2.0, 2.0, 1.0]
+  let mut vv := 0.0
+  let mut vx := 0.0
+  for i in 0..4 do
+    vv := vv + v[i] * v[i]
+    vx := vx + v[i] * x[i]
+  let beta := 2.0 * vx / vv
+  let mut norm2 := 0.0
+  for i in 0..4 do
+    let y := x[i] - beta * v[i]
+    norm2 := norm2 + y * y
+  norm2

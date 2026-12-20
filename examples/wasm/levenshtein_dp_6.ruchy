@@ -1,0 +1,23 @@
+-- 6x6 integer sequence Levenshtein edit distance DP
+def min3 (a : Int) (b : Int) (c : Int) : Int :=
+  let ab := if a < b then a else b
+  if ab < c then ab else c
+
+def main : Int :=
+  let a := [1, 2, 3, 4, 5, 6]
+  let b := [1, 3, 3, 5, 6, 7]
+  let mut prev := [0, 1, 2, 3, 4, 5, 6]
+  let mut curr := [0, 0, 0, 0, 0, 0, 0]
+  let mut row_num := 1
+  for i in 0..6 do
+    curr[0] := row_num
+    row_num := row_num + 1
+    for j in 0..6 do
+      let cost := if a[i] == b[j] then 0 else 1
+      let del := prev[j + 1] + 1
+      let ins := curr[j] + 1
+      let sub := prev[j] + cost
+      curr[j + 1] := min3 del ins sub
+    for j in 0..7 do
+      prev[j] := curr[j]
+  prev[6]

@@ -1,0 +1,19 @@
+-- 5x5 Floyd-Warshall all-pairs shortest paths
+def main : Int :=
+  let mut d := [
+    0, 3, 99, 7, 99,
+    8, 0, 2, 99, 99,
+    5, 99, 0, 1, 99,
+    2, 99, 99, 0, 4,
+    99, 1, 99, 99, 0
+  ]
+  for k in 0..5 do
+    for i in 0..5 do
+      for j in 0..5 do
+        let ik := i * 5 + k
+        let kj := k * 5 + j
+        let ij := i * 5 + j
+        let cand := d[ik] + d[kj]
+        if cand < d[ij] then
+          d[ij] := cand
+  d[4] + d[20] + d[14]

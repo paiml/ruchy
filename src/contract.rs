@@ -93,7 +93,7 @@ fn entries<'a>(module: &Module, found: &'a [Obligation]) -> Result<Vec<Entry<'a>
     let mut all = Vec::new();
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = crate::vc::goals(func);
+        let goals = crate::vc::goals_in(func, &module.types);
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;

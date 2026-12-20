@@ -1,5 +1,11 @@
 # Changelog
 
+## [5.38.0] - 2026-12-20
+
+- **Prover Power 24.0 (`src/vc.rs`, `src/rust/mod.rs`, `src/contract.rs`):** Added `vc::goals_in(func, &module.types)` so `Ty::Named` record parameters and record-returning `Op::Call` results (including generic parameterized records) recursively populate `Val::Fields` and discharge field `Vec`/`Fin` bounds in live Lean `4.15.0` `--strict`.
+- **Direct WASM `SEC_TYPE` Deduplication (`src/wasm/emit.rs`):** Interns identical function signatures into a single `SEC_TYPE` entry across all live module functions and `call_indirect` targets, shrinking multi-function `.wasm` binaries.
+- **110-Flagship-Sim Milestone (`examples/wasm/*.ruchy`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (`floyd_warshall_5`, `householder_norm`, `hilbert_curve_idx`, `levenshtein_dp_6`, `verlet_oscillator`), bringing the verified 4-way bit-exact flagship suite to **110** simulations.
+
 ## [5.37.0] - 2026-12-20
 
 - **Direct WASM Reachability-Based Dead-Function Elimination (`src/wasm/emit.rs`):** Computes transitive call-graph reachability from `main` and `--export` roots across `Op::Call`, `Op::FnRef`, and `Op::Closure`; unreachable helper functions emit 0 bytes into `SEC_TYPE`, `SEC_FUNC`, `SEC_TABLE`, `SEC_ELEM`, and `SEC_CODE`.
