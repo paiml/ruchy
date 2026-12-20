@@ -201,8 +201,9 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         fn_index.insert(f.name.as_str(), i as u32);
     }
 
-    // Collect initial function signatures (one per live function so func i has type idx i).
-    let mut type_sigs: Vec<(Vec<u8>, u8)> = Vec::with_capacity(live_fns.len());
+    // Intern deduplicated function signatures in SEC_TYPE so identical signatures share one type index.
+    let mut type_sigs: Vec<(Vec<u8>, u8)> = Vec::new();
+    let mut fn_type_idxs: Vec<u32> = Vec::with_capacity(live_fns.len());
     for f in &live_fns {
         let mut ps = Vec::with_capacity(f.params.len());
         for p in &f.params {
@@ -213,14 +214,22 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
             )?);
         }
         let r = wasm_ty_in(&f.ret, &module.types, &mut Vec::new())?;
-        type_sigs.push((ps, r));
+        let sig = (ps, r);
+        let idx = if let Some(pos) = type_sigs.iter().position(|s| *s == sig) {
+            pos as u32
+        } else {
+            let pos = type_sigs.len() as u32;
+            type_sigs.push(sig);
+            pos
+        };
+        fn_type_idxs.push(idx);
     }
 
     // Section 3: Function section
     let mut sec_func = Vec::new();
     uleb(&mut sec_func, live_fns.len() as u64);
-    for i in 0..live_fns.len() {
-        uleb(&mut sec_func, i as u64);
+    for &tidx in &fn_type_idxs {
+        uleb(&mut sec_func, u64::from(tidx));
     }
 
     // Section 4: Table section (funcref table with live module functions for call_indirect)
@@ -309,8 +318,8 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         // Rebuild sec_func with the appended COW helper function
         sec_func.clear();
         uleb(&mut sec_func, (live_fns.len() + 1) as u64);
-        for i in 0..live_fns.len() {
-            uleb(&mut sec_func, i as u64);
+        for &tidx in &fn_type_idxs {
+            uleb(&mut sec_func, u64::from(tidx));
         }
         uleb(&mut sec_func, u64::from(cow_type_idx));
     }

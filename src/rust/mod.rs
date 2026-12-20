@@ -366,7 +366,7 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
     let mut map = HashMap::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = crate::vc::goals(func);
+        let goals = crate::vc::goals_in(func, &module.types);
         let places = crate::oblige::places(func);
         let own = found[at..].iter().take_while(|o| o.func == func.name);
         let own = own.count();

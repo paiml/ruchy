@@ -1,0 +1,12 @@
+-- Velocity-Verlet symplectic harmonic oscillator (omega = 1, E0 = 0.5)
+def main : f64 :=
+  let dt := 0.05
+  let mut x := 1.0
+  let mut v := 0.0
+  for step in 0..200 do
+    let a0 := -x
+    let x1 := x + v * dt + 0.5 * a0 * dt * dt
+    let a1 := -x1
+    v := v + 0.5 * (a0 + a1) * dt
+    x := x1
+  0.5 * (x * x + v * v)

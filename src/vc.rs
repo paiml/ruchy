@@ -43,7 +43,7 @@
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
-use crate::types::{Size, Ty};
+use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -288,6 +288,7 @@ fn breaks(ops: &[Op]) -> bool {
 
 struct Walk<'a> {
     func: &'a Func,
+    types: &'a BTreeMap<String, TypeDef>,
     state: Vec<Val>,
     /// What holds where the walk is.
     facts: Vec<Prop>,
@@ -330,6 +331,10 @@ impl Walk<'_> {
 
     /// Any value of the type.
     fn fresh(&mut self, ty: &Ty) -> Val {
+        self.fresh_in(ty, &mut Vec::new())
+    }
+
+    fn fresh_in(&mut self, ty: &Ty, seen: &mut Vec<String>) -> Val {
         match bare(ty) {
             Ty::Int | Ty::Nat => {
                 let v = self.var();
@@ -365,7 +370,37 @@ impl Walk<'_> {
                 self.facts.push(rel(&lit(0), "<=", &v));
                 Val::Vector(v)
             }
-            Ty::Tuple(ts) => Val::Fields(ts.iter().map(|t| self.fresh(t)).collect()),
+            Ty::Tuple(ts) => Val::Fields(ts.iter().map(|t| self.fresh_in(t, seen)).collect()),
+            Ty::Named(name, args) if !seen.iter().any(|s| s == name) => {
+                if let Some(def) = self.types.get(name) {
+                    if let TypeDefBody::Record(fields) = &def.body {
+                        if def.params.len() == args.len() {
+                            let subst: std::collections::HashMap<String, Ty> = def
+                                .params
+                                .iter()
+                                .cloned()
+                                .zip(args.iter().cloned())
+                                .collect();
+                            let empty_sizes = std::collections::HashMap::new();
+                            seen.push(name.clone());
+                            let vals = fields
+                                .iter()
+                                .map(|(_, fty)| {
+                                    let inst = if subst.is_empty() {
+                                        fty.clone()
+                                    } else {
+                                        fty.subst(&subst, &empty_sizes)
+                                    };
+                                    self.fresh_in(&inst, seen)
+                                })
+                                .collect();
+                            seen.pop();
+                            return Val::Fields(vals);
+                        }
+                    }
+                }
+                Val::Other
+            }
             _ => Val::Other,
         }
     }
@@ -1047,8 +1082,13 @@ impl Walk<'_> {
 /// them after the obligations of the function as a whole: the body,
 /// then the operations of each `requires`, then those of each `ensures`.
 pub fn goals(func: &Func) -> Vec<Goal> {
+    goals_in(func, &BTreeMap::new())
+}
+
+pub fn goals_in(func: &Func, types: &BTreeMap<String, TypeDef>) -> Vec<Goal> {
     let mut walk = Walk {
         func,
+        types,
         state: Vec::new(),
         facts: Vec::new(),
         next: 0,
@@ -1109,7 +1149,7 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
     );
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = goals(func);
+        let goals = goals_in(func, &module.types);
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;
@@ -1177,7 +1217,7 @@ pub fn mark(module: &Module, found: &mut [Obligation], printed: &str) -> Result<
     let mut marks = Vec::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = goals(func);
+        let goals = goals_in(func, &module.types);
         let own = found[at..]
             .iter()
             .take_while(|o| o.func == func.name)
