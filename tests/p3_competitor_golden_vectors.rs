@@ -710,3 +710,58 @@ fn stage_a_golden_complete_wasm_f32_hardware_ops_four_way_bit_exact() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn stage_a_golden_erf_gelu_cbrt_exp2_four_way_bit_exact() {
+    let cases: &[(&str, &str, f64, f64)] = &[
+        ("exp2_0", "def main : f64 := exp2_f64 0.0\n", 1.0, 1e-15),
+        (
+            "exp2_10",
+            "def main : f64 := exp2_f64 10.0\n",
+            1024.0,
+            1e-10,
+        ),
+        ("cbrt_27", "def main : f64 := cbrt_f64 27.0\n", 3.0, 1e-12),
+        (
+            "cbrt_neg8",
+            "def main : f64 := cbrt_f64 (0.0 - 8.0)\n",
+            -2.0,
+            1e-12,
+        ),
+        ("cbrt_0", "def main : f64 := cbrt_f64 0.0\n", 0.0, 1e-15),
+        ("erf_0", "def main : f64 := erf_f64 0.0\n", 0.0, 1e-15),
+        (
+            "erf_1",
+            "def main : f64 := erf_f64 1.0\n",
+            0.8427007929497149,
+            2e-7,
+        ),
+        (
+            "erf_neg1",
+            "def main : f64 := erf_f64 (0.0 - 1.0)\n",
+            -0.8427007929497149,
+            2e-7,
+        ),
+        ("gelu_0", "def main : f64 := gelu_f64 0.0\n", 0.0, 1e-15),
+        (
+            "gelu_1",
+            "def main : f64 := gelu_f64 1.0\n",
+            0.8413447460685429,
+            2e-7,
+        ),
+        (
+            "gelu_neg1",
+            "def main : f64 := gelu_f64 (0.0 - 1.0)\n",
+            -0.15865525393145707,
+            2e-7,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected} (diff={})",
+            (got - expected).abs()
+        );
+    }
+}

@@ -1,0 +1,16 @@
+---
+def: scale_02
+args:
+  v: f64
+  oct: f64
+returns: f64
+total: true
+body: |
+  cbrt_f64 v * exp2_f64 oct
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  scale_02 8.0 0.5

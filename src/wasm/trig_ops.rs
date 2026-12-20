@@ -367,3 +367,55 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
     out.extend_from_slice(&c);
     out
 }
+
+/// Pure WASM 1.0 no-FMA `erf_f64(x: f64, exp_neg_x2: f64) -> f64` (A&S 7.1.26)
+/// bit-identical to `src/det_math.rs::erf_f64`.
+pub(super) fn build_erf_f64_helper_body() -> Vec<u8> {
+    let mut c = Vec::new();
+    // Locals: 0=x, 1=exp_neg_x2, 2=t
+    c.push(1);
+    c.push(1);
+    c.push(F64);
+
+    // if x == 0.0 { return x }
+    c.extend_from_slice(&[0x20, 0]);
+    f64c(&mut c, 0.0);
+    c.push(0x61); // f64.eq
+    c.extend_from_slice(&[0x04, F64]);
+    c.extend_from_slice(&[0x20, 0]);
+    c.push(0x05);
+
+    // t = 1.0 / (1.0 + 0.3275911 * abs(x))
+    f64c(&mut c, 1.0);
+    f64c(&mut c, 1.0);
+    f64c(&mut c, 0.3275911);
+    c.extend_from_slice(&[0x20, 0, 0x99, 0xa2, 0xa0, 0xa3]);
+    c.extend_from_slice(&[0x21, 2]); // local.set t
+
+    // poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+    f64c(&mut c, 1.0);
+    c.extend_from_slice(&[0x20, 2]);
+    f64c(&mut c, 0.254829592);
+    c.extend_from_slice(&[0x20, 2]);
+    f64c(&mut c, -0.284496736);
+    c.extend_from_slice(&[0x20, 2]);
+    f64c(&mut c, 1.421413741);
+    c.extend_from_slice(&[0x20, 2]);
+    f64c(&mut c, -1.453152027);
+    c.extend_from_slice(&[0x20, 2]);
+    f64c(&mut c, 1.061405429);
+    c.push(0xa2); // t * c5
+    c.push(0xa0); // c4 + ...
+    c.push(0xa2); // t * ...
+    c.push(0xa0); // c3 + ...
+    c.push(0xa2); // t * ...
+    c.push(0xa0); // c2 + ...
+    c.push(0xa2); // t * ...
+    c.push(0xa0); // c1 + ...
+    c.push(0xa2); // t * ...
+    c.extend_from_slice(&[0x20, 1, 0xa2, 0xa1]); // 1.0 - poly * exp_neg_x2
+    c.extend_from_slice(&[0x20, 0, 0xa6]); // copysign(..., x)
+    c.push(0x0b); // end if
+    c.push(0x0b); // end fn
+    c
+}

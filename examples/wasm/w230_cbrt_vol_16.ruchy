@@ -1,0 +1,1 @@
+def main : f64 := cbrt_f64 128.00

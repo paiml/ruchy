@@ -1,0 +1,2 @@
+def main : f64 :=
+  gelu_f64 1.5 + erf_f64 1.0 + cbrt_f64 27.0 + exp2_f64 4.0
