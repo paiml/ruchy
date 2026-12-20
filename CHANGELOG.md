@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.62.0] - 2026-12-20
+
+### Added — 320-Flagship-Sim Milestone
+- **320 Flagship Zero-WASI Direct-WASM Simulations (`311..=320`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`walsh_hadamard_8pt`, `dct_type2_8pt`, `kalman_2d_posvel`, `pid_cascade_motor`, `lqr_scalar_riccati`, `verlet_double_mass`, `adi_heat_1d_8pt`, `upwind_advection_1d`, `burgers_inviscid_1d`, `wave_leapfrog_1d`), all verified 4-way bit-exact (`tests/wave62_suite.rs`).
+- **Direct WASM Known-Vector `sum` Constant Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Folds `sum` on known finite `Vec f64` values (`len <= 1024`) via exact left-to-right IEEE-754 accumulation into a single `f64.const` with zero runtime loop, and propagates `f64` constants through `Op::Get`, `Op::Payload`, `Op::Index`, and `sum`.
+- **Prover Power 47.0 (`src/vc.rs`):** Paren-balanced `(Not (Not p)) -> p` double-negation cancellation and boolean literal negation directly inside `vc::not()`, eliminating nested negations across `if !c` and `!!p` contracts.
+
 ## [5.61.0] - 2026-12-20
 
 ### Added — 310-Flagship-Sim Milestone

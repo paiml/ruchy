@@ -1,0 +1,12 @@
+-- Flagship #315: Discrete Algebraic Riccati Equation (DARE) iteration for scalar LQR gain
+def main : f64 :=
+  let a := 1.1
+  let b := 0.5
+  let q := 2.0
+  let r := 1.0
+  let mut p := q
+  for _iter in 0..30 do
+    let denom := r + b * p * b
+    p := q + a * p * a - (a * p * b) * (b * p * a) / denom
+  let k_gain := (b * p * a) / (r + b * p * b)
+  p * 10.0 + k_gain

@@ -90,6 +90,30 @@ impl ConstEnv {
         self.vec_fill.get(&v).copied()
     }
 
+    pub(super) fn fold_vec_sum(&self, v: Reg) -> Option<f64> {
+        let len = *self.vec_lens.get(&v)?;
+        if !(0..=1024).contains(&len) {
+            return None;
+        }
+        let m = self.vec_elems.get(&v);
+        let fill = self.vec_fill.get(&v).copied();
+        let mut acc = 0.0f64;
+        for k in 0..len {
+            let elem = match m.and_then(|map| map.get(&k).copied()) {
+                Some(entry) => entry,
+                None => fill,
+            };
+            let Some(ScalarConst::F64(x)) = elem else {
+                return None;
+            };
+            if !x.is_finite() {
+                return None;
+            }
+            acc += x;
+        }
+        acc.is_finite().then_some(acc)
+    }
+
     pub(super) fn fold_int_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<i64> {
         if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
             return None;
@@ -383,6 +407,30 @@ impl ConstEnv {
             Op::Prim(d, name, args) if name == "int_to_f64" && args.len() == 1 => {
                 Some((*d, self.ints.get(&args[0]).map(|&x| x as f64)))
             }
+            Op::Prim(d, name, args) if name == "sum" && args.len() == 1 => {
+                Some((*d, self.fold_vec_sum(args[0])))
+            }
+            Op::Get(d, a, idx) => Some((
+                *d,
+                match self.get_field(*a, *idx) {
+                    Some(ScalarConst::F64(v)) => Some(v),
+                    _ => None,
+                },
+            )),
+            Op::Payload(d, a, v_idx, f_idx) => Some((
+                *d,
+                match self.get_payload(*a, *v_idx, *f_idx) {
+                    Some(ScalarConst::F64(v)) => Some(v),
+                    _ => None,
+                },
+            )),
+            Op::Index(d, a, i) => Some((
+                *d,
+                match self.get_vec_elem(*a, *i) {
+                    Some(ScalarConst::F64(v)) => Some(v),
+                    _ => None,
+                },
+            )),
             Op::Prim(d, name, args) if name == "f32_to_f64" && args.len() == 1 => {
                 Some((*d, self.f32s.get(&args[0]).map(|&x| f64::from(x))))
             }

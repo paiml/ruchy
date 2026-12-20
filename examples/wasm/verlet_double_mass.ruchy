@@ -1,0 +1,22 @@
+-- Flagship #316: Coupled 2-mass 3-spring velocity-Verlet oscillator over 50 ticks
+def main : f64 :=
+  let dt := 0.04
+  let k := 4.0
+  let mut x1 := 1.0
+  let mut x2 := -0.5
+  let mut v1 := 0.0
+  let mut v2 := 0.2
+  let mut a1 := -k * x1 + k * (x2 - x1)
+  let mut a2 := -k * x2 + k * (x1 - x2)
+  for _t in 0..50 do
+    x1 := x1 + v1 * dt + 0.5 * a1 * dt * dt
+    x2 := x2 + v2 * dt + 0.5 * a2 * dt * dt
+    let na1 := -k * x1 + k * (x2 - x1)
+    let na2 := -k * x2 + k * (x1 - x2)
+    v1 := v1 + 0.5 * (a1 + na1) * dt
+    v2 := v2 + 0.5 * (a2 + na2) * dt
+    a1 := na1
+    a2 := na2
+  let ke := 0.5 * (v1 * v1 + v2 * v2)
+  let pe := 0.5 * k * (x1 * x1 + x2 * x2 + (x2 - x1) * (x2 - x1))
+  ke + pe + x1 * 0.1 + x2 * 0.1

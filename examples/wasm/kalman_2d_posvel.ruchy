@@ -1,0 +1,29 @@
+-- Flagship #313: 2-state (position + velocity) 1D Kalman filter over 20 measurement ticks
+def main : f64 :=
+  let dt := 0.1
+  let q := 0.01
+  let r := 0.25
+  let mut x := 0.0
+  let mut v := 1.0
+  let mut p00 := 1.0
+  let mut p01 := 0.0
+  let mut p11 := 1.0
+  for k in 1..21 do
+    -- Predict
+    x := x + dt * v
+    let np00 := p00 + dt * (2.0 * p01 + dt * p11) + q
+    let np01 := p01 + dt * p11
+    let np11 := p11 + q
+    -- Synthetic noisy measurement z = 0.1*k + alternating +-0.05
+    let noise := if k % 2 == 0 then 0.05 else -0.05
+    let z := 0.1 * (int_to_f64 k) + noise
+    let y := z - x
+    let s := np00 + r
+    let k0 := np00 / s
+    let k1 := np01 / s
+    x := x + k0 * y
+    v := v + k1 * y
+    p00 := (1.0 - k0) * np00
+    p01 := (1.0 - k0) * np01
+    p11 := np11 - k1 * np01
+  x * 100.0 + v * 10.0 + p00

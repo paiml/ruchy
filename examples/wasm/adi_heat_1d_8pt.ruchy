@@ -1,0 +1,21 @@
+-- Flagship #317: Implicit backward-Euler 1D heat equation with Thomas tridiagonal solve (8 interior nodes)
+def main : f64 :=
+  let r := 0.5
+  let mut u := [0.0, 1.0, 2.0, 3.0, 3.0, 2.0, 1.0, 0.0]
+  let mut c := zeros 8
+  let mut d := zeros 8
+  let diag := 1.0 + 2.0 * r
+  let off := -r
+  for _step in 0..10 do
+    c[0] := off / diag
+    d[0] := u[0] / diag
+    for i in 1..8 do
+      let denom := diag - off * c[i - 1]
+      c[i] := off / denom
+      d[i] := (u[i] - off * d[i - 1]) / denom
+    u[7] := d[7]
+    let mut k : Nat := 7
+    while k > 0 do
+      k := k - 1
+      u[k] := d[k] - c[k] * u[k + 1]
+  sum u

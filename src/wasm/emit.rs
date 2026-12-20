@@ -1389,9 +1389,16 @@ impl FnEmit<'_> {
             "sum" => {
                 // sum(xs : Vec f64 | Vec f32) -> f64 | f32: left-to-right IEEE-754 accumulation.
                 let is_f32 = matches!(self.f.regs[d as usize], Ty::F32);
+                let dst_loc = self.reg_local[d as usize];
+                if !is_f32 {
+                    if let Some(v) = self.consts.fold_vec_sum(args[0]) {
+                        self.f64_const(v);
+                        self.local_set(dst_loc);
+                        return Ok(());
+                    }
+                }
                 let stride: i32 = if is_f32 { 4 } else { 8 };
                 let vec_loc = self.reg_local[args[0] as usize];
-                let dst_loc = self.reg_local[d as usize];
                 self.local_get(vec_loc);
                 self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
                 self.local_set(self.tmp_i32_a);

@@ -181,6 +181,30 @@ fn rel(a: &Term, word: &str, b: &Term) -> Prop {
 }
 
 fn not(p: &Prop) -> Prop {
+    if matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))") {
+        return Prop {
+            text: "((1 : Int) = (0 : Int))".to_string(),
+            vars: BTreeSet::new(),
+        };
+    }
+    if matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))") {
+        return Prop {
+            text: "((0 : Int) = (0 : Int))".to_string(),
+            vars: BTreeSet::new(),
+        };
+    }
+    if let Some(inner) = p
+        .text
+        .strip_prefix("(Not ")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        if parens_balanced(inner) {
+            return Prop {
+                text: inner.to_string(),
+                vars: p.vars.clone(),
+            };
+        }
+    }
     Prop {
         text: format!("(Not {})", p.text),
         vars: p.vars.clone(),
@@ -1229,27 +1253,7 @@ impl Walk<'_> {
             Op::Un(d, UnOp::Neg, a) => self.negated(*d, *a),
             Op::Un(d, UnOp::Not, a) => {
                 let p = self.truth(*a);
-                let inv = if matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))") {
-                    Prop {
-                        text: "((1 : Int) = (0 : Int))".to_string(),
-                        vars: BTreeSet::new(),
-                    }
-                } else if matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))") {
-                    Prop {
-                        text: "((0 : Int) = (0 : Int))".to_string(),
-                        vars: BTreeSet::new(),
-                    }
-                } else if let Some(inner) =
-                    p.text.strip_prefix("(¬ ").and_then(|s| s.strip_suffix(')'))
-                {
-                    Prop {
-                        text: inner.to_string(),
-                        vars: p.vars,
-                    }
-                } else {
-                    not(&p)
-                };
-                self.set(*d, Val::Bool(inv));
+                self.set(*d, Val::Bool(not(&p)));
             }
             Op::Len(d, a) => match (self.get(*a), range(self.ty(*d))) {
                 (Val::Vector(len), Some(_)) => self.set(*d, Val::Whole(len)),
