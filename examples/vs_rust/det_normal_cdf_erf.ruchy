@@ -1,0 +1,4 @@
+def norm_cdf (z : f64) : f64 :=
+  0.5 * (1.0 + erf_f64 (z / sqrt_f64 2.0))
+
+def main : f64 := norm_cdf 1.0 + norm_cdf (0.0 - 0.5) + norm_cdf 1.96

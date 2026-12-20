@@ -1,0 +1,4 @@
+def fir5 (sig : Vec Int n) : Int requires n == 5 :=
+  sig[0] + 4 * sig[1] + 6 * sig[2] + 4 * sig[3] + sig[4]
+
+def main : Int := fir5 [10, 20, 30, 20, 10]

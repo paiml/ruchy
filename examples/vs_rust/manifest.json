@@ -376,6 +376,78 @@
       "wasm_direct": true,
       "skip_stdout_eq": false,
       "description": "Total structural recursion computing Jacobsthal numbers with compile-time termination proof"
+    },
+    {
+      "id": "proven_fir5_tap",
+      "mechanism": "indirect_gather_bounds",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "proven_fir5_tap.ruchy",
+      "naive_rs": "proven_fir5_tap_naive.rs",
+      "idiomatic_rs": "proven_fir5_tap_idiomatic.rs",
+      "expert_rs": "proven_fir5_tap_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "5-tap integer FIR filter with Lean-proven length-5 index bounds"
+    },
+    {
+      "id": "laplacian_3x3_center",
+      "mechanism": "runtime_stride_2d_stencil",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "laplacian_3x3_center.ruchy",
+      "naive_rs": "laplacian_3x3_center_naive.rs",
+      "idiomatic_rs": "laplacian_3x3_center_idiomatic.rs",
+      "expert_rs": "laplacian_3x3_center_expert.rs",
+      "wasm_direct": false,
+      "skip_stdout_eq": false,
+      "description": "3x3 5-point discrete Laplacian center stencil with proven bounds"
+    },
+    {
+      "id": "smoothstep_shader_wasm",
+      "mechanism": "zero_wasi_direct_wasm_size",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "smoothstep_shader_wasm.ruchy",
+      "naive_rs": "smoothstep_shader_wasm_naive.rs",
+      "idiomatic_rs": "smoothstep_shader_wasm_idiomatic.rs",
+      "expert_rs": "smoothstep_shader_wasm_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Hermite smoothstep + hypot SDF lighting kernel (<1 KiB Direct WASM)"
+    },
+    {
+      "id": "det_normal_cdf_erf",
+      "mechanism": "det_math_libm_parity",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "det_normal_cdf_erf.ruchy",
+      "naive_rs": "det_normal_cdf_erf_naive.rs",
+      "idiomatic_rs": "det_normal_cdf_erf_idiomatic.rs",
+      "expert_rs": "det_normal_cdf_erf_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Zero-libm Gaussian normal CDF via erf_f64 (0-ULP cross-platform)"
+    },
+    {
+      "id": "yaml_rope_rotary_2d",
+      "mechanism": "pure_yaml_provable_kernel",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_rope_rotary_2d.yaml",
+      "naive_rs": "yaml_rope_rotary_2d_naive.rs",
+      "idiomatic_rs": "yaml_rope_rotary_2d_idiomatic.rs",
+      "expert_rs": "yaml_rope_rotary_2d_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML RoPE 2D rotary position embedding via det_math sin/cos (<1 KiB WASM)"
+    },
+    {
+      "id": "yaml_spring_damper_step",
+      "mechanism": "pure_yaml_provable_game",
+      "safety_tag": "PROVED-ELIDED",
+      "ruchy_file": "yaml_spring_damper_step.yaml",
+      "naive_rs": "yaml_spring_damper_step_naive.rs",
+      "idiomatic_rs": "yaml_spring_damper_step_idiomatic.rs",
+      "expert_rs": "yaml_spring_damper_step_expert.rs",
+      "wasm_direct": true,
+      "skip_stdout_eq": true,
+      "description": "Pure-YAML spring-damper vehicle suspension step (<1 KiB Direct WASM)"
     }
   ]
 }

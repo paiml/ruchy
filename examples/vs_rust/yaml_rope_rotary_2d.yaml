@@ -1,0 +1,20 @@
+---
+def: rope2d
+args:
+  x0: f64
+  x1: f64
+  theta: f64
+returns: f64
+export: true
+total: true
+body: |
+  let c := cos_f64 theta
+  let s := sin_f64 theta
+  (x0 * c - x1 * s) + (x0 * s + x1 * c)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  rope2d 0.75 (0.0 - 0.25) 0.5 + rope2d 0.4 0.8 1.25
