@@ -1,0 +1,15 @@
+---
+def: mip_level
+args:
+  dist: f32
+returns: f32
+total: true
+body: |
+  min_f32 8.0 (max_f32 0.0 (floor_f32 (dist / 16.0)))
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  mip_level 52.0

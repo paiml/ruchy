@@ -1,0 +1,15 @@
+---
+def: relu_f32
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  max_f32 0.0 x
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  relu_f32 (0.0 - 2.5) + relu_f32 3.25

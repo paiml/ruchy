@@ -1074,6 +1074,38 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             }
             _ => return Err(bad("`smoothstep_f64` of values that are not f64")),
         },
+        Prim::AbsF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::abs_f32(*x)),
+            _ => return Err(bad("`abs_f32` of a value that is not f32")),
+        },
+        Prim::CeilF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::ceil_f32(*x)),
+            _ => return Err(bad("`ceil_f32` of a value that is not f32")),
+        },
+        Prim::FloorF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::floor_f32(*x)),
+            _ => return Err(bad("`floor_f32` of a value that is not f32")),
+        },
+        Prim::TruncF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::trunc_f32(*x)),
+            _ => return Err(bad("`trunc_f32` of a value that is not f32")),
+        },
+        Prim::NearestF32 => match &args[0] {
+            Value::F32(x) => Value::F32(crate::det_math::nearest_f32(*x)),
+            _ => return Err(bad("`nearest_f32` of a value that is not f32")),
+        },
+        Prim::MinF32 => match (&args[0], &args[1]) {
+            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::min_f32(*a, *b)),
+            _ => return Err(bad("`min_f32` of values that are not f32")),
+        },
+        Prim::MaxF32 => match (&args[0], &args[1]) {
+            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::max_f32(*a, *b)),
+            _ => return Err(bad("`max_f32` of values that are not f32")),
+        },
+        Prim::CopysignF32 => match (&args[0], &args[1]) {
+            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::copysign_f32(*a, *b)),
+            _ => return Err(bad("`copysign_f32` of values that are not f32")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

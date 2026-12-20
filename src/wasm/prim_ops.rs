@@ -278,6 +278,49 @@ impl FnEmit<'_> {
                 self.emit_canon_f32();
                 self.local_set(self.reg_local[d as usize]);
             }
+            "abs_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x8b); // f32.abs
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "ceil_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x8d); // f32.ceil
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "floor_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x8e); // f32.floor
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "trunc_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x8f); // f32.trunc
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "nearest_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x90); // f32.nearest
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "min_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x96); // f32.min
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "max_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x97); // f32.max
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "copysign_f32" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0x98); // f32.copysign
+                self.local_set(self.reg_local[d as usize]);
+            }
             "is_finite_f64" => {
                 self.local_get(self.reg_local[args[0] as usize]);
                 self.code.push(0xbd); // i64.reinterpret_f64

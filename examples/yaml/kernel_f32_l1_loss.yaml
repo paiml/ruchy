@@ -1,0 +1,16 @@
+---
+def: l1_err
+args:
+  pred: f32
+  target: f32
+returns: f32
+total: true
+body: |
+  abs_f32 (pred - target)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  l1_err 1.25 3.75

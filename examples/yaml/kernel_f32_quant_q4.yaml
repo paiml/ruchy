@@ -1,0 +1,16 @@
+---
+def: q_4bit
+args:
+  x: f32
+  scale: f32
+returns: f32
+total: true
+body: |
+  min_f32 7.0 (max_f32 (0.0 - 8.0) (nearest_f32 (x / scale)))
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  q_4bit (0.0 - 0.5) 0.1

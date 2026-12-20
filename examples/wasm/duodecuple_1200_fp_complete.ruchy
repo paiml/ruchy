@@ -1,0 +1,4 @@
+def main : f32 :=
+  let a := abs_f32 (0.0 - 9.0)
+  let b := ceil_f32 2.25 + floor_f32 3.75 + trunc_f32 4.9 + nearest_f32 2.5
+  copysign_f32 (min_f32 100.0 (max_f32 0.0 (sqrt_f32 a + b))) 1.0

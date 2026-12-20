@@ -1,0 +1,15 @@
+---
+def: relu6_f32
+args:
+  x: f32
+returns: f32
+total: true
+body: |
+  min_f32 6.0 (max_f32 0.0 x)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  relu6_f32 9.5 + relu6_f32 2.5

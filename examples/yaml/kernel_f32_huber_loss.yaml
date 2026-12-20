@@ -1,0 +1,18 @@
+---
+def: huber_f32
+args:
+  err: f32
+  delta: f32
+returns: f32
+total: true
+body: |
+  let a := abs_f32 err
+  let q := min_f32 a delta
+  0.5 * q * q + delta * (a - q)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  huber_f32 (0.0 - 2.5) 1.0
