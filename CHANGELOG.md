@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.14.0] - 2026-12-20
+
+### Added (Wave 9+10 — 20x Consolidated Mega-Release: Direct WASM 13.0/14.0 `Vec<Int>`/`Vec<Nat>` `/` & `%` + `Vec<T>` Structural `==`/`!=`, 13th–16th Flagship Sims [LBM 1D, Kalman 1D, PID Controller, CRR Option Binomial], `ruchy lean --only`, Full 4-Quadrant Lean Symbolic `*` Sign Prover & 15-Sim Registry Gate)
+- **Direct WASM 13.0 (`src/wasm/vec_ops.rs`):** Added native WASM elementwise `Vec<Int>` and `Vec<Nat>` division (`/`) and remainder (`%`) with exact `FAULT_DIV_ZERO` and `i64::MIN / -1` `FAULT_OVERFLOW` parity under `wasmtime 51.0.2` (completing all 5 integer arithmetic operators on `Vec<Int>`/`Vec<Nat>`).
+- **Direct WASM 14.0 (`src/wasm/vec_ops.rs`):** Added native WASM structural vector equality (`==`, `!=`) across `Vec<f64>`, `Vec<f32>`, `Vec<Int>`, `Vec<Nat>`, and `Vec<Bool>`.
+- **13th–16th Flagship `< 4 KiB` Zero-WASI Sims:**
+  - `examples/wasm/lattice_boltzmann_1d.ruchy` (32-cell 1D D1Q3 Lattice Boltzmann fluid dynamics, `--export collide`)
+  - `examples/wasm/kalman_1d.ruchy` (50-step 1D constant-velocity Kalman filter, `--export kalman_gain`)
+  - `examples/wasm/pid_controller.ruchy` (100-step discrete PID controller with anti-windup, `--export pid_step`)
+  - `examples/wasm/option_binomial.ruchy` (32-step CRR binomial option pricing lattice, `--export call_payoff`)
+  - All 4 verified `< 4 KiB`, zero WASI imports, and 4-way bit-exact IEEE-754 across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.
+- **Prover Power 11.0 & 12.0 (`src/vc.rs`):** Completed all 4 sign quadrants for symbolic `Int` multiplication in Lean 4.15.0 (`+ * + > 0`, `- * - > 0`, `- * + < 0`, `+ * - < 0`), proving `1000 / (a * b)` non-zero for any non-zero signed operands.
+- **CLI `ruchy lean --only <prefix>` (`src/cli.rs`):** Filters emitted Lean 4.15.0 verification conditions by function prefix in both text and `--format json` output.
+- **15-Flagship Registry Gate (`tests/wave7_p7_p9.rs`):** Automated `< 4 KiB`, zero-WASI, and VM == JIT JSON parity gate across all 15 flagship Direct-WASM simulations.
+- **Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (12 suites / 18 proofs), `wasmtime 51.0.2`, Miri, zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.13.0] - 2026-12-19
 
 ### Added (Wave 7 — 10x Consolidated Release: Direct WASM 10.0/11.0 `Vec<Int>`/`Vec<Nat>` `+/-` & Unary `-v` Overflow Parity + 10th Flagship Gray-Scott Reaction-Diffusion PDE, `ruchy run --format json`, Lean Strict Positivity `*` & 10-Flagship Registry Gate)

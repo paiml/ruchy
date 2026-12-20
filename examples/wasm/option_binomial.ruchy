@@ -1,0 +1,30 @@
+-- Flagship Direct-WASM Simulation 16.0: 32-Step CRR Binomial Option Pricing Tree
+-- Backward induction on European call payoff, `--export call_payoff`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def call_payoff (spot : f64) (strike : f64) : f64 :=
+  if spot > strike then spot - strike else 0.0
+
+def main : f64 :=
+  let n : Nat := 32
+  let s0 : f64 := 100.0
+  let strike : f64 := 100.0
+  let u : f64 := 1.04
+  let d : f64 := 0.9615384615384616
+  let p : f64 := 0.51
+  let q : f64 := 0.49
+  let disc : f64 := 0.9985
+  let mut vals : Vec f64 ? := fill 33 0.0
+  for j in 0..33 do
+    let mut spot : f64 := s0
+    for _up in 0..j do
+      spot := spot * u
+    let downs : Nat := n - j
+    for _dn in 0..downs do
+      spot := spot * d
+    vals[j] := call_payoff spot strike
+  for step in 0..32 do
+    let m : Nat := n - step
+    for j in 0..m do
+      vals[j] := disc * (p * vals[j + 1] + q * vals[j])
+  vals[0]

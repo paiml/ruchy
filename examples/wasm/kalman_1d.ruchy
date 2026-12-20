@@ -1,0 +1,29 @@
+-- Flagship Direct-WASM Simulation 14.0: 1D Constant-Velocity Kalman Filter (50 steps)
+-- Deterministic scalar-covariance prediction & measurement update, `--export kalman_gain`.
+-- Bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def kalman_gain (p : f64) (r : f64) : f64 :=
+  p / (p + r)
+
+def main : f64 :=
+  let mut x : f64 := 0.0
+  let mut v : f64 := 1.0
+  let mut p : f64 := 1.0
+  let q : f64 := 0.05
+  let r : f64 := 0.25
+  let dt : f64 := 0.1
+  let mut trace : Vec f64 ? := fill 50 0.0
+  for k in 0..50 do
+    -- Predict
+    x := x + v * dt
+    p := p + q
+    -- Synthetic deterministic measurement z_k = 0.1 * k + oscillating bias
+    let kf : f64 := int_to_f64 (if k % 2 == 0 then 1 else -1)
+    let z : f64 := (int_to_f64 1) * (0.1 * (if k == 0 then 0.0 else 1.0) + 0.02 * kf) + x * 0.98
+    let kg : f64 := kalman_gain p r
+    let innov : f64 := z - x
+    x := x + kg * innov
+    v := v + 0.1 * kg * innov
+    p := (1.0 - kg) * p
+    trace[k] := x
+  sum trace

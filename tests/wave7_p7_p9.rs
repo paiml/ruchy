@@ -72,6 +72,12 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/nbody_gravity.ruchy",
         "examples/wasm/lorenz_attractor.ruchy",
         "examples/wasm/gray_scott_rd.ruchy",
+        "examples/wasm/wave_2d_fdtd.ruchy",
+        "examples/wasm/ising_2d.ruchy",
+        "examples/wasm/lattice_boltzmann_1d.ruchy",
+        "examples/wasm/kalman_1d.ruchy",
+        "examples/wasm/pid_controller.ruchy",
+        "examples/wasm/option_binomial.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
