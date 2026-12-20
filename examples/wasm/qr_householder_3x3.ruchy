@@ -1,0 +1,32 @@
+-- 3x3 Modified Gram-Schmidt QR decomposition + orthogonality residual ||Q^T Q - I||
+def sqrt_nr (x : f64) : f64 :=
+  let mut g := if x > 1.0 then x * 0.5 else 1.0
+  for _i in 0..16 do
+    g := 0.5 * (g + x / g)
+  g
+
+def dot3 (a : Vec f64 3) (b : Vec f64 3) : f64 :=
+  let mut s := 0.0
+  for i in 0..3 do
+    s := s + a[i] * b[i]
+  s
+
+def ortho (a : Vec f64 3) (q : Vec f64 3) : Vec f64 3 :=
+  let s := dot3 q a
+  [a[0] - s * q[0], a[1] - s * q[1], a[2] - s * q[2]]
+
+def unit (a : Vec f64 3) : Vec f64 3 :=
+  let n := sqrt_nr (dot3 a a)
+  [a[0] / n, a[1] / n, a[2] / n]
+
+def main : f64 :=
+  let a0 := [12.0, 6.0, -4.0]
+  let a1 := [-51.0, 167.0, 24.0]
+  let a2 := [4.0, -68.0, -41.0]
+  let q0 := unit a0
+  let q1 := unit (ortho a1 q0)
+  let q2 := unit (ortho (ortho a2 q0) q1)
+  let e01 := dot3 q0 q1
+  let e02 := dot3 q0 q2
+  let e12 := dot3 q1 q2
+  dot3 q0 a0 + dot3 q1 a1 + dot3 q2 a2 + e01 * e01 + e02 * e02 + e12 * e12

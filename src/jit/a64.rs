@@ -598,9 +598,24 @@ impl Asm<'_> {
     }
 
     fn moved(&mut self, d: Reg, a: Reg) -> bool {
+        if d == a {
+            return true;
+        }
         let kind = self.kind(a);
         let Some(tag) = kind.tag() else {
-            return false;
+            let Some(shape) = self.shape else {
+                return false;
+            };
+            self.guard(a, Value::TAG_AGG);
+            self.guard_plain(d);
+            self.load(Size::Quad, A, a);
+            self.access(false, Size::Quad, TAG, A, shape.strong.into());
+            // adds TAG, TAG, #1; beq exit (checked_add(1) overflow guard)
+            self.word(0xB100_0400 | TAG << 5 | TAG);
+            self.exit_if(EQ);
+            self.access(true, Size::Quad, TAG, A, shape.strong.into());
+            self.store(d, Value::TAG_AGG);
+            return true;
         };
         self.guard(a, tag);
         self.guard_plain(d);

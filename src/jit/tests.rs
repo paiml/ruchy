@@ -768,3 +768,100 @@ fn the_rate_of_code_generation() {
         ops as f64 / both
     );
 }
+
+#[test]
+fn move_agg_increments_refcount_in_machine_code_without_deopt() {
+    let src = "\
+def copy_and_read (v : Vec Int 2) : Int :=
+  let a := v
+  let b := a
+  a[0] + b[1]
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "copy_and_read");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let v = Value::agg(vec![Value::Int(19), Value::Int(23)]);
+    room[0] = v.clone();
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    assert!(matches!(stop, Stop::Returned(Value::Int(42))));
+    drop(room);
+    assert_eq!(ints(&v), [19, 23]);
+}
+
+#[test]
+fn is_variant_and_payload_run_in_machine_code_without_deopt() {
+    let src = "\
+type Boxed := | Empty | Full Int
+def unwrap_or (o : Boxed) (d : Int) : Int :=
+  match o
+  | Full x => x + 1
+  | Empty => d
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "unwrap_or");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    room[0] = Value::Variant(1, crate::agg::AggRc::new(vec![Value::Int(41)]));
+    room[1] = Value::Int(99);
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    assert!(matches!(stop, Stop::Returned(Value::Int(42))));
+}
+
+#[test]
+fn set_field_inplace_cow_runs_in_machine_code_without_deopt() {
+    let src = "\
+type Pair := { a : Int, b : Int }
+def bump (p : Pair) (x : Int) : Pair :=
+  let mut q := p
+  q.a := x
+  q
+def main : Int := 0
+";
+    let pick = |ins: &Ins| match ins {
+        Ins::SetField(d, a, 0, v) if d == a => Some(vec![*a, *v]),
+        _ => None,
+    };
+    // Uniquely owned (strong == 1): mutates in place in machine code!
+    let (ran, after) = one(
+        src,
+        "bump",
+        pick,
+        vec![
+            Value::agg(vec![Value::Int(12), Value::Int(20)]),
+            Value::Int(99),
+        ],
+    );
+    assert!(ran);
+    assert_eq!(ints(&after[0]), [99, 20]);
+    // Shared (strong == 2): deopts cleanly without mutating the shared record!
+    let shared = Value::agg(vec![Value::Int(12), Value::Int(20)]);
+    let (ran, _) = one(src, "bump", pick, vec![shared.clone(), Value::Int(77)]);
+    assert!(!ran);
+    assert_eq!(ints(&shared), [12, 20]);
+}
+
+#[test]
+fn bool_eq_float_neg_and_prim_conversions_run_in_machine_code() {
+    let src = "\
+def conv (k : Fin 10) : f64 :=
+  let eq := (true == true) && (true != false)
+  let x : f64 := -(int_to_f64 7)
+  let s : f32 := -(f64_to_f32 2.5)
+  let n : Nat := nat k
+  if eq && n == 3 then x + f32_to_f64 s else 0.0
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "conv");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    room[0] = Value::Nat(3);
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    assert!(matches!(
+        stop,
+        Stop::Returned(Value::F64(v)) if v.to_bits() == (-9.5f64).to_bits()
+    ));
+}

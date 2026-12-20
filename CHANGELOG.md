@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.24.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::Move` on `Value::Agg` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Zero-deopt machine-code emission for copying refcounted `Vec`/record/tuple values (`Value::TAG_AGG`) into plain destination registers via inline `strong += 1` with `checked_add(1)` overflow guard (plus 0-instruction self-move elision). Added 4 dedicated machine-code-only unit tests in `src/jit/tests.rs` proving zero-deopt execution of `Move(Agg)`, `IsVariant`/`Payload`, in-place COW `SetField`, `Bool` `==`/`!=`, `F64`/`F32` unary `-`, and `Ins::Prim` conversions.
+- **Prover Power 20.0 (`src/vc.rs`):** Loop-invariant `Val::Fields` field preservation across `for`/`loop`/`block`: when every write to a record register in a loop body is `Op::SetField(d, d, field, _)`, untouched fields (including `Val::Vector(len)` slices) remain intact across iterations so Lean 4.15.0 `omega` discharges bounds checks inside stateful record loops.
+- **55-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (55 total): `fwht_transform.ruchy`, `viterbi_hmm.ruchy`, `qr_householder_3x3.ruchy`, `svd_2x2_jacobi.ruchy`, and `advection_1d_upwind.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.23.0] - 2026-12-20
 
 ### Wave 33+34+35 (30x Consolidated Mega-Milestone — Native JIT Scalar Primitives & Zero-Alloc WASM `SetField`!)

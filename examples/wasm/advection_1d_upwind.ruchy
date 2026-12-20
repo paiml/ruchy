@@ -1,0 +1,17 @@
+-- 1D Upwind Finite-Volume Advection PDE (periodic, CFL = 0.5, 40 steps)
+def main : f64 :=
+  let n : Nat := 16
+  let cfl := 0.5
+  let mut u := [0.0, 0.0, 0.25, 0.75, 1.0, 0.75, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  let mut mass0 := 0.0
+  for i in 0..n do
+    mass0 := mass0 + u[i]
+  for _step in 0..40 do
+    let prev := u
+    for i in 0..n do
+      let left := if i == 0 then prev[n - 1] else prev[i - 1]
+      u[i] := prev[i] - cfl * (prev[i] - left)
+  let mut mass1 := 0.0
+  for i in 0..n do
+    mass1 := mass1 + u[i]
+  u[8] + (mass1 - mass0)

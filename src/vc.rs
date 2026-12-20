@@ -221,9 +221,19 @@ pub fn inside(states: &str) -> bool {
     len.is_some_and(|len| term(len) && term(index))
 }
 
-/// The registers `ops` write, each with whether every write of it
-/// replaces an element of the vector it already holds.
-fn written(ops: &[Op], into: &mut BTreeMap<Reg, bool>) {
+/// How a loop or block writes a register.
+enum WriteKind {
+    /// Every write is `SetIndex(d, d, ..)` (preserves vector length).
+    KeepLen,
+    /// Every write is `SetField(d, d, field, _)` (preserves untouched fields).
+    KeepFields(BTreeSet<u32>),
+    /// Arbitrary overwrite.
+    Clobber,
+}
+
+/// The registers `ops` write, tracking vector-length and untouched-field
+/// preservation across loops.
+fn written(ops: &[Op], into: &mut BTreeMap<Reg, WriteKind>) {
     for op in ops {
         match op {
             Op::If(_, then, other) => {
@@ -232,15 +242,35 @@ fn written(ops: &[Op], into: &mut BTreeMap<Reg, bool>) {
             }
             Op::Block(body) | Op::Loop(body) => written(body, into),
             Op::For(var, _, _, body) => {
-                into.insert(*var, false);
+                into.insert(*var, WriteKind::Clobber);
                 written(body, into);
             }
             Op::SetIndex(d, a, ..) if d == a => {
-                into.entry(*d).or_insert(true);
+                into.entry(*d)
+                    .and_modify(|k| {
+                        if !matches!(k, WriteKind::KeepLen) {
+                            *k = WriteKind::Clobber;
+                        }
+                    })
+                    .or_insert(WriteKind::KeepLen);
+            }
+            Op::SetField(d, a, field, _) if d == a => {
+                into.entry(*d)
+                    .and_modify(|k| match k {
+                        WriteKind::KeepFields(fields) => {
+                            fields.insert(*field);
+                        }
+                        _ => *k = WriteKind::Clobber,
+                    })
+                    .or_insert_with(|| {
+                        let mut s = BTreeSet::new();
+                        s.insert(*field);
+                        WriteKind::KeepFields(s)
+                    });
             }
             other => {
                 if let (Some(d), _) = crate::verify::parts(other) {
-                    into.insert(d, false);
+                    into.insert(d, WriteKind::Clobber);
                 }
             }
         }
@@ -629,12 +659,27 @@ impl Walk<'_> {
     }
 
     /// Gives every register `ops` write any value of its type.
-    fn forget(&mut self, regs: &BTreeMap<Reg, bool>) {
-        for (reg, keeps_length) in regs {
-            if *keeps_length && matches!(self.get(*reg), Val::Vector(_)) {
-                continue;
+    fn forget(&mut self, regs: &BTreeMap<Reg, WriteKind>) {
+        for (reg, kind) in regs {
+            match (kind, self.get(*reg)) {
+                (WriteKind::KeepLen, Val::Vector(_)) => continue,
+                (WriteKind::KeepFields(mutated), Val::Fields(fields)) => {
+                    let kept = fields
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| {
+                            if mutated.contains(&(i as u32)) {
+                                Val::Other
+                            } else {
+                                v
+                            }
+                        })
+                        .collect();
+                    self.set(*reg, Val::Fields(kept));
+                    continue;
+                }
+                _ => self.unknown(*reg),
             }
-            self.unknown(*reg);
         }
     }
 
@@ -779,7 +824,7 @@ impl Walk<'_> {
         let steady = !regs.contains_key(&var) && !regs.contains_key(&hi);
         let same =
             bare(self.ty(lo)) == bare(self.ty(var)) && bare(self.ty(hi)) == bare(self.ty(var));
-        regs.insert(var, false);
+        regs.insert(var, WriteKind::Clobber);
         let base = self.facts.len();
         self.forget(&regs);
         if let (true, true, Some(low), Some(high), Some(i)) =
