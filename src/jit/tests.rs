@@ -889,3 +889,57 @@ def main : Int := 0
     drop(room);
     assert!(matches!(v, Value::Variant(1, _)));
 }
+
+#[test]
+fn index_get_and_payload_agg_run_in_machine_code_without_deopt() {
+    let src = "\
+type Holder := { row : Vec Int 2 }
+type Msg := | NoneMsg | Data (Vec Int 2)
+
+def mat_read (m : Vec (Vec Int 2) 2) : Int :=
+  let r := m[1]
+  r[0] + r[1]
+
+def field_vec_read (h : Holder) : Int :=
+  let r := h.row
+  r[0] + r[1]
+
+def payload_vec_read (m : Msg) : Int :=
+  match m
+  | Data r => r[0] + r[1]
+  | NoneMsg => 0
+
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let mut recs = [Rec::default()];
+
+    // 1. 2D Vec<Vec<Int>> indexing in machine code alone
+    let f1 = named(&module, "mat_read");
+    let mut room1 = vec![UNSET; prog.fns[f1 as usize].nregs as usize];
+    let row0 = Value::agg(vec![Value::Int(1), Value::Int(2)]);
+    let row1 = Value::agg(vec![Value::Int(19), Value::Int(23)]);
+    room1[0] = Value::agg(vec![row0, row1.clone()]);
+    let stop1 = jit.run(&prog, f1, 0, &mut room1, 0, &mut recs);
+    assert!(matches!(stop1, Stop::Returned(Value::Int(42))));
+    drop(room1);
+    assert_eq!(ints(&row1), [19, 23]);
+
+    // 2. Record -> Vec field read in machine code alone
+    let f2 = named(&module, "field_vec_read");
+    let mut room2 = vec![UNSET; prog.fns[f2 as usize].nregs as usize];
+    room2[0] = Value::agg(vec![row1.clone()]);
+    let stop2 = jit.run(&prog, f2, 0, &mut room2, 0, &mut recs);
+    assert!(matches!(stop2, Stop::Returned(Value::Int(42))));
+    drop(room2);
+    assert_eq!(ints(&row1), [19, 23]);
+
+    // 3. Enum Variant -> Vec payload read in machine code alone
+    let f3 = named(&module, "payload_vec_read");
+    let mut room3 = vec![UNSET; prog.fns[f3 as usize].nregs as usize];
+    room3[0] = Value::Variant(1, crate::agg::AggRc::new(vec![row1.clone()]));
+    let stop3 = jit.run(&prog, f3, 0, &mut room3, 0, &mut recs);
+    assert!(matches!(stop3, Stop::Returned(Value::Int(42))));
+    drop(room3);
+    assert_eq!(ints(&row1), [19, 23]);
+}
