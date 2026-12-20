@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.59.0] - 2026-12-20
+
+### Added
+- **290-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave59_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`gas_station_circuit`, `candy_distrib_10`, `max_product_sub_8`, `catalan_trees_8`, `house_paint_3color`, `stirling_first_7`, `farey_count_12`, `harmonic_gcd_pairs`, `rk2_predator_allee`, `midpoint_2d_dome`), bringing the verified 4-way bit-exact flagship suite to **290 simulations**.
+- **Direct WASM Known-Variant `Op::IsVariant` Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks constructed variant tags in `ConstEnv.variants` (propagating across `Op::Move`, cleared across blocks/loops), folding `Op::IsVariant` directly to `i32.const` and pruning dead `match` arms.
+- **Prover Power 44.0 (`src/vc.rs`):** Normalizes `x / (-1)` to canonical negation (with double-negation cancellation) and `x % (-1)` to `0` in `vc::divided` after division/overflow verification, preserving zero claim weakening under live Lean `4.15.0`.
+
 ## [5.58.0] - 2026-12-20
 
 ### Added

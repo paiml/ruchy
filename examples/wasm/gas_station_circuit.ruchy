@@ -1,0 +1,22 @@
+-- Greedy O(n) circular Gas Station starting-index solver on 10 stations
+def main : Int :=
+  let gas := [1, 2, 3, 4, 5, 2, 1, 6, 3, 2]
+  let cost := [3, 4, 5, 1, 2, 3, 4, 1, 2, 4]
+  let mut total_surplus := 0
+  let mut tank := 0
+  let mut start := 0
+  for i in 0..10 do
+    let diff := gas[i] - cost[i]
+    total_surplus := total_surplus + diff
+    tank := tank + diff
+    if tank < 0 then
+      start := i + 1
+      tank := 0
+  if total_surplus >= 0 then
+    let mut ans := tank
+    for k in 0..10 do
+      if k < start then
+        ans := ans + 100
+    ans
+  else
+    -1

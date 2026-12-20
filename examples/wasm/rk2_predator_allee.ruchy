@@ -1,0 +1,14 @@
+-- Logistic-Allee predator-prey RK2 midpoint ecosystem integration
+def dx (x : f64) (y : f64) : f64 := x * (1.0 - x) * (x - 0.1) - 0.5 * x * y
+def dy (x : f64) (y : f64) : f64 := 0.4 * x * y - 0.2 * y
+
+def main : f64 :=
+  let h := 0.05
+  let mut x := 0.7
+  let mut y := 0.3
+  for step in 0..40 do
+    let x2 := x + 0.5 * h * dx x y
+    let y2 := y + 0.5 * h * dy x y
+    x := x + h * dx x2 y2
+    y := y + h * dy x2 y2
+  x + y

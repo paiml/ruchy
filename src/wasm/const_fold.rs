@@ -13,6 +13,7 @@ pub(super) struct ConstEnv {
     pub(super) f64s: BTreeMap<Reg, f64>,
     pub(super) f32s: BTreeMap<Reg, f32>,
     pub(super) vec_lens: BTreeMap<Reg, i64>,
+    pub(super) variants: BTreeMap<Reg, u32>,
 }
 
 pub(super) struct PendingConst {
@@ -21,6 +22,7 @@ pub(super) struct PendingConst {
     f64: Option<(Reg, Option<f64>)>,
     f32: Option<(Reg, Option<f32>)>,
     vlen: Option<(Reg, Option<i64>)>,
+    vtag: Option<(Reg, Option<u32>)>,
 }
 
 impl ConstEnv {
@@ -30,6 +32,7 @@ impl ConstEnv {
         self.f64s.clear();
         self.f32s.clear();
         self.vec_lens.clear();
+        self.variants.clear();
     }
 
     pub(super) fn fold_int_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<i64> {
@@ -206,7 +209,7 @@ impl ConstEnv {
     }
 
     pub(super) fn pre_op(&mut self, op: &Op, regs: &[Ty]) -> PendingConst {
-        if matches!(op, Op::Block(_) | Op::Loop(_) | Op::For(..)) {
+        if matches!(op, Op::Loop(_) | Op::For(..)) {
             self.clear();
             return PendingConst {
                 b: None,
@@ -214,6 +217,7 @@ impl ConstEnv {
                 f64: None,
                 f32: None,
                 vlen: None,
+                vtag: None,
             };
         }
         let dst = crate::verify::parts(op).0;
@@ -237,6 +241,9 @@ impl ConstEnv {
             )),
             Op::Bin(d, bop, a, b) => {
                 Some((*d, self.fold_cmp_bin(&regs[*a as usize], *bop, *a, *b)))
+            }
+            Op::IsVariant(d, a, v_idx) => {
+                Some((*d, self.variants.get(a).map(|&actual| actual == *v_idx)))
             }
             _ => dst.map(|d| (d, None)),
         };
@@ -309,12 +316,18 @@ impl ConstEnv {
             }
             _ => dst.map(|d| (d, None)),
         };
+        let vtag = match op {
+            Op::Variant(d, v_idx, _) => Some((*d, Some(*v_idx))),
+            Op::Move(d, a) => Some((*d, self.variants.get(a).copied())),
+            _ => dst.map(|d| (d, None)),
+        };
         PendingConst {
             b,
             i,
             f64,
             f32,
             vlen,
+            vtag,
         }
     }
 
@@ -356,6 +369,13 @@ impl ConstEnv {
                 self.vec_lens.insert(d, v);
             } else {
                 self.vec_lens.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.vtag {
+            if let Some(v) = val {
+                self.variants.insert(d, v);
+            } else {
+                self.variants.remove(&d);
             }
         }
     }

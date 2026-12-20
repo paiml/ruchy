@@ -1,0 +1,18 @@
+-- Coprime lattice visibility count over 1..=12 x 1..=12
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..16 do
+    if b != 0 then
+      let r := a % b
+      a := b
+      b := r
+  a
+
+def main : Int :=
+  let mut vis := 0
+  for x in 1..13 do
+    for y in 1..13 do
+      if gcd x y == 1 then
+        vis := vis + 1
+  vis

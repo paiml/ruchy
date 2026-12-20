@@ -1,0 +1,12 @@
+-- Unique Binary Search Trees (BST count) DP up to n = 8 (1430)
+def main : Int :=
+  let mut dp := fill 9 0
+  dp[0] := 1
+  dp[1] := 1
+  for n in 2..9 do
+    let mut ways := 0
+    for root in 1..9 do
+      if root <= n then
+        ways := ways + dp[root - 1] * dp[n - root]
+    dp[n] := ways
+  dp[8] * 100 + dp[4]
