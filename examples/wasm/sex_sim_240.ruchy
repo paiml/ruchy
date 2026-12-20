@@ -1,0 +1,5 @@
+def main : f64 :=
+  let xf := f64_to_f32 2.100
+  let yf := f64_to_f32 3.400
+  let h := f32_to_f64 (hypot_f32 xf yf + relu_f32 (xf - yf))
+  gelu_f64 h + silu_f64 (h * 0.5) + expm1_f64 0.125

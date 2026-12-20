@@ -18,13 +18,19 @@ jobs:
         run: cargo build --release --locked
       - name: Self-test RL policy engine
         run: ./target/release/ruchy policy --self-test
-      - name: Train SHA-256-sealed .apr policy over pure-YAML kernels
+      - name: Closed-loop train, verify, inspect, eval & diff SHA-256-sealed .apr policy
         run: |
           mkdir -p /tmp/rl-seed
           cp examples/yaml/kernel_silu_swish.yaml /tmp/rl-seed/
           cp examples/yaml/kernel_mish.yaml /tmp/rl-seed/
           cp examples/yaml/kernel_bce_loss.yaml /tmp/rl-seed/
           cp examples/yaml/kernel_f32_relu.yaml /tmp/rl-seed/
+          cp examples/yaml/yaml_quin_game_001.yaml /tmp/rl-seed/
+          cp examples/yaml/yaml_quin_kernel_001.yaml /tmp/rl-seed/
+          ./target/release/ruchy policy --train /tmp/baseline.apr examples/yaml/kernel_silu_swish.yaml
+          cp /tmp/baseline.apr /tmp/aprender-tuner.apr
           ./target/release/ruchy policy --train-dir /tmp/aprender-tuner.apr /tmp/rl-seed
           ./target/release/ruchy policy --verify /tmp/aprender-tuner.apr
-          ./target/release/ruchy policy --select /tmp/aprender-tuner.apr 0.25,0.15
+          ./target/release/ruchy policy --inspect /tmp/aprender-tuner.apr
+          ./target/release/ruchy policy --eval /tmp/aprender-tuner.apr /tmp/rl-seed
+          ./target/release/ruchy policy --diff /tmp/baseline.apr /tmp/aprender-tuner.apr
