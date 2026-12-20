@@ -1,0 +1,29 @@
+---
+def: temp_softmax_top2
+args:
+  z0: f64
+  z1: f64
+  z2: f64
+  temp: f64
+returns: f64
+export: true
+total: true
+body: |
+  let t := max_f64 temp 0.05
+  let s0 := z0 / t
+  let s1 := z1 / t
+  let s2 := z2 / t
+  let mx := max_f64 s0 (max_f64 s1 s2)
+  let e0 := exp_f64 (s0 - mx)
+  let e1 := exp_f64 (s1 - mx)
+  let e2 := exp_f64 (s2 - mx)
+  let denom := e0 + e1 + e2
+  (e0 + e1) / denom
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  temp_softmax_top2 3.2 2.4 0.8 0.7
+    + temp_softmax_top2 (0.0 - 0.5) 1.4 0.9 1.2
