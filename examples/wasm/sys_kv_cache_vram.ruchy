@@ -1,0 +1,4 @@
+def kv_gb (layers : f64) (heads : f64) (dim : f64) (seq : f64) (bytes : f64) : f64 :=
+  (2.0 * layers * heads * dim * seq * bytes) / 1.073741824e9
+
+def main : f64 := kv_gb 32.0 8.0 128.0 8192.0 2.0 + kv_gb 80.0 8.0 128.0 32768.0 2.0

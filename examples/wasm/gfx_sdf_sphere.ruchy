@@ -1,0 +1,4 @@
+def sd_sph (x : f64) (y : f64) (z : f64) (r : f64) : f64 :=
+  sqrt_f64 (x * x + y * y + z * z) - r
+
+def main : f64 := sd_sph 1.2 0.8 0.5 1.0 + sd_sph 0.3 0.4 0.2 1.0

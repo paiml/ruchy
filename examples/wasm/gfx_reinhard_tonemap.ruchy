@@ -1,0 +1,4 @@
+def reinhard (x : f64) (wp : f64) : f64 :=
+  (x * (1.0 + x / (wp * wp))) / (1.0 + x)
+
+def main : f64 := reinhard 0.5 4.0 + reinhard 2.5 4.0 + reinhard 8.0 4.0

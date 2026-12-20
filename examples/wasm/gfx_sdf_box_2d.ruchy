@@ -1,0 +1,7 @@
+def sd_box (px : f64) (py : f64) (bx : f64) (by : f64) : f64 :=
+  let qx := abs_f64 px - bx
+  let qy := abs_f64 py - by
+  let out_d := sqrt_f64 (max_f64 qx 0.0 * max_f64 qx 0.0 + max_f64 qy 0.0 * max_f64 qy 0.0)
+  out_d + min_f64 (max_f64 qx qy) 0.0
+
+def main : f64 := sd_box 2.5 1.8 1.5 1.0 + sd_box 0.4 0.3 1.5 1.0

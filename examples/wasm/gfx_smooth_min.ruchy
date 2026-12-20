@@ -1,0 +1,5 @@
+def smin (a : f64) (b : f64) (k : f64) : f64 :=
+  let h := max_f64 (k - abs_f64 (a - b)) 0.0 / k
+  min_f64 a b - h * h * k * 0.25
+
+def main : f64 := smin 1.2 1.4 0.5 + smin 0.3 1.8 0.5

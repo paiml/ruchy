@@ -1,0 +1,4 @@
+def mfu (flops : f64) (dt : f64) (peak : f64) : f64 :=
+  min_f64 1.0 ((flops / max_f64 1.0e-9 dt) / peak)
+
+def main : f64 := mfu 1.5e14 0.8 3.3e14 + mfu 2.8e14 0.9 9.89e14

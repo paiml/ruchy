@@ -1,0 +1,5 @@
+def tok_s (params_b : f64) (bits : f64) (bw_gbs : f64) : f64 :=
+  let bytes_gb := params_b * (bits / 8.0)
+  bw_gbs / max_f64 0.1 bytes_gb
+
+def main : f64 := tok_s 7.0 4.5 1008.0 + tok_s 1.5 4.5 1008.0

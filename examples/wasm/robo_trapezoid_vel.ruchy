@@ -1,0 +1,6 @@
+def trap_v (t : f64) (a : f64) (vmax : f64) (t_tot : f64) : f64 :=
+  let ramp_up := a * t
+  let ramp_dn := a * max_f64 0.0 (t_tot - t)
+  min_f64 vmax (min_f64 ramp_up ramp_dn)
+
+def main : f64 := trap_v 0.5 3.0 4.0 5.0 + trap_v 2.5 3.0 4.0 5.0 + trap_v 4.2 3.0 4.0 5.0

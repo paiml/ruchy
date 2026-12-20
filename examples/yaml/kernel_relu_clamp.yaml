@@ -1,0 +1,18 @@
+# Pure-YAML Provable ReLU6 + Gradient Clamp Kernel (zero-WASI < 4 KiB).
+def: relu6_clamp
+total: true
+export: true
+args:
+  x: f64
+  g: f64
+returns: f64
+body: |
+  let y := min_f64 6.0 (max_f64 0.0 x)
+  let gc := min_f64 1.0 (max_f64 (0.0 - 1.0) g)
+  y + gc
+---
+def: main
+total: true
+returns: f64
+body: |
+  relu6_clamp 4.2 1.8 + relu6_clamp (0.0 - 1.5) (0.0 - 2.4)

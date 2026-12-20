@@ -1,0 +1,7 @@
+def spring (k : Nat) (x : f64) (v : f64) : f64 :=
+  if k == 0 then x + v
+  else
+    let a := (0.0 - 12.0 * x) - 2.5 * v
+    spring (k - 1) (x + v * 0.04) (v + a * 0.04)
+
+def main : f64 := spring 24 2.0 0.0

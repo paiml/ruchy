@@ -1,0 +1,4 @@
+def kaplan (n_p : f64) : f64 :=
+  pow_f64 (8.8e13 / n_p) 0.076
+
+def main : f64 := kaplan 1.0e9 + kaplan 7.0e9 + kaplan 70.0e9

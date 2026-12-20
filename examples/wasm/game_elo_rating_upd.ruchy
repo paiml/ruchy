@@ -1,0 +1,5 @@
+def elo (ra : f64) (rb : f64) (score : f64) : f64 :=
+  let exp_a := 1.0 / (1.0 + pow_f64 10.0 ((rb - ra) / 400.0))
+  ra + 32.0 * (score - exp_a)
+
+def main : f64 := elo 1600.0 1750.0 1.0 + elo 1600.0 1450.0 0.0

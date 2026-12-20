@@ -1,0 +1,6 @@
+def aabb_area (ax1 : f64) (ay1 : f64) (ax2 : f64) (ay2 : f64) (bx1 : f64) (by1 : f64) (bx2 : f64) (by2 : f64) : f64 :=
+  let ox := max_f64 0.0 (min_f64 ax2 bx2 - max_f64 ax1 bx1)
+  let oy := max_f64 0.0 (min_f64 ay2 by2 - max_f64 ay1 by1)
+  ox * oy
+
+def main : f64 := aabb_area 0.0 0.0 4.0 4.0 2.0 1.5 6.0 5.0 + aabb_area 0.0 0.0 2.0 2.0 5.0 5.0 7.0 7.0

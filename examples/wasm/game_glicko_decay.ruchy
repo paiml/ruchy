@@ -1,0 +1,4 @@
+def rd_upd (rd : f64) (c : f64) (t : f64) : f64 :=
+  min_f64 350.0 (sqrt_f64 (rd * rd + c * c * t))
+
+def main : f64 := rd_upd 65.0 34.6 5.0 + rd_upd 200.0 34.6 40.0

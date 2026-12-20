@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.105.0] - 2026-12-20
+- **750-Flagship-Sim Milestone (Waves 101–105, 50 new `< 4 KiB` zero-WASI sims -> 751 `.ruchy` flagship sims total):** ML activations/RL losses (Wave 101), computer graphics/SDFs/tonemapping (Wave 102), game physics/steering/rating (Wave 103), EV/battery & robotics motion profiles (Wave 104), and systems/LLM scaling culminating in `#750 semimillennial_750_apex` (Wave 105).
+- **Deterministic `trunc_f64`, `min_f64`, `max_f64` across all 4 backends:** Native 1-byte WASM 1.0 hardware instructions (`0x9d`, `0xa4`, `0xa5`), IEEE-754-2019 bit-exact across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **5 New Pure-YAML Flagship Modules (25 total pure-YAML games/kernels):** `kernel_relu_clamp.yaml`, `kernel_huber_grad.yaml`, `kernel_ema_weights.yaml`, `tetris_gravity_game.yaml`, and `racer_drift_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify` tamper-verified).
+
 ## [5.100.0] - 2026-12-20
 - **SEPTCENTENNIAL 700-Flagship-Sim Milestone (Waves 97–100, 40 new `< 4 KiB` zero-WASI sims -> 701 `.ruchy` flagship sims total):** Quantization/grids (Wave 97), numerical analysis/optimization (Wave 98), information theory/statistics/queuing (Wave 99), and systems/networking culminating in `#700 septcentennial_700_singularity` (Wave 100).
 - **Deterministic `abs_f64`, `floor_f64`, `ceil_f64` across all 4 backends:** Native 1-byte WASM 1.0 hardware instructions (`0x99`, `0x9b`, `0x9c`), 0-ULP bit-exact across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.

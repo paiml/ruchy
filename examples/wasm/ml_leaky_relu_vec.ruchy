@@ -1,0 +1,3 @@
+def lrelu (x : f64) : f64 := max_f64 x (0.01 * x)
+
+def main : f64 := lrelu (0.0 - 4.0) + lrelu (0.0 - 0.5) + lrelu 2.2 + lrelu 5.5

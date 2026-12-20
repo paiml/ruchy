@@ -1,0 +1,4 @@
+def xp_for_lvl (lvl : f64) : f64 :=
+  floor_f64 (100.0 * pow_f64 lvl 1.65)
+
+def main : f64 := xp_for_lvl 5.0 + xp_for_lvl 15.0 + xp_for_lvl 40.0

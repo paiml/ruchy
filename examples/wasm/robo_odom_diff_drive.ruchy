@@ -1,0 +1,10 @@
+def odom (k : Nat) (x : f64) (y : f64) (th : f64) : f64 :=
+  if k == 0 then x + y + th
+  else
+    let vl := 1.2
+    let vr := 1.5
+    let v := 0.5 * (vl + vr)
+    let w := (vr - vl) / 0.5
+    odom (k - 1) (x + v * cos_f64 th * 0.1) (y + v * sin_f64 th * 0.1) (th + w * 0.1)
+
+def main : f64 := odom 20 0.0 0.0 0.0

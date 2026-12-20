@@ -1,0 +1,4 @@
+def focal (pt : f64) (gam : f64) : f64 :=
+  (0.0 - pow_f64 (1.0 - pt) gam) * ln_f64 (max_f64 1.0e-9 pt)
+
+def main : f64 := focal 0.2 2.0 + focal 0.7 2.0 + focal 0.95 2.0

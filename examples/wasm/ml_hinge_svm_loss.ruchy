@@ -1,0 +1,3 @@
+def hinge (y : f64) (score : f64) : f64 := max_f64 0.0 (1.0 - y * score)
+
+def main : f64 := hinge 1.0 0.4 + hinge (0.0 - 1.0) 0.3 + hinge 1.0 1.8

@@ -1,0 +1,10 @@
+def boid (k : Nat) (vx : f64) (vy : f64) : f64 :=
+  if k == 0 then sqrt_f64 (vx * vx + vy * vy) + vx
+  else
+    let nvx := vx + 0.15 * (1.2 - vx)
+    let nvy := vy + 0.15 * (0.8 - vy)
+    let spd := max_f64 0.001 (sqrt_f64 (nvx * nvx + nvy * nvy))
+    let lim := min_f64 2.0 spd
+    boid (k - 1) (nvx * lim / spd) (nvy * lim / spd)
+
+def main : f64 := boid 16 0.2 (0.0 - 0.5)

@@ -1,0 +1,4 @@
+def elu (x : f64) (a : f64) : f64 :=
+  if x > 0.0 then x else a * (exp_f64 x - 1.0)
+
+def main : f64 := elu (0.0 - 1.5) 1.0 + elu (0.0 - 0.3) 1.0 + elu 1.8 1.0

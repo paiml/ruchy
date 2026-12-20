@@ -1,0 +1,4 @@
+def p_aero (rho : f64) (cd : f64) (area : f64) (v : f64) : f64 :=
+  0.5 * rho * cd * area * v * v * v * 0.001
+
+def main : f64 := p_aero 1.225 0.24 2.3 30.0 + p_aero 1.225 0.24 2.3 20.0

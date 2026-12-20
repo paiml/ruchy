@@ -1,0 +1,18 @@
+# Pure-YAML Provable Polyak/EMA Target Weight Update Kernel (zero-WASI < 4 KiB).
+def: ema_step
+total: true
+export: true
+args:
+  w_tgt: f64
+  w_src: f64
+  tau: f64
+returns: f64
+body: |
+  let t := min_f64 1.0 (max_f64 0.0 tau)
+  (1.0 - t) * w_tgt + t * w_src
+---
+def: main
+total: true
+returns: f64
+body: |
+  ema_step 1.25 2.0 0.005 + ema_step (0.0 - 0.5) 0.3 0.05

@@ -1,0 +1,5 @@
+def torque (rpm : f64) (t_max : f64) (p_max : f64) : f64 :=
+  let w := max_f64 1.0 (rpm * 0.10471975511965977)
+  min_f64 t_max (p_max / w)
+
+def main : f64 := torque 1500.0 420.0 180000.0 + torque 8000.0 420.0 180000.0

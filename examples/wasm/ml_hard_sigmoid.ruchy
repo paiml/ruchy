@@ -1,0 +1,4 @@
+def hsig (x : f64) : f64 :=
+  min_f64 1.0 (max_f64 0.0 (x * 0.2 + 0.5))
+
+def main : f64 := hsig (0.0 - 3.0) + hsig (0.0 - 0.5) + hsig 1.0 + hsig 4.0

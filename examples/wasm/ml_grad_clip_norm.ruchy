@@ -1,0 +1,6 @@
+def clip_g (g0 : f64) (g1 : f64) (g2 : f64) (max_n : f64) : f64 :=
+  let nrm := sqrt_f64 (g0 * g0 + g1 * g1 + g2 * g2)
+  let scale := min_f64 1.0 (max_n / max_f64 1.0e-12 nrm)
+  (g0 + g1 + g2) * scale
+
+def main : f64 := clip_g 3.0 4.0 5.0 2.0 + clip_g 0.3 0.4 0.5 2.0

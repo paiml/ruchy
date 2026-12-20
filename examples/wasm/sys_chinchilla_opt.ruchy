@@ -1,0 +1,4 @@
+def chinchilla (n_b : f64) (d_b : f64) : f64 :=
+  1.69 + 406.4 / pow_f64 (n_b * 1.0e9) 0.34 + 410.7 / pow_f64 (d_b * 1.0e9) 0.28
+
+def main : f64 := chinchilla 7.0 140.0 + chinchilla 70.0 1400.0

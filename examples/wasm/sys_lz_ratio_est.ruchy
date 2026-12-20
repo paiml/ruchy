@@ -1,0 +1,5 @@
+def ratio (orig : f64) (lit : f64) (matches : f64) : f64 :=
+  let comp := lit + matches * 3.0
+  orig / max_f64 1.0 comp
+
+def main : f64 := ratio 65536.0 8200.0 4100.0 + ratio 131072.0 15000.0 9500.0

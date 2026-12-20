@@ -1,0 +1,5 @@
+def schlick (cos_t : f64) (f0 : f64) : f64 :=
+  let c := min_f64 1.0 (max_f64 0.0 (1.0 - cos_t))
+  f0 + (1.0 - f0) * c * c * c * c * c
+
+def main : f64 := schlick 0.8 0.04 + schlick 0.2 0.04 + schlick 0.5 0.85

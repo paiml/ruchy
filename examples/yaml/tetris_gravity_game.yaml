@@ -1,0 +1,20 @@
+# Pure-YAML Provable Tetris Gravity & Lock-Delay Stepper (zero-WASI < 4 KiB).
+def: step_piece
+total: true
+export: true
+args:
+  py: f64
+  vy: f64
+  floor_y: f64
+  dt: f64
+returns: f64
+body: |
+  let ny := max_f64 floor_y (py - vy * dt)
+  let locked := if ny <= floor_y then 1.0 else 0.0
+  floor_f64 ny + locked * 100.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_piece 12.4 2.0 0.0 0.5 + step_piece 0.3 2.0 0.0 0.5

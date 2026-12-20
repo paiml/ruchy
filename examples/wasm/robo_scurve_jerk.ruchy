@@ -1,0 +1,5 @@
+def scurve (t : f64) : f64 :=
+  let u := min_f64 1.0 (max_f64 0.0 t)
+  u * u * u * (10.0 - 15.0 * u + 6.0 * u * u)
+
+def main : f64 := scurve 0.2 + scurve 0.5 + scurve 0.85
