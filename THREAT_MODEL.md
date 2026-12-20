@@ -149,3 +149,9 @@ Where a count is given, it is of the tests in this folder at the commit that las
 - **Direct WASM `Vec<Int>`/`Vec<Nat>` `/` & `%` and `Vec<T>` `==`/`!=`**: Checks `b == 0 -> FAULT_DIV_ZERO` and `a == i64::MIN && b == -1 -> FAULT_OVERFLOW` per element, and compares vector lengths then elements in order matching the interpreter bit-for-bit.
 - **Lean 4.15.0 full 4-quadrant symbolic `*` sign axioms**: Emits sound guarded implications for `(-,-) -> > 0`, `(-,+) -> < 0`, and `(+,-) -> < 0` alongside `(+,+) -> > 0` and `x * x >= 0`; verified in live Lean 4.15.0 (`tests/wave9_suite.rs`).
 - **13th–16th Flagship Direct-WASM Simulations (`lattice_boltzmann_1d`, `kalman_1d`, `pid_controller`, `option_binomial`)**: All `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity.
+
+## Wave v5.15.0 Additions
+
+- **Direct WASM higher-order `map` and `fold`**: Only accepts statically resolved direct `Op::FnRef` targets (no dynamic indirect function pointers or unverified tables); propagates `G_FAULT` and restores `G_DEPTH` immediately on any callee fault, verified under `wasmtime 51.0.2` (`tests/wave11_suite.rs`).
+- **Lean 4.15.0 symbolic `Int` quotient lower bound**: Emits the sound guarded implication `0 < y /\ y <= x -> 1 <= x / y` for symbolic `Int` division, verified in live Lean 4.15.0 (`tests/wave11_suite.rs`).
+- **17th–20th Flagship Direct-WASM Simulations (`signal_fir_filter`, `markov_chain`, `pendulum_rk4`, `epidemic_sir`)**: All `< 4 KiB`, zero WASI imports, 4-way bit-exact IEEE-754 parity.

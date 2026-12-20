@@ -1,0 +1,31 @@
+-- Flagship Direct-WASM Simulation 19.0: Nonlinear Damped Pendulum (RK4 + Taylor `sin`)
+-- 200 steps, `--export sin_approx`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def sin_approx (x : f64) : f64 :=
+  let x2 : f64 := x * x
+  let x3 : f64 := x * x2
+  let x5 : f64 := x3 * x2
+  let x7 : f64 := x5 * x2
+  x - x3 / 6.0 + x5 / 120.0 - x7 / 5040.0
+
+def accel (theta : f64) (omega : f64) : f64 :=
+  -9.81 * sin_approx theta - 0.15 * omega
+
+def main : f64 :=
+  let mut th : f64 := 1.2
+  let mut om : f64 := 0.0
+  let dt : f64 := 0.02
+  let h : f64 := dt * 0.5
+  for _step in 0..200 do
+    let k1t : f64 := om
+    let k1o : f64 := accel th om
+    let k2t : f64 := om + h * k1o
+    let k2o : f64 := accel (th + h * k1t) (om + h * k1o)
+    let k3t : f64 := om + h * k2o
+    let k3o : f64 := accel (th + h * k2t) (om + h * k2o)
+    let k4t : f64 := om + dt * k3o
+    let k4o : f64 := accel (th + dt * k3t) (om + dt * k3o)
+    th := th + (dt / 6.0) * (k1t + 2.0 * k2t + 2.0 * k3t + k4t)
+    om := om + (dt / 6.0) * (k1o + 2.0 * k2o + 2.0 * k3o + k4o)
+  th + om

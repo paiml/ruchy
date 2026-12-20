@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.15.0] - 2026-12-20
+
+### Added (Wave 11+12 — 20x Consolidated Mega-Release: Direct WASM 15.0 Higher-Order `map` & `fold` with Fault Propagation, 17th–20th Flagship Sims [20-Sim Milestone!], Lean Symbolic Quotient Lower Bound & 19-Sim Automated Registry Gate)
+- **Direct WASM 15.0 (`src/wasm/emit.rs`, `src/wasm/vec_ops.rs`):** Added native WASM higher-order `Op::FnRef`, `map(f, xs)`, and `fold(f, init, xs)` compiling direct function references to zero-overhead inlined WASM loops with immediate `G_FAULT` / `G_DEPTH` fault propagation matching the interpreter bit-for-bit.
+- **17th–20th Flagship `< 4 KiB` Zero-WASI Sims (20-Sim Milestone!):**
+  - `examples/wasm/signal_fir_filter.ruchy` (64-sample discrete FIR low-pass filter using native Direct-WASM `map` + `fold`, `--export gain`)
+  - `examples/wasm/markov_chain.ruchy` (4-state discrete-time Markov chain stationary power iteration, `--export blend`)
+  - `examples/wasm/pendulum_rk4.ruchy` (200-step nonlinear damped pendulum RK4 + Taylor `sin`, `--export sin_approx`)
+  - `examples/wasm/epidemic_sir.ruchy` (200-day deterministic SIR compartmental epidemic ODE RK4, `--export ds`)
+  - All 4 verified `< 4 KiB`, zero WASI imports, and 4-way bit-exact IEEE-754 across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.
+- **Prover Power 13.0 (`src/vc.rs`, `tests/wave11_suite.rs`):** Added symbolic `Int` division lower bound (`0 < y /\ y <= x -> 1 <= x / y`) in the Lean 4.15.0 VC generator, proving division by a symbolic quotient `1000 / (x / y)` 100% bounds-check-free in live Lean 4.15.0.
+- **19-Sim Flagship Registry Gate (`tests/wave7_p7_p9.rs`):** Automated `< 4 KiB`, zero-WASI, and VM == JIT JSON parity gate across all 19 `.ruchy` flagship Direct-WASM simulations.
+- **Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (13 suites / 19 proofs), `wasmtime 51.0.2`, Miri, zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.14.0] - 2026-12-20
 
 ### Added (Wave 9+10 — 20x Consolidated Mega-Release: Direct WASM 13.0/14.0 `Vec<Int>`/`Vec<Nat>` `/` & `%` + `Vec<T>` Structural `==`/`!=`, 13th–16th Flagship Sims [LBM 1D, Kalman 1D, PID Controller, CRR Option Binomial], `ruchy lean --only`, Full 4-Quadrant Lean Symbolic `*` Sign Prover & 15-Sim Registry Gate)

@@ -1,0 +1,31 @@
+-- Flagship Direct-WASM Simulation 20.0: Deterministic SIR Compartmental Epidemic ODE (RK4)
+-- 200 days, `--export ds`.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def ds (s : f64) (i : f64) : f64 := -0.35 * s * i
+def di (s : f64) (i : f64) : f64 := 0.35 * s * i - 0.1 * i
+def dr (i : f64) : f64 := 0.1 * i
+
+def main : f64 :=
+  let mut s : f64 := 0.99
+  let mut i : f64 := 0.01
+  let mut r : f64 := 0.0
+  let dt : f64 := 0.25
+  let h : f64 := dt * 0.5
+  for _day in 0..200 do
+    let k1s : f64 := ds s i
+    let k1i : f64 := di s i
+    let k1r : f64 := dr i
+    let k2s : f64 := ds (s + h * k1s) (i + h * k1i)
+    let k2i : f64 := di (s + h * k1s) (i + h * k1i)
+    let k2r : f64 := dr (i + h * k1i)
+    let k3s : f64 := ds (s + h * k2s) (i + h * k2i)
+    let k3i : f64 := di (s + h * k2s) (i + h * k2i)
+    let k3r : f64 := dr (i + h * k2i)
+    let k4s : f64 := ds (s + dt * k3s) (i + dt * k3i)
+    let k4i : f64 := di (s + dt * k3s) (i + dt * k3i)
+    let k4r : f64 := dr (i + dt * k3i)
+    s := s + (dt / 6.0) * (k1s + 2.0 * k2s + 2.0 * k3s + k4s)
+    i := i + (dt / 6.0) * (k1i + 2.0 * k2i + 2.0 * k3i + k4i)
+    r := r + (dt / 6.0) * (k1r + 2.0 * k2r + 2.0 * k3r + k4r)
+  r

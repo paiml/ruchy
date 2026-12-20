@@ -1,7 +1,7 @@
 //! Direct-WASM vector elementwise codegen (`+`, `-`, `*`, `/`, unary `-v`)
 //! extracted from `src/wasm/emit.rs` to keep every source module compact.
 
-use super::{FnEmit, FAULT_DIV_ZERO, FAULT_OVERFLOW};
+use super::{elem_size, uleb, FnEmit, FAULT_DIV_ZERO, FAULT_OVERFLOW, G_DEPTH, G_FAULT};
 use crate::ast::BinOp;
 use crate::ir::Reg;
 use crate::types::Ty;
@@ -568,6 +568,171 @@ impl FnEmit<'_> {
             self.code.push(0x45); // i32.eqz
             self.local_set(dst_loc);
         }
+        Ok(())
+    }
+
+    pub(super) fn emit_vec_map(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
+        let f_name =
+            self.fn_refs.get(&args[0]).cloned().ok_or_else(|| {
+                "direct WASM `map` requires a direct function reference".to_string()
+            })?;
+        let callee_idx = *self
+            .fn_index
+            .get(f_name.as_str())
+            .ok_or_else(|| format!("direct WASM `map` unknown function `{f_name}`"))?;
+        let in_elem = match &self.f.regs[args[1] as usize] {
+            Ty::Vec(e, _) => e.as_ref().clone(),
+            other => return Err(format!("direct WASM `map` non-Vec input `{other}`")),
+        };
+        let out_elem = match &self.f.regs[d as usize] {
+            Ty::Vec(e, _) => e.as_ref().clone(),
+            other => return Err(format!("direct WASM `map` non-Vec output `{other}`")),
+        };
+        let in_esz = elem_size(&in_elem)?;
+        let out_esz = elem_size(&out_elem)?;
+        let xs_loc = self.reg_local[args[1] as usize];
+        let dst_loc = self.reg_local[d as usize];
+        // alloc header (8) + len * out_esz
+        self.local_get(xs_loc);
+        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+        self.i32_const(out_esz);
+        self.code.push(0x6c);
+        self.i32_const(8);
+        self.code.push(0x6a);
+        self.local_set(self.tmp_i32_b);
+        self.emit_alloc()?;
+        self.local_get(self.tmp_i32_a);
+        self.local_set(dst_loc);
+        self.local_get(xs_loc);
+        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+        self.local_set(self.tmp_i32_a);
+        self.local_get(dst_loc);
+        self.local_get(self.tmp_i32_a);
+        self.code.extend_from_slice(&[0x36, 0x02, 0x00]);
+        // loop i = 0..len
+        self.i32_const(0);
+        self.local_set(self.tmp_i32_b);
+        self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+        self.local_get(self.tmp_i32_b);
+        self.local_get(self.tmp_i32_a);
+        self.code.push(0x4f);
+        self.code.extend_from_slice(&[0x0d, 0x01]);
+        // push dst_addr = dst + i * out_esz
+        self.local_get(dst_loc);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(out_esz);
+        self.code.push(0x6c);
+        self.code.push(0x6a);
+        // load xs[i]
+        self.local_get(xs_loc);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(in_esz);
+        self.code.push(0x6c);
+        self.code.push(0x6a);
+        match in_elem {
+            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
+            Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x08]),
+            Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x08]),
+            Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x08]),
+            other => return Err(format!("direct WASM `map` unsupported input `{other}`")),
+        }
+        // call callee_idx(xs[i])
+        self.code.push(0x10);
+        uleb(&mut self.code, u64::from(callee_idx));
+        // Store result before checking fault (dst_addr is on stack)
+        match out_elem {
+            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x08]),
+            Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]),
+            Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]),
+            Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x08]),
+            other => return Err(format!("direct WASM `map` unsupported output `{other}`")),
+        }
+        // Propagate fault immediately if callee faulted
+        self.global_get(G_FAULT);
+        self.code.extend_from_slice(&[0x04, 0x40]);
+        self.global_get(G_DEPTH);
+        self.i32_const(1);
+        self.code.push(0x6b);
+        self.global_set(G_DEPTH);
+        self.emit_default_ret()?;
+        self.code.push(0x0f);
+        self.code.push(0x0b);
+        // i += 1; br 0
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(1);
+        self.code.push(0x6a);
+        self.local_set(self.tmp_i32_b);
+        self.code.extend_from_slice(&[0x0c, 0x00]);
+        self.code.extend_from_slice(&[0x0b, 0x0b]);
+        Ok(())
+    }
+
+    pub(super) fn emit_vec_fold(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
+        let f_name =
+            self.fn_refs.get(&args[0]).cloned().ok_or_else(|| {
+                "direct WASM `fold` requires a direct function reference".to_string()
+            })?;
+        let callee_idx = *self
+            .fn_index
+            .get(f_name.as_str())
+            .ok_or_else(|| format!("direct WASM `fold` unknown function `{f_name}`"))?;
+        let in_elem = match &self.f.regs[args[2] as usize] {
+            Ty::Vec(e, _) => e.as_ref().clone(),
+            other => return Err(format!("direct WASM `fold` non-Vec input `{other}`")),
+        };
+        let in_esz = elem_size(&in_elem)?;
+        let init_loc = self.reg_local[args[1] as usize];
+        let xs_loc = self.reg_local[args[2] as usize];
+        let dst_loc = self.reg_local[d as usize];
+        // dst = init
+        self.local_get(init_loc);
+        self.local_set(dst_loc);
+        // tmp_i32_a = len, tmp_i32_b = 0
+        self.local_get(xs_loc);
+        self.code.extend_from_slice(&[0x28, 0x02, 0x00]);
+        self.local_set(self.tmp_i32_a);
+        self.i32_const(0);
+        self.local_set(self.tmp_i32_b);
+        // loop i = 0..len
+        self.code.extend_from_slice(&[0x02, 0x40, 0x03, 0x40]);
+        self.local_get(self.tmp_i32_b);
+        self.local_get(self.tmp_i32_a);
+        self.code.push(0x4f);
+        self.code.extend_from_slice(&[0x0d, 0x01]);
+        // call callee_idx(dst, xs[i])
+        self.local_get(dst_loc);
+        self.local_get(xs_loc);
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(in_esz);
+        self.code.push(0x6c);
+        self.code.push(0x6a);
+        match in_elem {
+            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
+            Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x08]),
+            Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x08]),
+            Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x08]),
+            other => return Err(format!("direct WASM `fold` unsupported input `{other}`")),
+        }
+        self.code.push(0x10);
+        uleb(&mut self.code, u64::from(callee_idx));
+        self.local_set(dst_loc);
+        // Propagate fault immediately if callee faulted
+        self.global_get(G_FAULT);
+        self.code.extend_from_slice(&[0x04, 0x40]);
+        self.global_get(G_DEPTH);
+        self.i32_const(1);
+        self.code.push(0x6b);
+        self.global_set(G_DEPTH);
+        self.emit_default_ret()?;
+        self.code.push(0x0f);
+        self.code.push(0x0b);
+        // i += 1; br 0
+        self.local_get(self.tmp_i32_b);
+        self.i32_const(1);
+        self.code.push(0x6a);
+        self.local_set(self.tmp_i32_b);
+        self.code.extend_from_slice(&[0x0c, 0x00]);
+        self.code.extend_from_slice(&[0x0b, 0x0b]);
         Ok(())
     }
 }
