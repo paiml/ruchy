@@ -1,0 +1,2 @@
+def horizon_km (h_m : f64) : f64 := 3.57 * sqrt_f64 h_m
+def main : f64 := horizon_km 50.0 + horizon_km 300.0

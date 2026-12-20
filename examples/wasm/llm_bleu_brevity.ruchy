@@ -1,0 +1,3 @@
+def bp (c : f64) (r : f64) : f64 :=
+  if c > r then 1.0 else exp_f64 (1.0 - r / max_f64 1.0 c)
+def main : f64 := bp 8.0 10.0 + bp 12.0 10.0

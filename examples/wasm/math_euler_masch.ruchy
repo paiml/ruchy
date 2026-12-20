@@ -1,0 +1,4 @@
+def harm (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc - ln_f64 32.0
+  else harm (k - 1) (acc + 1.0 / nat_to_f64 k)
+def main : f64 := harm 32 0.0

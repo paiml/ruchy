@@ -1,0 +1,21 @@
+# Pure-YAML Provable Logit Temperature Scaling Kernel (zero-WASI < 4 KiB).
+def: temp_prob
+total: true
+export: true
+args:
+  z0: f64
+  z1: f64
+  temp: f64
+returns: f64
+body: |
+  let t := max_f64 0.05 temp
+  let m := max_f64 (z0 / t) (z1 / t)
+  let e0 := exp_f64 (z0 / t - m)
+  let e1 := exp_f64 (z1 / t - m)
+  e0 / (e0 + e1)
+---
+def: main
+total: true
+returns: f64
+body: |
+  temp_prob 2.4 1.2 0.7 + temp_prob 2.4 1.2 1.5

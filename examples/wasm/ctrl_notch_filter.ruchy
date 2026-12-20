@@ -1,0 +1,5 @@
+def notch_mag (w : f64) (w0 : f64) (bw : f64) : f64 :=
+  let num := abs_f64 (w0 * w0 - w * w)
+  let den := sqrt_f64 ((w0 * w0 - w * w) * (w0 * w0 - w * w) + (bw * w) * (bw * w))
+  num / max_f64 1.0e-9 den
+def main : f64 := notch_mag 50.0 60.0 5.0 + notch_mag 62.0 60.0 5.0

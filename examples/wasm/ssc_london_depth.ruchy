@@ -1,0 +1,4 @@
+def lam_l (lam0 : f64) (t : f64) (tc : f64) : f64 :=
+  let r := min_f64 0.99 (t / tc)
+  lam0 / sqrt_f64 (1.0 - r * r * r * r)
+def main : f64 := lam_l 39.0 4.2 9.2 + lam_l 39.0 7.5 9.2

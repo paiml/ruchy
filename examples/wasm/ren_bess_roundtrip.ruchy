@@ -1,0 +1,2 @@
+def rte (e_out : f64) (e_in : f64) : f64 := e_out / max_f64 1.0e-6 e_in
+def main : f64 := rte 88.5 100.0 + rte 82.0 100.0

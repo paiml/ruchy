@@ -1,0 +1,2 @@
+def ad (a : f64) (dt : f64) : f64 := exp_f64 (a * dt)
+def main : f64 := ad (0.0 - 2.0) 0.1 + ad (0.0 - 5.0) 0.05

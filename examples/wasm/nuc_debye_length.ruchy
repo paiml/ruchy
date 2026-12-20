@@ -1,0 +1,2 @@
+def lam_d (t_ev : f64) (n_m3 : f64) : f64 := 7430.0 * sqrt_f64 (t_ev / n_m3)
+def main : f64 := lam_d 10.0 1.0e18 + lam_d 1000.0 1.0e20

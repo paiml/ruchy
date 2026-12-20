@@ -1,0 +1,2 @@
+def i_jos (ic : f64) (phi : f64) : f64 := ic * sin_f64 phi
+def main : f64 := i_jos 1.5 0.8 + i_jos 1.5 1.4

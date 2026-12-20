@@ -1,0 +1,2 @@
+def t_prob (kappa : f64) (width : f64) : f64 := exp_f64 (0.0 - 2.0 * kappa * width)
+def main : f64 := t_prob 10.0 0.3 + t_prob 10.0 0.6

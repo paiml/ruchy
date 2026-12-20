@@ -1,0 +1,2 @@
+def triple (n20 : f64) (t_kev : f64) (tau_s : f64) : f64 := n20 * t_kev * tau_s
+def main : f64 := triple 1.5 15.0 2.5 + triple 2.0 20.0 3.0

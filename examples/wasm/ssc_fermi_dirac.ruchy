@@ -1,0 +1,3 @@
+def fd (e_ev : f64) (ef_ev : f64) (kt_ev : f64) : f64 :=
+  1.0 / (1.0 + exp_f64 (min_f64 40.0 ((e_ev - ef_ev) / kt_ev)))
+def main : f64 := fd 5.0 5.0 0.02585 + fd 5.05 5.0 0.02585 + fd 4.95 5.0 0.02585

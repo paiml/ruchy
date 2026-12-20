@@ -1,0 +1,3 @@
+def ln_fact (n : f64) : f64 :=
+  n * ln_f64 n - n + 0.5 * ln_f64 (6.283185307179586 * n) + 1.0 / (12.0 * n)
+def main : f64 := ln_fact 10.0 + ln_fact 50.0

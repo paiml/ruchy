@@ -1,0 +1,8 @@
+def cat_g (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let i := k - 1
+    let d := 2.0 * nat_to_f64 i + 1.0
+    let sgn := if (i % 2) == 0 then 1.0 else (0.0 - 1.0)
+    cat_g (k - 1) (acc + sgn / (d * d))
+def main : f64 := cat_g 24 0.0

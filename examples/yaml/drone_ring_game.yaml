@@ -1,0 +1,25 @@
+# Pure-YAML Provable FPV Drone Gate-Pass Stepper (zero-WASI < 4 KiB).
+def: step_drone
+total: true
+export: true
+args:
+  x: f64
+  y: f64
+  gx: f64
+  gy: f64
+  vx: f64
+  vy: f64
+  dt: f64
+returns: f64
+body: |
+  let nx := x + vx * dt
+  let ny := y + vy * dt
+  let d := sqrt_f64 ((nx - gx) * (nx - gx) + (ny - gy) * (ny - gy))
+  let scored := if d < 2.0 then 10.0 else 0.0
+  d + scored
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_drone 8.5 4.2 10.0 5.0 6.0 3.0 0.25

@@ -1,0 +1,2 @@
+def wkg (p20 : f64) (mass : f64) : f64 := (0.95 * p20) / mass
+def main : f64 := wkg 320.0 70.0 + wkg 280.0 64.0

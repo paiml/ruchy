@@ -1,0 +1,2 @@
+def range_m (v0 : f64) (th : f64) : f64 := (v0 * v0 * sin_f64 (2.0 * th)) / 9.80665
+def main : f64 := range_m 40.0 0.7853981633974483 + range_m 40.0 0.6

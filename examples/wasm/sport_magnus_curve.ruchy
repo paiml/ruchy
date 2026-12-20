@@ -1,0 +1,3 @@
+def f_mag (cl : f64) (rho : f64) (area : f64) (v : f64) : f64 :=
+  0.5 * cl * rho * area * v * v
+def main : f64 := f_mag 0.35 1.225 0.038 28.0 + f_mag 0.25 1.225 0.0042 42.0

@@ -1,0 +1,2 @@
+def bw_deg (lam : f64) (diam : f64) : f64 := 70.0 * (lam / diam)
+def main : f64 := bw_deg 0.03 1.2 + bw_deg 0.015 0.8

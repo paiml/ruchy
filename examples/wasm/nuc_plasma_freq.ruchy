@@ -1,0 +1,2 @@
+def fp_ghz (n_m3 : f64) : f64 := 8.98 * sqrt_f64 n_m3 * 1.0e-9
+def main : f64 := fp_ghz 1.0e18 + fp_ghz 1.0e20

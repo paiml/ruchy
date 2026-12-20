@@ -1,0 +1,3 @@
+def alibi (h : f64) (n_heads : f64) : f64 :=
+  pow_f64 2.0 ((0.0 - 8.0 * h) / n_heads)
+def main : f64 := alibi 1.0 8.0 + alibi 4.0 8.0 + alibi 8.0 8.0

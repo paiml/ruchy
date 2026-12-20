@@ -1,0 +1,20 @@
+# Pure-YAML Provable Archery Ballistic & Crosswind Stepper (zero-WASI < 4 KiB).
+def: step_arrow
+total: true
+export: true
+args:
+  speed: f64
+  elev: f64
+  wind_x: f64
+  t: f64
+returns: f64
+body: |
+  let x := (speed * cos_f64 elev + wind_x) * t
+  let y := max_f64 0.0 (speed * sin_f64 elev * t - 4.903325 * t * t)
+  x + y
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_arrow 65.0 0.12 (0.0 - 2.5) 1.2

@@ -1,0 +1,2 @@
+def iono_m (tec : f64) (f_ghz : f64) : f64 := (40.3 * tec) / (f_ghz * f_ghz * 100.0)
+def main : f64 := iono_m 25.0 1.57542 + iono_m 25.0 1.2276

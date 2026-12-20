@@ -1,0 +1,3 @@
+def fx_fwd (spot : f64) (rd : f64) (rf : f64) (t : f64) : f64 :=
+  spot * exp_f64 ((rd - rf) * t)
+def main : f64 := fx_fwd 1.085 0.045 0.032 1.0 + fx_fwd 150.0 0.045 0.005 0.5

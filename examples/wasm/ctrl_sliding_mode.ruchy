@@ -1,0 +1,7 @@
+def smc (k : Nat) (x : f64) (v : f64) : f64 :=
+  if k == 0 then abs_f64 x + abs_f64 v
+  else
+    let s := v + 2.0 * x
+    let u := (0.0 - 2.0 * v) - 3.0 * tanh_f64 (5.0 * s)
+    smc (k - 1) (x + v * 0.05) (v + u * 0.05)
+def main : f64 := smc 20 1.5 (0.0 - 0.5)

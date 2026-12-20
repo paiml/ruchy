@@ -1,0 +1,2 @@
+def larmor (acc : f64) : f64 := 5.7e-54 * acc * acc * 1.0e30
+def main : f64 := larmor 1.0e14 + larmor 2.5e14

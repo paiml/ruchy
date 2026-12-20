@@ -1,0 +1,3 @@
+def par_r (df1 : f64) (df2 : f64) (df3 : f64) : f64 :=
+  (1.0 - df3) / (df1 + df2 + df3)
+def main : f64 := par_r 0.96 0.92 0.88

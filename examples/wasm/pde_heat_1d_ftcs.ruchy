@@ -1,0 +1,6 @@
+def heat3 (k : Nat) (u0 : f64) (u1 : f64) (u2 : f64) : f64 :=
+  if k == 0 then u0 + u1 + u2
+  else
+    let r := 0.25
+    heat3 (k - 1) (u0 + r * (u1 - 2.0 * u0)) (u1 + r * (u0 - 2.0 * u1 + u2)) (u2 + r * (u1 - 2.0 * u2))
+def main : f64 := heat3 16 1.0 2.0 1.0

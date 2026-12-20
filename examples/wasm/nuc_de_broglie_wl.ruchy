@@ -1,0 +1,2 @@
+def wl_nm (ke_ev : f64) : f64 := 1.2264 / sqrt_f64 (max_f64 1.0e-6 ke_ev)
+def main : f64 := wl_nm 100.0 + wl_nm 10000.0

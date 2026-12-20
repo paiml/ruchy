@@ -1,0 +1,4 @@
+def cv_low (t : f64) (td : f64) : f64 :=
+  let r := t / td
+  1943.7 * r * r * r
+def main : f64 := cv_low 10.0 343.0 + cv_low 20.0 343.0

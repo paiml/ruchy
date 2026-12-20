@@ -1,0 +1,7 @@
+def w0 (k : Nat) (w : f64) (x : f64) : f64 :=
+  if k == 0 then w
+  else
+    let ew := exp_f64 w
+    let nw := w - (w * ew - x) / (ew * (w + 1.0))
+    w0 (k - 1) nw x
+def main : f64 := w0 10 0.5 1.0 + w0 10 1.0 3.0

@@ -1,0 +1,4 @@
+def ac (k : Nat) (u : f64) : f64 :=
+  if k == 0 then u
+  else ac (k - 1) (u + 0.05 * (u - u * u * u))
+def main : f64 := ac 20 0.35

@@ -1,0 +1,2 @@
+def split_s (watts : f64) : f64 := 500.0 * pow_f64 (2.8 / max_f64 1.0 watts) (1.0 / 3.0)
+def main : f64 := split_s 250.0 + split_s 350.0

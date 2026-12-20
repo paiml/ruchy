@@ -1,0 +1,25 @@
+# Pure-YAML Provable Millennial Arena Boss-Wave Stepper (#50 Pure-YAML Flagship!).
+def: step_arena
+total: true
+export: true
+args:
+  px: f64
+  py: f64
+  bx: f64
+  by: f64
+  hp: f64
+  dt: f64
+returns: f64
+body: |
+  let ang := atan2_f64 (py - by) (px - bx)
+  let nbx := bx + 4.5 * cos_f64 ang * dt
+  let nby := by + 4.5 * sin_f64 ang * dt
+  let dist := sqrt_f64 ((px - nbx) * (px - nbx) + (py - nby) * (py - nby))
+  let nhp := max_f64 0.0 (hp - (if dist < 5.0 then 12.0 * dt else 0.0))
+  dist + nhp
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_arena 12.0 8.0 9.0 5.0 100.0 0.25
