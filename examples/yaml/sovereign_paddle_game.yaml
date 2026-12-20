@@ -1,0 +1,29 @@
+---
+def: paddle_step
+args:
+  bx: f64
+  by: f64
+  vx: f64
+  vy: f64
+  px: f64
+  ctrl: f64
+returns: f64
+export: true
+total: true
+body: |
+  let npx := clamp_f64 (px + ctrl * 6.0) 16.0 304.0
+  let nbx := bx + vx
+  let nby := by + vy
+  let hit_wall := if nbx < 4.0 || nbx > 316.0 then 1.0 else 0.0
+  let hit_paddle := if nby >= 172.0 && abs_f64 (nbx - npx) <= 28.0 then 10.0 else 0.0
+  npx * 0.01 + nbx * 0.1 + nby * 0.01 + hit_wall + hit_paddle
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  let s0 := paddle_step 160.0 90.0 3.5 4.0 160.0 1.0
+  let s1 := paddle_step 163.5 170.0 3.5 4.0 166.0 0.0
+  let s2 := paddle_step 315.0 100.0 3.5 (0.0 - 4.0) 166.0 (0.0 - 1.0)
+  s0 + s1 + s2

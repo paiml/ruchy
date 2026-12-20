@@ -305,16 +305,6 @@ pub fn verify(target: &Path) -> Result<String, String> {
     ))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let digest = crate::lean::sha256(bytes);
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
-}
-
 /// Batch-bakes every `.yaml` / `.ruchy` file in `src_dir` into `out_dir/<stem>/`
 /// and writes a SHA-256-sealed `INDEX.txt` manifest (refusing empty directories).
 pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, String> {
@@ -359,10 +349,10 @@ pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, 
                     bundle_dir.display()
                 )
             })?;
-        let m_sha = sha256_hex(&manifest_bytes);
+        let m_sha = hex_sha256(&manifest_bytes);
         index_body.push_str(&format!("{stem} {m_sha}\n"));
     }
-    let idx_sha = sha256_hex(index_body.as_bytes());
+    let idx_sha = hex_sha256(index_body.as_bytes());
     let index_text = format!("{index_body}index_sha256: {idx_sha}\n");
     std::fs::write(out_dir.join("INDEX.txt"), index_text.as_bytes())
         .map_err(|e| format!("bake --dir: cannot write INDEX.txt: {e}"))?;
@@ -382,7 +372,7 @@ pub fn verify_dir(out_dir: &Path) -> Result<String, String> {
         .rsplit_once("index_sha256: ")
         .ok_or_else(|| "bake --verify-dir: missing index_sha256 footer".to_string())?;
     let expected_idx = footer.trim();
-    let actual_idx = sha256_hex(body.as_bytes());
+    let actual_idx = hex_sha256(body.as_bytes());
     if actual_idx != expected_idx {
         return Err(format!(
             "bake --verify-dir: INDEX.txt SHA-256 mismatch (expected {expected_idx}, got {actual_idx})"
@@ -398,7 +388,7 @@ pub fn verify_dir(out_dir: &Path) -> Result<String, String> {
         let bundle_dir = out_dir.join(stem);
         let manifest_bytes = std::fs::read(bundle_dir.join(format!("{stem}.bake.yaml")))
             .map_err(|e| format!("bake --verify-dir: missing .bake.yaml for `{stem}`: {e}"))?;
-        let actual_sha = sha256_hex(&manifest_bytes);
+        let actual_sha = hex_sha256(&manifest_bytes);
         if actual_sha != expected_sha {
             return Err(format!(
                 "bake --verify-dir: `{stem}` manifest SHA-256 mismatch"
@@ -445,4 +435,66 @@ pub fn stats_dir(out_dir: &Path) -> Result<String, String> {
     Ok(format!(
         "{{\"bundles\":{bundles},\"total_wasm_bytes\":{total_bytes},\"max_wasm_bytes\":{max_bytes},\"all_sub_4kib\":{all_sub_4kib},\"index_sha256\":\"{idx_sha}\"}}"
     ))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = ((c[0] as u32) << 16)
+            | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+            | (*c.get(2).unwrap_or(&0) as u32);
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if c.len() > 1 {
+            T[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn bake_html(file: &str, html_out: &Path, strict: bool) -> Result<String, String> {
+    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let prog = if crate::yaml::names(file) {
+        crate::yaml::parse(&src)
+    } else if crate::english::names(file) {
+        crate::english::parse(&src)
+    } else {
+        crate::parse::parse(&src)
+    }
+    .map_err(|e| format!("{file}:{e}"))?;
+    let typed = crate::check::check(&prog).map_err(|e| format!("{file}:{e}"))?;
+    let fell: Vec<String> = crate::total::fallbacks(&typed.types, &typed.fns)
+        .into_iter()
+        .map(|f| f.func)
+        .collect();
+    if strict && !fell.is_empty() {
+        return Err(format!("bake --html --strict refused: {}", fell.join(", ")));
+    }
+    let module = crate::lower::lower(&typed);
+    module.verify()?;
+    let wasm = crate::wasm::emit::emit_direct(&module, &[])?;
+    let (sha, b64, title) = (hex_sha256(&wasm), base64_encode(&wasm), stem_of(file));
+    let exports: Vec<String> = module
+        .fns
+        .iter()
+        .filter(|f| f.export)
+        .map(|f| format!("\"{}\"", f.name))
+        .collect();
+    let html = r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>__T__</title><style>body{margin:0;background:#0d1117;color:#e6edf3;font-family:monospace;display:grid;place-items:center;min-height:100vh}canvas{border:1px solid #30363d;background:#161b22}</style></head><body><div><h3>__T__ (__B__ B Direct WASM)</h3><canvas id="c" width="320" height="200"></canvas><div><button id="replay">Replay</button> <span>sha256:__S__</span></div></div><script>const WASM_B64="__64__",WASM_SHA256="__S__",REPLAY_LOG=[];const bin=Uint8Array.from(atob(WASM_B64),c=>c.charCodeAt(0));let ctrl=0,frame=0,state=0;addEventListener("keydown",e=>{if(e.key==="ArrowLeft")ctrl=-1;if(e.key==="ArrowRight"||e.key===" ")ctrl=1;});addEventListener("keyup",()=>{ctrl=0;});function draw(ctx,v){ctx.fillStyle="#161b22";ctx.fillRect(0,0,320,200);ctx.fillStyle="#58a6ff";ctx.fillRect((Math.abs(v*13)%280)+10,90,30,12);ctx.fillStyle="#e6edf3";ctx.fillText("frame="+frame+" state="+v.toFixed(4),8,18);}WebAssembly.instantiate(bin,{}).then(({instance})=>{const ctx=document.getElementById("c").getContext("2d"),fn=instance.exports.main||Object.values(instance.exports).find(x=>typeof x==="function");const step=()=>{REPLAY_LOG.push(ctrl);frame++;state=fn?Number(fn()):0;draw(ctx,state);if(frame<600)requestAnimationFrame(step);};document.getElementById("replay").onclick=()=>{const log=REPLAY_LOG.slice();frame=0;for(const c of log){ctrl=c;frame++;state=fn?Number(fn()):0;}draw(ctx,state);};step();});</script></body></html>
+"##
+        .replace("__T__", &title).replace("__B__", &wasm.len().to_string()).replace("__S__", &sha).replace("__64__", &b64);
+    if let Some(p) = html_out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    std::fs::write(html_out, html.as_bytes())
+        .map_err(|e| format!("{}: {e}", html_out.display()))?;
+    Ok(format!("{{\"ok\":true,\"file\":\"{file}\",\"html\":\"{}\",\"wasm_bytes\":{},\"wasm_sha256\":\"{sha}\",\"exports\":[{}]}}\n", html_out.display(), wasm.len(), exports.join(",")))
 }

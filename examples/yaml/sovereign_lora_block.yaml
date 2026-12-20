@@ -1,0 +1,47 @@
+---
+def: rms_scale
+args:
+  x0: f64
+  x1: f64
+returns: f64
+total: true
+body: |
+  1.0 / sqrt_f64 ((x0 * x0 + x1 * x1) * 0.5 + 0.00001)
+---
+def: swiglu_pair
+args:
+  gate: f64
+  up: f64
+returns: f64
+total: true
+body: |
+  silu_f64 gate * up
+---
+def: lora_block_step
+args:
+  x0: f64
+  x1: f64
+  a0: f64
+  a1: f64
+  b0: f64
+  alpha: f64
+returns: f64
+export: true
+total: true
+body: |
+  let sc := rms_scale x0 x1
+  let n0 := x0 * sc
+  let n1 := x1 * sc
+  let ff := swiglu_pair n0 n1
+  let rank1 := (n0 * a0 + n1 * a1) * b0 * alpha
+  let out := x0 + ff + rank1
+  gelu_f64 out
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  let y0 := lora_block_step 0.75 (0.0 - 0.5) 0.25 0.125 0.5 0.25
+  let y1 := lora_block_step y0 0.25 0.125 (0.0 - 0.25) 0.75 0.5
+  y0 + y1
