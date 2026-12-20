@@ -1,0 +1,13 @@
+-- Composite Weddle 7-point Newton-Cotes quadrature of 1 / (1 + x*x) on [0, 1] (approximates pi)
+def f (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let panels := 3
+  let n := panels * 6
+  let h := 1.0 / int_to_f64 n
+  let mut acc := 0.0
+  for p in 0..3 do
+    let x0 := int_to_f64 (p * 6) * h
+    let s := f x0 + 5.0 * f (x0 + h) + f (x0 + 2.0 * h) + 6.0 * f (x0 + 3.0 * h) + f (x0 + 4.0 * h) + 5.0 * f (x0 + 5.0 * h) + f (x0 + 6.0 * h)
+    acc := acc + (3.0 * h / 10.0) * s
+  acc * 4.0

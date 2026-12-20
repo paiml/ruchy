@@ -1,0 +1,10 @@
+-- Monotone Dyck lattice paths DP for n = 8 (C_8 = 1430)
+def main : Nat :=
+  let mut dp := fill 81 0
+  for i in 0..9 do
+    dp[i * 9] := 1
+  for i in 1..9 do
+    for j in 1..9 do
+      if j <= i then
+        dp[i * 9 + j] := dp[(i - 1) * 9 + j] + dp[i * 9 + (j - 1)]
+  dp[8 * 9 + 8] * 1000 + dp[5 * 9 + 5]

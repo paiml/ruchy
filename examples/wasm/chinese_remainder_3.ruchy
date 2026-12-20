@@ -1,0 +1,24 @@
+-- Chinese Remainder Theorem (CRT) exact reconstruction for x == 2 (mod 3), 3 (mod 5), 2 (mod 7)
+def modinv (a : Int) (m : Int) : Int :=
+  let mut res := 1
+  for x in 1..100 do
+    if x < m then
+      if (a * x) % m == 1 then
+        res := x
+  res
+
+def main : Int :=
+  let m1 := 3
+  let m2 := 5
+  let m3 := 7
+  let r1 := 2
+  let r2 := 3
+  let r3 := 2
+  let big_m := m1 * m2 * m3
+  let n1 := big_m / m1
+  let n2 := big_m / m2
+  let n3 := big_m / m3
+  let y1 := modinv (n1 % m1) m1
+  let y2 := modinv (n2 % m2) m2
+  let y3 := modinv (n3 % m3) m3
+  (r1 * n1 * y1 + r2 * n2 * y2 + r3 * n3 * y3) % big_m

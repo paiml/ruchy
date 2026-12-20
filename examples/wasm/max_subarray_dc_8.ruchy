@@ -1,0 +1,32 @@
+-- Divide-and-conquer maximum subarray sum on 8 elements
+def max2 (x : Int) (y : Int) : Int := if x > y then x else y
+
+def solve (a : Vec Int 8) (lo : Nat) (hi : Nat) : Int :=
+  if lo == hi then
+    a[lo]
+  else
+    let mid := lo + (hi - lo) / 2
+    let left_best := solve a lo mid
+    let right_best := solve a (mid + 1) hi
+    let mut s := 0
+    let mut lcross := -999999
+    for step in 0..8 do
+      if mid >= step then
+        let idx := mid - step
+        if idx >= lo then
+          s := s + a[idx]
+          if s > lcross then
+            lcross := s
+    let mut sr := 0
+    let mut rcross := -999999
+    for idx in 0..8 do
+      if idx > mid then
+        if idx <= hi then
+          sr := sr + a[idx]
+          if sr > rcross then
+            rcross := sr
+    max2 (max2 left_best right_best) (lcross + rcross)
+
+def main : Int :=
+  let a := [-2, 1, -3, 4, -1, 2, 1, -5]
+  solve a 0 7

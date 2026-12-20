@@ -944,20 +944,32 @@ impl FnEmit<'_> {
         let a_loc = self.reg_local[a as usize];
         let d_loc = self.reg_local[d as usize];
 
-        // Bounds check: idx < 0 || idx >= len -> FAULT_INDEX
-        self.local_get(self.reg_local[i as usize]);
-        self.local_tee(self.tmp_i64_a);
-        self.i64_const(0);
-        self.code.push(0x53); // i64.lt_s
-        self.local_get(self.tmp_i64_a);
-        self.local_get(a_loc);
-        self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
-        self.code.push(0xad); // i64.extend_i32_u
-        self.code.push(0x59); // i64.ge_u
-        self.code.push(0x72); // i32.or
-        self.code.extend_from_slice(&[0x04, 0x40]);
-        self.emit_fault_return(FAULT_INDEX)?;
-        self.code.push(0x0b);
+        let known_in_bounds = self
+            .consts
+            .vec_lens
+            .get(&a)
+            .zip(self.consts.ints.get(&i))
+            .and_then(|(&len, &idx)| {
+                (idx >= 0 && idx < len)
+                    .then(|| (idx as i32).checked_mul(esz)?.checked_add(8))
+                    .flatten()
+            });
+        if known_in_bounds.is_none() {
+            // Bounds check: idx < 0 || idx >= len -> FAULT_INDEX
+            self.local_get(self.reg_local[i as usize]);
+            self.local_tee(self.tmp_i64_a);
+            self.i64_const(0);
+            self.code.push(0x53); // i64.lt_s
+            self.local_get(self.tmp_i64_a);
+            self.local_get(a_loc);
+            self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+            self.code.push(0xad); // i64.extend_i32_u
+            self.code.push(0x59); // i64.ge_u
+            self.code.push(0x72); // i32.or
+            self.code.extend_from_slice(&[0x04, 0x40]);
+            self.emit_fault_return(FAULT_INDEX)?;
+            self.code.push(0x0b);
+        }
 
         // Only emit COW call when `d != a` or `a` may be aliased; uniquely-owned locals mutate in place!
         if d != a || self.aliased_vecs.contains(&a) {
@@ -981,14 +993,20 @@ impl FnEmit<'_> {
         }
 
         // Write element v at d_loc + 8 + idx * esz
-        self.local_get(d_loc);
-        self.i32_const(8);
-        self.code.push(0x6a);
-        self.local_get(self.tmp_i64_a);
-        self.code.push(0xa7); // i32.wrap_i64
-        self.i32_const(esz);
-        self.code.push(0x6c);
-        self.code.push(0x6a);
+        if let Some(off) = known_in_bounds {
+            self.local_get(d_loc);
+            self.i32_const(off);
+            self.code.push(0x6a);
+        } else {
+            self.local_get(d_loc);
+            self.i32_const(8);
+            self.code.push(0x6a);
+            self.local_get(self.tmp_i64_a);
+            self.code.push(0xa7); // i32.wrap_i64
+            self.i32_const(esz);
+            self.code.push(0x6c);
+            self.code.push(0x6a);
+        }
         self.local_get(self.reg_local[v as usize]);
         match elem {
             Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x00]),

@@ -893,10 +893,10 @@ impl Walk<'_> {
         if t == o {
             return t;
         }
-        if c.text == "((0 : Int) = (0 : Int))" {
+        if matches!(c.text.as_str(), "True" | "((0 : Int) = (0 : Int))") {
             return t;
         }
-        if c.text == "((1 : Int) = (0 : Int))" {
+        if matches!(c.text.as_str(), "False" | "((1 : Int) = (0 : Int))") {
             return o;
         }
         match (t, o) {
@@ -1069,12 +1069,12 @@ impl Walk<'_> {
             Op::Un(d, UnOp::Neg, a) => self.negated(*d, *a),
             Op::Un(d, UnOp::Not, a) => {
                 let p = self.truth(*a);
-                let inv = if p.text == "((0 : Int) = (0 : Int))" {
+                let inv = if matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))") {
                     Prop {
                         text: "((1 : Int) = (0 : Int))".to_string(),
                         vars: BTreeSet::new(),
                     }
-                } else if p.text == "((1 : Int) = (0 : Int))" {
+                } else if matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))") {
                     Prop {
                         text: "((0 : Int) = (0 : Int))".to_string(),
                         vars: BTreeSet::new(),

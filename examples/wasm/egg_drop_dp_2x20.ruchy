@@ -1,0 +1,14 @@
+-- Classic 2-egg drop minimax worst-case trials DP for 20 floors
+def main : Nat :=
+  let mut dp := fill 21 0
+  for f in 1..21 do
+    let mut best := f
+    for k in 1..21 do
+      if k <= f then
+        let broke := k - 1
+        let survived := dp[f - k]
+        let worst := 1 + (if broke > survived then broke else survived)
+        if worst < best then
+          best := worst
+    dp[f] := best
+  dp[20] * 100 + dp[10]

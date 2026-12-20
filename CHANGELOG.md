@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.50.0] - 2026-12-20
+
+### Added
+- **200-Flagship-Sim Bicentennial Milestone (`examples/wasm/*.ruchy`, `tests/wave50_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`strand_merge_10`, `dutch_flag_sort_12`, `max_subarray_dc_8`, `egg_drop_dp_2x20`, `palindromic_subseq_8`, `catalan_dyck_paths`, `chinese_remainder_3`, `fermat_primality_batch`, `rk4_damped_pendulum`, `weddle_quadrature_1d`), reaching **200 verified 4-way bit-exact flagship simulations**.
+- **Direct WASM Known-Bounds `Op::SetIndex` Check & Offset Folding (`src/wasm/vec_ops.rs`):** Elides runtime bounds checks and folds `8 + idx * esz` into a single `i32.const` offset when a vector's length (`consts.vec_lens`) and index (`consts.ints`) are statically known and in-bounds, while preserving exact COW and fault semantics for dynamic or out-of-bounds indices.
+- **Prover Power 35.0 (`src/vc.rs`):** Unifies `True`/`False` literal booleans with canonical constant predicates in `vc::join_val` and `Op::Un(Not)`, preserving exact live-branch state across `!false` / `true` conditionals under live Lean `4.15.0 --strict`.
+
 ## [5.49.0] - 2026-12-20
 
 ### Added
