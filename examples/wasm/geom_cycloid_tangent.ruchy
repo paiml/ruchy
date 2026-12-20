@@ -1,0 +1,6 @@
+def cyc_ang (t : f64) : f64 :=
+  let dx := 1.0 - cos_f64 t
+  let dy := sin_f64 t
+  atan2_f64 dy dx
+
+def main : f64 := cyc_ang 0.8 + cyc_ang 2.1 + cyc_ang 4.0

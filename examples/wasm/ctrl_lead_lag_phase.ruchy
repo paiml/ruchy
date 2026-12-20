@@ -1,0 +1,4 @@
+def lead (w : f64) (t1 : f64) (t2 : f64) : f64 :=
+  atan2_f64 (w * t1) 1.0 - atan2_f64 (w * t2) 1.0
+
+def main : f64 := lead 3.0 0.8 0.15 + lead 8.0 0.8 0.15

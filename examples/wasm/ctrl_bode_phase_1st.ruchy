@@ -1,0 +1,4 @@
+def phase1 (w : f64) (tau : f64) : f64 :=
+  0.0 - atan2_f64 (w * tau) 1.0
+
+def main : f64 := phase1 1.0 0.5 + phase1 5.0 0.5 + phase1 20.0 0.5

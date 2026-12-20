@@ -1,0 +1,9 @@
+def rover (k : Nat) (x : f64) (y : f64) (th : f64) : f64 :=
+  if k == 0 then x + y + th
+  else
+    let goal := atan2_f64 (10.0 - y) (10.0 - x)
+    let err := goal - th
+    let nth := th + 0.3 * err
+    rover (k - 1) (x + 0.5 * cos_f64 nth) (y + 0.5 * sin_f64 nth) nth
+
+def main : f64 := rover 20 0.0 0.0 0.1

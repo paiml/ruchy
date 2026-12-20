@@ -208,6 +208,30 @@ fn det_math_matches_scipy_ieee754_golden_vectors_bit_exact_across_backends() {
             1e-15,
         ),
         (
+            "atan2_q1",
+            "def main : f64 := atan2_f64 1.0 1.0",
+            std::f64::consts::FRAC_PI_4,
+            1e-14,
+        ),
+        (
+            "atan2_q2",
+            "def main : f64 := atan2_f64 2.0 (0.0 - 1.0)",
+            2.0_f64.atan2(-1.0),
+            1e-14,
+        ),
+        (
+            "atan2_q3",
+            "def main : f64 := atan2_f64 (0.0 - 0.5) (0.0 - 3.0)",
+            (-0.5_f64).atan2(-3.0),
+            1e-14,
+        ),
+        (
+            "atan2_q4",
+            "def main : f64 := atan2_f64 (0.0 - 4.0) 1.5",
+            (-4.0_f64).atan2(1.5),
+            1e-14,
+        ),
+        (
             "pythag_trig",
             "def main : f64 :=\n  let s := sin_f64 2.345\n  let c := cos_f64 2.345\n  s * s + c * c",
             1.0,

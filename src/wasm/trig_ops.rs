@@ -1,7 +1,7 @@
 //! On-demand Direct-WASM 1.0 deterministic zero-FMA `sin_f64` and `cos_f64` helpers.
 //! Bit-identical to `src/det_math.rs::{sin_f64, cos_f64}` on every IEEE-754 input.
 
-use super::{sleb, uleb, F64, I64};
+use super::{sleb, uleb, F64, I32, I64};
 
 fn i64c(c: &mut Vec<u8>, v: i64) {
     c.push(0x42);
@@ -185,6 +185,185 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
     out.push(F64);
     uleb(&mut out, 2);
     out.push(I64);
+    out.extend_from_slice(&c);
+    out
+}
+
+/// Pure WASM 1.0 no-FMA `atan2_f64(y: f64, x: f64) -> f64` bit-identical to `src/det_math.rs::atan2_f64`.
+pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
+    // Params: 0=y (f64), 1=x (f64)
+    // Locals: f64 x 7 (2=ax, 3=ay, 4=t, 5=u, 6=u2, 7=p, 8=base), i32 x 2 (9=swap, 10=shifted)
+    let (y, x, ax, ay, t, u, u2, p, base) = (0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32);
+    let (swap, shifted) = (9u32, 10u32);
+    let mut c = Vec::new();
+
+    // if y != y || x != x { return NaN; }
+    lget(&mut c, y);
+    lget(&mut c, y);
+    c.push(0x62);
+    lget(&mut c, x);
+    lget(&mut c, x);
+    c.push(0x62);
+    c.push(0x72);
+    c.extend_from_slice(&[0x04, 0x40]);
+    f64c(&mut c, f64::NAN);
+    c.push(0x0f);
+    c.push(0x0b);
+
+    // if x == 0.0 && y == 0.0 { return 0.0; }
+    lget(&mut c, x);
+    f64c(&mut c, 0.0);
+    c.push(0x61);
+    lget(&mut c, y);
+    f64c(&mut c, 0.0);
+    c.push(0x61);
+    c.push(0x71);
+    c.extend_from_slice(&[0x04, 0x40]);
+    f64c(&mut c, 0.0);
+    c.push(0x0f);
+    c.push(0x0b);
+
+    // ax = if x < 0.0 { 0.0 - x } else { x }
+    lget(&mut c, x);
+    f64c(&mut c, 0.0);
+    c.push(0x63);
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, 0.0);
+    lget(&mut c, x);
+    c.push(0xa1);
+    c.push(0x05);
+    lget(&mut c, x);
+    c.push(0x0b);
+    lset(&mut c, ax);
+
+    // ay = if y < 0.0 { 0.0 - y } else { y }
+    lget(&mut c, y);
+    f64c(&mut c, 0.0);
+    c.push(0x63);
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, 0.0);
+    lget(&mut c, y);
+    c.push(0xa1);
+    c.push(0x05);
+    lget(&mut c, y);
+    c.push(0x0b);
+    lset(&mut c, ay);
+
+    // swap = ay > ax
+    lget(&mut c, ay);
+    lget(&mut c, ax);
+    c.push(0x64); // f64.gt
+    ltee(&mut c, swap);
+    c.extend_from_slice(&[0x04, F64]);
+    lget(&mut c, ax);
+    lget(&mut c, ay);
+    c.push(0xa3); // f64.div
+    c.push(0x05);
+    lget(&mut c, ay);
+    lget(&mut c, ax);
+    c.push(0xa3);
+    c.push(0x0b);
+    ltee(&mut c, t);
+
+    // shifted = t > TAN_PI_12
+    f64c(&mut c, 0.267_949_192_431_122_7);
+    c.push(0x64);
+    ltee(&mut c, shifted);
+    c.extend_from_slice(&[0x04, F64]);
+    lget(&mut c, t);
+    f64c(&mut c, 1.732_050_807_568_877_2);
+    c.push(0xa2);
+    f64c(&mut c, 1.0);
+    c.push(0xa1);
+    lget(&mut c, t);
+    f64c(&mut c, 1.732_050_807_568_877_2);
+    c.push(0xa0);
+    c.push(0xa3);
+    c.push(0x05);
+    lget(&mut c, t);
+    c.push(0x0b);
+    ltee(&mut c, u);
+    lget(&mut c, u);
+    c.push(0xa2);
+    lset(&mut c, u2);
+
+    // Degree-21 Horner polynomial
+    f64c(&mut c, 1.0 / 21.0);
+    lset(&mut c, p);
+    for coeff in [
+        -1.0 / 19.0,
+        1.0 / 17.0,
+        -1.0 / 15.0,
+        1.0 / 13.0,
+        -1.0 / 11.0,
+        1.0 / 9.0,
+        -1.0 / 7.0,
+        1.0 / 5.0,
+        -1.0 / 3.0,
+        1.0,
+    ] {
+        lget(&mut c, p);
+        lget(&mut c, u2);
+        c.push(0xa2);
+        f64c(&mut c, coeff);
+        c.push(0xa0);
+        lset(&mut c, p);
+    }
+    lget(&mut c, u);
+    lget(&mut c, p);
+    c.push(0xa2);
+    lset(&mut c, base);
+
+    // if shifted { base += PI_6 }
+    lget(&mut c, shifted);
+    c.extend_from_slice(&[0x04, 0x40]);
+    lget(&mut c, base);
+    f64c(&mut c, std::f64::consts::FRAC_PI_6);
+    c.push(0xa0);
+    lset(&mut c, base);
+    c.push(0x0b);
+
+    // if swap { base = PI_2 - base }
+    lget(&mut c, swap);
+    c.extend_from_slice(&[0x04, 0x40]);
+    f64c(&mut c, std::f64::consts::FRAC_PI_2);
+    lget(&mut c, base);
+    c.push(0xa1);
+    lset(&mut c, base);
+    c.push(0x0b);
+
+    // a = if x < 0.0 { PI - base } else { base }
+    lget(&mut c, x);
+    f64c(&mut c, 0.0);
+    c.push(0x63);
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, std::f64::consts::PI);
+    lget(&mut c, base);
+    c.push(0xa1);
+    c.push(0x05);
+    lget(&mut c, base);
+    c.push(0x0b);
+    lset(&mut c, base);
+
+    // if y < 0.0 { 0.0 - a } else { a }
+    lget(&mut c, y);
+    f64c(&mut c, 0.0);
+    c.push(0x63);
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, 0.0);
+    lget(&mut c, base);
+    c.push(0xa1);
+    c.push(0x05);
+    lget(&mut c, base);
+    c.push(0x0b);
+    c.push(0x0b);
+
+    let mut out = Vec::new();
+    uleb(&mut out, 2);
+    uleb(&mut out, 7);
+    out.push(F64);
+    uleb(&mut out, 2);
+    out.push(I32);
     out.extend_from_slice(&c);
     out
 }

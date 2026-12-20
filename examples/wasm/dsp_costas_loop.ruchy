@@ -1,0 +1,9 @@
+def costas (k : Nat) (ph : f64) : f64 :=
+  if k == 0 then ph
+  else
+    let i := cos_f64 (0.7 - ph)
+    let q := sin_f64 (0.7 - ph)
+    let err := atan2_f64 (q * i) (i * i + 0.001)
+    costas (k - 1) (ph + 0.2 * err)
+
+def main : f64 := costas 20 0.0

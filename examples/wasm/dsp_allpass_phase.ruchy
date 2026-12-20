@@ -1,0 +1,6 @@
+def allpass (w : f64) (a : f64) : f64 :=
+  let num := (1.0 - a * a) * sin_f64 w
+  let den := (1.0 + a * a) * cos_f64 w + 2.0 * a
+  atan2_f64 num den
+
+def main : f64 := allpass 0.5 0.6 + allpass 1.2 0.6 + allpass 2.1 0.6

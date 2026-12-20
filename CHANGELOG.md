@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.95.0] - 2026-12-20
+- **Deterministic `atan2_f64` across all 4 backends:** Zero-`libm`, zero-FMA `atan2_f64(y, x)` using `tan(pi/12)` range reduction + degree-21 Horner polynomial in `src/det_math.rs`, Direct WASM `src/wasm/trig_ops.rs`, and transpiled Rust (`det_atan2_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **3 New Pure-YAML Flagship Modules:** `examples/yaml/kernel_rope.yaml`, `examples/yaml/kernel_cross_entropy.yaml`, and `examples/yaml/turret_game.yaml` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify` tamper-verified).
+- **Waves 91–93 (30 new `< 4 KiB` zero-WASI sims -> 631 `.ruchy` flagship sims total):** Navigation/radar bearing (Wave 91), control Bode phase & DSP demodulation (Wave 92), and orbital mechanics / optics / 2D geometry (Wave 93) (`tests/wave93_atan2_suite.rs`).
+
 ## [5.92.0] - 2026-12-20
 - **SEXCENTENNIAL 600-Flagship-Sim Milestone (Waves 87–90, 40 new `< 4 KiB` zero-WASI sims -> 601 `.ruchy` sims total):** Deep learning/RL/solitons (Wave 87), structural/fluid/thermal engineering (Wave 88), quantitative finance/actuarial/risk (Wave 89), and astrophysics/relativity/cosmology culminating in `#600 sexcentennial_600_universe` (Wave 90).
 - **Deterministic `tanh_f64` across all 4 backends:** Zero-`libm`, zero-FMA `tanh_f64` in `src/det_math.rs`, Direct WASM (`src/wasm/prim_ops.rs` reusing `HelperKind::ExpF64`), and transpiled Rust (`det_tanh_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.

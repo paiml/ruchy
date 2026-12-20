@@ -1,0 +1,20 @@
+# Pure-YAML Provable Numerically-Stable Cross-Entropy Loss Kernel (zero-WASI < 4 KiB).
+def: ce_loss3
+total: true
+export: true
+args:
+  z0: f64
+  z1: f64
+  z2: f64
+returns: f64
+body: |
+  let m0 := if z0 > z1 then z0 else z1
+  let m := if m0 > z2 then m0 else z2
+  let lse := m + ln_f64 (exp_f64 (z0 - m) + exp_f64 (z1 - m) + exp_f64 (z2 - m))
+  lse - z1
+---
+def: main
+total: true
+returns: f64
+body: |
+  ce_loss3 1.2 2.8 (0.0 - 0.5)

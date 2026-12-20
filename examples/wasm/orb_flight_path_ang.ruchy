@@ -1,0 +1,4 @@
+def fpa (ecc : f64) (nu : f64) : f64 :=
+  atan2_f64 (ecc * sin_f64 nu) (1.0 + ecc * cos_f64 nu)
+
+def main : f64 := fpa 0.35 0.8 + fpa 0.35 1.9

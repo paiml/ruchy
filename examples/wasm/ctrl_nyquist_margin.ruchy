@@ -1,0 +1,9 @@
+def nyq (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 12.0
+  else
+    let w := nat_to_f64 k * 0.4
+    let re := 1.0 - w * w * 0.1
+    let im := 0.0 - 0.6 * w
+    nyq (k - 1) (acc + atan2_f64 im re)
+
+def main : f64 := nyq 12 0.0

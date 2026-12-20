@@ -1,0 +1,4 @@
+def brewster (n1 : f64) (n2 : f64) : f64 :=
+  atan2_f64 n2 n1
+
+def main : f64 := brewster 1.0 1.52 + brewster 1.333 1.52

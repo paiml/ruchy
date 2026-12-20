@@ -213,6 +213,58 @@ pub fn tanh_f64(x: f64) -> f64 {
     (e - 1.0) / (e + 1.0)
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `atan2_f64(y, x)`.
+/// Uses `tan(pi/12)` reduction + degree-21 Horner polynomial; `< 1e-14` accuracy and
+/// 0-ULP bit-identical across VM, JIT, Direct WASM, and Rust.
+pub fn atan2_f64(y: f64, x: f64) -> f64 {
+    if y.is_nan() || x.is_nan() {
+        return f64::NAN;
+    }
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    let ay = if y < 0.0 { 0.0 - y } else { y };
+    let swap = ay > ax;
+    let t = if swap { ax / ay } else { ay / ax };
+    const TAN_PI_12: f64 = 0.267_949_192_431_122_7;
+    const SQRT3: f64 = 1.732_050_807_568_877_2;
+    const PI_6: f64 = std::f64::consts::FRAC_PI_6;
+    const PI_2: f64 = std::f64::consts::FRAC_PI_2;
+    const PI: f64 = std::f64::consts::PI;
+    let shifted = t > TAN_PI_12;
+    let u = if shifted {
+        (t * SQRT3 - 1.0) / (t + SQRT3)
+    } else {
+        t
+    };
+    let u2 = u * u;
+    let mut p = 1.0 / 21.0;
+    p = p * u2 - 1.0 / 19.0;
+    p = p * u2 + 1.0 / 17.0;
+    p = p * u2 - 1.0 / 15.0;
+    p = p * u2 + 1.0 / 13.0;
+    p = p * u2 - 1.0 / 11.0;
+    p = p * u2 + 1.0 / 9.0;
+    p = p * u2 - 1.0 / 7.0;
+    p = p * u2 + 1.0 / 5.0;
+    p = p * u2 - 1.0 / 3.0;
+    p = p * u2 + 1.0;
+    let mut base = u * p;
+    if shifted {
+        base += PI_6;
+    }
+    if swap {
+        base = PI_2 - base;
+    }
+    let a = if x < 0.0 { PI - base } else { base };
+    if y < 0.0 {
+        0.0 - a
+    } else {
+        a
+    }
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -328,5 +380,49 @@ fn det_tanh_f64(x: f64) -> f64 {
     }
     let e = det_exp_f64(2.0 * x);
     (e - 1.0) / (e + 1.0)
+}
+fn det_atan2_f64(y: f64, x: f64) -> f64 {
+    if y.is_nan() || x.is_nan() {
+        return f64::NAN;
+    }
+    if x == 0.0 && y == 0.0 {
+        return 0.0;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    let ay = if y < 0.0 { 0.0 - y } else { y };
+    let swap = ay > ax;
+    let t = if swap { ax / ay } else { ay / ax };
+    const TAN_PI_12: f64 = 0.267_949_192_431_122_7;
+    const SQRT3: f64 = 1.732_050_807_568_877_2;
+    const PI_6: f64 = std::f64::consts::FRAC_PI_6;
+    const PI_2: f64 = std::f64::consts::FRAC_PI_2;
+    const PI: f64 = std::f64::consts::PI;
+    let shifted = t > TAN_PI_12;
+    let u = if shifted {
+        (t * SQRT3 - 1.0) / (t + SQRT3)
+    } else {
+        t
+    };
+    let u2 = u * u;
+    let mut p = 1.0 / 21.0;
+    p = p * u2 - 1.0 / 19.0;
+    p = p * u2 + 1.0 / 17.0;
+    p = p * u2 - 1.0 / 15.0;
+    p = p * u2 + 1.0 / 13.0;
+    p = p * u2 - 1.0 / 11.0;
+    p = p * u2 + 1.0 / 9.0;
+    p = p * u2 - 1.0 / 7.0;
+    p = p * u2 + 1.0 / 5.0;
+    p = p * u2 - 1.0 / 3.0;
+    p = p * u2 + 1.0;
+    let mut base = u * p;
+    if shifted {
+        base += PI_6;
+    }
+    if swap {
+        base = PI_2 - base;
+    }
+    let a = if x < 0.0 { PI - base } else { base };
+    if y < 0.0 { 0.0 - a } else { a }
 }
 "##;

@@ -1,0 +1,6 @@
+def deflect (th : f64) (n : f64) : f64 :=
+  let s := sin_f64 th / n
+  let c := sqrt_f64 (1.0 - s * s)
+  th - atan2_f64 s c
+
+def main : f64 := deflect 0.6 1.5 + deflect 1.0 1.33

@@ -1,0 +1,6 @@
+def gimbal (dx : f64) (dy : f64) (dz : f64) : f64 :=
+  let az := atan2_f64 dy dx
+  let el := atan2_f64 dz (sqrt_f64 (dx * dx + dy * dy))
+  az + el
+
+def main : f64 := gimbal 12.0 5.0 4.0 + gimbal (0.0 - 8.0) 6.0 3.0

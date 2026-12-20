@@ -1,0 +1,11 @@
+def wind_edge (x1 : f64) (y1 : f64) (x2 : f64) (y2 : f64) : f64 :=
+  let cross := x1 * y2 - y1 * x2
+  let dot := x1 * x2 + y1 * y2
+  atan2_f64 cross dot
+
+def main : f64 :=
+  let w1 := wind_edge 1.0 (0.0 - 1.0) 1.0 1.0
+  let w2 := wind_edge 1.0 1.0 (0.0 - 1.0) 1.0
+  let w3 := wind_edge (0.0 - 1.0) 1.0 (0.0 - 1.0) (0.0 - 1.0)
+  let w4 := wind_edge (0.0 - 1.0) (0.0 - 1.0) 1.0 (0.0 - 1.0)
+  w1 + w2 + w3 + w4
