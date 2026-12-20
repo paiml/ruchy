@@ -11,8 +11,8 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
-use crate::types::Ty;
-use std::collections::BTreeMap;
+use crate::types::{Size, Ty, TypeDef, TypeDefBody};
+use std::collections::{BTreeMap, HashMap};
 
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
@@ -85,7 +85,11 @@ fn push_name(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
-fn wasm_ty(ty: &Ty) -> Result<u8, String> {
+fn wasm_ty_in(
+    ty: &Ty,
+    types: &BTreeMap<String, TypeDef>,
+    visiting: &mut Vec<String>,
+) -> Result<u8, String> {
     match ty {
         Ty::Int | Ty::Nat | Ty::Fin(_) => Ok(I64),
         Ty::F64 => Ok(F64),
@@ -93,23 +97,55 @@ fn wasm_ty(ty: &Ty) -> Result<u8, String> {
         Ty::Bool => Ok(I32),
         Ty::Tuple(ts) => {
             for t in ts {
-                wasm_ty(t)?;
+                wasm_ty_in(t, types, visiting)?;
             }
             Ok(I32)
         }
+        Ty::Named(name, args) => {
+            let td = types
+                .get(name)
+                .ok_or_else(|| format!("direct WASM unknown type `{name}`"))?;
+            if visiting.iter().any(|v| v == name) {
+                return Ok(I32);
+            }
+            visiting.push(name.clone());
+            let sub: HashMap<String, Ty> = td
+                .params
+                .iter()
+                .cloned()
+                .zip(args.iter().cloned())
+                .collect();
+            let sizes: HashMap<String, Size> = HashMap::new();
+            match &td.body {
+                TypeDefBody::Record(fields) => {
+                    for (_, fty) in fields {
+                        wasm_ty_in(&fty.subst(&sub, &sizes), types, visiting)?;
+                    }
+                }
+                TypeDefBody::Variants(variants) => {
+                    for (_, fs) in variants {
+                        for fty in fs {
+                            wasm_ty_in(&fty.subst(&sub, &sizes), types, visiting)?;
+                        }
+                    }
+                }
+            }
+            visiting.pop();
+            Ok(I32)
+        }
         Ty::Fn(..) => Ok(I32),
-        Ty::Vec(elem, _) => match elem.as_ref() {
-            Ty::F64 | Ty::F32 | Ty::Int | Ty::Nat | Ty::Bool => Ok(I32),
-            other => Err(format!("direct WASM does not yet support Vec<{other}>")),
-        },
+        Ty::Vec(elem, _) => {
+            wasm_ty_in(elem, types, visiting)?;
+            Ok(I32)
+        }
         other => Err(format!("direct WASM does not yet support type `{other}`")),
     }
 }
 
 fn elem_size(ty: &Ty) -> Result<i32, String> {
     match ty {
-        Ty::Int | Ty::Nat | Ty::F64 => Ok(8),
-        Ty::F32 | Ty::Bool => Ok(4),
+        Ty::Int | Ty::Nat | Ty::Fin(_) | Ty::F64 => Ok(8),
+        Ty::F32 | Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => Ok(4),
         other => Err(format!("direct WASM unsupported vector element `{other}`")),
     }
 }
@@ -146,10 +182,14 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         sec_type.push(0x60); // func type
         uleb(&mut sec_type, f.params.len() as u64);
         for p in &f.params {
-            sec_type.push(wasm_ty(&f.regs[*p as usize])?);
+            sec_type.push(wasm_ty_in(
+                &f.regs[*p as usize],
+                &module.types,
+                &mut Vec::new(),
+            )?);
         }
         sec_type.push(1); // 1 result
-        sec_type.push(wasm_ty(&f.ret)?);
+        sec_type.push(wasm_ty_in(&f.ret, &module.types, &mut Vec::new())?);
     }
 
     // Section 3: Function section
@@ -207,7 +247,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     let mut sec_code = Vec::new();
     uleb(&mut sec_code, module.fns.len() as u64);
     for f in &module.fns {
-        let body = emit_func(f, &fn_index)?;
+        let body = emit_func(f, &fn_index, &module.types)?;
         uleb(&mut sec_code, body.len() as u64);
         sec_code.extend_from_slice(&body);
     }
@@ -225,6 +265,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
 struct FnEmit<'a> {
     f: &'a Func,
     fn_index: &'a BTreeMap<&'a str, u32>,
+    types: &'a BTreeMap<String, TypeDef>,
     /// Map IR Reg -> WASM local index
     reg_local: Vec<u32>,
     tmp_i64_a: u32,
@@ -239,7 +280,11 @@ struct FnEmit<'a> {
     fn_refs: BTreeMap<Reg, String>,
 }
 
-fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String> {
+fn emit_func(
+    f: &Func,
+    fn_index: &BTreeMap<&str, u32>,
+    types: &BTreeMap<String, TypeDef>,
+) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
     let mut next_local = 0u32;
@@ -251,7 +296,7 @@ fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String
     for (r, ty) in f.regs.iter().enumerate() {
         if reg_local[r] == u32::MAX {
             reg_local[r] = next_local;
-            extra_locals.push(wasm_ty(ty)?);
+            extra_locals.push(wasm_ty_in(ty, types, &mut Vec::new())?);
             next_local += 1;
         }
     }
@@ -271,6 +316,7 @@ fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String
     let mut em = FnEmit {
         f,
         fn_index,
+        types,
         reg_local,
         tmp_i64_a,
         tmp_i64_b,
@@ -340,7 +386,7 @@ impl FnEmit<'_> {
     }
 
     fn emit_default_ret(&mut self) -> Result<(), String> {
-        match wasm_ty(&self.f.ret)? {
+        match wasm_ty_in(&self.f.ret, self.types, &mut Vec::new())? {
             I64 => self.i64_const(0),
             I32 => self.i32_const(0),
             F64 => self.f64_const(0.0),
@@ -609,8 +655,12 @@ impl FnEmit<'_> {
                 match elem.as_ref() {
                     Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x00]), // f64.load
                     Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x00]), // f32.load
-                    Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x00]), // i64.load
-                    Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x00]), // i32.load
+                    Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                        self.code.extend_from_slice(&[0x29, 0x03, 0x00])
+                    } // i64.load
+                    Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                        self.code.extend_from_slice(&[0x28, 0x02, 0x00])
+                    } // i32.load
                     _ => unreachable!(),
                 }
                 self.local_set(self.reg_local[*d as usize]);
@@ -649,73 +699,34 @@ impl FnEmit<'_> {
                 match elem.as_ref() {
                     Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x00]), // f64.store
                     Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x00]), // f32.store
-                    Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x00]), // i64.store
-                    Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x00]), // i32.store
+                    Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                        self.code.extend_from_slice(&[0x37, 0x03, 0x00])
+                    } // i64.store
+                    Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                        self.code.extend_from_slice(&[0x36, 0x02, 0x00])
+                    } // i32.store
                     _ => unreachable!(),
                 }
                 self.local_get(self.reg_local[*a as usize]);
                 self.local_set(self.reg_local[*d as usize]);
             }
-            Op::Tuple(d, args) if args.is_empty() => {
-                self.i32_const(0);
-                self.local_set(self.reg_local[*d as usize]);
-            }
-            Op::Tuple(d, args) => {
-                let bytes = (args.len() as i32) * 8;
-                self.i32_const(bytes);
-                self.local_set(self.tmp_i32_b);
-                self.emit_alloc()?;
-                let dst_loc = self.reg_local[*d as usize];
-                self.local_get(self.tmp_i32_a);
-                self.local_set(dst_loc);
-                for (i, &arg) in args.iter().enumerate() {
-                    let off = (i as u64) * 8;
-                    self.local_get(dst_loc);
-                    self.local_get(self.reg_local[arg as usize]);
-                    match wasm_ty(&self.f.regs[arg as usize])? {
-                        I64 => {
-                            self.code.extend_from_slice(&[0x37, 0x03]);
-                            uleb(&mut self.code, off);
-                        }
-                        F64 => {
-                            self.code.extend_from_slice(&[0x39, 0x03]);
-                            uleb(&mut self.code, off);
-                        }
-                        F32 => {
-                            self.code.extend_from_slice(&[0x38, 0x02]);
-                            uleb(&mut self.code, off);
-                        }
-                        I32 => {
-                            self.code.extend_from_slice(&[0x36, 0x02]);
-                            uleb(&mut self.code, off);
-                        }
-                        _ => unreachable!(),
-                    }
-                }
+            Op::Tuple(d, args) | Op::Record(d, args) => {
+                self.emit_tuple_or_record(*d, args)?;
             }
             Op::Get(d, a, idx) => {
-                let off = u64::from(*idx) * 8;
-                self.local_get(self.reg_local[*a as usize]);
-                match wasm_ty(&self.f.regs[*d as usize])? {
-                    I64 => {
-                        self.code.extend_from_slice(&[0x29, 0x03]);
-                        uleb(&mut self.code, off);
-                    }
-                    F64 => {
-                        self.code.extend_from_slice(&[0x2b, 0x03]);
-                        uleb(&mut self.code, off);
-                    }
-                    F32 => {
-                        self.code.extend_from_slice(&[0x2a, 0x02]);
-                        uleb(&mut self.code, off);
-                    }
-                    I32 => {
-                        self.code.extend_from_slice(&[0x28, 0x02]);
-                        uleb(&mut self.code, off);
-                    }
-                    _ => unreachable!(),
-                }
-                self.local_set(self.reg_local[*d as usize]);
+                self.emit_get(*d, *a, *idx)?;
+            }
+            Op::SetField(d, a, idx, val) => {
+                self.emit_set_field(*d, *a, *idx, *val)?;
+            }
+            Op::Variant(d, v_idx, args) => {
+                self.emit_variant(*d, *v_idx, args)?;
+            }
+            Op::IsVariant(d, a, v_idx) => {
+                self.emit_is_variant(*d, *a, *v_idx);
+            }
+            Op::Payload(d, a, _v_idx, f_idx) => {
+                self.emit_payload(*d, *a, *f_idx)?;
             }
             Op::List(d, args) => {
                 let Ty::Vec(elem, _) = &self.f.regs[*d as usize] else {
@@ -738,8 +749,12 @@ impl FnEmit<'_> {
                     match elem.as_ref() {
                         Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x00]),
                         Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x00]),
-                        Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x00]),
-                        Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x00]),
+                        Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                            self.code.extend_from_slice(&[0x37, 0x03, 0x00])
+                        }
+                        Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                            self.code.extend_from_slice(&[0x36, 0x02, 0x00])
+                        }
                         _ => unreachable!(),
                     }
                 }
@@ -944,10 +959,14 @@ impl FnEmit<'_> {
                 self.code.push(0x6a);
                 self.local_get(v_loc);
                 match elem {
-                    Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x08]), // i64.store offset=8
+                    Ty::Int | Ty::Nat | Ty::Fin(_) => {
+                        self.code.extend_from_slice(&[0x37, 0x03, 0x08])
+                    } // i64.store offset=8
                     Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]), // f64.store offset=8
                     Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]), // f32.store offset=8
-                    Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x08]), // i32.store offset=8
+                    Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                        self.code.extend_from_slice(&[0x36, 0x02, 0x08])
+                    } // i32.store offset=8
                     other => {
                         return Err(format!("direct WASM `fill` unsupported element `{other}`"))
                     }
@@ -1241,11 +1260,19 @@ impl FnEmit<'_> {
                 let elem = elem.as_ref().clone();
                 self.emit_vec_bin(d, bop, la, lb, &elem)?;
             }
+            Ty::Tuple(_) | Ty::Named(_, _) => match bop {
+                BinOp::Eq | BinOp::Ne => {
+                    self.emit_adt_eq(d, la, lb, ta, bop == BinOp::Ne)?;
+                }
+                _ => return Err(format!("direct WASM unsupported binop `{bop:?}` on `{ta}`")),
+            },
             other => return Err(format!("direct WASM unsupported binop type `{other}`")),
         }
         Ok(())
     }
 }
 
+#[path = "adt_ops.rs"]
+mod adt_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;

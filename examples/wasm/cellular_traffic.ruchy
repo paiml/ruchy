@@ -1,0 +1,41 @@
+-- Flagship #26: Nagel-Schreckenberg 1D Highway Traffic CA (< 4 KiB zero-WASI Direct WASM)
+-- Uses Vec<Int> road cells + user-defined Telemetry record with SetField updates.
+
+type Telemetry := { flux : Int, stops : Int }
+
+def main : Int :=
+  let n : Nat := 16
+  let vmax : Int := 3
+  let mut road := fill 16 (0 - 1)
+  road[0] := 1
+  road[3] := 2
+  road[7] := 0
+  road[11] := 3
+  road[14] := 1
+  let mut stats := { flux := 0, stops := 0 }
+  for step in 0..25 do
+    let mut next_road := fill 16 (0 - 1)
+    for i in 0..16 do
+      let v := road[i]
+      if v >= 0 then
+        let mut gap : Int := 0
+        let mut open := true
+        for d in 1..4 do
+          let idx := (i + d) % n
+          let occ := road[idx]
+          if open && occ < 0 then
+            gap := gap + 1
+          else
+            open := false
+        let v1 := if v < vmax then v + 1 else v
+        let v2 := if v1 > gap then gap else v1
+        let move_nat : Nat := if v2 == 0 then 0 else if v2 == 1 then 1 else if v2 == 2 then 2 else 3
+        let dest := (i + move_nat) % n
+        next_road[dest] := v2
+        if v2 == 0 then
+          stats.stops := stats.stops + 1
+        else
+          stats.flux := stats.flux + v2
+      else ()
+    road := next_road
+  stats.flux * 100 + stats.stops

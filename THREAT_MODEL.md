@@ -160,3 +160,5 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - **Direct WASM `Ty::Tuple`, `Op::Tuple`, and `Op::Get`**: Allocates `8 * arity` bytes in bump-allocated linear memory (with OOM `FAULT_MEMORY` check) and accesses statically-typed field indices at offset `idx * 8`; verified 4-way bit-exact under `wasmtime 51.0.2` (`tests/wave13_suite.rs`).
 - **Lean 4.15.0 `x % y <= x` bound**: Sound for all unsigned `Nat` (`y > 0`) and non-negative signed `Int` (`0 <= x /\ 0 < y`); verified in live Lean 4.15.0 (`tests/wave13_suite.rs`).
+
+- **v5.17.0 (Wave 15+16+17):** Direct WASM (`src/wasm/adt_ops.rs`, `src/wasm/emit.rs`, `src/wasm/vec_ops.rs`) natively emits user-defined records (`Op::Record`, `Op::Get`, `Op::SetField`), tagged enums / recursive ADTs (`Op::Variant`, `Op::IsVariant`, `Op::Payload`, `match`), structural `==`/`!=` on tuples/records/enums, and `Vec<Record/Enum/Tuple/Vec>` with `map`/`fold`; `src/vc.rs` propagates `Val::Fields` through tuples, records, and `SetField` for Lean `4.15.0` bounds proofs; 26 `.ruchy` flagship `< 4 KiB` zero-WASI sims verified 4-way bit-exact.

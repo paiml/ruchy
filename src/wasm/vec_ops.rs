@@ -630,10 +630,12 @@ impl FnEmit<'_> {
         self.code.push(0x6c);
         self.code.push(0x6a);
         match in_elem {
-            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
+            Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
             Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x08]),
             Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x08]),
-            Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x08]),
+            Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                self.code.extend_from_slice(&[0x28, 0x02, 0x08])
+            }
             other => return Err(format!("direct WASM `map` unsupported input `{other}`")),
         }
         // call callee_idx(xs[i])
@@ -641,10 +643,12 @@ impl FnEmit<'_> {
         uleb(&mut self.code, u64::from(callee_idx));
         // Store result before checking fault (dst_addr is on stack)
         match out_elem {
-            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x37, 0x03, 0x08]),
+            Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x37, 0x03, 0x08]),
             Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, 0x08]),
             Ty::F32 => self.code.extend_from_slice(&[0x38, 0x02, 0x08]),
-            Ty::Bool => self.code.extend_from_slice(&[0x36, 0x02, 0x08]),
+            Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                self.code.extend_from_slice(&[0x36, 0x02, 0x08])
+            }
             other => return Err(format!("direct WASM `map` unsupported output `{other}`")),
         }
         // Propagate fault immediately if callee faulted
@@ -707,10 +711,12 @@ impl FnEmit<'_> {
         self.code.push(0x6c);
         self.code.push(0x6a);
         match in_elem {
-            Ty::Int | Ty::Nat => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
+            Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x29, 0x03, 0x08]),
             Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, 0x08]),
             Ty::F32 => self.code.extend_from_slice(&[0x2a, 0x02, 0x08]),
-            Ty::Bool => self.code.extend_from_slice(&[0x28, 0x02, 0x08]),
+            Ty::Bool | Ty::Tuple(_) | Ty::Named(_, _) | Ty::Vec(..) | Ty::Fn(..) => {
+                self.code.extend_from_slice(&[0x28, 0x02, 0x08])
+            }
             other => return Err(format!("direct WASM `fold` unsupported input `{other}`")),
         }
         self.code.push(0x10);
