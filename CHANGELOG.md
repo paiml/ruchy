@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.45.0] - 2026-12-20
+
+- **150-Flagship-Sim Sesquicentennial Milestone (`examples/wasm/*.ruchy`):** Added 10 new `< 4 KiB` zero-WASI Direct-WASM simulations (`shellsort_10`, `insertion_sort_10`, `selection_sort_10`, `chebyshev_nodes_6`, `hermite_poly_eval`, `legendre_poly_eval`, `catalan_dp_10`, `bell_triangle_7`, `pascal_binomial_row`, `sieve_primes_64`), reaching **150 verified 4-way bit-exact flagship simulations** across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.
+- **Direct WASM Folded Unary `Neg` (`src/wasm/emit.rs`):** Emits constant `i64.const`/`f64.const`/`f32.const` directly on `Op::Un(Neg)` of known constants, eliminating overflow checks and NaN canonicalization on compile-time negated literals.
+
 ## [5.44.0] - 2026-12-20
 
 - **Direct WASM Constant-Folding Modularization & `f32` Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Extracted `ConstEnv` into `src/wasm/const_fold.rs` (shrinking `src/wasm/emit.rs` from `1,882` LOC to `~1,660` LOC, well under the 2,000-LOC modularity budget) and added IEEE-754 bit-exact `f32` compile-time constant folding alongside `f64`, `Int`, `Nat`, and `Bool`.

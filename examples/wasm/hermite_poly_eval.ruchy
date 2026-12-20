@@ -1,0 +1,13 @@
+-- Physicists' Hermite orthogonal polynomials H_n(x) recurrence (n = 0..7, x = 1.25)
+def main : f64 :=
+  let x := 1.25
+  let mut h0 := 1.0
+  let mut h1 := 2.0 * x
+  let mut acc := h0 + h1
+  for n in 1..7 do
+    let nf := int_to_f64 n
+    let h2 := 2.0 * x * h1 - 2.0 * nf * h0
+    h0 := h1
+    h1 := h2
+    acc := acc + h1
+  acc

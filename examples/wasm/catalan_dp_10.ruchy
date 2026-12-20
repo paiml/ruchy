@@ -1,0 +1,9 @@
+-- Catalan numbers C_0..C_10 via Segner recurrence DP (C_10 = 16796)
+def main : Int :=
+  let mut c := [1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for n in 2..11 do
+    let mut s := 0
+    for i in 0..n do
+      s := s + c[i] * c[n - 1 - i]
+    c[n] := s
+  c[10]

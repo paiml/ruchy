@@ -804,27 +804,39 @@ impl FnEmit<'_> {
                         self.code.push(0x45); // i32.eqz
                     }
                     (UnOp::Neg, Ty::Int) => {
-                        // Check i64::MIN overflow
-                        self.local_get(self.reg_local[*a as usize]);
-                        self.i64_const(i64::MIN);
-                        self.code.push(0x51); // i64.eq
-                        self.code.push(0x04);
-                        self.code.push(0x40);
-                        self.emit_fault_return(FAULT_OVERFLOW)?;
-                        self.code.push(0x0b);
-                        self.i64_const(0);
-                        self.local_get(self.reg_local[*a as usize]);
-                        self.code.push(0x7d); // i64.sub
+                        if let Some(neg) = self.consts.ints.get(a).and_then(|v| v.checked_neg()) {
+                            self.i64_const(neg);
+                        } else {
+                            // Check i64::MIN overflow
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.i64_const(i64::MIN);
+                            self.code.push(0x51); // i64.eq
+                            self.code.push(0x04);
+                            self.code.push(0x40);
+                            self.emit_fault_return(FAULT_OVERFLOW)?;
+                            self.code.push(0x0b);
+                            self.i64_const(0);
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.code.push(0x7d); // i64.sub
+                        }
                     }
                     (UnOp::Neg, Ty::F64) => {
-                        self.local_get(self.reg_local[*a as usize]);
-                        self.code.push(0x9a); // f64.neg
-                        self.emit_canon_f64();
+                        if let Some(&x) = self.consts.f64s.get(a) {
+                            self.f64_const(-x);
+                        } else {
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.code.push(0x9a); // f64.neg
+                            self.emit_canon_f64();
+                        }
                     }
                     (UnOp::Neg, Ty::F32) => {
-                        self.local_get(self.reg_local[*a as usize]);
-                        self.code.push(0x8c); // f32.neg
-                        self.emit_canon_f32();
+                        if let Some(&x) = self.consts.f32s.get(a) {
+                            self.f32_const(-x);
+                        } else {
+                            self.local_get(self.reg_local[*a as usize]);
+                            self.code.push(0x8c); // f32.neg
+                            self.emit_canon_f32();
+                        }
                     }
                     (UnOp::Neg, Ty::Vec(elem, _)) => {
                         let elem = elem.as_ref().clone();

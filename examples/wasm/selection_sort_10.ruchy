@@ -1,0 +1,15 @@
+-- 10-element selection sort with swap count checksum
+def main : Int :=
+  let mut a := [50, 20, 40, 10, 30, 90, 70, 60, 80, 0]
+  let mut swaps := 0
+  for i in 0..9 do
+    let mut best := i
+    for j in (i + 1)..10 do
+      if a[j] < a[best] then
+        best := j
+    if best != i then
+      let tmp := a[i]
+      a[i] := a[best]
+      a[best] := tmp
+      swaps := swaps + 1
+  a[0] + a[5] + a[9] + swaps
