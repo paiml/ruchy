@@ -1,0 +1,20 @@
+-- Flagship #28: Higher-Order Composite Simpson's Quadrature (< 4 KiB zero-WASI Direct WASM)
+-- Exercises WASM funcref table + call_indirect passing (f : f64 -> f64) as a first-class parameter.
+
+def simpson (f : f64 -> f64) (a : f64) (b : f64) (n : Int) : f64 :=
+  let h := (b - a) / int_to_f64 n
+  let mut acc := f a + f b
+  for i in 1..n do
+    let x := a + int_to_f64 i * h
+    let w := if i % 2 == 0 then 2.0 else 4.0
+    acc := acc + w * f x
+  acc * h / 3.0
+
+def poly_cubic (x : f64) : f64 := x * x * x - 2.0 * x + 1.0
+
+def bell_curve (x : f64) : f64 := 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let i1 := simpson poly_cubic 0.0 2.0 100
+  let i2 := simpson bell_curve 0.0 1.0 100
+  i1 + i2

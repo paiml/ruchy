@@ -17,9 +17,11 @@ use std::collections::{BTreeMap, HashMap};
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
 const SEC_FUNC: u8 = 3;
+const SEC_TABLE: u8 = 4;
 const SEC_MEM: u8 = 5;
 const SEC_GLOBAL: u8 = 6;
 const SEC_EXPORT: u8 = 7;
+const SEC_ELEM: u8 = 9;
 const SEC_CODE: u8 = 10;
 
 // WASM value types
@@ -175,21 +177,19 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         fn_index.insert(f.name.as_str(), i as u32);
     }
 
-    // Section 1: Type section (one signature per function)
-    let mut sec_type = Vec::new();
-    uleb(&mut sec_type, module.fns.len() as u64);
+    // Collect initial function signatures (one per function so func i has type idx i).
+    let mut type_sigs: Vec<(Vec<u8>, u8)> = Vec::with_capacity(module.fns.len());
     for f in &module.fns {
-        sec_type.push(0x60); // func type
-        uleb(&mut sec_type, f.params.len() as u64);
+        let mut ps = Vec::with_capacity(f.params.len());
         for p in &f.params {
-            sec_type.push(wasm_ty_in(
+            ps.push(wasm_ty_in(
                 &f.regs[*p as usize],
                 &module.types,
                 &mut Vec::new(),
             )?);
         }
-        sec_type.push(1); // 1 result
-        sec_type.push(wasm_ty_in(&f.ret, &module.types, &mut Vec::new())?);
+        let r = wasm_ty_in(&f.ret, &module.types, &mut Vec::new())?;
+        type_sigs.push((ps, r));
     }
 
     // Section 3: Function section
@@ -198,6 +198,14 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     for i in 0..module.fns.len() {
         uleb(&mut sec_func, i as u64);
     }
+
+    // Section 4: Table section (funcref table with all module functions for call_indirect)
+    let mut sec_table = Vec::new();
+    uleb(&mut sec_table, 1);
+    sec_table.push(0x70); // funcref
+    sec_table.push(0x01); // has max
+    uleb(&mut sec_table, module.fns.len() as u64);
+    uleb(&mut sec_table, module.fns.len() as u64);
 
     // Section 5: Memory section (1 initial page = 64 KiB, max 64 pages = 4 MiB)
     let mut sec_mem = Vec::new();
@@ -243,21 +251,49 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         uleb(&mut sec_export, u64::from(*idx));
     }
 
-    // Section 10: Code section
+    // Section 9: Element section (populate funcref table 0 at offset 0 with 0..fns.len())
+    let mut sec_elem = Vec::new();
+    uleb(&mut sec_elem, 1);
+    uleb(&mut sec_elem, 0); // table 0
+    sec_elem.extend_from_slice(&[0x41, 0x00, 0x0b]); // i32.const 0; end
+    uleb(&mut sec_elem, module.fns.len() as u64);
+    for i in 0..module.fns.len() {
+        uleb(&mut sec_elem, i as u64);
+    }
+
+    // Section 10: Code section (built before serializing SEC_TYPE so call_indirect can intern sigs)
+    let mut used_table = false;
     let mut sec_code = Vec::new();
     uleb(&mut sec_code, module.fns.len() as u64);
     for f in &module.fns {
-        let body = emit_func(f, &fn_index, &module.types)?;
+        let body = emit_func(f, &fn_index, &module.types, &mut type_sigs, &mut used_table)?;
         uleb(&mut sec_code, body.len() as u64);
         sec_code.extend_from_slice(&body);
+    }
+
+    // Section 1: Type section (serialized after codegen with all interned call_indirect sigs)
+    let mut sec_type = Vec::new();
+    uleb(&mut sec_type, type_sigs.len() as u64);
+    for (ps, r) in &type_sigs {
+        sec_type.push(0x60); // func type
+        uleb(&mut sec_type, ps.len() as u64);
+        sec_type.extend_from_slice(ps);
+        sec_type.push(1); // 1 result
+        sec_type.push(*r);
     }
 
     let mut out = HEADER.to_vec();
     push_section(&mut out, SEC_TYPE, &sec_type);
     push_section(&mut out, SEC_FUNC, &sec_func);
+    if used_table {
+        push_section(&mut out, SEC_TABLE, &sec_table);
+    }
     push_section(&mut out, SEC_MEM, &sec_mem);
     push_section(&mut out, SEC_GLOBAL, &sec_global);
     push_section(&mut out, SEC_EXPORT, &sec_export);
+    if used_table {
+        push_section(&mut out, SEC_ELEM, &sec_elem);
+    }
     push_section(&mut out, SEC_CODE, &sec_code);
     Ok(out)
 }
@@ -278,12 +314,17 @@ struct FnEmit<'a> {
     /// Stack of breakable depth offsets (how many WASM blocks each IR breakable occupies)
     block_depths: Vec<u32>,
     fn_refs: BTreeMap<Reg, String>,
+    closures: BTreeMap<Reg, (String, Vec<Reg>)>,
+    type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
+    used_table: &'a mut bool,
 }
 
 fn emit_func(
     f: &Func,
     fn_index: &BTreeMap<&str, u32>,
     types: &BTreeMap<String, TypeDef>,
+    type_sigs: &mut Vec<(Vec<u8>, u8)>,
+    used_table: &mut bool,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -327,6 +368,9 @@ fn emit_func(
         code: Vec::new(),
         block_depths: Vec::new(),
         fn_refs: BTreeMap::new(),
+        closures: BTreeMap::new(),
+        type_sigs,
+        used_table,
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -348,6 +392,19 @@ fn emit_func(
 }
 
 impl FnEmit<'_> {
+    pub(super) fn intern_type_sig(&mut self, params: Vec<u8>, ret: u8) -> u32 {
+        *self.used_table = true;
+        if let Some(pos) = self
+            .type_sigs
+            .iter()
+            .position(|(p, r)| *p == params && *r == ret)
+        {
+            return pos as u32;
+        }
+        let idx = self.type_sigs.len() as u32;
+        self.type_sigs.push((params, ret));
+        idx
+    }
     fn local_get(&mut self, l: u32) {
         self.code.push(0x20);
         uleb(&mut self.code, u64::from(l));
@@ -540,14 +597,81 @@ impl FnEmit<'_> {
             Op::Move(d, a) => {
                 if let Some(name) = self.fn_refs.get(a).cloned() {
                     self.fn_refs.insert(*d, name);
+                    self.closures.remove(d);
+                } else if let Some(cl) = self.closures.get(a).cloned() {
+                    self.closures.insert(*d, cl);
+                    self.fn_refs.remove(d);
+                } else {
+                    self.fn_refs.remove(d);
+                    self.closures.remove(d);
                 }
                 self.local_get(self.reg_local[*a as usize]);
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::FnRef(d, name) => {
+                let idx = *self
+                    .fn_index
+                    .get(name.as_str())
+                    .ok_or_else(|| format!("direct WASM unknown function ref `{name}`"))?;
                 self.fn_refs.insert(*d, name.clone());
+                self.closures.remove(d);
+                self.i32_const(idx as i32);
+                self.local_set(self.reg_local[*d as usize]);
+            }
+            Op::Closure(d, name, captures) => {
+                if !self.fn_index.contains_key(name.as_str()) {
+                    return Err(format!("direct WASM unknown closure target `{name}`"));
+                }
+                self.closures.insert(*d, (name.clone(), captures.clone()));
+                self.fn_refs.remove(d);
                 self.i32_const(0);
                 self.local_set(self.reg_local[*d as usize]);
+            }
+            Op::CallReg(d, f_reg, args) => {
+                if let Some((name, caps)) = self.closures.get(f_reg).cloned() {
+                    let callee_idx = self.fn_index[name.as_str()];
+                    for c in &caps {
+                        self.local_get(self.reg_local[*c as usize]);
+                    }
+                    for a in args {
+                        self.local_get(self.reg_local[*a as usize]);
+                    }
+                    self.code.push(0x10); // call
+                    uleb(&mut self.code, u64::from(callee_idx));
+                } else if let Some(name) = self.fn_refs.get(f_reg).cloned() {
+                    let callee_idx = self.fn_index[name.as_str()];
+                    for a in args {
+                        self.local_get(self.reg_local[*a as usize]);
+                    }
+                    self.code.push(0x10); // call
+                    uleb(&mut self.code, u64::from(callee_idx));
+                } else {
+                    let mut p_wtys = Vec::with_capacity(args.len());
+                    for a in args {
+                        p_wtys.push(wasm_ty_in(
+                            &self.f.regs[*a as usize],
+                            self.types,
+                            &mut Vec::new(),
+                        )?);
+                        self.local_get(self.reg_local[*a as usize]);
+                    }
+                    let r_wty = wasm_ty_in(&self.f.regs[*d as usize], self.types, &mut Vec::new())?;
+                    let tidx = self.intern_type_sig(p_wtys, r_wty);
+                    self.local_get(self.reg_local[*f_reg as usize]);
+                    self.code.push(0x11); // call_indirect
+                    uleb(&mut self.code, u64::from(tidx));
+                    self.code.push(0x00); // table 0
+                }
+                self.local_set(self.reg_local[*d as usize]);
+                self.global_get(G_FAULT);
+                self.code.extend_from_slice(&[0x04, 0x40]);
+                self.global_get(G_DEPTH);
+                self.i32_const(1);
+                self.code.push(0x6b);
+                self.global_set(G_DEPTH);
+                self.emit_default_ret()?;
+                self.code.push(0x0f);
+                self.code.push(0x0b);
             }
             Op::Un(d, uop, a) => {
                 let ta = &self.f.regs[*a as usize];

@@ -89,6 +89,10 @@ fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
         "examples/wasm/schrodinger_1d.ruchy",
         "examples/wasm/cellular_traffic.ruchy",
         "examples/wasm/particle_swarm_vec.ruchy",
+        "examples/wasm/simpson_quadrature.ruchy",
+        "examples/wasm/bisection_root.ruchy",
+        "examples/wasm/spring_cloth_1d.ruchy",
+        "examples/wasm/matrix_2d_stencil.ruchy",
     ];
     for path in sims {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));

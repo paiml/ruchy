@@ -1,0 +1,24 @@
+-- Flagship #31: 2D Matrix (Vec<Vec<f64>>) Laplace Jacobi Solver (< 4 KiB zero-WASI Direct WASM)
+-- Demonstrates first-class nested 2D vectors (Vec<Vec<f64>>) in Direct WASM.
+
+def relax_row (up : Vec f64 4) (mid : Vec f64 4) (dn : Vec f64 4) : Vec f64 4 :=
+  [
+    1.0,
+    0.25 * (up[1] + dn[1] + mid[0] + mid[2]),
+    0.25 * (up[2] + dn[2] + mid[1] + mid[3]),
+    0.0
+  ]
+
+def main : f64 :=
+  let mut g := [
+    [1.0, 1.0, 1.0, 1.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0],
+    [1.0, 0.0, 0.0, 0.0]
+  ]
+  for iter in 0..20 do
+    let r1 := relax_row g[0] g[1] g[2]
+    let r2 := relax_row g[1] g[2] g[3]
+    g[1] := r1
+    g[2] := r2
+  g[1][1] + g[1][2] + g[2][1] + g[2][2]
