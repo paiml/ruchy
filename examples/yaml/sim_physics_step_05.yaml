@@ -1,0 +1,17 @@
+---
+def: step_vel
+args:
+  v: f64
+  drag: f64
+  dt: f64
+returns: f64
+total: true
+body: |
+  clamp_f64 (v * exp_f64 (0.0 - drag * dt)) (0.0 - 100.0) 100.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  step_vel 50.0 0.2 0.016

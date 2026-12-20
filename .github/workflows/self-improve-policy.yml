@@ -1,0 +1,30 @@
+name: self-improve-policy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  train-apr-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build ruchy release binary
+        run: cargo build --release --locked
+      - name: Self-test RL policy engine
+        run: ./target/release/ruchy policy --self-test
+      - name: Train SHA-256-sealed .apr policy over pure-YAML kernels
+        run: |
+          mkdir -p /tmp/rl-seed
+          cp examples/yaml/kernel_silu_swish.yaml /tmp/rl-seed/
+          cp examples/yaml/kernel_mish.yaml /tmp/rl-seed/
+          cp examples/yaml/kernel_bce_loss.yaml /tmp/rl-seed/
+          cp examples/yaml/kernel_f32_relu.yaml /tmp/rl-seed/
+          ./target/release/ruchy policy --train-dir /tmp/aprender-tuner.apr /tmp/rl-seed
+          ./target/release/ruchy policy --verify /tmp/aprender-tuner.apr
+          ./target/release/ruchy policy --select /tmp/aprender-tuner.apr 0.25,0.15

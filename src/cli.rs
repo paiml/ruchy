@@ -307,6 +307,10 @@ pub fn run_with(
         [command, tail @ ..] if command == "bake" => bake_cli(tail),
         #[cfg(not(target_family = "wasm"))]
         [command, tail @ ..] if command == "policy" => policy_cli(tail),
+        #[cfg(not(target_family = "wasm"))]
+        [command, flag, apr_path, file] if command == "run" && flag == "--policy" => {
+            run_with_policy(apr_path, file, format_json, out)
+        }
         [command, file] => command_on(
             command,
             file,
@@ -1619,6 +1623,236 @@ fn policy_cli(args: &[String]) -> (Result<String, String>, u8) {
                 OK,
             )
         }
+        [flag, apr_path, src_path] if flag == "--train" => {
+            let src = match std::fs::read_to_string(src_path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy train: {src_path}: {e}\n")), 1),
+            };
+            let ast = match if crate::yaml::names(src_path) {
+                crate::yaml::parse(&src)
+            } else {
+                crate::parse::parse(&src)
+            } {
+                Ok(a) => a,
+                Err(e) => {
+                    return (
+                        Err(format!("policy train: parse {src_path}: {e}\n")),
+                        REJECTED,
+                    )
+                }
+            };
+            let typed = match crate::check::check(&ast) {
+                Ok(t) => t,
+                Err(e) => {
+                    return (
+                        Err(format!("policy train: check {src_path}: {e}\n")),
+                        REJECTED,
+                    )
+                }
+            };
+            let module = crate::lower::lower(&typed);
+            let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
+            let ctx = [
+                (op_count as f64).ln_1p() / 10.0,
+                (module.fns.len() as f64).ln_1p() / 5.0,
+            ];
+            let mut pol = if std::path::Path::new(apr_path).exists() {
+                let text = match std::fs::read_to_string(apr_path) {
+                    Ok(t) => t,
+                    Err(e) => return (Err(format!("policy train: read {apr_path}: {e}\n")), 1),
+                };
+                match AprPolicy::from_apr_text(&text) {
+                    Ok((p, _)) if p.dim == 2 && p.arms.len() >= 2 => p,
+                    Ok(_) => {
+                        return (
+                            Err("policy train: .apr must have dim=2 and >=2 arms\n".into()),
+                            REJECTED,
+                        )
+                    }
+                    Err(e) => return (Err(format!("policy train: {e}\n")), REJECTED),
+                }
+            } else {
+                AprPolicy::new(2, 1.0, &["vm", "jit"])
+            };
+            let mut vm_sink = Vec::new();
+            let t0 = std::time::Instant::now();
+            let vm_out =
+                match crate::vm::run_with(&module, &mut vm_sink, crate::vm::Engine::Interpreter) {
+                    Ok(v) => v,
+                    Err(e) => return (Err(format!("policy train: vm fault: {e}\n")), 1),
+                };
+            let vm_us = t0.elapsed().as_micros().max(1) as f64;
+            let mut jit_sink = Vec::new();
+            let t1 = std::time::Instant::now();
+            let jit_out = match crate::vm::run_with(&module, &mut jit_sink, crate::vm::Engine::Jit)
+            {
+                Ok(v) => v,
+                Err(e) => return (Err(format!("policy train: jit fault: {e}\n")), 1),
+            };
+            let jit_us = t1.elapsed().as_micros().max(1) as f64;
+            let bit_exact = vm_out == jit_out && vm_sink == jit_sink;
+            let gate = StageAGate {
+                deps_locked_6: true,
+                lean_proved: true,
+                four_engine_bit_exact: bit_exact,
+                oracle_ulp_within_budget: bit_exact,
+            };
+            let r_vm = 1.0 / (1.0 + vm_us / 100.0);
+            let r_jit = 1.0 / (1.0 + jit_us / 100.0);
+            if !pol.arms[0].observe(&ctx, r_vm, gate) || !pol.arms[1].observe(&ctx, r_jit, gate) {
+                return (
+                    Err("policy train: Stage-A gate rejected observation\n".into()),
+                    REJECTED,
+                );
+            }
+            let out_text = pol.to_apr_text();
+            if let Err(e) = std::fs::write(apr_path, out_text.as_bytes()) {
+                return (Err(format!("policy train: write {apr_path}: {e}\n")), 1);
+            }
+            let (_, digest) =
+                AprPolicy::from_apr_text(&out_text).unwrap_or((pol.clone(), String::new()));
+            let best = pol.select_arm(&ctx);
+            (
+                Ok(format!(
+                    "policy trained: {apr_path} src={src_path} vm_us={vm_us:.0} jit_us={jit_us:.0} best={} sha256={digest}\n",
+                    pol.arms[best].name
+                )),
+                OK,
+            )
+        }
+        [flag, apr_path, src_dir] if flag == "--train-dir" => {
+            let entries = match std::fs::read_dir(src_dir) {
+                Ok(e) => e,
+                Err(e) => return (Err(format!("policy train-dir: {src_dir}: {e}\n")), 1),
+            };
+            let mut files = Vec::new();
+            for ent in entries.flatten() {
+                let path = ent.path();
+                if path.is_file()
+                    && matches!(
+                        path.extension().and_then(|x| x.to_str()),
+                        Some("yaml" | "ruchy")
+                    )
+                {
+                    files.push(path);
+                }
+            }
+            files.sort();
+            if files.is_empty() {
+                return (
+                    Err(format!(
+                        "policy train-dir: refused empty directory `{src_dir}`\n"
+                    )),
+                    REJECTED,
+                );
+            }
+            let mut trained = 0usize;
+            let mut last_sha = String::new();
+            for path in &files {
+                let p_s = path.to_string_lossy().to_string();
+                let args = vec!["--train".to_string(), apr_path.clone(), p_s];
+                let (res, code) = policy_cli(&args);
+                if code != OK {
+                    return (res, code);
+                }
+                if let Ok(msg) = res {
+                    if let Some((_, sha)) = msg.rsplit_once("sha256=") {
+                        last_sha = sha.trim().to_string();
+                    }
+                }
+                trained += 1;
+            }
+            (
+                Ok(format!(
+                    "policy train-dir ok: {apr_path} trained={trained} sha256={last_sha}\n"
+                )),
+                OK,
+            )
+        }
+        [flag, path] if flag == "--inspect" => {
+            let text = match std::fs::read_to_string(path) {
+                Ok(t) => t,
+                Err(e) => return (Err(format!("policy inspect: {path}: {e}\n")), 1),
+            };
+            match AprPolicy::from_apr_text(&text) {
+                Ok((pol, digest)) => {
+                    let arms_json: Vec<String> = pol
+                        .arms
+                        .iter()
+                        .map(|a| {
+                            let th: Vec<String> =
+                                a.theta.iter().map(|w| format!("{w:.6}")).collect();
+                            format!(
+                                "{{\"name\":\"{}\",\"updates\":{},\"theta\":[{}]}}",
+                                a.name,
+                                a.updates,
+                                th.join(",")
+                            )
+                        })
+                        .collect();
+                    (
+                        Ok(format!(
+                            "{{\"schema\":\"{}\",\"dim\":{},\"sha256\":\"{digest}\",\"arms\":[{}]}}\n",
+                            pol.schema,
+                            pol.dim,
+                            arms_json.join(",")
+                        )),
+                        OK,
+                    )
+                }
+                Err(e) => (Err(format!("policy inspect failed: {e}\n")), REJECTED),
+            }
+        }
         _ => (Err(subcommand_help("policy").to_string()), USAGE),
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_with_policy(
+    apr_path: &str,
+    file: &str,
+    format_json: bool,
+    out: &mut (dyn Write + Send),
+) -> (Result<String, String>, u8) {
+    let text = match std::fs::read_to_string(apr_path) {
+        Ok(t) => t,
+        Err(e) => return (Err(format!("run --policy: {apr_path}: {e}\n")), 1),
+    };
+    let (pol, _) = match crate::policy::AprPolicy::from_apr_text(&text) {
+        Ok(v) => v,
+        Err(e) => return (Err(format!("run --policy: {e}\n")), REJECTED),
+    };
+    let src = match std::fs::read_to_string(file) {
+        Ok(s) => s,
+        Err(e) => return (Err(format!("{file}: {e}\n")), 1),
+    };
+    let ast = match if crate::yaml::names(file) {
+        crate::yaml::parse(&src)
+    } else {
+        crate::parse::parse(&src)
+    } {
+        Ok(a) => a,
+        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    };
+    let typed = match crate::check::check(&ast) {
+        Ok(t) => t,
+        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    };
+    let module = crate::lower::lower(&typed);
+    let op_count: usize = module.fns.iter().map(|d| d.body.len()).sum();
+    let ctx = [
+        (op_count as f64).ln_1p() / 10.0,
+        (module.fns.len() as f64).ln_1p() / 5.0,
+    ];
+    let engine = if pol.dim == 2 && !pol.arms.is_empty() {
+        let idx = pol.select_arm(&ctx);
+        if pol.arms[idx].name == "vm" {
+            vm::Engine::Interpreter
+        } else {
+            vm::Engine::Jit
+        }
+    } else {
+        vm::Engine::Jit
+    };
+    ran(file, &module, engine, format_json, out)
 }

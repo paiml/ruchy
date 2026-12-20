@@ -1,0 +1,1 @@
+def main : f64 := softplus_f64 1.950 - sigmoid_f64 1.950 * 1.950

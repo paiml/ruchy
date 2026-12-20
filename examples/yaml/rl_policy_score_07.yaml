@@ -1,0 +1,16 @@
+---
+def: arm_score
+args:
+  x0: f64
+  x1: f64
+returns: f64
+total: true
+body: |
+  x0 * 0.70 + x1 * 0.20
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  sigmoid_f64 (arm_score 1.5 0.8)

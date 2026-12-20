@@ -1,0 +1,15 @@
+---
+def: reward_fn
+args:
+  lat_us: f64
+returns: f64
+total: true
+body: |
+  1.0 / (1.0 + lat_us / 200.0)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  reward_fn 100.0

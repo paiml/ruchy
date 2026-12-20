@@ -1,0 +1,15 @@
+---
+def: wave_y
+args:
+  t: f64
+returns: f64
+total: true
+body: |
+  4.0 * sin_f64 (t * 0.5) * exp_f64 (0.0 - 0.1 * t)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  wave_y 2.0
