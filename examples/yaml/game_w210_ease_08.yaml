@@ -1,0 +1,15 @@
+---
+def: ease_08
+args:
+  t: f32
+returns: f32
+total: true
+body: |
+  lerp_f32 0.0 80.0 (smoothstep_f32 0.0 1.0 t)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  ease_08 0.5

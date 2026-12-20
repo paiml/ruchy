@@ -1,0 +1,15 @@
+---
+def: gelu_like_08
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  x * sigmoid_f64 (1.702 * x) + 0.08 * softplus_f64 x
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  gelu_like_08 1.20

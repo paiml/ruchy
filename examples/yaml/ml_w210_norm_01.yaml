@@ -1,0 +1,17 @@
+---
+def: norm_01
+args:
+  x: f64
+  y: f64
+returns: f64
+total: true
+body: |
+  let h := hypot_f64 x y
+  clamp_f64 (h / 2.0) 0.0 1.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  norm_01 3.0 4.0
