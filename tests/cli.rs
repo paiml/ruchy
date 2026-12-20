@@ -663,7 +663,7 @@ fn pv_and_lean_take_what_transpile_out_writes() {
         proven += usize::from(holds);
     }
     // This program has theorems of both kinds.
-    assert_eq!((proven, ids.len()), (3, 6), "{said}");
+    assert_eq!((proven, ids.len()), (4, 6), "{said}");
     let rust = std::fs::read_to_string(dir.join("taken.rs")).expect("written");
     let cited = cited(&rust);
     assert_eq!(cited.len(), 3, "{rust}");
