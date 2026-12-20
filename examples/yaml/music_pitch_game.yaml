@@ -1,0 +1,15 @@
+---
+def: hz_to_midi
+args:
+  hz: f64
+returns: f64
+total: true
+body: |
+  69.0 + 12.0 * log2_f64 (hz / 440.0)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  hz_to_midi 880.0

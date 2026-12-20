@@ -1,0 +1,16 @@
+---
+def: binary_entropy_bits
+args:
+  p: f64
+returns: f64
+total: true
+body: |
+  let q := 1.0 - p
+  0.0 - (p * log2_f64 p + q * log2_f64 q)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  binary_entropy_bits 0.25 + binary_entropy_bits 0.5

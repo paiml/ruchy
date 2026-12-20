@@ -1,0 +1,1 @@
+def main : f64 := asin_f64 (1.0 / 1.5 * sin_f64 0.5)

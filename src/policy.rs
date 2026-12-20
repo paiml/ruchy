@@ -211,6 +211,7 @@ impl AprPolicy {
                     return Err("policy refused: arm weight dim mismatch".to_string());
                 }
                 let mut arm = BanditArm::new(name, dim, 1.0);
+                arm.b_vec = theta.clone();
                 arm.theta = theta;
                 arm.updates = updates;
                 arms.push(arm);

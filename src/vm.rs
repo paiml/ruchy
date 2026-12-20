@@ -1004,6 +1004,34 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             (Value::F64(y), Value::F64(x)) => Value::F64(crate::det_math::atan2_f64(*y, *x)),
             _ => return Err(bad("`atan2_f64` of values that are not f64")),
         },
+        Prim::AtanF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::atan_f64(*x)),
+            _ => return Err(bad("`atan_f64` of a value that is not f64")),
+        },
+        Prim::AsinF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::asin_f64(*x)),
+            _ => return Err(bad("`asin_f64` of a value that is not f64")),
+        },
+        Prim::AcosF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::acos_f64(*x)),
+            _ => return Err(bad("`acos_f64` of a value that is not f64")),
+        },
+        Prim::SinhF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::sinh_f64(*x)),
+            _ => return Err(bad("`sinh_f64` of a value that is not f64")),
+        },
+        Prim::CoshF64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::cosh_f64(*x)),
+            _ => return Err(bad("`cosh_f64` of a value that is not f64")),
+        },
+        Prim::Log2F64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::log2_f64(*x)),
+            _ => return Err(bad("`log2_f64` of a value that is not f64")),
+        },
+        Prim::Log10F64 => match &args[0] {
+            Value::F64(x) => Value::F64(crate::det_math::log10_f64(*x)),
+            _ => return Err(bad("`log10_f64` of a value that is not f64")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

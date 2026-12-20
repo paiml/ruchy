@@ -1,0 +1,18 @@
+---
+def: angular_sim
+args:
+  dot_v: f64
+  norm_a: f64
+  norm_b: f64
+returns: f64
+total: true
+body: |
+  let c := min_f64 1.0 (max_f64 (0.0 - 1.0) (dot_v / (norm_a * norm_b)))
+  1.0 - acos_f64 c / 3.141592653589793
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  angular_sim 0.5 1.0 1.0

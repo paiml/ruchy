@@ -1,0 +1,19 @@
+---
+def: haversine_rad
+args:
+  dlat: f64
+  dlon: f64
+returns: f64
+total: true
+body: |
+  let s1 := sin_f64 (dlat * 0.5)
+  let s2 := sin_f64 (dlon * 0.5)
+  let a := min_f64 1.0 (s1 * s1 + s2 * s2)
+  2.0 * asin_f64 (sqrt_f64 a)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  haversine_rad 0.2 0.3

@@ -1,0 +1,15 @@
+---
+def: path_loss_db
+args:
+  range_m: f64
+returns: f64
+total: true
+body: |
+  20.0 * log10_f64 range_m + 32.45
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  path_loss_db 1000.0 + atan_f64 0.75

@@ -260,3 +260,69 @@ def main : f64 :=
         }
     }
 }
+
+#[test]
+fn policy_cli_observe_and_select_closed_loop() {
+    let dir = std::env::temp_dir().join(format!("ruchy-policy-loop-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let apr = dir.join("tuner.apr");
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+
+    // 1. Emit signed default .apr
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--emit"])
+        .arg(&apr)
+        .output()
+        .expect("emit");
+    assert!(
+        out.status.success(),
+        "emit failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Observe high reward for arm 1 (`safe`) and low reward for arm 0 (`fast`) on ctx=[1.0, 0.5]
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--observe"])
+        .arg(&apr)
+        .args(["1", "9.5", "1.0,0.5"])
+        .output()
+        .expect("observe arm 1");
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("updates=1"),
+        "observe arm 1 failed: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--observe"])
+        .arg(&apr)
+        .args(["0", "1.2", "1.0,0.5"])
+        .output()
+        .expect("observe arm 0");
+    assert!(out.status.success(), "observe arm 0 failed");
+
+    // 3. Select must deterministically choose arm 1 (`safe`)
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--select"])
+        .arg(&apr)
+        .arg("1.0,0.5")
+        .output()
+        .expect("select");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("arm=1 name=safe"),
+        "expected arm=1 name=safe, got: {stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 4. Verify SHA-256 passes after updates
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--verify"])
+        .arg(&apr)
+        .output()
+        .expect("verify");
+    assert!(out.status.success(), "verify failed after observe");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

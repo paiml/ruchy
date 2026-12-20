@@ -1,0 +1,18 @@
+---
+def: elbow_angle
+args:
+  l1: f64
+  l2: f64
+  dist: f64
+returns: f64
+total: true
+body: |
+  let c := (l1 * l1 + l2 * l2 - dist * dist) / (2.0 * l1 * l2)
+  acos_f64 (min_f64 1.0 (max_f64 (0.0 - 1.0) c))
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  elbow_angle 3.0 4.0 5.0

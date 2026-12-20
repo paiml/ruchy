@@ -357,3 +357,98 @@ def main : Result (Vec f32 ?, Vec f32 ?) FftError := fft [1.0, 2.0, 3.0, 4.0] [0
     assert_eq!(vm_v, jit_v, "fft VM != JIT");
     assert_eq!(vm_v, "Ok ([10.0, -2.0, -2.0, -2.0], [0.0, 2.0, 0.0, -2.0])");
 }
+
+#[test]
+fn stage_a_golden_inverse_trig_hyperbolic_and_base_logs_four_way_bit_exact() {
+    // SciPy / NumPy reference values for atan, asin, acos, sinh, cosh, log2, log10
+    let cases: &[(&str, &str, f64, f64)] = &[
+        ("atan_0", "def main : f64 := atan_f64 0.0\n", 0.0, 1e-15),
+        (
+            "atan_1",
+            "def main : f64 := atan_f64 1.0\n",
+            std::f64::consts::FRAC_PI_4,
+            1e-12,
+        ),
+        (
+            "atan_neg2",
+            "def main : f64 := atan_f64 (0.0 - 2.0)\n",
+            -1.1071487177940904,
+            1e-12,
+        ),
+        ("asin_0", "def main : f64 := asin_f64 0.0\n", 0.0, 1e-15),
+        (
+            "asin_half",
+            "def main : f64 := asin_f64 0.5\n",
+            std::f64::consts::FRAC_PI_6,
+            1e-12,
+        ),
+        (
+            "asin_neg1",
+            "def main : f64 := asin_f64 (0.0 - 1.0)\n",
+            -std::f64::consts::FRAC_PI_2,
+            1e-12,
+        ),
+        ("acos_1", "def main : f64 := acos_f64 1.0\n", 0.0, 1e-15),
+        (
+            "acos_half",
+            "def main : f64 := acos_f64 0.5\n",
+            std::f64::consts::FRAC_PI_3,
+            1e-12,
+        ),
+        (
+            "acos_0",
+            "def main : f64 := acos_f64 0.0\n",
+            std::f64::consts::FRAC_PI_2,
+            1e-12,
+        ),
+        ("sinh_0", "def main : f64 := sinh_f64 0.0\n", 0.0, 1e-15),
+        (
+            "sinh_1",
+            "def main : f64 := sinh_f64 1.0\n",
+            1.1752011936438014,
+            1e-12,
+        ),
+        (
+            "sinh_neg1",
+            "def main : f64 := sinh_f64 (0.0 - 1.0)\n",
+            -1.1752011936438014,
+            1e-12,
+        ),
+        ("cosh_0", "def main : f64 := cosh_f64 0.0\n", 1.0, 1e-15),
+        (
+            "cosh_1",
+            "def main : f64 := cosh_f64 1.0\n",
+            1.5430806348152437,
+            1e-12,
+        ),
+        ("log2_1", "def main : f64 := log2_f64 1.0\n", 0.0, 1e-15),
+        ("log2_8", "def main : f64 := log2_f64 8.0\n", 3.0, 1e-12),
+        (
+            "log2_1024",
+            "def main : f64 := log2_f64 1024.0\n",
+            10.0,
+            1e-12,
+        ),
+        ("log10_1", "def main : f64 := log10_f64 1.0\n", 0.0, 1e-15),
+        (
+            "log10_100",
+            "def main : f64 := log10_f64 100.0\n",
+            2.0,
+            1e-12,
+        ),
+        (
+            "log10_1000",
+            "def main : f64 := log10_f64 1000.0\n",
+            3.0,
+            1e-12,
+        ),
+    ];
+    for &(label, src, expected, tol) in cases {
+        let got = run_vm_jit_wasm_f64(src, label);
+        assert!(
+            (got - expected).abs() <= tol,
+            "{label}: got {got}, expected {expected} (diff={})",
+            (got - expected).abs()
+        );
+    }
+}

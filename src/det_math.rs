@@ -315,6 +315,51 @@ pub fn max_f64(a: f64, b: f64) -> f64 {
     }
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `atan_f64(x)` via `atan2_f64(x, 1.0)`.
+#[inline]
+pub fn atan_f64(x: f64) -> f64 {
+    atan2_f64(x, 1.0)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `asin_f64(x)` via `atan2_f64(x, sqrt(1 - x^2))`.
+#[inline]
+pub fn asin_f64(x: f64) -> f64 {
+    atan2_f64(x, (1.0 - x * x).sqrt())
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `acos_f64(x)` via `atan2_f64(sqrt(1 - x^2), x)`.
+#[inline]
+pub fn acos_f64(x: f64) -> f64 {
+    atan2_f64((1.0 - x * x).sqrt(), x)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `sinh_f64(x)` via `0.5 * (exp(x) - exp(-x))`.
+#[inline]
+pub fn sinh_f64(x: f64) -> f64 {
+    if x == 0.0 {
+        return x;
+    }
+    0.5 * (exp_f64(x) - exp_f64(-x))
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `cosh_f64(x)` via `0.5 * (exp(x) + exp(-x))`.
+#[inline]
+pub fn cosh_f64(x: f64) -> f64 {
+    0.5 * (exp_f64(x) + exp_f64(-x))
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `log2_f64(x)` via `ln_f64(x) * LOG2_E`.
+#[inline]
+pub fn log2_f64(x: f64) -> f64 {
+    ln_f64(x) * std::f64::consts::LOG2_E
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `log10_f64(x)` via `ln_f64(x) * LOG10_E`.
+#[inline]
+pub fn log10_f64(x: f64) -> f64 {
+    ln_f64(x) * std::f64::consts::LOG10_E
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -498,4 +543,11 @@ fn det_max_f64(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() { return f64::NAN; }
     if a > b { a } else if b > a { b } else if a.is_sign_positive() { a } else { b }
 }
+fn det_atan_f64(x: f64) -> f64 { det_atan2_f64(x, 1.0) }
+fn det_asin_f64(x: f64) -> f64 { det_atan2_f64(x, (1.0 - x * x).sqrt()) }
+fn det_acos_f64(x: f64) -> f64 { det_atan2_f64((1.0 - x * x).sqrt(), x) }
+fn det_sinh_f64(x: f64) -> f64 { if x == 0.0 { x } else { 0.5 * (det_exp_f64(x) - det_exp_f64(-x)) } }
+fn det_cosh_f64(x: f64) -> f64 { 0.5 * (det_exp_f64(x) + det_exp_f64(-x)) }
+fn det_log2_f64(x: f64) -> f64 { det_ln_f64(x) * std::f64::consts::LOG2_E }
+fn det_log10_f64(x: f64) -> f64 { det_ln_f64(x) * std::f64::consts::LOG10_E }
 "##;
