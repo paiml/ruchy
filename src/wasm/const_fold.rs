@@ -33,6 +33,12 @@ impl ConstEnv {
         if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
             return None;
         }
+        if a == b && bop == BinOp::Sub {
+            return Some(0);
+        }
+        if bop == BinOp::Mul && (self.ints.get(&a) == Some(&0) || self.ints.get(&b) == Some(&0)) {
+            return Some(0);
+        }
         let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
         let is_int = matches!(ta, Ty::Int);
         match bop {
@@ -76,8 +82,39 @@ impl ConstEnv {
     }
 
     pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
+        if matches!(ta, Ty::F64) {
+            let (&x, &y) = (self.f64s.get(&a)?, self.f64s.get(&b)?);
+            return match bop {
+                BinOp::Eq => Some(x == y),
+                BinOp::Ne => Some(x != y),
+                BinOp::Lt => Some(x < y),
+                BinOp::Le => Some(x <= y),
+                BinOp::Gt => Some(x > y),
+                BinOp::Ge => Some(x >= y),
+                _ => None,
+            };
+        }
+        if matches!(ta, Ty::F32) {
+            let (&x, &y) = (self.f32s.get(&a)?, self.f32s.get(&b)?);
+            return match bop {
+                BinOp::Eq => Some(x == y),
+                BinOp::Ne => Some(x != y),
+                BinOp::Lt => Some(x < y),
+                BinOp::Le => Some(x <= y),
+                BinOp::Gt => Some(x > y),
+                BinOp::Ge => Some(x >= y),
+                _ => None,
+            };
+        }
         if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
             return None;
+        }
+        if a == b {
+            return match bop {
+                BinOp::Eq | BinOp::Le | BinOp::Ge => Some(true),
+                BinOp::Ne | BinOp::Lt | BinOp::Gt => Some(false),
+                _ => None,
+            };
         }
         let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
         let is_int = matches!(ta, Ty::Int);

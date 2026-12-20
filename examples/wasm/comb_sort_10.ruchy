@@ -1,0 +1,20 @@
+-- Comb sort (shrink factor 13/10) on 10 elements
+def main : Int :=
+  let mut a := [42, 7, 91, 13, 58, 4, 76, 29, 65, 11]
+  let mut gap := 10
+  let mut sorted := false
+  for pass in 0..40 do
+    if !sorted then
+      gap := (gap * 10) / 13
+      if gap < 1 then
+        gap := 1
+      sorted := gap == 1
+      for i in 0..10 do
+        let j := i + gap
+        if j < 10 then
+          if a[i] > a[j] then
+            let t := a[i]
+            a[i] := a[j]
+            a[j] := t
+            sorted := false
+  a[0] * 10000 + a[4] * 100 + a[9]

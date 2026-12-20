@@ -1,0 +1,18 @@
+-- Degree-5 Bernstein polynomial basis evaluation & weighted curve at t = 0.35
+def main : f64 :=
+  let t := 0.35
+  let u := 1.0 - t
+  let c := [1.0, 5.0, 10.0, 10.0, 5.0, 1.0]
+  let ctrl := [0.0, 1.5, 4.0, 2.5, 5.0, 3.0]
+  let mut tp := [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  let mut up := [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  for i in 1..6 do
+    tp[i] := tp[i - 1] * t
+    up[i] := up[i - 1] * u
+  let mut psum := 0.0
+  let mut val := 0.0
+  for i in 0..6 do
+    let b := c[i] * tp[i] * up[5 - i]
+    psum := psum + b
+    val := val + b * ctrl[i]
+  val + (psum - 1.0) * 100.0

@@ -1,0 +1,12 @@
+-- Stirling numbers of the second kind S(7, k) DP triangle
+def main : Nat :=
+  let mut s := fill 64 0
+  s[0] := 1
+  for n in 1..8 do
+    for k in 1..8 do
+      if k <= n then
+        s[n * 8 + k] := k * s[(n - 1) * 8 + k] + s[(n - 1) * 8 + (k - 1)]
+  let mut row_sum := 0
+  for k in 1..8 do
+    row_sum := row_sum + s[7 * 8 + k]
+  row_sum * 1000 + s[7 * 8 + 3]

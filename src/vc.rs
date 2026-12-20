@@ -540,13 +540,23 @@ impl Walk<'_> {
                     vars: join(&x.vars, &y.vars),
                 };
                 self.checked(kind, Some(within(&result, lo, hi)));
+                let identity = match op {
+                    BinOp::Add if y.lit == Some(0) => Some(x.clone()),
+                    BinOp::Add if x.lit == Some(0) => Some(y.clone()),
+                    BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
+                    BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
+                    BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
+                    BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
+                    _ => None,
+                };
                 // A product of two unknowns is given a name: the
                 // statements stay linear.
                 let linear = op != BinOp::Mul || x.lit.is_some() || y.lit.is_some();
-                match value {
-                    Some(n) => self.set(dst, Val::Whole(lit(n))),
-                    None if linear => self.set(dst, Val::Whole(result)),
-                    None => {
+                match (value, identity) {
+                    (Some(n), _) => self.set(dst, Val::Whole(lit(n))),
+                    (None, Some(simp)) => self.set(dst, Val::Whole(simp)),
+                    (None, None) if linear => self.set(dst, Val::Whole(result)),
+                    (None, None) => {
                         let v = self.var();
                         self.facts.push(rel(&v, "=", &result));
                         if op == BinOp::Mul {

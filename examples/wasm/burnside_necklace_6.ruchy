@@ -1,0 +1,26 @@
+-- Burnside lemma: count distinct 6-bead necklaces with 3 colors
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..32 do
+    if b != 0 then
+      let r := a % b
+      a := b
+      b := r
+  a
+
+def ipow (base : Int) (exp : Int) : Int :=
+  let mut acc := 1
+  for i in 0..16 do
+    if i < exp then
+      acc := acc * base
+  acc
+
+def main : Int :=
+  let n := 6
+  let k := 3
+  let mut acc_sum := 0
+  for i in 0..6 do
+    let g := gcd n i
+    acc_sum := acc_sum + ipow k g
+  acc_sum / n
