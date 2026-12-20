@@ -1,0 +1,24 @@
+-- 5x5 binary matrix maximal square of 1s area via DP
+def min3 (a : Int) (b : Int) (c : Int) : Int :=
+  let m := if a < b then a else b
+  if m < c then m else c
+
+def main : Int :=
+  let g := [
+    1, 0, 1, 0, 0,
+    1, 0, 1, 1, 1,
+    1, 1, 1, 1, 1,
+    1, 0, 1, 1, 1,
+    0, 1, 0, 1, 0
+  ]
+  let mut dp := fill 25 0
+  let mut best := 0
+  for r in 0..5 do
+    for c in 0..5 do
+      let idx := r * 5 + c
+      if g[idx] == 1 then
+        let v := if r == 0 || c == 0 then 1 else 1 + min3 dp[idx - 5] dp[idx - 1] dp[idx - 6]
+        dp[idx] := v
+        if v > best then
+          best := v
+  best * best

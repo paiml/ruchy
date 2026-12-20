@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.54.0] - 2026-12-20
+
+### Added
+- **240-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave54_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`three_sum_count_10`, `dutch_partition_piv`, `longest_palin_sub_10`, `triangle_min_path_6`, `maximal_square_5x5`, `edit_wildcard_dp_6`, `pollard_p1_factor`, `padovan_mat_pow`, `rk4_fitzhugh_nagumo`, `gauss_chebyshev_4pt`), bringing the verified 4-way bit-exact flagship suite to **240 simulations**.
+- **Direct WASM Known-Bounds `fin` Check Elision & Propagation (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Elides runtime `FAULT_INDEX` bounds checks on `fin v k` when `vec_lens[v]` and `ints[k]` are statically known and `0 <= k < len`, propagating `k` into `consts.ints` so downstream `v[nat i]` also folds.
+- **Prover Power 39.0 (`src/vc.rs`):** Symbolic boolean double-negation cancellation (`¬(¬p) -> p`) in `Op::Un(Not)`, discharging double-negated bounds guards under live Lean `4.15.0 --strict`.
+
 ## [5.53.0] - 2026-12-20
 
 ### Added

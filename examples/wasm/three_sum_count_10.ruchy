@@ -1,0 +1,20 @@
+-- Exact 3-SUM zero-triplet counter on 10 sorted integers
+def main : Int :=
+  let a := [-7, -4, -3, -1, 0, 1, 2, 3, 5, 8]
+  let mut count := 0
+  for i in 0..8 do
+    let mut lo := i + 1
+    let mut hi := 9
+    for step in 0..10 do
+      if lo < hi then
+        let s := a[i] + a[lo] + a[hi]
+        if s == 0 then
+          count := count + 1
+          lo := lo + 1
+          hi := hi - 1
+        else
+          if s < 0 then
+            lo := lo + 1
+          else
+            hi := hi - 1
+  count

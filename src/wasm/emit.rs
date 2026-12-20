@@ -1285,15 +1285,25 @@ impl FnEmit<'_> {
                 let vec_loc = self.reg_local[args[0] as usize];
                 let idx_loc = self.reg_local[args[1] as usize];
                 let dst_loc = self.reg_local[d as usize];
-                self.local_get(idx_loc);
-                self.local_get(vec_loc);
-                self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
-                self.code.push(0xad); // i64.extend_i32_u
-                self.code.push(0x59); // i64.ge_u
-                self.code.extend_from_slice(&[0x04, 0x40]); // if
-                self.emit_fault_return(FAULT_INDEX)?;
-                self.code.push(0x0b); // end if
-                self.local_get(idx_loc);
+                let known = self
+                    .consts
+                    .vec_lens
+                    .get(&args[0])
+                    .zip(self.consts.ints.get(&args[1]))
+                    .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx));
+                if let Some(idx) = known {
+                    self.i64_const(idx);
+                } else {
+                    self.local_get(idx_loc);
+                    self.local_get(vec_loc);
+                    self.code.extend_from_slice(&[0x28, 0x02, 0x00]); // i32.load len
+                    self.code.push(0xad); // i64.extend_i32_u
+                    self.code.push(0x59); // i64.ge_u
+                    self.code.extend_from_slice(&[0x04, 0x40]); // if
+                    self.emit_fault_return(FAULT_INDEX)?;
+                    self.code.push(0x0b); // end if
+                    self.local_get(idx_loc);
+                }
                 self.local_set(dst_loc);
             }
             "sum" => {

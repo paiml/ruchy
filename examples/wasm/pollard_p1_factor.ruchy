@@ -1,0 +1,34 @@
+-- Pollard p-1 smoothness factorization of N = 299 (= 13 * 23)
+def gcd (a0 : Int) (b0 : Int) : Int :=
+  let mut a := a0
+  let mut b := b0
+  for step in 0..24 do
+    if b != 0 then
+      let r := a % b
+      a := b
+      b := r
+  a
+
+def modpow (base0 : Int) (exp0 : Int) (m : Int) : Int :=
+  let mut res := 1
+  let mut b := base0 % m
+  let mut e := exp0
+  for step in 0..16 do
+    if e > 0 then
+      if e % 2 == 1 then
+        res := (res * b) % m
+      b := (b * b) % m
+      e := e / 2
+  res
+
+def main : Int :=
+  let n := 299
+  let mut a := 2
+  let mut factor := 1
+  for j in 2..12 do
+    if factor == 1 then
+      a := modpow a j n
+      let g := gcd (a - 1) n
+      if g > 1 && g < n then
+        factor := g
+  factor * 100 + (n / factor)

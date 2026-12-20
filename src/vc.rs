@@ -1138,6 +1138,13 @@ impl Walk<'_> {
                         text: "((0 : Int) = (0 : Int))".to_string(),
                         vars: BTreeSet::new(),
                     }
+                } else if let Some(inner) =
+                    p.text.strip_prefix("(¬ ").and_then(|s| s.strip_suffix(')'))
+                {
+                    Prop {
+                        text: inner.to_string(),
+                        vars: p.vars,
+                    }
                 } else {
                     not(&p)
                 };
