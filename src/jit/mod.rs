@@ -574,7 +574,20 @@ impl Asm<'_> {
 
     fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
         let kind = self.kind(a);
-        let (Some(tag), true) = (kind.tag(), kind != Kind::Bool && self.kind(b) == kind) else {
+        if kind == Kind::Bool {
+            if self.kind(b) != Kind::Bool || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return false;
+            }
+            self.guard(a, Value::TAG_BOOL);
+            self.guard(b, Value::TAG_BOOL);
+            self.guard_plain(d);
+            // movzx eax, byte [a + 8]; cmp al, [b + 8]
+            self.val(&[0x0F, 0xB6, 0x87], a);
+            self.val(&[0x3A, 0x87], b);
+            self.store_cond(d, if op == BinOp::Eq { E } else { NE });
+            return true;
+        }
+        let (Some(tag), true) = (kind.tag(), self.kind(b) == kind) else {
             return false;
         };
         let compares = matches!(
@@ -716,6 +729,7 @@ impl Asm<'_> {
             Ins::Ret(r) => self.ret(r),
             Ins::Index(d, a, i) => self.index(d, a, i),
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
+            Ins::SetField(d, a, k, v) => self.set_field(d, a, k, v),
             Ins::Len(d, a) => self.len(d, a),
             Ins::Get(d, a, k) => self.get(d, a, k),
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
@@ -969,6 +983,46 @@ impl Asm<'_> {
         self.val(&[0x48, 0x8B, 0x8F], v);
         self.bytes
             .extend_from_slice(&[0x48, 0x89, 0x4C, 0xC2, 0x08, 0x48, 0xC7, 0x04, 0xC2]);
+        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+        true
+    }
+
+    /// Native in-place COW `Ins::SetField(d, a, k, v)` when uniquely owned (`strong == 1 && weak == 1`).
+    fn set_field(&mut self, d: Reg, a: Reg, k: u32, v: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+            return false;
+        };
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(v, tag);
+        self.guard(a, Value::TAG_AGG);
+        // mov rdx, [a + 8]
+        self.val(&[0x48, 0x8B, 0x97], a);
+        for count in [shape.strong, shape.weak] {
+            // cmp qword [rdx + count], 1; jne exit
+            self.bytes
+                .extend_from_slice(&[0x48, 0x83, 0x7A, count, 0x01]);
+            self.exit_if(NE);
+        }
+        // cmp qword [rdx + len], k; jbe exit
+        self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
+        self.bytes.extend_from_slice(&k.to_le_bytes());
+        self.exit_if(BE);
+        // mov rdx, [rdx + ptr]
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
+        // cmp qword [rdx + part], LAST_PLAIN; ja exit
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
+        self.bytes.push(LAST_PLAIN);
+        self.exit_if(A);
+        // mov rcx, [v + 8]; mov [rdx + part + 8], rcx
+        self.val(&[0x48, 0x8B, 0x8F], v);
+        self.bytes.extend_from_slice(&[0x48, 0x89, 0x8A]);
+        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+        // mov qword [rdx + part], tag
+        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x82]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
         self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
         true
     }

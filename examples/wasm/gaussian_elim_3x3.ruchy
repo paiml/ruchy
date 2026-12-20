@@ -1,0 +1,21 @@
+-- Flagship #41: 3x3 Linear System Gaussian Elimination (< 4 KiB zero-WASI Direct WASM)
+
+def elim_row (pivot : Vec f64 4) (target : Vec f64 4) (col : Nat) : Vec f64 4 :=
+  let factor := target[col] / pivot[col]
+  [
+    target[0] - factor * pivot[0],
+    target[1] - factor * pivot[1],
+    target[2] - factor * pivot[2],
+    target[3] - factor * pivot[3]
+  ]
+
+def main : f64 :=
+  -- Solve 2x + y - z = 8, -3x - y + 2z = -11, -2x + y + 2z = -3  (exact: x=2, y=3, z=-1)
+  let r0 := [2.0, 1.0, 0.0 - 1.0, 8.0]
+  let r1 := elim_row r0 [0.0 - 3.0, 0.0 - 1.0, 2.0, 0.0 - 11.0] 0
+  let r2a := elim_row r0 [0.0 - 2.0, 1.0, 2.0, 0.0 - 3.0] 0
+  let r2 := elim_row r1 r2a 1
+  let z := r2[3] / r2[2]
+  let y := (r1[3] - r1[2] * z) / r1[1]
+  let x := (r0[3] - r0[1] * y - r0[2] * z) / r0[0]
+  x * 100.0 + y * 10.0 + z + 0.125

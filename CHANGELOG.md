@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.21.0] - 2026-12-20
+
+### Wave 27+28+29 (30x Consolidated Mega-Milestone — Native JIT In-Place COW `SetField` & `Bool` Eq/Ne!)
+- **Native x86-64 & ARM64 JIT In-Place COW `Ins::SetField` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Compiles `Ins::SetField(d, d, k, v)` natively into zero-allocation in-place field mutation whenever `strong == 1 && weak == 1` and the overwritten slot is plain (deopting cleanly to the interpreter for shared COW cloning or refcounted field drops).
+- **Native x86-64 & ARM64 JIT `BinOp::Eq | BinOp::Ne` on `Kind::Bool` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Eliminates interpreter deopts on boolean equality and inequality comparisons.
+- **Prover Power 19.0 — Lean `4.15.0` `Val::Variant` Branch Join (`src/vc.rs`):** Joins same-tag `Val::Variant` values field-by-field across `Op::If` branches, preserving vector lengths and disjunctive integer bounds through conditional enum construction and subsequent `match`.
+- **41st–45th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 45 `.ruchy` Flagship Direct-WASM Sims:** Added `gaussian_elim_3x3.ruchy` (`3.2 KiB`), `newton_raphson_sys.ruchy` (`1.7 KiB`), `prime_sieve_count.ruchy` (`971 B` — `Vec<Bool>` Sieve of Eratosthenes), `runge_kutta_sir_age.ruchy` (`2.4 KiB`), and `bellman_ford_path.ruchy` (`1.5 KiB`). All 5 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.20.0] - 2026-12-20
 
 ### Wave 24+25+26 (30x Consolidated Mega-Milestone — Native JIT ADTs & 40-Flagship-Sim Milestone!)

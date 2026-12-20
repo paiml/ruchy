@@ -736,6 +736,36 @@ impl Walk<'_> {
                     }
                     self.set(reg, Val::Fields(joined));
                 }
+                (Val::Variant(tt, ts), Val::Variant(ot, os))
+                    if tt == ot && ts.len() == os.len() =>
+                {
+                    let mut joined = Vec::with_capacity(ts.len());
+                    for (tf, of) in ts.into_iter().zip(os) {
+                        if tf == of {
+                            joined.push(tf);
+                        } else {
+                            match (tf, of) {
+                                (Val::Whole(x), Val::Whole(y)) => {
+                                    let v = self.var();
+                                    either(self, &x, &y, &v);
+                                    joined.push(Val::Whole(v));
+                                }
+                                (Val::Vector(x), Val::Vector(y)) => {
+                                    let v = self.var();
+                                    either(self, &x, &y, &v);
+                                    joined.push(Val::Vector(v));
+                                }
+                                (Val::Bool(p), Val::Bool(q)) => {
+                                    let p = both(&c, r"/\", &p);
+                                    let q = both(&not(&c), r"/\", &q);
+                                    joined.push(Val::Bool(both(&p, r"\/", &q)));
+                                }
+                                _ => joined.push(Val::Other),
+                            }
+                        }
+                    }
+                    self.set(reg, Val::Variant(tt, joined));
+                }
                 _ => self.unknown(reg),
             }
         }

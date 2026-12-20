@@ -439,7 +439,20 @@ impl Asm<'_> {
 
     fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
         let kind = self.kind(a);
-        let (Some(tag), true) = (kind.tag(), kind != Kind::Bool && self.kind(b) == kind) else {
+        if kind == Kind::Bool {
+            if self.kind(b) != Kind::Bool || !matches!(op, BinOp::Eq | BinOp::Ne) {
+                return false;
+            }
+            self.guard(a, Value::TAG_BOOL);
+            self.guard(b, Value::TAG_BOOL);
+            self.guard_plain(d);
+            self.load(Size::Byte, A, a);
+            self.load(Size::Byte, SECOND, b);
+            self.cmp(A, SECOND);
+            self.store_cond(d, if op == BinOp::Eq { EQ } else { NE });
+            return true;
+        }
+        let (Some(tag), true) = (kind.tag(), self.kind(b) == kind) else {
             return false;
         };
         let compares = matches!(
@@ -588,6 +601,7 @@ impl Asm<'_> {
             Ins::Ret(r) => self.ret(r),
             Ins::Index(d, a, i) => self.index(d, a, i),
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
+            Ins::SetField(d, a, k, v) => self.set_field(d, a, k, v),
             Ins::Len(d, a) => self.len(d, a),
             Ins::Get(d, a, k) => self.get(d, a, k),
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
@@ -843,6 +857,37 @@ impl Asm<'_> {
         self.access(true, Size::Quad, A, VECTOR, 8);
         self.number(TAG, tag.into());
         self.access(true, Size::Quad, TAG, VECTOR, 0);
+        true
+    }
+
+    /// Native in-place COW `Ins::SetField(d, a, k, v)` when uniquely owned (`strong == 1 && weak == 1`).
+    fn set_field(&mut self, d: Reg, a: Reg, k: u32, v: Reg) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(v).tag(), d == a) else {
+            return false;
+        };
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(v, tag);
+        self.guard(a, Value::TAG_AGG);
+        self.load(Size::Quad, VECTOR, a);
+        for count in [shape.strong, shape.weak] {
+            self.access(false, Size::Quad, TAG, VECTOR, count.into());
+            self.cmp_imm(TAG, 1);
+            self.exit_if(NE);
+        }
+        self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
+        self.number(SECOND, k.into());
+        self.cmp(TAG, SECOND);
+        self.exit_if(LS);
+        self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        self.exit_if(HI);
+        self.load(Size::Quad, A, v);
+        self.access(true, Size::Quad, A, VECTOR, part as usize + 8);
+        self.number(TAG, tag.into());
+        self.access(true, Size::Quad, TAG, VECTOR, part as usize);
         true
     }
 
