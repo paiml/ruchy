@@ -1,0 +1,31 @@
+---
+def: step_breakout
+args:
+  bx: f64
+  by: f64
+  vx: f64
+  vy: f64
+  px: f64
+  brick_y: f64
+  score: f64
+returns: f64
+export: true
+total: true
+body: |
+  let nx := bx + vx * 0.016
+  let ny := by + vy * 0.016
+  let hit_wall := if nx < 0.0 || nx > 1.0 then 1.0 else 0.0
+  let hit_paddle := if ny <= 0.08 && abs_f64 (nx - px) <= 0.14 then 1.0 else 0.0
+  let hit_brick := if ny >= brick_y && ny <= brick_y + 0.06 then 1.0 else 0.0
+  let nscore := score + hit_brick * 10.0 + hit_paddle * 1.0
+  let clamped_x := clamp_f64 nx 0.0 1.0
+  let clamped_y := clamp_f64 ny 0.0 1.0
+  nscore + clamped_x * 0.01 + clamped_y * 0.001 + hit_wall * 0.0001
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  step_breakout 0.5 0.09 0.4 (0.0 - 0.8) 0.52 0.75 20.0
+    + step_breakout 0.3 0.74 0.3 0.9 0.40 0.75 30.0
