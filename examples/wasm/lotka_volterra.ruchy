@@ -1,0 +1,23 @@
+-- Flagship Direct-WASM Simulation 21.0: Lotka-Volterra Predator-Prey RK4 (Multi-Return Tuples)
+-- Uses native Direct-WASM `(f64, f64)` tuples for state & derivative pairs.
+-- Deterministic bit-exact IEEE-754 across VM, JIT (x86-64/ARM64), Direct WASM, and rustc -O.
+
+def deriv (x : f64) (y : f64) : (f64, f64) :=
+  (1.1 * x - 0.4 * x * y, 0.1 * x * y - 0.4 * y)
+
+def rk4_step (x : f64) (y : f64) (dt : f64) : (f64, f64) :=
+  let h : f64 := dt * 0.5
+  let k1 := deriv x y
+  let k2 := deriv (x + h * k1.0) (y + h * k1.1)
+  let k3 := deriv (x + h * k2.0) (y + h * k2.1)
+  let k4 := deriv (x + dt * k3.0) (y + dt * k3.1)
+  (x + (dt / 6.0) * (k1.0 + 2.0 * k2.0 + 2.0 * k3.0 + k4.0), y + (dt / 6.0) * (k1.1 + 2.0 * k2.1 + 2.0 * k3.1 + k4.1))
+
+def main : f64 :=
+  let mut x : f64 := 10.0
+  let mut y : f64 := 5.0
+  for _step in 0..200 do
+    let nxt := rk4_step x y 0.05
+    x := nxt.0
+    y := nxt.1
+  x + y

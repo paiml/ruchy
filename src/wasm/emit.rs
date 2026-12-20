@@ -91,7 +91,12 @@ fn wasm_ty(ty: &Ty) -> Result<u8, String> {
         Ty::F64 => Ok(F64),
         Ty::F32 => Ok(F32),
         Ty::Bool => Ok(I32),
-        Ty::Tuple(ts) if ts.is_empty() => Ok(I32),
+        Ty::Tuple(ts) => {
+            for t in ts {
+                wasm_ty(t)?;
+            }
+            Ok(I32)
+        }
         Ty::Fn(..) => Ok(I32),
         Ty::Vec(elem, _) => match elem.as_ref() {
             Ty::F64 | Ty::F32 | Ty::Int | Ty::Nat | Ty::Bool => Ok(I32),
@@ -653,6 +658,63 @@ impl FnEmit<'_> {
             }
             Op::Tuple(d, args) if args.is_empty() => {
                 self.i32_const(0);
+                self.local_set(self.reg_local[*d as usize]);
+            }
+            Op::Tuple(d, args) => {
+                let bytes = (args.len() as i32) * 8;
+                self.i32_const(bytes);
+                self.local_set(self.tmp_i32_b);
+                self.emit_alloc()?;
+                let dst_loc = self.reg_local[*d as usize];
+                self.local_get(self.tmp_i32_a);
+                self.local_set(dst_loc);
+                for (i, &arg) in args.iter().enumerate() {
+                    let off = (i as u64) * 8;
+                    self.local_get(dst_loc);
+                    self.local_get(self.reg_local[arg as usize]);
+                    match wasm_ty(&self.f.regs[arg as usize])? {
+                        I64 => {
+                            self.code.extend_from_slice(&[0x37, 0x03]);
+                            uleb(&mut self.code, off);
+                        }
+                        F64 => {
+                            self.code.extend_from_slice(&[0x39, 0x03]);
+                            uleb(&mut self.code, off);
+                        }
+                        F32 => {
+                            self.code.extend_from_slice(&[0x38, 0x02]);
+                            uleb(&mut self.code, off);
+                        }
+                        I32 => {
+                            self.code.extend_from_slice(&[0x36, 0x02]);
+                            uleb(&mut self.code, off);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+            Op::Get(d, a, idx) => {
+                let off = u64::from(*idx) * 8;
+                self.local_get(self.reg_local[*a as usize]);
+                match wasm_ty(&self.f.regs[*d as usize])? {
+                    I64 => {
+                        self.code.extend_from_slice(&[0x29, 0x03]);
+                        uleb(&mut self.code, off);
+                    }
+                    F64 => {
+                        self.code.extend_from_slice(&[0x2b, 0x03]);
+                        uleb(&mut self.code, off);
+                    }
+                    F32 => {
+                        self.code.extend_from_slice(&[0x2a, 0x02]);
+                        uleb(&mut self.code, off);
+                    }
+                    I32 => {
+                        self.code.extend_from_slice(&[0x28, 0x02]);
+                        uleb(&mut self.code, off);
+                    }
+                    _ => unreachable!(),
+                }
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::List(d, args) => {

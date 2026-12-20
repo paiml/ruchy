@@ -387,7 +387,7 @@ fn subcommand_help(command: &str) -> String {
         "bench" => "usage: ruchy bench [--runs N] [--rust] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (and transpiled `rustc -O` with `--rust`) with exact parity verification.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
-        "ir" => "usage: ruchy ir [--format text|json] [--strict] <file>\n\nPrint the typed IR of the program.\n",
+        "ir" => "usage: ruchy ir [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the typed IR of the program.\n",
         "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.15.0) or checked at run time.\n",
         "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
@@ -511,6 +511,7 @@ fn command_on(
             let fns: Vec<crate::json::Json> = module
                 .fns
                 .iter()
+                .filter(|f| only.is_none_or(|p| f.name.starts_with(p)))
                 .map(|f| {
                     crate::json::Json::Object(vec![
                         ("name".into(), crate::json::Json::Str(f.name.clone())),
@@ -530,7 +531,22 @@ fn command_on(
             ]);
             (Ok(format!("{}\n", doc.write())), OK)
         }
-        _ => (Ok(module.dump()), OK),
+        _ => {
+            if let Some(prefix) = only {
+                let filtered = Module {
+                    types: module.types.clone(),
+                    fns: module
+                        .fns
+                        .iter()
+                        .filter(|f| f.name.starts_with(prefix))
+                        .cloned()
+                        .collect(),
+                };
+                (Ok(filtered.dump()), OK)
+            } else {
+                (Ok(module.dump()), OK)
+            }
+        }
     }
 }
 
