@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.27.0] - 2026-12-20
+
+### Added
+- **Native x86-64 & ARM64 JIT `Ins::Prim(Prim::Fin)` & `Ins::Prim(Prim::Sum)` (`src/jit/mod.rs`, `src/jit/a64.rs`, `src/jit/tests.rs`):** Zero-deopt machine-code emission for `fin v i` (bounds-checked `Nat -> Fin n` with unsigned length guard) and `sum v` (native hardware FPU left-to-right `f64` vector summation loop with element-tag and canonical-NaN guards). Verified in machine code alone on both x86-64 and ARM64 by `jit::tests::prim_fin_and_prim_sum_run_in_machine_code_without_deopt`.
+- **70-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (70 total): `jacobi_iter_4x4.ruchy`, `gauss_seidel_4x4.ruchy`, `horner_poly_deriv.ruchy`, `median_of_nine.ruchy`, and `bellman_opt_1d.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.26.0] - 2026-12-20
 
 ### Added

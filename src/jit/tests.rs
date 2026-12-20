@@ -943,3 +943,37 @@ def main : Int := 0
     drop(room3);
     assert_eq!(ints(&row1), [19, 23]);
 }
+
+#[test]
+fn prim_fin_and_prim_sum_run_in_machine_code_without_deopt() {
+    let src = "\
+def check_fin_and_sum (v : Vec f64 4) (i : Nat) : f64 :=
+  let idx := fin v i
+  sum v + v[idx]
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "check_fin_and_sum");
+    let mut room = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    let vec_val = Value::agg(vec![
+        Value::F64(1.5),
+        Value::F64(2.5),
+        Value::F64(3.0),
+        Value::F64(4.0),
+    ]);
+    room[0] = vec_val.clone();
+    room[1] = Value::Nat(2);
+    let mut recs = [Rec::default()];
+    let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+    // sum = 11.0, v[2] = 3.0 => 14.0
+    assert!(matches!(
+        stop,
+        Stop::Returned(Value::F64(v)) if v.to_bits() == 14.0f64.to_bits()
+    ));
+    // Out-of-bounds fin cleanly deopts to interpreter (does not return)
+    let mut room_oob = vec![UNSET; prog.fns[f as usize].nregs as usize];
+    room_oob[0] = vec_val;
+    room_oob[1] = Value::Nat(4);
+    let stop_oob = jit.run(&prog, f, 0, &mut room_oob, 0, &mut recs);
+    assert!(!matches!(stop_oob, Stop::Returned(_)));
+}

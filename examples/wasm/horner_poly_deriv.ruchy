@@ -1,0 +1,13 @@
+-- Horner's method simultaneous P(x) and P'(x) + Newton-Raphson root finding
+-- P(x) = x^4 - 3x^3 + 2x^2 + x - 5 (coeffs from highest degree)
+def main : f64 :=
+  let coeffs := [1.0, -3.0, 2.0, 1.0, -5.0]
+  let mut x := 2.5
+  for _step in 0..12 do
+    let mut p := coeffs[0]
+    let mut dp := 0.0
+    for i in 1..5 do
+      dp := dp * x + p
+      p := p * x + coeffs[i]
+    x := x - p / dp
+  x

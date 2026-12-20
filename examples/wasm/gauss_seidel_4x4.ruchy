@@ -1,0 +1,19 @@
+-- 4x4 Diagonally Dominant Gauss-Seidel In-Place Iterative Solver (15 iterations)
+def main : f64 :=
+  let a := [
+    10.0, -1.0,  2.0,  0.0,
+    -1.0, 11.0, -1.0,  3.0,
+     2.0, -1.0, 10.0, -1.0,
+     0.0,  3.0, -1.0,  8.0
+  ]
+  let b := [6.0, 25.0, -11.0, 15.0]
+  let mut x := [0.0, 0.0, 0.0, 0.0]
+  for _iter in 0..15 do
+    for i in 0..4 do
+      let mut s := 0.0
+      for j in 0..4 do
+        if j != i then
+          s := s + a[i * 4 + j] * x[j]
+      x[i] := (b[i] - s) / a[i * 4 + i]
+  -- Exact solution is [1, 2, -1, 1] -> sum = 3.0
+  sum x

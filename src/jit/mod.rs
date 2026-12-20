@@ -677,14 +677,69 @@ impl Asm<'_> {
 
     /// Native scalar conversion primitives (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
     fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
-        let Some(&[a]) = self
+        let Some(slice) = self
             .code
             .args
             .get(args.0 as usize..(args.0 as usize + args.1 as usize))
         else {
             return false;
         };
+        if let (Prim::Fin, &[a, i]) = (p, slice) {
+            let Some(shape) = self.shape else {
+                return false;
+            };
+            self.guard(a, Value::TAG_AGG);
+            self.guard(i, Value::TAG_NAT);
+            self.guard_plain(d);
+            // mov rdx, [a + 8]; mov rax, [i + 8]; cmp rax, [rdx + shape.len]; jae exit
+            self.val(&[0x48, 0x8B, 0x97], a);
+            self.val(&[0x48, 0x8B, 0x87], i);
+            self.bytes.extend_from_slice(&[0x48, 0x3B, 0x42, shape.len]);
+            self.exit_if(AE);
+            self.store(d, Value::TAG_NAT);
+            return true;
+        }
+        let &[a] = slice else {
+            return false;
+        };
         match p {
+            Prim::Sum if self.kind(d) == Kind::F64 => {
+                let Some(shape) = self.shape else {
+                    return false;
+                };
+                self.guard(a, Value::TAG_AGG);
+                self.guard_plain(d);
+                // mov rdx, [a + 8]; mov rcx, [rdx + shape.len]; mov rdx, [rdx + shape.ptr]
+                self.val(&[0x48, 0x8B, 0x97], a);
+                self.bytes.extend_from_slice(&[0x48, 0x8B, 0x4A, shape.len]);
+                self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
+                // xorpd xmm0, xmm0; test rcx, rcx; jz done
+                self.bytes.extend_from_slice(&[0x66, 0x0F, 0x57, 0xC0]);
+                self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
+                self.bytes.extend_from_slice(&[0x74, 0x00]);
+                let jz_done_patch = self.bytes.len() - 1;
+                let loop_top = self.bytes.len();
+                // cmp qword [rdx], TAG_F64; jne exit
+                self.bytes
+                    .extend_from_slice(&[0x48, 0x83, 0x3A, Value::TAG_F64]);
+                self.exit_if(NE);
+                // addsd xmm0, [rdx + 8]; add rdx, SLOT; sub rcx, 1; jnz loop_top
+                self.bytes
+                    .extend_from_slice(&[0xF2, 0x0F, 0x58, 0x42, 0x08]);
+                self.bytes
+                    .extend_from_slice(&[0x48, 0x83, 0xC2, SLOT as u8]);
+                self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
+                let back = (loop_top as isize) - ((self.bytes.len() + 2) as isize);
+                self.bytes.extend_from_slice(&[0x75, back as i8 as u8]);
+                let done_disp = self.bytes.len() - (jz_done_patch + 1);
+                self.bytes[jz_done_patch] = done_disp as u8;
+                // Canonical NaN guard + store f64
+                self.compare_float(Kind::F64, None);
+                self.exit_if(P);
+                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
             Prim::IntToF64 => {
                 self.guard(a, Value::TAG_INT);
                 self.guard_plain(d);
