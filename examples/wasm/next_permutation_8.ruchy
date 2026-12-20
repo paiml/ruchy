@@ -1,0 +1,32 @@
+-- Lexicographic next_permutation iterated 10 times on [1, 2, 3, 4, 5, 6, 7, 8]
+def main : Int :=
+  let mut a := [1, 2, 3, 4, 5, 6, 7, 8]
+  for iter in 0..10 do
+    let mut found := false
+    let mut piv := 0
+    for i in 0..7 do
+      if a[i] < a[i + 1] then
+        piv := i
+        found := true
+    if found then
+      let mut sw := piv + 1
+      for j in 0..8 do
+        if j > piv then
+          if a[j] > a[piv] then
+            sw := j
+      let t := a[piv]
+      a[piv] := a[sw]
+      a[sw] := t
+      let mut lo := piv + 1
+      let mut hi := 7
+      for step in 0..4 do
+        if lo < hi then
+          let tmp := a[lo]
+          a[lo] := a[hi]
+          a[hi] := tmp
+          lo := lo + 1
+          hi := hi - 1
+  let mut h := 0
+  for i in 0..8 do
+    h := h * 10 + a[i]
+  h

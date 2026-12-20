@@ -1,0 +1,31 @@
+-- Stein binary GCD algorithm batch on 10 pairs
+def bgcd (u0 : Int) (v0 : Int) : Int :=
+  let mut u := u0
+  let mut v := v0
+  let mut shift := 1
+  for s in 0..16 do
+    if u > 0 && v > 0 && u % 2 == 0 && v % 2 == 0 then
+      u := u / 2
+      v := v / 2
+      shift := shift * 2
+  for step in 0..64 do
+    if u > 0 && v > 0 && u != v then
+      if u % 2 == 0 then
+        u := u / 2
+      else
+        if v % 2 == 0 then
+          v := v / 2
+        else
+          if u > v then
+            u := (u - v) / 2
+          else
+            v := (v - u) / 2
+  u * shift
+
+def main : Int :=
+  let xs := [48, 108, 252, 84, 144, 96, 180, 210, 72, 126]
+  let ys := [18, 72, 105, 36, 60, 40, 48, 45, 54, 84]
+  let mut acc := 0
+  for i in 0..10 do
+    acc := acc + bgcd xs[i] ys[i]
+  acc

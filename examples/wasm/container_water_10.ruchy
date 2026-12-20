@@ -1,0 +1,17 @@
+-- Two-pointer O(n) Container With Most Water on 10 vertical lines
+def main : Nat :=
+  let h := [1, 8, 6, 2, 5, 4, 8, 3, 7, 4]
+  let mut lo := 0
+  let mut hi := 9
+  let mut best := 0
+  for step in 0..10 do
+    if lo < hi then
+      let minh := if h[lo] < h[hi] then h[lo] else h[hi]
+      let area := minh * (hi - lo)
+      if area > best then
+        best := area
+      if h[lo] < h[hi] then
+        lo := lo + 1
+      else
+        hi := hi - 1
+  best

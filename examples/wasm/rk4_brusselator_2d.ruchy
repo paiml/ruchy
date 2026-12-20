@@ -1,0 +1,29 @@
+-- Nonlinear Brusselator chemical oscillator (x' = a - (b+1)*x + x^2*y, y' = b*x - x^2*y) RK4
+def main : f64 :=
+  let a := 1.0
+  let b := 3.0
+  let h := 0.02
+  let mut x := 1.5
+  let mut y := 3.0
+  for step in 0..40 do
+    let x2y1 := x * x * y
+    let k1x := a - (b + 1.0) * x + x2y1
+    let k1y := b * x - x2y1
+    let x2 := x + 0.5 * h * k1x
+    let y2 := y + 0.5 * h * k1y
+    let x2y2 := x2 * x2 * y2
+    let k2x := a - (b + 1.0) * x2 + x2y2
+    let k2y := b * x2 - x2y2
+    let x3 := x + 0.5 * h * k2x
+    let y3 := y + 0.5 * h * k2y
+    let x2y3 := x3 * x3 * y3
+    let k3x := a - (b + 1.0) * x3 + x2y3
+    let k3y := b * x3 - x2y3
+    let x4 := x + h * k3x
+    let y4 := y + h * k3y
+    let x2y4 := x4 * x4 * y4
+    let k4x := a - (b + 1.0) * x4 + x2y4
+    let k4y := b * x4 - x2y4
+    x := x + (h / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    y := y + (h / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
+  x + y

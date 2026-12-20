@@ -1,0 +1,16 @@
+-- Digit-stream Decode Ways DP (1..26 mapping) on a 10-digit sequence
+def main : Int :=
+  let d := [2, 2, 6, 1, 2, 1, 0, 2, 3, 1]
+  let mut dp := fill 11 0
+  dp[0] := 1
+  dp[1] := if d[0] != 0 then 1 else 0
+  for i in 2..11 do
+    let one := d[i - 1]
+    let two := d[i - 2] * 10 + d[i - 1]
+    let mut ways := 0
+    if one >= 1 then
+      ways := ways + dp[i - 1]
+    if two >= 10 && two <= 26 then
+      ways := ways + dp[i - 2]
+    dp[i] := ways
+  dp[10] * 100 + dp[6]

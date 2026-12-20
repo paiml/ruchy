@@ -1,0 +1,24 @@
+-- 3-way merge of three sorted 4-element runs into a 12-element sorted array
+def main : Int :=
+  let a := [2, 11, 24, 39]
+  let b := [5, 14, 21, 44]
+  let c := [1, 18, 29, 35]
+  let mut out := fill 12 0
+  let mut ia := 0
+  let mut ib := 0
+  let mut ic := 0
+  for k in 0..12 do
+    let va := if ia < 4 then a[ia] else 999999
+    let vb := if ib < 4 then b[ib] else 999999
+    let vc := if ic < 4 then c[ic] else 999999
+    if va <= vb && va <= vc then
+      out[k] := va
+      ia := ia + 1
+    else
+      if vb <= vc then
+        out[k] := vb
+        ib := ib + 1
+      else
+        out[k] := vc
+        ic := ic + 1
+  out[0] * 10000 + out[6] * 100 + out[11]
