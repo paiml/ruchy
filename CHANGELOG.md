@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.125.0] - 2026-12-20
+- **`ruchy policy` CLI Subcommand (`src/cli.rs`):** Added `ruchy policy --self-test`, `ruchy policy --emit <file.apr>`, and `ruchy policy --verify <file.apr>` for standalone SHA-256 Untrusted Hint `.apr` policy verification and tamper detection.
+- **Prover Power 63.0 (`src/vc.rs`):** Added fixed-length `Val::Vector(lit(4))` proof facts for `threefry` and `threefry_f64`, enabling Lean `4.15.0` to statically prove 100% of `u[0]..u[3]` bounds obligations under `ruchy prove --strict`.
+
 ## [5.120.0] - 2026-12-20
 - **MILLENNIAL 1,000-FLAGSHIP-SIM MILESTONE (Waves 121–130, 100 new `< 4 KiB` zero-WASI sims -> 1,001 `.ruchy` flagship sims total!):** Control/estimation (Wave 121), nuclear/plasma physics (Wave 122), solid-state/superconductivity (Wave 123), numerical PDEs (Wave 124), quant derivatives/fixed income (Wave 125), LLM/Transformers (Wave 126), satellite/radar comms (Wave 127), biomechanics/sports (Wave 128), renewable energy/grid (Wave 129), and sovereign math culminating in **#1000 `millennial_1000_apotheosis`** (Wave 130).
 - **50 Total Pure-YAML Provable Games & ML Kernels (10 new):** `kernel_kahan_sum4`, `kernel_l2_normalize4`, `kernel_temperature_scale`, `kernel_label_smooth_ce`, `kernel_swa_blend`, `curling_stone_game`, `archery_wind_game`, `ski_slalom_game`, `drone_ring_game`, `millennial_1000_game` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify`).
