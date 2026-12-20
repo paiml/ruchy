@@ -377,3 +377,10 @@ impl<'a> Walk<'a> {
         }
     }
 }
+
+pub fn fallback_names(typed: &crate::typed::Checked) -> Vec<String> {
+    fallbacks(&typed.types, &typed.fns)
+        .into_iter()
+        .map(|f| f.func)
+        .collect()
+}

@@ -73,27 +73,27 @@ verify_receipt() {
         return 1
     fi
 
-    # Recompute speedup_vs_naive and speedup_vs_idiomatic from ms fields (reject forged ratios)
-    awk '
+    # Layout-independent ratio recomputation (normalize JSON separators to one field per line)
+    tr ',{}[]' '\n' < "$receipt" | awk '
         function abs(x) { return x < 0 ? -x : x }
-        /"ruchy_ms"/ { sub(/.*:[[:space:]]*/, ""); sub(/,.*/, ""); r = $0 + 0 }
-        /"naive_ms"/ { sub(/.*:[[:space:]]*/, ""); sub(/,.*/, ""); n = $0 + 0 }
-        /"idiomatic_ms"/ { sub(/.*:[[:space:]]*/, ""); sub(/,.*/, ""); id = $0 + 0 }
+        /"ruchy_ms"/ { sub(/.*:[[:space:]]*/, ""); r = $0 + 0 }
+        /"naive_ms"/ { sub(/.*:[[:space:]]*/, ""); n = $0 + 0 }
+        /"idiomatic_ms"/ { sub(/.*:[[:space:]]*/, ""); id = $0 + 0 }
         /"speedup_vs_naive"/ {
-            sub(/.*:[[:space:]]*/, ""); sub(/,.*/, ""); sn = $0 + 0
+            sub(/.*:[[:space:]]*/, ""); sn = $0 + 0
             if (r <= 0 || abs((n / r) - sn) > 0.025) {
                 printf("FAIL verify-vs-rust-speedup: forged speedup_vs_naive=%.2f (expected %.2f)\n", sn, (r > 0 ? n / r : 0)) > "/dev/stderr"
                 exit 1
             }
         }
         /"speedup_vs_idiomatic"/ {
-            sub(/.*:[[:space:]]*/, ""); sub(/,.*/, ""); si = $0 + 0
+            sub(/.*:[[:space:]]*/, ""); si = $0 + 0
             if (r <= 0 || abs((id / r) - si) > 0.025) {
                 printf("FAIL verify-vs-rust-speedup: forged speedup_vs_idiomatic=%.2f (expected %.2f)\n", si, (r > 0 ? id / r : 0)) > "/dev/stderr"
                 exit 1
             }
         }
-    ' "$receipt" || return 1
+    ' || return 1
 
     echo "PASS verify-vs-rust-speedup: $checked sealed sources across $distinct_arches distinct architectures ($receipt)"
 }
@@ -137,7 +137,13 @@ self_test() {
         exit 1
     fi
 
-    echo "SELF-TEST OK: verify-vs-rust-speedup assertions passed (5/5)"
+    tr '\n' ' ' < "$tmp/forged_speedup.json" > "$tmp/forged_oneline.json"
+    if verify_receipt "$tmp/forged_oneline.json" 0 >/dev/null 2>&1; then
+        echo "SELF-TEST FAIL: one-line forged speedup ratio was accepted" >&2
+        exit 1
+    fi
+
+    echo "SELF-TEST OK: verify-vs-rust-speedup assertions passed (6/6)"
 }
 
 case "${1:-}" in

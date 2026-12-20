@@ -31,7 +31,26 @@ verify_and_copy_triples() {
   [ -f "$manifest" ] || { echo "export-hf-bundle: missing $manifest" >&2; return 1; }
   mkdir -p "$out_triples"
   local entries=0
-  local pair fname expected status actual
+  local parsed pair fname expected status actual
+  parsed=$(awk '
+    {
+      s = $0; row_c = 0
+      while (match(s, /"file":"[^"]+","sha256":"[0-9a-f]+","status":"[^"]+"/)) {
+        m = substr(s, RSTART, RLENGTH)
+        sub(/^"file":"/, "", m)
+        sub(/","sha256":"/, "|", m)
+        sub(/","status":"/, "|", m)
+        sub(/"$/, "", m)
+        print m
+        row_c++
+        s = substr(s, RSTART + RLENGTH)
+      }
+      if (NF > 0 && row_c != 5) {
+        printf("export-hf-bundle: expected 5 artifacts on line %d, got %d\n", NR, row_c) > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$manifest") || return 1
   while IFS= read -r pair; do
     [ -z "$pair" ] && continue
     fname=$(printf "%s\n" "$pair" | awk -F'|' '{print $1}')
@@ -59,25 +78,7 @@ verify_and_copy_triples() {
     fi
     cp -- "$tdir/$fname" "$out_triples/$fname" # bashrs disable-line=SEC010 (fname validated above: no / or .. and not symlink)
     entries=$((entries + 1))
-  done < <(awk '
-    {
-      s = $0; row_c = 0
-      while (match(s, /"file":"[^"]+","sha256":"[0-9a-f]+","status":"[^"]+"/)) {
-        m = substr(s, RSTART, RLENGTH)
-        sub(/^"file":"/, "", m)
-        sub(/","sha256":"/, "|", m)
-        sub(/","status":"/, "|", m)
-        sub(/"$/, "", m)
-        print m
-        row_c++
-        s = substr(s, RSTART + RLENGTH)
-      }
-      if (NF > 0 && row_c != 5) {
-        printf("export-hf-bundle: expected 5 artifacts on line %d, got %d\n", NR, row_c) > "/dev/stderr"
-        exit 1
-      }
-    }
-  ' "$manifest")
+  done <<< "$parsed"
   if [ "$entries" -eq 0 ]; then
     echo "export-hf-bundle: anti-vacuity failure: zero verified triple entries in $manifest" >&2
     return 1
@@ -196,9 +197,10 @@ if [ "$SELF_TEST" -eq 1 ]; then
   fi
   mkdir -p "$tmp_empty/bad_triples"
   printf 'def main : Int := 1\n' > "$tmp_empty/bad_triples/round_1.ruchy"
-  printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"0000000000000000000000000000000000000000000000000000000000000000","status":"vm-jit-parity"}}\n' > "$tmp_empty/bad_triples/triples.jsonl"
+  good_sha=$(sha256sum "$tmp_empty/bad_triples/round_1.ruchy" | awk '{print $1}')
+  printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"%s","status":"vm-jit-parity"}}\n' "$good_sha" > "$tmp_empty/bad_triples/triples.jsonl"
   if export_bundle "$tmp_out/badt" "" "" "$tmp_empty/bad_triples" corpus 2>/dev/null; then
-    echo "self-test FAIL: incomplete/tampered triples dir was accepted" >&2
+    echo "self-test FAIL: valid-hash <5-artifact triples row was accepted" >&2
     exit 1
   fi
   export_bundle "$tmp_out/ok" "" "" "" corpus >/dev/null

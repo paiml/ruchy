@@ -71,8 +71,6 @@ fn write_cache(dir: &Path, key: &str, out: &str) {
 pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<String, String> {
     check_mode(lean, file, budget, true)
 }
-
-/// Like `check`, but always invokes Lean live (bypassing the unauthenticated disk cache).
 pub fn check_uncached(
     lean: &std::ffi::OsStr,
     file: &str,
@@ -80,7 +78,6 @@ pub fn check_uncached(
 ) -> Result<String, String> {
     check_mode(lean, file, budget, false)
 }
-
 fn check_mode(
     lean: &std::ffi::OsStr,
     file: &str,

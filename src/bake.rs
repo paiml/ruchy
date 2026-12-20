@@ -106,20 +106,20 @@ pub fn bake(
         crate::parse::parse(&src).map_err(|e| format!("{file}:{e}"))?
     };
     let typed = crate::check::check(&prog).map_err(|e| format!("{file}:{e}"))?;
-    let fell: Vec<String> = crate::total::fallbacks(&typed.types, &typed.fns)
-        .into_iter()
-        .map(|f| f.func)
-        .collect();
+    let fell = crate::total::fallback_names(&typed);
     let module = crate::lower::lower(&typed);
     module.verify()?;
 
     let mut found = crate::oblige::all(&module, &fell);
+    crate::sites::check(&module.dump(), &found)?;
     let lean_src = crate::vc::file(&module, &found);
     if let Some(lean_bin) = std::env::var_os(crate::lean::LEAN_VAR) {
-        let printed = crate::lean::check(&lean_bin, &lean_src, std::time::Duration::from_secs(60))?;
+        let printed =
+            crate::lean::check_uncached(&lean_bin, &lean_src, std::time::Duration::from_secs(60))?;
         crate::vc::mark(&module, &mut found, &printed)
             .map_err(|f| format!("lean mark mismatch in `{f}`"))?;
     }
+    crate::oblige::secret(&module, &found)?;
     let total_ob = found.len();
     let proven_ob = found
         .iter()
