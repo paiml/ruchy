@@ -1646,6 +1646,11 @@ fn goals_with(
     walk.goals
 }
 
+/// The theorem IDs (`ob_{f}_n{number}`) emitted for `requires`/`ensures` contracts.
+pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTreeSet<String> {
+    contract::contract_theorem_ids(module, found)
+}
+
 /// The name of the theorem of place `goal` of function `func`, both
 /// counted from 0.
 pub fn name(func: usize, goal: usize) -> String {
@@ -1661,12 +1666,22 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
          -- Each theorem is one place where the program could fault. A place\n\
          -- whose theorem `omega` proves cannot.\n"
     );
+    let cctx = contract::contract_ctx(module);
     let mut rest = found;
     for (f, func) in module.fns.iter().enumerate() {
         let goals = goals_in_module(func, module);
         let own = rest.iter().take_while(|o| o.func == func.name).count();
         let (mine, after) = rest.split_at(own);
         rest = after;
+        contract::emit_fn_contract_theorems(
+            f,
+            func,
+            &cctx.all[f],
+            mine,
+            &cctx.by_callee,
+            &cctx.escaped,
+            &mut text,
+        );
         let first = mine.len().saturating_sub(goals.len());
         for (g, goal) in goals.iter().enumerate() {
             let what = match mine.get(first + g) {
@@ -1690,7 +1705,6 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
             }
         }
     }
-    contract::emit_contract_theorems(module, found, &mut text);
     text
 }
 

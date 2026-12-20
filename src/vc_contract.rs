@@ -97,11 +97,12 @@ fn emit_combined_theorem(text: &mut String, label: &str, thm: &str, sites: &[Sit
     }
 }
 
-pub(super) fn emit_contract_theorems(module: &Module, found: &[Obligation], text: &mut String) {
+/// Returns the exact theorem IDs (`ob_{f}_n{number}`) that `vc::file` emits for contracts.
+pub(super) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTreeSet<String> {
     let all = module_contract_goals(module);
     let by_callee = group_req_calls(module, &all);
     let escaped = escaped_fns(module);
-
+    let mut ids = BTreeSet::new();
     let mut at = 0;
     for (f, (func, cg)) in module.fns.iter().zip(&all).enumerate() {
         let own = found[at..]
@@ -116,9 +117,7 @@ pub(super) fn emit_contract_theorems(module: &Module, found: &[Obligation], text
                 Kind::Ensures => {
                     if let Some(Some(stmts)) = cg.ensures.get(ens_idx) {
                         if !stmts.is_empty() {
-                            let thm = format!("ob_{f}_n{}", ob.number);
-                            let label = format!("{}: `ensures` {}", func.name, ens_idx + 1);
-                            emit_combined_theorem(text, &label, &thm, stmts);
+                            ids.insert(format!("ob_{f}_n{}", ob.number));
                         }
                     }
                     ens_idx += 1;
@@ -127,17 +126,12 @@ pub(super) fn emit_contract_theorems(module: &Module, found: &[Obligation], text
                     if func.name != "main" && !func.export && !escaped.contains(func.name.as_str())
                     {
                         if let Some(calls) = by_callee.get(func.name.as_str()) {
-                            if !calls.is_empty() {
-                                let sites: Option<Vec<SiteGoal>> = calls
+                            if !calls.is_empty()
+                                && calls
                                     .iter()
-                                    .map(|c| c.get(req_idx).and_then(|s| s.clone()))
-                                    .collect();
-                                if let Some(sites) = sites {
-                                    let thm = format!("ob_{f}_n{}", ob.number);
-                                    let label =
-                                        format!("{}: `requires` {}", func.name, req_idx + 1);
-                                    emit_combined_theorem(text, &label, &thm, &sites);
-                                }
+                                    .all(|c| c.get(req_idx).and_then(|s| s.as_ref()).is_some())
+                            {
+                                ids.insert(format!("ob_{f}_n{}", ob.number));
                             }
                         }
                     }
@@ -147,6 +141,71 @@ pub(super) fn emit_contract_theorems(module: &Module, found: &[Obligation], text
             }
         }
         at += own;
+    }
+    ids
+}
+
+/// Emits contract theorems for function `f` (in `found` order, before body theorems).
+pub(super) fn emit_fn_contract_theorems(
+    f: usize,
+    func: &Func,
+    cg: &ContractGoals,
+    mine: &[Obligation],
+    by_callee: &BTreeMap<&str, Vec<Vec<Option<SiteGoal>>>>,
+    escaped: &BTreeSet<&str>,
+    text: &mut String,
+) {
+    let mut ens_idx = 0usize;
+    let mut req_idx = 0usize;
+    for ob in mine {
+        match ob.kind {
+            Kind::Ensures => {
+                if let Some(Some(stmts)) = cg.ensures.get(ens_idx) {
+                    if !stmts.is_empty() {
+                        let thm = format!("ob_{f}_n{}", ob.number);
+                        let label = format!("{}: `ensures` {}", func.name, ens_idx + 1);
+                        emit_combined_theorem(text, &label, &thm, stmts);
+                    }
+                }
+                ens_idx += 1;
+            }
+            Kind::Requires => {
+                if func.name != "main" && !func.export && !escaped.contains(func.name.as_str()) {
+                    if let Some(calls) = by_callee.get(func.name.as_str()) {
+                        if !calls.is_empty() {
+                            let sites: Option<Vec<SiteGoal>> = calls
+                                .iter()
+                                .map(|c| c.get(req_idx).and_then(|s| s.clone()))
+                                .collect();
+                            if let Some(sites) = sites {
+                                let thm = format!("ob_{f}_n{}", ob.number);
+                                let label = format!("{}: `requires` {}", func.name, req_idx + 1);
+                                emit_combined_theorem(text, &label, &thm, &sites);
+                            }
+                        }
+                    }
+                }
+                req_idx += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) struct ContractCtx<'a> {
+    pub(super) all: Vec<ContractGoals>,
+    pub(super) by_callee: BTreeMap<&'a str, Vec<Vec<Option<SiteGoal>>>>,
+    pub(super) escaped: BTreeSet<&'a str>,
+}
+
+pub(super) fn contract_ctx(module: &Module) -> ContractCtx<'_> {
+    let all = module_contract_goals(module);
+    let by_callee = group_req_calls(module, &all);
+    let escaped = escaped_fns(module);
+    ContractCtx {
+        all,
+        by_callee,
+        escaped,
     }
 }
 
