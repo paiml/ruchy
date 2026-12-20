@@ -1,0 +1,4 @@
+def main : f64 :=
+  let r := 1.0 / (1.0 + 42.0 / 100.0)
+  let s := sigmoid_f64 r + smoothstep_f64 0.0 1.0 r
+  lerp_f64 r s 0.5

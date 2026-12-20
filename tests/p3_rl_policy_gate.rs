@@ -326,3 +326,60 @@ fn policy_cli_observe_and_select_closed_loop() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn policy_cli_train_end_to_end_on_yaml_and_ruchy() {
+    let dir = std::env::temp_dir().join(format!("ruchy-policy-train-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let apr = dir.join("self_improving.apr");
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+
+    // 1. Train from scratch on a real pure-YAML kernel
+    let out = std::process::Command::new(bin)
+        .args(["policy", "--train"])
+        .arg(&apr)
+        .arg("examples/yaml/kernel_silu_swish.yaml")
+        .output()
+        .expect("train yaml");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("policy trained:") && stdout.contains("sha256="),
+        "train yaml failed: {stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Second training step on a .ruchy flagship sim updates the same signed .apr
+    let out2 = std::process::Command::new(bin)
+        .args(["policy", "--train"])
+        .arg(&apr)
+        .arg("examples/wasm/undecuple_1100_centennial.ruchy")
+        .output()
+        .expect("train ruchy");
+    assert!(
+        out2.status.success() && String::from_utf8_lossy(&out2.stdout).contains("policy trained:"),
+        "train ruchy failed: {}{}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+
+    // 3. Verify SHA-256 and deterministic selection
+    let ver = std::process::Command::new(bin)
+        .args(["policy", "--verify"])
+        .arg(&apr)
+        .output()
+        .expect("verify");
+    assert!(ver.status.success(), "verify failed after training");
+
+    let sel = std::process::Command::new(bin)
+        .args(["policy", "--select"])
+        .arg(&apr)
+        .arg("0.2,0.1")
+        .output()
+        .expect("select");
+    assert!(
+        sel.status.success() && String::from_utf8_lossy(&sel.stdout).contains("policy selected:"),
+        "select failed after training"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
