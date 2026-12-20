@@ -32,11 +32,12 @@
 //! Not done here: the HTTP transport, and a ruchy program calling a
 //! tool.
 
+use crate::agg::AggRc;
 use crate::ir::Module;
 use crate::json::{self, Json};
 use crate::typed::TFn;
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
-use crate::value::{Items, Value};
+use crate::value::Value;
 use crate::vm::{Engine, Fault, Ready};
 use crate::Error;
 use std::collections::{BTreeMap, HashMap};
@@ -541,7 +542,7 @@ impl Reading<'_> {
             _ if tys.is_empty() => return self.err(format!("`{tag}` is `tag` alone")),
             _ => return self.err(format!("`{tag}` is `tag` and `args`, an array")),
         };
-        Ok(Value::Variant(index as u32, Rc::new(Items(values))))
+        Ok(Value::Variant(index as u32, AggRc::new(values)))
     }
 }
 
@@ -899,7 +900,7 @@ impl<'m> Session<'m> {
 fn items_of(value: &Value) -> &[Value] {
     match value {
         Value::Agg(items) => items.as_slice(),
-        Value::Variant(_, items) => &items.0,
+        Value::Variant(_, items) => items.as_slice(),
         _ => &[],
     }
 }

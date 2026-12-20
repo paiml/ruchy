@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// The layout is fixed for the machine code of `jit`: the tag in the
 /// first eight bytes, then the value.
 #[derive(Clone)]
-#[repr(u64)]
+#[repr(C, u64)]
 pub(crate) enum Value {
     Int(i64) = 0,
     Nat(u64) = 1,
@@ -24,7 +24,7 @@ pub(crate) enum Value {
     /// A tuple, a record (fields in the order declared) or a vector.
     Agg(AggRc),
     /// A variant, by its index in its type, with its fields.
-    Variant(u32, Rc<Items>),
+    Variant(u32, AggRc) = 7,
     Fn(Rc<FnVal>),
 }
 
@@ -42,6 +42,8 @@ impl Value {
     pub(crate) const TAG_BOOL: u8 = 4;
     /// The tag of a tuple, a record or a vector.
     pub(crate) const TAG_AGG: u8 = 6;
+    /// The tag of a tagged enum variant.
+    pub(crate) const TAG_VARIANT: u8 = 7;
 }
 
 /// The values held by another value.
@@ -78,7 +80,7 @@ impl Value {
     fn take_held(&mut self) -> Option<Vec<Value>> {
         match self {
             Value::Agg(agg) => agg.take_if_unique(),
-            Value::Variant(_, rc) => Rc::get_mut(rc).map(|i| std::mem::take(&mut i.0)),
+            Value::Variant(_, agg) => agg.take_if_unique(),
             Value::Fn(rc) => Rc::get_mut(rc).map(|f| std::mem::take(&mut f.caps.0)),
             _ => None,
         }
@@ -125,7 +127,7 @@ pub(crate) fn equal(a: &Value, b: &Value) -> Option<bool> {
             (Value::Variant(i, x), Value::Variant(j, y)) => {
                 // Two values of one variant have the same number of fields.
                 if i == j {
-                    work.extend(x.0.iter().zip(&y.0));
+                    work.extend(x.as_slice().iter().zip(y.as_slice()));
                 }
                 i == j
             }
@@ -259,7 +261,7 @@ fn named<'a>(
             let Some((variant, tys)) = variants.get(*index as usize) else {
                 return parts.push(Piece::Text("<?>"));
             };
-            let wrap = arg && !items.0.is_empty();
+            let wrap = arg && !items.is_empty();
             if wrap {
                 parts.push(Piece::Text("("));
             }
@@ -300,9 +302,9 @@ mod tests {
     use super::*;
 
     fn nested(height: usize) -> Value {
-        let mut v = Value::Variant(0, Rc::new(Items(Vec::new())));
+        let mut v = Value::Variant(0, AggRc::new(Vec::new()));
         for _ in 0..height {
-            v = Value::Variant(1, Rc::new(Items(vec![Value::Int(1), v])));
+            v = Value::Variant(1, AggRc::new(vec![Value::Int(1), v]));
         }
         v
     }
@@ -379,7 +381,7 @@ mod tests {
         assert_eq!(show(&Value::Int(1), &l, &types), "<?>");
         let none = Ty::Named("Gone".to_string(), Vec::new());
         assert_eq!(show(&Value::Int(1), &none, &types), "<?>");
-        let third = Value::Variant(2, Rc::new(Items(Vec::new())));
+        let third = Value::Variant(2, AggRc::new(Vec::new()));
         assert_eq!(show(&third, &l, &types), "<?>");
         assert_eq!(
             show(&Value::agg(Vec::new()), &Ty::Param("a".into()), &types),

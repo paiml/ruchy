@@ -150,4 +150,20 @@ mod tests {
         assert!(matches!(a[1], Value::Int(20)));
         assert!(matches!(b[1], Value::Int(99)));
     }
+
+    #[test]
+    fn value_variant_repr_c_layout_is_miri_clean() {
+        assert_eq!(std::mem::size_of::<Value>(), 24);
+        let v = Value::Variant(42, AggRc::new(vec![Value::Int(7), Value::Int(9)]));
+        let ptr = &v as *const Value as *const u8;
+        // SAFETY: `Value` is `#[repr(C, u64)]`; discriminant at +0 (u64), u32 tag at +8, AggRc at +16.
+        unsafe {
+            assert_eq!(*(ptr as *const u64), 7);
+            assert_eq!(*(ptr.add(8) as *const u32), 42);
+            let agg_ptr = *(ptr.add(16) as *const *const AggInner);
+            assert_eq!((*agg_ptr).len, 2);
+            assert!(matches!(*(*agg_ptr).ptr, Value::Int(7)));
+            assert!(matches!(*(*agg_ptr).ptr.add(1), Value::Int(9)));
+        }
+    }
 }

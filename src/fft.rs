@@ -352,12 +352,12 @@ mod tests {
         let Value::Variant(index, fields) = v else {
             panic!("not a Result");
         };
-        let inner = &fields.0[0];
+        let inner = &fields[0];
         if *index == ERR {
             let Value::Variant(which, carried) = inner else {
                 panic!("not an error");
             };
-            return Err((*which, carried.0.first().map(|n| size(n).unwrap())));
+            return Err((*which, carried.as_slice().first().map(|n| size(n).unwrap())));
         }
         Ok(match inner {
             Value::Agg(items) if matches!(items.first(), Some(Value::Agg(_))) => items

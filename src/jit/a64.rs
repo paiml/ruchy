@@ -590,6 +590,8 @@ impl Asm<'_> {
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
             Ins::Len(d, a) => self.len(d, a),
             Ins::Get(d, a, k) => self.get(d, a, k),
+            Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
+            Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
             _ => self.branch(ins),
         }
     }
@@ -883,6 +885,48 @@ impl Asm<'_> {
         true
     }
 
+    /// Native `Ins::IsVariant(d, a, want)` on `#[repr(C, u64)] Value::Variant`.
+    fn is_variant(&mut self, d: Reg, a: Reg, want: u32) -> bool {
+        if self.kind(d) != Kind::Bool || d == a {
+            return false;
+        }
+        self.guard(a, Value::TAG_VARIANT);
+        self.guard_plain(d);
+        self.load(Size::Word, A, a);
+        self.number(SECOND, want.into());
+        self.cmp(A, SECOND);
+        self.store_cond(d, EQ);
+        true
+    }
+
+    /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
+    fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_VARIANT);
+        self.guard_plain(d);
+        self.load(Size::Word, TAG, a);
+        self.number(SECOND, want.into());
+        self.cmp(TAG, SECOND);
+        self.exit_if(NE);
+        self.access(false, Size::Quad, VECTOR, FRAME, a as usize * SLOT + 16);
+        self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
+        self.number(SECOND, k.into());
+        self.cmp(TAG, SECOND);
+        self.exit_if(LS);
+        self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
+        self.access(false, Size::Quad, TAG, VECTOR, part as usize);
+        self.cmp_imm(TAG, tag.into());
+        self.exit_if(NE);
+        self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
+        self.store(d, tag);
+        true
+    }
+
     /// `mov w0, pc; mov w1, #0; ret`.
     fn leave(&mut self, pc: u32) {
         self.number(A, pc.into());
@@ -968,6 +1012,8 @@ impl Asm<'_> {
                     | Ins::JumpIf(..)
                     | Ins::Len(..)
                     | Ins::Get(..)
+                    | Ins::IsVariant(..)
+                    | Ins::Payload(..)
             ) && self.fixups.len() == fixups
             {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.

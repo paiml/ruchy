@@ -8,7 +8,6 @@
 use crate::code::Prim;
 use crate::value::Value;
 use crate::vm::Fault;
-use std::rc::Rc;
 use trueno_solve::{
     cholesky as cholesky_of_f32, cholesky_f64, lu_factorize, qr_factorize, symm, syr2k, syrk, trmm,
     trsm, CholeskyF64, CholeskyFactorization, DiagonalType, LuFactorization, QrFactorization,
@@ -50,7 +49,7 @@ pub(crate) fn bad(what: &str) -> Fault {
 }
 
 pub(crate) fn variant(index: u32, fields: Vec<Value>) -> Value {
-    Value::Variant(index, Rc::new(crate::value::Items(fields)))
+    Value::Variant(index, crate::agg::AggRc::new(fields))
 }
 
 pub(crate) fn err(index: u32, fields: Vec<Value>) -> Value {
@@ -493,7 +492,7 @@ mod tests {
     /// The floats of `Ok xs`, or `None` for an `Err`.
     fn ok(v: &Value) -> Option<Vec<f64>> {
         match v {
-            Value::Variant(OK, fields) => Some(floats(&fields.0[0]).unwrap()),
+            Value::Variant(OK, fields) => Some(floats(&fields[0]).unwrap()),
             Value::Variant(ERR, _) => None,
             _ => panic!("not a Result"),
         }
@@ -574,8 +573,8 @@ mod tests {
     #[test]
     fn each_error_is_given_for_its_cause() {
         let show = |v: Value| match v {
-            Value::Variant(ERR, f) => match &f.0[0] {
-                Value::Variant(i, g) => (*i, g.0.len()),
+            Value::Variant(ERR, f) => match &f[0] {
+                Value::Variant(i, g) => (*i, g.len()),
                 _ => panic!(),
             },
             _ => panic!("not an Err"),
@@ -663,7 +662,7 @@ mod tests {
 
     fn ok32(v: &Value) -> Option<Vec<f32>> {
         match v {
-            Value::Variant(OK, fields) => Some(floats(&fields.0[0]).unwrap()),
+            Value::Variant(OK, fields) => Some(floats(&fields[0]).unwrap()),
             Value::Variant(ERR, _) => None,
             _ => panic!("not a Result"),
         }
@@ -764,8 +763,8 @@ mod tests {
     #[test]
     fn each_f32_error_is_given_for_its_cause() {
         let show = |v: Value| match v {
-            Value::Variant(ERR, f) => match &f.0[0] {
-                Value::Variant(i, g) => (*i, floats_or_nat(&g.0)),
+            Value::Variant(ERR, f) => match &f[0] {
+                Value::Variant(i, g) => (*i, floats_or_nat(g.as_slice())),
                 _ => panic!(),
             },
             _ => panic!("not an Err"),
@@ -860,8 +859,8 @@ mod tests {
     /// of the error and the `Nat` it carries.
     fn outcome(v: Value) -> Result<Vec<f32>, (u32, Option<u64>)> {
         match &v {
-            Value::Variant(ERR, f) => match &f.0[0] {
-                Value::Variant(i, g) => Err((*i, floats_or_nat(&g.0))),
+            Value::Variant(ERR, f) => match &f[0] {
+                Value::Variant(i, g) => Err((*i, floats_or_nat(g.as_slice()))),
                 _ => panic!("not an error"),
             },
             _ => Ok(ok32(&v).unwrap()),

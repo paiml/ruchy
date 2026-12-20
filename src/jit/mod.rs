@@ -718,6 +718,8 @@ impl Asm<'_> {
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
             Ins::Len(d, a) => self.len(d, a),
             Ins::Get(d, a, k) => self.get(d, a, k),
+            Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
+            Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
             _ => self.branch(ins),
         }
     }
@@ -1015,6 +1017,60 @@ impl Asm<'_> {
         true
     }
 
+    /// Native `Ins::IsVariant(d, a, want)` on `#[repr(C, u64)] Value::Variant`.
+    fn is_variant(&mut self, d: Reg, a: Reg, want: u32) -> bool {
+        if self.kind(d) != Kind::Bool || d == a {
+            return false;
+        }
+        self.guard(a, Value::TAG_VARIANT);
+        self.guard_plain(d);
+        // mov eax, [rdi + a*24 + 8] (u32 variant index zero-extended to rax)
+        self.val(&[0x8B, 0x87], a);
+        // cmp eax, want; sete al; movzx eax, al
+        self.bytes.push(0x3D);
+        self.bytes.extend_from_slice(&want.to_le_bytes());
+        self.bytes
+            .extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0]);
+        self.store(d, Value::TAG_BOOL);
+        true
+    }
+
+    /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
+    fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
+        let (Some(shape), Some(tag), true) = (self.shape, self.kind(d).tag(), d != a) else {
+            return false;
+        };
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        self.guard(a, Value::TAG_VARIANT);
+        self.guard_plain(d);
+        // mov eax, [rdi + a*24 + 8]; cmp eax, want; jne exit
+        self.val(&[0x8B, 0x87], a);
+        self.bytes.push(0x3D);
+        self.bytes.extend_from_slice(&want.to_le_bytes());
+        self.exit_if(NE);
+        // mov rdx, [rdi + a*24 + 16] (AggRc -> *const AggInner)
+        let off16 = (a as usize * SLOT + 16) as u32;
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x97]);
+        self.bytes.extend_from_slice(&off16.to_le_bytes());
+        // cmp qword [rdx + shape.len], k; jbe exit
+        self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
+        self.bytes.extend_from_slice(&k.to_le_bytes());
+        self.exit_if(BE);
+        // mov rdx, [rdx + shape.ptr]; cmp qword [rdx + part], tag; jne exit
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
+        self.bytes.push(tag);
+        self.exit_if(NE);
+        // mov rax, [rdx + part + 8]
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
+        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
+        self.store(d, tag);
+        true
+    }
+
     /// `mov eax, pc; xor edx, edx; ret`.
     fn leave(&mut self, pc: u32) {
         self.bytes.push(0xB8);
@@ -1103,6 +1159,8 @@ impl Asm<'_> {
                     | Ins::JumpIf(..)
                     | Ins::Len(..)
                     | Ins::Get(..)
+                    | Ins::IsVariant(..)
+                    | Ins::Payload(..)
             ) && self.fixups.len() == fixups
             {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.

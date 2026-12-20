@@ -1,0 +1,24 @@
+-- Flagship #36: Irwin-Hall Gaussian Monte Carlo Call Option Pricer (< 4 KiB zero-WASI Direct WASM)
+
+def exp_t (x : f64) : f64 :=
+  1.0 + x + (x * x) / 2.0 + (x * x * x) / 6.0 + (x * x * x * x) / 24.0 + (x * x * x * x * x) / 120.0
+
+def main : f64 :=
+  let mut rng := 987654321
+  let m := 2147483647
+  let s0 := 100.0
+  let strike := 105.0
+  let drift := 0.03
+  let vol := 0.2
+  let paths := 300
+  let mut payoff_sum := 0.0
+  for p in 0..paths do
+    let mut u_sum := 0.0
+    for j in 0..6 do
+      rng := (rng * 48271) % m
+      u_sum := u_sum + int_to_f64 rng / int_to_f64 m
+    let z := (u_sum - 3.0) * 1.4142135623730951
+    let st := s0 * exp_t (drift + vol * z)
+    let payoff := if st > strike then st - strike else 0.0
+    payoff_sum := payoff_sum + payoff
+  (payoff_sum / int_to_f64 paths) * exp_t (0.0 - 0.05)

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.20.0] - 2026-12-20
+
+### Wave 24+25+26 (30x Consolidated Mega-Milestone — Native JIT ADTs & 40-Flagship-Sim Milestone!)
+- **Native x86-64 & ARM64 JIT `Ins::IsVariant` & `Ins::Payload` (`src/value.rs`, `src/agg.rs`, `src/jit/mod.rs`, `src/jit/a64.rs`):** Refactored `Value` to `#[repr(C, u64)]` with `Value::Variant(u32, AggRc)` (Miri-verified byte offsets `+0` tag `7`, `+8` `u32` variant index, `+16` `*const AggInner`), compiling `Ins::IsVariant` and `Ins::Payload` directly into native x86-64 and ARM64 machine code with zero interpreter deopts on `match` dispatch and payload extraction.
+- **Prover Power 18.0 — Lean `4.15.0` `Val::Fields` Branch Join (`src/vc.rs`):** Joins tuple and record `Val::Fields` field-by-field across `Op::If` branches, preserving vector lengths and disjunctive integer bounds (`c /\ ... \/ ~c /\ ...`) across conditional field mutations.
+- **35th–40th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 40 `.ruchy` Flagship Direct-WASM Sims Milestone:** Added `rk4_orbital_2body.ruchy` (`2.0 KiB`), `black_scholes_mc.ruchy` (`1.6 KiB`), `bezier_curve_eval.ruchy` (`2.2 KiB`), `huffman_tree_sum.ruchy` (`973 B` — recursive binary tree ADT), `crc32_checksum.ruchy` (`753 B`), and `k_means_1d.ruchy` (`1.4 KiB`). All 6 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`) and added to the 40-sim flagship registry gate (`tests/wave7_p7_p9.rs`, `tests/wave20_suite.rs`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.19.0] - 2026-12-20
 
 ### Wave 21+22+23 (30x Consolidated Mega-Release — 100% Exhaustive Direct-WASM IR Coverage!)

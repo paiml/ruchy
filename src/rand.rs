@@ -88,7 +88,7 @@ mod tests {
     fn out(v: &Value) -> Option<Vec<u64>> {
         let items = match v {
             Value::Variant(NONE, _) => return None,
-            Value::Variant(_, fields) => &fields.0[0],
+            Value::Variant(_, fields) => &fields[0],
             other => other,
         };
         let Value::Agg(items) = items else {

@@ -1,0 +1,25 @@
+-- Flagship #40: 1D K-Means Lloyd Clustering (< 4 KiB zero-WASI Direct WASM)
+-- Reaches the 40 `.ruchy` Flagship Direct-WASM Simulations Milestone!
+
+def abs_f (x : f64) : f64 := if x < 0.0 then 0.0 - x else x
+
+def main : f64 :=
+  let pts := [1.0, 1.5, 2.0, 2.2, 8.5, 9.0, 9.5, 10.0, 10.5, 1.8]
+  let mut c0 := 1.0
+  let mut c1 := 10.0
+  for iter in 0..15 do
+    let mut s0 := 0.0
+    let mut n0 := 0.0
+    let mut s1 := 0.0
+    let mut n1 := 0.0
+    for i in 0..10 do
+      let x := pts[i]
+      if abs_f (x - c0) <= abs_f (x - c1) then
+        s0 := s0 + x
+        n0 := n0 + 1.0
+      else
+        s1 := s1 + x
+        n1 := n1 + 1.0
+    c0 := if n0 > 0.0 then s0 / n0 else c0
+    c1 := if n1 > 0.0 then s1 / n1 else c1
+  c0 + c1
