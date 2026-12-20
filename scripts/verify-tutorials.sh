@@ -13,7 +13,7 @@ require_ruchy_5() {
     return 1
   }
   case "$ver" in
-    *"5."*) ;;
+    "ruchy 5."*) ;;
     *)
       echo "FAIL: expected ruchy 5.x, got: $ver" >&2
       return 1
@@ -25,7 +25,7 @@ verify_dir() {
   local dir="$1"
   local min_count="${2:-1}"
   local count=0
-  local f got want
+  local f got want test_out base_ir alt_ir ext req
 
   require_ruchy_5 || return 1
 
@@ -58,12 +58,20 @@ verify_dir() {
     return 1
   fi
 
+  if [ "$min_count" -ge 6 ]; then
+    for req in 03_contracts_and_fin.ruchy 05_tests.ruchy 06_skins.ruchy; do
+      if [ ! -f "$dir/$req" ]; then
+        echo "FAIL: missing required tutorial $dir/$req" >&2
+        return 1
+      fi
+    done
+  fi
+
   if [ -f "$dir/03_contracts_and_fin.ruchy" ]; then
     "$RUCHY" prove "$dir/03_contracts_and_fin.ruchy" >/dev/null || return 1
   fi
 
   if [ -f "$dir/05_tests.ruchy" ]; then
-    local test_out
     test_out=$("$RUCHY" test "$dir/05_tests.ruchy") || return 1
     case "$test_out" in
       *"2 passed, 0 failed"*) ;;
@@ -75,7 +83,6 @@ verify_dir() {
   fi
 
   if [ -f "$dir/06_skins.ruchy" ]; then
-    local base_ir alt_ir ext
     base_ir=$("$RUCHY" ir "$dir/06_skins.ruchy") || return 1
     if [ -z "$base_ir" ]; then
       echo "FAIL: empty IR for 06_skins.ruchy" >&2
@@ -98,7 +105,8 @@ self_test() {
 
   local tmp
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  if [ -z "$tmp" ] || [ "$tmp" = "/" ]; then echo "SELF-TEST FAIL: invalid tmp" >&2; return 1; fi
+  trap 'if [ -n "${tmp:-}" ] && [ "$tmp" != "/" ]; then rm -rf "$tmp"; fi; trap - RETURN' RETURN
 
   # 1. Positive control: valid example MUST pass
   printf 'def main : Int := 1\n' > "$tmp/good.ruchy"

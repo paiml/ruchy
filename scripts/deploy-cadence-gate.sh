@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Enforce deploy cadence: AT MOST one deploy/release per 24 hours (86,400 seconds).
+# Keys on crates.io's actual newest published `created_at` (fails closed on network error)
+# and ignores SOURCE_DATE_EPOCH outside explicit --self-test / --now-ts.
 #
 # Usage:
 #   bash scripts/deploy-cadence-gate.sh [--min-interval <seconds>] [--last-ts <epoch>] [--now-ts <epoch>]
 #   bash scripts/deploy-cadence-gate.sh --self-test
-#
-# Exit: 0 allowed (>= min_interval since last deploy), 1 blocked/failed, 2 usage error.
 
 set -euo pipefail
 
@@ -28,6 +28,7 @@ check_cadence() {
     local min_iv="$1"
     local last="$2"
     local now="$3"
+    local elapsed rem rem_h rem_m
     if ! is_uint "$min_iv" || ! is_uint "$last" || ! is_uint "$now"; then
         echo "FAIL deploy-cadence: non-numeric timestamp or interval (min=$min_iv last=$last now=$now)" >&2
         return 1
@@ -40,11 +41,11 @@ check_cadence() {
         echo "FAIL deploy-cadence: clock skew (now=$now < last=$last)" >&2
         return 1
     fi
-    local elapsed=$((now - last))
+    elapsed=$((now - last))
     if [ "$elapsed" -lt "$min_iv" ]; then
-        local rem=$((min_iv - elapsed))
-        local rem_h=$((rem / 3600))
-        local rem_m=$(((rem % 3600) / 60))
+        rem=$((min_iv - elapsed))
+        rem_h=$((rem / 3600))
+        rem_m=$(((rem % 3600) / 60))
         echo "FAIL deploy-cadence: at most once/day (${elapsed}s < ${min_iv}s; wait ${rem_h}h${rem_m}m)" >&2
         return 1
     fi
@@ -52,32 +53,42 @@ check_cadence() {
     return 0
 }
 
-latest_release_tag_ts() {
-    local ts
-    ts=$(git for-each-ref --sort=-creatordate --format='%(creatordate:unix)' 'refs/tags/v*' 2>/dev/null | head -n 1 || true)
-    if [ -z "$ts" ]; then
-        echo "FAIL deploy-cadence: no v* release tags found (shallow clone? run git fetch --tags)" >&2
+latest_crates_io_ts() {
+    local json iso ts
+    json=$(curl -fsSL -A "ruchy-deploy-cadence/5.0" "https://crates.io/api/v1/crates/ruchy/versions?per_page=1" 2>/dev/null) || {
+        echo "FAIL deploy-cadence: cannot query crates.io (fail-closed)" >&2
+        return 1
+    }
+    iso=$(printf "%s\n" "$json" | awk '
+        match($0, /"created_at":"[^"]+"/) {
+            s = substr($0, RSTART + 14, RLENGTH - 15)
+            print s
+            exit
+        }
+    ')
+    if [ -z "$iso" ]; then
+        echo "FAIL deploy-cadence: missing created_at in crates.io response" >&2
+        return 1
+    fi
+    ts=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if ! is_uint "$ts"; then
+        echo "FAIL deploy-cadence: cannot parse created_at=$iso" >&2
         return 1
     fi
     echo "$ts"
 }
 
 self_test() {
-    # 1. Positive control: 25h elapsed -> PASS
     check_cadence 86400 1000000 1090000 >/dev/null || { echo "SELF-TEST FAIL: 25h should pass" >&2; return 1; }
-    # 2. Exact boundary: 24h elapsed -> PASS
     check_cadence 86400 1000000 1086400 >/dev/null || { echo "SELF-TEST FAIL: 24h boundary should pass" >&2; return 1; }
-    # 3. Negative control: 23h59m elapsed -> FAIL
     if check_cadence 86400 1000000 1086340 >/dev/null 2>&1; then
         echo "SELF-TEST FAIL: 23h59m must fail" >&2
         return 1
     fi
-    # 4. Negative control: 0s elapsed -> FAIL
     if check_cadence 86400 1000000 1000000 >/dev/null 2>&1; then
         echo "SELF-TEST FAIL: 0s elapsed must fail" >&2
         return 1
     fi
-    # 5. Anti-vacuity / invalid input: non-numeric or zero interval -> FAIL
     if check_cadence 86400 "bad" 1090000 >/dev/null 2>&1; then
         echo "SELF-TEST FAIL: non-numeric last_ts must fail" >&2
         return 1
@@ -102,10 +113,10 @@ main() {
     done
 
     if [ -z "$LAST_TS" ]; then
-        LAST_TS=$(latest_release_tag_ts)
+        LAST_TS=$(latest_crates_io_ts)
     fi
     if [ -z "$NOW_TS" ]; then
-        NOW_TS="${SOURCE_DATE_EPOCH:-$(date -u +%s)}"
+        NOW_TS=$(date -u +%s) # bashrs disable-line=DET002 (real wall-clock cadence gate; must not be spoofed via SOURCE_DATE_EPOCH)
     fi
     check_cadence "$MIN_INTERVAL" "$LAST_TS" "$NOW_TS"
 }

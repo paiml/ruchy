@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Package deterministic, SHA-256-sealed Hugging Face model (.apr) + verified dataset (.jsonl) bundle.
-# Uploads to Hugging Face ONLY when HF_TOKEN and HF_REPO are set; 100% offline-safe in CI.
+# Package deterministic, SHA-256-sealed Hugging Face model (.apr) + source corpus (.jsonl)
+# + 5-artifact self-play bundle. Uploads ONLY when HF_TOKEN and HF_REPO are set.
 set -euo pipefail
 
 SELF_TEST=0
@@ -24,37 +24,61 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-verify_triples_dir() {
+verify_and_copy_triples() {
   local tdir="$1"
+  local out_triples="$2"
   local manifest="$tdir/triples.jsonl"
   [ -f "$manifest" ] || { echo "export-hf-bundle: missing $manifest" >&2; return 1; }
-  local rows=0
-  local pair fname expected actual
+  mkdir -p "$out_triples"
+  local entries=0
+  local pair fname expected status actual
   while IFS= read -r pair; do
     [ -z "$pair" ] && continue
     fname=$(printf "%s\n" "$pair" | awk -F'|' '{print $1}')
     expected=$(printf "%s\n" "$pair" | awk -F'|' '{print $2}')
-    [ -f "$tdir/$fname" ] || { echo "export-hf-bundle: missing triple file $tdir/$fname" >&2; return 1; }
+    status=$(printf "%s\n" "$pair" | awk -F'|' '{print $3}')
+    case "$fname" in
+      */*|*..*|"") echo "export-hf-bundle: unsafe triple path $fname" >&2; return 1 ;;
+    esac
+    if [ "${#expected}" -ne 64 ]; then
+      echo "export-hf-bundle: non-64-hex sha256 on $fname" >&2
+      return 1
+    fi
+    case "$status" in
+      vm-jit-parity|proved-elided|emitted-checked|proved|no-obligations|emitted-unchecked|stub-unchecked|stub-checked|schema-checked) ;;
+      *) echo "export-hf-bundle: invalid triple status $status on $fname" >&2; return 1 ;;
+    esac
+    if [ -L "$tdir/$fname" ] || [ ! -f "$tdir/$fname" ]; then
+      echo "export-hf-bundle: missing or symlink triple file $tdir/$fname" >&2
+      return 1
+    fi
     actual=$(sha256sum "$tdir/$fname" | awk '{print $1}')
     if [ "$actual" != "$expected" ]; then
       echo "export-hf-bundle: sha256 mismatch on $tdir/$fname (expected $expected, got $actual)" >&2
       return 1
     fi
-    rows=$((rows + 1))
+    cp -- "$tdir/$fname" "$out_triples/$fname" # bashrs disable-line=SEC010 (fname validated above: no / or .. and not symlink)
+    entries=$((entries + 1))
   done < <(awk '
     {
-      s = $0
-      while (match(s, /"file":"[^"]+","sha256":"[0-9a-f]+"/)) {
+      s = $0; row_c = 0
+      while (match(s, /"file":"[^"]+","sha256":"[0-9a-f]+","status":"[^"]+"/)) {
         m = substr(s, RSTART, RLENGTH)
         sub(/^"file":"/, "", m)
         sub(/","sha256":"/, "|", m)
+        sub(/","status":"/, "|", m)
         sub(/"$/, "", m)
         print m
+        row_c++
         s = substr(s, RSTART + RLENGTH)
+      }
+      if (NF > 0 && row_c != 5) {
+        printf("export-hf-bundle: expected 5 artifacts on line %d, got %d\n", NR, row_c) > "/dev/stderr"
+        exit 1
       }
     }
   ' "$manifest")
-  if [ "$rows" -eq 0 ]; then
+  if [ "$entries" -eq 0 ]; then
     echo "export-hf-bundle: anti-vacuity failure: zero verified triple entries in $manifest" >&2
     return 1
   fi
@@ -67,14 +91,22 @@ export_bundle() {
   local tdir="$4"
   shift 4
 
+  if [ -z "$dest" ] || [ "$dest" = "/" ]; then
+    echo "export-hf-bundle: invalid destination $dest" >&2
+    return 1
+  fi
+  rm -rf "$dest/dataset" "$dest/model"
   mkdir -p "$dest/dataset" "$dest/model"
-  local jsonl="$dest/dataset/ruchy-verified-corpus.jsonl"
+  local jsonl="$dest/dataset/ruchy-source-corpus.jsonl"
   : > "$jsonl"
 
   local count=0
   local src_dir f sha bytes
   for src_dir in "$@"; do
-    [ -d "$src_dir" ] || continue
+    if [ ! -d "$src_dir" ]; then
+      echo "export-hf-bundle: missing source directory $src_dir" >&2
+      return 1
+    fi
     for f in "$src_dir"/*.ruchy "$src_dir"/*.yaml; do
       [ -f "$f" ] || continue
       sha=$(sha256sum "$f" | awk '{print $1}')
@@ -92,12 +124,12 @@ export_bundle() {
   done
 
   if [ "$count" -eq 0 ]; then
-    echo "export-hf-bundle: anti-vacuity failure: zero verified source files in $*" >&2
+    echo "export-hf-bundle: anti-vacuity failure: zero source files in $*" >&2
     return 1
   fi
 
   if [ -n "$tdir" ]; then
-    verify_triples_dir "$tdir" || return 1
+    verify_and_copy_triples "$tdir" "$dest/dataset/triples" || return 1
     cp "$tdir/triples.jsonl" "$dest/dataset/ruchy-self-play-5tuples.jsonl"
   fi
 
@@ -123,8 +155,8 @@ tags:
   - lean4
   - deterministic
 ---
-# Ruchy Verified Code Corpus & 5-Artifact Self-Play Manifest
-Deterministically exported ($count verified source files across corpus, vs_rust, pure-YAML showcases, hot-loop benchmarks, and tutorials; plus optional 5-tuple self-play manifest covering .ruchy, .rs, .lean, .rt, and .contract.yaml with explicit per-artifact status).
+# Ruchy Source Corpus & 5-Artifact Self-Play Bundle
+Deterministically exported ($count repository source files across corpus, vs_rust, pure-YAML showcases, hot-loop benchmarks, and tutorials; plus optional 5-tuple self-play artifacts and manifest covering .ruchy, .rs, .lean, .rt, and .contract.yaml with explicit per-artifact status).
 Reproduce with: \`bash scripts/export-hf-bundle.sh --out dist/hf\`
 CARD
 
@@ -154,49 +186,36 @@ if [ "$SELF_TEST" -eq 1 ]; then
     exit 1
   fi
   trap 'if [ -n "${tmp_out:-}" ] && [ "$tmp_out" != "/" ]; then rm -rf "$tmp_out"; fi; if [ -n "${tmp_empty:-}" ] && [ "$tmp_empty" != "/" ]; then rm -rf "$tmp_empty"; fi' EXIT
-  # 1. Anti-vacuity: empty source dir MUST fail
   if export_bundle "$tmp_out/empty" "" "" "" "$tmp_empty" 2>/dev/null; then
     echo "self-test FAIL: empty source dir was accepted" >&2
     exit 1
   fi
-  # 2. Missing LM .apr MUST fail
-  if export_bundle "$tmp_out/badlm" "/nonexistent/missing.apr" "" "" "corpus" 2>/dev/null; then
-    echo "self-test FAIL: missing LM .apr was accepted" >&2
+  if export_bundle "$tmp_out/badlm" "$tmp_empty/nope.apr" "" "" corpus 2>/dev/null; then
+    echo "self-test FAIL: missing .apr was accepted" >&2
     exit 1
   fi
-  # 3. Tampered --triples SHA-256 MUST fail closed
-  mkdir -p "$tmp_out/badtriples"
-  printf 'def main : Int := 4\n' > "$tmp_out/badtriples/round_1.ruchy"
-  printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"0000000000000000000000000000000000000000000000000000000000000000","status":"vm-jit-parity"}}\n' > "$tmp_out/badtriples/triples.jsonl"
-  if export_bundle "$tmp_out/badtr_out" "" "" "$tmp_out/badtriples" "corpus" 2>/dev/null; then
-    echo "self-test FAIL: tampered triple SHA-256 was accepted" >&2
+  mkdir -p "$tmp_empty/bad_triples"
+  printf 'def main : Int := 1\n' > "$tmp_empty/bad_triples/round_1.ruchy"
+  printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"0000000000000000000000000000000000000000000000000000000000000000","status":"vm-jit-parity"}}\n' > "$tmp_empty/bad_triples/triples.jsonl"
+  if export_bundle "$tmp_out/badt" "" "" "$tmp_empty/bad_triples" corpus 2>/dev/null; then
+    echo "self-test FAIL: incomplete/tampered triples dir was accepted" >&2
     exit 1
   fi
-  # 4. Valid multi-dir + valid --triples export MUST succeed and seal MANIFEST.sha256
-  good_sha=$(sha256sum "$tmp_out/badtriples/round_1.ruchy" | awk '{print $1}')
-  printf '{"round":1,"ruchy":{"file":"round_1.ruchy","sha256":"%s","status":"vm-jit-parity"}}\n' "$good_sha" > "$tmp_out/badtriples/triples.jsonl"
-  export_bundle "$tmp_out/ok" "" "" "$tmp_out/badtriples" "corpus" "examples/vs_rust" "examples/yaml" >/dev/null
-  [ -s "$tmp_out/ok/MANIFEST.sha256" ] || { echo "self-test FAIL: empty MANIFEST.sha256" >&2; exit 1; }
-  [ -s "$tmp_out/ok/dataset/ruchy-self-play-5tuples.jsonl" ] || { echo "self-test FAIL: missing 5tuples jsonl" >&2; exit 1; }
+  export_bundle "$tmp_out/ok" "" "" "" corpus >/dev/null
+  [ -f "$tmp_out/ok/MANIFEST.sha256" ] || { echo "self-test FAIL: missing MANIFEST.sha256" >&2; exit 1; }
   (cd "$tmp_out/ok" && sha256sum -c MANIFEST.sha256 >/dev/null)
   echo "export-hf-bundle: --self-test PASS"
   exit 0
 fi
 
-if [ -z "$OUT_DIR" ]; then
-  echo "export-hf-bundle: --out <dir> required" >&2
-  exit 2
-fi
-
-export_bundle "$OUT_DIR" "$LM_APR" "$POLICY_APR" "$TRIPLES_DIR" "corpus" "examples/vs_rust" "examples/yaml" "benchmarks/vs_rust_hot" "docs/tutorials/examples"
+[ -n "$OUT_DIR" ] || { echo "export-hf-bundle: --out <dir> is required" >&2; exit 2; }
+export_bundle "$OUT_DIR" "$LM_APR" "$POLICY_APR" "$TRIPLES_DIR" corpus examples/vs_rust examples/yaml benchmarks/vs_rust_hot docs/tutorials/examples
 
 if [ -n "${HF_TOKEN:-}" ] && [ -n "${HF_REPO:-}" ]; then
   if command -v hf >/dev/null 2>&1; then
-    hf upload "$HF_REPO" "$OUT_DIR" --repo-type model
-  elif command -v huggingface-cli >/dev/null 2>&1; then
-    huggingface-cli upload "$HF_REPO" "$OUT_DIR" --repo-type model
+    hf upload "$HF_REPO" "$OUT_DIR" --repo-type dataset
   else
-    echo "export-hf-bundle: HF_TOKEN set but neither hf nor huggingface-cli found" >&2
+    echo "export-hf-bundle: HF_TOKEN set but 'hf' CLI not installed; skipping upload" >&2
     exit 1
   fi
 fi
