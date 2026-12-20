@@ -1,0 +1,3 @@
+def l1_dist (a : f64) (q : f64) : f64 := a * pow_f64 (q / 3.0) (1.0 / 3.0)
+
+def main : f64 := l1_dist 149.6e6 3.003e-6 * 1.0e-6

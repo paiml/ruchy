@@ -1,0 +1,5 @@
+def prec_rate (a_km : f64) (inc : f64) : f64 :=
+  let n := sqrt_f64 (398600.4418 / (a_km * a_km * a_km))
+  (0.0 - 1.5) * 0.00108263 * n * pow_f64 (6378.137 / a_km) 2.0 * cos_f64 inc * 86400.0
+
+def main : f64 := prec_rate 6800.0 0.901 + prec_rate 7100.0 1.71

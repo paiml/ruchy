@@ -1,0 +1,3 @@
+def ratio (m1 : f64) (m2 : f64) : f64 := pow_f64 10.0 (0.4 * (m2 - m1))
+
+def main : f64 := ratio 1.0 6.0 + ratio (0.0 - 1.46) 0.0

@@ -1,0 +1,4 @@
+def sig_b (wt : f64) (face : f64) (mod_m : f64) (y_f : f64) : f64 :=
+  wt / (face * mod_m * y_f)
+
+def main : f64 := sig_b 2400.0 0.03 0.004 0.32 * 1.0e-6

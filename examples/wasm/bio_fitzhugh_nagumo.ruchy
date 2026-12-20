@@ -1,0 +1,8 @@
+def fhn (k : Nat) (v : f64) (w : f64) : f64 :=
+  if k == 0 then v + w
+  else
+    let dv := v - (v * v * v) / 3.0 - w + 0.5
+    let dw := 0.08 * (v + 0.7 - 0.8 * w)
+    fhn (k - 1) (v + dv * 0.1) (w + dw * 0.1)
+
+def main : f64 := fhn 24 (0.0 - 1.0) (0.0 - 0.5)

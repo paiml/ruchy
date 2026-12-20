@@ -1,0 +1,4 @@
+def y2_jump (y1 : f64) (fr1 : f64) : f64 :=
+  0.5 * y1 * (sqrt_f64 (1.0 + 8.0 * fr1 * fr1) - 1.0)
+
+def main : f64 := y2_jump 0.4 3.5 + y2_jump 0.6 5.0

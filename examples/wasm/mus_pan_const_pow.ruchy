@@ -1,0 +1,5 @@
+def pan_sum (pan : f64) : f64 :=
+  let a := (min_f64 1.0 (max_f64 (0.0 - 1.0) pan) + 1.0) * 0.7853981633974483
+  cos_f64 a + sin_f64 a
+
+def main : f64 := pan_sum (0.0 - 0.5) + pan_sum 0.0 + pan_sum 0.75

@@ -1,0 +1,3 @@
+def rate_ub (n : f64) (k : f64) : f64 := k / n
+
+def main : f64 := rate_ub 7.0 4.0 + rate_ub 15.0 11.0 + rate_ub 31.0 26.0

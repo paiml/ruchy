@@ -1,0 +1,4 @@
+def dist_pc (m_app : f64) (m_abs : f64) : f64 :=
+  pow_f64 10.0 ((m_app - m_abs + 5.0) / 5.0)
+
+def main : f64 := dist_pc 12.5 4.8 + dist_pc 8.2 1.2

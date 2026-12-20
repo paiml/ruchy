@@ -1,0 +1,5 @@
+def logist (k : Nat) (n : f64) : f64 :=
+  if k == 0 then n
+  else logist (k - 1) (n + 0.35 * n * (1.0 - n / 100.0) * 0.2)
+
+def main : f64 := logist 24 8.0

@@ -1,0 +1,4 @@
+def path_len (n : f64) (k_deg : f64) : f64 :=
+  ln_f64 n / ln_f64 (max_f64 2.0 k_deg)
+
+def main : f64 := path_len 1.0e6 10.0 + path_len 1.0e9 50.0

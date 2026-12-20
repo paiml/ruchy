@@ -1,0 +1,4 @@
+def fn1 (e_mod : f64) (i_val : f64) (m_lin : f64) (len : f64) : f64 :=
+  (3.516 / (6.283185307179586 * len * len)) * sqrt_f64 ((e_mod * i_val) / m_lin)
+
+def main : f64 := fn1 200.0e9 1.0e-7 2.5 0.8

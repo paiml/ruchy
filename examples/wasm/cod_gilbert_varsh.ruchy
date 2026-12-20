@@ -1,0 +1,5 @@
+def gv_rate (delta : f64) : f64 :=
+  let h := ((0.0 - delta * ln_f64 delta) - (1.0 - delta) * ln_f64 (1.0 - delta)) / 0.6931471805599453
+  max_f64 0.0 (1.0 - h)
+
+def main : f64 := gv_rate 0.11 + gv_rate 0.2

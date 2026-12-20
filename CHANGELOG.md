@@ -1,5 +1,9 @@
 # Changelog
 
+## [5.115.0] - 2026-12-20
+- **NONINGENTENNIAL 900-Flagship-Sim Milestone (Waves 111–120, 100 new `< 4 KiB` zero-WASI sims -> 901 `.ruchy` flagship sims total):** Aerodynamics (Wave 111), structural mechanics (Wave 112), thermal/chemical engineering (Wave 113), optics/lasers/photonics (Wave 114), economics/OR (Wave 115), music/psychoacoustics (Wave 116), civil/hydraulic engineering (Wave 117), astronomy/celestial mechanics (Wave 118), coding theory/graphs (Wave 119), and mathematical biology culminating in `#900 noningentennial_900_zenith` (Wave 120).
+- **10 New Pure-YAML Flagship Modules (40 total pure-YAML provable games & ML kernels):** `kernel_rms_scale`, `kernel_flash_online_max`, `kernel_dpo_loss`, `kernel_spec_decode_accept`, `kernel_top_p_entropy`, `golf_putt_game`, `tower_defense_game`, `platformer_jump_game`, `submarine_depth_game`, `orbital_docking_game` (`< 4 KiB` zero-WASI, `export: true`, `ruchy bake --verify`).
+
 ## [5.110.0] - 2026-12-20
 - **OCTOCENTENNIAL 800-Flagship-Sim Milestone (Waves 106–110, 50 new `< 4 KiB` zero-WASI sims -> 801 `.ruchy` flagship sims total):** Banker's rounding & companding (Wave 106), quantum computing gates & decoherence (Wave 107), biomechanics & pharmacology (Wave 108), power electronics & semiconductors (Wave 109), and Earth/ocean/atmosphere culminating in `#800 octocentennial_800_omega` (Wave 110).
 - **Complete WASM 1.0 MVP Floating-Point Hardware Set:** Added `nearest_f64` (`0x9e`, IEEE-754 round-to-nearest-even) and `copysign_f64` (`0xa6`), 0-ULP bit-exact across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.

@@ -1,0 +1,3 @@
+def crit_frac (cu : f64) (co : f64) : f64 := cu / (cu + co)
+
+def main : f64 := crit_frac 18.0 6.0 + crit_frac 45.0 15.0

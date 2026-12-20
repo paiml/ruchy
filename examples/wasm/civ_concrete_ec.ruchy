@@ -1,0 +1,3 @@
+def ec_mpa (fc_mpa : f64) : f64 := 4700.0 * sqrt_f64 fc_mpa
+
+def main : f64 := ec_mpa 30.0 + ec_mpa 50.0

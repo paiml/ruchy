@@ -1,0 +1,8 @@
+def comb (k : Nat) (y1 : f64) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let x := sin_f64 (nat_to_f64 k * 0.6)
+    let y := x + 0.7 * y1
+    comb (k - 1) y (acc + y * y)
+
+def main : f64 := comb 16 0.0 0.0

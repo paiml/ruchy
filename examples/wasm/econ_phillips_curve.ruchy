@@ -1,0 +1,4 @@
+def infl (pi_e : f64) (u : f64) (u_star : f64) (beta : f64) : f64 :=
+  pi_e - beta * (u - u_star)
+
+def main : f64 := infl 2.5 3.8 4.5 0.6 + infl 2.5 6.2 4.5 0.6

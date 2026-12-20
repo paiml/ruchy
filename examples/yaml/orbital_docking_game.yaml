@@ -1,0 +1,23 @@
+# Pure-YAML Provable Spacecraft RCS Docking Alignment Stepper (zero-WASI < 4 KiB).
+def: step_dock
+total: true
+export: true
+args:
+  dx: f64
+  dy: f64
+  vx: f64
+  vy: f64
+  dt: f64
+returns: f64
+body: |
+  let ax := min_f64 1.0 (max_f64 (0.0 - 1.0) ((0.0 - 0.5 * dx) - 0.8 * vx))
+  let ay := min_f64 1.0 (max_f64 (0.0 - 1.0) ((0.0 - 0.5 * dy) - 0.8 * vy))
+  let ndx := dx + (vx + ax * dt) * dt
+  let ndy := dy + (vy + ay * dt) * dt
+  sqrt_f64 (ndx * ndx + ndy * ndy)
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_dock 8.0 (0.0 - 4.0) (0.0 - 1.2) 0.6 0.25

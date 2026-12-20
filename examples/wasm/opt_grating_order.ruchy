@@ -1,0 +1,4 @@
+def sin_th (m : f64) (lam : f64) (d : f64) : f64 :=
+  min_f64 0.999 ((m * lam) / d)
+
+def main : f64 := sin_th 1.0 0.532 1.667 + sin_th 2.0 0.532 1.667

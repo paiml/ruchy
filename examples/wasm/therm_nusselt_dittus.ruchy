@@ -1,0 +1,4 @@
+def nu (re : f64) (pr : f64) : f64 :=
+  0.023 * pow_f64 re 0.8 * pow_f64 pr 0.4
+
+def main : f64 := nu 45000.0 0.71 + nu 80000.0 4.5

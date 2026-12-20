@@ -1,0 +1,19 @@
+# Pure-YAML Provable FlashAttention Online Softmax Rescale Step (zero-WASI < 4 KiB).
+def: online_step
+total: true
+export: true
+args:
+  m_old: f64
+  l_old: f64
+  s_new: f64
+returns: f64
+body: |
+  let m_new := max_f64 m_old s_new
+  let l_new := l_old * exp_f64 (m_old - m_new) + exp_f64 (s_new - m_new)
+  m_new + ln_f64 l_new
+---
+def: main
+total: true
+returns: f64
+body: |
+  online_step 1.2 2.5 1.8 + online_step 2.0 3.1 1.4

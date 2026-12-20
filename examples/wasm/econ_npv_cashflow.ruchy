@@ -1,0 +1,7 @@
+def npv (k : Nat) (r : f64) (acc : f64) : f64 :=
+  if k == 0 then acc - 1000.0
+  else
+    let t := nat_to_f64 k
+    npv (k - 1) r (acc + 280.0 / pow_f64 (1.0 + r) t)
+
+def main : f64 := npv 5 0.08 0.0

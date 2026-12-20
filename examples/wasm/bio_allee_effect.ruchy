@@ -1,0 +1,7 @@
+def allee (k : Nat) (n : f64) : f64 :=
+  if k == 0 then n
+  else
+    let dn := 0.2 * n * (1.0 - n / 100.0) * (n / 15.0 - 1.0)
+    allee (k - 1) (max_f64 0.0 (n + dn * 0.1))
+
+def main : f64 := allee 20 25.0

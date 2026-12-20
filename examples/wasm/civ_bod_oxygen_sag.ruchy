@@ -1,0 +1,4 @@
+def deficit (l0 : f64) (kd : f64) (kr : f64) (t : f64) : f64 :=
+  ((kd * l0) / (kr - kd)) * (exp_f64 (0.0 - kd * t) - exp_f64 (0.0 - kr * t))
+
+def main : f64 := deficit 25.0 0.2 0.5 2.0 + deficit 25.0 0.2 0.5 5.0

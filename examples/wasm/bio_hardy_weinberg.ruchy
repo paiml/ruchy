@@ -1,0 +1,5 @@
+def hw_het (p : f64) : f64 :=
+  let q := 1.0 - p
+  2.0 * p * q + p * p * 0.5
+
+def main : f64 := hw_het 0.3 + hw_het 0.5 + hw_het 0.8

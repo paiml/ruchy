@@ -1,0 +1,4 @@
+def v_stall (w_n : f64) (rho : f64) (area : f64) (clmax : f64) : f64 :=
+  sqrt_f64 ((2.0 * w_n) / (rho * area * clmax))
+
+def main : f64 := v_stall 11000.0 1.225 16.2 1.6 + v_stall 680000.0 1.225 124.0 2.4

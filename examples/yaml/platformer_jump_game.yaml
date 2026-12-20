@@ -1,0 +1,22 @@
+# Pure-YAML Provable Platformer Coyote-Time Jump Physics Stepper (zero-WASI < 4 KiB).
+def: step_plat
+total: true
+export: true
+args:
+  y: f64
+  vy: f64
+  jump: f64
+  grounded: f64
+  dt: f64
+returns: f64
+body: |
+  let v0 := if jump > 0.5 then (if grounded > 0.5 then 11.5 else vy) else vy
+  let nvy := v0 - 24.0 * dt
+  let ny := max_f64 0.0 (y + nvy * dt)
+  ny + nvy * 0.1
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_plat 0.0 0.0 1.0 1.0 0.05 + step_plat 2.5 3.0 0.0 0.0 0.05

@@ -1,0 +1,4 @@
+def pmax (f_n : f64) (e_star : f64) (r : f64) : f64 :=
+  pow_f64 ((6.0 * f_n * e_star * e_star) / (30.959144 * r * r)) (1.0 / 3.0)
+
+def main : f64 := pmax 500.0 115.0e9 0.015 * 1.0e-6

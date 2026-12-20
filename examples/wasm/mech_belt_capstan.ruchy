@@ -1,0 +1,4 @@
+def t_tight (t_slack : f64) (mu : f64) (theta : f64) : f64 :=
+  t_slack * exp_f64 (mu * theta)
+
+def main : f64 := t_tight 150.0 0.35 3.141592653589793 + t_tight 80.0 0.4 4.71238898038469

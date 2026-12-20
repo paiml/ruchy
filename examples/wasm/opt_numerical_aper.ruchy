@@ -1,0 +1,3 @@
+def res_um (lam : f64) (na : f64) : f64 := (0.61 * lam) / na
+
+def main : f64 := res_um 0.55 0.95 + res_um 0.405 1.4

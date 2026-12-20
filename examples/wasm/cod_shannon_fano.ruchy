@@ -1,0 +1,3 @@
+def code_len (p : f64) : f64 := ceil_f64 (0.0 - ln_f64 p / 0.6931471805599453)
+
+def main : f64 := code_len 0.4 + code_len 0.25 + code_len 0.1 + code_len 0.03

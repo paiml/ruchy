@@ -1,0 +1,19 @@
+# Pure-YAML Provable RMS Scaling Kernel (zero-WASI < 4 KiB).
+def: rms_scale2
+total: true
+export: true
+args:
+  x0: f64
+  x1: f64
+  w0: f64
+  w1: f64
+returns: f64
+body: |
+  let inv := 1.0 / sqrt_f64 (0.5 * (x0 * x0 + x1 * x1) + 1.0e-6)
+  x0 * inv * w0 + x1 * inv * w1
+---
+def: main
+total: true
+returns: f64
+body: |
+  rms_scale2 1.5 (0.0 - 2.5) 0.8 1.2

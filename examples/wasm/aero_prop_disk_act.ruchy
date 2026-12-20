@@ -1,0 +1,5 @@
+def froude (v0 : f64) (dv : f64) : f64 :=
+  let v_disk := v0 + 0.5 * dv
+  v0 / v_disk
+
+def main : f64 := froude 60.0 15.0 + froude 120.0 20.0

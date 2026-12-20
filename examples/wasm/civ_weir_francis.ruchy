@@ -1,0 +1,4 @@
+def q_weir (b : f64) (h : f64) : f64 :=
+  1.84 * (b - 0.2 * h) * pow_f64 h 1.5
+
+def main : f64 := q_weir 4.0 0.45 + q_weir 6.0 0.8

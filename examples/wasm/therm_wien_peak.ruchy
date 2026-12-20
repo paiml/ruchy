@@ -1,0 +1,3 @@
+def lam_um (temp : f64) : f64 := 2897.771955 / temp
+
+def main : f64 := lam_um 5778.0 + lam_um 3000.0 + lam_um 300.0

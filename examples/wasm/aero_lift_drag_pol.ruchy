@@ -1,0 +1,6 @@
+def cl_cd (alpha : f64) (ar : f64) : f64 :=
+  let cl := 6.283185307179586 * alpha
+  let cd := 0.018 + (cl * cl) / (3.141592653589793 * 0.82 * ar)
+  cl / cd
+
+def main : f64 := cl_cd 0.08 9.0 + cl_cd 0.12 9.0

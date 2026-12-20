@@ -1,0 +1,4 @@
+def ke_ev (lam_nm : f64) (phi_ev : f64) : f64 :=
+  max_f64 0.0 (1239.84198 / lam_nm - phi_ev)
+
+def main : f64 := ke_ev 250.0 2.3 + ke_ev 400.0 2.3 + ke_ev 600.0 2.3

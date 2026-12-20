@@ -1,0 +1,4 @@
+def s1 (sx : f64) (sy : f64) (txy : f64) : f64 :=
+  0.5 * (sx + sy) + sqrt_f64 (0.25 * (sx - sy) * (sx - sy) + txy * txy)
+
+def main : f64 := s1 100.0 20.0 45.0 + s1 150.0 (0.0 - 30.0) 60.0

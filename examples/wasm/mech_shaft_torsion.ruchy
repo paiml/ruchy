@@ -1,0 +1,5 @@
+def twist (torque : f64) (len : f64) (g_mod : f64) (r : f64) : f64 :=
+  let j := 1.5707963267948966 * r * r * r * r
+  (torque * len) / (g_mod * j)
+
+def main : f64 := twist 450.0 1.2 80.0e9 0.025

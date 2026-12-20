@@ -1,0 +1,4 @@
+def ssd (v_ms : f64) (t_r : f64) (a_dec : f64) : f64 :=
+  v_ms * t_r + (v_ms * v_ms) / (2.0 * a_dec)
+
+def main : f64 := ssd 25.0 2.5 3.4 + ssd 33.3 2.5 3.4

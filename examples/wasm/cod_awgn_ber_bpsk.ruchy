@@ -1,0 +1,5 @@
+def ber_ub (ebn0_db : f64) : f64 :=
+  let x := pow_f64 10.0 (ebn0_db / 10.0)
+  0.5 * exp_f64 (0.0 - x)
+
+def main : f64 := ber_ub 4.0 + ber_ub 7.0 + ber_ub 10.0
