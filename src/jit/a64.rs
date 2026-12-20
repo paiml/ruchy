@@ -303,7 +303,7 @@ impl Asm<'_> {
     }
 
     /// `Int` or `Nat` arithmetic. `false` when there is no template.
-    fn whole(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool) -> bool {
+    fn whole(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool, const_div: Option<i64>) -> bool {
         match op {
             BinOp::Add | BinOp::Sub => {
                 self.load(Size::Quad, A, a);
@@ -332,6 +332,40 @@ impl Asm<'_> {
                     self.cmp_imm(THIRD, 0);
                 }
                 self.exit_if(NE);
+            }
+            BinOp::Div | BinOp::Rem if signed && const_div.is_some() => {
+                let div = const_div.unwrap();
+                if div & (div - 1) == 0 {
+                    let k = div.trailing_zeros();
+                    self.load(Size::Quad, A, a);
+                    self.word(0x9340_FC00 | (63 << 16) | (A << 5) | THIRD);
+                    self.word(0x8B40_0000 | (THIRD << 16) | ((64 - k) << 10) | (A << 5) | THIRD);
+                    self.word(0x9340_FC00 | (k << 16) | (THIRD << 5) | THIRD);
+                    if op == BinOp::Rem {
+                        self.word(0xCB00_0000 | (THIRD << 16) | (k << 10) | (A << 5) | A);
+                    } else {
+                        self.word(0xAA00_03E0 | (THIRD << 16) | A);
+                    }
+                } else if let Some((m, shift, add_n)) = super::signed_div_magic(div) {
+                    self.load(Size::Quad, A, a);
+                    self.number(SECOND, m as u64);
+                    self.word(0x9B40_7C00 | (SECOND << 16) | (A << 5) | THIRD);
+                    if add_n {
+                        self.word(0x8B00_0000 | (A << 16) | (THIRD << 5) | THIRD);
+                    }
+                    if shift > 0 {
+                        self.word(0x9340_FC00 | (u32::from(shift) << 16) | (THIRD << 5) | THIRD);
+                    }
+                    self.word(0x8B40_FC00 | (THIRD << 16) | (THIRD << 5) | THIRD);
+                    if op == BinOp::Rem {
+                        self.number(SECOND, div as u64);
+                        self.word(0x9B00_8000 | (SECOND << 16) | (A << 10) | (THIRD << 5) | A);
+                    } else {
+                        self.word(0xAA00_03E0 | (THIRD << 16) | A);
+                    }
+                } else {
+                    return self.whole(op, a, b, signed, None);
+                }
             }
             BinOp::Div | BinOp::Rem => {
                 self.load(Size::Quad, SECOND, b);
@@ -438,6 +472,7 @@ impl Asm<'_> {
     }
 
     fn bin(&mut self, d: Reg, op: BinOp, a: Reg, b: Reg) -> bool {
+        let const_div = super::const_div_rhs(self.code, self.pc, !self.seen.is_empty(), a, b);
         let kind = self.kind(a);
         if kind == Kind::Bool {
             if self.kind(b) != Kind::Bool || !matches!(op, BinOp::Eq | BinOp::Ne) {
@@ -469,7 +504,7 @@ impl Asm<'_> {
         }
         match kind {
             Kind::Int | Kind::Nat => {
-                let made = self.whole(op, a, b, kind == Kind::Int);
+                let made = self.whole(op, a, b, kind == Kind::Int, const_div);
                 if made {
                     self.store(d, tag);
                 }
