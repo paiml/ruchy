@@ -1,0 +1,26 @@
+-- Flagship #423: Blinn-Phong diffuse + specular BRDF shading over 8 light directions
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  -- Normal N = (0, 0, 1), View V = (0, 0.6, 0.8)
+  let mut acc := 0.0
+  let mut lx := -0.7
+  for _i in 0..8 do
+    let lz := sqrt_h (1.0 - lx * lx)
+    let ndotl := if lz > 0.0 then lz else 0.0
+    -- Halfway vector H = normalize(L + V)
+    let hx := lx
+    let hy := 0.6
+    let hz := lz + 0.8
+    let hlen := sqrt_h (hx * hx + hy * hy + hz * hz)
+    let ndoth := hz / hlen
+    let spec2 := ndoth * ndoth
+    let spec4 := spec2 * spec2
+    let spec16 := spec4 * spec4 * spec4 * spec4
+    acc := acc + 0.1 + 0.6 * ndotl + 0.3 * spec16
+    lx := lx + 0.2
+  acc

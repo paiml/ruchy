@@ -1,0 +1,20 @@
+-- Flagship #425: 2D triangle barycentric coordinates & vertex-attribute interpolation over 6 queries
+def main : f64 :=
+  -- Triangle A=(0,0), B=(4,0), C=(1,3); vertex scalar values [10, 20, 30]
+  let ax := 0.0
+  let ay := 0.0
+  let bx := 4.0
+  let by := 0.0
+  let cx := 1.0
+  let cy := 3.0
+  let denom := (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+  let qx := [1.0, 2.0, 1.5, 0.5, 3.0, 2.5]
+  let qy := [1.0, 1.0, 0.5, 1.5, 0.5, 2.0]
+  let mut acc := 0.0
+  for i in 0..6 do
+    let w0 := ((by - cy) * (qx[i] - cx) + (cx - bx) * (qy[i] - cy)) / denom
+    let w1 := ((cy - ay) * (qx[i] - cx) + (ax - cx) * (qy[i] - cy)) / denom
+    let w2 := 1.0 - w0 - w1
+    if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 then
+      acc := acc + 10.0 * w0 + 20.0 * w1 + 30.0 * w2
+  acc

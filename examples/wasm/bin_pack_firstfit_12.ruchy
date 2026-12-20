@@ -1,0 +1,19 @@
+-- Flagship #420: First-Fit bin packing on 12 items of capacity 10 (bin count + residual checksum)
+def main : Nat :=
+  let items : Vec Nat ? := [6, 5, 4, 7, 3, 8, 2, 5, 6, 4, 3, 2]
+  let mut rem : Vec Nat ? := fill 12 10
+  let mut bins : Nat := 0
+  for i in 0..12 do
+    let sz := items[i]
+    let mut placed : Nat := 0
+    for b in 0..bins do
+      if placed == 0 && rem[b] >= sz then
+        rem[b] := rem[b] - sz
+        placed := 1
+    if placed == 0 then
+      rem[bins] := 10 - sz
+      bins := bins + 1
+  let mut waste : Nat := 0
+  for b in 0..bins do
+    waste := waste + rem[b] * (b + 1)
+  bins * 1000 + waste

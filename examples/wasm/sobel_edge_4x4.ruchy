@@ -1,0 +1,18 @@
+-- Flagship #430: 2D Sobel gradient energy on a 6x6 grayscale image (4x4 interior)
+def main : f64 :=
+  let img := [
+    0.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+    0.0, 0.0, 0.2, 1.0, 1.0, 1.0,
+    0.0, 0.1, 0.5, 0.9, 1.0, 1.0,
+    0.0, 0.2, 0.8, 1.0, 1.0, 1.0,
+    0.0, 0.5, 1.0, 1.0, 1.0, 1.0,
+    0.2, 0.8, 1.0, 1.0, 1.0, 1.0
+  ]
+  let mut energy := 0.0
+  for r in 1..5 do
+    for c in 1..5 do
+      let i := r * 6 + c
+      let gx := -img[i - 7] + img[i - 5] - 2.0 * img[i - 1] + 2.0 * img[i + 1] - img[i + 5] + img[i + 7]
+      let gy := -img[i - 7] - 2.0 * img[i - 6] - img[i - 5] + img[i + 5] + 2.0 * img[i + 6] + img[i + 7]
+      energy := energy + gx * gx + gy * gy
+  energy

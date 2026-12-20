@@ -1,0 +1,15 @@
+-- Flagship #407: Reversible A <-> B first-order chemical reaction kinetics RK2 over 40 ticks
+def main : f64 :=
+  let dt := 0.05
+  let kf := 0.8
+  let kr := 0.3
+  let mut a := 1.0
+  let mut b := 0.0
+  for _t in 0..40 do
+    let da1 := -kf * a + kr * b
+    let db1 := kf * a - kr * b
+    let am := a + 0.5 * dt * da1
+    let bm := b + 0.5 * dt * db1
+    a := a + dt * (-kf * am + kr * bm)
+    b := b + dt * (kf * am - kr * bm)
+  a * 10.0 + b

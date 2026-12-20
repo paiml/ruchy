@@ -1,5 +1,26 @@
 # Changelog
 
+## [5.73.0] - 2026-12-20
+
+### Added — 430-Flagship-Sim Milestone
+- **430 Flagship Zero-WASI Direct-WASM Simulations (`421..=430`):** Added 10 new `< 4 KiB` zero-WASI deterministic 3D graphics, shading, raymarching & image-processing simulations (`quat_slerp_norm`, `rodrigues_rot_3d`, `phong_brdf_shade`, `sdf_torus_march`, `barycentric_tri`, `aabb_ray_slab`, `rgb_to_hsv_luma`, `catmull_clark_1d`, `bilateral_1d_8`, `sobel_edge_4x4`), all verified 4-way bit-exact (`tests/wave73_suite.rs`).
+- **Direct WASM Unified Loop-Free `zeros(1..=4)` & `fill(1..=4)` Fast-Path (`src/wasm/prim_ops.rs`):** Unrolls 1D/2D/3D/4D vector initialization into straight-line stores with zero WASM loop control flow.
+- **Prover Power 58.0 (`src/vc.rs`):** Exact `(-x) / x == -1`, `x / (-x) == -1`, `(-x) % x == 0`, `x % (-x) == 0`, and `(-(q * k)) / k == -q` / `(-(q * k)) % k == 0` in `vc::divided`.
+
+## [5.72.0] - 2026-12-20
+
+### Added — 420-Flagship-Sim Milestone
+- **420 Flagship Zero-WASI Direct-WASM Simulations (`411..=420`):** Added 10 new `< 4 KiB` zero-WASI deterministic game-theory, economics, queueing & scheduling simulations (`nash_2x2_replicator`, `rps_replicator_3sp`, `cournot_duopoly_eq`, `cobweb_price_model`, `solow_growth_model`, `eoq_inventory_sim`, `mm1_queue_metrics`, `earliest_deadline_8`, `smith_ratio_sched_8`, `bin_pack_firstfit_12`), all verified 4-way bit-exact (`tests/wave72_suite.rs`).
+- **Direct WASM Unrolled `fill 2 v` Fast-Path (`src/wasm/prim_ops.rs`):** Emits straight-line 2-element stores with zero loop control flow when `n == 2` is statically known.
+- **Prover Power 57.0 (`src/vc.rs`):** Normalizes `(-x) * (-c) -> (x * c)` (composing with Prover Power 52.0) and cancels `(-k) + (x + k) == x` / `(-k) + (k + x) == x` in `vc::arith`.
+
+## [5.71.0] - 2026-12-20
+
+### Added — 410-Flagship-Sim Milestone + `src/wasm/prim_ops.rs` Modularization
+- **410 Flagship Zero-WASI Direct-WASM Simulations (`401..=410`):** Added 10 new `< 4 KiB` zero-WASI deterministic bioinformatics, genetics, chemistry & ecology simulations (`dna_gc_content_16`, `dna_revcomp_match`, `needleman_wunsch_6`, `smith_waterman_6`, `hardy_weinberg_gen`, `michaelis_menten`, `arrhenius_kinetics`, `ph_titration_curve`, `logistic_harvest`, `leslie_age_matrix`), all verified 4-way bit-exact (`tests/wave71_suite.rs`).
+- **Direct WASM Modularization (`src/wasm/prim_ops.rs`) & Unrolled `zeros 2` Fast-Path:** Extracted `emit_prim` (~308 LOC) into `src/wasm/prim_ops.rs`, shrinking `src/wasm/emit.rs` to `1,676` LOC (`<= 2,000` LOC budget), and added a loop-free unrolled fast-path for `zeros 2`.
+- **Prover Power 56.0 (`src/vc.rs`):** Added `x - (x - y) == y`, `x - (x + y) == -y`, and `x - (y + x) == -y` cancellation in `vc::arith`.
+
 ## [5.70.0] - 2026-12-20
 
 ### Added — Quadricentennial 400-Flagship-Sim Milestone

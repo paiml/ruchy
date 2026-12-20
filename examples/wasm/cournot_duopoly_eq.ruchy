@@ -1,0 +1,14 @@
+-- Flagship #413: Cournot duopoly best-response output adjustment to Nash equilibrium (25 rounds)
+def main : f64 :=
+  -- Inverse demand P = 100 - (q1 + q2), marginal costs c1 = 10, c2 = 16
+  let a := 100.0
+  let c1 := 10.0
+  let c2 := 16.0
+  let mut q1 := 5.0
+  let mut q2 := 5.0
+  for _r in 0..25 do
+    let br1 := 0.5 * (a - c1 - q2)
+    let br2 := 0.5 * (a - c2 - q1)
+    q1 := 0.6 * q1 + 0.4 * br1
+    q2 := 0.6 * q2 + 0.4 * br2
+  q1 * 10.0 + q2

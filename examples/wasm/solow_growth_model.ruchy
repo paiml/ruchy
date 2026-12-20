@@ -1,0 +1,16 @@
+-- Flagship #415: Solow-Swan macroeconomic capital-per-worker steady-state convergence (30 years)
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let s_rate := 0.25
+  let dep := 0.08
+  let tfp := 2.0
+  let mut k := 1.0
+  for _yr in 0..30 do
+    let y := tfp * sqrt_h k
+    k := k + s_rate * y - dep * k
+  k

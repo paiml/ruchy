@@ -778,11 +778,21 @@ impl Walk<'_> {
                                         vars: join(&x.vars, &inner.vars),
                                     })
                                 })
+                        })
+                        .or_else(|| {
+                            let inner = strip_neg(&x)?;
+                            cancel_bin(&y, "+", &inner).or_else(|| cancel_bin_left(&y, "+", &inner))
                         }),
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
                     BinOp::Sub => cancel_bin(&x, "+", &y)
                         .or_else(|| cancel_bin_left(&x, "+", &y))
+                        .or_else(|| cancel_bin_left(&y, "-", &x))
+                        .or_else(|| {
+                            cancel_bin_left(&y, "+", &x)
+                                .or_else(|| cancel_bin(&y, "+", &x))
+                                .map(|inner| canonical_neg(&inner))
+                        })
                         .or_else(|| combine_const_offset(&x, -1, &y))
                         .or_else(|| {
                             let inner = strip_neg(&y)?;
@@ -799,7 +809,26 @@ impl Walk<'_> {
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
                     BinOp::Mul if y.lit == Some(-1) => Some(canonical_neg(&x)),
                     BinOp::Mul if x.lit == Some(-1) => Some(canonical_neg(&y)),
-                    BinOp::Mul => combine_const_mul(&x, &y).or_else(|| combine_const_mul(&y, &x)),
+                    BinOp::Mul => combine_const_mul(&x, &y)
+                        .or_else(|| combine_const_mul(&y, &x))
+                        .or_else(|| {
+                            let inner = strip_neg(&x)?;
+                            let neg_c = y.lit?.checked_neg()?;
+                            (neg_c > 0).then(|| Term {
+                                text: format!("({} * ({neg_c} : Int))", inner.text),
+                                lit: None,
+                                vars: inner.vars,
+                            })
+                        })
+                        .or_else(|| {
+                            let inner = strip_neg(&y)?;
+                            let neg_c = x.lit?.checked_neg()?;
+                            (neg_c > 0).then(|| Term {
+                                text: format!("({} * ({neg_c} : Int))", inner.text),
+                                lit: None,
+                                vars: inner.vars,
+                            })
+                        }),
                     _ => None,
                 };
                 // A product of two unknowns is given a name: the
@@ -889,6 +918,33 @@ impl Walk<'_> {
         if let Some(q) = cancel_bin(x, "*", y).or_else(|| cancel_bin_left(x, "*", y)) {
             self.set(dst, Val::Whole(if kind == Kind::Div { q } else { lit(0) }));
             return;
+        }
+        if lo < 0 {
+            if let Some(inner) = strip_neg(x) {
+                if inner.text == y.text {
+                    self.set(dst, Val::Whole(lit(if kind == Kind::Div { -1 } else { 0 })));
+                    return;
+                }
+                if let Some(q) =
+                    cancel_bin(&inner, "*", y).or_else(|| cancel_bin_left(&inner, "*", y))
+                {
+                    self.set(
+                        dst,
+                        Val::Whole(if kind == Kind::Div {
+                            canonical_neg(&q)
+                        } else {
+                            lit(0)
+                        }),
+                    );
+                    return;
+                }
+            }
+            if let Some(inner) = strip_neg(y) {
+                if inner.text == x.text {
+                    self.set(dst, Val::Whole(lit(if kind == Kind::Div { -1 } else { 0 })));
+                    return;
+                }
+            }
         }
         self.unknown(dst);
         if lo == 0 {

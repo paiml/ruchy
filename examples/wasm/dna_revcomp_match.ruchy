@@ -1,0 +1,11 @@
+-- Flagship #402: DNA reverse-complement palindrome & Hamming distance on 16 bases (A=0,C=1,G=2,T=3)
+def main : Nat :=
+  let seq : Vec Nat ? := [0, 1, 2, 3, 2, 1, 0, 3, 0, 3, 2, 1, 0, 1, 2, 3]
+  let mut matches : Nat := 0
+  let mut weighted : Nat := 0
+  for i in 0..16 do
+    let rc := 3 - seq[15 - i]
+    if seq[i] == rc then
+      matches := matches + 1
+      weighted := weighted + i + 1
+  matches * 1000 + weighted

@@ -1,0 +1,12 @@
+-- Flagship #406: Michaelis-Menten enzyme kinetics substrate depletion RK2 over 40 ticks
+def main : f64 :=
+  let dt := 0.1
+  let vmax := 1.5
+  let km := 2.0
+  let mut s := 10.0
+  for _t in 0..40 do
+    let ds1 := -(vmax * s) / (km + s)
+    let sm := s + 0.5 * dt * ds1
+    let ds2 := -(vmax * sm) / (km + sm)
+    s := s + dt * ds2
+  s

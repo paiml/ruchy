@@ -1,0 +1,17 @@
+-- Flagship #416: (s, Q) Inventory holding & ordering cost simulation over 30 days
+def main : f64 :=
+  let demand := [8.0, 12.0, 9.0, 14.0, 10.0, 7.0, 11.0, 13.0, 9.0, 10.0]
+  let mut inv := 40.0
+  let mut total_cost := 0.0
+  for day in 0..30 do
+    let d := demand[day % 10]
+    if inv >= d then
+      inv := inv - d
+      total_cost := total_cost + inv * 0.5
+    else
+      total_cost := total_cost + (d - inv) * 5.0
+      inv := 0.0
+    if inv < 15.0 then
+      inv := inv + 35.0
+      total_cost := total_cost + 25.0
+  total_cost + inv
