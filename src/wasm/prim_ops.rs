@@ -324,6 +324,73 @@ impl FnEmit<'_> {
                 uleb(&mut self.code, u64::from(idx));
                 self.local_set(self.reg_local[d as usize]);
             }
+            "tanh_f64" => {
+                let exp_idx = self.helper_idx(HelperKind::ExpF64);
+                let x = self.reg_local[args[0] as usize];
+                let dst = self.reg_local[d as usize];
+                // if x != x { NaN } else if x >= 20.0 { 1.0 } else if x <= -20.0 { -1.0 }
+                // else if abs(x) < 1e-4 { x * (1.0 - x*x*(1/3)) }
+                // else { let e = exp_f64(2.0*x); (e - 1.0) / (e + 1.0) }
+                self.local_get(x);
+                self.local_get(x);
+                self.code.push(0x62); // f64.ne (NaN check)
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(f64::NAN);
+                self.code.push(0x05);
+                self.local_get(x);
+                self.f64_const(20.0);
+                self.code.push(0x66); // f64.ge
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(1.0);
+                self.code.push(0x05);
+                self.local_get(x);
+                self.f64_const(-20.0);
+                self.code.push(0x65); // f64.le
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(-1.0);
+                self.code.push(0x05);
+                // ax = if x < 0.0 { 0.0 - x } else { x }
+                self.local_get(x);
+                self.f64_const(0.0);
+                self.code.push(0x63); // f64.lt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.f64_const(0.0);
+                self.local_get(x);
+                self.code.push(0xa1); // f64.sub
+                self.code.push(0x05);
+                self.local_get(x);
+                self.code.push(0x0b);
+                self.f64_const(1.0e-4);
+                self.code.push(0x63); // f64.lt
+                self.code.extend_from_slice(&[0x04, super::F64]);
+                self.local_get(x);
+                self.f64_const(1.0);
+                self.local_get(x);
+                self.local_get(x);
+                self.code.push(0xa2); // x*x
+                self.f64_const(1.0 / 3.0);
+                self.code.push(0xa2); // x*x*(1/3)
+                self.code.push(0xa1); // 1.0 - ...
+                self.code.push(0xa2); // x * (...)
+                self.code.push(0x05);
+                self.f64_const(2.0);
+                self.local_get(x);
+                self.code.push(0xa2); // 2.0 * x
+                self.code.push(0x10);
+                uleb(&mut self.code, u64::from(exp_idx));
+                self.local_tee(dst);
+                self.f64_const(1.0);
+                self.code.push(0xa1); // e - 1.0
+                self.local_get(dst);
+                self.f64_const(1.0);
+                self.code.push(0xa0); // e + 1.0
+                self.code.push(0xa3); // (e - 1.0) / (e + 1.0)
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.code.push(0x0b);
+                self.local_set(dst);
+            }
             "threefry" => {
                 let idx = self.helper_idx(HelperKind::Threefry);
                 self.local_get(self.reg_local[args[0] as usize]);

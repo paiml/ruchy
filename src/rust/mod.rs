@@ -77,7 +77,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 73] = [
+pub const PRIMS: [&str; 74] = [
     "sum",
     "map",
     "fold",
@@ -99,6 +99,7 @@ pub const PRIMS: [&str; 73] = [
     "ln_f64",
     "sin_f64",
     "cos_f64",
+    "tanh_f64",
     "print",
     "read_file",
     "write_file",

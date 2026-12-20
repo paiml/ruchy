@@ -1,0 +1,5 @@
+def rad_flux (eps : f64) (t1 : f64) (t2 : f64) : f64 :=
+  let s := 5.670374419e-8
+  eps * s * (t1 * t1 * t1 * t1 - t2 * t2 * t2 * t2)
+
+def main : f64 := rad_flux 0.85 900.0 300.0

@@ -1,0 +1,4 @@
+def merton_dd (v : f64) (d : f64) (mu : f64) (sig : f64) (t : f64) : f64 :=
+  (ln_f64 (v / d) + (mu - 0.5 * sig * sig) * t) / (sig * sqrt_f64 t)
+
+def main : f64 := merton_dd 150.0 100.0 0.07 0.28 1.0

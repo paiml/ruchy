@@ -1,0 +1,4 @@
+def annuity (pmt : f64) (r : f64) (n : f64) : f64 :=
+  pmt * (1.0 - exp_f64 ((0.0 - n) * ln_f64 (1.0 + r))) / r
+
+def main : f64 := annuity 1000.0 0.05 20.0

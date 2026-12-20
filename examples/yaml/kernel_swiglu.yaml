@@ -1,0 +1,17 @@
+# Pure-YAML Provable SwiGLU FFN Kernel (zero-WASI < 4 KiB, export: true).
+def: swiglu
+total: true
+export: true
+args:
+  x: f64
+  gate: f64
+returns: f64
+body: |
+  let silu := x / (1.0 + exp_f64 (0.0 - x))
+  silu * gate
+---
+def: main
+total: true
+returns: f64
+body: |
+  swiglu 1.25 0.8 + swiglu (0.0 - 0.5) 1.1 + swiglu 2.0 0.4

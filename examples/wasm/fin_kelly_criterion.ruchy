@@ -1,0 +1,6 @@
+def kelly (mu : f64) (rf : f64) (sig : f64) : f64 :=
+  let f := (mu - rf) / (sig * sig)
+  let growth := rf + f * (mu - rf) - 0.5 * f * f * sig * sig
+  f + growth
+
+def main : f64 := kelly 0.12 0.03 0.22

@@ -1,0 +1,6 @@
+def sg_kink (x : f64) (t : f64) (v : f64) : f64 :=
+  let gam := 1.0 / sqrt_f64 (1.0 - v * v)
+  let u := gam * (x - v * t)
+  tanh_f64 u * sin_f64 (0.5 * u) + cos_f64 (0.25 * u)
+
+def main : f64 := sg_kink 1.5 0.8 0.4 + sg_kink (0.0 - 1.0) 0.5 0.3

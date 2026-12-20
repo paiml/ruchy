@@ -1,0 +1,5 @@
+def venturi_dp (rho : f64) (v1 : f64) (a1 : f64) (a2 : f64) : f64 :=
+  let v2 := v1 * (a1 / a2)
+  0.5 * rho * (v2 * v2 - v1 * v1)
+
+def main : f64 := venturi_dp 998.0 1.8 0.04 0.015

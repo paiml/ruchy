@@ -1,0 +1,5 @@
+def hubble_z (h0 : f64) (om : f64) (ol : f64) (z : f64) : f64 :=
+  let zp := 1.0 + z
+  h0 * sqrt_f64 (om * zp * zp * zp + ol)
+
+def main : f64 := hubble_z 70.0 0.3 0.7 1.5 + hubble_z 70.0 0.3 0.7 3.0

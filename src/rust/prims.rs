@@ -54,6 +54,7 @@ impl<'m> Emit<'m> {
             "ln_f64" => format!("det_ln_f64({})", arg(0)?),
             "sin_f64" => format!("det_sin_f64({})", arg(0)?),
             "cos_f64" => format!("det_cos_f64({})", arg(0)?),
+            "tanh_f64" => format!("det_tanh_f64({})", arg(0)?),
             "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
             "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,

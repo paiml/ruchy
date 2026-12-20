@@ -1,0 +1,5 @@
+def bdt_node (r0 : f64) (vol : f64) (dt : f64) (j : f64) : f64 :=
+  r0 * exp_f64 (2.0 * j * vol * sqrt_f64 dt)
+
+def main : f64 :=
+  bdt_node 0.04 0.18 0.25 0.0 + bdt_node 0.04 0.18 0.25 1.0 + bdt_node 0.04 0.18 0.25 2.0

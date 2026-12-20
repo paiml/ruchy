@@ -1,0 +1,5 @@
+def jeans_scale (temp : f64) (rho : f64) : f64 :=
+  let cs := sqrt_f64 (1.380649e-23 * temp / 3.34e-27)
+  cs * cs * cs / sqrt_f64 rho
+
+def main : f64 := jeans_scale 20.0 1.0e-18
