@@ -6,6 +6,8 @@ use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Op, Reg};
 use crate::types::Ty;
 
+pub(super) type VecElemMap = BTreeMap<i64, Option<ScalarConst>>;
+
 #[derive(Clone, Copy)]
 pub(super) enum ScalarConst {
     Bool(bool),
@@ -23,6 +25,8 @@ pub(super) struct ConstEnv {
     pub(super) vec_lens: BTreeMap<Reg, i64>,
     pub(super) variants: BTreeMap<Reg, u32>,
     pub(super) fields: BTreeMap<Reg, BTreeMap<u32, ScalarConst>>,
+    pub(super) vec_fill: BTreeMap<Reg, ScalarConst>,
+    pub(super) vec_elems: BTreeMap<Reg, VecElemMap>,
 }
 
 pub(super) struct PendingConst {
@@ -33,6 +37,8 @@ pub(super) struct PendingConst {
     vlen: Option<(Reg, Option<i64>)>,
     vtag: Option<(Reg, Option<u32>)>,
     fvals: Option<(Reg, Option<BTreeMap<u32, ScalarConst>>)>,
+    vfill: Option<(Reg, Option<ScalarConst>)>,
+    velems: Option<(Reg, Option<VecElemMap>)>,
 }
 
 impl ConstEnv {
@@ -44,6 +50,8 @@ impl ConstEnv {
         self.vec_lens.clear();
         self.variants.clear();
         self.fields.clear();
+        self.vec_fill.clear();
+        self.vec_elems.clear();
     }
 
     pub(super) fn scalar_of(&self, r: Reg, ty: &Ty) -> Option<ScalarConst> {
@@ -66,6 +74,20 @@ impl ConstEnv {
         } else {
             None
         }
+    }
+
+    pub(super) fn get_vec_elem(&self, v: Reg, idx_reg: Reg) -> Option<ScalarConst> {
+        let len = *self.vec_lens.get(&v)?;
+        let idx = *self.ints.get(&idx_reg)?;
+        if idx < 0 || idx >= len {
+            return None;
+        }
+        if let Some(m) = self.vec_elems.get(&v) {
+            if let Some(&entry) = m.get(&idx) {
+                return entry;
+            }
+        }
+        self.vec_fill.get(&v).copied()
     }
 
     pub(super) fn fold_int_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<i64> {
@@ -252,6 +274,8 @@ impl ConstEnv {
                 vlen: None,
                 vtag: None,
                 fvals: None,
+                vfill: None,
+                velems: None,
             };
         }
         let dst = crate::verify::parts(op).0;
@@ -293,6 +317,13 @@ impl ConstEnv {
                     _ => None,
                 },
             )),
+            Op::Index(d, a, i) => Some((
+                *d,
+                match self.get_vec_elem(*a, *i) {
+                    Some(ScalarConst::Bool(v)) => Some(v),
+                    _ => None,
+                },
+            )),
             _ => dst.map(|d| (d, None)),
         };
         let i = match op {
@@ -327,6 +358,13 @@ impl ConstEnv {
             Op::Payload(d, a, v_idx, f_idx) => Some((
                 *d,
                 match self.get_payload(*a, *v_idx, *f_idx) {
+                    Some(ScalarConst::Int(v)) => Some(v),
+                    _ => None,
+                },
+            )),
+            Op::Index(d, a, i) => Some((
+                *d,
+                match self.get_vec_elem(*a, *i) {
                     Some(ScalarConst::Int(v)) => Some(v),
                     _ => None,
                 },
@@ -405,6 +443,60 @@ impl ConstEnv {
             Op::Move(d, a) => Some((*d, self.fields.get(a).cloned())),
             _ => dst.map(|d| (d, None)),
         };
+        let vfill = match op {
+            Op::Prim(d, name, args) if name == "zeros" && args.len() == 1 => {
+                let z = match &regs[*d as usize] {
+                    Ty::Vec(elem, _) => match elem.as_ref() {
+                        Ty::F64 => Some(ScalarConst::F64(0.0)),
+                        Ty::F32 => Some(ScalarConst::F32(0.0)),
+                        Ty::Int | Ty::Nat | Ty::Fin(_) => Some(ScalarConst::Int(0)),
+                        Ty::Bool => Some(ScalarConst::Bool(false)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                Some((*d, z))
+            }
+            Op::Prim(d, name, args) if name == "fill" && args.len() == 2 => {
+                Some((*d, self.scalar_of(args[1], &regs[args[1] as usize])))
+            }
+            Op::Move(d, a) => Some((*d, self.vec_fill.get(a).copied())),
+            Op::SetIndex(d, a, idx, _) => {
+                let keep = self
+                    .vec_lens
+                    .get(a)
+                    .zip(self.ints.get(idx))
+                    .is_some_and(|(&len, &k)| k >= 0 && k < len);
+                Some((*d, keep.then(|| self.vec_fill.get(a).copied()).flatten()))
+            }
+            _ => dst.map(|d| (d, None)),
+        };
+        let velems = match op {
+            Op::List(d, args) => {
+                let mut m = BTreeMap::new();
+                for (k, &arg) in args.iter().enumerate() {
+                    if let Some(sc) = self.scalar_of(arg, &regs[arg as usize]) {
+                        m.insert(k as i64, Some(sc));
+                    }
+                }
+                Some((*d, (!m.is_empty()).then_some(m)))
+            }
+            Op::Move(d, a) => Some((*d, self.vec_elems.get(a).cloned())),
+            Op::SetIndex(d, a, idx, val) => {
+                if let Some((&len, &k)) = self.vec_lens.get(a).zip(self.ints.get(idx)) {
+                    if k >= 0 && k < len {
+                        let mut m = self.vec_elems.get(a).cloned().unwrap_or_default();
+                        m.insert(k, self.scalar_of(*val, &regs[*val as usize]));
+                        Some((*d, Some(m)))
+                    } else {
+                        Some((*d, None))
+                    }
+                } else {
+                    Some((*d, None))
+                }
+            }
+            _ => dst.map(|d| (d, None)),
+        };
         PendingConst {
             b,
             i,
@@ -413,6 +505,8 @@ impl ConstEnv {
             vlen,
             vtag,
             fvals,
+            vfill,
+            velems,
         }
     }
 
@@ -468,6 +562,20 @@ impl ConstEnv {
                 self.fields.insert(d, v);
             } else {
                 self.fields.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.vfill {
+            if let Some(v) = val {
+                self.vec_fill.insert(d, v);
+            } else {
+                self.vec_fill.remove(&d);
+            }
+        }
+        if let Some((d, val)) = p.velems {
+            if let Some(v) = val {
+                self.vec_elems.insert(d, v);
+            } else {
+                self.vec_elems.remove(&d);
             }
         }
     }

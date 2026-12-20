@@ -1,0 +1,19 @@
+-- Flagship #302: Power iteration dominant eigenvalue on a 3x3 symmetric positive matrix
+def main : f64 :=
+  -- A = [[4,1,1],[1,3,0],[1,0,2]]
+  let mut vx := 1.0
+  let mut vy := 1.0
+  let mut vz := 1.0
+  let mut lam := 0.0
+  for _iter in 0..25 do
+    let wx := 4.0 * vx + 1.0 * vy + 1.0 * vz
+    let wy := 1.0 * vx + 3.0 * vy
+    let wz := 1.0 * vx + 2.0 * vz
+    let num := vx * wx + vy * wy + vz * wz
+    let den := vx * vx + vy * vy + vz * vz
+    lam := num / den
+    let inv := 1.0 / (wx + wy + wz)
+    vx := wx * inv
+    vy := wy * inv
+    vz := wz * inv
+  lam

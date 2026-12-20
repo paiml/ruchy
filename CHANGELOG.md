@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.61.0] - 2026-12-20
+
+### Added — 310-Flagship-Sim Milestone
+- **310 Flagship Zero-WASI Direct-WASM Simulations (`301..=310`):** Added 10 new `< 4 KiB` zero-WASI deterministic simulations (`sor_relax_3x3`, `power_iter_3x3`, `qr_gram_schmidt_3x3`, `ldl_transpose_3x3`, `conjugate_grad_3x3`, `fenwick_bit_16`, `segtree_sum_16`, `sparse_table_rmq_16`, `euler_tour_tree_7`, `suffix_rank_8`), all verified 4-way bit-exact (`tests/wave61_suite.rs`).
+- **Direct WASM Known-Vector-Element Folding (`src/wasm/const_fold.rs`, `src/wasm/emit.rs`):** Tracks uniform `vec_fill` (`zeros`/`fill`) and sparse `vec_elems` (`Op::List`, `Op::SetIndex`, `Op::Move`) to fold in-bounds `Op::Index` directly to scalar constants with zero bounds check and zero heap load.
+- **Prover Power 46.0 (`src/vc.rs`):** Eliminated exponential `O(2^N)` Lean VC blowup on short-circuit `&&` / `||` contracts in `vc::join_val`, reducing multi-clause `requires` formulas to linear `O(N)` conjunctions/disjunctions.
+
 ## [5.60.0] - 2026-12-20
 
 ### Added — Tricentennial 300-Flagship-Sim Milestone

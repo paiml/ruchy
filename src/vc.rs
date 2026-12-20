@@ -1022,9 +1022,23 @@ impl Walk<'_> {
         }
         match (t, o) {
             (Val::Bool(p), Val::Bool(q)) => {
-                let p = both(c, r"/\", &p);
-                let q = both(&not(c), r"/\", &q);
-                Val::Bool(both(&p, r"\/", &q))
+                let p_true = matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))");
+                let p_false = matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
+                let q_true = matches!(q.text.as_str(), "True" | "((0 : Int) = (0 : Int))");
+                let q_false = matches!(q.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
+                if q_false || q.text == c.text {
+                    Val::Bool(both(c, r"/\", &p))
+                } else if p_true || p.text == c.text {
+                    Val::Bool(both(c, r"\/", &q))
+                } else if p_false {
+                    Val::Bool(both(&not(c), r"/\", &q))
+                } else if q_true {
+                    Val::Bool(both(&not(c), r"\/", &p))
+                } else {
+                    let lp = both(c, r"/\", &p);
+                    let rq = both(&not(c), r"/\", &q);
+                    Val::Bool(both(&lp, r"\/", &rq))
+                }
             }
             (Val::Whole(x), Val::Whole(y)) => {
                 let v = self.var();

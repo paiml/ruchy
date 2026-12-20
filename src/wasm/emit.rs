@@ -936,6 +936,11 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::Index(d, a, i) => {
+                if let Some(sc) = self.consts.get_vec_elem(*a, *i) {
+                    self.emit_scalar_const(*d, sc);
+                    self.consts.post_op(op, pending_const);
+                    return Ok(None);
+                }
                 let Ty::Vec(elem, _) = &self.f.regs[*a as usize] else {
                     return Err("direct WASM Index on non-Vec".into());
                 };

@@ -1,0 +1,32 @@
+-- Flagship #307: Iterative bottom-up Segment Tree (point updates + range sums on 16 elements)
+def seg_query (st : Vec Int ?) (l0 : Nat) (r0 : Nat) : Int :=
+  let mut l : Nat := l0 + 16
+  let mut r : Nat := r0 + 16
+  let mut acc := 0
+  while l < r do
+    if l % 2 == 1 then
+      acc := acc + st[l]
+      l := l + 1
+    if r % 2 == 1 then
+      r := r - 1
+      acc := acc + st[r]
+    l := l / 2
+    r := r / 2
+  acc
+
+def main : Int :=
+  let init := [2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9, 0, 4, 5]
+  let mut st := fill 32 0
+  for i in 0..16 do
+    st[16 + i] := init[i]
+  let mut k : Nat := 15
+  while k > 0 do
+    st[k] := st[k * 2] + st[k * 2 + 1]
+    k := k - 1
+  -- Point update index 6 -> 15
+  let mut p : Nat := 16 + 6
+  st[p] := 15
+  while p > 1 do
+    p := p / 2
+    st[p] := st[p * 2] + st[p * 2 + 1]
+  seg_query st 0 16 + seg_query st 3 11 * 100 + seg_query st 6 14 * 10000

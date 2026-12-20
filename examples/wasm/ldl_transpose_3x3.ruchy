@@ -1,0 +1,22 @@
+-- Flagship #304: Square-root-free LDL^T factorization & solve on a 3x3 SPD matrix
+def main : f64 :=
+  -- A = [[4, 2, -2], [2, 10, 4], [-2, 4, 9]], b = [6, 26, 20]
+  let d0 := 4.0
+  let l10 := 2.0 / d0
+  let l20 := -2.0 / d0
+  let d1 := 10.0 - l10 * l10 * d0
+  let l21 := (4.0 - l20 * l10 * d0) / d1
+  let d2 := 9.0 - l20 * l20 * d0 - l21 * l21 * d1
+  -- Forward solve L y = b
+  let y0 := 6.0
+  let y1 := 26.0 - l10 * y0
+  let y2 := 20.0 - l20 * y0 - l21 * y1
+  -- Diagonal solve D z = y
+  let z0 := y0 / d0
+  let z1 := y1 / d1
+  let z2 := y2 / d2
+  -- Backward solve L^T x = z
+  let x2 := z2
+  let x1 := z1 - l21 * x2
+  let x0 := z0 - l10 * x1 - l20 * x2
+  x0 * 100.0 + x1 * 10.0 + x2

@@ -1,0 +1,24 @@
+-- Flagship #308: Sparse Table O(1) Range Minimum Query (RMQ) on 16 elements
+def main : Int :=
+  let a := [14, 9, 22, 5, 18, 3, 11, 27, 8, 15, 2, 19, 6, 13, 21, 7]
+  let n : Nat := 16
+  -- 5 levels (k = 0..4), 16 entries each = 80
+  let mut st := fill 80 0
+  for i in 0..n do
+    st[i] := a[i]
+  let mut step : Nat := 1
+  for k in 1..5 do
+    let span := step * 2
+    for i in 0..n do
+      if i + span <= n then
+        let x := st[(k - 1) * n + i]
+        let y := st[(k - 1) * n + i + step]
+        st[k * n + i] := if x < y then x else y
+    step := span
+  -- Query [2..6) (len 4, k=2), [5..13) (len 8, k=3), [10..16) (len 6, k=2)
+  let q1 := st[2 * n + 2]
+  let q2 := st[3 * n + 5]
+  let a3 := st[2 * n + 10]
+  let b3 := st[2 * n + 12]
+  let q3 := if a3 < b3 then a3 else b3
+  q1 * 10000 + q2 * 100 + q3

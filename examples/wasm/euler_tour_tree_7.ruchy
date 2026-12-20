@@ -1,0 +1,19 @@
+-- Flagship #309: Rooted 7-node tree subtree sizes & depth sum via reverse topological sweep
+def main : Int :=
+  -- parent of node i (root 0 has parent 0), topological order 0..6
+  let par : Vec Nat ? := [0, 0, 0, 1, 1, 2, 5]
+  let mut depth := fill 7 0
+  for i in 1..7 do
+    depth[i] := depth[par[i]] + 1
+  let mut sub := fill 7 1
+  let mut idx : Nat := 6
+  while idx > 0 do
+    let p := par[idx]
+    sub[p] := sub[p] + sub[idx]
+    idx := idx - 1
+  let mut dsum := 0
+  let mut ssum := 0
+  for i in 0..7 do
+    dsum := dsum + depth[i]
+    ssum := ssum + sub[i]
+  ssum * 100 + dsum
