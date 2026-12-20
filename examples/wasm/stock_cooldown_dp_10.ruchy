@@ -1,0 +1,17 @@
+-- Best time to buy/sell stock with 1-day cooldown state-machine DP
+def max2 (x : Int) (y : Int) : Int := if x > y then x else y
+
+def main : Int :=
+  let prices := [1, 2, 3, 0, 2, 5, 1, 4, 3, 6]
+  let mut hold := -prices[0]
+  let mut sold := 0
+  let mut rest := 0
+  for i in 1..10 do
+    let p := prices[i]
+    let nh := max2 hold (rest - p)
+    let ns := hold + p
+    let nr := max2 rest sold
+    hold := nh
+    sold := ns
+    rest := nr
+  max2 sold rest

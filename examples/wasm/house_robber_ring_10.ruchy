@@ -1,0 +1,17 @@
+-- Circular House Robber DP (max non-adjacent sum on a 10-node cycle)
+def max2 (x : Int) (y : Int) : Int := if x > y then x else y
+
+def rob_line (a : Vec Int 10) (lo : Nat) (hi : Nat) : Int :=
+  let mut prev2 := 0
+  let mut prev1 := 0
+  for i in 0..10 do
+    if i >= lo then
+      if i <= hi then
+        let cur := max2 prev1 (prev2 + a[i])
+        prev2 := prev1
+        prev1 := cur
+  prev1
+
+def main : Int :=
+  let a := [20, 7, 15, 11, 9, 18, 4, 13, 8, 16]
+  max2 (rob_line a 0 8) (rob_line a 1 9)

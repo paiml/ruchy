@@ -683,6 +683,20 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<(), String> {
+        if let Op::For(var, lo, hi, _) = op {
+            if let (Some(&lo_v), Some(&hi_v)) = (self.consts.ints.get(lo), self.consts.ints.get(hi))
+            {
+                let is_nat = matches!(self.f.regs[*var as usize], Ty::Nat | Ty::Fin(_));
+                let zero_trip = if is_nat {
+                    (lo_v as u64) >= (hi_v as u64)
+                } else {
+                    lo_v >= hi_v
+                };
+                if zero_trip {
+                    return Ok(());
+                }
+            }
+        }
         let pending_const = self.consts.pre_op(op, &self.f.regs);
         match op {
             Op::Const(d, c) => {

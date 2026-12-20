@@ -1,0 +1,24 @@
+-- Nonlinear Van der Pol oscillator (x' = y, y' = mu*(1 - x^2)*y - x) RK4 integration
+def main : f64 :=
+  let mu := 1.0
+  let h := 0.05
+  let mut x := 2.0
+  let mut y := 0.0
+  for step in 0..40 do
+    let k1x := y
+    let k1y := mu * (1.0 - x * x) * y - x
+    let x2 := x + 0.5 * h * k1x
+    let y2 := y + 0.5 * h * k1y
+    let k2x := y2
+    let k2y := mu * (1.0 - x2 * x2) * y2 - x2
+    let x3 := x + 0.5 * h * k2x
+    let y3 := y + 0.5 * h * k2y
+    let k3x := y3
+    let k3y := mu * (1.0 - x3 * x3) * y3 - x3
+    let x4 := x + h * k3x
+    let y4 := y + h * k3y
+    let k4x := y4
+    let k4y := mu * (1.0 - x4 * x4) * y4 - x4
+    x := x + (h / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x)
+    y := y + (h / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y)
+  x + y
