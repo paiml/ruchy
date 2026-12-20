@@ -26,32 +26,34 @@ export_bundle() {
   local dest="$1"
   local lm_path="$2"
   local pol_path="$3"
-  local src_dir="$4"
+  shift 3
 
   mkdir -p "$dest/dataset" "$dest/model"
   local jsonl="$dest/dataset/ruchy-verified-corpus.jsonl"
   : > "$jsonl"
 
   local count=0
-  local f
-  for f in "$src_dir"/*.ruchy "$src_dir"/*.yaml; do
-    [ -f "$f" ] || continue
-    local sha bytes
-    sha=$(sha256sum "$f" | awk '{print $1}')
-    bytes=$(wc -c < "$f" | awk '{print $1}')
-    awk -v path="$f" -v sha="$sha" -v bytes="$bytes" '
-      BEGIN { ORS=""; gsub(/\\/, "\\\\", path); gsub(/"/, "\\\"", path); printf "{\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":%s,\"source\":\"", path, sha, bytes }
-      {
-        gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, ""); gsub(/[[:cntrl:]]/, "")
-        printf "%s\\n", $0
-      }
-      END { printf "\"}\n" }
-    ' "$f" >> "$jsonl"
-    count=$((count + 1))
+  local src_dir f sha bytes
+  for src_dir in "$@"; do
+    [ -d "$src_dir" ] || continue
+    for f in "$src_dir"/*.ruchy "$src_dir"/*.yaml; do
+      [ -f "$f" ] || continue
+      sha=$(sha256sum "$f" | awk '{print $1}')
+      bytes=$(wc -c < "$f" | awk '{print $1}')
+      awk -v path="$f" -v sha="$sha" -v bytes="$bytes" '
+        BEGIN { ORS=""; gsub(/\\/, "\\\\", path); gsub(/"/, "\\\"", path); printf "{\"path\":\"%s\",\"sha256\":\"%s\",\"bytes\":%s,\"source\":\"", path, sha, bytes }
+        {
+          gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, ""); gsub(/[[:cntrl:]]/, "")
+          printf "%s\\n", $0
+        }
+        END { printf "\"}\n" }
+      ' "$f" >> "$jsonl"
+      count=$((count + 1))
+    done
   done
 
   if [ "$count" -eq 0 ]; then
-    echo "export-hf-bundle: anti-vacuity failure: zero verified source files in $src_dir" >&2
+    echo "export-hf-bundle: anti-vacuity failure: zero verified source files in $*" >&2
     return 1
   fi
 
@@ -78,7 +80,7 @@ tags:
   - deterministic
 ---
 # Ruchy Verified Code Corpus
-Deterministically exported ($count verified source files). Reproduce with:
+Deterministically exported ($count verified source files across corpus, vs_rust, pure-YAML showcases, hot-loop benchmarks, and tutorials). Reproduce with:
 \`bash scripts/export-hf-bundle.sh --out dist/hf\`
 CARD
 
@@ -114,8 +116,8 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "self-test FAIL: missing LM .apr was accepted" >&2
     exit 1
   fi
-  # 3. Valid corpus export MUST succeed and seal MANIFEST.sha256
-  export_bundle "$tmp_out/ok" "" "" "corpus" >/dev/null
+  # 3. Valid multi-dir corpus export MUST succeed and seal MANIFEST.sha256
+  export_bundle "$tmp_out/ok" "" "" "corpus" "examples/vs_rust" "examples/yaml" >/dev/null
   [ -s "$tmp_out/ok/MANIFEST.sha256" ] || { echo "self-test FAIL: empty MANIFEST.sha256" >&2; exit 1; }
   (cd "$tmp_out/ok" && sha256sum -c MANIFEST.sha256 >/dev/null)
   rm -f "$tmp_out/ok/MANIFEST.sha256" "$tmp_out/ok/dataset/ruchy-verified-corpus.jsonl" "$tmp_out/ok/dataset/README.md" "$tmp_out/ok/model/README.md"
@@ -131,7 +133,7 @@ if [ -z "$OUT_DIR" ]; then
   exit 2
 fi
 
-export_bundle "$OUT_DIR" "$LM_APR" "$POLICY_APR" "corpus"
+export_bundle "$OUT_DIR" "$LM_APR" "$POLICY_APR" "corpus" "examples/vs_rust" "examples/yaml" "benchmarks/vs_rust_hot" "docs/tutorials/examples"
 
 if [ -n "${HF_TOKEN:-}" ] && [ -n "${HF_REPO:-}" ]; then
   if command -v hf >/dev/null 2>&1; then
