@@ -412,7 +412,8 @@ fn subcommand_help(command: &str) -> String {
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.15.0 proven check elimination under --prove).\n",
-        "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
+        "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] [--html <out.html>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
+
         "lm" => "usage: ruchy lm --init <out.apr> [--seed <u64>] | --pretrain <in.apr> <dir> --steps <N> --out <out.apr> | --eval <apr> <dir> | --complete <apr> <prompt> | --serve-teacher <apr> | --self-play <student.apr> <teacher.apr> --rounds <N> --out <out.apr>\n\nEmbedded deterministic causal Transformer LM & two-binary self-play.\n",
         "policy" => "usage: ruchy policy --self-test | --emit <apr> | --verify <apr> | --inspect <apr>\n       ruchy policy --observe <apr> <arm> <reward> <ctx> | --select <apr> <ctx>\n       ruchy policy --train <apr> <file> | --train-dir <apr> <dir> | --eval <apr> <dir> | --diff <old> <new> | --promote <old> <new> <dir> | --fuzz <rounds>\n\nManage, train, evaluate, diff, and promote SHA-256-sealed .apr Untrusted Hint RL policy bundles.\n",
         _ => HELP,
@@ -1373,6 +1374,7 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     let mut batch_dir: Option<String> = None;
     let mut verify_dir_target: Option<String> = None;
     let mut stats_dir_target: Option<String> = None;
+    let mut html_out: Option<String> = None;
     let mut file: Option<String> = None;
     let mut i = 0;
     while i < tail.len() {
@@ -1384,6 +1386,16 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
                     return (Err("bake: --out needs a directory\n".into()), USAGE);
                 };
                 out_dir = Some(d.clone());
+            }
+            "--html" => {
+                i += 1;
+                let Some(h) = tail.get(i) else {
+                    return (
+                        Err("bake: --html needs an output .html path\n".into()),
+                        USAGE,
+                    );
+                };
+                html_out = Some(h.clone());
             }
             "--archive" => {
                 i += 1;
@@ -1438,6 +1450,15 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
         return match crate::bake::verify_dir(std::path::Path::new(&target)) {
             Ok(msg) => (Ok(format!("{msg}\n")), OK),
             Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+        };
+    }
+    if let Some(h) = html_out {
+        let Some(f) = file else {
+            return (Err("bake --html: missing input file\n".into()), USAGE);
+        };
+        return match crate::bake::bake_html(&f, std::path::Path::new(&h), strict) {
+            Ok(s) => (Ok(s), OK),
+            Err(e) => (Err(format!("{e}\n")), REJECTED),
         };
     }
     if let Some(target) = stats_dir_target {

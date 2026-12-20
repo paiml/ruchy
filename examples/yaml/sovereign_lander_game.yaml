@@ -1,0 +1,28 @@
+---
+def: lander_step
+args:
+  alt: f64
+  vel: f64
+  fuel: f64
+  thrust: f64
+returns: f64
+export: true
+total: true
+body: |
+  let burn := if fuel > 0.0 && thrust > 0.0 then min_f64 fuel (min_f64 thrust 1.0) else 0.0
+  let accel := burn * 3.2 - 1.62
+  let nvel := vel + accel * 0.1
+  let nalt := max_f64 0.0 (alt + nvel * 0.1)
+  let nfuel := max_f64 0.0 (fuel - burn * 0.1)
+  let landed := if nalt <= 0.0 && abs_f64 nvel <= 2.5 then 100.0 else 0.0
+  nalt + nvel * 0.1 + nfuel * 0.01 + landed
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  let t0 := lander_step 50.0 (0.0 - 1.2) 10.0 0.5
+  let t1 := lander_step 0.05 (0.0 - 1.0) 8.0 1.0
+  let t2 := lander_step 20.0 (0.0 - 4.0) 0.0 1.0
+  t0 + t1 + t2
