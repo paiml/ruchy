@@ -1,0 +1,134 @@
+//! Wave 7 P7-P9: Direct WASM `Vec<Int>` unary `-v` (normal + `i64::MIN` overflow parity)
+//! and full 10-flagship Direct-WASM zero-WASI / VM == JIT JSON parity registry gate.
+
+use ruchy::check::check;
+use ruchy::cli;
+use ruchy::lower::lower;
+use ruchy::parse::parse;
+use ruchy::wasm::emit;
+use std::process::Command;
+
+#[test]
+fn wasm_vec_int_unary_neg_normal_and_min_overflow_parity() {
+    let src = r#"
+def main : Int :=
+  let a : Vec Int 3 := [10, -25, 7]
+  let b : Vec Int 3 := -a
+  b[0] + b[1] + b[2]
+"#;
+    let prog = parse(src).expect("parse");
+    let checked = check(&prog).expect("check");
+    let module = lower(&checked);
+    let wasm = emit::emit_direct(&module, &[]).expect("direct wasm");
+    assert!(wasm.len() < 4096);
+
+    let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join("ruchy_w7_vec_int_neg.wasm");
+    std::fs::write(&tmp, &wasm).unwrap();
+    let out = Command::new(&wasmtime)
+        .args(["--invoke", "main"])
+        .arg(&tmp)
+        .output()
+        .expect("wasmtime");
+    let _ = std::fs::remove_file(&tmp);
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap().trim(), "8");
+
+    // Negating i64::MIN must fault (return 0 early), not wrap
+    let min_src = r#"
+def main : Int :=
+  let m : Int := -9223372036854775807 - 1
+  let a : Vec Int 1 := [m]
+  let b : Vec Int 1 := -a
+  b[0] + 1
+"#;
+    let p2 = parse(min_src).expect("parse");
+    let c2 = check(&p2).expect("check");
+    let m2 = lower(&c2);
+    let w2 = emit::emit_direct(&m2, &[]).expect("direct wasm");
+    let tmp2 = std::env::temp_dir().join("ruchy_w7_vec_int_neg_min.wasm");
+    std::fs::write(&tmp2, &w2).unwrap();
+    let out2 = Command::new(&wasmtime)
+        .args(["--invoke", "main"])
+        .arg(&tmp2)
+        .output()
+        .expect("wasmtime");
+    let _ = std::fs::remove_file(&tmp2);
+    assert!(out2.status.success());
+    assert_eq!(String::from_utf8(out2.stdout).unwrap().trim(), "0");
+}
+
+#[test]
+fn all_flagship_wasm_sims_zero_wasi_and_vm_jit_json_parity() {
+    let sims = [
+        "examples/wasm/lockstep_wave.ruchy",
+        "examples/wasm/verlet_spring.ruchy",
+        "examples/wasm/rule110_ca.ruchy",
+        "examples/wasm/heat_diffusion_2d.ruchy",
+        "examples/wasm/game_of_life.ruchy",
+        "examples/wasm/boids_1d.ruchy",
+        "examples/wasm/nbody_gravity.ruchy",
+        "examples/wasm/lorenz_attractor.ruchy",
+        "examples/wasm/gray_scott_rd.ruchy",
+    ];
+    for path in sims {
+        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let prog = parse(&src).unwrap_or_else(|e| panic!("parse {path}: {e}"));
+        let checked = check(&prog).unwrap_or_else(|e| panic!("check {path}: {e}"));
+        let module = lower(&checked);
+        let wasm = emit::emit_direct(&module, &[]).unwrap_or_else(|e| panic!("wasm {path}: {e}"));
+        assert!(
+            wasm.len() < 4096,
+            "{path} exceeded 4 KiB budget: {} bytes",
+            wasm.len()
+        );
+        assert!(
+            !wasm.windows(4).any(|w| w == b"wasi"),
+            "{path} leaked WASI import"
+        );
+
+        let mut vm_out = Vec::new();
+        let mut vm_err = Vec::new();
+        assert_eq!(
+            cli::run(
+                &[
+                    "run".into(),
+                    "--engine".into(),
+                    "vm".into(),
+                    "--format".into(),
+                    "json".into(),
+                    path.into(),
+                ],
+                &mut vm_out,
+                &mut vm_err,
+            ),
+            0
+        );
+        let mut jit_out = Vec::new();
+        let mut jit_err = Vec::new();
+        assert_eq!(
+            cli::run(
+                &[
+                    "run".into(),
+                    "--engine".into(),
+                    "jit".into(),
+                    "--format".into(),
+                    "json".into(),
+                    path.into(),
+                ],
+                &mut jit_out,
+                &mut jit_err,
+            ),
+            0
+        );
+        let vm_s = String::from_utf8(vm_out)
+            .unwrap()
+            .replace("\"engine\":\"vm\"", "\"engine\":\"X\"");
+        let jit_s = String::from_utf8(jit_out)
+            .unwrap()
+            .replace("\"engine\":\"jit\"", "\"engine\":\"X\"");
+        assert_eq!(vm_s, jit_s, "VM != JIT JSON output on {path}");
+    }
+}

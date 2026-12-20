@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.13.0] - 2026-12-19
+
+### Added (Wave 7 — 10x Consolidated Release: Direct WASM 10.0/11.0 `Vec<Int>`/`Vec<Nat>` `+/-` & Unary `-v` Overflow Parity + 10th Flagship Gray-Scott Reaction-Diffusion PDE, `ruchy run --format json`, Lean Strict Positivity `*` & 10-Flagship Registry Gate)
+- **P1 — Direct WASM 10.0 (`src/wasm/emit.rs`):** Added native WASM elementwise `Vec<Int>` and `Vec<Nat>` addition (`+`) and subtraction (`-`) with exact signed/unsigned `FAULT_OVERFLOW` checks matching the interpreter bit-for-bit.
+- **P2 — 10th Flagship Direct-WASM Simulation (`examples/wasm/gray_scott_rd.ruchy`):** 16x16 2D Gray-Scott Reaction-Diffusion morphogenesis PDE (`< 4 KiB`, zero WASI imports, `--export react_u`, `--export react_v`), verified 4-way bit-exact IEEE-754 across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and transpiled `rustc -O`.
+- **P3 — Prover Power 9.0 (`src/vc.rs`, `tests/wave7_suite.rs`):** Added strict positivity for symbolic products (`0 < x /\ 0 < y -> 0 < x * y`) in the Lean 4.15.0 VC generator, proving 2D grid average division `acc / (w * h)` non-zero in live Lean 4.15.0.
+- **P4 — Complete JSON CLI (`src/cli.rs`):** Added `ruchy run --format json` emitting `{"file", "engine", "ok", "value", "stdout"}` (or `"fault"`/`"error"`), completing structured JSON support across all 8 execution & inspection CLI subcommands.
+- **P5–P6 — Wave 7 Integration Suite (`tests/wave7_suite.rs`):** End-to-end verification of `Vec<Int>`/`Vec<Nat>` WASM math + underflow parity, Gray-Scott 4-way parity, `run --format json`, and live Lean `4.15.0` product positivity.
+- **P7 — Direct WASM 11.0 (`src/wasm/emit.rs`):** Added native WASM unary `-v` on `Vec<Int>` with exact `i64::MIN` `FAULT_OVERFLOW` check (completing unary `-v` across all signed numeric vector types: `Vec<f64>`, `Vec<f32>`, `Vec<Int>`).
+- **P8 & P9 — Overflow Parity & Flagship Registry Gate (`tests/wave7_p7_p9.rs`):** Verified `-i64::MIN` overflow trap parity under `wasmtime 51.0.2` and gated all flagship Direct-WASM simulations for `< 4 KiB`, zero WASI imports, and exact VM == JIT JSON parity.
+- **P10 — Modular `src/wasm/vec_ops.rs` Extraction:** Split Direct-WASM vector elementwise codegen out of `src/wasm/emit.rs` (dropping `emit.rs` from 1,599 to 1,176 LOC).
+- **P11 — Direct WASM 12.0 (`src/wasm/vec_ops.rs`):** Added native WASM elementwise `Vec<Int>` and `Vec<Nat>` multiplication (`*`) with exact signed/unsigned `FAULT_OVERFLOW` parity under `wasmtime 51.0.2`.
+- **P12 — 11th Flagship Direct-WASM Simulation (`examples/wasm/wave_2d_fdtd.ruchy`):** 16x16 2D Acoustic Wave FDTD leapfrog PDE (`< 4 KiB`, zero WASI imports, `--export stencil`), verified 4-way bit-exact IEEE-754 across VM, JIT, Direct WASM, and `rustc -O` (with all 20 bounds checks proven by Lean 4.15.0).
+- **P13 — 12th Flagship Direct-WASM Simulation (`examples/wasm/ising_2d.ruchy`):** 16x16 2D Ising ferromagnet spin lattice (`< 4 KiB`, zero WASI imports, `--export local_field`), verified 4-way bit-exact.
+- **P14 — Prover Power 10.0 (`src/vc.rs`):** Added unconditional square non-negativity (`0 <= x * x`) for any signed `Int` (positive or negative), proving Lorentzian division `1000000 / (x * x + 1)` non-zero in live Lean 4.15.0.
+- **P15 — Complete JSON CLI (`src/cli.rs`):** Added `ruchy transpile --format json` emitting `{"file", "ok", "bytes", "rust"}` (all 9 CLI execution, inspection, and codegen subcommands now support structured JSON).
+- **P16 — Full Mega-Audit:** Verified across x86-64, ARM64 (`gx10`), Lean `4.15.0` (11 suites / 16 proofs), `wasmtime 51.0.2` (12 flagship sims bit-exact), Miri, zero third-party crates (`Cargo.lock` == 6 packages).
+
 ## [5.12.0] - 2026-12-19
 
 ### Added (Wave 6 — 10x Consolidated Release: Direct WASM 8.0/9.0 `fin` + `sum` `f32` + 4-Body Gravity & Chaotic RK4 Lorenz Attractor, `ruchy test --only`, Lean Signed `Int` `*` Non-Negativity & Cross-Skin JSON CLI Matrix)

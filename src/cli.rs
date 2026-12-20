@@ -382,7 +382,7 @@ fn is_command(command: &str) -> bool {
 
 fn subcommand_help(command: &str) -> String {
     let summary = match command {
-        "run" => "usage: ruchy run [--engine vm|jit] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
+        "run" => "usage: ruchy run [--engine vm|jit] [--format text|json] [--strict] <file>\n\nRun the program and print what `main` gives, after what the program itself prints.\n",
         "test" => "usage: ruchy test [--engine vm|jit] [--format text|json] [--only <prefix>] [--strict] <file>\n\nRun each `test_*` function (0 args, returning `Bool` or `Result Bool e`).\n",
         "bench" => "usage: ruchy bench [--runs N] [--rust] [--format text|json] [--strict] <file>\n\nBenchmark interpreter vs JIT (and transpiled `rustc -O` with `--rust`) with exact parity verification.\n",
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
@@ -390,7 +390,7 @@ fn subcommand_help(command: &str) -> String {
         "ir" => "usage: ruchy ir [--format text|json] [--strict] <file>\n\nPrint the typed IR of the program.\n",
         "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.15.0) or checked at run time.\n",
         "lean" => "usage: ruchy lean [--format text|json] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
-        "transpile" => "usage: ruchy transpile [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
+        "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         _ => HELP,
     };
@@ -441,7 +441,7 @@ fn command_on(
         }
     };
     match command {
-        "run" => ran(file, &module, engine, out),
+        "run" => ran(file, &module, engine, format_json, out),
         "test" => tested(file, &module, engine, format_json, only, out),
         "bench" => benched(file, &module, runs, bench_rust, format_json),
         "serve" if tools.is_empty() => {
@@ -456,7 +456,7 @@ fn command_on(
             Ok(written) => (Ok(format!("{written}\n")), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
-        "transpile" => transpiled(file, &module, &fell),
+        "transpile" => transpiled(file, &module, &fell, format_json),
         "check" if format_json => {
             let obs = crate::oblige::all(&module, &fell);
             let doc = crate::json::Json::Object(vec![
@@ -523,7 +523,7 @@ fn command_on(
 
 /// `ruchy transpile`: the Rust, without the checks Lean proves never to
 /// fail when `RUCHY_LEAN` names the Lean binary.
-fn transpiled(file: &str, module: &Module, fell: &[String]) -> Outcome {
+fn transpiled(file: &str, module: &Module, fell: &[String], format_json: bool) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
     let text = module
         .verify()
@@ -532,7 +532,24 @@ fn transpiled(file: &str, module: &Module, fell: &[String]) -> Outcome {
         .and_then(|_| crate::oblige::secret(module, &found))
         .and_then(|()| crate::rust::emit_proven(module, file, &found));
     match text {
+        Ok(text) if format_json => {
+            let doc = crate::json::Json::Object(vec![
+                ("file".into(), crate::json::Json::Str(file.to_string())),
+                ("ok".into(), crate::json::Json::Bool(true)),
+                ("bytes".into(), crate::json::Json::Int(text.len() as i64)),
+                ("rust".into(), crate::json::Json::Str(text)),
+            ]);
+            (Ok(format!("{}\n", doc.write())), OK)
+        }
         Ok(text) => (Ok(text), OK),
+        Err(problem) if format_json => {
+            let doc = crate::json::Json::Object(vec![
+                ("file".into(), crate::json::Json::Str(file.to_string())),
+                ("ok".into(), crate::json::Json::Bool(false)),
+                ("error".into(), crate::json::Json::Str(problem)),
+            ]);
+            (Ok(format!("{}\n", doc.write())), REJECTED)
+        }
         Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
     }
 }
@@ -846,7 +863,53 @@ pub fn serve_on(
 }
 
 /// Runs `main` of the module and gives what `run` prints after it.
-fn ran(file: &str, module: &Module, engine: vm::Engine, out: &mut (dyn Write + Send)) -> Outcome {
+fn ran(
+    file: &str,
+    module: &Module,
+    engine: vm::Engine,
+    format_json: bool,
+    out: &mut (dyn Write + Send),
+) -> Outcome {
+    let eng_name = match engine {
+        vm::Engine::Interpreter => "vm",
+        vm::Engine::Jit => "jit",
+    };
+    if format_json {
+        let mut cap = Vec::new();
+        return match vm::run_with(module, &mut cap, engine) {
+            Ok(value) => {
+                let doc = crate::json::Json::Object(vec![
+                    ("file".into(), crate::json::Json::Str(file.to_string())),
+                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
+                    ("ok".into(), crate::json::Json::Bool(true)),
+                    ("value".into(), crate::json::Json::Str(value)),
+                    (
+                        "stdout".into(),
+                        crate::json::Json::Str(String::from_utf8_lossy(&cap).into_owned()),
+                    ),
+                ]);
+                (Ok(format!("{}\n", doc.write())), OK)
+            }
+            Err(vm::Fault::Entry(problem)) => {
+                let doc = crate::json::Json::Object(vec![
+                    ("file".into(), crate::json::Json::Str(file.to_string())),
+                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
+                    ("ok".into(), crate::json::Json::Bool(false)),
+                    ("error".into(), crate::json::Json::Str(problem)),
+                ]);
+                (Ok(format!("{}\n", doc.write())), REJECTED)
+            }
+            Err(fault) => {
+                let doc = crate::json::Json::Object(vec![
+                    ("file".into(), crate::json::Json::Str(file.to_string())),
+                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
+                    ("ok".into(), crate::json::Json::Bool(false)),
+                    ("fault".into(), crate::json::Json::Str(fault.to_string())),
+                ]);
+                (Ok(format!("{}\n", doc.write())), FAULTED)
+            }
+        };
+    }
     match vm::run_with(module, out, engine) {
         Ok(value) => (Ok(format!("{value}\n")), OK),
         Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
@@ -1101,7 +1164,7 @@ pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut d
         _ => PACKED,
     };
     let (text, status) = match compile(src, named, false).and_then(no_secret_fault) {
-        Ok((module, ..)) => ran(PACKED, &module, vm::Engine::Interpreter, out),
+        Ok((module, ..)) => ran(PACKED, &module, vm::Engine::Interpreter, false, out),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
     let _ = match text {
