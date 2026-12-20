@@ -92,6 +92,7 @@ fn wasm_ty(ty: &Ty) -> Result<u8, String> {
         Ty::F32 => Ok(F32),
         Ty::Bool => Ok(I32),
         Ty::Tuple(ts) if ts.is_empty() => Ok(I32),
+        Ty::Fn(..) => Ok(I32),
         Ty::Vec(elem, _) => match elem.as_ref() {
             Ty::F64 | Ty::F32 | Ty::Int | Ty::Nat | Ty::Bool => Ok(I32),
             other => Err(format!("direct WASM does not yet support Vec<{other}>")),
@@ -230,6 +231,7 @@ struct FnEmit<'a> {
     code: Vec<u8>,
     /// Stack of breakable depth offsets (how many WASM blocks each IR breakable occupies)
     block_depths: Vec<u32>,
+    fn_refs: BTreeMap<Reg, String>,
 }
 
 fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String> {
@@ -273,6 +275,7 @@ fn emit_func(f: &Func, fn_index: &BTreeMap<&str, u32>) -> Result<Vec<u8>, String
         tmp_f32,
         code: Vec::new(),
         block_depths: Vec::new(),
+        fn_refs: BTreeMap::new(),
     };
 
     // Call-depth prologue: if __ruchy_depth >= MAX_CALL_DEPTH { __ruchy_fault = 4; return zero; }
@@ -484,7 +487,15 @@ impl FnEmit<'_> {
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::Move(d, a) => {
+                if let Some(name) = self.fn_refs.get(a).cloned() {
+                    self.fn_refs.insert(*d, name);
+                }
                 self.local_get(self.reg_local[*a as usize]);
+                self.local_set(self.reg_local[*d as usize]);
+            }
+            Op::FnRef(d, name) => {
+                self.fn_refs.insert(*d, name.clone());
+                self.i32_const(0);
                 self.local_set(self.reg_local[*d as usize]);
             }
             Op::Un(d, uop, a) => {
@@ -953,6 +964,8 @@ impl FnEmit<'_> {
                 self.code.extend_from_slice(&[0x0c, 0x00]); // br 0
                 self.code.extend_from_slice(&[0x0b, 0x0b]); // end loop, end block
             }
+            "map" => self.emit_vec_map(d, args)?,
+            "fold" => self.emit_vec_fold(d, args)?,
             other => {
                 return Err(format!(
                     "direct WASM refuses unsupported built-in `{other}` (use explicit linking in M6 or `ruchy wasm` with RUCHY_WASM_RUNTIME)"

@@ -541,9 +541,13 @@ impl Walk<'_> {
         }
         if kind == Kind::Div && y.lit.is_none() {
             let zero = lit(0);
+            let one = lit(1);
             let pos = both(&rel(&zero, "<=", x), r"/\", &rel(&zero, "<", y));
             let range_ok = both(&rel(&zero, "<=", &r), r"/\", &rel(&r, "<=", x));
             self.facts.push(both(&not(&pos), r"\/", &range_ok));
+            let ge_den = both(&rel(&zero, "<", y), r"/\", &rel(y, "<=", x));
+            self.facts
+                .push(both(&not(&ge_den), r"\/", &rel(&one, "<=", &r)));
             return;
         }
 
