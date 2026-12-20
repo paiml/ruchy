@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.83.0] - 2026-12-20
+
+### Added (QUINCENTENNIAL 500-Flagship-Sim Milestone — Waves 78–80, Sims `471..=500`)
+- **500 Flagship `< 4 KiB` Zero-WASI Direct-WASM Simulations:** Packed 30 new deterministic simulations across Quantum/Optics/Photonics (`rabi_oscillation_2lvl`, `bloch_sphere_precess`, `fabry_perot_cavity`, `snell_prism_disp`, `bragg_grating_refl`, `fresnel_brewster`, `doppler_shift_rel`, `blackbody_planck_int`, `compton_scatter_e`, `zeeman_split_energy`), Climate/Hydrology/Geophysics/Power Grids (`budyko_ice_albedo`, `greenhouse_2layer`, `manning_open_channel`, `darcy_aquifer_1d`, `ekman_spiral_ocean`, `rossby_wave_disp`, `swing_eq_generator`, `mppt_pv_curve`, `battery_rc_thevenin`, `wind_betz_rotor`), and Native Direct-WASM Threefry Monte Carlo / ML Optimization / Game Theory (`threefry_mc_pi`, `threefry_asian_opt`, `threefry_ising_1d`, `threefry_random_walk`, `adamw_1d_opt`, `sgd_momentum_rosen`, `ucb1_bandit_sim`, `replicator_hawk_dove`, `cournot_duopoly_dyn`, and the 500th flagship sim `quincentennial_500_cosmos`), all verified for 4-way bit-exact parity (VM == x86-64 JIT == ARM64 JIT == Direct WASM).
+
 ## [5.80.0] - 2026-12-20
 
 ### Added (PAIML Dogfooding Overhaul + Latest `aprender 0.82.0` + Self-Improving `.apr` RL Policy)

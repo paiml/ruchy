@@ -1,0 +1,23 @@
+-- 1D Ising spin chain Metropolis energy sweep driven by native Direct-WASM Threefry.
+def u01 (w : Nat) : f64 :=
+  (nat_to_f64 (w / 2048)) * (1.0 / 9007199254740992.0)
+
+def main : f64 :=
+  let key : Vec Nat 4 := [55, 66, 77, 88]
+  let mut spins := zeros 8
+  for i in 0..8 do
+    spins[i] := if i % 2 == 0 then 1.0 else -1.0
+  let beta : f64 := 0.65
+  for sweep in 0..16 do
+    for i in 0..8 do
+      let left : Nat := if i == 0 then 7 else i - 1
+      let right : Nat := if i == 7 then 0 else i + 1
+      let de : f64 := 2.0 * spins[i] * (spins[left] + spins[right])
+      let ctr : Vec Nat 4 := [sweep, i, 1, 0]
+      let rv := threefry key ctr
+      if de <= 0.0 || (u01 rv[0]) < (exp_f64 (-beta * de)) then
+        spins[i] := -spins[i]
+  let mut mag : f64 := 0.0
+  for i in 0..8 do
+    mag := mag + spins[i] * ((nat_to_f64 i) * 0.13 + 1.0)
+  mag

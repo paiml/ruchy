@@ -1,0 +1,15 @@
+-- Ocean Ekman boundary layer wind-driven spiral transport integral.
+def cos_t (x : f64) : f64 :=
+  1.0 - (x * x) / 2.0 + (x * x * x * x) / 24.0
+
+def main : f64 :=
+  let d_ek : f64 := 35.0
+  let v0 : f64 := 0.28
+  let dz : f64 := 2.0
+  let mut u_int : f64 := 0.0
+  for k in 0..30 do
+    let z : f64 := (nat_to_f64 k) * dz
+    let xi : f64 := z / d_ek
+    let mag : f64 := v0 * (exp_f64 (-xi))
+    u_int := u_int + mag * (cos_t (xi * 0.5)) * dz
+  u_int

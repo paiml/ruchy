@@ -1,0 +1,14 @@
+-- Fresnel s- and p-polarized reflectance integral near Brewster angle.
+def main : f64 :=
+  let n1 : f64 := 1.0
+  let n2 : f64 := 1.52
+  let mut total_r : f64 := 0.0
+  for i in 1..30 do
+    let sin_i : f64 := (nat_to_f64 i) * 0.03
+    let cos_i : f64 := sqrt_f64 (1.0 - sin_i * sin_i)
+    let sin_t : f64 := (n1 / n2) * sin_i
+    let cos_t : f64 := sqrt_f64 (1.0 - sin_t * sin_t)
+    let rs : f64 := (n1 * cos_i - n2 * cos_t) / (n1 * cos_i + n2 * cos_t)
+    let rp : f64 := (n2 * cos_i - n1 * cos_t) / (n2 * cos_i + n1 * cos_t)
+    total_r := total_r + 0.5 * (rs * rs + rp * rp)
+  total_r

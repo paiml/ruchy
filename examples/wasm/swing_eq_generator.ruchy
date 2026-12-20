@@ -1,0 +1,18 @@
+-- Synchronous power grid generator rotor angle swing equation transient stability.
+def sin_t (x : f64) : f64 :=
+  x - (x * x * x) / 6.0 + (x * x * x * x * x) / 120.0
+
+def main : f64 :=
+  let h_inert : f64 := 4.2
+  let d_damp : f64 := 0.18
+  let p_mech : f64 := 0.82
+  let p_max : f64 := 1.65
+  let dt : f64 := 0.04
+  let mut delta : f64 := 0.42
+  let mut omega : f64 := 0.15
+  for i in 0..70 do
+    let p_elec : f64 := p_max * (sin_t delta)
+    let domega : f64 := (p_mech - p_elec - d_damp * omega) / h_inert
+    omega := omega + domega * dt
+    delta := delta + omega * dt
+  delta + omega

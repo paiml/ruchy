@@ -1,0 +1,12 @@
+-- Evolutionary game theory Hawk-Dove replicator dynamics converging to ESS V/C.
+def main : f64 :=
+  let val : f64 := 4.0
+  let cost : f64 := 7.0
+  let dt : f64 := 0.05
+  let mut p : f64 := 0.22
+  for i in 0..60 do
+    let f_hawk : f64 := p * 0.5 * (val - cost) + (1.0 - p) * val
+    let f_dove : f64 := (1.0 - p) * 0.5 * val
+    let f_bar : f64 := p * f_hawk + (1.0 - p) * f_dove
+    p := p + p * (f_hawk - f_bar) * dt
+  p

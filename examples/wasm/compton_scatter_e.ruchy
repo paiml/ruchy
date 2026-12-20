@@ -1,0 +1,10 @@
+-- Compton scattered photon energy distribution across scattering cosines.
+def main : f64 :=
+  let e0 : f64 := 0.662
+  let mc2 : f64 := 0.511
+  let mut sum_e : f64 := 0.0
+  for i in 0..30 do
+    let cos_th : f64 := -0.95 + (nat_to_f64 i) * 0.065
+    let e_sc : f64 := e0 / (1.0 + (e0 / mc2) * (1.0 - cos_th))
+    sum_e := sum_e + e_sc
+  sum_e

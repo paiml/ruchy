@@ -1,0 +1,17 @@
+-- Counter-based Monte Carlo pi estimator using native Direct-WASM Threefry-4x64-20.
+def u01 (w : Nat) : f64 :=
+  (nat_to_f64 (w / 2048)) * (1.0 / 9007199254740992.0)
+
+def main : f64 :=
+  let key : Vec Nat 4 := [42, 7, 13, 99]
+  let mut hits : f64 := 0.0
+  let mut total_n : f64 := 0.0
+  for i in 0..64 do
+    let ctr : Vec Nat 4 := [i, 0, 0, 1]
+    let r := threefry key ctr
+    let x : f64 := u01 r[0]
+    let y : f64 := u01 r[1]
+    if x * x + y * y <= 1.0 then
+      hits := hits + 1.0
+    total_n := total_n + 1.0
+  4.0 * (hits / total_n)

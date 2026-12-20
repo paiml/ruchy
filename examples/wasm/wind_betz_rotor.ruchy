@@ -1,0 +1,12 @@
+-- Actuator-disk wind turbine Betz power coefficient integral over induction factor.
+def main : f64 :=
+  let rho : f64 := 1.225
+  let area : f64 := 1250.0
+  let v_wind : f64 := 9.4
+  let mut sum_mw : f64 := 0.0
+  for k in 1..25 do
+    let a : f64 := (nat_to_f64 k) * 0.02
+    let cp : f64 := 4.0 * a * (1.0 - a) * (1.0 - a)
+    let p_mw : f64 := 0.5 * rho * area * v_wind * v_wind * v_wind * cp * 0.000001
+    sum_mw := sum_mw + p_mw
+  sum_mw

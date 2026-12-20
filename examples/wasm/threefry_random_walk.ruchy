@@ -1,0 +1,16 @@
+-- 2D isotropic random walk RMS displacement via native Direct-WASM Threefry.
+def u01 (w : Nat) : f64 :=
+  (nat_to_f64 (w / 2048)) * (1.0 / 9007199254740992.0)
+
+def main : f64 :=
+  let key : Vec Nat 4 := [9, 8, 7, 6]
+  let mut x : f64 := 0.0
+  let mut y : f64 := 0.0
+  for t in 0..50 do
+    let ctr : Vec Nat 4 := [t, 0, 2, 0]
+    let rv := threefry key ctr
+    let dx : f64 := (u01 rv[0]) * 2.0 - 1.0
+    let dy : f64 := (u01 rv[1]) * 2.0 - 1.0
+    x := x + dx
+    y := y + dy
+  sqrt_f64 (x * x + y * y)

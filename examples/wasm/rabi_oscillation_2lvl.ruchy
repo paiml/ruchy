@@ -1,0 +1,16 @@
+-- Two-level quantum Rabi oscillation population inversion under detuned drive.
+def main : f64 :=
+  let omega_r : f64 := 1.45
+  let delta : f64 := 0.32
+  let dt : f64 := 0.04
+  let mut u : f64 := 0.0
+  let mut v : f64 := 0.0
+  let mut w : f64 := -1.0
+  for i in 0..60 do
+    let du : f64 := -delta * v
+    let dv : f64 := delta * u - omega_r * w
+    let dw : f64 := omega_r * v
+    u := u + du * dt
+    v := v + dv * dt
+    w := w + dw * dt
+  u + v + w

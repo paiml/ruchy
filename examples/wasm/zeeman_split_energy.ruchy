@@ -1,0 +1,10 @@
+-- Anomalous Zeeman Lande g-factor level splitting across magnetic field B.
+def main : f64 :=
+  let mu_b : f64 := 0.05788
+  let g_j : f64 := 1.3333
+  let mut acc : f64 := 0.0
+  for k in 1..25 do
+    let b : f64 := (nat_to_f64 k) * 0.25
+    let split : f64 := g_j * mu_b * b * 1.5
+    acc := acc + split
+  acc

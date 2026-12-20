@@ -1,0 +1,18 @@
+-- Lithium-ion Thevenin 1-RC equivalent circuit terminal voltage under pulse discharge.
+def main : f64 :=
+  let r0 : f64 := 0.045
+  let r1 : f64 := 0.032
+  let c1 : f64 := 850.0
+  let q_cap : f64 := 10800.0
+  let dt : f64 := 1.0
+  let mut soc : f64 := 0.88
+  let mut v_rc : f64 := 0.0
+  let mut v_end : f64 := 0.0
+  for t in 0..60 do
+    let i_load : f64 := if t < 30 then 4.5 else 1.2
+    soc := soc - (i_load * dt) / q_cap
+    let dv_rc : f64 := (i_load / c1) - v_rc / (r1 * c1)
+    v_rc := v_rc + dv_rc * dt
+    let ocv : f64 := 3.25 + 0.92 * soc
+    v_end := ocv - i_load * r0 - v_rc
+  v_end + soc

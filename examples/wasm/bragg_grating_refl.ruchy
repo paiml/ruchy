@@ -1,0 +1,14 @@
+-- Coupled-mode Bragg grating peak reflectivity sweep over detuning.
+def main : f64 :=
+  let kappa : f64 := 1.8
+  let length : f64 := 1.2
+  let mut acc : f64 := 0.0
+  for i in 0..25 do
+    let det : f64 := 0.1 + (nat_to_f64 i) * 0.06
+    let arg : f64 := sqrt_f64 (kappa * kappa + det * det) * length
+    let e : f64 := exp_f64 arg
+    let sinh_v : f64 := 0.5 * (e - 1.0 / e)
+    let cosh_v : f64 := 0.5 * (e + 1.0 / e)
+    let r : f64 := (kappa * kappa * sinh_v * sinh_v) / (kappa * kappa * cosh_v * cosh_v + det * det)
+    acc := acc + r
+  acc
