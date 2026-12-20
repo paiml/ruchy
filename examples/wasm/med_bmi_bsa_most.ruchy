@@ -1,0 +1,4 @@
+def bsa (h_cm : f64) (w_kg : f64) : f64 :=
+  sqrt_f64 ((h_cm * w_kg) / 3600.0)
+
+def main : f64 := bsa 175.0 72.0 + bsa 162.0 58.0

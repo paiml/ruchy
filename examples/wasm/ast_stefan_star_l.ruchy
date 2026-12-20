@@ -1,0 +1,5 @@
+def lum_sol (r_sol : f64) (t_k : f64) : f64 :=
+  let tr := t_k / 5778.0
+  r_sol * r_sol * tr * tr * tr * tr
+
+def main : f64 := lum_sol 1.7 9940.0 + lum_sol 0.5 3800.0

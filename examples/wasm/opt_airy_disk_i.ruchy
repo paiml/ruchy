@@ -1,0 +1,5 @@
+def airy (x : f64) : f64 :=
+  let s := sin_f64 x / max_f64 1.0e-9 x
+  s * s
+
+def main : f64 := airy 0.5 + airy 1.5 + airy 2.5

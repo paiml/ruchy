@@ -1,0 +1,4 @@
+def trans (eps : f64) (c : f64) (len : f64) : f64 :=
+  pow_f64 10.0 (0.0 - eps * c * len)
+
+def main : f64 := trans 120.0 0.004 1.0 + trans 85.0 0.01 0.5

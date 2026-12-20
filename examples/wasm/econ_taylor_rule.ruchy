@@ -1,0 +1,4 @@
+def rate (pi : f64) (pi_star : f64) (y_gap : f64) : f64 :=
+  max_f64 0.0 (2.0 + pi + 0.5 * (pi - pi_star) + 0.5 * y_gap)
+
+def main : f64 := rate 3.2 2.0 1.5 + rate 1.4 2.0 (0.0 - 2.0)

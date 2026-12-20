@@ -1,0 +1,3 @@
+def hoop (p : f64) (r : f64) (t : f64) : f64 := (p * r) / t + (p * r) / (2.0 * t)
+
+def main : f64 := hoop 2.5e6 0.4 0.012 * 1.0e-6

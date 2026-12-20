@@ -1,0 +1,4 @@
+def re_num (rho : f64) (v : f64) (d : f64) (mu : f64) : f64 :=
+  (rho * v * d) / mu
+
+def main : f64 := re_num 998.0 1.5 0.08 0.001 * 0.001

@@ -1,0 +1,4 @@
+def f_max_sr (sr_vus : f64) (vp : f64) : f64 :=
+  (sr_vus * 1.0e6) / (6.283185307179586 * vp)
+
+def main : f64 := f_max_sr 13.0 5.0 + f_max_sr 50.0 10.0

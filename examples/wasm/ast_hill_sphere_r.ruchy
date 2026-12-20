@@ -1,0 +1,4 @@
+def r_hill (a : f64) (m_p : f64) (m_s : f64) : f64 :=
+  a * pow_f64 (m_p / (3.0 * m_s)) (1.0 / 3.0)
+
+def main : f64 := r_hill 1.0 3.003e-6 1.0 + r_hill 5.204 9.546e-4 1.0

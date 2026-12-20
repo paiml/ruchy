@@ -1,0 +1,4 @@
+def breguet (v : f64) (ld : f64) (sfc : f64) (w0 : f64) (w1 : f64) : f64 :=
+  (v / sfc) * ld * ln_f64 (w0 / w1)
+
+def main : f64 := breguet 240.0 18.0 0.00018 75000.0 52000.0 * 0.001

@@ -1,0 +1,21 @@
+# Pure-YAML Provable Submarine Buoyancy & Ballast Depth Stepper (zero-WASI < 4 KiB).
+def: step_sub
+total: true
+export: true
+args:
+  depth: f64
+  vz: f64
+  ballast: f64
+  dt: f64
+returns: f64
+body: |
+  let acc := ballast - 0.35 * vz * abs_f64 vz
+  let nvz := vz + acc * dt
+  let nd := min_f64 500.0 (max_f64 0.0 (depth + nvz * dt))
+  nd + nvz
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_sub 45.0 1.2 0.8 0.5

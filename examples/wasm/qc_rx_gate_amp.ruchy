@@ -1,0 +1,5 @@
+def rx_p1 (theta : f64) : f64 :=
+  let s := sin_f64 (0.5 * theta)
+  s * s
+
+def main : f64 := rx_p1 1.0471975511965976 + rx_p1 2.0943951023931953

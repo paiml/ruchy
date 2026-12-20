@@ -1,0 +1,4 @@
+def n_glass (lam_um : f64) : f64 :=
+  1.5046 + 0.0042 / (lam_um * lam_um)
+
+def main : f64 := n_glass 0.45 + n_glass 0.589 + n_glass 0.70

@@ -1,0 +1,22 @@
+# Pure-YAML Provable Tower Defense Range & DPS Stepper (zero-WASI < 4 KiB).
+def: step_tower
+total: true
+export: true
+args:
+  ex: f64
+  ey: f64
+  ehp: f64
+  range_r: f64
+  dps: f64
+  dt: f64
+returns: f64
+body: |
+  let dist := sqrt_f64 (ex * ex + ey * ey)
+  let dmg := if dist <= range_r then dps * dt else 0.0
+  max_f64 0.0 (ehp - dmg)
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_tower 3.0 4.0 100.0 6.0 35.0 0.5 + step_tower 8.0 6.0 100.0 6.0 35.0 0.5

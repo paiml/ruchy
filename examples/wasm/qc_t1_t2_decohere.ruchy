@@ -1,0 +1,4 @@
+def decoh (t : f64) (t1 : f64) (t2 : f64) : f64 :=
+  exp_f64 (0.0 - t / t1) + exp_f64 (0.0 - t / t2)
+
+def main : f64 := decoh 20.0 80.0 50.0 + decoh 40.0 80.0 50.0

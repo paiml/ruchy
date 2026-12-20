@@ -1,0 +1,4 @@
+def qtc (qt_ms : f64) (hr : f64) : f64 :=
+  qt_ms / sqrt_f64 (60.0 / hr)
+
+def main : f64 := qtc 390.0 72.0 + qtc 360.0 95.0

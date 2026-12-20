@@ -1,0 +1,4 @@
+def cos_zen (lat : f64) (decl : f64) (ha : f64) : f64 :=
+  max_f64 0.0 (sin_f64 lat * sin_f64 decl + cos_f64 lat * cos_f64 decl * cos_f64 ha)
+
+def main : f64 := cos_zen 0.65 0.35 0.4 + cos_zen 0.65 (0.0 - 0.35) 0.6

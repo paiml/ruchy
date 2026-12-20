@@ -1,0 +1,6 @@
+def ry_expz (theta : f64) : f64 :=
+  let c := cos_f64 (0.5 * theta)
+  let s := sin_f64 (0.5 * theta)
+  c * c - s * s
+
+def main : f64 := ry_expz 0.7 + ry_expz 1.9 + ry_expz 2.6

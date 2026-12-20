@@ -1,0 +1,19 @@
+# Pure-YAML Provable NF4/QLoRA Nearest-Even Quantizer Kernel (zero-WASI < 4 KiB).
+def: nf4_qdq
+total: true
+export: true
+args:
+  w: f64
+  absmax: f64
+returns: f64
+body: |
+  let s := max_f64 1.0e-9 absmax
+  let norm := min_f64 1.0 (max_f64 (0.0 - 1.0) (w / s))
+  let q := nearest_f64 (norm * 7.0) / 7.0
+  copysign_f64 (abs_f64 q * s) w
+---
+def: main
+total: true
+returns: f64
+body: |
+  nf4_qdq 0.63 1.2 + nf4_qdq (0.0 - 0.91) 1.2 + nf4_qdq 0.14 1.2

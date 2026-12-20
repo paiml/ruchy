@@ -1,0 +1,4 @@
+def giant (k : Nat) (s : f64) (c : f64) : f64 :=
+  if k == 0 then s else giant (k - 1) (1.0 - exp_f64 (0.0 - c * s)) c
+
+def main : f64 := giant 20 0.5 2.5

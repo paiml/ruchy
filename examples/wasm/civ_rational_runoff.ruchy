@@ -1,0 +1,4 @@
+def q_peak (c : f64) (i_mmh : f64) (area_ha : f64) : f64 :=
+  (c * i_mmh * area_ha) / 360.0
+
+def main : f64 := q_peak 0.65 45.0 120.0 + q_peak 0.35 60.0 80.0

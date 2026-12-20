@@ -356,6 +356,17 @@ impl FnEmit<'_> {
                 self.code.push(0xa5); // f64.max
                 self.local_set(self.reg_local[d as usize]);
             }
+            "nearest_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.code.push(0x9e); // f64.nearest
+                self.local_set(self.reg_local[d as usize]);
+            }
+            "copysign_f64" => {
+                self.local_get(self.reg_local[args[0] as usize]);
+                self.local_get(self.reg_local[args[1] as usize]);
+                self.code.push(0xa6); // f64.copysign
+                self.local_set(self.reg_local[d as usize]);
+            }
             "atan2_f64" => {
                 let idx = self.helper_idx(HelperKind::Atan2F64);
                 self.local_get(self.reg_local[args[0] as usize]);

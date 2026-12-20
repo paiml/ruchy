@@ -1,0 +1,18 @@
+# Pure-YAML Provable Direct Preference Optimization (DPO) Loss Kernel (zero-WASI < 4 KiB).
+def: dpo_loss
+total: true
+export: true
+args:
+  chosen_diff: f64
+  rejected_diff: f64
+  beta: f64
+returns: f64
+body: |
+  let margin := beta * (chosen_diff - rejected_diff)
+  ln_f64 (1.0 + exp_f64 (0.0 - margin))
+---
+def: main
+total: true
+returns: f64
+body: |
+  dpo_loss 1.5 (0.0 - 0.8) 0.1 + dpo_loss 0.2 0.9 0.1

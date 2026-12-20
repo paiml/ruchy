@@ -1,0 +1,4 @@
+def lmtd (dt1 : f64) (dt2 : f64) : f64 :=
+  (dt1 - dt2) / ln_f64 (dt1 / dt2)
+
+def main : f64 := lmtd 65.0 25.0 + lmtd 90.0 30.0

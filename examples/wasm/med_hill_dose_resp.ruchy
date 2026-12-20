@@ -1,0 +1,5 @@
+def hill (c : f64) (ec50 : f64) (n : f64) : f64 :=
+  let cn := pow_f64 c n
+  cn / (pow_f64 ec50 n + cn)
+
+def main : f64 := hill 2.0 5.0 1.8 + hill 8.0 5.0 1.8

@@ -1,0 +1,5 @@
+def wchill (t_c : f64) (v_kmh : f64) : f64 :=
+  let vp := pow_f64 (max_f64 4.8 v_kmh) 0.16
+  13.12 + 0.6215 * t_c - 11.37 * vp + 0.3965 * t_c * vp
+
+def main : f64 := wchill (0.0 - 10.0) 30.0 + wchill (0.0 - 5.0) 15.0

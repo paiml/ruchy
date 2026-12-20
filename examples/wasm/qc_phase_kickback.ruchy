@@ -1,0 +1,4 @@
+def kick (phi : f64) : f64 :=
+  0.5 * (1.0 + cos_f64 phi)
+
+def main : f64 := kick 0.5 + kick 1.5 + kick 2.5

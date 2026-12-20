@@ -1,0 +1,4 @@
+def wf_var (p : f64) (n_eff : f64) (t : f64) : f64 :=
+  p * (1.0 - p) * (1.0 - pow_f64 (1.0 - 1.0 / (2.0 * n_eff)) t)
+
+def main : f64 := wf_var 0.5 100.0 20.0 + wf_var 0.3 50.0 40.0

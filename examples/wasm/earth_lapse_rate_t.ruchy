@@ -1,0 +1,4 @@
+def temp_alt (t0 : f64) (h_m : f64) : f64 :=
+  max_f64 216.65 (t0 - 0.0065 * h_m)
+
+def main : f64 := temp_alt 288.15 3000.0 + temp_alt 288.15 12000.0

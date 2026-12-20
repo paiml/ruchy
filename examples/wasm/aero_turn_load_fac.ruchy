@@ -1,0 +1,3 @@
+def load_g (bank : f64) : f64 := 1.0 / max_f64 0.1 (cos_f64 bank)
+
+def main : f64 := load_g 0.5235987755982988 + load_g 1.0471975511965976

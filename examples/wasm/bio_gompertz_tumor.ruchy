@@ -1,0 +1,4 @@
+def tumor (v0 : f64) (a : f64) (b : f64) (t : f64) : f64 :=
+  v0 * exp_f64 ((a / b) * (1.0 - exp_f64 (0.0 - b * t)))
+
+def main : f64 := tumor 1.0 0.4 0.1 5.0 + tumor 1.0 0.4 0.1 15.0

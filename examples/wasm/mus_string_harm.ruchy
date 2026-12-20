@@ -1,0 +1,4 @@
+def f_str (len : f64) (tens : f64) (mu : f64) (n : f64) : f64 :=
+  (n / (2.0 * len)) * sqrt_f64 (tens / mu)
+
+def main : f64 := f_str 0.648 75.0 0.0006 1.0 + f_str 0.648 75.0 0.0006 2.0

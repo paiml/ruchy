@@ -1,0 +1,3 @@
+def capm (rf : f64) (beta : f64) (rm : f64) : f64 := rf + beta * (rm - rf)
+
+def main : f64 := capm 0.04 1.25 0.10 + capm 0.04 0.7 0.10

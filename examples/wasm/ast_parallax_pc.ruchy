@@ -1,0 +1,3 @@
+def pc (arcsec : f64) : f64 := 1.0 / max_f64 1.0e-6 arcsec
+
+def main : f64 := pc 0.768 + pc 0.379 + pc 0.130

@@ -1,0 +1,5 @@
+def mu_enc (x : f64) : f64 :=
+  let mu := 255.0
+  copysign_f64 (ln_f64 (1.0 + mu * abs_f64 x) / ln_f64 (1.0 + mu)) x
+
+def main : f64 := mu_enc 0.25 + mu_enc (0.0 - 0.6) + mu_enc 0.9

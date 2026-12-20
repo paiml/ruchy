@@ -1,0 +1,22 @@
+# Pure-YAML Provable Mini-Golf Friction & Cup Capture Stepper (zero-WASI < 4 KiB).
+def: step_putt
+total: true
+export: true
+args:
+  x: f64
+  vx: f64
+  cup_x: f64
+  dt: f64
+returns: f64
+body: |
+  let spd := max_f64 0.0 (abs_f64 vx - 1.4 * dt)
+  let nvx := copysign_f64 spd vx
+  let nx := x + nvx * dt
+  let sunk := if abs_f64 (nx - cup_x) < 0.15 then (if spd < 1.5 then 1.0 else 0.0) else 0.0
+  nx + sunk * 100.0
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_putt 4.8 1.2 4.95 0.1

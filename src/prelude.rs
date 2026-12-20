@@ -899,10 +899,12 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("floor_f64", "f64 -> f64", false),
     ("ceil_f64", "f64 -> f64", false),
     ("trunc_f64", "f64 -> f64", false),
+    ("nearest_f64", "f64 -> f64", false),
     ("atan2_f64", "f64 -> f64 -> f64", false),
     ("pow_f64", "f64 -> f64 -> f64", false),
     ("min_f64", "f64 -> f64 -> f64", false),
     ("max_f64", "f64 -> f64 -> f64", false),
+    ("copysign_f64", "f64 -> f64 -> f64", false),
     (
         "cholesky",
         "Vec f64 ? -> Nat -> Result (Vec f64 ?) SolveError",

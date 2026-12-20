@@ -1,0 +1,4 @@
+def vboost (vin : f64) (duty : f64) : f64 :=
+  vin / (1.0 - min_f64 0.85 (max_f64 0.05 duty))
+
+def main : f64 := vboost 12.0 0.5 + vboost 5.0 0.65

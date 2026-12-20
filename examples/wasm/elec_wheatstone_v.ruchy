@@ -1,0 +1,4 @@
+def vbridge (vs : f64) (r1 : f64) (r2 : f64) (r3 : f64) (rx : f64) : f64 :=
+  vs * (rx / (r3 + rx) - r2 / (r1 + r2))
+
+def main : f64 := vbridge 10.0 1000.0 1000.0 1000.0 1025.0 + vbridge 10.0 1000.0 1000.0 1000.0 980.0

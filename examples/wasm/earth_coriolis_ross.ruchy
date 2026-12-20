@@ -1,0 +1,5 @@
+def rossby (u : f64) (len : f64) (lat : f64) : f64 :=
+  let f := max_f64 1.0e-6 (2.0 * 7.2921e-5 * abs_f64 (sin_f64 lat))
+  u / (f * len)
+
+def main : f64 := rossby 15.0 1.0e6 0.785 + rossby 25.0 5.0e5 0.52

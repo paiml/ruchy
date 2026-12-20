@@ -1,0 +1,7 @@
+def tax (inc : f64) : f64 :=
+  let t1 := min_f64 inc 50000.0 * 0.12
+  let t2 := max_f64 0.0 (min_f64 inc 120000.0 - 50000.0) * 0.22
+  let t3 := max_f64 0.0 (inc - 120000.0) * 0.32
+  nearest_f64 (t1 + t2 + t3)
+
+def main : f64 := tax 85000.0 + tax 165000.0

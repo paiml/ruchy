@@ -1,0 +1,4 @@
+def rate_k (a : f64) (ea : f64) (temp : f64) : f64 :=
+  a * exp_f64 ((0.0 - ea) / (8.314462618 * temp))
+
+def main : f64 := rate_k 1.0e8 55000.0 350.0 + rate_k 1.0e8 55000.0 400.0

@@ -1,0 +1,8 @@
+def a_enc (x : f64) : f64 :=
+  let a := 87.6
+  let ax := abs_f64 x
+  let d := 1.0 + ln_f64 a
+  let mag := if ax < (1.0 / a) then (a * ax) / d else (1.0 + ln_f64 (a * ax)) / d
+  copysign_f64 mag x
+
+def main : f64 := a_enc 0.005 + a_enc (0.0 - 0.4) + a_enc 0.8

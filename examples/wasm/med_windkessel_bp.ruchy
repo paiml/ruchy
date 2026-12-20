@@ -1,0 +1,8 @@
+def wk (k : Nat) (p : f64) : f64 :=
+  if k == 0 then p
+  else
+    let q_in := max_f64 0.0 (250.0 * sin_f64 (nat_to_f64 k * 0.4))
+    let dp := (q_in - p / 1.1) / 1.5
+    wk (k - 1) (p + dp * 0.05)
+
+def main : f64 := wk 24 85.0

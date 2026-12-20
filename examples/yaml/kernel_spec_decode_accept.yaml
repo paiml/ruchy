@@ -1,0 +1,16 @@
+# Pure-YAML Provable Speculative Decoding Acceptance Kernel (zero-WASI < 4 KiB).
+def: accept_prob
+total: true
+export: true
+args:
+  p_target: f64
+  p_draft: f64
+returns: f64
+body: |
+  min_f64 1.0 (p_target / max_f64 1.0e-12 p_draft)
+---
+def: main
+total: true
+returns: f64
+body: |
+  accept_prob 0.42 0.65 + accept_prob 0.8 0.5

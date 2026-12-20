@@ -1,0 +1,19 @@
+# Pure-YAML Provable RLHF KL-Penalized Reward Kernel (zero-WASI < 4 KiB).
+def: rlhf_reward
+total: true
+export: true
+args:
+  r_score: f64
+  logp_pi: f64
+  logp_ref: f64
+  beta: f64
+returns: f64
+body: |
+  let kl := max_f64 0.0 (logp_pi - logp_ref)
+  r_score - beta * kl
+---
+def: main
+total: true
+returns: f64
+body: |
+  rlhf_reward 2.4 (0.0 - 1.1) (0.0 - 1.6) 0.1 + rlhf_reward 1.8 (0.0 - 2.0) (0.0 - 1.5) 0.1

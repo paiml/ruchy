@@ -1,0 +1,4 @@
+def p_coll (k : f64) (n : f64) : f64 :=
+  1.0 - exp_f64 ((0.0 - k * (k - 1.0)) / (2.0 * n))
+
+def main : f64 := p_coll 23.0 365.0 + p_coll 50.0 365.0

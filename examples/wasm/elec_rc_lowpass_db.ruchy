@@ -1,0 +1,5 @@
+def gain_db (f : f64) (fc : f64) : f64 :=
+  let mag := 1.0 / sqrt_f64 (1.0 + (f / fc) * (f / fc))
+  20.0 * (ln_f64 mag / 2.302585092994046)
+
+def main : f64 := gain_db 1000.0 1000.0 + gain_db 5000.0 1000.0

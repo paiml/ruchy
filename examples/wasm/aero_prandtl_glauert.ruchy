@@ -1,0 +1,4 @@
+def cp_comp (cp0 : f64) (m : f64) : f64 :=
+  cp0 / sqrt_f64 (max_f64 0.05 (1.0 - m * m))
+
+def main : f64 := cp_comp (0.0 - 0.6) 0.5 + cp_comp (0.0 - 0.6) 0.78

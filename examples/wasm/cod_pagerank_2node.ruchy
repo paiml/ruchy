@@ -1,0 +1,8 @@
+def pr (k : Nat) (r0 : f64) (r1 : f64) : f64 :=
+  if k == 0 then r0 + r1 * 2.0
+  else
+    let nr0 := 0.075 + 0.85 * (0.5 * r0 + r1)
+    let nr1 := 0.075 + 0.85 * (0.5 * r0)
+    pr (k - 1) nr0 nr1
+
+def main : f64 := pr 20 0.5 0.5

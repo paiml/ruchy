@@ -1,0 +1,4 @@
+def flux (d : f64) (c1 : f64) (c2 : f64) (dx : f64) : f64 :=
+  d * (c1 - c2) / dx
+
+def main : f64 := flux 1.2e-5 0.8 0.2 0.005 + flux 2.5e-5 1.0 0.1 0.01

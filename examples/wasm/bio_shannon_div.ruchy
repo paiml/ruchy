@@ -1,0 +1,4 @@
+def h_div (p1 : f64) (p2 : f64) (p3 : f64) (p4 : f64) : f64 :=
+  0.0 - (p1 * ln_f64 p1 + p2 * ln_f64 p2 + p3 * ln_f64 p3 + p4 * ln_f64 p4)
+
+def main : f64 := h_div 0.4 0.3 0.2 0.1 + h_div 0.25 0.25 0.25 0.25

@@ -1,0 +1,3 @@
+def torque_b (k_nut : f64) (f_pre : f64) (d : f64) : f64 := k_nut * f_pre * d
+
+def main : f64 := torque_b 0.2 25000.0 0.012 + torque_b 0.18 40000.0 0.016

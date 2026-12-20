@@ -1,0 +1,4 @@
+def vqe_e (th : f64) : f64 :=
+  (0.0 - 1.05) + 0.39 * cos_f64 th - 0.18 * sin_f64 th + 0.01 * cos_f64 (2.0 * th)
+
+def main : f64 := vqe_e 0.4 + vqe_e 1.1 + vqe_e 2.2

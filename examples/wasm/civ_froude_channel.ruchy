@@ -1,0 +1,3 @@
+def froude (v : f64) (depth : f64) : f64 := v / sqrt_f64 (9.80665 * depth)
+
+def main : f64 := froude 2.5 1.2 + froude 6.0 0.5

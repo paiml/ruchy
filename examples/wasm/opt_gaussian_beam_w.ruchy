@@ -1,0 +1,4 @@
+def wz (w0 : f64) (z : f64) (zr : f64) : f64 :=
+  w0 * sqrt_f64 (1.0 + (z / zr) * (z / zr))
+
+def main : f64 := wz 0.5 1.0 1.2 + wz 0.5 3.5 1.2

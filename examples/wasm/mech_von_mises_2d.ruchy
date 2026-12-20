@@ -1,0 +1,4 @@
+def vm (sx : f64) (sy : f64) (txy : f64) : f64 :=
+  sqrt_f64 (sx * sx - sx * sy + sy * sy + 3.0 * txy * txy)
+
+def main : f64 := vm 120.0 40.0 35.0 + vm (0.0 - 80.0) 60.0 50.0

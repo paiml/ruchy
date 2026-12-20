@@ -1,0 +1,5 @@
+def refr_ang (th1 : f64) (v1 : f64) (v2 : f64) : f64 :=
+  let s2 := min_f64 0.999 (sin_f64 th1 * (v2 / v1))
+  atan2_f64 s2 (sqrt_f64 (1.0 - s2 * s2))
+
+def main : f64 := refr_ang 0.4 5.5 7.8 + refr_ang 0.25 4.0 6.2

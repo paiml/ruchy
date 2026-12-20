@@ -1,0 +1,6 @@
+def adsr (t : f64) (a : f64) (d : f64) (s : f64) : f64 :=
+  if t < a then t / a
+  else if t < (a + d) then 1.0 - (1.0 - s) * ((t - a) / d)
+  else s
+
+def main : f64 := adsr 0.05 0.1 0.2 0.6 + adsr 0.2 0.1 0.2 0.6 + adsr 0.5 0.1 0.2 0.6

@@ -1,0 +1,3 @@
+def gdp_gap (u : f64) (u_nat : f64) : f64 := (0.0 - 2.0) * (u - u_nat)
+
+def main : f64 := gdp_gap 5.8 4.2 + gdp_gap 3.6 4.2

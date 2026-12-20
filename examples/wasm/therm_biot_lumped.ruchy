@@ -1,0 +1,4 @@
+def temp_t (ti : f64) (tinf : f64) (tau : f64) (t : f64) : f64 :=
+  tinf + (ti - tinf) * exp_f64 (0.0 - t / tau)
+
+def main : f64 := temp_t 450.0 300.0 120.0 60.0 + temp_t 450.0 300.0 120.0 240.0
