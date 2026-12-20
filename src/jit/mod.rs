@@ -632,6 +632,34 @@ impl Asm<'_> {
                 self.store(d, Value::TAG_INT);
                 true
             }
+            (UnOp::Neg, Kind::F64) => {
+                self.guard(a, Value::TAG_F64);
+                self.guard_plain(d);
+                self.load_float(Kind::F64, a);
+                self.compare_float(Kind::F64, None);
+                self.exit_if(P);
+                // mov rax, [a + 8]; mov rcx, 0x8000_0000_0000_0000; xor rax, rcx
+                self.val(&[0x48, 0x8B, 0x87], a);
+                self.bytes.extend_from_slice(&[0x48, 0xB9]);
+                self.bytes
+                    .extend_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
+                self.bytes.extend_from_slice(&[0x48, 0x31, 0xC8]);
+                self.store(d, Value::TAG_F64);
+                true
+            }
+            (UnOp::Neg, Kind::F32) => {
+                self.guard(a, Value::TAG_F32);
+                self.guard_plain(d);
+                self.load_float(Kind::F32, a);
+                self.compare_float(Kind::F32, None);
+                self.exit_if(P);
+                // mov eax, [a + 8]; xor eax, 0x8000_0000
+                self.val(&[0x8B, 0x87], a);
+                self.bytes.push(0x35);
+                self.bytes.extend_from_slice(&0x8000_0000u32.to_le_bytes());
+                self.store(d, Value::TAG_F32);
+                true
+            }
             (UnOp::Not, Kind::Bool) => {
                 self.guard(a, Value::TAG_BOOL);
                 self.guard_plain(d);

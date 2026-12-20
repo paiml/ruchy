@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.22.0] - 2026-12-20
+
+### Wave 30+31+32 (30x Consolidated Mega-Milestone — 50-Flagship-Sim Milestone & Direct-WASM COW Escape Analysis!)
+- **Direct WASM 21.0 — Zero-Cost Static Escape Analysis & Shared `__ruchy_cow_vec` Copy-on-Write (`src/wasm/vec_ops.rs`, `src/wasm/emit.rs`):** Enforces exact Ruchy value semantics on `Op::SetIndex` across aliased `Vec` bindings (`let mut p := r; r[i] := ...`) and function parameters via a single shared `__ruchy_cow_vec` helper (using the existing 4-byte `offset +4` header padding as a `shared_flag`), while static single-use escape analysis (`collect_aliased_vecs`) keeps uniquely-owned local `Vec` mutations O(1) in-place with 0 bytes of COW overhead.
+- **Native x86-64 & ARM64 JIT `UnOp::Neg` on `Kind::F64` & `Kind::F32` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Compiles float unary negation natively (with NaN parity guard) on both x86-64 and ARM64.
+- **46th–50th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 50 `.ruchy` Flagship Direct-WASM Sims Milestone:** Added `floyd_warshall_4x4.ruchy` (`1.1 KiB`), `knapsack_01_dp.ruchy` (`1.2 KiB`), `levenshtein_edit.ruchy` (`2.0 KiB`), `conjugate_gradient.ruchy` (`3.8 KiB` — capturing `map` over `Vec<Vec<f64>>` + COW `SetIndex`), and `mandelbrot_escape.ruchy` (`1.1 KiB` — 16×16 Mandelbrot fractal escape counter). All 50 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.21.0] - 2026-12-20
 
 ### Wave 27+28+29 (30x Consolidated Mega-Milestone — Native JIT In-Place COW `SetField` & `Bool` Eq/Ne!)

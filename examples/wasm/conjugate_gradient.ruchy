@@ -1,0 +1,38 @@
+-- Flagship #49: 4x4 SPD Conjugate Gradient Solver (< 4 KiB zero-WASI Direct WASM)
+-- Exercises native JIT UnOp::Neg on f64 (`-alpha`), Direct WASM COW SetIndex, and Vec<Vec<f64>>.
+
+def dot4 (a : Vec f64 4) (b : Vec f64 4) : f64 :=
+  let mut s := 0.0
+  for i in 0..4 do
+    s := s + a[i] * b[i]
+  s
+
+def axpy4 (u : Vec f64 4) (s : f64) (v : Vec f64 4) : Vec f64 4 :=
+  let mut out := u
+  for i in 0..4 do
+    out[i] := out[i] + s * v[i]
+  out
+
+def main : f64 :=
+  let a := [
+    [4.0, 1.0, 0.0, 0.0],
+    [1.0, 3.0, 1.0, 0.0],
+    [0.0, 1.0, 3.0, 1.0],
+    [0.0, 0.0, 1.0, 2.0]
+  ]
+  let mut x := [0.0, 0.0, 0.0, 0.0]
+  let mut r := [1.0, 2.0, 3.0, 4.0]
+  let mut p := r
+  let mut rs_old := dot4 r r
+  for iter in 0..8 do
+    let ap := map (fun row => dot4 row p) a
+    let denom := dot4 p ap
+    if denom > 0.000000000001 then
+      let alpha := rs_old / denom
+      x := axpy4 x alpha p
+      r := axpy4 r (-alpha) ap
+      let rs_new := dot4 r r
+      p := axpy4 r (rs_new / rs_old) p
+      rs_old := rs_new
+    else ()
+  x[0] + x[1] + x[2] + x[3]

@@ -1,0 +1,21 @@
+-- Flagship #46: Floyd-Warshall All-Pairs Shortest Path (< 4 KiB zero-WASI Direct WASM)
+
+def main : Int :=
+  let inf := 9999
+  let mut d := [
+    0, 3, inf, 7,
+    8, 0, 2, inf,
+    5, inf, 0, 1,
+    2, inf, inf, 0
+  ]
+  for k in 0..4 do
+    for i in 0..4 do
+      for j in 0..4 do
+        let via := d[i * 4 + k] + d[k * 4 + j]
+        if via < d[i * 4 + j] then
+          d[i * 4 + j] := via
+        else ()
+  let mut acc := 0
+  for idx in 0..16 do
+    acc := acc + d[idx]
+  acc
