@@ -20,7 +20,8 @@ pub struct VerifiedBundle {
 }
 
 fn emit_rattle(module: &crate::ir::Module, found: &[crate::oblige::Obligation]) -> String {
-    let mut out = String::from("// Auto-lifted Rattle (.rt) projection from verified Ruchy IR\n");
+    let mut out =
+        String::from("// Rattle (.rt) signature stub projected from Ruchy IR (body not lowered)\n");
     for f in &module.fns {
         if f.total {
             out.push_str("#[total]\n");
@@ -43,13 +44,16 @@ pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<
     if vm != jit || expected.is_some_and(|e| vm.to_string().trim() != e.trim()) {
         return None;
     }
+    module.verify().ok()?;
     let mut found = crate::oblige::all(&module, &[]);
+    crate::sites::check(&module.dump(), &found).ok()?;
     let lean_src = crate::vc::file(&module, &found);
     let lean_ran = std::env::var_os(crate::lean::LEAN_VAR).is_some_and(|lean| {
-        crate::lean::check(&lean, &lean_src, crate::lean::BUDGET)
+        crate::lean::check_uncached(&lean, &lean_src, crate::lean::BUDGET)
             .ok()
             .is_some_and(|p| crate::vc::mark(&module, &mut found, &p).is_ok())
     });
+    crate::oblige::secret(&module, &found).ok()?;
     let total = found.len();
     let proved = found
         .iter()
@@ -62,7 +66,9 @@ pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<
     let pv_yaml = crate::contract::file(&module, &found, "self_play.ruchy", "self_play").ok()?;
     let rattle_src = emit_rattle(&module, &found);
     let ops = module.fns.iter().map(|f| f.body.len()).sum();
-    let lean_status = if lean_ran && proved == total {
+    let lean_status = if total == 0 {
+        "no-obligations"
+    } else if lean_ran && proved == total {
         "proved"
     } else {
         "emitted-unchecked"
@@ -169,7 +175,7 @@ fn emit_round(dir: &Path, k: usize, src: &str, b: &VerifiedBundle) -> Result<Str
             "rattle",
             format!("round_{k}.rt"),
             b.rattle_src.as_str(),
-            "emitted-unchecked",
+            "stub-unchecked",
         ),
         (
             "pv_contract",
@@ -193,7 +199,7 @@ fn emit_round(dir: &Path, k: usize, src: &str, b: &VerifiedBundle) -> Result<Str
             && std::env::var_os("RUCHY_RATTLE")
                 .is_some_and(|r| ok_cmd(r.to_str().unwrap_or(""), &[ps]))
         {
-            st = "checked";
+            st = "stub-checked";
         }
         let _ = write!(
             row,

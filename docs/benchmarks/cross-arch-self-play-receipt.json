@@ -11,9 +11,22 @@
   "loss_after": 4.857834,
   "apr_inner_sha256": "4a3f826f9beccbc9c014d37c392ae5d5d6f4b7e6fc26fa534a405b06c19f26b2",
   "out_apr_file_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
-  "triples_jsonl_sha256": "6b679c16b364258190a2e193b6ad3f6da1f8055cb85ce4d0137731ccd8ce10f0",
+  "triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c",
   "verified_hosts": [
-    {"host": "intel", "arch": "x86_64", "bit_exact": true},
-    {"host": "gx10", "arch": "aarch64", "bit_exact": true}
-  ]
+    {
+      "host": "intel",
+      "arch": "x86_64",
+      "bit_exact": true
+    },
+    {
+      "host": "gx10",
+      "arch": "aarch64",
+      "bit_exact": true
+    }
+  ],
+  "out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
+  "intel_x86_64_out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
+  "intel_x86_64_triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c",
+  "gx10_aarch64_out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
+  "gx10_aarch64_triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c"
 }
