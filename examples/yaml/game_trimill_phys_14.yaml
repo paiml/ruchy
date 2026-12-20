@@ -1,0 +1,16 @@
+---
+def: impulse_14
+args:
+  v: f32
+  m: f32
+returns: f32
+total: true
+body: |
+  clamp_f32 (relu_f32 v * m) 0.0 250.0
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  impulse_14 21.00 2.0
