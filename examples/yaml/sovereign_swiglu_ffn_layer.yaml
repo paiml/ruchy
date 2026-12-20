@@ -1,0 +1,30 @@
+---
+def: swiglu_ffn_2d
+args:
+  x0: f64
+  x1: f64
+  wg0: f64
+  wg1: f64
+  wu0: f64
+  wu1: f64
+  wd0: f64
+  wd1: f64
+returns: f64
+export: true
+total: true
+body: |
+  let g0 := x0 * wg0 + x1 * wg1
+  let u0 := x0 * wu0 + x1 * wu1
+  let h0 := silu_f64 g0 * u0
+  let g1 := x0 * wg1 - x1 * wg0
+  let u1 := x0 * wu1 - x1 * wu0
+  let h1 := silu_f64 g1 * u1
+  h0 * wd0 + h1 * wd1
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  swiglu_ffn_2d 0.8 (0.0 - 0.5) 0.7 0.4 0.6 (0.0 - 0.3) 0.9 0.5
+    + swiglu_ffn_2d (0.0 - 0.4) 1.1 0.5 (0.0 - 0.6) 0.8 0.2 0.7 (0.0 - 0.4)
