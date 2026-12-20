@@ -139,3 +139,24 @@ ruchy run --policy /tmp/tuner.apr docs/tutorials/examples/08_mixed_precision_sha
 RUCHY=/path/to/ruchy ./scripts/verify-tutorials.sh --self-test
 RUCHY=/path/to/ruchy ./scripts/verify-tutorials.sh
 ```
+
+## 9. Faster/Safer Generated Rust (`ruchy build`), Embedded LM (`ruchy lm`), Two-Binary Self-Play & Hugging Face Export
+
+See [`examples/09_lm_vs_rust_and_bake.ruchy`](examples/09_lm_vs_rust_and_bake.ruchy):
+
+```bash
+# 1. Build a compact, bounds-elided native binary (and compare against 30 Rust baselines in examples/vs_rust/)
+ruchy build --size --prove -o /tmp/dot4 docs/tutorials/examples/09_lm_vs_rust_and_bake.ruchy
+/tmp/dot4
+
+# 2. Bake a zero-framework offline HTML5 Canvas + <4 KiB Direct WASM replay host
+ruchy bake --strict --html /tmp/paddle.html examples/yaml/sovereign_paddle_game.yaml
+
+# 3. Pretrain the embedded deterministic causal Transformer LM & run two-binary self-play
+ruchy lm --init /tmp/init.apr --seed 42
+ruchy lm --pretrain /tmp/init.apr corpus --steps 32 --out /tmp/teacher.apr
+ruchy lm --self-play /tmp/teacher.apr /tmp/teacher.apr --rounds 8 --out /tmp/promoted.apr
+
+# 4. Package a SHA-256-sealed Hugging Face model + dataset bundle
+bash scripts/export-hf-bundle.sh --out /tmp/hf-bundle --lm /tmp/promoted.apr
+```

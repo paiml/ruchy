@@ -1,0 +1,5 @@
+def proven_dot4 (a : Vec Int n) (b : Vec Int n) : Int requires n == 4 :=
+  a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
+
+def main : Int :=
+  proven_dot4 [2, 3, 5, 7] [11, 13, 17, 19]
