@@ -1,0 +1,15 @@
+---
+def: apex350
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  silu_f64 x + gelu_f64 x + erf_f64 x + cbrt_f64 (x * x * x) + exp2_f64 3.0
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  apex350 1.5

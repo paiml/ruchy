@@ -1,0 +1,1 @@
+def main : f32 := lerp_f32 0.0 100.0 (smoothstep_f32 0.0 10.0 5.280)

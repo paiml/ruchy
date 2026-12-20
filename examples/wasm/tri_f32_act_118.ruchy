@@ -1,0 +1,1 @@
+def main : f32 := relu_f32 5.550 + abs_f32 5.550

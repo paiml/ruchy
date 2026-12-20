@@ -1,0 +1,15 @@
+---
+def: block_18
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  lerp_f64 (gelu_f64 x) (silu_f64 x) 0.6923
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  block_18 2.160
