@@ -1,0 +1,16 @@
+-- Flagship #394: Relativistic Schwarzschild radial-angle effective-potential RK2 (40 steps)
+def main : f64 :=
+  -- du/dphi^2 + u = 1/p + 3*M*u^2 (Binet equation with GR correction)
+  let dphi := 0.05
+  let inv_p := 0.1
+  let gr := 0.03
+  let mut u := 0.12
+  let mut du := 0.0
+  for _k in 0..40 do
+    let a1 := inv_p - u + gr * u * u
+    let um := u + 0.5 * dphi * du
+    let dum := du + 0.5 * dphi * a1
+    let a2 := inv_p - um + gr * um * um
+    u := u + dphi * dum
+    du := du + dphi * a2
+  u * 100.0 + du * 10.0

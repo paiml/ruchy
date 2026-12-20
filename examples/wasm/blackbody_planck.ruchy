@@ -1,0 +1,17 @@
+-- Flagship #386: Discrete Planck blackbody spectral radiance integral via Taylor exp approximation
+def exp_pos (x : f64) : f64 :=
+  let z := x * 0.125
+  let e1 := 1.0 + z * (1.0 + z * (0.5 + z * (0.16666666666666666 + z * 0.041666666666666664)))
+  let e2 := e1 * e1
+  let e4 := e2 * e2
+  e4 * e4
+
+def main : f64 :=
+  let mut acc := 0.0
+  let dx := 0.5
+  let mut x := 0.5
+  for _i in 0..16 do
+    let denom := exp_pos x - 1.0
+    acc := acc + (x * x * x / denom) * dx
+    x := x + dx
+  acc

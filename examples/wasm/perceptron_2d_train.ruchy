@@ -1,0 +1,16 @@
+-- Flagship #398: 2D binary linear Perceptron training & margin checksum over 8 samples
+def main : f64 :=
+  let x1 := [1.0, 2.0, 2.5, 3.0, -1.0, -2.0, -1.5, -3.0]
+  let x2 := [2.0, 1.0, 3.0, 2.0, -1.5, -1.0, -2.5, -2.0]
+  let y := [1.0, 1.0, 1.0, 1.0, -1.0, -1.0, -1.0, -1.0]
+  let mut w1 := 0.1
+  let mut w2 := -0.2
+  let mut b := 0.0
+  for _ep in 0..10 do
+    for i in 0..8 do
+      let score := y[i] * (w1 * x1[i] + w2 * x2[i] + b)
+      if score <= 0.0 then
+        w1 := w1 + 0.5 * y[i] * x1[i]
+        w2 := w2 + 0.5 * y[i] * x2[i]
+        b := b + 0.5 * y[i]
+  w1 * 10.0 + w2 + b

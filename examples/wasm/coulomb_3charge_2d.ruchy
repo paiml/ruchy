@@ -1,0 +1,29 @@
+-- Flagship #384: 2D electrostatic potential & field magnitude of 3 point charges across 8 probes
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let q := [2.0, -1.5, 1.0]
+  let cx := [-1.0, 1.0, 0.0]
+  let cy := [0.0, 0.0, 1.5]
+  let mut acc := 0.0
+  let mut px := -2.0
+  for _i in 0..8 do
+    let py := 0.75
+    let mut phi := 0.0
+    let mut ex := 0.0
+    let mut ey := 0.0
+    for j in 0..3 do
+      let dx := px - cx[j]
+      let dy := py - cy[j]
+      let r2 := dx * dx + dy * dy + 0.04
+      let r := sqrt_h r2
+      phi := phi + q[j] / r
+      ex := ex + q[j] * dx / (r2 * r)
+      ey := ey + q[j] * dy / (r2 * r)
+    acc := acc + phi + sqrt_h (ex * ex + ey * ey)
+    px := px + 0.55
+  acc

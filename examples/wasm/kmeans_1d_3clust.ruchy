@@ -1,0 +1,36 @@
+-- Flagship #399: 1D 3-cluster K-means Lloyd iteration on 12 data points
+def abs_f (x : f64) : f64 := if x >= 0.0 then x else -x
+
+def main : f64 :=
+  let pts := [1.0, 1.5, 2.0, 2.5, 9.0, 10.0, 10.5, 11.0, 20.0, 21.0, 22.0, 23.5]
+  let mut c0 := 0.0
+  let mut c1 := 8.0
+  let mut c2 := 18.0
+  for _iter in 0..10 do
+    let mut s0 := 0.0
+    let mut s1 := 0.0
+    let mut s2 := 0.0
+    let mut n0 := 0.0
+    let mut n1 := 0.0
+    let mut n2 := 0.0
+    for i in 0..12 do
+      let p := pts[i]
+      let d0 := abs_f (p - c0)
+      let d1 := abs_f (p - c1)
+      let d2 := abs_f (p - c2)
+      if d0 <= d1 && d0 <= d2 then
+        s0 := s0 + p
+        n0 := n0 + 1.0
+      else if d1 <= d2 then
+        s1 := s1 + p
+        n1 := n1 + 1.0
+      else
+        s2 := s2 + p
+        n2 := n2 + 1.0
+    if n0 > 0.0 then
+      c0 := s0 / n0
+    if n1 > 0.0 then
+      c1 := s1 / n1
+    if n2 > 0.0 then
+      c2 := s2 / n2
+  c0 + c1 * 10.0 + c2 * 100.0

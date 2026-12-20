@@ -1,0 +1,17 @@
+-- Flagship #382: Series RLC damped resonant circuit RK2 integration over 50 ticks
+def main : f64 :=
+  let dt := 0.02
+  let r := 1.5
+  let l := 0.5
+  let c := 0.2
+  let v_in := 12.0
+  let mut i := 0.0
+  let mut vc := 0.0
+  for _t in 0..50 do
+    let di1 := (v_in - r * i - vc) / l
+    let dv1 := i / c
+    let im := i + 0.5 * dt * di1
+    let vm := vc + 0.5 * dt * dv1
+    i := i + dt * ((v_in - r * im - vm) / l)
+    vc := vc + dt * (im / c)
+  vc * 10.0 + i

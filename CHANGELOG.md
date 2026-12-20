@@ -1,5 +1,26 @@
 # Changelog
 
+## [5.70.0] - 2026-12-20
+
+### Added — Quadricentennial 400-Flagship-Sim Milestone
+- **400 Flagship Zero-WASI Direct-WASM Simulations (`391..=400`):** Added 10 new `< 4 KiB` zero-WASI deterministic quantum, relativity, astrophysics & ML simulations (`schrodinger_1d_split`, `harmonic_osc_qm`, `lorentz_gamma_boost`, `schwarzschild_orbit`, `lane_emden_polytrope`, `logistic_sgd_1d`, `linear_ridge_gd`, `perceptron_2d_train`, `kmeans_1d_3clust`, `softmax_cross_ent`), all verified 4-way bit-exact (`tests/wave70_suite.rs`).
+- **Direct WASM Single-Element `zeros 1` / `fill 1 v` Unrolled Fast-Path (`src/wasm/emit.rs`):** Emits a straight-line header + single element store with zero loop control flow when `n == 1` is statically known.
+- **Prover Power 55.0 (`src/vc.rs`):** Chained constant-multiplier combining `(x * c1) * c2 -> x * (c1 * c2)` in `vc::arith`, composing with Prover Power 52.0 so `((x * 2) * 3) / 6` collapses directly to `x`.
+
+## [5.69.0] - 2026-12-20
+
+### Added — 390-Flagship-Sim Milestone
+- **390 Flagship Zero-WASI Direct-WASM Simulations (`381..=390`):** Added 10 new `< 4 KiB` zero-WASI deterministic electromagnetism, circuits, acoustics & thermodynamics simulations (`rc_lowpass_step`, `rlc_damped_circuit`, `wheatstone_bridge`, `coulomb_3charge_2d`, `lorentz_boris_2d`, `blackbody_planck`, `carnot_otto_cycle`, `newton_cooling_cup`, `doppler_radar_shift`, `standing_wave_modes`), all verified 4-way bit-exact (`tests/wave69_suite.rs`).
+- **Direct WASM Zero-Length `zeros 0` / `fill 0 v` Fast-Path (`src/wasm/emit.rs`):** Emits a minimal 8-byte header allocation with zero fill loop when `n == 0` is statically known.
+- **Prover Power 54.0 (`src/vc.rs`):** Chained constant-offset combining (`(x +/- c1) +/- c2`) in `vc::arith`, collapsing multi-step index shifts such as `((x + 3) + 4) - 7 -> x` into flat canonical Lean terms.
+
+## [5.68.0] - 2026-12-20
+
+### Added — 380-Flagship-Sim Milestone
+- **380 Flagship Zero-WASI Direct-WASM Simulations (`371..=380`):** Added 10 new `< 4 KiB` zero-WASI deterministic robotics, optics & orbital mechanics simulations (`planar_2link_fk`, `planar_2link_ik`, `snell_ray_refract`, `thin_lens_abcd`, `kepler_eccentric`, `hohmann_transfer`, `two_body_verlet_2d`, `rocket_tsiolkovsky`, `projectile_drag_rk2`, `buoyancy_sub_rk2`), all verified 4-way bit-exact (`tests/wave68_suite.rs`).
+- **Direct WASM Bit-Exact Redundant `Op::Const` Elision (`src/wasm/emit.rs`):** Elides `Op::Const(d, c)` writes when local `d` already holds the exact same scalar bit pattern.
+- **Prover Power 53.0 (`src/vc.rs`):** Added `strip_neg` + `x + (-y) -> x - y` / `x - (-y) -> x + y` normalization and inverse cancellation (`(x + k) + (-k) == x`, `(x - k) - (-k) == x`) in `vc::arith`.
+
 ## [5.67.0] - 2026-12-20
 
 ### Added — 370-Flagship-Sim Milestone

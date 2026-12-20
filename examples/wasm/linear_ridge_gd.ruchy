@@ -1,0 +1,23 @@
+-- Flagship #397: 2-feature L2-regularized Ridge regression gradient descent (30 steps)
+def main : f64 :=
+  let x1 := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+  let x2 := [2.0, 1.0, 4.0, 3.0, 6.0, 5.0]
+  let y := [5.0, 6.0, 11.0, 12.0, 17.0, 18.0]
+  let lr := 0.02
+  let lam := 0.1
+  let mut w1 := 0.0
+  let mut w2 := 0.0
+  let mut b := 0.0
+  for _step in 0..30 do
+    let mut g1 := lam * w1
+    let mut g2 := lam * w2
+    let mut gb := 0.0
+    for i in 0..6 do
+      let err := w1 * x1[i] + w2 * x2[i] + b - y[i]
+      g1 := g1 + err * x1[i] / 6.0
+      g2 := g2 + err * x2[i] / 6.0
+      gb := gb + err / 6.0
+    w1 := w1 - lr * g1
+    w2 := w2 - lr * g2
+    b := b - lr * gb
+  w1 * 100.0 + w2 * 10.0 + b

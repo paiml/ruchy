@@ -1,0 +1,16 @@
+-- Flagship #388: Combined Newton convective + Stefan-Boltzmann radiative cooling RK2 (40 ticks)
+def main : f64 :=
+  let dt := 0.5
+  let t_env := 293.0
+  let k_conv := 0.02
+  let k_rad := 0.00000000005
+  let t_env4 := t_env * t_env * t_env * t_env
+  let mut temp := 365.0
+  for _step in 0..40 do
+    let t4 := temp * temp * temp * temp
+    let d1 := -k_conv * (temp - t_env) - k_rad * (t4 - t_env4)
+    let tm := temp + 0.5 * dt * d1
+    let tm4 := tm * tm * tm * tm
+    let d2 := -k_conv * (tm - t_env) - k_rad * (tm4 - t_env4)
+    temp := temp + dt * d2
+  temp

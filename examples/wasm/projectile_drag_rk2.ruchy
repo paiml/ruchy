@@ -1,0 +1,27 @@
+-- Flagship #379: 2D ballistic projectile with quadratic air drag RK2 integrator (40 ticks)
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..8 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let dt := 0.05
+  let g := 9.81
+  let k := 0.015
+  let mut x := 0.0
+  let mut y := 0.0
+  let mut vx := 25.0
+  let mut vy := 20.0
+  for _t in 0..40 do
+    let sp1 := sqrt_h (vx * vx + vy * vy)
+    let ax1 := -k * sp1 * vx
+    let ay1 := -g - k * sp1 * vy
+    let vxm := vx + 0.5 * dt * ax1
+    let vym := vy + 0.5 * dt * ay1
+    let sp2 := sqrt_h (vxm * vxm + vym * vym)
+    x := x + dt * vxm
+    y := y + dt * vym
+    vx := vx + dt * (-k * sp2 * vxm)
+    vy := vy + dt * (-g - k * sp2 * vym)
+  x + y * 0.1

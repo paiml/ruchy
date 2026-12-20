@@ -1,0 +1,19 @@
+-- Flagship #378: Variable-mass vertical rocket burn with gravity & quadratic drag (30 ticks)
+def main : f64 :=
+  let dt := 0.2
+  let g := 9.81
+  let ve := 2400.0
+  let mdot := 2.5
+  let cd := 0.002
+  let mut m := 200.0
+  let mut h := 0.0
+  let mut v := 0.0
+  for _t in 0..30 do
+    let thrust := if m > 80.0 then ve * mdot else 0.0
+    let drag := cd * v * v
+    let acc := (thrust - drag) / m - g
+    v := v + acc * dt
+    h := h + v * dt
+    if m > 80.0 then
+      m := m - mdot * dt
+  h * 0.01 + v

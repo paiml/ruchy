@@ -1,0 +1,30 @@
+-- Flagship #377: 2D Newtonian two-body gravitational orbit velocity-Verlet integrator (40 ticks)
+def sqrt_h (s : f64) : f64 :=
+  let mut x := s * 0.5 + 0.5
+  for _i in 0..10 do
+    x := 0.5 * (x + s / x)
+  x
+
+def main : f64 :=
+  let dt := 0.05
+  let mut x := 1.0
+  let mut y := 0.0
+  let mut vx := 0.0
+  let mut vy := 1.15
+  let r0 := sqrt_h (x * x + y * y)
+  let mut ax := -x / (r0 * r0 * r0)
+  let mut ay := -y / (r0 * r0 * r0)
+  for _t in 0..40 do
+    x := x + vx * dt + 0.5 * ax * dt * dt
+    y := y + vy * dt + 0.5 * ay * dt * dt
+    let r := sqrt_h (x * x + y * y)
+    let inv_r3 := 1.0 / (r * r * r)
+    let nax := -x * inv_r3
+    let nay := -y * inv_r3
+    vx := vx + 0.5 * (ax + nax) * dt
+    vy := vy + 0.5 * (ay + nay) * dt
+    ax := nax
+    ay := nay
+  let r_end := sqrt_h (x * x + y * y)
+  let energy := 0.5 * (vx * vx + vy * vy) - 1.0 / r_end
+  energy * 10.0 + x + y

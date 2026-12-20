@@ -147,24 +147,24 @@ fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
     }))
 }
 
-fn canonical_neg(t: &Term) -> Term {
-    if let Some(inner) = t
+fn strip_neg(t: &Term) -> Option<Term> {
+    let inner = t
         .text
         .strip_prefix("((0 : Int) - ")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        Term {
-            text: inner.to_string(),
-            lit: None,
-            vars: t.vars.clone(),
-        }
-    } else {
-        Term {
-            text: format!("((0 : Int) - {})", t.text),
-            lit: None,
-            vars: t.vars.clone(),
-        }
-    }
+        .and_then(|s| s.strip_suffix(')'))?;
+    parens_balanced(inner).then(|| Term {
+        text: inner.to_string(),
+        lit: None,
+        vars: t.vars.clone(),
+    })
+}
+
+fn canonical_neg(t: &Term) -> Term {
+    strip_neg(t).unwrap_or_else(|| Term {
+        text: format!("((0 : Int) - {})", t.text),
+        lit: None,
+        vars: t.vars.clone(),
+    })
 }
 
 fn parens_balanced(s: &str) -> bool {
@@ -182,6 +182,88 @@ fn parens_balanced(s: &str) -> bool {
         }
     }
     depth == 0
+}
+
+fn split_const_offset(expr: &Term) -> Option<(&str, i128)> {
+    let body = expr.text.strip_prefix('(')?.strip_suffix(" : Int))")?;
+    for (sep, sign) in [(" + (", 1i128), (" - (", -1i128)] {
+        if let Some(pos) = body.rfind(sep) {
+            let base = &body[..pos];
+            let num_s = &body[pos + sep.len()..];
+            if parens_balanced(base) {
+                if let Ok(k) = num_s.parse::<i128>() {
+                    return k.checked_mul(sign).map(|off| (base, off));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn combine_const_offset(x: &Term, sign_y: i128, y: &Term) -> Option<Term> {
+    let c2 = y.lit?.checked_mul(sign_y)?;
+    let (base, c1) = split_const_offset(x)?;
+    let net = c1.checked_add(c2)?;
+    let text = if net == 0 {
+        base.to_string()
+    } else if net > 0 {
+        format!("({base} + ({net} : Int))")
+    } else {
+        let abs_n = net.checked_neg()?;
+        format!("({base} - ({abs_n} : Int))")
+    };
+    Some(Term {
+        text,
+        lit: None,
+        vars: x.vars.clone(),
+    })
+}
+
+fn split_const_mul(expr: &Term) -> Option<(&str, i128)> {
+    let body = expr.text.strip_prefix('(')?.strip_suffix(')')?;
+    if let Some(pos) = body.rfind(" * (") {
+        let base = &body[..pos];
+        let num_s = body[pos + 4..].strip_suffix(" : Int)")?;
+        if parens_balanced(base) {
+            if let Ok(k) = num_s.parse::<i128>() {
+                return Some((base, k));
+            }
+        }
+    }
+    if let Some(pos) = body.find(" : Int) * ") {
+        let num_s = body[..pos].strip_prefix('(')?;
+        let base = &body[pos + 10..];
+        if parens_balanced(base) {
+            if let Ok(k) = num_s.parse::<i128>() {
+                return Some((base, k));
+            }
+        }
+    }
+    None
+}
+
+fn combine_const_mul(x: &Term, y: &Term) -> Option<Term> {
+    let c2 = y.lit?;
+    let (base, c1) = split_const_mul(x)?;
+    let prod = c1.checked_mul(c2)?;
+    let text = if prod == 0 {
+        "(0 : Int)".to_string()
+    } else if prod == 1 {
+        base.to_string()
+    } else if prod == -1 {
+        format!("((0 : Int) - {base})")
+    } else {
+        format!("({base} * ({prod} : Int))")
+    };
+    Some(Term {
+        text,
+        lit: (prod == 0).then_some(0),
+        vars: if prod == 0 {
+            BTreeSet::new()
+        } else {
+            x.vars.clone()
+        },
+    })
 }
 
 fn cancel_bin(expr: &Term, op: &str, rhs: &Term) -> Option<Term> {
@@ -681,15 +763,43 @@ impl Walk<'_> {
                     {
                         Some(lit(0))
                     }
-                    BinOp::Add => cancel_bin(&x, "-", &y).or_else(|| cancel_bin(&y, "-", &x)),
+                    BinOp::Add => cancel_bin(&x, "-", &y)
+                        .or_else(|| cancel_bin(&y, "-", &x))
+                        .or_else(|| combine_const_offset(&x, 1, &y))
+                        .or_else(|| combine_const_offset(&y, 1, &x))
+                        .or_else(|| {
+                            let inner = strip_neg(&y)?;
+                            cancel_bin(&x, "+", &inner)
+                                .or_else(|| cancel_bin_left(&x, "+", &inner))
+                                .or_else(|| {
+                                    Some(Term {
+                                        text: format!("({} - {})", x.text, inner.text),
+                                        lit: None,
+                                        vars: join(&x.vars, &inner.vars),
+                                    })
+                                })
+                        }),
                     BinOp::Sub if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Sub if x.lit == Some(0) => Some(canonical_neg(&y)),
-                    BinOp::Sub => cancel_bin(&x, "+", &y).or_else(|| cancel_bin_left(&x, "+", &y)),
+                    BinOp::Sub => cancel_bin(&x, "+", &y)
+                        .or_else(|| cancel_bin_left(&x, "+", &y))
+                        .or_else(|| combine_const_offset(&x, -1, &y))
+                        .or_else(|| {
+                            let inner = strip_neg(&y)?;
+                            cancel_bin(&x, "-", &inner).or_else(|| {
+                                Some(Term {
+                                    text: format!("({} + {})", x.text, inner.text),
+                                    lit: None,
+                                    vars: join(&x.vars, &inner.vars),
+                                })
+                            })
+                        }),
                     BinOp::Mul if x.lit == Some(0) || y.lit == Some(0) => Some(lit(0)),
                     BinOp::Mul if y.lit == Some(1) => Some(x.clone()),
                     BinOp::Mul if x.lit == Some(1) => Some(y.clone()),
                     BinOp::Mul if y.lit == Some(-1) => Some(canonical_neg(&x)),
                     BinOp::Mul if x.lit == Some(-1) => Some(canonical_neg(&y)),
+                    BinOp::Mul => combine_const_mul(&x, &y).or_else(|| combine_const_mul(&y, &x)),
                     _ => None,
                 };
                 // A product of two unknowns is given a name: the
