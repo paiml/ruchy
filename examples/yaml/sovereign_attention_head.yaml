@@ -1,0 +1,30 @@
+---
+def: attn2_head
+args:
+  q0: f64
+  q1: f64
+  k00: f64
+  k01: f64
+  k10: f64
+  k11: f64
+  v0: f64
+  v1: f64
+returns: f64
+export: true
+total: true
+body: |
+  let scale := 1.0 / sqrt_f64 2.0
+  let s0 := (q0 * k00 + q1 * k01) * scale
+  let s1 := (q0 * k10 + q1 * k11) * scale
+  let mx := max_f64 s0 s1
+  let e0 := exp_f64 (s0 - mx)
+  let e1 := exp_f64 (s1 - mx)
+  let inv := 1.0 / (e0 + e1)
+  (e0 * v0 + e1 * v1) * inv
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  attn2_head 0.8 0.4 0.5 0.9 (0.0 - 0.3) 0.6 1.25 2.75
