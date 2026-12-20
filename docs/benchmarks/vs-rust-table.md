@@ -1,7 +1,7 @@
 # Ruchy Generated Rust vs Hand-Written Rust (`examples/vs_rust/`)
 
 - **Host:** `Linux x86_64` | **Compiler:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`
-- **Pairs:** `30` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
+- **Pairs:** `36` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
 - **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/vs_rust_gate.rs`)
 
 | Pair ID | Mechanism | Safety | Ruchy `--size` ELF | Naive `rustc -O` | Idiomatic `rustc -O` | Expert `rustc -O` | Direct WASM | Ruchy `panic_bounds_check` |
@@ -36,5 +36,11 @@
 | `threefry_uniform_mean` | `aprender_threefry_prng` | `PROVED-ELIDED` | 302.9 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | N/A (native) | 0 |
 | `weighted_avg_nonzero` | `checked_div_nonzero` | `PROVED-ELIDED` | 276.6 KiB | 4387.8 KiB | 4387.8 KiB | 4387.8 KiB | 763 B | 0 |
 | `total_jacobsthal` | `total_termination` | `PROVED-ELIDED` | 301.9 KiB | 4387.9 KiB | 4387.8 KiB | 4387.7 KiB | 587 B | 0 |
+| `proven_fir5_tap` | `indirect_gather_bounds` | `PROVED-ELIDED` | 281.2 KiB | 4387.7 KiB | 4387.8 KiB | 4387.7 KiB | N/A (native) | 0 |
+| `laplacian_3x3_center` | `runtime_stride_2d_stencil` | `PROVED-ELIDED` | 281.2 KiB | 4387.8 KiB | 4387.8 KiB | 4387.8 KiB | N/A (native) | 0 |
+| `smoothstep_shader_wasm` | `zero_wasi_direct_wasm_size` | `PROVED-ELIDED` | 297.4 KiB | 4414.0 KiB | 4414.1 KiB | 4439.2 KiB | 590 B | 0 |
+| `det_normal_cdf_erf` | `det_math_libm_parity` | `PROVED-ELIDED` | 297.4 KiB | 4413.6 KiB | 4413.7 KiB | 4413.9 KiB | 1174 B | 0 |
+| `yaml_rope_rotary_2d` | `pure_yaml_provable_kernel` | `PROVED-ELIDED` | 301.5 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 1706 B | 0 |
+| `yaml_spring_damper_step` | `pure_yaml_provable_game` | `PROVED-ELIDED` | 297.4 KiB | 4413.7 KiB | 4413.7 KiB | 4413.7 KiB | 936 B | 0 |
 
-<!-- table_sha256: ddbfbd4d3b43bc55ed4e16013c7b5f91b795870fddcf887cb7087b6f3b2a091c -->
+<!-- table_sha256: 8289392be6af41efa3974ba283b4962ed53f2fc0f8132c4b8a82989585c5f536 -->
