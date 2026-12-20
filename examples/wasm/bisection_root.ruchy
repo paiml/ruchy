@@ -1,0 +1,19 @@
+-- Flagship #29: Higher-Order Bisection Root Finder (< 4 KiB zero-WASI Direct WASM)
+-- Exercises WASM call_indirect passing (f : f64 -> f64) to solve multiple nonlinear equations.
+
+def bisect (f : f64 -> f64) (lo0 : f64) (hi0 : f64) : f64 :=
+  let mut lo := lo0
+  let mut hi := hi0
+  for k in 0..50 do
+    let mid := 0.5 * (lo + hi)
+    if f lo * f mid <= 0.0 then
+      hi := mid
+    else
+      lo := mid
+  0.5 * (lo + hi)
+
+def eq_cubic (x : f64) : f64 := x * x * x - 2.0 * x - 5.0
+
+def eq_sqrt2 (x : f64) : f64 := x * x - 2.0
+
+def main : f64 := bisect eq_cubic 2.0 3.0 + bisect eq_sqrt2 1.0 2.0

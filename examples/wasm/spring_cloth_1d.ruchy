@@ -1,0 +1,11 @@
+-- Flagship #30: Capturing-Lambda Harmonic Signal Chain (< 4 KiB zero-WASI Direct WASM)
+-- Exercises Op::Closure with captured environment inside Direct WASM `map` and `fold`.
+
+def main : f64 :=
+  let mut v := [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+  let damp := 0.92
+  let kick := 0.15
+  let weight := 0.25
+  for step in 0..40 do
+    v := map (fun x => x * damp + kick) v
+  fold (fun acc x => acc + x * weight) 0.0 v

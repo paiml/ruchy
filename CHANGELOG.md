@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.18.0] - 2026-12-20
+
+### Wave 18+19+20 (30x Consolidated Mega-Release — 30-Flagship-Sim Milestone!)
+- **Direct WASM 19.0 — Core WASM 1.0 MVP Function Table & `call_indirect` (`src/wasm/emit.rs`, `src/wasm/vec_ops.rs`):** Emits `SEC_TABLE` (`funcref`) + `SEC_ELEM` + `call_indirect` with dynamic signature interning, enabling true higher-order function parameters (`f : f64 -> f64`, `f : Int -> Int`, etc.) across `Op::CallReg`, `map`, and `fold`.
+- **Direct WASM 19.1 — Native Capturing Closures (`Op::Closure`) (`src/wasm/emit.rs`, `src/wasm/vec_ops.rs`):** Supports capturing anonymous lambdas (`fun x => x * scale + bias`) in `Op::CallReg`, `map`, and `fold` with zero-overhead static capture passing and immediate `G_FAULT`/`G_DEPTH` fault propagation.
+- **Prover Power 16.0 — Lean `4.15.0` `Val::Variant` Propagation (`src/vc.rs`):** Tracks integer values and vector lengths across `Op::Variant` construction and `match` / `Op::Payload` extraction, enabling Lean `4.15.0` to discharge bounds checks inside tagged-enum pattern matches.
+- **28th–31st Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`):** Reached **30 `.ruchy` flagship Direct-WASM simulations** with `simpson_quadrature.ruchy` (`1.4 KiB` — higher-order `call_indirect`), `bisection_root.ruchy` (`1.1 KiB` — higher-order `call_indirect`), `spring_cloth_1d.ruchy` (`1.2 KiB` — capturing lambdas in `map`/`fold`), and `matrix_2d_stencil.ruchy` (`3.4 KiB` — 2D `Vec<Vec<f64>>` Laplace Jacobi solver). All 4 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
+- **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
+
 ## [5.17.0] - 2026-12-20
 
 ### Wave 15+16+17 (30x Consolidated Mega-Release)

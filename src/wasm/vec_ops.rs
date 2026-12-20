@@ -1,7 +1,9 @@
 //! Direct-WASM vector elementwise codegen (`+`, `-`, `*`, `/`, unary `-v`)
 //! extracted from `src/wasm/emit.rs` to keep every source module compact.
 
-use super::{elem_size, uleb, FnEmit, FAULT_DIV_ZERO, FAULT_OVERFLOW, G_DEPTH, G_FAULT};
+use super::{
+    elem_size, uleb, wasm_ty_in, FnEmit, FAULT_DIV_ZERO, FAULT_OVERFLOW, G_DEPTH, G_FAULT,
+};
 use crate::ast::BinOp;
 use crate::ir::Reg;
 use crate::types::Ty;
@@ -572,14 +574,8 @@ impl FnEmit<'_> {
     }
 
     pub(super) fn emit_vec_map(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
-        let f_name =
-            self.fn_refs.get(&args[0]).cloned().ok_or_else(|| {
-                "direct WASM `map` requires a direct function reference".to_string()
-            })?;
-        let callee_idx = *self
-            .fn_index
-            .get(f_name.as_str())
-            .ok_or_else(|| format!("direct WASM `map` unknown function `{f_name}`"))?;
+        let closure = self.closures.get(&args[0]).cloned();
+        let fn_ref = self.fn_refs.get(&args[0]).cloned();
         let in_elem = match &self.f.regs[args[1] as usize] {
             Ty::Vec(e, _) => e.as_ref().clone(),
             other => return Err(format!("direct WASM `map` non-Vec input `{other}`")),
@@ -623,6 +619,12 @@ impl FnEmit<'_> {
         self.i32_const(out_esz);
         self.code.push(0x6c);
         self.code.push(0x6a);
+        // If closure, push captured args first
+        if let Some((_, ref caps)) = closure {
+            for c in caps {
+                self.local_get(self.reg_local[*c as usize]);
+            }
+        }
         // load xs[i]
         self.local_get(xs_loc);
         self.local_get(self.tmp_i32_b);
@@ -638,9 +640,26 @@ impl FnEmit<'_> {
             }
             other => return Err(format!("direct WASM `map` unsupported input `{other}`")),
         }
-        // call callee_idx(xs[i])
-        self.code.push(0x10);
-        uleb(&mut self.code, u64::from(callee_idx));
+        if let Some((ref name, _)) = closure {
+            let callee_idx = self.fn_index[name.as_str()];
+            self.code.push(0x10);
+            uleb(&mut self.code, u64::from(callee_idx));
+        } else if let Some(ref name) = fn_ref {
+            let callee_idx = *self
+                .fn_index
+                .get(name.as_str())
+                .ok_or_else(|| format!("direct WASM `map` unknown function `{name}`"))?;
+            self.code.push(0x10);
+            uleb(&mut self.code, u64::from(callee_idx));
+        } else {
+            let in_wty = wasm_ty_in(&in_elem, self.types, &mut Vec::new())?;
+            let out_wty = wasm_ty_in(&out_elem, self.types, &mut Vec::new())?;
+            let tidx = self.intern_type_sig(vec![in_wty], out_wty);
+            self.local_get(self.reg_local[args[0] as usize]);
+            self.code.push(0x11);
+            uleb(&mut self.code, u64::from(tidx));
+            self.code.push(0x00);
+        }
         // Store result before checking fault (dst_addr is on stack)
         match out_elem {
             Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x37, 0x03, 0x08]),
@@ -672,14 +691,8 @@ impl FnEmit<'_> {
     }
 
     pub(super) fn emit_vec_fold(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
-        let f_name =
-            self.fn_refs.get(&args[0]).cloned().ok_or_else(|| {
-                "direct WASM `fold` requires a direct function reference".to_string()
-            })?;
-        let callee_idx = *self
-            .fn_index
-            .get(f_name.as_str())
-            .ok_or_else(|| format!("direct WASM `fold` unknown function `{f_name}`"))?;
+        let closure = self.closures.get(&args[0]).cloned();
+        let fn_ref = self.fn_refs.get(&args[0]).cloned();
         let in_elem = match &self.f.regs[args[2] as usize] {
             Ty::Vec(e, _) => e.as_ref().clone(),
             other => return Err(format!("direct WASM `fold` non-Vec input `{other}`")),
@@ -703,7 +716,13 @@ impl FnEmit<'_> {
         self.local_get(self.tmp_i32_a);
         self.code.push(0x4f);
         self.code.extend_from_slice(&[0x0d, 0x01]);
-        // call callee_idx(dst, xs[i])
+        // If closure, push captured args first
+        if let Some((_, ref caps)) = closure {
+            for c in caps {
+                self.local_get(self.reg_local[*c as usize]);
+            }
+        }
+        // call callee(dst, xs[i])
         self.local_get(dst_loc);
         self.local_get(xs_loc);
         self.local_get(self.tmp_i32_b);
@@ -719,8 +738,26 @@ impl FnEmit<'_> {
             }
             other => return Err(format!("direct WASM `fold` unsupported input `{other}`")),
         }
-        self.code.push(0x10);
-        uleb(&mut self.code, u64::from(callee_idx));
+        if let Some((ref name, _)) = closure {
+            let callee_idx = self.fn_index[name.as_str()];
+            self.code.push(0x10);
+            uleb(&mut self.code, u64::from(callee_idx));
+        } else if let Some(ref name) = fn_ref {
+            let callee_idx = *self
+                .fn_index
+                .get(name.as_str())
+                .ok_or_else(|| format!("direct WASM `fold` unknown function `{name}`"))?;
+            self.code.push(0x10);
+            uleb(&mut self.code, u64::from(callee_idx));
+        } else {
+            let acc_wty = wasm_ty_in(&self.f.regs[d as usize], self.types, &mut Vec::new())?;
+            let in_wty = wasm_ty_in(&in_elem, self.types, &mut Vec::new())?;
+            let tidx = self.intern_type_sig(vec![acc_wty, in_wty], acc_wty);
+            self.local_get(self.reg_local[args[0] as usize]);
+            self.code.push(0x11);
+            uleb(&mut self.code, u64::from(tidx));
+            self.code.push(0x00);
+        }
         self.local_set(dst_loc);
         // Propagate fault immediately if callee faulted
         self.global_get(G_FAULT);

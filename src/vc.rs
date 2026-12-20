@@ -87,6 +87,8 @@ enum Val {
     Vector(Term),
     /// A tuple or record, by what is known of each field.
     Fields(Vec<Val>),
+    /// A tagged enum variant, by its tag and what is known of each payload field.
+    Variant(u32, Vec<Val>),
     Other,
 }
 
@@ -881,6 +883,21 @@ impl Walk<'_> {
                 Val::Fields(mut fs) if (*idx as usize) < fs.len() => {
                     fs[*idx as usize] = self.get(*val);
                     self.set(*d, Val::Fields(fs));
+                }
+                _ => self.unknown(*d),
+            },
+            Op::Variant(d, tag, items) => {
+                let fs = items.iter().map(|r| self.get(*r)).collect();
+                self.set(*d, Val::Variant(*tag, fs));
+            }
+            Op::Payload(d, a, tag, idx) => match self.get(*a) {
+                Val::Variant(t, mut fs) if t == *tag && (*idx as usize) < fs.len() => {
+                    let v = fs.swap_remove(*idx as usize);
+                    if matches!(v, Val::Other) {
+                        self.unknown(*d);
+                    } else {
+                        self.set(*d, v);
+                    }
                 }
                 _ => self.unknown(*d),
             },
