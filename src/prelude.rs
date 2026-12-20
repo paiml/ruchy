@@ -68,7 +68,7 @@ pub const APRENDER_COMMIT: &str = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90";
 /// five crates, `src` of this release was compared by hand with `src`
 /// at `APRENDER_COMMIT` (`diff -r`) and is the same; no test here
 /// repeats that comparison.
-pub const APRENDER_VERSION: &str = "0.81.0";
+pub const APRENDER_VERSION: &str = "0.82.0";
 
 const CHOLESKY_AUDIT: Audit = Audit {
     commit: APRENDER_COMMIT,

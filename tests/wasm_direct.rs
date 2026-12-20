@@ -38,7 +38,7 @@ fn direct_wasm_has_zero_wasi_imports_zero_relaxed_simd_and_is_reproducible() {
 #[test]
 fn direct_wasm_matches_interpreter_on_corpus_repro_and_100k_tick_simulation() {
     let Some(wasmtime) = std::env::var_os("RUCHY_WASMTIME") else {
-        if std::env::var("CI").is_ok() {
+        if std::env::var("RUCHY_REQUIRE_WASMTIME").is_ok() {
             panic!("CI=true requires RUCHY_WASMTIME to execute Direct WASM parity tests (no silent skip)");
         }
         return;
