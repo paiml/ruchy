@@ -1,0 +1,5 @@
+def roofline (ai : f64) (bw : f64) (peak : f64) : f64 :=
+  let mem := ai * bw
+  if mem < peak then mem else peak
+
+def main : f64 := roofline 4.0 900.0 65000.0 + roofline 120.0 900.0 65000.0

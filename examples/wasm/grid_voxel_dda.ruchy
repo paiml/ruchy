@@ -1,0 +1,8 @@
+def dda (k : Nat) (x : f64) (y : f64) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let cx := floor_f64 x
+    let cy := floor_f64 y
+    dda (k - 1) (x + 0.37) (y + 0.61) (acc + cx + cy * 0.1)
+
+def main : f64 := dda 16 0.2 0.4 0.0

@@ -1,0 +1,4 @@
+def pois (lam : f64) (k : f64) (kfact : f64) : f64 :=
+  pow_f64 lam k * exp_f64 (0.0 - lam) / kfact
+
+def main : f64 := pois 3.5 2.0 2.0 + pois 3.5 4.0 24.0

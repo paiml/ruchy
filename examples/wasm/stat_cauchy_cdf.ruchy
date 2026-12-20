@@ -1,0 +1,4 @@
+def cauchy (x : f64) (x0 : f64) (gam : f64) : f64 :=
+  0.5 + atan2_f64 (x - x0) gam / 3.141592653589793
+
+def main : f64 := cauchy 2.0 0.5 1.2 + cauchy (0.0 - 1.0) 0.5 1.2

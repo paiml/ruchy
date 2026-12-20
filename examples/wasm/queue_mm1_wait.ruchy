@@ -1,0 +1,7 @@
+def mm1 (lam : f64) (mu : f64) : f64 :=
+  let rho := lam / mu
+  let lq := (rho * rho) / (1.0 - rho)
+  let wq := lq / lam
+  lq + wq
+
+def main : f64 := mm1 4.0 5.5 + mm1 8.0 10.0

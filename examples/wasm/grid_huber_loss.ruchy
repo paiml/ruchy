@@ -1,0 +1,5 @@
+def huber (r : f64) (delta : f64) : f64 :=
+  let a := abs_f64 r
+  if a <= delta then 0.5 * a * a else delta * (a - 0.5 * delta)
+
+def main : f64 := huber 0.4 1.0 + huber (0.0 - 2.5) 1.0 + huber 1.8 1.0

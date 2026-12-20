@@ -1,0 +1,9 @@
+def secant (k : Nat) (x0 : f64) (x1 : f64) : f64 :=
+  if k == 0 then x1
+  else
+    let f0 := exp_f64 x0 - 3.0 * x0
+    let f1 := exp_f64 x1 - 3.0 * x1
+    let x2 := x1 - f1 * (x1 - x0) / (f1 - f0 + 1.0e-12)
+    secant (k - 1) x1 x2
+
+def main : f64 := secant 12 0.2 0.8

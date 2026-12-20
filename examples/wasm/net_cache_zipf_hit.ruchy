@@ -1,0 +1,8 @@
+def hit_rate (k : Nat) (cap : Nat) (h_sum : f64) (tot : f64) : f64 :=
+  if k == 0 then h_sum / tot
+  else
+    let w := pow_f64 (nat_to_f64 k) (0.0 - 0.9)
+    let nh := if k <= cap then h_sum + w else h_sum
+    hit_rate (k - 1) cap nh (tot + w)
+
+def main : f64 := hit_rate 32 8 0.0 0.0

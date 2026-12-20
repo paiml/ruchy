@@ -1,0 +1,4 @@
+def fp (k : Nat) (x : f64) : f64 :=
+  if k == 0 then x else fp (k - 1) (cos_f64 x)
+
+def main : f64 := fp 30 0.5

@@ -1,0 +1,6 @@
+def q4 (x : f64) (s : f64) : f64 :=
+  let q := floor_f64 (x / s + 0.5)
+  let c := if q > 7.0 then 7.0 else if q < (0.0 - 8.0) then (0.0 - 8.0) else q
+  abs_f64 (x - c * s)
+
+def main : f64 := q4 0.35 0.12 + q4 (0.0 - 0.62) 0.12 + q4 0.88 0.12

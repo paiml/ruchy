@@ -1,0 +1,4 @@
+def lap (x : f64) (mu : f64) (b : f64) : f64 :=
+  (0.5 / b) * exp_f64 ((0.0 - abs_f64 (x - mu)) / b)
+
+def main : f64 := lap 1.5 1.0 0.6 + lap (0.0 - 0.2) 1.0 0.6

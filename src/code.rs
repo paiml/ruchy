@@ -38,6 +38,9 @@ pub(crate) enum Prim {
     SinF64,
     CosF64,
     TanhF64,
+    AbsF64,
+    FloorF64,
+    CeilF64,
     Atan2F64,
     PowF64,
     Cholesky,
@@ -126,6 +129,9 @@ impl Prim {
             "sin_f64" => Prim::SinF64,
             "cos_f64" => Prim::CosF64,
             "tanh_f64" => Prim::TanhF64,
+            "abs_f64" => Prim::AbsF64,
+            "floor_f64" => Prim::FloorF64,
+            "ceil_f64" => Prim::CeilF64,
             "atan2_f64" => Prim::Atan2F64,
             "pow_f64" => Prim::PowF64,
             "cholesky" => Prim::Cholesky,
@@ -206,6 +212,9 @@ impl Prim {
             | Prim::SinF64
             | Prim::CosF64
             | Prim::TanhF64
+            | Prim::AbsF64
+            | Prim::FloorF64
+            | Prim::CeilF64
             | Prim::Rfft
             | Prim::SparseIdentity
             | Prim::ReadFile

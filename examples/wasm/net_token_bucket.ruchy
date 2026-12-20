@@ -1,0 +1,9 @@
+def bucket (k : Nat) (tok : f64) (acc : f64) : f64 :=
+  if k == 0 then acc
+  else
+    let refilled := tok + 3.5
+    let capped := if refilled > 10.0 then 10.0 else refilled
+    let send := if capped >= 4.0 then 4.0 else 0.0
+    bucket (k - 1) (capped - send) (acc + send)
+
+def main : f64 := bucket 16 5.0 0.0

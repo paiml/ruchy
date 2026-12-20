@@ -1,0 +1,7 @@
+def bisect (k : Nat) (lo : f64) (hi : f64) (target : f64) : f64 :=
+  if k == 0 then 0.5 * (lo + hi)
+  else
+    let mid := 0.5 * (lo + hi)
+    if mid * mid * mid < target then bisect (k - 1) mid hi target else bisect (k - 1) lo mid target
+
+def main : f64 := bisect 24 0.0 5.0 29.0

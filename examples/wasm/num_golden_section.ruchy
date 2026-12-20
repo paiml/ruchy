@@ -1,0 +1,11 @@
+def golden (k : Nat) (a : f64) (b : f64) : f64 :=
+  if k == 0 then 0.5 * (a + b)
+  else
+    let phi := 0.6180339887498949
+    let c := b - phi * (b - a)
+    let d := a + phi * (b - a)
+    let fc := (c - 1.37) * (c - 1.37) + abs_f64 (c - 1.37) * 0.2
+    let fd := (d - 1.37) * (d - 1.37) + abs_f64 (d - 1.37) * 0.2
+    if fc < fd then golden (k - 1) a d else golden (k - 1) c b
+
+def main : f64 := golden 20 0.0 4.0

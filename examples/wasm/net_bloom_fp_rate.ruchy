@@ -1,0 +1,4 @@
+def bloom_fp (m : f64) (n : f64) (k : f64) : f64 :=
+  pow_f64 (1.0 - exp_f64 ((0.0 - k * n) / m)) k
+
+def main : f64 := bloom_fp 10000.0 1000.0 7.0 + bloom_fp 20000.0 1000.0 10.0

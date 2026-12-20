@@ -1,0 +1,4 @@
+def amdahl (p : f64) (n : f64) : f64 :=
+  1.0 / ((1.0 - p) + p / n)
+
+def main : f64 := amdahl 0.95 16.0 + amdahl 0.95 64.0 + amdahl 0.99 128.0

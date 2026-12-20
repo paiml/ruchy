@@ -1,0 +1,25 @@
+# Pure-YAML Provable 4D Embedding Cosine Similarity Kernel (zero-WASI < 4 KiB).
+def: cos_sim4
+total: true
+export: true
+args:
+  a0: f64
+  a1: f64
+  a2: f64
+  a3: f64
+  b0: f64
+  b1: f64
+  b2: f64
+  b3: f64
+returns: f64
+body: |
+  let dot := a0 * b0 + a1 * b1 + a2 * b2 + a3 * b3
+  let na := sqrt_f64 (a0 * a0 + a1 * a1 + a2 * a2 + a3 * a3)
+  let nb := sqrt_f64 (b0 * b0 + b1 * b1 + b2 * b2 + b3 * b3)
+  dot / (na * nb + 1.0e-12)
+---
+def: main
+total: true
+returns: f64
+body: |
+  cos_sim4 1.0 2.0 3.0 4.0 2.0 3.0 4.0 5.0
