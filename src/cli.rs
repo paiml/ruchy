@@ -1355,6 +1355,8 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     let mut out_dir: Option<String> = None;
     let mut archive: Option<String> = None;
     let mut verify_target: Option<String> = None;
+    let mut batch_dir: Option<String> = None;
+    let mut verify_dir_target: Option<String> = None;
     let mut file: Option<String> = None;
     let mut i = 0;
     while i < tail.len() {
@@ -1384,6 +1386,20 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
                 };
                 verify_target = Some(v.clone());
             }
+            "--dir" => {
+                i += 1;
+                let Some(d) = tail.get(i) else {
+                    return (Err("bake: --dir needs a source directory\n".into()), USAGE);
+                };
+                batch_dir = Some(d.clone());
+            }
+            "--verify-dir" => {
+                i += 1;
+                let Some(d) = tail.get(i) else {
+                    return (Err("bake: --verify-dir needs a directory\n".into()), USAGE);
+                };
+                verify_dir_target = Some(d.clone());
+            }
             other if !other.starts_with('-') && file.is_none() => file = Some(other.to_string()),
             other => return (Err(format!("bake: unexpected argument `{other}`\n")), USAGE),
         }
@@ -1391,6 +1407,23 @@ fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
     }
     if let Some(target) = verify_target {
         return match crate::bake::verify(std::path::Path::new(&target)) {
+            Ok(msg) => (Ok(format!("{msg}\n")), OK),
+            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+        };
+    }
+    if let Some(target) = verify_dir_target {
+        return match crate::bake::verify_dir(std::path::Path::new(&target)) {
+            Ok(msg) => (Ok(format!("{msg}\n")), OK),
+            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+        };
+    }
+    if let Some(src_dir) = batch_dir {
+        let out_path = out_dir.unwrap_or_else(|| ".".to_string());
+        return match crate::bake::bake_dir(
+            std::path::Path::new(&src_dir),
+            std::path::Path::new(&out_path),
+            strict,
+        ) {
             Ok(msg) => (Ok(format!("{msg}\n")), OK),
             Err(msg) => (Err(format!("{msg}\n")), REJECTED),
         };

@@ -1,0 +1,17 @@
+---
+def: mixup32
+args:
+  a: f32
+  b: f32
+  lam: f32
+returns: f32
+total: true
+body: |
+  lerp_f32 b a (clamp_f32 lam 0.0 1.0)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  mixup32 1.0 0.0 0.75

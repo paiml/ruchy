@@ -1,0 +1,1 @@
+def main : f32 := hypot_f32 36.0 48.0

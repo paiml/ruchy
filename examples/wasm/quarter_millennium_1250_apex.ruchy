@@ -1,0 +1,4 @@
+def main : f32 :=
+  let h := hypot_f32 3.0 4.0
+  let s := smoothstep_f32 0.0 10.0 h
+  lerp_f32 1.0 100.0 (clamp_f32 s 0.0 1.0)

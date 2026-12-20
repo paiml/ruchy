@@ -1106,6 +1106,28 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::copysign_f32(*a, *b)),
             _ => return Err(bad("`copysign_f32` of values that are not f32")),
         },
+        Prim::ClampF32 => match (&args[0], &args[1], &args[2]) {
+            (Value::F32(x), Value::F32(lo), Value::F32(hi)) => {
+                Value::F32(crate::det_math::clamp_f32(*x, *lo, *hi))
+            }
+            _ => return Err(bad("`clamp_f32` of values that are not f32")),
+        },
+        Prim::LerpF32 => match (&args[0], &args[1], &args[2]) {
+            (Value::F32(a), Value::F32(b), Value::F32(t)) => {
+                Value::F32(crate::det_math::lerp_f32(*a, *b, *t))
+            }
+            _ => return Err(bad("`lerp_f32` of values that are not f32")),
+        },
+        Prim::SmoothstepF32 => match (&args[0], &args[1], &args[2]) {
+            (Value::F32(e0), Value::F32(e1), Value::F32(x)) => {
+                Value::F32(crate::det_math::smoothstep_f32(*e0, *e1, *x))
+            }
+            _ => return Err(bad("`smoothstep_f32` of values that are not f32")),
+        },
+        Prim::HypotF32 => match (&args[0], &args[1]) {
+            (Value::F32(x), Value::F32(y)) => Value::F32(crate::det_math::hypot_f32(*x, *y)),
+            _ => return Err(bad("`hypot_f32` of values that are not f32")),
+        },
         Prim::PowF64 => match (&args[0], &args[1]) {
             (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
             _ => return Err(bad("`pow_f64` of values that are not f64")),

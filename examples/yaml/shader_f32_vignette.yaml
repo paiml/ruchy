@@ -1,0 +1,16 @@
+---
+def: vignette
+args:
+  dx: f32
+  dy: f32
+returns: f32
+total: true
+body: |
+  1.0 - smoothstep_f32 0.35 0.85 (hypot_f32 dx dy)
+---
+def: main
+returns: f32
+export: true
+total: true
+body: |
+  vignette 0.3 0.4
