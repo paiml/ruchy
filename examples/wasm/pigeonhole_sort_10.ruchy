@@ -1,0 +1,16 @@
+-- Pigeonhole sort on 10 integers in [10, 29]
+def main : Nat :=
+  let a := [24, 13, 29, 10, 18, 24, 15, 21, 13, 27]
+  let mut holes := fill 20 0
+  for i in 0..10 do
+    let idx := a[i] - 10
+    holes[idx] := holes[idx] + 1
+  let mut out := fill 10 0
+  let mut pos := 0
+  for h in 0..20 do
+    let c := holes[h]
+    for rep in 0..10 do
+      if rep < c then
+        out[pos] := h + 10
+        pos := pos + 1
+  out[0] * 10000 + out[5] * 100 + out[9]

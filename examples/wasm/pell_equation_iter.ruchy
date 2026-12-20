@@ -1,0 +1,11 @@
+-- Pell equation x^2 - 2*y^2 = 1 convergent recurrence (8th solution)
+def main : Int :=
+  let mut x := 3
+  let mut y := 2
+  for step in 0..7 do
+    let nx := 3 * x + 4 * y
+    let ny := 2 * x + 3 * y
+    x := nx
+    y := ny
+  let residual := x * x - 2 * y * y
+  x + y + residual
