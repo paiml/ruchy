@@ -105,15 +105,11 @@ pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
                         }
                     }
                 }
-                Op::SetField(_, _, _, v) | Op::SetIndex(_, _, _, v) => {
-                    if is_vec(*v) {
-                        aliased.insert(*v);
-                    }
+                Op::SetField(_, _, _, v) | Op::SetIndex(_, _, _, v) if is_vec(*v) => {
+                    aliased.insert(*v);
                 }
-                Op::Get(d, _, _) | Op::Payload(d, _, _, _) | Op::Index(d, _, _) => {
-                    if is_vec(*d) {
-                        aliased.insert(*d);
-                    }
+                Op::Get(d, _, _) | Op::Payload(d, _, _, _) | Op::Index(d, _, _) if is_vec(*d) => {
+                    aliased.insert(*d);
                 }
                 Op::If(_, t, e) => {
                     walk(t, is_vec, reads, aliased);
