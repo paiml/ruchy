@@ -18,7 +18,12 @@ use std::collections::HashSet;
 pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
     use std::collections::HashMap;
     let mut aliased = HashSet::new();
-    let is_vec = |r: Reg| matches!(f.regs.get(r as usize), Some(Ty::Vec(..)));
+    let is_vec = |r: Reg| {
+        matches!(
+            f.regs.get(r as usize),
+            Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(_, _))
+        )
+    };
     let mut reads: HashMap<Reg, u32> = HashMap::new();
     fn count_reads(
         ops: &[Op],
@@ -47,7 +52,13 @@ pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
                         bump(a, reads, w);
                     }
                 }
-                Op::Index(_, a, _) | Op::Len(_, a) | Op::Ret(a) | Op::Un(_, _, a) => {
+                Op::Index(_, a, _)
+                | Op::Len(_, a)
+                | Op::Get(_, a, _)
+                | Op::Payload(_, a, _, _)
+                | Op::IsVariant(_, a, _)
+                | Op::Ret(a)
+                | Op::Un(_, _, a) => {
                     bump(*a, reads, w);
                 }
                 Op::Bin(_, _, a, b) => {
@@ -58,7 +69,10 @@ pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
                     bump(*a, reads, w);
                     bump(*v, reads, w);
                 }
-                Op::SetField(_, _, _, v) => bump(*v, reads, w),
+                Op::SetField(_, a, _, v) => {
+                    bump(*a, reads, w);
+                    bump(*v, reads, w);
+                }
                 Op::If(_, t, e) => {
                     count_reads(t, is_vec, reads, in_loop);
                     count_reads(e, is_vec, reads, in_loop);
@@ -902,7 +916,7 @@ impl FnEmit<'_> {
 
     /// Mark a Vec pointer as shared (offset +4 = 1) so future SetIndex performs COW.
     pub(super) fn emit_mark_vec_shared(&mut self, r: Reg) {
-        if self.aliased_vecs.contains(&r) {
+        if matches!(self.f.regs[r as usize], Ty::Vec(..)) && self.aliased_vecs.contains(&r) {
             self.local_get(self.reg_local[r as usize]);
             self.code.extend_from_slice(&[0x04, 0x40]); // if ptr != 0
             self.local_get(self.reg_local[r as usize]);

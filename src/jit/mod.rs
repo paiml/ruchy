@@ -52,6 +52,8 @@ use crate::ast::BinOp;
 #[cfg(target_arch = "x86_64")]
 use crate::ast::UnOp;
 use crate::code::Args;
+#[cfg(target_arch = "x86_64")]
+use crate::code::Prim;
 use crate::code::{Code, Ins, Program};
 use crate::ir::{Module, Reg};
 use crate::types::Ty;
@@ -673,6 +675,63 @@ impl Asm<'_> {
         }
     }
 
+    /// Native scalar conversion primitives (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
+    fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
+        let Some(&[a]) = self
+            .code
+            .args
+            .get(args.0 as usize..(args.0 as usize + args.1 as usize))
+        else {
+            return false;
+        };
+        match p {
+            Prim::IntToF64 => {
+                self.guard(a, Value::TAG_INT);
+                self.guard_plain(d);
+                // cvtsi2sd xmm0, qword [rdi + a*24 + 8]
+                self.val(&[0xF2, 0x48, 0x0F, 0x2A, 0x87], a);
+                // movsd [rdi + d*24 + 8], xmm0
+                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
+            Prim::F64ToF32 => {
+                self.guard(a, Value::TAG_F64);
+                self.guard_plain(d);
+                self.load_float(Kind::F64, a);
+                self.compare_float(Kind::F64, None);
+                self.exit_if(P);
+                // cvtsd2ss xmm0, xmm0
+                self.bytes.extend_from_slice(&[0xF2, 0x0F, 0x5A, 0xC0]);
+                // movss [rdi + d*24 + 8], xmm0
+                self.val(&[0xF3, 0x0F, 0x11, 0x87], d);
+                self.set_tag(d, Value::TAG_F32);
+                true
+            }
+            Prim::F32ToF64 => {
+                self.guard(a, Value::TAG_F32);
+                self.guard_plain(d);
+                self.load_float(Kind::F32, a);
+                self.compare_float(Kind::F32, None);
+                self.exit_if(P);
+                // cvtss2sd xmm0, xmm0
+                self.bytes.extend_from_slice(&[0xF3, 0x0F, 0x5A, 0xC0]);
+                // movsd [rdi + d*24 + 8], xmm0
+                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
+                self.set_tag(d, Value::TAG_F64);
+                true
+            }
+            Prim::Nat => {
+                self.guard(a, Value::TAG_NAT);
+                self.guard_plain(d);
+                self.val(&[0x48, 0x8B, 0x87], a);
+                self.store(d, Value::TAG_NAT);
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn constant(&mut self, d: Reg, k: u32) -> bool {
         let (bits, tag) = match self.code.consts.get(k as usize) {
             Some(Value::Int(x)) => (*x as u64, Value::TAG_INT),
@@ -762,6 +821,7 @@ impl Asm<'_> {
             Ins::Get(d, a, k) => self.get(d, a, k),
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
             Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
+            Ins::Prim(d, p, args) => self.prim(d, p, args),
             _ => self.branch(ins),
         }
     }
@@ -1243,6 +1303,7 @@ impl Asm<'_> {
                     | Ins::Get(..)
                     | Ins::IsVariant(..)
                     | Ins::Payload(..)
+                    | Ins::Prim(..)
             ) && self.fixups.len() == fixups
             {
                 // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
