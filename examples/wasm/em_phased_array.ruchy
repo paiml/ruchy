@@ -1,0 +1,7 @@
+def af (k : Nat) (re : f64) (im : f64) : f64 :=
+  if k == 0 then sqrt_f64 (re * re + im * im)
+  else
+    let psi := nat_to_f64 (k - 1) * 3.141592653589793 * (sin_f64 0.35 - sin_f64 0.25)
+    af (k - 1) (re + cos_f64 psi) (im + sin_f64 psi)
+
+def main : f64 := af 8 0.0 0.0

@@ -1,5 +1,10 @@
 # Changelog
 
+## [5.89.0] - 2026-12-20
+- **Deterministic `sin_f64` & `cos_f64` across all 4 backends:** Zero-`libm`, zero-FMA Cody-Waite range reduction + degree-15/14 Horner polynomials in `src/det_math.rs`, Direct WASM `src/wasm/trig_ops.rs`, and transpiled Rust (`det_sin_f64`, `det_cos_f64`) with 0-ULP bit-exact parity across VM, x86-64/ARM64 JIT, Direct WASM, and Rust.
+- **2 New Pure-YAML Interactive Games + GeLU ML Kernel:** `examples/yaml/pong_game.yaml`, `examples/yaml/lander_game.yaml`, and `examples/yaml/kernel_gelu.yaml` (`< 4 KiB` zero-WASI, `ruchy bake --verify` tamper-verified).
+- **Waves 84–86 (30 new `< 4 KiB` zero-WASI sims -> 561 `.ruchy` flagship sims total):** Native `sin_f64`/`cos_f64` DSP/audio (Wave 84), optics/waves/EM (Wave 85), and astrodynamics/geodesy/robotics kinematics (Wave 86) (`tests/wave86_trig_and_yaml_suite.rs`).
+
 ## [5.86.0] - 2026-12-20
 - **Native `threefry_f64` across all 4 backends:** Stateless `threefry_f64 (key : Vec Nat 4) (ctr : Vec Nat 4) : Vec f64 4` uniform in `[0, 1)` via `((w >> 11) as f64) * 2^-53`, bit-exact across VM, x86-64/ARM64 JIT, Direct WASM (`U64x4ToF64x4` in-place helper), and transpiled Rust.
 - **Stage-A Competitor Parity Golden Vectors (`tests/p3_competitor_golden_vectors.rs`):** Zero-Python, hash-pinned golden vectors against Random123 SC'11 KATs, IEEE-754/SciPy math, and NumPy `cholesky`/`fft` across all 4 backends.

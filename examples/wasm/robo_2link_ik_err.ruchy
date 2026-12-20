@@ -1,0 +1,12 @@
+def ik_step (k : Nat) (t1 : f64) (t2 : f64) : f64 :=
+  if k == 0 then t1 + t2
+  else
+    let x := cos_f64 t1 + cos_f64 (t1 + t2)
+    let y := sin_f64 t1 + sin_f64 (t1 + t2)
+    let ex := 1.1 - x
+    let ey := 1.0 - y
+    let dt1 := 0.1 * ((0.0 - sin_f64 t1) * ex + cos_f64 t1 * ey)
+    let dt2 := 0.1 * ((0.0 - sin_f64 (t1 + t2)) * ex + cos_f64 (t1 + t2) * ey)
+    ik_step (k - 1) (t1 + dt1) (t2 + dt2)
+
+def main : f64 := ik_step 20 0.3 0.5

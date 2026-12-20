@@ -1,0 +1,8 @@
+def chirp (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 24.0
+  else
+    let t := nat_to_f64 k * 0.05
+    let s := sin_f64 (6.283185307179586 * (2.0 * t + 1.5 * t * t))
+    chirp (k - 1) (acc + s * s)
+
+def main : f64 := chirp 24 0.0

@@ -1,0 +1,9 @@
+def hann (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then sqrt_f64 (acc / 16.0)
+  else
+    let n := nat_to_f64 (k - 1)
+    let w := 0.5 * (1.0 - cos_f64 (6.283185307179586 * n / 15.0))
+    let x := sin_f64 (0.8 * n) * w
+    hann (k - 1) (acc + x * x)
+
+def main : f64 := hann 16 0.0

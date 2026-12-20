@@ -1,0 +1,4 @@
+def sun_decl (day : f64) : f64 :=
+  0.4090928042223289 * sin_f64 (6.283185307179586 * (day - 81.0) / 365.0)
+
+def main : f64 := sun_decl 172.0 + sun_decl 355.0 + sun_decl 110.0

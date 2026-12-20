@@ -1,0 +1,9 @@
+def dft_bin (k : Nat) (re : f64) (im : f64) : f64 :=
+  if k == 0 then sqrt_f64 (re * re + im * im)
+  else
+    let n := nat_to_f64 (k - 1)
+    let x := sin_f64 (6.283185307179586 * 3.0 * n / 16.0) + 0.5 * cos_f64 (6.283185307179586 * 3.0 * n / 16.0)
+    let ang := 6.283185307179586 * 3.0 * n / 16.0
+    dft_bin (k - 1) (re + x * cos_f64 ang) (im - x * sin_f64 ang)
+
+def main : f64 := dft_bin 16 0.0 0.0

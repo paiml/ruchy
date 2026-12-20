@@ -1,0 +1,8 @@
+def dp (k : Nat) (t1 : f64) (w1 : f64) (t2 : f64) (w2 : f64) : f64 :=
+  if k == 0 then t1 + t2 + w1 + w2
+  else
+    let a1 := (0.0 - 9.81 * sin_f64 t1) - 0.4 * sin_f64 (t1 - t2)
+    let a2 := (0.0 - 9.81 * sin_f64 t2) + 0.4 * sin_f64 (t1 - t2)
+    dp (k - 1) (t1 + w1 * 0.02) (w1 + a1 * 0.02) (t2 + w2 * 0.02) (w2 + a2 * 0.02)
+
+def main : f64 := dp 24 0.6 0.0 0.9 0.2

@@ -1,0 +1,6 @@
+def fk (th1 : f64) (th2 : f64) (l1 : f64) (l2 : f64) : f64 :=
+  let x := l1 * cos_f64 th1 + l2 * cos_f64 (th1 + th2)
+  let y := l1 * sin_f64 th1 + l2 * sin_f64 (th1 + th2)
+  sqrt_f64 (x * x + y * y) + x + y
+
+def main : f64 := fk 0.65 0.45 1.2 0.9

@@ -1,0 +1,8 @@
+def coriolis (k : Nat) (vx : f64) (vy : f64) (f : f64) : f64 :=
+  if k == 0 then sqrt_f64 (vx * vx + vy * vy) + vx
+  else
+    let ax := f * vy
+    let ay := 0.0 - f * vx
+    coriolis (k - 1) (vx + ax * 60.0) (vy + ay * 60.0) f
+
+def main : f64 := coriolis 20 12.0 0.0 (2.0 * 0.000072921 * sin_f64 0.7853981633974483)

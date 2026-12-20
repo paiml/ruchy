@@ -131,6 +131,68 @@ pub fn ln_f64(mut x: f64) -> f64 {
     canon_f64(ef * LN2_HI + (ef * LN2_LO + ln_m))
 }
 
+/// Deterministic, zero-`libm`, zero-FMA `sin_f64` / `cos_f64` core.
+/// `q_off = 0` computes `sin(x)`, `q_off = 1` computes `cos(x)`.
+/// Uses Cody-Waite range reduction mod `pi/2` and degree-15/14 Horner polynomials.
+#[inline]
+fn trig_core_f64(x: f64, q_off: i64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax >= 1.0e15 {
+        return 0.0;
+    }
+    const INV_HALF_PI: f64 = std::f64::consts::FRAC_2_PI;
+    const HALF_PI_HI: f64 = 1.570_796_326_734_125_6;
+    const HALF_PI_LO: f64 = 6.077_100_506_506_192e-11;
+    let scaled = x * INV_HALF_PI;
+    let k = (if scaled >= 0.0 {
+        scaled + 0.5
+    } else {
+        scaled - 0.5
+    }) as i64;
+    let kf = k as f64;
+    let r = (x - kf * HALF_PI_HI) - kf * HALF_PI_LO;
+    let r2 = r * r;
+    let q = (k.wrapping_add(q_off)) & 3;
+    let mag = if (q & 1) == 0 {
+        let mut p = -1.0 / 1_307_674_368_000.0;
+        p = p * r2 + 1.0 / 6_227_020_800.0;
+        p = p * r2 - 1.0 / 39_916_800.0;
+        p = p * r2 + 1.0 / 362_880.0;
+        p = p * r2 - 1.0 / 5_040.0;
+        p = p * r2 + 1.0 / 120.0;
+        p = p * r2 - 1.0 / 6.0;
+        p = p * r2 + 1.0;
+        r * p
+    } else {
+        let mut p = -1.0 / 87_178_291_200.0;
+        p = p * r2 + 1.0 / 479_001_600.0;
+        p = p * r2 - 1.0 / 3_628_800.0;
+        p = p * r2 + 1.0 / 40_320.0;
+        p = p * r2 - 1.0 / 720.0;
+        p = p * r2 + 1.0 / 24.0;
+        p = p * r2 - 0.5;
+        p * r2 + 1.0
+    };
+    if q >= 2 {
+        0.0 - mag
+    } else {
+        mag
+    }
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `sin_f64(x)`.
+pub fn sin_f64(x: f64) -> f64 {
+    trig_core_f64(x, 0)
+}
+
+/// Deterministic, zero-`libm`, zero-FMA `cos_f64(x)`.
+pub fn cos_f64(x: f64) -> f64 {
+    trig_core_f64(x, 1)
+}
+
 /// Standalone Rust source for transpiled programs using `exp_f64` / `ln_f64`.
 pub(crate) const RUNTIME_DET_MATH: &str = r##"
 fn det_exp_f64(x: f64) -> f64 {
@@ -188,4 +250,46 @@ fn det_ln_f64(mut x: f64) -> f64 {
     let out = ef * 0.693_147_180_369_123_8 + (ef * 1.908_214_929_270_587_7e-10 + 2.0 * t * s);
     if out.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { out }
 }
+
+fn det_trig_core_f64(x: f64, q_off: i64) -> f64 {
+    if !x.is_finite() {
+        return f64::NAN;
+    }
+    let ax = if x < 0.0 { 0.0 - x } else { x };
+    if ax >= 1.0e15 {
+        return 0.0;
+    }
+    const INV_HALF_PI: f64 = std::f64::consts::FRAC_2_PI;
+    const HALF_PI_HI: f64 = 1.570_796_326_734_125_6;
+    const HALF_PI_LO: f64 = 6.077_100_506_506_192e-11;
+    let scaled = x * INV_HALF_PI;
+    let k = (if scaled >= 0.0 { scaled + 0.5 } else { scaled - 0.5 }) as i64;
+    let kf = k as f64;
+    let r = (x - kf * HALF_PI_HI) - kf * HALF_PI_LO;
+    let r2 = r * r;
+    let q = (k.wrapping_add(q_off)) & 3;
+    let mag = if (q & 1) == 0 {
+        let mut p = -1.0 / 1_307_674_368_000.0;
+        p = p * r2 + 1.0 / 6_227_020_800.0;
+        p = p * r2 - 1.0 / 39_916_800.0;
+        p = p * r2 + 1.0 / 362_880.0;
+        p = p * r2 - 1.0 / 5_040.0;
+        p = p * r2 + 1.0 / 120.0;
+        p = p * r2 - 1.0 / 6.0;
+        p = p * r2 + 1.0;
+        r * p
+    } else {
+        let mut p = -1.0 / 87_178_291_200.0;
+        p = p * r2 + 1.0 / 479_001_600.0;
+        p = p * r2 - 1.0 / 3_628_800.0;
+        p = p * r2 + 1.0 / 40_320.0;
+        p = p * r2 - 1.0 / 720.0;
+        p = p * r2 + 1.0 / 24.0;
+        p = p * r2 - 0.5;
+        p * r2 + 1.0
+    };
+    if q >= 2 { 0.0 - mag } else { mag }
+}
+fn det_sin_f64(x: f64) -> f64 { det_trig_core_f64(x, 0) }
+fn det_cos_f64(x: f64) -> f64 { det_trig_core_f64(x, 1) }
 "##;

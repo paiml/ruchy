@@ -1,0 +1,24 @@
+# Pure-YAML Provable Pong Stepper (zero-WASI < 4 KiB, export: true).
+def: step_pong
+total: true
+export: true
+args:
+  bx: f64
+  by: f64
+  vx: f64
+  vy: f64
+  pad_y: f64
+  dt: f64
+returns: f64
+body: |
+  let nx := bx + vx * dt
+  let ny := by + vy * dt
+  let bounced_y := if ny < 0.0 then 0.0 - ny else if ny > 10.0 then 20.0 - ny else ny
+  let hit_pad := if nx <= 1.0 then (if bounced_y >= pad_y - 1.5 then (if bounced_y <= pad_y + 1.5 then 1.0 else 0.0) else 0.0) else 0.0
+  nx + bounced_y + hit_pad
+---
+def: main
+total: true
+returns: f64
+body: |
+  step_pong 1.2 4.5 (0.0 - 3.0) 1.5 4.8 0.1

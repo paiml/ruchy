@@ -1,0 +1,8 @@
+def pluck (k : Nat) (y1 : f64) (y2 : f64) (acc : f64) : f64 :=
+  if k == 0 then acc / 32.0
+  else
+    let x := sin_f64 (nat_to_f64 k * 0.7) * exp_f64 (0.0 - nat_to_f64 k * 0.1)
+    let y := 0.495 * (y1 + y2) + 0.1 * x
+    pluck (k - 1) y y1 (acc + y * y)
+
+def main : f64 := pluck 32 0.5 0.3 0.0

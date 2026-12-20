@@ -1,0 +1,7 @@
+def cyclo (k : Nat) (x : f64) (y : f64) : f64 :=
+  if k == 0 then sqrt_f64 (x * x + y * y)
+  else
+    let t := nat_to_f64 k * 0.1
+    cyclo (k - 1) (x + 0.1 * cos_f64 (2.0 * t)) (y + 0.1 * sin_f64 (2.0 * t))
+
+def main : f64 := cyclo 24 1.0 0.0

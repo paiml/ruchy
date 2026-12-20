@@ -1,0 +1,190 @@
+//! On-demand Direct-WASM 1.0 deterministic zero-FMA `sin_f64` and `cos_f64` helpers.
+//! Bit-identical to `src/det_math.rs::{sin_f64, cos_f64}` on every IEEE-754 input.
+
+use super::{sleb, uleb, F64, I64};
+
+fn i64c(c: &mut Vec<u8>, v: i64) {
+    c.push(0x42);
+    sleb(c, v);
+}
+fn f64c(c: &mut Vec<u8>, v: f64) {
+    c.push(0x44);
+    c.extend_from_slice(&v.to_le_bytes());
+}
+
+fn lget(c: &mut Vec<u8>, l: u32) {
+    c.push(0x20);
+    uleb(c, u64::from(l));
+}
+fn lset(c: &mut Vec<u8>, l: u32) {
+    c.push(0x21);
+    uleb(c, u64::from(l));
+}
+fn ltee(c: &mut Vec<u8>, l: u32) {
+    c.push(0x22);
+    uleb(c, u64::from(l));
+}
+
+/// Pure WASM 1.0 no-FMA `trig_core_f64(x: f64) -> f64` (`q_off = 0` for sin, `1` for cos).
+pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
+    // Param 0: x (f64)
+    // Locals: f64 x 6 (1=ax, 2=scaled, 3=r, 4=r2, 5=p, 6=mag), i64 x 2 (7=k, 8=q)
+    let (x, ax, scaled, r, r2, p, mag) = (0u32, 1u32, 2u32, 3u32, 4u32, 5u32, 6u32);
+    let (k, q) = (7u32, 8u32);
+    let mut c = Vec::new();
+
+    // if x != x || x == +inf || x == -inf { return NaN; }
+    lget(&mut c, x);
+    lget(&mut c, x);
+    c.push(0x62); // f64.ne
+    lget(&mut c, x);
+    f64c(&mut c, f64::INFINITY);
+    c.push(0x61); // f64.eq
+    c.push(0x72); // i32.or
+    lget(&mut c, x);
+    f64c(&mut c, f64::NEG_INFINITY);
+    c.push(0x61); // f64.eq
+    c.push(0x72); // i32.or
+    c.extend_from_slice(&[0x04, 0x40]);
+    f64c(&mut c, f64::NAN);
+    c.push(0x0f); // return
+    c.push(0x0b);
+
+    // ax = if x < 0.0 { 0.0 - x } else { x }
+    lget(&mut c, x);
+    f64c(&mut c, 0.0);
+    c.push(0x63); // f64.lt
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, 0.0);
+    lget(&mut c, x);
+    c.push(0xa1); // f64.sub
+    c.push(0x05);
+    lget(&mut c, x);
+    c.push(0x0b);
+    ltee(&mut c, ax);
+    f64c(&mut c, 1.0e15);
+    c.push(0x66); // f64.ge
+    c.extend_from_slice(&[0x04, 0x40]);
+    f64c(&mut c, 0.0);
+    c.push(0x0f);
+    c.push(0x0b);
+
+    // scaled = x * INV_HALF_PI
+    lget(&mut c, x);
+    f64c(&mut c, std::f64::consts::FRAC_2_PI);
+    c.push(0xa2);
+    ltee(&mut c, scaled);
+    f64c(&mut c, 0.0);
+    c.push(0x66); // f64.ge
+    c.extend_from_slice(&[0x04, F64]);
+    lget(&mut c, scaled);
+    f64c(&mut c, 0.5);
+    c.push(0xa0);
+    c.push(0x05);
+    lget(&mut c, scaled);
+    f64c(&mut c, 0.5);
+    c.push(0xa1);
+    c.push(0x0b);
+    c.push(0xb0); // i64.trunc_f64_s
+    ltee(&mut c, k);
+    c.push(0xb9); // f64.convert_i64_s -> kf on stack (save in scaled)
+    lset(&mut c, scaled);
+
+    // r = (x - kf * HALF_PI_HI) - kf * HALF_PI_LO
+    lget(&mut c, x);
+    lget(&mut c, scaled);
+    f64c(&mut c, 1.570_796_326_734_125_6);
+    c.push(0xa2);
+    c.push(0xa1);
+    lget(&mut c, scaled);
+    f64c(&mut c, 6.077_100_506_506_192e-11);
+    c.push(0xa2);
+    c.push(0xa1);
+    ltee(&mut c, r);
+    lget(&mut c, r);
+    c.push(0xa2);
+    lset(&mut c, r2);
+
+    // q = (k + q_off) & 3
+    lget(&mut c, k);
+    i64c(&mut c, q_off);
+    c.push(0x7c); // i64.add
+    i64c(&mut c, 3);
+    c.push(0x83); // i64.and
+    ltee(&mut c, q);
+    i64c(&mut c, 1);
+    c.push(0x83); // i64.and
+    c.push(0x50); // i64.eqz
+    c.extend_from_slice(&[0x04, F64]);
+
+    // (q & 1) == 0 -> sin poly
+    f64c(&mut c, -1.0 / 1_307_674_368_000.0);
+    lset(&mut c, p);
+    for coeff in [
+        1.0 / 6_227_020_800.0,
+        -1.0 / 39_916_800.0,
+        1.0 / 362_880.0,
+        -1.0 / 5_040.0,
+        1.0 / 120.0,
+        -1.0 / 6.0,
+        1.0,
+    ] {
+        lget(&mut c, p);
+        lget(&mut c, r2);
+        c.push(0xa2);
+        f64c(&mut c, coeff);
+        c.push(0xa0);
+        lset(&mut c, p);
+    }
+    lget(&mut c, r);
+    lget(&mut c, p);
+    c.push(0xa2);
+
+    c.push(0x05); // else -> cos poly
+    f64c(&mut c, -1.0 / 87_178_291_200.0);
+    lset(&mut c, p);
+    for coeff in [
+        1.0 / 479_001_600.0,
+        -1.0 / 3_628_800.0,
+        1.0 / 40_320.0,
+        -1.0 / 720.0,
+        1.0 / 24.0,
+        -0.5,
+    ] {
+        lget(&mut c, p);
+        lget(&mut c, r2);
+        c.push(0xa2);
+        f64c(&mut c, coeff);
+        c.push(0xa0);
+        lset(&mut c, p);
+    }
+    lget(&mut c, p);
+    lget(&mut c, r2);
+    c.push(0xa2);
+    f64c(&mut c, 1.0);
+    c.push(0xa0);
+    c.push(0x0b); // end if
+    lset(&mut c, mag);
+
+    // if q >= 2 { 0.0 - mag } else { mag }
+    lget(&mut c, q);
+    i64c(&mut c, 2);
+    c.push(0x59); // i64.ge_s
+    c.extend_from_slice(&[0x04, F64]);
+    f64c(&mut c, 0.0);
+    lget(&mut c, mag);
+    c.push(0xa1);
+    c.push(0x05);
+    lget(&mut c, mag);
+    c.push(0x0b);
+    c.push(0x0b); // end func
+
+    let mut out = Vec::new();
+    uleb(&mut out, 2);
+    uleb(&mut out, 6);
+    out.push(F64);
+    uleb(&mut out, 2);
+    out.push(I64);
+    out.extend_from_slice(&c);
+    out
+}

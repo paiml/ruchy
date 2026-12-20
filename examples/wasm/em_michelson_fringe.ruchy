@@ -1,0 +1,8 @@
+def fringe (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let phi := nat_to_f64 k * 0.4
+    let i := 0.5 * (1.0 + cos_f64 phi)
+    fringe (k - 1) (acc + i)
+
+def main : f64 := fringe 16 0.0

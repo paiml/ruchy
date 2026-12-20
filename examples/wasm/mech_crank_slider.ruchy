@@ -1,0 +1,11 @@
+def slider (k : Nat) (acc : f64) : f64 :=
+  if k == 0 then acc / 16.0
+  else
+    let th := nat_to_f64 k * 0.35
+    let r := 0.4
+    let l := 1.4
+    let s := r * sin_f64 th
+    let x := r * cos_f64 th + sqrt_f64 (l * l - s * s)
+    slider (k - 1) (acc + x)
+
+def main : f64 := slider 16 0.0
