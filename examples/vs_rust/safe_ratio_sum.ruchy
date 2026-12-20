@@ -1,0 +1,9 @@
+def div_pos (a : Int) (b : Int) : Int
+  requires b > 0 :=
+  a / b
+
+def main : Int :=
+  let mut s := 0
+  for i in 1..101 do
+    s := s + div_pos (i * 17) (i + 3)
+  s

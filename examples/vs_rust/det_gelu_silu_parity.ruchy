@@ -1,0 +1,4 @@
+def main : f64 :=
+  let a := gelu_f64 1.25 + silu_f64 0.75
+  let b := erf_f64 0.5 + sigmoid_f64 1.0
+  a + b
