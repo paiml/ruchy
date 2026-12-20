@@ -1,0 +1,16 @@
+-- Secant method root finder for f(x) = x^3 - x - 2 = 0 (real root ~ 1.5213797)
+def f (x : f64) : f64 :=
+  x * x * x - x - 2.0
+
+def main : f64 :=
+  let mut x0 := 1.0
+  let mut x1 := 2.0
+  for _iter in 0..10 do
+    let f0 := f x0
+    let f1 := f x1
+    let denom := f1 - f0
+    if denom > 0.000000000001 || denom < -0.000000000001 then
+      let x2 := x1 - f1 * (x1 - x0) / denom
+      x0 := x1
+      x1 := x2
+  x1

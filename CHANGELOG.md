@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.28.0] - 2026-12-20
+
+### Added
+- **Direct WASM 23.0 (`src/wasm/emit.rs`):** `fill(n, vec)` now marks the prototype `Vec` header (`offset +4 = 1`) as shared so mutating any row of a `fill`-constructed 2D matrix triggers `__ruchy_cow_vec` instead of aliasing all rows.
+- **Prover Power 22.0 (`src/vc.rs`):** Unified `Op::If` branch joins into a recursive `join_val` supporting arbitrary-depth nested `Val::Fields` and `Val::Variant` (e.g., `Variant(Fields(Vec))`), shrinking `src/vc.rs` while discharging nested record-in-enum bounds checks under Lean 4.15.0 `ruchy prove --strict`.
+- **75-Flagship-Sim Milestone (`examples/wasm/`):** Added 5 new `< 4 KiB` zero-WASI Direct-WASM simulations (75 total): `fft_radix2_8pt.ruchy`, `lu_decomp_3x3.ruchy`, `secant_root.ruchy`, `kmeans_2d_3cluster.ruchy`, and `toposort_dag_6node.ruchy`, all verified 4-way bit-exact (`VM == x86-64 JIT == ARM64 JIT == Direct WASM`).
+
 ## [5.27.0] - 2026-12-20
 
 ### Added

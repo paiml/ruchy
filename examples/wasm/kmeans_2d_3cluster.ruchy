@@ -1,0 +1,32 @@
+-- 2D K-Means clustering on 9 points with 3 centroids (10 Lloyd iterations)
+def main : f64 :=
+  let px := [1.0, 1.5, 0.8, 5.0, 5.4, 4.7, 9.0, 8.6, 9.5]
+  let py := [1.0, 1.2, 0.9, 5.2, 4.9, 5.3, 1.1, 0.8, 1.4]
+  let mut cx := [0.5, 4.5, 8.5]
+  let mut cy := [0.5, 4.5, 0.5]
+  let mut sx := [0.0, 0.0, 0.0]
+  let mut sy := [0.0, 0.0, 0.0]
+  let mut cnt := [0.0, 0.0, 0.0]
+  for _iter in 0..10 do
+    for k in 0..3 do
+      sx[k] := 0.0
+      sy[k] := 0.0
+      cnt[k] := 0.0
+    for i in 0..9 do
+      let mut best : Nat := 0
+      let mut best_d := 1000000.0
+      for k in 0..3 do
+        let dx := px[i] - cx[k]
+        let dy := py[i] - cy[k]
+        let d := dx * dx + dy * dy
+        if d < best_d then
+          best_d := d
+          best := k
+      sx[best] := sx[best] + px[i]
+      sy[best] := sy[best] + py[i]
+      cnt[best] := cnt[best] + 1.0
+    for k in 0..3 do
+      if cnt[k] > 0.0 then
+        cx[k] := sx[k] / cnt[k]
+        cy[k] := sy[k] / cnt[k]
+  sum cx + sum cy

@@ -766,90 +766,57 @@ impl Walk<'_> {
                 continue;
             }
             let reg = reg as Reg;
-            let either = |walk: &mut Self, x: &Term, y: &Term, v: &Term| {
-                walk.facts.push(both(&not(&c), "\\/", &rel(v, "=", x)));
-                walk.facts.push(both(&c, "\\/", &rel(v, "=", y)));
-            };
-            match (t, o) {
-                (Val::Bool(p), Val::Bool(q)) => {
-                    let p = both(&c, "/\\", &p);
-                    let q = both(&not(&c), "/\\", &q);
-                    self.set(reg, Val::Bool(both(&p, "\\/", &q)));
-                }
-                (Val::Whole(x), Val::Whole(y)) => {
-                    self.unknown(reg);
-                    if let Some(v) = self.whole(reg) {
-                        either(self, &x, &y, &v);
-                    }
-                }
-                (Val::Vector(x), Val::Vector(y)) => {
-                    self.unknown(reg);
-                    if let Val::Vector(v) = self.get(reg) {
-                        either(self, &x, &y, &v);
-                    }
-                }
-                (Val::Fields(ts), Val::Fields(os)) if ts.len() == os.len() => {
-                    let mut joined = Vec::with_capacity(ts.len());
-                    for (tf, of) in ts.into_iter().zip(os) {
-                        if tf == of {
-                            joined.push(tf);
-                        } else {
-                            match (tf, of) {
-                                (Val::Whole(x), Val::Whole(y)) => {
-                                    let v = self.var();
-                                    either(self, &x, &y, &v);
-                                    joined.push(Val::Whole(v));
-                                }
-                                (Val::Vector(x), Val::Vector(y)) => {
-                                    let v = self.var();
-                                    either(self, &x, &y, &v);
-                                    joined.push(Val::Vector(v));
-                                }
-                                (Val::Bool(p), Val::Bool(q)) => {
-                                    let p = both(&c, r"/\", &p);
-                                    let q = both(&not(&c), r"/\", &q);
-                                    joined.push(Val::Bool(both(&p, r"\/", &q)));
-                                }
-                                _ => joined.push(Val::Other),
-                            }
-                        }
-                    }
-                    self.set(reg, Val::Fields(joined));
-                }
-                (Val::Variant(tt, ts), Val::Variant(ot, os))
-                    if tt == ot && ts.len() == os.len() =>
-                {
-                    let mut joined = Vec::with_capacity(ts.len());
-                    for (tf, of) in ts.into_iter().zip(os) {
-                        if tf == of {
-                            joined.push(tf);
-                        } else {
-                            match (tf, of) {
-                                (Val::Whole(x), Val::Whole(y)) => {
-                                    let v = self.var();
-                                    either(self, &x, &y, &v);
-                                    joined.push(Val::Whole(v));
-                                }
-                                (Val::Vector(x), Val::Vector(y)) => {
-                                    let v = self.var();
-                                    either(self, &x, &y, &v);
-                                    joined.push(Val::Vector(v));
-                                }
-                                (Val::Bool(p), Val::Bool(q)) => {
-                                    let p = both(&c, r"/\", &p);
-                                    let q = both(&not(&c), r"/\", &q);
-                                    joined.push(Val::Bool(both(&p, r"\/", &q)));
-                                }
-                                _ => joined.push(Val::Other),
-                            }
-                        }
-                    }
-                    self.set(reg, Val::Variant(tt, joined));
-                }
-                _ => self.unknown(reg),
+            let joined = self.join_val(&c, t, o);
+            if matches!(joined, Val::Other) {
+                self.unknown(reg);
+            } else {
+                self.set(reg, joined);
             }
         }
         true
+    }
+
+    /// Recursively joins two symbolic values across an `if` branch with condition `c`.
+    fn join_val(&mut self, c: &Prop, t: Val, o: Val) -> Val {
+        if t == o {
+            return t;
+        }
+        match (t, o) {
+            (Val::Bool(p), Val::Bool(q)) => {
+                let p = both(c, r"/\", &p);
+                let q = both(&not(c), r"/\", &q);
+                Val::Bool(both(&p, r"\/", &q))
+            }
+            (Val::Whole(x), Val::Whole(y)) => {
+                let v = self.var();
+                self.facts.push(both(&not(c), r"\/", &rel(&v, "=", &x)));
+                self.facts.push(both(c, r"\/", &rel(&v, "=", &y)));
+                Val::Whole(v)
+            }
+            (Val::Vector(x), Val::Vector(y)) => {
+                let v = self.var();
+                self.facts.push(both(&not(c), r"\/", &rel(&v, "=", &x)));
+                self.facts.push(both(c, r"\/", &rel(&v, "=", &y)));
+                Val::Vector(v)
+            }
+            (Val::Fields(ts), Val::Fields(os)) if ts.len() == os.len() => {
+                let joined = ts
+                    .into_iter()
+                    .zip(os)
+                    .map(|(tf, of)| self.join_val(c, tf, of))
+                    .collect();
+                Val::Fields(joined)
+            }
+            (Val::Variant(tt, ts), Val::Variant(ot, os)) if tt == ot && ts.len() == os.len() => {
+                let joined = ts
+                    .into_iter()
+                    .zip(os)
+                    .map(|(tf, of)| self.join_val(c, tf, of))
+                    .collect();
+                Val::Variant(tt, joined)
+            }
+            _ => Val::Other,
+        }
     }
 
     fn counted(&mut self, var: Reg, lo: Reg, hi: Reg, body: &[Op]) {
