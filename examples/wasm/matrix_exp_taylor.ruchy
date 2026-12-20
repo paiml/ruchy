@@ -1,0 +1,29 @@
+-- 2x2 Matrix exponential exp(A) via 8-term Taylor series (trace checksum)
+def main : f64 :=
+  let a00 := 0.2
+  let a01 := 0.1
+  let a10 := -0.1
+  let a11 := 0.3
+  let mut s00 := 1.0
+  let mut s01 := 0.0
+  let mut s10 := 0.0
+  let mut s11 := 1.0
+  let mut t00 := 1.0
+  let mut t01 := 0.0
+  let mut t10 := 0.0
+  let mut t11 := 1.0
+  for k in 1..9 do
+    let kf := int_to_f64 k
+    let n00 := (t00 * a00 + t01 * a10) / kf
+    let n01 := (t00 * a01 + t01 * a11) / kf
+    let n10 := (t10 * a00 + t11 * a10) / kf
+    let n11 := (t10 * a01 + t11 * a11) / kf
+    t00 := n00
+    t01 := n01
+    t10 := n10
+    t11 := n11
+    s00 := s00 + t00
+    s01 := s01 + t01
+    s10 := s10 + t10
+    s11 := s11 + t11
+  s00 + s01 + s10 + s11

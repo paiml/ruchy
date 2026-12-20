@@ -1,0 +1,17 @@
+-- 2x2 symmetric matrix eigenvalue & determinant invariant via Newton sqrt
+def sqrt_newton (x : f64) : f64 :=
+  let mut g := if x > 1.0 then x * 0.5 else 1.0
+  for step in 0..12 do
+    g := 0.5 * (g + x / g)
+  g
+
+def main : f64 :=
+  let a := 5.0
+  let b := 2.0
+  let d := 2.0
+  let tr := a + d
+  let disc := (a - d) * (a - d) + 4.0 * b * b
+  let root := sqrt_newton disc
+  let l1 := 0.5 * (tr + root)
+  let l2 := 0.5 * (tr - root)
+  l1 * l1 + l2 * l2

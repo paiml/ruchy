@@ -1,0 +1,20 @@
+-- 1D Rule-110 Turing-complete cellular automaton (16 cells, 20 generations)
+def rule110 (l : Int) (c : Int) (r : Int) : Int :=
+  let pat := l * 4 + c * 2 + r
+  if pat == 7 || pat == 4 || pat == 0 then 0 else 1
+
+def main : Int :=
+  let mut cur := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0]
+  let mut nxt := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for gen in 0..20 do
+    for i in 0..16 do
+      let l := cur[(i + 15) % 16]
+      let c := cur[i]
+      let r := cur[(i + 1) % 16]
+      nxt[i] := rule110 l c r
+    for i in 0..16 do
+      cur[i] := nxt[i]
+  let mut mask := 0
+  for i in 0..16 do
+    mask := mask * 2 + cur[i]
+  mask

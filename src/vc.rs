@@ -585,6 +585,13 @@ impl Walk<'_> {
             nonzero
         };
         self.checked(kind, Some(goal));
+        if let (Some(xv), Some(yv)) = (x.lit, y.lit) {
+            if yv != 0 && !(lo < 0 && xv == INT_MIN && yv == -1) {
+                let val = if kind == Kind::Div { xv / yv } else { xv % yv };
+                self.set(dst, Val::Whole(lit(val)));
+                return;
+            }
+        }
         self.unknown(dst);
         if lo == 0 {
             // For unsigned `Nat`, if `self.checked` did not fault then `y > 0`,

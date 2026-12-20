@@ -1,0 +1,13 @@
+-- Circular ring-buffer & modular open-addressing hash accumulator (power-of-2 size 16)
+def main : Int :=
+  let mut ring := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  let mut h : Nat := 7
+  for i in 0..40 do
+    h := (h * 5 + 3) % 16
+    ring[h] := ring[h] + 1
+  let mut acc := 0
+  let mut w := 1
+  for i in 0..16 do
+    acc := acc + ring[i] * w
+    w := w + 1
+  acc
