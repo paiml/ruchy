@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.46.0] - 2026-12-20
+
+### Added
+- **160-Flagship-Sim Milestone (`examples/wasm/*.ruchy`, `tests/wave46_suite.rs`):** 10 new zero-WASI `< 4 KiB` Direct-WASM flagship simulations (`comb_sort_10`, `gnome_sort_10`, `cocktail_sort_10`, `counting_inversions_8`, `stirling_second_7`, `derangements_dp_10`, `eulerian_numbers_6`, `burnside_necklace_6`, `bernstein_basis_5`, `bernoulli_euler_maclaurin`), bringing the verified 4-way bit-exact flagship suite to **160 simulations**.
+- **Direct WASM `f64`/`f32` Comparison Folding & Integer Self-Identity Peepholes (`src/wasm/const_fold.rs`):** Compile-time IEEE-754 finite `f64`/`f32` comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`) fold into `consts.bools` for dead-branch `Op::If` elimination; symbolic `x - x == 0`, `x * 0 == 0`, and reflexive integer comparisons (`x == x -> true`, etc.) fold directly to constants.
+- **Prover Power 31.0 (`src/vc.rs`):** Symbolic additive and multiplicative identities (`x + 0 == x`, `x - 0 == x`, `x * 1 == x`, `x * 0 == 0`) simplify terms after overflow verification, preserving zero claim weakening under live Lean `4.15.0` `--strict`.
+
 ## [5.45.0] - 2026-12-20
 
 - **150-Flagship-Sim Sesquicentennial Milestone (`examples/wasm/*.ruchy`):** Added 10 new `< 4 KiB` zero-WASI Direct-WASM simulations (`shellsort_10`, `insertion_sort_10`, `selection_sort_10`, `chebyshev_nodes_6`, `hermite_poly_eval`, `legendre_poly_eval`, `catalan_dp_10`, `bell_triangle_7`, `pascal_binomial_row`, `sieve_primes_64`), reaching **150 verified 4-way bit-exact flagship simulations** across VM, JIT, Direct WASM (`wasmtime 51.0.2`), and `rustc -O`.

@@ -1,0 +1,14 @@
+-- Eulerian numbers A(6, k) triangle (number of permutations with k ascents)
+def main : Nat :=
+  let mut e := fill 49 0
+  e[0] := 1
+  for n in 1..7 do
+    for k in 0..7 do
+      if k < n then
+        let t1 := (k + 1) * e[(n - 1) * 7 + k]
+        let t2 := if k > 0 then (n - k) * e[(n - 1) * 7 + (k - 1)] else 0
+        e[n * 7 + k] := t1 + t2
+  let mut row_sum := 0
+  for k in 0..6 do
+    row_sum := row_sum + e[6 * 7 + k]
+  row_sum * 1000 + e[6 * 7 + 2]

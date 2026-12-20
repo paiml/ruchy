@@ -1,0 +1,25 @@
+-- Bidirectional cocktail shaker sort on 10 elements
+def main : Int :=
+  let mut a := [83, 19, 47, 5, 72, 31, 96, 14, 60, 28]
+  let mut lo := 0
+  let mut hi := 9
+  for pass in 0..10 do
+    if lo < hi then
+      for i in 0..9 do
+        if i >= lo then
+          if i < hi then
+            if a[i] > a[i + 1] then
+              let t := a[i]
+              a[i] := a[i + 1]
+              a[i + 1] := t
+      hi := hi - 1
+      for k in 0..9 do
+        let i := 8 - k
+        if i >= lo then
+          if i < hi then
+            if a[i] > a[i + 1] then
+              let t := a[i]
+              a[i] := a[i + 1]
+              a[i + 1] := t
+      lo := lo + 1
+  a[0] * 10000 + a[4] * 100 + a[9]

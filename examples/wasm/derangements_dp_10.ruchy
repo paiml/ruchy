@@ -1,0 +1,8 @@
+-- Subfactorial / derangements !n recurrence up to n = 10
+def main : Nat :=
+  let mut d := fill 11 0
+  d[0] := 1
+  d[1] := 0
+  for n in 2..11 do
+    d[n] := (n - 1) * (d[n - 1] + d[n - 2])
+  d[10] + d[6]

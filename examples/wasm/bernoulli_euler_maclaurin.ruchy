@@ -1,0 +1,10 @@
+-- Harmonic number H_16 via direct sum vs Euler-Maclaurin Bernoulli correction
+def main : f64 :=
+  let mut h := 0.0
+  for k in 1..17 do
+    h := h + 1.0 / int_to_f64(k)
+  let n := 16.0
+  let inv_n := 1.0 / n
+  let inv_n2 := inv_n * inv_n
+  let corr := 0.5 * inv_n - (1.0 / 12.0) * inv_n2 + (1.0 / 120.0) * inv_n2 * inv_n2
+  h + corr

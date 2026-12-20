@@ -1,0 +1,10 @@
+-- Exact inversion count on an 8-element permutation
+def main : Int :=
+  let a := [7, 2, 8, 1, 5, 4, 6, 3]
+  let mut inv := 0
+  for i in 0..8 do
+    for j in 0..8 do
+      if j > i then
+        if a[i] > a[j] then
+          inv := inv + 1
+  inv

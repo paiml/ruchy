@@ -1,0 +1,17 @@
+-- Gnome sort on 10 elements
+def main : Int :=
+  let mut a := [64, 25, 12, 22, 11, 90, 34, 8, 51, 17]
+  let mut pos := 1
+  for step in 0..120 do
+    if pos < 10 then
+      if pos == 0 then
+        pos := 1
+      else
+        if a[pos] >= a[pos - 1] then
+          pos := pos + 1
+        else
+          let t := a[pos]
+          a[pos] := a[pos - 1]
+          a[pos - 1] := t
+          pos := pos - 1
+  a[0] * 10000 + a[5] * 100 + a[9]
