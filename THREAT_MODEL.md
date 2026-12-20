@@ -240,3 +240,13 @@ Where a count is given, it is of the tests in this folder at the commit that las
   - `ruchy bake --html` zero-framework offline Canvas + `< 4 KiB` Direct WASM replay host + 3 pure-YAML showcases (`sovereign_paddle_game.yaml`, `sovereign_lander_game.yaml`, `sovereign_lora_block.yaml`).
   - RL Policy v2 (`src/policy.rs`): `dim=4` static trip-count features (`module_features`), pre-allocation hardened `.apr` parsing (`dim in 1..=16`, `arms in 1..=16`, finite weights, OOM bomb immunity), zero-warning `wasm32-wasip1`.
   - Embedded deterministic causal Transformer LM (`src/lm/`, zero new crates, `Cargo.lock == 6`, total `src/ < 46,000` LOC): zero-FMA `det_math` forward+backward verified `< 1e-6` against `f64` central differences (+ 3 planted-bug falsifiers), sliding-window full-corpus pretraining/eval, UTF-8 byte-safe tokenizer, `NaN`-safe `step_sgd`, real two-binary stdio JSON-RPC `--self-play` with anti-hack RLVR oracle, cross-architecture byte-identical `.apr` SHA-256 across x86-64 (`intel`) and ARM64 (`gx10`), and deterministic Hugging Face export (`scripts/export-hf-bundle.sh --self-test`) wired into CI and pre-release learning (`scripts/publish-crates.sh`).
+
+## Embedded Self-Play 5-Artifact Trust Levels (`ruchy lm --self-play --emit-dir`)
+
+Every round emitted by `ruchy lm --self-play --emit-dir <dir>` records explicit per-artifact trust statuses in `triples.jsonl` (never conflating unexecuted projections or schema validation with formal proof):
+
+- **`.ruchy` (`vm-jit-parity`)**: Parsed, typechecked, lowered, and verified for identical VM and JIT output.
+- **`.rs` (`proved-elided` / `emitted-checked`)**: Proof-bound check elision via `crate::rust::emit_proven`; checks are elided **only** for obligations discharged by Lean 4.15.0 in the exact same run (otherwise full runtime checks remain).
+- **`.lean` (`proved` / `emitted-unchecked`)**: Machine-width `i64` obligations via `crate::vc::file`; marked `proved` only when `RUCHY_LEAN` checks the file and `crate::vc::mark` confirms all theorem axioms lie in `{propext, Quot.sound, Classical.choice}` (zero `sorryAx`).
+- **`.contract.yaml` (`schema-checked` / `emitted-unchecked`)**: `pv` schema emitted by `crate::contract::file`; `pv validate` checks YAML schema shape only, not semantic equivalence.
+- **`.rt` (`checked` / `emitted-unchecked`)**: Idiomatic Rattle projection lifting IR signatures, `#[total]` (only when Ruchy's totality checker proves termination), and obligation comments; labeled `emitted-unchecked` unless `RUCHY_RATTLE` checks it.

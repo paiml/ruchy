@@ -54,9 +54,9 @@ cargo build --release --target-dir "$LEARN_TMP/target" -q
 RUCHY_BIN="$LEARN_TMP/target/release/ruchy"
 "$RUCHY_BIN" lm --init "$LEARN_TMP/init.apr" --seed 42
 "$RUCHY_BIN" lm --pretrain "$LEARN_TMP/init.apr" corpus --steps 32 --out "$LEARN_TMP/teacher.apr"
-"$RUCHY_BIN" lm --self-play "$LEARN_TMP/teacher.apr" "$LEARN_TMP/teacher.apr" --rounds 8 --out "$LEARN_TMP/promoted.apr"
+env -u CARGO_REGISTRY_TOKEN -u HF_TOKEN -u HF_REPO "$RUCHY_BIN" lm --self-play "$LEARN_TMP/teacher.apr" "$LEARN_TMP/teacher.apr" --rounds 8 --out "$LEARN_TMP/promoted.apr" --emit-dir "$LEARN_TMP/triples"
 "$RUCHY_BIN" policy --train "$LEARN_TMP/policy.apr" corpus/loop.ruchy
-env -u HF_TOKEN -u HF_REPO bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
+env -u CARGO_REGISTRY_TOKEN -u HF_TOKEN -u HF_REPO bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr" --triples "$LEARN_TMP/triples"
 
 
 # Step 1: Publish the library crate
@@ -93,7 +93,7 @@ if [ -z "$DRY_RUN" ]; then
     echo -e "${YELLOW}cargo install ruchy${NC}"
 
     if [ -n "${HF_TOKEN:-}" ] && [ -n "${HF_REPO:-}" ]; then
-        bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr"
+        bash "$(dirname "$0")/export-hf-bundle.sh" --out "$LEARN_TMP/hf-bundle" --lm "$LEARN_TMP/promoted.apr" --policy "$LEARN_TMP/policy.apr" --triples "$LEARN_TMP/triples"
     fi
     echo -e "\n${GREEN}🎉 Publication complete!${NC}"
     echo ""
