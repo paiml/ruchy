@@ -1,0 +1,13 @@
+-- 6-point polynomial barycentric evaluation on Chebyshev-style grid
+def main : f64 :=
+  let xs := [-1.0, -0.809, -0.309, 0.309, 0.809, 1.0]
+  let ys := [1.0, 0.654481, 0.095481, 0.095481, 0.654481, 1.0]
+  let ws := [0.5, -1.0, 1.0, -1.0, 1.0, -0.5]
+  let x := 0.5
+  let mut num := 0.0
+  let mut den := 0.0
+  for i in 0..6 do
+    let term := ws[i] / (x - xs[i])
+    num := num + term * ys[i]
+    den := den + term
+  num / den

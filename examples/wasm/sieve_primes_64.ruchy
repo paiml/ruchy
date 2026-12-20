@@ -1,0 +1,19 @@
+-- Sieve of Eratosthenes summing all primes < 64
+def main : Int :=
+  let mut is_prime := fill 64 1
+  is_prime[0] := 0
+  is_prime[1] := 0
+  for p in 2..8 do
+    if is_prime[p] == 1 then
+      let mut m := p * p
+      for step in 0..32 do
+        if m < 64 then
+          is_prime[m] := 0
+          m := m + p
+  let mut s := 0
+  let mut v := 0
+  for i in 0..64 do
+    if is_prime[i] == 1 then
+      s := s + v
+    v := v + 1
+  s

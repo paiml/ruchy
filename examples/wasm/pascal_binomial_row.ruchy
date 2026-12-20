@@ -1,0 +1,15 @@
+-- Pascal triangle row 12 weighted binomial checksum
+def main : Int :=
+  let mut row := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  for n in 1..13 do
+    let mut k := n
+    for step in 0..13 do
+      if k > 0 then
+        row[k] := row[k] + row[k - 1]
+        k := k - 1
+  let mut acc := 0
+  let mut w := 1
+  for i in 0..13 do
+    acc := acc + row[i] * w
+    w := w + 1
+  acc

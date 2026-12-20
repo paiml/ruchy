@@ -1,0 +1,18 @@
+-- 10-element adaptive insertion sort
+def main : Int :=
+  let mut a := [19, 3, 25, 8, 12, 1, 30, 6, 15, 4]
+  for i in 1..10 do
+    let key := a[i]
+    let mut j := i
+    for step in 0..10 do
+      if j > 0 then
+        if a[j - 1] > key then
+          a[j] := a[j - 1]
+          j := j - 1
+    a[j] := key
+  let mut acc := 0
+  let mut w := 1
+  for i in 0..10 do
+    acc := acc + a[i] * w
+    w := w + 1
+  acc
