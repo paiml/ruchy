@@ -83,13 +83,14 @@ pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
     ) {
         for op in ops {
             match op {
-                Op::Move(d, a) if d != a => {
-                    // Only aliases if `a` is read more than once (otherwise ownership moves to `d`).
-                    if is_vec(*a) && (aliased.contains(a) || reads.get(a).copied().unwrap_or(0) > 1)
-                    {
-                        aliased.insert(*a);
-                        aliased.insert(*d);
-                    }
+                // Only aliases if `a` is read more than once (otherwise ownership moves to `d`).
+                Op::Move(d, a)
+                    if d != a
+                        && is_vec(*a)
+                        && (aliased.contains(a) || reads.get(a).copied().unwrap_or(0) > 1) =>
+                {
+                    aliased.insert(*a);
+                    aliased.insert(*d);
                 }
                 Op::Call(_, _, args)
                 | Op::CallReg(_, _, args)
