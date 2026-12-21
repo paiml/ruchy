@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "ruchy-site"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Brick-tier (<= 64 KiB gz) aprender-present-core WASM dashboard for https://paiml.github.io/ruchy/"
+repository = "https://github.com/paiml/ruchy"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+presentar-core = { package = "aprender-present-core", version = "=0.82.0" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
