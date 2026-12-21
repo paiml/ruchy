@@ -1,0 +1,27 @@
+---
+def: kalman_pid_step
+args:
+  x_est: f64
+  p_cov: f64
+  z_meas: f64
+  target: f64
+  q_noise: f64
+  r_noise: f64
+returns: f64
+total: true
+body: |
+  let p_pred := clamp_f64 p_cov 1e-6 100.0 + clamp_f64 q_noise 1e-6 10.0
+  let r_safe := clamp_f64 r_noise 1e-6 100.0
+  let k_gain := p_pred / (p_pred + r_safe)
+  let x_upd := x_est + k_gain * (z_meas - x_est)
+  let p_upd := (1.0 - k_gain) * p_pred
+  let err := target - x_upd
+  let u_ctrl := clamp_f64 (err * 0.85) (-10.0) 10.0
+  x_upd + u_ctrl * 0.1 + p_upd * 0.01
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  kalman_pid_step 1.2 0.25 1.55 2.0 0.05 0.2
