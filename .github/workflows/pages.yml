@@ -38,6 +38,7 @@ jobs:
       - name: Install Rust toolchain + wasm32 target
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # stable
         with:
+          toolchain: stable
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
       - name: Test, lint, and build Brick-tier WASM dashboard
