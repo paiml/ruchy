@@ -97,6 +97,171 @@ pub fn rlvr_reward(candidate_src: &str, expected_out: Option<&str>) -> f64 {
     1.0 + 0.15 * concise + bonus
 }
 
+fn scan_ir_stats(
+    ops: &[crate::ir::Op],
+    reads: &mut std::collections::BTreeSet<crate::ir::Reg>,
+    arith_or_call: &mut usize,
+    eq_branches: &mut usize,
+) {
+    for op in ops {
+        let (_, r) = crate::verify::parts(op);
+        reads.extend(r);
+        match op {
+            crate::ir::Op::Bin(_, bop, _, _) => match bop {
+                crate::ast::BinOp::Add
+                | crate::ast::BinOp::Sub
+                | crate::ast::BinOp::Mul
+                | crate::ast::BinOp::Div
+                | crate::ast::BinOp::Rem => *arith_or_call += 1,
+                crate::ast::BinOp::Eq => *eq_branches += 1,
+                _ => {}
+            },
+            crate::ir::Op::Call(..) | crate::ir::Op::For(..) | crate::ir::Op::Loop(..) => {
+                *arith_or_call += 1;
+            }
+            crate::ir::Op::If(_, t, e) => {
+                scan_ir_stats(t, reads, arith_or_call, eq_branches);
+                scan_ir_stats(e, reads, arith_or_call, eq_branches);
+            }
+            crate::ir::Op::Block(b) => scan_ir_stats(b, reads, arith_or_call, eq_branches),
+            _ => {}
+        }
+    }
+}
+
+/// Static AST/IR anti-hack inspector (`FALSIFY-RUCHY-02`): rejects constant programs,
+/// unused-parameter functions, and hardcoded input-equality lookup tables.
+pub fn is_non_constant_program(module: &crate::ir::Module, fn_name: &str) -> bool {
+    let Some(f) = module.fns.iter().find(|f| f.name == fn_name) else {
+        return false;
+    };
+    let mut reads = std::collections::BTreeSet::new();
+    let (mut arith_or_call, mut eq_branches) = (0usize, 0usize);
+    scan_ir_stats(&f.body, &mut reads, &mut arith_or_call, &mut eq_branches);
+    if f.params.is_empty() {
+        return arith_or_call > 0;
+    }
+    if !f.params.iter().all(|p| reads.contains(p)) {
+        return false;
+    }
+    if eq_branches >= 2 && eq_branches > arith_or_call {
+        return false;
+    }
+    arith_or_call > 0
+}
+
+/// Alpha-normalized IR structure SHA-256 (`FALSIFY-RUCHY-02` novelty dedup):
+/// variable/function renaming yields the exact same digest.
+pub fn ast_norm_sha256(module: &crate::ir::Module) -> String {
+    let mut norm = String::new();
+    for (i, f) in module.fns.iter().enumerate() {
+        let _ = writeln!(norm, "fn f{i} params={:?} ret={:?}", f.params, f.ret);
+        let _ = writeln!(norm, "{:?}", f.body);
+    }
+    crate::bake::hex_sha256(norm.as_bytes())
+}
+
+/// Deterministic lexer/grammar valid-next-token mask for grammar-guided `TinyLm` sampling.
+pub fn grammar_token_mask(prefix: &str) -> [bool; crate::lm::model::VOCAB] {
+    let mut mask = [false; crate::lm::model::VOCAB];
+    // Allow printable ASCII (32..=126), newline (127), and keyword tokens (2..=31);
+    // block <bos> (0) and control chars; allow <eos> (1) only after non-empty expression.
+    let trimmed = prefix.trim_end();
+    let expects_expr = trimmed.ends_with(":=")
+        || trimmed.ends_with('+')
+        || trimmed.ends_with('-')
+        || trimmed.ends_with('*')
+        || trimmed.ends_with("then")
+        || trimmed.ends_with("else")
+        || trimmed.ends_with("if");
+    if !expects_expr && !trimmed.is_empty() {
+        mask[1] = true;
+    }
+    for (t, slot) in mask.iter_mut().enumerate().take(128).skip(2) {
+        *slot = if expects_expr {
+            // Digits, lowercase identifiers, parens, spaces, or expression keywords
+            (48..=57).contains(&t)
+                || (97..=122).contains(&t)
+                || matches!(t, 32 | 40 | 45 | 8 | 22 | 23)
+        } else {
+            t != 0
+        };
+    }
+    mask
+}
+
+/// Anti-hack multi-input RLVR reward (`FALSIFY-RUCHY-02`, Unified Spec v3.1):
+/// Requires `K >= 8` hidden input cases, non-constant data-dependent IR, 0-ULP VM == JIT
+/// parity across every case, `sites::check`, and `oblige::secret`.
+pub fn rlvr_reward_multi(candidate_src: &str, fn_name: &str, cases: &[(String, String)]) -> f64 {
+    if cases.len() < 8 {
+        return 0.0;
+    }
+    let Ok(parsed) = crate::parse::parse(candidate_src) else {
+        return 0.0;
+    };
+    let Ok(typed) = crate::check::check(&parsed) else {
+        return 0.0;
+    };
+    let module = crate::lower::lower(&typed);
+    if !is_non_constant_program(&module, fn_name) || module.verify().is_err() {
+        return 0.0;
+    }
+    for (call_expr, expected) in cases {
+        let harness = format!("{candidate_src}\ndef main : Int := {call_expr}\n");
+        let Ok(hp) = crate::parse::parse(&harness) else {
+            return 0.0;
+        };
+        let Ok(ht) = crate::check::check(&hp) else {
+            return 0.0;
+        };
+        let hm = crate::lower::lower(&ht);
+        let (Ok(vm), Ok(jit)) = (
+            crate::vm::run(&hm),
+            crate::vm::run_with(&hm, &mut Vec::new(), crate::vm::Engine::Jit),
+        ) else {
+            return 0.0;
+        };
+        if vm != jit || vm.to_string().trim() != expected.trim() {
+            return 0.0;
+        }
+    }
+    let fell = crate::total::fallback_names(&typed);
+    let mut found = crate::oblige::all(&module, &fell);
+    if crate::sites::check(&module.dump(), &found).is_err()
+        || crate::oblige::secret(&module, &found).is_err()
+    {
+        return 0.0;
+    }
+    let lean_src = crate::vc::file(&module, &found);
+    let lean_ran = std::env::var_os(crate::lean::LEAN_VAR).is_some_and(|lean| {
+        crate::lean::check_uncached(&lean, &lean_src, crate::lean::BUDGET)
+            .ok()
+            .is_some_and(|p| crate::vc::mark(&module, &mut found, &p).is_ok())
+    });
+    let total = found.len().max(1) as f64;
+    let proved = found
+        .iter()
+        .filter(|o| o.status == crate::oblige::Status::Proven)
+        .count() as f64;
+    let proof_bonus = if lean_ran {
+        0.35 * (proved / total)
+    } else {
+        0.0
+    };
+    let elide_bonus = if lean_ran {
+        0.10 * (proved / total).min(1.0)
+    } else {
+        0.0
+    };
+    let rattle_bonus = if crate::rattle::emit(&module).is_ok() {
+        0.05
+    } else {
+        0.0
+    };
+    0.50 + proof_bonus + elide_bonus + rattle_bonus
+}
+
 pub fn serve_teacher(model: &TinyLm, sha: &str) -> Result<(), String> {
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {

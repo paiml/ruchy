@@ -1,0 +1,35 @@
+# Pre-Training Sealed Test Split Commitment (Unified Spec v3.1, Phase 5, Opus #16, FALSIFY-RUCHY-01)
+# Published BEFORE Phase 4/5 self-play training so the N >= 300 held-out test set cannot be leaked or cherry-picked.
+
+schema_version: ruchy-sealed-test-commitment-v1
+spec_revision: "3.1"
+committed_date_utc: "2026-12-21"
+private_seed_sha256_commitment: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+commitment_protocol: "Replace with SHA-256 of operator's private 256-bit hex seed prior to Phase 5 evaluation run; never commit the seed itself."
+
+splits:
+  train:
+    source: paiml/ruchy-corpus
+    excludes:
+      - benchmarks/vs_rust_hot/**
+      - benches/**
+      - "*sealed_test*"
+      - "*synthetic*"
+    gold_fallbacks_allowed: false
+  dev:
+    min_tasks: 100
+    purpose: "Exclusive split for checkpoint promotion and sampler tuning"
+  sealed_test:
+    min_tasks: 300
+    hidden_inputs_per_task: 8
+    max_3gram_jaccard_vs_train_dev: 0.70
+    purpose: "Final 3-Pillar Scorecard evaluation only; never used for selection"
+
+statistical_gate:
+  test: paired_mcnemar_one_sided
+  alpha: 0.01
+  control_baseline: grammar_guided_plus_random_weights
+  primary_metric: pass_at_1
+  secondary_reported_only: pass_at_5
+  min_observed_gain_pp: 5.0
+  pivot_rule: "Pivot embedded ruchy lm to grammar-guided reranker + delegate synthesis to aprender-train if p >= 0.01 or observed gain < +5.0pp"
