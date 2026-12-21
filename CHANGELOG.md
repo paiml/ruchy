@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.19.0] - 2026-12-21
+- **Native Compiler Driver (`ruchy build`, `src/build.rs`):** Compiles standalone binaries via `rustc` with optional Lean `4.15.0` `--prove`, `--strict`, `--size`, `--native`, and `--asm`. Enforces `module.verify()`, `sites::check`, `oblige::secret`, `total::fallback_names`, and `lean::check_uncached`.
+- **Faster, Smaller, Safer Generated Rust (`examples/vs_rust/` & `benchmarks/vs_rust_hot/`):**
+  - **60 balanced verified pairs (240 files = 5 × 12 mechanisms, Jaccard `< 0.85` anti-clone gated)** in `docs/benchmarks/vs-rust-table.md` (`debug_assert!` defense-in-depth beside every Lean-elided `get_unchecked`).
+  - **10 dual-host median-of-11 hot-loop kernels (40 SHA-256-sealed sources)** in `docs/benchmarks/vs-rust-speedup.json` with reproducible `scripts/bench-vs-rust-hot.sh` and layout-independent `scripts/verify-vs-rust-speedup.sh` (6/6 self-tests).
+- **Embedded Deterministic Causal Transformer LM & 5-Artifact Self-Play (`ruchy lm`, `src/lm/`, zero new crates, `Cargo.lock == 6`):**
+  - Zero-FMA `det_math` forward + analytic backward (`< 1e-6` central-difference gradient check + 3 falsifiers), sliding-window corpus pretraining, and two-binary stdio JSON-RPC `--self-play --emit-dir <dir> [--strict]` emitting all 5 artifacts (`.ruchy`, `.rs`, `.lean`, `.rt`, `.contract.yaml`) + SHA-256-sealed `triples.jsonl` with explicit per-artifact trust statuses (`vm-jit-parity`, `proved-elided`/`emitted-checked`, `proved`/`no-obligations`/`emitted-unchecked`, `stub-unchecked`/`stub-checked`, `schema-checked`).
+  - Cross-architecture bit-exactness CI gate (`tests/phase6f_cross_arch_5_artifact_determinism_gate.rs`, `x86_64 == aarch64`).
+- **Pure-YAML `< 2 KiB` Direct WASM ML Kernels & Offline HTML5 Canvas Bake (`ruchy bake --html`):**
+  - Complete Transformer inference & fine-tuning stack in pure provable YAML (`sovereign_rmsnorm_kernel`, `sovereign_rope_kv_cache_dot`, `sovereign_flash_online_softmax`, `sovereign_swiglu_ffn_layer`, `sovereign_q4k_dot_kernel`, `sovereign_sampling_temp_logit`, `sovereign_adamw_finetune_step`, `sovereign_grpo_rlvr_loss`, `sovereign_lora_block`) plus offline HTML5 Canvas games/sims/shaders (`sovereign_paddle_game`, `sovereign_lander_game`, `sovereign_breakout_game`, `sovereign_nbody_leapfrog_sim`, `sovereign_raymarch_sdf_shader`, `sovereign_wave_sim_shader`, `sovereign_boids_flocking_sim`), all verified byte-identical across `x86_64` and `aarch64`.
+- **x86-64 & ARM64 JIT Granlund-Montgomery Constant-Divisor Multiply-Shift (`src/jit/x64.rs`, `src/jit/a64.rs`):** 2.18x x86-64 JIT speedup (`corpus/loop.ruchy` `125.24 ms -> 59.33 ms`) and 15.93x ARM64 JIT vs VM on `gx10`.
+- **Hardened Release, HF Export & Cadence Gates (Fable52 `CONDITIONAL-GO` Audited):**
+  - Crates.io-backed `scripts/deploy-cadence-gate.sh` (AT MOST once/day, fail-closed), token-scrubbed `scripts/publish-crates.sh`, 5-distinct-artifact sealed `scripts/export-hf-bundle.sh` (1,116+ source corpus files), anchored `/README.md` & `/CHANGELOG.md` in `Cargo.toml`, and verified Tutorials 9–11.
+
 ## [5.125.0] - 2026-12-20
 - **`ruchy policy` CLI Subcommand (`src/cli.rs`):** Added `ruchy policy --self-test`, `ruchy policy --emit <file.apr>`, and `ruchy policy --verify <file.apr>` for standalone SHA-256 Untrusted Hint `.apr` policy verification and tamper detection.
 - **Prover Power 63.0 (`src/vc.rs`):** Added fixed-length `Val::Vector(lit(4))` proof facts for `threefry` and `threefry_f64`, enabling Lean `4.15.0` to statically prove 100% of `u[0]..u[3]` bounds obligations under `ruchy prove --strict`.
