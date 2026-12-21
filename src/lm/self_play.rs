@@ -17,23 +17,14 @@ pub struct VerifiedBundle {
     pub total: usize,
     pub lean_status: &'static str,
     pub rust_status: &'static str,
+    pub rattle_status: &'static str,
 }
 
-fn emit_rattle(module: &crate::ir::Module, found: &[crate::oblige::Obligation]) -> String {
-    let mut out =
-        String::from("// Rattle (.rt) signature stub projected from Ruchy IR (body not lowered)\n");
-    for f in &module.fns {
-        if f.total {
-            out.push_str("#[total]\n");
-        }
-        let ps: Vec<String> = (0..f.params.len()).map(|i| format!("p{i}: i64")).collect();
-        let _ = writeln!(out, "pub fn {}({}) -> i64", f.name, ps.join(", "));
-        for ob in found.iter().filter(|o| o.func == f.name) {
-            let _ = writeln!(out, "    // obligation: {} ({:?})", ob.of, ob.status);
-        }
-        out.push_str("    requires { true }\n    ensures { true }\n{\n    0\n}\n\n");
+fn emit_rattle_for_bundle(module: &crate::ir::Module) -> (String, &'static str) {
+    match crate::rattle::emit(module) {
+        Ok(src) => (src, crate::rattle::RattleStatus::EmittedUnchecked.as_str()),
+        Err(_) => (String::new(), crate::rattle::RattleStatus::Refused.as_str()),
     }
-    out
 }
 
 pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<VerifiedBundle> {
@@ -65,7 +56,7 @@ pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<
     }
     let rs_src = crate::rust::emit_proven(&module, "self_play.ruchy", &found).ok()?;
     let pv_yaml = crate::contract::file(&module, &found, "self_play.ruchy", "self_play").ok()?;
-    let rattle_src = emit_rattle(&module, &found);
+    let (rattle_src, rattle_status) = emit_rattle_for_bundle(&module);
     let ops = module.fns.iter().map(|f| f.body.len()).sum();
     let lean_status = if total == 0 {
         "no-obligations"
@@ -89,6 +80,7 @@ pub fn verify_bundle(src: &str, expected: Option<&str>, strict: bool) -> Option<
         total,
         lean_status,
         rust_status,
+        rattle_status,
     })
 }
 
@@ -176,7 +168,7 @@ fn emit_round(dir: &Path, k: usize, src: &str, b: &VerifiedBundle) -> Result<Str
             "rattle",
             format!("round_{k}.rt"),
             b.rattle_src.as_str(),
-            "stub-unchecked",
+            b.rattle_status,
         ),
         (
             "pv_contract",
@@ -196,11 +188,17 @@ fn emit_round(dir: &Path, k: usize, src: &str, b: &VerifiedBundle) -> Result<Str
         if key == "pv_contract" && ok_cmd("pv", &["validate", ps]) {
             st = "schema-checked";
         }
-        if key == "rattle"
-            && std::env::var_os("RUCHY_RATTLE")
-                .is_some_and(|r| ok_cmd(r.to_str().unwrap_or(""), &[ps]))
-        {
-            st = "stub-checked";
+        if key == "rattle" && st == "emitted-unchecked" {
+            if let Some(r) = std::env::var_os(crate::rattle::RATTLE_VAR) {
+                if let Ok(verified) = crate::rattle::check_in_fresh_tempdir(
+                    Path::new(&r),
+                    body,
+                    crate::rattle::PINNED_RATTLE_SHA256,
+                    true,
+                ) {
+                    st = verified.as_str();
+                }
+            }
         }
         let _ = write!(
             row,

@@ -42,6 +42,7 @@ pub mod parse;
 pub mod policy;
 pub mod prelude;
 mod rand;
+pub mod rattle;
 pub mod rust;
 pub mod sites;
 mod sparse;

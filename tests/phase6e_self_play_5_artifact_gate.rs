@@ -236,9 +236,14 @@ fn phase6e_self_play_5_artifact_emission_mutation_and_security_gate() {
         String::from_utf8_lossy(&hf.stdout),
         String::from_utf8_lossy(&hf.stderr)
     );
-    assert!(hf_out
-        .join("dataset/ruchy-self-play-5tuples.jsonl")
-        .exists());
+    assert!(hf_out.join("MANIFEST.sha256").exists());
+    assert!(hf_out.join("model/MANIFEST.sha256").exists());
+    assert!(hf_out.join("dataset/MANIFEST.sha256").exists());
+    assert!(hf_out.join("dataset/ruchy-source-corpus.jsonl").exists());
+    assert!(
+        String::from_utf8_lossy(&hf.stderr).contains("schema=legacy-v0"),
+        "expected legacy-v0 triples report in stderr"
+    );
 
     let _ = std::fs::remove_dir_all(&td);
 }
