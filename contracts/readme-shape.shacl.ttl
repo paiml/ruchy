@@ -1,0 +1,90 @@
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix readme: <https://paiml.com/ns/ruchy/readme#> .
+
+readme:DocumentShape
+    a sh:NodeShape ;
+    sh:targetClass readme:Document ;
+    sh:property [
+        sh:path readme:lineCount ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 40 ;
+        sh:maxInclusive 150 ;
+        sh:message "README.md must stay between 40 and 150 lines (no sprawling walls of text)." ;
+    ] ;
+    sh:property [
+        sh:path readme:sectionCount ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 5 ;
+        sh:maxInclusive 9 ;
+        sh:message "README.md must have between 5 and 9 H2 sections." ;
+    ] ;
+    sh:property [
+        sh:path readme:heroImageCount ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 1 ;
+        sh:message "README.md must include the hero image." ;
+    ] ;
+    sh:property [
+        sh:path readme:bannedJargonCount ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 0 ;
+        sh:message "README.md must not contain hype or stream-of-consciousness wave jargon." ;
+    ] ;
+    sh:property [
+        sh:path readme:requiredSection ;
+        sh:hasValue "Quick start" ;
+        sh:hasValue "Examples" ;
+        sh:hasValue "Commands" ;
+        sh:hasValue "Architecture & Verification" ;
+        sh:hasValue "Documentation" ;
+        sh:message "README.md is missing one or more required H2 sections." ;
+    ] .
+
+readme:SectionShape
+    a sh:NodeShape ;
+    sh:targetClass readme:Section ;
+    sh:property [
+        sh:path readme:headingLength ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 55 ;
+        sh:message "H2 section heading must be <= 55 characters." ;
+    ] ;
+    sh:property [
+        sh:path readme:paragraphMaxWords ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 65 ;
+        sh:message "Prose paragraph must be <= 65 words." ;
+    ] ;
+    sh:property [
+        sh:path readme:bulletCount ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 7 ;
+        sh:message "A single H2 section must have <= 7 bullet items." ;
+    ] .
+
+readme:BulletShape
+    a sh:NodeShape ;
+    sh:targetClass readme:Bullet ;
+    sh:property [
+        sh:path readme:wordCount ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 35 ;
+        sh:message "Each README bullet must be <= 35 words (no stream-of-consciousness bullets)." ;
+    ] ;
+    sh:property [
+        sh:path readme:charLength ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 240 ;
+        sh:message "Each README bullet must be <= 240 characters." ;
+    ] .
+
+readme:TableCellShape
+    a sh:NodeShape ;
+    sh:targetClass readme:TableCell ;
+    sh:property [
+        sh:path readme:charLength ;
+        sh:datatype xsd:integer ;
+        sh:maxInclusive 120 ;
+        sh:message "Each README table cell must be <= 120 characters." ;
+    ] .
