@@ -29,6 +29,7 @@ pub(super) struct ConstEnv {
     pub(super) vec_elems: BTreeMap<Reg, VecElemMap>,
 }
 
+#[derive(Default)]
 pub(super) struct PendingConst {
     b: Option<(Reg, Option<bool>)>,
     i: Option<(Reg, Option<i64>)>,
@@ -41,17 +42,39 @@ pub(super) struct PendingConst {
     velems: Option<(Reg, Option<VecElemMap>)>,
 }
 
+fn cmp_eq(bop: BinOp, eq: bool) -> Option<bool> {
+    match bop {
+        BinOp::Eq => Some(eq),
+        BinOp::Ne => Some(!eq),
+        _ => None,
+    }
+}
+
+fn cmp_ord<T: PartialOrd>(bop: BinOp, x: T, y: T) -> Option<bool> {
+    match bop {
+        BinOp::Eq => Some(x == y),
+        BinOp::Ne => Some(x != y),
+        BinOp::Lt => Some(x < y),
+        BinOp::Le => Some(x <= y),
+        BinOp::Gt => Some(x > y),
+        BinOp::Ge => Some(x >= y),
+        _ => None,
+    }
+}
+
+fn apply_map<T>(map: &mut BTreeMap<Reg, T>, pending: Option<(Reg, Option<T>)>) {
+    if let Some((d, val)) = pending {
+        if let Some(v) = val {
+            map.insert(d, v);
+        } else {
+            map.remove(&d);
+        }
+    }
+}
+
 impl ConstEnv {
     pub(super) fn clear(&mut self) {
-        self.bools.clear();
-        self.ints.clear();
-        self.f64s.clear();
-        self.f32s.clear();
-        self.vec_lens.clear();
-        self.variants.clear();
-        self.fields.clear();
-        self.vec_fill.clear();
-        self.vec_elems.clear();
+        *self = Self::default();
     }
 
     pub(super) fn scalar_of(&self, r: Reg, ty: &Ty) -> Option<ScalarConst> {
@@ -69,25 +92,25 @@ impl ConstEnv {
     }
 
     pub(super) fn get_payload(&self, r: Reg, v_idx: u32, f_idx: u32) -> Option<ScalarConst> {
-        if self.variants.get(&r) == Some(&v_idx) {
-            self.get_field(r, f_idx)
-        } else {
-            None
-        }
+        (self.variants.get(&r) == Some(&v_idx)).then(|| self.get_field(r, f_idx))?
     }
 
     pub(super) fn get_vec_elem(&self, v: Reg, idx_reg: Reg) -> Option<ScalarConst> {
-        let len = *self.vec_lens.get(&v)?;
-        let idx = *self.ints.get(&idx_reg)?;
+        let (&len, &idx) = (self.vec_lens.get(&v)?, self.ints.get(&idx_reg)?);
         if idx < 0 || idx >= len {
             return None;
         }
-        if let Some(m) = self.vec_elems.get(&v) {
-            if let Some(&entry) = m.get(&idx) {
-                return entry;
-            }
+        if let Some(&entry) = self.vec_elems.get(&v).and_then(|m| m.get(&idx)) {
+            return entry;
         }
         self.vec_fill.get(&v).copied()
+    }
+
+    fn vec_elem_at(&self, v: Reg, k: i64) -> Option<ScalarConst> {
+        match self.vec_elems.get(&v).and_then(|m| m.get(&k).copied()) {
+            Some(entry) => entry,
+            None => self.vec_fill.get(&v).copied(),
+        }
     }
 
     pub(super) fn fold_vec_sum(&self, v: Reg) -> Option<f64> {
@@ -95,15 +118,9 @@ impl ConstEnv {
         if !(0..=1024).contains(&len) {
             return None;
         }
-        let m = self.vec_elems.get(&v);
-        let fill = self.vec_fill.get(&v).copied();
         let mut acc = 0.0f64;
         for k in 0..len {
-            let elem = match m.and_then(|map| map.get(&k).copied()) {
-                Some(entry) => entry,
-                None => fill,
-            };
-            let Some(ScalarConst::F64(x)) = elem else {
+            let ScalarConst::F64(x) = self.vec_elem_at(v, k)? else {
                 return None;
             };
             if !x.is_finite() {
@@ -119,19 +136,12 @@ impl ConstEnv {
         if !(0..=1024).contains(&len) {
             return None;
         }
-        let mut acc: f32 = 0.0;
+        let mut acc = 0.0f32;
         for k in 0..len {
-            let elem = match self
-                .vec_elems
-                .get(&v)
-                .and_then(|m| m.get(&k))
-                .copied()
-                .unwrap_or_else(|| self.vec_fill.get(&v).copied())?
-            {
-                ScalarConst::F32(x) => x,
-                _ => return None,
+            let ScalarConst::F32(x) = self.vec_elem_at(v, k)? else {
+                return None;
             };
-            acc += elem;
+            acc += x;
             if !acc.is_finite() {
                 return None;
             }
@@ -147,27 +157,8 @@ impl ConstEnv {
         if !(0..=256).contains(&la) {
             return None;
         }
-        let ma = self.vec_elems.get(&a);
-        let mb = self.vec_elems.get(&b);
-        let fa = self.vec_fill.get(&a).copied();
-        let fb = self.vec_fill.get(&b).copied();
         for k in 0..la {
-            let ea = match ma.and_then(|m| m.get(&k).copied()) {
-                Some(entry) => entry,
-                None => fa,
-            }?;
-            let eb = match mb.and_then(|m| m.get(&k).copied()) {
-                Some(entry) => entry,
-                None => fb,
-            }?;
-            let eq = match (ea, eb) {
-                (ScalarConst::Bool(x), ScalarConst::Bool(y)) => x == y,
-                (ScalarConst::Int(x), ScalarConst::Int(y)) => x == y,
-                (ScalarConst::F64(x), ScalarConst::F64(y)) => x == y,
-                (ScalarConst::F32(x), ScalarConst::F32(y)) => x == y,
-                _ => return None,
-            };
-            if !eq {
+            if !Self::scalar_eq(self.vec_elem_at(a, k)?, self.vec_elem_at(b, k)?)? {
                 return Some(false);
             }
         }
@@ -184,45 +175,27 @@ impl ConstEnv {
         if bop == BinOp::Mul && (self.ints.get(&a) == Some(&0) || self.ints.get(&b) == Some(&0)) {
             return Some(0);
         }
-        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
-        let is_int = matches!(ta, Ty::Int);
-        match bop {
-            BinOp::Add => {
-                if is_int {
-                    x.checked_add(y)
-                } else {
-                    (x as u64).checked_add(y as u64).map(|v| v as i64)
-                }
+        let (&x, &y) = (self.ints.get(&a)?, self.ints.get(&b)?);
+        if matches!(ta, Ty::Int) {
+            match bop {
+                BinOp::Add => x.checked_add(y),
+                BinOp::Sub => x.checked_sub(y),
+                BinOp::Mul => x.checked_mul(y),
+                BinOp::Div => x.checked_div(y),
+                BinOp::Rem => x.checked_rem(y),
+                _ => None,
             }
-            BinOp::Sub => {
-                if is_int {
-                    x.checked_sub(y)
-                } else {
-                    (x as u64).checked_sub(y as u64).map(|v| v as i64)
-                }
+        } else {
+            let (ux, uy) = (x as u64, y as u64);
+            match bop {
+                BinOp::Add => ux.checked_add(uy),
+                BinOp::Sub => ux.checked_sub(uy),
+                BinOp::Mul => ux.checked_mul(uy),
+                BinOp::Div => ux.checked_div(uy),
+                BinOp::Rem => ux.checked_rem(uy),
+                _ => None,
             }
-            BinOp::Mul => {
-                if is_int {
-                    x.checked_mul(y)
-                } else {
-                    (x as u64).checked_mul(y as u64).map(|v| v as i64)
-                }
-            }
-            BinOp::Div => {
-                if is_int {
-                    x.checked_div(y)
-                } else {
-                    (x as u64).checked_div(y as u64).map(|v| v as i64)
-                }
-            }
-            BinOp::Rem => {
-                if is_int {
-                    x.checked_rem(y)
-                } else {
-                    (x as u64).checked_rem(y as u64).map(|v| v as i64)
-                }
-            }
-            _ => None,
+            .map(|v| v as i64)
         }
     }
 
@@ -266,87 +239,37 @@ impl ConstEnv {
         let (Some(ma), Some(mb)) = (self.fields.get(&a), self.fields.get(&b)) else {
             return false;
         };
-        for (&k, &ea) in ma {
-            if let Some(&eb) = mb.get(&k) {
-                if Self::scalar_eq(ea, eb) == Some(false) {
-                    return true;
-                }
-            }
-        }
-        false
+        ma.iter().any(|(k, &ea)| {
+            mb.get(k)
+                .is_some_and(|&eb| Self::scalar_eq(ea, eb) == Some(false))
+        })
     }
 
     pub(super) fn fold_cmp_bin(&self, ta: &Ty, bop: BinOp, a: Reg, b: Reg) -> Option<bool> {
-        if matches!(ta, Ty::Vec(..)) {
-            let eq = self.fold_vec_eq(a, b)?;
-            return match bop {
-                BinOp::Eq => Some(eq),
-                BinOp::Ne => Some(!eq),
-                _ => None,
-            };
-        }
-        if let Ty::Tuple(ts) = ta {
-            let eq = self.fold_tuple_eq(ts.len() as u32, a, b)?;
-            return match bop {
-                BinOp::Eq => Some(eq),
-                BinOp::Ne => Some(!eq),
-                _ => None,
-            };
-        }
-        if matches!(ta, Ty::Named(..)) {
-            let mismatch = match (self.variants.get(&a), self.variants.get(&b)) {
-                (Some(&va), Some(&vb)) if va != vb => true,
-                _ => self.fold_fields_mismatch(a, b),
-            };
-            if mismatch {
-                return match bop {
-                    BinOp::Eq => Some(false),
-                    BinOp::Ne => Some(true),
-                    _ => None,
+        match ta {
+            Ty::Vec(..) => return cmp_eq(bop, self.fold_vec_eq(a, b)?),
+            Ty::Tuple(ts) => return cmp_eq(bop, self.fold_tuple_eq(ts.len() as u32, a, b)?),
+            Ty::Named(..) => {
+                let mismatch = match (self.variants.get(&a), self.variants.get(&b)) {
+                    (Some(&va), Some(&vb)) if va != vb => true,
+                    _ => self.fold_fields_mismatch(a, b),
+                };
+                if mismatch {
+                    return cmp_eq(bop, false);
+                }
+                return None;
+            }
+            Ty::Bool => {
+                return if a == b {
+                    cmp_eq(bop, true)
+                } else {
+                    cmp_eq(bop, self.bools.get(&a)? == self.bools.get(&b)?)
                 };
             }
-        }
-        if matches!(ta, Ty::Bool) {
-            if a == b {
-                return match bop {
-                    BinOp::Eq => Some(true),
-                    BinOp::Ne => Some(false),
-                    _ => None,
-                };
-            }
-            let (&x, &y) = (self.bools.get(&a)?, self.bools.get(&b)?);
-            return match bop {
-                BinOp::Eq => Some(x == y),
-                BinOp::Ne => Some(x != y),
-                _ => None,
-            };
-        }
-        if matches!(ta, Ty::F64) {
-            let (&x, &y) = (self.f64s.get(&a)?, self.f64s.get(&b)?);
-            return match bop {
-                BinOp::Eq => Some(x == y),
-                BinOp::Ne => Some(x != y),
-                BinOp::Lt => Some(x < y),
-                BinOp::Le => Some(x <= y),
-                BinOp::Gt => Some(x > y),
-                BinOp::Ge => Some(x >= y),
-                _ => None,
-            };
-        }
-        if matches!(ta, Ty::F32) {
-            let (&x, &y) = (self.f32s.get(&a)?, self.f32s.get(&b)?);
-            return match bop {
-                BinOp::Eq => Some(x == y),
-                BinOp::Ne => Some(x != y),
-                BinOp::Lt => Some(x < y),
-                BinOp::Le => Some(x <= y),
-                BinOp::Gt => Some(x > y),
-                BinOp::Ge => Some(x >= y),
-                _ => None,
-            };
-        }
-        if !matches!(ta, Ty::Int | Ty::Nat | Ty::Fin(_)) {
-            return None;
+            Ty::F64 => return cmp_ord(bop, *self.f64s.get(&a)?, *self.f64s.get(&b)?),
+            Ty::F32 => return cmp_ord(bop, *self.f32s.get(&a)?, *self.f32s.get(&b)?),
+            Ty::Int | Ty::Nat | Ty::Fin(_) => {}
+            _ => return None,
         }
         if a == b {
             return match bop {
@@ -356,84 +279,30 @@ impl ConstEnv {
             };
         }
         let is_int = matches!(ta, Ty::Int);
-        if !is_int {
-            if self.ints.get(&b) == Some(&0) {
-                match bop {
-                    BinOp::Ge => return Some(true),
-                    BinOp::Lt => return Some(false),
-                    _ => {}
-                }
-            }
-            if self.ints.get(&a) == Some(&0) {
-                match bop {
-                    BinOp::Le => return Some(true),
-                    BinOp::Gt => return Some(false),
-                    _ => {}
-                }
-            }
+        let (lo, hi) = if is_int {
+            (i64::MIN, Some(i64::MAX))
         } else {
-            if self.ints.get(&b) == Some(&i64::MIN) {
-                match bop {
-                    BinOp::Ge => return Some(true),
-                    BinOp::Lt => return Some(false),
-                    _ => {}
-                }
-            }
-            if self.ints.get(&b) == Some(&i64::MAX) {
-                match bop {
-                    BinOp::Le => return Some(true),
-                    BinOp::Gt => return Some(false),
-                    _ => {}
-                }
-            }
-            if self.ints.get(&a) == Some(&i64::MIN) {
-                match bop {
-                    BinOp::Le => return Some(true),
-                    BinOp::Gt => return Some(false),
-                    _ => {}
-                }
-            }
-            if self.ints.get(&a) == Some(&i64::MAX) {
-                match bop {
-                    BinOp::Ge => return Some(true),
-                    BinOp::Lt => return Some(false),
-                    _ => {}
-                }
+            (0, None)
+        };
+        if self.ints.get(&b) == Some(&lo) || (hi.is_some() && self.ints.get(&a) == hi.as_ref()) {
+            match bop {
+                BinOp::Ge => return Some(true),
+                BinOp::Lt => return Some(false),
+                _ => {}
             }
         }
-        let (x, y) = (self.ints.get(&a).copied()?, self.ints.get(&b).copied()?);
-        match bop {
-            BinOp::Eq => Some(if is_int {
-                x == y
-            } else {
-                (x as u64) == (y as u64)
-            }),
-            BinOp::Ne => Some(if is_int {
-                x != y
-            } else {
-                (x as u64) != (y as u64)
-            }),
-            BinOp::Lt => Some(if is_int {
-                x < y
-            } else {
-                (x as u64) < (y as u64)
-            }),
-            BinOp::Le => Some(if is_int {
-                x <= y
-            } else {
-                (x as u64) <= (y as u64)
-            }),
-            BinOp::Gt => Some(if is_int {
-                x > y
-            } else {
-                (x as u64) > (y as u64)
-            }),
-            BinOp::Ge => Some(if is_int {
-                x >= y
-            } else {
-                (x as u64) >= (y as u64)
-            }),
-            _ => None,
+        if self.ints.get(&a) == Some(&lo) || (hi.is_some() && self.ints.get(&b) == hi.as_ref()) {
+            match bop {
+                BinOp::Le => return Some(true),
+                BinOp::Gt => return Some(false),
+                _ => {}
+            }
+        }
+        let (&x, &y) = (self.ints.get(&a)?, self.ints.get(&b)?);
+        if is_int {
+            cmp_ord(bop, x, y)
+        } else {
+            cmp_ord(bop, x as u64, y as u64)
         }
     }
 
@@ -447,11 +316,7 @@ impl ConstEnv {
             BinOp::Rem if y != 0.0 => x - (x / y).trunc() * y,
             _ => return None,
         };
-        if r.is_finite() {
-            Some(r)
-        } else {
-            None
-        }
+        r.is_finite().then_some(r)
     }
 
     pub(super) fn fold_f32_bin(&self, bop: BinOp, a: Reg, b: Reg) -> Option<f32> {
@@ -464,29 +329,25 @@ impl ConstEnv {
             BinOp::Rem if y != 0.0 => x - (x / y).trunc() * y,
             _ => return None,
         };
-        if r.is_finite() {
-            Some(r)
-        } else {
-            None
+        r.is_finite().then_some(r)
+    }
+
+    fn op_scalar(&self, op: &Op) -> Option<ScalarConst> {
+        match op {
+            Op::Get(_, a, idx) => self.get_field(*a, *idx),
+            Op::Payload(_, a, v_idx, f_idx) => self.get_payload(*a, *v_idx, *f_idx),
+            Op::Index(_, a, i) => self.get_vec_elem(*a, *i),
+            _ => None,
         }
     }
 
     pub(super) fn pre_op(&mut self, op: &Op, regs: &[Ty]) -> PendingConst {
         if matches!(op, Op::Loop(_) | Op::For(..)) {
             self.clear();
-            return PendingConst {
-                b: None,
-                i: None,
-                f64: None,
-                f32: None,
-                vlen: None,
-                vtag: None,
-                fvals: None,
-                vfill: None,
-                velems: None,
-            };
+            return PendingConst::default();
         }
         let dst = crate::verify::parts(op).0;
+        let sc = self.op_scalar(op);
         let b = match op {
             Op::Const(d, Const::Bool(v)) => Some((*d, Some(*v))),
             Op::Move(d, a) => Some((*d, self.bools.get(a).copied())),
@@ -511,23 +372,9 @@ impl ConstEnv {
             Op::IsVariant(d, a, v_idx) => {
                 Some((*d, self.variants.get(a).map(|&actual| actual == *v_idx)))
             }
-            Op::Get(d, a, idx) => Some((
+            Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) => Some((
                 *d,
-                match self.get_field(*a, *idx) {
-                    Some(ScalarConst::Bool(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Payload(d, a, v_idx, f_idx) => Some((
-                *d,
-                match self.get_payload(*a, *v_idx, *f_idx) {
-                    Some(ScalarConst::Bool(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Index(d, a, i) => Some((
-                *d,
-                match self.get_vec_elem(*a, *i) {
+                match sc {
                     Some(ScalarConst::Bool(v)) => Some(v),
                     _ => None,
                 },
@@ -547,32 +394,17 @@ impl ConstEnv {
             Op::Prim(d, name, args) if name == "nat" && args.len() == 1 => {
                 Some((*d, self.ints.get(&args[0]).copied()))
             }
-            Op::Prim(d, name, args) if name == "fin" && args.len() == 2 => {
-                let val = self
-                    .vec_lens
+            Op::Prim(d, name, args) if name == "fin" && args.len() == 2 => Some((
+                *d,
+                self.vec_lens
                     .get(&args[0])
                     .zip(self.ints.get(&args[1]))
-                    .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx));
-                Some((*d, val))
-            }
+                    .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx)),
+            )),
             Op::Len(d, a) => Some((*d, self.vec_lens.get(a).copied())),
-            Op::Get(d, a, idx) => Some((
+            Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) => Some((
                 *d,
-                match self.get_field(*a, *idx) {
-                    Some(ScalarConst::Int(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Payload(d, a, v_idx, f_idx) => Some((
-                *d,
-                match self.get_payload(*a, *v_idx, *f_idx) {
-                    Some(ScalarConst::Int(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Index(d, a, i) => Some((
-                *d,
-                match self.get_vec_elem(*a, *i) {
+                match sc {
                     Some(ScalarConst::Int(v)) => Some(v),
                     _ => None,
                 },
@@ -594,30 +426,16 @@ impl ConstEnv {
             Op::Prim(d, name, args) if name == "sum" && args.len() == 1 => {
                 Some((*d, self.fold_vec_sum(args[0])))
             }
-            Op::Get(d, a, idx) => Some((
-                *d,
-                match self.get_field(*a, *idx) {
-                    Some(ScalarConst::F64(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Payload(d, a, v_idx, f_idx) => Some((
-                *d,
-                match self.get_payload(*a, *v_idx, *f_idx) {
-                    Some(ScalarConst::F64(v)) => Some(v),
-                    _ => None,
-                },
-            )),
-            Op::Index(d, a, i) => Some((
-                *d,
-                match self.get_vec_elem(*a, *i) {
-                    Some(ScalarConst::F64(v)) => Some(v),
-                    _ => None,
-                },
-            )),
             Op::Prim(d, name, args) if name == "f32_to_f64" && args.len() == 1 => {
                 Some((*d, self.f32s.get(&args[0]).map(|&x| f64::from(x))))
             }
+            Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) => Some((
+                *d,
+                match sc {
+                    Some(ScalarConst::F64(v)) => Some(v),
+                    _ => None,
+                },
+            )),
             _ => dst.map(|d| (d, None)),
         };
         let f32 = match op {
@@ -658,12 +476,14 @@ impl ConstEnv {
         };
         let fvals = match op {
             Op::Tuple(d, args) | Op::Record(d, args) | Op::Variant(d, _, args) => {
-                let mut m = BTreeMap::new();
-                for (idx, &arg) in args.iter().enumerate() {
-                    if let Some(sc) = self.scalar_of(arg, &regs[arg as usize]) {
-                        m.insert(idx as u32, sc);
-                    }
-                }
+                let m: BTreeMap<u32, ScalarConst> = args
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &arg)| {
+                        self.scalar_of(arg, &regs[arg as usize])
+                            .map(|sc| (idx as u32, sc))
+                    })
+                    .collect();
                 Some((*d, (!m.is_empty()).then_some(m)))
             }
             Op::SetField(d, a, idx, val) => {
@@ -708,27 +528,30 @@ impl ConstEnv {
         };
         let velems = match op {
             Op::List(d, args) => {
-                let mut m = BTreeMap::new();
-                for (k, &arg) in args.iter().enumerate() {
-                    if let Some(sc) = self.scalar_of(arg, &regs[arg as usize]) {
-                        m.insert(k as i64, Some(sc));
-                    }
-                }
+                let m: VecElemMap = args
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(k, &arg)| {
+                        self.scalar_of(arg, &regs[arg as usize])
+                            .map(|sc| (k as i64, Some(sc)))
+                    })
+                    .collect();
                 Some((*d, (!m.is_empty()).then_some(m)))
             }
             Op::Move(d, a) => Some((*d, self.vec_elems.get(a).cloned())),
             Op::SetIndex(d, a, idx, val) => {
-                if let Some((&len, &k)) = self.vec_lens.get(a).zip(self.ints.get(idx)) {
-                    if k >= 0 && k < len {
-                        let mut m = self.vec_elems.get(a).cloned().unwrap_or_default();
-                        m.insert(k, self.scalar_of(*val, &regs[*val as usize]));
-                        Some((*d, Some(m)))
-                    } else {
-                        Some((*d, None))
-                    }
-                } else {
-                    Some((*d, None))
-                }
+                let res = self
+                    .vec_lens
+                    .get(a)
+                    .zip(self.ints.get(idx))
+                    .and_then(|(&len, &k)| {
+                        (k >= 0 && k < len).then(|| {
+                            let mut m = self.vec_elems.get(a).cloned().unwrap_or_default();
+                            m.insert(k, self.scalar_of(*val, &regs[*val as usize]));
+                            m
+                        })
+                    });
+                Some((*d, res))
             }
             _ => dst.map(|d| (d, None)),
         };
@@ -750,68 +573,14 @@ impl ConstEnv {
             self.clear();
             return;
         }
-        if let Some((d, val)) = p.b {
-            if let Some(v) = val {
-                self.bools.insert(d, v);
-            } else {
-                self.bools.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.i {
-            if let Some(v) = val {
-                self.ints.insert(d, v);
-            } else {
-                self.ints.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.f64 {
-            if let Some(v) = val {
-                self.f64s.insert(d, v);
-            } else {
-                self.f64s.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.f32 {
-            if let Some(v) = val {
-                self.f32s.insert(d, v);
-            } else {
-                self.f32s.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.vlen {
-            if let Some(v) = val {
-                self.vec_lens.insert(d, v);
-            } else {
-                self.vec_lens.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.vtag {
-            if let Some(v) = val {
-                self.variants.insert(d, v);
-            } else {
-                self.variants.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.fvals {
-            if let Some(v) = val {
-                self.fields.insert(d, v);
-            } else {
-                self.fields.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.vfill {
-            if let Some(v) = val {
-                self.vec_fill.insert(d, v);
-            } else {
-                self.vec_fill.remove(&d);
-            }
-        }
-        if let Some((d, val)) = p.velems {
-            if let Some(v) = val {
-                self.vec_elems.insert(d, v);
-            } else {
-                self.vec_elems.remove(&d);
-            }
-        }
+        apply_map(&mut self.bools, p.b);
+        apply_map(&mut self.ints, p.i);
+        apply_map(&mut self.f64s, p.f64);
+        apply_map(&mut self.f32s, p.f32);
+        apply_map(&mut self.vec_lens, p.vlen);
+        apply_map(&mut self.variants, p.vtag);
+        apply_map(&mut self.fields, p.fvals);
+        apply_map(&mut self.vec_fill, p.vfill);
+        apply_map(&mut self.vec_elems, p.velems);
     }
 }
