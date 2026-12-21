@@ -3,6 +3,8 @@
 debug
 target
 fuzz/target
+site/target
+dist/
 
 # Debug test binaries and executables (ZERO TOLERANCE FOR CRUFT)
 test_*

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self';" />
+  <title>Ruchy 5.x — Provable Teacher/Student &amp; Codegen Dashboard (aprender-present-core)</title>
+  <style>
+    :root { --bg:#0e121a; --card:#19202d; --border:#33425c; --text:#eaf2fc; --muted:#99adc7; --accent:#38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--bg); color: var(--text); }
+    header { padding: 18px 24px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+    .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .links a { color: var(--accent); text-decoration: none; font-size: 12px; margin-left: 14px; }
+    .links a:hover { text-decoration: underline; }
+    main { max-width: 1020px; margin: 20px auto; padding: 0 20px; }
+    .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; align-items: center; }
+    button { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; font: inherit; font-size: 12px; cursor: pointer; }
+    button.active { border-color: var(--accent); color: var(--accent); }
+    button:hover { border-color: var(--accent); }
+    .spacer { flex: 1; }
+    .stage { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+    canvas { display: block; width: 100%; height: 420px; border-radius: 4px; }
+    .status { margin-top: 10px; font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Ruchy 5.x — Provable Teacher / Student &amp; Codegen Progress</h1>
+      <div class="sub">Brick-tier (&le; 64 KiB gz) WASM renderer powered by <code>aprender-present-core 0.82.0</code> &bull; Zero hardcoded numbers</div>
+    </div>
+    <nav class="links">
+      <a href="https://github.com/paiml/ruchy" rel="noopener noreferrer">GitHub</a>
+      <a href="https://huggingface.co/paiml/ruchy-lm" rel="noopener noreferrer">HF Model</a>
+      <a href="https://huggingface.co/datasets/paiml/ruchy-corpus" rel="noopener noreferrer">HF Corpus</a>
+    </nav>
+  </header>
+  <main>
+    <div class="toolbar" role="tablist">
+      <button type="button" class="tab active" data-panel="0">1. Teacher/Student Loop</button>
+      <button type="button" class="tab" data-panel="1">2. N=300 McNemar Scorecard</button>
+      <button type="button" class="tab" data-panel="2">3. Dual-Host Rust Speedup</button>
+      <button type="button" class="tab" data-panel="3">4. JIT vs Rust Baselines</button>
+      <span class="spacer"></span>
+      <button type="button" id="archBtn">Arch: x86_64</button>
+      <button type="button" id="svgBtn">Export SVG</button>
+      <button type="button" id="jsonBtn">Export Manifest</button>
+    </div>
+    <div class="stage">
+      <canvas id="stage" width="980" height="420"></canvas>
+    </div>
+    <div class="status">
+      <span id="statusText">Loading aprender-present-core WASM module...</span>
+      <span id="metaText"></span>
+    </div>
+  </main>
+  <script src="app.js" defer></script>
+</body>
+</html>
