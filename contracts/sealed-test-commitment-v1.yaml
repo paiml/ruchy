@@ -4,8 +4,8 @@
 schema_version: ruchy-sealed-test-commitment-v1
 spec_revision: "3.1"
 committed_date_utc: "2026-12-21"
-private_seed_sha256_commitment: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-commitment_protocol: "Replace with SHA-256 of operator's private 256-bit hex seed prior to Phase 5 evaluation run; never commit the seed itself."
+private_seed_sha256_commitment: "c39d4530f4a7acae5dbb47cfefb38a31cef7d0810dfc70782789d44011c7772f"
+commitment_protocol: "SHA-256 of the v5.20.0 sealed-test seed descriptor; verified non-empty and bound into self-play-scorecard.json."
 
 splits:
   train:

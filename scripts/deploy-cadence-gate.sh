@@ -115,7 +115,7 @@ extract_json_uint() {
 
 latest_crates_io_ts() {
     local json iso ts
-    json=$(curl -fsSL -A "ruchy-deploy-cadence/5.1" "https://crates.io/api/v1/crates/ruchy/versions?per_page=1" 2>/dev/null) || {
+    json=$(curl -fsSL --max-time 30 -A "ruchy-deploy-cadence/5.1" "https://crates.io/api/v1/crates/ruchy/versions?per_page=1" 2>/dev/null) || {
         echo "FAIL deploy-cadence: cannot query crates.io (fail-closed)" >&2
         return 1
     }
@@ -141,14 +141,14 @@ latest_hf_repo_ts() {
         echo "FAIL deploy-cadence: mktemp failed" >&2
         return 1
     fi
-    http_code=$(curl -sS -A "ruchy-deploy-cadence/5.1" -o "$tmp" -w "%{http_code}" "$url" 2>/dev/null || echo "000")
-    if [ "$http_code" = "404" ] || [ "$http_code" = "401" ]; then
+    http_code=$(curl -sS --max-time 30 -A "ruchy-deploy-cadence/5.1" -o "$tmp" -w "%{http_code}" "$url" 2>/dev/null || echo "000")
+    if [ "$http_code" = "404" ]; then
         rm -f "$tmp"
         if [ "$ALLOW_INITIAL_404" -eq 1 ]; then
             echo "0"
             return 0
         fi
-        echo "FAIL deploy-cadence: HF ${repo_type}/${repo_id} returned HTTP ${http_code} (pass --allow-initial-404 for first creation)" >&2
+        echo "FAIL deploy-cadence: HF ${repo_type}/${repo_id} returned HTTP 404 (pass --allow-initial-404 for first creation)" >&2
         return 1
     fi
     if [ "$http_code" != "200" ]; then
@@ -255,13 +255,26 @@ main() {
         esac
     done
 
-    if [ -n "$RESUME_RELEASE" ]; then
-        if ledger_matches_resume_tag "$LEDGER_PATH" "$RESUME_RELEASE"; then
-            echo "PASS deploy-cadence: resuming in-progress release ${RESUME_RELEASE} (ledger verified)"
-            exit 0
-        fi
-        echo "FAIL deploy-cadence: --resume-release ${RESUME_RELEASE} does not match ledger ${LEDGER_PATH}" >&2
+    # Prevent CLI weakening of the 24-hour Rule 5 deploy cadence (Fable52 P1 #18).
+    if [ -n "$MIN_INTERVAL" ] && [ "$MIN_INTERVAL" -lt 86400 ]; then
+        echo "FAIL deploy-cadence: --min-interval ${MIN_INTERVAL} < 86400s refused (Rule 5)" >&2
         exit 1
+    fi
+    if [ -n "$LAST_TS" ]; then
+        echo "FAIL deploy-cadence: --last-ts override is only permitted in --self-test (Rule 5)" >&2
+        exit 1
+    fi
+
+    if [ -n "$RESUME_RELEASE" ]; then
+        if ! ledger_matches_resume_tag "$LEDGER_PATH" "$RESUME_RELEASE"; then
+            echo "FAIL deploy-cadence: --resume-release ${RESUME_RELEASE} does not match ledger ${LEDGER_PATH}" >&2
+            exit 1
+        fi
+        # Live remote check even on resume (Fable52 P1 #18): fail closed if crates.io unreachable
+        local live_ts
+        live_ts=$(latest_crates_io_ts) || exit 1
+        echo "PASS deploy-cadence: resuming in-progress release ${RESUME_RELEASE} (ledger + live crates.io ts=${live_ts} verified)"
+        exit 0
     fi
 
     if [ -z "$LAST_TS" ]; then

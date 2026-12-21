@@ -421,20 +421,48 @@ verify_repo_anonymous() {
   fi
   trap 'if [ -n "${tmp_v:-}" ] && [ "$tmp_v" != "/" ]; then rm -rf "$tmp_v"; fi' RETURN
 
-  # Strictly anonymous fetch (env -u HF_TOKEN)
-  env -u HF_TOKEN curl -fsSL "${base_url}/MANIFEST.sha256" -o "$tmp_v/MANIFEST.sha256" || {
+  # Strictly anonymous fetch (env -u HF_TOKEN) with --max-time 30
+  env -u HF_TOKEN curl -fsSL --max-time 30 "${base_url}/MANIFEST.sha256" -o "$tmp_v/MANIFEST.sha256" || {
     echo "export-hf-bundle: anonymous fetch failed for ${base_url}/MANIFEST.sha256" >&2
     return 1
   }
+  # Full remote tree leakage check (catches files left over from earlier commits, Fable52 P1 #17)
+  local tree_url tree_json
+  if [ "$repo_type" = "dataset" ]; then
+    tree_url="https://huggingface.co/api/datasets/${repo_id}/tree/${commit_sha}?recursive=true"
+  else
+    tree_url="https://huggingface.co/api/models/${repo_id}/tree/${commit_sha}?recursive=true"
+  fi
+  tree_json=$(env -u HF_TOKEN curl -fsSL --max-time 30 "$tree_url" 2>/dev/null) || {
+    echo "export-hf-bundle: anonymous tree listing failed for ${tree_url}" >&2
+    return 1
+  }
+  while IFS= read -r remote_path; do
+    [ -z "$remote_path" ] && continue
+    if is_excluded_path "$remote_path"; then
+      echo "export-hf-bundle: REMOTE TREE LEAKAGE DETECTED in ${repo_id}@${commit_sha}: ${remote_path}" >&2
+      return 1
+    fi
+  done <<EOF_TREE
+$(printf "%s\n" "$tree_json" | awk '{ s=$0; while (match(s, /"path":"[^"]+"/)) { p=substr(s, RSTART+8, RLENGTH-9); print p; s=substr(s, RSTART+RLENGTH) } }')
+EOF_TREE
+
   while IFS= read -r expected_line; do
     [ -z "$expected_line" ] && continue
     rel=$(printf "%s\n" "$expected_line" | awk '{print $2}')
+    # Path traversal defense (Fable52 P1 #16): refuse leading / or .. components
+    case "$rel" in
+      ""|/*|*../*|*/..|..)
+        echo "export-hf-bundle: UNSAFE MANIFEST PATH in ${repo_id}@${commit_sha}: ${rel}" >&2
+        return 1
+        ;;
+    esac
     if is_excluded_path "$rel"; then
       echo "export-hf-bundle: LEAKAGE DETECTED in ${repo_id}@${commit_sha}: ${rel}" >&2
       return 1
     fi
     mkdir -p "$tmp_v/$(dirname "$rel")"
-    env -u HF_TOKEN curl -fsSL "${base_url}/${rel}" -o "$tmp_v/$rel" || {
+    env -u HF_TOKEN curl -fsSL --max-time 30 "${base_url}/${rel}" -o "$tmp_v/$rel" || {
       echo "export-hf-bundle: anonymous fetch failed for ${base_url}/${rel}" >&2
       return 1
     }
@@ -444,13 +472,11 @@ verify_repo_anonymous() {
     echo "export-hf-bundle: sha256sum -c MANIFEST.sha256 FAILED for ${repo_id}@${commit_sha}" >&2
     return 1
   }
-  if [ -f "$tmp_v/README.md" ]; then
-    if ! grep -Fq "MIT OR Apache-2.0" "$tmp_v/README.md"; then
-      echo "export-hf-bundle: license mismatch in ${repo_id}@${commit_sha}/README.md" >&2
-      return 1
-    fi
+  if [ ! -f "$tmp_v/README.md" ] || ! grep -Fq "MIT OR Apache-2.0" "$tmp_v/README.md"; then
+    echo "export-hf-bundle: missing README.md or license mismatch in ${repo_id}@${commit_sha}" >&2
+    return 1
   fi
-  echo "PASS verify-anonymous: ${repo_type} ${repo_id}@${commit_sha} (sha256sum -c + 0 leakage + dual license)"
+  echo "PASS verify-anonymous: ${repo_type} ${repo_id}@${commit_sha} (sha256sum -c + full tree 0 leakage + dual license)"
 }
 
 if [ "$SELF_TEST" -eq 1 ]; then

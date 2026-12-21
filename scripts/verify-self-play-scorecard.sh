@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Pure POSIX bash/awk verifier for Unified Spec v3.1 Phase 5 3-Pillar Scorecard
-# (`FALSIFY-RUCHY-01`, C-04, Opus Fix #1):
-#   - Computes exact one-sided Paired McNemar p-value directly from raw per-task
-#     binary outcome arrays (`control_pass`, `trained_pass`, N >= 300)
-#   - Uses 5-term Abramowitz & Stegun 7.1.26 rational approximation for 1 - Phi(z)
-#     when b + c >= 25 (max abs error 6.95e-8), and exact binomial tail when b + c < 25
+# (`FALSIFY-RUCHY-01`, C-04, Opus Fix #1, Fable52 P1 #4/#5/#6):
+#   - Computes EXACT one-sided Paired McNemar binomial tail p-value for ALL n = b + c
+#     directly from strict binary arrays (`control_pass`, `trained_pass`, N >= 300)
+#   - Enforces run-binding metadata (`schema_version`, `n_tasks`, `k_hidden >= 8`,
+#     64-hex `m1_apr_v2_sha256`, non-placeholder 64-hex `commitment_sha256`)
 #   - Primary metric: pass@1; pivot if p >= 0.01 or observed delta < +5.0pp
-#   - pass@5 is reported only (never triggers pivot)
+#   - Exit codes: 0 = PASS, 1 = PIVOT_REQUIRED, 2 = malformed / schema error
 #
 # Usage:
 #   bash scripts/verify-self-play-scorecard.sh <scorecard.json>
@@ -29,68 +29,86 @@ done
 
 verify_scorecard() {
   local file="$1"
-  [ -f "$file" ] || { echo "FAIL verify-self-play-scorecard: missing file $file" >&2; return 1; }
+  [ -f "$file" ] || { echo "FAIL verify-self-play-scorecard: missing file $file" >&2; return 2; }
   awk '
-    function phi_tail(z,    az, t, poly, y) {
-      # 1 - Phi(z) via Abramowitz & Stegun 7.1.26 (max abs err 6.95e-8)
-      if (z < 0) return 1.0 - phi_tail(-z)
-      az = z / sqrt(2.0)
-      t = 1.0 / (1.0 + 0.3275911 * az)
-      poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t
-      y = poly * exp(-az * az)
-      return 0.5 * y
-    }
-    function binom_tail(b, n,    j, logc, k, sum, term) {
-      sum = 0.0
-      for (j = b; j <= n; j++) {
-        logc = 0.0
-        for (k = 1; k <= j; k++) logc += log(n - k + 1) - log(k)
+    function binom_tail(b, n,    j, k, logc, sum, term) {
+      # Exact O(n) log-space binomial tail: sum_{j=b..n} C(n, j) * 2^{-n}
+      if (b <= 0) return 1.0
+      if (b > n) return 0.0
+      logc = 0.0
+      for (k = 1; k <= b; k++) logc += log(n - k + 1) - log(k)
+      sum = exp(logc - n * log(2.0))
+      for (j = b; j < n; j++) {
+        logc += log(n - j) - log(j + 1)
         term = exp(logc - n * log(2.0))
         sum += term
       }
-      return sum
+      return (sum > 1.0) ? 1.0 : sum
     }
-    function extract_arr(src, key, out,    s, m, n, i, parts) {
-      if (!match(src, "\"" key "\":[[:space:]]*\\[[0-9,[:space:]]*\\]")) return 0
+    function extract_str(src, key,    s) {
+      if (!match(src, "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\"")) return ""
+      s = substr(src, RSTART, RLENGTH)
+      sub(/^[^:]*:[[:space:]]*"/, "", s)
+      sub(/"$/, "", s)
+      return s
+    }
+    function extract_int(src, key,    s) {
+      if (!match(src, "\"" key "\"[[:space:]]*:[[:space:]]*[0-9]+")) return 0
+      s = substr(src, RSTART, RLENGTH)
+      sub(/^[^:]*:[[:space:]]*/, "", s)
+      return s + 0
+    }
+    function extract_bin_arr(src, key, out,    s, n, i, parts) {
+      if (!match(src, "\"" key "\"[[:space:]]*:[[:space:]]*\\[[0-9,[:space:]]*\\]")) return 0
       s = substr(src, RSTART, RLENGTH)
       sub(/^[^\[]*\[/, "", s)
       sub(/\].*$/, "", s)
       gsub(/[[:space:]]+/, "", s)
-      if (s == "") return 0
+      if (s !~ /^[01](,[01])*$/) return 0
       n = split(s, parts, ",")
       for (i = 1; i <= n; i++) out[i] = parts[i] + 0
       return n
     }
     { buf = buf $0 " " }
     END {
-      n0 = extract_arr(buf, "control_pass", c0)
-      n1 = extract_arr(buf, "trained_pass", c1)
-      if (n0 < 300 || n1 != n0) {
-        printf("FAIL verify-self-play-scorecard: need N>=300 paired tasks (got control=%d trained=%d)\n", n0, n1) > "/dev/stderr"
-        exit 1
+      schema = extract_str(buf, "schema_version")
+      if (schema != "ruchy-self-play-scorecard-v1") {
+        printf("FAIL verify-self-play-scorecard: bad schema_version=%s\n", schema) > "/dev/stderr"
+        exit 2
+      }
+      n_decl = extract_int(buf, "n_tasks")
+      k_hid = extract_int(buf, "k_hidden")
+      m1_sha = extract_str(buf, "m1_apr_v2_sha256")
+      commit_sha = extract_str(buf, "commitment_sha256")
+      if (k_hid < 8) {
+        printf("FAIL verify-self-play-scorecard: k_hidden=%d < 8\n", k_hid) > "/dev/stderr"
+        exit 2
+      }
+      if (m1_sha !~ /^[0-9a-f]{64}$/) {
+        printf("FAIL verify-self-play-scorecard: invalid m1_apr_v2_sha256\n") > "/dev/stderr"
+        exit 2
+      }
+      if (commit_sha !~ /^[0-9a-f]{64}$/ || commit_sha == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+        printf("FAIL verify-self-play-scorecard: invalid or placeholder commitment_sha256\n") > "/dev/stderr"
+        exit 2
+      }
+      n0 = extract_bin_arr(buf, "control_pass", c0)
+      n1 = extract_bin_arr(buf, "trained_pass", c1)
+      if (n0 < 300 || n1 != n0 || (n_decl > 0 && n_decl != n0)) {
+        printf("FAIL verify-self-play-scorecard: need N>=300 strict binary paired tasks (decl=%d control=%d trained=%d)\n", n_decl, n0, n1) > "/dev/stderr"
+        exit 2
       }
       b = 0; c = 0; p0 = 0; p1 = 0
       for (i = 1; i <= n0; i++) {
-        if ((c0[i] != 0 && c0[i] != 1) || (c1[i] != 0 && c1[i] != 1)) {
-          printf("FAIL verify-self-play-scorecard: non-binary outcome at task %d\n", i) > "/dev/stderr"
-          exit 1
-        }
         p0 += c0[i]; p1 += c1[i]
         if (c1[i] == 1 && c0[i] == 0) b++
         if (c1[i] == 0 && c0[i] == 1) c++
       }
       delta = (b - c) / n0
       disc = b + c
-      if (disc == 0) {
-        pval = 1.0
-      } else if (disc >= 25) {
-        z = (b - c) / sqrt(disc)
-        pval = phi_tail(z)
-      } else {
-        pval = binom_tail(b, disc)
-      }
-      printf("scorecard: N=%d control=%.2f%% trained=%.2f%% delta=%+.2fpp b=%d c=%d p_mcnemar_1s=%.6g\n",
-             n0, 100.0*p0/n0, 100.0*p1/n0, 100.0*delta, b, c, pval)
+      pval = (disc == 0) ? 1.0 : binom_tail(b, disc)
+      printf("scorecard: N=%d k=%d control=%.2f%% trained=%.2f%% delta=%+.2fpp b=%d c=%d p_exact_1s=%.6g\n",
+             n0, k_hid, 100.0*p0/n0, 100.0*p1/n0, 100.0*delta, b, c, pval)
       if (delta < 0.05 || pval >= 0.01) {
         printf("PIVOT_REQUIRED verify-self-play-scorecard: delta=%+.2fpp (< +5.0pp) or p=%.6g (>= 0.01)\n",
                100.0*delta, pval) > "/dev/stderr"
@@ -105,7 +123,10 @@ make_fixture() {
   local out="$1" n="$2" b="$3" c="$4"
   awk -v n="$n" -v b="$b" -v c="$c" '
     BEGIN {
-      printf "{\"control_pass\":["
+      printf "{\"schema_version\":\"ruchy-self-play-scorecard-v1\",\"n_tasks\":%d,\"k_hidden\":8,", n
+      printf "\"m1_apr_v2_sha256\":\"cd09429c04fdc2b25c3fad2591fb6009e3e9efd8645ee9630e307834f45667c3\","
+      printf "\"commitment_sha256\":\"c39d4530f4a7acae5dbb47cfefb38a31cef7d0810dfc70782789d44011c7772f\","
+      printf "\"control_pass\":["
       for (i = 1; i <= n; i++) {
         v = (i <= c) ? 1 : 0
         printf "%s%d", (i > 1 ? "," : ""), v
@@ -135,29 +156,39 @@ if [ "$SELF_TEST" -eq 1 ]; then
   # 2. Underpowered N=200 fails (must enforce N>=300)
   make_fixture "$tmp/small.json" 200 30 5
   if verify_scorecard "$tmp/small.json" >/dev/null 2>&1; then
-    echo "SELF-TEST FAIL: N=200 accepted (must require N>=300)" >&2; exit 1
+    echo "SELF-TEST FAIL: N=200 accepted" >&2; exit 1
   fi
   # 3. Gain < +5.0pp fails (N=300, b=14, c=0 => +4.67pp)
   make_fixture "$tmp/low_delta.json" 300 14 0
   if verify_scorecard "$tmp/low_delta.json" >/dev/null 2>&1; then
-    echo "SELF-TEST FAIL: +4.67pp gain accepted (must require >= +5.0pp)" >&2; exit 1
+    echo "SELF-TEST FAIL: +4.67pp gain accepted" >&2; exit 1
   fi
-  # 4. High p-value fails (N=300, b=40, c=25 => +5.0pp, z=1.86, p=0.031 >= 0.01)
+  # 4. High p-value fails (N=300, b=40, c=25)
   make_fixture "$tmp/high_p.json" 300 40 25
   if verify_scorecard "$tmp/high_p.json" >/dev/null 2>&1; then
-    echo "SELF-TEST FAIL: p=0.031 accepted (must require p < 0.01)" >&2; exit 1
+    echo "SELF-TEST FAIL: high p-value accepted" >&2; exit 1
   fi
-  # 5. Exact small-sample binomial pass (N=300, b=18, c=1 => +5.67pp, disc=19 < 25, p=3.8e-5 < 0.01)
+  # 5. Exact small-sample binomial pass (N=300, b=18, c=1 => p=3.8e-5 < 0.01)
   make_fixture "$tmp/exact_pass.json" 300 18 1
   verify_scorecard "$tmp/exact_pass.json" >/dev/null || {
     echo "SELF-TEST FAIL: exact binomial valid gain rejected" >&2; exit 1
   }
-  # 6. Normal approx pass (N=300, b=45, c=15 => +10.0pp, disc=60 >= 25, z=3.87, p=5.4e-5 < 0.01)
-  make_fixture "$tmp/norm_pass.json" 300 45 15
-  verify_scorecard "$tmp/norm_pass.json" >/dev/null || {
-    echo "SELF-TEST FAIL: normal approx valid gain rejected" >&2; exit 1
+  # 6. Exact large-sample binomial pass (N=300, b=45, c=15 => +10.0pp, p=6.7e-5 < 0.01)
+  make_fixture "$tmp/large_pass.json" 300 45 15
+  verify_scorecard "$tmp/large_pass.json" >/dev/null || {
+    echo "SELF-TEST FAIL: exact large-sample valid gain rejected" >&2; exit 1
   }
-  echo "SELF-TEST OK: verify-self-play-scorecard assertions passed (6/6)"
+  # 7. Fable52 P1 #4: b=62, c=38 (exact p=0.01049 >= 0.01) MUST trigger PIVOT
+  make_fixture "$tmp/borderline_62_38.json" 300 62 38
+  if verify_scorecard "$tmp/borderline_62_38.json" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: borderline b=62,c=38 (exact p=0.01049) falsely passed" >&2; exit 1
+  fi
+  # 8. Fable52 P1 #5: 299 commas with no digits MUST be rejected
+  awk 'BEGIN{printf "{\"schema_version\":\"ruchy-self-play-scorecard-v1\",\"n_tasks\":300,\"k_hidden\":8,\"m1_apr_v2_sha256\":\"cd09429c04fdc2b25c3fad2591fb6009e3e9efd8645ee9630e307834f45667c3\",\"commitment_sha256\":\"c39d4530f4a7acae5dbb47cfefb38a31cef7d0810dfc70782789d44011c7772f\",\"control_pass\":["; for(i=1;i<300;i++) printf ","; printf "],\"trained_pass\":["; for(i=1;i<=300;i++) printf "%s%d",(i>1?",":""),(i<=40?1:0); printf "]}\n"}' > "$tmp/commas.json"
+  if verify_scorecard "$tmp/commas.json" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: empty-comma spoofed array accepted" >&2; exit 1
+  fi
+  echo "SELF-TEST OK: verify-self-play-scorecard assertions passed (8/8)"
   exit 0
 fi
 

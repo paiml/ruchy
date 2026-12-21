@@ -96,15 +96,37 @@ pub fn write_v2(meta: &AprV2Meta, tensors: &[AprV2Tensor]) -> Result<Vec<u8>, St
         }
     }
 
+    let mut sorted: Vec<&AprV2Tensor> = tensors.iter().collect();
+    sorted.sort_by(|a, b| a.name.cmp(&b.name));
+    for w in sorted.windows(2) {
+        if w[0].name == w[1].name {
+            return Err(format!("apr-v2: duplicate tensor `{}`", w[0].name));
+        }
+    }
+    for t in &sorted {
+        let elems = t
+            .shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+            .ok_or_else(|| format!("apr-v2: shape overflow for `{}`", t.name))?;
+        if elems != t.data.len() {
+            return Err(format!(
+                "apr-v2: shape product {elems} != data len {} for `{}`",
+                t.data.len(),
+                t.name
+            ));
+        }
+    }
+
     let meta_bytes = meta.to_json().into_bytes();
     let meta_off = HEADER_SIZE_V2;
     let index_off = align64(meta_off + meta_bytes.len());
 
-    // Build tensor index entries with 64-byte aligned offsets relative to data_offset
+    // Build tensor index entries in strictly ascending name order (apr-format v0.82.0)
     let mut index_bytes = Vec::new();
     let mut rel_off = 0usize;
     let mut payload = Vec::new();
-    for t in tensors {
+    for t in &sorted {
         let name_b = t.name.as_bytes();
         index_bytes.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
         index_bytes.extend_from_slice(name_b);
@@ -169,6 +191,10 @@ pub fn read_v2(bytes: &[u8]) -> Result<(crate::json::Json, Vec<AprV2Tensor>), St
     if hdr[4] != 2 {
         return Err(format!("apr-v2: unsupported major version {}", hdr[4]));
     }
+    let flags = u16::from_le_bytes(hdr[6..8].try_into().unwrap());
+    if flags != FLAGS_ROW_MAJOR {
+        return Err(format!("apr-v2: unsupported flags 0x{flags:04x}"));
+    }
     let expected_hcrc = u32::from_le_bytes(hdr[40..44].try_into().unwrap());
     if header_crc(&hdr) != expected_hcrc {
         return Err("apr-v2: header CRC32 mismatch".into());
@@ -194,6 +220,7 @@ pub fn read_v2(bytes: &[u8]) -> Result<(crate::json::Json, Vec<AprV2Tensor>), St
 
     let mut pos = index_off;
     let mut tensors = Vec::with_capacity(tensor_count);
+    let mut prev_name: Option<String> = None;
     for _ in 0..tensor_count {
         if pos + 2 > data_off {
             return Err("apr-v2: truncated tensor index".into());
@@ -206,6 +233,14 @@ pub fn read_v2(bytes: &[u8]) -> Result<(crate::json::Json, Vec<AprV2Tensor>), St
         let name = std::str::from_utf8(&bytes[pos..pos + nlen])
             .map_err(|_| "apr-v2: non-UTF8 tensor name".to_string())?
             .to_string();
+        if let Some(ref prev) = prev_name {
+            if name <= *prev {
+                return Err(format!(
+                    "apr-v2: tensor index not strictly sorted (`{name}` after `{prev}`)"
+                ));
+            }
+        }
+        prev_name = Some(name.clone());
         pos += nlen;
         let dtype = bytes[pos];
         let ndim = bytes[pos + 1] as usize;
@@ -223,10 +258,20 @@ pub fn read_v2(bytes: &[u8]) -> Result<(crate::json::Json, Vec<AprV2Tensor>), St
         let rel_off = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap()) as usize;
         let nbytes = u64::from_le_bytes(bytes[pos + 8..pos + 16].try_into().unwrap()) as usize;
         pos += 16;
+        let expected_elems = shape
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+            .ok_or_else(|| format!("apr-v2: shape overflow for `{name}`"))?;
         let start = data_off.saturating_add(rel_off);
         let end = start.saturating_add(nbytes);
-        if nbytes == 0 || !nbytes.is_multiple_of(8) || end > body_len {
-            return Err(format!("apr-v2: tensor `{name}` out of bounds or empty"));
+        if nbytes == 0
+            || !nbytes.is_multiple_of(8)
+            || nbytes / 8 != expected_elems
+            || end > body_len
+        {
+            return Err(format!(
+                "apr-v2: tensor `{name}` out of bounds, empty, or shape mismatch"
+            ));
         }
         let mut data = Vec::with_capacity(nbytes / 8);
         for &chunk in bytes[start..end].as_chunks::<8>().0 {

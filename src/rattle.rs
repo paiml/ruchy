@@ -241,19 +241,29 @@ pub fn check_in_fresh_tempdir(
     if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
         return Err("rattle verification is x86-64 Linux only".into());
     }
-    // Pre-exec SHA-256 verification BEFORE spawning (FALSIFY-RUCHY-05)
-    let _digest = verify_binary_digest(bin, allowlist)?;
+    // Pre-exec SHA-256 verification BEFORE spawning; execute the canonicalized path
+    // to prevent symlink races between hashing and exec (FALSIFY-RUCHY-05, Fable52 P1 #10).
+    let real_bin = std::fs::canonicalize(bin)
+        .map_err(|e| format!("rattle: cannot resolve {}: {e}", bin.display()))?;
+    let _digest = verify_binary_digest(&real_bin, allowlist)?;
 
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("ruchy-rattle-{}-{seq}", std::process::id()));
-    std::fs::create_dir_all(dir.join("src"))
-        .map_err(|e| format!("rattle: mkdir {}: {e}", dir.display()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir =
+        std::env::temp_dir().join(format!("ruchy-rattle-{}-{seq}-{nanos}", std::process::id()));
+    // Atomic mkdir (never create_dir_all on existing dir) so stale .verdict files cannot persist.
+    std::fs::create_dir(&dir)
+        .map_err(|e| format!("rattle: fresh tempdir create {}: {e}", dir.display()))?;
+    std::fs::create_dir(dir.join("src"))
+        .map_err(|e| format!("rattle: fresh tempdir src {}: {e}", dir.display()))?;
     let res = (|| -> Result<RattleStatus, String> {
         std::fs::write(dir.join("src/main.rt"), rt_src.as_bytes())
             .map_err(|e| format!("rattle: write main.rt: {e}"))?;
-        let mut cmd = std::process::Command::new(bin);
+        let mut cmd = std::process::Command::new(&real_bin);
         cmd.current_dir(&dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
