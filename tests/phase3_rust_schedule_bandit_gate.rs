@@ -27,8 +27,8 @@ fn phase3_fixed_array_held_lowering_on_s2_and_s3() {
         .expect("emit s2");
     assert!(s0.contains(".as_slice();"), "S0 must use unsized slice");
     assert!(
-        s2.contains("&[_; 16] =") && s2.contains(".try_into().unwrap();"),
-        "S2 must lower const-sized held Vec<Int, 16> to &[_; 16]"
+        s2.contains("&[_; 16] =") && s2.contains("std::convert::TryInto::try_into"),
+        "S2 must lower const-sized held Vec<Int, 16> to &[_; 16] (edition-2015 safe)"
     );
 }
 

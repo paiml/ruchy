@@ -958,11 +958,11 @@ impl<'m> Emit<'m> {
                         .flatten();
                     let slice = match (*written, fixed_len) {
                         (true, Some(n)) => format!(
-                            "let h{r}: &mut [_; {n}] = Rc::make_mut(&mut r{r}).as_mut_slice().try_into().unwrap();"
+                            "let h{r}: &mut [_; {n}] = std::convert::TryInto::try_into(Rc::make_mut(&mut r{r}).as_mut_slice()).unwrap();"
                         ),
-                        (false, Some(n)) => {
-                            format!("let h{r}: &[_; {n}] = r{r}.as_slice().try_into().unwrap();")
-                        }
+                        (false, Some(n)) => format!(
+                            "let h{r}: &[_; {n}] = std::convert::TryInto::try_into(r{r}.as_slice()).unwrap();"
+                        ),
                         (true, None) => {
                             format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
                         }
