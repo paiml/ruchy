@@ -102,3 +102,43 @@ fn phase3_pareto_reward_stage_a_gate_and_bandit_schedule_selection() {
         "LinUCB bandit must select highest-Pareto-reward schedule S2"
     );
 }
+
+#[test]
+fn phase3_s0_through_s3_runtime_parity_matches_interpreter() {
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    let src = "benchmarks/vs_rust_hot/conv3_hot.ruchy";
+    let (module, _) = lower_file(src);
+    let vm_out = ruchy::vm::run(&module).expect("vm run").to_string();
+    let tmp = std::env::temp_dir().join(format!("ruchy-p3-parity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).expect("mkdir");
+    for sched in RustSchedule::ALL {
+        let out_bin = tmp.join(format!("conv3_{}", sched.as_str()));
+        let build = std::process::Command::new(bin)
+            .args([
+                "build",
+                "--schedule",
+                sched.as_str(),
+                "-o",
+                out_bin.to_str().unwrap(),
+                src,
+            ])
+            .output()
+            .expect("build");
+        assert!(
+            build.status.success(),
+            "build failed for {}: {}",
+            sched.as_str(),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = std::process::Command::new(&out_bin).output().expect("run");
+        assert!(run.status.success(), "non-zero exit for {}", sched.as_str());
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).trim(),
+            vm_out.trim(),
+            "S0..S3 parity mismatch vs interpreter for {}",
+            sched.as_str()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

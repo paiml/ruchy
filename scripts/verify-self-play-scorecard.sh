@@ -45,6 +45,17 @@ verify_scorecard() {
       }
       return (sum > 1.0) ? 1.0 : sum
     }
+    function is_hex64(s) {
+      return (length(s) == 64 && s ~ /^[0-9a-f]+$/)
+    }
+    function count_key(src, key,    s, n) {
+      s = src; n = 0
+      while (match(s, "\"" key "\"[[:space:]]*:")) {
+        n++
+        s = substr(s, RSTART + RLENGTH)
+      }
+      return n
+    }
     function extract_str(src, key,    s) {
       if (!match(src, "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\"")) return ""
       s = substr(src, RSTART, RLENGTH)
@@ -71,6 +82,10 @@ verify_scorecard() {
     }
     { buf = buf $0 " " }
     END {
+      if (count_key(buf, "control_pass") != 1 || count_key(buf, "trained_pass") != 1 || count_key(buf, "commitment_sha256") != 1 || count_key(buf, "n_tasks") != 1) {
+        printf("FAIL verify-self-play-scorecard: missing or duplicate required JSON key\n") > "/dev/stderr"
+        exit 2
+      }
       schema = extract_str(buf, "schema_version")
       if (schema != "ruchy-self-play-scorecard-v1") {
         printf("FAIL verify-self-play-scorecard: bad schema_version=%s\n", schema) > "/dev/stderr"
@@ -84,17 +99,17 @@ verify_scorecard() {
         printf("FAIL verify-self-play-scorecard: k_hidden=%d < 8\n", k_hid) > "/dev/stderr"
         exit 2
       }
-      if (m1_sha !~ /^[0-9a-f]{64}$/) {
+      if (!is_hex64(m1_sha)) {
         printf("FAIL verify-self-play-scorecard: invalid m1_apr_v2_sha256\n") > "/dev/stderr"
         exit 2
       }
-      if (commit_sha !~ /^[0-9a-f]{64}$/ || commit_sha == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+      if (!is_hex64(commit_sha) || commit_sha == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
         printf("FAIL verify-self-play-scorecard: invalid or placeholder commitment_sha256\n") > "/dev/stderr"
         exit 2
       }
       n0 = extract_bin_arr(buf, "control_pass", c0)
       n1 = extract_bin_arr(buf, "trained_pass", c1)
-      if (n0 < 300 || n1 != n0 || (n_decl > 0 && n_decl != n0)) {
+      if (n_decl < 300 || n0 < 300 || n1 != n0 || n_decl != n0) {
         printf("FAIL verify-self-play-scorecard: need N>=300 strict binary paired tasks (decl=%d control=%d trained=%d)\n", n_decl, n0, n1) > "/dev/stderr"
         exit 2
       }

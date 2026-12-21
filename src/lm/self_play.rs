@@ -516,15 +516,19 @@ fn sealed_task(seed: u64, task_id: usize) -> (String, Vec<(String, String)>) {
     let (y1, y2) = (eval_fn(1), eval_fn(2));
     let prompt = format!("-- ex: f(1)={y1}, f(2)={y2}\ndef f (x : Int) : Int := ");
     let mut cases = Vec::with_capacity(8);
-    for k in 0u64..8 {
+    let mut used = std::collections::BTreeSet::from([1i64, 2i64]);
+    let mut step = 0u64;
+    while cases.len() < 8 {
         let mut z = seed
             .wrapping_add((task_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-            .wrapping_add(k.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+            .wrapping_add(step.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        step += 1;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        let raw = ((z ^ (z >> 31)) % 41) as i64 - 20;
-        let x = if raw == 1 || raw == 2 { raw + 25 } else { raw };
-        cases.push((format!("f ({x})"), eval_fn(x).to_string()));
+        let x = ((z ^ (z >> 31)) % 41) as i64 - 20;
+        if used.insert(x) {
+            cases.push((format!("f ({x})"), eval_fn(x).to_string()));
+        }
     }
     (prompt, cases)
 }
