@@ -1,0 +1,30 @@
+---
+def: rk4_pendulum_energy
+args:
+  theta: f64
+  omega: f64
+  dt: f64
+  g_over_l: f64
+returns: f64
+total: true
+body: |
+  let h := clamp_f64 dt 0.001 0.05
+  let gl := clamp_f64 g_over_l 0.1 50.0
+  let k1_t := omega
+  let k1_w := (0.0 - gl) * sin_f64 theta
+  let k2_t := omega + 0.5 * h * k1_w
+  let k2_w := (0.0 - gl) * sin_f64 (theta + 0.5 * h * k1_t)
+  let k3_t := omega + 0.5 * h * k2_w
+  let k3_w := (0.0 - gl) * sin_f64 (theta + 0.5 * h * k2_t)
+  let k4_t := omega + h * k3_w
+  let k4_w := (0.0 - gl) * sin_f64 (theta + h * k3_t)
+  let t1 := theta + (h / 6.0) * (k1_t + 2.0 * k2_t + 2.0 * k3_t + k4_t)
+  let w1 := omega + (h / 6.0) * (k1_w + 2.0 * k2_w + 2.0 * k3_w + k4_w)
+  0.5 * w1 * w1 + gl * (1.0 - cos_f64 t1)
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  rk4_pendulum_energy 0.75 0.0 0.02 9.81
