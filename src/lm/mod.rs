@@ -1,5 +1,6 @@
 //! Embedded deterministic causal Transformer LM (`ruchy lm`) + two-binary `--self-play`.
 
+pub mod apr_v2;
 pub mod model;
 #[cfg(not(target_family = "wasm"))]
 pub mod self_play;
