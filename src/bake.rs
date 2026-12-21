@@ -1,5 +1,5 @@
 //! `ruchy bake` & `ruchy bake --verify` — deterministic, content-addressed
-//! simulation & kernel baking (`ruchy-sim-bake-v1`, compatible with `aprender sim bake`).
+//! simulation & kernel baking (`ruchy-sim-bake-v1`, self-contained POSIX ustar bundle).
 //!
 //! Zero third-party crates: uses `crate::lean::sha256` and a pure-std deterministic
 //! POSIX ustar `.tar` writer/reader (`mtime=0`, `uid/gid=0`, sorted entries).

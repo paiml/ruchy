@@ -1,0 +1,115 @@
+# Frozen Five-Artifact Verified Record Schema (Unified Spec v3.1, Phase 0)
+# Cross-repo interchange contract between paiml/ruchy and paiml/aprender (APR-AUDIT-03).
+# Zero-dependency, content-addressed, anti-leakage JSONL schema.
+
+schema_version: ruchy-five-artifact-v1
+spec_revision: "3.1"
+audit_verdict: "Opus 5.5 CONDITIONAL-GO (all 12 fixes applied)"
+frozen_date: "2026-12-21"
+
+hashing:
+  algorithm: sha256
+  encoding: lowercase_hex_64
+  record_sha256_canonical_bytes: "concat(len64_le(field) || utf8(field)) in fixed field order"
+  record_sha256_fields:
+    - ast_norm_sha256
+    - rust_src
+    - lean_src
+    - rattle_src
+    - pv_contract_yaml
+    - wasm_b64
+
+fields:
+  schema_version:
+    type: string
+    const: ruchy-five-artifact-v1
+    required: true
+  synthetic_fixture:
+    type: boolean
+    required: true
+    description: "True ONLY for parser-only test fixtures; MUST be false for exported/counted records."
+  record_sha256:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    required: true
+  ast_norm_sha256:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    required: true
+  origin:
+    type: string
+    enum:
+      - corpus_human
+      - self_play_novel
+      - synthetic_fixture
+    required: true
+    notes: "Gold fallbacks are strictly excluded from export and never counted."
+  split:
+    type: string
+    enum:
+      - train
+      - dev
+      - fixture
+    required: true
+    notes: "sealed_test and benchmarks/vs_rust_hot/** are NEVER exported."
+  source_skin:
+    type: string
+    enum:
+      - ruchy
+      - yaml
+      - english
+    required: true
+  ruchy_src:
+    type: string
+    required: true
+  rust_src:
+    type: string
+    required: true
+  lean_src:
+    type: string
+    required: true
+  lean_status:
+    type: string
+    enum:
+      - proved
+      - no-obligations
+      - unproved
+      - skipped
+    required: true
+  obligations_total:
+    type: u32
+    required: true
+  obligations_proved:
+    type: u32
+    required: true
+    invariant: "0 <= obligations_proved <= obligations_total"
+  rattle_src:
+    type: string
+    required: true
+  rattle_status:
+    type: string
+    enum:
+      - refused
+      - parsed
+      - built-unproved
+      - memory-safe-proved
+      - contract-proved
+    required: true
+  pv_contract_yaml:
+    type: string
+    required: true
+  wasm_b64:
+    type: string
+    required: true
+  wasm_size_bytes:
+    type: u32
+    required: true
+  hidden_inputs_passed:
+    type: u32
+    required: true
+    invariant: ">= 8 required for origin == self_play_novel"
+
+fixtures:
+  synthetic_parser_only: contracts/fixtures/five-artifact-v1-synthetic.jsonl
+  row_count: 8
+  export_allowed: false
