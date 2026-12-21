@@ -260,8 +260,8 @@ main() {
         echo "FAIL deploy-cadence: --min-interval ${MIN_INTERVAL} < 86400s refused (Rule 5)" >&2
         exit 1
     fi
-    if [ -n "$LAST_TS" ]; then
-        echo "FAIL deploy-cadence: --last-ts override is only permitted in --self-test (Rule 5)" >&2
+    if [ -n "$LAST_TS" ] || [ -n "$NOW_TS" ]; then
+        echo "FAIL deploy-cadence: --last-ts/--now-ts overrides are only permitted in --self-test (Rule 5)" >&2
         exit 1
     fi
 
@@ -270,9 +270,16 @@ main() {
             echo "FAIL deploy-cadence: --resume-release ${RESUME_RELEASE} does not match ledger ${LEDGER_PATH}" >&2
             exit 1
         fi
-        # Live remote check even on resume (Fable52 P1 #18): fail closed if crates.io unreachable
-        local live_ts
+        # Live remote check + expiry on resume (Fable52 delta re-audit Condition 1):
+        # ledger last_epoch must match live crates.io (or >= 86400s elapsed) so local ledger forgery fails.
+        local live_ts ledger_ts now_ts
         live_ts=$(latest_crates_io_ts) || exit 1
+        ledger_ts=$(read_ledger_last_ts "$LEDGER_PATH")
+        now_ts=$(date -u +%s) # bashrs disable-line=DET002 (real wall-clock cadence gate)
+        if [ "$ledger_ts" -ne "$live_ts" ] && [ $((now_ts - live_ts)) -lt 86400 ]; then
+            echo "FAIL deploy-cadence: resume ledger last_epoch=${ledger_ts} != live crates.io ts=${live_ts} (< 86400s)" >&2
+            exit 1
+        fi
         echo "PASS deploy-cadence: resuming in-progress release ${RESUME_RELEASE} (ledger + live crates.io ts=${live_ts} verified)"
         exit 0
     fi
