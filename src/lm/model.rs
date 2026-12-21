@@ -103,6 +103,55 @@ const OFF_FF2: usize = OFF_FF1 + D * FF;
 const OFF_HEAD: usize = OFF_FF2 + FF * D;
 pub const N_PARAMS: usize = OFF_HEAD + D * VOCAB;
 
+/// Configurable causal Transformer profile (`tiny`/`small`/`base`, Unified Spec v3.1 Phase 4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LmConfig {
+    pub d_model: usize,
+    pub n_layers: usize,
+    pub n_heads: usize,
+    pub n_ctx: usize,
+    pub n_vocab: usize,
+}
+
+impl LmConfig {
+    pub const fn tiny_v2() -> Self {
+        Self {
+            d_model: 16,
+            n_layers: 1,
+            n_heads: 2,
+            n_ctx: 64,
+            n_vocab: VOCAB,
+        }
+    }
+    pub const fn small() -> Self {
+        Self {
+            d_model: 64,
+            n_layers: 2,
+            n_heads: 4,
+            n_ctx: 128,
+            n_vocab: 256,
+        }
+    }
+    pub const fn base() -> Self {
+        Self {
+            d_model: 128,
+            n_layers: 4,
+            n_heads: 8,
+            n_ctx: 256,
+            n_vocab: 512,
+        }
+    }
+}
+
+/// Deterministic `SplitMix64` PRNG for cross-architecture bit-exact seeded `pass@k` sampling.
+pub fn splitmix64(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 #[derive(Clone, Debug)]
 pub struct TinyLm {
     pub params: Vec<f64>,
@@ -446,6 +495,244 @@ impl TinyLm {
             lp += p;
         }
         (decode(&gen), lp)
+    }
+
+    /// Deterministic seeded temperature + top-k + optional grammar-mask sampler (`SplitMix64` + `det_math::exp_f64`).
+    pub fn next_token_sampled(
+        &self,
+        prefix: &[usize],
+        temperature: f64,
+        top_k: usize,
+        mask: Option<&[bool; VOCAB]>,
+        rng: &mut u64,
+    ) -> (usize, f64) {
+        let t = prefix.len().clamp(1, CTX);
+        let start = prefix.len().saturating_sub(t);
+        let slice = &prefix[start..];
+        let p = &self.params;
+        let mut h = [[0.0_f64; D]; CTX];
+        let mut q = [[0.0_f64; D]; CTX];
+        let mut k = [[0.0_f64; D]; CTX];
+        let mut v = [[0.0_f64; D]; CTX];
+        for pos in 0..t {
+            let tok = slice[pos].min(VOCAB - 1);
+            for i in 0..D {
+                h[pos][i] = p[OFF_EMB + tok * D + i] + p[OFF_POS + pos * D + i];
+            }
+            for o in 0..D {
+                let (mut sq, mut sk, mut sv) = (0.0, 0.0, 0.0);
+                for i in 0..D {
+                    sq += h[pos][i] * p[OFF_WQ + i * D + o];
+                    sk += h[pos][i] * p[OFF_WK + i * D + o];
+                    sv += h[pos][i] * p[OFF_WV + i * D + o];
+                }
+                q[pos][o] = sq;
+                k[pos][o] = sk;
+                v[pos][o] = sv;
+            }
+        }
+        let last = t - 1;
+        let scale = 1.0 / (HD as f64).sqrt();
+        let mut ctx = [0.0_f64; D];
+        for hd in 0..HEADS {
+            let mut sc = [0.0_f64; CTX];
+            let mut mx = f64::NEG_INFINITY;
+            for kp in 0..=last {
+                let mut dot = 0.0;
+                for d in 0..HD {
+                    dot += q[last][hd * HD + d] * k[kp][hd * HD + d];
+                }
+                sc[kp] = dot * scale;
+                if sc[kp] > mx {
+                    mx = sc[kp];
+                }
+            }
+            let mut sum = 0.0;
+            for s in sc.iter_mut().take(last + 1) {
+                *s = exp_f64(*s - mx);
+                sum += *s;
+            }
+            for kp in 0..=last {
+                let w = sc[kp] / sum;
+                for d in 0..HD {
+                    ctx[hd * HD + d] += w * v[kp][hd * HD + d];
+                }
+            }
+        }
+        let mut h1 = h[last];
+        for o in 0..D {
+            h1[o] += (0..D).map(|i| ctx[i] * p[OFF_WO + i * D + o]).sum::<f64>();
+        }
+        let mut f1 = [0.0_f64; FF];
+        for j in 0..FF {
+            f1[j] = tanh_f64((0..D).map(|i| h1[i] * p[OFF_FF1 + i * FF + j]).sum::<f64>());
+        }
+        let mut h2 = h1;
+        for o in 0..D {
+            h2[o] += (0..FF).map(|j| f1[j] * p[OFF_FF2 + j * D + o]).sum::<f64>();
+        }
+        let temp = temperature.max(1e-3);
+        let mut cand: Vec<(usize, f64)> = (0..VOCAB)
+            .filter(|&v_id| mask.is_none_or(|m| m[v_id]))
+            .map(|v_id| {
+                let l: f64 = (0..D).map(|i| h2[i] * p[OFF_HEAD + i * VOCAB + v_id]).sum();
+                (v_id, l / temp)
+            })
+            .collect();
+        if cand.is_empty() {
+            return (1, 0.0);
+        }
+        // Deterministic descending sort with ascending token-ID tie-break
+        cand.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        cand.truncate(top_k.clamp(1, VOCAB));
+        let mx = cand[0].1;
+        let weights: Vec<f64> = cand.iter().map(|&(_, l)| exp_f64(l - mx)).collect();
+        let sum: f64 = weights.iter().sum();
+        let u = ((splitmix64(rng) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+        let mut acc = 0.0;
+        let mut chosen = cand.len() - 1;
+        for (idx, &w) in weights.iter().enumerate() {
+            acc += w / sum;
+            if u < acc {
+                chosen = idx;
+                break;
+            }
+        }
+        let prob = (weights[chosen] / sum).max(1e-30);
+        (cand[chosen].0, ln_f64(prob))
+    }
+
+    pub fn complete_sampled(
+        &self,
+        prompt: &str,
+        max_tokens: usize,
+        temperature: f64,
+        top_k: usize,
+        seed: u64,
+    ) -> (String, f64) {
+        let mut toks = encode(prompt);
+        toks.pop();
+        let mut gen = Vec::new();
+        let mut lp = 0.0;
+        let mut rng = seed ^ 0xA076_1D64_78BD_642F;
+        for _ in 0..max_tokens.min(64) {
+            let (next, p) = self.next_token_sampled(&toks, temperature, top_k, None, &mut rng);
+            if next == 1 {
+                break;
+            }
+            toks.push(next);
+            gen.push(next);
+            lp += p;
+        }
+        (decode(&gen), lp)
+    }
+
+    /// Serialize to binary `APR\0` v2 container (`flags = 0x0400`, `TensorDType::F64 = 3`,
+    /// materialized `lm_head.weight`, header + footer IEEE CRC32).
+    pub fn to_apr_v2(&self) -> Result<Vec<u8>, String> {
+        use super::apr_v2::{write_v2, AprV2Meta, AprV2Tensor};
+        let meta = AprV2Meta {
+            architecture: "ruchy_lm".into(),
+            hidden_size: D,
+            num_layers: 1,
+            num_heads: HEADS,
+            max_position_embeddings: CTX,
+            vocab_size: VOCAB,
+            steps: self.steps,
+            host_tuned: false,
+        };
+        let p = &self.params;
+        let tensors = vec![
+            AprV2Tensor {
+                name: "tok_embeddings.weight".into(),
+                shape: vec![VOCAB, D],
+                data: p[OFF_EMB..OFF_POS].to_vec(),
+            },
+            AprV2Tensor {
+                name: "pos_embeddings.weight".into(),
+                shape: vec![CTX, D],
+                data: p[OFF_POS..OFF_WQ].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.attn.wq".into(),
+                shape: vec![D, D],
+                data: p[OFF_WQ..OFF_WK].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.attn.wk".into(),
+                shape: vec![D, D],
+                data: p[OFF_WK..OFF_WV].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.attn.wv".into(),
+                shape: vec![D, D],
+                data: p[OFF_WV..OFF_WO].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.attn.wo".into(),
+                shape: vec![D, D],
+                data: p[OFF_WO..OFF_FF1].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.ffn.w1".into(),
+                shape: vec![D, FF],
+                data: p[OFF_FF1..OFF_FF2].to_vec(),
+            },
+            AprV2Tensor {
+                name: "layers.0.ffn.w2".into(),
+                shape: vec![FF, D],
+                data: p[OFF_FF2..OFF_HEAD].to_vec(),
+            },
+            // Explicitly materialized lm_head.weight (nbytes > 0, prevents aprender#3903)
+            AprV2Tensor {
+                name: "lm_head.weight".into(),
+                shape: vec![D, VOCAB],
+                data: p[OFF_HEAD..N_PARAMS].to_vec(),
+            },
+        ];
+        write_v2(&meta, &tensors)
+    }
+
+    /// Deserialize from binary `APR\0` v2 container with strict header/footer CRC32 validation.
+    pub fn from_apr_v2(bytes: &[u8]) -> Result<Self, String> {
+        let (meta, tensors) = super::apr_v2::read_v2(bytes)?;
+        let steps = meta
+            .get("custom")
+            .and_then(|c| c.get("steps"))
+            .and_then(|v| match v {
+                crate::json::Json::Int(n) if *n >= 0 => Some(*n as u64),
+                crate::json::Json::Big(n) => Some(*n),
+                _ => None,
+            })
+            .unwrap_or(0);
+        let expected_names = [
+            "tok_embeddings.weight",
+            "pos_embeddings.weight",
+            "layers.0.attn.wq",
+            "layers.0.attn.wk",
+            "layers.0.attn.wv",
+            "layers.0.attn.wo",
+            "layers.0.ffn.w1",
+            "layers.0.ffn.w2",
+            "lm_head.weight",
+        ];
+        if tensors.len() != expected_names.len() {
+            return Err("apr-v2: unexpected tensor count for TinyLm".into());
+        }
+        let mut params = Vec::with_capacity(N_PARAMS);
+        for (t, want) in tensors.iter().zip(expected_names) {
+            if t.name != want {
+                return Err(format!(
+                    "apr-v2: expected tensor `{want}`, found `{}`",
+                    t.name
+                ));
+            }
+            params.extend_from_slice(&t.data);
+        }
+        if params.len() != N_PARAMS {
+            return Err("apr-v2: parameter count mismatch".into());
+        }
+        Ok(Self { params, steps })
     }
 
     #[cfg(not(target_family = "wasm"))]
