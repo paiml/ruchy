@@ -53,7 +53,7 @@ done
 is_excluded_path() {
   local p="$1"
   case "$p" in
-    *benchmarks/vs_rust_hot*|*benches/*|*sealed_test*|*eval*|*synthetic*) return 0 ;;
+    *benchmarks/vs_rust_hot*|*benches/*|*sealed_test*|*eval_tasks*|*eval-tasks*|*eval/*|*synthetic*) return 0 ;;
     *) return 1 ;;
   esac
 }
