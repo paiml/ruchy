@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Enforce deploy cadence: AT MOST one deploy/release per 24 hours (86,400 seconds).
-# Keys on crates.io's actual newest published `created_at` (fails closed on network error)
-# and ignores SOURCE_DATE_EPOCH outside explicit --self-test / --now-ts.
+# Remote-first, fail-closed: queries crates.io (and optionally both Hugging Face repos)
+# and takes max(remote_epoch, local_ledger_epoch), ignoring SOURCE_DATE_EPOCH outside
+# explicit --self-test / --now-ts. Supports --resume-release <TAG> for partial-release recovery.
 #
 # Usage:
-#   bash scripts/deploy-cadence-gate.sh [--min-interval <seconds>] [--last-ts <epoch>] [--now-ts <epoch>]
+#   bash scripts/deploy-cadence-gate.sh [--min-interval <sec>] [--last-ts <epoch>] [--now-ts <epoch>] \
+#     [--check-hf] [--hf-model-repo <repo>] [--hf-dataset-repo <repo>] [--allow-initial-404] \
+#     [--resume-release <tag>] [--ledger <path>]
 #   bash scripts/deploy-cadence-gate.sh --self-test
 
 set -euo pipefail
@@ -12,9 +15,15 @@ set -euo pipefail
 MIN_INTERVAL=86400
 LAST_TS=""
 NOW_TS=""
+CHECK_HF=0
+HF_MODEL_REPO="paiml/ruchy-lm"
+HF_DATASET_REPO="paiml/ruchy-corpus"
+ALLOW_INITIAL_404=0
+RESUME_RELEASE=""
+LEDGER_PATH="${HOME:-/tmp}/.cache/paiml/deploy-cadence.json"
 
 usage() {
-    echo "usage: bash scripts/deploy-cadence-gate.sh [--min-interval <sec>] [--last-ts <epoch>] [--now-ts <epoch>] | --self-test" >&2
+    echo "usage: bash scripts/deploy-cadence-gate.sh [--min-interval <sec>] [--last-ts <epoch>] [--now-ts <epoch>] [--check-hf] [--hf-model-repo <r>] [--hf-dataset-repo <r>] [--allow-initial-404] [--resume-release <tag>] [--ledger <path>] | --self-test" >&2
 }
 
 is_uint() {
@@ -22,6 +31,24 @@ is_uint() {
         ''|*[!0-9]*) return 1 ;;
         *) return 0 ;;
     esac
+}
+
+max_uint() {
+    if [ "$1" -ge "$2" ]; then
+        echo "$1"
+    else
+        echo "$2"
+    fi
+}
+
+parse_iso_to_epoch() {
+    local iso="$1"
+    local ts
+    ts=$(date -u -d "$iso" +%s 2>/dev/null || true)
+    if ! is_uint "$ts"; then
+        return 1
+    fi
+    echo "$ts"
 }
 
 check_cadence() {
@@ -53,32 +80,128 @@ check_cadence() {
     return 0
 }
 
+extract_json_str() {
+    local json="$1"
+    local key="$2"
+    printf "%s\n" "$json" | awk -v k="$key" '
+        {
+            pat = "\"" k "\":[[:space:]]*\"[^\"]+\""
+            if (match($0, pat)) {
+                s = substr($0, RSTART, RLENGTH)
+                sub(/^"[^"]+":[[:space:]]*"/, "", s)
+                sub(/"$/, "", s)
+                print s
+                exit
+            }
+        }
+    '
+}
+
+extract_json_uint() {
+    local json="$1"
+    local key="$2"
+    printf "%s\n" "$json" | awk -v k="$key" '
+        {
+            pat = "\"" k "\":[[:space:]]*[0-9]+"
+            if (match($0, pat)) {
+                s = substr($0, RSTART, RLENGTH)
+                sub(/^"[^"]+":[[:space:]]*/, "", s)
+                print s
+                exit
+            }
+        }
+    '
+}
+
 latest_crates_io_ts() {
     local json iso ts
-    json=$(curl -fsSL -A "ruchy-deploy-cadence/5.0" "https://crates.io/api/v1/crates/ruchy/versions?per_page=1" 2>/dev/null) || {
+    json=$(curl -fsSL -A "ruchy-deploy-cadence/5.1" "https://crates.io/api/v1/crates/ruchy/versions?per_page=1" 2>/dev/null) || {
         echo "FAIL deploy-cadence: cannot query crates.io (fail-closed)" >&2
         return 1
     }
-    iso=$(printf "%s\n" "$json" | awk '
-        match($0, /"created_at":"[^"]+"/) {
-            s = substr($0, RSTART + 14, RLENGTH - 15)
-            print s
-            exit
-        }
-    ')
+    iso=$(extract_json_str "$json" "created_at")
     if [ -z "$iso" ]; then
         echo "FAIL deploy-cadence: missing created_at in crates.io response" >&2
         return 1
     fi
-    ts=$(date -u -d "$iso" +%s 2>/dev/null || true)
-    if ! is_uint "$ts"; then
-        echo "FAIL deploy-cadence: cannot parse created_at=$iso" >&2
+    ts=$(parse_iso_to_epoch "$iso") || {
+        echo "FAIL deploy-cadence: cannot parse crates.io created_at=$iso" >&2
         return 1
-    fi
+    }
     echo "$ts"
 }
 
+latest_hf_repo_ts() {
+    local repo_type="$1"
+    local repo_id="$2"
+    local url tmp http_code json iso ts
+    url="https://huggingface.co/api/${repo_type}/${repo_id}"
+    tmp=$(mktemp)
+    if [ -z "$tmp" ] || [ ! -f "$tmp" ]; then
+        echo "FAIL deploy-cadence: mktemp failed" >&2
+        return 1
+    fi
+    http_code=$(curl -sS -A "ruchy-deploy-cadence/5.1" -o "$tmp" -w "%{http_code}" "$url" 2>/dev/null || echo "000")
+    if [ "$http_code" = "404" ] || [ "$http_code" = "401" ]; then
+        rm -f "$tmp"
+        if [ "$ALLOW_INITIAL_404" -eq 1 ]; then
+            echo "0"
+            return 0
+        fi
+        echo "FAIL deploy-cadence: HF ${repo_type}/${repo_id} returned HTTP ${http_code} (pass --allow-initial-404 for first creation)" >&2
+        return 1
+    fi
+    if [ "$http_code" != "200" ]; then
+        rm -f "$tmp"
+        echo "FAIL deploy-cadence: HF ${repo_type}/${repo_id} returned HTTP ${http_code} (fail-closed)" >&2
+        return 1
+    fi
+    json=$(cat "$tmp")
+    rm -f "$tmp"
+    iso=$(extract_json_str "$json" "lastModified")
+    if [ -z "$iso" ]; then
+        iso=$(extract_json_str "$json" "createdAt")
+    fi
+    if [ -z "$iso" ]; then
+        echo "FAIL deploy-cadence: missing lastModified in HF ${repo_type}/${repo_id}" >&2
+        return 1
+    fi
+    ts=$(parse_iso_to_epoch "$iso") || {
+        echo "FAIL deploy-cadence: cannot parse HF lastModified=$iso" >&2
+        return 1
+    }
+    echo "$ts"
+}
+
+read_ledger_last_ts() {
+    local ledger="$1"
+    if [ ! -f "$ledger" ]; then
+        echo "0"
+        return 0
+    fi
+    local raw ts
+    raw=$(cat "$ledger")
+    ts=$(extract_json_uint "$raw" "last_epoch")
+    if is_uint "$ts"; then
+        echo "$ts"
+    else
+        echo "0"
+    fi
+}
+
+ledger_matches_resume_tag() {
+    local ledger="$1"
+    local tag="$2"
+    [ -n "$tag" ] || return 1
+    [ -f "$ledger" ] || return 1
+    local raw in_prog
+    raw=$(cat "$ledger")
+    in_prog=$(extract_json_str "$raw" "in_progress_tag")
+    [ "$in_prog" = "$tag" ]
+}
+
 self_test() {
+    local tmp_ledger
     check_cadence 86400 1000000 1090000 >/dev/null || { echo "SELF-TEST FAIL: 25h should pass" >&2; return 1; }
     check_cadence 86400 1000000 1086400 >/dev/null || { echo "SELF-TEST FAIL: 24h boundary should pass" >&2; return 1; }
     if check_cadence 86400 1000000 1086340 >/dev/null 2>&1; then
@@ -97,7 +220,20 @@ self_test() {
         echo "SELF-TEST FAIL: zero min_interval must fail" >&2
         return 1
     fi
-    echo "SELF-TEST OK: deploy-cadence-gate assertions passed (6/6)"
+    local iso_ep
+    iso_ep=$(parse_iso_to_epoch "2026-12-21T01:28:57Z") || { echo "SELF-TEST FAIL: ISO parse" >&2; return 1; }
+    [ "$iso_ep" -gt 1700000000 ] || { echo "SELF-TEST FAIL: bad epoch $iso_ep" >&2; return 1; }
+    [ "$(max_uint 100 250)" = "250" ] || { echo "SELF-TEST FAIL: max_uint" >&2; return 1; }
+    tmp_ledger=$(mktemp)
+    trap 'rm -f "${tmp_ledger:-}"' RETURN
+    printf '{"last_epoch":1797816537,"in_progress_tag":"v5.20.0"}\n' > "$tmp_ledger"
+    [ "$(read_ledger_last_ts "$tmp_ledger")" = "1797816537" ] || { echo "SELF-TEST FAIL: ledger last_epoch" >&2; return 1; }
+    ledger_matches_resume_tag "$tmp_ledger" "v5.20.0" || { echo "SELF-TEST FAIL: resume-release match" >&2; return 1; }
+    if ledger_matches_resume_tag "$tmp_ledger" "v5.21.0"; then
+        echo "SELF-TEST FAIL: resume-release wrong tag matched" >&2
+        return 1
+    fi
+    echo "SELF-TEST OK: deploy-cadence-gate assertions passed (10/10)"
     return 0
 }
 
@@ -108,12 +244,37 @@ main() {
             --min-interval) MIN_INTERVAL="${2:-}"; shift 2 ;;
             --last-ts) LAST_TS="${2:-}"; shift 2 ;;
             --now-ts) NOW_TS="${2:-}"; shift 2 ;;
+            --check-hf) CHECK_HF=1; shift ;;
+            --hf-model-repo) HF_MODEL_REPO="${2:-}"; shift 2 ;;
+            --hf-dataset-repo) HF_DATASET_REPO="${2:-}"; shift 2 ;;
+            --allow-initial-404) ALLOW_INITIAL_404=1; shift ;;
+            --resume-release) RESUME_RELEASE="${2:-}"; shift 2 ;;
+            --ledger) LEDGER_PATH="${2:-}"; shift 2 ;;
+            -h|--help) usage; exit 0 ;;
             *) usage; exit 2 ;;
         esac
     done
 
+    if [ -n "$RESUME_RELEASE" ]; then
+        if ledger_matches_resume_tag "$LEDGER_PATH" "$RESUME_RELEASE"; then
+            echo "PASS deploy-cadence: resuming in-progress release ${RESUME_RELEASE} (ledger verified)"
+            exit 0
+        fi
+        echo "FAIL deploy-cadence: --resume-release ${RESUME_RELEASE} does not match ledger ${LEDGER_PATH}" >&2
+        exit 1
+    fi
+
     if [ -z "$LAST_TS" ]; then
-        LAST_TS=$(latest_crates_io_ts)
+        local crates_ts local_ts hf_m_ts hf_d_ts
+        crates_ts=$(latest_crates_io_ts)
+        local_ts=$(read_ledger_last_ts "$LEDGER_PATH")
+        LAST_TS=$(max_uint "$crates_ts" "$local_ts")
+        if [ "$CHECK_HF" -eq 1 ]; then
+            hf_m_ts=$(latest_hf_repo_ts "models" "$HF_MODEL_REPO")
+            hf_d_ts=$(latest_hf_repo_ts "datasets" "$HF_DATASET_REPO")
+            LAST_TS=$(max_uint "$LAST_TS" "$hf_m_ts")
+            LAST_TS=$(max_uint "$LAST_TS" "$hf_d_ts")
+        fi
     fi
     if [ -z "$NOW_TS" ]; then
         NOW_TS=$(date -u +%s) # bashrs disable-line=DET002 (real wall-clock cadence gate; must not be spoofed via SOURCE_DATE_EPOCH)

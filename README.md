@@ -102,7 +102,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 
 - **60 balanced Rust comparisons:** 240 files (`examples/vs_rust/`, Jaccard `< 0.85`) sealed in [`docs/benchmarks/vs-rust-table.md`](docs/benchmarks/vs-rust-table.md) (`--size` ELF `276–304 KiB` vs default unstripped `rustc -O` `4.4 MiB`).
 - **10 dual-host hot-loop kernels:** 40 sealed sources in [`docs/benchmarks/vs-rust-speedup.json`](docs/benchmarks/vs-rust-speedup.json) (`scripts/bench-vs-rust-hot.sh`, including both `--prove` wins and unproved/Expert losses).
-- **5-artifact self-play & HF export:** `ruchy lm --self-play --emit-dir` emits `.ruchy`, `.rs`, `.lean`, `.rt`, and `.contract.yaml` (`docs/benchmarks/cross-arch-self-play-receipt.json`); `scripts/export-hf-bundle.sh` seals 1,116+ files.
+- **Self-play & HF Hub:** `ruchy lm --self-play` emits 5-artifact bundles to [`paiml/ruchy-lm`](https://huggingface.co/paiml/ruchy-lm) & [`paiml/ruchy-corpus`](https://huggingface.co/datasets/paiml/ruchy-corpus).
 
 ## Documentation
 
