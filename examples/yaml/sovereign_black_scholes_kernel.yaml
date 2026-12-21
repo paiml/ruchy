@@ -1,0 +1,34 @@
+---
+def: norm_cdf
+args:
+  x: f64
+returns: f64
+total: true
+body: |
+  0.5 * (1.0 + erf_f64 (x * 0.7071067811865475))
+---
+def: bs_call
+args:
+  s: f64
+  k: f64
+  r: f64
+  sigma: f64
+  t: f64
+returns: f64
+total: true
+body: |
+  let s_safe := clamp_f64 s 1e-4 1e6
+  let k_safe := clamp_f64 k 1e-4 1e6
+  let sig := clamp_f64 sigma 1e-4 5.0
+  let tau := clamp_f64 t 1e-4 50.0
+  let vt := sig * sqrt_f64 tau
+  let d1 := (ln_f64 (s_safe / k_safe) + (r + 0.5 * sig * sig) * tau) / vt
+  let d2 := d1 - vt
+  s_safe * norm_cdf d1 - k_safe * exp_f64 (0.0 - r * tau) * norm_cdf d2
+---
+def: main
+returns: f64
+export: true
+total: true
+body: |
+  bs_call 100.0 100.0 0.05 0.2 1.0

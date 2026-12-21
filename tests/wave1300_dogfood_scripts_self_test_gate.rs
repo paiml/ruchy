@@ -13,6 +13,7 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/probar-wasm-smoke.sh",
         "scripts/verify-tutorials.sh",
         "scripts/verify-vs-rust.sh",
+        "scripts/bench-vs-rust-hot.sh",
         "scripts/verify-vs-rust-speedup.sh",
     ] {
         let syn = Command::new("bash")
