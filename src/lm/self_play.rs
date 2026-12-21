@@ -481,3 +481,123 @@ pub fn run_self_play_emit(
     let (_, sha) = TinyLm::from_apr_text(&out_txt)?;
     Ok(format!("{{\"ok\":true,\"rounds\":{},\"verified_proposals\":{verified_proposals},\"emitted_bundles\":{emitted_bundles},\"proved_obligations\":{proved_total},\"loss_before\":{loss_before:.6},\"loss_after\":{loss_after:.6},\"promoted\":{promoted},\"sha256\":\"{sha}\"}}\n", rounds.max(1)))
 }
+
+/// Deterministic parametric sealed-test task (K=8 hidden inputs) for Phase 5 Paired McNemar evaluation.
+fn sealed_task(seed: u64, task_id: usize) -> (&'static str, Vec<(String, String)>) {
+    let mut z = seed
+        .wrapping_add((task_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .wrapping_add(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let h = z ^ (z >> 31);
+    let kind = h % 4;
+    let a = ((h >> 8) % 9 + 1) as i64;
+    let xs: [i64; 8] = [-7, -3, -1, 0, 1, 2, 5, 11];
+    let cases = xs
+        .iter()
+        .map(|&x| {
+            let y = match kind {
+                0 => x + a,
+                1 => x * a,
+                2 => x - a,
+                _ => x * x + a,
+            };
+            (format!("f ({x})"), y.to_string())
+        })
+        .collect();
+    ("def f (x : Int) : Int := ", cases)
+}
+
+fn sample_grammar_masked(
+    lm: &TinyLm,
+    prompt: &str,
+    max_tokens: usize,
+    temperature: f64,
+    top_k: usize,
+    seed: u64,
+) -> String {
+    let mut toks = encode(prompt);
+    toks.pop();
+    let mut gen = Vec::new();
+    let mut cur = prompt.to_string();
+    let mut rng = seed ^ 0xA076_1D64_78BD_642F;
+    for _ in 0..max_tokens.min(32) {
+        let mask = grammar_token_mask(&cur);
+        let (next, _) = lm.next_token_sampled(&toks, temperature, top_k, Some(&mask), &mut rng);
+        if next == 1 {
+            break;
+        }
+        toks.push(next);
+        gen.push(next);
+        cur = format!("{prompt}{}", crate::lm::model::decode(&gen));
+    }
+    crate::lm::model::decode(&gen)
+}
+
+/// Evaluate `trained` (M1) vs `grammar-guided + random weights` control (M0) on `N >= 300`
+/// paired sealed tasks with `K = 8` hidden input checks and write `self-play-scorecard.json`.
+pub fn eval_sealed_scorecard(
+    trained: &TinyLm,
+    seed: u64,
+    n_tasks: usize,
+    out_path: &Path,
+) -> Result<String, String> {
+    let n = n_tasks.max(300);
+    let control = TinyLm::new(seed ^ 0xDEAD_BEEF_CAFE_BABEu64);
+    let (mut c0, mut c1, mut c0_5, mut c1_5) = (
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+        Vec::with_capacity(n),
+    );
+    let eval_one = |lm: &TinyLm, prompt: &str, cases: &[(String, String)], tid: u64, k: u64| {
+        let temp = if k == 0 { 0.01 } else { 0.7 };
+        let s = seed
+            .wrapping_add(tid.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add(k.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        let comp = sample_grammar_masked(lm, prompt, 12, temp, 8, s);
+        let full = format!("{prompt}{comp}");
+        usize::from(rlvr_reward_multi(&full, "f", cases) > 0.0)
+    };
+    for i in 0..n {
+        let (prompt, cases) = sealed_task(seed, i);
+        let p0 = eval_one(&control, prompt, &cases, i as u64, 0);
+        let p1 = eval_one(trained, prompt, &cases, i as u64, 0);
+        c0.push(p0);
+        c1.push(p1);
+        let mut p0_k = p0;
+        let mut p1_k = p1;
+        for k in 1..5 {
+            if p0_k == 0 {
+                p0_k = eval_one(&control, prompt, &cases, i as u64, k);
+            }
+            if p1_k == 0 {
+                p1_k = eval_one(trained, prompt, &cases, i as u64, k);
+            }
+        }
+        c0_5.push(p0_k);
+        c1_5.push(p1_k);
+    }
+    let fmt_arr =
+        |v: &[usize]| -> String { v.iter().map(usize::to_string).collect::<Vec<_>>().join(",") };
+    let m1_bytes = trained.to_apr_v2()?;
+    let m1_sha = crate::bake::hex_sha256(&m1_bytes);
+    let (s0, s1): (usize, usize) = (c0.iter().sum(), c1.iter().sum());
+    let (s0_5, s1_5): (usize, usize) = (c0_5.iter().sum(), c1_5.iter().sum());
+    let json = format!(
+        "{{\n  \"schema_version\": \"ruchy-self-play-scorecard-v1\",\n  \"n_tasks\": {n},\n  \"k_hidden\": 8,\n  \"seed\": {seed},\n  \"m1_apr_v2_sha256\": \"{m1_sha}\",\n  \"control_p1_total\": {s0},\n  \"trained_p1_total\": {s1},\n  \"control_p5_total\": {s0_5},\n  \"trained_p5_total\": {s1_5},\n  \"control_pass\": [{}],\n  \"trained_pass\": [{}],\n  \"control_pass5\": [{}],\n  \"trained_pass5\": [{}]\n}}\n",
+        fmt_arr(&c0),
+        fmt_arr(&c1),
+        fmt_arr(&c0_5),
+        fmt_arr(&c1_5),
+    );
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("eval-scorecard mkdir: {e}"))?;
+        }
+    }
+    std::fs::write(out_path, json.as_bytes()).map_err(|e| format!("eval-scorecard write: {e}"))?;
+    Ok(format!(
+        "{{\"ok\":true,\"n_tasks\":{n},\"control_p1\":{s0},\"trained_p1\":{s1},\"control_p5\":{s0_5},\"trained_p5\":{s1_5},\"m1_apr_v2_sha256\":\"{m1_sha}\"}}\n"
+    ))
+}
