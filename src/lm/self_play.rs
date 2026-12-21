@@ -116,8 +116,12 @@ fn scan_ir_stats(
                 crate::ast::BinOp::Eq => *eq_branches += 1,
                 _ => {}
             },
-            crate::ir::Op::Call(..) | crate::ir::Op::For(..) | crate::ir::Op::Loop(..) => {
+            crate::ir::Op::Call(..) => {
                 *arith_or_call += 1;
+            }
+            crate::ir::Op::For(_, _, _, b) | crate::ir::Op::Loop(b) => {
+                *arith_or_call += 1;
+                scan_ir_stats(b, reads, arith_or_call, eq_branches);
             }
             crate::ir::Op::If(_, t, e) => {
                 scan_ir_stats(t, reads, arith_or_call, eq_branches);
@@ -138,13 +142,25 @@ pub fn is_non_constant_program(module: &crate::ir::Module, fn_name: &str) -> boo
     let mut reads = std::collections::BTreeSet::new();
     let (mut arith_or_call, mut eq_branches) = (0usize, 0usize);
     scan_ir_stats(&f.body, &mut reads, &mut arith_or_call, &mut eq_branches);
+    // Also scan helper functions so lookup tables hidden in helpers cannot bypass.
+    for other in &module.fns {
+        if other.name != fn_name {
+            let mut h_reads = std::collections::BTreeSet::new();
+            scan_ir_stats(
+                &other.body,
+                &mut h_reads,
+                &mut arith_or_call,
+                &mut eq_branches,
+            );
+        }
+    }
     if f.params.is_empty() {
-        return arith_or_call > 0;
+        return false;
     }
     if !f.params.iter().all(|p| reads.contains(p)) {
         return false;
     }
-    if eq_branches >= 2 && eq_branches > arith_or_call {
+    if eq_branches >= 2 && eq_branches >= arith_or_call {
         return false;
     }
     arith_or_call > 0
@@ -482,30 +498,35 @@ pub fn run_self_play_emit(
     Ok(format!("{{\"ok\":true,\"rounds\":{},\"verified_proposals\":{verified_proposals},\"emitted_bundles\":{emitted_bundles},\"proved_obligations\":{proved_total},\"loss_before\":{loss_before:.6},\"loss_after\":{loss_after:.6},\"promoted\":{promoted},\"sha256\":\"{sha}\"}}\n", rounds.max(1)))
 }
 
-/// Deterministic parametric sealed-test task (K=8 hidden inputs) for Phase 5 Paired McNemar evaluation.
-fn sealed_task(seed: u64, task_id: usize) -> (&'static str, Vec<(String, String)>) {
-    let mut z = seed
-        .wrapping_add((task_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let h = z ^ (z >> 31);
-    let kind = h % 4;
-    let a = ((h >> 8) % 9 + 1) as i64;
-    let xs: [i64; 8] = [-7, -3, -1, 0, 1, 2, 5, 11];
-    let cases = xs
-        .iter()
-        .map(|&x| {
-            let y = match kind {
-                0 => x + a,
-                1 => x * a,
-                2 => x - a,
-                _ => x * x + a,
-            };
-            (format!("f ({x})"), y.to_string())
-        })
-        .collect();
-    ("def f (x : Int) : Int := ", cases)
+/// Commitment hash matching `contracts/sealed-test-commitment-v1.yaml`.
+pub const SEALED_TEST_COMMITMENT_SHA256: &str =
+    "c39d4530f4a7acae5dbb47cfefb38a31cef7d0810dfc70782789d44011c7772f";
+
+/// Deterministic parametric sealed-test task (300 distinct tasks, 2 visible examples
+/// in prompt, and K=8 per-task seeded hidden inputs disjoint from visible examples).
+fn sealed_task(seed: u64, task_id: usize) -> (String, Vec<(String, String)>) {
+    let kind = (task_id / 100) % 3;
+    let a = ((task_id % 25) + 1) as i64;
+    let b = ((task_id % 100) / 25) as i64 * 3 - 4;
+    let eval_fn = |x: i64| match kind {
+        0 => a * x + b,
+        1 => x * x + a * x + b,
+        _ => a * x - b,
+    };
+    let (y1, y2) = (eval_fn(1), eval_fn(2));
+    let prompt = format!("-- ex: f(1)={y1}, f(2)={y2}\ndef f (x : Int) : Int := ");
+    let mut cases = Vec::with_capacity(8);
+    for k in 0u64..8 {
+        let mut z = seed
+            .wrapping_add((task_id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .wrapping_add(k.wrapping_mul(0xBF58_476D_1CE4_E5B9));
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let raw = ((z ^ (z >> 31)) % 41) as i64 - 20;
+        let x = if raw == 1 || raw == 2 { raw + 25 } else { raw };
+        cases.push((format!("f ({x})"), eval_fn(x).to_string()));
+    }
+    (prompt, cases)
 }
 
 fn sample_grammar_masked(
@@ -561,18 +582,18 @@ pub fn eval_sealed_scorecard(
     };
     for i in 0..n {
         let (prompt, cases) = sealed_task(seed, i);
-        let p0 = eval_one(&control, prompt, &cases, i as u64, 0);
-        let p1 = eval_one(trained, prompt, &cases, i as u64, 0);
+        let p0 = eval_one(&control, &prompt, &cases, i as u64, 0);
+        let p1 = eval_one(trained, &prompt, &cases, i as u64, 0);
         c0.push(p0);
         c1.push(p1);
         let mut p0_k = p0;
         let mut p1_k = p1;
         for k in 1..5 {
             if p0_k == 0 {
-                p0_k = eval_one(&control, prompt, &cases, i as u64, k);
+                p0_k = eval_one(&control, &prompt, &cases, i as u64, k);
             }
             if p1_k == 0 {
-                p1_k = eval_one(trained, prompt, &cases, i as u64, k);
+                p1_k = eval_one(trained, &prompt, &cases, i as u64, k);
             }
         }
         c0_5.push(p0_k);
@@ -585,7 +606,7 @@ pub fn eval_sealed_scorecard(
     let (s0, s1): (usize, usize) = (c0.iter().sum(), c1.iter().sum());
     let (s0_5, s1_5): (usize, usize) = (c0_5.iter().sum(), c1_5.iter().sum());
     let json = format!(
-        "{{\n  \"schema_version\": \"ruchy-self-play-scorecard-v1\",\n  \"n_tasks\": {n},\n  \"k_hidden\": 8,\n  \"seed\": {seed},\n  \"m1_apr_v2_sha256\": \"{m1_sha}\",\n  \"control_p1_total\": {s0},\n  \"trained_p1_total\": {s1},\n  \"control_p5_total\": {s0_5},\n  \"trained_p5_total\": {s1_5},\n  \"control_pass\": [{}],\n  \"trained_pass\": [{}],\n  \"control_pass5\": [{}],\n  \"trained_pass5\": [{}]\n}}\n",
+        "{{\n  \"schema_version\": \"ruchy-self-play-scorecard-v1\",\n  \"n_tasks\": {n},\n  \"k_hidden\": 8,\n  \"seed\": {seed},\n  \"commitment_sha256\": \"{SEALED_TEST_COMMITMENT_SHA256}\",\n  \"m1_apr_v2_sha256\": \"{m1_sha}\",\n  \"control_p1_total\": {s0},\n  \"trained_p1_total\": {s1},\n  \"control_p5_total\": {s0_5},\n  \"trained_p5_total\": {s1_5},\n  \"control_pass\": [{}],\n  \"trained_pass\": [{}],\n  \"control_pass5\": [{}],\n  \"trained_pass5\": [{}]\n}}\n",
         fmt_arr(&c0),
         fmt_arr(&c1),
         fmt_arr(&c0_5),

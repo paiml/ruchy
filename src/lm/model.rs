@@ -705,26 +705,30 @@ impl TinyLm {
                 _ => None,
             })
             .unwrap_or(0);
-        let expected_names = [
-            "tok_embeddings.weight",
-            "pos_embeddings.weight",
-            "layers.0.attn.wq",
-            "layers.0.attn.wk",
-            "layers.0.attn.wv",
-            "layers.0.attn.wo",
-            "layers.0.ffn.w1",
-            "layers.0.ffn.w2",
-            "lm_head.weight",
+        let expected: [(&str, [usize; 2]); 9] = [
+            ("tok_embeddings.weight", [VOCAB, D]),
+            ("pos_embeddings.weight", [CTX, D]),
+            ("layers.0.attn.wq", [D, D]),
+            ("layers.0.attn.wk", [D, D]),
+            ("layers.0.attn.wv", [D, D]),
+            ("layers.0.attn.wo", [D, D]),
+            ("layers.0.ffn.w1", [D, FF]),
+            ("layers.0.ffn.w2", [FF, D]),
+            ("lm_head.weight", [D, VOCAB]),
         ];
-        if tensors.len() != expected_names.len() {
+        if tensors.len() != expected.len() {
             return Err("apr-v2: unexpected tensor count for TinyLm".into());
         }
         let mut params = Vec::with_capacity(N_PARAMS);
-        for (t, want) in tensors.iter().zip(expected_names) {
-            if t.name != want {
+        for (want, want_shape) in expected {
+            let t = tensors
+                .iter()
+                .find(|t| t.name == want)
+                .ok_or_else(|| format!("apr-v2: missing tensor `{want}`"))?;
+            if t.shape != want_shape || t.data.len() != want_shape[0] * want_shape[1] {
                 return Err(format!(
-                    "apr-v2: expected tensor `{want}`, found `{}`",
-                    t.name
+                    "apr-v2: shape mismatch for `{want}`: expected {:?}, got {:?}",
+                    want_shape, t.shape
                 ));
             }
             params.extend_from_slice(&t.data);

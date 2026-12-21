@@ -762,8 +762,14 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 Err(e) => return (Err(format!("policy train-rust: current_exe: {e}\n")), 1),
             };
             let use_prove = std::env::var_os(crate::lean::LEAN_VAR).is_some();
-            let tmp = std::env::temp_dir().join(format!("ruchy-train-rust-{}", std::process::id()));
-            let _ = std::fs::create_dir_all(&tmp);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let tmp = std::env::temp_dir()
+                .join(format!("ruchy-train-rust-{}-{nanos}", std::process::id()));
+            if let Err(e) = std::fs::create_dir(&tmp) {
+                return (Err(format!("policy train-rust: mkdir: {e}\n")), 1);
+            }
             let mut trained = 0usize;
             for (fi, path) in files.iter().enumerate() {
                 let p_s = path.to_string_lossy().to_string();
@@ -774,8 +780,9 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         return e;
                     }
                 };
+                let vm_expected = crate::vm::run(&module).ok().map(|v| format!("{v}\n"));
                 let ctx = module_features(&module, pol.dim);
-                let mut rows: Vec<(u128, f64, usize, Vec<u8>)> = Vec::with_capacity(4);
+                let mut rows: Vec<(u128, f64, usize, Vec<u8>, bool)> = Vec::with_capacity(4);
                 for (k, sched) in crate::rust::RustSchedule::ALL.iter().enumerate() {
                     let bin = tmp.join(format!("k{fi}_{k}"));
                     let mut cmd = std::process::Command::new(&exe);
@@ -797,28 +804,38 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         .map_or(1, |s| s.lines().count());
                     let mut times = Vec::with_capacity(5);
                     let mut out_bytes = Vec::new();
+                    let mut exit_ok = true;
                     for run_i in 0..5 {
                         let t0 = std::time::Instant::now();
                         let Ok(o) = std::process::Command::new(&bin).output() else {
+                            exit_ok = false;
                             break;
                         };
+                        if !o.status.success() {
+                            exit_ok = false;
+                            break;
+                        }
                         times.push(t0.elapsed().as_micros().max(1));
                         if run_i == 0 {
                             out_bytes = o.stdout;
                         }
                     }
-                    if times.len() == 5 {
+                    if exit_ok && times.len() == 5 {
                         times.sort_unstable();
-                        rows.push((times[2], size_kib, rs_loc, out_bytes));
+                        rows.push((times[2], size_kib, rs_loc, out_bytes, true));
                     }
                 }
                 if rows.len() == 4 {
-                    let (base_us, base_kib, base_loc, ref base_out) = rows[0];
-                    for (k, (med_us, kib, loc, out_b)) in rows.iter().enumerate() {
-                        let parity_ok = out_b == base_out;
+                    let (base_us, base_kib, base_loc, ref base_out, _) = rows[0];
+                    for (k, (med_us, kib, loc, out_b, ok)) in rows.iter().enumerate() {
+                        let out_s = String::from_utf8_lossy(out_b);
+                        let vm_ok = vm_expected
+                            .as_deref()
+                            .is_some_and(|exp| exp.trim() == out_s.trim());
+                        let parity_ok = *ok && out_b == base_out && vm_ok;
                         let gate = StageAGate {
                             deps_locked_6: true,
-                            lean_proved: true,
+                            lean_proved: use_prove,
                             four_engine_bit_exact: parity_ok,
                             oracle_ulp_within_budget: parity_ok,
                         };
@@ -830,6 +847,12 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp);
+            if trained == 0 {
+                return (
+                    Err("policy train-rust: 0 kernels trained (anti-vacuity)\n".into()),
+                    1,
+                );
+            }
             let txt = pol.to_apr_text();
             if let Err(e) = std::fs::write(apr_path, txt.as_bytes()) {
                 return (

@@ -958,10 +958,10 @@ impl<'m> Emit<'m> {
                         .flatten();
                     let slice = match (*written, fixed_len) {
                         (true, Some(n)) => format!(
-                            "let h{r}: &mut [_; {n}] = std::convert::TryInto::try_into(Rc::make_mut(&mut r{r}).as_mut_slice()).unwrap();"
+                            "let h{r}: &mut [_; {n}] = std::convert::TryInto::try_into(Rc::make_mut(&mut r{r}).as_mut_slice()).map_err(|_| Box::new(Fault::Internal(\"fixed-size slice length mismatch\")))?;"
                         ),
                         (false, Some(n)) => format!(
-                            "let h{r}: &[_; {n}] = std::convert::TryInto::try_into(r{r}.as_slice()).unwrap();"
+                            "let h{r}: &[_; {n}] = std::convert::TryInto::try_into(r{r}.as_slice()).map_err(|_| Box::new(Fault::Internal(\"fixed-size slice length mismatch\")))?;"
                         ),
                         (true, None) => {
                             format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
