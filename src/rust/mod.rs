@@ -76,6 +76,60 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::rc::Rc;
 
+/// Finite table of provably bit-exact Rust lowering schedules (Unified Spec v3.1 Phase 3).
+/// Untrusted-Hint invariant: selecting any arm preserves 0-ULP parity and Lean 4.15.0 proofs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RustSchedule {
+    /// S0: `&[T]` loop slices + checked arithmetic (retains Lean proof comments & unchecked indexing).
+    SliceChecked = 0,
+    /// S1: `&[T]` loop slices + `wrapping_*` on Lean-proved arithmetic (legacy default).
+    SliceWrapping = 1,
+    /// S2: `&[T; N]` fixed-size loop array refs + checked arithmetic (avoids x86 LLVM gather hazards).
+    FixedArrayChecked = 2,
+    /// S3: `&[T; N]` fixed-size loop array refs + `wrapping_*` on Lean-proved arithmetic (ARM64 NEON).
+    FixedArrayWrapping = 3,
+}
+
+impl RustSchedule {
+    pub const ALL: [Self; 4] = [
+        Self::SliceChecked,
+        Self::SliceWrapping,
+        Self::FixedArrayChecked,
+        Self::FixedArrayWrapping,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SliceChecked => "s0",
+            Self::SliceWrapping => "s1",
+            Self::FixedArrayChecked => "s2",
+            Self::FixedArrayWrapping => "s3",
+        }
+    }
+
+    pub fn from_arm(idx: usize) -> Self {
+        Self::ALL.get(idx).copied().unwrap_or(Self::SliceWrapping)
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "s0" | "slice-checked" => Some(Self::SliceChecked),
+            "s1" | "slice-wrapping" => Some(Self::SliceWrapping),
+            "s2" | "array-checked" => Some(Self::FixedArrayChecked),
+            "s3" | "array-wrapping" => Some(Self::FixedArrayWrapping),
+            _ => None,
+        }
+    }
+
+    pub const fn use_fixed_array(self) -> bool {
+        matches!(self, Self::FixedArrayChecked | Self::FixedArrayWrapping)
+    }
+
+    pub const fn use_wrapping_arith(self) -> bool {
+        matches!(self, Self::SliceWrapping | Self::FixedArrayWrapping)
+    }
+}
+
 /// The built-ins that are written as Rust.
 pub const PRIMS: [&str; 120] = [
     "sum",
@@ -265,6 +319,8 @@ struct Emit<'m> {
     taken: Rc<HashSet<Reg>>,
     /// The vectors held as `h5` for the loops being written: see `held`.
     held: Vec<Reg>,
+    /// Selected bit-exact Rust lowering schedule (`S0..S3`).
+    schedule: RustSchedule,
     plan: fusion::FusionPlan,
     out: String,
 }
@@ -454,18 +510,38 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
 /// names its theorem; arithmetic that is proven is written as wrapping
 /// arithmetic, which is not `unsafe`.
 pub fn emit_proven(module: &Module, file: &str, found: &[Obligation]) -> R<String> {
+    emit_proven_with_schedule(module, file, found, RustSchedule::SliceWrapping)
+}
+
+/// As [`emit_proven`], parameterized by a provably bit-exact [`RustSchedule`] (`S0..S3`).
+pub fn emit_proven_with_schedule(
+    module: &Module,
+    file: &str,
+    found: &[Obligation],
+    schedule: RustSchedule,
+) -> R<String> {
     module.verify_types()?;
-    written(module, file, proofs(module, found)?)
+    written(module, file, proofs(module, found)?, schedule)
 }
 
 /// The module as a Rust source file. `file` is the name the program has
 /// in what the file reports.
 pub fn emit(module: &Module, file: &str) -> R<String> {
-    module.verify_types()?;
-    written(module, file, HashMap::new())
+    emit_with_schedule(module, file, RustSchedule::SliceChecked)
 }
 
-fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R<String> {
+/// As [`emit`], parameterized by a provably bit-exact [`RustSchedule`] (`S0..S3`).
+pub fn emit_with_schedule(module: &Module, file: &str, schedule: RustSchedule) -> R<String> {
+    module.verify_types()?;
+    written(module, file, HashMap::new(), schedule)
+}
+
+fn written(
+    module: &Module,
+    file: &str,
+    proofs: HashMap<*const Op, String>,
+    schedule: RustSchedule,
+) -> R<String> {
     let Some(main) = module.fns.iter().position(|f| f.name == "main") else {
         return Err("the program has no `main`".to_string());
     };
@@ -484,6 +560,7 @@ fn written(module: &Module, file: &str, proofs: HashMap<*const Op, String>) -> R
         unsafes: 0,
         taken: Rc::new(HashSet::new()),
         held: Vec::new(),
+        schedule,
         plan: fusion::FusionPlan::default(),
         out: String::new(),
     };
@@ -871,10 +948,25 @@ impl<'m> Emit<'m> {
                 }
                 self.line(depth, "{");
                 for (r, written) in &new {
-                    let slice = if *written {
-                        format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
-                    } else {
-                        format!("let h{r} = r{r}.as_slice();")
+                    let fixed_len = self
+                        .schedule
+                        .use_fixed_array()
+                        .then(|| match reg_ty(f, *r).map(bare) {
+                            Ok(Ty::Vec(_, Size::Const(n))) if *n > 0 => Some(*n),
+                            _ => None,
+                        })
+                        .flatten();
+                    let slice = match (*written, fixed_len) {
+                        (true, Some(n)) => format!(
+                            "let h{r}: &mut [_; {n}] = std::convert::TryInto::try_into(Rc::make_mut(&mut r{r}).as_mut_slice()).unwrap();"
+                        ),
+                        (false, Some(n)) => format!(
+                            "let h{r}: &[_; {n}] = std::convert::TryInto::try_into(r{r}.as_slice()).unwrap();"
+                        ),
+                        (true, None) => {
+                            format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
+                        }
+                        (false, None) => format!("let h{r} = r{r}.as_slice();"),
                     };
                     self.line(depth + 1, &slice);
                 }
@@ -1000,7 +1092,7 @@ impl<'m> Emit<'m> {
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
-            let (d, value, unsafes) = proven(f, op, id, &self.held)?;
+            let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
             self.unsafes += unsafes;
             return Ok((d, value));
         }
@@ -1336,7 +1428,13 @@ fn bin(op: BinOp, t: &Ty, a: Reg, b: Reg) -> R<String> {
 /// The register and the value of an operation whose check is proven
 /// never to fail, by the theorem `id`, and how many `unsafe` blocks the
 /// value has.
-fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> {
+fn proven(
+    f: &Func,
+    op: &Op,
+    id: &str,
+    held: &[Reg],
+    schedule: RustSchedule,
+) -> R<(Reg, String, usize)> {
     let whole = |r: Reg| -> R<()> {
         match bare(reg_ty(f, r)?) {
             Ty::Int | Ty::Nat => Ok(()),
@@ -1354,12 +1452,28 @@ fn proven(f: &Func, op: &Op, id: &str, held: &[Reg]) -> R<(Reg, String, usize)> 
                 _ => return Err("a proof of an operation that has no check".to_string()),
             };
             whole(*a)?;
-            let value = format!("/* PROOF: {id} */ r{a}.wrapping_{word}(r{b})");
+            let value = if schedule.use_wrapping_arith() {
+                format!("/* PROOF: {id} */ r{a}.wrapping_{word}(r{b})")
+            } else {
+                let checked = scalar(
+                    *op,
+                    bare(reg_ty(f, *a)?),
+                    &format!("r{a}"),
+                    &format!("r{b}"),
+                )?;
+                format!("/* PROOF: {id} (checked retained) */ {checked}")
+            };
             (*d, value, 0)
         }
         Op::Un(d, UnOp::Neg, a) => {
             whole(*a)?;
-            (*d, format!("/* PROOF: {id} */ r{a}.wrapping_neg()"), 0)
+            let value = if schedule.use_wrapping_arith() {
+                format!("/* PROOF: {id} */ r{a}.wrapping_neg()")
+            } else {
+                let checked = negated(bare(reg_ty(f, *a)?), &format!("r{a}"))?;
+                format!("/* PROOF: {id} (checked retained) */ {checked}")
+            };
+            (*d, value, 0)
         }
         Op::Index(d, a, i) => {
             let letter = if held.contains(a) { 'h' } else { 'r' };
