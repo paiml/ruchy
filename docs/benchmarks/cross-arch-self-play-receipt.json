@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "date_utc": "2026-12-20",
+  "date_utc": "2026-12-21",
   "command": "env -u RUCHY_LEAN -u RUCHY_RATTLE ruchy lm --self-play init.apr init.apr --rounds 6 --out out.apr --emit-dir triples",
   "seed": 42,
   "rounds": 6,
@@ -11,7 +11,7 @@
   "loss_after": 4.857834,
   "apr_inner_sha256": "4a3f826f9beccbc9c014d37c392ae5d5d6f4b7e6fc26fa534a405b06c19f26b2",
   "out_apr_file_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
-  "triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c",
+  "triples_jsonl_sha256": "2bd9576f2f64c25705fbb136d0592dafcbc5f3a6f64c6fd3e7a2a3225229bfa8",
   "verified_hosts": [
     {
       "host": "intel",
@@ -26,7 +26,7 @@
   ],
   "out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
   "intel_x86_64_out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
-  "intel_x86_64_triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c",
+  "intel_x86_64_triples_jsonl_sha256": "2bd9576f2f64c25705fbb136d0592dafcbc5f3a6f64c6fd3e7a2a3225229bfa8",
   "gx10_aarch64_out_apr_sha256": "6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b",
-  "gx10_aarch64_triples_jsonl_sha256": "4166175e31f975f2ccd46cd8c08d1934e22840e90dba3d457c62179fd1bfb97c"
+  "gx10_aarch64_triples_jsonl_sha256": "2bd9576f2f64c25705fbb136d0592dafcbc5f3a6f64c6fd3e7a2a3225229bfa8"
 }
