@@ -65,6 +65,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     let (mut prove, mut native, mut size, mut emit_asm, mut strict) =
         (false, false, false, false, false);
     let (mut out_path, mut file, mut i) = (None::<PathBuf>, None::<String>, 0usize);
+    let (mut schedule, mut policy_path) = (None::<crate::rust::RustSchedule>, None::<String>);
     while i < args.len() {
         match args[i].as_str() {
             "--help" | "-h" => return Ok(help.to_string()),
@@ -73,6 +74,26 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
             "--size" => size = true,
             "--asm" => emit_asm = true,
             "--strict" => strict = true,
+            "--schedule" => {
+                i += 1;
+                let s = args
+                    .get(i)
+                    .ok_or_else(|| ("build: --schedule requires s0|s1|s2|s3\n".into(), 2))?;
+                schedule = Some(crate::rust::RustSchedule::parse(s).ok_or_else(|| {
+                    (
+                        format!("build: invalid --schedule `{s}` (expected s0|s1|s2|s3)\n"),
+                        2,
+                    )
+                })?);
+            }
+            "--policy" => {
+                i += 1;
+                policy_path = Some(
+                    args.get(i)
+                        .ok_or_else(|| ("build: --policy requires an .apr path\n".into(), 2))?
+                        .clone(),
+                );
+            }
             "-o" | "--out" => {
                 i += 1;
                 out_path =
@@ -109,6 +130,19 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     let mut found = crate::oblige::all(&module, &fell);
     crate::sites::check(&module.dump(), &found)
         .map_err(|e| rej(format!("build: sites {file}: {e}\n")))?;
+    let chosen_schedule = if let Some(s) = schedule {
+        s
+    } else if let Some(ref ppath) = policy_path {
+        let txt = std::fs::read_to_string(ppath)
+            .map_err(|e| rej(format!("build: read policy {ppath}: {e}\n")))?;
+        let (pol, _) = crate::policy::AprPolicy::from_apr_text(&txt)
+            .map_err(|e| rej(format!("build: parse policy {ppath}: {e}\n")))?;
+        crate::policy::select_rust_schedule(&pol, &module)
+    } else if prove {
+        crate::rust::RustSchedule::SliceWrapping
+    } else {
+        crate::rust::RustSchedule::SliceChecked
+    };
     let (rs, proved_n, total_n) = if prove {
         let lean = std::env::var_os(crate::lean::LEAN_VAR).ok_or_else(|| {
             rej(format!(
@@ -137,7 +171,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         }
         crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
         (
-            crate::rust::emit_proven(&module, &file, &found)
+            crate::rust::emit_proven_with_schedule(&module, &file, &found, chosen_schedule)
                 .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
             pn,
             found.len(),
@@ -145,7 +179,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     } else {
         crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
         (
-            crate::rust::emit(&module, &file)
+            crate::rust::emit_with_schedule(&module, &file, chosen_schedule)
                 .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
             0,
             found.len(),
@@ -199,5 +233,5 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     }
     let _ = std::fs::remove_dir_all(&tmp);
     let bytes = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
-    Ok(format!("built {} ({bytes} bytes, proved={proved_n}/{total_n}, flags=\"{}\", rustc=\"{rustc_ver}\"{asm_note})\n", dest.display(), flags.join(" ")))
+    Ok(format!("built {} ({bytes} bytes, proved={proved_n}/{total_n}, schedule={}, flags=\"{}\", rustc=\"{rustc_ver}\"{asm_note})\n", dest.display(), chosen_schedule.as_str(), flags.join(" ")))
 }

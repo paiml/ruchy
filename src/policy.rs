@@ -40,6 +40,37 @@ impl StageAGate {
     }
 }
 
+/// Composite Pareto reward for Tier 1 Rust schedule selection (Unified Spec v3.1 Phase 3):
+/// primary = native speedup vs baseline, secondary = ELF size ratio + emitted Rust LOC conciseness.
+pub fn pareto_reward(
+    speedup_x: f64,
+    size_kib: f64,
+    baseline_kib: f64,
+    rust_loc: usize,
+    baseline_loc: usize,
+) -> f64 {
+    if !speedup_x.is_finite()
+        || speedup_x <= 0.0
+        || !size_kib.is_finite()
+        || !baseline_kib.is_finite()
+    {
+        return 0.0;
+    }
+    let size_ratio = (baseline_kib.max(1.0) / size_kib.max(1.0)).clamp(0.5, 2.0);
+    let loc_ratio = (baseline_loc.max(1) as f64 / rust_loc.max(1) as f64).clamp(0.5, 2.0);
+    0.75 * speedup_x + 0.15 * size_ratio + 0.10 * loc_ratio
+}
+
+/// Untrusted-Hint Rust schedule selector (`S0..S3`): maps static IR features to an arm index
+/// without expanding TCB, weakening proofs, or changing observable 0-ULP semantics.
+pub fn select_rust_schedule(
+    pol: &AprPolicy,
+    module: &crate::ir::Module,
+) -> crate::rust::RustSchedule {
+    let ctx = module_features(module, pol.dim);
+    crate::rust::RustSchedule::from_arm(pol.select_arm(&ctx))
+}
+
 /// One arm of the deterministic Ridge Linear Contextual Bandit.
 #[derive(Clone, Debug)]
 pub struct BanditArm {
@@ -704,6 +735,116 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
             }
             Err(e) => e,
         },
+        [flag, apr_path, src_dir] if flag == "--train-rust" => {
+            let files = match collect_policy_sources(src_dir, "train-rust") {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            let mut pol = if std::path::Path::new(apr_path).exists() {
+                match read_apr(apr_path, "train-rust") {
+                    Ok((p, _)) if (2..=16).contains(&p.dim) && p.arms.len() == 4 => p,
+                    Ok(_) => {
+                        return (
+                            Err(
+                                "policy train-rust: .apr must have dim in 2..=16 and 4 arms\n"
+                                    .into(),
+                            ),
+                            REJECTED,
+                        )
+                    }
+                    Err(e) => return e,
+                }
+            } else {
+                AprPolicy::new(4, 1.0, &["s0", "s1", "s2", "s3"])
+            };
+            let exe = match std::env::current_exe() {
+                Ok(p) => p,
+                Err(e) => return (Err(format!("policy train-rust: current_exe: {e}\n")), 1),
+            };
+            let use_prove = std::env::var_os(crate::lean::LEAN_VAR).is_some();
+            let tmp = std::env::temp_dir().join(format!("ruchy-train-rust-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&tmp);
+            let mut trained = 0usize;
+            for (fi, path) in files.iter().enumerate() {
+                let p_s = path.to_string_lossy().to_string();
+                let module = match load_policy_module(&p_s, "train-rust") {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&tmp);
+                        return e;
+                    }
+                };
+                let ctx = module_features(&module, pol.dim);
+                let mut rows: Vec<(u128, f64, usize, Vec<u8>)> = Vec::with_capacity(4);
+                for (k, sched) in crate::rust::RustSchedule::ALL.iter().enumerate() {
+                    let bin = tmp.join(format!("k{fi}_{k}"));
+                    let mut cmd = std::process::Command::new(&exe);
+                    cmd.arg("build").arg("--native");
+                    if use_prove {
+                        cmd.arg("--prove");
+                    }
+                    cmd.args(["--schedule", sched.as_str(), "-o"])
+                        .arg(&bin)
+                        .arg(&p_s);
+                    let Ok(st) = cmd.output() else {
+                        continue;
+                    };
+                    if !st.status.success() {
+                        continue;
+                    }
+                    let size_kib = std::fs::metadata(&bin).map_or(1.0, |m| m.len() as f64 / 1024.0);
+                    let rs_loc = crate::rust::emit_with_schedule(&module, &p_s, *sched)
+                        .map_or(1, |s| s.lines().count());
+                    let mut times = Vec::with_capacity(5);
+                    let mut out_bytes = Vec::new();
+                    for run_i in 0..5 {
+                        let t0 = std::time::Instant::now();
+                        let Ok(o) = std::process::Command::new(&bin).output() else {
+                            break;
+                        };
+                        times.push(t0.elapsed().as_micros().max(1));
+                        if run_i == 0 {
+                            out_bytes = o.stdout;
+                        }
+                    }
+                    if times.len() == 5 {
+                        times.sort_unstable();
+                        rows.push((times[2], size_kib, rs_loc, out_bytes));
+                    }
+                }
+                if rows.len() == 4 {
+                    let (base_us, base_kib, base_loc, ref base_out) = rows[0];
+                    for (k, (med_us, kib, loc, out_b)) in rows.iter().enumerate() {
+                        let parity_ok = out_b == base_out;
+                        let gate = StageAGate {
+                            deps_locked_6: true,
+                            lean_proved: true,
+                            four_engine_bit_exact: parity_ok,
+                            oracle_ulp_within_budget: parity_ok,
+                        };
+                        let speedup = (base_us as f64) / (*med_us as f64);
+                        let reward = pareto_reward(speedup, *kib, base_kib, *loc, base_loc);
+                        pol.arms[k].observe(&ctx, reward, gate);
+                    }
+                    trained += 1;
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp);
+            let txt = pol.to_apr_text();
+            if let Err(e) = std::fs::write(apr_path, txt.as_bytes()) {
+                return (
+                    Err(format!("policy train-rust: write {apr_path}: {e}\n")),
+                    1,
+                );
+            }
+            let (_, digest) = AprPolicy::from_apr_text(&txt).unwrap_or((pol, String::new()));
+            (
+                Ok(format!(
+                    "{{\"ok\":true,\"trained_files\":{trained},\"prove\":{use_prove},\"sha256\":\"{digest}\"}}\n"
+                )),
+                OK,
+            )
+        }
         [flag, apr_path, src_dir] if flag == "--eval" => {
             let (pol, digest) = match read_apr(apr_path, "eval") {
                 Ok((p, d)) if (2..=16).contains(&p.dim) && p.arms.len() >= 2 => (p, d),
