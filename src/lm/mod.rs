@@ -12,7 +12,13 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(target_family = "wasm"))]
 fn load_lm(path: &str, ctx: &str) -> Result<(TinyLm, String), (String, u8)> {
-    let txt = std::fs::read_to_string(path).map_err(|e| (format!("{ctx}: {e}\n"), 1))?;
+    let bytes = std::fs::read(path).map_err(|e| (format!("{ctx}: {e}\n"), 1))?;
+    if bytes.starts_with(b"APR\0") {
+        let lm = TinyLm::from_apr_v2(&bytes).map_err(|e| (format!("{e}\n"), 1))?;
+        let sha = crate::bake::hex_sha256(&bytes);
+        return Ok((lm, sha));
+    }
+    let txt = String::from_utf8(bytes).map_err(|e| (format!("{ctx}: {e}\n"), 1))?;
     TinyLm::from_apr_text(&txt).map_err(|e| (format!("{e}\n"), 1))
 }
 
@@ -133,6 +139,34 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
             let (lm, _) = load_lm(model, "lm --complete")?;
             let (comp, lp) = lm.complete(prompt, 24);
             Ok(format!("{{\"completion\":{comp:?},\"logprob\":{lp:.6}}}\n"))
+        }
+        [f, inp, out] if f == "--export-v2" => {
+            let (lm, _) = load_lm(inp, "lm --export-v2")?;
+            let bytes = lm.to_apr_v2().map_err(|e| (format!("{e}\n"), 1))?;
+            let _ = TinyLm::from_apr_v2(&bytes).map_err(|e| (format!("{e}\n"), 1))?;
+            std::fs::write(out, &bytes).map_err(|e| (format!("lm --export-v2 write: {e}\n"), 1))?;
+            let sha = crate::bake::hex_sha256(&bytes);
+            Ok(format!(
+                "{{\"ok\":true,\"format\":\"apr-v2-f64\",\"bytes\":{},\"sha256\":\"{sha}\"}}\n",
+                bytes.len()
+            ))
+        }
+        [f, model, out, rest @ ..] if f == "--eval-scorecard" => {
+            let mut seed = 0x5EED_0520u64;
+            let mut i = 0;
+            while i < rest.len() {
+                if rest[i] == "--seed" && i + 1 < rest.len() {
+                    seed = rest[i + 1]
+                        .parse::<u64>()
+                        .map_err(|_| ("lm --eval-scorecard: invalid --seed\n".into(), 2))?;
+                    i += 2;
+                } else {
+                    return Err((format!("lm: invalid arguments\n{help}"), 2));
+                }
+            }
+            let (lm, _) = load_lm(model, "lm --eval-scorecard")?;
+            self_play::eval_sealed_scorecard(&lm, seed, 300, Path::new(out))
+                .map_err(|e| (format!("{e}\n"), 1))
         }
         [f, model] if f == "--serve-teacher" => {
             let (lm, sha) = load_lm(model, "lm --serve-teacher")?;
