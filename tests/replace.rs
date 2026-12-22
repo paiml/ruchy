@@ -248,6 +248,32 @@ pub fn count(a: &[f32]) -> u64 { a.len() as u64 }
     assert_eq!(pair.check().status, Some(0), "{}", pair.check().err);
 }
 
+/// The old function stops at the shorter slice, and the new one panics.
+#[test]
+fn a_new_order_is_no_reason_to_panic() {
+    let ruchy = "def dot (a b : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] * b[at + k]
+    at := at + 4
+  s[0] + s[1] + (s[2] + s[3])
+";
+    let rust = "#[inline(never)]
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len()) / 4 * 4;
+    a[..n].iter().zip(&b[..n]).map(|(x, y)| std::hint::black_box(x * y)).sum()
+}
+";
+    let pair = Pair::new("replace-panics", ruchy, rust);
+    let ran = pair.replace("dot", &["--allow-tie", "--new-order"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("the original gives"), "{}", ran.err);
+    assert!(ran.err.contains("the new one a panic"), "{}", ran.err);
+    assert_eq!(pair.rust(), rust);
+}
+
 #[test]
 fn a_function_with_target_features_keeps_them() {
     let (mine, other) = match cfg!(target_arch = "aarch64") {

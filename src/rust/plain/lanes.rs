@@ -340,7 +340,8 @@ impl<'a> Writer<'a> {
     }
 
     /// The head of a function for the loop and what it is given after the
-    /// slices; nothing if the loop gives back more than arrays.
+    /// slices; nothing if the loop gives back more than arrays, or needs a
+    /// value that has no name.
     ///
     /// In a function of its own the lanes are written to memory in order,
     /// which is what makes the compiler use whole vector registers.
@@ -363,7 +364,19 @@ impl<'a> Writer<'a> {
             if e.literal() || e.text.contains("::") || matches!(&*e.text, "true" | "false" | "()") {
                 continue;
             }
-            let (name, ty) = (e.text.clone(), self.type_text(*reg));
+            // A sum has no name to give a parameter.
+            if !e
+                .text
+                .chars()
+                .all(|c| c.is_alphanumeric() || "_#".contains(c))
+            {
+                return None;
+            }
+            let ty = match self.places.contains(reg) {
+                true => "usize".to_string(),
+                false => self.type_text(*reg),
+            };
+            let name = e.text.clone();
             // A slice by its other name.
             if !had.insert(name.clone()) {
                 continue;

@@ -314,7 +314,7 @@ fn random_loop(name: usize, state: &mut u64) -> String {
     };
     let width = pick(&["1", "1", "2", "4", "4", "5"]);
     let odd = pick(&[
-        "", "step", "name", "place", "place", "place", "more", "deep", "turns",
+        "", "step", "name", "place", "place", "place", "more", "deep", "turns", "outer", "outer",
     ]);
     let near = pick(&["1", "1", "0"]) == "1";
     let may = |what: &str| !near || odd == what;
@@ -344,6 +344,14 @@ fn random_loop(name: usize, state: &mut u64) -> String {
             terms.extend(["a", "b", "c"].map(|slice| format!("{slice}[{place}]")));
         }
         terms.extend(["at", "k", "a.len"].map(|n| number(&format!("nat_to_f64 ({n})"))));
+    }
+    // Values from around the loop, some of them only an index.
+    let outer = may("outer") && pick(&["0", "1"]) == "1";
+    if outer {
+        for value in ["w[o]", "w[o]", "w[q]", "w[i]", "w[j]"] {
+            terms.extend(vec![value.to_string(); 4]);
+        }
+        terms.extend(["o", "q", "n"].map(|n| number(&format!("nat_to_f64 {n}"))));
     }
     let one = |pick: &mut dyn FnMut(&[&str]) -> String| {
         pick(&terms.iter().map(String::as_str).collect::<Vec<_>>())
@@ -382,15 +390,34 @@ fn random_loop(name: usize, state: &mut u64) -> String {
         lines = lines.replace("      ", "    ");
     }
     let (zero, last) = (number("0.0"), number("nat_to_f64 at"));
+    let mut whole = format!(
+        "  let mut at := {from}
+  while {test} do
+{head}{lines}    at := at + {step}
+"
+    );
+    if outer {
+        let inside = whole.replace("\n  ", "\n    ");
+        whole = format!(
+            "  let n := a.len
+  let w := [{zero}, {}, {}, {}]
+  let mut at := 0
+  for o in 0..2 do
+    let q := o + 1
+  {}
+",
+            number("1.5"),
+            number("2.0"),
+            number("-3.0"),
+            inside.replace("let mut at", "at").trim_end()
+        );
+    }
     format!(
         "def f{name} (a b : Vec {item} ?) (i j : Nat) : {item} :=
   let mut c := a
   let mut d := a
   let mut s := fill 5 {zero}
-  let mut at := {from}
-  while {test} do
-{head}{lines}    at := at + {step}
-  s[0] + s[1] + s[2] + s[3] + s[4] + {last}
+{whole}  s[0] + s[1] + s[2] + s[3] + s[4] + {last}
 
 "
     )
@@ -449,6 +476,7 @@ fn a_loop_over_parts_is_seen() {
                 "start_past_end",
                 "an_outside_sum",
                 "another_elsewhere",
+                "by_a_sum_from_outside",
             ]
             .contains(&&*f.name);
         let head = "#[cold]\n#[inline(never)]\nfn lanes1(";

@@ -252,3 +252,29 @@ def half_of_a_part (a : Vec f64 ?) (stop : Nat) : f64 :=
         s := s + a[p]
     at := at + 4
   s
+
+-- The outer variable is an index inside the loop too.
+-- chunks
+def in_an_outer_loop (a : Vec f64 ?) : f64 :=
+  let w := [1.0, 2.0]
+  let mut s := fill 4 0.0
+  for i in 0..2 do
+    let mut at := 0
+    while at + 4 <= a.len do
+      for k in 0..4 do
+        s[k] := s[k] + a[at + k] * w[i]
+      at := at + 4
+  s[0] + s[1] + s[2] + s[3]
+
+-- chunks
+def by_a_sum_from_outside (a : Vec f64 ?) : f64 :=
+  let w := [1.0, 2.0, 3.0]
+  let mut s := fill 4 0.0
+  for i in 0..2 do
+    let j := i + 1
+    let mut at := 0
+    while at + 4 <= a.len do
+      for k in 0..4 do
+        s[k] := s[k] + a[at + k] * w[j]
+      at := at + 4
+  s[0] + s[1] + s[2] + s[3]
