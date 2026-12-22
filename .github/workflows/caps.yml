@@ -1,0 +1,52 @@
+# What Ruchy costs, every night on `main`: binary size, instructions to build
+# it, to compile and to run a fixed set of programs, and how long CI takes.
+# Red when a measure is over its limit in `bench/caps/limits.tsv`.
+name: Caps
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: caps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  caps:
+    name: caps (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned compiler and valgrind
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          sudo apt-get update -q && sudo apt-get install -yq valgrind
+          valgrind --version
+      - name: Measure
+        run: scripts/measure-caps.sh caps.tsv
+      - name: Compare with the limits
+        run: scripts/check-caps.sh caps.tsv bench/caps/limits.tsv
+
+  ci-time:
+    name: ci-time
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/measure-ci-time.sh ci.tsv
+      - name: Compare with the limit
+        run: scripts/check-caps.sh ci.tsv bench/caps/limits.tsv

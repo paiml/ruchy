@@ -13,7 +13,7 @@
 - **R3 and R5 of the specification have tests** (`tests/r3.rs`, `tests/r5.rs`) that give a verdict only on a quiet host. Both pass on the arm64 host: `ruchy run` shows the result of an edit sooner than an incremental cargo build and run on all twelve programs. There is no x86-64 verdict yet.
 - **New command `ruchy replace a.ruchy:f b.rs:g`:** writes the Ruchy definition as plain Rust without `unsafe` or a dependency, compiles it next to the function of the Rust file, and compares the two. The file changes only if every result has the same bits and the new body is faster beyond the noise. A function of one `f32` is compared on all 2^32 inputs. `--check` fails when a body no longer matches its definition. (#673)
 - **Ruchy writes some of its own math:** `tanh_f64`, `sigmoid_f64`, `lerp_f64` and `smoothstep_f64` of `src/det_math.rs` are generated from `src/det_math.ruchy`. They are as fast as the hand-written ones, not faster. `cargo test` runs `--check` and compares them with the old code. (#674)
-- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
+- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Limits on what Ruchy costs take its place (`bench/caps/limits.tsv`): binary size, the instructions to build Ruchy and to compile and run six programs, and CI time. They are checked every night on x86-64 and arm64. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22
 

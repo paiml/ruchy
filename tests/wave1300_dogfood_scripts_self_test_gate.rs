@@ -13,6 +13,7 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/probar-wasm-smoke.sh",
         "scripts/verify-readme-shacl.sh",
         "scripts/verify-loc-budget.sh",
+        "scripts/check-caps.sh",
         "scripts/verify-self-play-scorecard.sh",
         "scripts/build-pages.sh",
         "scripts/verify-tutorials.sh",
