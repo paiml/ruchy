@@ -62,7 +62,7 @@ pub(crate) struct Env {
     pub types: BTreeMap<String, TypeDef>,
     pub ctors: HashMap<String, CtorInfo>,
     pub fns: HashMap<String, Scheme>,
-    pub prims: HashMap<String, Scheme>,
+    pub prims: prelude::Prims,
 }
 
 const BUILTIN_TYPE_NAMES: [&str; 8] = ["Int", "Nat", "f64", "f32", "Bool", "Str", "Vec", "Fin"];
@@ -90,13 +90,12 @@ impl Env {
                 ));
             }
         }
-        let prims = prelude::prims(&arity)?;
         let mut env = Env {
             arity,
             types: BTreeMap::new(),
             ctors: HashMap::new(),
             fns: HashMap::new(),
-            prims,
+            prims: prelude::Prims::new(),
         };
         for t in type_decls {
             env.add_type(t)?;
@@ -195,7 +194,7 @@ impl Env {
 
     fn add_fn(&mut self, f: &FnDecl) -> R<()> {
         let err = |msg: String| Err(Error::at(f.pos, msg));
-        if self.prims.contains_key(&f.name) {
+        if self.prims.has(&f.name) {
             return err(format!("`{}` is a built-in function", f.name));
         }
         if let Some(p) = repeated(f.params.iter().map(|(n, _)| n)) {
@@ -544,4 +543,29 @@ pub(crate) fn len_of(name: &str, ty: Ty, pos: Pos) -> (TKind, Ty) {
         pos,
     };
     (TKind::Len(Box::new(local)), Ty::Nat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A start pays for the built-ins a program names, and no others.
+    #[test]
+    fn only_the_builtins_a_program_names_are_read() {
+        for (body, read) in [
+            ("1.0", 0),
+            ("sqrt_f64 2.0", 1),
+            ("sqrt_f64 (sqrt_f64 2.0) + nat_to_f64 3", 2),
+        ] {
+            let prog = parse(&format!("def main : f64 := {body}\n")).unwrap();
+            let env = Env::new(&prog).unwrap();
+            assert_eq!(env.prims.read(), 0, "{body}");
+            for d in &prog.decls {
+                if let Decl::Fn(f) = d {
+                    check_fn(&env, f).unwrap();
+                }
+            }
+            assert_eq!(env.prims.read(), read, "{body}");
+        }
+    }
 }

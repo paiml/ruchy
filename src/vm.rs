@@ -278,6 +278,8 @@ enum Wait {
 /// What the interpreter does next, between instructions.
 enum Next {
     Call(Target, Vec<Value>),
+    /// A call that has its frame.
+    Run(Frame),
     /// Give this value to what waits for it.
     Value(Value),
 }
@@ -321,15 +323,16 @@ struct Vm<'p> {
 pub(crate) const UNSET: Value = Value::Bool(false);
 
 /// The calls machine code may have in progress at once before it hands
-/// them to the interpreter.
+/// them to the interpreter. Each takes 16 bytes of the stack of the
+/// machine.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_os = "linux"
 ))]
-const MACHINE_CALLS: usize = 4096;
+const MACHINE_CALLS: usize = 16_384;
 
 /// The registers kept ready past the top of the stack for the frames of
-/// calls in machine code.
+/// calls in machine code, when the stack is lower than this.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     target_os = "linux"
@@ -491,6 +494,25 @@ fn values(code: &Code, frame: &[Value], args: Args) -> Vec<Value> {
     regs.iter().map(|r| frame[*r as usize].clone()).collect()
 }
 
+/// The value of `arg`, one of the arguments `regs` of a call whose result
+/// goes to `d`. A register the result will be written over gives its
+/// value away, so that in `v := f v` nothing but `f` holds the vector and
+/// `f` can change it where it is.
+pub(crate) fn argument(frame: &mut [Value], regs: &[Reg], arg: Reg, d: Reg) -> Value {
+    let value = &mut frame[arg as usize];
+    if arg == d && regs.iter().filter(|r| **r == d).count() == 1 {
+        std::mem::replace(value, UNSET)
+    } else {
+        value.clone()
+    }
+}
+
+/// `values`, for a value to hold.
+fn held(code: &Code, frame: &[Value], args: Args) -> AggRc {
+    let regs = &code.args[args.0 as usize..(args.0 + args.1) as usize];
+    AggRc::of(regs, |r| frame[*r as usize].clone())
+}
+
 /// Runs an instruction that reads and writes only the registers of its
 /// frame, which `frame` starts with. On a fault no register has
 /// changed, so the instruction can be run again for the same fault.
@@ -519,14 +541,11 @@ fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
             let (target, caps) = (Target::Prim(prim), Items::default());
             (d, Value::Fn(Rc::new(FnVal { target, caps })))
         }
-        Ins::Agg(d, parts) => (d, Value::agg(values(code, frame, parts))),
-        Ins::Variant(d, index, fields) => (
-            d,
-            Value::Variant(index, AggRc::new(values(code, frame, fields))),
-        ),
+        Ins::Agg(d, parts) => (d, Value::Agg(held(code, frame, parts))),
+        Ins::Variant(d, index, fields) => (d, Value::Variant(index, held(code, frame, fields))),
         _ => return Ok(false),
     };
-    frame[dst as usize] = value;
+    frame[dst as usize].put(value);
     Ok(true)
 }
 
@@ -576,7 +595,7 @@ fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
         Ins::SetField(d, a, i, v) => (d, replaced(frame, d, a, i as usize, v)?),
         _ => return Err(bad("an instruction the interpreter does not have")),
     };
-    frame[dst as usize] = value;
+    frame[dst as usize].put(value);
     Ok(())
 }
 
@@ -633,14 +652,19 @@ impl Vm<'_> {
 
     /// Starts a call: the registers of the function, with the arguments
     /// in its parameters.
-    fn enter(&mut self, func: u32, args: Vec<Value>) -> Result<Frame, Fault> {
+    fn enter(
+        &mut self,
+        func: u32,
+        count: usize,
+        args: impl IntoIterator<Item = Value>,
+    ) -> Result<Frame, Fault> {
         let code = &self.prog.fns[func as usize];
-        if args.len() != code.params.len() {
+        if count != code.params.len() {
             return Err(bad("a call with the wrong number of arguments"));
         }
         let base = self.claim(code.nregs)?;
         for (param, arg) in code.params.iter().zip(args) {
-            self.stack[base + *param as usize] = arg;
+            self.stack[base + *param as usize].put(arg);
         }
         Ok(Frame {
             func,
@@ -651,9 +675,9 @@ impl Vm<'_> {
     }
 
     /// `enter` for a call in bytecode: the arguments go from the
-    /// caller's registers at `from` to the parameters, with no list
-    /// between.
-    fn call(&mut self, caller: &Code, from: usize, func: u32, args: Args) -> Result<Frame, Fault> {
+    /// registers of the caller's frame `cur` to the parameters, with no
+    /// list between.
+    fn call(&mut self, caller: &Code, cur: Frame, func: u32, args: Args) -> Result<Frame, Fault> {
         let code = &self.prog.fns[func as usize];
         let regs = &caller.args[args.0 as usize..(args.0 + args.1) as usize];
         if regs.len() != code.params.len() {
@@ -661,8 +685,8 @@ impl Vm<'_> {
         }
         let base = self.claim(code.nregs)?;
         for (param, arg) in code.params.iter().zip(regs) {
-            let value = self.stack[from + *arg as usize].clone();
-            self.stack[base + *param as usize] = value;
+            let value = argument(&mut self.stack[cur.base..], regs, *arg, cur.dst);
+            self.stack[base + *param as usize].put(value);
         }
         Ok(Frame {
             func,
@@ -682,6 +706,21 @@ impl Vm<'_> {
         Ok((f.target, all))
     }
 
+    /// The call `map` or `fold` makes of `f` for an element. The
+    /// arguments of a function of the program go right to its frame,
+    /// with no list between.
+    fn applied<const N: usize>(&mut self, f: &Value, args: [Value; N]) -> Result<Next, Fault> {
+        if let Value::Fn(held) = f {
+            if let Target::Fn(func) = held.target {
+                let count = held.caps.len() + N;
+                let all = held.caps.iter().cloned().chain(args);
+                return Ok(Next::Run(self.enter(func, count, all)?));
+            }
+        }
+        let (target, args) = Self::callee(f, args.into())?;
+        Ok(Next::Call(target, args))
+    }
+
     /// Starts calls and hands values to what waits for them, until there
     /// is bytecode to run or nothing waits. A built-in that calls a
     /// function waits here like any caller: no call is a call of the
@@ -689,7 +728,10 @@ impl Vm<'_> {
     fn settle(&mut self, mut next: Next) -> Result<Go, Fault> {
         loop {
             next = match next {
-                Next::Call(Target::Fn(func), args) => return Ok(Go::Run(self.enter(func, args)?)),
+                Next::Call(Target::Fn(func), args) => {
+                    return Ok(Go::Run(self.enter(func, args.len(), args)?));
+                }
+                Next::Run(frame) => return Ok(Go::Run(frame)),
                 Next::Call(Target::Prim(prim), args) => self.prim(prim, args)?,
                 Next::Value(value) => match self.waits.pop() {
                     None => return Ok(Go::Done(value)),
@@ -713,9 +755,9 @@ impl Vm<'_> {
         let Some(x) = items(&xs)?.get(out.len()) else {
             return Ok(Next::Value(Value::agg(out)));
         };
-        let (target, args) = Self::callee(&f, vec![x.clone()])?;
+        let next = self.applied(&f, [x.clone()])?;
         self.waits.push(Wait::Map(f, xs, out));
-        Ok(Next::Call(target, args))
+        Ok(next)
     }
 
     /// `fold` at position `at` with the value so far.
@@ -723,9 +765,9 @@ impl Vm<'_> {
         let Some(x) = items(&xs)?.get(at) else {
             return Ok(Next::Value(acc));
         };
-        let (target, args) = Self::callee(&f, vec![acc, x.clone()])?;
+        let next = self.applied(&f, [acc, x.clone()])?;
         self.waits.push(Wait::Fold(f, xs, at + 1));
-        Ok(Next::Call(target, args))
+        Ok(next)
     }
 
     /// Lets machine code run from the instruction of `cur` as far as it
@@ -741,7 +783,9 @@ impl Vm<'_> {
         let jit = self.jit?;
         // `top` is at most the limit, and so is the room: a frame that
         // fits the room is one a call here could claim.
-        let room = (self.top + MACHINE_ROOM).min(MAX_STACK_REGISTERS);
+        // It grows with the stack, so a deep recursion is handed to the
+        // interpreter a few times and not once in every so many calls.
+        let room = (self.top + self.top.max(MACHINE_ROOM)).min(MAX_STACK_REGISTERS);
         if self.stack.len() < room {
             self.stack.resize(room, UNSET);
         }
@@ -818,7 +862,7 @@ impl Vm<'_> {
     fn cleared(&mut self, base: usize, r: Reg) -> Value {
         let value = std::mem::replace(&mut self.stack[base + r as usize], UNSET);
         for used in &mut self.stack[base..self.top] {
-            *used = UNSET;
+            used.put(UNSET);
         }
         value
     }
@@ -833,7 +877,7 @@ impl Vm<'_> {
 
     /// Runs a call of `func` to its return.
     fn exec(&mut self, func: u32, args: Vec<Value>) -> Result<Value, Fault> {
-        let mut cur = self.enter(func, args)?;
+        let mut cur = self.enter(func, args.len(), args)?;
         loop {
             if let Some(value) = self.ahead(&mut cur)? {
                 return Ok(value);
@@ -852,7 +896,7 @@ impl Vm<'_> {
                 Ins::Call(dst, callee, args) => {
                     cur.dst = dst;
                     self.waits.push(Wait::Code(cur));
-                    cur = self.call(code, base, callee, args)?;
+                    cur = self.call(code, cur, callee, args)?;
                 }
                 Ins::CallReg(dst, f, args) => {
                     let args = values(code, &self.stack[base..], args);
@@ -977,7 +1021,9 @@ impl Vm<'_> {
 }
 
 /// A built-in that calls nothing of the program. `args` has as many
-/// values as the built-in takes.
+/// values as the built-in takes. Out of line: inlined where the machine
+/// runs `map` and `fold`, it makes their turns slower.
+#[inline(never)]
 fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
     Ok(match prim {
         Prim::IntToF64
@@ -1000,203 +1046,10 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::TruncF64
         | Prim::NearestF64 => converted(prim, &args[0])?,
         Prim::SumF32 => sum_f32(&args[0])?,
-        Prim::Atan2F64 => match (&args[0], &args[1]) {
-            (Value::F64(y), Value::F64(x)) => Value::F64(crate::det_math::atan2_f64(*y, *x)),
-            _ => return Err(bad("`atan2_f64` of values that are not f64")),
-        },
-        Prim::AtanF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::atan_f64(*x)),
-            _ => return Err(bad("`atan_f64` of a value that is not f64")),
-        },
-        Prim::AsinF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::asin_f64(*x)),
-            _ => return Err(bad("`asin_f64` of a value that is not f64")),
-        },
-        Prim::AcosF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::acos_f64(*x)),
-            _ => return Err(bad("`acos_f64` of a value that is not f64")),
-        },
-        Prim::SinhF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::sinh_f64(*x)),
-            _ => return Err(bad("`sinh_f64` of a value that is not f64")),
-        },
-        Prim::CoshF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::cosh_f64(*x)),
-            _ => return Err(bad("`cosh_f64` of a value that is not f64")),
-        },
-        Prim::Log2F64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::log2_f64(*x)),
-            _ => return Err(bad("`log2_f64` of a value that is not f64")),
-        },
-        Prim::Log10F64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::log10_f64(*x)),
-            _ => return Err(bad("`log10_f64` of a value that is not f64")),
-        },
-        Prim::TanF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::tan_f64(*x)),
-            _ => return Err(bad("`tan_f64` of a value that is not f64")),
-        },
-        Prim::HypotF64 => match (&args[0], &args[1]) {
-            (Value::F64(x), Value::F64(y)) => Value::F64(crate::det_math::hypot_f64(*x, *y)),
-            _ => return Err(bad("`hypot_f64` of values that are not f64")),
-        },
-        Prim::Expm1F64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::expm1_f64(*x)),
-            _ => return Err(bad("`expm1_f64` of a value that is not f64")),
-        },
-        Prim::Ln1pF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::ln1p_f64(*x)),
-            _ => return Err(bad("`ln1p_f64` of a value that is not f64")),
-        },
-        Prim::SigmoidF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::sigmoid_f64(*x)),
-            _ => return Err(bad("`sigmoid_f64` of a value that is not f64")),
-        },
-        Prim::SoftplusF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::softplus_f64(*x)),
-            _ => return Err(bad("`softplus_f64` of a value that is not f64")),
-        },
-        Prim::ClampF64 => match (&args[0], &args[1], &args[2]) {
-            (Value::F64(x), Value::F64(lo), Value::F64(hi)) => {
-                Value::F64(crate::det_math::clamp_f64(*x, *lo, *hi))
-            }
-            _ => return Err(bad("`clamp_f64` of values that are not f64")),
-        },
-        Prim::LerpF64 => match (&args[0], &args[1], &args[2]) {
-            (Value::F64(a), Value::F64(b), Value::F64(t)) => {
-                Value::F64(crate::det_math::lerp_f64(*a, *b, *t))
-            }
-            _ => return Err(bad("`lerp_f64` of values that are not f64")),
-        },
-        Prim::SmoothstepF64 => match (&args[0], &args[1], &args[2]) {
-            (Value::F64(e0), Value::F64(e1), Value::F64(x)) => {
-                Value::F64(crate::det_math::smoothstep_f64(*e0, *e1, *x))
-            }
-            _ => return Err(bad("`smoothstep_f64` of values that are not f64")),
-        },
-        Prim::AbsF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::abs_f32(*x)),
-            _ => return Err(bad("`abs_f32` of a value that is not f32")),
-        },
-        Prim::CeilF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::ceil_f32(*x)),
-            _ => return Err(bad("`ceil_f32` of a value that is not f32")),
-        },
-        Prim::FloorF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::floor_f32(*x)),
-            _ => return Err(bad("`floor_f32` of a value that is not f32")),
-        },
-        Prim::TruncF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::trunc_f32(*x)),
-            _ => return Err(bad("`trunc_f32` of a value that is not f32")),
-        },
-        Prim::NearestF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::nearest_f32(*x)),
-            _ => return Err(bad("`nearest_f32` of a value that is not f32")),
-        },
-        Prim::MinF32 => match (&args[0], &args[1]) {
-            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::min_f32(*a, *b)),
-            _ => return Err(bad("`min_f32` of values that are not f32")),
-        },
-        Prim::MaxF32 => match (&args[0], &args[1]) {
-            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::max_f32(*a, *b)),
-            _ => return Err(bad("`max_f32` of values that are not f32")),
-        },
-        Prim::CopysignF32 => match (&args[0], &args[1]) {
-            (Value::F32(a), Value::F32(b)) => Value::F32(crate::det_math::copysign_f32(*a, *b)),
-            _ => return Err(bad("`copysign_f32` of values that are not f32")),
-        },
-        Prim::ClampF32 => match (&args[0], &args[1], &args[2]) {
-            (Value::F32(x), Value::F32(lo), Value::F32(hi)) => {
-                Value::F32(crate::det_math::clamp_f32(*x, *lo, *hi))
-            }
-            _ => return Err(bad("`clamp_f32` of values that are not f32")),
-        },
-        Prim::LerpF32 => match (&args[0], &args[1], &args[2]) {
-            (Value::F32(a), Value::F32(b), Value::F32(t)) => {
-                Value::F32(crate::det_math::lerp_f32(*a, *b, *t))
-            }
-            _ => return Err(bad("`lerp_f32` of values that are not f32")),
-        },
-        Prim::SmoothstepF32 => match (&args[0], &args[1], &args[2]) {
-            (Value::F32(e0), Value::F32(e1), Value::F32(x)) => {
-                Value::F32(crate::det_math::smoothstep_f32(*e0, *e1, *x))
-            }
-            _ => return Err(bad("`smoothstep_f32` of values that are not f32")),
-        },
-        Prim::HypotF32 => match (&args[0], &args[1]) {
-            (Value::F32(x), Value::F32(y)) => Value::F32(crate::det_math::hypot_f32(*x, *y)),
-            _ => return Err(bad("`hypot_f32` of values that are not f32")),
-        },
-        Prim::Exp2F64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::exp2_f64(*x)),
-            _ => return Err(bad("`exp2_f64` of a value that is not f64")),
-        },
-        Prim::CbrtF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::cbrt_f64(*x)),
-            _ => return Err(bad("`cbrt_f64` of a value that is not f64")),
-        },
-        Prim::ErfF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::erf_f64(*x)),
-            _ => return Err(bad("`erf_f64` of a value that is not f64")),
-        },
-        Prim::GeluF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::gelu_f64(*x)),
-            _ => return Err(bad("`gelu_f64` of a value that is not f64")),
-        },
-        Prim::SiluF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::silu_f64(*x)),
-            _ => return Err(bad("`silu_f64` of a value that is not f64")),
-        },
-        Prim::SignF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::sign_f64(*x)),
-            _ => return Err(bad("`sign_f64` of a value that is not f64")),
-        },
-        Prim::ReluF64 => match &args[0] {
-            Value::F64(x) => Value::F64(crate::det_math::relu_f64(*x)),
-            _ => return Err(bad("`relu_f64` of a value that is not f64")),
-        },
-        Prim::ReluF32 => match &args[0] {
-            Value::F32(x) => Value::F32(crate::det_math::relu_f32(*x)),
-            _ => return Err(bad("`relu_f32` of a value that is not f32")),
-        },
-        Prim::PowF64 => match (&args[0], &args[1]) {
-            (Value::F64(b), Value::F64(e)) => Value::F64(crate::det_math::pow_f64(*b, *e)),
-            _ => return Err(bad("`pow_f64` of values that are not f64")),
-        },
-        Prim::MinF64 => match (&args[0], &args[1]) {
-            (Value::F64(a), Value::F64(b)) => Value::F64(crate::det_math::min_f64(*a, *b)),
-            _ => return Err(bad("`min_f64` of values that are not f64")),
-        },
-        Prim::MaxF64 => match (&args[0], &args[1]) {
-            (Value::F64(a), Value::F64(b)) => Value::F64(crate::det_math::max_f64(*a, *b)),
-            _ => return Err(bad("`max_f64` of values that are not f64")),
-        },
-        Prim::CopysignF64 => match (&args[0], &args[1]) {
-            (Value::F64(a), Value::F64(b)) => Value::F64(a.copysign(*b)),
-            _ => return Err(bad("`copysign_f64` of values that are not f64")),
-        },
-        Prim::Zeros => {
-            let Value::Nat(n) = &args[0] else {
-                return Err(bad("`zeros` of a value that is not a Nat"));
-            };
-            let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
-            let mut out = Vec::new();
-            out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
-            out.resize(n, Value::F64(0.0));
-            Value::agg(out)
-        }
-        // As many of the one value as the count says.
-        Prim::Fill => {
-            let Value::Nat(n) = &args[0] else {
-                return Err(bad("`fill` of a count that is not a Nat"));
-            };
-            let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
-            let mut out = Vec::new();
-            out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
-            out.resize(n, args[1].clone());
-            Value::agg(out)
-        }
+        _ if crate::floats::has(prim) => crate::floats::call(prim, args)
+            .ok_or_else(|| bad(&format!("`{prim:?}` of a value of another type")))?,
+        Prim::Zeros => filled(&args[0], &Value::F64(0.0), "`zeros` of a value")?,
+        Prim::Fill => filled(&args[0], &args[1], "`fill` of a count")?,
         // The number, once it is held to be a place in the vector.
         Prim::Fin => {
             let Value::Agg(items) = &args[0] else {
@@ -1206,14 +1059,7 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             args[1].clone()
         }
         Prim::Nat => args[0].clone(),
-        // Adds from the left, starting from 0.0.
-        Prim::Sum => {
-            let mut total = Value::F64(0.0);
-            for x in items(&args[0])? {
-                total = scalar(BinOp::Add, &total, x)?;
-            }
-            total
-        }
+        Prim::Sum => summed(&args[0])?,
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
         _ => crate::aprender::call(prim, args)
@@ -1221,7 +1067,27 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
     })
 }
 
-/// A number as a number of another type.
+/// A vector of as many of the one value as the count says.
+fn filled(count: &Value, value: &Value, what: &str) -> Result<Value, Fault> {
+    let Value::Nat(n) = count else {
+        return Err(bad(&format!("{what} that is not a Nat")));
+    };
+    let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
+    out.resize(n, value.clone());
+    Ok(Value::agg(out))
+}
+
+/// Adds from the left, starting from 0.0.
+fn summed(xs: &Value) -> Result<Value, Fault> {
+    let mut total = Value::F64(0.0);
+    for x in items(xs)? {
+        total = scalar(BinOp::Add, &total, x)?;
+    }
+    Ok(total)
+}
+
 fn sum_f32(v: &Value) -> Result<Value, Fault> {
     let Value::Agg(xs) = v else {
         return Err(bad("`sum_f32` of a value that is not a vector"));
@@ -1236,6 +1102,8 @@ fn sum_f32(v: &Value) -> Result<Value, Fault> {
     Ok(Value::F32(acc))
 }
 
+/// A number as a number of another type, and the first functions of one
+/// float.
 fn converted(prim: Prim, a: &Value) -> Result<Value, Fault> {
     match (prim, a) {
         // Rounds to the nearest f64, ties to even.

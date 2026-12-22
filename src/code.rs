@@ -483,6 +483,7 @@ pub(crate) fn compile(module: &Module) -> Result<Program, String> {
         };
         c.function(f).map_err(|msg| format!("{}: {msg}", f.name))?;
         drop_unread_units(&mut c.out);
+        write_in_place(&mut c.out);
         fns.push(c.out);
     }
     let tools = module.fns.iter().filter(|f| f.tool).map(|f| {
@@ -504,10 +505,74 @@ pub(crate) fn compile(module: &Module) -> Result<Program, String> {
 /// next instruction. An assignment or a loop used as a statement makes
 /// one, and it would be a new value each time round a loop.
 fn drop_unread_units(code: &mut Code) {
-    let mut read = vec![false; code.nregs as usize];
+    let read = reads(code);
+    for (pc, ins) in code.ins.iter_mut().enumerate() {
+        match *ins {
+            Ins::Agg(d, (_, 0)) if read.get(d as usize) == Some(&0) => {
+                *ins = Ins::Jump(pc as u32 + 1);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Has an instruction write its value where the copy after it puts
+/// it, and takes the copy away: `p := f p` is then one instruction, and
+/// the old value of `p` is not kept by a second register. Only for a
+/// register nothing else reads, and a copy no jump goes to. An
+/// instruction reads all its operands before it writes, and writes
+/// nothing on a fault, so it may write over one of them.
+fn write_in_place(code: &mut Code) {
+    let read = reads(code);
+    let mut landed = vec![false; code.ins.len() + 1];
+    for ins in &mut code.ins {
+        if let Some(to) = target(ins).and_then(|t| landed.get_mut(*t as usize)) {
+            *to = true;
+        }
+    }
+    let last = code.ins.len();
+    for (pc, landed) in landed.iter().enumerate().take(last).skip(1) {
+        let Ins::Move(to, from) = code.ins[pc] else {
+            continue;
+        };
+        if *landed || read.get(from as usize) != Some(&1) || code.params.contains(&from) {
+            continue;
+        }
+        if let Some(d) = written(&mut code.ins[pc - 1]).filter(|d| **d == from) {
+            *d = to;
+            code.ins[pc] = Ins::Jump(pc as u32 + 1);
+        }
+    }
+    without_empty_jumps(code);
+}
+
+/// Takes away each jump to the instruction after it.
+fn without_empty_jumps(code: &mut Code) {
+    let mut place = Vec::with_capacity(code.ins.len() + 1);
+    let mut kept = 0;
+    for (pc, ins) in code.ins.iter().enumerate() {
+        place.push(kept);
+        kept += u32::from(!matches!(*ins, Ins::Jump(to) if to as usize == pc + 1));
+    }
+    place.push(kept);
+    let mut pc = 0;
+    code.ins.retain(|ins| {
+        pc += 1;
+        !matches!(*ins, Ins::Jump(to) if to as usize == pc)
+    });
+    for ins in &mut code.ins {
+        if let Some(to) = target(ins) {
+            *to = place[*to as usize];
+        }
+    }
+}
+
+/// How many times the function names each register to read it.
+fn reads(code: &Code) -> Vec<u32> {
+    let mut read = vec![0; code.nregs as usize];
     let mut mark = |r: Reg| {
-        if let Some(slot) = read.get_mut(r as usize) {
-            *slot = true;
+        if let Some(times) = read.get_mut(r as usize) {
+            *times += 1;
         }
     };
     code.args.iter().for_each(|r| mark(*r));
@@ -539,13 +604,37 @@ fn drop_unread_units(code: &mut Code) {
             _ => {}
         }
     }
-    for (pc, ins) in code.ins.iter_mut().enumerate() {
-        match *ins {
-            Ins::Agg(d, (_, 0)) if read.get(d as usize) == Some(&false) => {
-                *ins = Ins::Jump(pc as u32 + 1);
-            }
-            _ => {}
-        }
+    read
+}
+
+/// The register an instruction writes when it is done, if it is not a
+/// loop counter.
+fn written(ins: &mut Ins) -> Option<&mut Reg> {
+    match ins {
+        Ins::Const(d, _)
+        | Ins::Move(d, _)
+        | Ins::Bin(d, ..)
+        | Ins::Un(d, ..)
+        | Ins::Call(d, ..)
+        | Ins::Prim(d, ..)
+        | Ins::CallReg(d, ..)
+        | Ins::Closure(d, ..)
+        | Ins::PrimRef(d, _)
+        | Ins::Agg(d, _)
+        | Ins::Variant(d, ..)
+        | Ins::Get(d, ..)
+        | Ins::IsVariant(d, ..)
+        | Ins::Payload(d, ..)
+        | Ins::Len(d, _)
+        | Ins::Index(d, ..)
+        | Ins::SetIndex(d, ..)
+        | Ins::SetField(d, ..) => Some(d),
+        Ins::Jump(_)
+        | Ins::JumpIf(..)
+        | Ins::ForTest(..)
+        | Ins::ForNext(..)
+        | Ins::Check(..)
+        | Ins::Ret(_) => None,
     }
 }
 

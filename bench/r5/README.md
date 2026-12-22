@@ -1,0 +1,99 @@
+# R3 and R5 benchmark set (not frozen)
+
+Programs for requirements R3 and R5 of
+`docs/specifications/ruchy-5.0-diet.md`: how soon `ruchy run` shows the
+result of an edit, and how fast its machine code runs.
+
+The set is 12 programs. Eight come from `corpus/`: `calls`, `cholesky`,
+`float`, `fold`, `list`, `loop`, `record` and `vector`. Four are here:
+`collatz`, `gather`, `matmul` and `sieve`. Each has a reference in safe
+Rust that uses only `std` and prints the same value. The one for
+`cholesky` is here, the others are next to their programs.
+
+One author wrote both sides. The set is not frozen until two people who
+wrote neither side have reviewed it.
+
+## How to measure
+
+On a quiet host, held to one core `N`:
+
+```
+taskset -c N cargo test --release --test r5 -- --ignored --nocapture --test-threads=1
+taskset -c N cargo test --release --test r3 -- --ignored --nocapture
+taskset -c N cargo test --release --lib the_rate_of_code_generation -- --ignored --nocapture
+```
+
+The first two print their numbers on any host, but give no verdict where
+the 1-minute load at the start is 1.0 or more, or where the run is not
+held to one core.
+
+- **R5, machine code**: each engine runs a program 5 times and the median
+  counts. The geometric mean over the set must be at least 3 times the
+  speed of the interpreter, and no program may take longer than its limit
+  in `absolute.tsv`.
+- **R5, first result**: from the start of the process to the first byte
+  it prints, the median of 50 starts, under 10 ms.
+- **R5, code generation**: at least 1,000,000 operations of the
+  intermediate representation a second on one core.
+- **R3**: a number in `main` is edited 10 times. The time from the edit to
+  the result, the median, must be less with `ruchy run` than with
+  `cargo build --release` and a run of the reference, with and without
+  incremental compilation.
+
+`absolute.tsv` holds the longest a program may take on a kind of machine,
+a tenth more than it took there on a quiet host. The limits were taken
+from the machine code of v5.21.0, not of an earlier release, so they
+guard against getting slower from here and say nothing about the past.
+There are none for x86-64 yet: no quiet x86-64 host has been measured,
+and the test fails there.
+
+## Results on arm64
+
+Cortex-X925, one core, 2026-12-22, load 0.77 to 0.81 at the start.
+
+R5 is met: the geometric mean is 8.38 times the interpreter, every
+program is within its limit, the first result comes after 0.65 ms, and
+5,590,147 operations a second become machine code (4,666,181 with the
+bytecode they are made from).
+
+| Program | Interpreter, ms | Machine code, ms | Times |
+|---|---|---|---|
+| `calls` | 48.56 | 4.75 | 10.23 |
+| `cholesky` | 5.20 | 3.37 | 1.54 |
+| `collatz` | 211.90 | 12.69 | 16.70 |
+| `float` | 383.13 | 22.06 | 17.36 |
+| `fold` | 61.74 | 35.11 | 1.76 |
+| `gather` | 35.50 | 2.60 | 13.63 |
+| `list` | 167.31 | 44.35 | 3.77 |
+| `loop` | 429.93 | 24.76 | 17.37 |
+| `matmul` | 39.52 | 2.29 | 17.27 |
+| `record` | 84.81 | 26.82 | 3.16 |
+| `sieve` | 32.11 | 1.87 | 17.21 |
+| `vector` | 44.68 | 2.53 | 17.66 |
+
+`cholesky` and `fold` gain least. `cholesky` spends its time in a
+built-in that both engines call, and the machine code of `fold` goes
+through the interpreter's `fold` for every element.
+
+R3 is met: `ruchy run` is sooner than cargo on every program, by 1.7
+times on `list` at the least. The last column divides the faster of the
+two cargo builds by `ruchy run`.
+
+| Program | `ruchy run`, ms | cargo, ms | cargo, incremental, ms | Reference alone, ms | Times |
+|---|---|---|---|---|---|
+| `calls` | 7.1 | 65.7 | 66.7 | 0.5 | 9.3 |
+| `cholesky` | 4.2 | 77.2 | 76.2 | 0.3 | 17.9 |
+| `collatz` | 13.4 | 70.3 | 73.5 | 1.3 | 5.2 |
+| `float` | 23.3 | 70.3 | 73.0 | 6.6 | 3.0 |
+| `fold` | 36.5 | 74.1 | 75.4 | 0.8 | 2.0 |
+| `gather` | 3.5 | 83.7 | 80.8 | 0.8 | 22.8 |
+| `list` | 48.7 | 86.8 | 84.8 | 11.7 | 1.7 |
+| `loop` | 25.6 | 71.2 | 73.4 | 3.1 | 2.8 |
+| `matmul` | 3.3 | 89.2 | 96.0 | 0.3 | 26.9 |
+| `record` | 27.2 | 66.6 | 68.3 | 0.5 | 2.5 |
+| `sieve` | 3.3 | 79.2 | 77.6 | 0.6 | 23.4 |
+| `vector` | 3.4 | 75.1 | 75.5 | 0.5 | 22.3 |
+
+The references themselves run faster than `ruchy run` on every program.
+R3 is about the time from an edit to its result, which for cargo is
+mostly the build.

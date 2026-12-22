@@ -19,6 +19,7 @@ pub mod det_math;
 pub mod effect;
 pub mod english;
 mod fft;
+mod floats;
 mod io;
 pub mod ir;
 #[cfg(all(

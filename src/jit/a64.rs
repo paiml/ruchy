@@ -24,7 +24,7 @@
 //! made as one.
 
 use super::exe;
-use super::{Kind, To, LAST_PLAIN, MAX_CLEARED, SLOT};
+use super::{Kind, Pass, To, LAST_PLAIN, MAX_CLEARED, SLOT};
 use crate::ast::{BinOp, UnOp};
 use crate::code::{Args, Code, Ins, Prim, Program};
 use crate::ir::Reg;
@@ -333,64 +333,75 @@ impl Asm<'_> {
                 }
                 self.exit_if(NE);
             }
-            BinOp::Div | BinOp::Rem if signed && const_div.is_some() => {
-                let div = const_div.unwrap();
-                if div & (div - 1) == 0 {
-                    let k = div.trailing_zeros();
-                    self.load(Size::Quad, A, a);
-                    self.word(0x9340_FC00 | (63 << 16) | (A << 5) | THIRD);
-                    self.word(0x8B40_0000 | (THIRD << 16) | ((64 - k) << 10) | (A << 5) | THIRD);
-                    self.word(0x9340_FC00 | (k << 16) | (THIRD << 5) | THIRD);
-                    if op == BinOp::Rem {
-                        self.word(0xCB00_0000 | (THIRD << 16) | (k << 10) | (A << 5) | A);
-                    } else {
-                        self.word(0xAA00_03E0 | (THIRD << 16) | A);
-                    }
-                } else if let Some((m, shift, add_n)) = super::signed_div_magic(div) {
-                    self.load(Size::Quad, A, a);
-                    self.number(SECOND, m as u64);
-                    self.word(0x9B40_7C00 | (SECOND << 16) | (A << 5) | THIRD);
-                    if add_n {
-                        self.word(0x8B00_0000 | (A << 16) | (THIRD << 5) | THIRD);
-                    }
-                    if shift > 0 {
-                        self.word(0x9340_FC00 | (u32::from(shift) << 16) | (THIRD << 5) | THIRD);
-                    }
-                    self.word(0x8B40_FC00 | (THIRD << 16) | (THIRD << 5) | THIRD);
-                    if op == BinOp::Rem {
-                        self.number(SECOND, div as u64);
-                        self.word(0x9B00_8000 | (SECOND << 16) | (A << 10) | (THIRD << 5) | A);
-                    } else {
-                        self.word(0xAA00_03E0 | (THIRD << 16) | A);
-                    }
-                } else {
-                    return self.whole(op, a, b, signed, None);
-                }
-            }
             BinOp::Div | BinOp::Rem => {
-                self.load(Size::Quad, SECOND, b);
-                self.cmp_imm(SECOND, 0);
-                self.exit_if(EQ);
-                if signed {
-                    // cmn x14, #1
-                    self.word(0xB100_041F | SECOND << 5);
-                    self.exit_if(EQ);
-                }
-                self.load(Size::Quad, A, a);
-                // sdiv or udiv x15, x0, x14
-                let divide = if signed { 0x9AC0_0C00 } else { 0x9AC0_0800 };
-                self.word(divide | SECOND << 16 | A << 5 | THIRD);
-                if op == BinOp::Rem {
-                    // msub x0, x15, x14, x0
-                    self.word(0x9B00_8000 | SECOND << 16 | A << 10 | THIRD << 5 | A);
-                } else {
-                    // mov x0, x15
-                    self.word(0xAA00_03E0 | THIRD << 16 | A);
+                let div = const_div.filter(|_| signed);
+                let magic = div.map(|div| (div, super::signed_div_magic(div)));
+                match magic {
+                    Some((div, _)) if div & (div - 1) == 0 => self.by_power(op, a, div),
+                    Some((div, Some(magic))) => self.by_magic(op, a, div, magic),
+                    _ => self.divided(op, a, b, signed),
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    /// A division by a power of two, or its remainder.
+    fn by_power(&mut self, op: BinOp, a: Reg, div: i64) {
+        let k = div.trailing_zeros();
+        self.load(Size::Quad, A, a);
+        self.word(0x9340_FC00 | (63 << 16) | (A << 5) | THIRD);
+        self.word(0x8B40_0000 | (THIRD << 16) | ((64 - k) << 10) | (A << 5) | THIRD);
+        self.word(0x9340_FC00 | (k << 16) | (THIRD << 5) | THIRD);
+        if op == BinOp::Rem {
+            self.word(0xCB00_0000 | (THIRD << 16) | (k << 10) | (A << 5) | A);
+        } else {
+            self.word(0xAA00_03E0 | (THIRD << 16) | A);
+        }
+    }
+
+    /// A division by a constant as a multiplication, or its remainder.
+    fn by_magic(&mut self, op: BinOp, a: Reg, div: i64, (m, shift, add_n): (i64, u8, bool)) {
+        self.load(Size::Quad, A, a);
+        self.number(SECOND, m as u64);
+        self.word(0x9B40_7C00 | (SECOND << 16) | (A << 5) | THIRD);
+        if add_n {
+            self.word(0x8B00_0000 | (A << 16) | (THIRD << 5) | THIRD);
+        }
+        if shift > 0 {
+            self.word(0x9340_FC00 | (u32::from(shift) << 16) | (THIRD << 5) | THIRD);
+        }
+        self.word(0x8B40_FC00 | (THIRD << 16) | (THIRD << 5) | THIRD);
+        if op == BinOp::Rem {
+            self.number(SECOND, div as u64);
+            self.word(0x9B00_8000 | (SECOND << 16) | (A << 10) | (THIRD << 5) | A);
+        } else {
+            self.word(0xAA00_03E0 | (THIRD << 16) | A);
+        }
+    }
+
+    /// A division, or its remainder.
+    fn divided(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool) {
+        self.load(Size::Quad, SECOND, b);
+        self.cmp_imm(SECOND, 0);
+        self.exit_if(EQ);
+        if signed {
+            // cmn x14, #1
+            self.word(0xB100_041F | SECOND << 5);
+            self.exit_if(EQ);
+        }
+        self.load(Size::Quad, A, a);
+        // sdiv or udiv x15, x0, x14
+        let divide = if signed { 0x9AC0_0C00 } else { 0x9AC0_0800 };
+        self.word(divide | SECOND << 16 | A << 5 | THIRD);
+        if op == BinOp::Rem {
+            // msub x0, x15, x14, x0
+            self.word(0x9B00_8000 | SECOND << 16 | A << 10 | THIRD << 5 | A);
+        } else {
+            // mov x0, x15
+            self.word(0xAA00_03E0 | THIRD << 16 | A);
+        }
     }
 
     /// The bit of a float instruction that says it is on an `f64`.
@@ -930,10 +941,9 @@ impl Asm<'_> {
     }
 
     /// A call of a function of the program: its frame goes right after
-    /// this one. When every register of the callee and what it returns
-    /// is a number or a `Bool`, the arguments are put there by this
-    /// code; otherwise by the helper, which also takes a result that is
-    /// not a number or a `Bool` to `d`.
+    /// this one. The arguments are put there by this code when each is a
+    /// number, a `Bool`, or a value whose parts are in a list; otherwise
+    /// by the helper.
     fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
         let prog = self.prog;
         let (Some(code), Some(kinds), Some(ret)) = (
@@ -950,15 +960,7 @@ impl Asm<'_> {
         if self.kind(d) != ret || regs.len() != code.params.len() {
             return false;
         }
-        let mut plain = ret != Kind::Other && kinds.iter().all(|kind| *kind != Kind::Other);
-        let mut passed = Vec::new();
-        for (arg, param) in regs.iter().zip(&code.params) {
-            let kind = self.kind(*arg);
-            match (kind.tag(), kinds.get(*param as usize) == Some(&kind)) {
-                (Some(tag), true) => passed.push((*arg, *param as usize, tag)),
-                _ => plain = false,
-            }
-        }
+        let passed = self.passes(regs, &code.params, kinds);
         let mine = self.code.nregs as usize;
         let both = mine + code.nregs as usize;
         let (Ok(shift), Ok(reach)) = (i32::try_from(mine * SLOT), i32::try_from(both * SLOT))
@@ -967,8 +969,8 @@ impl Asm<'_> {
         };
         let (shift, reach) = (shift as u64, reach as u64);
         // Every check comes before the first write.
-        if plain {
-            for (arg, _, tag) in &passed {
+        for (arg, _, tag) in passed.iter().flatten() {
+            if let Some(tag) = tag {
                 self.guard(*arg, *tag);
             }
         }
@@ -986,17 +988,9 @@ impl Asm<'_> {
         self.access(false, Size::Quad, TAG, CTX, 0);
         self.cmp(SECOND, TAG);
         self.exit_if(HI);
-        if plain {
-            for (arg, param, tag) in passed {
-                self.load(Size::Quad, A, arg);
-                self.slot(true, Size::Quad, A, mine + param, 8);
-                self.number(TAG, tag.into());
-                self.slot(true, Size::Quad, TAG, mine + param, 0);
-            }
-        } else {
-            self.helper(self.helpers.step);
-            self.cmp_imm(A, 0);
-            self.exit_if(NE);
+        match passed {
+            Some(passed) => self.pass(&passed, d, mine),
+            None => _ = self.helped(),
         }
         self.calls_left(false);
         // add x10, x10, shift; str x30, [sp, #-16]!; bl; ldr x30,
@@ -1016,55 +1010,238 @@ impl Asm<'_> {
         self.calls_left(true);
         match ret.tag() {
             Some(result) => self.store(d, result),
-            None => self.helper(self.helpers.landed),
+            None => self.land(d, mine),
         }
         true
+    }
+
+    /// The arguments this code can take to the parameters of a call: with
+    /// the register, the parameter and the tag, or no tag for a value
+    /// that may count references. None when the helper has to.
+    fn passes(&self, regs: &[Reg], params: &[Reg], kinds: &[Kind]) -> Option<Vec<Pass>> {
+        let mut passed: Vec<Pass> = Vec::new();
+        for (arg, param) in regs.iter().zip(params) {
+            let kind = self.kind(*arg);
+            if kinds.get(*param as usize) != Some(&kind) {
+                return None;
+            }
+            // Twice the same reference is one the helper counts.
+            let again = passed.iter().any(|(other, _, _)| other == arg);
+            if kind == Kind::Other && (again || self.shape.is_none()) {
+                return None;
+            }
+            passed.push((*arg, *param as usize, kind.tag()));
+        }
+        Some(passed)
+    }
+
+    /// Puts the arguments of a call in the frame past this one, whose
+    /// registers hold no reference.
+    fn pass(&mut self, passed: &[Pass], d: Reg, mine: usize) {
+        let mut held = Vec::new();
+        for (arg, _, _) in passed.iter().filter(|(_, _, tag)| tag.is_none()) {
+            self.counted(*arg, &mut held);
+            // cmn x13, #1: a count that has no number after it.
+            self.word(0xB100_041F | TAG << 5);
+            held.push(self.bytes.len());
+            self.word(0x5400_0000 | EQ);
+        }
+        for (arg, param, tag) in passed {
+            let (arg, to) = (*arg, mine + param);
+            if let Some(tag) = tag {
+                self.load(Size::Quad, A, arg);
+                self.slot(true, Size::Quad, A, to, 8);
+                self.number(TAG, (*tag).into());
+                self.slot(true, Size::Quad, TAG, to, 0);
+                continue;
+            }
+            if arg != d {
+                self.counted(arg, &mut held);
+                // add x13, x13, #1
+                self.word(0x9100_0400 | TAG << 5 | TAG);
+                self.strong(true);
+            }
+            self.copied(arg as usize, to);
+            if arg == d {
+                // `d` is written over with the result: its value is
+                // given away and not counted twice.
+                self.unwritten(arg);
+            }
+        }
+        self.or_helped(&held);
+    }
+
+    /// Reads the count of references to the value in `r` into `x13`,
+    /// and where its header is into `x2`. Jumps, from the places it
+    /// adds to `held`, when that is not a value with parts in a list.
+    fn counted(&mut self, r: Reg, held: &mut Vec<usize>) {
+        const { assert!(Value::TAG_VARIANT == Value::TAG_AGG + 1) };
+        self.slot(false, Size::Quad, TAG, r as usize, 0);
+        // sub x14, x13, #6; cmp x14, #1; b.hi held
+        self.word(0xD100_0000 | u32::from(Value::TAG_AGG) << 10 | TAG << 5 | SECOND);
+        self.cmp_imm(SECOND, 1);
+        held.push(self.bytes.len());
+        self.word(0x5400_0000 | HI);
+        // The header of a variant is a word further than that of a
+        // tuple: add x2, x10, x14, lsl #3
+        self.word(0x8B00_0C00 | SECOND << 16 | FRAME << 5 | VECTOR);
+        self.access(false, Size::Quad, VECTOR, VECTOR, r as usize * SLOT + 8);
+        self.strong(false);
+    }
+
+    /// Reads into `x13`, or writes from it, the count of the header `x2`
+    /// is at.
+    fn strong(&mut self, store: bool) {
+        if let Some(shape) = self.shape {
+            self.access(store, Size::Quad, TAG, VECTOR, shape.strong.into());
+        }
+    }
+
+    /// Copies a value from a register to another. Neither counts it.
+    fn copied(&mut self, from: usize, to: usize) {
+        for word in [0, 8, 16] {
+            self.slot(false, Size::Quad, A, from, word);
+            self.slot(true, Size::Quad, A, to, word);
+        }
+    }
+
+    /// Has the helper do this instruction for the jumps at `held`, and
+    /// not for the code before.
+    fn or_helped(&mut self, held: &[usize]) {
+        if held.is_empty() {
+            return;
+        }
+        let done = self.bytes.len();
+        self.word(0x1400_0000);
+        for at in held {
+            self.goes_here(*at, 5);
+        }
+        self.helped();
+        self.goes_here(done, 0);
+    }
+
+    /// `r` holds an unwritten value; what it held was not counted.
+    fn unwritten(&mut self, r: Reg) {
+        self.number(TAG, Value::TAG_BOOL.into());
+        self.slot(true, Size::Quad, TAG, r as usize, 0);
+        self.slot(true, Size::Quad, ZERO, r as usize, 8);
+    }
+
+    /// Takes the value of `r` from the count of its references. Jumps,
+    /// from the places it adds to `held`, when it is the last or not one
+    /// this code counts.
+    fn uncounted(&mut self, r: Reg, held: &mut Vec<usize>) {
+        self.slot(false, Size::Quad, TAG, r as usize, 0);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        let plain = self.bytes.len();
+        self.word(0x5400_0000 | LS);
+        self.counted(r, held);
+        self.cmp_imm(TAG, 1);
+        held.push(self.bytes.len());
+        self.word(0x5400_0000 | LS);
+        // sub x13, x13, #1
+        self.word(0xD100_0400 | TAG << 5 | TAG);
+        self.strong(true);
+        self.goes_here(plain, 5);
+    }
+
+    /// Takes the value a call left in the first register past the frame,
+    /// `mine`, to `d`. The helper does it when `d` holds a value that
+    /// has to be let go.
+    fn land(&mut self, d: Reg, mine: usize) {
+        self.slot(false, Size::Quad, TAG, d as usize, 0);
+        self.cmp_imm(TAG, LAST_PLAIN.into());
+        let held = self.bytes.len();
+        self.word(0x5400_0000 | HI);
+        self.copied(mine, d as usize);
+        self.unwritten(mine as Reg);
+        let done = self.bytes.len();
+        self.word(0x1400_0000);
+        self.goes_here(held, 5);
+        self.helper(self.helpers.landed);
+        self.goes_here(done, 0);
+    }
+
+    /// Has the branch at `at`, whose distance starts at bit `bit`, go to
+    /// the next instruction written. It is a few words on.
+    fn goes_here(&mut self, at: usize, bit: u32) {
+        let words = ((self.bytes.len() - at) / 4) as u32;
+        for (byte, more) in self.bytes[at..at + 4]
+            .iter_mut()
+            .zip((words << bit).to_le_bytes())
+        {
+            *byte |= more;
+        }
     }
 
     /// Returns with 1 in `w1` and every register of the frame an
     /// unwritten one. A number or a `Bool` is returned in `x0`; any
     /// other value is left in the first register of the frame, for the
-    /// caller to take. When a register of the function can hold a
-    /// reference, the helper clears the frame.
+    /// caller to take. The helper clears the frame when a register holds
+    /// the last reference to a value, or one this code does not count.
     fn ret(&mut self, r: Reg) -> bool {
         let kind = self.kind(r);
         let nregs = self.code.nregs;
         if self.rets.get(self.func as usize) != Some(&kind) {
             return false;
         }
-        let mine = self.kinds.get(self.func as usize);
-        let plain = mine.is_some_and(|kinds| kinds.iter().all(|kind| *kind != Kind::Other));
         if let Some(tag) = kind.tag() {
             self.guard(r, tag);
         }
-        if let (Some(_), true) = (kind.tag(), plain && nregs <= MAX_CLEARED) {
-            for other in 0..nregs {
+        if nregs > MAX_CLEARED {
+            self.cleared_by_helper(kind);
+            self.returned();
+            return true;
+        }
+        for other in 0..nregs {
+            if self.kind(other) != Kind::Other {
                 self.guard_plain(other);
             }
-            self.load(Size::Quad, A, r);
-            self.number(TAG, Value::TAG_BOOL.into());
-            for cleared in 0..nregs as usize {
-                // str x13, [cleared]; str xzr, [cleared + 8]
-                self.slot(true, Size::Quad, TAG, cleared, 0);
-                self.slot(true, Size::Quad, ZERO, cleared, 8);
-            }
-        } else {
-            self.helper(self.helpers.step);
-            self.cmp_imm(A, 0);
-            self.exit_if(NE);
-            if kind != Kind::Other {
-                // The value is in the first register: it goes to x0,
-                // and the register is an unwritten one again.
-                self.load(Size::Quad, A, 0);
-                self.number(TAG, Value::TAG_BOOL.into());
-                self.slot(true, Size::Quad, TAG, 0, 0);
-                self.slot(true, Size::Quad, ZERO, 0, 8);
-            }
         }
-        // mov w1, #1; ret
+        // A part of the frame that is clear when the helper takes over
+        // stays so: it clears the rest.
+        let mut held = Vec::new();
+        for other in 0..nregs {
+            if other == r {
+                continue;
+            }
+            if self.kind(other) == Kind::Other {
+                self.uncounted(other, &mut held);
+            }
+            self.unwritten(other);
+        }
+        if kind != Kind::Other {
+            self.load(Size::Quad, A, r);
+            self.unwritten(r);
+        } else if r != 0 {
+            self.copied(r as usize, 0);
+            self.unwritten(r);
+        }
+        self.returned();
+        if !held.is_empty() {
+            for at in held {
+                self.goes_here(at, 5);
+            }
+            self.cleared_by_helper(kind);
+            self.returned();
+        }
+        true
+    }
+
+    /// Has the helper clear the frame. It leaves the value in the first
+    /// register, and from there a number or a `Bool` goes to `x0`.
+    fn cleared_by_helper(&mut self, kind: Kind) {
+        self.helped();
+        if kind != Kind::Other {
+            self.load(Size::Quad, A, 0);
+            self.unwritten(0);
+        }
+    }
+
+    /// `mov w1, #1; ret`
+    fn returned(&mut self) {
         self.word(0x5280_0020 | STOP);
         self.word(0xD65F_03C0);
-        true
     }
 
     /// The start of a template on the element of the vector in `a` at
@@ -1485,60 +1662,43 @@ impl Asm<'_> {
         self.word(0xD65F_03C0);
     }
 
+    /// The code of an instruction. Whether it has a template: without one
+    /// it leaves for the interpreter.
+    fn instruction(&mut self, ins: Ins) -> bool {
+        let start = self.bytes.len();
+        let (fixups, calls) = (self.fixups.len(), self.calls.len());
+        if self.template(ins) {
+            if !super::keeps_tags(ins, self.fixups.len() != fixups) {
+                self.seen.clear();
+            }
+            return true;
+        }
+        // A template that gave up part way left nothing.
+        self.bytes.truncate(start);
+        self.fixups.truncate(fixups);
+        self.calls.truncate(calls);
+        self.seen.clear();
+        let made = super::helped(ins) && self.helped();
+        if !made {
+            self.leave(self.pc);
+            self.seen.clear();
+        }
+        made
+    }
+
     /// Assembles the function. Gives, for each instruction, where its
     /// code starts and whether it has a template. `None` when a jump
     /// would be too long.
     pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
-        let mut jump_targets = std::collections::HashSet::new();
-        for ins in &self.code.ins {
-            if let Ins::Jump(t)
-            | Ins::JumpIf(_, _, t)
-            | Ins::ForTest(_, _, t)
-            | Ins::ForNext(_, t) = *ins
-            {
-                jump_targets.insert(t as usize);
-            }
-        }
+        let landed_on = super::landed_on(self.code);
         let mut at = Vec::new();
         for (pc, ins) in self.code.ins.iter().enumerate() {
             self.pc = pc as u32;
-            if jump_targets.contains(&pc) {
+            if landed_on[pc] {
                 self.seen.clear();
             }
-            let start = self.bytes.len();
-            let (fixups, calls) = (self.fixups.len(), self.calls.len());
-            let mut made = self.template(*ins);
-            if !made {
-                // A template that gave up part way left nothing.
-                self.bytes.truncate(start);
-                self.fixups.truncate(fixups);
-                self.calls.truncate(calls);
-                self.seen.clear();
-                made = super::helped(*ins) && self.helped();
-            } else if matches!(ins, Ins::Const(..)) {
-                // Const writes the exact same tag in both JIT and interpreter.
-            } else if matches!(
-                ins,
-                Ins::Move(..)
-                    | Ins::Bin(..)
-                    | Ins::Un(..)
-                    | Ins::JumpIf(..)
-                    | Ins::Len(..)
-                    | Ins::Get(..)
-                    | Ins::IsVariant(..)
-                    | Ins::Payload(..)
-                    | Ins::Prim(..)
-            ) && self.fixups.len() == fixups
-            {
-                // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
-            } else {
-                self.seen.clear();
-            }
-            if !made {
-                self.leave(pc as u32);
-                self.seen.clear();
-            }
-            at.push((start as u32, made));
+            let start = self.bytes.len() as u32;
+            at.push((start, self.instruction(*ins)));
         }
         // Past the last instruction, and where the templates leave.
         let end = self.code.ins.len() as u32;

@@ -1,0 +1,11 @@
+def main : Nat :=
+  let mut prime := fill 200000 1
+  let mut count := 0
+  for i in 2..200000 do
+    if prime[i] == 1 then
+      count := count + 1
+      let mut k := i * i
+      while k < 200000 do
+        prime[k] := 0
+        k := k + i
+  count

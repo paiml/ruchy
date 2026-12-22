@@ -76,18 +76,46 @@ impl Value {
         Value::Agg(AggRc::new(items))
     }
 
-    /// The values this one holds, when no other value shares them.
-    fn take_held(&mut self) -> Option<Vec<Value>> {
-        match self {
-            Value::Agg(agg) => agg.take_if_unique(),
-            Value::Variant(_, agg) => agg.take_if_unique(),
-            Value::Fn(rc) => Rc::get_mut(rc).map(|f| std::mem::take(&mut f.caps.0)),
-            _ => None,
+    /// Writes over this value. Most registers hold a number when they
+    /// are written, and those have nothing to free: the test for it is
+    /// here and not behind a call.
+    #[inline]
+    pub(crate) fn put(&mut self, new: Value) {
+        if self.counts_nothing() {
+            std::mem::forget(std::mem::replace(self, new));
+        } else {
+            *self = new;
         }
     }
 
-    fn holds_values(&self) -> bool {
-        matches!(self, Value::Agg(_) | Value::Variant(..) | Value::Fn(_))
+    /// Whether this is a number or a `Bool`.
+    #[inline]
+    fn counts_nothing(&self) -> bool {
+        use Value::{Bool, Int, Nat, F32, F64};
+        matches!(self, Int(_) | Nat(_) | F64(_) | F32(_) | Bool(_))
+    }
+
+    /// Moves the values this one holds to `work`, when no other value
+    /// shares them.
+    fn empty_into(&mut self, work: &mut Vec<Value>) {
+        match self {
+            Value::Agg(agg) | Value::Variant(_, agg) => agg.empty_into(work),
+            Value::Fn(rc) => {
+                if let Some(f) = Rc::get_mut(rc) {
+                    work.append(&mut f.caps.0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether this holds values that go when it does.
+    pub(crate) fn holds_alone(&self) -> bool {
+        match self {
+            Value::Agg(agg) | Value::Variant(_, agg) => agg.strong_count() == 1,
+            Value::Fn(f) => Rc::strong_count(f) == 1,
+            _ => false,
+        }
     }
 }
 
@@ -95,14 +123,12 @@ impl Value {
 /// moved to a work list before their holder is freed.
 impl Drop for Items {
     fn drop(&mut self) {
-        if !self.0.iter().any(Value::holds_values) {
+        if !self.0.iter().any(Value::holds_alone) {
             return;
         }
         let mut work = std::mem::take(&mut self.0);
         while let Some(mut value) = work.pop() {
-            if let Some(mut held) = value.take_held() {
-                work.append(&mut held);
-            }
+            value.empty_into(&mut work);
         }
     }
 }
