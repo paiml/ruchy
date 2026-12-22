@@ -992,15 +992,7 @@ fn bench_transpiled_rust(
     runs: usize,
 ) -> Result<(f64, String), String> {
     let rs = crate::rust::emit(module, file).map_err(|e| format!("{file}: {e}\n"))?;
-    let dir = std::env::temp_dir().join(format!(
-        "ruchy_bench_rust_{}_{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{file}: {e}\n"))?;
+    let dir = crate::temp::folder("bench").map_err(|e| format!("{file}: {e}\n"))?;
     let rs_path = dir.join("prog.rs");
     let bin_path = dir.join("prog");
     std::fs::write(&rs_path, &rs).map_err(|e| format!("{file}: {e}\n"))?;
