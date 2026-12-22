@@ -1,0 +1,14 @@
+def main : f64 :=
+  let mut a := zeros 4096
+  let mut c := zeros 4096
+  for i in 0..4096 do
+    a[i] := nat_to_f64 (i % 7) * 0.25
+  for i in 0..64 do
+    for k in 0..64 do
+      let x := a[i * 64 + k]
+      for j in 0..64 do
+        c[i * 64 + j] := c[i * 64 + j] + x * a[k * 64 + j]
+  let mut acc := 0.0
+  for i in 0..4096 do
+    acc := acc + c[i]
+  acc

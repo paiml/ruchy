@@ -16,6 +16,7 @@ use crate::lex::Pos;
 use crate::parse::parse_type;
 use crate::types::Scheme;
 use crate::Error;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
 /// Declared before the program's own types.
@@ -507,12 +508,45 @@ pub(crate) fn effects(name: &str) -> Effects {
     }
 }
 
-pub(crate) fn prims(arity: &BTreeMap<String, usize>) -> Result<HashMap<String, Scheme>, Error> {
-    let mut out = HashMap::new();
-    for (name, text, _) in PRIMS {
-        out.insert((*name).to_string(), scheme_of(text, arity)?);
+/// The built-in functions of a program. The type of one is read when the
+/// program first names it, so a start costs nothing for the others.
+pub(crate) struct Prims {
+    all: HashMap<&'static str, (&'static str, OnceCell<Scheme>)>,
+}
+
+impl Prims {
+    pub(crate) fn new() -> Prims {
+        let all = PRIMS
+            .iter()
+            .map(|(n, text, _)| (*n, (*text, OnceCell::new())));
+        Prims { all: all.collect() }
     }
-    Ok(out)
+
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.all.contains_key(name)
+    }
+
+    /// The type of the built-in with this name, if there is one.
+    pub(crate) fn get(
+        &self,
+        name: &str,
+        arity: &BTreeMap<String, usize>,
+    ) -> Result<Option<&Scheme>, Error> {
+        let Some((text, read)) = self.all.get(name) else {
+            return Ok(None);
+        };
+        if let Some(scheme) = read.get() {
+            return Ok(Some(scheme));
+        }
+        let scheme = scheme_of(text, arity)?;
+        Ok(Some(read.get_or_init(|| scheme)))
+    }
+
+    /// How many of the types have been read.
+    #[cfg(test)]
+    pub(crate) fn read(&self) -> usize {
+        self.all.values().filter(|(_, s)| s.get().is_some()).count()
+    }
 }
 
 /// Reads the type of a built-in function.
@@ -569,14 +603,20 @@ mod tests {
 
     #[test]
     fn every_builtin_reads_and_prints_back() {
-        let all = prims(&arity()).unwrap();
-        assert_eq!(all.len(), PRIMS.len());
-        for (name, text, _) in PRIMS {
-            let s = &all[*name];
+        let (all, arity) = (Prims::new(), arity());
+        assert_eq!(all.all.len(), PRIMS.len());
+        assert_eq!(all.read(), 0);
+        assert!(!all.has("no such name") && all.get("no such name", &arity).unwrap().is_none());
+        for (n, (name, text, _)) in PRIMS.iter().enumerate() {
+            assert!(all.has(name));
+            let s = all.get(name, &arity).unwrap().unwrap();
+            // It alone was read, and is not read again.
+            assert_eq!(all.read(), n + 1);
+            assert!(std::ptr::eq(s, all.get(name, &arity).unwrap().unwrap()));
             let shown = crate::types::Ty::Fn(s.params.clone(), Box::new(s.ret.clone()));
             assert_eq!(&shown.to_string(), text, "{name}");
         }
-        let map = &all["map"];
+        let map = all.get("map", &arity).unwrap().unwrap();
         assert_eq!(map.ty_params, ["a", "b"]);
         assert_eq!(map.size_params, ["n"]);
     }

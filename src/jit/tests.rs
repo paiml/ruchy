@@ -3,9 +3,13 @@ use std::rc::Rc;
 
 const UNSET: Value = Value::Bool(false);
 
-fn built(src: &str) -> (Module, Program, Jit) {
+fn lowered(src: &str) -> Module {
     let parsed = crate::parse::parse(src).expect("parse");
-    let module = crate::lower::lower(&crate::check::check(&parsed).expect("check"));
+    crate::lower::lower(&crate::check::check(&parsed).expect("check"))
+}
+
+fn built(src: &str) -> (Module, Program, Jit) {
+    let module = lowered(src);
     let prog = crate::code::compile(&module).expect("compile");
     let jit = Jit::compile(&prog, &module).expect("memory for code");
     (module, prog, jit)
@@ -697,17 +701,17 @@ fn arguments_are_not_passed_to_a_function_that_takes_another_number() {
     let (module, prog, _) = built(PUT);
     let (main, at) = (named(&module, "main"), named(&module, "put"));
     let code = &prog.fns[main as usize];
-    let frame = vec![Value::Int(1); code.nregs as usize];
+    let mut frame = vec![Value::Int(1); code.nregs as usize];
     let mut past = vec![UNSET; prog.fns[at as usize].nregs as usize];
     // Two arguments for three parameters, arguments that are not
     // in the code, a callee that is not in the program.
-    assert!(passed(&prog, code, &frame, &mut past, at, (0, 2)).is_none());
+    assert!(passed(&prog, code, (&mut frame, &mut past), 0, at, (0, 2)).is_none());
     let len = code.args.len() as u32;
-    assert!(passed(&prog, code, &frame, &mut past, at, (len, 3)).is_none());
+    assert!(passed(&prog, code, (&mut frame, &mut past), 0, at, (len, 3)).is_none());
     let none = prog.fns.len() as u32;
-    assert!(passed(&prog, code, &frame, &mut past, none, (0, 3)).is_none());
+    assert!(passed(&prog, code, (&mut frame, &mut past), 0, none, (0, 3)).is_none());
     // An argument register the frame does not have.
-    assert!(passed(&prog, code, &frame[..0], &mut past, at, (0, 3)).is_none());
+    assert!(passed(&prog, code, (&mut [], &mut past), 0, at, (0, 3)).is_none());
     assert!(unset(&past));
 }
 
@@ -720,7 +724,7 @@ fn the_rate_of_code_generation() {
     use std::fmt::Write as _;
     use std::time::Instant;
     let mut src = String::new();
-    for f in 0..4000 {
+    for f in 0..5000 {
         let _ = write!(
             src,
             "def f{f} (a : Int) (b : f64) (v : Vec Int ?) : Int :=\n  let mut acc := a\n  \
@@ -768,6 +772,9 @@ fn the_rate_of_code_generation() {
         ops as f64 / best,
         ops as f64 / both
     );
+    assert!(ops >= 100_000, "{ops} operations are too few to time");
+    let rate = ops as f64 / best;
+    assert!(rate >= 1e6, "{rate:.0} operations a second");
 }
 
 #[test]
@@ -1393,4 +1400,132 @@ def main : Int := 0
     let mut recs_bad = [Rec::default(); 4];
     let stop_bad = jit.run(&prog, fc, 0, &mut room_bad, 0, &mut recs_bad);
     assert!(matches!(stop_bad, Stop::At { .. }));
+}
+
+const KEPT: &str = "\
+type Cell := | Dead | Alive Int
+type Two := { a : Vec Int 2, b : Cell, n : Int }
+
+def pick (first : Bool) (a : Vec Int 2) (b : Cell) : Two :=
+  if first then { a := a, b := b, n := 1 } else { a := a, b := Dead, n := 2 }
+
+def seen (a : Vec Int 2) (b : Vec Int 2) (c : Cell) : Int :=
+  let t := pick true a c
+  let u := pick false b c
+  t.n + u.n + t.a[0] + u.a[1]
+
+def again (n : Int) (a : Vec Int 2) (c : Cell) : Cell :=
+  if n == 0 then c else again (n - 1) a c
+
+def bump (a : Vec Int 2) : Vec Int 2 :=
+  let mut out := a
+  out[0] := out[0] + 1
+  out
+
+def bumped (a : Vec Int 2) : Vec Int 2 :=
+  let mut out := a
+  out := bump out
+  out := bump out
+  out
+
+def said (n : Int) (s : Str) : Str :=
+  if n == 0 then s else said (n - 1) s
+
+def main : Int := 0
+";
+
+/// Runs `name` of `KEPT` with these arguments in both engines.
+fn kept(name: &str, args: &[Value]) -> [Value; 2] {
+    let module = lowered(KEPT);
+    [crate::vm::Engine::Jit, crate::vm::Engine::Interpreter].map(|engine| {
+        crate::vm::Ready::new(&module, engine)
+            .and_then(|ready| ready.call(name, args.to_vec(), &|_: &[u8]| Ok(())))
+            .unwrap_or_else(|_| panic!("{name} faults"))
+    })
+}
+
+/// Runs `name` of `src` and does not let it leave machine code.
+fn kept_alone(src: &str, name: &str, args: &[Value]) -> Value {
+    let (module, prog, jit) = built(src);
+    let f = named(&module, name);
+    let mut room = vec![UNSET; 4096];
+    let mut recs = vec![Rec::default(); 65];
+    for (param, arg) in prog.fns[f as usize].params.iter().zip(args) {
+        room[*param as usize] = arg.clone();
+    }
+    let Stop::Returned(value) = jit.run(&prog, f, 0, &mut room, 64, &mut recs) else {
+        panic!("{name} left machine code");
+    };
+    assert!(unset(&room), "{name} left a value in its registers");
+    value
+}
+
+/// Machine code counts every reference it passes, returns and clears: a
+/// value has as many as before when the call is over, and one more for
+/// each place the result has it.
+#[test]
+fn calls_and_returns_count_the_references_they_move() {
+    let pair = crate::agg::AggRc::new(vec![Value::Int(3), Value::Int(4)]);
+    let cell = crate::agg::AggRc::new(vec![Value::Int(42)]);
+    let text: Rc<str> = Rc::from("kept");
+    let (a, c) = (
+        || Value::Agg(pair.clone()),
+        || Value::Variant(1, cell.clone()),
+    );
+    let counts = || {
+        (
+            pair.strong_count(),
+            cell.strong_count(),
+            Rc::strong_count(&text),
+        )
+    };
+    for value in kept("seen", &[a(), a(), c()]) {
+        assert!(matches!(value, Value::Int(10)));
+    }
+    let value = kept_alone(KEPT, "seen", &[a(), a(), c()]);
+    assert!(matches!(value, Value::Int(10)));
+    let value = kept_alone(KEPT, "again", &[Value::Int(40), a(), c()]);
+    assert_eq!(counts(), (1, 2, 1));
+    drop(value);
+    assert_eq!(counts(), (1, 1, 1));
+    // The result is one more reference to what was passed down.
+    let got = kept("again", &[Value::Int(40), a(), c()]);
+    assert_eq!(counts(), (1, 3, 1));
+    assert!(matches!(&got[0], Value::Variant(1, held) if matches!(held[0], Value::Int(42))));
+    drop(got);
+    // A variant with no parts, and a text, which the helper counts.
+    let none = || Value::Variant(0, crate::agg::AggRc::new(vec![]));
+    let got = kept("again", &[Value::Int(3), a(), none()]);
+    assert!(got.iter().all(|v| matches!(v, Value::Variant(0, _))));
+    let got = kept("said", &[Value::Int(40), Value::Str(text.clone())]);
+    assert_eq!(counts(), (1, 1, 3));
+    drop(got);
+    // The callee changes its own copy, not what the caller holds.
+    for value in kept("bumped", &[a()]) {
+        assert_eq!(ints(&value), [5, 4]);
+    }
+    assert!(matches!(pair[0], Value::Int(3)));
+    assert_eq!(counts(), (1, 1, 1));
+}
+
+/// A frame of more than `MAX_CLEARED` registers is cleared by the helper:
+/// the references it held are let go, and the value is returned.
+#[test]
+fn a_large_frame_that_holds_references_is_cleared() {
+    let mut src = String::from("def wide (a : Vec Int 2) (n : Int) : Int :=\n  let b := a\n");
+    let sum: Vec<String> = (0..MAX_CLEARED).map(|k| format!("x{k}")).collect();
+    for x in &sum {
+        src += &format!("  let mut {x} := n\n  {x} := {x} + 1\n");
+    }
+    src += &format!("  b[0] + {}\n\n", sum.join(" + "));
+    src += "def main : Int := wide [1, 2] 3\n";
+    let (module, prog, _) = built(&src);
+    let wide = named(&module, "wide");
+    assert!(prog.fns[wide as usize].nregs > MAX_CLEARED);
+    let pair = crate::agg::AggRc::new(vec![Value::Int(3), Value::Int(4)]);
+    let args = [Value::Agg(pair.clone()), Value::Int(1)];
+    let value = kept_alone(&src, "wide", &args);
+    assert!(matches!(value, Value::Int(n) if n == 3 + 2 * i64::from(MAX_CLEARED)));
+    drop(args);
+    assert_eq!(pair.strong_count(), 1);
 }

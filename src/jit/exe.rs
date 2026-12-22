@@ -11,10 +11,20 @@
 //!   makes, each checked against the end of the room before it is
 //!   written;
 //! - it writes a register of a frame only after it has seen that the
-//!   register holds a value without a reference count. A register past
-//!   the frames in use holds one always: the caller of `run` keeps that
-//!   (`vm`), and machine code that returns from a frame leaves it so;
+//!   register holds a value without a reference count, or has taken the
+//!   value there from the count of its references, or has moved that
+//!   value to another register. A register past the frames in use holds
+//!   a value without one always: the caller of `run` keeps that (`vm`),
+//!   and machine code that returns from a frame leaves it so;
 //! - it leaves every register it writes holding a whole `Value`;
+//! - it copies a value with a reference count from one register to
+//!   another only for a call, a return or a move. It adds one to the
+//!   count for a copy, and none when it writes an unwritten value over
+//!   the register it copied from. It does not add to a count that has no
+//!   number after it, and takes one away only from a count above one:
+//!   the last reference is let go by a helper, never by machine code;
+//! - it takes the result of a call from the first register past its
+//!   frame, where the callee left it, and leaves that register unwritten;
 //! - it calls only code of the same mapping, never deeper than the
 //!   number of calls it is given, and the two helpers below. It uses
 //!   the stack for the return addresses of those calls and, around a
@@ -27,11 +37,12 @@
 //!   called it takes that value up or enters that frame next;
 //! - it writes a record only for a call in progress and one for the
 //!   call that stopped, so never more than that number plus one;
-//! - past the registers it reads only the vector a register refers
-//!   to, at the places `shape` found, and its elements below its
-//!   length. It writes an element only when the counts say nothing else
-//!   refers to the vector and the element holds a value without a
-//!   reference count, and it writes a whole `Value`;
+//! - past the registers it reads only the block a register refers
+//!   to, at the places `shape` gives, and its elements below its
+//!   length, and writes there only the count and elements. It writes an
+//!   element only when the counts say nothing else refers to the vector
+//!   and the element holds a value without a reference count, and it
+//!   writes a whole `Value`;
 //! - it changes only registers the C ABI of the machine (System V on
 //!   x86-64, AAPCS64 on arm64) lets a callee change, and returns.
 #![allow(unsafe_code)]
@@ -39,6 +50,8 @@
 use crate::code::Program;
 use crate::value::Value;
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 extern "C" {
     fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64)
@@ -192,6 +205,29 @@ fn fresh(start: usize, len: usize) {
     unsafe { asm!("dsb ish", "isb", options(nostack)) };
 }
 
+/// Where the second code goes; the kernel picks a place for the first.
+static BASE: OnceLock<usize> = OnceLock::new();
+/// How many bytes below `BASE` were asked for.
+static USED: AtomicUsize = AtomicUsize::new(0);
+
+/// The address to ask for, for `len` bytes of code; 0 for one the kernel
+/// picks. Each is lower than all before, so code is not put where other
+/// code was a moment ago: measured on a Cortex-X925, code at an address
+/// used before ran up to 4 times slower until its thread next slept.
+fn place(base: Option<&usize>, used: &AtomicUsize, len: usize) -> usize {
+    // Whole pages of the largest size.
+    let step = len.next_multiple_of(1 << 16);
+    let below = |base: &usize| base.checked_sub(used.fetch_add(step, Ordering::Relaxed) + step);
+    base.and_then(below).unwrap_or(0)
+}
+
+/// The base for code after the first, which the kernel put at `start`,
+/// near the top of the addresses: half way down, far from the memory of
+/// threads and the libraries, which grows down from there.
+fn base(start: usize) -> usize {
+    (start / 2) & !0xffff
+}
+
 /// Machine code in memory that can run and cannot be written.
 pub(super) struct Exe {
     start: *mut u8,
@@ -207,11 +243,13 @@ impl Exe {
             return None;
         }
         let len = code.len();
-        // SAFETY: a new private mapping at an address the kernel picks
-        // touches no memory in use.
+        let asked = place(BASE.get(), &USED, len);
+        // SAFETY: a new private mapping touches no memory in use: the
+        // address is a wish, and the kernel picks another if any of it
+        // is taken.
         let start = unsafe {
             mmap(
-                std::ptr::null_mut(),
+                asked as *mut c_void,
                 len,
                 PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS,
@@ -222,6 +260,7 @@ impl Exe {
         if start as isize == -1 || start.is_null() {
             return None;
         }
+        BASE.get_or_init(|| base(start as usize));
         let exe = Exe {
             start: start.cast(),
             len,
@@ -280,5 +319,40 @@ impl Drop for Exe {
     fn drop(&mut self) {
         // SAFETY: the mapping is ours and nothing runs in it.
         unsafe { munmap(self.start.cast(), self.len) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{base, place, Exe};
+    use std::collections::HashSet;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn each_address_asked_for_is_below_the_last() {
+        assert_eq!(base(0xffff_1234_5000), 0x7fff_891a_0000);
+        let used = AtomicUsize::new(0);
+        let place = |len| place(Some(&0x50_0000), &used, len);
+        let asked = [place(1), place(0x1_0000), place(0x1_0001), place(1)];
+        assert_eq!(asked, [0x4f_0000, 0x4e_0000, 0x4c_0000, 0x4b_0000]);
+        // Past the lowest address the kernel picks one.
+        assert_eq!([place(0x50_0000), place(1)], [0, 0]);
+        assert_eq!(super::place(None, &used, 1), 0);
+    }
+
+    /// Code is not put where code of any thread was, though that is free.
+    /// The first of each thread may be at an address the kernel picked.
+    #[test]
+    fn code_is_not_put_where_other_code_was() {
+        let starts = || -> Vec<usize> {
+            let new = || Exe::new(&[0; 64]).expect("memory for code").start as usize;
+            (0..64).map(|_| new()).skip(1).collect()
+        };
+        let threads: Vec<_> = (0..4).map(|_| std::thread::spawn(starts)).collect();
+        let all = threads
+            .into_iter()
+            .flat_map(|t| t.join().expect("a thread"));
+        let mut seen = HashSet::new();
+        assert!(all.into_iter().all(|start| seen.insert(start)));
     }
 }

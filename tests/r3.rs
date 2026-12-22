@@ -1,14 +1,20 @@
-//! R3 (edit-to-result beats cargo, `ruchy run` never spawns Lean) and
-//! R5 hello startup time (< 10 ms).
+//! R3 of the specification: from an edit to its result, `ruchy run`
+//! beats cargo, and it never starts Lean.
 //!
-//! The zero-Lean test runs in every `cargo test`. The timing tests are
-//! measurements: run them with
-//! `cargo test --release --test r3 -- --ignored --nocapture`.
+//! The test for Lean runs in every `cargo test`. The measurement is run
+//! by hand, on a quiet host and one core:
+//! `taskset -c N cargo test --release --test r3 -- --ignored --nocapture`.
 
+mod common;
+
+use common::{fresh, host, median, text, SET};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
+
+/// How many edits are timed: the median counts.
+const RUNS: usize = 10;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("corpus")
@@ -24,16 +30,6 @@ fn corpus_names() -> Vec<String> {
     }
     names.sort();
     names
-}
-
-fn median(mut times: Vec<f64>) -> f64 {
-    times.sort_by(f64::total_cmp);
-    let mid = times.len() / 2;
-    if times.len().is_multiple_of(2) {
-        (times[mid - 1] + times[mid]) / 2.0
-    } else {
-        times[mid]
-    }
 }
 
 /// R3: `ruchy run` must never spawn Lean even when `RUCHY_LEAN` is set.
@@ -77,162 +73,139 @@ fn ruchy_run_never_spawns_lean() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
-/// R5: process start to first result under 10 ms for a hello program
-/// (release build, lazy prelude).
+/// What is edited in each program: the number at the end of these words
+/// of `main`, in Ruchy and in its reference.
+const EDITS: [(&str, &str, &str); 12] = [
+    ("calls", "fib 27", "black_box(27"),
+    ("cholesky", "0..20000", "0..20_000"),
+    ("collatz", "1..20000", "1..20000"),
+    ("float", "i < 5000000", "i < 5_000_000"),
+    ("fold", "round in 0..1000", "for _ in 0..1000"),
+    ("gather", "round in 0..1000", "for _ in 0..1000"),
+    ("list", "round in 0..100", "for _ in 0..100"),
+    ("loop", "0..5000000", "0..5_000_000"),
+    ("matmul", "i % 7", "i % 7"),
+    ("record", "0..1000000", "black_box(1_000_000"),
+    ("sieve", "count := 0", "count = 0"),
+    ("vector", "round in 0..500", "for _ in 0..500"),
+];
+
+/// `src`, and `src` with the number after `words` in `main` one larger.
+fn edited(src: &str, main: &str, words: &str) -> [String; 2] {
+    let from = src.find(main).expect("main");
+    let at = from + src[from..].find(words).unwrap_or_else(|| panic!("{words}"));
+    let end = at + words.len();
+    let digit = |c: char| c.is_ascii_digit() || c == '_';
+    let number = at + words.trim_end_matches(digit).len();
+    let next = src[number..end].replace('_', "").parse::<u64>();
+    let next = next.expect("a number") + 1;
+    let after = format!("{}{next}{}", &src[..number], &src[end..]);
+    [src.to_string(), after]
+}
+
+#[test]
+fn an_edit_changes_one_number_of_main() {
+    assert_eq!(EDITS.map(|(name, ..)| name), SET);
+    for (name, ruchy, rust) in EDITS {
+        for (src, main, words) in [
+            (text(name, "ruchy"), "def main", ruchy),
+            (text(name, "rs"), "fn main", rust),
+        ] {
+            let [before, after] = edited(&src, main, words);
+            let differ = before.lines().zip(after.lines()).filter(|(a, b)| a != b);
+            assert_eq!(differ.count(), 1, "{name}: {words}");
+            assert_eq!(before.lines().count(), after.lines().count(), "{name}");
+        }
+    }
+}
+
+/// What a command prints. It must end well.
+fn printed(command: &mut Command) -> String {
+    let out = command.output().expect("a run");
+    let errors = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{command:?}: {errors}");
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+/// Edits `file` again and again, and gives the median time from an edit
+/// to the end of `run`, in milliseconds, and what each version printed.
+fn edits(file: &Path, versions: &[String; 2], run: &dyn Fn() -> String) -> (f64, [String; 2]) {
+    let mut last = [String::new(), String::new()];
+    let mut times = Vec::new();
+    // The first run warms the caches, and is not counted.
+    for turn in 0..=RUNS {
+        let version = turn % 2;
+        fs::write(file, &versions[version]).expect("an edit");
+        let start = Instant::now();
+        last[version] = run();
+        if turn > 0 {
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    (median(times), last)
+}
+
+/// Fails unless `ruchy run` is faster than `cargo build --release` and a
+/// run of the reference on every program. Cargo is timed with and without
+/// incremental builds, and the faster of the two counts.
 #[test]
 #[ignore = "a measurement"]
-fn hello_starts_in_under_10ms() {
-    let tmp = std::env::temp_dir().join(format!("ruchy-r5-hello-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).expect("tmp dir");
-    let hello = tmp.join("hello.ruchy");
-    fs::write(&hello, "def main : Int := 0\n").expect("write hello");
-
-    // Warm up filesystem cache.
-    let warm = Command::new(env!("CARGO_BIN_EXE_ruchy"))
-        .arg("run")
-        .arg(&hello)
-        .output()
-        .expect("warm");
-    assert!(warm.status.success());
-
-    let mut times = Vec::new();
-    for _ in 0..10 {
-        let start = Instant::now();
-        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
-            .arg("run")
-            .arg(&hello)
-            .output()
-            .expect("run");
-        let ms = start.elapsed().as_secs_f64() * 1e3;
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "0\n");
-        times.push(ms);
-    }
-    let med = median(times);
-    println!("R5 hello startup median: {med:.2} ms (target < 10.0 ms)");
-    let _ = fs::remove_dir_all(&tmp);
-    assert!(med < 10.0, "hello startup {med:.2} ms >= 10 ms");
-}
-
-/// Replace the first occurrence of `needle` with `replacement`.
-fn edit_literal(text: &str, needle: &str, replacement: &str) -> String {
-    assert!(text.contains(needle), "missing literal `{needle}`");
-    text.replacen(needle, replacement, 1)
-}
-
-fn time_ruchy_edit(file: &Path, base: &str, needle: &str) -> f64 {
-    let mut times = Vec::new();
-    for i in 0..10u32 {
-        let edited = edit_literal(base, needle, &format!("{}", 20 + i));
-        fs::write(file, edited).expect("write ruchy");
-        let start = Instant::now();
-        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
-            .arg("run")
-            .arg(file)
-            .output()
-            .expect("ruchy run");
-        let ms = start.elapsed().as_secs_f64() * 1e3;
-        assert!(out.status.success(), "ruchy run failed");
-        times.push(ms);
-    }
-    median(times)
-}
-
-fn time_cargo_edit(crate_dir: &Path, base: &str, needle: &str, incremental: bool) -> f64 {
-    let main_rs = crate_dir.join("src/main.rs");
-    let inc = if incremental { "1" } else { "0" };
-    let target_dir = crate_dir.join("target");
-    // Warm build first.
-    fs::write(&main_rs, base).expect("write rs");
-    let warm = Command::new("cargo")
-        .args(["build", "--release", "--quiet"])
-        .current_dir(crate_dir)
-        .env("CARGO_INCREMENTAL", inc)
-        .env("CARGO_TARGET_DIR", &target_dir)
-        .status()
-        .expect("cargo warm");
-    assert!(warm.success());
-
-    let bin = target_dir.join("release/bench");
-    let mut times = Vec::new();
-    for i in 0..10u32 {
-        let edited = edit_literal(base, needle, &format!("{}", 20 + i));
-        fs::write(&main_rs, edited).expect("write rs");
-        let start = Instant::now();
-        let build = Command::new("cargo")
-            .args(["build", "--release", "--quiet"])
-            .current_dir(crate_dir)
-            .env("CARGO_INCREMENTAL", inc)
-            .env("CARGO_TARGET_DIR", &target_dir)
-            .status()
-            .expect("cargo build");
-        assert!(build.success());
-        let run = Command::new(&bin).output().expect("run bin");
-        assert!(run.status.success());
-        times.push(start.elapsed().as_secs_f64() * 1e3);
-    }
-    median(times)
-}
-
-/// R3: edit-to-result beats warm `cargo build --release` + run on
-/// edit-loop sized programs (reference runs < 100 ms).
-#[test]
-#[ignore = "a measurement"]
-fn edit_to_result_beats_cargo() {
-    let tmp = std::env::temp_dir().join(format!("ruchy-r3-edit-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(tmp.join("src")).expect("tmp");
-    fs::write(
-        tmp.join("Cargo.toml"),
-        "[package]\nname = \"bench\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )
-    .expect("Cargo.toml");
-
-    // Edit-loop sized versions of corpus benchmarks (each reference < 100 ms).
-    let cases: &[(&str, &str, &str, &str)] = &[
-        (
-            "calls",
-            "def fib (n : Int) : Int := if n < 2 then n else fib (n - 1) + fib (n - 2)\n\
-             def main : Int := fib 20\n",
-            "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }\n\
-             fn main() { println!(\"{}\", fib(std::hint::black_box(20))); }\n",
-            "20",
-        ),
-        (
-            "loop",
-            "def main : Int :=\n  let mut acc := 0\n  for i in 0..100000 do\n    \
-             acc := acc + i * 3 - i / 7 + i % 20\n  acc\n",
-            "fn main() {\n  let mut acc: i64 = 0;\n  for i in 0..100_000i64 {\n    \
-             acc = acc + i * 3 - i / 7 + i % 20;\n  }\n  println!(\"{acc}\");\n}\n",
-            "20",
-        ),
-        (
-            "float",
-            "def main : f64 :=\n  let mut x := 0.0\n  let mut i := 0\n  \
-             while i < 100000 do\n    x := x * 0.999 + 20.5\n    i := i + 1\n  x\n",
-            "fn main() {\n  let mut x = 0.0f64;\n  let mut i = 0i64;\n  \
-             while i < 100_000 {\n    x = x * 0.999 + 20.5;\n    i += 1;\n  }\n  \
-             println!(\"{x:?}\");\n}\n",
-            "20",
-        ),
-    ];
-
-    let ruchy_file = tmp.join("prog.ruchy");
-    for (name, ruchy_src, rust_src, needle) in cases {
-        let r_ms = time_ruchy_edit(&ruchy_file, ruchy_src, needle);
-        let c0 = time_cargo_edit(&tmp, rust_src, needle, false);
-        let c1 = time_cargo_edit(&tmp, rust_src, needle, true);
-        let c_ms = c0.min(c1);
+fn an_edit_shows_its_result_sooner_than_with_cargo() {
+    let tmp = fresh("r3");
+    fs::create_dir_all(tmp.join("src")).expect("a directory");
+    let manifest = "[package]\nname = \"bench\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    fs::write(tmp.join("Cargo.toml"), manifest).expect("a file");
+    let (source, program) = (tmp.join("src/main.rs"), tmp.join("program.ruchy"));
+    let host = host();
+    println!("program\truchy ms\tcargo ms\tincremental ms\treference ms\ttimes");
+    let mut lost = Vec::new();
+    for (name, ruchy, rust) in EDITS {
+        let versions = edited(&text(name, "ruchy"), "def main", ruchy);
+        let (ours, shown) = edits(&program, &versions, &|| {
+            printed(
+                Command::new(env!("CARGO_BIN_EXE_ruchy"))
+                    .arg("run")
+                    .arg(&program),
+            )
+        });
+        let versions = edited(&text(name, "rs"), "fn main", rust);
+        let mut cargo = Vec::new();
+        for incremental in ["0", "1"] {
+            let target = tmp.join(format!("target-{incremental}"));
+            let (took, reference) = edits(&source, &versions, &|| {
+                printed(
+                    Command::new("cargo")
+                        .args(["build", "--release", "--quiet", "--offline"])
+                        .current_dir(&tmp)
+                        .env("CARGO_INCREMENTAL", incremental)
+                        .env("CARGO_TARGET_DIR", &target),
+                );
+                printed(&mut Command::new(target.join("release/bench")))
+            });
+            assert_eq!(reference, shown, "{name}");
+            cargo.push(took);
+        }
+        // The programs are for the edit loop, not for long runs.
+        let built = tmp.join("target-1/release/bench");
+        let runs = (0..RUNS).map(|_| {
+            let start = Instant::now();
+            printed(&mut Command::new(&built));
+            start.elapsed().as_secs_f64() * 1e3
+        });
+        let alone = median(runs.collect());
+        assert!(alone < 100.0, "{name}: the reference runs {alone:.0} ms");
+        let best = cargo[0].min(cargo[1]);
         println!(
-            "R3 {name}: ruchy {r_ms:.1} ms vs cargo {c_ms:.1} ms (inc=0: {c0:.1}, inc=1: {c1:.1}), {:.1}x faster",
-            c_ms / r_ms
+            "{name}\t{ours:.1}\t{:.1}\t{:.1}\t{alone:.1}\t{:.1}",
+            cargo[0],
+            cargo[1],
+            best / ours
         );
-        assert!(
-            r_ms < c_ms,
-            "R3 {name}: ruchy ({r_ms:.1} ms) did not beat cargo ({c_ms:.1} ms)"
-        );
+        if ours >= best {
+            lost.push(name);
+        }
     }
-
-    let _ = fs::remove_dir_all(&tmp);
+    fs::remove_dir_all(&tmp).expect("removed");
+    host.counts();
+    assert!(lost.is_empty(), "cargo was as fast: {lost:?}");
 }

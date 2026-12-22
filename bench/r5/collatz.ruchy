@@ -1,0 +1,15 @@
+def steps (n : Nat) : Nat :=
+  let mut m := n
+  let mut k := 0
+  while m > 1 do
+    m := if m % 2 == 0 then m / 2 else m * 3 + 1
+    k := k + 1
+  k
+
+def main : Nat :=
+  let mut best := 0
+  for n in 1..20000 do
+    let k := steps n
+    if k > best then
+      best := k
+  best

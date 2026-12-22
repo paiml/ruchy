@@ -73,7 +73,7 @@ impl<'a> Fx<'a> {
         let env = self.env;
         let (scheme, kind) = if let Some(s) = env.fns.get(name) {
             (s, TKind::Global(name.to_string()))
-        } else if let Some(s) = env.prims.get(name) {
+        } else if let Some(s) = env.prims.get(name, &env.arity)? {
             (s, TKind::Prim(name.to_string()))
         } else {
             return self.size_value(name, pos);

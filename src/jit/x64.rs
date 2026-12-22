@@ -2,7 +2,7 @@
 //!
 //! Mirrors `src/jit/a64.rs` (ARM64).
 
-use super::{exe, Kind, To, LAST_PLAIN, MAX_CLEARED, SLOT};
+use super::{exe, Kind, Pass, To, LAST_PLAIN, MAX_CLEARED, SLOT};
 use crate::ast::{BinOp, UnOp};
 use crate::code::{Args, Code, Ins, Prim, Program};
 use crate::ir::Reg;
@@ -194,99 +194,111 @@ impl Asm<'_> {
                 self.bytes.extend_from_slice(&[0x48, 0xF7, 0xE1]);
                 self.exit_if(O);
             }
-            BinOp::Div | BinOp::Rem if signed && const_div.is_some() => {
-                let div = const_div.unwrap();
-                if div & (div - 1) == 0 {
-                    let k = div.trailing_zeros() as u8;
-                    self.val(rax_a, a);
-                    if op == BinOp::Rem {
-                        self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
-                    }
-                    // mov rdx, rax; sar rdx, 63; shr rdx, (64-k); add rax, rdx; sar rax, k
-                    self.bytes.extend_from_slice(&[
-                        0x48,
-                        0x89,
-                        0xC2,
-                        0x48,
-                        0xC1,
-                        0xFA,
-                        63,
-                        0x48,
-                        0xC1,
-                        0xEA,
-                        64 - k,
-                        0x48,
-                        0x01,
-                        0xD0,
-                        0x48,
-                        0xC1,
-                        0xF8,
-                        k,
-                    ]);
-                    if op == BinOp::Rem {
-                        // shl rax, k; sub r9, rax; mov rax, r9
-                        self.bytes.extend_from_slice(&[
-                            0x48, 0xC1, 0xE0, k, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8,
-                        ]);
-                    }
-                } else if let Some((m, shift, add_n)) = super::signed_div_magic(div) {
-                    self.val(rax_a, a);
-                    if add_n || op == BinOp::Rem {
-                        self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
-                    }
-                    // mov rcx, imm64(m); imul rcx
-                    self.bytes.extend_from_slice(&[0x48, 0xB9]);
-                    self.bytes.extend_from_slice(&m.to_le_bytes());
-                    self.bytes.extend_from_slice(&[0x48, 0xF7, 0xE9]);
-                    if add_n {
-                        self.bytes.extend_from_slice(&[0x4C, 0x01, 0xCA]); // add rdx, r9
-                    }
-                    if shift > 0 {
-                        self.bytes.extend_from_slice(&[0x48, 0xC1, 0xFA, shift]);
-                        // sar rdx, shift
-                    }
-                    // mov rax, rdx; shr rdx, 63; add rax, rdx
-                    self.bytes.extend_from_slice(&[
-                        0x48, 0x89, 0xD0, 0x48, 0xC1, 0xEA, 63, 0x48, 0x01, 0xD0,
-                    ]);
-                    if op == BinOp::Rem {
-                        // mov rcx, imm64(div); imul rax, rcx; sub r9, rax; mov rax, r9
-                        self.bytes.extend_from_slice(&[0x48, 0xB9]);
-                        self.bytes.extend_from_slice(&div.to_le_bytes());
-                        self.bytes.extend_from_slice(&[
-                            0x48, 0x0F, 0xAF, 0xC1, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8,
-                        ]);
-                    }
-                } else {
-                    return self.whole(op, a, b, signed, None);
-                }
-            }
             BinOp::Div | BinOp::Rem => {
-                self.val(rcx_b, b);
-                // test rcx, rcx
-                self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
-                self.exit_if(E);
-                if signed {
-                    // cmp rcx, -1
-                    self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]);
-                    self.exit_if(E);
-                }
-                self.val(rax_a, a);
-                // cqo; idiv rcx, or xor edx, edx; div rcx
-                let divide: &[u8] = if signed {
-                    &[0x48, 0x99, 0x48, 0xF7, 0xF9]
-                } else {
-                    &[0x31, 0xD2, 0x48, 0xF7, 0xF1]
-                };
-                self.bytes.extend_from_slice(divide);
-                if op == BinOp::Rem {
-                    // mov rax, rdx
-                    self.bytes.extend_from_slice(&[0x48, 0x89, 0xD0]);
+                let div = const_div.filter(|_| signed);
+                let magic = div.map(|div| (div, super::signed_div_magic(div)));
+                match magic {
+                    Some((div, _)) if div & (div - 1) == 0 => self.by_power(op, a, div),
+                    Some((div, Some(magic))) => self.by_magic(op, a, div, magic),
+                    _ => self.divided(op, a, b, signed),
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    /// A division by a power of two, or its remainder.
+    fn by_power(&mut self, op: BinOp, a: Reg, div: i64) {
+        let rax_a: &[u8] = &[0x48, 0x8B, 0x87];
+        let k = div.trailing_zeros() as u8;
+        self.val(rax_a, a);
+        if op == BinOp::Rem {
+            self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
+        }
+        // mov rdx, rax; sar rdx, 63; shr rdx, (64-k); add rax, rdx; sar rax, k
+        self.bytes.extend_from_slice(&[
+            0x48,
+            0x89,
+            0xC2,
+            0x48,
+            0xC1,
+            0xFA,
+            63,
+            0x48,
+            0xC1,
+            0xEA,
+            64 - k,
+            0x48,
+            0x01,
+            0xD0,
+            0x48,
+            0xC1,
+            0xF8,
+            k,
+        ]);
+        if op == BinOp::Rem {
+            // shl rax, k; sub r9, rax; mov rax, r9
+            self.bytes
+                .extend_from_slice(&[0x48, 0xC1, 0xE0, k, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8]);
+        }
+    }
+
+    /// A division by a constant as a multiplication, or its remainder.
+    fn by_magic(&mut self, op: BinOp, a: Reg, div: i64, (m, shift, add_n): (i64, u8, bool)) {
+        let rax_a: &[u8] = &[0x48, 0x8B, 0x87];
+        self.val(rax_a, a);
+        if add_n || op == BinOp::Rem {
+            self.bytes.extend_from_slice(&[0x49, 0x89, 0xC1]); // mov r9, rax
+        }
+        // mov rcx, imm64(m); imul rcx
+        self.bytes.extend_from_slice(&[0x48, 0xB9]);
+        self.bytes.extend_from_slice(&m.to_le_bytes());
+        self.bytes.extend_from_slice(&[0x48, 0xF7, 0xE9]);
+        if add_n {
+            self.bytes.extend_from_slice(&[0x4C, 0x01, 0xCA]); // add rdx, r9
+        }
+        if shift > 0 {
+            self.bytes.extend_from_slice(&[0x48, 0xC1, 0xFA, shift]);
+            // sar rdx, shift
+        }
+        // mov rax, rdx; shr rdx, 63; add rax, rdx
+        self.bytes
+            .extend_from_slice(&[0x48, 0x89, 0xD0, 0x48, 0xC1, 0xEA, 63, 0x48, 0x01, 0xD0]);
+        if op == BinOp::Rem {
+            // mov rcx, imm64(div); imul rax, rcx; sub r9, rax; mov rax, r9
+            self.bytes.extend_from_slice(&[0x48, 0xB9]);
+            self.bytes.extend_from_slice(&div.to_le_bytes());
+            self.bytes
+                .extend_from_slice(&[0x48, 0x0F, 0xAF, 0xC1, 0x49, 0x29, 0xC1, 0x4C, 0x89, 0xC8]);
+        }
+    }
+
+    /// A division, or its remainder.
+    fn divided(&mut self, op: BinOp, a: Reg, b: Reg, signed: bool) {
+        let rax_a: &[u8] = &[0x48, 0x8B, 0x87];
+        let rcx_b: &[u8] = &[0x48, 0x8B, 0x8F];
+        self.val(rcx_b, b);
+        // test rcx, rcx
+        self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
+        self.exit_if(E);
+        if signed {
+            // cmp rcx, -1
+            self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]);
+            self.exit_if(E);
+        }
+        self.val(rax_a, a);
+        // cqo; idiv rcx, or xor edx, edx; div rcx
+        let divide: &[u8] = if signed {
+            &[0x48, 0x99, 0x48, 0xF7, 0xF9]
+        } else {
+            &[0x31, 0xD2, 0x48, 0xF7, 0xF1]
+        };
+        self.bytes.extend_from_slice(divide);
+        if op == BinOp::Rem {
+            // mov rax, rdx
+            self.bytes.extend_from_slice(&[0x48, 0x89, 0xD0]);
+        }
     }
 
     /// The prefix of a scalar SSE operation on this kind of float.
@@ -848,10 +860,9 @@ impl Asm<'_> {
     }
 
     /// A call of a function of the program: its frame goes right after
-    /// this one. When every register of the callee and what it returns
-    /// is a number or a `Bool`, the arguments are put there by this
-    /// code; otherwise by the helper, which also takes a result that is
-    /// not a number or a `Bool` to `d`.
+    /// this one. The arguments are put there by this code when each is a
+    /// number, a `Bool`, or a value whose parts are in a list; otherwise
+    /// by the helper.
     fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
         let prog = self.prog;
         let (Some(code), Some(kinds), Some(ret)) = (
@@ -868,15 +879,7 @@ impl Asm<'_> {
         if self.kind(d) != ret || regs.len() != code.params.len() {
             return false;
         }
-        let mut plain = ret != Kind::Other && kinds.iter().all(|kind| *kind != Kind::Other);
-        let mut passed = Vec::new();
-        for (arg, param) in regs.iter().zip(&code.params) {
-            let kind = self.kind(*arg);
-            match (kind.tag(), kinds.get(*param as usize) == Some(&kind)) {
-                (Some(tag), true) => passed.push((*arg, *param as usize, tag)),
-                _ => plain = false,
-            }
-        }
+        let passed = self.passes(regs, &code.params, kinds);
         let mine = self.code.nregs as usize;
         let both = mine + code.nregs as usize;
         let (Ok(shift), Ok(reach)) = (i32::try_from(mine * SLOT), i32::try_from(both * SLOT))
@@ -884,8 +887,8 @@ impl Asm<'_> {
             return false;
         };
         // Every check comes before the first write.
-        if plain {
-            for (arg, _, tag) in &passed {
+        for (arg, _, tag) in passed.iter().flatten() {
+            if let Some(tag) = tag {
                 self.guard(*arg, *tag);
             }
         }
@@ -902,18 +905,9 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&reach.to_le_bytes());
         self.bytes.extend_from_slice(&[0x49, 0x3B, 0x00]);
         self.exit_if(A);
-        if plain {
-            for (arg, param, tag) in passed {
-                // mov rax, [arg + 8]; mov [param + 8], rax; mov qword
-                // [param], tag
-                self.val(&[0x48, 0x8B, 0x87], arg);
-                self.slot(&[0x48, 0x89, 0x87], mine + param, 8);
-                self.slot(&[0x48, 0xC7, 0x87], mine + param, 0);
-                self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
-            }
-        } else {
-            self.helper(self.helpers.step);
-            self.exit_if(NE);
+        match passed {
+            Some(passed) => self.pass(&passed, d, mine),
+            None => _ = self.helped(),
         }
         // dec qword [r8 + 8]; add rdi, shift; call
         self.bytes
@@ -931,49 +925,241 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&[0x49, 0xFF, 0x40, 0x08]);
         match ret.tag() {
             Some(result) => self.store(d, result),
-            None => self.helper(self.helpers.landed),
+            None => self.land(d, mine),
         }
         true
+    }
+
+    /// The arguments this code can take to the parameters of a call: with
+    /// the register, the parameter and the tag, or no tag for a value
+    /// that may count references. None when the helper has to.
+    fn passes(&self, regs: &[Reg], params: &[Reg], kinds: &[Kind]) -> Option<Vec<Pass>> {
+        let mut passed: Vec<Pass> = Vec::new();
+        for (arg, param) in regs.iter().zip(params) {
+            let kind = self.kind(*arg);
+            if kinds.get(*param as usize) != Some(&kind) {
+                return None;
+            }
+            // Twice the same reference is one the helper counts.
+            let again = passed.iter().any(|(other, _, _)| other == arg);
+            if kind == Kind::Other && (again || self.shape.is_none()) {
+                return None;
+            }
+            passed.push((*arg, *param as usize, kind.tag()));
+        }
+        Some(passed)
+    }
+
+    /// Puts the arguments of a call in the frame past this one, whose
+    /// registers hold no reference.
+    fn pass(&mut self, passed: &[Pass], d: Reg, mine: usize) {
+        let mut held = Vec::new();
+        for (arg, _, _) in passed.iter().filter(|(_, _, tag)| tag.is_none()) {
+            self.counted(*arg, &mut held);
+            // cmp qword [rdx + strong], -1: a count that has no number
+            // after it.
+            self.strong(&[0x48, 0x83, 0x7A]);
+            self.bytes.push(0xFF);
+            self.held_if(E, &mut held);
+        }
+        for (arg, param, tag) in passed {
+            let (arg, to) = (*arg, mine + param);
+            if let Some(tag) = tag {
+                // mov rax, [arg + 8]; mov [param + 8], rax; mov qword
+                // [param], tag
+                self.val(&[0x48, 0x8B, 0x87], arg);
+                self.slot(&[0x48, 0x89, 0x87], to, 8);
+                self.slot(&[0x48, 0xC7, 0x87], to, 0);
+                self.bytes.extend_from_slice(&u32::from(*tag).to_le_bytes());
+                continue;
+            }
+            if arg != d {
+                self.counted(arg, &mut held);
+                // inc qword [rdx + strong]
+                self.strong(&[0x48, 0xFF, 0x42]);
+            }
+            self.copied(arg as usize, to);
+            if arg == d {
+                // `d` is written over with the result: its value is
+                // given away and not counted twice.
+                self.unwritten(arg);
+            }
+        }
+        self.or_helped(&held);
+    }
+
+    /// Takes where the header of the value in `r` is to `rdx`. Jumps,
+    /// from the places it adds to `held`, when that is not a value with
+    /// parts in a list.
+    fn counted(&mut self, r: Reg, held: &mut Vec<usize>) {
+        const { assert!(Value::TAG_VARIANT == Value::TAG_AGG + 1) };
+        // mov rax, [r]; sub rax, 6; cmp rax, 1; ja held
+        self.tag(&[0x48, 0x8B, 0x87], r);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xE8, Value::TAG_AGG, 0x48, 0x83, 0xF8, 0x01]);
+        self.held_if(A, held);
+        // The header of a variant is a word further than that of a
+        // tuple: mov rdx, [r + rax * 8 + 8]
+        self.val(&[0x48, 0x8B, 0x94, 0xC7], r);
+    }
+
+    /// The instruction `code` on the count of the header `rdx` is at.
+    fn strong(&mut self, code: &[u8]) {
+        if let Some(shape) = self.shape {
+            self.bytes.extend_from_slice(code);
+            self.bytes.push(shape.strong);
+        }
+    }
+
+    /// A jump `or_helped` or `ret` has go to what the helper does.
+    fn held_if(&mut self, cond: u8, held: &mut Vec<usize>) {
+        self.bytes.extend_from_slice(&[0x0F, 0x80 | cond]);
+        held.push(self.bytes.len());
+        self.bytes.extend_from_slice(&[0; 4]);
+    }
+
+    /// Copies a value from a register to another. Neither counts it.
+    fn copied(&mut self, from: usize, to: usize) {
+        for word in [0, 8, 16] {
+            // mov rax, [from + word]; mov [to + word], rax
+            self.slot(&[0x48, 0x8B, 0x87], from, word);
+            self.slot(&[0x48, 0x89, 0x87], to, word);
+        }
+    }
+
+    /// Has the helper do this instruction for the jumps at `held`, and
+    /// not for the code before.
+    fn or_helped(&mut self, held: &[usize]) {
+        if held.is_empty() {
+            return;
+        }
+        // jmp done
+        self.bytes.push(0xE9);
+        let done = self.bytes.len();
+        self.bytes.extend_from_slice(&[0; 4]);
+        for at in held {
+            self.goes_here(*at);
+        }
+        self.helped();
+        self.goes_here(done);
+    }
+
+    /// Takes the value of `r` from the count of its references. Jumps,
+    /// from the places it adds to `held`, when it is the last or not one
+    /// this code counts.
+    fn uncounted(&mut self, r: Reg, held: &mut Vec<usize>) {
+        // cmp qword [r], LAST_PLAIN; jbe plain
+        self.tag(&[0x48, 0x83, 0xBF], r);
+        self.bytes.extend_from_slice(&[LAST_PLAIN, 0x0F, 0x80 | BE]);
+        let plain = self.bytes.len();
+        self.bytes.extend_from_slice(&[0; 4]);
+        self.counted(r, held);
+        // cmp qword [rdx + strong], 1; jbe held
+        self.strong(&[0x48, 0x83, 0x7A]);
+        self.bytes.push(0x01);
+        self.held_if(BE, held);
+        // dec qword [rdx + strong]
+        self.strong(&[0x48, 0xFF, 0x4A]);
+        self.goes_here(plain);
+    }
+
+    /// Takes the value a call left in the first register past the frame,
+    /// `mine`, to `d`. The helper does it when `d` holds a value that
+    /// has to be let go.
+    fn land(&mut self, d: Reg, mine: usize) {
+        // cmp qword [d], LAST_PLAIN; ja held
+        self.tag(&[0x48, 0x83, 0xBF], d);
+        self.bytes.extend_from_slice(&[LAST_PLAIN, 0x0F, 0x80 | A]);
+        let held = self.bytes.len();
+        self.bytes.extend_from_slice(&[0; 4]);
+        self.copied(mine, d as usize);
+        self.unwritten(mine as Reg);
+        // jmp done
+        self.bytes.push(0xE9);
+        let done = self.bytes.len();
+        self.bytes.extend_from_slice(&[0; 4]);
+        self.goes_here(held);
+        self.helper(self.helpers.landed);
+        self.goes_here(done);
+    }
+
+    /// Has the jump whose distance is at `at` go to the next instruction
+    /// written.
+    fn goes_here(&mut self, at: usize) {
+        let distance = (self.bytes.len() - at - 4) as u32;
+        self.bytes[at..at + 4].copy_from_slice(&distance.to_le_bytes());
     }
 
     /// Returns with 1 in `edx` and every register of the frame an
     /// unwritten one. A number or a `Bool` is returned in `rax`; any
     /// other value is left in the first register of the frame, for the
-    /// caller to take. When a register of the function can hold a
-    /// reference, the helper clears the frame.
+    /// caller to take. The helper clears the frame when a register holds
+    /// the last reference to a value, or one this code does not count.
     fn ret(&mut self, r: Reg) -> bool {
         let kind = self.kind(r);
         let nregs = self.code.nregs;
         if self.rets.get(self.func as usize) != Some(&kind) {
             return false;
         }
-        let mine = self.kinds.get(self.func as usize);
-        let plain = mine.is_some_and(|kinds| kinds.iter().all(|kind| *kind != Kind::Other));
         if let Some(tag) = kind.tag() {
             self.guard(r, tag);
         }
-        if let (Some(_), true) = (kind.tag(), plain && nregs <= MAX_CLEARED) {
-            for other in 0..nregs {
+        if nregs > MAX_CLEARED {
+            self.cleared_by_helper(kind);
+            self.returned();
+            return true;
+        }
+        for other in 0..nregs {
+            if self.kind(other) != Kind::Other {
                 self.guard_plain(other);
             }
+        }
+        // A part of the frame that is clear when the helper takes over
+        // stays so: it clears the rest.
+        let mut held = Vec::new();
+        for other in 0..nregs {
+            if other == r {
+                continue;
+            }
+            if self.kind(other) == Kind::Other {
+                self.uncounted(other, &mut held);
+            }
+            self.unwritten(other);
+        }
+        if kind != Kind::Other {
             // mov rax, [r + 8]
             self.val(&[0x48, 0x8B, 0x87], r);
-            for cleared in 0..nregs {
-                self.unwritten(cleared);
-            }
-        } else {
-            self.helper(self.helpers.step);
-            self.exit_if(NE);
-            if kind != Kind::Other {
-                // mov rax, [first register + 8]
-                self.val(&[0x48, 0x8B, 0x87], 0);
-                self.unwritten(0);
-            }
+            self.unwritten(r);
+        } else if r != 0 {
+            self.copied(r as usize, 0);
+            self.unwritten(r);
         }
-        // mov edx, 1; ret
+        self.returned();
+        if !held.is_empty() {
+            for at in held {
+                self.goes_here(at);
+            }
+            self.cleared_by_helper(kind);
+            self.returned();
+        }
+        true
+    }
+
+    /// Has the helper clear the frame. It leaves the value in the first
+    /// register, and from there a number or a `Bool` goes to `rax`.
+    fn cleared_by_helper(&mut self, kind: Kind) {
+        self.helped();
+        if kind != Kind::Other {
+            // mov rax, [first register + 8]
+            self.val(&[0x48, 0x8B, 0x87], 0);
+            self.unwritten(0);
+        }
+    }
+
+    /// `mov edx, 1; ret`
+    fn returned(&mut self) {
         self.bytes
             .extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0xC3]);
-        true
     }
 
     /// `mov qword [r], tag of Bool; mov qword [r + 8], 0`: `r` held no
@@ -1463,61 +1649,42 @@ impl Asm<'_> {
         Some(self.function())
     }
 
+    /// The code of an instruction. Whether it has a template: without one
+    /// it leaves for the interpreter.
+    fn instruction(&mut self, ins: Ins) -> bool {
+        let start = self.bytes.len();
+        let (fixups, calls) = (self.fixups.len(), self.calls.len());
+        if self.template(ins) {
+            if !super::keeps_tags(ins, self.fixups.len() != fixups) {
+                self.seen.clear();
+            }
+            return true;
+        }
+        // A template that gave up part way left nothing.
+        self.bytes.truncate(start);
+        self.fixups.truncate(fixups);
+        self.calls.truncate(calls);
+        self.seen.clear();
+        let made = super::helped(ins) && self.helped();
+        if !made {
+            self.leave(self.pc);
+            self.seen.clear();
+        }
+        made
+    }
+
     /// Assembles the function. Gives, for each instruction, where its
     /// code starts and whether it has a template.
     fn function(&mut self) -> Vec<(u32, bool)> {
-        let mut jump_targets = std::collections::HashSet::new();
-        for ins in &self.code.ins {
-            if let Ins::Jump(t)
-            | Ins::JumpIf(_, _, t)
-            | Ins::ForTest(_, _, t)
-            | Ins::ForNext(_, t) = *ins
-            {
-                jump_targets.insert(t as usize);
-            }
-        }
+        let landed_on = super::landed_on(self.code);
         let mut at = Vec::new();
         for (pc, ins) in self.code.ins.iter().enumerate() {
             self.pc = pc as u32;
-            if jump_targets.contains(&pc) {
+            if landed_on[pc] {
                 self.seen.clear();
             }
-            let start = self.bytes.len();
-            let (fixups, calls) = (self.fixups.len(), self.calls.len());
-            let saved_seen = self.seen.clone();
-            let mut made = self.template(*ins);
-            if !made {
-                // A template that gave up part way left nothing.
-                self.bytes.truncate(start);
-                self.fixups.truncate(fixups);
-                self.calls.truncate(calls);
-                self.seen.clear();
-                made = super::helped(*ins) && self.helped();
-                let _ = saved_seen;
-            } else if matches!(ins, Ins::Const(..)) {
-                // Const writes the exact same tag in both JIT and interpreter.
-            } else if matches!(
-                ins,
-                Ins::Move(..)
-                    | Ins::Bin(..)
-                    | Ins::Un(..)
-                    | Ins::JumpIf(..)
-                    | Ins::Len(..)
-                    | Ins::Get(..)
-                    | Ins::IsVariant(..)
-                    | Ins::Payload(..)
-                    | Ins::Prim(..)
-            ) && self.fixups.len() == fixups
-            {
-                // Pure ALU op with zero deopt exits: output tag is guaranteed in this basic block.
-            } else {
-                self.seen.clear();
-            }
-            if !made {
-                self.leave(pc as u32);
-                self.seen.clear();
-            }
-            at.push((start as u32, made));
+            let start = self.bytes.len() as u32;
+            at.push((start, self.instruction(*ins)));
         }
         // Past the last instruction, and where the templates leave.
         let end = self.code.ins.len() as u32;

@@ -1,6 +1,5 @@
 //! The JIT: machine code for the bytecode, on x86-64 and arm64 Linux.
-//! The templates in this file are those for x86-64; `a64` has the same
-//! templates for arm64.
+//! `x64` and `a64` have the same templates, one for each.
 //!
 //! One pass, one template per instruction, no register allocation: the
 //! values stay in the interpreter's frame, and machine code and the
@@ -28,13 +27,18 @@
 //! `ret` there clears the frame and returns the value. When code hands
 //! the run back with such calls in progress, each of them writes a
 //! record on the way out, and the interpreter takes the calls up from
-//! the records, in the frames where they are. A call of any other
-//! function is a machine call too, with helpers for what the templates
-//! cannot do: one clones the arguments into the new frame, the `ret`
-//! of the callee calls one that drops what the frame held and leaves
-//! the value in its first register, and the caller's code calls one
-//! that moves a value with a reference count to the register of the
-//! call.
+//! the records, in the frames where they are.
+//!
+//! A call of any other function is a machine call too. The code copies
+//! an argument that counts its references to the new frame and adds one
+//! to the count; when the result of the call goes to the register of the
+//! argument, the value is moved and not counted. A `ret` takes one from
+//! the count of each value the frame held and leaves its own value in
+//! the first register, and the caller's code moves it from there to the
+//! register of the call. A helper does each of these as a whole when a
+//! value is a text or a function, when a count would go to 0, when an
+//! argument is given twice, or when the frame has more than
+//! `MAX_CLEARED` registers.
 //!
 //! A read of an element of a vector, its length, and a write of an
 //! element back to the same variable have templates, for elements that
@@ -122,29 +126,28 @@ fn helped(ins: Ins) -> bool {
 
 /// Puts the arguments of a call in the parameters of the callee, whose
 /// frame `past` starts with. Nothing is written unless all of it can
-/// be.
+/// be. The result goes to `d`.
 fn passed(
     prog: &Program,
     code: &Code,
-    frame: &[Value],
-    past: &mut [Value],
+    room: (&mut [Value], &mut [Value]),
+    d: Reg,
     callee: u32,
     args: Args,
 ) -> Option<()> {
+    let (frame, past) = room;
     let into = prog.fns.get(callee as usize)?;
     let (from, count) = (args.0 as usize, args.1 as usize);
     let regs = code.args.get(from..from + count)?;
-    let fits = |r: &Reg, len: usize| (*r as usize) < len;
-    let room = past.len().min(into.nregs as usize);
-    if regs.len() != into.params.len()
-        || past.len() < into.nregs as usize
-        || !regs.iter().all(|r| fits(r, frame.len()))
-        || !into.params.iter().all(|p| fits(p, room))
-    {
+    let past = past.get_mut(..into.nregs as usize)?;
+    let fit = |(param, arg): (&Reg, &Reg)| {
+        (*param as usize) < past.len() && (*arg as usize) < frame.len()
+    };
+    if regs.len() != into.params.len() || !into.params.iter().zip(regs).all(fit) {
         return None;
     }
     for (param, arg) in into.params.iter().zip(regs) {
-        past[*param as usize] = frame[*arg as usize].clone();
+        past[*param as usize].put(crate::vm::argument(frame, regs, *arg, d));
     }
     Some(())
 }
@@ -166,13 +169,16 @@ fn step(prog: &Program, room: &mut [Value], func: u32, pc: u32) -> bool {
     };
     let (frame, past) = room.split_at_mut(nregs);
     match ins {
-        Ins::Call(_, callee, args) => passed(prog, code, frame, past, callee, args).is_some(),
+        Ins::Call(d, callee, args) => passed(prog, code, (frame, past), d, callee, args).is_some(),
         Ins::Ret(r) => {
             let Some(value) = frame.get_mut(r as usize) else {
                 return false;
             };
             let value = std::mem::replace(value, UNSET);
-            frame.fill(UNSET);
+            // Not `fill`, which clones the value it is given each time.
+            for register in &mut *frame {
+                register.put(UNSET);
+            }
             frame[0] = value;
             true
         }
@@ -210,6 +216,10 @@ enum Kind {
     Bool,
     Other,
 }
+
+/// An argument of a call: its register, the parameter, and its tag when
+/// it is a number or a `Bool`.
+type Pass = (Reg, usize, Option<u8>);
 
 impl Kind {
     fn of(ty: &Ty) -> Kind {
@@ -258,6 +268,42 @@ enum To {
     /// function, whose result goes to that register, did not return a
     /// value.
     Unwind(u32, u32, Reg),
+}
+
+/// Whether each instruction, and the place after the last, is one a jump
+/// goes to.
+fn landed_on(code: &Code) -> Vec<bool> {
+    let mut on = vec![false; code.ins.len() + 1];
+    for ins in &code.ins {
+        if let Ins::Jump(t) | Ins::JumpIf(_, _, t) | Ins::ForTest(_, _, t) | Ins::ForNext(_, t) =
+            *ins
+        {
+            if let Some(on) = on.get_mut(t as usize) {
+                *on = true;
+            }
+        }
+    }
+    on
+}
+
+/// Whether what is known of the registers' tags is still so after the
+/// template of this instruction, which can leave for the interpreter or
+/// not: it wrote the tag of its result and changed no other register.
+fn keeps_tags(ins: Ins, leaves: bool) -> bool {
+    match ins {
+        // Both engines write the same tag.
+        Ins::Const(..) => true,
+        Ins::Move(..)
+        | Ins::Bin(..)
+        | Ins::Un(..)
+        | Ins::JumpIf(..)
+        | Ins::Len(..)
+        | Ins::Get(..)
+        | Ins::IsVariant(..)
+        | Ins::Payload(..)
+        | Ins::Prim(..) => !leaves,
+        _ => false,
+    }
 }
 
 /// The machine code of a program.
@@ -376,32 +422,19 @@ pub(super) fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
     let two63: u128 = 1u128 << 63;
     let nc = two63 - 1 - (two63 % du);
     let mut p: u32 = 63;
-    let mut q1 = two63 / nc;
-    let mut r1 = two63 - q1 * nc;
-    let mut q2 = two63 / du;
-    let mut r2 = two63 - q2 * du;
+    let (mut q1, mut r1) = (two63 / nc, two63 % nc);
+    let (mut q2, mut r2) = (two63 / du, two63 % du);
     loop {
         p += 1;
-        q1 <<= 1;
-        r1 <<= 1;
-        if r1 >= nc {
-            q1 += 1;
-            r1 -= nc;
-        }
-        q2 <<= 1;
-        r2 <<= 1;
-        if r2 >= du {
-            q2 += 1;
-            r2 -= du;
-        }
+        (q1, r1) = doubled(q1, r1, nc);
+        (q2, r2) = doubled(q2, r2, du);
         let delta = du - r2;
-        if q1 < delta || (q1 == delta && r1 == 0) {
-            if p >= 127 {
-                return None;
-            }
-            continue;
+        if q1 > delta || (q1 == delta && r1 != 0) {
+            break;
         }
-        break;
+        if p >= 127 {
+            return None;
+        }
     }
     let q = q2 + 1;
     let add_n = q >= two63;
@@ -410,7 +443,7 @@ pub(super) fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
     if shift >= 64 {
         return None;
     }
-    for n in [
+    let edges = [
         i64::MIN,
         i64::MIN + 1,
         -d.saturating_add(1),
@@ -424,20 +457,28 @@ pub(super) fn signed_div_magic(d: i64) -> Option<(i64, u8, bool)> {
         d.saturating_add(1),
         i64::MAX - 1,
         i64::MAX,
-    ] {
-        let mut t = ((n as i128 * m as i128) >> 64) as i64;
-        if add_n {
-            t = t.wrapping_add(n);
-        }
-        if shift > 0 {
-            t >>= shift;
-        }
-        let q_sim = t.wrapping_add(((t as u64) >> 63) as i64);
-        if q_sim != n / d {
-            return None;
-        }
+    ];
+    let holds = |n: i64| by_magic(n, m, shift, add_n) == n / d;
+    edges.into_iter().all(holds).then_some((m, shift, add_n))
+}
+
+/// The quotient and remainder by `by` of twice the number `q` and `r` are
+/// those of.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn doubled(q: u128, r: u128, by: u128) -> (u128, u128) {
+    let more = u128::from(r << 1 >= by);
+    ((q << 1) + more, (r << 1) - more * by)
+}
+
+/// What the machine code for these numbers makes of `n`.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn by_magic(n: i64, m: i64, shift: u8, add_n: bool) -> i64 {
+    let mut t = ((n as i128 * m as i128) >> 64) as i64;
+    if add_n {
+        t = t.wrapping_add(n);
     }
-    Some((m, shift, add_n))
+    t >>= shift;
+    t.wrapping_add(((t as u64) >> 63) as i64)
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]

@@ -1,0 +1,15 @@
+# The longest a program may take in machine code, for R5: arch, program, ms.
+# Frozen from a quiet host, a tenth more than it took there.
+# aarch64: Cortex-X925, one core, load 0.92 at the start, 2026-12-22.
+aarch64	calls	5.24
+aarch64	cholesky	3.82
+aarch64	collatz	14.44
+aarch64	float	24.77
+aarch64	fold	37.98
+aarch64	gather	2.96
+aarch64	list	50.57
+aarch64	loop	27.94
+aarch64	matmul	2.58
+aarch64	record	29.46
+aarch64	sieve	2.14
+aarch64	vector	2.87
