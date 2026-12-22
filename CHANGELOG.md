@@ -10,6 +10,8 @@
 - **Five-artifact schema:** `contracts/ruchy-five-artifact-v1.yaml` is frozen, with 8 synthetic fixture rows. (#654)
 - **Release scripts:** the 24-hour cadence gate reads crates.io first and refuses clock overrides; the Hugging Face exporter is split in two repositories and scans for sealed-test leakage. Nothing is uploaded to Hugging Face with this release. (#655, #663, #664)
 - **Smaller source:** 2,056 lines removed from `src/`, with a line-budget gate (`scripts/verify-loc-budget.sh`). (#656)
+- **Fixed: 5.19.0 shipped with six failing tests.** CI ran only part of the suite. Four simulations had outgrown the 4 KiB WASM limit (`nbody_gravity`, `lu_decomp_3x3`, `crank_nicolson_1d`, `gray_scott_rd`), and one soundness test expected an old status name. Direct WASM now shares its fault path between sites, which brings all four under 4,096 bytes with every check kept. (#667)
+- **Faster tests:** debug builds use `opt-level = 1`, which takes the suite from about 338 to 183 CPU-seconds on a 20-core arm64 host. MCP tests no longer share temp files between processes. (#667)
 - **Pages dashboard:** <https://paiml.github.io/ruchy/>, built from the committed receipts. It is not part of the crate. (#665)
 - **README** rewritten and checked against a SHACL shape. (#653)
 - **YAML examples:** Kalman and PID, Black-Scholes, and an RK4 pendulum. (#650, #651, #652)
