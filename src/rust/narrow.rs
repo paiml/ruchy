@@ -66,7 +66,7 @@ struct Search<'a> {
     struck: Struck,
 }
 
-impl Search<'_> {
+impl<'a> Search<'a> {
     fn strike(&mut self, large: bool, p: Place) {
         if large {
             self.struck.large.insert(p);
@@ -160,6 +160,29 @@ impl Search<'_> {
         }
     }
 
+    /// Strikes out what is so whatever the operations do, and gives these
+    /// with the number of their function.
+    fn start(&mut self) -> Vec<(usize, &'a Op)> {
+        let module = self.module;
+        let mut ops = Vec::new();
+        for (at, f) in module.fns.iter().enumerate() {
+            let regs = f.regs.iter().enumerate();
+            let others = regs.filter(|(_, t)| !indices(t));
+            (self.struck.wide).extend(others.map(|(r, _)| (at, r as Reg)));
+            self.struck.wide.extend(f.result.map(|r| (at, r)));
+            if f.export || f.tool || f.name == "main" {
+                self.open(at);
+            }
+            let mut own = Vec::new();
+            flat(&f.body, &mut own);
+            for c in f.requires.iter().chain(&f.ensures) {
+                flat(&c.ops, &mut own);
+            }
+            ops.extend(own.into_iter().map(|op| (at, op)));
+        }
+        ops
+    }
+
     /// `d` is as large as `n` says.
     fn length(&mut self, d: Place, n: Place) {
         if self.struck.large.contains(&n) {
@@ -196,24 +219,7 @@ pub(super) fn find(module: &Module) -> HashSet<Place> {
             .collect(),
         struck: Struck::default(),
     };
-    let mut ops = Vec::new();
-    for (at, f) in module.fns.iter().enumerate() {
-        for (r, _) in types(at).filter(|(_, t)| !indices(t)) {
-            search.struck.wide.insert((at, r));
-        }
-        if f.export || f.tool || f.name == "main" {
-            search.open(at);
-        }
-        if let Some(r) = f.result {
-            search.struck.wide.insert((at, r));
-        }
-        let mut own = Vec::new();
-        flat(&f.body, &mut own);
-        for c in f.requires.iter().chain(&f.ensures) {
-            flat(&c.ops, &mut own);
-        }
-        ops.extend(own.into_iter().map(|op| (at, op)));
-    }
+    let ops = search.start();
     loop {
         let before = (search.struck.large.len(), search.struck.wide.len());
         for (f, op) in &ops {

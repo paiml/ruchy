@@ -86,6 +86,32 @@ fn level<'m>(op: &'m Op, named: &[u32]) -> Option<Level<'m>> {
     })
 }
 
+/// Whether `kind` can fault on whole numbers.
+fn counts(kind: BinOp) -> bool {
+    matches!(
+        kind,
+        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+    )
+}
+
+/// The three loops of the nest `op`, from the outer one in.
+fn levels<'m>(op: &'m Op, named: &[u32]) -> Option<[Level<'m>; 3]> {
+    let rows = level(op, named)?;
+    let middle = level(rows.next?, named)?;
+    let deep = level(middle.next?, named)?;
+    deep.next.is_none().then_some([rows, middle, deep])
+}
+
+/// Whether two turns of the inner loops never have the same of these places:
+/// see `fold_places_differ`. The innermost loop has `turns` turns at most.
+fn apart((depth, [_, ci, cj]): &(usize, Sum), turns: i64) -> bool {
+    match depth {
+        1 => *ci >= 1 && *cj == 0,
+        2 => *cj >= 1 && cj.checked_mul(turns - 1).is_some_and(|w| w < *ci),
+        _ => false,
+    }
+}
+
 fn plus(a: Sum, b: Sum) -> Option<Sum> {
     let [x, y, z] = [0, 1, 2].map(|k| a[k].checked_add(b[k]));
     Some([x?, y?, z?])
@@ -115,6 +141,47 @@ struct Known {
 }
 
 impl Known {
+    /// What is known at the end of a nest, and how many turns its innermost
+    /// loop has at most. `None` if two turns of the outer loop could not
+    /// change places.
+    fn of(levels: &[Level; 3]) -> Option<(Known, i64)> {
+        let [row, lo, hi] = levels[0].range;
+        let mut known = Known::default();
+        known.vary.insert(row);
+        known.made.insert(row);
+        let mut dsts: HashSet<Reg> = levels.iter().map(|l| l.range[0]).collect();
+        for op in levels.iter().flat_map(|l| l.ops.iter()) {
+            dsts.extend(crate::verify::parts(op).0);
+            if let Op::SetIndex(d, ..) = op {
+                known.wrote.insert(*d);
+            }
+        }
+        if dsts.contains(&lo) || dsts.contains(&hi) {
+            return None;
+        }
+        let (mut last, mut turns) = (0, 0);
+        for (depth, Level { range, ops, .. }) in levels.iter().enumerate() {
+            if depth > 0 {
+                let (from, end) = known.range(depth, *range, last)?;
+                (last, turns) = (end - 1, end - from);
+            }
+            for op in ops {
+                if known.early(&dsts, op) {
+                    return None;
+                }
+                known.add(depth, op)?;
+            }
+        }
+        Some((known, turns))
+    }
+
+    /// Whether `op` reads a register of the nest, `dsts`, before it is
+    /// written.
+    fn early(&self, dsts: &HashSet<Reg>, op: &Op) -> bool {
+        (crate::verify::parts(op).1.iter())
+            .any(|r| dsts.contains(r) && !self.made.contains(r) && !self.wrote.contains(r))
+    }
+
     /// Adds what the operation of the loop `depth` gives. `None` if two
     /// turns of the outer loop could then not change places.
     fn add(&mut self, depth: usize, op: &Op) -> Option<()> {
@@ -137,18 +204,22 @@ impl Known {
         {
             self.vary.insert(d);
         }
+        if let Some(sum) = self.sum(op) {
+            self.sums.insert(d, sum);
+        }
+        self.made.insert(d).then_some(())
+    }
+
+    /// What `op` gives as a sum, if it is one.
+    fn sum(&self, op: &Op) -> Option<Sum> {
         let sum = |r: &Reg| self.sums.get(r).copied();
-        let sum = match op {
+        match op {
             Op::Const(_, Const::Nat(n)) => i64::try_from(*n).ok().map(|n| [n, 0, 0]),
             Op::Move(_, a) => sum(a),
             Op::Bin(_, BinOp::Add, a, b) => sum(a).zip(sum(b)).and_then(|(a, b)| plus(a, b)),
             Op::Bin(_, BinOp::Mul, a, b) => sum(a).zip(sum(b)).and_then(|(a, b)| times(a, b)),
             _ => None,
-        };
-        if let Some(sum) = sum {
-            self.sums.insert(d, sum);
         }
-        self.made.insert(d).then_some(())
     }
 
     /// The values from which and below which the variable of an inner loop
@@ -178,23 +249,25 @@ impl<'m> Emit<'m> {
             return false;
         }
         let small = |r: &Reg| reg_ty(f, *r).is_ok_and(copied);
-        let whole = |r: &Reg| matches!(reg_ty(f, *r).map(bare), Ok(Ty::Int | Ty::Nat));
         let own = |r: &Reg| names.get(*r as usize) == self.named.get(*r as usize);
         let proven = self.proofs.contains_key(&std::ptr::from_ref(op));
+        if let Op::SetIndex(d, a, _, v) = op {
+            return d == a && proven && self.held.contains(a) && small(v);
+        }
+        let dst = crate::verify::parts(op).0;
+        dst.is_some_and(|d| small(&d) && own(&d)) && self.safe(f, op, proven)
+    }
+
+    /// Whether `op`, which writes no vector, is of a kind that cannot fault.
+    fn safe(&self, f: &Func, op: &Op, proven: bool) -> bool {
+        let whole = |r: &Reg| matches!(reg_ty(f, *r).map(bare), Ok(Ty::Int | Ty::Nat));
         match op {
-            Op::SetIndex(d, a, _, v) => d == a && proven && self.held.contains(a) && small(v),
-            Op::Index(d, a, _) => proven && self.held.contains(a) && small(d) && own(d),
-            Op::Const(d, _) | Op::Move(d, _) => small(d) && own(d),
-            Op::Bin(d, kind, a, _) => {
-                let safe = proven
-                    || !whole(a)
-                    || !matches!(
-                        kind,
-                        BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
-                    );
-                safe && small(d) && small(a) && own(d)
+            Op::Index(_, a, _) => proven && self.held.contains(a),
+            Op::Const(..) | Op::Move(..) => true,
+            Op::Bin(_, kind, a, _) => {
+                reg_ty(f, *a).is_ok_and(copied) && (proven || !whole(a) || !counts(*kind))
             }
-            Op::Un(d, UnOp::Neg, a) => (proven || !whole(a)) && small(d) && own(d),
+            Op::Un(_, UnOp::Neg, a) => proven || !whole(a),
             _ => false,
         }
     }
@@ -202,77 +275,30 @@ impl<'m> Emit<'m> {
     /// The nest `op`, if it can be written in blocks and is of the kind that
     /// is worth it: its innermost loop adds to elements of a vector.
     pub(super) fn nest(&self, f: &Func, op: &'m Op) -> Option<Nest<'m>> {
-        let rows = level(op, &self.named)?;
-        let middle = level(rows.next?, &self.named)?;
-        let deep = level(middle.next?, &self.named)?;
-        let levels = [rows, middle, deep];
+        let levels = levels(op, &self.named)?;
         let mut names = vec![0; self.named.len()];
         alias::count(std::slice::from_ref(op), &mut names);
-        let same = |r: Reg| names.get(r as usize) == self.named.get(r as usize);
-        let ranges = levels.each_ref().map(|l| l.range);
+        let own = |r: &Reg| names.get(*r as usize) == self.named.get(*r as usize);
         let nat = |r: &Reg| matches!(reg_ty(f, *r), Ok(Ty::Nat));
-        let [_, lo, hi] = ranges[0];
-        let all = || levels.iter().flat_map(|l| l.ops.iter().copied());
-        if levels[2].next.is_some()
-            || !ranges.iter().flatten().all(nat)
-            || !ranges.iter().all(|[var, ..]| same(*var))
+        let ranges = levels.each_ref().map(|l| l.range);
+        let mut ops = levels.iter().flat_map(|l| l.ops.iter());
+        if !ranges.iter().flatten().all(nat)
+            || !ranges.iter().all(|[var, ..]| own(var))
             // The copy for the turns left starts at another value of `lo`.
-            || names.get(lo as usize) != Some(&1)
-            || !all().all(|op| self.quiet(f, op, &names))
+            || names.get(ranges[0][1] as usize) != Some(&1)
+            || !ops.all(|op| self.quiet(f, op, &names))
         {
             return None;
         }
-        let writes = |op: &Op| crate::verify::parts(op).0;
-        let mut known = Known::default();
-        known.vary.insert(ranges[0][0]);
-        known.made.insert(ranges[0][0]);
-        for op in all() {
-            if let Op::SetIndex(d, ..) = op {
-                known.wrote.insert(*d);
-            }
-        }
-        let dsts: HashSet<Reg> = all()
-            .filter_map(writes)
-            .chain(ranges.iter().map(|[var, ..]| *var))
-            .collect();
-        if dsts.contains(&lo) || dsts.contains(&hi) {
-            return None;
-        }
-        let (mut spans, mut last) = ([(0, 0); 3], 0);
-        for (depth, Level { range, ops, .. }) in levels.iter().enumerate() {
-            if depth > 0 {
-                spans[depth] = known.range(depth, *range, last)?;
-                last = spans[depth].1 - 1;
-            }
-            for op in ops {
-                let (_, read) = crate::verify::parts(op);
-                let early = |r: &Reg| {
-                    dsts.contains(r) && !known.made.contains(r) && !known.wrote.contains(r)
-                };
-                if read.iter().any(early) {
-                    return None;
-                }
-                known.add(depth, op)?;
-            }
-        }
-        let turns = spans[2].1 - spans[2].0;
-        if turns < LEAST {
-            return None;
-        }
-        // See `fold_places_differ`.
-        let width = turns - 1;
-        let apart = |(depth, [_, ci, cj]): &(usize, Sum)| match depth {
-            1 => *ci >= 1 && *cj == 0,
-            2 => *cj >= 1 && cj.checked_mul(width).is_some_and(|w| w < *ci),
-            _ => false,
-        };
-        let reads = |op: &Op| matches!(op, Op::Index(_, a, _) if known.wrote.contains(a));
-        (known.places.values().all(apart) && levels[2].ops.iter().any(|op| reads(op))).then_some(
-            Nest {
-                levels,
-                vary: known.vary,
-            },
-        )
+        let (known, turns) = Known::of(&levels)?;
+        let sums = |op: &&Op| matches!(op, Op::Index(_, a, _) if known.wrote.contains(a));
+        let good = turns >= LEAST
+            && known.places.values().all(|p| apart(p, turns))
+            && levels[2].ops.iter().any(sums);
+        good.then_some(Nest {
+            levels,
+            vary: known.vary,
+        })
     }
 
     /// Writes the blocks of `nest`, and gives the name of the first turn
