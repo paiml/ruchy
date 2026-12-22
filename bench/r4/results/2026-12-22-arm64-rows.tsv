@@ -1,0 +1,30 @@
+# arm64 host, 2026-12-22, rustc 1.100.1, emitter, programs and references at 0aefaddb1
+# aarch64, core 19, proven checks left out: true, median of 10 runs
+# load at start: 0.44
+track	program	reference	reference s	emitted s	ratio
+1	dot-large	dot-large	0.2905	0.2903	1.001
+2	dot-large	dot-large	0.2905	0.2903	1.001
+1	dot-small	dot-small	0.2226	0.2229	0.999
+2	dot-small	dot-small	0.2226	0.2229	0.999
+1	fixed-large	fixed-large	0.0761	0.0919	0.828
+2	fixed-large	track2/fixed-large	0.0758	0.0919	0.826
+1	fixed-small	fixed-small-slices	0.1213	0.0871	1.393
+2	fixed-small	fixed-small-slices	0.1213	0.0871	1.393
+1	gather-large	gather-large-u32	0.3980	0.4138	0.962
+2	gather-large	gather-large-u32	0.3980	0.4138	0.962
+1	gather-small	gather-small-u32	0.3345	0.3359	0.996
+2	gather-small	gather-small-u32	0.3345	0.3359	0.996
+1	parse-large	parse-large	0.2344	0.2321	1.010
+2	parse-large	parse-large	0.2344	0.2321	1.010
+1	parse-small	parse-small	0.1185	0.1113	1.065
+2	parse-small	parse-small	0.1185	0.1113	1.065
+1	pipeline-large	pipeline-large	0.0841	0.0840	1.000
+2	pipeline-large	pipeline-large	0.0841	0.0840	1.000
+1	pipeline-small	pipeline-small	0.1228	0.1109	1.107
+2	pipeline-small	pipeline-small	0.1228	0.1109	1.107
+1	stencil-large	stencil-large	0.1155	0.1155	1.000
+2	stencil-large	stencil-large	0.1155	0.1155	1.000
+1	stencil-small	stencil-small	0.0846	0.0812	1.042
+2	stencil-small	stencil-small	0.0846	0.0812	1.042
+# track 1: geometric mean 1.027 (target 0.996), worst 0.828 (floor 0.97)
+# track 2: geometric mean 1.026 (target 1.02), worst 0.826 (floor 0.97)

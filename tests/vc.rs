@@ -989,6 +989,31 @@ fn a_vector_with_an_unproven_element_is_not_reached_from_a_row() {
     assert_eq!(fewer, [0, 2, 3, 4, 5, 6]);
 }
 
+/// `x` is only read, by its rows, and the innermost loop also uses all
+/// of it: passes it on, and copies it. It is then not held as a slice, and no
+/// pointer may be made to it.
+#[test]
+fn a_vector_the_loop_also_uses_whole_is_not_reached_from_a_row() {
+    let passed = ROWS
+        .replace("* x[r * 4 + j]\n", "* x[r * 4 + j] + g x\n")
+        .replace("def f (x", "def g (x : Vec f64 12) : f64 := x[0]\ndef f (x");
+    let copied = ROWS
+        .replace("let mut a", "let mut z := zeros 12\n  let mut a")
+        .replace("* x[r * 4 + j]\n", "* x[r * 4 + j]\n        z := x\n")
+        .replace("a[0] + 10.0", "z[1] + a[0] + 10.0");
+    for (n, src) in [passed, copied].iter().enumerate() {
+        assert_ne!(src, ROWS);
+        let module = module(src);
+        let rust = rust_with_all_proved(&module);
+        assert!(!rust.contains(".as_ptr()"), "{rust}");
+        assert!(rust.contains(".as_mut_ptr()"), "{rust}");
+        let value = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+        let value = value.unwrap_or_else(|fault| panic!("{fault}"));
+        let want = (format!("{value}\n"), String::new(), Some(0));
+        assert_eq!(built(&rust, 1001 + n), want, "{rust}");
+    }
+}
+
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
