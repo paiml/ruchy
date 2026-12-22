@@ -167,8 +167,7 @@ all rows of a matrix at once, writes stencils on slices, and reaches a
 proven element from the start of its row.
 
 `results/2026-12-22-arm64-rows.tsv`: load 0.44 at the start, one core,
-proven checks left out. An earlier run (load 0.76) had 1.028 on both
-tracks, and no program further than 0.007 from these ratios.
+proven checks left out.
 
 - Track 1: geometric mean 1.027, over the target of 0.996.
 - Track 2: geometric mean 1.026, over the target of 1.02.

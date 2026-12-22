@@ -91,7 +91,7 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 ## Prover Soundness & Proof-Carrying Hints (M7 v5.4.0)
 
-- `core::hint::assert_unchecked` is emitted strictly inside Lean 4.15.0–proven `Op::Index` blocks (`/* PROOF: ob_... */`), and not for an element reached by a pointer from the start of its row; unproven code remains `#![forbid(unsafe_code)]`. Such pointers were run under Miri by hand on 2026-12-22 (small sizes of the R4 programs `pipeline`, `fixed` and `gather`, and the program `ROWS` of `tests/vc.rs`): no undefined behaviour was reported. No CI job does this.
+- `core::hint::assert_unchecked` is emitted strictly inside Lean 4.15.0–proven `Op::Index` blocks (`/* PROOF: ob_... */`), and not for an element reached by a pointer from the start of its row; unproven code remains `#![forbid(unsafe_code)]`. Such pointers were run under Miri by hand on 2026-12-22 (small sizes of the R4 programs `pipeline`, `fixed` and `gather`, and the program `ROWS` of `tests/vc.rs`): no undefined behaviour was reported (`bench/r4/results/2026-12-22-miri.tsv`). No CI job does this.
 - Continuous soundness validation: 2,048-seed Dynamic Fact-Oracle (`tests/m7_fact_oracle.rs`, 0 violations) and 26-case false-contract refusal suite (`tests/m7_false_contracts.rs`, 0 of 26 proven by Lean 4.15.0).
 
 ## Miri-Verified `#[repr(C)]` JIT Aggregate Layout (M9 v5.5.0)
