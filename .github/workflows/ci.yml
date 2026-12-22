@@ -24,6 +24,8 @@ jobs:
     with:
       repo: ${{ github.event.repository.name }}
       coverage_on: tag
+      # The shared workflow pins an x86-64-only image; without X64 a job can land on an arm64 runner and fail to pull it.
+      runs_on: '["self-hosted","X64","clean-room"]'
     secrets: inherit
 
   examples-prove:
