@@ -302,7 +302,10 @@ fn main() {
     }
     let ways = ways();
     let done = match args[1].as_str() {
-        "check" => spec(&ways, &args[2]).and_then(|n| check(&ways, false).map(|m| n + m)),
+        // Where every input there is is tried, the others are among them.
+        "check" => spec(&ways, &args[2]).and_then(|n| {
+            check(&ways, false).map(|m| if EVERY { 1 << 32 } else { n + m })
+        }),
         "loose" => check(&ways, true),
         _ => {
             // The inputs lie at another address in each run.

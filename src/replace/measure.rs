@@ -118,11 +118,12 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
     let (checked, plain) = (checked?, plain?);
     let spec = dir.0.join("spec.txt").display().to_string();
     let (mut inputs, mut farthest) = (0, None);
+    // Both builds are given the same inputs, which count once.
     for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
         let said = start(exe, &args)?;
         let mut words = said.strip_prefix("ok ").unwrap_or("").split_whitespace();
         let count = words.next().and_then(|n| n.parse::<u64>().ok());
-        inputs += count.ok_or_else(|| wrong(&said))?;
+        inputs = inputs.max(count.ok_or_else(|| wrong(&said))?);
         if let [far, before, after] = words.collect::<Vec<_>>()[..] {
             farthest = Some(format!("{far} of it: {after}, was {before}"));
         }
@@ -345,7 +346,7 @@ fn program(job: &Job, mods: &[String]) -> String {
         .collect();
     let _ = writeln!(out, "fn read(w: &[&str]) -> In {{ ({reads}) }}");
     // A function of one `f32` is compared on every one there is.
-    let all = if matches!(
+    let every = matches!(
         params[..],
         [(
             _,
@@ -354,14 +355,15 @@ fn program(job: &Job, mods: &[String]) -> String {
                 slice: false
             }
         )]
-    ) {
+    );
+    let all = if every {
         "for b in ($t as u64..1 << 32).step_by($n) { if $look(&(f32::from_bits(b as u32),)) { break; } }"
     } else {
         ""
     };
     let _ = writeln!(
         out,
-        "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}"
+        "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}\nconst EVERY: bool = {every};"
     );
     out += &features(job.found);
     let _ = writeln!(
