@@ -66,6 +66,7 @@ mod recursion;
 mod runtime;
 mod sparse;
 mod tensor;
+mod window;
 
 use recursion::has_recursion;
 use runtime::assemble_runtime;
@@ -331,6 +332,8 @@ struct Emit<'m> {
     /// The registers that surely have a value at the operation being
     /// written: see [`alias::locals`].
     known: Vec<Reg>,
+    /// The windows of the loops being written: see `window`.
+    windows: window::Windows,
     /// Selected bit-exact Rust lowering schedule (`S0..S3`).
     schedule: RustSchedule,
     plan: fusion::FusionPlan,
@@ -575,6 +578,7 @@ fn written(
         apart: false,
         named: Vec::new(),
         known: Vec::new(),
+        windows: window::Windows::default(),
         schedule,
         plan: fusion::FusionPlan::default(),
         out: String::new(),
@@ -1013,6 +1017,9 @@ impl<'m> Emit<'m> {
     /// A write of `v` at `i` in the vector `a`, which gives `d`.
     fn set_index(&mut self, f: &Func, op: &Op, [d, a, i, v]: [Reg; 4]) -> R<String> {
         let value = own(f, &self.taken, v)?;
+        if let Some(element) = self.windows.element(op) {
+            return Ok(format!("{{ let v = {value}; {element} = v; }}"));
+        }
         let id = self.proofs.get(&std::ptr::from_ref(op));
         self.unsafes += usize::from(id.is_some());
         let from = if d == a {
@@ -1111,8 +1118,38 @@ impl<'m> Emit<'m> {
         Ok(())
     }
 
-    /// A `Loop` or a `For`.
+    /// A `Loop` or a `For`, written twice if it can run on
+    /// windows of its vectors: see `window`.
     fn looped(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+        let proven = |op: &Op| self.proofs.contains_key(&std::ptr::from_ref(op));
+        let around = window::Around {
+            f,
+            held: &self.held,
+            apart: self.apart,
+            proven: &proven,
+            windows: &self.windows,
+        };
+        let Some(new) = window::find(&around, op) else {
+            return self.turns(f, op, depth);
+        };
+        let before = self.windows.clone();
+        let [starts, open] = self.windows.open(new);
+        self.line(depth, "{");
+        self.line(depth + 1, &starts);
+        self.line(depth + 1, &open);
+        self.turns(f, op, depth + 2)?;
+        self.line(depth + 1, "} else {");
+        self.windows = before.clone();
+        self.windows.plain = true;
+        self.turns(f, op, depth + 2)?;
+        self.windows = before;
+        self.line(depth + 1, "}");
+        self.line(depth, "}");
+        Ok(())
+    }
+
+    /// The loop itself.
+    fn turns(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
         match op {
             Op::Loop(ops) => self.left(f, ops, depth, "loop ")?,
             Op::For(var, lo, hi, ops) => {
@@ -1159,6 +1196,9 @@ impl<'m> Emit<'m> {
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
+        if let Some(value) = self.windows.value(op) {
+            return Ok(value);
+        }
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
             let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
             self.unsafes += unsafes;
