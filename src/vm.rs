@@ -1047,9 +1047,9 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::NearestF64 => converted(prim, &args[0])?,
         Prim::SumF32 => sum_f32(&args[0])?,
         _ if crate::floats::has(prim) => crate::floats::call(prim, args)
-            .ok_or_else(|| bad("a function of floats, of other values"))?,
-        Prim::Zeros => filled(&args[0], &Value::F64(0.0))?,
-        Prim::Fill => filled(&args[0], &args[1])?,
+            .ok_or_else(|| bad(&format!("`{prim:?}` of a value of another type")))?,
+        Prim::Zeros => filled(&args[0], &Value::F64(0.0), "`zeros` of a value")?,
+        Prim::Fill => filled(&args[0], &args[1], "`fill` of a count")?,
         // The number, once it is held to be a place in the vector.
         Prim::Fin => {
             let Value::Agg(items) = &args[0] else {
@@ -1068,9 +1068,9 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
 }
 
 /// A vector of as many of the one value as the count says.
-fn filled(count: &Value, value: &Value) -> Result<Value, Fault> {
+fn filled(count: &Value, value: &Value, what: &str) -> Result<Value, Fault> {
     let Value::Nat(n) = count else {
-        return Err(bad("a vector of a length that is not a Nat"));
+        return Err(bad(&format!("{what} that is not a Nat")));
     };
     let n = usize::try_from(*n).map_err(|_| Fault::Memory)?;
     let mut out = Vec::new();

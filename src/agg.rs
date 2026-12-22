@@ -15,9 +15,10 @@ use std::ptr::{null_mut, NonNull};
 /// `#[repr(C)]` header read directly by JIT machine code at compile-time
 /// `core::mem::offset_of!` offsets (`strong`, `weak`, `ptr`, `len`).
 /// The values are where `ptr` says: right after the header in a block
-/// of at most `SMALL`, whose `cap` is how many it has room for, or in the
-/// memory of a `Vec`.
-#[repr(C)]
+/// of at most `SMALL`, whose `cap` is `BLOCK` and how many it has room
+/// for, or in the memory of a `Vec`. Aligned as a value also where a word
+/// has 4 bytes, so that nothing lies between the header and the values.
+#[repr(C, align(8))]
 pub(crate) struct AggInner {
     pub strong: Cell<usize>,
     pub weak: Cell<usize>,
@@ -30,10 +31,13 @@ pub(crate) struct AggInner {
 /// stays in the `Vec` it was made in.
 const SMALL: usize = 8;
 
+/// Set in the `cap` of a block with its values after its header. No `Vec`
+/// has room for as many values.
+const BLOCK: usize = 1 << (usize::BITS - 1);
+
 /// The bytes of a block of `n` values: the header, then the values.
 fn block(n: usize) -> Layout {
     let bytes = size_of::<AggInner>() + n * size_of::<Value>();
-    // Both have the alignment of a word, so nothing lies between them.
     const { assert!(align_of::<AggInner>() == align_of::<Value>()) };
     Layout::from_size_align(bytes, align_of::<AggInner>()).expect("a few hundred bytes")
 }
@@ -126,7 +130,7 @@ impl AggRc {
                 weak: Cell::new(1),
                 ptr,
                 len: n,
-                cap: n,
+                cap: n | BLOCK,
             });
         }
         Self { inner }
@@ -134,10 +138,7 @@ impl AggRc {
 
     /// Whether the values are in the block of the header.
     fn small(&self) -> bool {
-        // SAFETY: one header past the start is inside the block or its
-        // end; nothing is read there.
-        let after = unsafe { self.inner.as_ptr().add(1) };
-        std::ptr::eq(self.header().ptr, after.cast())
+        self.header().cap & BLOCK != 0
     }
 
     #[inline]
@@ -225,7 +226,7 @@ impl Drop for AggRc {
                 drop(Items(work));
             }
             let h = self.header();
-            let (n, inner) = (h.cap, self.inner);
+            let (n, inner) = (h.cap & !BLOCK, self.inner);
             // SAFETY: we own the block. Its values, if any are left, are
             // dropped once here, and none of them is the last to refer
             // to a block with values in it, so nothing recurses.
@@ -281,6 +282,7 @@ mod tests {
                 let second = AggRc::of(&from, made);
                 assert_eq!((first.len(), second.len()), (n, n));
                 assert_eq!(first.small(), n <= SMALL);
+                assert!(!AggRc::new(Vec::with_capacity(n)).small());
                 let shared = first.clone();
                 if n > 1 {
                     first.make_mut_slice()[1] = Value::Int(-7);
