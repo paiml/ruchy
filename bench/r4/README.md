@@ -10,7 +10,7 @@ versions of a program print the same value.
 | `stencil-small`, `stencil-large` | 3-point stencil over 2^15 and 2^20 `f64`, two sweeps a round | `windows(3)` |
 | `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of indices of type `Fin n` | checked indexing, `u64` indices; `.u32`: `u32` indices |
 | `parse-small`, `parse-large` | sum of the decimal fields of a text of character codes | `split` and `fold` over bytes; `.bytes`: one loop over the bytes |
-| `pipeline-small`, `pipeline-large` | ridge regression, 512 rows of 8 and 65,536 rows of 16: normal equations, Cholesky, solve, loss | slices and `chunks_exact` |
+| `pipeline-small`, `pipeline-large` | ridge regression, 512 rows of 8 and 65,536 rows of 16: normal equations (the lower triangle, which is all `cholesky` reads), Cholesky, solve, loss | slices and `chunks_exact` |
 | `fixed-small`, `fixed-large` | the same with the sizes written in the program | arrays; `.slices`: as in the pipeline |
 
 - **Track 1**: `NAME.rs` and every `NAME.OTHER.rs` use only `std` and
@@ -157,3 +157,36 @@ indices and the emitted Rust 8-byte ones. In the parser, the reference
 that loops over the bytes is half as fast as `split` and `fold` on the
 small text (0.254 s and 0.121 s, in a run on a busy host), so a win over it
 alone would have said little.
+
+## Both means are met, the floor is not (2026-12-22)
+
+Two changes since the last section. The programs and references of
+`pipeline` and `fixed` now fill only the lower triangle of the normal
+equations, on both sides, as `cholesky` reads no more. The emitter takes
+all rows of a matrix at once, writes stencils on slices, and reaches a
+proven element from the start of its row.
+
+`results/2026-12-22-arm64-rows.tsv`: load 0.44 at the start, one core,
+proven checks left out. An earlier run (load 0.76) had 1.028 on both
+tracks, and no program further than 0.007 from these ratios.
+
+- Track 1: geometric mean 1.027, over the target of 0.996.
+- Track 2: geometric mean 1.026, over the target of 1.02.
+- The floor of 0.97 is not met by two programs on either track, so
+  **R4 is not met**: `fixed-large` 0.83 and `gather-large` 0.96. Every
+  other program is at 0.996 or more.
+
+What is known of the two:
+
+- `fixed-large`: the reference has its 16 by 16 matrix on the stack, and
+  the emitted Rust has it on the heap, where `malloc` starts it 16 bytes
+  into a cache line. With an allocator that starts it on a line, tried by
+  hand, the ratio is 1.004. Such an allocator needs `unsafe`, which the
+  Rust Ruchy writes without `RUCHY_LEAN` does not have, so it is not in
+  the emitter.
+- `gather-large`: the fastest reference has 4-byte indices, and the
+  emitted Rust has 8-byte ones, so it reads twice the bytes. Indices of 4
+  bytes would need a fault for a vector too long for them, which the
+  interpreter does not have.
+
+There is still no run on a quiet x86-64 host, and the set is not frozen.
