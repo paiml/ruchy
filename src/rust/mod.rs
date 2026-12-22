@@ -23,12 +23,15 @@
 //! or proven, and the checker gives the type `Fin n` to nothing else.
 //!
 //! - A register is a local of its type. `Int` is `i64`, `Nat` is `u64`,
-//!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`. Each tuple type,
+//!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`; one of indices is
+//!   `Rc<Vec<u32>>` where they all fit: see `narrow`. Each tuple type,
 //!   each record type and each function type is a struct, and each sum
 //!   type is an enum behind an `Rc`. A declared type with parameters is
 //!   written once for each set of arguments it is used with.
 //! - A loop takes each vector it only reads and writes elements of as
-//!   one slice before its first turn: see `held`.
+//!   one slice before its first turn: see `held`. A nest that adds the
+//!   rows of a table into a small one takes eight rows at a time: see
+//!   `jam`.
 //! - A function gives `Result<T, Box<Fault>>`: the fault is behind a
 //!   pointer so that a result with a number in it comes back in
 //!   registers, and memory for it is asked for only when a program
@@ -61,7 +64,9 @@ mod alias;
 mod aprender;
 mod fft;
 mod fusion;
+mod jam;
 mod maps;
+mod narrow;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod plain;
 #[cfg(not(target_family = "wasm"))]
@@ -341,6 +346,8 @@ struct Emit<'m> {
     /// The registers that surely have a value at the operation being
     /// written: see [`alias::locals`].
     known: Vec<Reg>,
+    /// The registers that hold a vector of 4-byte indices: see `narrow`.
+    narrow: HashSet<narrow::Place>,
     /// The windows of the loops being written: see `window`.
     windows: window::Windows,
     /// Selected bit-exact Rust lowering schedule (`S0..S3`).
@@ -587,6 +594,7 @@ fn written(
         apart: false,
         named: Vec::new(),
         known: Vec::new(),
+        narrow: narrow::find(module),
         windows: window::Windows::default(),
         schedule,
         plan: fusion::FusionPlan::default(),
@@ -687,6 +695,20 @@ impl<'m> Emit<'m> {
             Ty::Named(..) => self.made(t),
             Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
         })
+    }
+
+    /// Whether the register holds a vector of 4-byte indices.
+    fn is_narrow(&self, f: &Func, r: Reg) -> bool {
+        !self.narrow.is_empty()
+            && (self.fns.get(f.name.as_str())).is_some_and(|at| self.narrow.contains(&(*at, r)))
+    }
+
+    /// The Rust type of a register.
+    fn of_reg(&mut self, f: &Func, r: Reg) -> R<String> {
+        if self.is_narrow(f, r) {
+            return Ok("Rc<Vec<u32>>".to_string());
+        }
+        self.ty(reg_ty(f, r)?)
     }
 
     fn tys(&mut self, ts: &[Ty]) -> R<Vec<String>> {
@@ -865,7 +887,7 @@ impl<'m> Emit<'m> {
         let leaf = fusion::is_leaf(f);
         let mut params = String::new();
         for p in &f.params {
-            let _ = write!(params, ", mut r{p}: {}", self.ty(reg_ty(f, *p)?)?);
+            let _ = write!(params, ", mut r{p}: {}", self.of_reg(f, *p)?);
         }
         let ret = self.ty(&f.ret)?;
         let nregs = f.regs.len();
@@ -884,13 +906,13 @@ impl<'m> Emit<'m> {
             "\n// {}\n{inline_attr}fn f{at}(rt: &mut Rt{params}) -> Result<{ret}, Box<Fault>> {{\n    {enter}",
             f.name
         );
-        for (r, t) in f.regs.iter().enumerate() {
+        for r in 0..f.regs.len() {
             let reg = r as Reg;
             if !f.params.contains(&reg)
                 && !self.plan.dead_fn_refs.contains(&reg)
                 && !self.plan.skip_map_dsts.contains(&reg)
             {
-                let t = self.ty(t)?;
+                let t = self.of_reg(f, reg)?;
                 let _ = writeln!(self.out, "    let mut r{r}: {t};");
             }
         }
@@ -999,7 +1021,10 @@ impl<'m> Emit<'m> {
                 {
                     return Ok(());
                 }
-                let (d, value) = self.value(f, other)?;
+                let (d, mut value) = self.value(f, other)?;
+                if matches!(other, Op::Index(_, a, _) if self.is_narrow(f, *a)) {
+                    value = format!("u64::from({value})");
+                }
                 self.line(depth, &format!("r{d} = {value};"));
             }
         }
@@ -1025,7 +1050,10 @@ impl<'m> Emit<'m> {
 
     /// A write of `v` at `i` in the vector `a`, which gives `d`.
     fn set_index(&mut self, f: &Func, op: &Op, [d, a, i, v]: [Reg; 4]) -> R<String> {
-        let value = own(f, &self.taken, v)?;
+        let mut value = own(f, &self.taken, v)?;
+        if self.is_narrow(f, d) {
+            value = narrow::cast(&value);
+        }
         if let Some(element) = self.windows.element(op) {
             return Ok(format!("{{ let v = {value}; {element} = v; }}"));
         }
@@ -1091,7 +1119,11 @@ impl<'m> Emit<'m> {
             let Ty::Vec(item, _) = bare(reg_ty(f, *r)?) else {
                 return Err(format!("r{r} is held but is no vector"));
             };
-            let item = self.ty(item)?;
+            let item = if self.is_narrow(f, *r) {
+                "u32".to_string()
+            } else {
+                self.ty(item)?
+            };
             let (ty, whole) = match self.fixed(f, *r) {
                 Some(n) => (
                     format!("{mark}[{item}; {n}]"),
@@ -1114,7 +1146,7 @@ impl<'m> Emit<'m> {
             );
             for r in own {
                 if !self.plan.dead_fn_refs.contains(&r) && !self.plan.skip_map_dsts.contains(&r) {
-                    let t = self.ty(reg_ty(f, r)?)?;
+                    let t = self.of_reg(f, r)?;
                     self.line(depth + 2, &format!("let mut r{r}: {t};"));
                 }
             }
@@ -1132,9 +1164,23 @@ impl<'m> Emit<'m> {
         Ok(())
     }
 
+    /// A `Loop` or a `For`, first in blocks of its turns if it can be:
+    /// see `jam`.
+    fn looped(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+        let (Some(nest), Op::For(_, lo, ..)) = (self.nest(f, op), op) else {
+            return self.windowed(f, op, depth);
+        };
+        self.line(depth, "{");
+        let left = self.blocks(f, &nest, depth + 1)?;
+        self.line(depth + 1, &format!("let r{lo} = {left};"));
+        self.windowed(f, op, depth + 1)?;
+        self.line(depth, "}");
+        Ok(())
+    }
+
     /// A `Loop` or a `For`, written twice if it can run on
     /// windows of its vectors: see `window`.
-    fn looped(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+    fn windowed(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
         let proven = |op: &Op| self.proofs.contains_key(&std::ptr::from_ref(op));
         let around = window::Around {
             f,
@@ -1299,7 +1345,11 @@ impl<'m> Emit<'m> {
             }
             Op::Prim(d, name, args) => {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
-                (*d, self.prim(name, &copies(args)?, &tys?, reg_ty(f, *d)?)?)
+                let mut args = copies(args)?;
+                if let (true, Some(v)) = (self.is_narrow(f, *d), args.get_mut(1)) {
+                    *v = narrow::cast(v);
+                }
+                (*d, self.prim(name, &args, &tys?, reg_ty(f, *d)?)?)
             }
             Op::CallReg(d, g, args) => {
                 let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();

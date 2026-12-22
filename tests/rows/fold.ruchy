@@ -1,0 +1,57 @@
+def fold_rows (x : Vec f64 n) (lo : Nat) (hi : Nat) : Vec f64 ? :=
+  let mut a := zeros 256
+  let mut b := zeros 16
+  let mut c := fill 512 0
+  for r in lo..hi do
+    let t := x[r * 16 + 3]
+    for i in 0..16 do
+      let v := x[r * 16 + i]
+      b[i] := b[i] + v * t
+      for j in 0..i + 1 do
+        a[i * 16 + j] := a[i * 16 + j] + v * x[r * 16 + j]
+        c[i * 32 + j * 2] := c[i * 32 + j * 2] * 3 % 1000 + r + 1
+  for i in 0..14 do
+    a[i * 16 + 15] := b[i]
+    a[i * 16 + 14] := a[i * 16 + 14] + nat_to_f64 c[i * 34]
+  a
+
+def fold_far (x : Vec f64 n) (lo : Nat) (hi : Nat) : Vec f64 ? :=
+  let mut a := zeros 256
+  for r in lo..hi do
+    let from := (r - 18446744073709551600) * 16
+    for i in 0..16 do
+      let v := 0.0 - x[from + i]
+      for j in 0..16 do
+        a[i * 16 + j] := a[i * 16 + j] + v * x[from + j]
+  a
+
+def main : Vec f64 ? :=
+  let mut out := zeros 5888
+  let mut x := zeros 640
+  let mut s := 1
+  for i in 0..640 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    x[i] := (nat_to_f64 (s / 65536) - 16384.0) / 3.0
+  x[40] := 1.0e150
+  x[72] := (-1.0e150)
+  x[96] := 1.0e-160
+  let ⟨n, v⟩ := x
+  for m in 0..18 do
+    let a := fold_rows v 0 m
+    for k in 0..256 do
+      out[m * 256 + k] := a[k]
+  let some := fold_rows v 3 28
+  let none := fold_rows v 9 4
+  let far := fold_far v 18446744073709551600 18446744073709551615
+  let near := fold_far v 18446744073709551607 18446744073709551615
+  x[100] := 1.0 / 0.0
+  x[260] := 0.0 / 0.0
+  let ⟨o, w⟩ := x
+  let odd := fold_rows w 0 40
+  for k in 0..256 do
+    out[4608 + k] := some[k]
+    out[4864 + k] := none[k]
+    out[5120 + k] := far[k]
+    out[5376 + k] := near[k]
+    out[5632 + k] := odd[k]
+  out
