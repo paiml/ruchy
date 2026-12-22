@@ -134,6 +134,15 @@ fn at(index: i128, len: usize) -> Result<usize, Fault> {
 const RUNTIME_ZEROS: &str = r##"
 fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
+    // Large, with room to spare: take pages the system has zeroed. The probe is over 32 MiB so that
+    // freeing it does not make glibc serve later vectors from its heap and clear them by hand.
+    if n >= 1 << 14 {
+        let mut probe: Vec<f64> = Vec::new();
+        let room = probe.try_reserve_exact(n.max((1 << 22) + 512)).is_ok();
+        std::hint::black_box(&probe);
+        drop(probe);
+        if room { return Ok(Rc::new(vec![0.0; n])); }
+    }
     let mut out = Vec::new();
     out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
     out.resize(n, 0.0);
@@ -193,159 +202,138 @@ fn quoted(out: &mut String, s: &str) {
 #[cfg(test)]
 pub(super) const RUNTIME: &str = RUNTIME_IO;
 
-pub(super) fn assemble_runtime(body: &str) -> String {
-    let need_io = body.contains("rt.print(")
-        || body.contains("read_file(")
-        || body.contains("write_file(")
-        || body.contains("secret_env(");
-    let need_matches = body.contains("matches(");
-    let need_whole = body.contains("div_i64(")
-        || body.contains("rem_i64(")
-        || body.contains("div_u64(")
-        || body.contains("rem_u64(");
-    let need_at = body.contains("at(");
-    let need_zeros = body.contains("zeros(");
-    let need_fill = body.contains("fill(");
-    let need_zip = body.contains("zip(");
-    let need_each = body.contains("each(");
-    let need_wrap = body.contains("wrap(");
-    let need_quoted = body.contains("quoted(");
-    let need_aprender = body.contains("cholesky_f64(")
-        || body.contains("cholesky_solve_f64(")
-        || body.contains("cholesky_f32(")
-        || body.contains("cholesky_solve_f32(")
-        || body.contains("lu_solve_f32(")
-        || body.contains("lu_l_f32(")
-        || body.contains("lu_u_f32(")
-        || body.contains("lu_p_f32(")
-        || body.contains("qr_r_f32(")
-        || body.contains("qr_q_f32(")
-        || body.contains("qr_solve_f32(")
-        || body.contains("syrk_f32(")
-        || body.contains("syr2k_f32(")
-        || body.contains("trmm_f32(")
-        || body.contains("symm_f32(")
-        || body.contains("trsm_f32(")
-        || body.contains("fft_f32(")
-        || body.contains("dft_f32(")
-        || body.contains("rfft_f32(")
-        || body.contains("irfft_f32(")
-        || body.contains("fft2_f32(")
-        || body.contains("fft3_f32(")
-        || body.contains("fft_batched_f32(")
-        || body.contains("philox4x32_10(")
-        || body.contains("threefry4x64_20(")
-        || body.contains("threefry4x64_20_f64(")
-        || body.contains("csr_f32(")
-        || body.contains("sparse_identity_f32(")
-        || body.contains("sparse_dense_f32(")
-        || body.contains("spmm_f32(")
-        || body.contains("spgemm_f32(")
-        || body.contains("masked_f32(")
-        || body.contains("observed_counts_f32(")
-        || body.contains("filter_columns_f32(")
-        || body.contains("column_means_f32(")
-        || body.contains("sparse_column_means_f32(")
-        || body.contains("knn_graph_f32(")
-        || body.contains("tensor_f32(")
-        || body.contains("reshape_f32(")
-        || body.contains("matmul_f32(")
-        || body.contains("batch_matmul_f32(")
-        || body.contains("outer_f32(")
-        || body.contains("trace_f32(")
-        || body.contains("einsum_f32(");
-    let need_rc = need_io
-        || need_zeros
-        || need_fill
-        || need_zip
-        || need_each
-        || need_aprender
-        || body.contains("Rc<")
-        || body.contains("Rc::");
-    let need_try_from =
-        need_at || need_zeros || need_fill || need_aprender || body.contains("try_from(");
+/// Names that need the I/O part.
+const IO: &[&str] = &["rt.print(", "read_file(", "write_file(", "secret_env("];
 
+/// Names that need the whole-number division part.
+const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];
+
+/// Names of the aprender kernels, which take and give vectors.
+const APRENDER: &[&str] = &[
+    "cholesky_f64(",
+    "cholesky_solve_f64(",
+    "cholesky_f32(",
+    "cholesky_solve_f32(",
+    "lu_solve_f32(",
+    "lu_l_f32(",
+    "lu_u_f32(",
+    "lu_p_f32(",
+    "qr_r_f32(",
+    "qr_q_f32(",
+    "qr_solve_f32(",
+    "syrk_f32(",
+    "syr2k_f32(",
+    "trmm_f32(",
+    "symm_f32(",
+    "trsm_f32(",
+    "fft_f32(",
+    "dft_f32(",
+    "rfft_f32(",
+    "irfft_f32(",
+    "fft2_f32(",
+    "fft3_f32(",
+    "fft_batched_f32(",
+    "philox4x32_10(",
+    "threefry4x64_20(",
+    "threefry4x64_20_f64(",
+    "csr_f32(",
+    "sparse_identity_f32(",
+    "sparse_dense_f32(",
+    "spmm_f32(",
+    "spgemm_f32(",
+    "masked_f32(",
+    "observed_counts_f32(",
+    "filter_columns_f32(",
+    "column_means_f32(",
+    "sparse_column_means_f32(",
+    "knn_graph_f32(",
+    "tensor_f32(",
+    "reshape_f32(",
+    "matmul_f32(",
+    "batch_matmul_f32(",
+    "outer_f32(",
+    "trace_f32(",
+    "einsum_f32(",
+];
+
+/// Names that need the deterministic math part.
+const DET_MATH: &[&str] = &[
+    "det_exp_f64(",
+    "det_ln_f64(",
+    "det_sin_f64(",
+    "det_cos_f64(",
+    "det_tanh_f64(",
+    "det_atan2_f64(",
+    "det_atan_f64(",
+    "det_asin_f64(",
+    "det_acos_f64(",
+    "det_sinh_f64(",
+    "det_cosh_f64(",
+    "det_log2_f64(",
+    "det_log10_f64(",
+    "det_tan_f64(",
+    "det_hypot_f64(",
+    "det_expm1_f64(",
+    "det_ln1p_f64(",
+    "det_sigmoid_f64(",
+    "det_softplus_f64(",
+    "det_clamp_f64(",
+    "det_lerp_f64(",
+    "det_smoothstep_f64(",
+    "det_min_f32(",
+    "det_max_f32(",
+    "det_clamp_f32(",
+    "det_lerp_f32(",
+    "det_smoothstep_f32(",
+    "det_hypot_f32(",
+    "det_exp2_f64(",
+    "det_cbrt_f64(",
+    "det_erf_f64(",
+    "det_gelu_f64(",
+    "det_silu_f64(",
+    "det_sign_f64(",
+    "det_relu_f64(",
+    "det_relu_f32(",
+    "det_pow_f64(",
+    "det_min_f64(",
+    "det_max_f64(",
+];
+
+/// The parts of the runtime in the order they are written, each with the
+/// names that need it.
+const PARTS: &[(&[&str], &str)] = &[
+    (IO, RUNTIME_IO),
+    (&["matches("], RUNTIME_MATCHES),
+    (WHOLE, RUNTIME_WHOLE),
+    (&["at("], RUNTIME_AT),
+    (&["zeros("], RUNTIME_ZEROS),
+    (&["fill("], RUNTIME_FILL),
+    (&["zip("], RUNTIME_ZIP),
+    (&["each("], RUNTIME_EACH),
+    (&["wrap("], RUNTIME_WRAP),
+    (&["quoted("], RUNTIME_QUOTED),
+];
+
+pub(super) fn assemble_runtime(body: &str) -> String {
+    let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
+    let aprender = has(APRENDER);
     let mut rt = String::new();
-    if need_try_from {
+    if aprender || has(&["at(", "zeros(", "fill(", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if need_rc {
+    if aprender || has(IO) || has(&["zeros(", "fill(", "zip(", "each(", "Rc<", "Rc::"]) {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);
-    if need_io {
-        rt.push_str(RUNTIME_IO);
-    }
-    if need_matches {
-        rt.push_str(RUNTIME_MATCHES);
-    }
-    if need_whole {
-        rt.push_str(RUNTIME_WHOLE);
-    }
-    if need_at {
-        rt.push_str(RUNTIME_AT);
-    }
-    if need_zeros {
-        rt.push_str(RUNTIME_ZEROS);
-    }
-    if need_fill {
-        rt.push_str(RUNTIME_FILL);
-    }
-    if need_zip {
-        rt.push_str(RUNTIME_ZIP);
-    }
-    if need_each {
-        rt.push_str(RUNTIME_EACH);
-    }
-    if need_wrap {
-        rt.push_str(RUNTIME_WRAP);
-    }
-    if need_quoted {
-        rt.push_str(RUNTIME_QUOTED);
+    for (names, part) in PARTS {
+        if has(names) {
+            rt.push_str(part);
+        }
     }
     aprender::append_needed(body, &mut rt);
     fft::append_needed(body, &mut rt);
     rand::append_needed(body, &mut rt);
-    if body.contains("det_exp_f64(")
-        || body.contains("det_ln_f64(")
-        || body.contains("det_sin_f64(")
-        || body.contains("det_cos_f64(")
-        || body.contains("det_tanh_f64(")
-        || body.contains("det_atan2_f64(")
-        || body.contains("det_atan_f64(")
-        || body.contains("det_asin_f64(")
-        || body.contains("det_acos_f64(")
-        || body.contains("det_sinh_f64(")
-        || body.contains("det_cosh_f64(")
-        || body.contains("det_log2_f64(")
-        || body.contains("det_log10_f64(")
-        || body.contains("det_tan_f64(")
-        || body.contains("det_hypot_f64(")
-        || body.contains("det_expm1_f64(")
-        || body.contains("det_ln1p_f64(")
-        || body.contains("det_sigmoid_f64(")
-        || body.contains("det_softplus_f64(")
-        || body.contains("det_clamp_f64(")
-        || body.contains("det_lerp_f64(")
-        || body.contains("det_smoothstep_f64(")
-        || body.contains("det_min_f32(")
-        || body.contains("det_max_f32(")
-        || body.contains("det_clamp_f32(")
-        || body.contains("det_lerp_f32(")
-        || body.contains("det_smoothstep_f32(")
-        || body.contains("det_hypot_f32(")
-        || body.contains("det_exp2_f64(")
-        || body.contains("det_cbrt_f64(")
-        || body.contains("det_erf_f64(")
-        || body.contains("det_gelu_f64(")
-        || body.contains("det_silu_f64(")
-        || body.contains("det_sign_f64(")
-        || body.contains("det_relu_f64(")
-        || body.contains("det_relu_f32(")
-        || body.contains("det_pow_f64(")
-        || body.contains("det_min_f64(")
-        || body.contains("det_max_f64(")
-    {
+    if has(DET_MATH) {
         rt.push_str(crate::det_math::RUNTIME_DET_MATH);
     }
     sparse::append_needed(body, &mut rt);

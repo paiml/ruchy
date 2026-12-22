@@ -17,6 +17,8 @@ const FLOOR: f64 = 0.97;
 /// the owner's ruling of 2026-12-19 (decision 25 of the spec). It was
 /// 1.05.
 const TARGET: f64 = 0.996;
+/// No verdict where the 1-minute load at the start is this or more.
+const LOAD: f64 = 1.0;
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/r4")
@@ -83,10 +85,30 @@ fn built(rustc: &str, source: &Path, program: &Path) {
     assert!(out.status.success(), "{}: {errors}", source.display());
 }
 
+/// The core both sides run on: the last of the fastest. A host may mix
+/// fast and slow cores, and a run then takes as long as the core it
+/// lands on. `None` where Linux does not say, or without `taskset`.
+fn core() -> Option<String> {
+    let max = |cpu: &usize| -> Option<u64> {
+        let file = format!("/sys/devices/system/cpu/cpu{cpu}/cpufreq/cpuinfo_max_freq");
+        std::fs::read_to_string(file).ok()?.trim().parse().ok()
+    };
+    let cores = std::thread::available_parallelism().ok()?.get();
+    let core = (0..cores).filter(|c| max(c).is_some()).max_by_key(max)?;
+    let core = core.to_string();
+    let tried = Command::new("taskset").args(["-c", &core, "true"]).status();
+    tried.is_ok_and(|s| s.success()).then_some(core)
+}
+
 /// What a program prints and how long it ran, in seconds.
-fn ran(program: &Path) -> (String, f64) {
+fn ran(program: &Path, core: Option<&str>) -> (String, f64) {
+    let mut command = Command::new(program);
+    if let Some(core) = core {
+        command = Command::new("taskset");
+        command.args(["-c", core]).arg(program);
+    }
     let start = Instant::now();
-    let out = Command::new(program).output().expect("a run");
+    let out = command.output().expect("a run");
     let took = start.elapsed().as_secs_f64();
     assert!(out.status.success(), "{}", program.display());
     (String::from_utf8_lossy(&out.stdout).to_string(), took)
@@ -107,7 +129,12 @@ fn the_rust_of_transpile_against_the_references() {
     let tmp = std::env::temp_dir().join(format!("ruchy-r4-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).expect("a directory");
     let lean = std::env::var_os("RUCHY_LEAN").is_some();
+    let core = core();
+    let core = core.as_deref();
+    let on = core.unwrap_or("any");
+    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
     println!("proven checks left out: {lean}; median of {RUNS} runs, seconds");
+    println!("core: {on}; load at start: {}", load.trim());
     let (mut logs, mut worst) = (0.0, f64::MAX);
     for name in names() {
         let source = dir().join(format!("{name}.ruchy"));
@@ -122,11 +149,15 @@ fn the_rust_of_transpile_against_the_references() {
         let (ours, theirs) = (tmp.join(format!("{name}-e")), tmp.join(format!("{name}-r")));
         built(&rustc, &emitted, &ours);
         built(&rustc, &dir().join(format!("{name}.rs")), &theirs);
-        assert_eq!(ran(&ours).0, ran(&theirs).0, "{name}: the two sides differ");
+        assert_eq!(
+            ran(&ours, core).0,
+            ran(&theirs, core).0,
+            "{name}: the two sides differ"
+        );
         let (mut emitted, mut reference) = (Vec::new(), Vec::new());
         for _ in 0..RUNS {
-            reference.push(ran(&theirs).1);
-            emitted.push(ran(&ours).1);
+            reference.push(ran(&theirs, core).1);
+            emitted.push(ran(&ours, core).1);
         }
         let (e, r) = (median(emitted), median(reference));
         let ratio = r / e;
@@ -137,6 +168,51 @@ fn the_rust_of_transpile_against_the_references() {
     let mean = (logs / names().len() as f64).exp();
     println!("geometric mean {mean:.3} (target {TARGET}), worst {worst:.2} (floor {FLOOR})");
     std::fs::remove_dir_all(&tmp).expect("removed");
+    let load = load.split(' ').next().and_then(|l| l.parse::<f64>().ok());
+    let quiet = load.is_some_and(|l| l < LOAD);
+    assert!(
+        quiet,
+        "no verdict: the load at the start is not under {LOAD}"
+    );
     assert!(worst >= FLOOR, "a program is under the floor");
     assert!(mean >= TARGET, "the geometric mean is under the target");
+}
+
+/// `zeros` of the emitted Rust, where address space is short: a vector
+/// that fits is made although the probe for zeroed pages does not fit,
+/// and one that does not fit is a fault, not an abort.
+#[test]
+#[cfg(target_os = "linux")]
+fn zeros_with_little_memory() {
+    let tmp = std::env::temp_dir().join(format!("ruchy-zeros-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).expect("a directory");
+    // 24 MiB of address space: the probe asks for more than 32 MiB.
+    for (n, limit, status, printed) in [
+        (1_000_000, "24576", 0, "1.5\n"),
+        (8_000_000, "24576", 3, ""),
+        (1_000_000, "unlimited", 0, "1.5\n"),
+    ] {
+        let last = n - 1;
+        let src = format!(
+            "def main : f64 :=\n  let mut a := zeros {n}\n  a[{last}] := 1.5\n  a[0] + a[{last}]\n"
+        );
+        let checked = ruchy::check::check(&ruchy::parse::parse(&src).expect("parse"));
+        let module = ruchy::lower::lower(&checked.expect("check"));
+        let rust = ruchy::rust::emit(&module, "zeros.ruchy").expect("emit");
+        let (source, program) = (tmp.join("zeros.rs"), tmp.join("zeros"));
+        std::fs::write(&source, rust).expect("a file");
+        built("rustc", &source, &program);
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(format!("ulimit -v {limit} && exec \"$0\""))
+            .arg(&program)
+            .output()
+            .expect("a run");
+        let errors = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(status), "{n} {limit}: {errors}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), printed, "{n} {limit}");
+        let fault = errors.contains("a vector is too large to allocate");
+        assert_eq!(fault, status == 3, "{n} {limit}: {errors}");
+    }
+    std::fs::remove_dir_all(&tmp).expect("removed");
 }
