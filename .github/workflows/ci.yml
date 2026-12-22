@@ -24,18 +24,9 @@ jobs:
     with:
       repo: ${{ github.event.repository.name }}
       coverage_on: tag
+      # The shared workflow pins an x86-64-only image; without X64 a job can land on an arm64 runner and fail to pull it.
+      runs_on: '["self-hosted","X64","clean-room"]'
     secrets: inherit
-
-  readme-contract:
-    name: readme-contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: README contract against the built binary
-        run: cargo test --test readme_contract
 
   examples-prove:
     name: examples-prove
@@ -57,16 +48,12 @@ jobs:
           mkdir -p "${WORK_BASE}"
           QUIET=1 WORK_BASE="${WORK_BASE}" bash examples/prove/prove-ruchy-5.sh
 
-  integration-and-diet:
-    name: integration-and-diet
+  diet:
+    name: diet
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run R1 deps, CLI, skins, secret-flows, and R3 tests
-        run: cargo test --test deps --test cli --test english --test yaml --test secret_flows --test r3
       - name: Enforce src/ Diet & Modularity LOC budget (<46,000 total, <=2,000 per file)
         run: |
           set -euo pipefail
@@ -150,10 +137,12 @@ jobs:
         include:
           - os: ubuntu-latest
             pin_target: x86_64-linux
-            run_arm64_jit: "false"
+            nextest_target: x86_64-unknown-linux-gnu
+            nextest_sha: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
           - os: ubuntu-24.04-arm
             pin_target: aarch64-linux
-            run_arm64_jit: "true"
+            nextest_target: aarch64-unknown-linux-gnu
+            nextest_sha: 991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -180,26 +169,39 @@ jobs:
           RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
           RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
             cargo test --test wasm -- --ignored
-          RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
-            cargo test --test wasm_direct --test m1_soundness_gate --test m3_determinism_bake_gate --test m4_yaml_game_and_kernels_gate --test p3_competitor_golden_vectors
-      - name: Run ARM64 Linux JIT parity suite (run + fuzz)
-        if: matrix.run_arm64_jit == 'true'
-        run: cargo test --test run --test fuzz
+      - name: Download and SHA-256 verify pinned cargo-nextest
+        env:
+          TAG: cargo-nextest-0.9.154
+        run: |
+          set -euo pipefail
+          ARCHIVE="${TAG}-${{ matrix.nextest_target }}.tar.gz"
+          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/${TAG}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
+          echo "${{ matrix.nextest_sha }}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p /tmp/nextest-bin
+          tar -xf "/tmp/${ARCHIVE}" -C /tmp/nextest-bin
+          /tmp/nextest-bin/cargo-nextest nextest --version
+      # Every test target and the doc tests, on both architectures. `#[ignore]`d tests do not run here.
+      # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.
+      - name: Run the full test suite
+        run: |
+          set -euo pipefail
+          export RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime"
+          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci
+          cargo test --locked --doc
 
   gate:
     name: gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [ci, readme-contract, examples-prove, integration-and-diet, lean-and-pv, wasm-and-arm64]
+    needs: [ci, examples-prove, diet, lean-and-pv, wasm-and-arm64]
     steps:
       - name: Check all required jobs succeeded
         run: |
           for pair in \
             "sovereign-ci:${{ needs.ci.result }}" \
-            "readme-contract:${{ needs.readme-contract.result }}" \
             "examples-prove:${{ needs.examples-prove.result }}" \
-            "integration-and-diet:${{ needs.integration-and-diet.result }}" \
+            "diet:${{ needs.diet.result }}" \
             "lean-and-pv:${{ needs.lean-and-pv.result }}" \
             "wasm-and-arm64:${{ needs.wasm-and-arm64.result }}"; do
             name="${pair%%:*}"

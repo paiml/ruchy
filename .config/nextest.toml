@@ -60,6 +60,6 @@ slow-timeout = { period = "120s", terminate-after = 2 }
 
 [profile.ci]
 # CI profile - balanced speed and thoroughness
-retries = 1
+retries = 0
 fail-fast = false
 slow-timeout = { period = "120s", terminate-after = 2 }
