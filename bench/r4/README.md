@@ -86,3 +86,34 @@ stands. A run on the day of the ruling, on the same loaded host: `dot-large` 0.9
 program under the floor. Figures on this host move by more than the
 distance to the floor between runs, so R4 still wants its verdict from
 a quiet host, and the set is still not the whole benchmark set.
+
+## One core, and zeroed pages (2026-12-22)
+
+The arm64 host has cores of 2.8 and 3.9 GHz, and a run took as long as
+the core it landed on: two runs there without pinning had geometric
+means of 1.003 and 0.961, with worst programs of 0.77 and 0.69. The
+harness now runs both sides on one core, the last of the fastest, where
+Linux gives the core speeds and `taskset` exists. It gives no verdict
+when the 1-minute load at the start is 1.0 or more.
+
+Pinned, `dot-large` was at 0.96 in two runs, under the floor. The hot
+loops of the two sides are the same instructions; the time was in
+`zeros`, which reserved memory and then wrote the zeros, where the
+reference has `vec![0.0; n]` and takes pages the system has zeroed. The
+emitted `zeros` now does the same for large vectors, after a trial
+allocation shows there is room, so that too large a vector is still a
+fault. Two runs after that, pinned, proven checks left out:
+
+| Program | Run 1 | Run 2 |
+|---|---|---|
+| `dot-large` | 0.99 | 1.00 |
+| `dot-small` | 1.00 | 1.00 |
+| `gather-large` | 0.99 | 0.99 |
+| `gather-small` | 1.00 | 1.00 |
+| `stencil-large` | 0.98 | 0.98 |
+| `stencil-small` | 1.05 | 1.04 |
+| geometric mean | 1.004 | 1.003 |
+
+Every program is over the floor and the mean is over the target of
+0.996. This is not the verdict: the load at the start was 1.05 and
+1.28, there is no run on a quiet x86-64 host, and the set is not whole.
