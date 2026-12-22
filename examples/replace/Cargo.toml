@@ -1,0 +1,11 @@
+[package]
+name = "meter"
+version = "0.1.0"
+edition = "2021"
+# `as_chunks` in the bodies `ruchy replace` wrote.
+rust-version = "1.88"
+publish = false
+description = "A crate that knows nothing of Ruchy, with two functions from `ruchy replace`"
+
+# Not a part of the crate `ruchy`.
+[workspace]

@@ -1,0 +1,40 @@
+-- What the two functions of this crate that take the time have to give.
+
+-- The largest distance from zero, or zero. Eight are kept side by side.
+-- Which of two equal numbers is kept does not matter, so every result is
+-- that of a loop over one sample at a time. A NaN is passed over.
+def peak (x : Vec f32 n) : f32 :=
+  let len := x.len
+  let mut top := fill 8 (f64_to_f32 0.0)
+  let mut at := 0
+  while at + 8 <= len do
+    for k in 0..8 do
+      let v := abs_f32 x[at + k]
+      top[k] := if v > top[k] then v else top[k]
+    at := at + 8
+  let mut most := f64_to_f32 0.0
+  for k in 0..8 do
+    most := if top[k] > most then top[k] else most
+  while at < len do
+    let v := abs_f32 x[at]
+    most := if v > most then v else most
+    at := at + 1
+  most
+
+-- The sum of the squares, as 16 sums side by side. This is another order
+-- than one after the other, so the last bits of a result can differ.
+def energy (x : Vec f32 n) : f32 :=
+  let len := x.len
+  let mut s := fill 16 (f64_to_f32 0.0)
+  let mut at := 0
+  while at + 16 <= len do
+    for k in 0..16 do
+      s[k] := s[k] + x[at + k] * x[at + k]
+    at := at + 16
+  let mut all := f64_to_f32 0.0
+  for k in 0..16 do
+    all := all + s[k]
+  while at < len do
+    all := all + x[at] * x[at]
+    at := at + 1
+  all
