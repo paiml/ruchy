@@ -196,21 +196,22 @@ pub fn cos_f64(x: f64) -> f64 {
 /// Deterministic, zero-`libm`, zero-FMA `tanh_f64(x)`.
 /// Exact to `< 2 ULP` everywhere and 0-ULP bit-identical across VM, JIT, Direct WASM, and Rust.
 pub fn tanh_f64(x: f64) -> f64 {
+    // ruchy replace det_math.ruchy:tanh as-written use=exp_f64
     if x.is_nan() {
-        return f64::NAN;
+        f64::NAN
+    } else if x >= 20.0 {
+        1.0
+    } else if x <= -20.0 {
+        -1.0
+    } else {
+        let v1: f64 = if x < 0.0 { 0.0 - x } else { x };
+        if v1 < 0.0001 {
+            x * (1.0 - x * x * (1.0 / 3.0))
+        } else {
+            let v2 = exp_f64(2.0 * x);
+            (v2 - 1.0) / (v2 + 1.0)
+        }
     }
-    if x >= 20.0 {
-        return 1.0;
-    }
-    if x <= -20.0 {
-        return -1.0;
-    }
-    let ax = if x < 0.0 { 0.0 - x } else { x };
-    if ax < 1.0e-4 {
-        return x * (1.0 - x * x * (1.0 / 3.0));
-    }
-    let e = exp_f64(2.0 * x);
-    (e - 1.0) / (e + 1.0)
 }
 
 /// Deterministic, zero-`libm`, zero-FMA `atan2_f64(y, x)`.
@@ -395,6 +396,7 @@ pub fn ln1p_f64(x: f64) -> f64 {
 /// Deterministic, zero-`libm`, zero-FMA `sigmoid_f64(x) = 1 / (1 + exp(-x))`.
 #[inline]
 pub fn sigmoid_f64(x: f64) -> f64 {
+    // ruchy replace det_math.ruchy:sigmoid as-written use=exp_f64
     1.0 / (1.0 + exp_f64(0.0 - x))
 }
 
@@ -416,14 +418,16 @@ pub fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
 /// Deterministic, zero-`libm`, zero-FMA `lerp_f64(a, b, t) = a + (b - a) * t`.
 #[inline]
 pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    // ruchy replace det_math.ruchy:lerp as-written
     a + (b - a) * t
 }
 
 /// Deterministic, zero-`libm`, zero-FMA Hermite `smoothstep_f64(e0, e1, x)`.
 #[inline]
 pub fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
-    let t = clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    // ruchy replace det_math.ruchy:smoothstep as-written use=clamp_f64
+    let v1 = clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
+    v1 * v1 * (3.0 - 2.0 * v1)
 }
 
 /// Deterministic IEEE-754-2019 / WASM `f32.abs`.

@@ -44,6 +44,8 @@ pub mod policy;
 pub mod prelude;
 mod rand;
 pub mod rattle;
+#[cfg(not(target_family = "wasm"))]
+mod replace;
 pub mod rust;
 pub mod sites;
 mod sparse;

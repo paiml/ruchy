@@ -62,6 +62,12 @@ mod aprender;
 mod fft;
 mod fusion;
 mod maps;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod plain;
+#[cfg(not(target_family = "wasm"))]
+mod plain_expr;
+#[cfg(not(target_family = "wasm"))]
+mod plain_prims;
 mod prims;
 mod rand;
 mod recursion;

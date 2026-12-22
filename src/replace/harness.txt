@@ -1,0 +1,286 @@
+// Written by `ruchy replace`: compares candidates with the original.
+use std::hint::black_box;
+use std::time::Instant;
+
+/// SplitMix64: the same samples on every run.
+pub struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+trait Val: Copy + std::fmt::Debug + PartialEq + 'static {
+    fn edges() -> &'static [Self];
+    fn any(r: &mut Rng) -> Self;
+    fn near(r: &mut Rng, lo: f64, hi: f64) -> Self;
+    /// The size of number a function is timed with.
+    fn usual(r: &mut Rng) -> Self { Self::near(r, LO, HI) }
+    fn wider(r: &mut Rng) -> Self { Self::near(r, 25.0 * LO, 25.0 * HI) }
+    /// Equal for equal values; every NaN is the same.
+    fn bits(self) -> u64;
+    fn from_bits64(b: u64) -> Self;
+    /// An edge, a value of ordinary size, or any bits at all.
+    fn pick(r: &mut Rng) -> Self {
+        match r.below(4) {
+            0 => Self::edges()[r.below(Self::edges().len())],
+            1 => Self::any(r),
+            2 => Self::usual(r),
+            _ => Self::wider(r),
+        }
+    }
+}
+impl Val for f64 {
+    fn edges() -> &'static [Self] { EDGE_F64 }
+    fn any(r: &mut Rng) -> Self { f64::from_bits(r.next()) }
+    fn near(r: &mut Rng, lo: f64, hi: f64) -> Self { lo + (hi - lo) * r.unit() }
+    fn bits(self) -> u64 { if self.is_nan() { u64::MAX } else { self.to_bits() } }
+    fn from_bits64(b: u64) -> Self { f64::from_bits(b) }
+}
+impl Val for f32 {
+    fn edges() -> &'static [Self] { EDGE_F32 }
+    fn any(r: &mut Rng) -> Self { f32::from_bits(r.next() as u32) }
+    fn near(r: &mut Rng, lo: f64, hi: f64) -> Self { (lo + (hi - lo) * r.unit()) as f32 }
+    fn bits(self) -> u64 { if self.is_nan() { u64::MAX } else { u64::from(self.to_bits()) } }
+    fn from_bits64(b: u64) -> Self { f32::from_bits(b as u32) }
+}
+impl Val for i64 {
+    fn edges() -> &'static [Self] { EDGE_I64 }
+    fn wider(r: &mut Rng) -> Self { Self::usual(r) }
+    fn usual(r: &mut Rng) -> Self { Self::near(r, LEAST, MOST) }
+    fn any(r: &mut Rng) -> Self { if WHOLE_ANY { r.next() as i64 } else { Self::usual(r) } }
+    fn near(r: &mut Rng, lo: f64, hi: f64) -> Self { (lo + (hi - lo) * r.unit()).round() as i64 }
+    fn bits(self) -> u64 { self as u64 }
+    fn from_bits64(b: u64) -> Self { b as i64 }
+}
+impl Val for u64 {
+    fn edges() -> &'static [Self] { EDGE_U64 }
+    fn wider(r: &mut Rng) -> Self { Self::usual(r) }
+    fn usual(r: &mut Rng) -> Self { Self::near(r, LEAST.max(0.0), MOST) }
+    fn any(r: &mut Rng) -> Self { if WHOLE_ANY { r.next() } else { Self::usual(r) } }
+    fn near(r: &mut Rng, lo: f64, hi: f64) -> Self { (lo + (hi - lo) * r.unit()).round().max(0.0) as u64 }
+    fn bits(self) -> u64 { self }
+    fn from_bits64(b: u64) -> Self { b }
+}
+impl Val for bool {
+    fn edges() -> &'static [Self] { &[false, true] }
+    fn any(r: &mut Rng) -> Self { r.next() & 1 == 1 }
+    fn near(r: &mut Rng, _: f64, _: f64) -> Self { r.next() & 1 == 1 }
+    fn bits(self) -> u64 { u64::from(self) }
+    fn from_bits64(b: u64) -> Self { b != 0 }
+}
+
+fn vec_of<T: Val>(n: usize, mut next: impl FnMut() -> T) -> Vec<T> {
+    (0..n).map(|_| next()).collect()
+}
+fn word<T: Val>(w: &str) -> T {
+    T::from_bits64(u64::from_str_radix(w, 16).expect("hex"))
+}
+fn words<T: Val>(w: &str) -> Vec<T> {
+    w[1..].split(',').filter(|w| !w.is_empty()).map(word).collect()
+}
+
+struct Way {
+    call: fn(&In) -> Out,
+    batch: fn(&[In], &mut [Out]),
+    chain: fn(&[In]) -> u64,
+}
+macro_rules! way {
+    ($m:ident) => {{
+        #[inline(never)]
+        fn batch(xs: &[In], out: &mut [Out]) {
+            for (x, o) in xs.iter().zip(out) {
+                *o = one(x);
+            }
+        }
+        #[inline(never)]
+        fn chain(xs: &[In]) -> u64 {
+            let zero = black_box(0u64);
+            let (mut acc, mut k) = (0u64, 0usize);
+            while k < xs.len() {
+                acc = one(&xs[k + (acc & zero) as usize]).raw();
+                k += 1;
+            }
+            acc
+        }
+        #[inline(always)]
+        fn one(i: &In) -> Out {
+            CALL!($m, i)
+        }
+        Way { call: |i| one(i), batch, chain }
+    }};
+}
+trait Raw { fn raw(self) -> u64; }
+impl Raw for f64 { fn raw(self) -> u64 { self.to_bits() } }
+impl Raw for f32 { fn raw(self) -> u64 { u64::from(self.to_bits()) } }
+impl Raw for i64 { fn raw(self) -> u64 { self as u64 } }
+impl Raw for u64 { fn raw(self) -> u64 { self } }
+impl Raw for bool { fn raw(self) -> u64 { u64::from(self) } }
+
+fn ways() -> Vec<Way> {
+    WAYS!()
+}
+
+fn guarded(w: &Way, i: &In) -> Option<Out> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (w.call)(i))).ok()
+}
+fn said(o: Option<Out>) -> String {
+    o.map_or("a panic".to_string(), |o| format!("{o:?}"))
+}
+/// `loose`: built without overflow checks, where the original may give a
+/// wrapped number and the candidate panics.
+fn compare(ways: &[Way], i: &In, loose: bool) -> Option<(usize, String)> {
+    let want = guarded(&ways[0], i);
+    for (k, w) in ways.iter().enumerate().skip(2) {
+        let got = guarded(w, i);
+        if got.map(Val::bits) != want.map(Val::bits) && !(loose && got.is_none()) {
+            return Some((k - 2, format!("for {i:?} the original gives {} and the new one {}", said(want), said(got))));
+        }
+    }
+    None
+}
+
+fn check(ways: &[Way], loose: bool) -> Result<u64, (usize, String)> {
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(32));
+    let edges = edges();
+    let bad = std::sync::Mutex::new(None);
+    let count = std::sync::atomic::AtomicU64::new(0);
+    std::thread::scope(|s| {
+        for t in 0..threads {
+            let (edges, bad, count) = (&edges, &bad, &count);
+            s.spawn(move || {
+                let mut r = Rng(0x5eed_0000 + t as u64);
+                let mut n = 0u64;
+                let mut look = |i: &In| {
+                    n += 1;
+                    if let Some(b) = compare(ways, i, loose) {
+                        bad.lock().unwrap().get_or_insert(b);
+                    }
+                    n % 1024 == 0 && bad.lock().unwrap().is_some()
+                };
+                for i in edges.iter().skip(t).step_by(threads) {
+                    if look(i) { break; }
+                }
+                for _ in 0..SAMPLES / threads {
+                    if look(&any(&mut r)) { break; }
+                }
+                // Without its checks a float function is the same code.
+                if !loose {
+                    ALL!(look, t, threads);
+                }
+                count.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+    });
+    match bad.into_inner().unwrap() {
+        Some(b) => Err(b),
+        None => Ok(count.into_inner()),
+    }
+}
+
+/// What the interpreter gives: a case on each line.
+fn spec(ways: &[Way], path: &str) -> Result<u64, (usize, String)> {
+    let text = std::fs::read_to_string(path).expect("spec");
+    for line in text.lines() {
+        let w: Vec<&str> = line.split(' ').collect();
+        let i = read(&w);
+        let want: Option<Out> = (w[w.len() - 1] != "fault").then(|| word(w[w.len() - 1]));
+        for (k, way) in ways.iter().enumerate().skip(2) {
+            let got = guarded(way, &i);
+            if got.map(Val::bits) != want.map(Val::bits) {
+                return Err((k - 2, format!("for {i:?} the interpreter gives {} and the new one {}", said(want), said(got))));
+            }
+        }
+    }
+    Ok(text.lines().count() as u64)
+}
+
+/// Seconds for `turns` runs of one way.
+fn clock(w: &Way, latency: bool, turns: u32, xs: &[In], out: &mut [Out]) -> f64 {
+    let start = Instant::now();
+    for _ in 0..turns {
+        if latency {
+            black_box((w.chain)(black_box(xs)));
+        } else {
+            (w.batch)(black_box(xs), out);
+            black_box(&mut *out);
+        }
+    }
+    start.elapsed().as_secs_f64()
+}
+fn middle(xs: &mut [f64], at: f64) -> f64 {
+    xs.sort_by(f64::total_cmp);
+    xs[((xs.len() - 1) as f64 * at) as usize]
+}
+
+/// Paired ratios: in each round every way runs once, the order reversed
+/// each time, and is set against the original of the same round.
+fn time(ways: &[Way], xs: &[In]) {
+    let mut out: Vec<Out> = xs.iter().map(ways[0].call).collect();
+    for latency in [false, true] {
+        let mut turns = 1;
+        while clock(&ways[0], latency, turns, xs, &mut out) < 2.0e-4 && turns < 1 << 20 {
+            turns *= 2;
+        }
+        let mut took = vec![Vec::new(); ways.len()];
+        for round in 0..ROUNDS + 3 {
+            let mut now = vec![0.0; ways.len()];
+            for k in 0..ways.len() {
+                let k = if round % 2 == 0 { k } else { ways.len() - 1 - k };
+                now[k] = clock(&ways[k], latency, turns, xs, &mut out);
+            }
+            if round >= 3 {
+                for (all, t) in took.iter_mut().zip(now) {
+                    all.push(t);
+                }
+            }
+        }
+        let shape = if latency { "latency" } else { "throughput" };
+        for k in 1..ways.len() {
+            let mut ratio: Vec<f64> = took[0].iter().zip(&took[k]).map(|(a, b)| a / b).collect();
+            let per = 1.0e9 / (f64::from(turns) * xs.len() as f64);
+            let mid = middle(&mut ratio, 0.5);
+            let (a, b) = (middle(&mut took[0].clone(), 0.5) * per, middle(&mut took[k].clone(), 0.5) * per);
+            println!("time {} {shape} {mid} {a} {b}", k - 1);
+        }
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    std::panic::set_hook(Box::new(|_| {}));
+    let ways = ways();
+    let done = match args[1].as_str() {
+        "check" => spec(&ways, &args[2]).and_then(|n| check(&ways, false).map(|m| n + m)),
+        "loose" => check(&ways, true),
+        _ => {
+            // The inputs lie at another address in each run.
+            let shift = vec![0u8; std::process::id() as usize % 4096];
+            let mut r = Rng(0x71e5);
+            let xs: Vec<In> = (0..CASES).map(|_| usual(&mut r)).collect();
+            black_box(&shift);
+            // An input that makes the original panic is not timed.
+            let xs: Vec<In> = xs.into_iter().filter(|i| ways.iter().all(|w| guarded(w, i).is_some())).collect();
+            if xs.is_empty() {
+                println!("bad 0 every timed input makes it panic; give other inputs with --range");
+                return;
+            }
+            time(&ways, &xs);
+            return;
+        }
+    };
+    match done {
+        Ok(n) => println!("ok {n}"),
+        Err((k, text)) => println!("bad {k} {text}"),
+    }
+}

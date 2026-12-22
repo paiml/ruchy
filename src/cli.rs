@@ -7,6 +7,7 @@
 
 use crate::check::check;
 use crate::ir::Module;
+use crate::json::Json;
 use crate::lower::lower;
 use crate::mcp::Tool;
 use crate::oblige::{Obligation, Status};
@@ -83,6 +84,9 @@ usage: ruchy <command> [--strict] <file>
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
                  RUCHY_WASM_RUNTIME names the runtime that is packed
+  replace <file.ruchy>:<def> <file.rs>:<fn>
+                 put a faster body, written from the definition, into
+                 a function of a Rust file; `replace --help` tells more
 
   --engine vm|jit
                  select the execution engine for `run` and `test`
@@ -158,78 +162,50 @@ fn parse_runs(val: &str) -> Result<usize, String> {
     }
 }
 
-type StrippedOpts = (
-    vm::Engine,
-    bool,
-    Option<String>,
-    Option<usize>,
-    bool,
-    Vec<String>,
-);
+/// The options that take a value, and what the value is.
+const VALUED: [(&str, &str); 4] = [
+    ("--engine", "a value (`vm` or `jit`)"),
+    ("--format", "a value (`text` or `json`)"),
+    ("--only", "a function prefix"),
+    ("--runs", "a count (1..=1001)"),
+];
 
-fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
+impl CliOpts {
+    fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match (name, value) {
+            ("--engine", _) => self.engine = Some(parse_engine(value)?),
+            ("--format", "json") => self.format_json = true,
+            ("--format", "text") => self.format_json = false,
+            ("--format", other) => {
+                return Err(format!(
+                    "unknown format `{other}`: expected `text` or `json`"
+                ))
+            }
+            ("--only", _) => self.only = Some(value.to_string()),
+            _ => self.runs = Some(parse_runs(value)?),
+        }
+        Ok(())
+    }
+}
+
+/// The engine, the options, and the arguments that are neither.
+fn strip_opts(args: &[String]) -> Result<(vm::Engine, CliOpts, Vec<String>), String> {
     let mut opts = CliOpts::default();
     let mut rest = Vec::with_capacity(args.len());
-    let mut i = 0;
-    while i < args.len() {
-        if args[i] == "--engine" {
-            let Some(val) = args.get(i + 1) else {
-                return Err("`--engine` requires a value (`vm` or `jit`)".to_string());
-            };
-            opts.engine = Some(parse_engine(val)?);
-            i += 2;
-        } else if let Some(val) = args[i].strip_prefix("--engine=") {
-            opts.engine = Some(parse_engine(val)?);
-            i += 1;
-        } else if args[i] == "--format" {
-            let Some(val) = args.get(i + 1) else {
-                return Err("`--format` requires a value (`text` or `json`)".to_string());
-            };
-            match val.as_str() {
-                "json" => opts.format_json = true,
-                "text" => opts.format_json = false,
-                other => {
-                    return Err(format!(
-                        "unknown format `{other}`: expected `text` or `json`"
-                    ))
-                }
-            }
-            i += 2;
-        } else if let Some(val) = args[i].strip_prefix("--format=") {
-            match val {
-                "json" => opts.format_json = true,
-                "text" => opts.format_json = false,
-                other => {
-                    return Err(format!(
-                        "unknown format `{other}`: expected `text` or `json`"
-                    ))
-                }
-            }
-            i += 1;
-        } else if args[i] == "--only" {
-            let Some(val) = args.get(i + 1) else {
-                return Err("`--only` requires a function prefix".to_string());
-            };
-            opts.only = Some(val.clone());
-            i += 2;
-        } else if let Some(val) = args[i].strip_prefix("--only=") {
-            opts.only = Some(val.to_string());
-            i += 1;
-        } else if args[i] == "--runs" {
-            let Some(val) = args.get(i + 1) else {
-                return Err("`--runs` requires a count (1..=1001)".to_string());
-            };
-            opts.runs = Some(parse_runs(val)?);
-            i += 2;
-        } else if let Some(val) = args[i].strip_prefix("--runs=") {
-            opts.runs = Some(parse_runs(val)?);
-            i += 1;
-        } else if args[i] == "--rust" {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let (name, given) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg.as_str(), None),
+        };
+        if arg == "--rust" {
             opts.bench_rust = true;
-            i += 1;
+        } else if let Some((_, wants)) = VALUED.iter().find(|(n, _)| *n == name) {
+            let value = given.or_else(|| args.next().map(String::as_str));
+            let value = value.ok_or_else(|| format!("`{name}` requires {wants}"))?;
+            opts.set(name, value)?;
         } else {
-            rest.push(args[i].clone());
-            i += 1;
+            rest.push(arg.clone());
         }
     }
     let engine = match opts.engine {
@@ -239,14 +215,7 @@ fn strip_opts(args: &[String]) -> Result<StrippedOpts, String> {
             _ => vm::Engine::Jit,
         },
     };
-    Ok((
-        engine,
-        opts.format_json,
-        opts.only,
-        opts.runs,
-        opts.bench_rust,
-        rest,
-    ))
+    Ok((engine, opts, rest))
 }
 
 pub fn run_with(
@@ -255,17 +224,63 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    let (engine, format_json, only, runs, bench_rust, rest) = match strip_opts(args) {
-        Ok(parsed) => parsed,
-        Err(problem) => {
-            let (text, status) = usage(&problem);
-            if let Err(t) = text {
-                let _ = err.write_all(t.as_bytes());
-            }
-            return status;
-        }
+    let (text, status) = match strip_opts(args) {
+        Ok((engine, opts, rest)) => dispatch(&rest, engine, &opts, input, out, err),
+        Err(problem) => usage(&problem),
     };
-    let (text, status) = match rest.as_slice() {
+    // A closed stream is not an error of the program: there is no one
+    // left to tell.
+    let _ = match text {
+        Ok(text) => out.write_all(text.as_bytes()),
+        Err(text) => err.write_all(text.as_bytes()),
+    };
+    status
+}
+
+/// The commands that need more of the system than WebAssembly has.
+#[cfg(not(target_family = "wasm"))]
+fn on_host(
+    rest: &[String],
+    format_json: bool,
+    out: &mut (dyn Write + Send),
+    err: &mut dyn Write,
+) -> Option<Outcome> {
+    let (command, tail) = rest.split_first()?;
+    let help = subcommand_help(command);
+    Some(match (command.as_str(), tail) {
+        ("bake", _) => bake_cli(tail),
+        ("policy", _) => crate::policy::cli(tail, &help),
+        ("lm", _) => crate::lm::cli(tail, &help),
+        ("build", _) => crate::build::cli(tail, &help),
+        ("replace", _) => crate::replace::cli(tail, &help),
+        ("run", [flag, apr, file]) if flag == "--policy" => {
+            run_with_policy(apr, file, format_json, out)
+        }
+        ("serve", [flag, addr, file]) if flag == "--http" => serve_http(addr, file, err),
+        _ => return None,
+    })
+}
+
+#[cfg(target_family = "wasm")]
+fn on_host(
+    _: &[String],
+    _: bool,
+    _: &mut (dyn Write + Send),
+    _: &mut dyn Write,
+) -> Option<Outcome> {
+    None
+}
+
+fn dispatch(
+    rest: &[String],
+    engine: vm::Engine,
+    opts: &CliOpts,
+    input: &mut (dyn BufRead + Send),
+    out: &mut (dyn Write + Send),
+    err: &mut dyn Write,
+) -> Outcome {
+    let format_json = opts.format_json;
+    match rest {
         [flag] if flag == "--version" || flag == "-V" => {
             (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK)
         }
@@ -273,49 +288,25 @@ pub fn run_with(
         [command, flag] if (flag == "--help" || flag == "-h") && is_command(command) => {
             (Ok(subcommand_help(command)), OK)
         }
-        #[cfg(not(target_family = "wasm"))]
-        [command, tail @ ..] if command == "bake" => bake_cli(tail),
-        #[cfg(not(target_family = "wasm"))]
-        [command, tail @ ..] if command == "policy" => {
-            crate::policy::cli(tail, &subcommand_help("policy"))
-        }
-        #[cfg(not(target_family = "wasm"))]
-        [command, tail @ ..] if command == "lm" => crate::lm::cli(tail, &subcommand_help("lm")),
-        #[cfg(not(target_family = "wasm"))]
-        [command, tail @ ..] if command == "build" => {
-            crate::build::cli(tail, &subcommand_help("build"))
-        }
-        #[cfg(not(target_family = "wasm"))]
-        [command, flag, apr_path, file] if command == "run" && flag == "--policy" => {
-            run_with_policy(apr_path, file, format_json, out)
-        }
-        [command, file] => command_on(
-            command,
-            file,
-            false,
-            engine,
-            format_json,
-            only.as_deref(),
-            runs.unwrap_or(11),
-            bench_rust,
-            input,
-            out,
-        ),
-        [command, flag, file] if flag == "--strict" => command_on(
-            command,
-            file,
-            true,
-            engine,
-            format_json,
-            only.as_deref(),
-            runs.unwrap_or(11),
-            bench_rust,
-            input,
-            out,
-        ),
-        #[cfg(not(target_family = "wasm"))]
-        [command, flag, addr, file] if command == "serve" && flag == "--http" => {
-            serve_http(addr, file, err)
+        _ => match on_host(rest, format_json, out, err) {
+            Some(done) => done,
+            None => on_file(rest, engine, opts, input, out),
+        },
+    }
+}
+
+fn on_file(
+    rest: &[String],
+    engine: vm::Engine,
+    opts: &CliOpts,
+    input: &mut (dyn BufRead + Send),
+    out: &mut (dyn Write + Send),
+) -> Outcome {
+    let format_json = opts.format_json;
+    match rest {
+        [command, file] => command_on(command, file, false, engine, opts, input, out),
+        [command, flag, file] if flag == "--strict" => {
+            command_on(command, file, true, engine, opts, input, out)
         }
         [command, flag, dir, file] if command == "transpile" && flag == "--out" => {
             transpiled_to(dir, file)
@@ -333,14 +324,7 @@ pub fn run_with(
             wasm_direct(file, &list, format_json)
         }
         _ => usage("expected a command and a file"),
-    };
-    // A closed stream is not an error of the program: there is no one
-    // left to tell.
-    let _ = match text {
-        Ok(text) => out.write_all(text.as_bytes()),
-        Err(text) => err.write_all(text.as_bytes()),
-    };
-    status
+    }
 }
 
 type Outcome = (Result<String, String>, u8);
@@ -349,7 +333,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 13] = [
+const COMMANDS: [&str; 14] = [
     "run",
     "check",
     "ir",
@@ -362,6 +346,7 @@ const COMMANDS: [&str; 13] = [
     "serve",
     "bake",
     "build",
+    "replace",
     "policy",
 ];
 
@@ -382,6 +367,7 @@ fn subcommand_help(command: &str) -> String {
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.15.0 proven check elimination under --prove).\n",
+        "replace" => "usage: ruchy replace [--dry-run] [--allow-tie] [--range LOW:HIGH] [--use <built-in>[=<fn>],..] [--edition <year>] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --check <file.rs>\n\nPut a faster body, written from the Ruchy definition, into a function of a Rust file. The file is changed only when the new body gives the same result for every input tried and is faster beyond the noise.\n\n  --check      write each marked body again and fail if it differs\n  --dry-run    print the function instead of changing the file\n  --allow-tie  also accept a body that is neither faster nor slower\n  --range      inputs for timings, and for whole numbers in comparisons\n  --use        built-ins the Rust file has itself, such as exp_f64\n  --edition    the edition of the Rust file (2021)\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] [--html <out.html>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
 
         "lm" => "usage: ruchy lm --init <out.apr> [--seed <u64>] | --pretrain <in.apr> <dir> --steps <N> --out <out.apr> | --eval <apr> <dir> | --complete <apr> <prompt> | --serve-teacher <apr> | --self-play <student.apr> <teacher.apr> --rounds <N> --out <out.apr>\n\nEmbedded deterministic causal Transformer LM & two-binary self-play.\n",
@@ -391,19 +377,88 @@ fn subcommand_help(command: &str) -> String {
     summary.to_string()
 }
 
-#[allow(clippy::too_many_arguments)]
+type Object = Vec<(String, Json)>;
+
+/// One line of JSON, which begins with the name of the file.
+fn document(file: &str, fields: Object) -> String {
+    let mut all = vec![("file".to_string(), Json::Str(file.to_string()))];
+    all.extend(fields);
+    format!("{}\n", Json::Object(all).write())
+}
+
+/// The program with only the functions whose name begins with `prefix`.
+fn only_fns(module: &Module, prefix: &str) -> Module {
+    let fns = module.fns.iter().filter(|f| f.name.starts_with(prefix));
+    Module {
+        types: module.types.clone(),
+        fns: fns.cloned().collect(),
+    }
+}
+
+fn checked(file: &str, module: &Module, notes: String, fell: &[String], json: bool) -> Outcome {
+    if json {
+        let obs = crate::oblige::all(module, fell);
+        let fields = vec![
+            ("ok".into(), Json::Bool(true)),
+            ("functions".into(), Json::Int(module.fns.len() as i64)),
+            ("obligations".into(), Json::Int(obs.len() as i64)),
+            ("notes".into(), Json::Str(notes)),
+        ];
+        return (Ok(document(file, fields)), OK);
+    }
+    match notes.is_empty() {
+        true => (Ok(String::new()), OK),
+        false => (Err(notes), OK),
+    }
+}
+
+fn theorems(file: &str, module: &Module, fell: &[String], opts: &CliOpts) -> Outcome {
+    let mut found = crate::oblige::all(module, fell);
+    let filtered = opts.only.as_deref().map(|prefix| {
+        found.retain(|o| o.func.starts_with(prefix));
+        only_fns(module, prefix)
+    });
+    let text = crate::vc::file(filtered.as_ref().unwrap_or(module), &found);
+    if opts.format_json {
+        let fields = vec![
+            ("obligations".into(), Json::Int(found.len() as i64)),
+            ("lean".into(), Json::Str(text)),
+        ];
+        return (Ok(document(file, fields)), OK);
+    }
+    (Ok(text), OK)
+}
+
+fn dumped(file: &str, module: &Module, opts: &CliOpts) -> Outcome {
+    let filtered = opts.only.as_deref().map(|prefix| only_fns(module, prefix));
+    let module = filtered.as_ref().unwrap_or(module);
+    if !opts.format_json {
+        return (Ok(module.dump()), OK);
+    }
+    let one = |f: &crate::ir::Func| {
+        Json::Object(vec![
+            ("name".into(), Json::Str(f.name.clone())),
+            ("params".into(), Json::Int(f.params.len() as i64)),
+            ("regs".into(), Json::Int(f.regs.len() as i64)),
+            ("total".into(), Json::Bool(f.total)),
+            ("tool".into(), Json::Bool(f.tool)),
+        ])
+    };
+    let fns = Json::Array(module.fns.iter().map(one).collect());
+    (Ok(document(file, vec![("functions".into(), fns)])), OK)
+}
+
 fn command_on(
     command: &str,
     file: &str,
     strict: bool,
     engine: vm::Engine,
-    format_json: bool,
-    only: Option<&str>,
-    runs: usize,
-    bench_rust: bool,
+    opts: &CliOpts,
     input: &mut (dyn BufRead + Send),
     out: &mut (dyn Write + Send),
 ) -> Outcome {
+    let format_json = opts.format_json;
+    let only = opts.only.as_deref();
     if !is_command(command) {
         return usage(&format!("unknown command `{command}`"));
     }
@@ -424,12 +479,11 @@ fn command_on(
         Ok(compiled) => compiled,
         Err(problem) => {
             if format_json && matches!(command, "check" | "prove" | "test" | "bench") {
-                let doc = crate::json::Json::Object(vec![
-                    ("file".into(), crate::json::Json::Str(file.to_string())),
-                    ("ok".into(), crate::json::Json::Bool(false)),
-                    ("error".into(), crate::json::Json::Str(problem)),
-                ]);
-                return (Ok(format!("{}\n", doc.write())), REJECTED);
+                let fields = vec![
+                    ("ok".into(), Json::Bool(false)),
+                    ("error".into(), Json::Str(problem)),
+                ];
+                return (Ok(document(file, fields)), REJECTED);
             }
             return (Err(format!("{file}:{problem}\n")), REJECTED);
         }
@@ -437,7 +491,7 @@ fn command_on(
     match command {
         "run" => ran(file, &module, engine, format_json, out),
         "test" => tested(file, &module, engine, format_json, only, out),
-        "bench" => benched(file, &module, runs, bench_rust, format_json),
+        "bench" => benched(file, &module, opts),
         "serve" if tools.is_empty() => {
             let none = format!("{file}: no function is marked `tool`\n");
             (Err(none), REJECTED)
@@ -451,96 +505,10 @@ fn command_on(
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
         "transpile" => transpiled(file, &module, &fell, format_json),
-        "check" if format_json => {
-            let obs = crate::oblige::all(&module, &fell);
-            let doc = crate::json::Json::Object(vec![
-                ("file".into(), crate::json::Json::Str(file.to_string())),
-                ("ok".into(), crate::json::Json::Bool(true)),
-                (
-                    "functions".into(),
-                    crate::json::Json::Int(module.fns.len() as i64),
-                ),
-                (
-                    "obligations".into(),
-                    crate::json::Json::Int(obs.len() as i64),
-                ),
-                ("notes".into(), crate::json::Json::Str(notes)),
-            ]);
-            (Ok(format!("{}\n", doc.write())), OK)
-        }
-        "check" if !notes.is_empty() => (Err(notes), OK),
-        "check" => (Ok(String::new()), OK),
-        "lean" => {
-            let mut found = crate::oblige::all(&module, &fell);
-            let filtered = only.map(|prefix| Module {
-                types: module.types.clone(),
-                fns: module
-                    .fns
-                    .iter()
-                    .filter(|f| f.name.starts_with(prefix))
-                    .cloned()
-                    .collect(),
-            });
-            let target = filtered.as_ref().unwrap_or(&module);
-            if let Some(prefix) = only {
-                found.retain(|o| o.func.starts_with(prefix));
-            }
-            let text = crate::vc::file(target, &found);
-            if format_json {
-                let doc = crate::json::Json::Object(vec![
-                    ("file".into(), crate::json::Json::Str(file.to_string())),
-                    (
-                        "obligations".into(),
-                        crate::json::Json::Int(found.len() as i64),
-                    ),
-                    ("lean".into(), crate::json::Json::Str(text)),
-                ]);
-                (Ok(format!("{}\n", doc.write())), OK)
-            } else {
-                (Ok(text), OK)
-            }
-        }
+        "check" => checked(file, &module, notes, &fell, format_json),
+        "lean" => theorems(file, &module, &fell, opts),
         "prove" => proved(file, &module, &fell, strict, format_json, only),
-        "ir" if format_json => {
-            let fns: Vec<crate::json::Json> = module
-                .fns
-                .iter()
-                .filter(|f| only.is_none_or(|p| f.name.starts_with(p)))
-                .map(|f| {
-                    crate::json::Json::Object(vec![
-                        ("name".into(), crate::json::Json::Str(f.name.clone())),
-                        (
-                            "params".into(),
-                            crate::json::Json::Int(f.params.len() as i64),
-                        ),
-                        ("regs".into(), crate::json::Json::Int(f.regs.len() as i64)),
-                        ("total".into(), crate::json::Json::Bool(f.total)),
-                        ("tool".into(), crate::json::Json::Bool(f.tool)),
-                    ])
-                })
-                .collect();
-            let doc = crate::json::Json::Object(vec![
-                ("file".into(), crate::json::Json::Str(file.to_string())),
-                ("functions".into(), crate::json::Json::Array(fns)),
-            ]);
-            (Ok(format!("{}\n", doc.write())), OK)
-        }
-        _ => {
-            if let Some(prefix) = only {
-                let filtered = Module {
-                    types: module.types.clone(),
-                    fns: module
-                        .fns
-                        .iter()
-                        .filter(|f| f.name.starts_with(prefix))
-                        .cloned()
-                        .collect(),
-                };
-                (Ok(filtered.dump()), OK)
-            } else {
-                (Ok(module.dump()), OK)
-            }
-        }
+        _ => dumped(file, &module, opts),
     }
 }
 
@@ -556,20 +524,20 @@ fn transpiled(file: &str, module: &Module, fell: &[String], format_json: bool) -
         .and_then(|()| crate::rust::emit_proven(module, file, &found));
     match text {
         Ok(text) if format_json => {
-            let doc = crate::json::Json::Object(vec![
-                ("file".into(), crate::json::Json::Str(file.to_string())),
-                ("ok".into(), crate::json::Json::Bool(true)),
-                ("bytes".into(), crate::json::Json::Int(text.len() as i64)),
-                ("rust".into(), crate::json::Json::Str(text)),
+            let doc = Json::Object(vec![
+                ("file".into(), Json::Str(file.to_string())),
+                ("ok".into(), Json::Bool(true)),
+                ("bytes".into(), Json::Int(text.len() as i64)),
+                ("rust".into(), Json::Str(text)),
             ]);
             (Ok(format!("{}\n", doc.write())), OK)
         }
         Ok(text) => (Ok(text), OK),
         Err(problem) if format_json => {
-            let doc = crate::json::Json::Object(vec![
-                ("file".into(), crate::json::Json::Str(file.to_string())),
-                ("ok".into(), crate::json::Json::Bool(false)),
-                ("error".into(), crate::json::Json::Str(problem)),
+            let doc = Json::Object(vec![
+                ("file".into(), Json::Str(file.to_string())),
+                ("ok".into(), Json::Bool(false)),
+                ("error".into(), Json::Str(problem)),
             ]);
             (Ok(format!("{}\n", doc.write())), REJECTED)
         }
@@ -630,36 +598,24 @@ fn proved(
                 } else {
                     "checked"
                 };
-                crate::json::Json::Object(vec![
-                    (
-                        "id".into(),
-                        crate::json::Json::Str(format!("{}#{}", o.func, o.number)),
-                    ),
-                    ("func".into(), crate::json::Json::Str(o.func.clone())),
-                    ("status".into(), crate::json::Json::Str(st.into())),
-                    (
-                        "description".into(),
-                        crate::json::Json::Str(format!("{:?}", o.kind)),
-                    ),
+                Json::Object(vec![
+                    ("id".into(), Json::Str(format!("{}#{}", o.func, o.number))),
+                    ("func".into(), Json::Str(o.func.clone())),
+                    ("status".into(), Json::Str(st.into())),
+                    ("description".into(), Json::Str(format!("{:?}", o.kind))),
                 ])
             })
             .collect();
         let proven_count = found.iter().filter(|o| o.status == Status::Proven).count();
         let checked_count = found.len() - proven_count;
-        let doc = crate::json::Json::Object(vec![
-            ("file".into(), crate::json::Json::Str(file.to_string())),
-            (
-                "proven_count".into(),
-                crate::json::Json::Int(proven_count as i64),
-            ),
-            (
-                "checked_count".into(),
-                crate::json::Json::Int(checked_count as i64),
-            ),
-            ("total".into(), crate::json::Json::Int(found.len() as i64)),
-            ("ok".into(), crate::json::Json::Bool(status == OK)),
-            ("all_proven".into(), crate::json::Json::Bool(proven)),
-            ("obligations".into(), crate::json::Json::Array(items)),
+        let doc = Json::Object(vec![
+            ("file".into(), Json::Str(file.to_string())),
+            ("proven_count".into(), Json::Int(proven_count as i64)),
+            ("checked_count".into(), Json::Int(checked_count as i64)),
+            ("total".into(), Json::Int(found.len() as i64)),
+            ("ok".into(), Json::Bool(status == OK)),
+            ("all_proven".into(), Json::Bool(proven)),
+            ("obligations".into(), Json::Array(items)),
         ]);
         return (Ok(format!("{}\n", doc.write())), status);
     }
@@ -901,33 +857,33 @@ fn ran(
         let mut cap = Vec::new();
         return match vm::run_with(module, &mut cap, engine) {
             Ok(value) => {
-                let doc = crate::json::Json::Object(vec![
-                    ("file".into(), crate::json::Json::Str(file.to_string())),
-                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
-                    ("ok".into(), crate::json::Json::Bool(true)),
-                    ("value".into(), crate::json::Json::Str(value)),
+                let doc = Json::Object(vec![
+                    ("file".into(), Json::Str(file.to_string())),
+                    ("engine".into(), Json::Str(eng_name.into())),
+                    ("ok".into(), Json::Bool(true)),
+                    ("value".into(), Json::Str(value)),
                     (
                         "stdout".into(),
-                        crate::json::Json::Str(String::from_utf8_lossy(&cap).into_owned()),
+                        Json::Str(String::from_utf8_lossy(&cap).into_owned()),
                     ),
                 ]);
                 (Ok(format!("{}\n", doc.write())), OK)
             }
             Err(vm::Fault::Entry(problem)) => {
-                let doc = crate::json::Json::Object(vec![
-                    ("file".into(), crate::json::Json::Str(file.to_string())),
-                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
-                    ("ok".into(), crate::json::Json::Bool(false)),
-                    ("error".into(), crate::json::Json::Str(problem)),
+                let doc = Json::Object(vec![
+                    ("file".into(), Json::Str(file.to_string())),
+                    ("engine".into(), Json::Str(eng_name.into())),
+                    ("ok".into(), Json::Bool(false)),
+                    ("error".into(), Json::Str(problem)),
                 ]);
                 (Ok(format!("{}\n", doc.write())), REJECTED)
             }
             Err(fault) => {
-                let doc = crate::json::Json::Object(vec![
-                    ("file".into(), crate::json::Json::Str(file.to_string())),
-                    ("engine".into(), crate::json::Json::Str(eng_name.into())),
-                    ("ok".into(), crate::json::Json::Bool(false)),
-                    ("fault".into(), crate::json::Json::Str(fault.to_string())),
+                let doc = Json::Object(vec![
+                    ("file".into(), Json::Str(file.to_string())),
+                    ("engine".into(), Json::Str(eng_name.into())),
+                    ("ok".into(), Json::Bool(false)),
+                    ("fault".into(), Json::Str(fault.to_string())),
                 ]);
                 (Ok(format!("{}\n", doc.write())), FAULTED)
             }
@@ -941,8 +897,23 @@ fn ran(
 }
 
 /// Whether a function is a test: its name starts with `test_`.
+/// A test that reads or writes gives a `Result`, as every function that
+/// does must.
+fn is_shaped(f: &crate::ir::Func) -> bool {
+    let gives = f.ret.to_string();
+    f.params.is_empty() && (gives == "Bool" || gives.starts_with("Result Bool "))
+}
+
 fn is_test(name: &str) -> bool {
     name.starts_with("test_")
+}
+
+fn not_passed(result: &Result<String, vm::Fault>) -> Option<String> {
+    match result {
+        Ok(value) if value == "true" || value == "Ok true" => None,
+        Ok(value) => Some(format!("gave {value}")),
+        Err(fault) => Some(format!("fault: {fault}")),
+    }
 }
 
 /// `ruchy test`: runs every function whose name starts with `test_`,
@@ -971,17 +942,11 @@ fn tested(
         };
         return (Err(none), REJECTED);
     }
-    for f in &tests {
-        // A test that reads or writes gives a `Result`, as every
-        // function that does must.
-        let gives = f.ret.to_string();
-        let shaped = f.params.is_empty() && (gives == "Bool" || gives.starts_with("Result Bool "));
-        if !shaped {
-            let name = &f.name;
-            let wrong =
-                format!("{file}: the test `{name}` must take no parameters and give a `Bool` or a `Result Bool e`\n");
-            return (Err(wrong), REJECTED);
-        }
+    if let Some(f) = tests.iter().find(|f| !is_shaped(f)) {
+        let name = &f.name;
+        let wrong =
+            format!("{file}: the test `{name}` must take no parameters and give a `Bool` or a `Result Bool e`\n");
+        return (Err(wrong), REJECTED);
     }
     let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
     let ran = match vm::run_each(module, out, engine, &names) {
@@ -991,42 +956,31 @@ fn tested(
     let (mut text, mut failed) = (String::new(), 0);
     let mut cases = Vec::with_capacity(names.len());
     for (name, result) in names.iter().zip(&ran) {
-        let (ok, detail, line) = match result {
-            Ok(value) if value == "true" || value == "Ok true" => {
-                (true, String::new(), format!("ok {name}\n"))
-            }
-            Ok(value) => (
-                false,
-                format!("gave {value}"),
-                format!("FAILED {name}: gave {value}\n"),
-            ),
-            Err(fault) => (
-                false,
-                format!("fault: {fault}"),
-                format!("FAILED {name}: fault: {fault}\n"),
-            ),
-        };
+        let problem = not_passed(result);
+        let ok = problem.is_none();
         failed += usize::from(!ok);
-        text += &line;
+        text += &match &problem {
+            None => format!("ok {name}\n"),
+            Some(problem) => format!("FAILED {name}: {problem}\n"),
+        };
         if format_json {
-            cases.push(crate::json::Json::Object(vec![
-                ("name".into(), crate::json::Json::Str((*name).to_string())),
-                ("ok".into(), crate::json::Json::Bool(ok)),
-                ("detail".into(), crate::json::Json::Str(detail)),
+            cases.push(Json::Object(vec![
+                ("name".into(), Json::Str((*name).to_string())),
+                ("ok".into(), Json::Bool(ok)),
+                ("detail".into(), Json::Str(problem.unwrap_or_default())),
             ]));
         }
     }
     let passed = names.len() - failed;
     let status = if failed == 0 { OK } else { FAULTED };
     if format_json {
-        let doc = crate::json::Json::Object(vec![
-            ("file".into(), crate::json::Json::Str(file.to_string())),
-            ("ok".into(), crate::json::Json::Bool(failed == 0)),
-            ("passed".into(), crate::json::Json::Int(passed as i64)),
-            ("failed".into(), crate::json::Json::Int(failed as i64)),
-            ("cases".into(), crate::json::Json::Array(cases)),
-        ]);
-        return (Ok(format!("{}\n", doc.write())), status);
+        let fields = vec![
+            ("ok".into(), Json::Bool(failed == 0)),
+            ("passed".into(), Json::Int(passed as i64)),
+            ("failed".into(), Json::Int(failed as i64)),
+            ("cases".into(), Json::Array(cases)),
+        ];
+        return (Ok(document(file, fields)), status);
     }
     text += &format!("{passed} passed, {failed} failed\n");
     (Ok(text), status)
@@ -1088,91 +1042,76 @@ fn bench_transpiled_rust(
     Ok((times[times.len() / 2], last))
 }
 
-fn benched(
+/// The median time in milliseconds and the result of one engine.
+fn bench_engine(
     file: &str,
     module: &Module,
     runs: usize,
-    bench_rust: bool,
-    format_json: bool,
-) -> Outcome {
-    let measure = |engine: vm::Engine| -> Result<(f64, String), String> {
-        let mut times = Vec::with_capacity(runs);
-        let mut last = String::new();
-        for _ in 0..runs {
-            let mut sink = Vec::new();
-            let t0 = std::time::Instant::now();
-            let res = vm::run_with(module, &mut sink, engine)
-                .map_err(|f| format!("{file}: fault: {f}\n"))?;
-            let ms = t0.elapsed().as_secs_f64() * 1000.0;
-            times.push(ms);
-            last = res;
-        }
-        times.sort_by(|a, b| a.total_cmp(b));
-        Ok((times[times.len() / 2], last))
-    };
-    let (vm_ms, vm_out) = match measure(vm::Engine::Interpreter) {
-        Ok(v) => v,
-        Err(e) => return (Err(e), FAULTED),
-    };
-    let (jit_ms, jit_out) = match measure(vm::Engine::Jit) {
-        Ok(v) => v,
-        Err(e) => return (Err(e), FAULTED),
-    };
-    if vm_out != jit_out {
-        return (
-            Err(format!(
-                "{file}: parity mismatch between vm (`{vm_out}`) and jit (`{jit_out}`)\n"
-            )),
-            FAULTED,
-        );
+    engine: vm::Engine,
+) -> Result<(f64, String), String> {
+    let mut times = Vec::with_capacity(runs);
+    let mut last = String::new();
+    for _ in 0..runs {
+        let mut sink = Vec::new();
+        let t0 = std::time::Instant::now();
+        let res = vm::run_with(module, &mut sink, engine);
+        last = res.map_err(|f| format!("{file}: fault: {f}\n"))?;
+        times.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
-    let speedup = if jit_ms > 0.0 { vm_ms / jit_ms } else { 1.0 };
-    let rust_res = if bench_rust {
-        match bench_transpiled_rust(file, module, runs) {
-            Ok((r_ms, r_out)) => {
-                if r_out != vm_out {
-                    return (
-                        Err(format!(
-                            "{file}: parity mismatch between vm (`{vm_out}`) and rust (`{r_out}`)\n"
-                        )),
-                        FAULTED,
-                    );
-                }
-                let r_speedup = if r_ms > 0.0 { vm_ms / r_ms } else { 1.0 };
-                Some((r_ms, r_speedup))
-            }
-            Err(e) => return (Err(e), FAULTED),
-        }
-    } else {
-        None
+    times.sort_by(|a, b| a.total_cmp(b));
+    Ok((times[times.len() / 2], last))
+}
+
+fn benched(file: &str, module: &Module, opts: &CliOpts) -> Outcome {
+    match bench_all(file, module, opts) {
+        Ok(text) => (Ok(text), OK),
+        Err(problem) => (Err(problem), FAULTED),
+    }
+}
+
+fn bench_all(file: &str, module: &Module, opts: &CliOpts) -> Result<String, String> {
+    let runs = opts.runs.unwrap_or(11);
+    let (vm_ms, vm_out) = bench_engine(file, module, runs, vm::Engine::Interpreter)?;
+    let same = |name: &str, out: &str| match out == vm_out {
+        true => Ok(()),
+        false => Err(format!(
+            "{file}: parity mismatch between vm (`{vm_out}`) and {name} (`{out}`)\n"
+        )),
     };
-    if format_json {
+    let faster = |ms: f64| if ms > 0.0 { vm_ms / ms } else { 1.0 };
+    let (jit_ms, jit_out) = bench_engine(file, module, runs, vm::Engine::Jit)?;
+    same("jit", &jit_out)?;
+    let speedup = faster(jit_ms);
+    let mut rust = None;
+    if opts.bench_rust {
+        let (ms, out) = bench_transpiled_rust(file, module, runs)?;
+        same("rust", &out)?;
+        rust = Some((ms, faster(ms)));
+    }
+    if opts.format_json {
         let mut fields = vec![
-            ("file".into(), crate::json::Json::Str(file.to_string())),
-            ("runs".into(), crate::json::Json::Int(runs as i64)),
-            ("vm_median_ms".into(), crate::json::Json::Float(vm_ms)),
-            ("jit_median_ms".into(), crate::json::Json::Float(jit_ms)),
-            ("speedup".into(), crate::json::Json::Float(speedup)),
-            ("parity".into(), crate::json::Json::Bool(true)),
+            ("runs".into(), Json::Int(runs as i64)),
+            ("vm_median_ms".into(), Json::Float(vm_ms)),
+            ("jit_median_ms".into(), Json::Float(jit_ms)),
+            ("speedup".into(), Json::Float(speedup)),
+            ("parity".into(), Json::Bool(true)),
         ];
-        if let Some((r_ms, r_speedup)) = rust_res {
-            fields.push(("rust_median_ms".into(), crate::json::Json::Float(r_ms)));
-            fields.push(("rust_speedup".into(), crate::json::Json::Float(r_speedup)));
+        if let Some((ms, speedup)) = rust {
+            fields.push(("rust_median_ms".into(), Json::Float(ms)));
+            fields.push(("rust_speedup".into(), Json::Float(speedup)));
         }
-        let doc = crate::json::Json::Object(fields);
-        return (Ok(format!("{}\n", doc.write())), OK);
+        return Ok(document(file, fields));
     }
     let mut text = format!(
         "bench {file} (runs={runs})\n  vm:  {vm_ms:.3} ms (median)\n  jit: {jit_ms:.3} ms (median)\n"
     );
-    if let Some((r_ms, r_speedup)) = rust_res {
-        text.push_str(&format!(
-            "  rust: {r_ms:.3} ms (median, {r_speedup:.2}x vs vm)\n  speedup: {speedup:.2}x jit, {r_speedup:.2}x rust (parity: ok)\n"
-        ));
-    } else {
-        text.push_str(&format!("  speedup: {speedup:.2}x (parity: ok)\n"));
-    }
-    (Ok(text), OK)
+    text += &match rust {
+        Some((ms, r)) => format!(
+            "  rust: {ms:.3} ms (median, {r:.2}x vs vm)\n  speedup: {speedup:.2}x jit, {r:.2}x rust (parity: ok)\n"
+        ),
+        None => format!("  speedup: {speedup:.2}x (parity: ok)\n"),
+    };
+    Ok(text)
 }
 
 /// `ruchy run` on a program held as text, as a runtime built for
@@ -1232,18 +1171,18 @@ fn wasm_direct(file: &str, exports: &[&str], format_json: bool) -> Outcome {
         return rejected(format!("{name}: {e}"));
     }
     if format_json {
-        let mut exps = vec![crate::json::Json::Str("main".to_string())];
+        let mut exps = vec![Json::Str("main".to_string())];
         for e in exports {
             if *e != "main" {
-                exps.push(crate::json::Json::Str((*e).to_string()));
+                exps.push(Json::Str((*e).to_string()));
             }
         }
-        let doc = crate::json::Json::Object(vec![
-            ("file".into(), crate::json::Json::Str(file.to_string())),
-            ("wasm".into(), crate::json::Json::Str(name)),
-            ("bytes".into(), crate::json::Json::Int(byte_len as i64)),
-            ("exports".into(), crate::json::Json::Array(exps)),
-            ("wasi_imports".into(), crate::json::Json::Int(0)),
+        let doc = Json::Object(vec![
+            ("file".into(), Json::Str(file.to_string())),
+            ("wasm".into(), Json::Str(name)),
+            ("bytes".into(), Json::Int(byte_len as i64)),
+            ("exports".into(), Json::Array(exps)),
+            ("wasi_imports".into(), Json::Int(0)),
         ]);
         return (Ok(format!("{}\n", doc.write())), OK);
     }
@@ -1335,131 +1274,86 @@ fn compile(src: &str, file: &str, strict: bool) -> Result<Compiled, String> {
     Ok((lower(&checked), notes.collect(), fell.collect(), tools))
 }
 
+/// The options of `bake` that take a value, and what the value is.
 #[cfg(not(target_family = "wasm"))]
-fn bake_cli(tail: &[String]) -> (Result<String, String>, u8) {
-    let mut strict = false;
-    let mut out_dir: Option<String> = None;
-    let mut archive: Option<String> = None;
-    let mut verify_target: Option<String> = None;
-    let mut batch_dir: Option<String> = None;
-    let mut verify_dir_target: Option<String> = None;
-    let mut stats_dir_target: Option<String> = None;
-    let mut html_out: Option<String> = None;
-    let mut file: Option<String> = None;
-    let mut i = 0;
-    while i < tail.len() {
-        match tail[i].as_str() {
-            "--strict" => strict = true,
-            "--out" => {
-                i += 1;
-                let Some(d) = tail.get(i) else {
-                    return (Err("bake: --out needs a directory\n".into()), USAGE);
-                };
-                out_dir = Some(d.clone());
+const BAKE_VALUED: [(&str, &str); 7] = [
+    ("--out", "a directory"),
+    ("--html", "an output .html path"),
+    ("--archive", "a path"),
+    ("--verify", "a directory or .tar path"),
+    ("--dir", "a source directory"),
+    ("--verify-dir", "a directory"),
+    ("--stats", "a directory"),
+];
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct BakeArgs {
+    strict: bool,
+    file: Option<String>,
+    values: std::collections::HashMap<&'static str, String>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BakeArgs {
+    fn new(tail: &[String]) -> Result<BakeArgs, String> {
+        let mut args = BakeArgs::default();
+        let mut tail = tail.iter();
+        while let Some(arg) = tail.next() {
+            if arg == "--strict" {
+                args.strict = true;
+            } else if let Some((name, wants)) = BAKE_VALUED.iter().find(|(n, _)| n == arg) {
+                let value = tail.next();
+                let value = value.ok_or_else(|| format!("bake: {name} needs {wants}\n"))?;
+                args.values.insert(name, value.clone());
+            } else if !arg.starts_with('-') && args.file.is_none() {
+                args.file = Some(arg.clone());
+            } else {
+                return Err(format!("bake: unexpected argument `{arg}`\n"));
             }
-            "--html" => {
-                i += 1;
-                let Some(h) = tail.get(i) else {
-                    return (
-                        Err("bake: --html needs an output .html path\n".into()),
-                        USAGE,
-                    );
-                };
-                html_out = Some(h.clone());
-            }
-            "--archive" => {
-                i += 1;
-                let Some(a) = tail.get(i) else {
-                    return (Err("bake: --archive needs a path\n".into()), USAGE);
-                };
-                archive = Some(a.clone());
-            }
-            "--verify" => {
-                i += 1;
-                let Some(v) = tail.get(i) else {
-                    return (
-                        Err("bake: --verify needs a directory or .tar path\n".into()),
-                        USAGE,
-                    );
-                };
-                verify_target = Some(v.clone());
-            }
-            "--dir" => {
-                i += 1;
-                let Some(d) = tail.get(i) else {
-                    return (Err("bake: --dir needs a source directory\n".into()), USAGE);
-                };
-                batch_dir = Some(d.clone());
-            }
-            "--verify-dir" => {
-                i += 1;
-                let Some(d) = tail.get(i) else {
-                    return (Err("bake: --verify-dir needs a directory\n".into()), USAGE);
-                };
-                verify_dir_target = Some(d.clone());
-            }
-            "--stats" => {
-                i += 1;
-                let Some(d) = tail.get(i) else {
-                    return (Err("bake: --stats needs a directory\n".into()), USAGE);
-                };
-                stats_dir_target = Some(d.clone());
-            }
-            other if !other.starts_with('-') && file.is_none() => file = Some(other.to_string()),
-            other => return (Err(format!("bake: unexpected argument `{other}`\n")), USAGE),
         }
-        i += 1;
+        Ok(args)
     }
-    if let Some(target) = verify_target {
-        return match crate::bake::verify(std::path::Path::new(&target)) {
-            Ok(msg) => (Ok(format!("{msg}\n")), OK),
-            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
-        };
+
+    fn path(&self, name: &str) -> Option<&std::path::Path> {
+        self.values.get(name).map(std::path::Path::new)
     }
-    if let Some(target) = verify_dir_target {
-        return match crate::bake::verify_dir(std::path::Path::new(&target)) {
-            Ok(msg) => (Ok(format!("{msg}\n")), OK),
-            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
-        };
-    }
-    if let Some(h) = html_out {
-        let Some(f) = file else {
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn bake_cli(tail: &[String]) -> Outcome {
+    use crate::bake;
+    let args = match BakeArgs::new(tail) {
+        Ok(args) => args,
+        Err(problem) => return (Err(problem), USAGE),
+    };
+    let strict = args.strict;
+    let out = args.path("--out").unwrap_or(std::path::Path::new("."));
+    let done = if let Some(target) = args.path("--verify") {
+        bake::verify(target)
+    } else if let Some(target) = args.path("--verify-dir") {
+        bake::verify_dir(target)
+    } else if let Some(html) = args.path("--html") {
+        let Some(file) = &args.file else {
             return (Err("bake --html: missing input file\n".into()), USAGE);
         };
-        return match crate::bake::bake_html(&f, std::path::Path::new(&h), strict) {
-            Ok(s) => (Ok(s), OK),
-            Err(e) => (Err(format!("{e}\n")), REJECTED),
+        // This text ends its own line.
+        return match bake::bake_html(file, html, strict) {
+            Ok(text) => (Ok(text), OK),
+            Err(problem) => (Err(format!("{problem}\n")), REJECTED),
         };
-    }
-    if let Some(target) = stats_dir_target {
-        return match crate::bake::stats_dir(std::path::Path::new(&target)) {
-            Ok(msg) => (Ok(format!("{msg}\n")), OK),
-            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
-        };
-    }
-    if let Some(src_dir) = batch_dir {
-        let out_path = out_dir.unwrap_or_else(|| ".".to_string());
-        return match crate::bake::bake_dir(
-            std::path::Path::new(&src_dir),
-            std::path::Path::new(&out_path),
-            strict,
-        ) {
-            Ok(msg) => (Ok(format!("{msg}\n")), OK),
-            Err(msg) => (Err(format!("{msg}\n")), REJECTED),
-        };
-    }
-    let Some(file) = file else {
+    } else if let Some(target) = args.path("--stats") {
+        bake::stats_dir(target)
+    } else if let Some(from) = args.path("--dir") {
+        bake::bake_dir(from, out, strict)
+    } else if let Some(file) = &args.file {
+        bake::bake(file, out, args.path("--archive"), strict)
+    } else {
         return (Err("bake: missing input file\n".into()), USAGE);
     };
-    let out_path = out_dir.unwrap_or_else(|| ".".to_string());
-    match crate::bake::bake(
-        &file,
-        std::path::Path::new(&out_path),
-        archive.as_deref().map(std::path::Path::new),
-        strict,
-    ) {
-        Ok(msg) => (Ok(format!("{msg}\n")), OK),
-        Err(msg) => (Err(format!("{msg}\n")), REJECTED),
+    match done {
+        Ok(text) => (Ok(format!("{text}\n")), OK),
+        Err(problem) => (Err(format!("{problem}\n")), REJECTED),
     }
 }
 

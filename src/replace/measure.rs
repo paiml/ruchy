@@ -1,0 +1,431 @@
+//! Builds the original and the candidates into one program with `rustc`,
+//! compares what they give, and times them.
+
+use super::source::{Found, RustTy};
+use crate::ir::Func;
+use crate::types::{Size, Ty};
+use std::fmt::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const HARNESS: &str = include_str!("harness.txt");
+/// Random inputs of each comparison, besides the edges.
+const SAMPLES: u32 = 2_000_000;
+const ROUNDS: u32 = 101;
+/// How often the timing program is started.
+const STARTS: usize = 3;
+/// What a program may take before it is stopped.
+const LIMIT: Duration = Duration::from_secs(120);
+
+pub(super) struct Job<'a> {
+    pub name: &'a str,
+    pub func: &'a Func,
+    pub found: &'a Found,
+    /// The whole file as it is.
+    pub original: &'a str,
+    /// The whole file with each candidate in it.
+    pub candidates: &'a [String],
+    pub edition: &'a str,
+    pub range: Option<(f64, f64)>,
+    /// Numbers of the source, where a comparison may turn.
+    pub numbers: Vec<f64>,
+    /// Cases with what the interpreter gives.
+    pub spec: String,
+}
+
+/// The time of the original over that of a way: more than 1 is faster.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Speed {
+    pub ratio: f64,
+    pub before: f64,
+    pub after: f64,
+}
+
+/// Throughput and latency.
+pub(super) type Speeds = [Speed; 2];
+
+pub(super) struct Measured {
+    pub inputs: u64,
+    /// The original against a copy of itself.
+    pub noise: Vec<Speeds>,
+    pub ways: Vec<Vec<Speeds>>,
+}
+
+/// A folder that is removed when it is no longer used.
+pub(super) struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Result<Folder, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let name = format!("ruchy-replace-{}-{nanos}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir(&dir).map_err(|e| format!("make {}: {e}", dir.display()))?;
+        Ok(Folder(dir))
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        let path = self.0.join(name);
+        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub(super) fn run(job: &Job) -> Result<Measured, String> {
+    let dir = Folder::new()?;
+    let mut mods = vec!["original".to_string(), "again".to_string()];
+    dir.write("original.rs", &open(job, job.original))?;
+    dir.write("again.rs", &open(job, job.original))?;
+    for (k, text) in job.candidates.iter().enumerate() {
+        dir.write(&format!("way{k}.rs"), &open(job, text))?;
+        mods.push(format!("way{k}"));
+    }
+    dir.write("main.rs", &program(job, &mods))?;
+    dir.write("spec.txt", &job.spec)?;
+    // One build has the overflow checks, so that an original that wraps
+    // in a release build is seen to panic; the other is what is timed.
+    let (checked, plain) = std::thread::scope(|s| {
+        let checked = s.spawn(|| build(&dir.0, job.edition, "checked", "on"));
+        let plain = build(&dir.0, job.edition, "plain", "off");
+        (
+            checked.join().unwrap_or_else(|_| Err("rustc".into())),
+            plain,
+        )
+    });
+    let (checked, plain) = (checked?, plain?);
+    let spec = dir.0.join("spec.txt").display().to_string();
+    let mut inputs = 0;
+    for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
+        let said = start(exe, &args)?;
+        let count = said
+            .strip_prefix("ok ")
+            .and_then(|n| n.trim().parse::<u64>().ok());
+        inputs += count.ok_or_else(|| wrong(&said))?;
+    }
+    let mut got = Measured {
+        inputs,
+        noise: Vec::new(),
+        ways: vec![Vec::new(); job.candidates.len()],
+    };
+    for _ in 0..STARTS {
+        let said = start(&plain, &["time"])?;
+        let mut speeds = read_times(&said, job.candidates.len() + 1).ok_or_else(|| wrong(&said))?;
+        got.noise.push(speeds.remove(0));
+        for (all, now) in got.ways.iter_mut().zip(speeds) {
+            all.push(now);
+        }
+    }
+    Ok(got)
+}
+
+/// What a program that did not agree says, without its first words.
+fn wrong(said: &str) -> String {
+    let text = said
+        .trim()
+        .splitn(3, ' ')
+        .nth(2)
+        .unwrap_or("the comparison did not finish");
+    format!("not the same function: {text}")
+}
+
+fn read_times(said: &str, ways: usize) -> Option<Vec<Speeds>> {
+    let mut all = vec![[Speed::default(); 2]; ways];
+    let mut lines = 0;
+    for line in said.lines() {
+        let w: Vec<&str> = line.split(' ').collect();
+        let [_, way, shape, rest @ ..] = &w[..] else {
+            return None;
+        };
+        let n: Vec<f64> = rest.iter().filter_map(|w| w.parse().ok()).collect();
+        let [ratio, before, after] = n[..] else {
+            return None;
+        };
+        let way: usize = way.parse().ok()?;
+        all.get_mut(way)?[usize::from(*shape == "latency")] = Speed {
+            ratio,
+            before,
+            after,
+        };
+        lines += 1;
+    }
+    (lines == 2 * ways).then_some(all)
+}
+
+fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBuf, String> {
+    let exe = dir.join(name);
+    let done = Command::new("rustc")
+        .args([
+            "-C",
+            "opt-level=3",
+            "--edition",
+            edition,
+            "--cap-lints",
+            "allow",
+        ])
+        .args([
+            "-C",
+            &format!("overflow-checks={overflow}"),
+            "--crate-name",
+            name,
+            "-o",
+        ])
+        .arg(&exe)
+        .arg(dir.join("main.rs"))
+        .output()
+        .map_err(|e| format!("start rustc: {e}"))?;
+    if done.status.success() {
+        return Ok(exe);
+    }
+    let said = String::from_utf8_lossy(&done.stderr);
+    let first: Vec<&str> = said.lines().take(12).collect();
+    Err(format!(
+        "the file does not compile by itself (one that uses the rest of its crate does not):\n{}",
+        first.join("\n")
+    ))
+}
+
+/// Runs a program to its end, or stops it.
+fn start(exe: &Path, args: &[&str]) -> Result<String, String> {
+    let say = |e: std::io::Error| format!("run {}: {e}", exe.display());
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(say)?;
+    let began = Instant::now();
+    while child.try_wait().map_err(say)?.is_none() {
+        if began.elapsed() > LIMIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!(
+                "stopped after {} seconds: give smaller inputs with --range",
+                LIMIT.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let done = child.wait_with_output().map_err(say)?;
+    if !done.status.success() {
+        return Err(format!("the comparison ended with {}", done.status));
+    }
+    Ok(String::from_utf8_lossy(&done.stdout).into_owned())
+}
+
+/// A copy of the file with a way in from outside.
+fn open(job: &Job, text: &str) -> String {
+    let (params, ret) = (&job.found.params, job.found.ret.text());
+    let given: Vec<String> = params
+        .iter()
+        .enumerate()
+        .map(|(k, (_, ty))| format!("a{k}: {}", ty.text()))
+        .collect();
+    let names: Vec<String> = (0..params.len()).map(|k| format!("a{k}")).collect();
+    format!(
+        "{text}\n#[inline]\npub fn ruchy_replace_call({}) -> {ret} {{ {}({}) }}\n",
+        given.join(", "),
+        job.name,
+        names.join(", ")
+    )
+}
+
+/// The length of each vector parameter: those of one size share one.
+fn lengths(func: &Func) -> Vec<Option<String>> {
+    let size = |(k, reg): (usize, &u32)| match &func.regs[*reg as usize] {
+        Ty::Vec(_, Size::Param(name)) => Some(format!("n_{name}")),
+        Ty::Vec(_, Size::Const(n)) => Some(n.to_string()),
+        Ty::Vec(..) => Some(format!("m{k}")),
+        _ => None,
+    };
+    func.params.iter().enumerate().map(size).collect()
+}
+
+/// `let n_x = LENGTH;` for each length with a name, and the parameters.
+fn generator(job: &Job, length: &str, item: &str) -> String {
+    let lengths = lengths(job.func);
+    let mut names: Vec<&String> = lengths.iter().flatten().collect();
+    names.sort();
+    names.dedup();
+    names.retain(|n| !n.starts_with(|c: char| c.is_ascii_digit()));
+    let lets: String = names
+        .iter()
+        .map(|n| format!("let {n} = {length}; "))
+        .collect();
+    let mut out = String::new();
+    for ((_, ty), n) in job.found.params.iter().zip(&lengths) {
+        let one = item.replace('T', ty.item);
+        let _ = match n {
+            Some(n) => write!(out, "vec_of({n}, || {one}), "),
+            None => write!(out, "{one}, "),
+        };
+    }
+    format!("{lets}({out})")
+}
+
+fn program(job: &Job, mods: &[String]) -> String {
+    let params = &job.found.params;
+    let slices = params.iter().any(|(_, ty)| ty.slice);
+    let (lo, hi) = job.range.unwrap_or((-4.0, 4.0));
+    let (least, most) = job.range.unwrap_or((-1000.0, 1000.0));
+    let mut out = String::new();
+    for name in mods {
+        let _ = writeln!(out, "#[path = \"{name}.rs\"]\nmod {name};");
+    }
+    let held: String = params.iter().map(|(_, ty)| held(ty)).collect();
+    let _ = writeln!(
+        out,
+        "type In = ({held});\ntype Out = {};",
+        job.found.ret.item
+    );
+    let given: Vec<String> = params
+        .iter()
+        .enumerate()
+        .map(|(k, (_, ty))| format!("{}$i.{k}", if ty.slice { "&" } else { "" }))
+        .collect();
+    let _ = writeln!(
+        out,
+        "macro_rules! CALL {{ ($m:ident, $i:ident) => {{ $m::ruchy_replace_call({}) }}; }}",
+        given.join(", ")
+    );
+    let ways: String = mods.iter().map(|m| format!("way!({m}), ")).collect();
+    let _ = writeln!(out, "macro_rules! WAYS {{ () => {{ vec![{ways}] }}; }}");
+    let some = "[0, 1, 2, 3, 5, 8, 17, 33, 100][r.below(9)]";
+    let any = generator(job, some, "<T>::pick(r)");
+    let usual = generator(job, "1024", "<T>::usual(r)");
+    let _ = writeln!(out, "fn any(r: &mut Rng) -> In {{ {any} }}");
+    let _ = writeln!(out, "fn usual(r: &mut Rng) -> In {{ {usual} }}");
+    out += &edges(params);
+    let reads: String = params
+        .iter()
+        .enumerate()
+        .map(|(k, (_, ty))| format!("{}(w[{k}]), ", if ty.slice { "words" } else { "word" }))
+        .collect();
+    let _ = writeln!(out, "fn read(w: &[&str]) -> In {{ ({reads}) }}");
+    // A function of one `f32` is compared on every one there is.
+    let all = if matches!(
+        params[..],
+        [(
+            _,
+            RustTy {
+                item: "f32",
+                slice: false
+            }
+        )]
+    ) {
+        "for b in ($t as u64..1 << 32).step_by($n) { if $look(&(f32::from_bits(b as u32),)) { break; } }"
+    } else {
+        ""
+    };
+    let _ = writeln!(
+        out,
+        "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}"
+    );
+    let samples = if slices { SAMPLES / 20 } else { SAMPLES };
+    let cases = if slices { 16 } else { 1024 };
+    let _ = writeln!(
+        out,
+        "const LO: f64 = {lo:?};\nconst HI: f64 = {hi:?};\nconst LEAST: f64 = {least:?};\nconst MOST: f64 = {most:?};\nconst WHOLE_ANY: bool = {};\nconst SAMPLES: usize = {samples};\nconst CASES: usize = {cases};\nconst ROUNDS: usize = {ROUNDS};",
+        job.range.is_none()
+    );
+    // The macros above are used below, so they come first.
+    out + &numbers(&job.numbers, job.range) + HARNESS
+}
+
+fn held(ty: &RustTy) -> String {
+    if ty.slice {
+        format!("Vec<{}>, ", ty.item)
+    } else {
+        format!("{}, ", ty.item)
+    }
+}
+
+/// Every edge with every other, for up to three numbers.
+fn edges(params: &[(String, RustTy)]) -> String {
+    let mut out = String::from("fn edges() -> Vec<In> { let mut all = Vec::new(); ");
+    if params.len() <= 3 && params.iter().all(|(_, ty)| !ty.slice) {
+        for (k, (_, ty)) in params.iter().enumerate() {
+            let _ = write!(out, "for a{k} in <{}>::edges() {{ ", ty.item);
+        }
+        let given: String = (0..params.len()).map(|k| format!("*a{k}, ")).collect();
+        let _ = write!(out, "all.push(({given})); {}", "} ".repeat(params.len()));
+    }
+    out + "all }\n"
+}
+
+/// The values where functions turn: zeros, limits, and each number of the
+/// source with its neighbours.
+pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
+    let mut out = vec![0.0, 1.0, 0.5, 2.0, 1.0e-300, 1.0e300, 5.0e-324];
+    out.extend([
+        f64::MIN_POSITIVE,
+        f64::MAX,
+        f64::EPSILON,
+        f64::INFINITY,
+        f64::NAN,
+    ]);
+    for n in numbers.iter().take(12) {
+        out.extend([*n, n.next_up(), n.next_down()]);
+    }
+    let minus: Vec<f64> = out.iter().map(|x| -x).collect();
+    out.extend(minus);
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|x| seen.insert(x.to_bits()));
+    out
+}
+
+fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
+    let all = turns(numbers);
+    let list = |name: &str, ty: &str, items: Vec<String>| {
+        format!("const {name}: &[{ty}] = &[{}];\n", items.join(", "))
+    };
+    let wide = |x: &f64| format!("f64::from_bits({:#x})", x.to_bits());
+    let mut narrow: Vec<u32> = all.iter().map(|x| (*x as f32).to_bits()).collect();
+    for n in numbers.iter().take(12).map(|n| *n as f32) {
+        narrow.extend([n.next_up(), n.next_down(), -n.next_up(), -n.next_down()].map(f32::to_bits));
+    }
+    narrow.extend([f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON].map(f32::to_bits));
+    narrow.sort_unstable();
+    narrow.dedup();
+    let near = |n: i128| range.is_none_or(|(lo, hi)| (n as f64) >= lo && (n as f64) <= hi);
+    let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
+    whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
+    whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
+    for n in numbers
+        .iter()
+        .take(12)
+        .filter(|n| n.fract() == 0.0 && n.abs() < 1.0e18)
+    {
+        whole.extend([-1, 0, 1].map(|d| *n as i128 + d));
+    }
+    whole.retain(|n| near(*n));
+    whole.push(range.map_or(0, |(lo, _)| lo.ceil() as i128));
+    whole.sort_unstable();
+    whole.dedup();
+    let signed = whole.iter().filter(|n| i64::try_from(**n).is_ok());
+    let mut plus: Vec<String> = whole
+        .iter()
+        .filter(|n| u64::try_from(**n).is_ok())
+        .map(i128::to_string)
+        .collect();
+    if plus.is_empty() {
+        plus.push("0".into());
+    }
+    list("EDGE_F64", "f64", all.iter().map(wide).collect())
+        + &list(
+            "EDGE_F32",
+            "f32",
+            narrow
+                .iter()
+                .map(|b| format!("f32::from_bits({b:#x})"))
+                .collect(),
+        )
+        + &list("EDGE_I64", "i64", signed.map(i128::to_string).collect())
+        + &list("EDGE_U64", "u64", plus)
+}
