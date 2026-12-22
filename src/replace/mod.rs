@@ -1,0 +1,625 @@
+//! `ruchy replace`: puts a faster body, written from a Ruchy definition,
+//! into a function of a Rust file.
+//!
+//! The function keeps its name, signature and documentation. Its body is
+//! replaced only when the new one gives the same result for every input
+//! tried, the interpreter agrees, and it is faster by more than two runs
+//! of the same code differ. A mark in the first line of the body says
+//! which definition it came from; `--check` writes it again and compares.
+
+mod measure;
+mod source;
+
+use crate::ir::{Func, Module};
+use crate::rust::plain::{self, Style};
+use crate::types::Ty;
+use crate::value::Value;
+use measure::Speeds;
+use source::Found;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const MARK: &str = "// ruchy replace ";
+/// How much faster a body must be, whatever the noise.
+const WIN: f64 = 1.02;
+/// Cases for which the interpreter is asked.
+const SPEC_CASES: usize = 2000;
+/// The most values of one `Vec` parameter in those.
+const SPEC_LEN: usize = 9;
+
+#[derive(Debug, Default)]
+struct Args {
+    def: String,
+    target: String,
+    have: String,
+    check: bool,
+    dry_run: bool,
+    allow_tie: bool,
+    edition: String,
+    range: Option<(f64, f64)>,
+}
+
+/// An error, and the status to end with.
+type Stop = (String, u8);
+
+pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return (Ok(help.to_string()), 0);
+    }
+    let done = parse(args).and_then(|a| {
+        let done = if a.check { check(&a) } else { replace(&a) };
+        done.map_err(|e| (e, 1))
+    });
+    match done {
+        Ok(text) => (Ok(text), 0),
+        Err((e, status)) => (Err(format!("replace: {}\n", e.trim_end())), status),
+    }
+}
+
+fn parse(args: &[String]) -> Result<Args, Stop> {
+    let mut out = Args {
+        edition: "2021".into(),
+        ..Args::default()
+    };
+    let mut files = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || {
+            let v = rest.next().cloned();
+            v.ok_or_else(|| (format!("`{arg}` takes a value"), 2))
+        };
+        match arg.as_str() {
+            "--check" => out.check = true,
+            "--dry-run" => out.dry_run = true,
+            "--allow-tie" => out.allow_tie = true,
+            "--use" => out.have = value()?,
+            "--edition" => out.edition = value()?,
+            "--range" => {
+                let text = value()?;
+                out.range = Some(range(&text).ok_or((
+                    format!("`--range {text}` is not `LOW:HIGH` with LOW below HIGH"),
+                    2,
+                ))?);
+            }
+            other if other.starts_with("--") => {
+                return Err((format!("unknown option `{other}`"), 2))
+            }
+            file => files.push(file.to_string()),
+        }
+    }
+    match (out.check, &files[..]) {
+        (true, [file]) => out.target.clone_from(file),
+        (false, [def, target]) => {
+            out.def.clone_from(def);
+            out.target.clone_from(target);
+        }
+        (true, _) => return Err(("`--check` takes one Rust file".into(), 2)),
+        _ => return Err(("give `FILE.ruchy:DEF` and `FILE.rs:FN`".into(), 2)),
+    }
+    Ok(out)
+}
+
+fn range(text: &str) -> Option<(f64, f64)> {
+    let (lo, hi) = text.split_once(':')?;
+    let (lo, hi) = (lo.parse::<f64>().ok()?, hi.parse::<f64>().ok()?);
+    (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+}
+
+/// `file:name`, the name after the last colon.
+fn split(text: &str) -> Result<(&str, &str), String> {
+    let parts = text
+        .rsplit_once(':')
+        .filter(|(a, b)| !a.is_empty() && !b.is_empty());
+    parts.ok_or_else(|| format!("`{text}` is not `FILE:NAME`"))
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
+}
+
+/// `exp_f64,ln_f64=my_ln`: the built-ins the Rust file has.
+fn have(text: &str) -> std::collections::BTreeMap<String, String> {
+    let one = |t: &str| {
+        let (ours, theirs) = t.split_once('=').unwrap_or((t, t));
+        (ours.trim().to_string(), theirs.trim().to_string())
+    };
+    text.split(',')
+        .filter(|t| !t.trim().is_empty())
+        .map(one)
+        .collect()
+}
+
+fn compile(path: &Path) -> Result<Module, String> {
+    let (src, name) = (read(path)?, path.display().to_string());
+    let parsed = if crate::yaml::names(&name) {
+        crate::yaml::parse(&src)
+    } else if crate::english::names(&name) {
+        crate::english::parse(&src)
+    } else {
+        crate::parse::parse(&src)
+    };
+    let ast = parsed.map_err(|e| format!("{name}:{e}"))?;
+    let typed = crate::check::check(&ast).map_err(|e| format!("{name}:{e}"))?;
+    let module = crate::lower::lower(&typed);
+    module.verify().map_err(|e| format!("{name}: {e}"))?;
+    Ok(module)
+}
+
+fn definition<'m>(module: &'m Module, name: &str) -> Result<&'m Func, String> {
+    let found = module.fns.iter().find(|f| f.name == name);
+    found.ok_or_else(|| format!("the Ruchy file has no definition `{name}`"))
+}
+
+/// Refuses a definition that does not have the types of the function.
+fn same_types(f: &Func, found: &Found) -> Result<(), String> {
+    let theirs: Vec<String> = found.params.iter().map(|(_, t)| t.text()).collect();
+    let ours: Vec<String> = f
+        .params
+        .iter()
+        .map(|r| f.regs[*r as usize].to_string())
+        .collect();
+    let params = ours.len() == theirs.len()
+        && f.params
+            .iter()
+            .zip(&found.params)
+            .all(|(r, (_, t))| t.is(&f.regs[*r as usize]));
+    if params && !found.ret.slice && found.ret.is(&f.ret) {
+        return Ok(());
+    }
+    Err(format!(
+        "the types differ: the definition is ({}) -> {} and the function ({}) -> {}",
+        ours.join(", "),
+        f.ret,
+        theirs.join(", "),
+        found.ret.text()
+    ))
+}
+
+/// The styles tried, by the name written in the mark.
+fn styles(have: &std::collections::BTreeMap<String, String>) -> [(&'static str, Style); 2] {
+    [("as-written", false), ("fixed-bounds", true)].map(|(name, fixed_bounds)| {
+        let have = have.clone();
+        (name, Style { fixed_bounds, have })
+    })
+}
+
+/// A body as it is to stand in the file, with its mark.
+struct Way {
+    style: &'static str,
+    /// The whole file with it.
+    file: String,
+}
+
+fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, String> {
+    let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
+    let mut out: Vec<Way> = Vec::new();
+    let mut bodies: Vec<String> = Vec::new();
+    let from = from_folder_of(&args.target, &args.def)?;
+    for (style, how) in styles(&have(&args.have)) {
+        let body = plain::body(f, &names, &how)?;
+        if bodies.contains(&body) {
+            continue;
+        }
+        let used = used(&how, &body);
+        let marked = format!("{MARK}{from} {style}{used}\n{body}");
+        let function = format!("{} {{\n{marked}}}", src[found.head.clone()].trim_end());
+        let function = pretty(&function, folder(&args.target), &args.edition);
+        let file = format!(
+            "{}{function}{}",
+            &src[..found.head.start],
+            &src[found.body.end + 1..]
+        );
+        bodies.push(body);
+        out.push(Way { style, file });
+    }
+    Ok(out)
+}
+
+/// ` use=…` with the built-ins of the file that a body calls.
+fn used(how: &Style, body: &str) -> String {
+    let calls = |theirs: &str| body.contains(&format!("{theirs}("));
+    let all = how.have.iter().filter(|(_, theirs)| calls(theirs));
+    let all: Vec<String> = all
+        .map(|(ours, theirs)| match ours == theirs {
+            true => ours.clone(),
+            false => format!("{ours}={theirs}"),
+        })
+        .collect();
+    if all.is_empty() {
+        return String::new();
+    }
+    format!(" use={}", all.join(","))
+}
+
+fn folder(file: &str) -> &Path {
+    let dir = Path::new(file)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty());
+    dir.unwrap_or(Path::new("."))
+}
+
+/// `def` with its file named from the folder of `target`.
+fn from_folder_of(target: &str, def: &str) -> Result<String, String> {
+    let (file, name) = split(def)?;
+    let full = |p: &Path| {
+        p.canonicalize()
+            .map_err(|e| format!("{}: {e}", p.display()))
+    };
+    let (to, dir) = (full(Path::new(file))?, full(folder(target))?);
+    let shared = to
+        .components()
+        .zip(dir.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut path = PathBuf::new();
+    for _ in dir.components().skip(shared) {
+        path.push("..");
+    }
+    path.extend(to.components().skip(shared));
+    Ok(format!("{}:{name}", path.display()))
+}
+
+/// The function as `rustfmt` writes it, or with plain indentation when
+/// there is no `rustfmt`.
+fn pretty(function: &str, dir: &Path, edition: &str) -> String {
+    let formatted = || -> Option<String> {
+        use std::io::Write;
+        let mut child = Command::new("rustfmt")
+            .args(["--edition", edition])
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        child.stdin.take()?.write_all(function.as_bytes()).ok()?;
+        let done = child.wait_with_output().ok()?;
+        let text = String::from_utf8(done.stdout).ok()?;
+        (done.status.success() && !text.is_empty()).then(|| text.trim_end().to_string())
+    };
+    formatted().unwrap_or_else(|| indented(function))
+}
+
+fn indented(text: &str) -> String {
+    let (mut depth, mut out) = (0usize, String::new());
+    for line in text.lines().map(str::trim) {
+        let count = |c: &[char]| line.matches(c).count();
+        let (open, close) = (count(&['{', '(', '[']), count(&['}', ')', ']']));
+        let first = line.starts_with(['}', ')', ']']);
+        out += &" ".repeat(4 * depth.saturating_sub(usize::from(first)));
+        out += line;
+        out.push('\n');
+        depth = (depth + open).saturating_sub(close);
+    }
+    out.trim_end().to_string()
+}
+
+fn replace(args: &Args) -> Result<String, String> {
+    let (def_file, def) = split(&args.def)?;
+    let (rust_file, name) = split(&args.target)?;
+    let module = crate::stack::deep(|| compile(Path::new(def_file)))?;
+    let func = definition(&module, def)?;
+    let src = read(Path::new(rust_file))?;
+    let found = source::find(&src, name)?;
+    same_types(func, &found)?;
+    let at = Args {
+        target: rust_file.to_string(),
+        def: args.def.clone(),
+        have: args.have.clone(),
+        edition: args.edition.clone(),
+        ..Args::default()
+    };
+    let ways = ways(func, &found, &src, &at)?;
+    let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
+    constants(&func.body, &mut numbers);
+    let files: Vec<String> = ways.iter().map(|w| w.file.clone()).collect();
+    let spec = crate::stack::deep(|| asked(&module, func, &numbers, args.range))?;
+    let measured = measure::run(&measure::Job {
+        name,
+        func,
+        found: &found,
+        original: &src,
+        candidates: &files,
+        edition: &args.edition,
+        range: args.range,
+        numbers,
+        spec,
+    })?;
+    let judged: Vec<Judged> = measured
+        .ways
+        .iter()
+        .map(|w| judge(&measured.noise, w))
+        .collect();
+    let best = pick(&judged, args.allow_tie);
+    let mut out = report(name, &ways, &judged, &measured, args.range);
+    let Some(best) = best else {
+        out += "No body is faster beyond the noise, so nothing was changed.\n";
+        return Ok(out);
+    };
+    let way = &ways[best];
+    if args.dry_run {
+        let new = source::find(&way.file, name)?;
+        out += &format!("`{}` would become:\n\n", way.style);
+        out += &way.file[new.head.start..=new.body.end];
+        out.push('\n');
+        return Ok(out);
+    }
+    // The file may have been edited while it was measured.
+    if read(Path::new(rust_file))? != src {
+        return Err(format!(
+            "{rust_file} changed while it was measured; nothing was written"
+        ));
+    }
+    std::fs::write(rust_file, &way.file).map_err(|e| format!("write {rust_file}: {e}"))?;
+    out += &format!("`{}` was written to {rust_file}.\n", way.style);
+    Ok(out)
+}
+
+/// The numbers a definition is written with.
+fn constants(ops: &[crate::ir::Op], out: &mut Vec<f64>) {
+    use crate::ir::{Const, Op};
+    for op in ops {
+        match op {
+            Op::Const(_, Const::F64(x)) => out.push(*x),
+            Op::Const(_, Const::F32(x)) => out.push(f64::from(*x)),
+            Op::Const(_, Const::Int(n)) => out.push(*n as f64),
+            Op::Const(_, Const::Nat(n)) => out.push(*n as f64),
+            Op::If(_, a, b) => {
+                constants(a, out);
+                constants(b, out);
+            }
+            Op::Block(ops) | Op::Loop(ops) | Op::For(_, _, _, ops) => constants(ops, out),
+            _ => {}
+        }
+    }
+    out.retain(|x| x.is_finite());
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|x| seen.insert(x.to_bits()));
+}
+
+/// Inputs, and what the interpreter gives for each: a line for a case,
+/// numbers as their bits in hexadecimal, a vector as `v` and its elements.
+fn asked(
+    module: &Module,
+    f: &Func,
+    numbers: &[f64],
+    range: Option<(f64, f64)>,
+) -> Result<String, String> {
+    let ready = crate::vm::Ready::new(module, crate::vm::Engine::Interpreter);
+    let ready = ready.map_err(|e| e.to_string())?;
+    let turns = measure::turns(numbers);
+    let mut state = 0x5bec_u64;
+    let mut out = String::new();
+    for _ in 0..SPEC_CASES {
+        let length = next(&mut state) as usize % (SPEC_LEN + 1);
+        let mut args = Vec::new();
+        for reg in &f.params {
+            let (item, len) = match &f.regs[*reg as usize] {
+                Ty::Vec(item, crate::types::Size::Const(n)) => (&**item, Some(*n as usize)),
+                Ty::Vec(item, _) => (&**item, Some(length)),
+                item => (item, None),
+            };
+            let mut one = || sample(item, &turns, range, &mut state);
+            let (value, text) = match len {
+                None => one(),
+                Some(n) => {
+                    let (values, words): (Vec<Value>, Vec<String>) = (0..n).map(|_| one()).unzip();
+                    (Value::agg(values), format!("v{}", words.join(",")))
+                }
+            };
+            args.push(value);
+            out += &text;
+            out.push(' ');
+        }
+        out += &match ready.call(&f.name, args, &|_| Ok(())) {
+            Ok(v) => bits(&v).ok_or("the definition gives no number")?,
+            Err(_) => "fault".to_string(),
+        };
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// SplitMix64.
+fn next(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn sample(ty: &Ty, turns: &[f64], range: Option<(f64, f64)>, state: &mut u64) -> (Value, String) {
+    let (lo, hi) = range.unwrap_or((-100.0, 100.0));
+    let unit = (next(state) >> 11) as f64 / (1u64 << 53) as f64;
+    let near = lo + (hi - lo) * unit;
+    let edge = turns[next(state) as usize % turns.len()];
+    let float = if next(state).is_multiple_of(3) {
+        edge
+    } else {
+        near
+    };
+    let value = match ty {
+        Ty::F64 => Value::F64(float),
+        Ty::F32 => Value::F32(float as f32),
+        Ty::Int => Value::Int(near.round() as i64),
+        Ty::Nat => Value::Nat(near.round().max(0.0) as u64),
+        _ => Value::Bool(unit < 0.5),
+    };
+    let text = bits(&value).unwrap_or_default();
+    (value, text)
+}
+
+fn bits(v: &Value) -> Option<String> {
+    let bits = match v {
+        Value::F64(x) => x.to_bits(),
+        Value::F32(x) => u64::from(x.to_bits()),
+        Value::Int(n) => *n as u64,
+        Value::Nat(n) => *n,
+        Value::Bool(b) => u64::from(*b),
+        _ => return None,
+    };
+    Some(format!("{bits:x}"))
+}
+
+/// What the timings of one body say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Verdict {
+    Faster,
+    Same,
+    Slower,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Judged {
+    verdict: Verdict,
+    /// The median start, for throughput and latency.
+    speeds: Speeds,
+}
+
+/// The two starts of the program that agree least with the claim decide:
+/// faster in every start beyond the noise in one shape, and not slower
+/// beyond it in the other.
+fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
+    let mut speeds = [measure::Speed::default(); 2];
+    let (mut faster, mut slower) = (false, false);
+    for shape in 0..2 {
+        let far = noise.iter().map(|s| (s[shape].ratio.ln()).abs());
+        let gate = WIN.ln().max(far.fold(0.0, f64::max));
+        let mut all: Vec<_> = way.iter().map(|s| s[shape]).collect();
+        all.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
+        speeds[shape] = all[all.len() / 2];
+        faster |= all.iter().all(|s| s.ratio.ln() > gate);
+        slower |= speeds[shape].ratio.ln() < -gate;
+    }
+    let verdict = match (faster, slower) {
+        (_, true) => Verdict::Slower,
+        (true, false) => Verdict::Faster,
+        _ => Verdict::Same,
+    };
+    Judged { verdict, speeds }
+}
+
+fn pick(judged: &[Judged], allow_tie: bool) -> Option<usize> {
+    let gain = |j: &Judged| j.speeds[0].ratio * j.speeds[1].ratio;
+    let faster = (0..judged.len()).filter(|k| judged[*k].verdict == Verdict::Faster);
+    let faster = faster.max_by(|a, b| gain(&judged[*a]).total_cmp(&gain(&judged[*b])));
+    // Bodies that do not differ from the original do not differ from each
+    // other: the first is the plainest.
+    let same = judged.iter().position(|j| j.verdict == Verdict::Same);
+    faster.or(same.filter(|_| allow_tie))
+}
+
+fn report(
+    name: &str,
+    ways: &[Way],
+    judged: &[Judged],
+    measured: &measure::Measured,
+    range: Option<(f64, f64)>,
+) -> String {
+    let mut out = format!(
+        "{name}: the same result for {} inputs, {SPEC_CASES} of them asked of the interpreter\n",
+        measured.inputs
+    );
+    if let Some((lo, hi)) = range {
+        out += &format!("  whole numbers and timings are for inputs from {lo} to {hi}\n");
+    }
+    let shapes = ["one after another", "each needing the last"];
+    let copy = judge(&[], &measured.noise);
+    for (k, shape) in shapes.iter().enumerate() {
+        out += &format!(
+            "  {:<13} {shape:<22} {:.3}x (the same code twice)\n",
+            "original", copy.speeds[k].ratio
+        );
+    }
+    for (way, j) in ways.iter().zip(judged) {
+        for (s, shape) in j.speeds.iter().zip(shapes) {
+            out += &format!(
+                "  {:<13} {shape:<22} {:.3}x ({:.2} ns, was {:.2} ns)\n",
+                way.style, s.ratio, s.after, s.before
+            );
+        }
+        let word = match j.verdict {
+            Verdict::Faster => "faster",
+            Verdict::Same => "no difference beyond the noise",
+            Verdict::Slower => "slower",
+        };
+        out += &format!("  {:<13} {word}\n", way.style);
+    }
+    out
+}
+
+/// One mark: the definition, the style and the built-ins used.
+fn mark(line: &str) -> Option<(&str, &str, &str)> {
+    let mut words = line.trim().strip_prefix(MARK)?.split_whitespace();
+    let (from, style) = (words.next()?, words.next()?);
+    let used = words.next().and_then(|w| w.strip_prefix("use="));
+    Some((from, style, used.unwrap_or("")))
+}
+
+/// Writes the body of every marked function again and compares.
+fn check(args: &Args) -> Result<String, String> {
+    let src = read(Path::new(&args.target))?;
+    let (mut at, mut count, mut wrong) = (0, 0, Vec::new());
+    for line in src.split_inclusive('\n') {
+        let start = at + line.len() - line.trim_start().len();
+        at += line.len();
+        if !line.trim_start().starts_with(MARK) {
+            continue;
+        }
+        count += 1;
+        let done = mark(line)
+            .ok_or_else(|| "the mark names no definition and style".to_string())
+            .and_then(|m| crate::stack::deep(|| again(args, &src, start, m)));
+        if let Err(e) = done {
+            let number = src[..start].matches('\n').count() + 1;
+            wrong.push(format!("{}:{number}: {e}", args.target));
+        }
+    }
+    if !wrong.is_empty() {
+        return Err(wrong.join("\n"));
+    }
+    if count == 0 {
+        return Err(format!(
+            "{} has no function from `ruchy replace`",
+            args.target
+        ));
+    }
+    Ok(format!(
+        "{}: {count} from `ruchy replace`, all as written\n",
+        args.target
+    ))
+}
+
+fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<(), String> {
+    let (from, style, used) = mark;
+    let (file, def) = split(from)?;
+    let found = source::around(src, at)?;
+    let module = compile(&folder(&args.target).join(file))?;
+    let func = definition(&module, def)?;
+    same_types(func, &found)?;
+    let known = styles(&have(used));
+    let how = known.iter().find(|(name, _)| *name == style);
+    let (_, how) = how.ok_or_else(|| format!("no style `{style}`"))?;
+    let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
+    let body = plain::body(func, &names, how)?;
+    let line = src[at..].find('\n').map_or(src.len(), |n| at + n);
+    if tight(&body) == tight(&src[line..found.body.end]) {
+        return Ok(());
+    }
+    Err(format!(
+        "the body is not what `{from}` gives; run `ruchy replace` again"
+    ))
+}
+
+/// A text without what a formatter may change.
+fn tight(text: &str) -> String {
+    let mut out: String = text.split_whitespace().collect();
+    for close in [")", "]", "}"] {
+        out = out.replace(&format!(",{close}"), close);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

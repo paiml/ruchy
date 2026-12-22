@@ -1,0 +1,382 @@
+//! `ruchy replace` run as a person runs it, and the functions of Ruchy
+//! itself that it wrote.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Ran {
+    status: Option<i32>,
+    out: String,
+    err: String,
+}
+
+fn ruchy(args: &[&str]) -> Ran {
+    let done = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(args)
+        .output()
+        .expect("run ruchy");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    Ran {
+        status: done.status.code(),
+        out: text(&done.stdout),
+        err: text(&done.stderr),
+    }
+}
+
+/// A folder with `a.ruchy` and `a.rs`.
+struct Pair(PathBuf);
+
+impl Pair {
+    fn new(name: &str, ruchy: &str, rust: &str) -> Pair {
+        let name = format!("ruchy-{name}-{}", std::process::id());
+        let pair = Pair(std::env::temp_dir().join(name));
+        let _ = std::fs::remove_dir_all(&pair.0);
+        std::fs::create_dir(&pair.0).expect("a folder");
+        std::fs::write(pair.0.join("a.ruchy"), ruchy).expect("write");
+        std::fs::write(pair.0.join("a.rs"), rust).expect("write");
+        pair
+    }
+
+    fn at(&self, file: &str) -> String {
+        self.0.join(file).display().to_string()
+    }
+
+    fn rust(&self) -> String {
+        std::fs::read_to_string(self.0.join("a.rs")).expect("read")
+    }
+
+    fn replace(&self, name: &str, options: &[&str]) -> Ran {
+        let def = format!("{}:{name}", self.at("a.ruchy"));
+        let target = format!("{}:{name}", self.at("a.rs"));
+        let mut args = vec!["replace", &def, &target];
+        args.extend(options);
+        ruchy(&args)
+    }
+
+    fn check(&self) -> Ran {
+        ruchy(&["replace", "--check", &self.at("a.rs")])
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const POWER: &str = "def power (x : f64) : f64 :=
+  let y := x * x
+  let z := y * y
+  z * z
+";
+
+/// The same product, in the same order, through memory many times.
+const SLOW_POWER: &str = "//! A module.
+const N: usize = 64;
+
+/// Documentation with `}` in it.
+#[inline]
+pub(crate) fn power(x: f64) -> f64 {
+    let mut kept = Vec::new();
+    for _ in 0..N {
+        let y = std::hint::black_box(x) * x;
+        kept.push(y * y);
+    }
+    kept[N - 1] * kept[N - 1]
+}
+
+fn other() -> usize {
+    N
+}
+";
+
+#[test]
+fn a_slow_function_is_replaced_and_then_checked() {
+    let pair = Pair::new("replace-win", POWER, SLOW_POWER);
+    let shown = pair.replace("power", &["--dry-run"]);
+    assert_eq!(shown.status, Some(0), "{}", shown.err);
+    assert!(shown.out.contains("would become"), "{}", shown.out);
+    assert_eq!(pair.rust(), SLOW_POWER, "a dry run writes nothing");
+
+    let ran = pair.replace("power", &[]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("faster"), "{}", ran.out);
+    let want = "//! A module.
+const N: usize = 64;
+
+/// Documentation with `}` in it.
+#[inline]
+pub(crate) fn power(x: f64) -> f64 {
+    // ruchy replace a.ruchy:power as-written
+    let v1 = x * x;
+    let v2 = v1 * v1;
+    v2 * v2
+}
+
+fn other() -> usize {
+    N
+}
+";
+    assert_eq!(pair.rust(), want);
+    let checked = pair.check();
+    assert_eq!(checked.status, Some(0), "{}", checked.err);
+    assert!(checked.out.contains("1 from `ruchy replace`"));
+
+    // Another layout is the same code; another number is not.
+    std::fs::write(pair.0.join("a.rs"), want.replace("v1 * v1", "v1\n * v1")).expect("write");
+    assert_eq!(pair.check().status, Some(0));
+    std::fs::write(pair.0.join("a.rs"), want.replace("v2 * v2", "v2 * v1")).expect("write");
+    let edited = pair.check();
+    assert_eq!(edited.status, Some(1));
+    assert!(
+        edited.err.contains("a.rs:7: the body is not"),
+        "{}",
+        edited.err
+    );
+    // So is a change of the definition.
+    std::fs::write(pair.0.join("a.rs"), want).expect("write");
+    std::fs::write(pair.0.join("a.ruchy"), POWER.replace("z * z", "z + z")).expect("write");
+    assert_eq!(pair.check().status, Some(1));
+}
+
+#[test]
+fn a_function_with_another_result_is_not_replaced() {
+    let rust = "pub fn f(x: f64) -> f64 { if x == 7.25 { 1.0 } else { x + 0.0 } }\n";
+    let pair = Pair::new("replace-other", "def f (x : f64) : f64 := x + 0.0\n", rust);
+    let ran = pair.replace("f", &["--allow-tie"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("not the same function"), "{}", ran.err);
+    assert!(ran.err.contains("7.25"), "{}", ran.err);
+    assert_eq!(pair.rust(), rust);
+}
+
+#[test]
+fn a_wrapped_number_is_not_a_fault() {
+    let rust = "pub fn f(x: i64) -> i64 { x.wrapping_mul(3) }\n";
+    let pair = Pair::new("replace-wrap", "def f (x : Int) : Int := x * 3\n", rust);
+    let ran = pair.replace("f", &["--allow-tie"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("the new one a panic"), "{}", ran.err);
+    // An original that panics on overflow when it is checked is the same.
+    let pair = Pair::new(
+        "replace-panic",
+        "def f (x : Int) : Int := x * 3\n",
+        "pub fn f(x: i64) -> i64 { x * 3 }\n",
+    );
+    let ran = pair.replace("f", &["--allow-tie", "--dry-run"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+}
+
+#[test]
+fn vectors_of_one_size_and_whole_numbers_are_compared() {
+    let ruchy = "def dot (a b : Vec f64 n) : f64 :=
+  let mut s := 0.0
+  for i in 0..a.len do
+    s := s + a[i] * b[i]
+  s
+def gcd (a b : Nat) : Nat :=
+  let mut x := a
+  let mut y := b
+  while y > 0 do
+    let t := x % y
+    x := y
+    y := t
+  x
+";
+    let rust = "pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let mut s = 0.0;
+    for (x, y) in a.iter().zip(b) { s += x * y; }
+    s
+}
+pub fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 { (a, b) = (b, a % b); }
+    a
+}
+";
+    let pair = Pair::new("replace-loops", ruchy, rust);
+    for (name, options) in [("dot", vec![]), ("gcd", vec!["--range", "1:5000"])] {
+        let ran = pair.replace(name, &options);
+        assert_eq!(ran.status, Some(0), "{}", ran.err);
+        assert!(ran.out.contains("the same result for"), "{}", ran.out);
+        assert_eq!(ran.out.contains("inputs from 1 to 5000"), name == "gcd");
+    }
+}
+
+#[test]
+fn every_f32_is_tried() {
+    let ruchy = "def f (x : f32) : f32 := x * x\n";
+    // One input of the 4,294,967,296 gives another result.
+    let rust = "pub fn f(x: f32) -> f32 { if x.to_bits() == 0x4123_4567 { 0.0 } else { x * x } }\n";
+    let pair = Pair::new("replace-f32", ruchy, rust);
+    let ran = pair.replace("f", &["--allow-tie"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("10.204444"), "{}", ran.err);
+}
+
+#[test]
+fn what_cannot_be_done_is_said() {
+    let defs = "def f (x : f64) : f64 := x
+def s (x : f64) : Str := \"a\"
+def g (x : f64) : f64 := f x
+";
+    let rust = "pub fn f(x: f32) -> f32 { x }
+pub fn g(x: f64) -> f64 { x }
+pub fn h(x: f64) -> f64 { crate::missing(x) }
+";
+    let pair = Pair::new("replace-refuse", defs, rust);
+    let run = |def: &str, name: &str| {
+        let def = format!("{}:{def}", pair.at("a.ruchy"));
+        let target = format!("{}:{name}", pair.at("a.rs"));
+        ruchy(&["replace", &def, &target])
+    };
+    for (def, name, want) in [
+        ("f", "f", "the types differ: the definition is (f64) -> f64"),
+        ("none", "g", "no definition `none`"),
+        ("f", "none", "no function `none`"),
+        ("g", "g", "cannot be written as plain Rust yet"),
+        ("s", "g", "the types differ"),
+        ("f", "h", "does not compile by itself"),
+    ] {
+        let ran = run(def, name);
+        assert_eq!(ran.status, Some(1), "{def} {name}: {}", ran.out);
+        assert!(ran.err.contains(want), "{def} {name}: {}", ran.err);
+    }
+    let none = pair.check();
+    assert_eq!(none.status, Some(1));
+    assert!(none.err.contains("has no function from"), "{}", none.err);
+    assert_eq!(pair.rust(), rust);
+    assert_eq!(ruchy(&["replace", "a"]).status, Some(2));
+    let missing = ruchy(&["replace", "none.ruchy:f", "none.rs:f"]);
+    assert!(missing.err.contains("read none.ruchy"), "{}", missing.err);
+    let help = ruchy(&["replace", "--help"]);
+    assert_eq!(help.status, Some(0));
+    assert!(help.out.contains("--check"), "{}", help.out);
+}
+
+#[test]
+fn a_broken_mark_is_an_error() {
+    let ruchy = "def f (x : f64) : f64 := x\n";
+    let body = |mark: &str| {
+        format!("pub fn f(x: f64) -> f64 {{\n    // ruchy replace {mark}\n    x\n}}\n")
+    };
+    for (mark, want) in [
+        ("a.ruchy:f", "names no definition and style"),
+        ("a.ruchy as-written", "is not `FILE:NAME`"),
+        ("a.ruchy:f sideways", "no style `sideways`"),
+        ("b.ruchy:f as-written", "read "),
+    ] {
+        let pair = Pair::new("replace-mark", ruchy, &body(mark));
+        let ran = pair.check();
+        assert_eq!(ran.status, Some(1), "{mark}");
+        assert!(ran.err.contains(want), "{mark}: {}", ran.err);
+    }
+    let pair = Pair::new("replace-mark", ruchy, &body("a.ruchy:f as-written"));
+    assert_eq!(pair.check().status, Some(0), "{}", pair.check().err);
+}
+
+/// The functions of `src/det_math.rs` as they were written by hand. The
+/// interpreter calls the new ones, so it cannot be what they are held to.
+mod original {
+    use ruchy::det_math::{clamp_f64, exp_f64};
+
+    pub fn tanh_f64(x: f64) -> f64 {
+        if x.is_nan() {
+            return f64::NAN;
+        }
+        if x >= 20.0 {
+            return 1.0;
+        }
+        if x <= -20.0 {
+            return -1.0;
+        }
+        let ax = if x < 0.0 { 0.0 - x } else { x };
+        if ax < 1.0e-4 {
+            return x * (1.0 - x * x * (1.0 / 3.0));
+        }
+        let e = exp_f64(2.0 * x);
+        (e - 1.0) / (e + 1.0)
+    }
+
+    pub fn sigmoid_f64(x: f64) -> f64 {
+        1.0 / (1.0 + exp_f64(0.0 - x))
+    }
+
+    pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+        a + (b - a) * t
+    }
+
+    pub fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
+        let t = clamp_f64((x - e0) / (e1 - e0), 0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+#[test]
+fn the_math_of_ruchy_is_what_its_definitions_give() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/det_math.rs");
+    let ran = ruchy(&["replace", "--check", &file.display().to_string()]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("4 from `ruchy replace`"), "{}", ran.out);
+}
+
+#[test]
+fn the_math_of_ruchy_gives_what_it_gave() {
+    use ruchy::det_math as new;
+    let mut edges = vec![0.0, 5.0e-324, 1.0e-300, 0.5, 1.0, 709.0, 745.2, 1.0e300];
+    edges.extend([f64::MAX, f64::INFINITY, f64::NAN, f64::EPSILON]);
+    for x in [1.0e-4_f64, 20.0, 1.0] {
+        edges.extend([x, x.next_up(), x.next_down()]);
+    }
+    let minus: Vec<f64> = edges.iter().map(|x| -x).collect();
+    edges.extend(minus);
+    let same = |name: &str, given: &[f64], new: f64, old: f64| {
+        let ok = new.to_bits() == old.to_bits() || new.is_nan() && old.is_nan();
+        assert!(ok, "{name} {given:?}: {new:?}, was {old:?}");
+    };
+    let one = |x: f64| {
+        same("tanh", &[x], new::tanh_f64(x), original::tanh_f64(x));
+        same(
+            "sigmoid",
+            &[x],
+            new::sigmoid_f64(x),
+            original::sigmoid_f64(x),
+        );
+    };
+    let three = |a: f64, b: f64, c: f64| {
+        same(
+            "lerp",
+            &[a, b, c],
+            new::lerp_f64(a, b, c),
+            original::lerp_f64(a, b, c),
+        );
+        let (now, was) = (
+            new::smoothstep_f64(a, b, c),
+            original::smoothstep_f64(a, b, c),
+        );
+        same("smoothstep", &[a, b, c], now, was);
+    };
+    for a in &edges {
+        one(*a);
+        for b in &edges {
+            for c in &edges {
+                three(*a, *b, *c);
+            }
+        }
+    }
+    let mut state = 7_u64;
+    let mut next = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    };
+    for k in 0..200_000 {
+        let mut x = || match k % 2 {
+            0 => f64::from_bits(next()),
+            _ => (next() >> 11) as f64 / (1_u64 << 53) as f64 * 60.0 - 30.0,
+        };
+        let (a, b, c) = (x(), x(), x());
+        one(a);
+        three(a, b, c);
+    }
+}

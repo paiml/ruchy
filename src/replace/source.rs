@@ -1,0 +1,384 @@
+//! Finds one function in a Rust file: enough of Rust's syntax for its
+//! signature and its body, and no more.
+
+use crate::types::Ty;
+use std::ops::Range;
+
+#[derive(Debug)]
+pub(super) struct Found {
+    /// From `pub`, `const` or `fn` to the `{`.
+    pub head: Range<usize>,
+    /// Between the braces.
+    pub body: Range<usize>,
+    pub params: Vec<(String, RustTy)>,
+    pub ret: RustTy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RustTy {
+    pub item: &'static str,
+    pub slice: bool,
+}
+
+const SCALARS: [(&str, Ty); 5] = [
+    ("f64", Ty::F64),
+    ("f32", Ty::F32),
+    ("i64", Ty::Int),
+    ("u64", Ty::Nat),
+    ("bool", Ty::Bool),
+];
+
+impl RustTy {
+    fn parse(text: &str) -> Result<RustTy, String> {
+        let tight: String = text.split_whitespace().collect();
+        let item = tight.strip_prefix("&[").and_then(|t| t.strip_suffix(']'));
+        let name = item.unwrap_or(&tight);
+        let known = SCALARS.iter().find(|(n, _)| *n == name);
+        known.map_or_else(
+            || {
+                Err(format!(
+                    "the type `{}` is not one of f64, f32, i64, u64, bool, or a slice of them",
+                    text.trim()
+                ))
+            },
+            |(item, _)| {
+                Ok(RustTy {
+                    item,
+                    slice: name.len() < tight.len(),
+                })
+            },
+        )
+    }
+
+    /// Whether a value of this type is a Ruchy value of type `ty`.
+    pub fn is(&self, ty: &Ty) -> bool {
+        let item = match (self.slice, ty) {
+            (true, Ty::Vec(item, _)) => item,
+            (false, ty) => ty,
+            _ => return false,
+        };
+        SCALARS.iter().any(|(n, t)| *n == self.item && t == item)
+    }
+
+    pub fn text(&self) -> String {
+        if self.slice {
+            format!("&[{}]", self.item)
+        } else {
+            self.item.to_string()
+        }
+    }
+}
+
+/// The file with every byte of a comment, a string or a character
+/// replaced by a space, so that what is left is code. Same length.
+pub(super) fn code(src: &str) -> Vec<u8> {
+    let b = src.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let end = literal_end(b, i).unwrap_or(i);
+        for c in &mut out[i..end] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+        i = if end > i { end } else { word_end(b, i) };
+    }
+    out
+}
+
+/// The end of the word at `i`, or of the one byte there.
+fn word_end(b: &[u8], i: usize) -> usize {
+    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c >= 0x80;
+    let len = b[i..].iter().take_while(|c| word(c)).count();
+    i + len.max(1)
+}
+
+/// Where the comment or literal that starts at `i` ends.
+fn literal_end(b: &[u8], i: usize) -> Option<usize> {
+    let rest = &b[i..];
+    if rest.starts_with(b"//") {
+        let line = rest.iter().position(|c| *c == b'\n');
+        return Some(i + line.unwrap_or(rest.len()));
+    }
+    if rest.starts_with(b"/*") {
+        return Some(comment_end(b, i));
+    }
+    // b"…", r"…", br#"…"#, c"…" and the like.
+    let prefix = rest.iter().take_while(|c| c.is_ascii_lowercase()).count();
+    let raw = rest[..prefix].contains(&b'r');
+    if prefix <= 2 && rest[..prefix].iter().all(|c| b"brc".contains(c)) {
+        let hashes = rest[prefix..].iter().take_while(|c| **c == b'#').count();
+        if rest.get(prefix + hashes) == Some(&b'"') && (raw || hashes == 0) {
+            return Some(string_end(
+                b,
+                i + prefix + hashes + 1,
+                raw.then_some(hashes),
+            ));
+        }
+    }
+    (rest[0] == b'\'').then(|| char_end(b, i))
+}
+
+/// Comments nest.
+fn comment_end(b: &[u8], mut i: usize) -> usize {
+    let mut depth = 0;
+    while i < b.len() {
+        if b[i..].starts_with(b"/*") {
+            depth += 1;
+            i += 2;
+        } else if b[i..].starts_with(b"*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    b.len()
+}
+
+/// The end of a string whose text starts at `i`; `raw` counts its `#`s.
+fn string_end(b: &[u8], mut i: usize, raw: Option<usize>) -> usize {
+    while i < b.len() {
+        match (b[i], raw) {
+            (b'\\', None) => i += 1,
+            (b'"', None) => return i + 1,
+            (b'"', Some(n)) => {
+                let close = b[i + 1..].iter().take(n).filter(|c| **c == b'#').count();
+                if close == n {
+                    return i + 1 + n;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    b.len()
+}
+
+/// The end of a character literal, or `i` when it is a lifetime.
+fn char_end(b: &[u8], i: usize) -> usize {
+    if b.get(i + 1) == Some(&b'\\') {
+        let close = b.iter().skip(i + 3).position(|c| *c == b'\'');
+        return close.map_or(b.len(), |n| i + 4 + n);
+    }
+    let text = std::str::from_utf8(&b[i + 1..]).unwrap_or("");
+    let len = text.chars().next().map_or(0, char::len_utf8);
+    if b.get(i + 1 + len) == Some(&b'\'') {
+        i + len + 2
+    } else {
+        i
+    }
+}
+
+/// The place after the bracket that closes the one at `open`.
+fn close(code: &[u8], open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    for (k, c) in code.iter().enumerate().skip(open) {
+        depth += i32::from(b"([{".contains(c)) - i32::from(b")]}".contains(c));
+        if depth == 0 {
+            return Some(k + 1);
+        }
+    }
+    None
+}
+
+/// The functions that stand by themselves in the file: name, and the
+/// place of the `fn`.
+fn functions(code: &[u8]) -> Vec<(String, usize)> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < code.len() {
+        if b"([{".contains(&code[i]) {
+            i = close(code, i).unwrap_or(code.len());
+            continue;
+        }
+        let end = word_end(code, i);
+        if &code[i..end] == b"fn" {
+            let gap = code[end..].iter().take_while(|c| c.is_ascii_whitespace());
+            let start = end + gap.count();
+            if start < code.len() && start > end {
+                let name = &code[start..word_end(code, start)];
+                out.push((String::from_utf8_lossy(name).into_owned(), i));
+            }
+        }
+        i = end;
+    }
+    out
+}
+
+pub(super) fn find(src: &str, name: &str) -> Result<Found, String> {
+    let code = code(src);
+    let all = functions(&code);
+    let mut here = all.iter().filter(|(n, _)| n == name);
+    let (_, at) = here
+        .next()
+        .ok_or_else(|| format!("no function `{name}` that stands by itself in the file"))?;
+    if here.next().is_some() {
+        return Err(format!("the file has more than one function `{name}`"));
+    }
+    signature(src, &code, name, *at)
+}
+
+/// The function whose body holds the byte at `at`.
+pub(super) fn around(src: &str, at: usize) -> Result<Found, String> {
+    let code = code(src);
+    for (name, start) in functions(&code) {
+        if start < at {
+            if let Ok(f) = signature(src, &code, &name, start) {
+                if f.body.contains(&at) {
+                    return Ok(f);
+                }
+            }
+        }
+    }
+    Err("the mark is not in a function that stands by itself".into())
+}
+
+fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, String> {
+    let bad = |what: &str| format!("`{name}` {what}");
+    // What is before `fn` belongs to it back to the end of the last item
+    // or attribute.
+    let before = code[..at].iter().rposition(|c| b";}])".contains(c));
+    let start = match before {
+        Some(k) if code[k] == b')' => code[..k].iter().rposition(|c| b";}]".contains(c)),
+        other => other,
+    }
+    .map_or(0, |k| k + 1);
+    let words = String::from_utf8_lossy(&code[start..at]).into_owned();
+    if words
+        .split_whitespace()
+        .any(|w| ["unsafe", "async", "extern"].contains(&w))
+    {
+        return Err(bad("is `unsafe`, `async` or `extern`"));
+    }
+    let head = start + words.len() - words.trim_start().len();
+    let open = code[at..].iter().position(|c| b"(<{;".contains(c));
+    let open = open.map(|k| at + k).filter(|k| code[*k] == b'(');
+    let open = open.ok_or_else(|| bad("has type parameters or lifetimes"))?;
+    let shut = close(code, open).ok_or_else(|| bad("has no end"))?;
+    let brace = code[shut..].iter().position(|c| *c == b'{');
+    let brace = shut + brace.ok_or_else(|| bad("has no body"))?;
+    let end = close(code, brace).ok_or_else(|| bad("has no end"))?;
+    let text = |r: Range<usize>| String::from_utf8_lossy(&code[r]).into_owned();
+    let after = text(shut..brace);
+    let ret = after.trim().strip_prefix("->");
+    let ret = ret.ok_or_else(|| bad("returns nothing"))?;
+    let mut params = Vec::new();
+    for param in text(open + 1..shut - 1).split(',') {
+        if param.trim().is_empty() {
+            continue;
+        }
+        let (var, ty) = param.split_once(':').ok_or_else(|| bad("takes `self`"))?;
+        let var = var.trim();
+        let var = var.strip_prefix("mut ").unwrap_or(var).trim();
+        if var == "_" || word_end(var.as_bytes(), 0) != var.len() {
+            return Err(bad(&format!(
+                "has the parameter `{var}`, which is not a name"
+            )));
+        }
+        params.push((var.to_string(), RustTy::parse(ty)?));
+    }
+    debug_assert!(src.is_char_boundary(head));
+    Ok(Found {
+        head: head..brace,
+        body: brace + 1..end - 1,
+        params,
+        ret: RustTy::parse(ret)?,
+    })
+}
+
+/// The float and whole-number literals in a piece of code.
+pub(super) fn numbers(code: &[u8]) -> Vec<f64> {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < code.len() {
+        if !code[i].is_ascii_digit() {
+            i = word_end(code, i);
+            continue;
+        }
+        let mut end = i;
+        while end < code.len() && number_byte(code, end) {
+            end += 1;
+        }
+        let text: String = String::from_utf8_lossy(&code[i..end]).replace('_', "");
+        let text = text.trim_end_matches("f64").trim_end_matches("f32");
+        out.extend(text.trim_end_matches('.').parse::<f64>());
+        i = end;
+    }
+    out
+}
+
+/// Whether the byte at `k` goes on a number: `1.5e-3`, but not `0..n`.
+fn number_byte(code: &[u8], k: usize) -> bool {
+    match code[k] {
+        b'.' => code.get(k + 1) != Some(&b'.') && code[k - 1] != b'.',
+        b'-' | b'+' => matches!(code[k - 1], b'e' | b'E'),
+        c => c.is_ascii_alphanumeric() || c == b'_',
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strings_and_comments_are_not_code() {
+        let src = "// fn a() {\n/* fn /* b */ { */ \"fn c() { \\\" \" r#\"fn \"d\" {\"# '{' '\\'' &'a x '\\u{7b}' br\"{\" 'é' z";
+        let left = String::from_utf8(code(src)).expect("same bytes");
+        assert_eq!(left.len(), src.len());
+        let words: Vec<&str> = left.split_whitespace().collect();
+        assert_eq!(words, ["&'a", "x", "z"]);
+    }
+
+    #[test]
+    fn a_function_is_found_with_its_signature() {
+        let src = "mod m { fn f() {} }\n/// Doc { \n#[inline(always)]\npub(crate) fn f(mut x: f64, /* c, */ ys: & [ f32 ],) -> bool { let s = \"}\"; { x > 0.0 } }\n";
+        let f = find(src, "f").expect("found");
+        assert_eq!(&src[f.body.clone()], " let s = \"}\"; { x > 0.0 } ");
+        assert!(src[f.head.clone()].starts_with("pub(crate) fn f("));
+        let names: Vec<(&str, String)> = f
+            .params
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.text()))
+            .collect();
+        assert_eq!(
+            names,
+            [("x", "f64".to_string()), ("ys", "&[f32]".to_string())]
+        );
+        assert_eq!(f.ret.text(), "bool");
+        assert!(around(src, f.body.start + 3).is_ok());
+        assert!(around(src, 3).is_err());
+    }
+
+    #[test]
+    fn what_cannot_be_replaced_is_named() {
+        for (src, says) in [
+            ("fn g() -> f64 { 1.0 }", "no function `f`"),
+            (
+                "fn f() -> f64 { 1.0 } fn f() -> f64 { 1.0 }",
+                "more than one",
+            ),
+            ("fn f<T>(x: T) -> f64 { 1.0 }", "type parameters"),
+            ("unsafe fn f() -> f64 { 1.0 }", "`unsafe`"),
+            ("fn f(x: String) -> f64 { 1.0 }", "the type `String`"),
+            ("fn f((a, b): f64) -> f64 { 1.0 }", "`f`"),
+            ("fn f(_: f64) -> f64 { 1.0 }", "not a name"),
+            ("fn f(&self) -> f64 { 1.0 }", "`self`"),
+            ("fn f(x: f64) { }", "returns nothing"),
+            ("fn f(x: f64)", "no body"),
+            ("fn f(x: f64", "no end"),
+            ("fn f(x: f64) -> f64 {", "no end"),
+        ] {
+            let e = find(src, "f").expect_err(src);
+            assert!(e.contains(says), "{src}: {e}");
+        }
+    }
+
+    #[test]
+    fn numbers_are_read_from_code() {
+        let got = numbers(b"x1 + 1.5e-3 * 709.782_712 - 2f64; 0..7; 1.0.max(3)");
+        assert_eq!(got[..5], [1.5e-3, 709.782_712, 2.0, 0.0, 7.0]);
+    }
+}
