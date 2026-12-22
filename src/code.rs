@@ -530,11 +530,12 @@ fn write_in_place(code: &mut Code) {
             *to = true;
         }
     }
-    for pc in 1..code.ins.len() {
+    let last = code.ins.len();
+    for (pc, landed) in landed.iter().enumerate().take(last).skip(1) {
         let Ins::Move(to, from) = code.ins[pc] else {
             continue;
         };
-        if landed[pc] || read.get(from as usize) != Some(&1) || code.params.contains(&from) {
+        if *landed || read.get(from as usize) != Some(&1) || code.params.contains(&from) {
             continue;
         }
         if let Some(d) = written(&mut code.ins[pc - 1]).filter(|d| **d == from) {
