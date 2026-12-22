@@ -155,7 +155,10 @@ impl Kernel {
         loop {
             let line = &self.lines[at];
             at += 1;
-            if line.on.is_some_and(|(reg, want)| t.regs[reg] != Some(want)) {
+            if line
+                .on
+                .is_some_and(|(reg, want)| t.regs[reg].expect("a predicate that was set") != want)
+            {
                 continue;
             }
             match (line.op.as_str(), &line.words[..]) {

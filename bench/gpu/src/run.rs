@@ -35,7 +35,8 @@ enum On<'a> {
 struct Gpu {
     module: CudaModule,
     stream: CudaStream,
-    flag: GpuBuffer<u32>,
+    /// Set by a thread that finds a fault.
+    flag: Shared,
     ctx: CudaContext,
 }
 
@@ -45,7 +46,7 @@ impl Gpu {
         Ok(Gpu {
             module: CudaModule::from_ptx(&ctx, ptx)?,
             stream: CudaStream::new(&ctx)?,
-            flag: GpuBuffer::from_host(&ctx, &[0])?,
+            flag: Shared::new(1)?,
             ctx,
         })
     }
@@ -61,7 +62,7 @@ impl Gpu {
                 On::Float(x) => words.push(u64::from(x.to_bits())),
             }
         }
-        words.extend([out.as_ptr(), u64::from(threads), self.flag.as_ptr()]);
+        words.extend([out.as_ptr(), u64::from(threads), self.flag.gpu.as_ptr()]);
         let mut places: Vec<*mut c_void> = words
             .iter_mut()
             .map(|word| std::ptr::from_mut(word).cast())
@@ -78,12 +79,17 @@ impl Gpu {
         }
     }
 
-    /// Whether a thread found a fault since the last call.
+    /// Waits for the kernels, and says whether a thread found a fault.
     fn fault(&mut self) -> Done<bool> {
-        let mut flag = [0];
-        self.flag.copy_to_host(&mut flag)?;
-        self.flag.copy_from_host(&[0])?;
-        Ok(flag[0] != 0)
+        self.stream.synchronize()?;
+        // SAFETY: the stream is done, so nothing writes the flag now; it is
+        // the first element of pages that `self.flag` keeps.
+        let set = unsafe { self.flag.read(1) }[0].to_bits() != 0;
+        if set {
+            // SAFETY: as above.
+            unsafe { self.flag.pages.write_volatile(0.0) };
+        }
+        Ok(set)
     }
 }
 
@@ -176,7 +182,7 @@ impl Dot {
         let args = [On::Floats(&self.a, len), On::Floats(&self.b, len), whole];
         if blocks <= FEW {
             gpu.start("dot_lane", &args, &self.last.gpu, blocks as u32 * 32)?;
-            gpu.stream.synchronize()?;
+            assert!(!gpu.fault()?, "a dot product set the flag");
             // SAFETY: the stream is done, and `gpu` starts nothing else.
             let sums = unsafe { self.last.read(blocks * 32) };
             return Ok(fold::finish(a, b, &fold::groups(&sums)));
@@ -187,7 +193,7 @@ impl Dot {
             On::Whole(blocks as u32),
         ];
         gpu.start("dot_group", &args, &self.last.gpu, groups as u32 * 32)?;
-        gpu.stream.synchronize()?;
+        assert!(!gpu.fault()?, "a dot product set the flag");
         // SAFETY: as above.
         let groups = unsafe { self.last.read(groups * 32) };
         Ok(fold::finish(a, b, &groups))
@@ -279,10 +285,9 @@ fn cases(turns: usize) -> Done<()> {
             let want = kernel.run(&args, 0..GROUP);
             out.copy_from_host(&[EMPTY; GROUP as usize])?;
             gpu.start(name, &there, &out, GROUP)?;
-            gpu.stream.synchronize()?;
+            assert_eq!(gpu.fault()?, want.contains(&None), "{name}: the flag");
             let mut ours = [0.0; GROUP as usize];
             out.copy_to_host(&mut ours)?;
-            assert_eq!(gpu.fault()?, want.contains(&None), "{name}: the flag");
             for (i, (ours, want)) in ours.iter().zip(&want).enumerate() {
                 let same = match want {
                     Some(x) if x.is_nan() => ours.is_nan() && ours.to_bits() != EMPTY.to_bits(),
@@ -315,7 +320,6 @@ fn dots(gpu: &mut Gpu) -> Done<()> {
             count += 1;
         }
     }
-    assert!(!gpu.fault()?, "a dot product set the flag");
     println!("dot      {count:6} results with the bits of the CPU version");
     Ok(())
 }
@@ -386,7 +390,6 @@ fn times(gpu: &mut Gpu) -> Result<(), Box<dyn std::error::Error>> {
             t.1 / o.1
         );
     }
-    assert!(!gpu.fault()?, "a dot product set the flag");
     Ok(())
 }
 

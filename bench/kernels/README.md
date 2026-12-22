@@ -21,18 +21,19 @@ the texts and runs them on a GPU; it is a crate of its own, because it needs
 
 The generated kernels against `cublasSdot_v2` of cuBLAS 12: microseconds for
 one call with the vectors on the GPU and the result on the CPU, median.
+Ruchy's time includes reading the flag that a kernel sets on a fault.
 Above 1 the generated ones are faster.
 
 | Elements | Ruchy | cuBLAS | Ratio |
 |---|---|---|---|
-| 4,096 | 8.5 | 10.0 | 1.18 |
-| 16,384 | 9.6 | 10.2 | 1.07 |
-| 65,536 | 10.5 | 10.6 | 1.01 |
-| 262,144 | 11.7 | 18.5 | 1.58 |
-| 1,048,576 | 13.7 | 18.7 | 1.37 |
-| 4,194,304 | 17.4 | 19.5 | 1.12 |
-| 16,777,216 | 154.5 | 154.6 | 1.00 |
-| 67,108,864 | 590.4 | 584.0 | 0.99 |
+| 4,096 | 8.7 | 10.8 | 1.24 |
+| 16,384 | 9.8 | 10.6 | 1.09 |
+| 65,536 | 10.7 | 11.0 | 1.03 |
+| 262,144 | 11.7 | 19.3 | 1.66 |
+| 1,048,576 | 13.9 | 19.0 | 1.37 |
+| 4,194,304 | 17.3 | 19.4 | 1.12 |
+| 16,777,216 | 153.6 | 151.9 | 0.99 |
+| 67,108,864 | 592.6 | 584.9 | 0.99 |
 
 - RTX 4090, driver 580.119.02, 2026-12-22. **Another program used about a
   third of the GPU**, so this is no verdict from a quiet host.

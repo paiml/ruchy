@@ -109,6 +109,13 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             file => files.push(file.to_string()),
         }
     }
+    let tuned = out.new_order || out.allow_tie || out.range.is_some();
+    if out.ptx && (tuned || out.check || !out.have.is_empty() || out.lengths != LENGTHS) {
+        return Err((
+            "`--ptx` goes only with `--dry-run` and `--edition`".into(),
+            2,
+        ));
+    }
     match (out.check, &files[..]) {
         (true, [file]) => out.target.clone_from(file),
         (false, [def, target]) => {

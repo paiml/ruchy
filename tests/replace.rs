@@ -480,6 +480,20 @@ fn a_kernel_is_written_and_checked() {
     assert_eq!(ran.status, Some(1), "{}", ran.out);
     assert!(ran.err.contains("is not what"), "{}", ran.err);
 
+    let useless = [
+        "--new-order",
+        "--allow-tie",
+        "--lengths 64",
+        "--range 0:9",
+        "--use exp_f64",
+    ];
+    for flag in useless {
+        let flags: Vec<&str> = std::iter::once("--ptx").chain(flag.split(' ')).collect();
+        let ran = pair.replace("f", &flags);
+        assert_eq!(ran.status, Some(2), "{flag}: {}", ran.out);
+        assert!(ran.err.contains("goes only with"), "{}", ran.err);
+    }
+
     let ran = pair.replace("g", &["--ptx"]);
     assert_eq!(ran.status, Some(1), "{}", ran.out);
     assert!(ran.err.contains("takes nothing"), "{}", ran.err);
