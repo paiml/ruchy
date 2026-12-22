@@ -49,50 +49,50 @@ and the test fails there.
 
 ## Results on arm64
 
-Cortex-X925, one core, 2026-12-22, load 0.70 to 0.73 at the start.
+Cortex-X925, one core, 2026-12-22, load 0.77 to 0.81 at the start.
 
-R5 is met: the geometric mean is 8.30 times the interpreter, every
-program is within its limit, the first result comes after 0.61 ms, and
-5,531,055 operations a second become machine code (4,631,609 with the
+R5 is met: the geometric mean is 8.38 times the interpreter, every
+program is within its limit, the first result comes after 0.65 ms, and
+5,590,147 operations a second become machine code (4,666,181 with the
 bytecode they are made from).
 
 | Program | Interpreter, ms | Machine code, ms | Times |
 |---|---|---|---|
-| `calls` | 48.27 | 4.77 | 10.11 |
-| `cholesky` | 5.15 | 3.35 | 1.54 |
-| `collatz` | 211.47 | 12.73 | 16.62 |
-| `float` | 371.70 | 22.24 | 16.71 |
-| `fold` | 61.20 | 34.01 | 1.80 |
-| `gather` | 34.38 | 2.63 | 13.06 |
-| `list` | 167.51 | 44.40 | 3.77 |
-| `loop` | 427.91 | 24.83 | 17.23 |
-| `matmul` | 40.04 | 2.29 | 17.49 |
-| `record` | 88.41 | 27.00 | 3.27 |
-| `sieve` | 31.58 | 1.91 | 16.51 |
-| `vector` | 43.51 | 2.55 | 17.09 |
+| `calls` | 48.56 | 4.75 | 10.23 |
+| `cholesky` | 5.20 | 3.37 | 1.54 |
+| `collatz` | 211.90 | 12.69 | 16.70 |
+| `float` | 383.13 | 22.06 | 17.36 |
+| `fold` | 61.74 | 35.11 | 1.76 |
+| `gather` | 35.50 | 2.60 | 13.63 |
+| `list` | 167.31 | 44.35 | 3.77 |
+| `loop` | 429.93 | 24.76 | 17.37 |
+| `matmul` | 39.52 | 2.29 | 17.27 |
+| `record` | 84.81 | 26.82 | 3.16 |
+| `sieve` | 32.11 | 1.87 | 17.21 |
+| `vector` | 44.68 | 2.53 | 17.66 |
 
 `cholesky` and `fold` gain least. `cholesky` spends its time in a
 built-in that both engines call, and the machine code of `fold` goes
 through the interpreter's `fold` for every element.
 
-R3 is met: `ruchy run` is sooner than cargo on every program, by 1.8
+R3 is met: `ruchy run` is sooner than cargo on every program, by 1.7
 times on `list` at the least. The last column divides the faster of the
 two cargo builds by `ruchy run`.
 
 | Program | `ruchy run`, ms | cargo, ms | cargo, incremental, ms | Reference alone, ms | Times |
 |---|---|---|---|---|---|
-| `calls` | 7.0 | 68.0 | 68.4 | 0.5 | 9.7 |
-| `cholesky` | 4.1 | 79.2 | 78.7 | 0.3 | 19.3 |
-| `collatz` | 13.6 | 72.1 | 76.1 | 1.4 | 5.3 |
-| `float` | 23.6 | 73.4 | 75.7 | 6.6 | 3.1 |
-| `fold` | 35.3 | 76.7 | 77.1 | 0.8 | 2.2 |
-| `gather` | 3.6 | 84.7 | 81.1 | 0.8 | 22.4 |
-| `list` | 48.0 | 89.1 | 86.6 | 11.9 | 1.8 |
-| `loop` | 26.3 | 74.3 | 75.9 | 3.2 | 2.8 |
-| `matmul` | 3.3 | 93.3 | 98.6 | 0.3 | 28.4 |
-| `record` | 27.2 | 70.0 | 72.0 | 0.5 | 2.6 |
-| `sieve` | 4.0 | 81.1 | 82.1 | 0.7 | 20.5 |
-| `vector` | 3.3 | 77.4 | 77.6 | 0.5 | 23.1 |
+| `calls` | 7.1 | 65.7 | 66.7 | 0.5 | 9.3 |
+| `cholesky` | 4.2 | 77.2 | 76.2 | 0.3 | 17.9 |
+| `collatz` | 13.4 | 70.3 | 73.5 | 1.3 | 5.2 |
+| `float` | 23.3 | 70.3 | 73.0 | 6.6 | 3.0 |
+| `fold` | 36.5 | 74.1 | 75.4 | 0.8 | 2.0 |
+| `gather` | 3.5 | 83.7 | 80.8 | 0.8 | 22.8 |
+| `list` | 48.7 | 86.8 | 84.8 | 11.7 | 1.7 |
+| `loop` | 25.6 | 71.2 | 73.4 | 3.1 | 2.8 |
+| `matmul` | 3.3 | 89.2 | 96.0 | 0.3 | 26.9 |
+| `record` | 27.2 | 66.6 | 68.3 | 0.5 | 2.5 |
+| `sieve` | 3.3 | 79.2 | 77.6 | 0.6 | 23.4 |
+| `vector` | 3.4 | 75.1 | 75.5 | 0.5 | 22.3 |
 
 The references themselves run faster than `ruchy run` on every program.
 R3 is about the time from an edit to its result, which for cargo is
