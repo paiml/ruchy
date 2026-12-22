@@ -60,7 +60,7 @@ Rather than cloning Rattle's 1990s x86/OS-kernel lane, Ruchy 5.x proves the **20
 
 1. **Living `THREAT_MODEL.md` Sync (`CLAUDE.md` Rule 3):** Every milestone PR touching `src/{wasm,rust,vc,oblige,sites,jit,mcp,mcp_http,verify}` must include a reviewed `THREAT_MODEL.md` diff listing claims added, closed, or still open, with updated test counts.
 2. **Zero Third-Party Crates (`CLAUDE.md` Rule 1):** `cargo test --test deps` passes unchanged with `Cargo.lock` containing exactly **6 packages** (`ruchy` + 5 pinned `aprender-*` leaf crates).
-3. **Diet & Modularity Budget:** `src/` total `< 45,000 LOC` (hard ceiling `< 100,000`), max single `.rs` file `<= 2,000 LOC`, `cargo package` tarball `< 2 MiB`.
+3. **Diet & Modularity Budget:** no cap on the total of `src/` (retired by the owner on 2026-12-22 for caps on build, compile and run performance), max single `.rs` file `<= 2,000 LOC`, `cargo package` tarball `< 2 MiB`.
 4. **Books Compatibility Gate:** All 4 external book repos pass `--self-test` against the release candidate before crates.io publish.
 
 ---
