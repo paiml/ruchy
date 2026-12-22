@@ -24,7 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        # The images the limits were measured on. Another image has another C
+        # library, and the counts of `transpile` move by up to 5% with it.
+        os: [ubuntu-26.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - name: Install the pinned compiler and valgrind

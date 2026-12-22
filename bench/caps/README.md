@@ -10,7 +10,7 @@
 | `rustc-*` | instructions of `rustc -O` on the Rust it wrote |
 | `run-*` | instructions of the program that gave |
 | `jit-*` | instructions of `ruchy run --engine jit`, small input, a twentieth of the rounds |
-| `longest-ci-job-seconds` | seconds of the longest CI job, median of the last ten green runs on `main` |
+| `longest-ci-job-seconds` | seconds of the longest CI job on a machine of GitHub, median of the last ten green runs on `main` |
 
 Instructions are counted by `valgrind` with Rust 1.95.0. A count is not a time: a change can run fewer instructions and be slower. Times are measured on a quiet host by `tests/r3.rs`, `tests/r4.rs` and `tests/r5.rs`.
 
@@ -18,11 +18,13 @@ Instructions are counted by `valgrind` with Rust 1.95.0. A count is not a time: 
 
 Yes. They were taken 28 times on GitHub's machines (Intel, AMD, Neoverse N2 and V3; valgrind 3.22 and 3.26). The binary's size and the counts of running programs were the same to 0.005%, building Ruchy to 0.012%, `transpile` to 0.16% and `rustc` to 0.24%.
 
+That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-arm`, and the workflow names both. On `ubuntu-24.04` the older C library takes about 5% more instructions for `transpile` on x86-64: a new image needs new measurements of the same commit.
+
 ## The limits
 
 - 1% over the highest count for `transpile`, `rustc`, `run` and `jit`: four times the widest spread.
 - 10% over for `binary-bytes` and `build-ruchy`, because 5.21.0 is still getting new code.
-- 240 seconds for the longest CI job; it was 174.
+- 240 seconds for the longest CI job; it was 174. Jobs on our own machines are not counted.
 
 Each release sets the limits to what it measured plus 1%. A limit is loosened only by a ruling of the owner.
 
