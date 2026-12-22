@@ -136,7 +136,11 @@ impl Report<'_> {
         if self.new_order {
             out += "<p>The definition adds floats in another order than the original, so results may differ from it.";
             if let Some(far) = self.farthest {
-                let _ = write!(out, " The most one moved was {}.", text(far));
+                let _ = write!(
+                    out,
+                    " In a sample the most one moved was {}, which is not a bound.",
+                    text(far)
+                );
             }
             out += "</p>\n";
         }
@@ -452,31 +456,33 @@ fn bar(from: f64, to: f64, top: f64) -> String {
 }
 
 /// The lines of one definition of a Ruchy file: from its `def` to the
-/// next text that starts a line. Other kinds of file are given whole.
+/// next text that starts a line. A comment may start one, and belongs to
+/// what follows it. Other kinds of file are given whole.
 pub(super) fn definition<'a>(src: &'a str, name: &str) -> &'a str {
-    let mut at = 0;
+    let (mut at, mut end) = (0, 0);
     let mut from = None;
     for line in src.split_inclusive('\n') {
         let start = at;
         at += line.len();
-        match from {
-            None => {
-                let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-                let top = line.starts_with(|c: char| c.is_alphabetic() || c == '@');
-                if top && words.any(|w| w == "def") && words.next() == Some(name) {
-                    from = Some(start);
-                }
+        if from.is_none() {
+            let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+            let top = line.starts_with(|c: char| c.is_alphabetic() || c == '@');
+            if top && words.any(|w| w == "def") && words.next() == Some(name) {
+                (from, end) = (Some(start), at);
             }
-            Some(from) => {
-                let more = ["requires", "ensures", "decreases"];
-                let more = more.iter().any(|word| line.starts_with(word));
-                if !more && !line.starts_with(char::is_whitespace) {
-                    return src[from..start].trim_end();
-                }
-            }
+        } else if line.trim().is_empty() || line.starts_with("--") {
+            continue;
+        } else if line.starts_with(char::is_whitespace)
+            || ["requires", "ensures", "decreases"]
+                .iter()
+                .any(|word| line.starts_with(word))
+        {
+            end = at;
+        } else {
+            break;
         }
     }
-    src[from.unwrap_or(0)..].trim_end()
+    from.map_or(src, |from| &src[from..end]).trim_end()
 }
 
 #[cfg(test)]

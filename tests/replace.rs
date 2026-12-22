@@ -364,7 +364,20 @@ fn a_page_shows_what_was_measured() {
     let pair = Pair::new("page", POWER, SLOW_POWER);
     let page = pair.at("page.html");
     let read = || std::fs::read_to_string(&page).expect("the page");
-    let ran = pair.replace("power", &["--dry-run", "--report", &page]);
+    // The folder of the Ruchy file is in the mark, but not on the page.
+    std::fs::create_dir(pair.0.join("secret-client")).expect("a folder");
+    std::fs::rename(pair.at("a.ruchy"), pair.at("secret-client/a.ruchy")).expect("moved");
+    let replace = |options: &[&str]| {
+        let def = format!("{}:power", pair.at("secret-client/a.ruchy"));
+        let target = format!("{}:power", pair.at("a.rs"));
+        let mut args = vec!["replace", &def, &target];
+        args.extend(options);
+        let ran = ruchy(&args);
+        let html = read();
+        assert!(!html.contains("secret-client"), "{html}");
+        ran
+    };
+    let ran = replace(&["--dry-run", "--report", &page]);
     assert_eq!(ran.status, Some(0), "{}", ran.err);
     assert!(ran.out.contains("The report is in "), "{}", ran.out);
     assert_eq!(pair.rust(), SLOW_POWER, "a dry run");
@@ -381,15 +394,19 @@ fn a_page_shows_what_was_measured() {
     let folder = pair.0.display().to_string();
     assert!(!html.contains(&folder), "{html}");
 
-    let ran = pair.replace("power", &["--report", &page]);
+    let ran = replace(&["--report", &page]);
     assert_eq!(ran.status, Some(0), "{}", ran.err);
     assert!(read().contains("Faster: the function was replaced"));
+
+    assert!(pair
+        .rust()
+        .contains("// ruchy replace secret-client/a.ruchy:power "));
 
     // It is as fast now, and that is reported too, with every option.
     let options = "--lengths 64 --range -2:2 --use sqrt_f64 --edition 2024 --report";
     let mut options: Vec<&str> = options.split(' ').collect();
     options.push(&page);
-    let ran = pair.replace("power", &options);
+    let ran = replace(&options);
     assert_eq!(ran.status, Some(0), "{}", ran.err);
     let html = read();
     let command = "ruchy replace --lengths 64 --range -2:2 --use sqrt_f64 --edition 2024 a.ruchy";

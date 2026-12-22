@@ -183,7 +183,7 @@ fn what_was_not_compared_is_said() {
     for part in [
         "every new body gave the same result as the others for 4,294,967,296 inputs",
         "asked for 2,000 of them",
-        "results may differ from it. The most one moved was 8.4e-4 of it: 1.5, was 1.25.",
+        "results may differ from it. In a sample the most one moved was 8.4e-4 of it: 1.5, was 1.25, which is not a bound.",
         "inputs from -2 to 2.5.",
         "Other lengths were not tried",
         "not known, on 8 threads",
@@ -195,7 +195,7 @@ fn what_was_not_compared_is_said() {
     assert_eq!(get(&json, "inputs"), &Json::Int(1 << 32));
     assert_eq!(get(get(&json, "host"), "load"), &Json::Null);
     report.farthest = None;
-    assert!(!report.page().contains("The most one moved"));
+    assert!(!report.page().contains("the most one moved"));
 }
 
 #[test]
@@ -231,5 +231,9 @@ fn a_definition_is_found_in_its_file() {
     let b = "total def b (x : Nat) : Nat\nrequires x > 0 :=\n  x\n\n  -- more";
     assert_eq!(definition(src, "b"), b);
     assert_eq!(definition(src, "c"), "@[inline] def c := 2");
+    let noted =
+        "def f (x : f64) : f64 :=\n  let y := x * x\n-- note\n  y * y\n\n-- the next\ndef g := 1\n";
+    let f = "def f (x : f64) : f64 :=\n  let y := x * x\n-- note\n  y * y";
+    assert_eq!(definition(noted, "f"), f);
     assert_eq!(definition("steps:\n  - x\n", "steps"), "steps:\n  - x");
 }

@@ -479,8 +479,8 @@ fn replace(args: &Args) -> Result<String, String> {
         command: command(args)?,
         outcome,
         definition: page::definition(&def_src, def),
-        before: &src[found.head.start..=found.body.end],
-        after,
+        before: &no_folders(&src[found.head.start..=found.body.end]),
+        after: &no_folders(after),
         shown,
         styles: ways.iter().map(|w| w.style).collect(),
         judged: &judged,
@@ -500,6 +500,20 @@ fn replace(args: &Args) -> Result<String, String> {
         .map_err(|e| format!("{out}The report was not written: {path}: {e}"))?;
     out += &format!("The report is in {path}.\n");
     Ok(out)
+}
+
+/// Code as a report shows it: a mark names the Ruchy file, not its folder,
+/// which may hold the name of a user.
+fn no_folders(code: &str) -> String {
+    let line = |line: &str| match line.split_once(MARK) {
+        Some((space, rest)) if space.trim().is_empty() => {
+            let file = rest.rsplit(['/', '\\']).next().unwrap_or(rest);
+            format!("{space}{MARK}{file}")
+        }
+        _ => line.to_string(),
+    };
+    let lines: Vec<String> = code.lines().map(line).collect();
+    lines.join("\n")
 }
 
 /// The command as a report shows it: no folder is named.
@@ -702,9 +716,14 @@ fn gain(judged: &Judged) -> f64 {
     judged.speeds.iter().map(|s| s.ratio).product()
 }
 
-/// When none is chosen, the one that came nearest to it.
+/// When none is chosen, the one that came nearest to it: a slower one only
+/// if all are.
 fn nearest(judged: &[Judged]) -> usize {
-    let best = (0..judged.len()).max_by(|a, b| gain(&judged[*a]).total_cmp(&gain(&judged[*b])));
+    let level = |k: &usize| judged[*k].verdict != Verdict::Slower;
+    let best = (0..judged.len()).max_by(|a, b| {
+        let by_gain = gain(&judged[*a]).total_cmp(&gain(&judged[*b]));
+        level(a).cmp(&level(b)).then(by_gain)
+    });
     best.unwrap_or(0)
 }
 
