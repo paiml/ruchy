@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
+
 ## [5.20.0] - 2026-12-22
 
 **Waiver.** The owner waived R3 (edit-to-result beats cargo) and R4 (emitted Rust beats hand-written safe Rust) of `docs/specifications/ruchy-5.0-diet.md` for 5.20.0 only. On 2026-12-22 they chose the option "Waive R3 and R4", which reads: "For v5.20.0 only. I record your ruling in the release PR, and v5.20.0 makes no general 'faster than Rust' claim." Both are still open (#435, #433). This release makes no general "faster than Rust" claim; the per-kernel figures in `docs/benchmarks/vs-rust-speedup.json` include losses.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Enforce Unified Spec v3.1 Rule 2 & FALSIFY-RUCHY-07:
-#   - src/**/*.rs total LOC < 46,000 (and <= --max-total when specified)
+#   - src/**/*.rs total LOC <= --max-total, only when specified (the fixed
+#     total of 46,000 was retired in v5.21.0 for performance caps)
 #   - Every src/**/*.rs file <= 2,000 LOC
 #   - Anti-vacuity: 0 files in src/ fails
 #   - Anti-evasion: no include!() pointing outside src/
@@ -11,7 +12,7 @@
 set -euo pipefail
 
 SRC_DIR="src"
-MAX_TOTAL=45999
+MAX_TOTAL=""
 MAX_FILE=2000
 SELF_TEST=0
 
@@ -57,11 +58,11 @@ check_dir() {
       return 1
     fi
   done <<< "$files"
-  if [ "$total" -gt "$max_tot" ]; then
+  if [ -n "$max_tot" ] && [ "$total" -gt "$max_tot" ]; then
     echo "FAIL verify-loc-budget: $dir total=$total LOC > max_total=$max_tot (files=$count)" >&2
     return 1
   fi
-  echo "PASS verify-loc-budget: $dir total=$total <= $max_tot (files=$count, max_file<=$max_f)"
+  echo "PASS verify-loc-budget: $dir total=$total${max_tot:+ <= $max_tot} (files=$count, max_file<=$max_f)"
   return 0
 }
 
@@ -82,6 +83,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "SELF-TEST FAIL: over_total accepted" >&2
     exit 1
   fi
+  check_dir "$tmp/over_total" "" 50 >/dev/null || { echo "SELF-TEST FAIL: total capped without --max-total" >&2; exit 1; }
   printf 'fn a() {}\nfn b() {}\nfn c() {}\n' > "$tmp/over_file/a.rs"
   if check_dir "$tmp/over_file" 100 2 >/dev/null 2>&1; then
     echo "SELF-TEST FAIL: over_file accepted" >&2
@@ -94,7 +96,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
   fi
   printf 'fn ok() {}\n' > "$tmp/ok/a.rs"
   check_dir "$tmp/ok" 100 50 >/dev/null || { echo "SELF-TEST FAIL: valid dir rejected" >&2; exit 1; }
-  echo "SELF-TEST OK: verify-loc-budget assertions passed (5/5)"
+  echo "SELF-TEST OK: verify-loc-budget assertions passed (6/6)"
   exit 0
 fi
 

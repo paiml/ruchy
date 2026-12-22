@@ -94,7 +94,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 
 - **Interpreter as specification:** VM, x86-64/ARM64 JIT, Direct WASM, and transpiled Rust must match stdout, status, and faults.
 - **No claim weakening:** Checks are elided only when Lean 4.15.0 proves them (with `debug_assert!` defense-in-depth); `sites::check` and `oblige::secret` gate all emit paths.
-- **Zero third-party crates:** `Cargo.lock` holds strictly `ruchy` plus 5 `aprender 0.82.0` leaf crates (`tests/deps.rs`); `src/` stays under `46,000` LOC.
+- **Zero third-party crates:** `Cargo.lock` holds strictly `ruchy` plus 5 `aprender 0.82.0` leaf crates (`tests/deps.rs`); no file in `src/` is over `2,000` lines.
 - **Deterministic zero-`libm` math:** 120 transpiled built-ins with 0-ULP 4-way parity verified across x86-64 and ARM64.
 - **Pure-YAML WASM & HTML bake:** 1,000+ pure-YAML games and ML kernels (`examples/yaml/`) plus 7,000+ `< 4 KiB` Direct WASM sims (`examples/wasm/`).
 
