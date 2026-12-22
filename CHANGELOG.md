@@ -4,6 +4,7 @@
 
 - **Faster emitted Rust for loops over several vectors:** `ruchy transpile` and `ruchy build` tell `rustc` that a loop's vectors do not overlap, by passing them to a closure as parameters. Checks and results are the same.
 - **Rows of a matrix are read as slices:** a loop over `x[r * d + j]` takes the row as a slice before the loop, with every check, and then runs on the slice without the overflow checks on `r * d + j`. If the row does not fit, the loop runs as before and faults at the same turn.
+- **Stencils are read as slices too:** a loop that reads `x[i - 1]`, `x[i]` and `x[i + 1]` takes a slice for each before the loop. LLVM then no longer keeps elements of one turn for the next, which cost about 7% on the arm64 host.
 - **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22

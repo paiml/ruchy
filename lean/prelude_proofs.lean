@@ -76,6 +76,16 @@ theorem window_part_no_overflow (p q j n len : Int)
     0 <= p + j /\ p + j <= 18446744073709551615 := by
   omega
 
+-- Where a loop takes a number `d` from its variable, as in `a[i - 1]`, the
+-- slice starts at the variable's first value `lo`, less `d`, with a check
+-- of that difference. So `i - d` needs none, and it is as far from the
+-- start of the slice as `i` is from `lo`: with `j = i - lo` the two
+-- theorems above hold of it and of every sum after it.
+theorem window_difference_no_underflow (d lo i : Int)
+    (hd : 0 <= d) (hlo : d <= lo) (hi : lo <= i) :
+    0 <= i - d /\ i - d <= i /\ i - d = (lo - d) + (i - lo) := by
+  omega
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -90,3 +100,4 @@ theorem window_part_no_overflow (p q j n len : Int)
 #print axioms rect_index_in_bounds
 #print axioms window_place_in_bounds
 #print axioms window_part_no_overflow
+#print axioms window_difference_no_underflow

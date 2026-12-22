@@ -13,10 +13,20 @@
 //! gives a place. Arithmetic without the loop's variable was done, with its
 //! check, to find where the window starts. For a sum with the variable the
 //! reason is `window_part_no_overflow` in `lean/prelude_proofs.lean`. This
-//! holds of every program, so it does not wait for `RUCHY_LEAN`.
+//! holds of every program, so it does not wait for `RUCHY_LEAN`. In a loop
+//! that takes a number from its variable, as in `a[i - 1]`, windows start
+//! at the variable's first value, and the reason for the difference is
+//! `window_difference_no_underflow`.
 //!
 //! A window is taken before the outermost loop at every turn of which it
 //! is the same, so a row used by a loop in a loop is taken once.
+//!
+//! Elements that are proven need no window. A loop with no loop in it that
+//! reads a vector at two or more distances from its variable, as a stencil
+//! does, takes them all the same: from one slice LLVM keeps the elements
+//! of a turn for the next one, and moving them between vector registers
+//! costs more than loading them again. It still does so if the loop does
+//! not count from 0, so a loop with such a difference is written to.
 
 use super::{bare, constant, held, inner, reg_ty};
 use crate::ast::BinOp;
@@ -41,9 +51,8 @@ struct Window {
 pub(super) struct Windows {
     /// How many there are.
     count: usize,
-    /// The window each read or write of an element uses, and the variable
-    /// that is the place in it.
-    at: HashMap<*const Op, (usize, Reg)>,
+    /// The window each read or write of an element uses, and its place.
+    at: HashMap<*const Op, (usize, Far)>,
     /// The arithmetic that cannot overflow as the windows are there.
     smooth: HashSet<*const Op>,
     /// Whether this is the copy of a loop for when they are not.
@@ -51,14 +60,29 @@ pub(super) struct Windows {
 }
 
 /// A whole number in a loop: `base`, the text of a value that is the same
-/// at every turn, and the variable added to it, if any, with the text of
-/// what that variable stays below.
+/// at every turn, and what moves with the loop, if anything does.
 #[derive(Clone)]
 struct Number {
     base: String,
-    moves: Option<(Reg, String)>,
+    moves: Option<Moves>,
     /// The operations that make it.
     from: Vec<*const Op>,
+}
+
+/// How far the variable `var` of a loop is from 0, or from its first
+/// value, in the register `lo`.
+#[derive(Clone, Copy)]
+struct Far {
+    var: Reg,
+    lo: Option<Reg>,
+}
+
+/// What a number has of the variable of a loop, and the text of what that
+/// stays below.
+#[derive(Clone)]
+struct Moves {
+    far: Far,
+    size: String,
 }
 
 /// An element read or written.
@@ -136,10 +160,14 @@ impl Search<'_> {
             Op::Move(d, a) => (*d, self.number(known, *a)?),
             Op::Bin(d, kind, a, b) => {
                 let (a, b) = (self.number(known, *a)?, self.number(known, *b)?);
+                // Before the difference comes nothing but the variable: a
+                // sum could overflow though the place fits.
+                let first = |m: &Moves| m.far.lo.is_some() && a.from.is_empty();
                 let word = match (kind, &a.moves, &b.moves) {
                     (BinOp::Add, None, _) | (BinOp::Add, _, None) => "add",
                     (BinOp::Mul, None, None) => "mul",
                     (BinOp::Sub, None, None) => "sub",
+                    (BinOp::Sub, Some(m), None) if first(m) => "sub",
                     _ => return None,
                 };
                 let base = format!("{}.checked_{word}({})?", a.base, b.base);
@@ -157,11 +185,13 @@ impl Search<'_> {
     /// The variable of a loop in the loop, if what it stays below is the
     /// same at every turn.
     fn variable(&self, known: &HashMap<Reg, Number>, op: &Op) -> Option<(Reg, Number)> {
-        let Op::For(var, _, hi, _) = op else {
+        let Op::For(var, lo, hi, ops) = op else {
             return None;
         };
-        let hi = self.number(known, *hi).filter(|n| n.moves.is_none())?;
-        (self.nat(*var) && self.wrote.get(var) == Some(&1)).then(|| (*var, below(*var, hi.base)))
+        let same = |r: &Reg| self.number(known, *r).filter(|n| n.moves.is_none());
+        let hi = same(hi)?.base;
+        let once = self.nat(*var) && self.wrote.get(var) == Some(&1);
+        once.then(|| (*var, turns(*var, *lo, same(lo).map(|n| n.base), hi, ops)))
     }
 
     /// Goes through `ops` in order. What a branch or a loop finds out
@@ -192,6 +222,27 @@ impl Search<'_> {
         }
     }
 
+    /// Has the elements of a vector that is only read take windows, though
+    /// they are proven, if they are at different distances from a variable.
+    fn spread(&mut self) {
+        let at = |s: &Seen| {
+            let place = s.place.as_ref()?;
+            Some((s.of, place.moves.as_ref()?.far.var, place.base.clone()))
+        };
+        let places: Vec<_> = self.seen.iter().map(at).collect();
+        let written: HashSet<Reg> = self.seen.iter().filter(|s| s.write).map(|s| s.of).collect();
+        for (one, place) in self.seen.iter_mut().zip(&places) {
+            let Some((of, var, base)) = place else {
+                continue;
+            };
+            let other = |p: &(Reg, Reg, String)| p.0 == *of && p.1 == *var && p.2 != *base;
+            let apart = places.iter().flatten().any(other);
+            if apart && !written.contains(of) && !self.around.windows.at.contains_key(&one.op) {
+                one.done = false;
+            }
+        }
+    }
+
     /// Gives the element `one` its window, a new one if it is not in
     /// `list`. `None` if it needs one and there is none for it. A vector
     /// the loop writes has one window or none, as two could overlap; with
@@ -203,7 +254,7 @@ impl Search<'_> {
             return Some(());
         }
         let place = one.place.as_ref()?;
-        let (var, size) = place.moves.clone()?;
+        let Moves { far, size } = place.moves.clone()?;
         let window = Window {
             of: one.of,
             from: place.base.clone(),
@@ -217,7 +268,7 @@ impl Search<'_> {
         if first {
             new.list.push((window, written));
         }
-        new.at.insert(one.op, (k, var));
+        new.at.insert(one.op, (k, far));
         new.smooth.extend(&place.from);
         Some(())
     }
@@ -231,12 +282,30 @@ fn fixed(base: String) -> Number {
     }
 }
 
-/// The variable `var` of a loop, that stays below `size`.
-fn below(var: Reg, size: String) -> Number {
+/// The variable `var` of a loop over `ops` that starts at the value of the
+/// register `lo` and stays below `hi`. It is counted from its first value,
+/// `start`, only where a number is taken from it: a window from 0 on is the
+/// same in more loops.
+fn turns(var: Reg, lo: Reg, start: Option<String>, hi: String, ops: &[Op]) -> Number {
+    let start = start.filter(|_| lowered(ops, var));
+    let lo = start.is_some().then_some(lo);
+    let size = match &start {
+        Some(start) => format!("{hi}.saturating_sub({start})"),
+        None => hi,
+    };
+    let far = Far { var, lo };
     Number {
-        moves: Some((var, size)),
-        ..fixed("0u64".to_string())
+        moves: Some(Moves { far, size }),
+        ..fixed(start.unwrap_or("0u64".to_string()))
     }
+}
+
+/// Whether `ops` take a number from the variable `var`.
+fn lowered(ops: &[Op], var: Reg) -> bool {
+    ops.iter().any(|op| {
+        matches!(op, Op::Bin(_, BinOp::Sub, a, _) if *a == var)
+            || inner(op).into_iter().any(|ops| lowered(ops, var))
+    })
 }
 
 /// The windows to take before one loop, each with whether the loop writes
@@ -244,7 +313,7 @@ fn below(var: Reg, size: String) -> Number {
 #[derive(Default)]
 pub(super) struct New {
     list: Vec<(Window, bool)>,
-    at: HashMap<*const Op, (usize, Reg)>,
+    at: HashMap<*const Op, (usize, Far)>,
     smooth: HashSet<*const Op>,
 }
 
@@ -297,7 +366,7 @@ fn saves(around: &Around, nested: &[&Op], new: &New) -> bool {
 /// The windows the elements in the loop `op` can have, if any; with `all`,
 /// only if every element that needs one has one.
 fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
-    let Op::For(var, _, hi, ops) = op else {
+    let Op::For(var, lo, hi, ops) = op else {
         return None;
     };
     let mut wrote = HashMap::new();
@@ -309,9 +378,13 @@ fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
     };
     let mut known = HashMap::new();
     if search.nat(*var) && !search.wrote.contains_key(var) {
-        known.insert(*var, below(*var, format!("r{hi}")));
+        let start = Some(format!("r{lo}"));
+        known.insert(*var, turns(*var, *lo, start, format!("r{hi}"), ops));
     }
     search.walk(ops, &mut known);
+    if all {
+        search.spread();
+    }
     let mut used = super::Uses::default();
     super::uses(ops, &mut used);
     let whole = |of: Reg| used.other.contains(&of) || measured(ops, of);
@@ -359,8 +432,17 @@ impl Windows {
 
     /// The element that `op` reads or writes, if it is in a window.
     pub(super) fn element(&self, op: &Op) -> Option<String> {
-        let (k, var) = self.at.get(&std::ptr::from_ref(op))?;
-        Some(format!("w{k}[r{var} as usize]"))
+        let (k, far) = self.at.get(&std::ptr::from_ref(op))?;
+        let Far { var, lo } = far;
+        Some(match lo {
+            Some(lo) => format!("w{k}[r{var}.wrapping_sub(r{lo}) as usize]"),
+            None => format!("w{k}[r{var} as usize]"),
+        })
+    }
+
+    /// Whether a window in use starts at the first value of `var`.
+    pub(super) fn from_first(&self, var: Reg) -> bool {
+        (self.at.values()).any(|(_, far)| far.var == var && far.lo.is_some())
     }
 
     /// Takes `new` too. The lines before the two copies of the loop: where
@@ -383,7 +465,7 @@ impl Windows {
         self.at.extend(
             new.at
                 .into_iter()
-                .map(|(op, (k, var))| (op, (first + k, var))),
+                .map(|(op, (k, far))| (op, (first + k, far))),
         );
         self.smooth.extend(new.smooth);
         self.count += new.list.len();
@@ -415,6 +497,19 @@ mod tests {
         assert!(text.contains("} else {"), "{text}");
         assert!(text.contains("at(i128::from("), "{text}");
         assert!(!text.contains("unsafe {"), "{text}");
+    }
+
+    #[test]
+    fn a_place_before_the_variable_has_a_window_from_the_first_turn_on() {
+        let text =
+            emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i - 1] * x[i]\n  s");
+        assert!(text.contains(".checked_sub(1u64)?"), "{text}");
+        assert!(text.contains(".saturating_sub(r"), "{text}");
+        assert!(text.contains("if let (Some(w0), Some(w1), ) ="), "{text}");
+        // A sum before the difference can overflow though the place fits.
+        let text =
+            emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i + r - 1]\n  s");
+        assert!(!text.contains("Some(w0)"), "{text}");
     }
 
     #[test]

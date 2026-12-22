@@ -1156,7 +1156,18 @@ impl<'m> Emit<'m> {
                 let label = self.label;
                 self.labels.push(label);
                 self.label += 1;
-                if !writes_reg(ops, *var) {
+                if self.windows.from_first(*var) {
+                    self.line(
+                        depth,
+                        &format!("'l{label}: for _i{label} in 0..r{hi}.saturating_sub(r{lo}) {{"),
+                    );
+                    self.line(
+                        depth + 1,
+                        &format!("r{var} = r{lo}.wrapping_add(_i{label});"),
+                    );
+                    self.ops(f, ops, depth + 1)?;
+                    self.labels.pop();
+                } else if !writes_reg(ops, *var) {
                     self.line(
                         depth,
                         &format!("'l{label}: for _i{label} in r{lo}..r{hi} {{"),
