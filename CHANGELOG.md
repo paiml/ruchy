@@ -20,7 +20,7 @@
 - **`ruchy replace --ptx`:** writes a Ruchy definition as a kernel for an NVIDIA GPU, in Rust that calls the PTX builder of `aprender-gpu`. Ruchy itself gets no dependency. Where the interpreter faults the kernel sets a flag and stores nothing. (#677)
 - **The dot product on a GPU** (`bench/kernels/README.md`): two generated kernels give the bits of the CPU version on an RTX 4090. On a busy host they were 1.0 to 1.6 times as fast as cuBLAS up to 4 million elements, and level with it above.
 - **Fixed in `ruchy replace`:** a loop with a list that holds a value from outside it could give Rust that does not compile, a comparison of two `f32` constants was done in `f64`, and only the first `enable` of a `#[target_feature]` was read.
-- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
+- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Limits on what Ruchy costs take its place (`bench/caps/limits.tsv`): binary size, the instructions to build Ruchy and to compile and run six programs, and CI time. They are checked every night on x86-64 and arm64. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22
 
