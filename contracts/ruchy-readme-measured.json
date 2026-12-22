@@ -88,7 +88,7 @@
     }
   ],
   "enforcement": {
-    "existing": "contracts/ruchy-readme-v1.yaml; ci.yml job readme-contract (PMAT-254, #256)",
+    "existing": "contracts/ruchy-readme-v1.yaml; ci.yml job wasm-and-arm64 (PMAT-254, #256)",
     "added_here": "none (docs-only; no new CI job or test)",
     "gate_change_pending": "GATE change pending operator yes: pv --gate shapes + CI job for this file"
   }
