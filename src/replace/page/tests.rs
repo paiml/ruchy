@@ -1,4 +1,5 @@
 use super::*;
+use crate::ast::Decl;
 
 const GOLDEN: &str = include_str!("golden.html");
 
@@ -237,10 +238,54 @@ fn a_definition_is_found_in_its_file() {
         "def f (x : f64) : f64 :=\n  (x * x\n)",
         "def f (x : f64) : f64 := g (\nx,\nx)",
         "total def  f (x : f64) : f64\nrequires x > 0.0 := x -- why",
+        "def f (x : f64) : f64 := if x < 0.0 then -x\nelse x * 2.0",
+        "def f (n : Nat) : Nat := match n\n| 0 => 1\n| _ => 2",
     ] {
+        shown_whole(&format!(
+            "-- a\ndef e : Nat := 1\n{def}\ndef g : Nat := 1\n"
+        ));
         let src = format!("-- a\ndef e := f\n\n{def}\n\n  -- the next\n-- one\ndef g := 1\n");
         assert_eq!(definition(&src, "f"), def);
         assert_eq!(definition(def, "f"), def);
     }
     assert_eq!(definition("steps:\n  - x\n", "steps"), "steps:\n  - x");
+}
+
+/// Checks that what is shown of each function of `src` parses to that
+/// function, and gives how many there are.
+fn shown_whole(src: &str) -> usize {
+    let Ok(program) = crate::parse::parse(src) else {
+        return 0;
+    };
+    let mut seen = 0;
+    for decl in &program.decls {
+        let Decl::Fn(f) = decl else { continue };
+        let shown = definition(src, &f.name);
+        // On the same line as in the file, so that the positions agree.
+        let at = "\n".repeat(f.pos.line as usize - 1) + &shown;
+        let again = crate::parse::parse(&at).map(|p| p.decls);
+        assert_eq!(again.as_ref(), Ok(&vec![decl.clone()]), "{shown}");
+        seen += 1;
+    }
+    seen
+}
+
+#[test]
+fn every_definition_of_this_repository_is_shown_whole() {
+    let mut folders = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    let mut seen = 0;
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let (path, name) = (entry.path(), entry.file_name());
+            let name = name.to_string_lossy();
+            if entry.file_type().unwrap().is_dir() {
+                if name != "target" && !name.starts_with('.') {
+                    folders.push(path);
+                }
+            } else if name.ends_with(".ruchy") {
+                seen += shown_whole(&std::fs::read_to_string(path).unwrap_or_default());
+            }
+        }
+    }
+    assert!(seen > 0);
 }

@@ -466,13 +466,13 @@ pub(super) fn definition(src: &str, name: &str) -> String {
             !layout.contains(&tokens[*k].0)
         })
         .collect();
-    // A definition starts where a logical line does, in the first column.
-    // What a contract says may stand there too.
+    // The words that start a declaration are those `Parser::decl` takes. They
+    // stand nowhere else at the start of a line, and any other line, such as
+    // one with `else` or `|`, belongs to the declaration before it.
     let starts = |k: usize| {
-        let (tok, pos) = &tokens[real[k]];
-        let contract = matches!(tok, Tok::Sym("requires" | "ensures"));
-        let new = real[k] == 0 || real[k - 1] + 1 < real[k];
-        new && pos.col == 1 && !contract
+        let first = real[k] == 0 || real[k - 1] + 1 < real[k];
+        let word = &tokens[real[k]].0;
+        first && matches!(word, Tok::Sym("def" | "total" | "tool" | "type"))
     };
     let mut firsts: Vec<usize> = (0..real.len()).filter(|k| starts(*k)).collect();
     firsts.push(real.len());
