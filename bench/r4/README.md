@@ -1,22 +1,40 @@
-# R4 benchmark set (not complete, not frozen)
+# R4 benchmark set (whole, not frozen)
 
 Programs for requirement R4 of `docs/specifications/ruchy-5.0-diet.md`:
-the Rust that `ruchy transpile` writes against hand-written safe Rust.
-Each `NAME.ruchy` has a reference `NAME.rs` that uses only `std` and no
-`unsafe` (track 1). Both print the same value.
+the Rust that `ruchy transpile` writes against hand-written Rust. All
+versions of a program print the same value.
 
 | Program | What | Reference |
 |---|---|---|
 | `dot-small`, `dot-large` | dot product of 2^15 and 2^20 `f64`, 8 sums | `chunks_exact(8)`, 8 sums |
 | `stencil-small`, `stencil-large` | 3-point stencil over 2^15 and 2^20 `f64`, two sweeps a round | `windows(3)` |
-| `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of indices of type `Fin n` | checked indexing |
+| `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of indices of type `Fin n` | checked indexing, `u64` indices; `.u32`: `u32` indices |
+| `parse-small`, `parse-large` | sum of the decimal fields of a text of character codes | `split` and `fold` over bytes; `.bytes`: one loop over the bytes |
+| `pipeline-small`, `pipeline-large` | ridge regression, 512 rows of 8 and 65,536 rows of 16: normal equations, Cholesky, solve, loss | slices and `chunks_exact` |
+| `fixed-small`, `fixed-large` | the same with the sizes written in the program | arrays; `.slices`: as in the pipeline |
 
-Still missing, so R4 cannot be judged from this set: the parser (no access to the bytes of a `Str` yet), the
-pipeline, and track 2. One author wrote both sides of every program
-here; R4 asks for references reviewed by two people who wrote neither
-side before the set is frozen.
+- **Track 1**: `NAME.rs` and every `NAME.OTHER.rs` use only `std` and
+  no `unsafe`.
+- **Track 2**: the references in `track2/` may also call aprender's
+  published primitives. Of these only `cholesky_f64` and its `solve`
+  fit a program of the set, so track 2 differs from track 1 only in
+  `pipeline` and `fixed`; elsewhere it uses the track 1 references.
+
+Where a program has more than one reference, the fastest counts.
+
+The text of the parser is a vector of `Nat`, 8 bytes a character, where
+its references read bytes: Ruchy has no access to the bytes of a `Str`.
+
+One author wrote both sides of every program here. R4 asks for
+references reviewed by two people who wrote neither side before the set
+is frozen.
 
 Measure: `RUCHY_LEAN=/path/to/lean cargo test --release --test r4 -- --ignored --nocapture`.
+There is no verdict where the 1-minute load at the start is 1.0 or more,
+or where the run cannot be held to one core.
+
+The sections below are the measurements in the order they were made.
+Each says what was true of the set and the emitter at that time.
 
 One run by hand on a loaded host, proven checks left out (reference
 time over the time of the emitted Rust): `dot-large` 0.99, `dot-small`
@@ -117,3 +135,21 @@ fault. Two runs after that, pinned, proven checks left out:
 Every program is over the floor and the mean is over the target of
 0.996. This is not the verdict: the load at the start was 1.05 and
 1.28, there is no run on a quiet x86-64 host, and the set is not whole.
+
+## The whole set on a quiet arm64 host (2026-12-22)
+
+`results/2026-12-22-arm64.tsv`: load 0.95 at the start, one core, proven
+checks left out. Neither track is met.
+
+- Track 1: geometric mean 1.001, over the target of 0.996, but four
+  programs are under the floor of 0.97: `stencil-small` 0.92,
+  `fixed-large` 0.94, `gather-large` 0.96, `stencil-large` 0.97 (0.968).
+- Track 2: geometric mean 0.983, under the target of 1.02, with
+  `fixed-small` at 0.91 as well.
+
+What is known of the causes: In the stencil, LLVM keeps the elements of one
+turn for the next, and moving them between registers costs more than
+loading them again. In the large gather the reference has 4-byte
+indices and the emitted Rust 8-byte ones. In the parser, the reference
+that loops over the bytes is half as fast as `split` and `fold` on the
+small text, so a win over it alone would have said little.

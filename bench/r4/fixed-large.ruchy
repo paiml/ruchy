@@ -1,0 +1,41 @@
+def main : f64 :=
+  let mut x := zeros 1048576
+  let mut y := zeros 65536
+  let mut s := 1
+  for i in 0..1048576 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    x[i] := nat_to_f64 (s / 65536) / 32768.0
+  for r in 0..65536 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    y[r] := nat_to_f64 (s / 65536) / 32768.0 + x[r * 16]
+  let mut acc := 0.0
+  for round in 0..80 do
+    let mut a := zeros 256
+    let mut b := zeros 16
+    for r in 0..65536 do
+      let t := y[r]
+      for i in 0..16 do
+        let v := x[r * 16 + i]
+        b[i] := b[i] + v * t
+        for j in 0..16 do
+          a[i * 16 + j] := a[i * 16 + j] + v * x[r * 16 + j]
+    for i in 0..16 do
+      a[i * 16 + i] := a[i * 16 + i] + nat_to_f64 (round + 1)
+    let mut w := zeros 16
+    match cholesky a 16
+    | Err _ => ()
+    | Ok l =>
+      match cholesky_solve l 16 b
+      | Err _ => ()
+      | Ok z =>
+        for i in 0..16 do
+          w[i] := z[i]
+    let mut loss := 0.0
+    for r in 0..65536 do
+      let mut p := 0.0
+      for i in 0..16 do
+        p := p + x[r * 16 + i] * w[i]
+      let e := p - y[r]
+      loss := loss + e * e
+    acc := acc + sqrt_f64 (loss / 65536.0)
+  acc
