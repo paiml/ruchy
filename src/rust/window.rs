@@ -9,6 +9,11 @@
 //! the slices. If one is not, the loop runs as it always did and faults,
 //! if it does, at the turn it always did. Neither copy needs `unsafe`.
 //!
+//! What the first copy leaves out is the check of the arithmetic that
+//! gives a place. Arithmetic without the loop's variable was done, with its
+//! check, to find where the window starts. For a sum with the variable the
+//! reason is `window_part_no_overflow` in `lean/prelude_proofs.lean`.
+//!
 //! A window is taken before the outermost loop at every turn of which it
 //! is the same, so a row used by a loop in a loop is taken once.
 
@@ -345,7 +350,7 @@ impl Windows {
                     BinOp::Sub => "sub",
                     _ => "mul",
                 };
-                Some((*d, format!("r{a}.wrapping_{word}(r{b})")))
+                Some((*d, format!("/* WINDOW */ r{a}.wrapping_{word}(r{b})")))
             }
             _ => None,
         }
