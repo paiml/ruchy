@@ -9,7 +9,9 @@
 //!
 //! What it cannot write it refuses, by name: records, sum types, strings,
 //! function values, calls of other functions, `ensures`, and vectors that
-//! are written or returned.
+//! are returned or whose length is not known here.
+
+mod lanes;
 
 use super::plain_expr::{Expr, UNARY};
 use super::plain_prims::PrimCx;
@@ -19,11 +21,26 @@ use crate::ir::{Func, Op, Reg};
 use crate::types::Ty;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+/// How a loop over parts of slices is to be written.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Lanes {
+    /// As any other loop.
+    #[default]
+    Plain,
+    /// Over `chunks_exact`.
+    Chunks,
+    /// Over `chunks_exact`, in a function of its own.
+    Apart,
+}
+
 /// How a body is to be written.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Style {
     /// `min`, `max` and `clamp` by constants as plain comparisons.
     pub fixed_bounds: bool,
+    pub lanes: Lanes,
+    /// Attributes a function of the body needs, whole lines.
+    pub attributes: String,
     /// Built-ins the Rust file already has: the name here, the name there.
     pub have: BTreeMap<String, String>,
 }
@@ -33,15 +50,18 @@ pub(crate) fn body(f: &Func, params: &[String], style: &Style) -> R<String> {
     if !f.ensures.is_empty() {
         return Err("`ensures` cannot be written as plain Rust yet".into());
     }
+    let mut w = Writer::new(f, params, style);
     for (k, ty) in f.regs.iter().enumerate() {
-        let param = f.params.contains(&(k as Reg));
-        if !(scalar(ty) || *ty == Ty::unit() || param && slice(ty) || only_param(f, k as Reg)) {
+        let reg = k as Reg;
+        let vector = f.params.contains(&reg) && slice(ty)
+            || only_param(f, reg)
+            || w.arrays.contains_key(&reg);
+        if !(scalar(ty) || *ty == Ty::unit() || vector) {
             return Err(format!(
                 "a value of type `{ty}` cannot be written as plain Rust yet"
             ));
         }
     }
-    let mut w = Writer::new(f, params, style);
     for cond in &f.requires {
         w.list(&cond.ops, &Tail::None)?;
         let holds = w.take(cond.holds);
@@ -52,6 +72,7 @@ pub(crate) fn body(f: &Func, params: &[String], style: &Style) -> R<String> {
     }
     w.list(&f.body, &Tail::Result)?;
     let mut out = w.prims.helpers()?;
+    out += &w.helpers;
     out += &w.out;
     Ok(out)
 }
@@ -60,7 +81,7 @@ pub(crate) fn scalar(ty: &Ty) -> bool {
     matches!(ty, Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool)
 }
 
-fn slice(ty: &Ty) -> bool {
+pub(crate) fn slice(ty: &Ty) -> bool {
     matches!(ty, Ty::Vec(item, _) if scalar(item))
 }
 
@@ -116,6 +137,18 @@ struct Writer<'a> {
     around: Vec<(String, bool)>,
     /// The registers only one `if` writes, as its value.
     single: HashSet<Reg>,
+    /// The registers written once, as this number.
+    numbers: BTreeMap<Reg, u64>,
+    /// The registers that are arrays, and their lengths.
+    arrays: BTreeMap<Reg, u64>,
+    /// The registers that are a `usize` and only the place of an element.
+    places: HashSet<Reg>,
+    window: Option<lanes::Window>,
+    /// What is read after each of the lists around, or on their next turn.
+    live: Vec<BTreeSet<Reg>>,
+    /// Functions for loops, and how many.
+    helpers: String,
+    helpers_made: u32,
     prims: PrimCx<'a>,
     out: String,
 }
@@ -135,6 +168,13 @@ impl<'a> Writer<'a> {
             passed: None,
             around: Vec::new(),
             single: HashSet::new(),
+            numbers: BTreeMap::new(),
+            arrays: BTreeMap::new(),
+            places: HashSet::new(),
+            window: None,
+            live: Vec::new(),
+            helpers: String::new(),
+            helpers_made: 0,
             prims: PrimCx::new(style),
             out: String::new(),
         };
@@ -146,6 +186,8 @@ impl<'a> Writer<'a> {
             w.reads[cond.holds as usize] += 1;
         }
         w.tally(&f.body);
+        w.numbers = lanes::constants(f, &w.writes);
+        w.arrays = lanes::arrays(f, &w.numbers);
         for cond in &f.requires {
             w.pick(&cond.ops, Some(cond.holds));
         }
@@ -237,7 +279,7 @@ impl<'a> Writer<'a> {
     fn bind(&mut self, reg: Reg, e: &Expr) {
         let name = self.fresh();
         let ty = if e.untyped || e.block {
-            format!(": {}", rust_type(self.ty(reg)))
+            format!(": {}", self.type_text(reg))
         } else {
             String::new()
         };
@@ -285,7 +327,7 @@ impl<'a> Writer<'a> {
         self.flush(|e| e.vars.contains(&reg));
         if self.declared.insert(reg) {
             let name = self.fresh();
-            let ty = rust_type(self.ty(reg));
+            let ty = self.type_text(reg);
             self.line(&format!("let mut {name}: {ty} = {};", e.text));
             self.names.insert(reg, Expr::variable(&name, reg));
             return;
@@ -297,7 +339,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn list(&mut self, ops: &[Op], tail: &Tail) -> R<()> {
+    fn list(&mut self, ops: &'a [Op], tail: &Tail) -> R<()> {
         for (k, op) in ops.iter().enumerate() {
             self.passed = match ops.get(k + 1) {
                 Some(Op::Move(_, from) | Op::Ret(from)) => Some(*from),
@@ -329,7 +371,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn op(&mut self, op: &Op, rest: &[Op]) -> R<()> {
+    fn op(&mut self, op: &'a Op, rest: &'a [Op]) -> R<()> {
         match op {
             Op::Const(d, c) => {
                 let e = Expr::constant(c).ok_or("a string cannot be written as plain Rust yet")?;
@@ -340,6 +382,7 @@ impl<'a> Writer<'a> {
                 self.set(*d, e);
             }
             Op::Tuple(d, parts) if parts.is_empty() => self.set(*d, Expr::name("()")),
+            Op::Bin(d, BinOp::Add, a, b) if self.place_sum(*d, *a, *b) => {}
             Op::Bin(d, op, a, b) => {
                 let ty = self.ty(*a);
                 let (a, b) = (self.take(*a), self.take(*b));
@@ -352,13 +395,25 @@ impl<'a> Writer<'a> {
                 self.set(*d, unary(*op, ty, &a));
             }
             Op::Prim(d, name, args) => self.prim(*d, name, args)?,
+            Op::List(d, items) if self.arrays.contains_key(d) => {
+                let items: Vec<Expr> = items.iter().map(|r| self.take(*r)).collect();
+                self.set(*d, Expr::list(&items));
+            }
+            Op::SetIndex(d, a, i, v) if d == a && self.arrays.contains_key(d) => {
+                self.element(*d, *i, *v);
+            }
+            Op::Len(d, a) if self.arrays.contains_key(a) => {
+                let n = crate::ir::Const::Nat(self.arrays[a]);
+                self.set(*d, Expr::constant(&n).ok_or("a length")?);
+            }
             Op::Len(d, a) => {
                 let len = Expr::length(&self.take(*a));
                 self.set(*d, len);
             }
             Op::Index(d, a, i) => {
                 let (a, i) = (self.take(*a), self.take(*i));
-                self.set(*d, Expr::index(&a, &i));
+                let part = self.window.as_ref().and_then(|w| w.index(&a, &i));
+                self.set(*d, part.unwrap_or_else(|| Expr::index(&a, &i)));
             }
             Op::If(..) | Op::Block(_) | Op::Loop(_) | Op::For(..) => self.control(op, rest)?,
             Op::Break(n) => self.leave(*n),
@@ -373,7 +428,23 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// Writes one element of an array.
+    fn element(&mut self, d: Reg, i: Reg, v: Reg) {
+        let (i, v) = (self.take(i), self.take(v));
+        self.flush(|e| e.vars.contains(&d));
+        let to = Expr::index(&self.names[&d], &i).text;
+        match &v.update {
+            Some((from, op, by)) if *from == to => self.line(&format!("{to} {op}= {by};")),
+            _ => self.line(&format!("{to} = {};", v.text)),
+        }
+    }
+
     fn prim(&mut self, d: Reg, name: &str, args: &[Reg]) -> R<()> {
+        if let (Some(n), "fill", [_, x]) = (self.arrays.get(&d).copied(), name, args) {
+            let x = self.take(*x);
+            self.set(d, Expr::filled(&x, n));
+            return Ok(());
+        }
         let mut given = Vec::new();
         for (k, reg) in args.iter().enumerate() {
             given.push(if self.prims.reads_twice(name, k) {
@@ -407,7 +478,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Writes a list that is inside another.
-    fn inside(&mut self, ops: &[Op], tail: &Tail) -> R<String> {
+    fn inside(&mut self, ops: &'a [Op], tail: &Tail) -> R<String> {
         self.apart(|w| {
             let outer = std::mem::take(&mut w.pending);
             w.list(ops, tail)?;
@@ -417,7 +488,16 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn control(&mut self, op: &Op, rest: &[Op]) -> R<()> {
+    fn control(&mut self, op: &'a Op, rest: &'a [Op]) -> R<()> {
+        let mut later = BTreeSet::new();
+        used(rest, &mut later);
+        self.live.push(later);
+        let done = self.control_of(op, rest);
+        self.live.pop();
+        done
+    }
+
+    fn control_of(&mut self, op: &'a Op, rest: &'a [Op]) -> R<()> {
         let value = self.value_of(op);
         self.declare(op, rest, value);
         if let (Some(d), Op::If(cond, then, other)) = (value, op) {
@@ -505,7 +585,7 @@ impl<'a> Writer<'a> {
             } else {
                 "let"
             };
-            let ty = rust_type(self.ty(*reg));
+            let ty = self.type_text(*reg);
             self.line(&format!("{word} {name}: {ty};"));
             self.names.insert(*reg, Expr::variable(&name, *reg));
             self.declared.insert(*reg);
@@ -514,7 +594,7 @@ impl<'a> Writer<'a> {
     }
 
     /// An `if`, with a value or without one.
-    fn choice(&mut self, cond: Reg, then: &[Op], other: &[Op], tail: &Tail) -> R<Expr> {
+    fn choice(&mut self, cond: Reg, then: &'a [Op], other: &'a [Op], tail: &Tail) -> R<Expr> {
         let cond = self.take(cond);
         self.flush(|e| e.panics);
         // What a branch writes, an expression computed before it must not see.
@@ -535,12 +615,17 @@ impl<'a> Writer<'a> {
 
     fn around(
         &mut self,
-        ops: &[Op],
+        ops: &'a [Op],
         is_loop: bool,
         head: &str,
         first: impl FnOnce(&mut Self) -> R<()>,
     ) -> R<()> {
         self.settle(ops);
+        if is_loop {
+            let mut again = BTreeSet::new();
+            used(ops, &mut again);
+            self.live.push(again);
+        }
         let label = format!("'at{}", self.around.len() + 1);
         self.around.push((label.clone(), is_loop));
         let text = self.apart(|w| {
@@ -550,6 +635,9 @@ impl<'a> Writer<'a> {
             Ok(())
         });
         self.around.pop();
+        if is_loop {
+            self.live.pop();
+        }
         let text = text?;
         let label = if text.contains(&format!("break {label};")) {
             format!("{label}: ")
@@ -568,8 +656,13 @@ impl<'a> Writer<'a> {
     }
 
     /// A `loop`; `while` when it begins with its test.
-    fn repeat(&mut self, ops: &[Op]) -> R<()> {
+    fn repeat(&mut self, ops: &'a [Op]) -> R<()> {
         self.settle(ops);
+        if self.prims.style().lanes != Lanes::Plain {
+            if let Some(stride) = self.stride(ops) {
+                return self.strided(&stride);
+            }
+        }
         let test = ops.iter().position(|op| !inner(op).is_empty());
         let Some((k, cond)) = test.and_then(|k| match &ops[k] {
             Op::If(cond, then, other) if then.is_empty() && *other == [Op::Break(0)] => {
@@ -608,12 +701,13 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn count_up(&mut self, var: Reg, lo: Reg, hi: Reg, ops: &[Op]) -> R<()> {
+    fn count_up(&mut self, var: Reg, lo: Reg, hi: Reg, ops: &'a [Op]) -> R<()> {
         let (lo, hi) = (self.take(lo), self.take(hi));
         let name = self.fresh();
         let range = match (&lo.place, &hi.place) {
-            (Some(lo), Some(hi)) if only_index(ops, var) => {
+            (Some(lo), Some(hi)) if self.only_place(ops, var) => {
                 self.names.insert(var, Expr::place(&name));
+                self.places.insert(var);
                 format!("{lo}..{hi}")
             }
             _ => {
@@ -671,17 +765,6 @@ fn used(ops: &[Op], out: &mut BTreeSet<Reg>) {
             used(ops, out);
         }
     }
-}
-
-/// Whether `var` is read only as the place of an element.
-fn only_index(ops: &[Op], var: Reg) -> bool {
-    ops.iter().all(|op| {
-        let here = match op {
-            Op::Index(_, a, _) => *a != var,
-            _ => !crate::verify::parts(op).1.contains(&var),
-        };
-        here && inner(op).into_iter().all(|ops| only_index(ops, var))
-    })
 }
 
 fn unary(op: UnOp, ty: &Ty, a: &Expr) -> Expr {

@@ -28,6 +28,10 @@ pub(super) struct Job<'a> {
     pub candidates: &'a [String],
     pub edition: &'a str,
     pub range: Option<(f64, f64)>,
+    /// The definition states a new order of float sums.
+    pub new_order: bool,
+    /// How long the slices of the timings are.
+    pub lengths: &'a [usize],
     /// Numbers of the source, where a comparison may turn.
     pub numbers: Vec<f64>,
     /// Cases with what the interpreter gives.
@@ -42,11 +46,29 @@ pub(super) struct Speed {
     pub after: f64,
 }
 
-/// Throughput and latency.
-pub(super) type Speeds = [Speed; 2];
+/// Throughput and latency, for each length.
+pub(super) type Speeds = Vec<Speed>;
+
+/// The shapes of the timings, as a report names them.
+pub(super) fn shapes(found: &Found, lengths: &[usize]) -> Vec<String> {
+    let both = ["one after another", "each needing the last"];
+    let slices = found.params.iter().any(|(_, ty)| ty.slice);
+    lengths
+        .iter()
+        .take(if slices { lengths.len() } else { 1 })
+        .flat_map(|n| {
+            both.map(|shape| match slices {
+                true => format!("{n} long, {shape}"),
+                false => shape.to_string(),
+            })
+        })
+        .collect()
+}
 
 pub(super) struct Measured {
     pub inputs: u64,
+    /// For a new order: how far it is from the old one, and both results.
+    pub farthest: Option<String>,
     /// The original against a copy of itself.
     pub noise: Vec<Speeds>,
     pub ways: Vec<Vec<Speeds>>,
@@ -95,22 +117,30 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
     });
     let (checked, plain) = (checked?, plain?);
     let spec = dir.0.join("spec.txt").display().to_string();
-    let mut inputs = 0;
+    let (mut inputs, mut farthest) = (0, None);
     for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
         let said = start(exe, &args)?;
-        let count = said
-            .strip_prefix("ok ")
-            .and_then(|n| n.trim().parse::<u64>().ok());
+        let mut words = said.strip_prefix("ok ").unwrap_or("").split_whitespace();
+        let count = words.next().and_then(|n| n.parse::<u64>().ok());
         inputs += count.ok_or_else(|| wrong(&said))?;
+        if let [far, before, after] = words.collect::<Vec<_>>()[..] {
+            farthest = Some(format!("{far} of it: {after}, was {before}"));
+        }
     }
     let mut got = Measured {
         inputs,
+        farthest,
         noise: Vec::new(),
         ways: vec![Vec::new(); job.candidates.len()],
     };
     for _ in 0..STARTS {
         let said = start(&plain, &["time"])?;
-        let mut speeds = read_times(&said, job.candidates.len() + 1).ok_or_else(|| wrong(&said))?;
+        let mut speeds = read_times(
+            &said,
+            job.candidates.len() + 1,
+            shapes(job.found, job.lengths).len(),
+        )
+        .ok_or_else(|| wrong(&said))?;
         got.noise.push(speeds.remove(0));
         for (all, now) in got.ways.iter_mut().zip(speeds) {
             all.push(now);
@@ -121,6 +151,9 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
 
 /// What a program that did not agree says, without its first words.
 fn wrong(said: &str) -> String {
+    if let Some(text) = said.strip_prefix("stop ") {
+        return text.trim().to_string();
+    }
     let text = said
         .trim()
         .splitn(3, ' ')
@@ -129,8 +162,8 @@ fn wrong(said: &str) -> String {
     format!("not the same function: {text}")
 }
 
-fn read_times(said: &str, ways: usize) -> Option<Vec<Speeds>> {
-    let mut all = vec![[Speed::default(); 2]; ways];
+fn read_times(said: &str, ways: usize, shapes: usize) -> Option<Vec<Speeds>> {
+    let mut all = vec![vec![Speed::default(); shapes]; ways];
     let mut lines = 0;
     for line in said.lines() {
         let w: Vec<&str> = line.split(' ').collect();
@@ -142,14 +175,14 @@ fn read_times(said: &str, ways: usize) -> Option<Vec<Speeds>> {
             return None;
         };
         let way: usize = way.parse().ok()?;
-        all.get_mut(way)?[usize::from(*shape == "latency")] = Speed {
+        *all.get_mut(way)?.get_mut(shape.parse::<usize>().ok()?)? = Speed {
             ratio,
             before,
             after,
         };
         lines += 1;
     }
-    (lines == 2 * ways).then_some(all)
+    (lines == shapes * ways).then_some(all)
 }
 
 fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBuf, String> {
@@ -222,12 +255,19 @@ fn open(job: &Job, text: &str) -> String {
         .map(|(k, (_, ty))| format!("a{k}: {}", ty.text()))
         .collect();
     let names: Vec<String> = (0..params.len()).map(|k| format!("a{k}")).collect();
+    let call = if job.found.direct { "" } else { "unsafe " };
     format!(
-        "{text}\n#[inline]\npub fn ruchy_replace_call({}) -> {ret} {{ {}({}) }}\n",
+        "{text}\n#[inline]\npub fn ruchy_replace_call({}) -> {ret} {{ {call}{{ {}({}) }} }}\n",
         given.join(", "),
         job.name,
         names.join(", ")
     )
+}
+
+/// Whether two vector parameters have one size.
+pub(super) fn alike(func: &Func) -> bool {
+    let sizes: Vec<String> = lengths(func).into_iter().flatten().collect();
+    (1..sizes.len()).any(|k| sizes[..k].contains(&sizes[k]))
 }
 
 /// The length of each vector parameter: those of one size share one.
@@ -290,11 +330,13 @@ fn program(job: &Job, mods: &[String]) -> String {
     );
     let ways: String = mods.iter().map(|m| format!("way!({m}), ")).collect();
     let _ = writeln!(out, "macro_rules! WAYS {{ () => {{ vec![{ways}] }}; }}");
-    let some = "[0, 1, 2, 3, 5, 8, 17, 33, 100][r.below(9)]";
-    let any = generator(job, some, "<T>::pick(r)");
-    let usual = generator(job, "1024", "<T>::usual(r)");
+    let mut tried = vec![0, 1, 2, 3, 5, 8, 17, 33, 100];
+    tried.extend(turning(&job.numbers));
+    let some = format!("{tried:?}[r.below({})]", tried.len());
+    let any = generator(job, &some, "<T>::pick(r)");
+    let usual = generator(job, "n", "<T>::usual(r)");
     let _ = writeln!(out, "fn any(r: &mut Rng) -> In {{ {any} }}");
-    let _ = writeln!(out, "fn usual(r: &mut Rng) -> In {{ {usual} }}");
+    let _ = writeln!(out, "fn usual(r: &mut Rng, n: usize) -> In {{ {usual} }}");
     out += &edges(params);
     let reads: String = params
         .iter()
@@ -321,6 +363,13 @@ fn program(job: &Job, mods: &[String]) -> String {
         out,
         "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}"
     );
+    out += &features(job.found);
+    let _ = writeln!(
+        out,
+        "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};",
+        job.new_order,
+        if slices { job.lengths } else { &[0] }
+    );
     let samples = if slices { SAMPLES / 20 } else { SAMPLES };
     let cases = if slices { 16 } else { 1024 };
     let _ = writeln!(
@@ -330,6 +379,52 @@ fn program(job: &Job, mods: &[String]) -> String {
     );
     // The macros above are used below, so they come first.
     out + &numbers(&job.numbers, job.range) + HARNESS
+}
+
+/// The lengths around the whole numbers of the source, where a loop over
+/// a part of a slice ends.
+pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
+    let whole = numbers
+        .iter()
+        .filter(|n| n.fract() == 0.0 && (4.0..=5000.0).contains(*n));
+    let mut out: Vec<usize> = whole
+        .take(12)
+        .flat_map(|n| {
+            [
+                *n as usize - 1,
+                *n as usize,
+                *n as usize + 1,
+                2 * *n as usize + 3,
+            ]
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Whether the machine has the features of the function.
+fn features(found: &Found) -> String {
+    let mut out = String::new();
+    for (arch, name) in [
+        ("x86_64", "is_x86_feature_detected"),
+        ("aarch64", "is_aarch64_feature_detected"),
+    ] {
+        let mut all = String::from("true");
+        for feature in &found.features {
+            let _ = write!(all, " && std::arch::{name}!({feature:?})");
+        }
+        let _ = writeln!(
+            out,
+            "#[cfg(target_arch = {arch:?})]\nfn has_features() -> bool {{ {all} }}"
+        );
+    }
+    let _ = writeln!(
+        out,
+        "#[cfg(not(any(target_arch = \"x86_64\", target_arch = \"aarch64\")))]\nfn has_features() -> bool {{ {} }}",
+        found.features.is_empty()
+    );
+    out
 }
 
 fn held(ty: &RustTy) -> String {

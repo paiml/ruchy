@@ -4,6 +4,7 @@ use super::plain::Style;
 use super::plain_expr::Expr;
 use super::R;
 use crate::det_math::RUNTIME_DET_MATH;
+use crate::ir::Const;
 use std::collections::BTreeSet;
 
 /// The built-ins written, and the helpers they need.
@@ -13,7 +14,8 @@ pub(super) struct PrimCx<'a> {
 }
 
 /// The built-ins that are one method of the float type.
-const METHODS: [(&str, &str); 7] = [
+const METHODS: [(&str, &str); 8] = [
+    ("fma", "mul_add"),
     ("sqrt", "sqrt"),
     ("abs", "abs"),
     ("floor", "floor"),
@@ -29,6 +31,10 @@ impl<'a> PrimCx<'a> {
             style,
             needs: BTreeSet::new(),
         }
+    }
+
+    pub fn style(&self) -> &'a Style {
+        self.style
     }
 
     /// Whether the argument at `k` may be written more than once.
@@ -108,6 +114,10 @@ fn short(stem: &str, ty: &str, given: &[&Expr]) -> Option<Expr> {
     Some(match (stem, given) {
         ("int_to", [x]) => x.typed("i64").cast(ty),
         ("nat_to", [x]) => x.typed("u64").cast(ty),
+        ("f64_to", [x]) if x.float.is_some_and(|x| (x as f32).is_finite()) => {
+            let known = x.float.map(|x| Const::F32(x as f32))?;
+            Expr::constant(&known)?
+        }
         ("f64_to", [x]) => x.typed("f64").cast("f32"),
         ("f32_to", [x]) => Expr::call("f64::from", &[&x.typed("f32")]),
         ("copysign", [x, sign]) => copysign(ty, x, sign),

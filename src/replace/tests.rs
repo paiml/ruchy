@@ -22,6 +22,9 @@ fn arguments_are_read() {
     let used = have(&a.have);
     assert_eq!(used["exp_f64"], "my_exp");
     assert_eq!(used["ln_f64"], "ln_f64");
+    assert!(a.lengths == LENGTHS && !a.new_order);
+    let a = parse(&args("--new-order --lengths 7,4096 a.ruchy:f b.rs:g")).expect("arguments");
+    assert!(a.new_order && a.lengths == [7, 4096]);
     let a = parse(&args("--check --edition 2018 b.rs")).expect("arguments");
     assert_eq!((a.check, &*a.edition, &*a.target), (true, "2018", "b.rs"));
 }
@@ -33,6 +36,8 @@ fn wrong_arguments_are_named() {
         ("--range 2:1 a:f b:g", "`--range 2:1`"),
         ("--range 1 a:f b:g", "`--range 1`"),
         ("--range 0:inf a:f b:g", "`--range 0:inf`"),
+        ("--lengths 1,x a:f b:g", "`--lengths 1,x`"),
+        ("--lengths 0 a:f b:g", "`--lengths 0`"),
         ("--fast a:f b:g", "unknown option `--fast`"),
         ("a:f", "give `FILE.ruchy:DEF`"),
         ("--check a b", "`--check` takes one"),
@@ -46,29 +51,36 @@ fn wrong_arguments_are_named() {
 }
 
 fn speeds(a: f64, b: f64) -> Speeds {
-    [a, b].map(|ratio| Speed {
+    let speed = |ratio| Speed {
         ratio,
         before: ratio,
         after: 1.0,
-    })
+    };
+    vec![speed(a), speed(b)]
 }
 
 #[test]
 fn only_a_gain_beyond_the_noise_counts() {
-    let quiet = [speeds(1.001, 0.999); 3];
+    let quiet = vec![speeds(1.001, 0.999); 3];
     let verdict = |noise: &[Speeds], way: &[Speeds]| judge(noise, way).verdict;
-    assert_eq!(verdict(&quiet, &[speeds(1.05, 1.0); 3]), Verdict::Faster);
-    assert_eq!(verdict(&quiet, &[speeds(1.0, 1.05); 3]), Verdict::Faster);
+    assert_eq!(
+        verdict(&quiet, &vec![speeds(1.05, 1.0); 3]),
+        Verdict::Faster
+    );
+    assert_eq!(
+        verdict(&quiet, &vec![speeds(1.0, 1.05); 3]),
+        Verdict::Faster
+    );
     // Less than two percent, or not in every start.
-    assert_eq!(verdict(&quiet, &[speeds(1.015, 1.0); 3]), Verdict::Same);
+    assert_eq!(verdict(&quiet, &vec![speeds(1.015, 1.0); 3]), Verdict::Same);
     let once = [speeds(1.05, 1.0), speeds(1.05, 1.0), speeds(1.01, 1.0)];
     assert_eq!(verdict(&quiet, &once), Verdict::Same);
     // Slower in one shape is slower.
-    assert_eq!(verdict(&quiet, &[speeds(1.5, 0.9); 3]), Verdict::Slower);
+    assert_eq!(verdict(&quiet, &vec![speeds(1.5, 0.9); 3]), Verdict::Slower);
     // The noise of either direction raises the bar.
     let loud = [speeds(1.0, 1.0), speeds(0.9, 1.0), speeds(1.0, 1.0)];
-    assert_eq!(verdict(&loud, &[speeds(1.05, 1.0); 3]), Verdict::Same);
-    assert_eq!(verdict(&loud, &[speeds(1.2, 1.0); 3]), Verdict::Faster);
+    assert_eq!(verdict(&loud, &vec![speeds(1.05, 1.0); 3]), Verdict::Same);
+    assert_eq!(verdict(&loud, &vec![speeds(1.2, 1.0); 3]), Verdict::Faster);
 }
 
 #[test]
@@ -105,6 +117,8 @@ fn a_check_ignores_only_what_a_formatter_changes() {
         mark(line),
         Some(("../m.ruchy:f", "as-written", "exp_f64=e"))
     );
+    let line = "// ruchy replace m.ruchy:f lanes new-order";
+    assert_eq!(mark(line), Some(("m.ruchy:f", "lanes", "")));
     assert_eq!(mark("// ruchy replace m.ruchy:f"), None);
     assert_eq!(mark("// other"), None);
 }
@@ -119,6 +133,12 @@ fn numbers_near_the_constants_are_tried() {
     once.sort_unstable();
     once.dedup();
     assert_eq!(once.len(), all.len());
+}
+
+#[test]
+fn lengths_around_the_numbers_of_the_source_are_tried() {
+    let all = measure::turning(&[0.5, 32.0, 1.0e300, 4096.0, -7.0, 2.0]);
+    assert_eq!(all, [31, 32, 33, 67, 4095, 4096, 4097, 8195]);
 }
 
 /// The inputs a function of the examples is asked about.
@@ -145,8 +165,29 @@ fn inputs(f: &Func, state: &mut u64) -> Vec<Vec<(Value, String)>> {
     } else {
         measure::turns(&numbers)
     };
-    let rows = if f.params.is_empty() { 1 } else { 24 };
-    let one = |state: &mut u64, reg: &u32| sample(&f.regs[*reg as usize], &turns, range, state);
+    let slices = f.params.iter().any(|r| plain::slice(&f.regs[*r as usize]));
+    let rows = match (f.params.is_empty(), slices) {
+        (true, _) => 1,
+        (_, true) => 96,
+        _ => 24,
+    };
+    let one = |state: &mut u64, reg: &u32| match &f.regs[*reg as usize] {
+        Ty::Vec(item, size) => {
+            let long = [0, 1, 3, 4, 8, 9, 16, 17, 31, 32, 33, 70][next(state) as usize % 12];
+            let n = match size {
+                crate::types::Size::Const(n) => *n as usize,
+                _ => long,
+            };
+            let all = (0..n).map(|_| sample(item, &turns, range, state));
+            let (values, words): (Vec<_>, Vec<_>) = all.unzip();
+            let words: Vec<String> = words.iter().map(|w| literal(item, w)).collect();
+            (Value::agg(values), format!("&[{}]", words.join(", ")))
+        }
+        ty => {
+            let (value, word) = sample(ty, &turns, range, state);
+            (value, literal(ty, &word))
+        }
+    };
     (0..rows)
         .map(|_| f.params.iter().map(|reg| one(state, reg)).collect())
         .collect()
@@ -172,13 +213,19 @@ fn example(
 ) -> Option<(String, String)> {
     let names: Vec<String> = (0..f.params.len()).map(|k| format!("p{k}")).collect();
     let mut bodies = Vec::new();
-    for (_, style) in styles(&have("")) {
+    for (_, style) in styles(&have(""), "") {
         let body = plain::body(f, &names, &style).ok()?;
         if !bodies.contains(&body) {
             bodies.push(body);
         }
     }
-    if !plain::scalar(&f.ret) || !f.params.iter().all(|r| plain::scalar(&f.regs[*r as usize])) {
+    if !plain::scalar(&f.ret) {
+        return None;
+    }
+    // A search through a slice of random numbers may not end.
+    let slices = f.params.iter().any(|r| plain::slice(&f.regs[*r as usize]));
+    let turns = f.body.iter().any(|op| matches!(op, crate::ir::Op::Loop(_)));
+    if slices && turns && !path.ends_with("strides.ruchy") {
         return None;
     }
     let ready = crate::vm::Ready::new(module, crate::vm::Engine::Interpreter).ok()?;
@@ -187,7 +234,10 @@ fn example(
         .params
         .iter()
         .zip(&names)
-        .map(|(r, n)| format!("{n}: {}", plain::rust_type(&f.regs[*r as usize])))
+        .map(|(r, n)| match &f.regs[*r as usize] {
+            Ty::Vec(item, _) => format!("{n}: &[{}]", plain::rust_type(item)),
+            ty => format!("{n}: {}", plain::rust_type(ty)),
+        })
         .collect();
     let ret = plain::rust_type(&f.ret);
     for (way, body) in bodies.iter().enumerate() {
@@ -198,11 +248,7 @@ fn example(
         );
     }
     for row in inputs(f, state) {
-        let given: Vec<String> = row
-            .iter()
-            .zip(&f.params)
-            .map(|((_, bits), r)| literal(&f.regs[*r as usize], bits))
-            .collect();
+        let given: Vec<String> = row.iter().map(|(_, text)| text.clone()).collect();
         let values = row.into_iter().map(|(v, _)| v).collect();
         let want = match ready.call(&f.name, values, &|_| Ok(())) {
             Ok(v) => format!("Some({})", literal(&f.ret, &bits(&v)?)),
@@ -243,6 +289,7 @@ fn plain_rust_gives_what_the_interpreter_gives() {
         .expect("the examples")
         .map(|e| e.expect("an entry").path())
         .collect();
+    files.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/strides.ruchy"));
     files.sort();
     let parts = 8;
     let count: usize = std::thread::scope(|s| {
@@ -253,6 +300,200 @@ fn plain_rust_gives_what_the_interpreter_gives() {
         jobs.into_iter().map(|j| j.join().expect("a part")).sum()
     });
     assert!(count > 1_200, "only {count} functions were compared");
+}
+
+/// A loop that walks slices, with bounds, steps and indexes drawn at random.
+/// Two in three are a loop over parts but for one thing at most. `c` is `a` by another
+/// name, `d` may change on the way, and `p` is a place with a name.
+fn random_loop(name: usize, state: &mut u64) -> String {
+    let mut pick = |all: &[&str]| all[next(state) as usize % all.len()].to_string();
+    let item = pick(&["f64", "f64", "f32"]);
+    let number = |n: &str| match &*item {
+        "f64" => format!("({n})"),
+        _ => format!("(f64_to_f32 ({n}))"),
+    };
+    let width = pick(&["1", "1", "2", "4", "4", "5"]);
+    let odd = pick(&[
+        "", "step", "name", "place", "place", "place", "more", "deep", "turns", "outer", "outer",
+    ]);
+    let near = pick(&["1", "1", "0"]) == "1";
+    let may = |what: &str| !near || odd == what;
+    let step = match may("step") {
+        true => pick(&[&width, "1", "3"]),
+        false => width.clone(),
+    };
+    let from = pick(&["0", "0", "0", "i", "a.len"]);
+    let whole = format!("a.len / {width} * {width}");
+    let to = pick(&["a.len", "a.len", "b.len", "j", &whole, &whole]);
+    let test = match &*width {
+        "1" => format!("at < {to}"),
+        w => pick(&[&format!("at < {to}"), &format!("at + {w} <= {to}")]),
+    };
+    let mut terms = Vec::new();
+    let mut lines = String::new();
+    for (slice, often) in [("a", 12), ("b", 6), ("c", 3), ("d", 3)] {
+        if matches!(slice, "c" | "d") && !may("name") {
+            continue;
+        }
+        let place = if width == "1" { "at" } else { "at + k" };
+        terms.extend(vec![format!("{slice}[{place}]"); often * 2]);
+        terms.extend(vec![format!("{slice}[p]"); often / 3]);
+    }
+    if may("place") {
+        for place in ["at", "k + at", "0", "k", "i", "at + 1", "i + k"] {
+            terms.extend(["a", "b", "c"].map(|slice| format!("{slice}[{place}]")));
+        }
+        terms.extend(["at", "k", "a.len"].map(|n| number(&format!("nat_to_f64 ({n})"))));
+    }
+    // Values from around the loop, some of them only an index.
+    let outer = may("outer") && pick(&["0", "1"]) == "1";
+    if outer {
+        for value in ["w[o]", "w[o]", "w[q]", "w[i]", "w[j]"] {
+            terms.extend(vec![value.to_string(); 4]);
+        }
+        terms.extend(["o", "q", "n"].map(|n| number(&format!("nat_to_f64 {n}"))));
+    }
+    let one = |pick: &mut dyn FnMut(&[&str]) -> String| {
+        pick(&terms.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    for _ in 0..pick(&["1", "1", "22"]).len() {
+        let (x, y, z) = (one(&mut pick), one(&mut pick), one(&mut pick));
+        let sum = format!("s[k] := s[k] + {x} * {y}");
+        let when = format!("if {z} > {} then\n        {sum}", number("1.0"));
+        let line = match may("more") {
+            true => pick(&[&sum, &when, "d := b"]),
+            false => sum,
+        };
+        let _ = writeln!(lines, "      {line}");
+    }
+    // A slice may be read in the nested loop only.
+    let deep = match may("deep") {
+        true => pick(&["", "0", "1", "2", &width]),
+        false => String::new(),
+    };
+    if !deep.is_empty() {
+        if pick(&["0", "1"]) == "1" {
+            lines.clear();
+        }
+        let x = pick(&["a[at + m]", "a[at + m]", "a[p]", "b[p]", "a[m]"]);
+        let y = one(&mut pick);
+        let _ = writeln!(lines, "      for m in 0..{deep} do");
+        let _ = writeln!(lines, "        s[k] := s[k] + {x} * {y}");
+    }
+    let turns = match may("turns") {
+        true => pick(&[&width, "1", "3"]),
+        false => width.clone(),
+    };
+    let mut head = format!("    for k in 0..{turns} do\n      let p := at + k\n");
+    if width == "1" {
+        head = "    let k := 0\n    let p := at + k\n".to_string();
+        lines = lines.replace("      ", "    ");
+    }
+    let (zero, last) = (number("0.0"), number("nat_to_f64 at"));
+    let mut whole = format!(
+        "  let mut at := {from}
+  while {test} do
+{head}{lines}    at := at + {step}
+"
+    );
+    if outer {
+        let inside = whole.replace("\n  ", "\n    ");
+        whole = format!(
+            "  let n := a.len
+  let w := [{zero}, {}, {}, {}]
+  let mut at := 0
+  for o in 0..2 do
+    let q := o + 1
+  {}
+",
+            number("1.5"),
+            number("2.0"),
+            number("-3.0"),
+            inside.replace("let mut at", "at").trim_end()
+        );
+    }
+    format!(
+        "def f{name} (a b : Vec {item} ?) (i j : Nat) : {item} :=
+  let mut c := a
+  let mut d := a
+  let mut s := fill 5 {zero}
+{whole}  s[0] + s[1] + s[2] + s[3] + s[4] + {last}
+
+"
+    )
+}
+
+/// Loops that nobody thought of give what the interpreter gives, or are not
+/// written as loops over parts.
+#[test]
+fn random_loops_over_slices_give_what_the_interpreter_gives() {
+    let seen: usize = std::thread::scope(|s| {
+        let one = |part: usize| {
+            let folder = measure::Folder::new().expect("a folder");
+            let path = folder.0.join(format!("{part}_strides.ruchy"));
+            let mut state = 1_000 + part as u64;
+            let src: String = (0..60).map(|k| random_loop(k, &mut state)).collect();
+            std::fs::write(&path, src).expect("write");
+            let module = compile(&path).unwrap_or_else(|e| panic!("{e}"));
+            let names = ["a", "b", "i", "j"].map(str::to_string);
+            let seen = |f: &&Func| {
+                let style = &styles(&have(""), "")[2].1;
+                let body = plain::body(f, &names, style).expect("a body");
+                body.contains("as_chunks") || body.contains("].iter()")
+            };
+            let seen = module.fns.iter().filter(seen).count();
+            assert_eq!(examples(&[path], 0, 1), 60);
+            seen
+        };
+        let jobs = [0, 1, 2, 3].map(|part| s.spawn(move || crate::stack::deep(|| one(part))));
+        jobs.into_iter().map(|j| j.join().expect("a part")).sum()
+    });
+    assert!((24..200).contains(&seen), "{seen} of 240 are over parts");
+}
+
+/// The loops of `strides.ruchy` are over parts of the slices exactly where
+/// it says so.
+#[test]
+fn a_loop_over_parts_is_seen() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/strides.ruchy");
+    let src = read(&path).expect("read");
+    let module = compile(&path).expect("compile");
+    assert!(module.fns.len() >= 14);
+    for f in &module.fns {
+        let names: Vec<String> = (0..f.params.len()).map(|k| format!("p{k}")).collect();
+        let bodies = styles(&have(""), "#[cold]\n").map(|(_, s)| {
+            let body = plain::body(f, &names, &s);
+            body.unwrap_or_else(|e| panic!("{}: {e}", f.name))
+        });
+        let said = src.contains(&format!("-- chunks\ndef {} ", f.name));
+        let parts = |body: &str| body.contains("as_chunks") || body.contains("].iter()");
+        assert!(!parts(&bodies[0]), "{}", bodies[0]);
+        assert_eq!(parts(&bodies[2]), said, "{}: {}", f.name, bodies[2]);
+        // A loop that changes a number of the function stays in it.
+        let apart = said
+            && ![
+                "one_by_one",
+                "start_past_end",
+                "an_outside_sum",
+                "another_elsewhere",
+                "by_a_sum_from_outside",
+            ]
+            .contains(&&*f.name);
+        let head = "#[cold]\n#[inline(never)]\nfn lanes1(";
+        assert_eq!(bodies[4].starts_with(head), apart, "{}", bodies[4]);
+    }
+}
+
+#[test]
+fn the_dot_product_is_written_with_fused_steps() {
+    let src = "def f (a b : Vec f32 ?) : f32 :=\n  fma_f32 a[0] b[0] (f64_to_f32 1.5)\n";
+    let folder = measure::Folder::new().expect("a folder");
+    let path = folder.0.join("a.ruchy");
+    std::fs::write(&path, src).expect("write");
+    let module = compile(&path).expect("compile");
+    let names = ["a".to_string(), "b".to_string()];
+    let body = plain::body(&module.fns[0], &names, &Style::default()).expect("a body");
+    assert_eq!(body, "a[0].mul_add(b[0], 1.5)\n");
 }
 
 fn examples(files: &[PathBuf], part: usize, parts: usize) -> usize {
