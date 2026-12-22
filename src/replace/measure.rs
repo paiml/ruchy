@@ -79,13 +79,7 @@ pub(super) struct Folder(pub PathBuf);
 
 impl Folder {
     pub fn new() -> Result<Folder, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let name = format!("ruchy-replace-{}-{nanos}", std::process::id());
-        let dir = std::env::temp_dir().join(name);
-        std::fs::create_dir(&dir).map_err(|e| format!("make {}: {e}", dir.display()))?;
-        Ok(Folder(dir))
+        crate::temp::folder("replace").map(Folder)
     }
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {

@@ -111,12 +111,7 @@ fn check_mode(
             return Ok(cached);
         }
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let dir = std::env::temp_dir().join(format!("ruchy-lean-{}-{nanos}", std::process::id()));
-    // A directory that is already there is not ours.
-    std::fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir = crate::temp::folder("lean")?;
     let (result, completed) = check_in(lean, &dir, file, budget);
     let _ = std::fs::remove_dir_all(&dir);
     if completed {

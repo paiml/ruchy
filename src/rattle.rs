@@ -247,17 +247,8 @@ pub fn check_in_fresh_tempdir(
         .map_err(|e| format!("rattle: cannot resolve {}: {e}", bin.display()))?;
     let _digest = verify_binary_digest(&real_bin, allowlist)?;
 
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(1);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let dir =
-        std::env::temp_dir().join(format!("ruchy-rattle-{}-{seq}-{nanos}", std::process::id()));
-    // Atomic mkdir (never create_dir_all on existing dir) so stale .verdict files cannot persist.
-    std::fs::create_dir(&dir)
-        .map_err(|e| format!("rattle: fresh tempdir create {}: {e}", dir.display()))?;
+    // A new folder, so that no old .verdict file can be in it.
+    let dir = crate::temp::folder("rattle").map_err(|e| format!("rattle: {e}"))?;
     std::fs::create_dir(dir.join("src"))
         .map_err(|e| format!("rattle: fresh tempdir src {}: {e}", dir.display()))?;
     let res = (|| -> Result<RattleStatus, String> {

@@ -50,6 +50,7 @@ pub mod rust;
 pub mod sites;
 mod sparse;
 mod stack;
+mod temp;
 mod tensor;
 mod total;
 pub mod typed;
