@@ -1,0 +1,32 @@
+:root { color-scheme: light; --page: #f9f9f9; --card: #ffffff; --ink: #191919; --soft: #666666; --line: #e7e7e7; --axis: #c2c2c2; --bar: #257de0; --noise: #e7e7e7; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --page: #0b0b0b; --card: #191919; --ink: #efefef; --soft: #9c9c9c; --line: #303030; --axis: #474747; --bar: #338ced; --noise: #303030; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 78rem; padding: 2rem 1rem; background: var(--page); color: var(--ink); font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { margin: 0; font-size: 1.75rem; }
+h2 { margin: 2.5rem 0 .5rem; font-size: 1.2rem; }
+p { max-width: 65ch; margin: .5rem 0; }
+.verdict { font-size: 1.2rem; font-weight: 600; }
+.soft { color: var(--soft); }
+.code { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.code h3 { margin: 0 0 .25rem; font-size: 1rem; }
+.code section { min-width: 0; }
+pre, .wide { margin: 0; overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem; }
+pre { max-height: 32rem; overflow-y: auto; font: .85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+svg { display: block; width: 100%; min-width: 40rem; max-width: 56rem; height: auto; font-size: 13px; }
+svg text { fill: var(--ink); }
+svg .tick { fill: var(--soft); font-size: 12px; }
+svg .noise { fill: var(--noise); }
+svg .bar { fill: var(--bar); }
+svg .one { stroke: var(--axis); stroke-width: 1.5; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+tbody th { font-weight: 600; }
+th, td { padding: .35rem .75rem .35rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+th.n, td.n { text-align: right; white-space: nowrap; }
+td.n + td:not(.n), th.n + th:not(.n) { padding-left: 1rem; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1.5rem; margin: 0; }
+dt { color: var(--soft); }
+dd { margin: 0; overflow-wrap: anywhere; }
+@media print { body { background: none; } pre { max-height: none; white-space: pre-wrap; } }

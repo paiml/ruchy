@@ -170,6 +170,7 @@ impl Kernel {
                 }
                 ("st.global.u32", [to, from]) => {
                     assert_eq!((t.get(to), t.get(from)), (FLAG, 1));
+                    assert_eq!(stored, None, "a fault after a result was stored");
                     stored = Some(None);
                 }
                 (op, [Word::Reg(dst), from @ ..]) => t.regs[*dst] = Some(t.value(op, from)),

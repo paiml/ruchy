@@ -227,11 +227,12 @@ fn odd(state: &mut u64) -> f32 {
 
 /// Every case and what its parameters before the last are: lists (`v`),
 /// floats (`f`) and whole numbers (`n`).
-const CASES: [(&str, &str); 8] = [
+const CASES: [(&str, &str); 9] = [
     ("whole", "nn"),
     ("divide", "nn"),
     ("floats", "vvf"),
     ("largest", "vf"),
+    ("summed", "vf"),
     ("matched", "vn"),
     ("needs", "vn"),
     ("rows", "vvnn"),
@@ -277,6 +278,9 @@ fn cases(turns: usize) -> Done<()> {
                             (1, 0) => 1 << (next(&mut state) % 32),
                             _ => next(&mut state) as u32 % 13,
                         };
+                        // Billions of rows without an element end no test.
+                        let many = matches!(args.last(), Some(Arg::Whole(rows)) if *rows > 13);
+                        let n = n.max(u32::from(name == "nested" && many));
                         args.push(Arg::Whole(n));
                         there.push(On::Whole(n));
                     }

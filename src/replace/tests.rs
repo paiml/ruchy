@@ -88,6 +88,7 @@ fn the_fastest_body_wins_and_a_tie_is_asked_for() {
     let j = |verdict, ratio| Judged {
         verdict,
         speeds: speeds(ratio, 1.0),
+        band: vec![1.02; 2],
     };
     let both = [j(Verdict::Faster, 1.1), j(Verdict::Faster, 1.3)];
     assert_eq!(pick(&both, false), Some(1));
