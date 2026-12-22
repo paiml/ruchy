@@ -1156,7 +1156,7 @@ impl<'m> Emit<'m> {
                 let label = self.label;
                 self.labels.push(label);
                 self.label += 1;
-                if self.windows.from_first(*var) {
+                if self.windows.starts_at_first(*var) {
                     self.line(
                         depth,
                         &format!("'l{label}: for _i{label} in 0..r{hi}.saturating_sub(r{lo}) {{"),

@@ -441,7 +441,7 @@ impl Windows {
     }
 
     /// Whether a window in use starts at the first value of `var`.
-    pub(super) fn from_first(&self, var: Reg) -> bool {
+    pub(super) fn starts_at_first(&self, var: Reg) -> bool {
         (self.at.values()).any(|(_, far)| far.var == var && far.lo.is_some())
     }
 
