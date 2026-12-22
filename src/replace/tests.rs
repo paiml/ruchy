@@ -88,6 +88,7 @@ fn the_fastest_body_wins_and_a_tie_is_asked_for() {
     let j = |verdict, ratio| Judged {
         verdict,
         speeds: speeds(ratio, 1.0),
+        band: vec![1.02; 2],
     };
     let both = [j(Verdict::Faster, 1.1), j(Verdict::Faster, 1.3)];
     assert_eq!(pick(&both, false), Some(1));
@@ -99,6 +100,15 @@ fn the_fastest_body_wins_and_a_tie_is_asked_for() {
     assert_eq!(pick(&tied, false), None);
     assert_eq!(pick(&tied, true), Some(1));
     assert_eq!(pick(&tied[..1], true), None);
+    // A level body is shown before a slower one, whatever its other speed.
+    assert_eq!(
+        nearest(&[j(Verdict::Slower, 1.6), j(Verdict::Same, 1.0)]),
+        1
+    );
+    assert_eq!(
+        nearest(&[j(Verdict::Slower, 0.5), j(Verdict::Slower, 0.9)]),
+        1
+    );
 }
 
 #[test]
@@ -546,4 +556,13 @@ fn examples(files: &[PathBuf], part: usize, parts: usize) -> usize {
     let said = String::from_utf8_lossy(&ran.stdout);
     assert!(ran.status.success() && said.is_empty(), "{said}");
     calls.len()
+}
+
+#[test]
+fn a_page_names_no_folder_of_a_mark() {
+    let code = "fn f() {\n    // ruchy replace ../../home/a b/x/m.ruchy:f plain use=fma\n    a / b // ruchy replace a/b\n}";
+    let want =
+        "fn f() {\n    // ruchy replace m.ruchy:f plain use=fma\n    a / b // ruchy replace a/b\n}";
+    assert_eq!(no_folders(code), want);
+    assert_eq!(no_folders(want), want);
 }

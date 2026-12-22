@@ -7,7 +7,9 @@
 //! of the same code differ. A mark in the first line of the body says
 //! which definition it came from; `--check` writes it again and compares.
 
+mod host;
 mod measure;
+mod page;
 mod ptx;
 mod source;
 
@@ -16,6 +18,7 @@ use crate::rust::plain::{self, Lanes, Style};
 use crate::types::Ty;
 use crate::value::Value;
 use measure::Speeds;
+use page::{Outcome, Report};
 use source::Found;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -45,6 +48,8 @@ struct Args {
     new_order: bool,
     ptx: bool,
     lengths: Vec<usize>,
+    /// Where to write a page with what was measured.
+    page: Option<String>,
 }
 
 /// An error, and the status to end with.
@@ -94,6 +99,14 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
                     2,
                 ))?;
             }
+            "--report" => {
+                let path = value()?;
+                // So that a slip does not write over a source file.
+                if !path.ends_with(".html") {
+                    return Err((format!("`--report {path}` does not end in `.html`"), 2));
+                }
+                out.page = Some(path);
+            }
             "--use" => out.have = value()?,
             "--edition" => out.edition = value()?,
             "--range" => {
@@ -109,7 +122,10 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             file => files.push(file.to_string()),
         }
     }
-    let tuned = out.new_order || out.allow_tie || out.range.is_some();
+    if out.check && out.page.is_some() {
+        return Err(("`--check` measures nothing to report".into(), 2));
+    }
+    let tuned = out.page.is_some() || out.new_order || out.allow_tie || out.range.is_some();
     if out.ptx && (tuned || out.check || !out.have.is_empty() || out.lengths != LENGTHS) {
         return Err((
             "`--ptx` goes only with `--dry-run` and `--edition`".into(),
@@ -382,6 +398,10 @@ fn indented(text: &str) -> String {
 fn replace(args: &Args) -> Result<String, String> {
     let (def_file, def) = split(&args.def)?;
     let (rust_file, name) = split(&args.target)?;
+    if let Some(page) = args.page.as_deref().filter(|p| !folder(p).is_dir()) {
+        return Err(format!("{page}: there is no such folder"));
+    }
+    let def_src = read(Path::new(def_file))?;
     let module = crate::stack::deep(|| compile(Path::new(def_file)))?;
     let func = definition(&module, def)?;
     let src = read(Path::new(rust_file))?;
@@ -426,26 +446,106 @@ fn replace(args: &Args) -> Result<String, String> {
     if measure::alike(func) {
         out += "  slices of one size were given one length; other lengths were not tried\n";
     }
-    let Some(best) = best else {
-        out += "No body is faster beyond the noise, so nothing was changed.\n";
+    let outcome = match (best, args.dry_run) {
+        (None, _) => Outcome::Unchanged,
+        (_, true) => Outcome::Shown,
+        _ => Outcome::Written,
+    };
+    let shown = best.unwrap_or_else(|| nearest(&judged));
+    let way = &ways[shown];
+    let new = source::find(&way.file, name)?;
+    let after = &way.file[new.head.start..=new.body.end];
+    match outcome {
+        Outcome::Unchanged => {
+            out += "No body is faster beyond the noise, so nothing was changed.\n";
+        }
+        Outcome::Shown => out += &format!("`{}` would become:\n\n{after}\n", way.style),
+        Outcome::Written => {
+            // The file may have been edited while it was measured.
+            if read(Path::new(rust_file))? != src {
+                return Err(format!(
+                    "{rust_file} changed while it was measured; nothing was written"
+                ));
+            }
+            std::fs::write(rust_file, &way.file).map_err(|e| format!("write {rust_file}: {e}"))?;
+            out += &format!("`{}` was written to {rust_file}.\n", way.style);
+        }
+    }
+    let Some(path) = &args.page else {
         return Ok(out);
     };
-    let way = &ways[best];
-    if args.dry_run {
-        let new = source::find(&way.file, name)?;
-        out += &format!("`{}` would become:\n\n", way.style);
-        out += &way.file[new.head.start..=new.body.end];
-        out.push('\n');
-        return Ok(out);
+    let report = Report {
+        name,
+        command: command(args)?,
+        outcome,
+        definition: &page::definition(&def_src, def),
+        before: &no_folders(&src[found.head.start..=found.body.end]),
+        after: &no_folders(after),
+        shown,
+        styles: ways.iter().map(|w| w.style).collect(),
+        judged: &judged,
+        copy: &judge(&[], &measured.noise).speeds,
+        shapes: &measure::shapes(&found, &args.lengths),
+        inputs: measured.inputs,
+        new_order: args.new_order,
+        farthest: measured.farthest.as_deref(),
+        range: args.range,
+        alike: measure::alike(func),
+        host: host::here(),
+        version: env!("CARGO_PKG_VERSION"),
+        features: &found.features,
+        sources: [&def_src, &src].map(|s| crate::bake::hex_sha256(s.as_bytes())),
+    };
+    std::fs::write(path, report.page())
+        .map_err(|e| format!("{out}The report was not written: {path}: {e}"))?;
+    out += &format!("The report is in {path}.\n");
+    Ok(out)
+}
+
+/// Code as a report shows it: a mark names the Ruchy file, not its folder,
+/// which may hold the name of a user.
+fn no_folders(code: &str) -> String {
+    let line = |line: &str| match line.split_once(MARK) {
+        Some((space, rest)) if space.trim().is_empty() => {
+            let file = rest.rsplit(['/', '\\']).next().unwrap_or(rest);
+            format!("{space}{MARK}{file}")
+        }
+        _ => line.to_string(),
+    };
+    let lines: Vec<String> = code.lines().map(line).collect();
+    lines.join("\n")
+}
+
+/// The command as a report shows it: no folder is named.
+fn command(args: &Args) -> Result<String, String> {
+    let mut out = String::from("ruchy replace");
+    for (given, option) in [
+        (args.dry_run, "--dry-run"),
+        (args.allow_tie, "--allow-tie"),
+        (args.new_order, "--new-order"),
+    ] {
+        if given {
+            out += &format!(" {option}");
+        }
     }
-    // The file may have been edited while it was measured.
-    if read(Path::new(rust_file))? != src {
-        return Err(format!(
-            "{rust_file} changed while it was measured; nothing was written"
-        ));
+    if args.lengths != LENGTHS {
+        let all: Vec<String> = args.lengths.iter().map(usize::to_string).collect();
+        out += &format!(" --lengths {}", all.join(","));
     }
-    std::fs::write(rust_file, &way.file).map_err(|e| format!("write {rust_file}: {e}"))?;
-    out += &format!("`{}` was written to {rust_file}.\n", way.style);
+    if let Some((lo, hi)) = args.range {
+        out += &format!(" --range {lo}:{hi}");
+    }
+    if !args.have.is_empty() {
+        out += &format!(" --use {}", args.have);
+    }
+    if args.edition != "2021" {
+        out += &format!(" --edition {}", args.edition);
+    }
+    for of in [&args.def, &args.target] {
+        let (file, name) = split(of)?;
+        let file = Path::new(file).file_name().unwrap_or_default();
+        out += &format!(" {}:{name}", file.to_string_lossy());
+    }
     Ok(out)
 }
 
@@ -578,13 +678,15 @@ struct Judged {
     verdict: Verdict,
     /// The median start, for each shape.
     speeds: Speeds,
+    /// How far from 1 a speed must be to count, for each shape.
+    band: Vec<f64>,
 }
 
 /// The two starts of the program that agree least with the claim decide:
 /// faster in every start beyond the noise in one shape, and not slower
 /// beyond it in the other.
 fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
-    let mut speeds = Vec::new();
+    let (mut speeds, mut band) = (Vec::new(), Vec::new());
     let (mut faster, mut slower) = (false, false);
     for shape in 0..way.first().map_or(0, Vec::len) {
         let far = noise.iter().map(|s| (s[shape].ratio.ln()).abs());
@@ -593,6 +695,7 @@ fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
         all.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
         let middle = all[all.len() / 2];
         speeds.push(middle);
+        band.push(gate.exp());
         faster |= all.iter().all(|s| s.ratio.ln() > gate);
         slower |= middle.ratio.ln() < -gate;
     }
@@ -601,11 +704,30 @@ fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
         (true, false) => Verdict::Faster,
         _ => Verdict::Same,
     };
-    Judged { verdict, speeds }
+    Judged {
+        verdict,
+        speeds,
+        band,
+    }
+}
+
+/// The speeds of all shapes together.
+fn gain(judged: &Judged) -> f64 {
+    judged.speeds.iter().map(|s| s.ratio).product()
+}
+
+/// When none is chosen, the one that came nearest to it: a slower one only
+/// if all are.
+fn nearest(judged: &[Judged]) -> usize {
+    let level = |k: &usize| judged[*k].verdict != Verdict::Slower;
+    let best = (0..judged.len()).max_by(|a, b| {
+        let by_gain = gain(&judged[*a]).total_cmp(&gain(&judged[*b]));
+        level(a).cmp(&level(b)).then(by_gain)
+    });
+    best.unwrap_or(0)
 }
 
 fn pick(judged: &[Judged], allow_tie: bool) -> Option<usize> {
-    let gain = |j: &Judged| j.speeds.iter().map(|s| s.ratio).product::<f64>();
     let faster = (0..judged.len()).filter(|k| judged[*k].verdict == Verdict::Faster);
     let faster = faster.max_by(|a, b| gain(&judged[*a]).total_cmp(&gain(&judged[*b])));
     // Bodies that do not differ from the original do not differ from each

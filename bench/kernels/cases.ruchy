@@ -30,6 +30,12 @@ def largest (a : Vec f32 n) (x : f32) (i : Nat) : f32 :=
       s := s - x
   s
 
+def summed (a : Vec f32 n) (x : f32) (i : Nat) : f32 :=
+  let mut s := x
+  for k in i..a.len do
+    s := s + a[k]
+  s
+
 def matched (a : Vec f32 n) (b i : Nat) : f32 :=
   match i % 4
   | 0 => a[i]

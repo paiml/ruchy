@@ -31,6 +31,7 @@ pub fn all_cases() -> String {
         cases::divide(),
         cases::floats(),
         cases::largest(),
+        cases::summed(),
         cases::matched(),
         cases::needs(),
         cases::rows(),

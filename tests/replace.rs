@@ -199,6 +199,13 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
         assert_eq!(ran.status, Some(0), "{}", ran.err);
         assert!(ran.out.contains("the same result for"), "{}", ran.out);
         assert_eq!(ran.out.contains("inputs from 1 to 5000"), name == "gcd");
+        if name == "dot" {
+            // 2,000 from the interpreter and 100,000 more, less what is left
+            // over when the threads share them. Each counts once.
+            let words = ran.out.split("the same result for ").nth(1).unwrap();
+            let inputs: u32 = words.split(' ').next().unwrap().parse().unwrap();
+            assert!((101_900..=102_000).contains(&inputs), "{inputs}");
+        }
     }
 }
 
@@ -360,6 +367,87 @@ pub fn h(x: f64) -> f64 { crate::missing(x) }
 }
 
 #[test]
+fn a_page_shows_what_was_measured() {
+    let pair = Pair::new("page", POWER, SLOW_POWER);
+    let page = pair.at("page.html");
+    let read = || std::fs::read_to_string(&page).expect("the page");
+    // The folder of the Ruchy file is in the mark, but not on the page.
+    std::fs::create_dir(pair.0.join("secret-client")).expect("a folder");
+    std::fs::rename(pair.at("a.ruchy"), pair.at("secret-client/a.ruchy")).expect("moved");
+    let replace = |options: &[&str]| {
+        let def = format!("{}:power", pair.at("secret-client/a.ruchy"));
+        let target = format!("{}:power", pair.at("a.rs"));
+        let mut args = vec!["replace", &def, &target];
+        args.extend(options);
+        let ran = ruchy(&args);
+        let html = read();
+        assert!(!html.contains("secret-client"), "{html}");
+        ran
+    };
+    let ran = replace(&["--dry-run", "--report", &page]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("The report is in "), "{}", ran.out);
+    assert_eq!(pair.rust(), SLOW_POWER, "a dry run");
+    let html = read();
+    for part in [
+        "ruchy replace --dry-run a.ruchy:power a.rs:power",
+        "Faster: the function would be replaced (this was a dry run)",
+        "let z := y * y",
+        "Tested, not proved",
+    ] {
+        assert!(html.contains(part), "{part}: {html}");
+    }
+    // Nothing says whose machine it was.
+    let folder = pair.0.display().to_string();
+    assert!(!html.contains(&folder), "{html}");
+
+    let ran = replace(&["--report", &page]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(read().contains("Faster: the function was replaced"));
+
+    assert!(pair
+        .rust()
+        .contains("// ruchy replace secret-client/a.ruchy:power "));
+
+    // It is as fast now, and that is reported too, with every option.
+    let options = "--lengths 64 --range -2:2 --use sqrt_f64 --edition 2024 --report";
+    let mut options: Vec<&str> = options.split(' ').collect();
+    options.push(&page);
+    let ran = replace(&options);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    let html = read();
+    let command = "ruchy replace --lengths 64 --range -2:2 --use sqrt_f64 --edition 2024 a.ruchy";
+    assert!(html.contains(command), "{html}");
+    assert!(html.contains("the function was not changed"), "{html}");
+}
+
+#[test]
+fn a_page_that_cannot_be_is_said_before_the_work() {
+    let pair = Pair::new("no-page", POWER, SLOW_POWER);
+    let ran = pair.replace("power", &["--report", &pair.at("a.rs")]);
+    assert_eq!(ran.status, Some(2));
+    assert!(ran.err.contains("does not end in `.html`"), "{}", ran.err);
+    let ran = pair.replace("power", &["--report", &pair.at("none/page.html")]);
+    assert_eq!(ran.status, Some(1));
+    assert!(ran.err.contains("there is no such folder"), "{}", ran.err);
+    let page = pair.at("page.html");
+    let ran = ruchy(&["replace", "--check", "--report", &page, &pair.at("a.rs")]);
+    assert_eq!(ran.status, Some(2));
+    assert!(ran.err.contains("measures nothing"), "{}", ran.err);
+    // The timing is told even if the page is not written.
+    std::fs::create_dir(&page).expect("a folder in the way");
+    let ran = pair.replace("power", &["--dry-run", "--report", &page]);
+    assert_eq!(ran.status, Some(1));
+    assert!(
+        ran.err.contains("The report was not written"),
+        "{}",
+        ran.err
+    );
+    assert!(ran.err.contains("faster"), "{}", ran.err);
+    assert_eq!(pair.rust(), SLOW_POWER);
+}
+
+#[test]
 fn a_broken_mark_is_an_error() {
     let ruchy = "def f (x : f64) : f64 := x\n";
     let body = |mark: &str| {
@@ -445,7 +533,7 @@ fn the_dot_product_is_what_its_definition_gives() {
 
 #[test]
 fn the_gpu_kernels_are_what_their_definitions_give() {
-    for (file, count) in [("dot_gpu.rs", 2), ("cases.rs", 8)] {
+    for (file, count) in [("dot_gpu.rs", 2), ("cases.rs", 9)] {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/kernels");
         let ran = ruchy(&[
             "replace",
