@@ -56,7 +56,7 @@ fn float(state: &mut u64) -> f32 {
 fn a_kernel_gives_what_the_interpreter_gives_or_sets_the_flag() {
     let module = module("bench/kernels/cases.ruchy");
     let ready = crate::vm::Ready::new(&module, crate::vm::Engine::Interpreter).expect("ready");
-    let names = "whole divide floats largest matched needs rows nested";
+    let names = "whole divide floats largest summed matched needs rows nested";
     let mut state = 0x9e37;
     for name in names.split(' ') {
         let func = definition(&module, name).expect(name);
@@ -108,8 +108,8 @@ fn a_kernel_gives_what_the_interpreter_gives_or_sets_the_flag() {
             }
         }
         assert!(good > 300, "{name}: {good} results");
-        // `largest` reads nothing outside a slice.
-        let enough = if name == "largest" {
+        // These read nothing outside a slice.
+        let enough = if ["largest", "summed"].contains(&name) {
             faults == 0
         } else {
             faults > 50

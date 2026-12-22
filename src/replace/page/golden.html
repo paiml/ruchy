@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>power: ruchy replace</title>
+<style>
+:root { color-scheme: light; --page: #f9f9f9; --card: #ffffff; --ink: #191919; --soft: #666666; --line: #e7e7e7; --axis: #c2c2c2; --bar: #257de0; --noise: #e7e7e7; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --page: #0b0b0b; --card: #191919; --ink: #efefef; --soft: #9c9c9c; --line: #303030; --axis: #474747; --bar: #338ced; --noise: #303030; }
+}
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 78rem; padding: 2rem 1rem; background: var(--page); color: var(--ink); font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+h1 { margin: 0; font-size: 1.75rem; }
+h2 { margin: 2.5rem 0 .5rem; font-size: 1.2rem; }
+p { max-width: 65ch; margin: .5rem 0; }
+.verdict { font-size: 1.2rem; font-weight: 600; }
+.soft { color: var(--soft); }
+.code { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.code h3 { margin: 0 0 .25rem; font-size: 1rem; }
+.code section { min-width: 0; }
+pre, .wide { margin: 0; overflow-x: auto; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 1rem; }
+pre { max-height: 32rem; overflow-y: auto; font: .85rem/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+:focus-visible { outline: 2px solid var(--bar); outline-offset: 2px; }
+svg { display: block; width: 100%; min-width: 40rem; max-width: 56rem; height: auto; font-size: 13px; }
+svg text { fill: var(--ink); }
+svg .tick { fill: var(--soft); font-size: 12px; }
+svg .noise { fill: var(--noise); }
+svg .bar { fill: var(--bar); }
+svg .one { stroke: var(--axis); stroke-width: 1.5; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+tbody th { font-weight: 600; }
+th, td { padding: .35rem .75rem .35rem 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+th.n, td.n { text-align: right; white-space: nowrap; }
+td.n + td:not(.n), th.n + th:not(.n) { padding-left: 1rem; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .25rem 1.5rem; margin: 0; }
+dt { color: var(--soft); }
+dd { margin: 0; overflow-wrap: anywhere; }
+@media print { body { background: none; } pre { max-height: none; white-space: pre-wrap; } }
+</style>
+</head>
+<body>
+<main>
+<h1>power</h1>
+<p class="verdict">Faster: the function was replaced</p>
+<p>Tested, not proved: every new body gave the result of the original for 202,000 inputs. The Ruchy interpreter was asked for 2,000 of them.</p>
+<h2>Speed of <code>plain</code> against the original</h2>
+<p class="soft">Above 1 is faster. The gray band is what does not count: two copies of the original differed by that much, or it is under 2%. The scale is one of ratios: a bar for twice as fast is as long as one for half as fast.</p>
+<div class="wide" tabindex="0" role="region" aria-label="Speed">
+<svg viewBox="0 0 760 96" role="img" aria-labelledby="chart-title chart-desc">
+<title id="chart-title">Speed against the original</title>
+<desc id="chart-desc">one after another: 2.00x; each needing the last: 1.25x</desc>
+<g><title>one after another: 2.00x</title>
+<text x="0" y="24.5">one after another</text>
+<rect class="noise" x="391.6" y="8.0" width="16.6" height="24"/>
+<path class="bar" d="M399.9 13.0H686.0Q690.0 13.0 690.0 17.0V23.0Q690.0 27.0 686.0 27.0H399.9Z"/>
+<text x="698.0" y="24.5" text-anchor="start">2.00x</text>
+</g>
+<g><title>each needing the last: 1.25x</title>
+<text x="0" y="56.5">each needing the last</text>
+<rect class="noise" x="367.7" y="40.0" width="64.4" height="24"/>
+<path class="bar" d="M399.9 45.0H489.3Q493.3 45.0 493.3 49.0V55.0Q493.3 59.0 489.3 59.0H399.9Z"/>
+<text x="501.3" y="56.5" text-anchor="start">1.25x</text>
+</g>
+<line class="one" x1="399.9" y1="4" x2="399.9" y2="72.0"/>
+<text class="tick" x="399.9" y="88.0" text-anchor="middle">1x, the original</text>
+</svg>
+</div>
+<h2>The code</h2>
+<div class="code">
+<section><h3>Ruchy definition</h3><pre tabindex="0" aria-label="Ruchy definition"><code>def power (x : f64) : f64 :=
+  if x &lt; 0.0 &amp;&amp; x &gt; -1.0 then x else x * x</code></pre></section>
+<section><h3>Rust before</h3><pre tabindex="0" aria-label="Rust before"><code>pub fn power(x: f64) -&gt; f64 {
+    x.powi(2)
+}</code></pre></section>
+<section><h3>Rust from Ruchy</h3><pre tabindex="0" aria-label="Rust from Ruchy"><code>pub fn power(x: f64) -&gt; f64 {
+    x * x
+}</code></pre></section>
+</div>
+<h2>Every style tried</h2>
+<p class="soft">Nanoseconds for one call. Speed is the middle of many turns in which both ran one after the other, so it is not quite before divided by after. A style is slower if one kind of call is, and faster if one kind is in every start of the program and none is slower. A style that gives the same code as one above it is left out.</p>
+<div class="wide" tabindex="0" role="region" aria-label="Every style tried">
+<table>
+<thead><tr><th>Style</th><th>Calls</th><th class="n">Before, ns</th><th class="n">After, ns</th><th class="n">Speed</th><th>Verdict on the style</th></tr></thead>
+<tbody>
+<tr><th rowspan="2">original, twice</th><td>one after another</td><td class="n">12.00</td><td class="n">11.88</td><td class="n">1.01x</td><td rowspan="2">the noise</td></tr>
+<tr><td>each needing the last</td><td class="n">12.00</td><td class="n">12.90</td><td class="n">0.93x</td></tr>
+<tr><th rowspan="2">plain</th><td>one after another</td><td class="n">12.00</td><td class="n">6.00</td><td class="n">2.00x</td><td rowspan="2">faster</td></tr>
+<tr><td>each needing the last</td><td class="n">12.00</td><td class="n">9.60</td><td class="n">1.25x</td></tr>
+<tr><th rowspan="2">chunks of 32</th><td>one after another</td><td class="n">12.00</td><td class="n">24.00</td><td class="n">0.50x</td><td rowspan="2">slower</td></tr>
+<tr><td>each needing the last</td><td class="n">12.00</td><td class="n">11.88</td><td class="n">1.01x</td></tr>
+</tbody>
+</table>
+</div>
+<h2>How it was measured</h2>
+<dl>
+<dt>Command</dt><dd>ruchy replace a.ruchy:power a.rs:power</dd>
+<dt>Date (UTC)</dt><dd>2026-12-22</dd>
+<dt>Processor</dt><dd>A &lt;Processor&gt; &amp; Co</dd>
+<dt>System</dt><dd>x86_64-linux</dd>
+<dt>Load</dt><dd>0.2 running programs on 8 threads when it ended</dd>
+<dt>Compiler</dt><dd>rustc 1.95.0</dd>
+<dt>Options</dt><dd>opt-level 3, no overflow checks in the timed build</dd>
+<dt>Ruchy</dt><dd>5.21.0</dd>
+<dt>Ruchy file, SHA-256</dt><dd>abababababababababababababababababababababababababababababababab</dd>
+<dt>Rust file before, SHA-256</dt><dd>cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd</dd>
+</dl>
+</main>
+<script type="application/json" id="report">{"schema":"ruchy.replace.report/1","function":"power","command":"ruchy replace a.ruchy:power a.rs:power","outcome":"written","shown":"plain","inputs":202000,"interpreter_inputs":2000,"new_order":false,"farthest":null,"range":null,"one_length_for_equal_sizes":false,"original_twice":[{"calls":"one after another","before_ns":12.0,"after_ns":11.881188118811881,"speed":1.01},{"calls":"each needing the last","before_ns":12.0,"after_ns":12.903225806451612,"speed":0.93}],"styles":[{"style":"plain","verdict":"faster","timings":[{"calls":"one after another","before_ns":12.0,"after_ns":6.0,"speed":2.0,"noise":1.02},{"calls":"each needing the last","before_ns":12.0,"after_ns":9.6,"speed":1.25,"noise":1.08}]},{"style":"chunks of 32","verdict":"slower","timings":[{"calls":"one after another","before_ns":12.0,"after_ns":24.0,"speed":0.5,"noise":1.02},{"calls":"each needing the last","before_ns":12.0,"after_ns":11.881188118811881,"speed":1.01,"noise":1.08}]}],"target_features":[],"definition":"def power (x : f64) : f64 :=\n  if x \u003c 0.0 \u0026\u0026 x \u003e -1.0 then x else x * x\n","rust_before":"pub fn power(x: f64) -\u003e f64 {\n    x.powi(2)\n}","rust_after":"pub fn power(x: f64) -\u003e f64 {\n    x * x\n}","host":{"date":"2026-12-22","processor":"A \u003cProcessor\u003e \u0026 Co","system":"x86_64-linux","threads":8,"load":0.25,"compiler":"rustc 1.95.0"},"ruchy":"5.21.0","definition_file_sha256":"abababababababababababababababababababababababababababababababab","rust_file_sha256":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"}</script>
+</body>
+</html>

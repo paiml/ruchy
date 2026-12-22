@@ -393,6 +393,129 @@ pub fn largest() -> PtxKernel {
         })
 }
 
+pub fn summed() -> PtxKernel {
+    // ruchy replace cases.ruchy:summed ptx
+    PtxKernel::new("summed")
+        .param(PtxType::U64, "x0")
+        .param(PtxType::U32, "x0_len")
+        .param(PtxType::F32, "x1")
+        .param(PtxType::U64, "out")
+        .param(PtxType::U32, "out_len")
+        .param(PtxType::U64, "flag")
+        .build(|k| {
+            let group = k.special_reg(PtxReg::CtaIdX);
+            let size = k.special_reg(PtxReg::NtidX);
+            let thread = k.special_reg(PtxReg::TidX);
+            let i = k.mad_lo_u32(group, size, thread);
+            let out_len = k.load_param_u32("out_len");
+            let extra = k.setp_ge_u32(i, out_len);
+            k.branch_if(extra, "done");
+            let p_x0 = k.load_param_u64("x0");
+            let p_x0_len = k.load_param_u32("x0_len");
+            let p_x1 = k.load_param_f32("x1");
+            let v1 = k.mov_reg(p_x1, PtxType::F32);
+            let v2 = k.mov_reg(i, PtxType::U32);
+            let v3 = k.setp_lt_u32(v2, p_x0_len);
+            k.branch_if_not(v3, "checked1");
+            let v4 = k.mov_u32_imm(1);
+            let v5 = k.sub_u32_reg(p_x0_len, v2);
+            let v6 = k.sub_u32_reg(v5, v4);
+            let v7 = k.add_u32_reg(v2, v6);
+            let v8 = k.setp_ge_u32(v7, p_x0_len);
+            k.branch_if(v8, "fault");
+            k.label("checked1");
+            let v9 = k.mov_u32_imm(7);
+            let v10 = k.setp_le_u32(p_x0_len, v9);
+            k.branch_if(v10, "loop1");
+            let v11 = k.sub_u32_reg(p_x0_len, v9);
+            k.label("wide1");
+            let v12 = k.setp_lt_u32(v2, v11);
+            k.branch_if_not(v12, "loop1");
+            let v13 = k.mul_wide_u32(v2, 4);
+            let v14 = k.add_u64(p_x0, v13);
+            let v15 = k.ld_global_f32(v14);
+            let v16 = k.mov_f32_imm(1.0);
+            let v17 = k.fma_f32(v1, v16, v15);
+            k.mov_f32_reg(v1, v17);
+            k.add_u32_inplace(v2, 1);
+            let v18 = k.mul_wide_u32(v2, 4);
+            let v19 = k.add_u64(p_x0, v18);
+            let v20 = k.ld_global_f32(v19);
+            let v21 = k.mov_f32_imm(1.0);
+            let v22 = k.fma_f32(v1, v21, v20);
+            k.mov_f32_reg(v1, v22);
+            k.add_u32_inplace(v2, 1);
+            let v23 = k.mul_wide_u32(v2, 4);
+            let v24 = k.add_u64(p_x0, v23);
+            let v25 = k.ld_global_f32(v24);
+            let v26 = k.mov_f32_imm(1.0);
+            let v27 = k.fma_f32(v1, v26, v25);
+            k.mov_f32_reg(v1, v27);
+            k.add_u32_inplace(v2, 1);
+            let v28 = k.mul_wide_u32(v2, 4);
+            let v29 = k.add_u64(p_x0, v28);
+            let v30 = k.ld_global_f32(v29);
+            let v31 = k.mov_f32_imm(1.0);
+            let v32 = k.fma_f32(v1, v31, v30);
+            k.mov_f32_reg(v1, v32);
+            k.add_u32_inplace(v2, 1);
+            let v33 = k.mul_wide_u32(v2, 4);
+            let v34 = k.add_u64(p_x0, v33);
+            let v35 = k.ld_global_f32(v34);
+            let v36 = k.mov_f32_imm(1.0);
+            let v37 = k.fma_f32(v1, v36, v35);
+            k.mov_f32_reg(v1, v37);
+            k.add_u32_inplace(v2, 1);
+            let v38 = k.mul_wide_u32(v2, 4);
+            let v39 = k.add_u64(p_x0, v38);
+            let v40 = k.ld_global_f32(v39);
+            let v41 = k.mov_f32_imm(1.0);
+            let v42 = k.fma_f32(v1, v41, v40);
+            k.mov_f32_reg(v1, v42);
+            k.add_u32_inplace(v2, 1);
+            let v43 = k.mul_wide_u32(v2, 4);
+            let v44 = k.add_u64(p_x0, v43);
+            let v45 = k.ld_global_f32(v44);
+            let v46 = k.mov_f32_imm(1.0);
+            let v47 = k.fma_f32(v1, v46, v45);
+            k.mov_f32_reg(v1, v47);
+            k.add_u32_inplace(v2, 1);
+            let v48 = k.mul_wide_u32(v2, 4);
+            let v49 = k.add_u64(p_x0, v48);
+            let v50 = k.ld_global_f32(v49);
+            let v51 = k.mov_f32_imm(1.0);
+            let v52 = k.fma_f32(v1, v51, v50);
+            k.mov_f32_reg(v1, v52);
+            k.add_u32_inplace(v2, 1);
+            k.branch("wide1");
+            k.label("loop1");
+            let v53 = k.setp_lt_u32(v2, p_x0_len);
+            k.branch_if_not(v53, "end1");
+            let v54 = k.mul_wide_u32(v2, 4);
+            let v55 = k.add_u64(p_x0, v54);
+            let v56 = k.ld_global_f32(v55);
+            let v57 = k.mov_f32_imm(1.0);
+            let v58 = k.fma_f32(v1, v57, v56);
+            k.mov_f32_reg(v1, v58);
+            k.add_u32_inplace(v2, 1);
+            k.branch("loop1");
+            k.label("end1");
+            let v59 = k.mov_reg(v1, PtxType::F32);
+            let v60 = k.load_param_u64("out");
+            let v61 = k.mul_wide_u32(i, 4);
+            let v62 = k.add_u64(v60, v61);
+            k.st_global_f32(v62, v59);
+            k.branch("done");
+            k.label("done");
+            k.ret();
+            k.label("fault");
+            let flag = k.load_param_u64("flag");
+            let one = k.mov_u32_imm(1);
+            k.st_global_u32(flag, one);
+            k.ret();
+        })
+}
+
 pub fn matched() -> PtxKernel {
     // ruchy replace cases.ruchy:matched ptx
     PtxKernel::new("matched")
