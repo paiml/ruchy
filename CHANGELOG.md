@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- **Faster emitted Rust for loops over several vectors:** `ruchy transpile` and `ruchy build` tell `rustc` that a loop's vectors do not overlap, by passing them to a closure as parameters. Checks and results are the same.
+
 ## [5.20.0] - 2026-12-22
 
 **Waiver.** The owner waived R3 (edit-to-result beats cargo) and R4 (emitted Rust beats hand-written safe Rust) of `docs/specifications/ruchy-5.0-diet.md` for 5.20.0 only. On 2026-12-22 they chose the option "Waive R3 and R4", which reads: "For v5.20.0 only. I record your ruling in the release PR, and v5.20.0 makes no general 'faster than Rust' claim." Both are still open (#435, #433). This release makes no general "faster than Rust" claim; the per-kernel figures in `docs/benchmarks/vs-rust-speedup.json` include losses.

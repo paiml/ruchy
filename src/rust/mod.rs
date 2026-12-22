@@ -55,15 +55,19 @@
 //! can use that up before the count is reached, and the program is then
 //! stopped by the system and not by the fault.
 
+mod alias;
 mod aprender;
 mod fft;
 mod fusion;
+mod maps;
 mod prims;
 mod rand;
+mod recursion;
 mod runtime;
 mod sparse;
 mod tensor;
 
+use recursion::has_recursion;
 use runtime::assemble_runtime;
 #[cfg(test)]
 use runtime::RUNTIME;
@@ -319,6 +323,14 @@ struct Emit<'m> {
     taken: Rc<HashSet<Reg>>,
     /// The vectors held as `h5` for the loops being written: see `held`.
     held: Vec<Reg>,
+    /// Whether a loop around the operation being written is a closure
+    /// that takes the vectors in `held`: see `alias`.
+    apart: bool,
+    /// How many places in the function being written name each register.
+    named: Vec<u32>,
+    /// The registers that surely have a value at the operation being
+    /// written: see [`alias::locals`].
+    known: Vec<Reg>,
     /// Selected bit-exact Rust lowering schedule (`S0..S3`).
     schedule: RustSchedule,
     plan: fusion::FusionPlan,
@@ -560,6 +572,9 @@ fn written(
         unsafes: 0,
         taken: Rc::new(HashSet::new()),
         held: Vec::new(),
+        apart: false,
+        named: Vec::new(),
+        known: Vec::new(),
         schedule,
         plan: fusion::FusionPlan::default(),
         out: String::new(),
@@ -831,6 +846,8 @@ impl<'m> Emit<'m> {
     /// Writes one function.
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
         self.taken = Rc::new(taken(f));
+        self.named = alias::named(f);
+        self.known.clone_from(&f.params);
         self.plan = fusion::analyze(f);
         let leaf = fusion::is_leaf(f);
         let mut params = String::new();
@@ -906,9 +923,12 @@ impl<'m> Emit<'m> {
     }
 
     fn ops(&mut self, f: &'m Func, ops: &'m [Op], depth: usize) -> R<()> {
+        let before = self.known.len();
         for op in ops {
             self.op(f, op, depth)?;
+            self.known.extend(crate::verify::parts(op).0);
         }
+        self.known.truncate(before);
         Ok(())
     }
 
@@ -937,44 +957,7 @@ impl<'m> Emit<'m> {
                 self.left(f, ops, depth, "")?;
                 self.line(depth, "}");
             }
-            Op::Loop(ops) | Op::For(_, _, _, ops) => {
-                let before = self.held.len();
-                let new = held(f, ops);
-                let new: Vec<(Reg, bool)> = (new.into_iter())
-                    .filter(|(r, _)| !self.held.contains(r))
-                    .collect();
-                if new.is_empty() {
-                    return self.looped(f, op, depth);
-                }
-                self.line(depth, "{");
-                for (r, written) in &new {
-                    let fixed_len = self
-                        .schedule
-                        .use_fixed_array()
-                        .then(|| match reg_ty(f, *r).map(bare) {
-                            Ok(Ty::Vec(_, Size::Const(n))) if *n > 0 => Some(*n),
-                            _ => None,
-                        })
-                        .flatten();
-                    let slice = match (*written, fixed_len) {
-                        (true, Some(n)) => format!(
-                            "let h{r}: &mut [_; {n}] = std::convert::TryInto::try_into(Rc::make_mut(&mut r{r}).as_mut_slice()).map_err(|_| Box::new(Fault::Internal(\"fixed-size slice length mismatch\")))?;"
-                        ),
-                        (false, Some(n)) => format!(
-                            "let h{r}: &[_; {n}] = std::convert::TryInto::try_into(r{r}.as_slice()).map_err(|_| Box::new(Fault::Internal(\"fixed-size slice length mismatch\")))?;"
-                        ),
-                        (true, None) => {
-                            format!("let h{r} = Rc::make_mut(&mut r{r}).as_mut_slice();")
-                        }
-                        (false, None) => format!("let h{r} = r{r}.as_slice();"),
-                    };
-                    self.line(depth + 1, &slice);
-                }
-                self.held.extend(new.iter().map(|(r, _)| *r));
-                self.looped(f, op, depth + 1)?;
-                self.held.truncate(before);
-                self.line(depth, "}");
-            }
+            Op::Loop(ops) | Op::For(_, _, _, ops) => self.any_loop(f, op, ops, depth)?,
             Op::Break(n) => {
                 let outer = (self.labels.len().checked_sub(1 + *n as usize))
                     .and_then(|i| self.labels.get(i));
@@ -984,41 +967,8 @@ impl<'m> Emit<'m> {
                 self.line(depth, &format!("break 'l{label};"));
             }
             Op::Ret(r) => self.line(depth, &format!("break 'body {};", read(f, *r)?)),
-            Op::SetIndex(d, _, i, v) if self.held.contains(d) => {
-                let value = read(f, *v)?;
-                let text = if let Some(id) = self.proofs.get(&(op as *const Op)) {
-                    self.unsafes += 1;
-                    format!(
-                        "{{ let v = {value}; debug_assert!((r{i} as usize) < h{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
-                         *h{d}.get_unchecked_mut(r{i} as usize) = v; }} }}"
-                    )
-                } else {
-                    format!(
-                        "{{ let k = at(i128::from(r{i}), h{d}.len())?; let v = {value}; h{d}[k] = v; }}"
-                    )
-                };
-                self.line(depth, &text);
-            }
             Op::SetIndex(d, a, i, v) => {
-                let from = if d == a {
-                    String::new()
-                } else {
-                    format!("r{d} = r{a}.clone(); ")
-                };
-                if let Some(id) = self.proofs.get(&(op as *const Op)) {
-                    let text = format!(
-                        "{{ let v = {}; {from}debug_assert!((r{i} as usize) < r{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
-                         *Rc::make_mut(&mut r{d}).get_unchecked_mut(r{i} as usize) = v; }} }}",
-                        read(f, *v)?
-                    );
-                    self.unsafes += 1;
-                    self.line(depth, &text);
-                    return Ok(());
-                }
-                let text = format!(
-                    "{{ let k = at(i128::from(r{i}), r{a}.len())?; let v = {}; {from}Rc::make_mut(&mut r{d})[k] = v; }}",
-                    read(f, *v)?
-                );
+                let text = self.set_index(f, op, [*d, *a, *i, *v])?;
                 self.line(depth, &text);
             }
             Op::SetField(d, a, i, v) => {
@@ -1040,6 +990,124 @@ impl<'m> Emit<'m> {
                 self.line(depth, &format!("r{d} = {value};"));
             }
         }
+        Ok(())
+    }
+
+    /// A loop, with the vectors it needs held for it.
+    fn any_loop(&mut self, f: &'m Func, op: &'m Op, ops: &'m [Op], depth: usize) -> R<()> {
+        let all = held(f, ops);
+        let regs: Vec<Reg> = all.iter().map(|(r, _)| *r).collect();
+        let new = regs.iter().any(|r| !self.held.contains(r));
+        let own = (all.len() > 1
+            && all.iter().any(|(_, written)| *written)
+            && (new || !self.apart)
+            && alias::steady(f, ops, &all))
+        .then(|| alias::locals(op, &self.named, &self.known, &self.taken, &regs))
+        .flatten();
+        if own.is_none() && !new {
+            return self.looped(f, op, depth);
+        }
+        self.hold(f, op, depth, &all, own)
+    }
+
+    /// A write of `v` at `i` in the vector `a`, which gives `d`.
+    fn set_index(&mut self, f: &Func, op: &Op, [d, a, i, v]: [Reg; 4]) -> R<String> {
+        let value = own(f, &self.taken, v)?;
+        let id = self.proofs.get(&std::ptr::from_ref(op));
+        self.unsafes += usize::from(id.is_some());
+        let from = if d == a {
+            String::new()
+        } else {
+            format!("r{d} = r{a}.clone(); ")
+        };
+        Ok(match (id, self.held.contains(&d)) {
+            (Some(id), true) => format!(
+                "{{ let v = {value}; debug_assert!((r{i} as usize) < h{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
+                 *h{d}.get_unchecked_mut(r{i} as usize) = v; }} }}"
+            ),
+            (None, true) => format!(
+                "{{ let k = at(i128::from(r{i}), h{d}.len())?; let v = {value}; h{d}[k] = v; }}"
+            ),
+            (Some(id), false) => format!(
+                "{{ let v = {value}; {from}debug_assert!((r{i} as usize) < r{d}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ \
+                 *Rc::make_mut(&mut r{d}).get_unchecked_mut(r{i} as usize) = v; }} }}"
+            ),
+            (None, false) => format!(
+                "{{ let k = at(i128::from(r{i}), r{a}.len())?; let v = {value}; {from}Rc::make_mut(&mut r{d})[k] = v; }}"
+            ),
+        })
+    }
+
+    /// The length the slice of a held vector is written with, if any.
+    fn fixed(&self, f: &Func, r: Reg) -> Option<u64> {
+        match reg_ty(f, r).map(bare) {
+            Ok(Ty::Vec(_, Size::Const(n))) if *n > 0 && self.schedule.use_fixed_array() => Some(*n),
+            _ => None,
+        }
+    }
+
+    /// A loop with the vectors `all` held for it, each with whether the
+    /// loop writes it; an outer loop may hold some already. See `held` for
+    /// when. With `own`, the loop is a closure that declares those
+    /// registers: see `alias`.
+    fn hold(
+        &mut self,
+        f: &'m Func,
+        op: &'m Op,
+        depth: usize,
+        all: &[(Reg, bool)],
+        own: Option<Vec<Reg>>,
+    ) -> R<()> {
+        let before = self.held.len();
+        self.line(depth, "{");
+        let (mut params, mut args) = (Vec::new(), Vec::new());
+        for (r, written) in all {
+            let (mark, whole) = if *written {
+                ("&mut ", format!("Rc::make_mut(&mut r{r}).as_mut_slice()"))
+            } else {
+                ("&", format!("r{r}.as_slice()"))
+            };
+            let Ty::Vec(item, _) = bare(reg_ty(f, *r)?) else {
+                return Err(format!("r{r} is held but is no vector"));
+            };
+            let item = self.ty(item)?;
+            let (ty, whole) = match self.fixed(f, *r) {
+                Some(n) => (
+                    format!("{mark}[{item}; {n}]"),
+                    format!("std::convert::TryInto::try_into({whole}).map_err(|_| Box::new(Fault::Internal(\"fixed-size slice length mismatch\")))?"),
+                ),
+                None => (format!("{mark}[{item}]"), whole),
+            };
+            if !self.held.contains(r) {
+                self.line(depth + 1, &format!("let h{r}: {ty} = {whole};"));
+                self.held.push(*r);
+            }
+            params.push(format!("h{r}: {ty}"));
+            args.push(format!("{mark}*h{r}"));
+        }
+        if let Some(own) = own {
+            let params = listed(params);
+            self.line(
+                depth + 1,
+                &format!("(|{params}| -> Result<(), Box<Fault>> {{"),
+            );
+            for r in own {
+                if !self.plan.dead_fn_refs.contains(&r) && !self.plan.skip_map_dsts.contains(&r) {
+                    let t = self.ty(reg_ty(f, r)?)?;
+                    self.line(depth + 2, &format!("let mut r{r}: {t};"));
+                }
+            }
+            let outer = std::mem::replace(&mut self.apart, true);
+            self.looped(f, op, depth + 2)?;
+            self.apart = outer;
+            self.line(depth + 2, "Ok(())");
+            let args = listed(args);
+            self.line(depth + 1, &format!("}})({args})?;"));
+        } else {
+            self.looped(f, op, depth + 1)?;
+        }
+        self.held.truncate(before);
+        self.line(depth, "}");
         Ok(())
     }
 
@@ -1096,6 +1164,9 @@ impl<'m> Emit<'m> {
             self.unsafes += unsafes;
             return Ok((d, value));
         }
+        if let Some(value) = self.direct(f, op)? {
+            return Ok(value);
+        }
         Ok(match op {
             Op::Const(d, c) => (*d, constant(c)),
             Op::Move(d, a) => (*d, own(f, &taken, *a)?),
@@ -1105,116 +1176,6 @@ impl<'m> Emit<'m> {
                 let at = self.fn_at(name)?;
                 let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
                 (*d, format!("f{at}(rt{args})?"))
-            }
-            Op::Prim(d, name, _) if name == "map" && self.plan.skip_map_dsts.contains(d) => {
-                // Fused into downstream `sum(map(..))`; no intermediate Vec allocated.
-                (*d, "Rc::new(Vec::new())".to_string())
-            }
-            Op::Prim(d, name, args)
-                if name == "sum"
-                    && args.len() == 1
-                    && self.plan.fused_maps.contains_key(&args[0]) =>
-            {
-                let (chain, xs_reg) = self.plan.fused_maps[&args[0]].clone();
-                let xs = read(f, xs_reg)?;
-                let body = if chain.len() == 1 {
-                    let at = self.fn_at(&chain[0])?;
-                    format!("t += f{at}(rt, x.clone())?;")
-                } else {
-                    let mut steps = String::from("let mid = x.clone(); ");
-                    for fn_name in &chain {
-                        let at = self.fn_at(fn_name)?;
-                        steps.push_str(&format!("let mid = f{at}(rt, mid)?; "));
-                    }
-                    steps.push_str("t += mid;");
-                    steps
-                };
-                (
-                    *d,
-                    format!("{{ let xs = {xs}; let mut t = 0.0f64; for x in xs.iter() {{ {body} }} t }}"),
-                )
-            }
-            Op::Prim(d, name, args)
-                if name == "fold"
-                    && args.len() == 3
-                    && self.plan.fused_maps.contains_key(&args[2])
-                    && self.plan.fn_refs.contains_key(&args[0]) =>
-            {
-                let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (chain, xs_reg) = self.plan.fused_maps[&args[2]].clone();
-                let at_g = self.fn_at(&g_name)?;
-                let init = own(f, &taken, args[1])?;
-                let xs = read(f, xs_reg)?;
-                let mut steps = String::new();
-                for (idx, fn_name) in chain.iter().enumerate() {
-                    let at = self.fn_at(fn_name)?;
-                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
-                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
-                }
-                (
-                    *d,
-                    format!(
-                        "{{ let xs = {xs}; let mut acc = {init}; for x in xs.iter() {{ {steps}acc = f{at_g}(rt, acc, mid)?; }} acc }}"
-                    ),
-                )
-            }
-            Op::Prim(d, name, args)
-                if name == "map"
-                    && args.len() == 2
-                    && self.plan.fused_maps.contains_key(&args[1])
-                    && self.plan.fn_refs.contains_key(&args[0]) =>
-            {
-                let g_name = self.plan.fn_refs[&args[0]].clone();
-                let (chain, xs_reg) = self.plan.fused_maps[&args[1]].clone();
-                let at_g = self.fn_at(&g_name)?;
-                let xs = read(f, xs_reg)?;
-                let mut steps = String::new();
-                for (idx, fn_name) in chain.iter().enumerate() {
-                    let at = self.fn_at(fn_name)?;
-                    let inp = if idx == 0 { "x.clone()" } else { "mid" };
-                    steps.push_str(&format!("let mid = f{at}(rt, {inp})?; "));
-                }
-                (
-                    *d,
-                    format!(
-                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ {steps}out.push(f{at_g}(rt, mid)?); }} Rc::new(out) }}"
-                    ),
-                )
-            }
-            Op::Prim(d, name, args)
-                if name == "map" && args.len() == 2 && self.plan.fn_refs.contains_key(&args[0]) =>
-            {
-                let fn_name = self.plan.fn_refs[&args[0]].clone();
-                let at = *self
-                    .fns
-                    .get(fn_name.as_str())
-                    .ok_or_else(|| format!("no function `{fn_name}`"))?;
-                let xs = read(f, args[1])?;
-                (
-                    *d,
-                    format!(
-                        "{{ let xs = {xs}; let mut out = Vec::with_capacity(xs.len()); for x in xs.iter() {{ out.push(f{at}(rt, x.clone())?); }} Rc::new(out) }}"
-                    ),
-                )
-            }
-            Op::Prim(d, name, args)
-                if name == "fold"
-                    && args.len() == 3
-                    && self.plan.fn_refs.contains_key(&args[0]) =>
-            {
-                let fn_name = self.plan.fn_refs[&args[0]].clone();
-                let at = *self
-                    .fns
-                    .get(fn_name.as_str())
-                    .ok_or_else(|| format!("no function `{fn_name}`"))?;
-                let init = own(f, &self.taken, args[1])?;
-                let xs = read(f, args[2])?;
-                (
-                    *d,
-                    format!(
-                        "{{ let mut acc = {init}; let xs = {xs}; for x in xs.iter() {{ acc = f{at}(rt, acc, x.clone())?; }} acc }}"
-                    ),
-                )
             }
             Op::Prim(d, name, args) => {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
@@ -1511,79 +1472,6 @@ fn un(op: UnOp, t: &Ty, a: Reg) -> R<String> {
     }
 }
 
-/// Whether any function in the module can recurse (directly, mutually, or via indirect `CallReg`).
-fn has_recursion(module: &Module) -> bool {
-    fn uses_variant(ops: &[Op]) -> bool {
-        ops.iter()
-            .any(|op| matches!(op, Op::Variant(..)) || inner(op).into_iter().any(uses_variant))
-    }
-    if module.fns.iter().any(|f| uses_variant(&f.body)) {
-        for (name, def) in &module.types {
-            if matches!(name.as_str(), "Option" | "Result" | "IoError") {
-                continue;
-            }
-            if let crate::types::TypeDefBody::Variants(vs) = &def.body {
-                if vs.iter().any(|(_, fields)| !fields.is_empty()) {
-                    return true;
-                }
-            }
-        }
-    }
-    fn collect_calls(ops: &[Op], out: &mut Vec<String>, indirect: &mut bool) {
-        for op in ops {
-            match op {
-                Op::Call(_, name, _) | Op::FnRef(_, name) | Op::Closure(_, name, _) => {
-                    out.push(name.clone())
-                }
-                Op::CallReg(_, _, _) => *indirect = true,
-                Op::If(_, t, e) => {
-                    collect_calls(t, out, indirect);
-                    collect_calls(e, out, indirect);
-                }
-                Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => collect_calls(b, out, indirect),
-                _ => {}
-            }
-        }
-    }
-    let mut edges: std::collections::HashMap<&str, Vec<String>> = std::collections::HashMap::new();
-    let mut indirect = false;
-    for f in &module.fns {
-        let mut calls = Vec::new();
-        collect_calls(&f.body, &mut calls, &mut indirect);
-        if indirect {
-            return true;
-        }
-        edges.insert(f.name.as_str(), calls);
-    }
-    let mut color: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
-    fn dfs<'a>(
-        u: &'a str,
-        edges: &'a std::collections::HashMap<&'a str, Vec<String>>,
-        color: &mut std::collections::HashMap<&'a str, u8>,
-    ) -> bool {
-        color.insert(u, 1);
-        if let Some(nexts) = edges.get(u) {
-            for v in nexts {
-                match color.get(v.as_str()).copied().unwrap_or(0) {
-                    1 => return true,
-                    0 if dfs(v.as_str(), edges, color) => return true,
-                    _ => {}
-                }
-            }
-        }
-        color.insert(u, 2);
-        false
-    }
-    for f in &module.fns {
-        if color.get(f.name.as_str()).copied().unwrap_or(0) == 0
-            && dfs(f.name.as_str(), &edges, &mut color)
-        {
-            return true;
-        }
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use crate::io::{DENIED, IO_FAILED, NOT_FOUND, NOT_TEXT};
@@ -1664,6 +1552,24 @@ mod tests {
         assert!(after.contains("'l0:"), "{text}");
     }
 
+    /// A register the loop writes and the function reads once after it is
+    /// not declared again for the loop, which would lose the write.
+    #[test]
+    fn a_register_read_after_the_loop_stays_outside_its_closure() {
+        let text = text(
+            "def main : Int :=\n  let a := zeros 4\n  let mut b := zeros 4\n  let mut ok := 1\n  \
+             for i in 0..4 do\n    b[i] := a[i] + 1.0\n    ok := 0\n  ok\n",
+        );
+        assert!(text.contains("| -> Result<(), Box<Fault>> {"), "{text}");
+        let ret = text.split_once("break 'body r").unwrap().1;
+        let ok = ret.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+        assert_eq!(
+            text.matches(&format!("let mut r{ok}:")).count(),
+            1,
+            "{text}"
+        );
+    }
+
     /// Two loops, one in the other: the vector is held once, for the
     /// outer one.
     #[test]
@@ -1674,6 +1580,52 @@ mod tests {
         );
         assert_eq!(text.matches("Rc::make_mut(").count(), 1, "{text}");
         let (before, _) = text.split_once("Rc::make_mut(").unwrap();
+        assert!(!before.contains("'l0:"), "{text}");
+    }
+
+    /// Two vectors, one written: the loop is a closure that takes them
+    /// apart, and declares the registers only it names.
+    #[test]
+    fn a_loop_with_two_vectors_takes_them_as_parameters() {
+        let text = text(
+            "def main : f64 :=\n  let a := zeros 4\n  let mut b := zeros 4\n  let mut s := 0.0\n  \
+             for i in 0..4 do\n    b[i] := a[i] + 1.0\n    s := s + b[i]\n  s\n",
+        );
+        assert_eq!(text.matches("-> Result<(), Box<Fault>> {\n").count(), 1);
+        assert!(text.contains(": &[f64], h"), "{text}");
+        assert!(text.contains(": &mut [f64]| ->"), "{text}");
+    }
+
+    /// Two loops in a third, and each vector written by the one and read
+    /// by the other: each inner loop takes the vectors as it uses them,
+    /// and the outer one is no closure.
+    #[test]
+    fn loops_that_swap_vectors_are_closures_of_their_own() {
+        let text = text(
+            "def main : f64 :=\n  let mut a := zeros 4\n  let mut b := zeros 4\n  for k in 0..2 do\n    \
+             for i in 0..4 do\n      b[i] := a[i] + 1.0\n    for i in 0..4 do\n      a[i] := b[i]\n  a[0]\n",
+        );
+        let closures: Vec<&str> = (text.lines().map(str::trim))
+            .filter(|l| l.ends_with("-> Result<(), Box<Fault>> {"))
+            .collect();
+        assert_eq!(closures.len(), 2, "{text}");
+        assert_ne!(closures[0], closures[1], "{text}");
+        for c in closures {
+            assert_eq!(c.matches(": &mut [f64]").count(), 1, "{text}");
+        }
+        assert_eq!(text.matches("Rc::make_mut(&mut r").count(), 2, "{text}");
+    }
+
+    /// A loop in a loop, and the vector written in both: the outer one is
+    /// the closure, and the inner one needs none.
+    #[test]
+    fn the_outermost_steady_loop_is_the_closure() {
+        let text = text(
+            "def main : f64 :=\n  let a := zeros 4\n  let mut b := zeros 4\n  for k in 0..2 do\n    \
+             for i in 0..4 do\n      b[i] := b[i] + a[i]\n  b[0]\n",
+        );
+        assert_eq!(text.matches("-> Result<(), Box<Fault>> {\n").count(), 1);
+        let (before, _) = text.split_once("| -> Result<(), Box<Fault>> {").unwrap();
         assert!(!before.contains("'l0:"), "{text}");
     }
 
