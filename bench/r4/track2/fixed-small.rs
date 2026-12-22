@@ -15,10 +15,8 @@ fn fit(x: &[[f64; 8]], y: &[f64], ridge: f64) -> f64 {
     for i in 0..d {
         a[i][i] += ridge;
     }
-    let Ok(l) = cholesky_f64(a.as_flattened(), d) else {
-        return 0.0;
-    };
-    let Ok(w) = l.solve(&b) else { return 0.0 };
+    let w = cholesky_f64(a.as_flattened(), d).and_then(|l| l.solve(&b));
+    let w = w.unwrap_or_else(|_| vec![0.0; d]);
     let mut loss = 0.0f64;
     for (row, &t) in x.iter().zip(y) {
         let mut p = 0.0f64;

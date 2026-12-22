@@ -147,9 +147,13 @@ checks left out. Neither track is met.
 - Track 2: geometric mean 0.983, under the target of 1.02, with
   `fixed-small` at 0.91 as well.
 
-What is known of the causes: In the stencil, LLVM keeps the elements of one
+What is known of the causes: In `fixed-large` the time depends on where
+`malloc` puts the 2 KiB matrix: the same reference takes 0.106 s for this
+loop if it starts 0 or 32 bytes into a cache line, and 0.127 s if it
+starts 16 or 48 bytes in. In the stencil, LLVM keeps the elements of one
 turn for the next, and moving them between registers costs more than
 loading them again. In the large gather the reference has 4-byte
 indices and the emitted Rust 8-byte ones. In the parser, the reference
 that loops over the bytes is half as fast as `split` and `fold` on the
-small text, so a win over it alone would have said little.
+small text (0.254 s and 0.121 s, in a run on a busy host), so a win over it
+alone would have said little.

@@ -59,8 +59,8 @@ fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
     for i in 0..d {
         a[i * d + i] += ridge;
     }
-    let Some(l) = factor(&a, d) else { return 0.0 };
-    let w = solve(&l, &b, d);
+    let l = factor(&a, d);
+    let w = l.map_or_else(|| vec![0.0; d], |l| solve(&l, &b, d));
     let mut loss = 0.0f64;
     for (row, &t) in x.chunks_exact(d).zip(y) {
         let mut p = 0.0f64;

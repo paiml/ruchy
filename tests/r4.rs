@@ -151,8 +151,8 @@ fn median(mut times: Vec<f64>) -> f64 {
     (times[mid - 1] + times[mid]) / 2.0
 }
 
-/// Builds the references that call aprender, against the release that
-/// ruchy itself is built with. Gives the directory of the programs.
+/// Builds the references that call aprender, against the release of it
+/// that ruchy itself is built with. Gives the directory of the programs.
 fn built_with_aprender(tmp: &Path, sources: &[PathBuf]) -> PathBuf {
     let dir = tmp.join("track2");
     std::fs::create_dir_all(dir.join("src/bin")).expect("a directory");
@@ -168,7 +168,8 @@ fn built_with_aprender(tmp: &Path, sources: &[PathBuf]) -> PathBuf {
         let to = dir.join("src/bin").join(binary(source) + ".rs");
         std::fs::copy(source, to).expect("a copy");
     }
-    // As `rustc -O`: the release profile, here with nothing changed.
+    // As `rustc -O`: the release profile, here with nothing changed. Both
+    // are `opt-level=3` (`rustc -O` was 2 before Rust 1.87).
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let status = Command::new(cargo)
         .args(["build", "--release", "--offline", "--quiet", "--target-dir"])
@@ -183,6 +184,14 @@ fn built_with_aprender(tmp: &Path, sources: &[PathBuf]) -> PathBuf {
 fn binary(source: &Path) -> String {
     let stem = source.file_stem().and_then(|s| s.to_str());
     stem.expect("a name").replace('.', "-")
+}
+
+/// A reference in the table: its program, and its directory if it is not
+/// one of track 1.
+fn shown(track: usize, program: &Path) -> String {
+    let file = program.file_name().and_then(|f| f.to_str());
+    let place = if track == 2 { "track2/" } else { "" };
+    format!("{place}{}", file.expect("a name"))
 }
 
 /// The figures of one track, and why it is not met, if it is not.
@@ -263,18 +272,18 @@ fn the_rust_of_transpile_against_the_references() {
             }
         }
         let times: Vec<f64> = times.into_iter().map(median).collect();
+        for ((track, program), time) in sides.iter().zip(&times).skip(1) {
+            println!("# {} {time:.4}", shown(*track, program));
+        }
         for track in [1, 2] {
             let of = |i: &usize| sides[*i].0 <= track;
             let fastest = (1..sides.len()).filter(of);
             let fastest = fastest.min_by(|a, b| times[*a].total_cmp(&times[*b]));
             let fastest = fastest.expect("a reference");
-            let file = sides[fastest].1.file_name().and_then(|f| f.to_str());
+            let reference = shown(sides[fastest].0, &sides[fastest].1);
             let (r, e) = (times[fastest], times[0]);
             let ratio = r / e;
-            println!(
-                "{track}\t{name}\t{}\t{r:.4}\t{e:.4}\t{ratio:.3}",
-                file.expect("a name")
-            );
+            println!("{track}\t{name}\t{reference}\t{r:.4}\t{e:.4}\t{ratio:.3}");
             ratios[track - 1].push(ratio);
         }
     }
