@@ -199,6 +199,13 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
         assert_eq!(ran.status, Some(0), "{}", ran.err);
         assert!(ran.out.contains("the same result for"), "{}", ran.out);
         assert_eq!(ran.out.contains("inputs from 1 to 5000"), name == "gcd");
+        if name == "dot" {
+            // 2,000 from the interpreter and 100,000 more, less what is left
+            // over when the threads share them. Each counts once.
+            let words = ran.out.split("the same result for ").nth(1).unwrap();
+            let inputs: u32 = words.split(' ').next().unwrap().parse().unwrap();
+            assert!((101_900..=102_000).contains(&inputs), "{inputs}");
+        }
     }
 }
 
