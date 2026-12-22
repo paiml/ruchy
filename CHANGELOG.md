@@ -17,7 +17,7 @@
 - **`ruchy replace` writes loops the compiler can turn into vector code:** a loop that takes 32 elements of its slices at a time becomes a loop over `as_chunks::<32>()`, with its checks made once before it (Rust 1.88 or newer). It now also takes `unsafe` functions and functions with `#[target_feature]`, and times slices of three lengths (`--lengths`).
 - **`ruchy replace --new-order`:** for a definition that adds floats in another order than the Rust function. The new bodies must agree with the interpreter bit for bit, and the report says how far results move from the old ones.
 - **A dot product of `f32` written in Ruchy** (`bench/kernels/`): faster than aprender's on NEON, up to 2.1 times on a busy host, and not faster on AVX2 or AVX-512. (#677)
-- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
+- **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Limits on what Ruchy costs take its place (`bench/caps/limits.tsv`): binary size, the instructions to build Ruchy and to compile and run six programs, and CI time. They are checked every night on x86-64 and arm64. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22
 
