@@ -17,7 +17,7 @@ def main : f64 :=
       for i in 0..8 do
         let v := x[r * 8 + i]
         b[i] := b[i] + v * t
-        for j in 0..8 do
+        for j in 0..i + 1 do
           a[i * 8 + j] := a[i * 8 + j] + v * x[r * 8 + j]
     for i in 0..8 do
       a[i * 8 + i] := a[i * 8 + i] + nat_to_f64 (round + 1)

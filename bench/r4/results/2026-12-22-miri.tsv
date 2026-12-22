@@ -1,0 +1,12 @@
+# Miri on the Rust that `ruchy transpile` writes with RUCHY_LEAN set (Lean 4.15.0),
+# from the emitter at d003ba226. Run by hand on 2026-12-22, x86-64.
+# miri 0.1.0 (20f19f4615 2026-03-21), rustc 1.96.0-nightly (20f19f461 2026-03-21)
+# command, for each file: MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri run
+# The programs of bench/r4 with smaller sizes (4096 and 32768 elements to 128 and 64,
+# rows 512 to 16, 2 repeats), and `ROWS` of tests/vc.rs. "interpreter" is `ruchy run`.
+# Miri reported no error for these four.
+program	sha256 of the emitted Rust	unsafe blocks	exit status	output under Miri	interpreter
+rows	bb0445fe85e5393069157b712031d73c390c78b7bb62e0279f57bd252885d33a	11	0	104375.0	104375.0
+pipeline-small	b5f2e14674adc946f8884bf806aea6568d9d63292e8509c44d1ad656c0f69875	19	0	0.6606426180723504	0.6606426180723504
+fixed-small	6a54a8da7b28ad832ba71a69eb5d0f3216b9a15decfc5dbe3b8b0eab8d5b141e	17	0	0.6606426180723504	0.6606426180723504
+gather-small	21128221a295c0e2797cced996f85bf613da491ae5cbcc3db14bb09fd844969f	4	0	97.0	97.0

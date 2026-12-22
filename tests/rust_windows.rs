@@ -21,7 +21,8 @@ fn both(name: &str, src: &str) -> (Option<i32>, String) {
             .unwrap()
     };
     let text = String::from_utf8(ruchy(&["transpile"]).stdout).unwrap();
-    assert!(text.contains("Some(w0)"), "{name} has no window:\n{text}");
+    let has = text.contains("Some(w0)") || text.contains("Some(v0)");
+    assert!(has, "{name} has no window:\n{text}");
     std::fs::write(dir.join("t.rs"), &text).unwrap();
     let built = Command::new("rustc")
         .args(["--edition", "2021", "-O", "-o", "t", "t.rs"])
@@ -130,4 +131,68 @@ fn a_body_that_writes_the_bound_does_not_move_the_window() {
     // The sum of 0 to 11, and `k`.
     assert_eq!(both("bound", &program(12)), (Some(0), "70.0\n".to_string()));
     assert_eq!(both("bound-past", &program(11)), (Some(3), String::new()));
+}
+
+/// Places before the loop's variable: windows start at its first value.
+#[test]
+fn a_place_before_the_variable_gives_what_the_interpreter_gives() {
+    let program = |lo: u64, hi: u64, d: u64| {
+        format!(
+            "def f (x : Vec f64 n) (lo : Nat) (hi : Nat) (d : Nat) : Result f64 IoError :=\n  let mut s := 0.0\n  \
+             for i in lo..hi do\n    s := s + nat_to_f64 (print \".\")?\n    \
+             s := s + x[i - d] * x[i] + x[i + 1]\n  Ok s\n\n\
+             def main : Result f64 IoError :=\n  let mut v := zeros 8\n  \
+             for i in 0..8 do\n    v[i] := nat_to_f64 i\n  let ⟨n, x⟩ := v\n  f x {lo} {hi} {d}\n"
+        )
+    };
+    for (name, lo, hi, d, code, dots) in [
+        ("near", 2, 7, 2, 0, 5),
+        // Nothing to run, and no fault: not even for a difference below 0.
+        ("near-empty", 3, 3, 1, 0, 0),
+        ("near-backwards", 5, 2, 9, 0, 0),
+        // `x[8]` at the sixth turn, and `1 - 2` at the first.
+        ("near-past", 2, 8, 2, 3, 6),
+        ("near-below", 1, 4, 2, 3, 1),
+    ] {
+        let (got, out) = both(name, &program(lo, hi, d));
+        assert_eq!(got, Some(code), "{name}: {out}");
+        let turns = out.lines().filter(|l| *l == ".").count();
+        assert_eq!(turns, dots, "{name}: {out}");
+    }
+}
+
+/// Rows that a loop around takes at once from the vector it splits.
+#[test]
+fn rows_taken_at_once_give_what_the_interpreter_gives() {
+    let program = |[len, lo, hi, d]: [u64; 4]| {
+        format!(
+            "def f (x : Vec f64 n) (lo : Nat) (hi : Nat) (d : Nat) : Result f64 IoError :=\n  let mut s := 0.0\n  \
+             for r in lo..hi do\n    let mut p := 0.0\n    \
+             for j in 0..d do\n      p := p + nat_to_f64 (j + 1) * x[r * d + j]\n    \
+             s := s * 2.0 + p + nat_to_f64 (print \".\")?\n  Ok s\n\n\
+             def main : Result f64 IoError :=\n  let mut v := zeros {len}\n  \
+             for i in 0..{len} do\n    v[i] := nat_to_f64 i\n  let ⟨n, x⟩ := v\n  f x {lo} {hi} {d}\n"
+        )
+    };
+    for (name, sizes, code, dots) in [
+        ("split", [12, 0, 3, 4], 0, 3),
+        ("split-from", [12, 1, 3, 4], 0, 2),
+        ("split-longer", [15, 0, 3, 4], 0, 3),
+        // No turns, or turns of no elements, also where no row could be.
+        ("split-none", [2, 9, 9, 4], 0, 0),
+        ("split-backwards", [2, 9, 1, 4], 0, 0),
+        ("split-empty", [2, 0, 3, 0], 0, 3),
+        // The third row is cut short, or there is none.
+        ("split-past", [11, 0, 3, 4], 3, 2),
+        ("split-far", [12, 0, 1 << 40, 4], 3, 3),
+        // `r * d` overflows for the last turn, which is never reached,
+        // or for the first.
+        ("split-last", [12, 0, u64::MAX, 4], 3, 3),
+        ("split-first", [12, 1 << 62, (1 << 62) + 1, 4], 3, 0),
+    ] {
+        let (got, out) = both(name, &program(sizes));
+        assert_eq!(got, Some(code), "{name}: {out}");
+        let turns = out.lines().filter(|l| *l == ".").count();
+        assert_eq!(turns, dots, "{name}: {out}");
+    }
 }

@@ -11,9 +11,10 @@
 //! | `/`, `%` | `wrapping_div`, `wrapping_rem` | a divisor that is not 0, or it panics | the divisor is not 0 and the result fits |
 //! | `a[i]` | `unsafe { a.get_unchecked(i as usize) }` | `i < a.len()` | `((0 : Int) <= i) /\ (i < len)` |
 //! | `a[i] := v` | `unsafe { *..get_unchecked_mut(i as usize) = v }` | the same, of the vector written | the same |
+//! | either, in a loop that goes along a row | `unsafe { *q.wrapping_add(j as usize) }`, `q` the start of the row | the same, and no other use of a written vector in the loop: see `window.rs` | the same |
 //! | `fin a i` | `i`, not `unsafe` | nothing here; an index by the result may be unchecked, see below | the same |
 //!
-//! For the two `unsafe` rows the statement is read back
+//! For the `unsafe` rows the statement is read back
 //! (`vc::inside`) and a theorem that states anything else is not used.
 //!
 //! A value of type `Fin n` is taken to be below the length of every
@@ -1022,6 +1023,11 @@ impl<'m> Emit<'m> {
         }
         let id = self.proofs.get(&std::ptr::from_ref(op));
         self.unsafes += usize::from(id.is_some());
+        if let (Some(id), Some([len, element])) = (id, self.windows.row(op)) {
+            return Ok(format!(
+                "{{ let v = {value}; debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ {element} = v; }} }}"
+            ));
+        }
         let from = if d == a {
             String::new()
         } else {
@@ -1130,37 +1136,97 @@ impl<'m> Emit<'m> {
             windows: &self.windows,
         };
         let Some(new) = window::find(&around, op) else {
-            return self.turns(f, op, depth);
+            let Some(rows) = window::rows(&around, op) else {
+                return match (window::chunks(&around, op), op) {
+                    (Some(new), Op::For(_, lo, hi, _)) => {
+                        self.by_rows(f, op, depth, (new, *lo, *hi))
+                    }
+                    _ => self.turns(f, op, depth, 0),
+                };
+            };
+            let before = self.windows.clone();
+            self.line(depth, "{");
+            for line in self.windows.point(rows) {
+                self.line(depth + 1, &line);
+            }
+            self.turns(f, op, depth + 1, 0)?;
+            self.windows = before;
+            self.line(depth, "}");
+            return Ok(());
         };
         let before = self.windows.clone();
+        if let Some(line) = self.windows.given(&new) {
+            self.windows.take(new);
+            self.line(depth, "{");
+            self.line(depth + 1, &line);
+            self.turns(f, op, depth + 1, 0)?;
+            self.windows = before;
+            self.line(depth, "}");
+            return Ok(());
+        }
         let [starts, open] = self.windows.open(new);
         self.line(depth, "{");
         self.line(depth + 1, &starts);
         self.line(depth + 1, &open);
-        self.turns(f, op, depth + 2)?;
+        self.turns(f, op, depth + 2, 0)?;
         self.line(depth + 1, "} else {");
         self.windows = before.clone();
         self.windows.plain = true;
-        self.turns(f, op, depth + 2)?;
+        self.turns(f, op, depth + 2, 0)?;
         self.windows = before;
         self.line(depth + 1, "}");
         self.line(depth, "}");
         Ok(())
     }
 
-    /// The loop itself.
-    fn turns(&mut self, f: &'m Func, op: &'m Op, depth: usize) -> R<()> {
+    /// A `For` that gives the loops in it the windows `new`, written twice:
+    /// see `window::chunks`.
+    fn by_rows(
+        &mut self,
+        f: &'m Func,
+        op: &'m Op,
+        depth: usize,
+        (new, lo, hi): (Vec<window::Window>, Reg, Reg),
+    ) -> R<()> {
+        let before = self.windows.clone();
+        let count = new.len();
+        let open = self.windows.split(new, lo, hi);
+        self.line(depth, &open);
+        self.turns(f, op, depth + 1, count)?;
+        self.line(depth, "} else {");
+        self.windows = before.clone();
+        self.windows.plain = true;
+        self.turns(f, op, depth + 1, 0)?;
+        self.windows = before;
+        self.line(depth, "}");
+        Ok(())
+    }
+
+    /// The loop itself, over that many of the vectors split into windows.
+    fn turns(&mut self, f: &'m Func, op: &'m Op, depth: usize, split: usize) -> R<()> {
         match op {
             Op::Loop(ops) => self.left(f, ops, depth, "loop ")?,
             Op::For(var, lo, hi, ops) => {
                 let label = self.label;
                 self.labels.push(label);
                 self.label += 1;
-                if !writes_reg(ops, *var) {
+                if self.windows.starts_at_first(*var) {
                     self.line(
                         depth,
-                        &format!("'l{label}: for _i{label} in r{lo}..r{hi} {{"),
+                        &format!("'l{label}: for _i{label} in 0..r{hi}.saturating_sub(r{lo}) {{"),
                     );
+                    self.line(
+                        depth + 1,
+                        &format!("r{var} = r{lo}.wrapping_add(_i{label});"),
+                    );
+                    self.ops(f, ops, depth + 1)?;
+                    self.labels.pop();
+                } else if !writes_reg(ops, *var) {
+                    let [each, all] = match split {
+                        0 => [format!("_i{label}"), format!("r{lo}..r{hi}")],
+                        n => self.windows.zipped(n, label, [*lo, *hi]),
+                    };
+                    self.line(depth, &format!("'l{label}: for {each} in {all} {{"));
                     self.line(depth + 1, &format!("r{var} = _i{label};"));
                     self.ops(f, ops, depth + 1)?;
                     self.labels.pop();
@@ -1200,6 +1266,12 @@ impl<'m> Emit<'m> {
             return Ok(value);
         }
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
+            if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
+                self.unsafes += 1;
+                return Ok((*d, format!(
+                    "{{ debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ ({element}).clone() }} }}"
+                )));
+            }
             let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
             self.unsafes += unsafes;
             return Ok((d, value));

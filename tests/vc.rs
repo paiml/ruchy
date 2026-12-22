@@ -912,6 +912,108 @@ fn built(rust: &str, n: usize) -> (String, String, Option<i32>) {
     (text(&ran.stdout), text(&ran.stderr), ran.status.code())
 }
 
+/// Elements of `x`, 3 rows of 4, and of `a`, 4 by 4, in loops over rows.
+/// The last loop writes `a` at two rows, one of them the first.
+const ROWS: &str = "def f (x : Vec f64 12) : f64 :=\n  \
+                      let mut a := zeros 16\n  \
+                      for r in 0..3 do\n    \
+                        for i in 0..4 do\n      \
+                          for j in 0..i + 1 do\n        \
+                            a[i * 4 + j] := a[i * 4 + j] + x[r * 4 + i] * x[r * 4 + j]\n  \
+                      for i in 1..4 do\n    \
+                        for j in 0..4 do\n      \
+                          a[j] := a[j] + a[i * 4 + j]\n  \
+                      a[0] + 10.0 * a[1] + 100.0 * a[2] + 1000.0 * a[3]\n\
+                    def main : f64 := f [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 1.0, 2.0, 3.0]\n";
+
+#[test]
+fn proven_elements_of_a_row_are_reached_from_its_start() {
+    let module = module(ROWS);
+    let rust = rust_with_all_proved(&module);
+    let rows = rust.matches(" as usize);").count();
+    assert!(rows >= 4 && rust.contains("let q0 = p"), "{rust}");
+    let places = unsafes(&rust).len();
+    assert!(rust.contains(&format!("// `unsafe`: {places} places")));
+    // Each such element has the check of its theorem in a debug build.
+    let through = rust
+        .lines()
+        .filter(|l| l.contains("unsafe {") && l.contains("*q"));
+    let through: Vec<&str> = through.collect();
+    assert!(through.len() >= 4, "{rust}");
+    for line in through {
+        let count = |what: &str| line.matches(what).count();
+        assert_eq!(count("debug_assert!("), count("unsafe {"), "{line}");
+    }
+    let mut out = Vec::new();
+    let value = run_with(&module, &mut out, Engine::Interpreter);
+    let value = value.unwrap_or_else(|fault| panic!("{fault}"));
+    let want = (format!("{value}\n"), String::new(), Some(0));
+    assert_eq!(built(&rust, 1000), want, "{rust}");
+}
+
+/// A pointer is made for elements that are proven and for no other: with
+/// one element of a written vector unproven, all of that vector's in the
+/// loop go through the slice, as a pointer and it must not be mixed.
+#[test]
+fn a_vector_with_an_unproven_element_is_not_reached_from_a_row() {
+    let module = module(ROWS);
+    let mut found = all(&module, &[]);
+    let plain = emit(&module, "program").unwrap_or_else(|e| panic!("{e}"));
+    assert!(!plain.contains(".as_ptr()") && !plain.contains(".as_mut_ptr()"));
+    let printed = all_proved(&file(&module, &found));
+    mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}"));
+    let whole = emit_proven(&module, "program", &found).unwrap_or_else(|e| panic!("{e}"));
+    let made = |rust: &str| rust.matches(".as_mut_ptr()").count();
+    assert_eq!(made(&whole), 2, "{whole}");
+    let index: Vec<usize> = (0..found.len())
+        .filter(|k| found[*k].kind == Kind::Index)
+        .collect();
+    let ids: std::collections::BTreeSet<String> = unsafes(&whole).into_iter().collect();
+    assert_eq!(ids.len(), index.len(), "{whole}");
+    let mut fewer = Vec::new();
+    for (n, k) in index.into_iter().enumerate() {
+        let proven = std::mem::replace(&mut found[k].status, Status::Checked);
+        let rust = emit_proven(&module, "program", &found).unwrap_or_else(|e| panic!("{e}"));
+        if made(&rust) == 1 {
+            fewer.push(n);
+        }
+        // The theorems named are all but one.
+        let named: std::collections::BTreeSet<String> = unsafes(&rust).into_iter().collect();
+        assert_eq!(named.len(), ids.len() - 1, "{rust}");
+        assert!(named.is_subset(&ids), "{rust}");
+        found[k].status = proven;
+    }
+    // Places 0 and 3 are of `a` in the first loop, and 4 to 6 in the
+    // second. Place 2 is `x[r * 4 + j]`: unproven it has a window, and a
+    // loop that runs over windows makes no pointers.
+    assert_eq!(fewer, [0, 2, 3, 4, 5, 6]);
+}
+
+/// `x` is only read, by its rows, and the innermost loop also uses all
+/// of it: passes it on, and copies it. It is then not held as a slice, and no
+/// pointer may be made to it.
+#[test]
+fn a_vector_the_loop_also_uses_whole_is_not_reached_from_a_row() {
+    let passed = ROWS
+        .replace("* x[r * 4 + j]\n", "* x[r * 4 + j] + g x\n")
+        .replace("def f (x", "def g (x : Vec f64 12) : f64 := x[0]\ndef f (x");
+    let copied = ROWS
+        .replace("let mut a", "let mut z := zeros 12\n  let mut a")
+        .replace("* x[r * 4 + j]\n", "* x[r * 4 + j]\n        z := x\n")
+        .replace("a[0] + 10.0", "z[1] + a[0] + 10.0");
+    for (n, src) in [passed, copied].iter().enumerate() {
+        assert_ne!(src, ROWS);
+        let module = module(src);
+        let rust = rust_with_all_proved(&module);
+        assert!(!rust.contains(".as_ptr()"), "{rust}");
+        assert!(rust.contains(".as_mut_ptr()"), "{rust}");
+        let value = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+        let value = value.unwrap_or_else(|fault| panic!("{fault}"));
+        let want = (format!("{value}\n"), String::new(), Some(0));
+        assert_eq!(built(&rust, 1001 + n), want, "{rust}");
+    }
+}
+
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
