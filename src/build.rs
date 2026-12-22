@@ -205,11 +205,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         std::fs::create_dir_all(p)
             .map_err(|e| rej(format!("build: mkdir {}: {e}\n", p.display())))?;
     }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    let tmp = std::env::temp_dir().join(format!("ruchy-build-{}-{nanos}", std::process::id()));
-    std::fs::create_dir(&tmp).map_err(|e| rej(format!("build: mkdir {}: {e}\n", tmp.display())))?;
+    let tmp = crate::temp::folder("build").map_err(|e| rej(format!("build: {e}\n")))?;
     let tmp_rs = tmp.join("main.rs");
     std::fs::write(&tmp_rs, rs.as_bytes()).map_err(|e| {
         let _ = std::fs::remove_dir_all(&tmp);

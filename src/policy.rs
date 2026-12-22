@@ -762,14 +762,10 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 Err(e) => return (Err(format!("policy train-rust: current_exe: {e}\n")), 1),
             };
             let use_prove = std::env::var_os(crate::lean::LEAN_VAR).is_some();
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let tmp = std::env::temp_dir()
-                .join(format!("ruchy-train-rust-{}-{nanos}", std::process::id()));
-            if let Err(e) = std::fs::create_dir(&tmp) {
-                return (Err(format!("policy train-rust: mkdir: {e}\n")), 1);
-            }
+            let tmp = match crate::temp::folder("train-rust") {
+                Ok(dir) => dir,
+                Err(e) => return (Err(format!("policy train-rust: {e}\n")), 1),
+            };
             let mut trained = 0usize;
             for (fi, path) in files.iter().enumerate() {
                 let p_s = path.to_string_lossy().to_string();
