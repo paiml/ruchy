@@ -4,9 +4,14 @@ fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
     let mut a = vec![0.0f64; d * d];
     let mut b = vec![0.0f64; d];
     for (row, &t) in x.chunks_exact(d).zip(y) {
-        for ((&v, sums), s) in row.iter().zip(a.chunks_exact_mut(d)).zip(&mut b) {
+        for (i, ((&v, sums), s)) in row
+            .iter()
+            .zip(a.chunks_exact_mut(d))
+            .zip(&mut b)
+            .enumerate()
+        {
             *s += v * t;
-            for (sum, &u) in sums.iter_mut().zip(row) {
+            for (sum, &u) in sums[..=i].iter_mut().zip(row) {
                 *sum += v * u;
             }
         }

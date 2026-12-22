@@ -86,6 +86,25 @@ theorem window_difference_no_underflow (d lo i : Int)
     0 <= i - d /\ i - d <= i /\ i - d = (lo - d) + (i - lo) := by
   omega
 
+-- A loop over the rows `r` with `lo <= r < m` takes the elements from
+-- `lo * d` to `m * d` once, with every check, and gives its turns `d` of
+-- them each, in order. So the turn of `r` gets the elements from `r * d` on:
+-- they start `(r - lo) * d` after the first, all are in what was taken, and
+-- `r * d` needs no check.
+theorem window_row_in_bounds (lo r m d len : Int)
+    (hlo : 0 <= lo) (hr : lo <= r) (hm : r < m) (hd : 0 <= d)
+    (hfit : m * d <= len) (hlen : len <= 18446744073709551615) :
+    lo * d + (r - lo) * d = r * d /\ 0 <= r * d /\ r * d + d <= m * d /\
+      r * d <= 18446744073709551615 := by
+  have hstart : lo * d + (r - lo) * d = r * d := by
+    rw [<- Int.add_mul]
+    congr 1
+    omega
+  have hzero : 0 <= r * d := Int.mul_nonneg (by omega) hd
+  have hstep : (r + 1) * d <= m * d := Int.mul_le_mul_of_nonneg_right (by omega) hd
+  have hnext : (r + 1) * d = r * d + d := by rw [Int.add_mul, Int.one_mul]
+  omega
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -101,3 +120,4 @@ theorem window_difference_no_underflow (d lo i : Int)
 #print axioms window_place_in_bounds
 #print axioms window_part_no_overflow
 #print axioms window_difference_no_underflow
+#print axioms window_row_in_bounds

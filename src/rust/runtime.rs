@@ -131,6 +131,16 @@ fn at(index: i128, len: usize) -> Result<usize, Fault> {
 }
 "##;
 
+/// What `window::chunks` splits a vector with: the rows from `lo` to `hi` of
+/// `size` elements each, if all are in `v`.
+const RUNTIME_ROWS: &str = r##"
+fn rows<T>(v: &[T], lo: u64, hi: u64, size: u64) -> Option<std::slice::ChunksExact<'_, T>> {
+    let at = |row: u64| usize::try_from(row.checked_mul(size)?).ok();
+    let size = usize::try_from(size).ok().filter(|size| *size > 0)?;
+    Some(v.get(at(lo)?..at(hi.max(lo))?)?.chunks_exact(size))
+}
+"##;
+
 const RUNTIME_ZEROS: &str = r##"
 fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
@@ -306,6 +316,7 @@ const PARTS: &[(&[&str], &str)] = &[
     (&["matches("], RUNTIME_MATCHES),
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
+    (&["rows("], RUNTIME_ROWS),
     (&["zeros("], RUNTIME_ZEROS),
     (&["fill("], RUNTIME_FILL),
     (&["zip("], RUNTIME_ZIP),
@@ -318,7 +329,7 @@ pub(super) fn assemble_runtime(body: &str) -> String {
     let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
     let aprender = has(APRENDER);
     let mut rt = String::new();
-    if aprender || has(&["at(", "zeros(", "fill(", "try_from("]) {
+    if aprender || has(&["at(", "rows(", "zeros(", "fill(", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
     if aprender || has(IO) || has(&["zeros(", "fill(", "zip(", "each(", "Rc<", "Rc::"]) {

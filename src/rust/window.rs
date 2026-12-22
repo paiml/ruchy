@@ -21,12 +21,27 @@
 //! A window is taken before the outermost loop at every turn of which it
 //! is the same, so a row used by a loop in a loop is taken once.
 //!
+//! In a loop over rows, as `for r in 0..m` around the one above, the window
+//! of each turn is the next `d` elements. If the rows of all turns are in
+//! the vector, which is looked at once before that loop, they are taken in
+//! turn from `chunks_exact`, and no turn asks whether its window is there:
+//! see `chunks`. The reason that no `r * d` overflows then is
+//! `window_row_in_bounds`.
+//!
 //! Elements that are proven need no window. A loop with no loop in it that
 //! reads a vector at two or more distances from its variable, as a stencil
 //! does, takes them all the same: from one slice LLVM keeps the elements
 //! of a turn for the next one, and moving them between vector registers
 //! costs more than loading them again. It still does so if the loop does
 //! not count from 0, so a loop with such a difference is written to.
+//!
+//! In any other loop with no loop in it, proven elements of a row, as in
+//! `x[r * d + j]`, are reached from a pointer to the start of the row, which
+//! is made before the loop: see `rows`. That leaves fewer operations in the
+//! loop, and LLVM unrolls a short loop in a loop only if these are few.
+//! Making the pointer is safe whatever it points to, as `wrapping_add` is.
+//! Each element is the one it was, read or written under the theorem that
+//! it is in the vector, so no check is left out that was there without this.
 
 use super::{bare, constant, held, inner, reg_ty};
 use crate::ast::BinOp;
@@ -40,7 +55,7 @@ const LONG: usize = 200;
 /// A window: `size` elements of the vector `of` from `from` on, both texts
 /// of values that are the same at every turn.
 #[derive(Clone, PartialEq)]
-struct Window {
+pub(super) struct Window {
     of: Reg,
     from: String,
     size: String,
@@ -55,6 +70,13 @@ pub(super) struct Windows {
     at: HashMap<*const Op, (usize, Far)>,
     /// The arithmetic that cannot overflow as the windows are there.
     smooth: HashSet<*const Op>,
+    /// The pointer each proven read or write of an element in a row uses,
+    /// the vector, and the variable that is added.
+    rows: HashMap<*const Op, (usize, Reg, Reg)>,
+    /// How many pointers there are.
+    pointers: usize,
+    /// The windows that a loop around gives at each of its turns.
+    chunks: Vec<Window>,
     /// Whether this is the copy of a loop for when they are not.
     pub plain: bool,
 }
@@ -92,6 +114,7 @@ struct Seen {
     write: bool,
     /// Whether it needs no window: it is proven, or has one.
     done: bool,
+    proven: bool,
     place: Option<Number>,
 }
 
@@ -205,11 +228,13 @@ impl Search<'_> {
             };
             if let Some((of, i, write)) = place.filter(|(a, ..)| self.around.held.contains(a)) {
                 let id = std::ptr::from_ref(op);
+                let proven = (self.around.proven)(op);
                 self.seen.push(Seen {
                     op: id,
                     of,
                     write,
-                    done: (self.around.proven)(op) || self.around.windows.at.contains_key(&id),
+                    done: proven || self.around.windows.at.contains_key(&id),
+                    proven,
                     place: self.number(known, i),
                 });
             }
@@ -320,7 +345,8 @@ pub(super) struct New {
 /// The windows to take before the loop `op`. For one with no loop in it,
 /// there are some if it needs any and then no check on an element is left.
 /// For another one, there are some if they save a loop in it from taking
-/// them at every turn.
+/// them at every turn, or if no check on an element is left in it or in the
+/// loops in it.
 pub(super) fn find(around: &Around, op: &Op) -> Option<New> {
     let Op::For(_, _, _, ops) = op else {
         return None;
@@ -330,8 +356,14 @@ pub(super) fn find(around: &Around, op: &Op) -> Option<New> {
     }
     let mut nested = Vec::new();
     loops(ops, &mut nested);
-    let new = search(around, op, nested.is_empty())?;
-    (nested.is_empty() || (kept(around, &nested) && saves(around, &nested, &new))).then_some(new)
+    if nested.is_empty() {
+        return search(around, op, true);
+    }
+    if !kept(around, &nested) {
+        return None;
+    }
+    let some = search(around, op, false).filter(|new| saves(around, &nested, new));
+    some.or_else(|| search(around, op, true))
 }
 
 /// Whether no loop in `nested` is written as a closure or holds a vector
@@ -363,9 +395,8 @@ fn saves(around: &Around, nested: &[&Op], new: &New) -> bool {
     })
 }
 
-/// The windows the elements in the loop `op` can have, if any; with `all`,
-/// only if every element that needs one has one.
-fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
+/// What is seen of the elements in the loop `op`.
+fn seen<'a>(around: &'a Around<'a>, op: &Op) -> Option<Search<'a>> {
     let Op::For(var, lo, hi, ops) = op else {
         return None;
     };
@@ -382,12 +413,24 @@ fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
         known.insert(*var, turns(*var, *lo, start, format!("r{hi}"), ops));
     }
     search.walk(ops, &mut known);
+    Some(search)
+}
+
+/// The vectors that `ops` also use in some way other than an element.
+fn wholes(ops: &[Op]) -> impl Fn(Reg) -> bool + '_ {
+    let mut used = super::Uses::default();
+    super::uses(ops, &mut used);
+    move |of| used.other.contains(&of) || measured(ops, of)
+}
+
+/// The windows the elements in the loop `op` can have, if any; with `all`,
+/// only if every element that needs one has one.
+fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
+    let mut search = seen(around, op)?;
     if all {
         search.spread();
     }
-    let mut used = super::Uses::default();
-    super::uses(ops, &mut used);
-    let whole = |of: Reg| used.other.contains(&of) || measured(ops, of);
+    let whole = wholes(inner(op).into_iter().next()?);
     let mut tried = New::default();
     let failed = |s: &&Seen| search.window(s, whole(s.of), &mut tried).is_none();
     let none: Vec<&Seen> = search.seen.iter().filter(failed).collect();
@@ -401,6 +444,127 @@ fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
     let mut new = New::default();
     for one in search.seen.iter().filter(|s| !out.contains(&s.of)) {
         let _ = search.window(one, whole(one.of), &mut new);
+    }
+    (!new.list.is_empty()).then_some(new)
+}
+
+/// The windows that every turn of the loop `op` takes for the loops in it,
+/// if there are any and each is the next row of a vector `op` only reads:
+/// `size` elements from `var * size` on. The size is a register `op` does
+/// not write.
+pub(super) fn chunks(around: &Around, op: &Op) -> Option<Vec<Window>> {
+    let Op::For(var, _, _, ops) = op else {
+        return None;
+    };
+    let mut nested = Vec::new();
+    loops(ops, &mut nested);
+    let mut wrote = HashMap::new();
+    writes(ops, &mut wrote);
+    let moved = wrote.contains_key(var) || around.windows.starts_at_first(*var);
+    if around.windows.plain || moved || nested.is_empty() || !kept(around, &nested) {
+        return None;
+    }
+    let mut list = Vec::new();
+    taken(around, &nested, &mut list)?;
+    let vectors = held(around.f, ops);
+    let row = |w: &Window| {
+        let size = w.size.strip_prefix('r').and_then(|r| r.parse::<Reg>().ok());
+        let place = [
+            format!("r{var}.checked_mul({})?", w.size),
+            format!("{}.checked_mul(r{var})?", w.size),
+        ];
+        size.is_some_and(|r| !wrote.contains_key(&r))
+            && vectors.contains(&(w.of, false))
+            && place.iter().any(|p| {
+                w.from == format!("{p}.checked_add(0u64)?")
+                    || w.from == format!("0u64.checked_add({p})?")
+            })
+    };
+    (!list.is_empty() && list.iter().all(row)).then_some(list)
+}
+
+/// Adds the windows the loops in `nested` will take to `list`. `None` if
+/// one that takes some would have a loop in it that may take more.
+fn taken(around: &Around, nested: &[&Op], list: &mut Vec<Window>) -> Option<()> {
+    for op in nested {
+        let mut deeper = Vec::new();
+        for ops in inner(op) {
+            loops(ops, &mut deeper);
+        }
+        let Some(new) = find(around, op) else {
+            taken(around, &deeper, list)?;
+            continue;
+        };
+        if !deeper.is_empty() {
+            search(around, op, true)?;
+        }
+        for (window, _) in new.list {
+            if !list.contains(&window) {
+                list.push(window);
+            }
+        }
+    }
+    Some(())
+}
+
+impl Rows {
+    /// The element at `op` is at `var` in `row`.
+    fn add(&mut self, op: *const Op, var: Reg, row: (Reg, bool, String)) {
+        let k = self.list.iter().position(|r| *r == row);
+        let k = k.unwrap_or(self.list.len());
+        if k == self.list.len() {
+            self.list.push(row);
+        }
+        self.at.push((op, k, var));
+    }
+}
+
+/// Where the row of a proven element starts and the variable that goes
+/// along it, if it is not in a window.
+fn from_a_row(around: &Around, s: &Seen) -> Option<(String, Reg)> {
+    let n = s.place.as_ref().filter(|_| s.proven)?;
+    let far = n.moves.as_ref()?.far;
+    let free = far.lo.is_none() && !around.windows.at.contains_key(&s.op);
+    free.then(|| (n.base.clone(), far.var))
+}
+
+/// The pointers to take before the loop `op`: for each the vector, whether
+/// the loop writes it, and where the row starts.
+#[derive(Default)]
+pub(super) struct Rows {
+    list: Vec<(Reg, bool, String)>,
+    at: Vec<(*const Op, usize, Reg)>,
+}
+
+/// The rows of proven elements in `op`, if it is a loop with no loop in it
+/// that has any. A vector the loop writes is used through pointers alone or
+/// not at all: a use of its slice would end what the pointers may reach.
+pub(super) fn rows(around: &Around, op: &Op) -> Option<Rows> {
+    let ops = inner(op).into_iter().next()?;
+    let mut nested = Vec::new();
+    loops(ops, &mut nested);
+    if around.windows.plain || !nested.is_empty() {
+        return None;
+    }
+    let search = seen(around, op)?;
+    let whole = wholes(ops);
+    let mut new = Rows::default();
+    for s in &search.seen {
+        let same: Vec<&Seen> = search.seen.iter().filter(|o| o.of == s.of).collect();
+        let write = same.iter().any(|o| o.write);
+        let places: Vec<_> = same.iter().map(|o| from_a_row(around, o)).collect();
+        if write && (whole(s.of) || places.contains(&None)) {
+            continue;
+        }
+        let Some((from, var)) = from_a_row(around, s) else {
+            continue;
+        };
+        // One that starts at 0 gains nothing by itself.
+        let others = || places.iter().flatten().any(|p| p.0 != from);
+        if from == "0u64" && !(write && others()) {
+            continue;
+        }
+        new.add(s.op, var, (s.of, write, from));
     }
     (!new.list.is_empty()).then_some(new)
 }
@@ -440,9 +604,93 @@ impl Windows {
         })
     }
 
+    /// Takes the windows `new` of `chunks`, for the loop from `lo` to `hi`.
+    /// The condition under which all its turns have theirs. `v` and a number
+    /// is what gives them, and `c` and that number is the one of a turn.
+    pub(super) fn split(&mut self, new: Vec<Window>, lo: Reg, hi: Reg) -> String {
+        let (mut some, mut all) = (String::new(), String::new());
+        for (k, Window { of, size, .. }) in (self.chunks.len()..).zip(&new) {
+            some += &format!("Some(v{k}), ");
+            all += &format!("rows(h{of}, r{lo}, r{hi}, {size}), ");
+        }
+        self.chunks.extend(new);
+        format!("if let ({some}) = ({all}) {{")
+    }
+
+    /// How a loop from `lo` to `hi`, with its count in `_i` and `label`,
+    /// goes through the last `n` windows of `split`: what each turn gets,
+    /// and from what.
+    pub(super) fn zipped(&self, n: usize, label: u32, [lo, hi]: [Reg; 2]) -> [String; 2] {
+        let (mut each, mut all) = (format!("_i{label}"), format!("(r{lo}..r{hi})"));
+        for k in self.chunks.len() - n..self.chunks.len() {
+            each = format!("({each}, c{k})");
+            all += &format!(".zip(v{k})");
+        }
+        [each, all]
+    }
+
+    /// Takes `new` too, if a loop around gives all of it. The line before
+    /// the loop.
+    pub(super) fn given(&mut self, new: &New) -> Option<String> {
+        let at = |(w, _): &(Window, bool)| self.chunks.iter().position(|c| c == w);
+        let from: Option<Vec<usize>> = new.list.iter().map(at).collect();
+        let (mut names, mut values) = (String::new(), String::new());
+        for (k, c) in (self.count..).zip(from?) {
+            names += &format!("w{k}, ");
+            values += &format!("c{c}, ");
+        }
+        Some(format!("let ({names}) = ({values});"))
+    }
+
+    /// Takes `new` too. The lines before the loop that make its pointers.
+    /// Those to a vector the loop writes are all made from one, as a second
+    /// one from the slice would end what the first may reach.
+    pub(super) fn point(&mut self, new: Rows) -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut made = HashSet::new();
+        for (k, (of, write, from)) in (self.pointers..).zip(&new.list) {
+            if made.insert(*of) {
+                let mark = if *write { "_mut" } else { "" };
+                lines.push(format!(
+                    "let (m{of}, p{of}) = (h{of}.len(), h{of}.as{mark}_ptr());"
+                ));
+            }
+            let from = from.replace(".checked_", ".wrapping_").replace(")?", ")");
+            lines.push(format!("let q{k} = p{of}.wrapping_add(({from}) as usize);"));
+        }
+        let of = |k: usize| new.list[k].0;
+        let first = self.pointers;
+        self.rows
+            .extend((new.at.iter()).map(|(op, k, var)| (*op, (first + k, of(*k), *var))));
+        self.pointers += new.list.len();
+        lines
+    }
+
+    /// The length of the vector and the place in memory of the element that
+    /// `op` reads or writes, if it is in a row.
+    pub(super) fn row(&self, op: &Op) -> Option<[String; 2]> {
+        let (k, of, var) = self.rows.get(&std::ptr::from_ref(op))?;
+        Some([
+            format!("m{of}"),
+            format!("*q{k}.wrapping_add(r{var} as usize)"),
+        ])
+    }
+
     /// Whether a window in use starts at the first value of `var`.
     pub(super) fn starts_at_first(&self, var: Reg) -> bool {
         (self.at.values()).any(|(_, far)| far.var == var && far.lo.is_some())
+    }
+
+    /// Has the loop being written use `new`.
+    pub(super) fn take(&mut self, new: New) {
+        let first = self.count;
+        self.at.extend(
+            new.at
+                .into_iter()
+                .map(|(op, (k, far))| (op, (first + k, far))),
+        );
+        self.smooth.extend(new.smooth);
+        self.count += new.list.len();
     }
 
     /// Takes `new` too. The lines before the two copies of the loop: where
@@ -461,15 +709,8 @@ impl Windows {
             some += &format!("Some(w{k}), ");
             all += &format!("h{of}.{get}(b{k}..).and_then(|w| w.{get}(..n{k})), ");
         }
-        let first = self.count;
-        self.at.extend(
-            new.at
-                .into_iter()
-                .map(|(op, (k, far))| (op, (first + k, far))),
-        );
-        self.smooth.extend(new.smooth);
-        self.count += new.list.len();
         let count = 2 * new.list.len();
+        self.take(new);
         [
             format!("let [{names}] = (|| Some([{values}]))().unwrap_or([usize::MAX; {count}]);"),
             format!("if let ({some}) = ({all}) {{"),
@@ -543,9 +784,34 @@ mod tests {
         let at = text.find("Some(w0)").unwrap();
         assert!(text[at..].contains("'l0:"), "{text}");
         // One that moves with the outer loop is taken in it.
-        let text = emitted("  let mut s := 0.0\n  for i in 0..d do\n    for j in 0..d do\n      s := s + x[i * d + j]\n  s");
+        let text = emitted("  let mut s := 0.0\n  for i in 0..d do\n    for j in 0..d do\n      s := s + x[i * r + j]\n  s");
         assert_eq!(taken(&text).len(), 1, "{text}");
         assert!(text.find("'l0:") < text.find("Some(w0)"), "{text}");
+    }
+
+    #[test]
+    fn a_loop_over_rows_looks_once_whether_they_are_there() {
+        let text = emitted("  let mut s := 0.0\n  for i in 0..d do\n    for j in 0..d do\n      s := s + x[i * d + j]\n  s");
+        assert!(taken(&text).is_empty(), "{text}");
+        let at = text.find("if let (Some(v0), ) = (rows(h").unwrap();
+        assert!(text[at..].contains("'l0: for (_i0, c0) in"), "{text}");
+        assert!(text[at..].contains("let (w0, ) = (c0, );"), "{text}");
+        // The other copy keeps its checks.
+        assert!(text[at..].contains("} else {"), "{text}");
+        assert!(text.contains("at(i128::from("), "{text}");
+        // The windows are apart, or overlap, or are of another size: each
+        // turn asks for its own.
+        for (rows, place) in [
+            ("0..d", "i * r + j"),
+            ("0..d", "i * d + r + j"),
+            ("0..d", "(i + 1) * d + j"),
+        ] {
+            let text = emitted(&format!(
+                "  let mut s := 0.0\n  for i in {rows} do\n    for j in 0..d do\n      s := s + x[{place}]\n  s"
+            ));
+            assert!(!text.contains("Some(v0)"), "{place}: {text}");
+            assert_eq!(taken(&text).len(), 1, "{place}: {text}");
+        }
     }
 
     #[test]
@@ -567,8 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn a_loop_with_loops_that_need_no_window_has_none() {
+    fn a_loop_with_loops_has_windows_if_no_check_is_left_in_it() {
         let text = emitted("  let mut s := 0.0\n  for i in 0..d do\n    s := s + x[r * d + i]\n    for j in 0..2 do\n      s := s + 1.0\n  s");
+        assert_eq!(taken(&text).len(), 1, "{text}");
+        assert!(text.find("Some(w0)") < text.find("'l0:"), "{text}");
+        // The place in the loop in it moves with both loops' variables.
+        let text = emitted("  let mut s := 0.0\n  for i in 0..d do\n    s := s + x[r * d + i]\n    for j in 0..2 do\n      s := s + x[i * j]\n  s");
         assert!(taken(&text).is_empty(), "{text}");
     }
 }

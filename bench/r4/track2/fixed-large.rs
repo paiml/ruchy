@@ -5,9 +5,9 @@ fn fit(x: &[[f64; 16]], y: &[f64], ridge: f64) -> f64 {
     let mut a = [[0.0f64; 16]; 16];
     let mut b = [0.0f64; 16];
     for (row, &t) in x.iter().zip(y) {
-        for ((&v, sums), s) in row.iter().zip(&mut a).zip(&mut b) {
+        for (i, ((&v, sums), s)) in row.iter().zip(&mut a).zip(&mut b).enumerate() {
             *s += v * t;
-            for (sum, &u) in sums.iter_mut().zip(row) {
+            for (sum, &u) in sums[..=i].iter_mut().zip(row) {
                 *sum += v * u;
             }
         }

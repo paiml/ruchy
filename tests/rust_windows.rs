@@ -21,7 +21,8 @@ fn both(name: &str, src: &str) -> (Option<i32>, String) {
             .unwrap()
     };
     let text = String::from_utf8(ruchy(&["transpile"]).stdout).unwrap();
-    assert!(text.contains("Some(w0)"), "{name} has no window:\n{text}");
+    let has = text.contains("Some(w0)") || text.contains("Some(v0)");
+    assert!(has, "{name} has no window:\n{text}");
     std::fs::write(dir.join("t.rs"), &text).unwrap();
     let built = Command::new("rustc")
         .args(["--edition", "2021", "-O", "-o", "t", "t.rs"])
@@ -154,6 +155,42 @@ fn a_place_before_the_variable_gives_what_the_interpreter_gives() {
         ("near-below", 1, 4, 2, 3, 1),
     ] {
         let (got, out) = both(name, &program(lo, hi, d));
+        assert_eq!(got, Some(code), "{name}: {out}");
+        let turns = out.lines().filter(|l| *l == ".").count();
+        assert_eq!(turns, dots, "{name}: {out}");
+    }
+}
+
+/// Rows that a loop around takes at once from the vector it splits.
+#[test]
+fn rows_taken_at_once_give_what_the_interpreter_gives() {
+    let program = |[len, lo, hi, d]: [u64; 4]| {
+        format!(
+            "def f (x : Vec f64 n) (lo : Nat) (hi : Nat) (d : Nat) : Result f64 IoError :=\n  let mut s := 0.0\n  \
+             for r in lo..hi do\n    let mut p := 0.0\n    \
+             for j in 0..d do\n      p := p + nat_to_f64 (j + 1) * x[r * d + j]\n    \
+             s := s * 2.0 + p + nat_to_f64 (print \".\")?\n  Ok s\n\n\
+             def main : Result f64 IoError :=\n  let mut v := zeros {len}\n  \
+             for i in 0..{len} do\n    v[i] := nat_to_f64 i\n  let ⟨n, x⟩ := v\n  f x {lo} {hi} {d}\n"
+        )
+    };
+    for (name, sizes, code, dots) in [
+        ("split", [12, 0, 3, 4], 0, 3),
+        ("split-from", [12, 1, 3, 4], 0, 2),
+        ("split-longer", [15, 0, 3, 4], 0, 3),
+        // No turns, or turns of no elements, also where no row could be.
+        ("split-none", [2, 9, 9, 4], 0, 0),
+        ("split-backwards", [2, 9, 1, 4], 0, 0),
+        ("split-empty", [2, 0, 3, 0], 0, 3),
+        // The third row is cut short, or there is none.
+        ("split-past", [11, 0, 3, 4], 3, 2),
+        ("split-far", [12, 0, 1 << 40, 4], 3, 3),
+        // `r * d` overflows for the last turn, which is never reached,
+        // or for the first.
+        ("split-last", [12, 0, u64::MAX, 4], 3, 3),
+        ("split-first", [12, 1 << 62, (1 << 62) + 1, 4], 3, 0),
+    ] {
+        let (got, out) = both(name, &program(sizes));
         assert_eq!(got, Some(code), "{name}: {out}");
         let turns = out.lines().filter(|l| *l == ".").count();
         assert_eq!(turns, dots, "{name}: {out}");
