@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Compares the rows of scripts/measure-caps.sh with their limits. Fails when a
-# measure is over its limit, has none, or was not taken.
+# measure is over its limit, has none, was not taken, or stands twice.
 #
 #   scripts/check-caps.sh MEASURED.tsv LIMITS.tsv
 #   scripts/check-caps.sh --self-test
@@ -10,6 +10,7 @@ check() {
   awk -F'\t' '
     /^#/ || !NF { next }
     NF != 3 || $3 !~ /^[1-9][0-9]*$/ { print "not a row of " FILENAME ": " $0; bad = 1; next }
+    seen[FILENAME, $1, $2]++ { print "twice in " FILENAME ": " $1 " " $2; bad = 1; next }
     FILENAME == ARGV[1] { got[$1 "\t" $2] = $3; machine[$1] = 1; n++; next }
     machine[$1] { limit[$1 "\t" $2] = $3 }
     END {
@@ -44,6 +45,7 @@ self_test() {
   expect 1 "m b: was not measured" 'm\ta\t1\n'
   expect 1 "m c: has no limit" 'm\ta\t1\nm\tb\t1\nm\tc\t1\n'
   expect 1 "nothing was measured" ''
+  expect 1 "twice in" 'm\ta\t1\nm\ta\t1\nm\tb\t1\n'
   expect 1 "not a row" 'm\ta\t\nm\tb\t1\n'
   expect 1 "has no limit" 'new\ta\t1\n'
   rm -rf "${dir:?}"

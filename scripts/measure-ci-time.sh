@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # How long CI takes, from GitHub's job records: the seconds of the longest job
-# of a run, as the median over the last successful runs on `main`. Only jobs on
+# of a run, as the median (the lower of the middle two) over the last successful runs on `main`. Only jobs on
 # GitHub-hosted machines count, and not the time a job waits for one. Needs
 # `gh` with a token that reads.
 #
