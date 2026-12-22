@@ -73,6 +73,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            bench/gpu
       - name: Cache Lean 4.15.0 toolchain
         id: lean-cache
         uses: actions/cache@v4
@@ -103,6 +107,10 @@ jobs:
             ./target/debug/ruchy transpile --out "$OUT_DIR" "$prog"
             ./target/debug/ruchy transpile --check "$OUT_DIR" "$prog"
           done
+      # The kernels need `aprender-gpu`, so they are in a crate of their own. No GPU is needed here.
+      - name: Check that the GPU kernels give the committed PTX texts
+        working-directory: bench/gpu
+        run: cargo run --locked -- check
       - name: Verify PAIML 0.8X+ version equality and self-test gate
         run: |
           set -euo pipefail

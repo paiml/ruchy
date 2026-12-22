@@ -18,7 +18,7 @@ Instructions are counted by `valgrind` with Rust 1.95.0. A count is not a time: 
 
 Yes. They were taken 28 times on GitHub's machines (Intel, AMD, Neoverse N2 and V3; valgrind 3.22 and 3.26). The binary's size and the counts of running programs were the same to 0.005%, building Ruchy to 0.012%, `transpile` to 0.16% and `rustc` to 0.24%.
 
-That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-arm`, and the workflow names both. On `ubuntu-24.04` the older C library takes about 5% more instructions for `transpile` on x86-64: a new image needs new measurements of the same commit.
+That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-arm`, and the workflow names both. On `ubuntu-24.04`, with an older C library and an older valgrind, `transpile` takes 4 to 6% more instructions on x86-64: a new image needs new measurements of the same commit.
 
 ## The limits
 

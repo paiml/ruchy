@@ -1,23 +1,35 @@
 -- The dot product of two vectors of f32, in a stated order.
 --
--- 32 sums run side by side, each a chain of fused multiply-adds. Every 4096
--- elements they are added to 32 totals and start again at zero, so that a
--- block does not depend on the one before it. What is left goes through 8
--- sums, then one. The same order must hold wherever this runs.
+-- 32 sums run side by side, each a chain of fused multiply-adds that starts
+-- at zero every 4096 elements (a block). The first block's sums start the
+-- total. After it, the sums of 64 blocks at a time (a group) are added up,
+-- and then added to the total: a GPU can do the blocks, and the groups, at
+-- the same time. What is left goes through 8 sums, then one. The same order
+-- must hold wherever this runs; `dot_gpu.ruchy` has it for a GPU.
 def dot (a b : Vec f32 n) : f32 :=
   let len := a.len
   let whole := len / 32 * 32
+  let first := if whole < 4096 then whole else 4096
   let mut t := fill 32 (f64_to_f32 0.0)
   let mut at := 0
-  while at < whole do
-    let stop := if whole - at < 4096 then whole else at + 4096
-    let mut s := fill 32 (f64_to_f32 0.0)
-    while at < stop do
-      for k in 0..32 do
-        s[k] := fma_f32 a[at + k] b[at + k] s[k]
-      at := at + 32
+  while at < first do
     for k in 0..32 do
-      t[k] := t[k] + s[k]
+      t[k] := fma_f32 a[at + k] b[at + k] t[k]
+    at := at + 32
+  while at < whole do
+    let end := if whole - at < 262144 then whole else at + 262144
+    let mut g := fill 32 (f64_to_f32 0.0)
+    while at < end do
+      let stop := if end - at < 4096 then end else at + 4096
+      let mut s := fill 32 (f64_to_f32 0.0)
+      while at < stop do
+        for k in 0..32 do
+          s[k] := fma_f32 a[at + k] b[at + k] s[k]
+        at := at + 32
+      for k in 0..32 do
+        g[k] := g[k] + s[k]
+    for k in 0..32 do
+      t[k] := t[k] + g[k]
   for k in 0..16 do
     t[k] := t[k] + t[k + 16]
   let mut r := fill 8 (f64_to_f32 0.0)

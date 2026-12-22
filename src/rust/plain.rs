@@ -798,11 +798,7 @@ fn binary(op: BinOp, ty: &Ty, a: &Expr, b: &Expr) -> R<Expr> {
         return Ok(e);
     }
     let checked = |name| Ok(Expr::checked(name, rust_type(ty), &[a, b]));
-    // A NaN makes the opposite of `<` something else than `>=`.
-    let compare = |sign, opposite| {
-        let sure = whole || matches!(op, BinOp::Eq | BinOp::Ne);
-        Ok(Expr::compare(sign, sure.then_some(opposite), a, b))
-    };
+    let compare = |sign, opposite| Ok(compare(op, ty, (a, b), sign, opposite));
     let sign = match (op, whole) {
         (BinOp::Add, true) => return checked("checked_add"),
         (BinOp::Sub, true) => return checked("checked_sub"),
@@ -828,4 +824,15 @@ fn binary(op: BinOp, ty: &Ty, a: &Expr, b: &Expr) -> R<Expr> {
     // Rust's own `/` and `%` panic where the interpreter faults.
     e.panics |= whole;
     Ok(e)
+}
+
+/// `opposite` is the sign for the negated comparison.
+fn compare(op: BinOp, ty: &Ty, (a, b): (&Expr, &Expr), sign: &str, opposite: &str) -> Expr {
+    // A NaN makes the opposite of `<` something else than `>=`.
+    let whole = matches!(ty, Ty::Int | Ty::Nat);
+    let sure = whole || matches!(op, BinOp::Eq | BinOp::Ne);
+    // Between two literals Rust would choose a type of its own.
+    let known = !(a.untyped && b.untyped) || *ty == Ty::F64;
+    let left = if known { a } else { &a.typed(rust_type(ty)) };
+    Expr::compare(sign, sure.then_some(opposite), left, b)
 }

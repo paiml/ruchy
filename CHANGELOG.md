@@ -16,7 +16,10 @@
 - **New built-in `fma_f32 a b c`:** `a * b + c`, rounded once, with the same bits in the interpreter, machine code, WASM and emitted Rust. No other built-in fuses, and no engine fuses on its own.
 - **`ruchy replace` writes loops the compiler can turn into vector code:** a loop that takes 32 elements of its slices at a time becomes a loop over `as_chunks::<32>()`, with its checks made once before it (Rust 1.88 or newer). It now also takes `unsafe` functions and functions with `#[target_feature]`, and times slices of three lengths (`--lengths`).
 - **`ruchy replace --new-order`:** for a definition that adds floats in another order than the Rust function. The new bodies must agree with the interpreter bit for bit, and the report says how far results move from the old ones.
-- **A dot product of `f32` written in Ruchy** (`bench/kernels/`): faster than aprender's on NEON, up to 2.1 times on a busy host, and not faster on AVX2 or AVX-512. (#677)
+- **A dot product of `f32` written in Ruchy** (`bench/kernels/`): faster than aprender's on NEON, up to 2.1 times on a busy host. On AVX2 it is no faster, and on AVX-512 it is 3 to 4 times slower. (#677)
+- **`ruchy replace --ptx`:** writes a Ruchy definition as a kernel for an NVIDIA GPU, in Rust that calls the PTX builder of `aprender-gpu`. Ruchy itself gets no dependency. Where the interpreter faults the kernel sets a flag and stores nothing. (#677)
+- **The dot product on a GPU** (`bench/kernels/README.md`): two generated kernels give the bits of the CPU version on an RTX 4090. On a busy host they were 1.0 to 1.6 times as fast as cuBLAS up to 4 million elements, and level with it above.
+- **Fixed in `ruchy replace`:** a loop with a list that holds a value from outside it could give Rust that does not compile, a comparison of two `f32` constants was done in `f64`, and only the first `enable` of a `#[target_feature]` was read.
 - **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Limits on what Ruchy costs take its place (`bench/caps/limits.tsv`): binary size, the instructions to build Ruchy and to compile and run six programs, and CI time. They are checked every night on x86-64 and arm64. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22

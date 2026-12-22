@@ -259,7 +259,7 @@ impl Expr {
         let texts: Vec<&str> = items.iter().map(|e| &*e.text).collect();
         let given: Vec<&Expr> = items.iter().collect();
         let mut e = Expr::new(format!("[{}]", texts.join(", ")), POSTFIX, &given);
-        e.untyped = true;
+        e.untyped = items.iter().all(|e| e.untyped);
         e
     }
 

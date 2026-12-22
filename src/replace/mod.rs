@@ -8,6 +8,7 @@
 //! which definition it came from; `--check` writes it again and compares.
 
 mod measure;
+mod ptx;
 mod source;
 
 use crate::ir::{Func, Module};
@@ -42,6 +43,7 @@ struct Args {
     edition: String,
     range: Option<(f64, f64)>,
     new_order: bool,
+    ptx: bool,
     lengths: Vec<usize>,
 }
 
@@ -53,7 +55,11 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
         return (Ok(help.to_string()), 0);
     }
     let done = parse(args).and_then(|a| {
-        let done = if a.check { check(&a) } else { replace(&a) };
+        let done = match (a.check, a.ptx) {
+            (true, _) => check(&a),
+            (_, true) => kernel(&a),
+            _ => replace(&a),
+        };
         done.map_err(|e| (e, 1))
     });
     match done {
@@ -80,6 +86,7 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             "--dry-run" => out.dry_run = true,
             "--allow-tie" => out.allow_tie = true,
             "--new-order" => out.new_order = true,
+            "--ptx" => out.ptx = true,
             "--lengths" => {
                 let text = value()?;
                 out.lengths = lengths(&text).ok_or((
@@ -101,6 +108,13 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             }
             file => files.push(file.to_string()),
         }
+    }
+    let tuned = out.new_order || out.allow_tie || out.range.is_some();
+    if out.ptx && (tuned || out.check || !out.have.is_empty() || out.lengths != LENGTHS) {
+        return Err((
+            "`--ptx` goes only with `--dry-run` and `--edition`".into(),
+            2,
+        ));
     }
     match (out.check, &files[..]) {
         (true, [file]) => out.target.clone_from(file),
@@ -239,17 +253,51 @@ fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, Str
         }
         let used = used(&how, &body);
         let marked = format!("{MARK}{from} {style}{used}{order}\n{body}");
-        let function = format!("{} {{\n{marked}}}", src[found.head.clone()].trim_end());
-        let function = pretty(&function, folder(&args.target), &args.edition);
-        let file = format!(
-            "{}{function}{}",
-            &src[..found.head.start],
-            &src[found.body.end + 1..]
-        );
+        let file = with_body(src, found, &marked, folder(&args.target), &args.edition);
         bodies.push(body);
         out.push(Way { style, file });
     }
     Ok(out)
+}
+
+/// The file with another body in one function.
+fn with_body(src: &str, found: &Found, body: &str, dir: &Path, edition: &str) -> String {
+    let function = format!("{} {{\n{body}}}", src[found.head.clone()].trim_end());
+    let function = pretty(&function, dir, edition);
+    let (before, after) = (&src[..found.head.start], &src[found.body.end + 1..]);
+    format!("{before}{function}{after}")
+}
+
+/// Writes a function that builds a GPU kernel. It is not timed: that
+/// takes a GPU, and the crates the file uses.
+fn kernel(args: &Args) -> Result<String, String> {
+    let (def_file, def) = split(&args.def)?;
+    let (rust_file, name) = split(&args.target)?;
+    let src = read(Path::new(rust_file))?;
+    let found = source::find(&src, name)?;
+    let body = crate::stack::deep(|| {
+        let module = compile(Path::new(def_file))?;
+        kernel_body(definition(&module, def)?, &found)
+    })?;
+    let from = from_folder_of(rust_file, &args.def)?;
+    let marked = format!("{MARK}{from} {}\n{body}", ptx::STYLE);
+    let file = with_body(&src, &found, &marked, folder(rust_file), &args.edition);
+    if args.dry_run {
+        let new = source::find(&file, name)?;
+        let text = &file[new.head.start..=new.body.end];
+        return Ok(format!("`{name}` would become:\n\n{text}\n"));
+    }
+    std::fs::write(rust_file, &file).map_err(|e| format!("write {rust_file}: {e}"))?;
+    Ok(format!(
+        "The kernel was written to {rust_file}. It was not run: compare it with the interpreter on a GPU.\n"
+    ))
+}
+
+fn kernel_body(func: &Func, found: &Found) -> Result<String, String> {
+    if found.ret != source::KERNEL || !found.params.is_empty() {
+        return Err("a function for `--ptx` takes nothing and returns `PtxKernel`".into());
+    }
+    ptx::body(func)
 }
 
 /// ` use=…` with the built-ins of the file that a body calls.
@@ -663,19 +711,22 @@ fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<
     let found = source::around(src, at)?;
     let module = compile(&folder(&args.target).join(file))?;
     let func = definition(&module, def)?;
+    let line = src[at..].find('\n').map_or(src.len(), |n| at + n);
+    let same = |body: &str| match tight(body) == tight(&src[line..found.body.end]) {
+        true => Ok(()),
+        false => Err(format!(
+            "the body is not what `{from}` gives; run `ruchy replace` again"
+        )),
+    };
+    if style == ptx::STYLE {
+        return same(&kernel_body(func, &found)?);
+    }
     same_types(func, &found)?;
     let known = styles(&have(used), &found.attributes());
     let how = known.iter().find(|(name, _)| *name == style);
     let (_, how) = how.ok_or_else(|| format!("no style `{style}`"))?;
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-    let body = plain::body(func, &names, how)?;
-    let line = src[at..].find('\n').map_or(src.len(), |n| at + n);
-    if tight(&body) == tight(&src[line..found.body.end]) {
-        return Ok(());
-    }
-    Err(format!(
-        "the body is not what `{from}` gives; run `ruchy replace` again"
-    ))
+    same(&plain::body(func, &names, how)?)
 }
 
 /// A text without what a formatter may change.
@@ -687,5 +738,9 @@ fn tight(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod ptx_tests;
+#[cfg(test)]
+mod simulate;
 #[cfg(test)]
 mod tests;
