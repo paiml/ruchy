@@ -1,4 +1,4 @@
-# arm64 host, 2026-12-22, rustc 1.100.1, emitter at f38d13518
+# arm64 host, 2026-12-22, rustc 1.100.1, emitter at f38d13518, references at 1f9026a5b
 # aarch64, core 19, proven checks left out: true, median of 10 runs
 # load at start: 0.95
 track	program	reference	reference s	emitted s	ratio
@@ -9,7 +9,7 @@ track	program	reference	reference s	emitted s	ratio
 1	fixed-large	fixed-large-slices	0.1219	0.1291	0.944
 2	fixed-large	fixed-large-slices	0.1219	0.1291	0.944
 1	fixed-small	fixed-small-slices	0.1887	0.1659	1.137
-2	fixed-small	fixed-small	0.1515	0.1659	0.913
+2	fixed-small	track2/fixed-small	0.1515	0.1659	0.913
 1	gather-large	gather-large-u32	0.3964	0.4115	0.963
 2	gather-large	gather-large-u32	0.3964	0.4115	0.963
 1	gather-small	gather-small-u32	0.3296	0.3297	1.000

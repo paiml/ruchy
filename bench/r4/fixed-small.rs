@@ -60,10 +60,8 @@ fn fit(x: &[[f64; 8]], y: &[f64], ridge: f64) -> f64 {
     for i in 0..d {
         a[i][i] += ridge;
     }
-    let Some(l) = factor(a.as_flattened(), d) else {
-        return 0.0;
-    };
-    let w = solve(&l, &b, d);
+    let l = factor(a.as_flattened(), d);
+    let w = l.map_or_else(|| vec![0.0; d], |l| solve(&l, &b, d));
     let mut loss = 0.0f64;
     for (row, &t) in x.iter().zip(y) {
         let mut p = 0.0f64;
