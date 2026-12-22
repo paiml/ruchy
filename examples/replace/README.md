@@ -28,10 +28,10 @@ so not a verdict:
 - `peak` gives the same bits as before.
 - `energy` does **not**: it adds the squares up in another order, which is
   why it can be faster. `ruchy replace` does that only with `--new-order`.
-  It then prints the most that a result moved among the inputs it tried,
-  here 0.0005% of it. That is not a limit: for 441,000 samples that are all
-  0.7, the two results differ by 0.4%, and the new one is nearer to the
-  exact sum.
+  It then prints the most that a result moved among 4,000 inputs of ordinary
+  size, here less than 0.0005% of it. That is not a limit: for 441,000
+  samples that are all 0.7, the two results differ by 0.4%, and the new one
+  is nearer to the exact sum.
 
 ## Do it in your own crate
 
