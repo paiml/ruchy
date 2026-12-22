@@ -1,5 +1,19 @@
 # Changelog
 
+## [5.20.0] - 2026-12-22
+
+**Waiver.** The owner waived R3 (edit-to-result beats cargo) and R4 (emitted Rust beats hand-written safe Rust) of `docs/specifications/ruchy-5.0-diet.md` for 5.20.0 only. Both are still open (#435, #433). This release makes no general "faster than Rust" claim; the per-kernel figures in `docs/benchmarks/vs-rust-speedup.json` include losses.
+
+- **Self-play LM, experimental (`ruchy lm`):** the committed sealed-test scorecard (`docs/benchmarks/self-play-scorecard.json`, 300 tasks, 8 hidden inputs each) is 0/300 for the trained model and 0/300 for the control. Added `--export-v2` (binary `APR` v2 checkpoints), `--eval-scorecard`, a grammar-masked sampler, shortcut-rejecting multi-input rewards, and a paired McNemar verifier (`scripts/verify-self-play-scorecard.sh`). (#659, #660, #661, #662, #663)
+- **Rust schedules (`ruchy build --schedule s0|s1|s2|s3`, `ruchy policy --train-rust`):** `s0` is the default. `s1` and `s3` emit wrapping arithmetic on operations that are not proven, and are opt-in. A test on x86-64 and arm64 compares all four with the interpreter on one kernel. (#658, #664)
+- **Rattle output (`.rt`):** a real `#![dialect(Rust)]` emitter for a small subset; anything outside it is refused. The outside checker's binary is pinned by SHA-256. (#657)
+- **Five-artifact schema:** `contracts/ruchy-five-artifact-v1.yaml` is frozen, with 8 synthetic fixture rows. (#654)
+- **Release scripts:** the 24-hour cadence gate reads crates.io first and refuses clock overrides; the Hugging Face exporter is split in two repositories and scans for sealed-test leakage. Nothing is uploaded to Hugging Face with this release. (#655, #663, #664)
+- **Smaller source:** 2,056 lines removed from `src/`, with a line-budget gate (`scripts/verify-loc-budget.sh`). (#656)
+- **Pages dashboard:** <https://paiml.github.io/ruchy/>, built from the committed receipts. It is not part of the crate. (#665)
+- **README** rewritten and checked against a SHACL shape. (#653)
+- **YAML examples:** Kalman and PID, Black-Scholes, and an RK4 pendulum. (#650, #651, #652)
+
 ## [5.19.0] - 2026-12-21
 - **Native Compiler Driver (`ruchy build`, `src/build.rs`):** Compiles standalone binaries via `rustc` with optional Lean `4.15.0` `--prove`, `--strict`, `--size`, `--native`, and `--asm`. Enforces `module.verify()`, `sites::check`, `oblige::secret`, `total::fallback_names`, and `lean::check_uncached`.
 - **Faster, Smaller, Safer Generated Rust (`examples/vs_rust/` & `benchmarks/vs_rust_hot/`):**
