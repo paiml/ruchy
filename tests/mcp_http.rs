@@ -22,11 +22,12 @@ tool def greet (s : Str) : Str := s
 ";
 const TOKEN: &str = "a-token-of-these-tests";
 
-/// The file of the tools, written once.
+/// The file of the tools, written once by each process.
 fn tools() -> &'static str {
     static FILE: OnceLock<String> = OnceLock::new();
     FILE.get_or_init(|| {
-        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("http-tools.ruchy");
+        let name = format!("http-tools-{}.ruchy", std::process::id());
+        let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         std::fs::write(&path, TOOLS).unwrap_or_else(|e| panic!("{e}"));
         path.to_string_lossy().into_owned()
     })

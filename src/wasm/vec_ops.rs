@@ -179,7 +179,7 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_fault_propagate(&mut self) -> Result<(), String> {
+    pub(super) fn emit_fault_propagate(&mut self) -> Result<(), String> {
         self.global_get(G_FAULT);
         self.code.extend_from_slice(&[0x04, 0x40]);
         self.global_get(G_DEPTH);
@@ -198,7 +198,7 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_load_ty(&mut self, ty: &Ty, off: u8, ctx: &str) -> Result<(), String> {
+    pub(super) fn emit_load_ty(&mut self, ty: &Ty, off: u8, ctx: &str) -> Result<(), String> {
         match ty {
             Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x29, 0x03, off]),
             Ty::F64 => self.code.extend_from_slice(&[0x2b, 0x03, off]),
@@ -211,7 +211,7 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_store_ty(&mut self, ty: &Ty, off: u8, ctx: &str) -> Result<(), String> {
+    pub(super) fn emit_store_ty(&mut self, ty: &Ty, off: u8, ctx: &str) -> Result<(), String> {
         match ty {
             Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x37, 0x03, off]),
             Ty::F64 => self.code.extend_from_slice(&[0x39, 0x03, off]),
@@ -677,7 +677,6 @@ impl FnEmit<'_> {
             self.emit_if_fault(FAULT_INDEX)?;
         }
         if d != a || self.aliased_vecs.contains(&a) {
-            *self.used_cow = true;
             self.local_get(a_loc);
             self.i32_const(esz);
             self.i32_const(if d != a { 1 } else { 0 });

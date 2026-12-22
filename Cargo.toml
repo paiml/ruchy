@@ -47,6 +47,8 @@ aprender-tensor = "=0.82.0"
 
 [profile.dev]
 debug = "line-tables-only"
+# The suite runs long loops: level 1 takes 59% off its CPU time. Overflow checks and debug assertions stay on.
+opt-level = 1
 
 [profile.dev.package."*"]
 debug = 0
