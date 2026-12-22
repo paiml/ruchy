@@ -44,9 +44,12 @@ tool def div (a b : Int) : Int := a / b
 tool def wide (a : Int) : Str := \"text\"
 ";
 
-/// A file holding `src`, in a directory of this test run.
+/// A file holding `src`, in a directory of this process: a runner may give each test its own.
 fn file(name: &str, src: &str) -> String {
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let dir =
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let path = dir.join(name);
     std::fs::write(&path, src).unwrap_or_else(|e| panic!("{e}"));
     path.to_string_lossy().into_owned()
 }
