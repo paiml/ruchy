@@ -189,3 +189,38 @@ What is known of the two:
   interpreter does not have.
 
 There is still no run on a quiet x86-64 host, and the set is not frozen.
+
+## Eight rows at a time, and 4-byte indices (2026-12-22)
+
+The owner ruled that the floor stays and that both programs must meet it.
+
+**`fixed-large`.** A matrix on the stack turned out not to be a
+dependable fix: variants of the reference that differ only in how they
+are written ran at 0.75 to 1.0 of its speed. What counts is how LLVM
+pairs up the additions after it unrolls the triangle of 16 by 16. So the
+emitter now takes eight rows at a time inside the innermost loop
+(`src/rust/jam.rs`), where each element of the matrix is loaded once for
+eight sums, in the same order.
+
+That pays from 16 columns on. Below, LLVM unrolls the whole triangle and
+does better by itself. Time without blocks over time with them, for
+`fixed-small` with other numbers of columns, medians of the CPU time of 9
+runs on the arm64 host and of 7 on a busy x86-64 host:
+
+| Columns | arm64 | x86-64 |
+|---|---|---|
+| 4 | 0.98 | 0.83 |
+| 6 | 0.61 | 0.71 |
+| 8 | 0.67 | 0.64 |
+| 9 | 0.81 | 0.67 |
+| 10 | 0.73 | 0.67 |
+| 12 | 0.88 | 0.69 |
+| 14 | 0.73 | 0.73 |
+| 16 | 1.22 | 1.46 |
+| 20 | 1.89 | 1.47 |
+| 24 | 1.70 | 1.43 |
+| 32 | 1.70 | 1.39 |
+| 48 | 1.56 | 1.37 |
+
+**`gather-large`.** The indices are `u32` where the program shows that
+all of them fit (`src/rust/narrow.rs`), which needs no new fault.

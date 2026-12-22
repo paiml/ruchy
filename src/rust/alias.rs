@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 /// Adds to `all` how many places in `ops` name each register, read or
 /// written.
-fn count(ops: &[Op], all: &mut [u32]) {
+pub(super) fn count(ops: &[Op], all: &mut [u32]) {
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         let var = match op {

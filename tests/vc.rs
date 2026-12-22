@@ -1019,6 +1019,19 @@ fn a_vector_the_loop_also_uses_whole_is_not_reached_from_a_row() {
 fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
     let mut sources: Vec<String> = CASES.iter().map(|c| c.0.to_string()).collect();
     sources.extend(corpus());
+    // The normal equations of R4 on 100 rows, which run in blocks.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/r4/fixed-large.ruchy");
+    let fixed = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));
+    let sizes = [
+        ("1048576", "1600"),
+        ("0..65536", "0..100"),
+        ("zeros 65536", "zeros 100"),
+    ];
+    let fixed = sizes
+        .iter()
+        .fold(fixed, |src, (of, to)| src.replace(of, to));
+    sources.push(fixed.replace("0..80", "0..3"));
+    let mut blocks = 0;
     let (mut compared, mut dropped, mut unchecked) = (0, 0, 0);
     for (n, src) in sources.iter().enumerate() {
         let module = module(src);
@@ -1035,6 +1048,7 @@ fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
             }
         };
         dropped += rust.matches("/* PROOF: ").count();
+        blocks += rust.matches(".saturating_sub(n").count();
         unchecked += unsafes(&rust).len();
         let mut out = Vec::new();
         let ran = run_with(&module, &mut out, Engine::Interpreter);
@@ -1049,7 +1063,7 @@ fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
     // Enough was compared, and enough of it had checks removed, for the
     // comparison to say something.
     assert!(
-        compared >= 40 && dropped >= 30 && unchecked >= 8,
-        "{compared} {dropped} {unchecked}"
+        compared >= 40 && dropped >= 30 && unchecked >= 8 && blocks >= 1,
+        "{compared} {dropped} {unchecked} {blocks}"
     );
 }

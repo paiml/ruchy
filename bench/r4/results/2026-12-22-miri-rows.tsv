@@ -1,0 +1,14 @@
+# Miri on the Rust that `ruchy transpile` writes for programs of tests/rust_rows.rs, all of
+# whose checks are marked as proven. Run by hand on 2026-12-22, x86-64.
+# miri 0.1.0 (20f19f4615 2026-03-21)
+# command, for each file: MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri run
+# "blocks" is the number of nests that take eight rows at a time; the output is the same as
+# without Miri, and tests/rust_rows.rs compares that with the interpreter.
+# Miri reported no error.
+program	sha256 of the emitted Rust	lines with unsafe	blocks	exit status	output
+fold	b83edd81cd8cce5379eea913ac303dfedb726e05e2cc38704312e837cb5fc11a	51	2	0	same
+triangle	97a7f186c16507a4e53c15927575bc9a9637f7bba389bc83e34cd43f86411d32	19	1	0	same
+across	bceef54e934b954c7d5647aa0992fb3adc09459dcba3496a4d5f15491c6eb766	17	1	0	same
+middle	e067a368fc62b1f69e776418ad81844a57895a4a6b611afdf265bb8f21e827ae	19	1	0	same
+narrow	a16ab4324d5005b722c693f4a04265bb76458b668e920ee076aa9ae6f4afc1a9	6	0	0	same
+narrow-copy	96352e4e28f58d5f08e7dd47c7f2e3279bfd6f70377fb65f3dc1c794d3f6e7d1	8	0	0	same

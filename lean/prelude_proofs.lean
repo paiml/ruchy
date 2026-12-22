@@ -105,6 +105,40 @@ theorem window_row_in_bounds (lo r m d len : Int)
   have hnext : (r + 1) * d = r * d + d := by rw [Int.add_mul, Int.one_mul]
   omega
 
+-- A nest that adds the rows `r` of a table into a small one is run eight
+-- rows at a time: `src/rust/jam.rs`. That keeps the order of the sums of an
+-- element if two different turns of the loops over `i` and `j` never have
+-- the same element. Its place is `c + ci * i + cj * j`, where `j` runs
+-- over at most `w + 1` values from `lo` and `cj * w < ci`.
+theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
+    (hcj : 1 <= cj) (hw : cj * w < ci) (hj : lo <= j) (hjw : j <= lo + w)
+    (hj2 : lo <= j2) (hj2w : j2 <= lo + w)
+    (hsame : c + ci * i + cj * j = c + ci * i2 + cj * j2) :
+    i = i2 /\ j = j2 := by
+  have hw0 : 0 <= w := by omega
+  have hci : 0 < ci := by
+    have : 0 <= cj * w := Int.mul_nonneg (by omega) hw0
+    omega
+  -- A later `i` puts the place further than `j` can bring it back.
+  have apart : forall a b x y : Int, a < b -> x <= lo + w -> lo <= y ->
+      ci * a + cj * x < ci * b + cj * y := by
+    intro a b x y hab hx hy
+    have h1 : ci * (a + 1) <= ci * b := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+    have h2 : cj * x <= cj * (y + w) := Int.mul_le_mul_of_nonneg_left (by omega) (by omega)
+    rw [Int.mul_add, Int.mul_one] at h1
+    rw [Int.mul_add] at h2
+    omega
+  have hi : i = i2 := by
+    rcases Int.lt_trichotomy i i2 with h | h | h
+    . have := apart i i2 j j2 h hjw hj2
+      omega
+    . exact h
+    . have := apart i2 i j2 j h hj2w hj
+      omega
+  subst hi
+  refine And.intro rfl ?_
+  exact Int.eq_of_mul_eq_mul_left (a := cj) (by omega) (by omega)
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -121,3 +155,4 @@ theorem window_row_in_bounds (lo r m d len : Int)
 #print axioms window_part_no_overflow
 #print axioms window_difference_no_underflow
 #print axioms window_row_in_bounds
+#print axioms fold_places_differ
