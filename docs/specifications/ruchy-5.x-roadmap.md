@@ -81,7 +81,7 @@ Rather than cloning Rattle's 1990s x86/OS-kernel lane, Ruchy 5.x proves the **20
 * **Scope:**
   * Promote existing `--ignored` gates into required `.github/workflows/ci.yml` `gate` jobs: pinned Lean `4.15.0` (`tests/vc.rs`, `tests/prelude_proofs.rs`), `wasmtime 51.0.2` (`tests/wasm.rs` on **both `x86_64-linux` and `gx10` `aarch64-linux`** using `wasm/runtime.pin`, plus a default 512 KiB stack job that flips to required-pass in M5), pinned `pv validate`, `ruchy transpile --check` on corpus, `tests/secret_flows.rs`, **`tests/r3.rs` (edit-to-result `< cargo`, `hello < 10 ms`) + JIT compile-throughput check (`≥ 1M IR ops/s`)**, bounded Rust/WASM fuzzing, and `gx10` aarch64 JIT parity.
   * **Fix vacuous `.github/workflows/miri.yml`:** retarget from deleted 4.x `arena.rs`/`bytecode::vm` to 5.0 `src/jit/exe.rs` and Lean-proven `src/rust.rs` outputs with an anti-vacuity assertion (`executed_tests > 0`) and a **seeded-wrong-theorem canary** (intentional off-by-one in `vc.rs` that Miri/ASan must catch).
-  * Pin tool checksums (Lean, `wasmtime`, `pv`) on amd64 and arm64; add CI LOC budget check (`< 45k` total, `<= 2k`/file).
+  * Pin tool checksums (Lean, `wasmtime`, `pv`) on amd64 and arm64; add CI line check (`<= 2k` per file).
 * **Exit Gate:** 3 consecutive green nightly runs on `main` before enabling branch-protection requirement; negative canary PRs (introducing `sorry`, tampering a `.pv` contract, dropping a check, or running 0 Miri tests) fail `gate`; `executed_tests > 0` verified in Miri logs.
 
 ---

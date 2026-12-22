@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Faster emitted Rust for loops over several vectors:** `ruchy transpile` and `ruchy build` tell `rustc` that a loop's vectors do not overlap, by passing them to a closure as parameters. Checks and results are the same.
 - **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
 
 ## [5.20.0] - 2026-12-22
