@@ -3,7 +3,7 @@
 //!    MUST reject real `SECRET_DIV` programs at `oblige::secret` ("would tell of the secret") (P0-1).
 //! 2. `ruchy build --strict` without `--prove` MUST fail loudly (P1-8).
 //! 3. `ruchy lm --self-play --emit-dir` MUST label 0-obligation rounds `no-obligations` (never `proved`)
-//!    and Rattle stubs `stub-unchecked` (never `checked`) (P1-9).
+//!    and unchecked Rattle output `emitted-unchecked` (never `checked`) (P1-9).
 
 use std::process::Command;
 
@@ -108,7 +108,7 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
         String::from_utf8_lossy(&s1.stderr)
     );
 
-    // 3. Self-play honest trust labels (P1-9): 0-obligation => no-obligations, Rattle => stub-unchecked
+    // 3. Self-play honest trust labels (P1-9): 0-obligation => no-obligations, Rattle without a checker => emitted-unchecked
     let init_apr = td.join("init.apr");
     let out_apr = td.join("out.apr");
     let emit_dir = td.join("triples");
@@ -138,14 +138,18 @@ fn fable52_p0_build_rejects_secret_fault_and_strict_without_prove() {
         .expect("0-obligation program verifies");
     assert_eq!(b0.total, 0);
     assert_eq!(b0.lean_status, "no-obligations");
+    let rattle = manifest
+        .split_once("\"rattle\":{\"file\":\"round_1.rt\"")
+        .and_then(|(_, rest)| rest.split_once('}'))
+        .map(|(entry, _)| entry)
+        .expect("manifest has a rattle entry");
     assert!(
-        manifest.contains("\"rattle\":{\"file\":\"round_1.rt\"")
-            && manifest.contains("\"status\":\"stub-unchecked\""),
-        "Rattle stub must record stub-unchecked: {manifest}"
+        rattle.ends_with("\"status\":\"emitted-unchecked\""),
+        "Rattle output that no checker saw must record emitted-unchecked: {manifest}"
     );
     assert!(
         !manifest.contains("\"status\":\"checked\""),
-        "Rattle stub must never claim checked: {manifest}"
+        "Rattle must never claim checked: {manifest}"
     );
 
     let _ = std::fs::remove_dir_all(&td);

@@ -22,8 +22,8 @@ def main : Int := f1 (f2 10 3) (f3 2 (f4 1 4))
     assert_eq!(wasm[8], 1, "first section must be SEC_TYPE");
     let type_count = wasm[10];
     assert_eq!(
-        type_count, 2,
-        "4 identical (Int,Int)->Int helpers + main ()->Int must deduplicate to 2 SEC_TYPE entries"
+        type_count, 3,
+        "4 identical (Int,Int)->Int functions, main ()->Int and the i32->i32 fault helper must deduplicate to 3 SEC_TYPE entries"
     );
 }
 
