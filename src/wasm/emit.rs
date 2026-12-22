@@ -1283,7 +1283,7 @@ impl FnEmit<'_> {
         let broken_here = self.block_broken.pop().unwrap_or(true);
         self.unnest(1);
         self.code.push(0x0b);
-        return Ok(if broken_here {
+        Ok(if broken_here {
             None
         } else {
             match exited {
@@ -1291,7 +1291,7 @@ impl FnEmit<'_> {
                 Some(n) if n > 0 => Some(n - 1),
                 _ => None,
             }
-        });
+        })
     }
 
     fn emit_loop(&mut self, ops: &[Op]) -> Result<(), String> {
