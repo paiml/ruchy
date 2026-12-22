@@ -3,10 +3,10 @@
 use crate::code::Prim;
 use crate::det_math::{
     abs_f32, acos_f64, asin_f64, atan2_f64, atan_f64, cbrt_f64, ceil_f32, clamp_f32, clamp_f64,
-    copysign_f32, cosh_f64, erf_f64, exp2_f64, expm1_f64, floor_f32, gelu_f64, hypot_f32,
-    hypot_f64, lerp_f32, lerp_f64, ln1p_f64, log10_f64, log2_f64, max_f32, max_f64, min_f32,
-    min_f64, nearest_f32, pow_f64, relu_f32, relu_f64, sigmoid_f64, sign_f64, silu_f64, sinh_f64,
-    smoothstep_f32, smoothstep_f64, softplus_f64, tan_f64, trunc_f32,
+    copysign_f32, copysign_f64, cosh_f64, erf_f64, exp2_f64, expm1_f64, floor_f32, gelu_f64,
+    hypot_f32, hypot_f64, lerp_f32, lerp_f64, ln1p_f64, log10_f64, log2_f64, max_f32, max_f64,
+    min_f32, min_f64, nearest_f32, pow_f64, relu_f32, relu_f64, sigmoid_f64, sign_f64, silu_f64,
+    sinh_f64, smoothstep_f32, smoothstep_f64, softplus_f64, tan_f64, trunc_f32,
 };
 use crate::value::Value;
 
@@ -64,7 +64,7 @@ fn float(prim: Prim) -> Option<Float> {
         Prim::PowF64 => Two(pow_f64),
         Prim::MinF64 => Two(min_f64),
         Prim::MaxF64 => Two(max_f64),
-        Prim::CopysignF64 => Two(f64::copysign),
+        Prim::CopysignF64 => Two(copysign_f64),
         _ => return None,
     })
 }

@@ -38,9 +38,10 @@
 //! - Floats are computed as the interpreter computes them, but for one
 //!   thing. The interpreter replaces every NaN result by one NaN; this
 //!   file replaces none, and is written so that nothing in it can tell
-//!   two NaNs apart: the sign of a float is read only where it is printed, every
-//!   comparison with a NaN gives the same whichever NaN it is, every
-//!   operation on a NaN gives a NaN, and a NaN is printed as `NaN`
+//!   two NaNs apart: the sign of a float is read only where it is printed
+//!   and by `copysign`, which takes a NaN as positive, every comparison
+//!   with a NaN gives the same whichever NaN it is, every operation on
+//!   a NaN gives a NaN, and a NaN is printed as `NaN`
 //!   whatever its sign (a float in a variant is put in brackets when it
 //!   is negative, which a NaN is never taken to be). Tests run the
 //!   arithmetic of each float type on NaNs, infinities and both zeros,

@@ -67,6 +67,17 @@ fn direct_wasm_matches_interpreter_on_corpus_repro_and_100k_tick_simulation() {
         assert_eq!(got, want, "direct WASM vs interpreter mismatch on {name}");
     }
 
+    // `copysign` takes every NaN as positive, whichever sign wasmtime gives it.
+    let (_, wasm) = compile_direct(include_str!("data/copysign_nan.ruchy"), &[]);
+    let path = tmp.join("copysign_nan.wasm");
+    std::fs::write(&path, &wasm).unwrap();
+    let out = std::process::Command::new(&wasmtime)
+        .args(["-W", "nan-canonicalization=n", "--invoke", "main"])
+        .arg(&path)
+        .output()
+        .expect("wasmtime copysign");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "255");
+
     // 2. THREAT_MODEL.md repro: 999-term sum inside 60 nested `if`s at DEFAULT 512 KiB stack!
     let mut sum = String::from("1");
     for _ in 0..998 {

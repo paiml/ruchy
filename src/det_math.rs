@@ -483,10 +483,18 @@ pub fn max_f32(a: f32, b: f32) -> f32 {
         b
     }
 }
-/// Deterministic IEEE-754-2019 / WASM `f32.copysign`.
+/// `a` with the sign of `b`. A NaN has no sign a program can count on: the
+/// one a machine makes is negative on x86-64 and positive on arm64. So a
+/// NaN `b` counts as positive, here and in every engine.
+#[inline]
+pub fn copysign_f64(a: f64, b: f64) -> f64 {
+    a.copysign(canon_f64(b))
+}
+
+/// `copysign_f64` for `f32`.
 #[inline]
 pub fn copysign_f32(a: f32, b: f32) -> f32 {
-    a.copysign(b)
+    a.copysign(canon_f32(b))
 }
 
 /// Deterministic IEEE-754 `clamp_f32(x, lo, hi) = min(hi, max(lo, x))`.
