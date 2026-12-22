@@ -58,6 +58,24 @@ theorem rect_index_in_bounds (i r j c : Int)
   have hstep := rect_mul_step i r c hi0 hir hc0
   omega
 
+-- The emitted Rust takes the `n` elements from `b` on of a vector as a
+-- slice, with every check, before a loop with a variable `j < n`. `b` is a
+-- sum of parts that are the same at every turn. These are why the loop then
+-- adds without a check (`src/rust/window.rs`): the place `b + j` is in the
+-- vector, and each sum on the way to it does not overflow. Such a sum is
+-- `p + j`, where `p` is the parts added so far and `q` the others, in
+-- whatever order the program adds them and `j`.
+theorem window_place_in_bounds (b j n len : Int)
+    (hb : 0 <= b) (hj : 0 <= j) (hjn : j < n) (hfit : b + n <= len) :
+    0 <= b + j /\ b + j < len := by
+  omega
+
+theorem window_part_no_overflow (p q j n len : Int)
+    (hp : 0 <= p) (hq : 0 <= q) (hj : 0 <= j) (hjn : j < n)
+    (hfit : p + q + n <= len) (hlen : len <= 18446744073709551615) :
+    0 <= p + j /\ p + j <= 18446744073709551615 := by
+  omega
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -70,3 +88,5 @@ theorem rect_index_in_bounds (i r j c : Int)
 #print axioms fft_len_positive
 #print axioms rect_mul_step
 #print axioms rect_index_in_bounds
+#print axioms window_place_in_bounds
+#print axioms window_part_no_overflow
