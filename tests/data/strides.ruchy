@@ -220,3 +220,35 @@ def with_the_place (a : Vec f64 ?) : f64 :=
       s[k] := s[k] + a[at + k] * nat_to_f64 k
     at := at + 4
   s[0] + s[1] + s[2] + s[3]
+
+def by_a_changeable_name (a : Vec f64 ?) : f64 :=
+  let mut c := a
+  let mut s := 0.0
+  let mut at := 0
+  while at < a.len do
+    s := s + a[at] * c[0]
+    at := at + 1
+  s
+
+-- The slice is never read, so its length does not matter.
+def in_no_turn (a : Vec f64 ?) (stop : Nat) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < stop do
+    for j in 0..0 do
+      for k in 0..4 do
+        s := s + a[at + k]
+    at := at + 4
+  s
+
+-- `m` goes through all of the part, but `p` does not.
+def half_of_a_part (a : Vec f64 ?) (stop : Nat) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < stop do
+    for k in 0..2 do
+      let p := at + k
+      for m in 0..4 do
+        s := s + a[p]
+    at := at + 4
+  s

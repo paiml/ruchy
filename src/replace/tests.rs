@@ -302,12 +302,26 @@ fn plain_rust_gives_what_the_interpreter_gives() {
     assert!(count > 1_200, "only {count} functions were compared");
 }
 
-/// A loop that walks two slices, with bounds, steps and indexes drawn at
-/// random: most are nearly a loop over parts, and some are one.
+/// A loop that walks slices, with bounds, steps and indexes drawn at random.
+/// Two in three are a loop over parts but for one thing at most. `c` is `a` by another
+/// name, `d` may change on the way, and `p` is a place with a name.
 fn random_loop(name: usize, state: &mut u64) -> String {
     let mut pick = |all: &[&str]| all[next(state) as usize % all.len()].to_string();
+    let item = pick(&["f64", "f64", "f32"]);
+    let number = |n: &str| match &*item {
+        "f64" => format!("({n})"),
+        _ => format!("(f64_to_f32 ({n}))"),
+    };
     let width = pick(&["1", "1", "2", "4", "4", "5"]);
-    let step = pick(&[&width, &width, &width, &width, &width, "1", "3"]);
+    let odd = pick(&[
+        "", "step", "name", "place", "place", "place", "more", "deep", "turns",
+    ]);
+    let near = pick(&["1", "1", "0"]) == "1";
+    let may = |what: &str| !near || odd == what;
+    let step = match may("step") {
+        true => pick(&[&width, "1", "3"]),
+        false => width.clone(),
+    };
     let from = pick(&["0", "0", "0", "i", "a.len"]);
     let whole = format!("a.len / {width} * {width}");
     let to = pick(&["a.len", "a.len", "b.len", "j", &whole, &whole]);
@@ -315,27 +329,70 @@ fn random_loop(name: usize, state: &mut u64) -> String {
         "1" => format!("at < {to}"),
         w => pick(&[&format!("at < {to}"), &format!("at + {w} <= {to}")]),
     };
-    let places = |x: &str| {
-        [
-            "at", "at + k", "k + at", "at + k", "0", "k", "i", "at + 1", "i + k",
-        ]
-        .map(|i| format!("{x}[{i}]"))
-        .to_vec()
-    };
-    let near = |x: &str| vec![format!("{x}[at + k]"); 9];
-    let terms = [near("a"), near("b"), near("a"), places("a"), places("b")].concat();
-    let numbers = ["at", "k", "a.len", "b.len"].map(|n| format!("nat_to_f64 ({n})"));
-    let terms: Vec<&str> = terms.iter().chain(&numbers).map(String::as_str).collect();
+    let mut terms = Vec::new();
     let mut lines = String::new();
-    for _ in 0..pick(&["1", "1", "2"]).len() + usize::from(pick(&["0", "1"]) == "1") {
-        let (x, y, z) = (pick(&terms), pick(&terms), pick(&terms));
+    for (slice, often) in [("a", 12), ("b", 6), ("c", 3), ("d", 3)] {
+        if matches!(slice, "c" | "d") && !may("name") {
+            continue;
+        }
+        let place = if width == "1" { "at" } else { "at + k" };
+        terms.extend(vec![format!("{slice}[{place}]"); often * 2]);
+        terms.extend(vec![format!("{slice}[p]"); often / 3]);
+    }
+    if may("place") {
+        for place in ["at", "k + at", "0", "k", "i", "at + 1", "i + k"] {
+            terms.extend(["a", "b", "c"].map(|slice| format!("{slice}[{place}]")));
+        }
+        terms.extend(["at", "k", "a.len"].map(|n| number(&format!("nat_to_f64 ({n})"))));
+    }
+    let one = |pick: &mut dyn FnMut(&[&str]) -> String| {
+        pick(&terms.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    for _ in 0..pick(&["1", "1", "22"]).len() {
+        let (x, y, z) = (one(&mut pick), one(&mut pick), one(&mut pick));
         let sum = format!("s[k] := s[k] + {x} * {y}");
-        let line = pick(&[&sum, &sum, &format!("if {z} > 1.0 then\n        {sum}")]);
+        let when = format!("if {z} > {} then\n        {sum}", number("1.0"));
+        let line = match may("more") {
+            true => pick(&[&sum, &when, "d := b"]),
+            false => sum,
+        };
         let _ = writeln!(lines, "      {line}");
     }
-    let turns = pick(&[&width, &width, &width, &width, "1", "3"]);
+    // A slice may be read in the nested loop only.
+    let deep = match may("deep") {
+        true => pick(&["", "0", "1", "2", &width]),
+        false => String::new(),
+    };
+    if !deep.is_empty() {
+        if pick(&["0", "1"]) == "1" {
+            lines.clear();
+        }
+        let x = pick(&["a[at + m]", "a[at + m]", "a[p]", "b[p]", "a[m]"]);
+        let y = one(&mut pick);
+        let _ = writeln!(lines, "      for m in 0..{deep} do");
+        let _ = writeln!(lines, "        s[k] := s[k] + {x} * {y}");
+    }
+    let turns = match may("turns") {
+        true => pick(&[&width, "1", "3"]),
+        false => width.clone(),
+    };
+    let mut head = format!("    for k in 0..{turns} do\n      let p := at + k\n");
+    if width == "1" {
+        head = "    let k := 0\n    let p := at + k\n".to_string();
+        lines = lines.replace("      ", "    ");
+    }
+    let (zero, last) = (number("0.0"), number("nat_to_f64 at"));
     format!(
-        "def f{name} (a b : Vec f64 ?) (i j : Nat) : f64 :=\n  let mut s := fill 5 0.0\n  let mut at := {from}\n  while {test} do\n    for k in 0..{turns} do\n{lines}    at := at + {step}\n  sum s + nat_to_f64 at\n\n"
+        "def f{name} (a b : Vec {item} ?) (i j : Nat) : {item} :=
+  let mut c := a
+  let mut d := a
+  let mut s := fill 5 {zero}
+  let mut at := {from}
+  while {test} do
+{head}{lines}    at := at + {step}
+  s[0] + s[1] + s[2] + s[3] + s[4] + {last}
+
+"
     )
 }
 

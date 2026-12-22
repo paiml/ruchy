@@ -202,7 +202,7 @@ impl<'a> Writer<'a> {
         let (mut sure, mut apart) = (BTreeSet::new(), BTreeSet::new());
         let mut seen = Seen {
             w: self,
-            places: BTreeSet::new(),
+            places: BTreeMap::new(),
             sure: &mut sure,
             apart: &mut apart,
         };
@@ -211,8 +211,22 @@ impl<'a> Writer<'a> {
         let mut changed = BTreeSet::new();
         written(stride.body, &mut changed);
         let same = changed.is_disjoint(&stride.slices) && changed.is_disjoint(&measured);
-        let same = same && apart.is_disjoint(&stride.slices);
-        (fits && same && !stride.slices.is_empty() && stride.slices == sure).then_some(stride)
+        // A slice may have two names in the program, and has one here.
+        let read = self.called(&stride.slices)?;
+        let apart: BTreeSet<Reg> = apart
+            .into_iter()
+            .filter(|r| self.names.contains_key(r))
+            .collect();
+        let same = same && self.called(&apart)?.is_disjoint(&read);
+        let mut one = BTreeSet::new();
+        stride.slices.retain(|a| one.insert(&self.names[a].text));
+        (fits && same && !read.is_empty() && self.called(&sure)? == read).then_some(stride)
+    }
+
+    /// The names that values have in the Rust, if they all have one yet.
+    fn called(&self, regs: &BTreeSet<Reg>) -> Option<BTreeSet<&str>> {
+        let name = |r| self.names.get(r).map(|e| e.text.as_str());
+        regs.iter().map(name).collect()
     }
 
     /// Writes the loop over parts of the slices.
@@ -341,6 +355,7 @@ impl<'a> Writer<'a> {
             .map(|(name, reg)| format!("{name}: {}", self.type_text(*reg)))
             .collect();
         let mut given = Vec::new();
+        let mut had: BTreeSet<String> = slices.iter().cloned().collect();
         for reg in reads.difference(&s.slices) {
             let Some(e) = self.names.get(reg) else {
                 continue;
@@ -349,6 +364,10 @@ impl<'a> Writer<'a> {
                 continue;
             }
             let (name, ty) = (e.text.clone(), self.type_text(*reg));
+            // A slice by its other name.
+            if !had.insert(name.clone()) {
+                continue;
+            }
             let (ty, value) = match (self.arrays.contains_key(reg), writes.contains(reg)) {
                 (true, true) => (format!("&mut {ty}"), format!("&mut {name}")),
                 (true, false) => (format!("&{ty}"), format!("&{name}")),
@@ -423,8 +442,9 @@ impl<'a> Writer<'a> {
 /// Looks through the body of a stride for what does not fit.
 struct Seen<'w, 'a> {
     w: &'w Writer<'a>,
-    /// The sums of `at` and the variable of a loop that stays in the part.
-    places: BTreeSet<Reg>,
+    /// The sums of `at` and the variable of a loop that stays in the part,
+    /// and whether that loop goes through all of it.
+    places: BTreeMap<Reg, bool>,
     /// The slices of which every turn reads the whole part.
     sure: &'w mut BTreeSet<Reg>,
     /// What is read in any other way: at a place that `at` does not give, or
@@ -445,16 +465,9 @@ impl Seen<'_, '_> {
     }
 
     /// The element `i` of `a`, which `i` says is in the part.
-    fn element(
-        &mut self,
-        a: Reg,
-        i: Reg,
-        s: &mut Stride,
-        var: Option<(Reg, bool)>,
-        always: bool,
-    ) -> bool {
+    fn element(&mut self, a: Reg, i: Reg, s: &mut Stride, always: bool) -> bool {
         s.slices.insert(a);
-        if always && (i == s.at || var.is_some_and(|(_, all)| all)) {
+        if always && (i == s.at || self.places[&i]) {
             self.sure.insert(a);
         }
         !self.w.arrays.contains_key(&a) && a != s.at && (i != s.at || s.width == 1)
@@ -469,20 +482,26 @@ impl Seen<'_, '_> {
             Op::Ret(_) | Op::Break(_) | Op::Loop(_) | Op::Block(_) => false,
             Op::Bin(d, BinOp::Add, a, b) if (*a == s.at) != (*b == s.at) => {
                 let other = if *a == s.at { *b } else { *a };
-                self.places.insert(*d);
-                s.width > 1 && var.is_some_and(|(v, _)| v == other)
+                let var = var.filter(|(v, _)| s.width > 1 && *v == other);
+                self.places.insert(*d, var.is_some_and(|(_, all)| all));
+                var.is_some()
             }
-            Op::Index(_, a, i) if *i == s.at || self.places.contains(i) => {
-                self.element(*a, *i, s, var, always)
+            Op::Index(_, a, i) if *i == s.at || self.places.contains_key(i) => {
+                self.element(*a, *i, s, always)
             }
-            _ if reads.iter().any(|r| *r == s.at || self.places.contains(r)) => false,
+            _ if reads
+                .iter()
+                .any(|r| *r == s.at || self.places.contains_key(r)) =>
+            {
+                false
+            }
             Op::If(_, then, other) => {
                 self.ops(then, s, var, false) && self.ops(other, s, var, false)
             }
             Op::For(k, lo, hi, ops) => {
                 let (var, always) = match (self.w.number(*lo), self.w.number(*hi)) {
                     (Some(0), Some(n)) if s.width > 1 && n <= s.width => {
-                        (Some((*k, n == s.width)), always)
+                        (Some((*k, n == s.width)), always && n > 0)
                     }
                     _ => (None, false),
                 };
