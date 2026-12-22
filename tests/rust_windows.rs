@@ -97,3 +97,18 @@ fn a_place_that_overflows_faults_as_the_interpreter_does() {
     );
     assert_ne!(code, Some(0), "{out}");
 }
+
+/// The variable added before the last part of the place: each step on the
+/// way is without an overflow check, and none may differ.
+#[test]
+fn the_variable_can_come_before_other_parts_of_the_place() {
+    let program = |q: u64| {
+        format!(
+            "def f (x : Vec f64 n) (r : Nat) (q : Nat) (d : Nat) : f64 :=\n  let mut s := 0.0\n  for j in 0..d do\n    s := s + x[r + j + q] * x[j + q + r]\n  s\n\ndef main : f64 :=\n  let mut v := zeros 12\n  for i in 0..12 do\n    v[i] := nat_to_f64 i\n  let ⟨n, x⟩ := v\n  f x 3 {q} 4\n"
+        )
+    };
+    // 25 + 36 + 49 + 64, at places 5 to 8.
+    assert_eq!(both("order", &program(2)), (Some(0), "174.0\n".to_string()));
+    let past = both("order-past", &program(6));
+    assert_eq!(past, (Some(3), String::new()));
+}

@@ -12,7 +12,8 @@
 //! What the first copy leaves out is the check of the arithmetic that
 //! gives a place. Arithmetic without the loop's variable was done, with its
 //! check, to find where the window starts. For a sum with the variable the
-//! reason is `window_part_no_overflow` in `lean/prelude_proofs.lean`.
+//! reason is `window_part_no_overflow` in `lean/prelude_proofs.lean`. This
+//! holds of every program, so it does not wait for `RUCHY_LEAN`.
 //!
 //! A window is taken before the outermost loop at every turn of which it
 //! is the same, so a row used by a loop in a loop is taken once.
@@ -169,7 +170,7 @@ impl Search<'_> {
         for op in ops {
             let place = match op {
                 Op::Index(_, a, i) => Some((*a, *i, false)),
-                Op::SetIndex(a, _, i, _) => Some((*a, *i, true)),
+                Op::SetIndex(_, a, i, _) => Some((*a, *i, true)),
                 _ => None,
             };
             if let Some((of, i, write)) = place.filter(|(a, ..)| self.around.held.contains(a)) {
