@@ -9,6 +9,7 @@
 - **Faster `ruchy run`:** calls and returns that pass vectors, tuples, records and variants are machine code, on x86-64 and arm64. Small values take one block of memory, and freed blocks are used again. `v := f v` changes `v` where it is, without a copy. On the arm64 host machine code runs the twelve programs of the R5 set at 8 times the speed of the interpreter (geometric mean).
 - **Faster start:** a program pays only for the built-ins it names. On the arm64 host a one-line program prints its result within 0.7 ms of its start.
 - **Fixed: machine code up to 4 times slower at a used address.** On a Cortex-X925, code put where other code had just been ran up to 4 times slower until its thread next slept. Code now never goes to an address used before.
+- **Fixed: `copysign_f64` and `copysign_f32` with a NaN as the sign.** Emitted Rust could give `-1.0` where the interpreter gives `1.0`, and a NaN from `lerp_f64` or `silu_f64` could give either, depending on the machine. A NaN now counts as positive in every engine.
 - **R3 and R5 of the specification have tests** (`tests/r3.rs`, `tests/r5.rs`) that give a verdict only on a quiet host. Both pass on the arm64 host: `ruchy run` shows the result of an edit sooner than an incremental cargo build and run on all twelve programs. There is no x86-64 verdict yet.
 - **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Caps on the performance of building, compiling and running take its place in this release. The limit of 2,000 lines per file stays.
 

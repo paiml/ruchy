@@ -1306,6 +1306,14 @@ fn a_nan_of_any_sign_is_the_same_in_the_rust() {
     );
 }
 
+/// `copysign` takes every NaN as positive. The sign a machine gives a NaN
+/// it makes differs between x86-64 and arm64, and `rustc` may choose
+/// another. Each term is a power of two, so the sum names the wrong ones.
+#[test]
+fn copysign_takes_a_nan_as_positive() {
+    gives(include_str!("data/copysign_nan.ruchy"), "255.0");
+}
+
 #[test]
 fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
     // One declared type with two sets of arguments, a built-in and a

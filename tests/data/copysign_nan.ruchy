@@ -1,0 +1,8 @@
+def main : f64 :=
+  let zero := 0.0
+  let nan := zero / zero
+  let inf := 1.0 / zero
+  let zero32 := f64_to_f32 zero
+  let nan32 := zero32 / zero32
+  let single := copysign_f32 (f64_to_f32 64.0) (-nan32) + copysign_f32 (f64_to_f32 128.0) (f64_to_f32 (-nan))
+  copysign_f64 1.0 nan + copysign_f64 2.0 (-nan) + copysign_f64 4.0 (copysign_f64 nan (-1.0)) + copysign_f64 8.0 (floor_f64 (-nan)) + copysign_f64 16.0 (lerp_f64 inf inf zero) + copysign_f64 32.0 (silu_f64 (-inf)) + f32_to_f64 single

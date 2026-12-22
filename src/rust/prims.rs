@@ -198,7 +198,16 @@ impl<'m> Emit<'m> {
             "ceil_f64" | "ceil_f32" => format!("({}).ceil()", arg(0)?),
             "trunc_f64" | "trunc_f32" => format!("({}).trunc()", arg(0)?),
             "nearest_f64" | "nearest_f32" => format!("({}).round_ties_even()", arg(0)?),
-            "copysign_f64" | "copysign_f32" => format!("({}).copysign({})", arg(0)?, arg(1)?),
+            // A NaN counts as positive: `rustc` and the machine choose the
+            // sign of one that is computed.
+            "copysign_f64" | "copysign_f32" => {
+                let float = &name[9..];
+                format!(
+                    "{{ let x: {float} = {}; let sign: {float} = {}; x.copysign(if sign.is_nan() {{ 1.0 }} else {{ sign }}) }}",
+                    arg(0)?,
+                    arg(1)?
+                )
+            }
             "exp_f64" | "ln_f64" | "sin_f64" | "cos_f64" | "tanh_f64" | "atan_f64"
             | "asin_f64" | "acos_f64" | "sinh_f64" | "cosh_f64" | "log2_f64" | "log10_f64"
             | "tan_f64" | "expm1_f64" | "ln1p_f64" | "sigmoid_f64" | "softplus_f64"
