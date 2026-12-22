@@ -289,7 +289,10 @@ fn plain_rust_gives_what_the_interpreter_gives() {
         .expect("the examples")
         .map(|e| e.expect("an entry").path())
         .collect();
-    files.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/strides.ruchy"));
+    for name in ["strides", "constants"] {
+        let name = format!("tests/data/{name}.ruchy");
+        files.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(name));
+    }
     files.sort();
     let parts = 8;
     let count: usize = std::thread::scope(|s| {

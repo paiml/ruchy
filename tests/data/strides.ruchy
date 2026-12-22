@@ -78,6 +78,17 @@ def with_outside_values (a : Vec f64 ?) (x : f64) (up : Bool) : f64 :=
   s[0] + s[1] + s[2] + s[3]
 
 -- chunks
+def with_a_value_in_a_list (a : Vec f64 ?) (x : f64) : f64 :=
+  let w := [x, 2.0]
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] * w[0]
+    at := at + 4
+  s[0] + s[1] + s[2] + s[3]
+
+-- chunks
 def an_outside_sum (a : Vec f64 ?) : f64 :=
   let mut most := 0.0
   let mut at := 0

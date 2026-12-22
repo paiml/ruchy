@@ -1,0 +1,10 @@
+-- Comparisons of constants, which must be of the type they have in Ruchy
+-- and not of the one Rust chooses for a bare literal.
+def of_f32 (x : f32) : Bool :=
+  f64_to_f32 16777216.0 + f64_to_f32 1.0 == f64_to_f32 16777216.0 && x == x
+
+def of_f32_below (x : f32) : Bool :=
+  f64_to_f32 16777216.0 < f64_to_f32 16777216.0 + f64_to_f32 1.0 || x < x
+
+def of_int (n : Int) : Bool :=
+  5000000000 > 4999999999 && n == n

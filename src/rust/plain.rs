@@ -801,7 +801,10 @@ fn binary(op: BinOp, ty: &Ty, a: &Expr, b: &Expr) -> R<Expr> {
     // A NaN makes the opposite of `<` something else than `>=`.
     let compare = |sign, opposite| {
         let sure = whole || matches!(op, BinOp::Eq | BinOp::Ne);
-        Ok(Expr::compare(sign, sure.then_some(opposite), a, b))
+        // Between two literals Rust would choose a type of its own.
+        let known = !(a.untyped && b.untyped) || *ty == Ty::F64;
+        let left = if known { a } else { &a.typed(rust_type(ty)) };
+        Ok(Expr::compare(sign, sure.then_some(opposite), left, b))
     };
     let sign = match (op, whole) {
         (BinOp::Add, true) => return checked("checked_add"),

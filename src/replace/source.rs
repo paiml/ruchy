@@ -326,8 +326,11 @@ fn features(src: &str, code: &[u8], head: usize) -> Vec<String> {
         };
         let text = &src[open + 1..before - 1];
         if text.trim_start().starts_with("target_feature") {
-            let names = text.split('"').nth(1).unwrap_or("");
-            let names = names.split(',').map(|n| n.trim().to_string());
+            // Every other piece is a text in quotes.
+            let names = text.split('"').skip(1).step_by(2);
+            let names = names
+                .flat_map(|n| n.split(','))
+                .map(|n| n.trim().to_string());
             out.extend(names.filter(|n| !n.is_empty()));
         }
         end = open - 1;
@@ -429,6 +432,8 @@ mod tests {
         let src = "#[target_feature(enable = \"sse2\")]\nfn g() {}\n#[target_feature(enable = \"avx2, fma\")]\n/// Doc ]\n#[inline]\npub unsafe fn f() -> f64 { 1.0 }";
         let line = "#[target_feature(enable = \"avx2,fma\")]\n";
         assert_eq!(of(src), ("avx2 fma".into(), false, line.into()));
+        let two = "#[target_feature(enable = \"avx2\", enable = \"fma\")] fn f() -> f64 { 1.0 }";
+        assert_eq!(of(two), ("avx2 fma".into(), false, line.into()));
         let none = |direct| (String::new(), direct, String::new());
         assert_eq!(of("#[inline] fn f() -> f64 { 1.0 }"), none(true));
         assert_eq!(of("unsafe fn f() -> f64 { 1.0 }"), none(false));
