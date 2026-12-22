@@ -1021,7 +1021,9 @@ impl Vm<'_> {
 }
 
 /// A built-in that calls nothing of the program. `args` has as many
-/// values as the built-in takes.
+/// values as the built-in takes. Out of line: inlined where the machine
+/// runs `map` and `fold`, it makes their turns slower.
+#[inline(never)]
 fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
     Ok(match prim {
         Prim::IntToF64
