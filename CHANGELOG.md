@@ -2,13 +2,13 @@
 
 ## [5.20.0] - 2026-12-22
 
-**Waiver.** The owner waived R3 (edit-to-result beats cargo) and R4 (emitted Rust beats hand-written safe Rust) of `docs/specifications/ruchy-5.0-diet.md` for 5.20.0 only. Both are still open (#435, #433). This release makes no general "faster than Rust" claim; the per-kernel figures in `docs/benchmarks/vs-rust-speedup.json` include losses.
+**Waiver.** The owner waived R3 (edit-to-result beats cargo) and R4 (emitted Rust beats hand-written safe Rust) of `docs/specifications/ruchy-5.0-diet.md` for 5.20.0 only. On 2026-12-22 they chose the option "Waive R3 and R4", which reads: "For v5.20.0 only. I record your ruling in the release PR, and v5.20.0 makes no general 'faster than Rust' claim." Both are still open (#435, #433). This release makes no general "faster than Rust" claim; the per-kernel figures in `docs/benchmarks/vs-rust-speedup.json` include losses.
 
 - **Self-play LM, experimental (`ruchy lm`):** the committed sealed-test scorecard (`docs/benchmarks/self-play-scorecard.json`, 300 tasks, 8 hidden inputs each) is 0/300 for the trained model and 0/300 for the control. Added `--export-v2` (binary `APR` v2 checkpoints), `--eval-scorecard`, a grammar-masked sampler, shortcut-rejecting multi-input rewards, and a paired McNemar verifier (`scripts/verify-self-play-scorecard.sh`). (#659, #660, #661, #662, #663)
 - **Rust schedules (`ruchy build --schedule s0|s1|s2|s3`, `ruchy policy --train-rust`):** `s0` is the default. `s1` and `s3` emit wrapping arithmetic on operations that are not proven, and are opt-in. A test on x86-64 and arm64 compares all four with the interpreter on one kernel. (#658, #664)
 - **Rattle output (`.rt`):** a real `#![dialect(Rust)]` emitter for a small subset; anything outside it is refused. The outside checker's binary is pinned by SHA-256. (#657)
 - **Five-artifact schema:** `contracts/ruchy-five-artifact-v1.yaml` is frozen, with 8 synthetic fixture rows. (#654)
-- **Release scripts:** the 24-hour cadence gate reads crates.io first and refuses clock overrides; the Hugging Face exporter is split in two repositories and scans for sealed-test leakage. Nothing is uploaded to Hugging Face with this release. (#655, #663, #664)
+- **Release scripts:** the 24-hour cadence gate reads crates.io first and refuses clock overrides; the Hugging Face exporter is split in two repositories and scans for sealed-test leakage. The publish script uploads to Hugging Face only when `HF_TOKEN` is set; this release is published without it. (#655, #663, #664)
 - **Smaller source:** 2,056 lines removed from `src/`, with a line-budget gate (`scripts/verify-loc-budget.sh`). (#656)
 - **Fixed: 5.19.0 shipped with six failing tests.** CI ran only part of the suite. Four simulations had outgrown the 4 KiB WASM limit (`nbody_gravity`, `lu_decomp_3x3`, `crank_nicolson_1d`, `gray_scott_rd`), and one soundness test expected an old status name. Direct WASM now shares its fault path between sites, which brings all four under 4,096 bytes with every check kept. (#667)
 - **Faster tests:** debug builds use `opt-level = 1`, which takes the suite from about 338 to 183 CPU-seconds on a 20-core arm64 host. MCP tests no longer share temp files between processes. (#667)
@@ -29,6 +29,8 @@
 - **x86-64 & ARM64 JIT Granlund-Montgomery Constant-Divisor Multiply-Shift (`src/jit/x64.rs`, `src/jit/a64.rs`):** 2.18x x86-64 JIT speedup (`corpus/loop.ruchy` `125.24 ms -> 59.33 ms`) and 15.93x ARM64 JIT vs VM on `gx10`.
 - **Hardened Release, HF Export & Cadence Gates (Fable52 `CONDITIONAL-GO` Audited):**
   - Crates.io-backed `scripts/deploy-cadence-gate.sh` (AT MOST once/day, fail-closed), token-scrubbed `scripts/publish-crates.sh`, 5-distinct-artifact sealed `scripts/export-hf-bundle.sh` (1,116+ source corpus files), anchored `/README.md` & `/CHANGELOG.md` in `Cargo.toml`, and verified Tutorials 9–11.
+
+> The sections from 5.125.0 down to 5.20, all dated 2026-12-20, are development milestones. None was published under its number; that work was all in the tree by 5.19.0.
 
 ## [5.125.0] - 2026-12-20
 - **`ruchy policy` CLI Subcommand (`src/cli.rs`):** Added `ruchy policy --self-test`, `ruchy policy --emit <file.apr>`, and `ruchy policy --verify <file.apr>` for standalone SHA-256 Untrusted Hint `.apr` policy verification and tamper detection.
@@ -494,7 +496,7 @@
 - **41st–45th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 45 `.ruchy` Flagship Direct-WASM Sims:** Added `cramer_solve_3x3.ruchy` (`3.2 KiB`), `newton_raphson_sys.ruchy` (`1.7 KiB`), `prime_sieve_count.ruchy` (`971 B` — `Vec<Bool>` Sieve of Eratosthenes), `runge_kutta_sir_age.ruchy` (`2.4 KiB`), and `bellman_ford_path.ruchy` (`1.5 KiB`). All 5 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
 - **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
 
-## [5.20.0] - 2026-12-20
+## Development milestone 5.20 (never published under that number) - 2026-12-20
 
 ### Wave 24+25+26 (30x Consolidated Mega-Milestone — Native JIT ADTs & 40-Flagship-Sim Milestone!)
 - **Native x86-64 & ARM64 JIT `Ins::IsVariant` & `Ins::Payload` (`src/value.rs`, `src/agg.rs`, `src/jit/mod.rs`, `src/jit/a64.rs`):** Refactored `Value` to `#[repr(C, u64)]` with `Value::Variant(u32, AggRc)` (Miri-verified byte offsets `+0` tag `7`, `+8` `u32` variant index, `+16` `*const AggInner`), compiling `Ins::IsVariant` and `Ins::Payload` directly into native x86-64 and ARM64 machine code with zero interpreter deopts on `match` dispatch and payload extraction.
