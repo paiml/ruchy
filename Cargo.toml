@@ -12,6 +12,8 @@ description = "A terse, provable scripting language with aprender built in"
 include = [
   "src/**",
   "tests/**",
+  # It needs examples/replace, a crate of its own, which no package can hold.
+  "!tests/replace_example.rs",
   "grammar/**",
   "prelude/**",
   "lean/**",

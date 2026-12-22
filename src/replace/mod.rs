@@ -833,6 +833,9 @@ fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<
     let found = source::around(src, at)?;
     let module = compile(&folder(&args.target).join(file))?;
     let func = definition(&module, def)?;
+    if !src[found.body.start..at].trim().is_empty() {
+        return Err("there is code above the mark; run `ruchy replace` again".to_string());
+    }
     let line = src[at..].find('\n').map_or(src.len(), |n| at + n);
     let same = |body: &str| match tight(body) == tight(&src[line..found.body.end]) {
         true => Ok(()),

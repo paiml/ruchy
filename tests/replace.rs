@@ -133,7 +133,17 @@ fn other() -> usize {
         "{}",
         edited.err
     );
-    // So is a change of the definition.
+    // Nor is code above the mark.
+    let early = want.replace(
+        "    // ruchy",
+        "    if x > 9.0 {\n        return x;\n    }\n    // ruchy",
+    );
+    std::fs::write(pair.0.join("a.rs"), early).expect("write");
+    let early = pair.check();
+    assert_eq!(early.status, Some(1));
+    let said = "a.rs:10: there is code above the mark";
+    assert!(early.err.contains(said), "{}", early.err);
+    // A change of the definition shows too.
     std::fs::write(pair.0.join("a.rs"), want).expect("write");
     std::fs::write(pair.0.join("a.ruchy"), POWER.replace("z * z", "z + z")).expect("write");
     assert_eq!(pair.check().status, Some(1));
