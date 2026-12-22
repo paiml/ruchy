@@ -135,8 +135,12 @@ jobs:
         include:
           - os: ubuntu-latest
             pin_target: x86_64-linux
+            nextest_target: x86_64-unknown-linux-gnu
+            nextest_sha: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
           - os: ubuntu-24.04-arm
             pin_target: aarch64-linux
+            nextest_target: aarch64-unknown-linux-gnu
+            nextest_sha: 991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -163,12 +167,25 @@ jobs:
           RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
           RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
             cargo test --test wasm -- --ignored
+      - name: Download and SHA-256 verify pinned cargo-nextest
+        env:
+          TAG: cargo-nextest-0.9.154
+        run: |
+          set -euo pipefail
+          ARCHIVE="${TAG}-${{ matrix.nextest_target }}.tar.gz"
+          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/${TAG}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
+          echo "${{ matrix.nextest_sha }}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p /tmp/nextest-bin
+          tar -xf "/tmp/${ARCHIVE}" -C /tmp/nextest-bin
+          /tmp/nextest-bin/cargo-nextest nextest --version
       # Every test target and the doc tests, on both architectures. `#[ignore]`d tests do not run here.
+      # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.
       - name: Run the full test suite
         run: |
           set -euo pipefail
-          RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
-            cargo test --locked --no-fail-fast
+          export RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime"
+          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci
+          cargo test --locked --doc
 
   gate:
     name: gate
