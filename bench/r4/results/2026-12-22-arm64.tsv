@@ -1,0 +1,30 @@
+# arm64 host, 2026-12-22, rustc 1.100.1, emitter at f38d13518, references at 1f9026a5b
+# aarch64, core 19, proven checks left out: true, median of 10 runs
+# load at start: 0.95
+track	program	reference	reference s	emitted s	ratio
+1	dot-large	dot-large	0.2875	0.2871	1.001
+2	dot-large	dot-large	0.2875	0.2871	1.001
+1	dot-small	dot-small	0.2208	0.2213	0.998
+2	dot-small	dot-small	0.2208	0.2213	0.998
+1	fixed-large	fixed-large-slices	0.1219	0.1291	0.944
+2	fixed-large	fixed-large-slices	0.1219	0.1291	0.944
+1	fixed-small	fixed-small-slices	0.1887	0.1659	1.137
+2	fixed-small	track2/fixed-small	0.1515	0.1659	0.913
+1	gather-large	gather-large-u32	0.3964	0.4115	0.963
+2	gather-large	gather-large-u32	0.3964	0.4115	0.963
+1	gather-small	gather-small-u32	0.3296	0.3297	1.000
+2	gather-small	gather-small-u32	0.3296	0.3297	1.000
+1	parse-large	parse-large	0.2327	0.2321	1.002
+2	parse-large	parse-large	0.2327	0.2321	1.002
+1	parse-small	parse-small	0.1181	0.1102	1.071
+2	parse-small	parse-small	0.1181	0.1102	1.071
+1	pipeline-large	pipeline-large	0.1223	0.1241	0.986
+2	pipeline-large	pipeline-large	0.1223	0.1241	0.986
+1	pipeline-small	pipeline-small	0.1899	0.1822	1.042
+2	pipeline-small	pipeline-small	0.1899	0.1822	1.042
+1	stencil-large	stencil-large	0.1162	0.1200	0.968
+2	stencil-large	stencil-large	0.1162	0.1200	0.968
+1	stencil-small	stencil-small	0.0842	0.0918	0.918
+2	stencil-small	stencil-small	0.0842	0.0918	0.918
+# track 1: geometric mean 1.001 (target 0.996), worst 0.918 (floor 0.97)
+# track 2: geometric mean 0.983 (target 1.02), worst 0.913 (floor 0.97)

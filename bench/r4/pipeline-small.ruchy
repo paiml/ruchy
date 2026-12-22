@@ -1,0 +1,42 @@
+def fit (x : Vec f64 n) (y : Vec f64 m) (d : Nat) (ridge : f64) : f64 :=
+  let mut a := zeros (d * d)
+  let mut b := zeros d
+  for r in 0..y.len do
+    for i in 0..d do
+      let v := x[r * d + i]
+      b[i] := b[i] + v * y[r]
+      for j in 0..d do
+        a[i * d + j] := a[i * d + j] + v * x[r * d + j]
+  for i in 0..d do
+    a[i * d + i] := a[i * d + i] + ridge
+  match cholesky a d
+  | Err _ => 0.0
+  | Ok l =>
+    match cholesky_solve l d b
+    | Err _ => 0.0
+    | Ok w =>
+      let mut loss := 0.0
+      for r in 0..y.len do
+        let mut p := 0.0
+        for i in 0..d do
+          p := p + x[r * d + i] * w[i]
+        let e := p - y[r]
+        loss := loss + e * e
+      sqrt_f64 (loss / nat_to_f64 y.len)
+
+def main : f64 :=
+  let mut xs := zeros 4096
+  let mut ys := zeros 512
+  let mut s := 1
+  for i in 0..4096 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    xs[i] := nat_to_f64 (s / 65536) / 32768.0
+  for i in 0..512 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    ys[i] := nat_to_f64 (s / 65536) / 32768.0 + xs[i * 8]
+  let ⟨n, x⟩ := xs
+  let ⟨m, y⟩ := ys
+  let mut acc := 0.0
+  for round in 0..40000 do
+    acc := acc + fit x y 8 (nat_to_f64 (round + 1))
+  acc

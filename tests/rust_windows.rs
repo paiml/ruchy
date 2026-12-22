@@ -112,3 +112,22 @@ fn the_variable_can_come_before_other_parts_of_the_place() {
     let past = both("order-past", &program(6));
     assert_eq!(past, (Some(3), String::new()));
 }
+
+/// The bound of a loop is read once, before its first turn: a body that
+/// writes the variable the bound came from changes neither the turns nor
+/// the size of the window.
+#[test]
+fn a_body_that_writes_the_bound_does_not_move_the_window() {
+    let program = |len: u64| {
+        format!(
+            "def f (x : Vec f64 n) (k : Nat) (d : Nat) : f64 :=\n  let mut s := 0.0\n  let mut m := k\n  \
+             for r in 0..3 do\n    for j in 0..m do\n      s := s + x[r * d + j]\n      \
+             m := m + 1\n    m := k\n  s + nat_to_f64 m\n\n\
+             def main : f64 :=\n  let mut v := zeros {len}\n  \
+             for i in 0..{len} do\n    v[i] := nat_to_f64 i\n  let ⟨n, x⟩ := v\n  f x 4 4\n"
+        )
+    };
+    // The sum of 0 to 11, and `k`.
+    assert_eq!(both("bound", &program(12)), (Some(0), "70.0\n".to_string()));
+    assert_eq!(both("bound-past", &program(11)), (Some(3), String::new()));
+}

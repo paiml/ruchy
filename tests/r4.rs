@@ -19,6 +19,8 @@ const FLOOR: f64 = 0.97;
 const TARGET: f64 = 0.996;
 /// No verdict where the 1-minute load at the start is this or more.
 const LOAD: f64 = 1.0;
+/// R4, track 2: the geometric mean over the set is at least this.
+const TARGET_2: f64 = 1.02;
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/r4")
@@ -38,6 +40,22 @@ fn names() -> Vec<String> {
     names
 }
 
+/// The references of a program in one directory, in order: `NAME.rs`
+/// and any `NAME.OTHER.rs`, which does the same in another way.
+fn references(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).expect("the references") {
+        let path = entry.expect("an entry").path();
+        let file = path.file_name().and_then(|f| f.to_str()).expect("a name");
+        let of = file.split_once('.').is_some_and(|(stem, _)| stem == name);
+        if of && path.extension().is_some_and(|e| e == "rs") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
 #[test]
 fn the_set_is_these_programs_each_with_a_safe_reference() {
     assert_eq!(
@@ -45,17 +63,30 @@ fn the_set_is_these_programs_each_with_a_safe_reference() {
         [
             "dot-large",
             "dot-small",
+            "fixed-large",
+            "fixed-small",
             "gather-large",
             "gather-small",
+            "parse-large",
+            "parse-small",
+            "pipeline-large",
+            "pipeline-small",
             "stencil-large",
             "stencil-small"
         ]
     );
+    let track2 = dir().join("track2");
     for name in names() {
-        let path = dir().join(format!("{name}.rs"));
-        let reference = std::fs::read_to_string(&path).expect("a reference");
-        assert!(!reference.contains("unsafe"), "{name}");
-        assert!(!reference.contains("extern"), "{name}");
+        let std_only = references(&dir(), &name);
+        assert!(!std_only.is_empty(), "{name}");
+        let calls = references(&track2, &name);
+        for path in std_only.iter().chain(&calls) {
+            let reference = std::fs::read_to_string(path).expect("a reference");
+            assert!(!reference.contains("unsafe"), "{}", path.display());
+            assert!(!reference.contains("extern"), "{}", path.display());
+            let aprender = reference.contains("trueno_solve::");
+            assert_eq!(aprender, calls.contains(path), "{}", path.display());
+        }
     }
 }
 
@@ -76,7 +107,7 @@ fn each_program_is_written_as_rust() {
 
 fn built(rustc: &str, source: &Path, program: &Path) {
     let out = Command::new(rustc)
-        .args(["-O", "--edition", "2021", "-o"])
+        .args(["-O", "--edition", "2021", "--crate-name", "program", "-o"])
         .arg(program)
         .arg(source)
         .output()
@@ -120,8 +151,69 @@ fn median(mut times: Vec<f64>) -> f64 {
     (times[mid - 1] + times[mid]) / 2.0
 }
 
-/// Fails unless R4's track 1 figures hold over this set. The set is
-/// not the whole benchmark set, so passing here is not R4.
+/// Builds the references that call aprender, against the release of it
+/// that ruchy itself is built with. Gives the directory of the programs.
+fn built_with_aprender(tmp: &Path, sources: &[PathBuf]) -> PathBuf {
+    let dir = tmp.join("track2");
+    std::fs::create_dir_all(dir.join("src/bin")).expect("a directory");
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let manifest = manifest.expect("the manifest");
+    let mut lines = manifest.lines();
+    let solve = lines.find(|l| l.starts_with("aprender-solve = "));
+    let package = "[package]\nname = \"track2\"\nversion = \"0.0.0\"\nedition = \"2021\"\n";
+    let solve = solve.expect("the pinned release");
+    let text = format!("{package}\n[dependencies]\n{solve}\n\n[workspace]\n");
+    std::fs::write(dir.join("Cargo.toml"), text).expect("a file");
+    for source in sources {
+        let to = dir.join("src/bin").join(binary(source) + ".rs");
+        std::fs::copy(source, to).expect("a copy");
+    }
+    // As `rustc -O`: the release profile, here with nothing changed. Both
+    // are `opt-level=3` (`rustc -O` was 2 before Rust 1.87).
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let status = Command::new(cargo)
+        .args(["build", "--release", "--offline", "--quiet", "--target-dir"])
+        .arg(dir.join("target"))
+        .current_dir(&dir)
+        .status();
+    assert!(status.expect("cargo").success(), "the track 2 references");
+    dir.join("target/release")
+}
+
+/// The name of the program a reference is built to.
+fn binary(source: &Path) -> String {
+    let stem = source.file_stem().and_then(|s| s.to_str());
+    stem.expect("a name").replace('.', "-")
+}
+
+/// A reference in the table: its program, and its directory if it is not
+/// one of track 1.
+fn shown(track: usize, program: &Path) -> String {
+    let file = program.file_name().and_then(|f| f.to_str());
+    let place = if track == 2 { "track2/" } else { "" };
+    format!("{place}{}", file.expect("a name"))
+}
+
+/// The figures of one track, and why it is not met, if it is not.
+fn judged(track: u32, ratios: &[f64], target: f64) -> Option<String> {
+    let logs: f64 = ratios.iter().map(|r| r.ln()).sum();
+    let mean = (logs / ratios.len() as f64).exp();
+    let worst = ratios.iter().copied().fold(f64::MAX, f64::min);
+    println!(
+        "# track {track}: geometric mean {mean:.3} (target {target}), worst {worst:.3} (floor {FLOOR})"
+    );
+    (mean < target || worst < FLOOR).then(|| format!("track {track} is not met"))
+}
+
+fn load() -> String {
+    let all = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    all.split(' ').next().unwrap_or_default().to_string()
+}
+
+/// Fails unless R4 holds over this set, on both tracks, on a quiet
+/// host. The figure of a reference is that of the fastest one: on track
+/// 1 of those with only `std`, on track 2 of all. Prints a table with
+/// tabs, to be kept in `bench/r4/results/`.
 #[test]
 #[ignore = "a measurement"]
 fn the_rust_of_transpile_against_the_references() {
@@ -131,11 +223,13 @@ fn the_rust_of_transpile_against_the_references() {
     let lean = std::env::var_os("RUCHY_LEAN").is_some();
     let core = core();
     let core = core.as_deref();
-    let on = core.unwrap_or("any");
-    let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
-    println!("proven checks left out: {lean}; median of {RUNS} runs, seconds");
-    println!("core: {on}; load at start: {}", load.trim());
-    let (mut logs, mut worst) = (0.0, f64::MAX);
+    let track2 = dir().join("track2");
+    let calls: Vec<PathBuf> = names()
+        .iter()
+        .flat_map(|name| references(&track2, name))
+        .collect();
+    let with_aprender = built_with_aprender(&tmp, &calls);
+    let mut programs = Vec::new();
     for name in names() {
         let source = dir().join(format!("{name}.ruchy"));
         let wrote = Command::new(env!("CARGO_BIN_EXE_ruchy"))
@@ -146,36 +240,77 @@ fn the_rust_of_transpile_against_the_references() {
         assert!(wrote.status.success(), "{name}: transpile");
         let emitted = tmp.join(format!("{name}-emitted.rs"));
         std::fs::write(&emitted, &wrote.stdout).expect("a file");
-        let (ours, theirs) = (tmp.join(format!("{name}-e")), tmp.join(format!("{name}-r")));
-        built(&rustc, &emitted, &ours);
-        built(&rustc, &dir().join(format!("{name}.rs")), &theirs);
-        assert_eq!(
-            ran(&ours, core).0,
-            ran(&theirs, core).0,
-            "{name}: the two sides differ"
-        );
-        let (mut emitted, mut reference) = (Vec::new(), Vec::new());
-        for _ in 0..RUNS {
-            reference.push(ran(&theirs, core).1);
-            emitted.push(ran(&ours, core).1);
+        // The emitted Rust first, then the references of each track.
+        let mut sides = vec![(0, tmp.join(format!("{name}-emitted")))];
+        built(&rustc, &emitted, &sides[0].1);
+        for reference in references(&dir(), &name) {
+            let program = tmp.join(binary(&reference));
+            built(&rustc, &reference, &program);
+            sides.push((1, program));
         }
-        let (e, r) = (median(emitted), median(reference));
-        let ratio = r / e;
-        println!("{name}: reference {r:.3}, emitted {e:.3}, ratio {ratio:.2}");
-        logs += ratio.ln();
-        worst = worst.min(ratio);
+        for reference in references(&track2, &name) {
+            sides.push((2, with_aprender.join(binary(&reference))));
+        }
+        programs.push((name, sides));
     }
-    let mean = (logs / names().len() as f64).exp();
-    println!("geometric mean {mean:.3} (target {TARGET}), worst {worst:.2} (floor {FLOOR})");
+    // After the builds, which are load themselves: see the wait below.
+    let arch = std::env::consts::ARCH;
+    let on = core.unwrap_or("none");
+    let before = settled();
+    println!("# {arch}, core {on}, proven checks left out: {lean}, median of {RUNS} runs");
+    println!("# load at start: {before}");
+    println!("track\tprogram\treference\treference s\temitted s\tratio");
+    let mut ratios = [Vec::new(), Vec::new()];
+    for (name, sides) in &programs {
+        let mut times = vec![Vec::new(); sides.len()];
+        let printed = ran(&sides[0].1, core).0;
+        for _ in 0..RUNS {
+            for ((_, program), times) in sides.iter().zip(&mut times) {
+                let (text, took) = ran(program, core);
+                assert_eq!(text, printed, "{}: another result", program.display());
+                times.push(took);
+            }
+        }
+        let times: Vec<f64> = times.into_iter().map(median).collect();
+        for ((track, program), time) in sides.iter().zip(&times).skip(1) {
+            println!("# {} {time:.4}", shown(*track, program));
+        }
+        for track in [1, 2] {
+            let of = |i: &usize| sides[*i].0 <= track;
+            let fastest = (1..sides.len()).filter(of);
+            let fastest = fastest.min_by(|a, b| times[*a].total_cmp(&times[*b]));
+            let fastest = fastest.expect("a reference");
+            let reference = shown(sides[fastest].0, &sides[fastest].1);
+            let (r, e) = (times[fastest], times[0]);
+            let ratio = r / e;
+            println!("{track}\t{name}\t{reference}\t{r:.4}\t{e:.4}\t{ratio:.3}");
+            ratios[track - 1].push(ratio);
+        }
+    }
+    let failed = [
+        judged(1, &ratios[0], TARGET),
+        judged(2, &ratios[1], TARGET_2),
+    ];
     std::fs::remove_dir_all(&tmp).expect("removed");
-    let load = load.split(' ').next().and_then(|l| l.parse::<f64>().ok());
-    let quiet = load.is_some_and(|l| l < LOAD);
+    let quiet = before.parse::<f64>().is_ok_and(|l| l < LOAD);
     assert!(
-        quiet,
-        "no verdict: the load at the start is not under {LOAD}"
+        quiet && core.is_some(),
+        "no verdict: it needs a load under {LOAD} at the start (was {before}) and one fixed core ({on})"
     );
-    assert!(worst >= FLOOR, "a program is under the floor");
-    assert!(mean >= TARGET, "the geometric mean is under the target");
+    let failed: Vec<String> = failed.into_iter().flatten().collect();
+    assert!(failed.is_empty(), "{}", failed.join(", "));
+}
+
+/// The load once the builds of this test have left it, or after two
+/// minutes, whichever is first.
+fn settled() -> String {
+    for _ in 0..24 {
+        if load().parse::<f64>().is_ok_and(|l| l < LOAD) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    load()
 }
 
 /// `zeros` of the emitted Rust, where address space is short: a vector
