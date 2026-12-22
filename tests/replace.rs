@@ -203,6 +203,112 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
 }
 
 #[test]
+fn a_new_order_of_sums_is_asked_for_and_marked() {
+    let ruchy = "def added (a : Vec f32 n) : f32 :=
+  let mut s := fill 4 (f64_to_f32 0.0)
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k]
+    at := at + 4
+  let mut last := f64_to_f32 0.0
+  while at < a.len do
+    last := last + a[at]
+    at := at + 1
+  s[0] + s[2] + (s[1] + s[3]) + last
+def count (a : Vec f32 n) : Nat := a.len
+";
+    let rust = "#[inline(never)]
+pub fn added(a: &[f32]) -> f32 {
+    let mut s = 0.0;
+    for x in a { s += std::hint::black_box(x); }
+    s
+}
+pub fn count(a: &[f32]) -> u64 { a.len() as u64 }
+";
+    let pair = Pair::new("replace-order", ruchy, rust);
+    let ran = pair.replace("added", &[]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("not the same function"), "{}", ran.err);
+    let ran = pair.replace("count", &["--new-order"]);
+    assert!(ran.err.contains("returns a float"), "{}", ran.err);
+
+    let ran = pair.replace("added", &["--new-order", "--lengths", "1000"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    for want in [
+        "every new body gives",
+        "moves a result by at most",
+        "1000 long, one",
+    ] {
+        assert!(ran.out.contains(want), "{want}: {}", ran.out);
+    }
+    let written = pair.rust();
+    assert!(written.contains(" new-order\n"), "{written}");
+    assert!(written.contains("as_chunks::<4>()"), "{written}");
+    assert_eq!(pair.check().status, Some(0), "{}", pair.check().err);
+}
+
+/// The old function stops at the shorter slice, and the new one panics.
+#[test]
+fn a_new_order_is_no_reason_to_panic() {
+    let ruchy = "def dot (a b : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] * b[at + k]
+    at := at + 4
+  s[0] + s[1] + (s[2] + s[3])
+";
+    let rust = "#[inline(never)]
+pub fn dot(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len()) / 4 * 4;
+    a[..n].iter().zip(&b[..n]).map(|(x, y)| std::hint::black_box(x * y)).sum()
+}
+";
+    let pair = Pair::new("replace-panics", ruchy, rust);
+    let ran = pair.replace("dot", &["--allow-tie", "--new-order"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("the original gives"), "{}", ran.err);
+    assert!(ran.err.contains("the new one a panic"), "{}", ran.err);
+    assert_eq!(pair.rust(), rust);
+}
+
+#[test]
+fn a_function_with_target_features_keeps_them() {
+    let (mine, other) = match cfg!(target_arch = "aarch64") {
+        true => ("neon", "tme"),
+        false => ("sse2", "tbm"),
+    };
+    let ruchy = "def f (a : Vec f64 n) : f64 :=
+  let mut s := 0.0
+  for i in 0..a.len do
+    s := s + a[i]
+  s
+";
+    let rust = |feature: &str| {
+        format!(
+            "#[target_feature(enable = \"{feature}\")]
+pub unsafe fn f(a: &[f64]) -> f64 {{
+    let mut s = 0.0;
+    for x in a {{ s += std::hint::black_box(x); }}
+    s
+}}
+"
+        )
+    };
+    let pair = Pair::new("replace-feature", ruchy, &rust(mine));
+    let ran = pair.replace("f", &["--allow-tie", "--lengths", "100"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(pair.rust().contains("pub unsafe fn f"), "{}", pair.rust());
+    assert!(pair.rust().contains("// ruchy replace"), "{}", pair.rust());
+    let pair = Pair::new("replace-feature-none", ruchy, &rust(other));
+    let ran = pair.replace("f", &["--allow-tie"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("does not have what"), "{}", ran.err);
+}
+
+#[test]
 fn every_f32_is_tried() {
     let ruchy = "def f (x : f32) : f32 := x * x\n";
     // One input of the 4,294,967,296 gives another result.
@@ -317,6 +423,24 @@ fn the_math_of_ruchy_is_what_its_definitions_give() {
     let ran = ruchy(&["replace", "--check", &file.display().to_string()]);
     assert_eq!(ran.status, Some(0), "{}", ran.err);
     assert!(ran.out.contains("4 from `ruchy replace`"), "{}", ran.out);
+}
+
+#[path = "../bench/kernels/dot.rs"]
+mod kernel;
+
+#[test]
+fn the_dot_product_is_what_its_definition_gives() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/kernels/dot.rs");
+    let ran = ruchy(&["replace", "--check", &file.display().to_string()]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("1 from `ruchy replace`"), "{}", ran.out);
+    // Sums of small whole numbers are exact in any order.
+    let a: Vec<f32> = (0..9000).map(|i| (i % 13) as f32 - 6.0).collect();
+    let b: Vec<f32> = (0..9000).map(|i| (i % 7) as f32 - 3.0).collect();
+    for n in (0..100).chain([4095, 4096, 4097, 8191, 8192, 8200, 9000]) {
+        let want: f32 = a[..n].iter().zip(&b).map(|(x, y)| x * y).sum();
+        assert_eq!(kernel::dot(&a[..n], &b[..n]), want, "{n} long");
+    }
 }
 
 #[test]

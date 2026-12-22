@@ -11,7 +11,7 @@ mod measure;
 mod source;
 
 use crate::ir::{Func, Module};
-use crate::rust::plain::{self, Style};
+use crate::rust::plain::{self, Lanes, Style};
 use crate::types::Ty;
 use crate::value::Value;
 use measure::Speeds;
@@ -24,8 +24,12 @@ const MARK: &str = "// ruchy replace ";
 const WIN: f64 = 1.02;
 /// Cases for which the interpreter is asked.
 const SPEC_CASES: usize = 2000;
-/// The most values of one `Vec` parameter in those.
+/// The most values of one `Vec` parameter in most of those.
 const SPEC_LEN: usize = 9;
+/// The elements of all the cases with longer ones.
+const SPEC_LONG: usize = 200_000;
+/// How long the slices of the timings are.
+const LENGTHS: [usize; 3] = [32, 1024, 16_384];
 
 #[derive(Debug, Default)]
 struct Args {
@@ -37,6 +41,8 @@ struct Args {
     allow_tie: bool,
     edition: String,
     range: Option<(f64, f64)>,
+    new_order: bool,
+    lengths: Vec<usize>,
 }
 
 /// An error, and the status to end with.
@@ -59,6 +65,7 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
 fn parse(args: &[String]) -> Result<Args, Stop> {
     let mut out = Args {
         edition: "2021".into(),
+        lengths: LENGTHS.to_vec(),
         ..Args::default()
     };
     let mut files = Vec::new();
@@ -72,6 +79,14 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             "--check" => out.check = true,
             "--dry-run" => out.dry_run = true,
             "--allow-tie" => out.allow_tie = true,
+            "--new-order" => out.new_order = true,
+            "--lengths" => {
+                let text = value()?;
+                out.lengths = lengths(&text).ok_or((
+                    format!("`--lengths {text}` is not a list of whole numbers from 1 to 1000000"),
+                    2,
+                ))?;
+            }
             "--use" => out.have = value()?,
             "--edition" => out.edition = value()?,
             "--range" => {
@@ -103,6 +118,11 @@ fn range(text: &str) -> Option<(f64, f64)> {
     let (lo, hi) = text.split_once(':')?;
     let (lo, hi) = (lo.parse::<f64>().ok()?, hi.parse::<f64>().ok()?);
     (lo.is_finite() && hi.is_finite() && lo < hi).then_some((lo, hi))
+}
+
+fn lengths(text: &str) -> Option<Vec<usize>> {
+    let all: Option<Vec<usize>> = text.split(',').map(|n| n.trim().parse().ok()).collect();
+    all.filter(|all| all.iter().all(|n| (1..=1_000_000).contains(n)))
 }
 
 /// `file:name`, the name after the last colon.
@@ -176,10 +196,26 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
 }
 
 /// The styles tried, by the name written in the mark.
-fn styles(have: &std::collections::BTreeMap<String, String>) -> [(&'static str, Style); 2] {
-    [("as-written", false), ("fixed-bounds", true)].map(|(name, fixed_bounds)| {
-        let have = have.clone();
-        (name, Style { fixed_bounds, have })
+fn styles(
+    have: &std::collections::BTreeMap<String, String>,
+    attributes: &str,
+) -> [(&'static str, Style); 6] {
+    [
+        ("as-written", false, Lanes::Plain),
+        ("fixed-bounds", true, Lanes::Plain),
+        ("chunks", false, Lanes::Chunks),
+        ("chunks-fixed-bounds", true, Lanes::Chunks),
+        ("lanes", false, Lanes::Apart),
+        ("lanes-fixed-bounds", true, Lanes::Apart),
+    ]
+    .map(|(name, fixed_bounds, lanes)| {
+        let style = Style {
+            fixed_bounds,
+            lanes,
+            have: have.clone(),
+            attributes: attributes.to_string(),
+        };
+        (name, style)
     })
 }
 
@@ -195,13 +231,14 @@ fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, Str
     let mut out: Vec<Way> = Vec::new();
     let mut bodies: Vec<String> = Vec::new();
     let from = from_folder_of(&args.target, &args.def)?;
-    for (style, how) in styles(&have(&args.have)) {
+    let order = if args.new_order { " new-order" } else { "" };
+    for (style, how) in styles(&have(&args.have), &found.attributes()) {
         let body = plain::body(f, &names, &how)?;
         if bodies.contains(&body) {
             continue;
         }
         let used = used(&how, &body);
-        let marked = format!("{MARK}{from} {style}{used}\n{body}");
+        let marked = format!("{MARK}{from} {style}{used}{order}\n{body}");
         let function = format!("{} {{\n{marked}}}", src[found.head.clone()].trim_end());
         let function = pretty(&function, folder(&args.target), &args.edition);
         let file = format!(
@@ -302,7 +339,11 @@ fn replace(args: &Args) -> Result<String, String> {
     let src = read(Path::new(rust_file))?;
     let found = source::find(&src, name)?;
     same_types(func, &found)?;
+    if args.new_order && !["f32", "f64"].contains(&found.ret.item) {
+        return Err("`--new-order` is for a function that returns a float".into());
+    }
     let at = Args {
+        new_order: args.new_order,
         target: rust_file.to_string(),
         def: args.def.clone(),
         have: args.have.clone(),
@@ -322,6 +363,8 @@ fn replace(args: &Args) -> Result<String, String> {
         candidates: &files,
         edition: &args.edition,
         range: args.range,
+        new_order: args.new_order,
+        lengths: &args.lengths,
         numbers,
         spec,
     })?;
@@ -331,7 +374,10 @@ fn replace(args: &Args) -> Result<String, String> {
         .map(|w| judge(&measured.noise, w))
         .collect();
     let best = pick(&judged, args.allow_tie);
-    let mut out = report(name, &ways, &judged, &measured, args.range);
+    let mut out = report(name, &ways, &judged, &measured, args, &found);
+    if measure::alike(func) {
+        out += "  slices of one size were given one length; other lengths were not tried\n";
+    }
     let Some(best) = best else {
         out += "No body is faster beyond the noise, so nothing was changed.\n";
         return Ok(out);
@@ -390,8 +436,17 @@ fn asked(
     let turns = measure::turns(numbers);
     let mut state = 0x5bec_u64;
     let mut out = String::new();
-    for _ in 0..SPEC_CASES {
-        let length = next(&mut state) as usize % (SPEC_LEN + 1);
+    let turning = measure::turning(numbers);
+    let mut long = SPEC_LONG;
+    for k in 0..SPEC_CASES {
+        let mut length = next(&mut state) as usize % (SPEC_LEN + 1);
+        // Every fourth case is as long as a number of the source, or near.
+        if k % 4 == 0 && !turning.is_empty() {
+            let near = turning[k / 4 % turning.len()];
+            if near <= long {
+                (length, long) = (near, long - near);
+            }
+        }
         let mut args = Vec::new();
         for reg in &f.params {
             let (item, len) = match &f.regs[*reg as usize] {
@@ -470,10 +525,10 @@ enum Verdict {
     Slower,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Judged {
     verdict: Verdict,
-    /// The median start, for throughput and latency.
+    /// The median start, for each shape.
     speeds: Speeds,
 }
 
@@ -481,16 +536,17 @@ struct Judged {
 /// faster in every start beyond the noise in one shape, and not slower
 /// beyond it in the other.
 fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
-    let mut speeds = [measure::Speed::default(); 2];
+    let mut speeds = Vec::new();
     let (mut faster, mut slower) = (false, false);
-    for shape in 0..2 {
+    for shape in 0..way.first().map_or(0, Vec::len) {
         let far = noise.iter().map(|s| (s[shape].ratio.ln()).abs());
         let gate = WIN.ln().max(far.fold(0.0, f64::max));
         let mut all: Vec<_> = way.iter().map(|s| s[shape]).collect();
         all.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
-        speeds[shape] = all[all.len() / 2];
+        let middle = all[all.len() / 2];
+        speeds.push(middle);
         faster |= all.iter().all(|s| s.ratio.ln() > gate);
-        slower |= speeds[shape].ratio.ln() < -gate;
+        slower |= middle.ratio.ln() < -gate;
     }
     let verdict = match (faster, slower) {
         (_, true) => Verdict::Slower,
@@ -501,7 +557,7 @@ fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
 }
 
 fn pick(judged: &[Judged], allow_tie: bool) -> Option<usize> {
-    let gain = |j: &Judged| j.speeds[0].ratio * j.speeds[1].ratio;
+    let gain = |j: &Judged| j.speeds.iter().map(|s| s.ratio).product::<f64>();
     let faster = (0..judged.len()).filter(|k| judged[*k].verdict == Verdict::Faster);
     let faster = faster.max_by(|a, b| gain(&judged[*a]).total_cmp(&gain(&judged[*b])));
     // Bodies that do not differ from the original do not differ from each
@@ -515,27 +571,37 @@ fn report(
     ways: &[Way],
     judged: &[Judged],
     measured: &measure::Measured,
-    range: Option<(f64, f64)>,
+    args: &Args,
+    found: &Found,
 ) -> String {
+    let what = if args.new_order {
+        "every new body gives the same result"
+    } else {
+        "the same result"
+    };
     let mut out = format!(
-        "{name}: the same result for {} inputs, {SPEC_CASES} of them asked of the interpreter\n",
+        "{name}: {what} for {} inputs, {SPEC_CASES} of them asked of the interpreter\n",
         measured.inputs
     );
-    if let Some((lo, hi)) = range {
+    if let Some(far) = &measured.farthest {
+        out += &format!("  the new order moves a result by at most {far}\n");
+    }
+    if let Some((lo, hi)) = args.range {
         out += &format!("  whole numbers and timings are for inputs from {lo} to {hi}\n");
     }
-    let shapes = ["one after another", "each needing the last"];
+    let shapes = measure::shapes(found, &args.lengths);
+    let wide = shapes.iter().map(String::len).max().unwrap_or(0);
     let copy = judge(&[], &measured.noise);
     for (k, shape) in shapes.iter().enumerate() {
         out += &format!(
-            "  {:<13} {shape:<22} {:.3}x (the same code twice)\n",
+            "  {:<19} {shape:<wide$} {:.3}x (the same code twice)\n",
             "original", copy.speeds[k].ratio
         );
     }
     for (way, j) in ways.iter().zip(judged) {
-        for (s, shape) in j.speeds.iter().zip(shapes) {
+        for (s, shape) in j.speeds.iter().zip(&shapes) {
             out += &format!(
-                "  {:<13} {shape:<22} {:.3}x ({:.2} ns, was {:.2} ns)\n",
+                "  {:<19} {shape:<wide$} {:.3}x ({:.2} ns, was {:.2} ns)\n",
                 way.style, s.ratio, s.after, s.before
             );
         }
@@ -544,7 +610,7 @@ fn report(
             Verdict::Same => "no difference beyond the noise",
             Verdict::Slower => "slower",
         };
-        out += &format!("  {:<13} {word}\n", way.style);
+        out += &format!("  {:<19} {word}\n", way.style);
     }
     out
 }
@@ -553,7 +619,7 @@ fn report(
 fn mark(line: &str) -> Option<(&str, &str, &str)> {
     let mut words = line.trim().strip_prefix(MARK)?.split_whitespace();
     let (from, style) = (words.next()?, words.next()?);
-    let used = words.next().and_then(|w| w.strip_prefix("use="));
+    let used = words.find_map(|w| w.strip_prefix("use="));
     Some((from, style, used.unwrap_or("")))
 }
 
@@ -598,7 +664,7 @@ fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<
     let module = compile(&folder(&args.target).join(file))?;
     let func = definition(&module, def)?;
     same_types(func, &found)?;
-    let known = styles(&have(used));
+    let known = styles(&have(used), &found.attributes());
     let how = known.iter().find(|(name, _)| *name == style);
     let (_, how) = how.ok_or_else(|| format!("no style `{style}`"))?;
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();

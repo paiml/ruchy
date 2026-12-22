@@ -1314,6 +1314,13 @@ fn copysign_takes_a_nan_as_positive() {
     gives(include_str!("data/copysign_nan.ruchy"), "255.0");
 }
 
+/// `fma_f32` rounds once, also where the result is subnormal or an `f64` sum
+/// lies half way between two `f32`.
+#[test]
+fn fma_rounds_once() {
+    gives(include_str!("data/fma_f32.ruchy"), "0.0");
+}
+
 #[test]
 fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
     // One declared type with two sets of arguments, a built-in and a

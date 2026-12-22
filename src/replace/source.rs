@@ -12,6 +12,23 @@ pub(super) struct Found {
     pub body: Range<usize>,
     pub params: Vec<(String, RustTy)>,
     pub ret: RustTy,
+    /// The names in its `#[target_feature(enable = "…")]`.
+    pub features: Vec<String>,
+    /// Whether it can be called without `unsafe`.
+    pub direct: bool,
+}
+
+impl Found {
+    /// The attribute, for a function that its body calls.
+    pub fn attributes(&self) -> String {
+        if self.features.is_empty() {
+            return String::new();
+        }
+        format!(
+            "#[target_feature(enable = {:?})]\n",
+            self.features.join(",")
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -248,11 +265,9 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
     }
     .map_or(0, |k| k + 1);
     let words = String::from_utf8_lossy(&code[start..at]).into_owned();
-    if words
-        .split_whitespace()
-        .any(|w| ["unsafe", "async", "extern"].contains(&w))
-    {
-        return Err(bad("is `unsafe`, `async` or `extern`"));
+    let is = |what: &str| words.split_whitespace().any(|w| w == what);
+    if is("async") || is("extern") {
+        return Err(bad("is `async` or `extern`"));
     }
     let head = start + words.len() - words.trim_start().len();
     let open = code[at..].iter().position(|c| b"(<{;".contains(c));
@@ -282,12 +297,41 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         params.push((var.to_string(), RustTy::parse(ty)?));
     }
     debug_assert!(src.is_char_boundary(head));
+    let features = features(src, code, head);
     Ok(Found {
         head: head..brace,
         body: brace + 1..end - 1,
         params,
         ret: RustTy::parse(ret)?,
+        direct: features.is_empty() && !is("unsafe"),
+        features,
     })
+}
+
+/// What the attributes before `head` enable.
+fn features(src: &str, code: &[u8], head: usize) -> Vec<String> {
+    let (mut out, mut end) = (Vec::new(), head);
+    loop {
+        let before = String::from_utf8_lossy(&code[..end]).trim_end().len();
+        if before == 0 || code[before - 1] != b']' {
+            return out;
+        }
+        let mut depth = 0i32;
+        let open = code[..before].iter().rposition(|c| {
+            depth += i32::from(*c == b']') - i32::from(*c == b'[');
+            depth == 0
+        });
+        let Some(open) = open.filter(|k| *k > 0 && code[k - 1] == b'#') else {
+            return out;
+        };
+        let text = &src[open + 1..before - 1];
+        if text.trim_start().starts_with("target_feature") {
+            let names = text.split('"').nth(1).unwrap_or("");
+            let names = names.split(',').map(|n| n.trim().to_string());
+            out.extend(names.filter(|n| !n.is_empty()));
+        }
+        end = open - 1;
+    }
 }
 
 /// The float and whole-number literals in a piece of code.
@@ -361,7 +405,7 @@ mod tests {
                 "more than one",
             ),
             ("fn f<T>(x: T) -> f64 { 1.0 }", "type parameters"),
-            ("unsafe fn f() -> f64 { 1.0 }", "`unsafe`"),
+            ("async fn f() -> f64 { 1.0 }", "`async`"),
             ("fn f(x: String) -> f64 { 1.0 }", "the type `String`"),
             ("fn f((a, b): f64) -> f64 { 1.0 }", "`f`"),
             ("fn f(_: f64) -> f64 { 1.0 }", "not a name"),
@@ -374,6 +418,20 @@ mod tests {
             let e = find(src, "f").expect_err(src);
             assert!(e.contains(says), "{src}: {e}");
         }
+    }
+
+    #[test]
+    fn the_features_of_a_function_are_read() {
+        let of = |src: &str| {
+            let f = find(src, "f").expect("found");
+            (f.features.join(" "), f.direct, f.attributes())
+        };
+        let src = "#[target_feature(enable = \"sse2\")]\nfn g() {}\n#[target_feature(enable = \"avx2, fma\")]\n/// Doc ]\n#[inline]\npub unsafe fn f() -> f64 { 1.0 }";
+        let line = "#[target_feature(enable = \"avx2,fma\")]\n";
+        assert_eq!(of(src), ("avx2 fma".into(), false, line.into()));
+        let none = |direct| (String::new(), direct, String::new());
+        assert_eq!(of("#[inline] fn f() -> f64 { 1.0 }"), none(true));
+        assert_eq!(of("unsafe fn f() -> f64 { 1.0 }"), none(false));
     }
 
     #[test]

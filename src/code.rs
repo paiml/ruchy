@@ -74,6 +74,7 @@ pub(crate) enum Prim {
     CopysignF32,
     ClampF32,
     LerpF32,
+    FmaF32,
     SmoothstepF32,
     HypotF32,
     Exp2F64,
@@ -206,6 +207,7 @@ impl Prim {
             "copysign_f32" => Prim::CopysignF32,
             "clamp_f32" => Prim::ClampF32,
             "lerp_f32" => Prim::LerpF32,
+            "fma_f32" => Prim::FmaF32,
             "smoothstep_f32" => Prim::SmoothstepF32,
             "hypot_f32" => Prim::HypotF32,
             "exp2_f64" => Prim::Exp2F64,
@@ -364,6 +366,7 @@ impl Prim {
             | Prim::SmoothstepF64
             | Prim::ClampF32
             | Prim::LerpF32
+            | Prim::FmaF32
             | Prim::SmoothstepF32
             | Prim::CholeskySolve
             | Prim::CholeskySolveF32
