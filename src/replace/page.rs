@@ -5,6 +5,7 @@ use super::host::Host;
 use super::measure::Speed;
 use super::{Judged, Verdict, SPEC_CASES};
 use crate::json::Json;
+use crate::lex::{lex, Tok};
 use std::fmt::Write;
 
 /// The name and version of the JSON in a page.
@@ -455,34 +456,38 @@ fn bar(from: f64, to: f64, top: f64) -> String {
     )
 }
 
-/// The lines of one definition of a Ruchy file: from its `def` to the
-/// next text that starts a line. A comment may start one, and belongs to
-/// what follows it. Other kinds of file are given whole.
-pub(super) fn definition<'a>(src: &'a str, name: &str) -> &'a str {
-    let (mut at, mut end) = (0, 0);
-    let mut from = None;
-    for line in src.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        if from.is_none() {
-            let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
-            let top = line.starts_with(|c: char| c.is_alphabetic() || c == '@');
-            if top && words.any(|w| w == "def") && words.next() == Some(name) {
-                (from, end) = (Some(start), at);
-            }
-        } else if line.trim().is_empty() || line.starts_with("--") {
-            continue;
-        } else if line.starts_with(char::is_whitespace)
-            || ["requires", "ensures", "decreases"]
-                .iter()
-                .any(|word| line.starts_with(word))
-        {
-            end = at;
-        } else {
-            break;
-        }
-    }
-    from.map_or(src, |from| &src[from..end]).trim_end()
+/// The lines of one definition of a Ruchy file, as the lexer divides it.
+/// Other kinds of file are given whole.
+pub(super) fn definition(src: &str, name: &str) -> String {
+    let tokens = lex(src).unwrap_or_default();
+    let real: Vec<usize> = (0..tokens.len())
+        .filter(|k| {
+            let layout = [Tok::Newline, Tok::Indent, Tok::Dedent, Tok::Eof];
+            !layout.contains(&tokens[*k].0)
+        })
+        .collect();
+    // A definition starts where a logical line does, in the first column.
+    // What a contract says may stand there too.
+    let starts = |k: usize| {
+        let (tok, pos) = &tokens[real[k]];
+        let contract = matches!(tok, Tok::Sym("requires" | "ensures"));
+        let new = real[k] == 0 || real[k - 1] + 1 < real[k];
+        new && pos.col == 1 && !contract
+    };
+    let mut firsts: Vec<usize> = (0..real.len()).filter(|k| starts(*k)).collect();
+    firsts.push(real.len());
+    let found = firsts.windows(2).find(|w| {
+        let mut words = real[w[0]..w[1]].iter().map(|k| &tokens[*k].0);
+        words.any(|t| *t == Tok::Sym("def"))
+            && matches!(words.next(), Some(Tok::Lower(def)) if def == name)
+    });
+    let Some(w) = found else {
+        return src.trim_end().to_string();
+    };
+    let line = |k: usize| tokens[real[k]].1.line as usize;
+    let (from, to) = (line(w[0]), line(w[1] - 1));
+    let lines: Vec<&str> = src.lines().skip(from - 1).take(to + 1 - from).collect();
+    lines.join("\n")
 }
 
 #[cfg(test)]

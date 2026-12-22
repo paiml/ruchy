@@ -478,7 +478,7 @@ fn replace(args: &Args) -> Result<String, String> {
         name,
         command: command(args)?,
         outcome,
-        definition: page::definition(&def_src, def),
+        definition: &page::definition(&def_src, def),
         before: &no_folders(&src[found.head.start..=found.body.end]),
         after: &no_folders(after),
         shown,

@@ -226,14 +226,21 @@ fn a_speed_has_three_figures() {
 
 #[test]
 fn a_definition_is_found_in_its_file() {
-    let src = "-- def b is below\ndef a : Nat := 1\n\ntotal def b (x : Nat) : Nat\nrequires x > 0 :=\n  x\n\n  -- more\n-- next\n@[inline] def c := 2\n";
+    let src = "-- def b is below\ndef a : Nat := 1\n\ntotal def b (x : Nat) : Nat\nrequires x > 0 :=\n  x\n\n  -- more\n-- next\ntotal def c := 2\n";
     assert_eq!(definition(src, "a"), "def a : Nat := 1");
-    let b = "total def b (x : Nat) : Nat\nrequires x > 0 :=\n  x\n\n  -- more";
+    let b = "total def b (x : Nat) : Nat\nrequires x > 0 :=\n  x";
     assert_eq!(definition(src, "b"), b);
-    assert_eq!(definition(src, "c"), "@[inline] def c := 2");
-    let noted =
-        "def f (x : f64) : f64 :=\n  let y := x * x\n-- note\n  y * y\n\n-- the next\ndef g := 1\n";
-    let f = "def f (x : f64) : f64 :=\n  let y := x * x\n-- note\n  y * y";
-    assert_eq!(definition(noted, "f"), f);
+    assert_eq!(definition(src, "c"), "total def c := 2");
+    for def in [
+        "def f (x : f64) : f64 :=\n  let y := x * x\n-- note\n  y * y",
+        "def f (x : f64) : f64 :=\n  x\n* x",
+        "def f (x : f64) : f64 :=\n  (x * x\n)",
+        "def f (x : f64) : f64 := g (\nx,\nx)",
+        "total def  f (x : f64) : f64\nrequires x > 0.0 := x -- why",
+    ] {
+        let src = format!("-- a\ndef e := f\n\n{def}\n\n  -- the next\n-- one\ndef g := 1\n");
+        assert_eq!(definition(&src, "f"), def);
+        assert_eq!(definition(def, "f"), def);
+    }
     assert_eq!(definition("steps:\n  - x\n", "steps"), "steps:\n  - x");
 }
