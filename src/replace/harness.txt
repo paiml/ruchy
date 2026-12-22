@@ -121,6 +121,12 @@ macro_rules! way {
     }};
 }
 trait Raw { fn raw(self) -> u64; }
+trait Real { fn real(self) -> f64; }
+impl Real for f64 { fn real(self) -> f64 { self } }
+impl Real for f32 { fn real(self) -> f64 { f64::from(self) } }
+impl Real for i64 { fn real(self) -> f64 { self as f64 } }
+impl Real for u64 { fn real(self) -> f64 { self as f64 } }
+impl Real for bool { fn real(self) -> f64 { f64::from(u8::from(self)) } }
 impl Raw for f64 { fn raw(self) -> u64 { self.to_bits() } }
 impl Raw for f32 { fn raw(self) -> u64 { u64::from(self.to_bits()) } }
 impl Raw for i64 { fn raw(self) -> u64 { self as u64 } }
@@ -134,17 +140,27 @@ fn ways() -> Vec<Way> {
 fn guarded(w: &Way, i: &In) -> Option<Out> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (w.call)(i))).ok()
 }
+/// An input, without the middle of a long one.
+fn short(i: &In) -> String {
+    let text = format!("{i:?}");
+    if text.len() < 2000 { text } else { format!("{} … {}", &text[..1000], &text[text.len() - 1000..]) }
+}
 fn said(o: Option<Out>) -> String {
     o.map_or("a panic".to_string(), |o| format!("{o:?}"))
 }
+/// In a new order of sums the bodies are held to each other, bit for bit,
+/// and to the interpreter; the original says only when there is a panic.
+///
 /// `loose`: built without overflow checks, where the original may give a
 /// wrapped number and the candidate panics.
 fn compare(ways: &[Way], i: &In, loose: bool) -> Option<(usize, String)> {
     let want = guarded(&ways[0], i);
+    let first = if NEW_ORDER && want.is_some() { guarded(&ways[2], i) } else { want };
     for (k, w) in ways.iter().enumerate().skip(2) {
         let got = guarded(w, i);
-        if got.map(Val::bits) != want.map(Val::bits) && !(loose && got.is_none()) {
-            return Some((k - 2, format!("for {i:?} the original gives {} and the new one {}", said(want), said(got))));
+        if got.map(Val::bits) != first.map(Val::bits) && !(loose && got.is_none()) {
+            let whose = if NEW_ORDER && want.is_some() { "the first new body" } else { "the original" };
+            return Some((k - 2, format!("for {} {whose} gives {} and the new one {}", short(i), said(first), said(got))));
         }
     }
     None
@@ -198,7 +214,7 @@ fn spec(ways: &[Way], path: &str) -> Result<u64, (usize, String)> {
         for (k, way) in ways.iter().enumerate().skip(2) {
             let got = guarded(way, &i);
             if got.map(Val::bits) != want.map(Val::bits) {
-                return Err((k - 2, format!("for {i:?} the interpreter gives {} and the new one {}", said(want), said(got))));
+                return Err((k - 2, format!("for {} the interpreter gives {} and the new one {}", short(&i), said(want), said(got))));
             }
         }
     }
@@ -225,7 +241,7 @@ fn middle(xs: &mut [f64], at: f64) -> f64 {
 
 /// Paired ratios: in each round every way runs once, the order reversed
 /// each time, and is set against the original of the same round.
-fn time(ways: &[Way], xs: &[In]) {
+fn time(ways: &[Way], xs: &[In], first: usize) {
     let mut out: Vec<Out> = xs.iter().map(ways[0].call).collect();
     for latency in [false, true] {
         let mut turns = 1;
@@ -245,7 +261,7 @@ fn time(ways: &[Way], xs: &[In]) {
                 }
             }
         }
-        let shape = if latency { "latency" } else { "throughput" };
+        let shape = first + usize::from(latency);
         for k in 1..ways.len() {
             let mut ratio: Vec<f64> = took[0].iter().zip(&took[k]).map(|(a, b)| a / b).collect();
             let per = 1.0e9 / (f64::from(turns) * xs.len() as f64);
@@ -256,9 +272,30 @@ fn time(ways: &[Way], xs: &[In]) {
     }
 }
 
+/// The input of ordinary size where the new order differs most: how much
+/// of the result that is, and both results.
+fn farthest(ways: &[Way]) -> String {
+    let mut r = Rng(0xd1ff);
+    let (mut most, mut text) = (-1.0, String::new());
+    for k in 0..4000 {
+        let i = usual(&mut r, LENGTHS[k % LENGTHS.len()].min(4096));
+        let (Some(a), Some(b)) = (guarded(&ways[0], &i), guarded(&ways[2], &i)) else { continue };
+        let (x, y) = (a.real(), b.real());
+        let far = if x == y { 0.0 } else { (x - y).abs() / x.abs().max(y.abs()) };
+        if far > most {
+            (most, text) = (far, format!(" {far:e} {a:?} {b:?}"));
+        }
+    }
+    text
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     std::panic::set_hook(Box::new(|_| {}));
+    if !has_features() {
+        println!("stop this machine does not have what `target_feature` names");
+        return;
+    }
     let ways = ways();
     let done = match args[1].as_str() {
         "check" => spec(&ways, &args[2]).and_then(|n| check(&ways, false).map(|m| n + m)),
@@ -267,20 +304,22 @@ fn main() {
             // The inputs lie at another address in each run.
             let shift = vec![0u8; std::process::id() as usize % 4096];
             let mut r = Rng(0x71e5);
-            let xs: Vec<In> = (0..CASES).map(|_| usual(&mut r)).collect();
-            black_box(&shift);
-            // An input that makes the original panic is not timed.
-            let xs: Vec<In> = xs.into_iter().filter(|i| ways.iter().all(|w| guarded(w, i).is_some())).collect();
-            if xs.is_empty() {
-                println!("bad 0 every timed input makes it panic; give other inputs with --range");
-                return;
+            for (k, n) in LENGTHS.iter().enumerate() {
+                let xs: Vec<In> = (0..CASES).map(|_| usual(&mut r, *n)).collect();
+                black_box(&shift);
+                // An input that makes the original panic is not timed.
+                let xs: Vec<In> = xs.into_iter().filter(|i| ways.iter().all(|w| guarded(w, i).is_some())).collect();
+                if xs.is_empty() {
+                    println!("stop every timed input makes it panic; give other inputs with --range");
+                    return;
+                }
+                time(&ways, &xs, 2 * k);
             }
-            time(&ways, &xs);
             return;
         }
     };
     match done {
-        Ok(n) => println!("ok {n}"),
+        Ok(n) => println!("ok {n}{}", if NEW_ORDER { farthest(&ways) } else { String::new() }),
         Err((k, text)) => println!("bad {k} {text}"),
     }
 }

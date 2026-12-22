@@ -1,0 +1,163 @@
+-- Loops over parts of slices, and loops that nearly are. Each is written as
+-- Rust in every style and must give what the interpreter gives.
+-- `chunks` before a definition says that its loop is over parts.
+
+-- chunks
+def before_stop (a b : Vec f32 ?) (stop : Nat) : f32 :=
+  let mut s := fill 4 (f64_to_f32 0.0)
+  let mut at := 0
+  while at < stop do
+    for k in 0..4 do
+      s[k] := fma_f32 a[at + k] b[k + at] s[k]
+    at := at + 4
+  s[0] + s[1] + (s[2] + s[3])
+
+-- chunks
+def whole_parts (a b : Vec f64 ?) (at0 : Nat) : f64 :=
+  let mut s := fill 8 0.5
+  let mut at := at0
+  while at + 8 <= a.len do
+    for k in 0..8 do
+      s[k] := s[k] + a[at + k] * b[at + k]
+    at := at + 8
+  let mut last := nat_to_f64 at
+  while at < a.len do
+    last := last - a[at]
+    at := at + 1
+  s[0] + s[7] * 2.0 + last
+
+-- chunks
+def one_by_one (a : Vec Int ?) (b : Vec Int ?) : Int :=
+  let mut s := 0
+  let mut at := 0
+  while at < b.len do
+    s := s + a[at] * b[at]
+    at := at + 1
+  s
+
+-- chunks
+def start_past_end (a : Vec f64 ?) (from stop : Nat) : f64 :=
+  let mut at := from * 3
+  let mut s := 0.0
+  while at < stop do
+    s := s + a[at]
+    at := at + 1
+  s + nat_to_f64 at
+
+-- chunks
+def in_blocks (a : Vec f64 ?) : f64 :=
+  let whole := a.len / 4 * 4
+  let mut t := fill 4 0.0
+  let mut at := 0
+  let mut turns := 0
+  while at < whole do
+    let stop := if whole - at < 16 then whole else at + 16
+    let mut s := fill 4 1.0
+    while at < stop do
+      for k in 0..4 do
+        s[k] := s[k] * a[at + k]
+      at := at + 4
+    for k in 0..4 do
+      t[k] := t[k] + s[k]
+    turns := turns + 1
+  t[0] + t[1] * 2.0 + t[2] * 4.0 + t[3] * 8.0 + nat_to_f64 turns
+
+-- chunks
+def with_outside_values (a : Vec f64 ?) (x : f64) (up : Bool) : f64 :=
+  let mut s := fill 4 x
+  let w := [x, 2.0, x + 1.0, 4.0]
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      let y := a[at + k] * w[k] + x
+      if up then
+        s[k] := s[k] + y
+      else
+        s[k] := s[k] - y
+    at := at + 4
+  s[0] + s[1] + s[2] + s[3]
+
+-- chunks
+def an_outside_sum (a : Vec f64 ?) : f64 :=
+  let mut most := 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      if a[at + k] > most then
+        most := a[at + k]
+    at := at + 4
+  most
+
+-- The place is used as a number.
+def the_place_counts (a : Vec f64 ?) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < a.len do
+    s := s + a[at] * nat_to_f64 at
+    at := at + 1
+  s
+
+-- Not every element of a part is read, so a short slice may be long enough.
+def half_of_each (a : Vec f64 ?) (stop : Nat) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at < stop do
+    for k in 0..2 do
+      s[k] := s[k] + a[at + k]
+    at := at + 4
+  s[0] + s[1]
+
+def not_every_turn (a b : Vec f64 ?) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < a.len do
+    if a[at] > 0.0 then
+      s := s + b[at]
+    at := at + 1
+  s
+
+def ends_early (a : Vec f64 ?) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < 40 && s < 4.0 do
+    s := s + a[at]
+    at := at + 1
+  s
+
+def overlapping (a : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k]
+    at := at + 2
+  s[0] + s[3]
+
+-- A copy of an array does not change with it.
+def copies (a : Vec f64 ?) (x : f64) : f64 :=
+  let mut s := fill 3 x
+  let t := s
+  s[1] := x + 1.0
+  let u := s[1]
+  s[1] := x + 5.0
+  let mut v := s
+  v[0] := 7.0
+  if x > 0.0 then
+    s := v
+  s[0] + t[1] * 10.0 + u * 100.0 + s[1] * 1000.0 + nat_to_f64 v.len + a[0]
+
+def past_the_end (i : Nat) (x : f64) : f64 :=
+  let mut s := fill 5 x
+  s[i] := 2.0
+  s[i / 2] + sum s
+
+-- The name stands for another slice after the first turn.
+def changes_slice (a b : Vec f64 ?) : f64 :=
+  let mut v := a
+  let mut s := 0.0
+  let mut at := 0
+  while at < v.len do
+    s := s + v[at]
+    v := b
+    at := at + 1
+  s

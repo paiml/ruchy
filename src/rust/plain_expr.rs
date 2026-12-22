@@ -30,6 +30,8 @@ pub(super) struct Expr {
     pub block: bool,
     /// For `v + e`: the variable, the operator and `e`.
     pub step: Option<(Reg, &'static str, String)>,
+    /// For `e + f`: `e`, the operator and `f`.
+    pub update: Option<(String, &'static str, String)>,
     /// The same value as a `usize`.
     pub place: Option<String>,
     /// The value, if it is a float literal.
@@ -50,6 +52,7 @@ impl Expr {
             untyped: !from.is_empty() && from.iter().all(|e| e.untyped),
             block: false,
             step: None,
+            update: None,
             place: None,
             float: None,
         }
@@ -114,7 +117,7 @@ impl Expr {
     }
 
     pub fn literal(&self) -> bool {
-        self.untyped && self.binds >= UNARY || self.float.is_some()
+        self.untyped && !self.panics && self.binds >= UNARY || self.float.is_some()
     }
 
     /// The text where something that binds this tightly is needed.
@@ -140,6 +143,7 @@ impl Expr {
         let right = b.operand(binds + 1);
         let text = format!("{} {sign} {right}", a.operand(binds));
         let mut e = Expr::new(text, binds, &[a, b]);
+        e.update = Some((a.text.clone(), sign, b.text.clone()));
         if let ([var], POSTFIX, true) = (&a.vars[..], a.binds, a.atom()) {
             e.step = Some((*var, sign, b.text.clone()));
         }
@@ -245,6 +249,20 @@ impl Expr {
         e
     }
 
+    /// `[x; n]`.
+    pub fn filled(x: &Expr, n: u64) -> Expr {
+        Expr::new(format!("[{}; {n}]", x.text), POSTFIX, &[x])
+    }
+
+    /// `[a, b, c]`.
+    pub fn list(items: &[Expr]) -> Expr {
+        let texts: Vec<&str> = items.iter().map(|e| &*e.text).collect();
+        let given: Vec<&Expr> = items.iter().collect();
+        let mut e = Expr::new(format!("[{}]", texts.join(", ")), POSTFIX, &given);
+        e.untyped = true;
+        e
+    }
+
     /// An element of a slice. An index that is no `usize` is out of bounds.
     pub fn index(a: &Expr, i: &Expr) -> Expr {
         let at = i.place.clone().unwrap_or_else(|| {
@@ -255,7 +273,7 @@ impl Expr {
         });
         let mut e = Expr::new(format!("{}[{at}]", a.operand(POSTFIX)), POSTFIX, &[a, i]);
         e.panics = true;
-        e.untyped = false;
+        e.untyped = a.untyped;
         e
     }
 

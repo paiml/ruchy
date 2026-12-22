@@ -294,6 +294,7 @@ const DET_MATH: &[&str] = &[
     "det_max_f32(",
     "det_clamp_f32(",
     "det_lerp_f32(",
+    "det_fma_f32(",
     "det_smoothstep_f32(",
     "det_hypot_f32(",
     "det_exp2_f64(",

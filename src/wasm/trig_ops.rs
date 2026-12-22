@@ -419,3 +419,41 @@ pub(super) fn build_erf_f64_helper_body() -> Vec<u8> {
     c.push(0x0b); // end fn
     c
 }
+
+/// WASM 1.0 `fma_f32(a, b, c)`: `a * b + c` rounded once.
+///
+/// The product of two `f32` is exact as an `f64`. The sum is rounded to odd:
+/// when it is not exact and its last bit is 0, it moves one step towards the
+/// exact sum. An `f64` has more than two bits beyond an `f32`, so rounding
+/// that to `f32` gives what one rounding of the exact sum gives.
+pub(super) fn build_fma_f32_helper_body() -> Vec<u8> {
+    // Parameters 0=a, 1=b, 2=c; locals 3=product, 4=c, 5=sum, 6=t, 7=error.
+    let (product, addend, sum, t, error) = (3, 4, 5, 6, 7);
+    let mut c = vec![1, 5, F64];
+    // product = f64(a) * f64(b); addend = f64(c); sum = product + addend
+    c.extend_from_slice(&[0x20, 0, 0xbb, 0x20, 1, 0xbb, 0xa2, 0x22, product]);
+    c.extend_from_slice(&[0x20, 2, 0xbb, 0x22, addend, 0xa0, 0x22, sum]);
+    // t = sum - product
+    c.extend_from_slice(&[0x20, product, 0xa1, 0x21, t]);
+    // error = (product - (sum - t)) + (addend - t), exact for finite values
+    c.extend_from_slice(&[0x20, product, 0x20, sum, 0x20, t, 0xa1, 0xa1]);
+    c.extend_from_slice(&[0x20, addend, 0x20, t, 0xa1, 0xa0, 0x21, error]);
+    // if (error < 0 | error > 0) & last bit of sum is 0. A NaN is neither.
+    c.extend_from_slice(&[0x20, error]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x20, error]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x64, 0x72, 0x20, sum, 0xbd, 0xa7]);
+    c.extend_from_slice(&[0x41, 1, 0x71, 0x45, 0x71, 0x04, 0x40]);
+    // sum = bits(sum) + (1 if error and sum have one sign, else -1)
+    c.extend_from_slice(&[0x20, sum, 0xbd, 0x42, 1, 0x42, 0x7f, 0x20, error]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x20, sum]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x46, 0x1b, 0x7c, 0xbf, 0x21, sum, 0x0b]);
+    // f32(sum), with the one NaN
+    c.extend_from_slice(&[0x20, sum, 0xb6, 0x43]);
+    c.extend_from_slice(&f32::NAN.to_le_bytes());
+    c.extend_from_slice(&[0x20, sum, 0x20, sum, 0x61, 0x1b, 0x0b]);
+    c
+}
