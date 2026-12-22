@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "ruchy-gpu-bench"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "GPU kernels written by `ruchy replace --ptx`, and what runs them"
+publish = false
+
+[dependencies]
+# `cuda` opens the driver when a kernel is run; to build needs no GPU.
+aprender-gpu = { version = "=0.82.0", features = ["cuda"] }
+# `time` opens cuBLAS with it; `aprender-gpu` has it already.
+libloading = "0.8.9"

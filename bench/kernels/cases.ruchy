@@ -1,0 +1,77 @@
+-- Small definitions that use everything `ruchy replace --ptx` can write.
+-- A test runs their kernels in a simulator beside the interpreter.
+
+def whole (a b i : Nat) : f32 :=
+  let sum := a + b * (i + 1)
+  let half := (sum - i) / (b + 1) + sum % (a + 1)
+  if half < a && b > 3 then f64_to_f32 0.5
+  else if half == b || half != 7 then f64_to_f32 1.5
+  else f64_to_f32 2.5
+
+def divide (a b i : Nat) : f32 :=
+  if a / b + a % b >= i then f64_to_f32 1.0
+  else if a * 5 <= b * 0 + 9 then f64_to_f32 2.0
+  else f64_to_f32 (3.0)
+
+def floats (a b : Vec f32 n) (x : f32) (i : Nat) : f32 :=
+  let y := a[i] * x + b[i] / a[i]
+  let z := sqrt_f32 (abs_f32 (y - b[i]))
+  if y <= z then fma_f32 y z x
+  else if y >= b[i] then -z
+  else if z == x || !(y < x) then y
+  else f64_to_f32 1.0e-45
+
+def largest (a : Vec f32 n) (x : f32) (i : Nat) : f32 :=
+  let mut s := x
+  for k in i..a.len do
+    if a[k] > s then
+      s := a[k]
+    if a[k] <= x then
+      s := s - x
+  s
+
+def matched (a : Vec f32 n) (b i : Nat) : f32 :=
+  match i % 4
+  | 0 => a[i]
+  | 1 => a[b]
+  | 2 => if b > 2 then a[0] else a[1]
+  | _ => a[a.len - 1]
+
+def needs (a : Vec f32 n) (b i : Nat) : f32 requires b < a.len && i < 9 :=
+  a[b] + a[i]
+
+-- One check before the loop is enough in the first loop. Not in the
+-- others: they read after the step, end early, or move the end.
+def rows (a b : Vec f32 n) (stop step i : Nat) : f32 :=
+  let mut s := f64_to_f32 0.0
+  let mut p := i
+  while p < stop do
+    if p % 2 == 1 then
+      s := s + b[p]
+    s := s + a[p] * b[p]
+    p := p + 3
+  p := i
+  while p < stop do
+    p := p + 1
+    s := s - a[p]
+  p := i
+  while p < stop do
+    s := s + a[p]
+    p := p + (step + 1)
+  let mut end := stop
+  p := i
+  while p < end do
+    s := s + b[p]
+    end := end - 1
+    p := p + 2
+  s
+
+def nested (a : Vec f32 n) (rows cols i : Nat) : f32 :=
+  let mut s := f64_to_f32 0.0
+  for r in 0..rows do
+    let mut c := r * cols
+    let last := c + cols
+    while c < last do
+      s := fma_f32 s a[i] a[c]
+      c := c + 1
+  s

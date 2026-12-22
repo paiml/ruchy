@@ -37,6 +37,12 @@ pub(super) struct RustTy {
     pub slice: bool,
 }
 
+/// What a function that builds a GPU kernel returns.
+pub(super) const KERNEL: RustTy = RustTy {
+    item: "PtxKernel",
+    slice: false,
+};
+
 const SCALARS: [(&str, Ty); 5] = [
     ("f64", Ty::F64),
     ("f32", Ty::F32),
@@ -302,7 +308,10 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         head: head..brace,
         body: brace + 1..end - 1,
         params,
-        ret: RustTy::parse(ret)?,
+        ret: match ret.trim() == KERNEL.item {
+            true => KERNEL,
+            false => RustTy::parse(ret)?,
+        },
         direct: features.is_empty() && !is("unsafe"),
         features,
     })

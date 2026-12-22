@@ -1,0 +1,32 @@
+-- The dot product of `dot.ruchy` in two kernels: the same operations in
+-- the same order, so the same bits.
+--
+-- The CPU adds products into 32 sums, 4096 elements at a time (a block),
+-- and adds the sums of 64 blocks at a time (a group) to the total ones.
+
+-- Kernel 1: the sum of one lane in one block; output `block * 32 + lane`.
+def dot_lane (a b : Vec f32 n) (whole i : Nat) : f32 :=
+  let first := i / 32 * 4096
+  let stop := if whole - first < 4096 then whole else first + 4096
+  let mut p := first + i % 32
+  let mut s := f64_to_f32 0.0
+  while p < stop do
+    s := fma_f32 a[p] b[p] s
+    p := p + 32
+  s
+
+-- Kernel 2: `sums` is what kernel 1 gave. Outputs 0 to 31 are the sums of
+-- the first block, unchanged; then `32 + group * 32 + lane` is one lane of
+-- one group of the blocks after it.
+def dot_group (sums : Vec f32 n) (blocks i : Nat) : f32 :=
+  if i < 32 then
+    sums[i]
+  else
+    let first := 1 + (i - 32) / 32 * 64
+    let stop := (if blocks - first < 64 then blocks else first + 64) * 32
+    let mut p := first * 32 + i % 32
+    let mut s := f64_to_f32 0.0
+    while p < stop do
+      s := s + sums[p]
+      p := p + 32
+    s

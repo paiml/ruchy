@@ -444,6 +444,48 @@ fn the_dot_product_is_what_its_definition_gives() {
 }
 
 #[test]
+fn the_gpu_kernels_are_what_their_definitions_give() {
+    for (file, count) in [("dot_gpu.rs", 2), ("cases.rs", 8)] {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("bench/kernels");
+        let ran = ruchy(&[
+            "replace",
+            "--check",
+            &folder.join(file).display().to_string(),
+        ]);
+        assert_eq!(ran.status, Some(0), "{}", ran.err);
+        let want = format!("{count} from `ruchy replace`");
+        assert!(ran.out.contains(&want), "{}", ran.out);
+    }
+}
+
+#[test]
+fn a_kernel_is_written_and_checked() {
+    let rust = "pub fn f() -> PtxKernel {\n    todo!()\n}\n\npub fn g(x: u64) -> PtxKernel {\n    todo!()\n}\n";
+    let twice = "def f (a : Vec f32 n) (i : Nat) : f32 := a[i] + a[i]\n\ndef g (i : Nat) : f32 := f64_to_f32 1.0\n\ndef main : Nat := 1\n";
+    let pair = Pair::new("ptx", twice, rust);
+    let ran = pair.replace("f", &["--ptx", "--dry-run"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("PtxKernel::new(\"f\")"), "{}", ran.out);
+    assert_eq!(pair.rust(), rust, "a dry run changes nothing");
+
+    let ran = pair.replace("f", &["--ptx"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains("It was not run"), "{}", ran.out);
+    assert!(pair.rust().contains("ruchy replace a.ruchy:f ptx"));
+    assert_eq!(pair.check().status, Some(0));
+
+    // The definition changes and the kernel does not.
+    std::fs::write(pair.at("a.ruchy"), twice.replace("+", "*")).expect("write");
+    let ran = pair.check();
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("is not what"), "{}", ran.err);
+
+    let ran = pair.replace("g", &["--ptx"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("takes nothing"), "{}", ran.err);
+}
+
+#[test]
 fn the_math_of_ruchy_gives_what_it_gave() {
     use ruchy::det_math as new;
     let mut edges = vec![0.0, 5.0e-324, 1.0e-300, 0.5, 1.0, 709.0, 745.2, 1.0e300];

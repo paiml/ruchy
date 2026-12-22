@@ -412,7 +412,7 @@ fn held(f: &Func, ops: &[Op]) -> Vec<(Reg, bool)> {
 }
 
 /// The lists of operations directly inside one.
-fn inner(op: &Op) -> Vec<&[Op]> {
+pub(crate) fn inner(op: &Op) -> Vec<&[Op]> {
     match op {
         Op::If(_, then, other) => vec![then, other],
         Op::Block(ops) | Op::Loop(ops) | Op::For(_, _, _, ops) => vec![ops],
