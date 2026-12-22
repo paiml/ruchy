@@ -302,6 +302,71 @@ fn plain_rust_gives_what_the_interpreter_gives() {
     assert!(count > 1_200, "only {count} functions were compared");
 }
 
+/// A loop that walks two slices, with bounds, steps and indexes drawn at
+/// random: most are nearly a loop over parts, and some are one.
+fn random_loop(name: usize, state: &mut u64) -> String {
+    let mut pick = |all: &[&str]| all[next(state) as usize % all.len()].to_string();
+    let width = pick(&["1", "1", "2", "4", "4", "5"]);
+    let step = pick(&[&width, &width, &width, &width, &width, "1", "3"]);
+    let from = pick(&["0", "0", "0", "i", "a.len"]);
+    let whole = format!("a.len / {width} * {width}");
+    let to = pick(&["a.len", "a.len", "b.len", "j", &whole, &whole]);
+    let test = match &*width {
+        "1" => format!("at < {to}"),
+        w => pick(&[&format!("at < {to}"), &format!("at + {w} <= {to}")]),
+    };
+    let places = |x: &str| {
+        [
+            "at", "at + k", "k + at", "at + k", "0", "k", "i", "at + 1", "i + k",
+        ]
+        .map(|i| format!("{x}[{i}]"))
+        .to_vec()
+    };
+    let near = |x: &str| vec![format!("{x}[at + k]"); 9];
+    let terms = [near("a"), near("b"), near("a"), places("a"), places("b")].concat();
+    let numbers = ["at", "k", "a.len", "b.len"].map(|n| format!("nat_to_f64 ({n})"));
+    let terms: Vec<&str> = terms.iter().chain(&numbers).map(String::as_str).collect();
+    let mut lines = String::new();
+    for _ in 0..pick(&["1", "1", "2"]).len() + usize::from(pick(&["0", "1"]) == "1") {
+        let (x, y, z) = (pick(&terms), pick(&terms), pick(&terms));
+        let sum = format!("s[k] := s[k] + {x} * {y}");
+        let line = pick(&[&sum, &sum, &format!("if {z} > 1.0 then\n        {sum}")]);
+        let _ = writeln!(lines, "      {line}");
+    }
+    let turns = pick(&[&width, &width, &width, &width, "1", "3"]);
+    format!(
+        "def f{name} (a b : Vec f64 ?) (i j : Nat) : f64 :=\n  let mut s := fill 5 0.0\n  let mut at := {from}\n  while {test} do\n    for k in 0..{turns} do\n{lines}    at := at + {step}\n  sum s + nat_to_f64 at\n\n"
+    )
+}
+
+/// Loops that nobody thought of give what the interpreter gives, or are not
+/// written as loops over parts.
+#[test]
+fn random_loops_over_slices_give_what_the_interpreter_gives() {
+    let seen: usize = std::thread::scope(|s| {
+        let one = |part: usize| {
+            let folder = measure::Folder::new().expect("a folder");
+            let path = folder.0.join(format!("{part}_strides.ruchy"));
+            let mut state = 1_000 + part as u64;
+            let src: String = (0..60).map(|k| random_loop(k, &mut state)).collect();
+            std::fs::write(&path, src).expect("write");
+            let module = compile(&path).unwrap_or_else(|e| panic!("{e}"));
+            let names = ["a", "b", "i", "j"].map(str::to_string);
+            let seen = |f: &&Func| {
+                let style = &styles(&have(""), "")[2].1;
+                let body = plain::body(f, &names, style).expect("a body");
+                body.contains("as_chunks") || body.contains("].iter()")
+            };
+            let seen = module.fns.iter().filter(seen).count();
+            assert_eq!(examples(&[path], 0, 1), 60);
+            seen
+        };
+        let jobs = [0, 1, 2, 3].map(|part| s.spawn(move || crate::stack::deep(|| one(part))));
+        jobs.into_iter().map(|j| j.join().expect("a part")).sum()
+    });
+    assert!((24..200).contains(&seen), "{seen} of 240 are over parts");
+}
+
 /// The loops of `strides.ruchy` are over parts of the slices exactly where
 /// it says so.
 #[test]
@@ -321,7 +386,14 @@ fn a_loop_over_parts_is_seen() {
         assert!(!parts(&bodies[0]), "{}", bodies[0]);
         assert_eq!(parts(&bodies[2]), said, "{}: {}", f.name, bodies[2]);
         // A loop that changes a number of the function stays in it.
-        let apart = said && !["one_by_one", "start_past_end", "an_outside_sum"].contains(&&*f.name);
+        let apart = said
+            && ![
+                "one_by_one",
+                "start_past_end",
+                "an_outside_sum",
+                "another_elsewhere",
+            ]
+            .contains(&&*f.name);
         let head = "#[cold]\n#[inline(never)]\nfn lanes1(";
         assert_eq!(bodies[4].starts_with(head), apart, "{}", bodies[4]);
     }

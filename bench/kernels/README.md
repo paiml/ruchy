@@ -16,8 +16,9 @@ after another. Above 1 it is faster than aprender's.
 | 4,096 | 2.07 | 0.98 | 1.02 |
 | 65,536 | 1.43 | 1.00 | 0.94 |
 
-It is faster on NEON, where aprender has one sum of four lanes. It is not
-faster on x86-64, and the command changes nothing there.
+It is faster on NEON, where aprender has one sum of four lanes. On x86-64
+it is slower for short vectors and within a few percent for long ones, so
+the command changes nothing there.
 
 - NEON: Cortex-X925. AVX2 and AVX-512: Threadripper 7960X. 2026-12-22.
 - **Both hosts were busy.** Old and new run in turns, so the ratios hold

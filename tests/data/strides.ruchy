@@ -161,3 +161,62 @@ def changes_slice (a b : Vec f64 ?) : f64 :=
     v := b
     at := at + 1
   s
+
+-- The first element is not in the part that a turn sees.
+def also_the_first (a : Vec f64 ?) (stop : Nat) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < stop do
+    s := s + a[at] - a[0]
+    at := at + 1
+  s
+
+def also_the_first_four (a : Vec f64 ?) (stop : Nat) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= stop do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] - a[k]
+    at := at + 4
+  s[0] + s[1] + s[2] + s[3]
+
+-- A slice that is only read elsewhere is no hindrance.
+-- chunks
+def another_elsewhere (a b : Vec f64 ?) : f64 :=
+  let mut s := 0.0
+  let mut at := 0
+  while at < a.len do
+    s := s + a[at] * b[0]
+    at := at + 1
+  s
+
+-- The same slice under two names.
+def by_another_name (a : Vec f64 ?) : f64 :=
+  let c := a
+  let mut s := 0.0
+  let mut at := 0
+  while at < a.len do
+    s := s + a[at] * c[0]
+    at := at + 1
+  s
+
+-- The length is that of the slice, not of the part.
+def with_the_length (a b : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= b.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] * nat_to_f64 (a.len)
+    at := at + 4
+  s[0] + s[1] + s[2] + s[3]
+
+-- The place in the part is a number too.
+-- chunks
+def with_the_place (a : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut at := 0
+  while at + 4 <= a.len do
+    for k in 0..4 do
+      s[k] := s[k] + a[at + k] * nat_to_f64 k
+    at := at + 4
+  s[0] + s[1] + s[2] + s[3]

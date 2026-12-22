@@ -199,17 +199,19 @@ impl<'a> Writer<'a> {
             body: &rest[..last - 1],
             slices: BTreeSet::new(),
         };
-        let mut sure = BTreeSet::new();
+        let (mut sure, mut apart) = (BTreeSet::new(), BTreeSet::new());
         let mut seen = Seen {
             w: self,
             places: BTreeSet::new(),
             sure: &mut sure,
+            apart: &mut apart,
         };
         let fits = seen.list(&mut stride, None, true);
         // Which slice a name stands for may not change on the way.
         let mut changed = BTreeSet::new();
         written(stride.body, &mut changed);
         let same = changed.is_disjoint(&stride.slices) && changed.is_disjoint(&measured);
+        let same = same && apart.is_disjoint(&stride.slices);
         (fits && same && !stride.slices.is_empty() && stride.slices == sure).then_some(stride)
     }
 
@@ -388,6 +390,14 @@ impl<'a> Writer<'a> {
 
     /// The sum of a `usize` and a small number, or of the start of a part.
     pub(super) fn place_sum(&mut self, d: Reg, a: Reg, b: Reg) -> bool {
+        // In a part, `at + k` is `k`, also where `k` is a number.
+        let start = self.window.as_ref().map(|w| w.at);
+        let k = if start == Some(a) { b } else { a };
+        if (start == Some(a) || start == Some(b)) && !self.places.contains(&k) {
+            let k = self.take(k);
+            self.names.insert(d, k);
+            return true;
+        }
         let (var, other) = match (self.places.contains(&a), self.places.contains(&b)) {
             (true, false) => (a, b),
             (false, true) => (b, a),
@@ -417,6 +427,10 @@ struct Seen<'w, 'a> {
     places: BTreeSet<Reg>,
     /// The slices of which every turn reads the whole part.
     sure: &'w mut BTreeSet<Reg>,
+    /// What is read in any other way: at a place that `at` does not give, or
+    /// for its length. In the loop over parts the name of a slice means its
+    /// part, so no slice may be among these.
+    apart: &'w mut BTreeSet<Reg>,
 }
 
 impl Seen<'_, '_> {
@@ -474,7 +488,10 @@ impl Seen<'_, '_> {
                 };
                 self.ops(ops, s, var, always)
             }
-            _ => true,
+            _ => {
+                self.apart.extend(reads);
+                true
+            }
         }
     }
 }
