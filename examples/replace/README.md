@@ -28,14 +28,19 @@ so not a verdict:
 - `peak` gives the same bits as before.
 - `energy` does **not**: it adds the squares up in another order, which is
   why it can be faster. `ruchy replace` does that only with `--new-order`.
-  It says how far the results moved: here, at most 0.0005% of one.
+  It then prints the most that a result moved among the inputs it tried,
+  here 0.0005% of it. That is not a limit: for 441,000 samples that are all
+  0.7, the two results differ by 0.4%, and the new one is nearer to the
+  exact sum.
 
 ## Do it in your own crate
 
 1. Put the slow function in a file that uses nothing else of your crate, and
    write in Ruchy what it has to give, as `peak` in `meter.ruchy`.
 2. Let Ruchy write the body, time it and compare it. It changes the file only
-   if every result is the same and the new body is faster:
+   if the new body is faster and gives the same result as the old one for
+   every input it tries. With `--new-order` it has to give what the
+   definition gives instead:
 
    ```sh
    ruchy replace meter.ruchy:peak src/level.rs:peak
