@@ -12,6 +12,8 @@ def main : f64 :=
   for round in 0..80 do
     let mut a := zeros 256
     let mut b := zeros 16
+    for i in 0..16 do
+      a[i * 16 + i] := nat_to_f64 (round + 1)
     for r in 0..65536 do
       let t := y[r]
       for i in 0..16 do
@@ -19,8 +21,6 @@ def main : f64 :=
         b[i] := b[i] + v * t
         for j in 0..i + 1 do
           a[i * 16 + j] := a[i * 16 + j] + v * x[r * 16 + j]
-    for i in 0..16 do
-      a[i * 16 + i] := a[i * 16 + i] + nat_to_f64 (round + 1)
     let mut w := zeros 16
     match cholesky a 16
     | Err _ => ()

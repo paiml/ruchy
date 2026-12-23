@@ -1,0 +1,61 @@
+-- Blocks of 64 rows; in each the sums by tiles of 4 x 4, row by row. The loss takes four rows.
+def main : f64 :=
+  let mut x := zeros 1048576
+  let mut y := zeros 65536
+  let mut s := 1
+  for i in 0..1048576 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    x[i] := nat_to_f64 (s / 65536) / 32768.0
+  for r in 0..65536 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    y[r] := nat_to_f64 (s / 65536) / 32768.0 + x[r * 16]
+  let mut acc := 0.0
+  for round in 0..80 do
+    let mut a := zeros 256
+    let mut b := zeros 16
+    for i in 0..16 do
+      a[i * 16 + i] := nat_to_f64 (round + 1)
+    for h in 0..1024 do
+      for r in h * 64..h * 64 + 64 do
+        let t := y[r]
+        for i in 0..16 do
+          b[i] := b[i] + x[r * 16 + i] * t
+      for p in 0..4 do
+        for q in 0..p * 4 / 4 + 1 do
+          for r in h * 64..h * 64 + 64 do
+            for i in 0..4 do
+              let v := x[r * 16 + (p * 4 + i)]
+              for j in 0..4 do
+                a[(p * 4 + i) * 16 + (q * 4 + j)] := a[(p * 4 + i) * 16 + (q * 4 + j)] + v * x[r * 16 + (q * 4 + j)]
+    let mut w := zeros 16
+    match cholesky a 16
+    | Err _ => ()
+    | Ok l =>
+      match cholesky_solve l 16 b
+      | Err _ => ()
+      | Ok z =>
+        for i in 0..16 do
+          w[i] := z[i]
+    let mut loss := 0.0
+    for h in 0..16384 do
+      let r := h * 64
+      let mut p0 := 0.0
+      let mut p1 := 0.0
+      let mut p2 := 0.0
+      let mut p3 := 0.0
+      for i in 0..16 do
+        let u := w[i]
+        p0 := p0 + x[r + i] * u
+        p1 := p1 + x[r + 16 + i] * u
+        p2 := p2 + x[r + 32 + i] * u
+        p3 := p3 + x[r + 48 + i] * u
+      let e0 := p0 - y[h * 4 + 0]
+      loss := loss + e0 * e0
+      let e1 := p1 - y[h * 4 + 1]
+      loss := loss + e1 * e1
+      let e2 := p2 - y[h * 4 + 2]
+      loss := loss + e2 * e2
+      let e3 := p3 - y[h * 4 + 3]
+      loss := loss + e3 * e3
+    acc := acc + sqrt_f64 (loss / 65536.0)
+  acc

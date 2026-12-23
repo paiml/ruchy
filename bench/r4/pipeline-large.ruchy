@@ -1,14 +1,14 @@
 def fit (x : Vec f64 n) (y : Vec f64 m) (d : Nat) (ridge : f64) : f64 :=
   let mut a := zeros (d * d)
   let mut b := zeros d
+  for i in 0..d do
+    a[i * d + i] := ridge
   for r in 0..y.len do
     for i in 0..d do
       let v := x[r * d + i]
       b[i] := b[i] + v * y[r]
       for j in 0..i + 1 do
         a[i * d + j] := a[i * d + j] + v * x[r * d + j]
-  for i in 0..d do
-    a[i * d + i] := a[i * d + i] + ridge
   match cholesky a d
   | Err _ => 0.0
   | Ok l =>

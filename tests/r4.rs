@@ -26,34 +26,41 @@ fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bench/r4")
 }
 
-/// The names of the programs, in order.
-fn names() -> Vec<String> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(dir()).expect("the set") {
-        let path = entry.expect("an entry").path();
-        if path.extension().is_some_and(|e| e == "ruchy") {
-            let stem = path.file_stem().and_then(|s| s.to_str());
-            names.push(stem.expect("a name").to_string());
-        }
-    }
-    names.sort();
-    names
-}
-
-/// The references of a program in one directory, in order: `NAME.rs`
-/// and any `NAME.OTHER.rs`, which does the same in another way.
-fn references(dir: &Path, name: &str) -> Vec<PathBuf> {
+/// The files of one kind in a directory, in order, each with the name of
+/// its program: what stands before the first dot.
+fn files(dir: &Path, kind: &str) -> Vec<(String, PathBuf)> {
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).expect("the references") {
+    for entry in std::fs::read_dir(dir).expect("the set") {
         let path = entry.expect("an entry").path();
         let file = path.file_name().and_then(|f| f.to_str()).expect("a name");
-        let of = file.split_once('.').is_some_and(|(stem, _)| stem == name);
-        if of && path.extension().is_some_and(|e| e == "rs") {
-            found.push(path);
+        if path.extension().is_some_and(|e| e == kind) {
+            let name = file.split('.').next().expect("a name").to_string();
+            found.push((name, path));
         }
     }
     found.sort();
     found
+}
+
+/// The names of the programs, in order.
+fn names() -> Vec<String> {
+    let of = files(&dir(), "ruchy").into_iter();
+    let mut names: Vec<String> = of.map(|(name, _)| name).collect();
+    names.dedup();
+    names
+}
+
+/// The files of a program in one directory: `NAME.rs` or `NAME.ruchy`, and
+/// any `NAME.OTHER.rs` or `NAME.OTHER.ruchy`, which does the same in another
+/// way.
+fn forms(dir: &Path, name: &str, kind: &str) -> Vec<PathBuf> {
+    let of = files(dir, kind).into_iter().filter(|(n, _)| n == name);
+    of.map(|(_, path)| path).collect()
+}
+
+/// The references of a program in one directory.
+fn references(dir: &Path, name: &str) -> Vec<PathBuf> {
+    forms(dir, name, "rs")
 }
 
 #[test]
@@ -94,8 +101,9 @@ fn the_set_is_these_programs_each_with_a_safe_reference() {
 /// every check and no `unsafe`.
 #[test]
 fn each_program_is_written_as_rust() {
-    for name in names() {
-        let src = std::fs::read_to_string(dir().join(format!("{name}.ruchy"))).expect("a program");
+    for (_, path) in files(&dir(), "ruchy") {
+        let name = binary(&path);
+        let src = std::fs::read_to_string(&path).expect("a program");
         let parsed = ruchy::parse::parse(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
         let checked = ruchy::check::check(&parsed).unwrap_or_else(|e| panic!("{name}: {e}"));
         let module = ruchy::lower::lower(&checked);
@@ -180,7 +188,7 @@ fn built_with_aprender(tmp: &Path, sources: &[PathBuf]) -> PathBuf {
     dir.join("target/release")
 }
 
-/// The name of the program a reference is built to.
+/// The name of the program a file is built to.
 fn binary(source: &Path) -> String {
     let stem = source.file_stem().and_then(|s| s.to_str());
     stem.expect("a name").replace('.', "-")
@@ -211,8 +219,8 @@ fn load() -> String {
 }
 
 /// Fails unless R4 holds over this set, on both tracks, on a quiet
-/// host. The figure of a reference is that of the fastest one: on track
-/// 1 of those with only `std`, on track 2 of all. Prints a table with
+/// host. The fastest form of each side counts: of the references, on track
+/// 1 those with only `std`, on track 2 all. Prints a table with
 /// tabs, to be kept in `bench/r4/results/`.
 #[test]
 #[ignore = "a measurement"]
@@ -231,18 +239,21 @@ fn the_rust_of_transpile_against_the_references() {
     let with_aprender = built_with_aprender(&tmp, &calls);
     let mut programs = Vec::new();
     for name in names() {
-        let source = dir().join(format!("{name}.ruchy"));
-        let wrote = Command::new(env!("CARGO_BIN_EXE_ruchy"))
-            .arg("transpile")
-            .arg(&source)
-            .output()
-            .expect("transpile");
-        assert!(wrote.status.success(), "{name}: transpile");
-        let emitted = tmp.join(format!("{name}-emitted.rs"));
-        std::fs::write(&emitted, &wrote.stdout).expect("a file");
         // The emitted Rust first, then the references of each track.
-        let mut sides = vec![(0, tmp.join(format!("{name}-emitted")))];
-        built(&rustc, &emitted, &sides[0].1);
+        let mut sides = Vec::new();
+        for source in forms(&dir(), &name, "ruchy") {
+            let wrote = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+                .arg("transpile")
+                .arg(&source)
+                .output()
+                .expect("transpile");
+            assert!(wrote.status.success(), "{}: transpile", source.display());
+            let program = tmp.join(binary(&source) + "-emitted");
+            let emitted = program.with_extension("rs");
+            std::fs::write(&emitted, &wrote.stdout).expect("a file");
+            built(&rustc, &emitted, &program);
+            sides.push((0, program));
+        }
         for reference in references(&dir(), &name) {
             let program = tmp.join(binary(&reference));
             built(&rustc, &reference, &program);
@@ -259,11 +270,15 @@ fn the_rust_of_transpile_against_the_references() {
     let before = settled();
     println!("# {arch}, core {on}, proven checks left out: {lean}, median of {RUNS} runs");
     println!("# load at start: {before}");
-    println!("track\tprogram\treference\treference s\temitted s\tratio");
+    println!("track\tprogram\treference\temitted\treference s\temitted s\tratio");
     let mut ratios = [Vec::new(), Vec::new()];
     for (name, sides) in &programs {
         let mut times = vec![Vec::new(); sides.len()];
         let printed = ran(&sides[0].1, core).0;
+        // Once before the clock counts: the first start of a file is slow.
+        for (_, program) in sides {
+            ran(program, core);
+        }
         for _ in 0..RUNS {
             for ((_, program), times) in sides.iter().zip(&mut times) {
                 let (text, took) = ran(program, core);
@@ -272,18 +287,20 @@ fn the_rust_of_transpile_against_the_references() {
             }
         }
         let times: Vec<f64> = times.into_iter().map(median).collect();
-        for ((track, program), time) in sides.iter().zip(&times).skip(1) {
+        for ((track, program), time) in sides.iter().zip(&times) {
             println!("# {} {time:.4}", shown(*track, program));
         }
+        let fastest = |of: &dyn Fn(usize) -> bool| {
+            let some = (0..sides.len()).filter(|i| of(sides[*i].0));
+            let best = some.min_by(|a, b| times[*a].total_cmp(&times[*b]));
+            let best = best.expect("a program");
+            (shown(sides[best].0, &sides[best].1), times[best])
+        };
+        let (emitted, e) = fastest(&|t| t == 0);
         for track in [1, 2] {
-            let of = |i: &usize| sides[*i].0 <= track;
-            let fastest = (1..sides.len()).filter(of);
-            let fastest = fastest.min_by(|a, b| times[*a].total_cmp(&times[*b]));
-            let fastest = fastest.expect("a reference");
-            let reference = shown(sides[fastest].0, &sides[fastest].1);
-            let (r, e) = (times[fastest], times[0]);
+            let (reference, r) = fastest(&|t| t > 0 && t <= track);
             let ratio = r / e;
-            println!("{track}\t{name}\t{reference}\t{r:.4}\t{e:.4}\t{ratio:.3}");
+            println!("{track}\t{name}\t{reference}\t{emitted}\t{r:.4}\t{e:.4}\t{ratio:.3}");
             ratios[track - 1].push(ratio);
         }
     }

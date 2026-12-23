@@ -4,6 +4,9 @@ fn fit(x: &[[f64; 8]], y: &[f64], ridge: f64) -> f64 {
     let d = 8;
     let mut a = [[0.0f64; 8]; 8];
     let mut b = [0.0f64; 8];
+    for i in 0..d {
+        a[i][i] = ridge;
+    }
     for (row, &t) in x.iter().zip(y) {
         for (i, ((&v, sums), s)) in row.iter().zip(&mut a).zip(&mut b).enumerate() {
             *s += v * t;
@@ -11,9 +14,6 @@ fn fit(x: &[[f64; 8]], y: &[f64], ridge: f64) -> f64 {
                 *sum += v * u;
             }
         }
-    }
-    for i in 0..d {
-        a[i][i] += ridge;
     }
     let w = cholesky_f64(a.as_flattened(), d).and_then(|l| l.solve(&b));
     let w = w.unwrap_or_else(|_| vec![0.0; d]);

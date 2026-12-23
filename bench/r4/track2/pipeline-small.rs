@@ -3,6 +3,9 @@ use trueno_solve::cholesky_f64;
 fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
     let mut a = vec![0.0f64; d * d];
     let mut b = vec![0.0f64; d];
+    for i in 0..d {
+        a[i * d + i] = ridge;
+    }
     for (row, &t) in x.chunks_exact(d).zip(y) {
         for (i, ((&v, sums), s)) in row
             .iter()
@@ -15,9 +18,6 @@ fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
                 *sum += v * u;
             }
         }
-    }
-    for i in 0..d {
-        a[i * d + i] += ridge;
     }
     let Ok(l) = cholesky_f64(&a, d) else {
         return 0.0;

@@ -1,0 +1,100 @@
+-- Vectors that functions are given and give back, and some that are read again.
+def sweep (a : Vec f64 n) (o : Vec f64 n) : Vec f64 n
+  requires a.len > 1 :=
+  let mut b := o
+  for i in 1..a.len - 1 do
+    b[i] := a[i - 1] + 0.5 * a[i + 1]
+  b
+
+def bump (o : Vec f64 n) (more : f64) : Vec f64 n
+  requires o.len > 0
+  ensures result.len == o.len :=
+  let mut y := o
+  y[0] := y[0] + more
+  y
+
+def pick (a : Vec f64 n) (b : Vec f64 n) (left : Bool) : Vec f64 n :=
+  if left then a else b
+
+-- The old value of what a call writes is never read again.
+def turns (start : Vec f64 n) (rounds : Nat) : f64
+  requires start.len > 2 :=
+  let mut a := start
+  let mut b := start
+  let mut acc := 0.0
+  for r in 0..rounds do
+    b := sweep a b
+    a := sweep b a
+    if r % 2 == 0 then
+      a := bump a 1.0
+    else
+      acc := acc + a[1]
+    acc := acc + b[2]
+  acc + a[0]
+
+-- Every vector here is read again after a call was given it.
+def kept (start : Vec f64 n) : f64
+  requires start.len > 2 :=
+  let once := bump start 0.5
+  let twice := sweep start start
+  let both := sweep once once
+  let mut sum := 0.0
+  for r in 0..3 do
+    let w := bump once (nat_to_f64 r)
+    sum := sum + w[0] + twice[1] + both[1]
+  sum + once[0]
+
+-- On one way through the loop `v` is given away, on the other it is read.
+def either (start : Vec f64 n) : f64
+  requires start.len > 2 :=
+  let mut v := start
+  let mut sum := 0.0
+  let mut r := 0
+  while r < 5 do
+    if r == 2 then
+      v := pick (bump v 2.0) v true
+    else
+      if r == 3 then
+        v := bump v 3.0
+      else
+        sum := sum + v[0]
+    r := r + 1
+  sum + v[0]
+
+def inc (x : f64) : f64 := x + 1.0
+
+-- The Rust does the `map` in the loop of the sum, after `w := v`.
+def late (v : Vec f64 n) : f64
+  requires v.len > 0 :=
+  let m := map inc v
+  let mut w := v
+  let s := sum m
+  w[0] := 9.0
+  s + w[0]
+
+-- `x` is given to `bump`, and the loop writes it before it reads it.
+def anew (s : Vec f64 n) : f64
+  requires s.len > 0 :=
+  let mut x := bump s 1.0
+  let p := bump x 2.0
+  let mut o := s
+  let mut acc := 0.0
+  for i in 0..s.len do
+    x := s
+    o[i] := p[i] + 1.0
+    acc := acc + x[0]
+  acc + o[0]
+
+-- The same where nothing reads `x` again at all.
+def unread (s : Vec f64 n) : f64
+  requires s.len > 0 :=
+  let mut x := bump s 1.0
+  let mut p := bump x 2.0
+  for i in 0..s.len do
+    x := s
+    p[i] := p[i] * 0.5 + s[i]
+  p[0]
+
+def main : f64 :=
+  let v := [1.0, 2.0, 3.0, 4.0]
+  turns v 6 * 1000.0 + kept v + either v / 1000.0 + late v + anew v + unread v

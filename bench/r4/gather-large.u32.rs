@@ -1,5 +1,5 @@
-fn gather(d: &[f64], ix: &[u32]) -> f64 {
-    let mut s = 0.0f64;
+fn gather(d: &[f64], ix: &[u32], start: f64) -> f64 {
+    let mut s = start;
     for &i in ix {
         s += d[i as usize];
     }
@@ -20,7 +20,7 @@ fn main() {
     }
     let mut acc = 0.0f64;
     for _ in 0..300 {
-        acc += gather(&d, &ix);
+        acc = gather(&d, &ix, acc);
     }
     println!("{acc:?}");
 }

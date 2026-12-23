@@ -49,6 +49,9 @@ fn fit(x: &[[f64; 16]], y: &[f64], ridge: f64) -> f64 {
     let d = 16;
     let mut a = [[0.0f64; 16]; 16];
     let mut b = [0.0f64; 16];
+    for i in 0..d {
+        a[i][i] = ridge;
+    }
     for (row, &t) in x.iter().zip(y) {
         for (i, ((&v, sums), s)) in row.iter().zip(&mut a).zip(&mut b).enumerate() {
             *s += v * t;
@@ -56,9 +59,6 @@ fn fit(x: &[[f64; 16]], y: &[f64], ridge: f64) -> f64 {
                 *sum += v * u;
             }
         }
-    }
-    for i in 0..d {
-        a[i][i] += ridge;
     }
     let l = factor(a.as_flattened(), d);
     let w = l.map_or_else(|| vec![0.0; d], |l| solve(&l, &b, d));
