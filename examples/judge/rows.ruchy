@@ -1,0 +1,23 @@
+-- A matrix times a vector, row by row: the plain version, which says what
+-- is meant. `rows.recipe` makes a faster one that gives the same.
+def times (a : Vec f64 k) (x : Vec f64 m) (o : Vec f64 n) : Vec f64 n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 0.0
+    for j in 0..x.len do
+      s := s + a[i * x.len + j] * x[j]
+    y[i] := s
+  y
+
+def main : f64 :=
+  let ⟨k, zeroed⟩ := zeros 262144
+  let mut a := zeroed
+  for i in 0..262144 do
+    a[i] := nat_to_f64 (i * 7 % 1013) * 0.001
+  let ⟨m, start⟩ := fill 512 0.5
+  let mut x := start
+  for turn in 0..200 do
+    let y := times a x x
+    for i in 0..512 do
+      x[i] := y[i] * 0.004 + 0.1
+  sum x

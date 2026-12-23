@@ -24,16 +24,20 @@ pub fn cache_key(file: &str) -> String {
     input.extend_from_slice(crate::vc::LEAN_VERSION.as_bytes());
     input.push(0);
     input.extend_from_slice(file.as_bytes());
-    let digest = sha256(&input);
+    hex(&input)
+}
+
+/// The SHA-256 of some bytes, in hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(64);
-    for b in digest {
+    for b in sha256(bytes) {
         use std::fmt::Write;
         let _ = write!(hex, "{b:02x}");
     }
     hex
 }
 
-fn cache_dir() -> Option<PathBuf> {
+pub(crate) fn cache_dir() -> Option<PathBuf> {
     if let Some(v) = std::env::var_os(CACHE_VAR) {
         let s = v.to_string_lossy();
         if s.is_empty() || s == "0" || s.eq_ignore_ascii_case("off") {
@@ -66,25 +70,8 @@ fn write_cache(dir: &Path, key: &str, out: &str) {
     }
 }
 
-/// What `lean` printed for the Lean source `file`, within `budget`. The
-/// binary must say it is the release the statements are written for.
-pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<String, String> {
-    check_mode(lean, file, budget, true)
-}
-/// Like `check`, bypassing the disk proof cache.
-pub fn check_uncached(
-    lean: &std::ffi::OsStr,
-    file: &str,
-    budget: Duration,
-) -> Result<String, String> {
-    check_mode(lean, file, budget, false)
-}
-fn check_mode(
-    lean: &std::ffi::OsStr,
-    file: &str,
-    budget: Duration,
-    allow_cache: bool,
-) -> Result<String, String> {
+/// An error unless `lean` is the version every proof here is made for.
+pub(crate) fn is_pinned(lean: &std::ffi::OsStr) -> Result<(), String> {
     let said = Command::new(lean)
         .arg("--version")
         .stdin(Stdio::null())
@@ -99,6 +86,41 @@ fn check_mode(
             said.trim().escape_debug()
         ));
     }
+    Ok(())
+}
+
+/// What `lean` printed for the Lean source `file`, within `budget`. The
+/// binary must say it is the release the statements are written for.
+pub fn check(lean: &std::ffi::OsStr, file: &str, budget: Duration) -> Result<String, String> {
+    check_mode(lean, file, budget, true, None)
+}
+/// Like `check`, for a file that imports the compiled library in `lib`.
+/// The file names the library's digest, so that what is kept of it is for
+/// that library.
+pub(crate) fn check_with(
+    lean: &std::ffi::OsStr,
+    file: &str,
+    budget: Duration,
+    lib: &Path,
+) -> Result<String, String> {
+    check_mode(lean, file, budget, true, Some(lib))
+}
+/// Like `check`, bypassing the disk proof cache.
+pub fn check_uncached(
+    lean: &std::ffi::OsStr,
+    file: &str,
+    budget: Duration,
+) -> Result<String, String> {
+    check_mode(lean, file, budget, false, None)
+}
+fn check_mode(
+    lean: &std::ffi::OsStr,
+    file: &str,
+    budget: Duration,
+    allow_cache: bool,
+    lib: Option<&Path>,
+) -> Result<String, String> {
+    is_pinned(lean)?;
     let key = cache_key(file);
     // Bypass the cache for sub-second budgets so timeout enforcement is always live.
     let cdir = if allow_cache && budget >= Duration::from_secs(1) {
@@ -112,7 +134,7 @@ fn check_mode(
         }
     }
     let dir = crate::temp::folder("lean")?;
-    let (result, completed) = check_in(lean, &dir, file, budget);
+    let (result, completed) = check_in(lean, &dir, file, budget, lib);
     let _ = std::fs::remove_dir_all(&dir);
     if completed {
         if let (Ok(ref out), Some(ref d)) = (&result, &cdir) {
@@ -162,11 +184,12 @@ fn check_in(
     dir: &Path,
     file: &str,
     budget: Duration,
+    lib: Option<&Path>,
 ) -> (Result<String, String>, bool) {
     let start = Instant::now();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let parts = split(file, cores.min(MOST));
-    let run = |(n, part): (usize, &str)| check_part(lean, dir, n, part, budget, start);
+    let run = |(n, part): (usize, &str)| check_part(lean, (dir, lib), n, part, budget, start);
     let ran: Vec<_> = std::thread::scope(|s| {
         let parts = parts.iter().copied().enumerate();
         let started: Vec<_> = parts.map(|part| s.spawn(move || run(part))).collect();
@@ -191,7 +214,7 @@ fn check_in(
 /// by `budget` after `start`.
 fn check_part(
     lean: &std::ffi::OsStr,
-    dir: &Path,
+    (dir, lib): (&Path, Option<&Path>),
     n: usize,
     file: &str,
     budget: Duration,
@@ -208,7 +231,11 @@ fn check_part(
         Ok(f) => f,
         Err(e) => return (Err(e), false),
     };
-    let mut child = match Command::new(lean)
+    let mut command = Command::new(lean);
+    if let Some(lib) = lib {
+        command.env("LEAN_PATH", lib);
+    }
+    let mut child = match command
         .arg(&source)
         .current_dir(dir)
         .stdin(Stdio::null())

@@ -84,6 +84,9 @@ usage: ruchy <command> [--strict] <file>
                  preview 1) that runs the program as `run` does; only
                  for a program whose `main` is `pure`. The variable
                  RUCHY_WASM_RUNTIME names the runtime that is packed
+  judge <program> <recipe>
+                 have Lean prove that a faster version gives the same, and
+                 time the two; `judge --help` tells more
   replace <file.ruchy>:<def> <file.rs>:<fn>
                  put a faster body, written from the definition, into
                  a function of a Rust file; `replace --help` tells more
@@ -253,6 +256,7 @@ fn on_host(
         ("lm", _) => crate::lm::cli(tail, &help),
         ("build", _) => crate::build::cli(tail, &help),
         ("replace", _) => crate::replace::cli(tail, &help),
+        ("judge", _) => crate::judge::cli(tail, &help),
         ("run", [flag, apr, file]) if flag == "--policy" => {
             run_with_policy(apr, file, format_json, out)
         }
@@ -333,7 +337,7 @@ fn usage(problem: &str) -> Outcome {
     (Err(format!("ruchy: {problem}\n{HELP}")), USAGE)
 }
 
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     "run",
     "check",
     "ir",
@@ -347,6 +351,7 @@ const COMMANDS: [&str; 14] = [
     "bake",
     "build",
     "replace",
+    "judge",
     "policy",
 ];
 
@@ -367,6 +372,7 @@ fn subcommand_help(command: &str) -> String {
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
         "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.37.1 proven check elimination under --prove).\n",
+        "judge" => "usage: ruchy judge [--record <tries.jsonl>] [--by <name>] [--no-timing] [--lean] <program> <recipe>\n       ruchy judge --search [--record <tries.jsonl>] [--by <name>] <program> <new recipe>\n\nApply a recipe to a program, have Lean prove that the result gives the same for every input, and time the two. With --search, try recipes and write down the fastest. A recipe has one step per line: `jam <function> <loop> <turns>` does several turns of an outer loop at once. Needs RUCHY_LEAN.\n\n  --record <file>  add the try to a file, one line of JSON each\n  --by <name>      who made the recipe, for the record\n  --no-timing      stop after the proof\n  --search         try every loop with a loop inside, with 2, 4, 8 and 16 turns\n  --lean           print the Lean file and stop\n",
         "replace" => "usage: ruchy replace [--dry-run] [--allow-tie] [--new-order] [--lengths N,..] [--range LOW:HIGH] [--use <built-in>[=<fn>],..] [--edition <year>] [--report <page.html>] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --ptx [--dry-run] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --check <file.rs>\n\nPut a faster body, written from the Ruchy definition, into a function of a Rust file. The file is changed only when the new body gives the same result for every input tried and is faster beyond the noise. With --new-order the result it must give is the interpreter's.\n\n  --check      write each marked body again and fail if it differs\n  --dry-run    print the function instead of changing the file\n  --allow-tie  also accept a body that is neither faster nor slower\n  --range      inputs for timings, and for whole numbers in comparisons\n  --new-order  the definition adds floats in another order: hold the bodies to it\n               and the interpreter, and say how far the results move\n  --lengths    how long slices are in timings (32,1024,16384)\n  --use        built-ins the Rust file has itself, such as exp_f64\n  --edition    the edition of the Rust file (2021)\n  --report     write an HTML page with the code, the timings of every style and\n               what was compared; also when nothing is changed\n  --ptx        the function builds a GPU kernel with `aprender-gpu`: it takes\n               nothing and returns `PtxKernel`. Thread `i` stores the\n               definition's result for `i`, its last parameter. The function\n               is written without a timing\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] [--html <out.html>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
 
@@ -765,7 +771,7 @@ fn transpile_checked(dir: &str, file: &str) -> Outcome {
 /// Lean binary, and marks in `found` what it proved. Gives the line
 /// that says so, or nothing when the variable is not set.
 #[cfg(not(target_family = "wasm"))]
-fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<String, String> {
+pub(crate) fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<String, String> {
     use crate::lean::{check, BUDGET, LEAN_VAR};
     let Some(lean) = std::env::var_os(LEAN_VAR) else {
         return Ok(String::new());

@@ -807,6 +807,12 @@ pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTr
 mod lean;
 #[cfg(test)]
 use lean::proved;
+
+/// Whether Lean `printed` that the theorem `name` rests on nothing but the
+/// axioms of its logic.
+pub(crate) fn rests_on_logic(name: &str, printed: &str) -> bool {
+    lean::proved(printed).contains(name)
+}
 pub use lean::{file, mark, name, HEAD};
 #[path = "vc_walk.rs"]
 mod walk;

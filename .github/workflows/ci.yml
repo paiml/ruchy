@@ -101,6 +101,8 @@ jobs:
           LEAN_BIN=$(which lean)
           "$LEAN_BIN" --version
           RUCHY_LEAN="$LEAN_BIN" cargo test --test prelude_proofs --test vc -- --ignored
+          # What the IR means in Lean, and the rewrites proven to keep it.
+          RUCHY_LEAN="$LEAN_BIN" cargo test --lib --test judge -- --ignored lean_ir:: recipe
       - name: Verify transpile --out and transpile --check on corpus
         run: |
           set -euo pipefail
@@ -117,6 +119,8 @@ jobs:
       - name: Check that the GPU kernels give the committed PTX texts
         working-directory: bench/gpu
         run: cargo run --locked -- check
+      - name: Check that the learning tasks compile and run
+        run: cargo test --locked --manifest-path bench/learn/Cargo.toml --target-dir target
       - name: Verify PAIML 0.8X+ version equality and self-test gate
         run: |
           set -euo pipefail
@@ -134,6 +138,7 @@ jobs:
           "$PV_BIN" --version
           "$PV_BIN" validate contracts/ruchy-readme-v1.yaml
           "$PV_BIN" validate contracts/ruchy-5-soundness-v1.yaml
+          "$PV_BIN" validate contracts/ruchy-judge-v1.yaml
           export PATH="$HOME/.elan/bin:$PATH"
           RUCHY_LEAN=$(command -v lean) RUCHY_PV="$PV_BIN" \
             cargo test --test cli pv_and_lean_take_what_transpile_out_writes -- --ignored
