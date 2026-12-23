@@ -88,6 +88,8 @@ fn every_body_counts_what_a_loop_counts() {
     for (k, head) in [
         "fn count(xs: &[u8], c: u8) -> usize",
         "fn count(c: &[u8], total: u8) -> u64",
+        "fn count(safe: &[u8], code: u8) -> usize",
+        "fn count(long: &[u8], n: u8) -> u64",
     ]
     .iter()
     .enumerate()
@@ -95,11 +97,14 @@ fn every_body_counts_what_a_loop_counts() {
         let (_, found) = found(head);
         let known = known(COUNT, &found).expect("known");
         let mut bodies = known.safe(&found);
-        assert_eq!(bodies.len(), 4);
+        assert_eq!(bodies.len(), 5);
         // Here the machine code must be what gives the result, for every
         // length.
         if runs_it() {
-            let none = format!("let _ = ({});\nunreachable!()\n", ["xs, c", "c, total"][k]);
+            let none = format!(
+                "let _ = ({});\nunreachable!()\n",
+                ["xs, c", "c, total", "safe, code", "long, n"][k]
+            );
             let only = known.body(&[(HERE, 0)], &none, &found);
             let only = only
                 .expect("a body")
@@ -217,6 +222,9 @@ fn a_file_with_machine_code_is_compared_as_a_whole() {
                 assert_eq!(has, on.contains(&(arch, from)), "{}", way.file);
             }
             assert_eq!(way.file.matches("unsafe {").count(), on.len());
+            // The proof is about lengths and addresses of 64 bits.
+            let wide = way.file.matches("target_pointer_width = \"64\"").count();
+            assert_eq!(wide, on.len());
             std::fs::write(at("a.rs"), &way.file).expect("write");
             check(&looked).expect("as written");
             for (from, to) in [
@@ -269,7 +277,6 @@ fn what_a_function_has_already_is_kept() {
 fn the_machine_code_is_called_where_it_was_faster() {
     let judged = |ratios: &[f64], verdict| Judged {
         verdict,
-        won: true,
         speeds: ratios
             .iter()
             .flat_map(|ratio| {
@@ -320,7 +327,6 @@ fn a_short_slice_pays_little_for_the_test_of_its_length() {
     };
     let judged = |all: [(f64, f64); 2]| Judged {
         verdict: Verdict::Slower,
-        won: true,
         speeds: all.iter().flat_map(|(b, a)| speed(*b, *a)).collect(),
         band: vec![1.02; 4],
     };
@@ -379,4 +385,41 @@ fn a_second_processor_is_added_to_the_first() {
         ..Args::default()
     };
     check(&looked).expect("as written");
+}
+
+#[test]
+fn a_file_that_cannot_have_it_is_refused() {
+    assert!(without_std("//! A crate.\n#![no_std]\nfn f() {}\n"));
+    assert!(without_std("#![ no_std ]\n"));
+    assert!(!without_std("//! #![no_std]\nfn f() {}\n"));
+    let folder = std::env::temp_dir().join(format!("ruchy-asm-cannot-{}", std::process::id()));
+    let folder = measure::Folder(folder);
+    let _ = std::fs::remove_dir_all(&folder.0);
+    std::fs::create_dir(&folder.0).expect("a folder");
+    let at = |name: &str| folder.0.join(name).display().to_string();
+    std::fs::write(at("a.ruchy"), COUNT).expect("write");
+    let args = Args {
+        def: at("a.ruchy:count"),
+        target: at("a.rs:count"),
+        edition: "2021".into(),
+        asm: true,
+        lengths: vec![64],
+        ..Args::default()
+    };
+    let head = "pub fn count(xs: &[u8], c: u8) -> usize";
+    let plain = format!("{head} {{\n    0\n}}\n");
+    let marked = format!("{head} {{\n    {MARK}a.ruchy:count asm safe=other\n    0\n}}\n");
+    for (src, want) in [
+        (format!("#![no_std]\n{plain}"), "`#![no_std]`"),
+        (
+            format!("#[target_feature(enable = \"aes\")]\n{plain}"),
+            "`#[target_feature]`",
+        ),
+        (marked, "names a safe version"),
+    ] {
+        std::fs::write(at("a.rs"), &src).expect("write");
+        let said = replace(&args).expect_err(want);
+        assert!(said.contains(want), "{said}");
+        assert_eq!(std::fs::read_to_string(at("a.rs")).expect("read"), src);
+    }
 }

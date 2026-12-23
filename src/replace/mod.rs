@@ -510,6 +510,13 @@ fn replace(args: &Args) -> Result<String, String> {
     let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
     constants(&func.body, &mut numbers);
     let known = match args.asm {
+        true if without_std(&src) => {
+            return Err(
+                "a file with `#![no_std]` cannot ask what the processor has, \
+                        so it gets no machine code"
+                    .into(),
+            )
+        }
         true => Some(machine::find(func, &found)?),
         false => None,
     };
@@ -536,11 +543,14 @@ fn replace(args: &Args) -> Result<String, String> {
     };
     let on: Vec<machine::On> = had.iter().flat_map(|(on, _)| on.clone()).collect();
     if let Some(known) = known {
+        let first = ways.first();
+        let first = first.ok_or("the mark names a safe version that ruchy does not have")?;
         // For every length that is timed.
         let least = args.lengths.iter().min().copied().unwrap_or(0);
         let mut on = on.clone();
         on.push((std::env::consts::ARCH, least));
-        ways.push(bench.with_code(known, &on, &ways[0])?);
+        let way = bench.with_code(known, &on, first)?;
+        ways.push(way);
     }
     let mut measured = bench.run(&ways)?;
     let mut judged: Vec<Judged> = measured
@@ -621,6 +631,13 @@ fn replace(args: &Args) -> Result<String, String> {
         .map_err(|e| format!("{out}The report was not written: {path}: {e}"))?;
     out += &format!("The report is in {path}.\n");
     Ok(out)
+}
+
+/// Whether the file says that it has no `std`.
+fn without_std(src: &str) -> bool {
+    let code = source::code(src);
+    let code: String = String::from_utf8_lossy(&code).split_whitespace().collect();
+    code.contains("#![no_std]")
 }
 
 /// Code as a report shows it: a mark names the Ruchy file, not its folder,
@@ -818,8 +835,6 @@ enum Verdict {
 #[derive(Clone, Debug)]
 struct Judged {
     verdict: Verdict,
-    /// Whether it is faster in one shape, whatever it is in others.
-    won: bool,
     /// The median start, for each shape.
     speeds: Speeds,
     /// How far from 1 a speed must be to count, for each shape.
@@ -855,7 +870,6 @@ fn judge_by(win: f64, noise: &[Speeds], way: &[Speeds]) -> Judged {
     };
     Judged {
         verdict,
-        won: faster,
         speeds,
         band,
     }

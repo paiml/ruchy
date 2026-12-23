@@ -98,7 +98,6 @@ fn only_a_gain_beyond_the_noise_counts() {
 fn the_fastest_body_wins_and_a_tie_is_asked_for() {
     let j = |verdict, ratio| Judged {
         verdict,
-        won: verdict == Verdict::Faster,
         speeds: speeds(ratio, 1.0),
         band: vec![1.02; 2],
     };

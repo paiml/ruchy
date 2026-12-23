@@ -64,10 +64,12 @@ impl Bench<'_> {
         let mut on = on.to_vec();
         on.push((here, from));
         let way = self.with_code(known, &on, &ways[first])?;
-        let last = self.last_round(way, ways, &best, first)?;
+        let last = self.last_round(way, ways, &best, first, from)?;
         let paid = price(&self.args.lengths, from, &last.other);
         let slower = last.judged.verdict == Verdict::Slower || paid.is_none();
-        let (kept, won) = (last.each.won && !slower, last.each.won);
+        // Where the machine code runs it must win, and lose nowhere.
+        let won = last.there.verdict == Verdict::Faster;
+        let kept = won && !slower;
         let mut said = String::from(
             "  the body with machine code against the fastest without, for each length:\n",
         );
@@ -84,7 +86,10 @@ impl Bench<'_> {
                 paid.unwrap_or(0.0)
             ),
             (_, false) => {
-                format!("  not kept: for no length {win} times as fast as every safe body\n")
+                format!(
+                    "  not kept: not {win} times as fast as every safe body for a length from {from} on, \
+                     or slower than one\n"
+                )
             }
             _ => format!("  not kept: slower than `{safe}` or the original for a length\n"),
         };
@@ -104,6 +109,7 @@ impl Bench<'_> {
         ways: &[Way],
         best: &[Option<usize>],
         first: usize,
+        from: usize,
     ) -> Result<Last, String> {
         let mut all: Vec<usize> = best.iter().flatten().copied().collect();
         all.retain(|k| *k != first);
@@ -130,10 +136,17 @@ impl Bench<'_> {
             };
             (0..speeds.len()).map(row).collect()
         };
+        let long = |shape: &usize| self.args.lengths[shape / 2] >= from;
+        let there: Vec<usize> = (0..rivals.len()).filter(long).collect();
+        let only = |all: &[Speeds]| -> Vec<Speeds> {
+            let row = |row: &Speeds| there.iter().map(|shape| row[*shape]).collect();
+            all.iter().map(row).collect()
+        };
         let (each, other) = (over(&rivals), over(&vec![Some(0); rivals.len()]));
         let named = |k: &Option<usize>| k.map_or("original", |k| timed[k].style);
         Ok(Last {
-            each: judge_by(machine::WIN, &measured.noise, &each),
+            there: judge_by(machine::WIN, &only(&measured.noise), &only(&each)),
+            each: judge(&measured.noise, &each),
             other: judge(&measured.noise, &other),
             judged: judge(&measured.noise, &speeds),
             rivals: rivals.iter().map(named).collect(),
@@ -149,6 +162,8 @@ struct Last {
     speeds: Vec<Speeds>,
     /// Against the fastest without it for each shape, and their names.
     each: Judged,
+    /// The same, for the lengths alone for which the machine code runs.
+    there: Judged,
     rivals: Vec<&'static str>,
     /// Against the safe version it has in it.
     other: Judged,

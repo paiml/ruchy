@@ -18,8 +18,9 @@ pub(super) const WIN: f64 = 1.15;
 /// What a slice too short for it may pay for the test of its length, in
 /// nanoseconds: about a call.
 pub(super) const PRICE: f64 = 2.0;
-/// How long the slices of the timings are.
-pub(super) const LENGTHS: [usize; 6] = [32, 64, 128, 256, 1024, 16_384];
+/// How long the slices of the timings are: with and without elements left
+/// over by a loop that takes 64 or 128 at a time.
+pub(super) const LENGTHS: [usize; 6] = [31, 64, 127, 256, 1000, 16_384];
 
 /// A processor the machine code is for, and from which length on it is
 /// called: for shorter slices safe Rust was as fast or faster.
@@ -91,6 +92,7 @@ static KNOWN: [Known; 1] = [Known {
         ("runs64", include_str!("machine/count/runs64.rs")),
         ("lanes128", include_str!("machine/count/lanes128.rs")),
         ("folded128", include_str!("machine/count/folded128.rs")),
+        ("tiers", include_str!("machine/count/tiers.rs")),
     ],
     turns: &[16.0, 32.0, 64.0, 128.0, 256.0, 1024.0, 3968.0, 4032.0],
 }];
@@ -199,11 +201,12 @@ impl Known {
             .collect();
         let names: Vec<&str> = found.params.iter().map(|(n, _)| n.as_str()).collect();
         let (all, names, ret) = (all.join(", "), names.join(", "), found.ret.text());
-        let mut out = format!("#[inline(always)]\nfn safe({all}) -> {ret} {{\n{safe}}}\n");
+        let [short, long, machine] = ["safe", "long", "code"].map(|name| free(name, found));
+        let mut out = format!("#[inline(always)]\nfn {short}({all}) -> {ret} {{\n{safe}}}\n");
         for (code, from) in self.codes(on) {
-            let naked = self.naked(code)?;
+            let naked = self.naked(code, &machine)?;
             let Code { arch, .. } = code;
-            let call = format!("unsafe {{ code({}) }}", self.given);
+            let call = format!("unsafe {{ {machine}({}) }}", self.given);
             let call = match found.ret.item {
                 "usize" => call,
                 _ => format!("let n = {call};\n{}", wider("n", found)),
@@ -216,22 +219,22 @@ impl Known {
             let test = match able.is_empty() {
                 true => String::new(),
                 false => format!(
-                    "if !({}) {{\nreturn safe({names});\n}}\n",
+                    "if !({}) {{\nreturn {short}({names});\n}}\n",
                     able.join("\n&& ")
                 ),
             };
             let _ = write!(
                 out,
-                "#[cfg(all(target_arch = {arch:?}, target_endian = \"little\", not(miri)))]
+                "#[cfg(all(target_arch = {arch:?}, target_pointer_width = \"64\", target_endian = \"little\", not(miri)))]
 {{
 {naked}#[inline(never)]
-fn long({all}) -> {ret} {{
+fn {long}({all}) -> {ret} {{
 {test}{}// SAFETY: the code reads the slice and nothing else, writes only
 // registers that a call may change, and this processor can run it.
 {call}
 }}
 if {}.len() >= {from} {{
-return long({names});
+return {long}({names});
 }}
 }}
 ",
@@ -239,7 +242,7 @@ return long({names});
                 self.length_of(found),
             );
         }
-        Ok(format!("{out}safe({names})\n"))
+        Ok(format!("{out}{short}({names})\n"))
     }
 
     /// The parameter whose length decides, by its name in the function.
@@ -258,7 +261,7 @@ return long({names});
         all.filter_map(|c| from(c).map(|from| (c, from))).collect()
     }
 
-    fn naked(&self, code: &Code) -> Result<String, String> {
+    fn naked(&self, code: &Code, machine: &str) -> Result<String, String> {
         let bytes = code.bytes()?;
         let mut lines = String::new();
         for line in code.lines(&bytes) {
@@ -268,7 +271,7 @@ return long({names});
             "// {} bytes of {} machine code. Lean proves that they give what the
 // definition gives: {} in github.com/paiml/ruchy.
 #[unsafe(naked)]
-unsafe extern {:?} fn code({}) -> usize {{
+unsafe extern {:?} fn {machine}({}) -> usize {{
 core::arch::naked_asm!(
 {lines})
 }}
@@ -331,6 +334,15 @@ core::arch::naked_asm!(
 pub(super) fn safe_of<'a>(words: &[&'a str]) -> &'a str {
     let safe = words.iter().find_map(|w| w.strip_prefix("safe="));
     safe.unwrap_or("")
+}
+
+/// A name for a function in the body that no parameter has.
+fn free(name: &str, found: &Found) -> String {
+    let mut name = name.to_string();
+    while found.params.iter().any(|(theirs, _)| *theirs == name) {
+        name.push('_');
+    }
+    name
 }
 
 /// A body that gives a `usize`, in a function that may return a `u64`.
