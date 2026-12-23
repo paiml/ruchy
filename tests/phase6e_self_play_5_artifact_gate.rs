@@ -204,13 +204,22 @@ fn phase6e_self_play_5_artifact_emission_mutation_and_security_gate() {
         assert!(lean_out.status.success());
         let bad_lean = td.join("unguarded.lean");
         std::fs::write(&bad_lean, &lean_out.stdout).expect("write bad lean");
-        let bad_check = Command::new(lean)
-            .arg(&bad_lean)
+        // Nothing is stated of the `+`, so Lean has nothing to prove, and
+        // the report says that it is checked when the program runs.
+        let text = String::from_utf8_lossy(&lean_out.stdout);
+        assert!(text.contains("-- f#0 the result of a `+` fits\n-- not stated"));
+        assert!(!text.contains("theorem ob_"), "{text}");
+        let check = Command::new(lean).arg(&bad_lean).output().expect("lean");
+        assert!(check.status.success(), "a file with no theorem");
+        let report = Command::new(bin)
+            .args(["prove", "--strict", unguarded.to_str().unwrap()])
             .output()
-            .expect("lean bad");
+            .expect("ruchy prove");
+        let said = String::from_utf8_lossy(&report.stdout);
+        assert!(!report.status.success(), "{said}");
         assert!(
-            !bad_check.status.success(),
-            "mutation gate failed: Lean unexpectedly proved unguarded i64 overflow!"
+            said.contains("1 obligations: 0 proven, 1 checked at run time"),
+            "{said}"
         );
     }
 

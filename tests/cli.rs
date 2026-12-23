@@ -21,6 +21,16 @@ fn ruchy(args: &[&str]) -> (u8, String, String) {
     (status, text(out), text(err))
 }
 
+/// The same through the binary, as it is for a user who has no Lean.
+fn without_lean(args: &[&str]) -> (u8, String, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+    let o = command.args(args).env_remove("RUCHY_LEAN").output();
+    let o = o.expect("the binary runs");
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap_or_default();
+    let status = o.status.code().and_then(|n| u8::try_from(n).ok());
+    (status.expect("a status"), text(o.stdout), text(o.stderr))
+}
+
 #[test]
 fn run_prints_what_main_gives() {
     let f = file("ok.ruchy", "def main : Int := 6 * 7\n");
@@ -281,9 +291,12 @@ div#3 the result of a `*` fits: checked at run time\n\
 8 obligations: 1 proven, 7 checked at run time\n\
 taken as given: the reading of the source into IR, and no built-in\n\
 hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.37.1\n";
-    assert_eq!(ruchy(&["prove", &f]), (OK, want.to_string(), String::new()));
     assert_eq!(
-        ruchy(&["prove", "--strict", &f]),
+        without_lean(&["prove", &f]),
+        (OK, want.to_string(), String::new())
+    );
+    assert_eq!(
+        without_lean(&["prove", "--strict", &f]),
         (REJECTED, want.to_string(), String::new())
     );
 
@@ -296,7 +309,7 @@ hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.3
     for flags in [&["prove"][..], &["prove", "--strict"]] {
         let mut args = flags.to_vec();
         args.push(&all);
-        assert_eq!(ruchy(&args), (OK, want.to_string(), String::new()));
+        assert_eq!(without_lean(&args), (OK, want.to_string(), String::new()));
     }
 }
 
@@ -692,7 +705,7 @@ fn written(name: &str) -> (String, PathBuf) {
     let f = file(&format!("{name}.ruchy"), THREE);
     let dir = fresh(&format!("{name}-out"));
     let d = dir.to_string_lossy().into_owned();
-    assert_eq!(ruchy(&["transpile", "--out", &d, &f]).0, OK);
+    assert_eq!(without_lean(&["transpile", "--out", &d, &f]).0, OK);
     (f, dir)
 }
 
@@ -701,7 +714,7 @@ fn transpile_check_takes_what_transpile_out_wrote() {
     let (f, dir) = written("same");
     let d = dir.to_string_lossy().into_owned();
     assert_eq!(
-        ruchy(&["transpile", "--check", &d, &f]),
+        without_lean(&["transpile", "--check", &d, &f]),
         (OK, String::new(), String::new())
     );
 }
@@ -718,7 +731,7 @@ fn transpile_check_reports_a_contract_that_claims_a_proof() {
     let after = after.replacen("  status: checked\n", "  status: proven\n", 1);
     std::fs::write(&at, format!("{before}{entry}{after}")).expect("planted");
     let d = dir.to_string_lossy().into_owned();
-    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    let (status, out, err) = without_lean(&["transpile", "--check", &d, &f]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
     let name = at.to_string_lossy();
     assert_eq!(
@@ -743,7 +756,7 @@ fn transpile_check_reports_rust_and_lean_that_were_changed() {
     assert!(text.contains("(3 : Int)"), "{text}");
     std::fs::write(&lean, text.replace("(3 : Int)", "(4 : Int)")).expect("changed");
     let d = dir.to_string_lossy().into_owned();
-    let (status, out, err) = ruchy(&["transpile", "--check", &d, &f]);
+    let (status, out, err) = without_lean(&["transpile", "--check", &d, &f]);
     assert_eq!((status, out.as_str()), (REJECTED, ""));
     let lines: Vec<&str> = err.lines().filter(|l| l.starts_with(&f)).collect();
     assert_eq!(lines.len(), 2, "{err}");
@@ -784,7 +797,7 @@ fn transpile_check_reports_the_files_of_another_program() {
     let (_, dir) = written("first");
     let other = file("first-out/first.ruchy", "def main : Int := 2\n");
     let d = dir.to_string_lossy().into_owned();
-    let (status, _, err) = ruchy(&["transpile", "--check", &d, &other]);
+    let (status, _, err) = without_lean(&["transpile", "--check", &d, &other]);
     assert_eq!(status, REJECTED);
     assert_eq!(
         err.lines().filter(|l| l.starts_with(&other)).count(),
