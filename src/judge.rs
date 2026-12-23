@@ -6,24 +6,15 @@
 //! compiles it for this machine, in turns, so that a slow moment of the
 //! machine falls on both.
 
+use crate::clock::{build, compare, Timing, LONG};
 use crate::ir::Module;
 use crate::json::Json;
 use crate::lean::{BUDGET, LEAN_VAR};
-use crate::recipe;
+use crate::recipe::{self, Step};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-/// The most and the fewest pairs of runs. With fewer than six, no two of
-/// them hold the median between them 19 times in 20.
-const PAIRS: (usize, usize) = (25, 7);
-/// About how long the pairs take together.
-const TIMING: Duration = Duration::from_secs(8);
-/// A run shorter than this is mostly the start of a process.
-const SHORT: Duration = Duration::from_millis(5);
-/// What a program may take before it is stopped.
-const LIMIT: Duration = Duration::from_secs(60);
 /// A difference this small is none.
 const MARGIN: f64 = 0.02;
 
@@ -31,9 +22,10 @@ struct Args {
     file: String,
     recipe: String,
     record: Option<String>,
-    by: String,
+    by: Option<String>,
     lean: bool,
     time: bool,
+    search: bool,
 }
 
 /// Why it stopped, and the status to stop with.
@@ -55,9 +47,10 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
         file: String::new(),
         recipe: String::new(),
         record: None,
-        by: "person".to_string(),
+        by: None,
         lean: false,
         time: true,
+        search: false,
     };
     let mut files = Vec::new();
     let mut rest = args.iter();
@@ -69,7 +62,8 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
         };
         match arg.as_str() {
             "--record" => out.record = Some(value()?),
-            "--by" => out.by = value()?,
+            "--by" => out.by = Some(value()?),
+            "--search" => out.search = true,
             "--lean" => out.lean = true,
             "--no-timing" => out.time = false,
             other if other.starts_with("--") => {
@@ -81,14 +75,17 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
     let Ok([file, recipe]) = <[String; 2]>::try_from(files) else {
         return Err((help.to_string(), 2));
     };
+    if out.search && (out.lean || !out.time) {
+        return Err(("`--search` proves and times every version".to_string(), 2));
+    }
     (out.file, out.recipe) = (file, recipe);
     Ok(out)
 }
 
 /// A program, and the functions the checker could not see to end.
-struct Program {
-    module: Module,
-    fell: Vec<String>,
+pub(crate) struct Program {
+    pub module: Module,
+    pub fell: Vec<String>,
 }
 
 fn load(path: &str) -> Result<Program, String> {
@@ -106,31 +103,43 @@ fn load(path: &str) -> Result<Program, String> {
 
 /// What came of a try.
 #[derive(Default)]
-struct Verdict {
-    /// Lean's answer: nothing, or what is wrong.
-    refused: Option<String>,
-    proof_seconds: f64,
-    /// The middle ratio of the plain time to the fast one, and the bounds
-    /// that hold it 19 times in 20.
-    ratio: Option<[f64; 3]>,
-    pairs: usize,
-    /// The median time of the plain program, in seconds.
-    plain: f64,
-    note: Option<String>,
+pub(crate) struct Verdict {
+    /// What is wrong with it, by the recipe or by Lean.
+    pub refused: Option<String>,
+    pub proof_seconds: f64,
+    pub timing: Option<Timing>,
+    pub note: Option<String>,
 }
 
 impl Verdict {
-    fn word(&self) -> &'static str {
-        match (&self.refused, self.ratio) {
-            (Some(_), _) => "refused",
-            (None, None) => "proven",
-            (None, Some([_, low, _])) if low > 1.0 + MARGIN => "faster",
-            (None, Some([_, _, high])) if high < 1.0 - MARGIN => "slower",
-            (None, Some([_, low, high])) if low >= 1.0 - MARGIN && high <= 1.0 + MARGIN => {
-                "same speed"
-            }
-            (None, Some(_)) => "inconclusive",
+    pub fn word(&self) -> &'static str {
+        if self.refused.is_some() {
+            return "refused";
         }
+        let Some(t) = self.timing else {
+            return "proven";
+        };
+        let (more, less) = (1.0 + MARGIN, 1.0 - MARGIN);
+        match (t.low, t.high) {
+            (low, _) if low > more => "faster",
+            (_, high) if high < less => "slower",
+            (low, high) if low >= less && high <= more => "same speed",
+            _ => "inconclusive",
+        }
+    }
+
+    /// Times the two programs, if the second is right.
+    pub fn time(
+        &mut self,
+        plain: &Path,
+        fast: &Path,
+        look: crate::clock::Look,
+    ) -> Result<(), String> {
+        self.timing = compare(plain, fast, look)?;
+        if self.timing.is_none() {
+            self.note = Some("the program is too short to time".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -138,43 +147,125 @@ impl Verdict {
 fn judge(args: &Args) -> Result<(String, bool), Stop> {
     let wrong = |e: String| (e, 1);
     let plain = load(&args.file).map_err(wrong)?;
-    let text =
-        std::fs::read_to_string(&args.recipe).map_err(|e| (format!("{}: {e}", args.recipe), 1))?;
-    let steps = recipe::parse(&text).map_err(|e| (format!("{}: {e}", args.recipe), 1))?;
-    let mut verdict = Verdict::default();
-    let mut fast = Module {
-        types: plain.module.types.clone(),
-        fns: Vec::new(),
-    };
-    match recipe::apply(&plain.module, &steps) {
-        Err(e) => verdict.refused = Some(e),
-        Ok((module, done)) => {
-            module
-                .verify()
-                .map_err(|e| (format!("the version is no program: {e}"), 1))?;
-            let lib = crate::lean_lib::key();
-            let proof = recipe::proof(&plain.module, &module, &done, "main").map_err(wrong)?;
-            let proof = format!("-- lean/Ruchy {lib}\n{proof}");
-            if args.lean {
-                return Ok((proof, true));
-            }
-            let start = Instant::now();
-            verdict.refused = prove(&proof).map_err(wrong)?;
-            verdict.proof_seconds = start.elapsed().as_secs_f64();
-            fast = module;
-        }
+    if args.search {
+        return search(args, &plain).map_err(wrong);
     }
-    if verdict.refused.is_none() && args.time {
-        let fast = Program {
-            module: fast,
-            fell: plain.fell.clone(),
-        };
-        time(&plain, &fast, &args.file, &mut verdict).map_err(wrong)?;
+    let named = |e: String| (format!("{}: {e}", args.recipe), 1);
+    let text = std::fs::read_to_string(&args.recipe).map_err(|e| named(e.to_string()))?;
+    let steps = recipe::parse(&text).map_err(named)?;
+    if args.lean {
+        let (_, proof) = made(&plain, &steps).map_err(wrong)?;
+        return Ok((proof, true));
     }
-    if let Some(path) = &args.record {
-        record(path, args, &text, &verdict).map_err(wrong)?;
+    let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
+    if let Some(fast) = fast.filter(|_| args.time) {
+        let dir = Folder::new().map_err(wrong)?;
+        // The two at the same time: each waits for Lean and for `rustc`.
+        let (a, b) = std::thread::scope(|s| {
+            let other = s.spawn(|| program(&dir.0, "fast", &fast, &args.file));
+            let plain = program(&dir.0, "plain", &plain, &args.file);
+            (
+                plain,
+                other.join().unwrap_or(Err("a thread ended".to_string())),
+            )
+        });
+        let (a, b) = (a.map_err(wrong)?, b.map_err(wrong)?);
+        verdict.time(&a, &b, LONG).map_err(wrong)?;
     }
+    record(args, &text, &verdict).map_err(wrong)?;
     Ok((said(&verdict), verdict.refused.is_none()))
+}
+
+/// Looks for a recipe, says what became of each, and writes down the best.
+fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
+    // Before the work and not after it.
+    if Path::new(&args.recipe).exists() {
+        return Err(format!("{}: there is such a file", args.recipe));
+    }
+    let (steps, verdict) = crate::search::search(plain, &args.file, &mut |steps, v| {
+        let text = recipe::text(steps);
+        let speed = v
+            .timing
+            .map_or(String::new(), |t| format!(" {:.2}x", t.ratio));
+        let line = format!(
+            "{}: {}{speed}\n",
+            text.trim_end().replace('\n', "; "),
+            v.word()
+        );
+        // Now and not in the report: the search takes a while.
+        eprint!("{line}");
+        record(args, &text, v)
+    })?;
+    if steps.is_empty() {
+        return Ok(("no recipe makes it faster\n".to_string(), false));
+    }
+    let text = recipe::text(&steps);
+    let out = format!("{text}{}", said(&verdict));
+    if verdict.word() != "faster" {
+        return Ok((out, false));
+    }
+    let file = std::fs::File::create_new(&args.recipe);
+    file.and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|e| format!("{}: {e}", args.recipe))?;
+    Ok((out, true))
+}
+
+/// The version that `steps` make of `plain`, and the proof that is right.
+fn made(plain: &Program, steps: &[Step]) -> Result<(Program, String), String> {
+    let (module, done) = recipe::apply(&plain.module, steps)?;
+    module
+        .verify()
+        .map_err(|e| format!("the version is no program: {e}"))?;
+    let proof = recipe::proof(&plain.module, &module, &done, "main")?;
+    let fast = Program {
+        module,
+        fell: plain.fell.clone(),
+    };
+    Ok((
+        fast,
+        format!("-- lean/Ruchy {}\n{proof}", crate::lean_lib::key()),
+    ))
+}
+
+/// The version that `steps` make, if there is one and Lean finds it right.
+pub(crate) fn version(
+    plain: &Program,
+    steps: &[Step],
+) -> Result<(Verdict, Option<Program>), String> {
+    let mut verdict = Verdict::default();
+    let (fast, proof) = match made(plain, steps) {
+        Ok(made) => made,
+        Err(e) => {
+            verdict.refused = Some(e);
+            return Ok((verdict, None));
+        }
+    };
+    let start = Instant::now();
+    verdict.refused = prove(&proof)?;
+    verdict.proof_seconds = start.elapsed().as_secs_f64();
+    let fast = verdict.refused.is_none().then_some(fast);
+    Ok((verdict, fast))
+}
+
+/// A folder that goes when its owner does.
+pub(crate) struct Folder(pub PathBuf);
+
+impl Folder {
+    pub fn new() -> Result<Folder, String> {
+        crate::temp::folder("judge").map(Folder)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The program built for this machine, without the checks Lean proves never
+/// to fail.
+pub(crate) fn program(dir: &Path, name: &str, p: &Program, file: &str) -> Result<PathBuf, String> {
+    build(dir, name, &rust(p, file)?)
 }
 
 /// What Lean has against the proof, if anything.
@@ -203,126 +294,6 @@ fn rust(p: &Program, file: &str) -> Result<String, String> {
     crate::rust::emit_proven(&p.module, file, &found)
 }
 
-/// A program built for this machine.
-fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
-    let at = |e: std::io::Error| format!("{}: {e}", dir.display());
-    let (source, exe) = (dir.join(format!("{name}.rs")), dir.join(name));
-    std::fs::write(&source, text).map_err(at)?;
-    let out = Command::new("rustc")
-        .args([
-            "-C",
-            "opt-level=3",
-            "-C",
-            "target-cpu=native",
-            "--edition",
-            "2021",
-            "-o",
-        ])
-        .args([&exe, &source])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("rustc: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "rustc refuses {name}:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(exe)
-}
-
-/// What a program says, and how long it took.
-fn run(exe: &Path, limit: Duration) -> Result<(String, Duration), String> {
-    let start = Instant::now();
-    let child = Command::new(exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = child.map_err(|e| format!("{}: {e}", exe.display()))?;
-    // Few programs say more than a pipe holds; one that does is stopped.
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("the program took more than {limit:?}"));
-        }
-        std::thread::sleep(Duration::from_micros(50));
-    }
-    let took = start.elapsed();
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("the program stopped with a fault".to_string());
-    }
-    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), took))
-}
-
-fn time(plain: &Program, fast: &Program, file: &str, verdict: &mut Verdict) -> Result<(), String> {
-    let dir = crate::temp::folder("judge")?;
-    let done = timed(&dir, plain, fast, file, verdict);
-    let _ = std::fs::remove_dir_all(&dir);
-    done
-}
-
-fn timed(
-    dir: &Path,
-    plain: &Program,
-    fast: &Program,
-    file: &str,
-    verdict: &mut Verdict,
-) -> Result<(), String> {
-    // The two at the same time: each waits for Lean and for `rustc`.
-    let made = |name: &str, p: &Program| build(dir, name, &rust(p, file)?);
-    let (a, b) = std::thread::scope(|s| {
-        let other = s.spawn(|| made("fast", fast));
-        (made("plain", plain), other.join())
-    });
-    let (a, b) = (a?, b.map_err(|_| "a thread ended".to_string())??);
-    let ((said, first), (other, second)) = (run(&a, LIMIT)?, run(&b, LIMIT)?);
-    if said != other {
-        return Err(format!("the two programs differ, which the proof excludes: this is a bug of ruchy\n{said}{other}"));
-    }
-    let pair = (first + second).as_secs_f64().max(1e-6);
-    let pairs = ((TIMING.as_secs_f64() / pair) as usize).clamp(PAIRS.1, PAIRS.0);
-    let (mut ratios, mut times) = (Vec::new(), Vec::new());
-    for n in 0..pairs {
-        // The first of a pair is the plain one every other time.
-        let (x, y) = if n % 2 == 0 { (&a, &b) } else { (&b, &a) };
-        let (x, y) = (
-            run(x, LIMIT)?.1.as_secs_f64(),
-            run(y, LIMIT)?.1.as_secs_f64(),
-        );
-        let (x, y) = if n % 2 == 0 { (x, y) } else { (y, x) };
-        ratios.push(x / y);
-        times.push(x);
-    }
-    ratios.sort_by(f64::total_cmp);
-    times.sort_by(f64::total_cmp);
-    let out = outside(pairs);
-    verdict.ratio = Some([ratios[pairs / 2], ratios[out], ratios[pairs - 1 - out]]);
-    verdict.pairs = pairs;
-    verdict.plain = times[pairs / 2];
-    if verdict.plain < SHORT.as_secs_f64() {
-        verdict.ratio = None;
-        verdict.note = Some("the program is too short to time".to_string());
-    }
-    Ok(())
-}
-
-/// How many of `n` sorted values can be left out at each end, so that
-/// what is left holds the true median 19 times in 20.
-fn outside(n: usize) -> usize {
-    // The chance that at most k of n values are below the median.
-    let (mut below, mut term) = (0.0, 0.5_f64.powi(n as i32));
-    let mut k = 0;
-    while k < n / 2 && 2.0 * (below + term) <= 0.05 {
-        below += term;
-        term *= (n - k) as f64 / (k + 1) as f64;
-        k += 1;
-    }
-    k.saturating_sub(1)
-}
-
 fn said(v: &Verdict) -> String {
     if let Some(why) = &v.refused {
         return format!("refused: {}\n", why.trim_end());
@@ -332,12 +303,15 @@ fn said(v: &Verdict) -> String {
         "proven by Lean {version} to give the same for every input ({:.1} s)\n",
         v.proof_seconds
     );
-    if let Some([ratio, low, high]) = v.ratio {
+    if let Some(t) = v.timing {
         out += &format!(
-            "{}: {ratio:.2}x ({low:.2} to {high:.2}; {} pairs of runs, {:.1} ms before)\n",
+            "{}: {:.2}x ({:.2} to {:.2}; {} pairs of runs, {:.1} ms before)\n",
             v.word(),
-            v.pairs,
-            v.plain * 1e3
+            t.ratio,
+            t.low,
+            t.high,
+            t.pairs,
+            t.before * 1e3
         );
     }
     if let Some(note) = &v.note {
@@ -346,15 +320,20 @@ fn said(v: &Verdict) -> String {
     out
 }
 
-/// Adds the try to a file, one line of JSON each.
-fn record(path: &str, args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
+/// Adds the try to the file that is asked for, one line of JSON each.
+fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
+    let Some(path) = &args.record else {
+        return Ok(());
+    };
+    let by = args.by.as_deref();
+    let by = by.unwrap_or(if args.search { "search" } else { "person" });
     let program = std::fs::read(&args.file).map_err(|e| format!("{}: {e}", args.file))?;
     let mut all = vec![
         ("program", Json::Str(args.file.clone())),
         ("program_sha256", Json::Str(crate::lean::hex(&program))),
         ("kind", Json::Str("recipe".into())),
         ("try", Json::Str(recipe.to_string())),
-        ("by", Json::Str(args.by.clone())),
+        ("by", Json::Str(by.to_string())),
         ("arch", Json::Str(std::env::consts::ARCH.into())),
         ("lean", Json::Str(crate::vc::LEAN_VERSION.into())),
         ("ruchy", Json::Str(env!("CARGO_PKG_VERSION").into())),
@@ -364,12 +343,12 @@ fn record(path: &str, args: &Args, recipe: &str, v: &Verdict) -> Result<(), Stri
     if let Some(why) = &v.refused {
         all.push(("refused", Json::Str(why.clone())));
     }
-    if let Some([ratio, low, high]) = v.ratio {
-        all.push(("speedup", Json::Float(ratio)));
-        all.push(("low", Json::Float(low)));
-        all.push(("high", Json::Float(high)));
-        all.push(("pairs", Json::Int(v.pairs as i64)));
-        all.push(("plain_seconds", Json::Float(v.plain)));
+    if let Some(t) = v.timing {
+        all.push(("speedup", Json::Float(t.ratio)));
+        all.push(("low", Json::Float(t.low)));
+        all.push(("high", Json::Float(t.high)));
+        all.push(("pairs", Json::Int(t.pairs as i64)));
+        all.push(("plain_seconds", Json::Float(t.before)));
     }
     let line = Json::Object(all.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
     let file = std::fs::OpenOptions::new()

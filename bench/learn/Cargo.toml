@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "ruchy-learn"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Plain programs to make faster, for the search and for an agent that learns"
+publish = false
+
+[dev-dependencies]
+ruchy = { path = "../.." }

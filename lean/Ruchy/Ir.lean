@@ -255,9 +255,15 @@ def turns : Bool → Val → Val → Option (Nat × Nat × (Nat → Val))
   | true, .int l, .int h => some (0, (h - l).toNat, fun k => .int (l + k))
   | _, _, _ => none
 
-/-- `n` turns from turn `lo` on, where `i` holds `w k` in turn `k`. -/
+/-- The zero of the numbers a loop counts. -/
+def Val.zero : Val → Val
+  | .int _ => .int 0
+  | _ => .nat 0
+
+/-- `n` turns from turn `lo` on, where `i` holds `w k` in turn `k`. No program
+can read `i` afterwards (`Module::verify`); here it is zero then. -/
 def forN (body : Env → Res) (i : Reg) (w : Nat → Val) : (lo n : Nat) → Env → Res
-  | lo, 0, e => .next (e.set i (w lo))
+  | lo, 0, e => .next (e.set i (w lo).zero)
   | lo, n + 1, e =>
     match body (e.set i (w lo)) with
     | .next e => forN body i w (lo + 1) n e
@@ -290,7 +296,7 @@ theorem Env.over_table (e : Env) : Env.over e.table e = e := by
 /- The table is made here and not in a function that gives an `Env`: such
 a one would make it again for each register read. -/
 def forT (body : Env → Res) (i : Reg) (w : Nat → Val) : (lo n : Nat) → Env → Res
-  | lo, 0, e => .next (e.set i (w lo))
+  | lo, 0, e => .next (e.set i (w lo).zero)
   | lo, n + 1, e =>
     let t := e.table
     match body (Env.set (Env.over t e) i (w lo)) with

@@ -30,6 +30,12 @@ pub struct Step {
     pub turns: u32,
 }
 
+/// The steps as `parse` reads them.
+pub fn text(steps: &[Step]) -> String {
+    let line = |s: &Step| format!("jam {} {} {}\n", s.func, s.which, s.turns);
+    steps.iter().map(line).collect()
+}
+
 /// The most turns one step does at once.
 pub const MOST_TURNS: u32 = 64;
 
@@ -144,7 +150,7 @@ fn jam(func: &mut Func, step: &Step) -> Result<Done, String> {
     if !matches!(op, Op::For(i, ..) if matches!(regs[*i as usize], Ty::Nat)) {
         return Err("the loop does not count `Nat`s".to_string());
     }
-    let made = turns(op, step.turns, new, &dead)?;
+    let made = turns(op, step.turns, &regs, &dead)?;
     let kinds = [
         Ty::Nat,
         Ty::Nat,
@@ -236,57 +242,47 @@ fn renamed(ops: &[Op], f: &dyn Fn(Reg) -> Reg) -> Vec<Op> {
     ops.iter().map(one).collect()
 }
 
-/// A turn of the outer loop around its inner one: `pre; for c in lo..hi
-/// { body }; post`.
-#[derive(Clone)]
-struct Turn {
-    pre: Vec<Op>,
-    lo: Reg,
-    hi: Reg,
-    body: Vec<Op>,
-    post: Vec<Op>,
-}
-
-/// `turns` turns at once of the loop `op`, as `Ruchy.jam` does it. The new
-/// registers start at `n`.
-fn turns(op: &Op, turns: u32, n: Reg, dead: &[Reg]) -> Result<Vec<Op>, String> {
+/// `turns` turns at once of the loop `op`, as `Ruchy.jam` does it: their
+/// operations one turn after the other, each turn in registers of its own,
+/// and the loops in them that may be one as one. The new registers start
+/// after those of `regs`.
+fn turns(op: &Op, turns: u32, regs: &[Ty], dead: &[Reg]) -> Result<Vec<Op>, String> {
     let Op::For(i, lo, hi, body) = op else {
         return Err("not a `for`".to_string());
     };
-    let at = body.iter().position(|op| matches!(op, Op::For(..)));
-    let Some((at, Op::For(c, from, to, turn))) = at.and_then(|at| Some((at, body.get(at)?))) else {
+    if !body.iter().any(|op| matches!(op, Op::For(..))) {
         return Err("no `for` directly inside the loop".to_string());
-    };
-    let c = *c;
+    }
     if leaves(body, 0) {
         return Err("a turn can leave the loop".to_string());
     }
-    let own = u32::try_from(dead.len()).map_err(|_| "too many registers")?;
+    let size = |n: usize| u32::try_from(n).map_err(|_| "too many registers");
+    let (n, own) = (size(regs.len())?, size(dead.len())?);
     let copy = |j: u32| {
         let f = |r: Reg| match dead.binary_search(&r) {
-            Ok(k) if r != c => n + 9 + j * own + k as u32,
-            _ => r,
+            Ok(k) => n + 9 + j * own + k as u32,
+            Err(_) => r,
         };
-        let mut pre = vec![
+        let mut turn = vec![
             Op::Const(n + 8, Const::Nat(u64::from(j))),
             Op::Bin(f(*i), crate::ast::BinOp::Add, n + 7, n + 8),
         ];
-        pre.extend(renamed(&body[..at], &f));
-        Turn {
-            pre,
-            lo: f(*from),
-            hi: f(*to),
-            body: renamed(turn, &f),
-            post: renamed(&body[at + 1..], &f),
-        }
+        turn.extend(renamed(body, &f));
+        turn
     };
-    let mut all = copy(turns - 1);
+    // Whether a counter of an inner loop, in one of the copies, is an `Int`.
+    let int = |r: Reg| {
+        let old = r.checked_sub(n + 9).map_or(r, |k| dead[(k % own) as usize]);
+        matches!(regs[old as usize], Ty::Int)
+    };
+    let mut round = copy(turns - 1);
     for j in (0..turns - 1).rev() {
-        all = join(copy(j), &all, c)?;
+        let mut said = Joined::default();
+        round = join(DEEP, copy(j), round, &int, &mut said);
+        if said.loops == 0 {
+            return Err(said.why.unwrap_or("no loop in it can be one").to_string());
+        }
     }
-    let mut round = all.pre;
-    round.push(Op::For(c, all.lo, all.hi, all.body));
-    round.extend(all.post);
     Ok(rounds(n, u64::from(turns), [*i, *lo, *hi], body, round))
 }
 
@@ -316,34 +312,80 @@ fn rounds(n: Reg, turns: u64, [i, lo, hi]: [Reg; 3], body: &[Op], round: Vec<Op>
     ]
 }
 
-/// Two copies as one, `y` of the later turns. An error says why the order
-/// of what they do matters.
-fn join(x: Turn, y: &Turn, c: Reg) -> Result<Turn, String> {
-    let first = [Op::For(c, x.lo, x.hi, x.body.clone())];
-    let mut later = y.pre.clone();
-    later.push(Op::For(c, y.lo, y.hi, y.body.clone()));
-    if !apart(&first, &y.pre) || !apart(&x.post, &later) || !apart(&x.body, &y.body) {
-        return Err("a turn uses what an earlier turn wrote".to_string());
+/// How many loops in loops are looked at: `Ruchy.deep`.
+const DEEP: u32 = 32;
+
+/// How many loops became one with another, and why the first did not.
+#[derive(Default)]
+struct Joined {
+    loops: usize,
+    why: Option<&'static str>,
+}
+
+/// `x` and then `y`, with the loops of the two that may be one as one, as
+/// `Ruchy.join` does it: the first with the first, what is in them in the
+/// same way, and then the next. `int` tells of a counter whether it is one
+/// of `Int`s.
+fn join(
+    deep: u32,
+    mut x: Vec<Op>,
+    mut y: Vec<Op>,
+    int: &dyn Fn(Reg) -> bool,
+    said: &mut Joined,
+) -> Vec<Op> {
+    let first = |ops: &[Op]| ops.iter().position(|op| matches!(op, Op::For(..)));
+    let both = |x: Vec<Op>, y: Vec<Op>| [x, y].concat();
+    let (Some(at), Some(to)) = (first(&x), first(&y)) else {
+        return both(x, y);
+    };
+    if deep == 0 {
+        return both(x, y);
     }
-    let mut pre = x.pre;
-    pre.extend(y.pre.iter().cloned());
+    if let Err(why) = joins(&x, at, &y, to, int) {
+        said.why = said.why.or(Some(why));
+        return both(x, y);
+    }
+    said.loops += 1;
+    let (last, rest) = (x.split_off(at + 1), y.split_off(to + 1));
+    let (Some(Op::For(c, lo, hi, body)), Some(Op::For(d, _, _, mut more))) = (x.pop(), y.pop())
+    else {
+        return both(x, y); // `at` and `to` are places of loops
+    };
+    more.insert(0, Op::Move(d, c));
+    let zero = match int(d) {
+        true => Const::Int(0),
+        false => Const::Nat(0),
+    };
+    let mut out = both(x, y);
+    let body = join(deep - 1, body, more, int, said);
+    out.extend([Op::For(c, lo, hi, body), Op::Const(d, zero)]);
+    out.extend(join(deep - 1, last, rest, int, said));
+    out
+}
+
+/// Whether the loops at `x[at]` and `y[to]` may be one: `Ruchy.Nest.joins`.
+fn joins(
+    x: &[Op],
+    at: usize,
+    y: &[Op],
+    to: usize,
+    int: &dyn Fn(Reg) -> bool,
+) -> Result<(), &'static str> {
+    let (Op::For(c, lo, hi, _), Op::For(d, from, end, _)) = (&x[at], &y[to]) else {
+        return Err("not a `for`");
+    };
+    if !apart(&x[at..], &y[..=to]) {
+        return Err("a turn uses what an earlier turn wrote");
+    }
+    let pre = [&x[..at], &y[..to]].concat();
     let same = |a: Reg, b: Reg| match (src(&pre, a), src(&pre, b)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
     };
-    if !same(x.lo, y.lo) || !same(x.hi, y.hi) {
-        return Err("the inner loop does not run over the same numbers in each turn".to_string());
+    match int(*c) == int(*d) && same(*lo, *from) && same(*hi, *end) {
+        true => Ok(()),
+        false => Err("the inner loop does not run over the same numbers in each turn"),
     }
-    let (mut body, mut post) = (x.body, x.post);
-    body.extend(y.body.iter().cloned());
-    post.extend(y.post.iter().cloned());
-    Ok(Turn {
-        pre,
-        lo: x.lo,
-        hi: x.hi,
-        body,
-        post,
-    })
 }
 
 /// Whether neither names a register the other writes.

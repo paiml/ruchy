@@ -180,3 +180,51 @@ fn a_recipe_is_proven_and_timed() {
     // The library, the two proofs with it in the name, and the tries.
     assert!(kept >= 3, "{kept} files kept");
 }
+
+/// The search finds the example's recipe or a better one, writes it down,
+/// and leaves a file that is there alone.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn a_recipe_is_found() {
+    let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN names a Lean binary");
+    let dir = Folder::new("search");
+    let path = |name: &str| dir.0.join(name).display().to_string();
+    let (tries, found) = (path("tries.jsonl"), path("found.recipe"));
+    let args = ["--search", "--record", &tries, PROGRAM, &found];
+    let (status, out, err) = judge(&args, Some(&lean), &dir.0);
+    assert_eq!(status, Some(0), "{out}{err}");
+    let told: Vec<&str> = err.lines().collect();
+    assert_eq!(told.len(), 4, "{err}");
+    assert!(told[0].starts_with("jam times 0 2: "), "{err}");
+    let recipe = std::fs::read_to_string(&found).expect("a recipe");
+    assert!(recipe.starts_with("jam times 0 "), "{recipe}");
+    assert!(
+        out.starts_with(&format!("{recipe}proven by Lean ")),
+        "{out}"
+    );
+    let lines = std::fs::read_to_string(&tries).expect("tries");
+    assert_eq!(lines.lines().count(), 4, "{lines}");
+    for line in lines.lines() {
+        let line = ruchy::json::read(line).expect("JSON");
+        assert_eq!(line.get("by").and_then(Json::as_str), Some("search"));
+        assert_ne!(line.get("verdict").and_then(Json::as_str), Some("refused"));
+    }
+    let (status, _, err) = judge(&args, Some(&lean), &dir.0);
+    assert_eq!(status, Some(1));
+    assert_eq!(err, format!("judge: {found}: there is such a file\n"));
+}
+
+/// Nothing to find is an answer too.
+#[test]
+fn a_program_without_a_loop_in_a_loop_has_no_recipe() {
+    let dir = Folder::new("nothing");
+    let program = dir.write("one.ruchy", "def main : Nat := 1\n");
+    let found = dir.0.join("found.recipe");
+    let args = ["--search", &program, &found.display().to_string()];
+    let (status, out, err) = judge(&args, None, &dir.0);
+    assert_eq!(
+        (status, out.as_str(), err.as_str()),
+        (Some(1), "no recipe makes it faster\n", "")
+    );
+    assert!(!found.exists());
+}

@@ -1,0 +1,435 @@
+-- One kernel after `# name | work | sizes | args`. `T` is the element type,
+-- `$0.5` a constant of it, `ONE(p)` and `PAIR(p, q)` a term that varies.
+# matvec | r c | any | a x or
+def f (a : Vec T k) (x : Vec T m) (o : Vec T n) : Vec T n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..x.len do
+      s := s + PAIR(a[i * x.len + j], x[j])
+    y[i] := s
+  y
+# matvec-bias | r c | any | a x u or
+def f (a : Vec T k) (x : Vec T m) (b : Vec T n) (o : Vec T n) : Vec T n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := b[i]
+    for j in 0..x.len do
+      s := s + a[i * x.len + j] * x[j]
+    y[i] := if s > $0.0 then s else $0.0
+  y
+# columns | r c | any | a rows oc
+def f (a : Vec T k) (rows : Nat) (o : Vec T n) : Vec T n requires rows * o.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..rows do
+      s := s + ONE(a[j * o.len + i])
+    y[i] := s * $0.01
+  y
+# column-max | r c | any | a rows oc
+def f (a : Vec T k) (rows : Nat) (o : Vec T n) : Vec T n requires rows * o.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..rows do
+      let v := ONE(a[j * o.len + i])
+      if v > s then
+        s := v
+    y[i] := s
+  y
+# transposed | r c | any | a u oc
+def f (a : Vec T k) (u : Vec T m) (o : Vec T n) : Vec T n requires u.len * o.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..u.len do
+      s := s + PAIR(a[j * o.len + i], u[j])
+    y[i] := s
+  y
+# rows | r c | any | a cols or
+def f (a : Vec T k) (cols : Nat) (o : Vec T n) : Vec T n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..cols do
+      s := s + ONE(a[i * cols + j])
+    y[i] := s
+  y
+# row-max | r c | any | a cols or
+def f (a : Vec T k) (cols : Nat) (o : Vec T n) : Vec T n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..cols do
+      let v := ONE(a[i * cols + j])
+      if v > s then
+        s := v
+    y[i] := s
+  y
+# batch | r c | any | a b cols or
+def f (a : Vec T k) (b : Vec T k) (cols : Nat) (o : Vec T n) : Vec T n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..cols do
+      s := s + PAIR(a[i * cols + j], b[i * cols + j])
+    y[i] := s
+  y
+# matmul | n n n | square | a b n oa
+def f (a : Vec T k) (b : Vec T l) (n : Nat) (o : Vec T m) : Vec T m requires n * n <= a.len && n * n <= b.len && n * n <= o.len && n < 1000 :=
+  let mut y := o
+  for i in 0..n do
+    for j in 0..n do
+      let mut s := $0.0
+      for h in 0..n do
+        s := s + PAIR(a[i * n + h], b[h * n + j])
+      y[i * n + j] := s
+  y
+# gram | n n n | square | a n oa
+def f (a : Vec T k) (n : Nat) (o : Vec T m) : Vec T m requires n * n <= a.len && n * n <= o.len && n < 1000 :=
+  let mut y := o
+  for i in 0..n do
+    for j in 0..n do
+      let mut s := $0.0
+      for h in 0..n do
+        s := s + a[h * n + i] * a[h * n + j]
+      y[i * n + j] := s
+  y
+# covariance | n n n | square | a x n oa
+def f (a : Vec T k) (m : Vec T l) (n : Nat) (o : Vec T h) : Vec T h requires n * n <= a.len && n * n <= o.len && n <= m.len && n < 1000 :=
+  let mut y := o
+  for i in 0..n do
+    for j in 0..n do
+      let mut s := $0.0
+      for r in 0..n do
+        s := s + (a[r * n + i] - m[i]) * (a[r * n + j] - m[j])
+      y[i * n + j] := s * $0.01
+  y
+# nearest | r c q | flat | a c cols few or
+def f (a : Vec T k) (c : Vec T l) (d : Nat) (q : Nat) (o : Vec T n) : Vec T n requires o.len * d <= a.len && q * d <= c.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut best := $1000000.0
+    for g in 0..q do
+      let mut s := $0.0
+      for j in 0..d do
+        s := s + PAIR(a[i * d + j], c[g * d + j])
+      if s < best then
+        best := s
+    y[i] := best
+  y
+# convolution | r w | long | l w or
+def f (x : Vec T k) (w : Vec T m) (o : Vec T n) : Vec T n requires o.len + w.len <= x.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..w.len do
+      s := s + PAIR(x[i + j], w[j])
+    y[i] := s
+  y
+# window | r w | long | l taps or
+def f (x : Vec T k) (m : Nat) (o : Vec T n) : Vec T n requires m < 1000 && o.len + m <= x.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..m do
+      s := s + ONE(x[i + j])
+    y[i] := s * $0.125
+  y
+# stencil | r c | wide | a rows cols oa
+def f (a : Vec T k) (rows : Nat) (cols : Nat) (o : Vec T k) : Vec T k requires rows * cols <= a.len && rows > 2 && cols > 2 && rows < 10000 && cols < 10000 :=
+  let mut y := o
+  for i in 1..rows - 1 do
+    for j in 1..cols - 1 do
+      y[i * cols + j] := (a[(i - 1) * cols + j] + a[(i + 1) * cols + j] + a[i * cols + j - 1] + a[i * cols + j + 1]) * $0.25
+  y
+# autocorrelation | w r | long | l taps ow
+def f (x : Vec T k) (lags : Nat) (o : Vec T n) : Vec T n requires o.len < 1000 && x.len > 1000 :=
+  let mut y := o
+  let last := x.len - 1000
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..last do
+      s := s + PAIR(x[j], x[j + i])
+    y[i] := s
+  y
+# horner | r w | long | u w or
+def f (x : Vec T n) (c : Vec T m) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..c.len do
+      s := s * x[i] + c[j]
+    y[i] := s
+  y
+# standard | r c | any | a cols oa
+def f (a : Vec T k) (cols : Nat) (o : Vec T k) : Vec T k requires cols > 0 && a.len < 100000000 :=
+  let mut y := o
+  let rows := a.len / cols
+  for i in 0..rows do
+    let mut s := $0.0
+    for j in 0..cols do
+      s := s + a[i * cols + j]
+    let mean := s * $0.01
+    let mut v := $0.0
+    for h in 0..cols do
+      v := v + (a[i * cols + h] - mean) * (a[i * cols + h] - mean)
+    let scale := $1.0 / ({sqrt} v + $0.001)
+    for g in 0..cols do
+      y[i * cols + g] := (a[i * cols + g] - mean) * scale
+  y
+# cosine | r c | any | a x or
+def f (a : Vec T k) (x : Vec T m) (o : Vec T n) : Vec T n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    let mut p := $0.0
+    let mut q := $0.0
+    for j in 0..x.len do
+      s := s + a[i * x.len + j] * x[j]
+      p := p + a[i * x.len + j] * a[i * x.len + j]
+      q := q + x[j] * x[j]
+    y[i] := s / ({sqrt} (p * q) + $0.001)
+  y
+# weighted-rows | r c | any | a u oc
+def f (a : Vec T k) (u : Vec T m) (o : Vec T n) : Vec T n requires u.len * o.len <= a.len :=
+  let mut y := o
+  for i in 0..u.len do
+    for j in 0..o.len do
+      y[j] := y[j] * $0.5 + PAIR(a[i * o.len + j], u[i])
+  y
+# outer | r c | any | u x oa
+def f (u : Vec T k) (x : Vec T m) (o : Vec T n) : Vec T n requires u.len * x.len <= o.len :=
+  let mut y := o
+  for i in 0..u.len do
+    for j in 0..x.len do
+      y[i * x.len + j] := PAIR(u[i], x[j])
+  y
+# transpose | r c | wide | a rows cols oa
+def f (a : Vec T k) (rows : Nat) (cols : Nat) (o : Vec T k) : Vec T k requires rows * cols <= a.len :=
+  let mut y := o
+  for i in 0..rows do
+    for j in 0..cols do
+      y[j * rows + i] := a[i * cols + j]
+  y
+# row-prefix | r c | any | a rows cols oa
+def f (a : Vec T k) (rows : Nat) (cols : Nat) (o : Vec T k) : Vec T k requires rows * cols <= a.len :=
+  let mut y := o
+  for i in 0..rows do
+    let mut s := $0.0
+    for j in 0..cols do
+      s := s + ONE(a[i * cols + j])
+      y[i * cols + j] := s
+  y
+# channels | r c | any | a rows oc
+def f (a : Vec T k) (rows : Nat) (o : Vec T n) : Vec T n requires rows * o.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut e := $0.0
+    for j in 0..rows do
+      e := e * $0.9 + ONE(a[j * o.len + i]) * $0.1
+    y[i] := e
+  y
+# iterate | r w | long | u taps or
+def f (x : Vec T n) (m : Nat) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut v := x[i]
+    for j in 0..m do
+      v := v * $3.5 * ($1.0 - v)
+    y[i] := v
+  y
+# newton | r w | long | u taps or
+def f (x : Vec T n) (m : Nat) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut v := x[i] + $1.0
+    for j in 0..m do
+      v := (v + x[i] / v) * $0.5
+    y[i] := v
+  y
+# affinity | w r | pairs | u or
+def f (x : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := $0.0
+    for j in 0..x.len do
+      let d := x[i] - x[j]
+      s := s + $1.0 / ($1.0 + d * d)
+    y[i] := s
+  y
+# thresholds | w r | long | u w ow
+def f (x : Vec T n) (t : Vec T m) (o : Vec T m) : Vec T m :=
+  let mut y := o
+  for i in 0..t.len do
+    let mut s := $0.0
+    for j in 0..x.len do
+      if x[j] >= t[i] then
+        s := s + $1.0
+    y[i] := s
+  y
+# pool | r c | wide | a rows cols oa
+def f (a : Vec T k) (rows : Nat) (cols : Nat) (o : Vec T k) : Vec T k requires rows * cols <= a.len && rows < 10000 && cols < 10000 :=
+  let mut y := o
+  for i in 0..rows / 2 do
+    for j in 0..cols / 2 do
+      let p := {max} a[2 * i * cols + 2 * j] a[2 * i * cols + 2 * j + 1]
+      let q := {max} a[(2 * i + 1) * cols + 2 * j] a[(2 * i + 1) * cols + 2 * j + 1]
+      y[i * (cols / 2) + j] := {max} p q
+  y
+# dot | r | flat-long | u v
+def f (x : Vec T n) (z : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := s + PAIR(x[i], z[i])
+  s
+# reduce | r | flat-long | u
+def f (x : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := s + ONE(x[i])
+  s
+# variance | r | flat-long | u
+def f (x : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := s + x[i]
+  let mean := s * $0.0001
+  let mut v := $0.0
+  for j in 0..x.len do
+    v := v + (x[j] - mean) * (x[j] - mean)
+  v
+# range | r | flat-long | u or
+def f (x : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut low := $1000.0
+  for i in 0..x.len do
+    if x[i] < low then
+      low := x[i]
+  let mut high := $0.0
+  for j in 0..x.len do
+    if x[j] > high then
+      high := x[j]
+  let scale := $1.0 / (high - low + $0.001)
+  let mut y := o
+  for h in 0..x.len do
+    y[h] := (x[h] - low) * scale
+  y
+# similarity | r | flat-long | u v
+def dot (p : Vec T n) (q : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..p.len do
+    s := s + p[i] * q[i]
+  s
+def f (x : Vec T n) (z : Vec T n) : T :=
+  dot x z / ({sqrt} (dot x x * dot z z) + $0.001)
+# r-squared | r | flat-long | u v
+def f (x : Vec T n) (z : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := s + x[i]
+  let mean := s * $0.0001
+  let mut p := $0.0
+  for j in 0..x.len do
+    p := p + (x[j] - z[j]) * (x[j] - z[j])
+  let mut q := $0.0
+  for h in 0..x.len do
+    q := q + (x[h] - mean) * (x[h] - mean)
+  $1.0 - p / (q + $0.001)
+# update | r | flat-long | u v or
+def f (x : Vec T n) (z : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..x.len do
+    y[i] := x[i] * $0.9 + PAIR(x[i], z[i]) * $0.1
+  y
+# clamp | r | flat-long | u or
+def f (x : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..x.len do
+    let v := ONE(x[i])
+    y[i] := if v < $0.25 then $0.25 else if v > $0.75 then $0.75 else v
+  y
+# smooth | r | flat-long | u or
+def f (x : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  let mut e := $0.0
+  for i in 0..x.len do
+    e := e * $0.9 + ONE(x[i]) * $0.1
+    y[i] := e
+  y
+# most | r | flat-long | u
+def f (x : Vec T n) : T :=
+  let mut best := $0.0
+  for i in 0..x.len do
+    let v := ONE(x[i])
+    if v > best then
+      best := v
+  best
+# count-equal | r c | any | a x or | Nat
+def f (a : Vec Nat k) (x : Vec Nat m) (o : Vec Nat n) : Vec Nat n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 0
+    for j in 0..x.len do
+      if a[i * x.len + j] == x[j] then
+        s := s + 1
+    y[i] := s
+  y
+# hash-rows | r c | any | a cols or | Nat
+def f (a : Vec Nat k) (cols : Nat) (o : Vec Nat n) : Vec Nat n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 7
+    for j in 0..cols do
+      s := (s * 31 + a[i * cols + j] % 256) % 1000003
+    y[i] := s
+  y
+# modular | r c | any | a x or | Nat
+def f (a : Vec Nat k) (x : Vec Nat m) (o : Vec Nat n) : Vec Nat n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 0
+    for j in 0..x.len do
+      s := (s + (a[i * x.len + j] % 4096) * (x[j] % 4096)) % 65521
+    y[i] := s
+  y
+# streams | r w | long | u taps or | Nat
+def f (x : Vec Nat n) (m : Nat) (o : Vec Nat n) : Vec Nat n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut v := x[i] % 65536
+    for j in 0..m do
+      v := (v * 25173 + 13849) % 65536
+    y[i] := v
+  y
+# below | w r | long | u w ow | Nat
+def f (x : Vec Nat n) (t : Vec Nat m) (o : Vec Nat m) : Vec Nat m :=
+  let mut y := o
+  for i in 0..t.len do
+    let mut s := 0
+    for j in 0..x.len do
+      if x[j] < t[i] then
+        s := s + 1
+    y[i] := s
+  y
+# histogram | r | flat-long | u ow | Nat
+def f (x : Vec Nat n) (o : Vec Nat m) : Vec Nat m requires o.len > 0 && x.len < 1000000000 :=
+  let mut y := o
+  for i in 0..x.len do
+    y[x[i] % o.len] := y[x[i] % o.len] % 1000000000 + 1
+  y
+# checksum | r | flat-long | u | Nat
+def f (x : Vec Nat n) : Nat :=
+  let mut a := 1
+  let mut b := 0
+  for i in 0..x.len do
+    a := (a + x[i] % 256) % 65521
+    b := (b + a) % 65521
+  b * 65536 + a
+# count | r | flat-long | u | Nat
+def f (x : Vec Nat n) : Nat :=
+  let mut s := 0
+  for i in 0..x.len do
+    if x[i] == 37 then
+      s := s + 1
+  s

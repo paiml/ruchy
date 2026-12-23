@@ -119,6 +119,8 @@ jobs:
       - name: Check that the GPU kernels give the committed PTX texts
         working-directory: bench/gpu
         run: cargo run --locked -- check
+      - name: Check that the learning tasks compile and run
+        run: cargo test --locked --manifest-path bench/learn/Cargo.toml --target-dir target
       - name: Verify PAIML 0.8X+ version equality and self-test gate
         run: |
           set -euo pipefail

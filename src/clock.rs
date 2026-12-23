@@ -1,0 +1,155 @@
+//! How much faster one program is than another, by runs of the two in
+//! turns, so that a slow moment of the machine falls on both.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long to look, and with how many pairs of runs.
+#[derive(Clone, Copy)]
+pub(crate) struct Look {
+    pub time: Duration,
+    pub most: usize,
+    pub fewest: usize,
+}
+
+/// For a verdict. With fewer than six pairs, no two of them hold the median
+/// between them 19 times in 20.
+pub(crate) const LONG: Look = Look {
+    time: Duration::from_secs(8),
+    most: 25,
+    fewest: 7,
+};
+/// To choose between versions.
+pub(crate) const QUICK: Look = Look {
+    time: Duration::from_secs(1),
+    most: 9,
+    fewest: 6,
+};
+/// A run shorter than this is mostly the start of a process.
+const SHORT: Duration = Duration::from_millis(5);
+/// What a program may take before it is stopped.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The middle ratio of the first program's time to the second's, and the
+/// bounds that hold it 19 times in 20.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Timing {
+    pub ratio: f64,
+    pub low: f64,
+    pub high: f64,
+    pub pairs: usize,
+    /// The median time of the first program, in seconds.
+    pub before: f64,
+}
+
+/// A program built for this machine.
+pub(crate) fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
+    let at = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let (source, exe) = (dir.join(format!("{name}.rs")), dir.join(name));
+    std::fs::write(&source, text).map_err(at)?;
+    let out = Command::new("rustc")
+        .args([
+            "-C",
+            "opt-level=3",
+            "-C",
+            "target-cpu=native",
+            "--edition",
+            "2021",
+            "-o",
+        ])
+        .args([&exe, &source])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("rustc: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "rustc refuses {name}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(exe)
+}
+
+/// What a program says, and how long it took.
+fn run(exe: &Path, limit: Duration) -> Result<(String, Duration), String> {
+    let start = Instant::now();
+    let child = Command::new(exe)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = child.map_err(|e| format!("{}: {e}", exe.display()))?;
+    // Few programs say more than a pipe holds; one that does is stopped.
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("the program took more than {limit:?}"));
+        }
+        std::thread::sleep(Duration::from_micros(50));
+    }
+    let took = start.elapsed();
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("the program stopped with a fault".to_string());
+    }
+    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), took))
+}
+
+/// Times `a` against `b`, or not at all when `a` is too short for it. They
+/// have to say the same.
+pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, String> {
+    let ((said, first), (other, second)) = (run(a, LIMIT)?, run(b, LIMIT)?);
+    if said != other {
+        return Err(format!(
+            "the two programs differ, which the proof excludes: this is a bug of ruchy\n{said}{other}"
+        ));
+    }
+    let pairs = look.time.as_secs_f64() / (first + second).as_secs_f64().max(1e-6);
+    let pairs = (pairs as usize).clamp(look.fewest, look.most);
+    let (mut ratios, mut times) = (Vec::new(), Vec::new());
+    for n in 0..pairs {
+        // The first of a pair is `a` every other time.
+        let (x, y) = if n % 2 == 0 { (a, b) } else { (b, a) };
+        let (x, y) = (
+            run(x, LIMIT)?.1.as_secs_f64(),
+            run(y, LIMIT)?.1.as_secs_f64(),
+        );
+        let (x, y) = if n % 2 == 0 { (x, y) } else { (y, x) };
+        ratios.push(x / y);
+        times.push(x);
+    }
+    ratios.sort_by(f64::total_cmp);
+    times.sort_by(f64::total_cmp);
+    // By the fastest run: on a busy machine any other can be long.
+    if times[0].min(first.as_secs_f64()) < SHORT.as_secs_f64() {
+        return Ok(None);
+    }
+    let out = outside(pairs);
+    Ok(Some(Timing {
+        ratio: ratios[pairs / 2],
+        low: ratios[out],
+        high: ratios[pairs - 1 - out],
+        pairs,
+        before: times[pairs / 2],
+    }))
+}
+
+/// How many of `n` sorted values can be left out at each end, so that
+/// what is left holds the true median 19 times in 20.
+fn outside(n: usize) -> usize {
+    // The chance that at most k of n values are below the median.
+    let (mut below, mut term) = (0.0, 0.5_f64.powi(n as i32));
+    let mut k = 0;
+    while k < n / 2 && 2.0 * (below + term) <= 0.05 {
+        below += term;
+        term *= (n - k) as f64 / (k + 1) as f64;
+        k += 1;
+    }
+    k.saturating_sub(1)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[path = "clock_tests.rs"]
+mod tests;

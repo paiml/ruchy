@@ -132,6 +132,34 @@ def main : Nat :=
     assert_eq!(why(rows, step("f", 0, 4)), wanted);
 }
 
+/// Loops that no program here can say in Ruchy, and one that counts `Int`s.
+#[test]
+fn a_loop_of_another_kind_is_kept_as_it_is() {
+    let src = "\
+def f (k : Nat) : Nat :=
+  let mut s := 0
+  for turn in 0..4 do
+    for j in 0..k do
+      s := s + j
+  s
+def main : Nat := f 5
+";
+    let error = |m: &Module, f: &str| apply(m, &[step(f, 0, 4)]).expect_err("no version");
+    let wanted = "jam f 0 4: the loop does not count `Nat`s";
+    assert_eq!(error(&module(src), "f"), wanted);
+    for leaves in [Op::Break(0), Op::Ret(0)] {
+        let mut m = module(&ROWS.replace("LENGTH", "4"));
+        edit(&mut m, &mut |op| match op {
+            Op::For(_, _, _, body) => {
+                body.push(leaves.clone());
+                true
+            }
+            _ => false,
+        });
+        assert_eq!(error(&m, "rows"), "jam rows 0 4: a turn can leave the loop");
+    }
+}
+
 /// Whether Lean says that `fast` gives what `plain` gives.
 fn accepted(plain: &Module, fast: &Module, done: &[super::Done]) -> bool {
     let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN names a Lean binary");
@@ -218,6 +246,85 @@ fn edit(m: &mut Module, f: &mut dyn FnMut(&mut Op) -> bool) {
     }
     let rows = m.fns.iter_mut().find(|f| f.name == "rows").expect("rows");
     assert!(go(&mut rows.body, f), "nothing to change");
+}
+
+/// How many loops there are in the loop that does the rounds of `jam f 0`.
+fn loops_in_rounds(m: &Module) -> usize {
+    fn all(ops: &[Op]) -> usize {
+        let inside = |op: &Op| crate::rust::inner(op).into_iter().map(all).sum::<usize>();
+        let this = |op: &Op| usize::from(matches!(op, Op::For(..))) + inside(op);
+        ops.iter().map(this).sum()
+    }
+    let f = m.fns.iter().find(|f| f.name == "f").expect("f");
+    let some = f.body.iter().find_map(|op| match op {
+        Op::If(_, rounds, _) => rounds.iter().find(|op| matches!(op, Op::For(..))),
+        _ => None,
+    });
+    all(crate::rust::inner(some.expect("rounds"))[0])
+}
+
+/// Two loops one after the other in a turn, and loops three deep: each of
+/// them is one with that of the next turn, so none is there twice.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn every_loop_of_a_turn_is_one_with_that_of_the_next() {
+    let two = "\
+def f (a : Vec f64 k) (cols : Nat) (o : Vec f64 n) : Vec f64 n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 0.0
+    for j in 0..cols do
+      s := s + a[i * cols + j]
+    let mean := s * 0.25
+    let mut v := 0.0
+    for h in 0..cols do
+      v := v + (a[i * cols + h] - mean) * (a[i * cols + h] - mean)
+    y[i] := v / (mean + 1.0)
+  y
+def main : f64 :=
+  let ⟨na, za⟩ := zeros 40
+  let mut a := za
+  for i in 0..40 do
+    a[i] := nat_to_f64 (i * 7 % 11) * 0.3
+  let ⟨no, zo⟩ := zeros 10
+  let y := f a 4 zo
+  y[0] + y[3] * 3.0 + y[9] * 5.0
+";
+    let three = "\
+def f (a : Vec f64 k) (c : Vec f64 l) (d : Nat) (q : Nat) (o : Vec f64 n) : Vec f64 n requires o.len * d <= a.len && q * d <= c.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut best := 100.0
+    for g in 0..q do
+      let mut s := 0.0
+      for j in 0..d do
+        s := s + (a[i * d + j] - c[g * d + j]) * (a[i * d + j] - c[g * d + j])
+      if s < best then
+        best := s
+    y[i] := best
+  y
+def main : f64 :=
+  let ⟨n, z⟩ := zeros 30
+  let mut a := z
+  for i in 0..30 do
+    a[i] := nat_to_f64 (i % 13) * 0.7 - 3.0
+  let ⟨no, zo⟩ := zeros 10
+  let y := f a a 3 4 zo
+  y[0] + 2.0 * y[5] - y[9]
+";
+    for (src, loops) in [(two, 2), (three, 2)] {
+        let plain = module(src);
+        for turns in [2, 3] {
+            let (fast, done) = apply(&plain, &[step("f", 0, turns)]).expect("a version");
+            fast.verify().expect("a program");
+            assert_eq!(
+                crate::vm::run(&fast).expect("a value"),
+                crate::vm::run(&plain).expect("a value")
+            );
+            assert_eq!(loops_in_rounds(&fast), loops, "{turns} turns of\n{src}");
+            assert!(accepted(&plain, &fast, &done), "{turns} turns of\n{src}");
+        }
+    }
 }
 
 /// A step after a step, and a loop inside another.

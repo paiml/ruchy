@@ -267,6 +267,10 @@ Every round emitted by `ruchy lm --self-play --emit-dir <dir>` records explicit 
 
 - **Rule 1 scoping**: `bench/gpu` is a crate of its own with its own `Cargo.lock`, like `site/`. It depends on `aprender-gpu` and, through it, on crates that are not ours (`libloading`, `thiserror`, `zstd` and others). Nothing in the root package depends on it, `cargo package` leaves it out, and the root `Cargo.lock` keeps its 6 packages (`tests/deps.rs`). It is not published.
 
+## The learning tasks (`bench/learn/`)
+
+- **Rule 1 scoping**: `bench/learn` is a crate of its own with its own `Cargo.lock` (`ruchy` and its five `aprender` crates, nothing else). It writes small Ruchy programs for `ruchy judge --search` to make faster. Nothing in the root package depends on it, `cargo package` leaves it out, and it is not published. Its programs carry no claim: each version of them is judged as any other.
+
 ## Isolated GitHub Pages Dashboard (`site/`, `https://paiml.github.io/ruchy/`)
 
 - **Rule 1 Scoping**: Root `ruchy` (`Cargo.lock == 6`) remains strictly zero third-party crates (`tests/deps.rs`, `cargo package --list` excludes `site/`). The isolated `site/` workspace (`site/Cargo.toml` pinned to `aprender-present-core = "=0.82.0"`, built `--locked`) is scoped strictly to the static GitHub Pages WASM visualization and enforced by `scripts/build-pages.sh` (`<= 64 KiB` `.wasm.gz` Brick budget, zero `wgpu`/`naga`, crates.io/paiml lockfile source check).
