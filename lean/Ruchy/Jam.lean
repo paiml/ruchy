@@ -1,4 +1,4 @@
-import Ruchy.Lists
+import Ruchy.Place
 /-!
 Several turns of a loop at once: their operations one turn after the other,
 each turn in registers of its own, and the loops in them that run over the
@@ -63,9 +63,19 @@ theorem allStay_append (x : Bool) (n : Nat) (a b : List Op) :
   | nil => simp [allStay]
   | cons op a ih => simp [allStay, ih, Bool.and_assoc]
 
-/-- When two loops with one counter may be one. -/
-def fusable (c a b : Reg) (x : List Op) (a' b' : Reg) (y : List Op) : Bool :=
-  apart x y && allKeep (fun r => r == c || r == b || r == a' || r == b') x
+/-- The registers that one of two lists writes and the other names. -/
+def shared (x y : List Op) : List Reg :=
+  (dstsAll x).filter (nameAll · y) ++ (dstsAll y).filter (nameAll · x)
+
+/-- When two loops with one counter may be one: what they share are vectors,
+and a turn touches these at one place only, where no later turn comes. -/
+def fusable (c _a b : Reg) (x : List Op) (a' b' : Reg) (y : List Op) : Bool :=
+  let v := (shared x y).contains
+  let start : Facts := fun r => some (.reg r)
+  let s := (spotAll v start x).getD (.reg c)
+  let keep (b : List Op) : Bool := allKeep (fun r => s.uses r && r != c) b
+  s.grows c && placedAll v s start x && placedAll v s start y && keep x && keep y && !v c
+    && allStay false 0 x && allStay false 0 y && allKeep (fun r => r == c || r == b || r == a' || r == b') x
     && allKeep (fun r => r == c || r == b || r == b') y && c != b && c != a' && c != b'
 
 theorem andThen_congr {r : Res} {k l : Env → Res} (h : ∀ e, r = .next e → k e = l e) :
@@ -80,9 +90,14 @@ theorem fuseOps {c : Ctx} {z : Bool} {i a b a' b' : Reg} {x y : List Op}
     (h : fusable i a b x a' b' y = true) {e : Env} (ha : e a' = e a) (hb : e b' = e b) :
     (evalOps c [.for_ z i a b x, .for_ z i a' b' y] e).Same (evalOps c [.for_ z i a b (x ++ y)] e) := by
   simp only [fusable, Bool.and_eq_true, bne_iff_ne] at h
-  obtain ⟨⟨⟨⟨⟨h1, kx⟩, ky⟩, h4⟩, h5⟩, h6⟩ := h
-  simp only [apart, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at h1
-  obtain ⟨⟨⟨d1, d2⟩, s1⟩, s2⟩ := h1
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨gr, px⟩, py⟩, qx⟩, qy⟩, hv⟩, s1⟩, s2⟩, kx⟩, ky⟩, h4⟩, h5⟩, h6⟩ := h
+  generalize hs : (spotAll (shared x y).contains (fun r => some (.reg r)) x).getD (.reg i) = s at gr px py qx qy
+  have hv : (shared x y).contains i = false := by simpa using hv
+  have other : ∀ (x y : List Op) (r : Reg), writes x r = true → r ∉ (dstsAll x).filter (nameAll · y) →
+      nameAll r y = false := fun x y r hw hn => by
+    cases k : nameAll r y with
+    | false => rfl
+    | true => exact absurd (List.mem_filter.mpr ⟨writes_dsts hw, k⟩) hn
   rw [evalOps_one, evalOps_cons]
   rcases for_cases c z i a b (x ++ y) e with ⟨t, r⟩ | ⟨hs, hn⟩
   · obtain ⟨ht, hib, hk⟩ := r
@@ -109,8 +124,13 @@ theorem fuseOps {c : Ctx} {z : Bool} {i a b a' b' : Reg} {x y : List Op}
     have hy : writes y i = false := by
       have := allKeep_mono (q := (· == i)) ky (by intro r hr; simp at hr ⊢; simp [hr])
       simp [writes, this]
-    have f := (local_ops c s1).fuse (local_ops c s2) (fun r hr => d1 r (writes_dsts hr))
-      (fun r hr => d2 r (writes_dsts hr)) (w := t.2.2) hx hy t.2.1 t.1 e
+    have f := (local_ops c s1).fuse (local_ops c s2) (V := (shared x y).contains)
+      (fun r hr hn => other x y r hr fun k => by simp [shared, k] at hn)
+      (fun r hr hn => other y x r hr fun k => by simp [shared, k] at hn) (w := t.2.2) hx hy hv
+      (H := Fixed s s i e) (fun a v h r hr hn => by rw [Env.set_ne hn]; exact h r hr hn)
+      (places_apart gr (g := e) (turns_grow ht))
+      (fun _ _ _ h k => shares_ops c hv (Or.inl rfl) px (by simpa using qx) h k)
+      (fun _ _ _ h k => shares_ops c hv (Or.inl rfl) py (by simpa using qy) h k) t.2.1 t.1 e fun _ _ _ => rfl
     rw [show evalOps c (x ++ y) = fun e => (evalOps c x e).andThen (evalOps c y) from
       funext fun e => evalOps_append c x y e]
     exact f
@@ -343,7 +363,7 @@ theorem Nest.join_at {c : Ctx} {x y : Nest} (h : x.joins y = true) {e : Env} (ha
   obtain ⟨⟨⟨⟨⟨⟨h0, _⟩, h3⟩, hc⟩, hd⟩, hn⟩, hk⟩ := h
   have h0 : y.z = x.z := (eq_of_beq h0).symm
   have hf := h3
-  simp only [fusable, apart, Bool.and_eq_true, bne_iff_ne] at hf
+  simp only [fusable, Bool.and_eq_true, bne_iff_ne] at hf
   obtain ⟨⟨⟨⟨⟨⟨⟨_, sx⟩, sy⟩, _⟩, ky⟩, _⟩, _⟩, hcb⟩ := hf
   have sy : allStay false 0 y.body = true := by simpa [allStay, Op.stays] using sy
   have ky : allKeep (· == y.b) y.body = true := by
