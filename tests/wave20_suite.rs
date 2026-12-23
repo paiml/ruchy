@@ -1,6 +1,6 @@
 //! Wave 24+25+26 (v5.20.0) 30x consolidated mega-milestone test suite:
 //! - Native x86-64 & ARM64 JIT `Ins::IsVariant` & `Ins::Payload` on `#[repr(C, u64)] Value::Variant(u32, AggRc)` (Miri-verified!)
-//! - Prover Power 18.0: Lean `4.15.0` `Val::Fields` field-by-field join across `Op::If` branches
+//! - Prover Power 18.0: Lean `Val::Fields` field-by-field join across `Op::If` branches
 //! - 35th–40th flagship < 4 KiB zero-WASI sims (40 `.ruchy` flagship Direct-WASM sims milestone!)
 
 use ruchy::{check, cli, lower, parse, rust, vm, wasm};
@@ -186,7 +186,7 @@ def main : f64 := read_after_branch true + read_after_branch false
             txt.contains(
                 r#""id":"read_after_branch#0","func":"read_after_branch","status":"proven""#
             ),
-            "expected record bounds after if-branch proven by Lean 4.15.0, got:\n{txt}"
+            "expected record bounds after if-branch proven by Lean, got:\n{txt}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

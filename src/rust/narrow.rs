@@ -1,23 +1,25 @@
-//! Finds the vectors of indices that can hold 4 bytes for each.
+//! Finds the vectors of indices that can hold fewer than 8 bytes for each.
 //!
-//! A `Fin n` is less than the length of a vector, and one of less than
-//! 2^32 elements has places that fit in 4 bytes. Read from memory, half the bytes
-//! are half the time where the vector is larger than the cache. So a
-//! `Vec (Fin n)` is a `Vec<u32>` where the whole program shows that all put
-//! into it fits, and the number is a `u64` again as soon as it is read.
+//! A `Fin n` is less than the length of a vector, and one of at most 2^32
+//! elements has places that fit in 4 bytes, one of 2^16 in 2 bytes and one
+//! of 256 in one. Read from memory, half the bytes are half the time where
+//! the vector is larger than the cache. So a `Vec (Fin n)` is a `Vec<u8>`,
+//! `Vec<u16>` or `Vec<u32>`, the first of these that holds all the whole
+//! program puts into it, and the number is a `u64` again as soon as it is
+//! read.
 //!
-//! What shows it is where values come from. A vector is short if whatever
-//! writes its register gives a short one: `zeros` or `fill` with a constant
-//! below 2^32, a list, a short vector copied or with one element
-//! replaced. A place is small if each write of its register is `fin` of a
-//! short vector, a small place, or an element of a vector of 4-byte indices.
+//! What shows it is where values come from. Each size is looked at on its
+//! own. For 4 bytes a vector is short if whatever writes its register gives
+//! a short one: `zeros` or `fill` with a constant of at most 2^32, a list, a
+//! short vector copied or with one element replaced. A place is small if each write of its register is `fin` of a
+//! short vector, a small place, or an element of a vector of such indices.
 //! A parameter is what all calls of its function give.
 //!
 //! The vectors that one could be the copy of another have one form. If the
 //! program does anything with one but copy it, hand it to a function, read
 //! or replace an element or take its length, all of these keep 8 bytes.
 //!
-//! All registers are taken to be short, small and of 4 bytes, and what the
+//! All registers are taken to be short, small and of that size, and what the
 //! program shows to be otherwise is struck out until nothing is left to
 //! strike. No operation has a new fault, and a write in a debug build checks
 //! that the number fits.
@@ -27,8 +29,9 @@ use crate::ir::{Const, Module, Op, Reg};
 use crate::types::Ty;
 use std::collections::{HashMap, HashSet};
 
-/// The most elements of a short vector, and the largest small place.
-const SHORT: u64 = u32::MAX as u64;
+/// The types for indices, the longest first, with the most elements a vector
+/// has whose places all fit.
+const TYPES: [(&str, u64); 3] = [("u32", 1 << 32), ("u16", 1 << 16), ("u8", 1 << 8)];
 
 /// A register, with the position of its function.
 pub(super) type Place = (usize, Reg);
@@ -36,15 +39,15 @@ pub(super) type Place = (usize, Reg);
 #[derive(Default)]
 struct Struck {
     /// The vectors that may be long, the places that may be large, and the
-    /// other numbers that may be more than `SHORT`.
+    /// other numbers that may be more than the elements of a short vector.
     large: HashSet<Place>,
-    /// The vectors that are not of 4-byte indices.
+    /// The vectors that are not of such indices.
     wide: HashSet<Place>,
 }
 
-/// The value `v` of a small place, in 4 bytes.
-pub(super) fn cast(v: &str) -> String {
-    format!("{{ debug_assert!(u32::try_from({v}).is_ok()); {v} as u32 }}")
+/// The value `v` of a small place, as the type `ty` of the vector's elements.
+pub(super) fn cast(v: &str, ty: &str) -> String {
+    format!("{{ debug_assert!({ty}::try_from({v}).is_ok()); {v} as {ty} }}")
 }
 
 fn indices(t: &Ty) -> bool {
@@ -63,6 +66,8 @@ fn flat<'a>(ops: &'a [Op], out: &mut Vec<&'a Op>) {
 struct Search<'a> {
     module: &'a Module,
     fns: HashMap<&'a str, usize>,
+    /// The most elements of a short vector.
+    short: u64,
     struck: Struck,
 }
 
@@ -105,7 +110,7 @@ impl<'a> Search<'a> {
 
     fn op(&mut self, f: usize, op: &Op) {
         match op {
-            Op::Const(_, Const::Nat(n)) if *n <= SHORT => {}
+            Op::Const(_, Const::Nat(n)) if *n <= self.short => {}
             Op::Move(d, a) => self.gets((f, *d), (f, *a)),
             Op::Len(d, _) => self.strike(true, (f, *d)),
             // An element of a vector of vectors is of any form.
@@ -135,6 +140,9 @@ impl<'a> Search<'a> {
             Op::List(d, items) => {
                 for r in items.iter().chain([d]) {
                     self.strike(false, (f, *r));
+                }
+                if items.len() as u64 > self.short {
+                    self.strike(true, (f, *d));
                 }
             }
             Op::Call(d, name, args) => {
@@ -199,8 +207,9 @@ impl<'a> Search<'a> {
     }
 }
 
-/// The registers of `module` that hold a vector of 4-byte indices.
-pub(super) fn find(module: &Module) -> HashSet<Place> {
+/// The registers of `module` that hold a vector of indices in fewer than 8
+/// bytes, with the type of its elements.
+pub(super) fn find(module: &Module) -> HashMap<Place, &'static str> {
     let types = |f: usize| (module.fns[f].regs.iter().enumerate()).map(|(r, t)| (r as Reg, t));
     let all: Vec<Place> = (0..module.fns.len())
         .flat_map(|f| {
@@ -210,13 +219,24 @@ pub(super) fn find(module: &Module) -> HashSet<Place> {
         })
         .collect();
     if all.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
+    let sizes = TYPES.iter();
+    // A size that fits is put over a longer one.
+    let fits = sizes.map(|(ty, short)| (ty, of_size(module, &all, *short)));
+    fits.flat_map(|(ty, found)| found.into_iter().map(|p| (p, *ty)))
+        .collect()
+}
+
+/// Those of `all`, the vectors of indices, whose elements are all places in
+/// a vector of at most `short` elements.
+fn of_size(module: &Module, all: &[Place], short: u64) -> Vec<Place> {
     let mut search = Search {
         module,
         fns: (module.fns.iter().enumerate())
             .map(|(i, f)| (f.name.as_str(), i))
             .collect(),
+        short,
         struck: Struck::default(),
     };
     let ops = search.start();
@@ -229,7 +249,6 @@ pub(super) fn find(module: &Module) -> HashSet<Place> {
             break;
         }
     }
-    (all.into_iter())
-        .filter(|p| !search.struck.wide.contains(p))
-        .collect()
+    let kept = all.iter().filter(|p| !search.struck.wide.contains(p));
+    kept.copied().collect()
 }

@@ -24,7 +24,7 @@
 //!
 //! - A register is a local of its type. `Int` is `i64`, `Nat` is `u64`,
 //!   a string is `Rc<str>`, a vector is `Rc<Vec<T>>`; one of indices is
-//!   `Rc<Vec<u32>>` where they all fit: see `narrow`. Each tuple type,
+//!   `Rc<Vec<u8>>`, `u16` or `u32` where they all fit: see `narrow`. Each tuple type,
 //!   each record type and each function type is a struct, and each sum
 //!   type is an enum behind an `Rc`. A declared type with parameters is
 //!   written once for each set of arguments it is used with.
@@ -84,6 +84,7 @@ mod plain_prims;
 mod prims;
 mod recursion;
 mod runtime;
+mod strips;
 mod sums;
 mod window;
 
@@ -101,7 +102,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// Finite table of provably bit-exact Rust lowering schedules (Unified Spec v3.1 Phase 3).
-/// Untrusted-Hint invariant: selecting any arm preserves 0-ULP parity and Lean 4.15.0 proofs.
+/// Untrusted-Hint invariant: selecting any arm preserves 0-ULP parity and Lean proofs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RustSchedule {
     /// S0: `&[T]` loop slices + checked arithmetic (retains Lean proof comments & unchecked indexing).
@@ -363,8 +364,8 @@ struct Emit<'m> {
     lent: lent::Lent,
     /// The registers whose vectors are filled again: see `again`.
     again: HashSet<Reg>,
-    /// The registers that hold a vector of 4-byte indices: see `narrow`.
-    narrow: HashSet<narrow::Place>,
+    /// The registers that hold a vector of short indices: see `narrow`.
+    narrow: HashMap<narrow::Place, &'static str>,
     /// The windows of the loops being written: see `window`.
     windows: window::Windows,
     /// Selected bit-exact Rust lowering schedule (`S0..S3`).
@@ -718,16 +719,20 @@ impl<'m> Emit<'m> {
         })
     }
 
-    /// Whether the register holds a vector of 4-byte indices.
-    fn is_narrow(&self, f: &Func, r: Reg) -> bool {
-        !self.narrow.is_empty()
-            && (self.fns.get(f.name.as_str())).is_some_and(|at| self.narrow.contains(&(*at, r)))
+    /// The type of the elements if the register holds a vector of indices in
+    /// fewer than 8 bytes.
+    fn narrow(&self, f: &Func, r: Reg) -> Option<&'static str> {
+        if self.narrow.is_empty() {
+            return None;
+        }
+        let at = self.fns.get(f.name.as_str())?;
+        self.narrow.get(&(*at, r)).copied()
     }
 
     /// The Rust type of a register.
     fn of_reg(&mut self, f: &Func, r: Reg) -> R<String> {
-        if self.is_narrow(f, r) {
-            return Ok("Rc<Vec<u32>>".to_string());
+        if let Some(item) = self.narrow(f, r) {
+            return Ok(format!("Rc<Vec<{item}>>"));
         }
         let t = reg_ty(f, r)?;
         if self.lent.vectors.contains(&r) {
@@ -1026,7 +1031,7 @@ impl<'m> Emit<'m> {
         let Some((v, name, args)) = again::made(ops, &self.taken) else {
             return Ok(false);
         };
-        if !self.again.contains(&v) || self.is_narrow(f, v) {
+        if !self.again.contains(&v) || self.narrow(f, v).is_some() {
             return Ok(false);
         }
         let args: R<Vec<String>> = args.iter().map(|r| read(f, *r)).collect();
@@ -1104,7 +1109,7 @@ impl<'m> Emit<'m> {
                     return Ok(());
                 }
                 let (d, mut value) = self.value(f, other)?;
-                if matches!(other, Op::Index(_, a, _) if self.is_narrow(f, *a)) {
+                if matches!(other, Op::Index(_, a, _) if self.narrow(f, *a).is_some()) {
                     value = format!("u64::from({value})");
                 }
                 self.line(depth, &format!("r{d} = {value};"));
@@ -1133,8 +1138,8 @@ impl<'m> Emit<'m> {
     /// A write of `v` at `i` in the vector `a`, which gives `d`.
     fn set_index(&mut self, f: &Func, op: &Op, [d, a, i, v]: [Reg; 4]) -> R<String> {
         let mut value = own(f, &self.taken, v)?;
-        if self.is_narrow(f, d) {
-            value = narrow::cast(&value);
+        if let Some(item) = self.narrow(f, d) {
+            value = narrow::cast(&value, item);
         }
         if let Some(element) = self.windows.element(op) {
             return Ok(format!("{{ let v = {value}; {element} = v; }}"));
@@ -1201,10 +1206,9 @@ impl<'m> Emit<'m> {
             let Ty::Vec(item, _) = bare(reg_ty(f, *r)?) else {
                 return Err(format!("r{r} is held but is no vector"));
             };
-            let item = if self.is_narrow(f, *r) {
-                "u32".to_string()
-            } else {
-                self.ty(item)?
+            let item = match self.narrow(f, *r) {
+                Some(item) => item.to_string(),
+                None => self.ty(item)?,
             };
             let (ty, whole) = match self.fixed(f, *r) {
                 Some(n) => (
@@ -1278,7 +1282,7 @@ impl<'m> Emit<'m> {
                     (Some(new), Op::For(_, lo, hi, _)) => {
                         self.by_rows(f, op, depth, (new, *lo, *hi))
                     }
-                    _ => self.turns(f, op, depth, 0),
+                    _ => self.by_strips(f, op, depth),
                 };
             };
             let before = self.windows.clone();
@@ -1301,17 +1305,15 @@ impl<'m> Emit<'m> {
             self.line(depth, "}");
             return Ok(());
         }
-        let [starts, open] = self.windows.open(new);
-        self.line(depth, "{");
-        self.line(depth + 1, &starts);
-        self.line(depth + 1, &open);
-        self.turns(f, op, depth + 2, 0)?;
-        self.line(depth + 1, "} else {");
+        for line in self.windows.open(new) {
+            self.line(depth, &line);
+        }
+        self.turns(f, op, depth + 1, 0)?;
+        self.line(depth, "} else {");
         self.windows = before.clone();
         self.windows.plain = true;
-        self.turns(f, op, depth + 2, 0)?;
+        self.turns(f, op, depth + 1, 0)?;
         self.windows = before;
-        self.line(depth + 1, "}");
         self.line(depth, "}");
         Ok(())
     }
@@ -1443,8 +1445,8 @@ impl<'m> Emit<'m> {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
                 let mut args = copies(args)?;
                 let lent = self.lent.results.contains(d);
-                if let (true, Some(v)) = (self.is_narrow(f, *d), args.get_mut(1)) {
-                    *v = narrow::cast(v);
+                if let (Some(item), Some(v)) = (self.narrow(f, *d), args.get_mut(1)) {
+                    *v = narrow::cast(v, item);
                 }
                 (*d, self.prim(name, &args, &tys?, reg_ty(f, *d)?, lent)?)
             }

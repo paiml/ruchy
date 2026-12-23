@@ -1,5 +1,5 @@
 //! Milestone 2 Gate (Fable52-vetted):
-//! 1. `src/vc_contract.rs`: Lean 4.15.0 proves `Kind::Ensures` at every `Op::Ret` and
+//! 1. `src/vc_contract.rs`: Lean proves `Kind::Ensures` at every `Op::Ret` and
 //!    `Kind::Requires` at every `Op::Call` (so `ruchy prove --strict` passes on contracted programs).
 //! 2. Falsification: mutated `ensures` MUST fail `ruchy prove --strict`.
 //! 3. `rect_mul_step` bilinear 2D tensor indexing (`xs[i * cols + j]` for `xs := zeros (rows * cols)`)

@@ -83,6 +83,18 @@ pub(super) fn whole(val: &Val) -> Option<Term> {
     }
 }
 
+/// What one side of a branch gives, whose facts are `facts`. A term too long
+/// to repeat has a name there, and nothing after the branch would say of what:
+/// so this is the term again.
+pub(super) fn spelled(val: Val, facts: &[Prop]) -> Val {
+    let named = whole(&val).map(|t| format!("({} = ", t.text));
+    let term = named.and_then(|named| {
+        let is = |f: &Prop| Some(read(f.text.strip_prefix(&named)?.strip_suffix(')')?));
+        facts.iter().find_map(is)
+    });
+    term.filter(|t| t.text.len() > LONG).map_or(val, Val::Whole)
+}
+
 /// `a` with what `b` has, each term as often as `both` says.
 fn joined<'a>(mut a: Top<'a>, b: Top<'a>, both: fn(i128, i128) -> Option<i128>) -> Option<Top<'a>> {
     for (text, n) in b {

@@ -1,4 +1,4 @@
-//! Wave v5.7.0 Pillar 5: Str length and byte-range [0..=255] Lean 4.15.0 proofs.
+//! Wave v5.7.0 Pillar 5: Str length and byte-range [0..=255] Lean proofs.
 
 use ruchy::check::check;
 use ruchy::ir::Module;
@@ -60,7 +60,7 @@ def main : Nat := first_byte_plus_one "ok" + literal_byte
 }
 
 #[test]
-#[ignore = "needs RUCHY_LEAN=/path/to/lean-4.15.0"]
+#[ignore = "needs RUCHY_LEAN=/path/to/lean"]
 fn lean_proves_str_bounds_and_byte_arithmetic_and_rejects_oob() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let safe_src = r#"
@@ -90,7 +90,7 @@ def main : Nat := first_byte_plus_one "ok"
     assert_eq!(
         proven,
         obs.len(),
-        "all Str index and byte-arithmetic sites must be proven by Lean 4.15.0 ({proven}/{}): {obs:#?}",
+        "all Str index and byte-arithmetic sites must be proven by Lean ({proven}/{}): {obs:#?}",
         obs.len()
     );
     assert!(obs.len() >= 6);

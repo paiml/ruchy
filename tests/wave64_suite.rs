@@ -3,7 +3,7 @@
 //! 2. Direct WASM known-tuple & mismatched-variant structural `==`/`!=` constant folding
 //!    (`fold_tuple_eq` + variant tag mismatch in `ConstEnv::fold_cmp_bin`).
 //! 3. Prover Power 49.0 (`src/vc.rs`): mismatched `Val::Variant(ta, _)` vs `Val::Variant(tb, _)`
-//!    `==`/`!=` folding in `vc::compared` so unreachable branches prove vacuously under Lean 4.15.0.
+//!    `==`/`!=` folding in `vc::compared` so unreachable branches prove vacuously under Lean.
 
 use std::path::Path;
 use std::process::Command;

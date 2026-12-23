@@ -2,7 +2,7 @@
 //! 1. 350-Flagship-Sim Milestone: 10 new < 4 KiB zero-WASI Direct-WASM sims (4-way parity).
 //! 2. Direct WASM partial-tuple & named-record/variant known-field mismatch folding (`fold_fields_mismatch`).
 //! 3. Prover Power 50.0 (`src/vc.rs`): structural equality decomposition (`fields_eq_prop`) for
-//!    `Val::Fields` (tuples & records) and same-tag `Val::Variant`, letting Lean 4.15.0 learn
+//!    `Val::Fields` (tuples & records) and same-tag `Val::Variant`, letting Lean learn
 //!    component equalities `x = 10 /\ y = 20` from `if (x, y) == (10, 20)`.
 
 use std::path::Path;

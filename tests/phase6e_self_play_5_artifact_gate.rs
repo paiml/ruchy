@@ -1,7 +1,7 @@
 //! Phase 6E Gate: Teacher/Student `--self-play --emit-dir` emits all 5 artifacts
 //! (`.ruchy`, `.rs`, `.lean`, `.rt`, `.contract.yaml`) + SHA-256-sealed `triples.jsonl`,
 //! closing all 7 Fable52 adversarial findings (per-artifact status, proof-bound elision,
-//! Lean 4.15.0 live check + non-vacuous mutation gate, symlink refusal, release rustc -O parity).
+//! Lean live check + non-vacuous mutation gate, symlink refusal, release rustc -O parity).
 
 use std::process::Command;
 
@@ -173,19 +173,19 @@ fn phase6e_self_play_5_artifact_emission_mutation_and_security_gate() {
             "round_{k} Ruchy vs rustc -O stdout mismatch"
         );
 
-        // Live Lean 4.15.0 proof check when RUCHY_LEAN is set
+        // Live Lean proof check when RUCHY_LEAN is set
         if let Some(ref lean) = lean_bin {
             let lc = Command::new(lean).arg(&lean_p).output().expect("lean");
             assert!(
                 lc.status.success(),
-                "Lean 4.15.0 failed on round_{k}.lean: stdout={} stderr={}",
+                "Lean failed on round_{k}.lean: stdout={} stderr={}",
                 String::from_utf8_lossy(&lc.stdout),
                 String::from_utf8_lossy(&lc.stderr)
             );
         }
     }
 
-    // 4. Negative mutation gate (Fable52 #4): removing runtime `if` guard on round_2 MUST fail Lean 4.15.0
+    // 4. Negative mutation gate (Fable52 #4): removing runtime `if` guard on round_2 MUST fail Lean
     if let Some(ref lean) = lean_bin {
         assert!(
             manifest.contains("\"status\":\"proved\""),

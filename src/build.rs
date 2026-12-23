@@ -1,5 +1,5 @@
 //! Thin native compiler driver (`ruchy build`) over `crate::rust::emit` / `emit_proven` and `rustc`.
-//! Enforces `module.verify()`, `sites::check`, `oblige::secret`, and uncached Lean 4.15.0 proofs.
+//! Enforces `module.verify()`, `sites::check`, `oblige::secret`, and uncached Lean proofs.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 fn rej(msg: String) -> (String, u8) {

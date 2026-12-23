@@ -77,18 +77,24 @@ jobs:
           workspaces: |
             .
             bench/gpu
-      - name: Cache Lean 4.15.0 toolchain
+      - name: Read the version of Lean from its pin
+        run: |
+          set -euo pipefail
+          LEAN_VERSION=$(awk '$1 == "version" { print $2 }' lean/lean.pin)
+          test -n "$LEAN_VERSION"
+          echo "LEAN_VERSION=$LEAN_VERSION" >> "$GITHUB_ENV"
+      - name: Cache the Lean toolchain
         id: lean-cache
         uses: actions/cache@v4
         with:
           path: ~/.elan
-          key: elan-lean-4.15.0-${{ runner.arch }}
-      - name: Install pinned Lean 4.15.0
+          key: elan-lean-${{ env.LEAN_VERSION }}-${{ runner.arch }}
+      - name: Install the pinned Lean
         if: steps.lean-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.15.0
-      - name: Verify Lean 4.15.0 prelude proofs and VC theorems
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
+      - name: Verify the prelude proofs and VC theorems with Lean
         run: |
           set -euo pipefail
           export PATH="$HOME/.elan/bin:$PATH"

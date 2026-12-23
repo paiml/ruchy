@@ -15,17 +15,22 @@ def walk (t : Vec Nat n) (w : Vec f64 n) : (Vec Nat 12, Vec f64 2) :=
   let mut low := 1.0
   for i in 0..t.len do
     let c := t[i]
+    -- So small that no sum of these is too large.
+    let s := sum % 10000
+    let g := field % 1000
+    let p := part % 100000
+    let a := after % 100
     -- Chosen: the side not taken wraps, and is thrown away.
-    sum := if c >= 48 then sum else sum + field
-    field := if c >= 48 then (field * 10 + (c - 48)) % 1000 else 0
-    let next := if c >= 48 then part * 10 + (c - 48) else 0
+    sum := if c >= 48 then s else s + g
+    field := if c >= 48 then (g * 10 + (c - 48)) % 1000 else 0
+    let next := if c >= 48 then p * 10 + (c - 48) else 0
     part := if next < 100000 then next else 0
     most := if c > most then c else most
     let x := w[i]
     high := if x > high then x else high
     low := if x < 0.0 then low * 0.5 + x else low - 0.25
     -- Of the element before, which the loop has read by then.
-    after := if last > 50 then after + 1 else after
+    after := if last > 50 then a + 1 else a
     last := c
     -- Not chosen: too long, a division, an index, a side that does more.
     long := if c > 50 then c * c + c * 3 + 7 * c else long
@@ -33,7 +38,8 @@ def walk (t : Vec Nat n) (w : Vec f64 n) : (Vec Nat 12, Vec f64 2) :=
     turn := if c > 0 then turn + 1000 / c else turn
     both := if c > 50 then (if c > 55 then 2 else 1) else both
     -- On the turn of the loop.
-    sum := if i > 3 then sum + 1 else sum
+    let z := sum % 10000
+    sum := if i > 3 then z + 1 else z
   ([sum, field, most, last, after, long, part, at, turn, both, 0, 0], [high, low])
 
 def main : (Vec Nat 12, Vec f64 2) :=

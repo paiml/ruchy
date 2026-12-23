@@ -81,6 +81,34 @@ impl Walk<'_> {
         text
     }
 
+    /// Whether `a op b` cannot be shown to fit from `lo` to `hi`, as one of the
+    /// two can be any number from `lo` to `hi`: all that is known of it is that
+    /// it is one of these, and the other does not name it. No theorem is stated
+    /// then, as the search for a proof would go through all that is known of
+    /// the other. The sum of a loop is like this in most programs.
+    ///
+    /// Such a sum or difference fits only if the other is always one number,
+    /// and such a product only if it is 0 or 1. A proof is looked for where the
+    /// program writes that number.
+    pub(super) fn hopeless(&self, op: BinOp, a: &Term, b: &Term, lo: i128, hi: i128) -> bool {
+        let any = |t: &Term, other: &Term| {
+            let named = t.vars.first().is_some_and(|v| t.text == format!("v{v}"));
+            let range = within(t, lo, hi).text;
+            named
+                && t.vars.is_disjoint(&other.vars)
+                && (self.facts.iter()).all(|f| f.vars.is_disjoint(&t.vars) || f.text == range)
+        };
+        let (first, second) = match op {
+            BinOp::Add => (b.lit != Some(0), a.lit != Some(0)),
+            BinOp::Sub => (b.lit != Some(0), a.lit != Some(lo + hi)),
+            _ => {
+                let grows = |t: &Term| t.lit.is_some_and(|n| n != 0 && n != 1);
+                (grows(b), grows(a))
+            }
+        };
+        (first && any(a, b)) || (second && any(b, a))
+    }
+
     /// Which facts of the theorem of `goal` the proof leaves out at first.
     /// One that an earlier theorem states follows from the others where that
     /// one is proven, one that says "or" may double the work, and few places

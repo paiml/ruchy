@@ -11,7 +11,7 @@
 
 </div>
 
-Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.20.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.15.0-verified Rust.
+Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.20.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.37.1-verified Rust.
 
 > **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0` is a rewrite specified in [`docs/specifications/ruchy-5.0-diet.md`](docs/specifications/ruchy-5.0-diet.md). Cargo matches `^5.0.0-beta.3` to `5.0.0`, so legacy users must pin `=5.0.0-beta.3` or `4.2.1`.
 
@@ -77,7 +77,7 @@ def main : f64 :=
 | `ruchy run <file>` | Run `.ruchy`, `.yaml`, `.en`, or `.voice` via JIT or VM (`--engine vm\|jit`, `--policy`) |
 | `ruchy check <file>` | Type, taint (`secret`), totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
-| `ruchy prove <file>` | Discharge arithmetic/bounds obligations via Lean 4.15.0 (`RUCHY_LEAN`) |
+| `ruchy prove <file>` | Discharge arithmetic/bounds obligations via Lean 4.37.1 (`RUCHY_LEAN`) |
 | `ruchy transpile <file>` | Emit std-only Rust (+ `.lean` and `pv` `.contract.yaml` with `--out`; 124 built-ins) |
 | `ruchy build <file>` | Compile standalone native binary via `rustc` (`--prove`, `--strict`, `--size`, `--native`) |
 | `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--ptx`) |
@@ -94,7 +94,7 @@ def main : f64 :=
 Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and enforced by [`contracts/readme-shape.shacl.ttl`](contracts/readme-shape.shacl.ttl):
 
 - **Interpreter as specification:** VM, x86-64/ARM64 JIT, Direct WASM, and transpiled Rust must match stdout, status, and faults.
-- **No claim weakening:** Checks are elided only when Lean 4.15.0 proves them (with `debug_assert!` defense-in-depth); `sites::check` and `oblige::secret` gate all emit paths.
+- **No claim weakening:** Checks are elided only when Lean 4.37.1 proves them (with `debug_assert!` defense-in-depth); `sites::check` and `oblige::secret` gate all emit paths.
 - **Zero third-party crates:** `Cargo.lock` holds strictly `ruchy` plus 5 `aprender 0.82.0` leaf crates (`tests/deps.rs`); no file in `src/` is over `2,000` lines.
 - **Deterministic zero-`libm` math:** 124 transpiled built-ins with 0-ULP 4-way parity verified across x86-64 and ARM64 (`fma_f32` is Rust's own `mul_add`).
 - **Pure-YAML WASM & HTML bake:** 1,000+ pure-YAML games and ML kernels (`examples/yaml/`) plus 7,000+ `< 4 KiB` Direct WASM sims (`examples/wasm/`).

@@ -1,7 +1,7 @@
 //! Wave 18+19+20 (v5.18.0) 30x consolidated mega-release test suite:
 //! - Direct WASM 19.0: Core WASM 1.0 MVP `SEC_TABLE` + `SEC_ELEM` + `call_indirect` for dynamic `Ty::Fn` parameters
 //! - Direct WASM 19.1: Native capturing closures (`Op::Closure`) in `Op::CallReg`, `map`, and `fold`
-//! - Prover Power 16.0: Lean `4.15.0` `Val::Variant` propagation through `Op::Variant` + `match` / `Op::Payload`
+//! - Prover Power 16.0: Lean `Val::Variant` propagation through `Op::Variant` + `match` / `Op::Payload`
 //! - 28th–31st flagship < 4 KiB zero-WASI sims (30 `.ruchy` flagship Direct-WASM sims milestone!)
 
 use ruchy::{check, cli, lower, parse, rust, vm, wasm};
@@ -218,7 +218,7 @@ def main : f64 := read_wrapped 2
         let txt = String::from_utf8_lossy(&pout);
         assert!(
             txt.contains(r#""id":"read_wrapped#1","func":"read_wrapped","status":"proven""#),
-            "expected variant payload bounds proven by Lean 4.15.0, got:\n{txt}"
+            "expected variant payload bounds proven by Lean, got:\n{txt}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,6 +1,6 @@
 //! Wave 11+12 (v5.15.0): Direct WASM higher-order `map` & `fold` (with fault propagation),
 //! 17th-20th flagship sims (FIR filter, Markov chain, nonlinear pendulum RK4, SIR epidemic RK4),
-//! and Lean 4.15.0 symbolic quotient lower bound (`0 < y /\ y <= x -> 1 <= x / y`).
+//! and Lean symbolic quotient lower bound (`0 < y /\ y <= x -> 1 <= x / y`).
 
 use ruchy::check::check;
 use ruchy::cli;
@@ -123,7 +123,7 @@ fn flagship_17_to_20_under_4kib_zero_wasi_four_way_bit_exact() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_div_by_symbolic_quotient_when_x_ge_y_gt_0() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());

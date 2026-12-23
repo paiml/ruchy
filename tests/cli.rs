@@ -280,7 +280,7 @@ div#2 the divisor of a `/` is not zero, and the result fits: checked at run time
 div#3 the result of a `*` fits: checked at run time\n\
 8 obligations: 1 proven, 7 checked at run time\n\
 taken as given: the reading of the source into IR, and no built-in\n\
-hint: set RUCHY_LEAN=/path/to/lean-4.15.0 to discharge obligations with Lean 4.15.0\n";
+hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.37.1\n";
     assert_eq!(ruchy(&["prove", &f]), (OK, want.to_string(), String::new()));
     assert_eq!(
         ruchy(&["prove", "--strict", &f]),

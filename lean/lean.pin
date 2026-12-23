@@ -1,7 +1,8 @@
-# The one Lean release `ruchy prove` accepts and the tests use. It is
-# not in the build, and `ruchy run` never starts it. Each line after the
+# The one Lean release `ruchy prove` accepts and the tests and CI use. It
+# is not in the build, and `ruchy run` never starts it. Each line after the
 # version: target, sha256 of the release archive, name of the archive at
-# https://github.com/leanprover/lean4/releases/download/v4.15.0/
+# https://github.com/leanprover/lean4/releases/download/v4.37.1/
 name lean
-version 4.15.0
-x86_64-linux af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9 lean-4.15.0-linux.tar.zst
+version 4.37.1
+x86_64-linux dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 lean-4.37.1-linux.tar.zst
+aarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux_aarch64.tar.zst

@@ -1,4 +1,4 @@
-//! Lean 4.15.0 contract proving for `Kind::Ensures` (at every `Op::Ret`)
+//! Lean contract proving for `Kind::Ensures` (at every `Op::Ret`)
 //! and `Kind::Requires` (at every `Op::Call` for non-public, non-escaping callees).
 //!
 //! Each contract obligation emits a single Lean theorem named `ob_{f}_n{number}` —
