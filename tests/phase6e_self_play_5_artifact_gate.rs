@@ -185,7 +185,7 @@ fn phase6e_self_play_5_artifact_emission_mutation_and_security_gate() {
         }
     }
 
-    // 4. Negative mutation gate (Fable52 #4): removing runtime `if` guard on round_2 MUST fail Lean
+    // 4. Without the `if` guard of round_2 nothing may count as proven (Fable52 #4)
     if let Some(ref lean) = lean_bin {
         assert!(
             manifest.contains("\"status\":\"proved\""),
