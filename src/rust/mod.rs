@@ -91,6 +91,7 @@ mod strips;
 mod sums;
 mod window;
 
+use last::{element, own, read};
 use recursion::has_recursion;
 pub(crate) use recursion::runs;
 use runtime::assemble_runtime;
@@ -537,17 +538,22 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
     let mut map = HashMap::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = crate::vc::goals_in_module(func, module);
         let places = crate::oblige::places(func);
         let own = found[at..].iter().take_while(|o| o.func == func.name);
         let own = own.count();
         let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
-        let first = own.checked_sub(goals.len()).ok_or_else(differ)?;
+        let first = own.checked_sub(places.len()).ok_or_else(differ)?;
+        let found = &found[at + first..at + own];
+        at += own;
+        // Without Lean nothing is proven, and to state the goals takes long.
+        if !found.iter().any(|o| o.status == Status::Proven) {
+            continue;
+        }
+        let goals = crate::vc::goals_in_module(func, module);
         if places.len() != goals.len() {
             return Err(differ());
         }
-        for (g, (goal, place)) in goals.iter().zip(places).enumerate() {
-            let o = &found[at + first + g];
+        for (g, ((goal, place), o)) in goals.iter().zip(places).zip(found).enumerate() {
             if o.kind != goal.kind {
                 return Err(differ());
             }
@@ -555,7 +561,6 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
                 map.insert(place as *const Op, crate::vc::name(f, g));
             }
         }
-        at += own;
     }
     Ok(map)
 }
@@ -645,7 +650,8 @@ fn written(
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
 "
     );
-    if has_recursion(module) {
+    let recursive = has_recursion(module);
+    if recursive {
         let _ = writeln!(
             e.out,
             "fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
@@ -663,8 +669,7 @@ fn written(
     e.types()?;
     let depth = crate::vm::MAX_CALL_DEPTH;
     let regs = crate::vm::MAX_STACK_REGISTERS;
-    let runtime = assemble_runtime(&e.out);
-    let recursive = has_recursion(module);
+    let runtime = assemble_runtime(&e.out, &kernels::of(module, &e.out));
     let mut full = String::with_capacity(e.out.len() + runtime.len() + 256);
     let _ = writeln!(
         full,
@@ -1373,8 +1378,8 @@ impl<'m> Emit<'m> {
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| self.copy(f, *r)).collect() };
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
-        if let Some(value) = self.windows.value(op) {
-            return Ok(value);
+        if let Some((d, value)) = self.windows.value(op) {
+            return Ok((d, element(f, d, value)?));
         }
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
             if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
@@ -1465,7 +1470,8 @@ impl<'m> Emit<'m> {
                 ),
                 _ => {
                     let a = self.vector(*a);
-                    (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
+                    let place = format!("{a}[at(i128::from(r{i}), {a}.len())?]");
+                    (*d, element(f, *d, place)?)
                 }
             },
             _ => return Err("an operation that gives no value".to_string()),
@@ -1543,24 +1549,6 @@ impl<'m> Emit<'m> {
 fn reg_ty(f: &Func, r: Reg) -> R<&Ty> {
     let t = f.regs.get(r as usize);
     t.ok_or_else(|| format!("the register {r} has no type"))
-}
-
-/// The value of a register, to own: the value itself where the read is
-/// the one in [`taken`], and a copy elsewhere.
-fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
-    if taken.contains(&r) {
-        return Ok(format!("r{r}"));
-    }
-    read(f, r)
-}
-
-/// A copy of the value of a register.
-fn read(f: &Func, r: Reg) -> R<String> {
-    Ok(if copied(reg_ty(f, r)?) {
-        format!("r{r}")
-    } else {
-        format!("r{r}.clone()")
-    })
 }
 
 fn constant(c: &Const) -> String {
