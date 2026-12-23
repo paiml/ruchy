@@ -32,6 +32,12 @@
 //!   one slice before its first turn: see `held`. A nest that adds the
 //!   rows of a table into a small one takes eight rows at a time: see
 //!   `jam`.
+//! - A proven product that is an earlier one and a register, as
+//!   `(r + 1) * d` is `r * d` and `d`, is written as that sum: see `sums`.
+//! - A `Result` of a solver that the program only looks into is no value
+//!   of that type, and the vector in it is used where it is: see `lent`.
+//! - A vector of `zeros` or `fill` made at each turn of a loop is the one
+//!   of the turn before, filled again, if nothing else has it: see `again`.
 //! - A function gives `Result<T, Box<Fault>>`: the fault is behind a
 //!   pointer so that a result with a number in it comes back in
 //!   registers, and memory for it is asked for only when a program
@@ -60,10 +66,12 @@
 //! can use that up before the count is reached, and the program is then
 //! stopped by the system and not by the fault.
 
+mod again;
 mod alias;
 mod fusion;
 mod jam;
 mod kernels;
+mod lent;
 mod maps;
 mod narrow;
 #[cfg(not(target_family = "wasm"))]
@@ -75,6 +83,7 @@ mod plain_prims;
 mod prims;
 mod recursion;
 mod runtime;
+mod sums;
 mod window;
 
 use recursion::has_recursion;
@@ -339,9 +348,15 @@ struct Emit<'m> {
     apart: bool,
     /// How many places in the function being written name each register.
     named: Vec<u32>,
+    /// Its whole numbers.
+    sums: sums::Sums,
     /// The registers that surely have a value at the operation being
     /// written: see [`alias::locals`].
     known: Vec<Reg>,
+    /// The registers that hold what a kernel gave: see `lent`.
+    lent: lent::Lent,
+    /// The registers whose vectors are filled again: see `again`.
+    again: HashSet<Reg>,
     /// The registers that hold a vector of 4-byte indices: see `narrow`.
     narrow: HashSet<narrow::Place>,
     /// The windows of the loops being written: see `window`.
@@ -589,7 +604,10 @@ fn written(
         held: Vec::new(),
         apart: false,
         named: Vec::new(),
+        sums: sums::Sums::default(),
         known: Vec::new(),
+        lent: lent::Lent::default(),
+        again: HashSet::new(),
         narrow: narrow::find(module),
         windows: window::Windows::default(),
         schedule,
@@ -704,11 +722,28 @@ impl<'m> Emit<'m> {
         if self.is_narrow(f, r) {
             return Ok("Rc<Vec<u32>>".to_string());
         }
-        self.ty(reg_ty(f, r)?)
+        let t = reg_ty(f, r)?;
+        if self.lent.vectors.contains(&r) {
+            return Ok(self.ty(t)?.replace("Rc<Vec<", "&Vec<").replace(">>", ">"));
+        }
+        if let (true, Ty::Named(_, args)) = (self.lent.results.contains(&r), bare(t)) {
+            let of = args.first().ok_or("a `Result` of nothing")?;
+            let vector = self.ty(of)?.replace("Rc<Vec<", "Vec<").replace(">>", ">");
+            return Ok(format!("Result<{vector}, (u32, u64)>"));
+        }
+        self.ty(t)
     }
 
     fn tys(&mut self, ts: &[Ty]) -> R<Vec<String>> {
         ts.iter().map(|t| self.ty(t)).collect()
+    }
+
+    /// The value of `r` for a built-in: a copy, or the reference it holds.
+    fn copy(&self, f: &Func, r: Reg) -> R<String> {
+        if self.lent.vectors.contains(&r) {
+            return Ok(format!("r{r}"));
+        }
+        read(f, r)
     }
 
     /// The function that writes a value of type `t`.
@@ -877,7 +912,10 @@ impl<'m> Emit<'m> {
     /// Writes one function.
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
         self.taken = Rc::new(taken(f));
+        self.again = again::again(f, &self.taken);
+        self.lent = lent::find(f);
         self.named = alias::named(f);
+        self.sums = sums::Sums::of(f);
         self.known.clone_from(&f.params);
         self.plan = fusion::analyze(f);
         let leaf = fusion::is_leaf(f);
@@ -908,8 +946,8 @@ impl<'m> Emit<'m> {
                 && !self.plan.dead_fn_refs.contains(&reg)
                 && !self.plan.skip_map_dsts.contains(&reg)
             {
-                let t = self.of_reg(f, reg)?;
-                let _ = writeln!(self.out, "    let mut r{r}: {t};");
+                let text = self.declared(f, reg)?;
+                self.line(1, &text);
             }
         }
         if f.result.is_none() && !f.ensures.is_empty() {
@@ -955,12 +993,48 @@ impl<'m> Emit<'m> {
 
     fn ops(&mut self, f: &'m Func, ops: &'m [Op], depth: usize) -> R<()> {
         let before = self.known.len();
-        for op in ops {
-            self.op(f, op, depth)?;
-            self.known.extend(crate::verify::parts(op).0);
+        let mut at = 0;
+        while let Some(op) = ops.get(at) {
+            let more = self.filled(f, &ops[at..], depth)?;
+            if more {
+                self.known.extend(crate::verify::parts(op).0);
+                at += 1;
+            } else {
+                self.op(f, op, depth)?;
+            }
+            self.known.extend(crate::verify::parts(&ops[at]).0);
+            at += 1;
         }
         self.known.truncate(before);
         Ok(())
+    }
+
+    /// Writes the first two of `ops` as one that fills a vector again, if
+    /// that is what they come to: see `again`.
+    fn filled(&mut self, f: &'m Func, ops: &'m [Op], depth: usize) -> R<bool> {
+        let Some((v, name, args)) = again::made(ops, &self.taken) else {
+            return Ok(false);
+        };
+        if !self.again.contains(&v) || self.is_narrow(f, v) {
+            return Ok(false);
+        }
+        let args: R<Vec<String>> = args.iter().map(|r| read(f, *r)).collect();
+        self.line(
+            depth,
+            &format!("{name}_again(&mut r{v}, {})?;", args?.join(", ")),
+        );
+        Ok(true)
+    }
+
+    /// The line that declares the register `r`.
+    fn declared(&mut self, f: &Func, r: Reg) -> R<String> {
+        let t = self.of_reg(f, r)?;
+        let start = if self.again.contains(&r) {
+            " = Rc::default()"
+        } else {
+            ""
+        };
+        Ok(format!("let mut r{r}: {t}{start};"))
     }
 
     /// What a `break` can leave, written by `open`, around `ops`.
@@ -1142,8 +1216,8 @@ impl<'m> Emit<'m> {
             );
             for r in own {
                 if !self.plan.dead_fn_refs.contains(&r) && !self.plan.skip_map_dsts.contains(&r) {
-                    let t = self.of_reg(f, r)?;
-                    self.line(depth + 2, &format!("let mut r{r}: {t};"));
+                    let text = self.declared(f, r)?;
+                    self.line(depth + 2, &text);
                 }
             }
             let outer = std::mem::replace(&mut self.apart, true);
@@ -1183,6 +1257,7 @@ impl<'m> Emit<'m> {
             held: &self.held,
             apart: self.apart,
             proven: &proven,
+            sums: &self.sums,
             windows: &self.windows,
         };
         let Some(new) = window::find(&around, op) else {
@@ -1309,7 +1384,7 @@ impl<'m> Emit<'m> {
         // A built-in is given copies: its text is written by hand and
         // is not looked at here.
         let copies =
-            |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| read(f, *r)).collect() };
+            |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| self.copy(f, *r)).collect() };
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
         if let Some(value) = self.windows.value(op) {
@@ -1321,6 +1396,19 @@ impl<'m> Emit<'m> {
                 return Ok((*d, format!(
                     "{{ debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ ({element}).clone() }} }}"
                 )));
+            }
+            // A nest of blocks has its registers once for each row, and
+            // does not list them as known.
+            let last = self
+                .sums
+                .after(op)
+                .filter(|_| self.schedule.use_wrapping_arith())
+                .filter(|regs| regs.iter().all(|r| self.known.contains(r)));
+            if let (Op::Bin(d, ..), Some([row, more])) = (op, last) {
+                return Ok((
+                    *d,
+                    format!("/* PROOF: {id} */ r{row}.wrapping_add(r{more})"),
+                ));
             }
             let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
             self.unsafes += unsafes;
@@ -1342,10 +1430,11 @@ impl<'m> Emit<'m> {
             Op::Prim(d, name, args) => {
                 let tys: R<Vec<&Ty>> = args.iter().map(|a| reg_ty(f, *a)).collect();
                 let mut args = copies(args)?;
+                let lent = self.lent.results.contains(d);
                 if let (true, Some(v)) = (self.is_narrow(f, *d), args.get_mut(1)) {
                     *v = narrow::cast(v);
                 }
-                (*d, self.prim(name, &args, &tys?, reg_ty(f, *d)?)?)
+                (*d, self.prim(name, &args, &tys?, reg_ty(f, *d)?, lent)?)
             }
             Op::CallReg(d, g, args) => {
                 let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
@@ -1365,6 +1454,10 @@ impl<'m> Emit<'m> {
             }
             Op::List(d, items) => (*d, format!("Rc::new(vec![{}])", listed(reads(items)?))),
             Op::Get(d, a, i) => (*d, format!("r{a}.{i}.clone()")),
+            Op::IsVariant(d, a, v) if self.lent.results.contains(a) => (*d, Self::lent_is(*a, *v)),
+            Op::Payload(d, a, v, _) if self.lent.results.contains(a) => {
+                (*d, self.lent_field(reg_ty(f, *a)?, *a, *v)?)
+            }
             Op::IsVariant(d, a, v) => {
                 let made = self.made(reg_ty(f, *a)?);
                 (*d, format!("matches!(&*r{a}, {made}::V{v}(..))"))
@@ -1449,7 +1542,7 @@ impl<'m> Emit<'m> {
             .collect();
         let args: Vec<String> = (0..ps.len()).map(|k| format!("a{k}")).collect();
         let tys: Vec<&Ty> = ps.iter().collect();
-        let body = self.prim(name, &args, &tys, ret)?;
+        let body = self.prim(name, &args, &tys, ret, false)?;
         Ok(format!(
             "{made}(Rc::new(move |rt: &mut Rt{takes}| Ok({body})))"
         ))

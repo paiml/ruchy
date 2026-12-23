@@ -60,10 +60,16 @@ impl Words for f64 {
     }
 }
 
-impl<T: Words> Words for Rc<Vec<T>> {
+impl<T: Words> Words for Vec<T> {
     fn words(&self, to: &mut Vec<u64>) {
         to.push(self.len() as u64);
         self.iter().for_each(|x| x.words(to));
+    }
+}
+
+impl<T: Words> Words for Rc<T> {
+    fn words(&self, to: &mut Vec<u64>) {
+        T::words(self, to);
     }
 }
 
@@ -315,7 +321,6 @@ fn a_program_gets_the_kernels_it_uses() {
     assert_eq!(
         solve,
         [
-            "Floats",
             "Given",
             "Lu",
             "lu_factor_f32(",

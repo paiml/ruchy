@@ -1,6 +1,7 @@
 //! Built-in (`Op::Prim`) Rust code generation for `Emit`.
 
 use super::{bare, Emit, NOT_YET, R};
+use crate::ir::Reg;
 use crate::types::Ty;
 
 fn fmt_call(func: &str, spec: &str, args: &[String], arity: usize) -> R<String> {
@@ -19,7 +20,8 @@ fn fmt_call(func: &str, spec: &str, args: &[String], arity: usize) -> R<String> 
             let a = args
                 .get(idx)
                 .ok_or_else(|| format!("`{func}` is given too few values"))?;
-            parts.push(format!("&{a}"));
+            // A copy made to be looked at is not needed.
+            parts.push(format!("&{}", a.strip_suffix(".clone()").unwrap_or(a)));
         } else {
             let idx: usize = tok.parse().unwrap();
             let a = args
@@ -29,6 +31,20 @@ fn fmt_call(func: &str, spec: &str, args: &[String], arity: usize) -> R<String> 
         }
     }
     Ok(format!("{func}({})", parts.join(", ")))
+}
+
+/// Which arguments of the built-in `name` are vectors its kernel only reads,
+/// if it is one whose `Ok` is a vector: see `lent`.
+pub(super) fn lends(name: &str) -> Option<Vec<usize>> {
+    let (_, _, spec, kind) = CALL_TABLE.iter().find(|(n, ..)| *n == name)?;
+    let read = spec.split(',').filter_map(|word| word.strip_prefix('&'));
+    let read = read.filter_map(|k| k.parse().ok()).collect();
+    matches!(kind, ResKind::Solve).then_some(read)
+}
+
+/// Which `SolveError` the pair `e` of a kernel stands for, by its variants.
+fn solve_error(error: &str) -> String {
+    format!("match e {{ (0, _) => {error}::V0(), (1, k) => {error}::V1(k), (2, _) => {error}::V2(), (3, k) => {error}::V3(k), _ => {error}::V4() }}")
 }
 
 enum ResKind {
@@ -148,7 +164,14 @@ const CALL_TABLE: &[(&str, &str, &str, ResKind)] = &[
 impl<'m> Emit<'m> {
     /// A call of a built-in: `args` are expressions that own their
     /// values, of the types `tys`, and the result has type `ret`.
-    pub(super) fn prim(&mut self, name: &str, args: &[String], tys: &[&Ty], ret: &Ty) -> R<String> {
+    pub(super) fn prim(
+        &mut self,
+        name: &str,
+        args: &[String],
+        tys: &[&Ty],
+        ret: &Ty,
+        lent: bool,
+    ) -> R<String> {
         let arg = |k: usize| -> R<&String> {
             args.get(k)
                 .filter(|_| args.len() == tys.len())
@@ -157,6 +180,7 @@ impl<'m> Emit<'m> {
         if let Some((_, func, spec, kind)) = CALL_TABLE.iter().find(|(n, ..)| *n == name) {
             let call = fmt_call(func, spec, args, tys.len())?;
             return match kind {
+                ResKind::Solve if lent => Ok(format!("{call}?")),
                 ResKind::Solve => self.solve_result(&call, ret),
                 ResKind::FftPair => self.fft_result(&call, ret, true),
                 ResKind::FftVec => self.fft_result(&call, ret, false),
@@ -255,10 +279,27 @@ impl<'m> Emit<'m> {
     fn solve_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (_, failed) =
             Self::result_args(ret, "a solve built-in gives a value that is no `Result`")?;
-        let (result, error) = (self.made(ret), self.made(failed));
+        let (result, error) = (self.made(ret), solve_error(&self.made(failed)));
         Ok(format!(
-            "{{ match {call}? {{ Ok(v) => Rc::new({result}::V0(v)), Err((0, _)) => Rc::new({result}::V1(Rc::new({error}::V0()))), Err((1, k)) => Rc::new({result}::V1(Rc::new({error}::V1(k)))), Err((2, _)) => Rc::new({result}::V1(Rc::new({error}::V2()))), Err((3, k)) => Rc::new({result}::V1(Rc::new({error}::V3(k)))), Err((_, _)) => Rc::new({result}::V1(Rc::new({error}::V4()))) }} }}"
+            "{{ match {call}? {{ Ok(v) => Rc::new({result}::V0(Rc::new(v))), Err(e) => Rc::new({result}::V1(Rc::new({error}))) }} }}"
         ))
+    }
+
+    /// Whether the result in `r{a}` is of the variant `v`: see `lent`.
+    pub(super) fn lent_is(a: Reg, v: u32) -> String {
+        format!("r{a}.{}()", if v == 0 { "is_ok" } else { "is_err" })
+    }
+
+    /// The field of the variant `v` of the result in `r{a}`, of type `t`.
+    pub(super) fn lent_field(&mut self, t: &Ty, a: Reg, v: u32) -> R<String> {
+        let (_, failed) = Self::result_args(t, "a value that is no `Result` is lent")?;
+        let other = "return Err(Box::new(Fault::Internal(\"a field of another variant\")))";
+        Ok(if v == 0 {
+            format!("match &r{a} {{ Ok(x) => x, Err(_) => {other} }}")
+        } else {
+            let error = solve_error(&self.made(failed));
+            format!("match r{a} {{ Err(e) => Rc::new({error}), Ok(_) => {other} }}")
+        })
     }
 
     fn fft_result(&mut self, call: &str, ret: &Ty, pair: bool) -> R<String> {

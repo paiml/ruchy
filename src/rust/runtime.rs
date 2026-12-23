@@ -173,6 +173,28 @@ fn fill<T: Clone>(n: u64, v: T) -> Result<Rc<Vec<T>>, Fault> {
 }
 "##;
 
+/// Beside `zeros` and `fill`: see `again`.
+const RUNTIME_ZEROS_AGAIN: &str = r##"
+fn zeros_again(v: &mut Rc<Vec<f64>>, n: u64) -> Result<(), Fault> {
+    match Rc::get_mut(v) {
+        // A large one is made anew: the system has pages of zeros.
+        Some(old) if n < 1 << 14 && old.len() as u64 == n => old.fill(0.0),
+        _ => *v = zeros(n)?,
+    }
+    Ok(())
+}
+"##;
+
+const RUNTIME_FILL_AGAIN: &str = r##"
+fn fill_again<T: Clone>(v: &mut Rc<Vec<T>>, n: u64, x: T) -> Result<(), Fault> {
+    match Rc::get_mut(v) {
+        Some(old) if old.len() as u64 == n => old.fill(x),
+        _ => *v = fill(n, x)?,
+    }
+    Ok(())
+}
+"##;
+
 const RUNTIME_ZIP: &str = r##"
 fn zip<T: Copy>(a: &[T], b: &[T], f: impl Fn(T, T) -> Result<T, Fault>) -> Result<Rc<Vec<T>>, Fault> {
     if a.len() != b.len() { return Err(Fault::Internal("arithmetic on vectors of two lengths")); }
@@ -270,8 +292,10 @@ const PARTS: &[(&[&str], &str)] = &[
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
     (&["rows("], RUNTIME_ROWS),
-    (&["zeros("], RUNTIME_ZEROS),
-    (&["fill("], RUNTIME_FILL),
+    (&["zeros(", "zeros_again("], RUNTIME_ZEROS),
+    (&["fill(", "fill_again("], RUNTIME_FILL),
+    (&["zeros_again("], RUNTIME_ZEROS_AGAIN),
+    (&["fill_again("], RUNTIME_FILL_AGAIN),
     (&["zip("], RUNTIME_ZIP),
     (&["each("], RUNTIME_EACH),
     (&["wrap("], RUNTIME_WRAP),
@@ -283,10 +307,10 @@ pub(super) fn assemble_runtime(body: &str) -> String {
     let kernels = kernels::needed(body);
     let aprender = !kernels.is_empty();
     let mut rt = String::new();
-    if aprender || has(&["at(", "rows(", "zeros(", "fill(", "try_from("]) {
+    if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if aprender || has(IO) || has(&["zeros(", "fill(", "zip(", "each(", "Rc<", "Rc::"]) {
+    if aprender || has(IO) || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);

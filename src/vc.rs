@@ -371,7 +371,8 @@ impl Walk<'_> {
         self.func.regs.get(reg as usize).unwrap_or(&Ty::Bool)
     }
 
-    /// The length the size name stands for: one unknown for each name.
+    /// The length the size name stands for: one unknown for each name. It is a
+    /// `Nat` of the program, or the length of a vector, which is a `usize`.
     fn size(&mut self, name: &str) -> Term {
         let v = match self.sizes.get(name) {
             Some(v) => v.clone(),
@@ -381,7 +382,7 @@ impl Walk<'_> {
                 v
             }
         };
-        self.facts.push(rel(&lit(0), "<=", &v));
+        self.facts.push(within(&v, 0, NAT_MAX));
         v
     }
 
@@ -423,7 +424,7 @@ impl Walk<'_> {
             Ty::Vec(_, Size::Param(name)) => Val::Vector(self.size(name)),
             Ty::Vec(..) | Ty::Str => {
                 let v = self.var();
-                self.facts.push(rel(&lit(0), "<=", &v));
+                self.facts.push(within(&v, 0, NAT_MAX));
                 Val::Vector(v)
             }
             Ty::Tuple(ts) => Val::Fields(ts.iter().map(|t| self.fresh_in(t, seen)).collect()),

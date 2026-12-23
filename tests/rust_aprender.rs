@@ -94,6 +94,34 @@ fn program(cases: &[(&str, &str)]) -> String {
     src + &format!("def main : {} := {}\n", tuple(types), tuple(parts))
 }
 
+/// How often `word` is in the Rust of `src`.
+fn count(src: &str, word: &str) -> usize {
+    let typed = ruchy::check::check(&ruchy::parse::parse(src).unwrap()).unwrap();
+    let text = ruchy::rust::emit(&ruchy::lower::lower(&typed), "t.ruchy").unwrap();
+    text.matches(word).count()
+}
+
+/// Four of the results in the file are asked what they are where they are
+/// made; the other two are also used in other ways and are values.
+#[test]
+fn a_result_that_is_only_looked_into_is_no_value_of_its_type() {
+    let src = include_str!("aprender/results.ruchy");
+    let out = same("results", src);
+    assert!(out.contains("Err NotSquare") && out.contains("(2.0, [2.0, 0.0, 1.0, 2.0])"));
+    assert_eq!(count(src, ".is_err();") + count(src, ".is_ok();"), 4);
+}
+
+#[test]
+fn a_vector_made_at_each_turn_has_none_of_the_turn_before() {
+    let src = include_str!("aprender/again.ruchy");
+    assert_eq!(same("again", src), "(520.0, 0.0, 12.0)\n");
+    assert_eq!(count(src, "_again(&mut r"), 5);
+    // One made before the loop is made once, and one in no loop.
+    let once = "def main : f64 :=\n  let mut a := zeros 2\n  for i in 0..2 do\n    \
+                a[i] := a[i] + 1.0\n  a[0] + a[1]\n";
+    assert_eq!(count(once, "_again("), 0);
+}
+
 /// The two examples of each built-in, but for those that do not compile.
 #[test]
 fn the_examples_of_the_prelude() {
