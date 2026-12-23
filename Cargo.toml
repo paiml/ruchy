@@ -16,6 +16,8 @@ include = [
   "!tests/replace_example.rs",
   # And this one examples/judge, which is not in the package either.
   "!tests/judge.rs",
+  # And this one a script of CI.
+  "!tests/rustc_cache.rs",
   "!tests/asm.rs",
   "grammar/**",
   "prelude/**",

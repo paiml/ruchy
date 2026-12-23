@@ -100,9 +100,28 @@ jobs:
           export PATH="$HOME/.elan/bin:$PATH"
           LEAN_BIN=$(which lean)
           "$LEAN_BIN" --version
-          RUCHY_LEAN="$LEAN_BIN" cargo test --test prelude_proofs --test vc -- --ignored
-          # What the IR means in Lean, and the rewrites proven to keep it.
-          RUCHY_LEAN="$LEAN_BIN" cargo test --lib --test judge -- --ignored lean_ir:: recipe
+          export RUCHY_LEAN="$LEAN_BIN"
+          # The files in tests/ with a test whose `ignore` says that it needs Lean. The one that
+          # needs pv too is run below.
+          files=()
+          for file in $(grep -lE 'ignore = "[^"]*RUCHY_LEAN' tests/*.rs); do
+            [ "$file" = tests/judge.rs ] || files+=(--test "$(basename "$file" .rs)")
+          done
+          test "${#files[@]}" -gt 40
+          # Built together, then run side by side. Each has to end well.
+          cargo test --lib --test judge "${files[@]}" --no-run
+          cargo test "${files[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
+          of_files=$!
+          # What the IR means in Lean, and the rewrites proven to keep it. The two other tests of the
+          # judge need one version to be measurably faster than another: they are for a quiet host.
+          cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-lib.txt 2>&1 &
+          of_lib=$!
+          failed=0
+          cargo test --test judge -- --ignored lean_ir:: recipe || failed=1
+          wait "$of_lib" || failed=1
+          wait "$of_files" || failed=1
+          cat /tmp/lean-lib.txt /tmp/lean-files.txt
+          exit "$failed"
       - name: Verify transpile --out and transpile --check on corpus
         run: |
           set -euo pipefail
@@ -205,14 +224,38 @@ jobs:
           RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
           RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
             cargo test --locked --test wasm -- --ignored
+      # Only a run on `main` fills it, at the end of this job.
+      - name: Fetch the programs that the tests of an earlier run built
+        uses: actions/cache/restore@v4
+        with:
+          path: /tmp/rustc-cache
+          key: rustc-cache-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: rustc-cache-${{ runner.arch }}-
       # Every test target and the doc tests, on both architectures. `#[ignore]`d tests do not run here.
       # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.
       - name: Run the full test suite
         run: |
           set -euo pipefail
           export RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime"
-          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci
+          # The tests give hundreds of programs to rustc. One whose text, options and rustc are
+          # those of an earlier run is not built again, and is run as always.
+          mkdir -p /tmp/rustc-bin /tmp/rustc-cache
+          ln -s "$PWD/scripts/rustc-cache.sh" /tmp/rustc-bin/rustc
+          RUSTC_REAL=$(rustup which rustc)
+          RUSTC_VERSION=$("$RUSTC_REAL" -vV; cc --version)
+          export RUSTC_REAL RUSTC_VERSION RUSTC_CACHE=/tmp/rustc-cache
+          touch /tmp/rustc-began
+          PATH="/tmp/rustc-bin:$PATH" /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci
           cargo test --locked --doc
+          # What no test asked for in this run is not kept for the next.
+          find /tmp/rustc-cache -type f ! -newer /tmp/rustc-began -delete
+          du -sm /tmp/rustc-cache
+      - name: Keep the programs for later runs
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: /tmp/rustc-cache
+          key: rustc-cache-${{ runner.arch }}-${{ github.sha }}
 
   gate:
     name: gate
