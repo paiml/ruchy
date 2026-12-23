@@ -81,7 +81,9 @@ impl Bench<'_> {
     pub fn avx2(&self, mut wides: Vec<Wide>, ways: &mut Vec<Way>) -> Result<Decided, String> {
         let safe = ways.len();
         for (k, wide) in wides.iter().enumerate() {
-            ways.push(self.with_avx2(wide, &ways[k], self.least())?);
+            // For every slice that has an element, so that all inputs tried
+            // compare it, and not only those from some length on.
+            ways.push(self.with_avx2(wide, &ways[k], 1)?);
         }
         let mut out = self.safe(ways)?;
         let best = best_wide(&self.args.lengths, &out.judged, safe);

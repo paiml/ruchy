@@ -345,3 +345,69 @@ fn the_part_for_avx2_is_compared() {
     args.avx2 = false;
     assert_eq!(turning(&[8.0], &args), [7, 8, 9, 19]);
 }
+
+/// A body for AVX2 that is much faster is kept, and one that is wrong is an
+/// error, also for a slice shorter than all that are timed.
+#[test]
+fn a_body_for_avx2_is_timed_and_compared() {
+    if !has() {
+        return;
+    }
+    let here = env!("CARGO_MANIFEST_DIR");
+    let args = Args {
+        def: format!("{here}/lean/asm/parse.ruchy:f"),
+        target: format!("{here}/src/lib.rs:count"),
+        edition: "2021".into(),
+        avx2: true,
+        lengths: vec![8192],
+        ..Args::default()
+    };
+    let program = "def added (xs : Vec Nat n) : Nat :=
+  let mut s := 0
+  for i in 0..xs.len do
+    s := s + xs[i]
+  s
+";
+    let slow = "let mut s = 0;\nfor x in xs {\ns += u64::from(std::hint::black_box(*x));\n}\ns\n";
+    let fast = "xs.iter().map(|x| u64::from(*x)).sum()\n";
+    let src = format!("fn count(xs: &[u8]) -> u64 {{\n{slow}}}\n");
+    let found = source::find(&src, "count").expect("the function");
+    let module = module(program, "a.ruchy").expect("a program");
+    let func = definition(&module, "added").expect("the definition");
+    let turning = turning(&[], &args);
+    let spec = asked(&module, func, &found, &[], &turning, None).expect("cases");
+    let bench = Bench {
+        name: "count",
+        func,
+        found: &found,
+        src: &src,
+        args: &args,
+        numbers: Vec::new(),
+        turning,
+        spec,
+        usual: None,
+    };
+    let decided = |body: &str| {
+        let way = Way::new("chunks", String::new(), slow.into(), &found, &src, &args);
+        let mut ways = vec![way.expect("a body")];
+        let wide = avx2::Wide {
+            style: "lanes",
+            body: body.into(),
+        };
+        let decided = bench.avx2(vec![wide], &mut ways);
+        decided.map(|d| (d.best, d.said, ways.pop().expect("a body").file))
+    };
+    let (best, said, file) = decided(fast).expect("the same");
+    assert_eq!(best, Some(1), "{said}");
+    assert!(said.contains("  kept from 8192 long on"), "{said}");
+    assert!(
+        file.contains(" avx2 safe=chunks wide=lanes from=8192\n"),
+        "{file}"
+    );
+    let (best, said, _) = decided(slow).expect("the same");
+    assert_eq!(best, None, "{said}");
+    assert!(said.contains("  not kept: "), "{said}");
+    let wrong = format!("if xs.len() == 3 {{\nreturn 1;\n}}\n{fast}");
+    let said = decided(&wrong).expect_err("another result");
+    assert!(said.contains("not the same function"), "{said}");
+}
