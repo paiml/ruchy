@@ -96,3 +96,35 @@ def main : S := Two [{ xs := [1, 2], at := Some 3 }]
 ";
     assert!(!rust(src, false).contains("Held"));
 }
+
+/// Only a program whose values can nest without end, or that recurses, runs on a
+/// thread with a larger stack.
+#[test]
+fn a_thread_is_made_only_for_values_that_can_nest() {
+    let thread = |types: &str, main: &str| {
+        let text = rust(&format!("{types}def main : {main}\n"), false);
+        text.contains("thread::Builder")
+    };
+    for (types, main) in [
+        ("type P := { x : Int }\n", "P := { x := 1 }"),
+        ("type S := | One Int | Two (Vec Int ?)\n", "S := Two [1]"),
+        ("type W a := | W a\n", "W (W Int) := W (W 1)"),
+        ("", "Option (Option Int) := Some (Some 1)"),
+    ] {
+        assert!(!thread(types, main), "{types}{main}");
+    }
+    for (types, main) in [
+        ("type T := { kids : Vec T ? }\n", "T := { kids := [] }"),
+        ("type L := | Nil | More L\n", "L := More Nil"),
+        (
+            "type A := { b : Option B }\ntype B := { a : A }\n",
+            "A := { b := None }",
+        ),
+        (
+            "type F := | End | Then (Int -> Int)\n",
+            "Int :=\n  let f := Then (fun x => x)\n  1",
+        ),
+    ] {
+        assert!(thread(types, main), "{types}{main}");
+    }
+}

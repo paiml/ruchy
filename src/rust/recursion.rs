@@ -17,12 +17,14 @@ fn makes(ops: &[Op]) -> bool {
     })
 }
 
-/// Whether a value of type `t` can hold one of the declared type `name`.
+/// Whether a value of type `t` can hold one of the declared type `name`. A
+/// function can: it may have captured one.
 fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a str>) -> bool {
     let mut any = |ts: &'a [Ty]| ts.iter().any(|t| leads(module, t, name, seen));
     match t {
         Ty::Vec(t, _) | Ty::Secret(t) => leads(module, t, name, seen),
         Ty::Tuple(ts) => any(ts),
+        Ty::Fn(..) => true,
         Ty::Named(own, args) => {
             own == name || any(args) || {
                 let def = module.types.get(own).filter(|_| seen.insert(own));
@@ -41,16 +43,12 @@ fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a s
 
 /// Whether the module makes values of a type it declares that can nest.
 fn nests(module: &Module) -> bool {
-    let known = ["Option", "Result", "IoError"];
+    let own = |name: &String, t: &Ty| leads(module, t, name, &mut HashSet::new());
     module.fns.iter().flat_map(runs).any(makes)
-        && (module.types.iter())
-            .filter(|(name, _)| !known.contains(&name.as_str()))
-            .any(|(name, def)| match &def.body {
-                TypeDefBody::Variants(vs) => vs.iter().any(|(_, fields)| !fields.is_empty()),
-                TypeDefBody::Record(fields) => {
-                    (fields.iter()).any(|(_, t)| leads(module, t, name, &mut HashSet::new()))
-                }
-            })
+        && (module.types.iter()).any(|(name, def)| match &def.body {
+            TypeDefBody::Record(fields) => fields.iter().any(|(_, t)| own(name, t)),
+            TypeDefBody::Variants(vs) => vs.iter().flat_map(|(_, ts)| ts).any(|t| own(name, t)),
+        })
 }
 
 /// Adds the functions `ops` name to `out`. False if one is called that
