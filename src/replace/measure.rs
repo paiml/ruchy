@@ -36,6 +36,9 @@ pub(super) struct Job<'a> {
     pub numbers: Vec<f64>,
     /// Cases with what the interpreter gives.
     pub spec: String,
+    /// An input of `n` elements, where `generator` would not give what the
+    /// function is for: see `machine::Known`.
+    pub usual: Option<&'static str>,
 }
 
 /// The time of the original over that of a way: more than 1 is faster.
@@ -345,8 +348,12 @@ fn program(job: &Job, mods: &[String]) -> String {
     let mut tried = vec![0, 1, 2, 3, 5, 8, 17, 33, 100];
     tried.extend(turning(&job.numbers));
     let some = format!("{tried:?}[r.below({})]", tried.len());
-    let any = generator(job, &some, "<T>::pick(r)");
-    let usual = generator(job, "n", "<T>::usual(r)");
+    let mut any = generator(job, &some, "<T>::pick(r)");
+    let mut usual = generator(job, "n", "<T>::usual(r)");
+    if let Some(text) = job.usual {
+        usual = text.to_string();
+        any = format!("if r.next() & 1 == 0 {{ let n = {some}; return usual(r, n); }}\n{any}");
+    }
     let _ = writeln!(out, "fn any(r: &mut Rng) -> In {{ {any} }}");
     let _ = writeln!(out, "fn usual(r: &mut Rng, n: usize) -> In {{ {usual} }}");
     out += &edges(params);
@@ -382,6 +389,15 @@ fn program(job: &Job, mods: &[String]) -> String {
         "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};",
         job.new_order,
         if slices { job.lengths } else { &[0] }
+    );
+    let bytes: String = params
+        .iter()
+        .filter(|(_, ty)| ty.slice)
+        .map(|(_, ty)| format!(" + std::mem::size_of::<{}>()", ty.item))
+        .collect();
+    let _ = writeln!(
+        out,
+        "/// What one more element of each slice takes.\nconst BYTES: usize = 0{bytes};"
     );
     let samples = if slices { SAMPLES / 20 } else { SAMPLES };
     let cases = if slices { 16 } else { 1024 };

@@ -131,15 +131,131 @@ fn every_body_counts_what_a_loop_counts() {
         "x86_64" => include_str!("../../lean/asm/x86_64/count.bytes"),
         _ => include_str!("../../lean/asm/arm64/count.words"),
     };
+    assert!(holds(&file, text));
+}
+
+/// Whether a program has the machine code of `text`.
+fn holds(file: &[u8], text: &str) -> bool {
     let mut bytes = Vec::new();
     for word in text.split_whitespace() {
-        let n = u32::from_str_radix(word, 16)
-            .expect("hexadecimal")
-            .to_le_bytes();
-        bytes.extend(&n[..word.len() / 2]);
+        let n = u32::from_str_radix(word, 16).expect("hexadecimal");
+        bytes.extend(&n.to_le_bytes()[..word.len() / 2]);
     }
-    assert!(bytes.len() > 400);
-    assert!(file.windows(bytes.len()).any(|part| part == bytes));
+    assert!(bytes.len() > 300);
+    file.windows(bytes.len()).any(|part| part == bytes)
+}
+
+const PARSE: &str = include_str!("../../lean/asm/parse.ruchy");
+
+/// Compares every way with the plain loop: on texts of short numbers, of
+/// long ones, of zeros with a digit here and there, of no numbers and of any
+/// bytes, at each start in a line of the cache and around each length where
+/// a version does something else.
+const COMPARE_PARSE: &str = "
+fn main() {
+    let mut x = 1u32;
+    let mut next = |n: usize| {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (x >> 16) as usize % n
+    };
+    let mut run = 0;
+    let mut texts = vec![Vec::new(); 6];
+    for _ in 0..5000 {
+        run = if run < 6 && next(7) > 0 { run + 1 } else { 0 };
+        texts[0].push(if run > 0 { 48 + next(10) as u8 } else { 44 });
+        texts[1].push(if next(30) > 0 { 48 + next(10) as u8 } else { 10 });
+        texts[2].push(if next(40) > 0 { 48 } else { 57 });
+        texts[3].push(next(48) as u8);
+        texts[4].push(next(256) as u8);
+        texts[5].push(255);
+    }
+    for (t, text) in texts.iter().enumerate() {
+        let look = |at: usize, len: usize| {
+            let part = &text[at..at + len];
+            let (mut want, mut field) = (0u64, 0u64);
+            for b in part {
+                if *b >= 48 {
+                    field = field.wrapping_mul(10).wrapping_add(u64::from(*b) - 48);
+                } else {
+                    want = want.wrapping_add(field);
+                    field = 0;
+                }
+            }
+            want = want.wrapping_add(field);
+            for (k, way) in WAYS.iter().enumerate() {
+                let got = way(part);
+                if got != want { println!(\"way {k}, text {t}, start {at}, {len} long: {got}, not {want}\"); }
+            }
+        };
+        for len in 0..700 { look(len * 7 % 64, len); }
+        for at in 0..64 { look(at, 64 + at % 5); }
+        for len in 1000..1100 { look(len * 5 % 64, len); }
+        for len in [2048, 2054, 2079, 4096, 4102, 4900] { look(1, len); }
+    }
+}
+";
+
+#[test]
+fn every_body_adds_what_a_loop_adds() {
+    let (mut out, mut ways) = (String::new(), Vec::new());
+    // Names that the texts have for functions of their own.
+    for (k, head) in [
+        "fn count(xs: &[u8]) -> u64",
+        "fn count(block: &[u8]) -> usize",
+        "fn count(plain: &[u8]) -> u64",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (_, found) = found(head);
+        let module = module(PARSE, "a.ruchy").expect("a program");
+        let known = machine::find(definition(&module, "parse").expect("parse"), &found);
+        let known = known.expect("known");
+        let mut bodies = known.safe(&found);
+        assert_eq!(bodies.len(), 1);
+        if HERE == "x86_64" && runs_it() {
+            let name = ["xs", "block", "plain"][k];
+            let none = format!("let _ = {name};\nunreachable!()\n");
+            let only = known.body(&[(HERE, 0)], &none, &found).expect("a body");
+            bodies.push((
+                "machine",
+                only.replace(".len() >= 0", ".len() < usize::MAX"),
+            ));
+        }
+        let all = known.body(&[("x86_64", 256)], &bodies[0].1, &found);
+        bodies.push(("asm", all.expect("a body")));
+        for (name, body) in bodies {
+            let name = format!("{name}{k}");
+            out += &format!("{} {{\n{body}}}\n", head.replace("count", &name));
+            ways.push(format!("|xs| {name}(xs) as u64"));
+        }
+    }
+    let ways = format!(
+        "const WAYS: [fn(&[u8]) -> u64; {}] = [{}];\n",
+        ways.len(),
+        ways.join(", ")
+    );
+    let (said, file) = run("asm-parse", &(out + &ways + COMPARE_PARSE));
+    assert_eq!(said, "");
+    let text = include_str!("../../lean/asm/x86_64/parse_simple.bytes");
+    assert_eq!(holds(&file, text), HERE == "x86_64");
+}
+
+/// There is none for `parse` on arm64: the version that would be short
+/// enough to prove was no faster there than safe Rust.
+#[test]
+fn a_processor_without_machine_code_is_named() {
+    let (src, found) = found("fn count(xs: &[u8]) -> u64");
+    let module = module(PARSE, "a.ruchy").expect("a program");
+    let known = machine::find(definition(&module, "parse").expect("parse"), &found);
+    let said = already(known.expect("known"), &found, &src);
+    match HERE {
+        "x86_64" => assert!(said.expect("there is some").is_none()),
+        _ => assert_eq!(
+            said.expect_err("there is none"),
+            format!("there is no proven machine code for {HERE} that does this, only for x86-64")
+        ),
+    }
 }
 
 /// Whether this processor can run the machine code.
