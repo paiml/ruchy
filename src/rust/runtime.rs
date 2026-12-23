@@ -1,6 +1,6 @@
 //! On-demand Rust runtime snippets assembled for transpiled output.
 
-use super::{aprender, fft, rand, sparse, tensor};
+use super::kernels;
 
 const RUNTIME_CORE: &str = r##"use std::io::Write;
 enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
@@ -218,54 +218,6 @@ const IO: &[&str] = &["rt.print(", "read_file(", "write_file(", "secret_env("];
 /// Names that need the whole-number division part.
 const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];
 
-/// Names of the aprender kernels, which take and give vectors.
-const APRENDER: &[&str] = &[
-    "cholesky_f64(",
-    "cholesky_solve_f64(",
-    "cholesky_f32(",
-    "cholesky_solve_f32(",
-    "lu_solve_f32(",
-    "lu_l_f32(",
-    "lu_u_f32(",
-    "lu_p_f32(",
-    "qr_r_f32(",
-    "qr_q_f32(",
-    "qr_solve_f32(",
-    "syrk_f32(",
-    "syr2k_f32(",
-    "trmm_f32(",
-    "symm_f32(",
-    "trsm_f32(",
-    "fft_f32(",
-    "dft_f32(",
-    "rfft_f32(",
-    "irfft_f32(",
-    "fft2_f32(",
-    "fft3_f32(",
-    "fft_batched_f32(",
-    "philox4x32_10(",
-    "threefry4x64_20(",
-    "threefry4x64_20_f64(",
-    "csr_f32(",
-    "sparse_identity_f32(",
-    "sparse_dense_f32(",
-    "spmm_f32(",
-    "spgemm_f32(",
-    "masked_f32(",
-    "observed_counts_f32(",
-    "filter_columns_f32(",
-    "column_means_f32(",
-    "sparse_column_means_f32(",
-    "knn_graph_f32(",
-    "tensor_f32(",
-    "reshape_f32(",
-    "matmul_f32(",
-    "batch_matmul_f32(",
-    "outer_f32(",
-    "trace_f32(",
-    "einsum_f32(",
-];
-
 /// Names that need the deterministic math part.
 const DET_MATH: &[&str] = &[
     "det_exp_f64(",
@@ -328,7 +280,8 @@ const PARTS: &[(&[&str], &str)] = &[
 
 pub(super) fn assemble_runtime(body: &str) -> String {
     let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
-    let aprender = has(APRENDER);
+    let kernels = kernels::needed(body);
+    let aprender = !kernels.is_empty();
     let mut rt = String::new();
     if aprender || has(&["at(", "rows(", "zeros(", "fill(", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
@@ -342,13 +295,37 @@ pub(super) fn assemble_runtime(body: &str) -> String {
             rt.push_str(part);
         }
     }
-    aprender::append_needed(body, &mut rt);
-    fft::append_needed(body, &mut rt);
-    rand::append_needed(body, &mut rt);
     if has(DET_MATH) {
         rt.push_str(crate::det_math::RUNTIME_DET_MATH);
     }
-    sparse::append_needed(body, &mut rt);
-    tensor::append_needed(body, &mut rt);
+    rt.push_str(&kernels);
     rt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{assemble_runtime, kernels, DET_MATH, PARTS};
+
+    /// All parts at once: a program may use any of them together.
+    #[test]
+    fn no_two_parts_define_the_same_name() {
+        let mut body = kernels::TEXTS.concat();
+        for names in PARTS.iter().map(|(names, _)| *names).chain([DET_MATH]) {
+            body.push_str(&names.join(" "));
+        }
+        let all = assemble_runtime(&body);
+        let mut names: Vec<&str> = all
+            .lines()
+            .filter_map(|line| {
+                let (word, rest) = line.split_once(' ')?;
+                let defines = ["fn", "type", "const", "static", "struct", "enum", "trait"];
+                let end = |c: char| !c.is_ascii_alphanumeric() && c != '_';
+                defines.contains(&word).then(|| rest.split(end).next())?
+            })
+            .collect();
+        assert!(names.len() > 100, "{}", names.len());
+        names.sort_unstable();
+        let twice: Vec<_> = names.windows(2).filter(|w| w[0] == w[1]).collect();
+        assert!(twice.is_empty(), "{twice:?}");
+    }
 }

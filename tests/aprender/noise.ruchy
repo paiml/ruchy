@@ -1,0 +1,8 @@
+-- `n` numbers that no two of have a sum without rounding.
+def noise (n : Nat) (seed : Nat) : Vec f32 ? :=
+  let mut out := fill n (f64_to_f32 0.0)
+  let mut s := seed
+  for i in 0..n do
+    s := (s * 1103515245 + 12345) % 2147483648
+    out[i] := f64_to_f32 ((nat_to_f64 (s / 65536) - 16384.0) / 7000.0)
+  out

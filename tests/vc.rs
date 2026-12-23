@@ -606,6 +606,24 @@ fn a_place_the_walk_cannot_state_has_no_theorem() {
     assert_eq!(text.matches("\ntheorem ").count(), 0);
 }
 
+/// The theorem of a `requires` is about the calls the walk sees. It has none
+/// when there may be others: from outside, or in a contract.
+#[test]
+fn a_requires_with_calls_the_walk_does_not_see_has_no_theorem() {
+    let stated = |def: &str, rest: &str| {
+        let src = format!("{def} g (n : Nat) : Bool requires n <= 5 := n <= 3\n{rest}\n");
+        let module = module(&src);
+        file(&module, &all(&module, &[])).contains("-- g: `requires` 1\n")
+    };
+    assert!(stated("def", "def main : Bool := g 2"));
+    assert!(!stated("tool def", "def main : Bool := g 2"));
+    for contract in ["requires g n", "ensures g n"] {
+        let f = format!("def f (n : Nat) : Nat {contract} := n");
+        let main = "def main : Nat := if g 2 then f 9 else 0";
+        assert!(!stated("def", &format!("{f}\n{main}")), "{contract}");
+    }
+}
+
 #[test]
 fn the_lean_file_of_a_small_program() {
     let module = module(

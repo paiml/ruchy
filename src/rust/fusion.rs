@@ -215,8 +215,9 @@ fn count_defs_uses(ops: &[Op], defs: &mut HashMap<Reg, usize>, uses: &mut HashMa
 }
 
 /// True if a function is a leaf function (makes no calls to any Ruchy function
-/// or higher-order `map`/`fold`), so `rt.depth` and `rt.regs` need only be
-/// range-checked without mutating `rt` on entry and exit.
+/// or higher-order `map`/`fold`, in its body or its contracts), so `rt.depth`
+/// and `rt.regs` need only be range-checked without mutating `rt` on entry and
+/// exit.
 pub(crate) fn is_leaf(f: &Func) -> bool {
     fn has_call(ops: &[Op]) -> bool {
         ops.iter().any(|op| match op {
@@ -225,5 +226,5 @@ pub(crate) fn is_leaf(f: &Func) -> bool {
             _ => super::inner(op).into_iter().any(has_call),
         })
     }
-    !has_call(&f.body)
+    !super::recursion::runs(f).any(has_call)
 }

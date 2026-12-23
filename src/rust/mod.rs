@@ -61,10 +61,9 @@
 //! stopped by the system and not by the fault.
 
 mod alias;
-mod aprender;
-mod fft;
 mod fusion;
 mod jam;
+mod kernels;
 mod maps;
 mod narrow;
 #[cfg(not(target_family = "wasm"))]
@@ -74,11 +73,8 @@ mod plain_expr;
 #[cfg(not(target_family = "wasm"))]
 mod plain_prims;
 mod prims;
-mod rand;
 mod recursion;
 mod runtime;
-mod sparse;
-mod tensor;
 mod window;
 
 use recursion::has_recursion;

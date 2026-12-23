@@ -1,8 +1,5 @@
-//! Demand-driven standalone Rust helpers for counter-based deterministic PRNGs
-//! (`philox` = Philox-4x32-10, `threefry` = Threefry-4x64-20, Salmon et al. SC'11).
-//! Bit-identical to `aprender-rand 0.81.0` on every key and counter.
+// The generators of aprender-rand 0.82.0 (see `../kernels.rs`).
 
-pub(crate) const RUNTIME_RAND: &str = r##"
 fn philox4x32_10(key: &[u64], ctr: &[u64]) -> Result<Option<Rc<Vec<u64>>>, Fault> {
     if key.len() != 2 || ctr.len() != 4 {
         return Err(Fault::Internal("philox given wrong vector length"));
@@ -32,13 +29,21 @@ fn philox4x32_10(key: &[u64], ctr: &[u64]) -> Result<Option<Rc<Vec<u64>>>, Fault
         let nc1 = lo1;
         let nc2 = hi0 ^ c3 ^ rk1;
         let nc3 = lo0;
-        c0 = nc0; c1 = nc1; c2 = nc2; c3 = nc3;
+        c0 = nc0;
+        c1 = nc1;
+        c2 = nc2;
+        c3 = nc3;
         if r < 9 {
             rk0 = rk0.wrapping_add(W0);
             rk1 = rk1.wrapping_add(W1);
         }
     }
-    Ok(Some(Rc::new(vec![u64::from(c0), u64::from(c1), u64::from(c2), u64::from(c3)])))
+    Ok(Some(Rc::new(vec![
+        u64::from(c0),
+        u64::from(c1),
+        u64::from(c2),
+        u64::from(c3),
+    ])))
 }
 
 fn threefry4x64_20(key: &[u64], ctr: &[u64]) -> Result<Rc<Vec<u64>>, Fault> {
@@ -47,10 +52,22 @@ fn threefry4x64_20(key: &[u64], ctr: &[u64]) -> Result<Rc<Vec<u64>>, Fault> {
     }
     const C240: u64 = 0x1BD1_1BDA_A9FC_1A22;
     const R: [[u32; 2]; 8] = [
-        [14, 16], [52, 57], [23, 40], [5, 37],
-        [25, 33], [46, 12], [58, 22], [32, 32],
+        [14, 16],
+        [52, 57],
+        [23, 40],
+        [5, 37],
+        [25, 33],
+        [46, 12],
+        [58, 22],
+        [32, 32],
     ];
-    let ks = [key[0], key[1], key[2], key[3], C240 ^ key[0] ^ key[1] ^ key[2] ^ key[3]];
+    let ks = [
+        key[0],
+        key[1],
+        key[2],
+        key[3],
+        C240 ^ key[0] ^ key[1] ^ key[2] ^ key[3],
+    ];
     let mut x = [
         ctr[0].wrapping_add(ks[0]),
         ctr[1].wrapping_add(ks[1]),
@@ -87,14 +104,4 @@ fn threefry4x64_20_f64(key: &[u64], ctr: &[u64]) -> Result<Rc<Vec<f64>>, Fault> 
     Ok(Rc::new(
         words.iter().map(|&w| ((w >> 11) as f64) * SCALE).collect(),
     ))
-}
-"##;
-
-pub(crate) fn append_needed(body: &str, rt: &mut String) {
-    if body.contains("philox4x32_10(")
-        || body.contains("threefry4x64_20(")
-        || body.contains("threefry4x64_20_f64(")
-    {
-        rt.push_str(RUNTIME_RAND);
-    }
 }
