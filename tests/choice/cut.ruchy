@@ -1,0 +1,50 @@
+-- Each way to write a difference that stops at 0, and some that are not one.
+def cuts (a : Nat) (b : Nat) : Vec Nat 11 :=
+  let c1 := if a >= b then a - b else 0
+  let c2 := if a > b then a - b else 0
+  let c3 := if b <= a then a - b else 0
+  let c4 := if b < a then a - b else 0
+  let c5 := if a < b then 0 else a - b
+  let c6 := if a <= b then 0 else a - b
+  let c7 := if b > a then 0 else a - b
+  let c8 := if b >= a then 0 else a - b
+  let c9 := if a >= 48 then a - 48 else 0
+  let mut c10 := a
+  c10 := if c10 >= 5 then c10 - 5 else 0
+  [c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, if 6 < b then b - 6 else 0]
+
+def others (a : Nat) (b : Nat) (i : Int) (j : Int) : (Vec Nat 8, Int, Bool) :=
+  let n1 := if a >= 48 then a - 47 else 0
+  let n2 := if a >= b then a - b else 1
+  let n3 := if a >= b then a - b else a
+  let n4 := if a >= b then b / 2 else 0
+  let n5 := if a == b then a - b else 0
+  let far := a >= b
+  let n6 := if far then a - b else 0
+  let n7 := if a >= 48 then a + 48 else 0
+  -- `k` is 3. As a sum of what `m` holds and held it is 0.
+  let mut m := a
+  let was := m
+  m := m + 3
+  let k := m - was
+  let n8 := if b >= k then b - 0 else 0
+  let less := if i >= j then i - j else 0
+  ([n1, n2, n3, n4, n5, n6, n7, n8], less, far)
+
+def main : (Vec Nat ?, Vec Nat ?, Vec Int ?, Vec Bool ?) :=
+  let all := [(0, 0), (5, 5), (5, 6), (6, 5), (48, 47), (47, 48), (0, 1000), (1000, 0), (4000000000000000000, 1), (1, 4000000000000000000)]
+  let mut out := fill 110 0
+  let mut near := fill 80 0
+  let mut whole := fill 10 (0 - 1)
+  let mut flags := fill 10 false
+  for k in 0..10 do
+    let (a, b) := all[k]
+    let row := cuts a b
+    for i in 0..11 do
+      out[k * 11 + i] := row[i]
+    let (more, less, far) := others a b (3 - 2 * 4) (0 - 9)
+    for i in 0..8 do
+      near[k * 8 + i] := more[i]
+    whole[k] := less
+    flags[k] := far
+  (out, near, whole, flags)

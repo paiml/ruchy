@@ -16,7 +16,7 @@ use std::collections::HashSet;
 
 /// Adds to `all` how many places in `ops` name each register, read or
 /// written.
-pub(super) fn count(ops: &[Op], all: &mut [u32]) {
+pub(crate) fn count(ops: &[Op], all: &mut [u32]) {
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         let var = match op {
@@ -35,7 +35,7 @@ pub(super) fn count(ops: &[Op], all: &mut [u32]) {
 }
 
 /// How many places in a function name each register.
-pub(super) fn named(f: &Func) -> Vec<u32> {
+pub(crate) fn named(f: &Func) -> Vec<u32> {
     let mut all = vec![0; f.regs.len()];
     count(&f.body, &mut all);
     for c in f.requires.iter().chain(&f.ensures) {
@@ -51,7 +51,7 @@ pub(super) fn named(f: &Func) -> Vec<u32> {
 }
 
 /// Adds the registers `ops` writes to `out`.
-fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
+pub(super) fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         if let Op::For(var, ..) = op {

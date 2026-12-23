@@ -543,6 +543,63 @@ const CASES: &[(&str, &str)] = &[
          def main : Nat := f 2 4 3\n",
         "PCCPC",
     ),
+    // Numbers that an `if` chose. The bounds of each go on to the next.
+    (
+        "def f (c : Nat) (d : Nat) (x : Nat) (s : Nat) : Nat :=\n  \
+           if c < 256 && d < 256 && x < 4294967296 && s < 4611686018427387904 then\n    \
+             let k := if c >= 48 then x else 0\n    \
+             let t := s + (x - k)\n    \
+             let y := k * 10 + (if c >= 48 then c - 48 else 0)\n    \
+             let l := if d >= 48 then y else 0\n    \
+             t + (y - l) + (l * 10 + (if d >= 48 then d - 48 else 0))\n  \
+           else\n    \
+             0\n\
+         def main : Nat := f 49 44 7 0\n",
+        "PPPPPPPPPPP",
+    ),
+    (
+        "def f (c : Nat) (d : Nat) (x : Nat) (s : Nat) : Nat :=\n  \
+           if c < 256 && d < 256 && x < 1000000 && s < 1000000 then\n    \
+             let t := if c >= 48 then s else s + x\n    \
+             let y := if c >= 48 then x * 10 + (c - 48) else 0\n    \
+             let u := if d >= 48 then t else t + y\n    \
+             let z := if d >= 48 then y * 10 + (d - 48) else 0\n    \
+             u + z\n  \
+           else\n    \
+             0\n\
+         def main : Nat := f 49 44 7 0\n",
+        "PPPPPPPPP",
+    ),
+    // What holds on the side that was not taken says nothing.
+    (
+        "def f (c : Nat) : Nat :=\n  \
+           let d := if c >= 48 then c - 48 else 0\n  \
+           (c - 48) + d\n\
+         def main : Nat := f 3\n",
+        "PCC",
+    ),
+    (
+        "def f (x : Nat) (y : Nat) (c : Nat) : Nat :=\n  \
+           let s := if c > 0 then x + y else x\n  \
+           x + y - s\n\
+         def main : Nat := f 18446744073709551615 1 0\n",
+        "CCP",
+    ),
+    (
+        "def f (x : Nat) (c : Nat) : Nat :=\n  \
+           let s := if c > 0 then 3 * x else 0\n  \
+           3 * x - s\n\
+         def main : Nat := f 18446744073709551615 0\n",
+        "CCP",
+    ),
+    // An `Int` may be below 0.
+    (
+        "def f (c : Int) : Int :=\n  \
+           let d := if c > 2 then c - 3 else c\n  \
+           0 - 9223372036854775807 - 1 + d\n\
+         def main : Int := f (0 - 1)\n",
+        "PPPCP",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -653,7 +710,9 @@ fn the_lean_file_of_a_small_program() {
              (h3 : (v1 < v0))\n    \
              (h4 : (((0 : Int) <= (v1 + (1 : Int))) /\\ ((v1 + (1 : Int)) <= (18446744073709551615 : Int)))) :\n    \
              (((0 : Int) <= (v1 + (1 : Int))) /\\ ((v1 + (1 : Int)) < v0)) := by\n  \
-           omega\n\
+           first\n  \
+           | (clear h4; omega)\n  \
+           | omega\n\
          #print axioms ob_0_1\n"
     );
     assert_eq!(text, wanted);
@@ -678,6 +737,62 @@ fn theorems(src: &str) -> Vec<(Vec<String>, String)> {
         (facts.map(bare).collect(), goal.to_string())
     })
     .collect()
+}
+
+/// What is stated of the number the last `if` of `body` chose, which is in
+/// `r`: the facts of the last theorem that say "or", and its bounds.
+fn chosen(body: &str) -> (usize, String) {
+    let src = format!(
+        "def f (x : Nat) (y : Nat) (c : Nat) : Nat :=\n  let r := {body}\n  r + r\n\
+         def main : Nat := f 1 2 3\n"
+    );
+    let all = theorems(&src);
+    let (facts, _) = all.last().expect("a theorem");
+    let or = facts.iter().filter(|f| f.contains(r"\/")).count();
+    let last = facts.last().expect("a fact");
+    (or, last.clone())
+}
+
+/// `v0`, `v1` and `v2` are `x`, `y` and `c`.
+#[test]
+fn the_bounds_of_a_chosen_number_are_those_of_what_it_was_made_of() {
+    let any = "(18446744073709551615 : Int)";
+    for (body, most) in [
+        ("if c > 3 then x else 0", "v0"),
+        ("if c > 3 then 9 else x", "((9 : Int) + v0)"),
+        ("if c > 3 then x else x + y", "(v0 + v1)"),
+        ("if c > 3 then x + x else y + x", "((v0 * (2 : Int)) + v1)"),
+        ("if c > 3 then x - y else 0", "v0"),
+        ("if c > 3 then x - (y + 2) else x", "v0"),
+        (
+            "if c > 3 then x * 10 + (c - 3) else 0",
+            "((v0 * (10 : Int)) + v2)",
+        ),
+        (
+            "if c > 3 then 10 * (x + 1) else 4",
+            "((10 : Int) + (v0 * (10 : Int)))",
+        ),
+        // Not known to be 0 or more where the side was not taken.
+        ("if c > 3 then x - (y - c) else 0", any),
+        ("if c > 3 then x / 3 else 0", any),
+        // The same number again: what it is made of leads back to it.
+        ("if c > 3 then x % 7 * 1 else 0", any),
+        ("if c > 3 then x % 7 + 3 - 3 else 0", any),
+        ("if c > 3 then x + 3 - 3 else 0", "v0"),
+        ("if c > 3 then x - y + y else 0", "v0"),
+    ] {
+        let (or, last) = chosen(body);
+        assert_eq!(or, 2, "{body}");
+        assert!(last.starts_with("(((0 : Int) <= v"), "{body}: {last}");
+        assert!(last.ends_with(&format!(" <= {most}))")), "{body}: {last}");
+    }
+}
+
+/// `t` is a register of one side alone, and `x - 1` is stated once.
+#[test]
+fn nothing_is_stated_of_what_one_side_keeps_to_itself() {
+    let (or, _) = chosen("if c > 3 && x > 0 then (x - 1) * (x - 1) else 0");
+    assert_eq!(or, 2);
 }
 
 /// The facts of the last theorem of `f` that say "or".
@@ -925,7 +1040,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (69, 31), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (75, 35), "{faulted:?}");
 }
 
 #[test]
@@ -995,18 +1110,30 @@ fn prove_marks_what_lean_proved() {
 /// A program that says it is Lean and leaves a file when it is run.
 #[cfg(unix)]
 fn decoy(name: &str, says: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    let (script, mark) = (dir.join(name), dir.join(format!("{name}.ran")));
+    let mark = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.ran"));
     let _ = std::fs::remove_file(&mark);
-    let text = format!(
-        "#!/bin/sh\necho ran > '{}'\necho '{says}'\n",
-        mark.display()
+    let script = script(
+        name,
+        &format!("echo ran > '{}'\necho '{says}'\n", mark.display()),
     );
-    std::fs::write(&script, text).unwrap_or_else(|e| panic!("{e}"));
-    let mode = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(&script, mode).unwrap_or_else(|e| panic!("{e}"));
     (script, mark)
+}
+
+/// A program for `sh` in the place of Lean.
+fn script(name: &str, text: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{text}")).unwrap_or_else(|e| panic!("{e}"));
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&path, mode).unwrap_or_else(|e| panic!("{e}"));
+    path
+}
+
+/// Says the version Lean is asked for first.
+fn version() -> String {
+    format!(
+        "if [ \"$1\" = --version ]; then echo 'Lean (version {LEAN_VERSION}, a decoy)'; exit; fi\n"
+    )
 }
 
 #[cfg(unix)]
@@ -1078,6 +1205,57 @@ fn a_lean_that_proves_nothing_marks_nothing() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(none.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&none.stderr).contains("RUCHY_LEAN: "));
+}
+
+/// A Lean that a signal ended, as when memory is short, may not have got to
+/// every theorem: its answer is not kept for the next run.
+#[test]
+fn the_answer_of_a_lean_that_was_killed_is_not_kept() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vc-killed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let source = dir.join("a.ruchy");
+    std::fs::write(&source, "def main : Int := 6 * 7\n").unwrap_or_else(|e| panic!("{e}"));
+    let ran = dir.join("ran");
+    let ran = ran.display();
+    let text = format!(
+        "if [ ! -e '{ran}' ]; then : > '{ran}'; kill -9 $$; fi\n\
+         echo \"'ob_0_0' depends on axioms: [propext]\"\n"
+    );
+    let lean = script("vc-killed-lean", &(version() + &text));
+    for proven in [0, 1, 1] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+            .arg("prove")
+            .arg(&source)
+            .env(ruchy::lean::LEAN_VAR, &lean)
+            .env("RUCHY_PROOF_CACHE", dir.join("cache"))
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains(&format!(": {proven} proven, ")), "{said}");
+    }
+}
+
+/// A long file goes to more than one Lean, and what they print is put
+/// together in the order of the file.
+#[test]
+fn a_long_file_is_read_in_parts_and_the_answers_are_put_together() {
+    let script = script("vc-parts-lean", &(version() + "echo begins; cat \"$1\"\n"));
+    // 60 numbers, each made of the one before.
+    let mut src = String::from("def f (x0 : Nat) : Nat :=\n");
+    for n in 1..=60 {
+        src += &format!("  let x{n} := x{} / 2 + {n}\n", n - 1);
+    }
+    src += "  x60\ndef main : Nat := f 7\n";
+    let module = module(&src);
+    let file = file(&module, &all(&module, &[]));
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let wanted = file.len().div_ceil(1 << 16).min(cores).min(8);
+    let printed = ruchy::lean::check_uncached(script.as_os_str(), &file, ruchy::lean::BUDGET);
+    let printed = printed.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(printed.matches("begins\n").count(), wanted);
+    assert_eq!(printed.replace("begins\n", ""), file);
+    assert!(file.len() > 1 << 19, "{}", file.len());
 }
 
 /// What a Lean that proved every theorem of `text` would print.
@@ -1307,12 +1485,19 @@ fn proven_neighbours_have_windows_in_a_long_loop() {
         let rust = rust_with_all_proved(&module);
         let value = run_with(&module, &mut Vec::new(), Engine::Interpreter);
         let value = value.unwrap_or_else(|fault| panic!("{fault}"));
-        (rust.contains("Some(w0)"), value.to_string())
+        (rust.contains("Some(w0)"), rust, value.to_string())
     };
     let three = "x[i - 1] + x[i] + x[i + 1]";
-    let sum = "4.5".to_string();
-    assert_eq!(windows("1..d", three), (true, "9.0".to_string()));
-    assert_eq!(windows("1..200", three), (true, sum.clone()));
+    // `f` with every place proven, as the interpreter runs it.
+    let ran = |range: &str, value: &str, n: usize, sum: &str| {
+        let (long, rust, value) = windows(range, value);
+        assert!(long && value == sum, "{range}: {value}");
+        let want = (format!("{sum}\n"), String::new(), Some(0));
+        assert_eq!(built(&rust, n), want, "{rust}");
+    };
+    ran("1..d", three, 1004, "9.0");
+    ran("1..d", "x[i] * 2.0 + x[i + 4]", 1005, "9.0");
+    assert_eq!(windows("1..200", three).2, "4.5");
     assert!(windows("h * 64..h * 64 + 129", three).0);
     for short in ["1..129", "h * 64..h * 64 + 128", "h..h + 3"] {
         assert!(!windows(short, three).0, "{short}");

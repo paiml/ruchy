@@ -240,29 +240,14 @@ pub(super) fn mark_contracts(module: &Module, found: &mut [Obligation], proved: 
 impl Walk<'_> {
     fn format_site_goal(&self, goal: &super::Prop) -> SiteGoal {
         let sig = self.format_lean(goal);
-        let mut vars = goal.vars.clone();
-        let mut used = vec![false; self.facts.len()];
-        loop {
-            let before = vars.len();
-            for (fact, used) in self.facts.iter().zip(&mut used) {
-                if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
-                    *used = true;
-                    vars.extend(&fact.vars);
-                }
-            }
-            if vars.len() == before {
-                break;
-            }
-        }
+        let (vars, facts) = self.near(goal);
         let mut fp = String::new();
         if !vars.is_empty() {
             let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
             let _ = write!(fp, "∀ ({} : Int), ", names.join(" "));
         }
-        for (fact, used) in self.facts.iter().zip(&used) {
-            if *used {
-                let _ = write!(fp, "{} → ", fact.text);
-            }
+        for fact in facts {
+            let _ = write!(fp, "{} → ", fact.text);
         }
         fp.push_str(&goal.text);
         (sig, fp)
@@ -306,18 +291,10 @@ impl Walk<'_> {
         }
         let empty_fns = BTreeMap::new();
         let mut sub = Walk {
-            func: callee,
-            types: self.types,
-            fns: &empty_fns,
-            state: vec![super::Val::Other; callee.regs.len()],
             facts: self.facts.clone(),
             next: self.next,
-            goals: Vec::new(),
-            quiet: true,
-            sizes: BTreeMap::new(),
             products: self.products.clone(),
-            ensures_checks: Vec::new(),
-            req_checks: Vec::new(),
+            ..Walk::new(callee, self.types, &empty_fns)
         };
         for (&p, &a) in callee.params.iter().zip(args) {
             let v = self.get(a);

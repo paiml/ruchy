@@ -27,6 +27,23 @@ theorem dot_chunk_in_bounds (i k len : Int)
 theorem nat_sub_one_no_underflow (i : Int) (h : 1 <= i) : 0 <= i - 1 := by
   omega
 
+-- `if a >= b then a - b else 0`, however its comparison and its sides are
+-- turned, is the difference that stops at 0, and where the program takes
+-- `a - b` that fits. So the emitted Rust writes `a.saturating_sub(b)`, with
+-- no check (`src/rust/choice.rs`). `-` on `Nat` is that difference here.
+theorem difference_stops_at_zero (a b : Nat) :
+    (if a >= b then a - b else 0) = a - b /\
+    (if a > b then a - b else 0) = a - b /\
+    (if a < b then 0 else a - b) = a - b /\
+    (if a <= b then 0 else a - b) = a - b /\
+    (b <= a -> ((a - b : Nat) : Int) = (a : Int) - (b : Int) /\ a - b <= a) := by
+  refine And.intro ?_ (And.intro ?_ (And.intro ?_ (And.intro ?_ ?_)))
+  . split <;> omega
+  . split <;> omega
+  . split <;> omega
+  . split <;> omega
+  . omega
+
 theorem nat_add_one_no_overflow (i lim : Int)
     (h : i < lim) (hlim : lim <= 18446744073709551615) :
     i + 1 <= 18446744073709551615 := by
@@ -91,6 +108,27 @@ theorem product_next_row (a b c : Int) (hc : 0 <= c) :
 
 theorem product_apart (a n c : Int) : (a + n) * c = a * c + n * c :=
   Int.add_mul a n c
+
+-- `src/vc_join.rs` states a bound of a number that an `if` chose: a sum of
+-- terms `e` that are 0 or more, each as often as on the side that has it
+-- more often. Such a sum is no less than what either side gives, where a
+-- difference counts as its first part.
+theorem chosen_sum_grows (e m n r s : Int)
+    (he : 0 <= e) (hmn : m <= n) (hrs : r <= s) : m * e + r <= n * e + s := by
+  have h : m * e <= n * e := Int.mul_le_mul_of_nonneg_right hmn he
+  omega
+
+theorem chosen_multiple_at_most (x t n : Int) (hn : 0 <= n) (hx : x <= t) :
+    x * n <= t * n :=
+  Int.mul_le_mul_of_nonneg_right hx hn
+
+theorem chosen_difference_at_most (x y t : Int) (hy : 0 <= y) (hx : x <= t) :
+    x - y <= t := by
+  omega
+
+theorem chosen_at_most (x y v t : Int)
+    (hx : x <= t) (hy : y <= t) (hv : v = x \/ v = y) : v <= t := by
+  omega
 
 theorem rect_index_in_bounds (i r j c : Int)
     (hi0 : 0 <= i) (hir : i < r) (hj0 : 0 <= j) (hjc : j < c) :
@@ -187,6 +225,7 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
 #print axioms stencil_next_in_bounds
 #print axioms dot_chunk_in_bounds
 #print axioms nat_sub_one_no_underflow
+#print axioms difference_stops_at_zero
 #print axioms nat_add_one_no_overflow
 #print axioms cholesky_square_size
 #print axioms fft_len_positive
@@ -196,6 +235,10 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
 #print axioms square_at_least_root
 #print axioms product_next_row
 #print axioms product_apart
+#print axioms chosen_sum_grows
+#print axioms chosen_multiple_at_most
+#print axioms chosen_difference_at_most
+#print axioms chosen_at_most
 #print axioms rect_index_in_bounds
 #print axioms window_place_in_bounds
 #print axioms window_part_no_overflow

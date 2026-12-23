@@ -31,6 +31,8 @@ pub(super) struct Sums {
     steady: HashSet<Reg>,
     /// The products that are the one in a register and another register.
     after: HashMap<*const Op, [Reg; 2]>,
+    /// The numbers of the program, by the register that holds nothing else.
+    literal: HashMap<Reg, i128>,
 }
 
 fn plus(a: &Sum, b: &Sum, sign: i128) -> Option<Sum> {
@@ -71,6 +73,9 @@ impl Sums {
         let mut products = Vec::new();
         for op in ops {
             let once = |d: &Reg| wrote.get(d) == Some(&1);
+            if let Op::Const(d, Const::Nat(n)) = op {
+                self.literal.extend(once(d).then_some((*d, (*n).into())));
+            }
             let made = match op {
                 Op::Const(d, Const::Nat(n)) => Some((*d, Sum::from([(Vec::new(), (*n).into())]))),
                 Op::Move(d, a) => Some((*d, self.sum(*a))),
@@ -128,6 +133,13 @@ impl Sums {
     fn sum(&self, r: Reg) -> Sum {
         let itself = || Sum::from([(vec![r], 1)]);
         self.of.get(&r).cloned().unwrap_or_else(itself)
+    }
+
+    /// The number in `r`, if the program writes it out and `r` never holds
+    /// anything else. A sum does not say so: `m - x` is 0 as one where `x` is
+    /// what `m` was before.
+    pub(super) fn number(&self, r: Reg) -> Option<i128> {
+        self.literal.get(&r).copied()
     }
 
     /// The number in `a` less the one in `b`, if that is always the same.
