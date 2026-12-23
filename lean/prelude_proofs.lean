@@ -51,6 +51,47 @@ theorem rect_mul_step (i r c : Int)
     have hdist : (i + 1) * c = i * c + c := by rw [Int.add_mul, Int.one_mul]
     omega
 
+-- What the proofs of a program are told of a product of two unknowns
+-- (`src/vc_mul.rs`). `omega` itself takes `x * y` as one more unknown.
+-- Each holds of any numbers of the type: a `Nat` is an `Int` not below 0.
+theorem product_sign (x y : Int) :
+    (0 <= x /\ 0 <= y -> 0 <= x * y) /\ (0 < x /\ 0 < y -> 0 < x * y) /\
+      (x < 0 /\ y < 0 -> 0 < x * y) /\ (x < 0 /\ 0 < y -> x * y < 0) /\
+      (0 < x /\ y < 0 -> x * y < 0) :=
+  And.intro (fun h => Int.mul_nonneg h.1 h.2) <|
+    And.intro (fun h => Int.mul_pos h.1 h.2) <|
+      And.intro (fun h => Int.mul_pos_of_neg_of_neg h.1 h.2) <|
+        And.intro (fun h => Int.mul_neg_of_neg_of_pos h.1 h.2)
+          (fun h => Int.mul_neg_of_pos_of_neg h.1 h.2)
+
+theorem product_at_least_factor (x y : Int) (hx : 0 <= x) (hy : 0 <= y) :
+    0 <= x * y /\ (x <= 0 \/ y <= x * y) := by
+  refine And.intro (Int.mul_nonneg hx hy) ?_
+  by_cases h : x <= 0
+  . exact Or.inl h
+  . have h1 : 1 * y <= x * y := Int.mul_le_mul_of_nonneg_right (by omega) hy
+    omega
+
+theorem square_at_least_root (x : Int) : 0 <= x * x /\ x <= x * x := by
+  by_cases h : 0 <= x
+  . have h1 := product_at_least_factor x x h h
+    omega
+  . have h1 : 0 < x * x := Int.mul_pos_of_neg_of_neg (by omega) (by omega)
+    omega
+
+-- The rows `a` and `b` of a table with `c` columns: `rect_mul_step` with
+-- the order of the two as a case.
+theorem product_next_row (a b c : Int) (hc : 0 <= c) :
+    b <= a \/ a * c + c <= b * c := by
+  by_cases h : b <= a
+  . exact Or.inl h
+  . have h1 : (a + 1) * c <= b * c := Int.mul_le_mul_of_nonneg_right (by omega) hc
+    have h2 : (a + 1) * c = a * c + c := by rw [Int.add_mul, Int.one_mul]
+    omega
+
+theorem product_apart (a n c : Int) : (a + n) * c = a * c + n * c :=
+  Int.add_mul a n c
+
 theorem rect_index_in_bounds (i r j c : Int)
     (hi0 : 0 <= i) (hir : i < r) (hj0 : 0 <= j) (hjc : j < c) :
     0 <= i * c + j /\ i * c + j < r * c := by
@@ -150,6 +191,11 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
 #print axioms cholesky_square_size
 #print axioms fft_len_positive
 #print axioms rect_mul_step
+#print axioms product_sign
+#print axioms product_at_least_factor
+#print axioms square_at_least_root
+#print axioms product_next_row
+#print axioms product_apart
 #print axioms rect_index_in_bounds
 #print axioms window_place_in_bounds
 #print axioms window_part_no_overflow

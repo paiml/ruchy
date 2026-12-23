@@ -267,7 +267,7 @@ impl Walk<'_> {
         let saved_state = self.state.clone();
         let saved_facts = self.facts.clone();
         let saved_next = self.next;
-        let saved_mul = self.mul_atoms.clone();
+        let saved_products = self.products.clone();
         self.quiet = true;
         if let Some(res_reg) = self.func.result {
             let rv = self.get(ret_reg);
@@ -288,7 +288,7 @@ impl Walk<'_> {
         self.state = saved_state;
         self.facts = saved_facts;
         self.next = saved_next;
-        self.mul_atoms = saved_mul;
+        self.products = saved_products;
     }
 
     pub(super) fn record_requires(&mut self, callee: &Func, args: &[Reg]) {
@@ -306,7 +306,7 @@ impl Walk<'_> {
             goals: Vec::new(),
             quiet: true,
             sizes: BTreeMap::new(),
-            mul_atoms: self.mul_atoms.clone(),
+            products: self.products.clone(),
             ensures_checks: Vec::new(),
             req_checks: Vec::new(),
         };
@@ -323,7 +323,7 @@ impl Walk<'_> {
             sub.ops(&cond.ops);
             if let super::Val::Bool(prop) = sub.get(cond.holds) {
                 stmts.push(Some(sub.format_site_goal(&prop)));
-                sub.facts.push(prop);
+                sub.given(prop);
             } else {
                 stmts.push(None);
             }

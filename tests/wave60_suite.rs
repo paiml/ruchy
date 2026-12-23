@@ -185,7 +185,7 @@ def main : Int := safe_cancel 10 7
             String::from_utf8_lossy(&out.stderr)
         );
         assert!(
-            !stdout.contains("unproven") && !stdout.contains("0 proven"),
+            stdout.contains(", 0 checked at run time\n"),
             "expected all obligations proven, got:\n{stdout}"
         );
     }
