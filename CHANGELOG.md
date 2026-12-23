@@ -543,7 +543,7 @@
 - **46th–50th Flagship `< 4 KiB` Zero-WASI Simulations (`examples/wasm/`) — 50 `.ruchy` Flagship Direct-WASM Sims Milestone:** Added `floyd_warshall_4x4.ruchy` (`1.1 KiB`), `knapsack_01_dp.ruchy` (`1.2 KiB`), `levenshtein_edit.ruchy` (`2.0 KiB`), `conjugate_gradient.ruchy` (`3.8 KiB` — capturing `map` over `Vec<Vec<f64>>` + COW `SetIndex`), and `mandelbrot_escape.ruchy` (`1.1 KiB` — 16×16 Mandelbrot fractal escape counter). All 50 verified 4-way bit-exact (VM == JIT == Direct WASM `wasmtime 51.0.2` == `rustc -O`).
 - **Diet & Zero-Dependency Invariant:** `Cargo.lock` remains 6 packages (zero third-party crates).
 
-## [5.21.0] - 2026-12-20
+## Development milestone 5.21 (never published under that number) - 2026-12-20
 
 ### Wave 27+28+29 (30x Consolidated Mega-Milestone — Native JIT In-Place COW `SetField` & `Bool` Eq/Ne!)
 - **Native x86-64 & ARM64 JIT In-Place COW `Ins::SetField` (`src/jit/mod.rs`, `src/jit/a64.rs`):** Compiles `Ins::SetField(d, d, k, v)` natively into zero-allocation in-place field mutation whenever `strong == 1 && weak == 1` and the overwritten slot is plain (deopting cleanly to the interpreter for shared COW cloning or refcounted field drops).

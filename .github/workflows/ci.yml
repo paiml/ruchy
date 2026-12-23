@@ -107,13 +107,14 @@ jobs:
           for file in $(grep -lE 'ignore = "[^"]*RUCHY_LEAN' tests/*.rs); do
             [ "$file" = tests/judge.rs ] || files+=(--test "$(basename "$file" .rs)")
           done
-          test "${#files[@]}" -gt 40
+          # Two words each. A file that drops out of the list is noticed here.
+          test "${#files[@]}" -ge 52
           # Built together, then run side by side. Each has to end well.
           cargo test --lib --test judge "${files[@]}" --no-run
           cargo test "${files[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
           of_files=$!
-          # What the IR means in Lean, and the rewrites proven to keep it. The two other tests of the
-          # judge need one version to be measurably faster than another: they are for a quiet host.
+          # What the IR means in Lean, and the rewrites proven to keep it. What the two other tests
+          # of the judge expect depends on measured time: they are for a quiet host.
           cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-lib.txt 2>&1 &
           of_lib=$!
           failed=0
