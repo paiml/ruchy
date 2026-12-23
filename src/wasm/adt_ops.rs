@@ -161,7 +161,7 @@ impl<'a> FnEmit<'a> {
             return Ok(());
         }
         // Fast path: uniquely-owned local tuple/record mutates slot `idx` in place (0 bytes allocated).
-        if d == a && !self.aliased_vecs.contains(&a) {
+        if d == a && !self.shared.held.contains(&a) {
             let off = u64::from(idx) * 8;
             let wty = wasm_ty_in(&fields[idx as usize], self.types, &mut Vec::new())?;
             self.local_get(self.reg_local[a as usize]);

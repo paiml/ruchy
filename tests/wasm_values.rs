@@ -74,6 +74,41 @@ fn a_function_chosen_when_the_program_runs_is_the_right_one() {
     same("given", &format!("{TWO}{given}{main}"), "911");
 }
 
+/// A module with a fault gives 0.
+#[test]
+fn a_function_chosen_in_a_contract_is_the_right_one() {
+    let program = |contract: &str| {
+        format!(
+            "{TWO}def f (c : Bool) (x : Int) : Int\n  {contract} := x\ndef main : Int := f true 10\n"
+        )
+    };
+    let holds = [
+        "requires (if c then up else down) x > 10",
+        "ensures (if c then up else down) result > 10",
+        "requires (if c then (fun a => a * 2) else (fun a => a * 0)) x > 10",
+        "requires fold (fun s a => s + a) 0 (map (if c then up else down) [x]) > 10",
+    ];
+    for (i, contract) in holds.iter().enumerate() {
+        same(&format!("holds{i}"), &program(contract), "10");
+    }
+    let broken = [
+        "requires (if c then down else up) x > 10",
+        "ensures (if c then down else up) result > 10",
+    ];
+    for (i, contract) in broken.iter().enumerate() {
+        let src = program(contract);
+        let given = vm::run_with(&module(&src), &mut Vec::new(), Engine::Interpreter);
+        given.expect_err(contract);
+        if let Some(got) = in_wasm(&format!("broken{i}"), &src) {
+            assert_eq!(got, "0", "{contract}");
+        }
+    }
+    refused(
+        &program("requires (if c then (fun a => a + x) else up) 1 > 10"),
+        CLOSURE,
+    );
+}
+
 #[test]
 fn a_fun_that_uses_nothing_around_it_is_a_value() {
     let kept = "def main : Int :=\n  let w := fun a => a + 1\n  ap w 3\n";
@@ -171,3 +206,248 @@ fn a_count_of_more_than_32_bits_is_a_fault() {
         }
     }
 }
+
+/// A value has one owner: a write to a vector or a record is not seen where it
+/// was stored, handed on or taken from before.
+#[test]
+fn a_write_changes_no_other_value() {
+    for (name, src, want) in SHARED {
+        same(name, src, want);
+    }
+}
+
+/// Each keeps a value in a second place and writes to one of the two.
+const SHARED: &[(&str, &str, &str)] = &[
+    (
+        "tuple_in_loop",
+        "def f (n : Nat) (c : Bool) : Int :=
+  let mut v := [1, 2]
+  let mut t := ([0, 0], 1)
+  let mut s := 0
+  for i in 0..n do
+    v[1] := v[1] + 1
+    v[0] := v[0] + 10
+    s := s * 100 + t.0[0] + t.0[1]
+    if c then
+      t := (v, 2)
+    else ()
+  s * 100 + t.0[0]
+def main : Int := f 3 true\n",
+        "142531",
+    ),
+    (
+        "vector_in_loop",
+        "def f (n : Nat) : Int :=
+  let mut v := [1, 2]
+  let mut o := [[0, 0], [0, 0], [0, 0]]
+  for i in 0..3 do
+    v[0] := v[0] + 10
+    o[i] := v
+  o[0][0] * 10000 + o[1][0] * 100 + o[2][0]
+def main : Int := f 3\n",
+        "112131",
+    ),
+    (
+        "tuple",
+        "def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let t := (v, 2)
+  v[0] := 50
+  t.0[0] * 100 + v[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "element",
+        "def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let mut o := [[0, 0], [0, 0]]
+  o[0] := v
+  v[0] := 50
+  o[0][0] * 100 + v[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "list",
+        "def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let o := [v, v]
+  v[0] := 50
+  o[0][0] * 100 + v[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "taken_out",
+        "def f (n : Int) : Int :=
+  let o := [[n, 2], [3, 4]]
+  let mut u := o[0]
+  u[0] := 50
+  o[0][0] * 100 + u[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "field",
+        "type R := { xs : Vec Int 2, k : Int }
+def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let mut r : R := { xs := v, k := 1 }
+  v[0] := 50
+  r.xs := v
+  v[0] := 60
+  r.xs[0] * 100 + v[0]
+def main : Int := f 7\n",
+        "5060",
+    ),
+    (
+        "variant",
+        "type O := | N | S (Vec Int 2)
+def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let o := S v
+  v[0] := 50
+  match o
+    | N => 0
+    | S w => w[0] * 100 + v[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "moved",
+        "def f (n : Int) : Int :=
+  let mut o := [[n, 2], [3, 4]]
+  let p := o
+  o[0][0] := 50
+  p[0][0] * 100 + o[0][0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "part",
+        "def g (n : Int) : Int :=
+  let mut v := [n, 2]
+  let mut t := (v, 2)
+  let u := t
+  let mut a := t.0
+  a[0] := 9
+  v[0] := 50
+  t.0[0] * 10000 + u.0[0] * 100 + a[0]
+def main : Int := g 7\n",
+        "70709",
+    ),
+    (
+        "returned",
+        "def id (v : Vec Int 2) : Vec Int 2 := v
+def f (n : Int) : Int :=
+  let v := [n, 2]
+  let mut w := id v
+  w[0] := 50
+  v[0] * 100 + w[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "fold_result",
+        "def f (n : Int) : Int :=
+  let v := [n, 2]
+  let mut w := fold (fun acc x => if x > 5 then [x, x] else acc) v [1, 2, 3]
+  w[0] := 50
+  v[0] * 100 + w[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "fold_first",
+        "def f (n : Int) : Int :=
+  let mut v := [n, 2]
+  let r := fold (fun acc x => if x > 5 then [x, x] else acc) v [1, 2, 3]
+  v[0] := 50
+  r[0] * 100 + v[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "fill",
+        "def f (n : Int) (m : Nat) : Int :=
+  let mut v := [n, 2]
+  let ⟨k, o⟩ := fill m v
+  v[0] := 50
+  let mut s := 0
+  for i in 0..k do
+    s := s * 100 + o[i][0]
+  s * 100 + v[0]
+def main : Int := f 7 2\n",
+        "70750",
+    ),
+    (
+        "record_returned",
+        "type P := { x : Int, k : Int }
+def idp (p : P) : P := p
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let mut q := idp p
+  q.x := 50
+  p.x * 100 + q.x
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "record",
+        "type P := { x : Int, k : Int }
+def f (n : Int) : Int :=
+  let mut p : P := { x := n, k := 1 }
+  let t := (p, 1)
+  let mut o := [p, p]
+  p.x := 50
+  o[1] := p
+  p.x := 60
+  t.0.x * 1000000 + o[0].x * 10000 + o[1].x * 100 + p.x
+def main : Int := f 7\n",
+        "7075060",
+    ),
+    (
+        "inside_record",
+        "type R := { xs : Vec Int 2, k : Int }
+def f (n : Int) : Int :=
+  let mut r : R := { xs := [n, 2], k := 1 }
+  let q := r
+  r.xs[0] := 50
+  q.xs[0] * 100 + r.xs[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "by_value",
+        "def ap (g : Vec Int 2 -> Vec Int 2) (v : Vec Int 2) : Int :=
+  let mut w := g v
+  w[0] := 50
+  v[0] * 100 + w[0]
+def id (v : Vec Int 2) : Vec Int 2 := v
+def main : Int := ap id [7, 2]\n",
+        "750",
+    ),
+    (
+        "recursive",
+        "def two (v : Vec Int 2) (n : Nat) : Vec Int 2 := if n == 0 then v else two v (n - 1)
+def f (n : Int) : Int :=
+  let v := [n, 2]
+  let mut w := two v 3
+  w[0] := 50
+  v[0] * 100 + w[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "mapped",
+        "def f (n : Int) (m : Nat) : Int :=
+  let v := [n, 2]
+  let o := map (fun x => v) [1, 2]
+  let mut w := o[0]
+  w[0] := 50
+  v[0] * 10000 + o[1][0] * 100 + w[0]
+def main : Int := f 7 2\n",
+        "70750",
+    ),
+];

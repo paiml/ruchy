@@ -12,7 +12,8 @@
 use crate::ast::UnOp;
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use shared::Shared;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
@@ -359,6 +360,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     let mut helpers: Vec<HelperKind> = Vec::new();
     let base_helper_idx = live_fns.len() as u32;
     let mut fn_bodies: Vec<Vec<u8>> = Vec::with_capacity(live_fns.len() + 4);
+    let results = shared::results(&live_fns);
     for f in &live_fns {
         let body = emit_func(
             f,
@@ -368,6 +370,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
             &mut used_table,
             &mut helpers,
             base_helper_idx,
+            &results,
         )?;
         fn_bodies.push(body);
     }
@@ -470,7 +473,8 @@ struct FnEmit<'a> {
     base_helper_idx: u32,
     #[allow(dead_code)]
     cow_fn_idx: u32,
-    aliased_vecs: HashSet<Reg>,
+    shared: Shared,
+    results: &'a BTreeSet<&'a str>,
     consts: super::const_fold::ConstEnv,
 }
 
@@ -483,6 +487,7 @@ fn emit_func(
     used_table: &mut bool,
     helpers: &mut Vec<HelperKind>,
     base_helper_idx: u32,
+    results: &BTreeSet<&str>,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -514,11 +519,13 @@ fn emit_func(
 
     let rewritten = rewritten(f);
     let mut kept = BTreeMap::new();
-    keep(&f.body, &rewritten, &mut |of, r| {
-        extra_locals.push(wasm_ty_in(&f.regs[r as usize], types, &mut Vec::new())?);
-        kept.insert((of, r), tmp_f32 + 1 + kept.len() as u32);
-        Ok(())
-    })?;
+    for ops in crate::rust::runs(f) {
+        keep(ops, &rewritten, &mut |of, r| {
+            extra_locals.push(wasm_ty_in(&f.regs[r as usize], types, &mut Vec::new())?);
+            kept.insert((of, r), tmp_f32 + 1 + kept.len() as u32);
+            Ok(())
+        })?;
+    }
 
     let mut em = FnEmit {
         f,
@@ -544,7 +551,8 @@ fn emit_func(
         helpers,
         base_helper_idx,
         cow_fn_idx: base_helper_idx,
-        aliased_vecs: vec_ops::collect_aliased_vecs(f),
+        shared: Shared::of(f, results),
+        results,
         consts: super::const_fold::ConstEnv::default(),
     };
 
@@ -916,6 +924,17 @@ impl FnEmit<'_> {
 
     /// An op that gives a register its value and falls through.
     fn emit_value_op(&mut self, op: &Op) -> Result<(), String> {
+        for r in self.shared.before(op).collect::<Vec<_>>() {
+            self.emit_mark_vec_shared(r);
+        }
+        self.emit_value(op)?;
+        if let Some(d) = self.shared.after(op, self.results) {
+            self.emit_mark_vec_shared(d);
+        }
+        Ok(())
+    }
+
+    fn emit_value(&mut self, op: &Op) -> Result<(), String> {
         match op {
             Op::Const(d, c) => self.emit_const(d, c)?,
             Op::Move(d, a) => self.emit_move(d, a),
@@ -1165,9 +1184,6 @@ impl FnEmit<'_> {
             .get(name)
             .ok_or_else(|| format!("unknown function `{name}`"))?;
         for &arg in args {
-            self.emit_mark_vec_shared(arg);
-        }
-        for &arg in args {
             self.local_get(self.reg_local[arg as usize]);
         }
         self.code.push(0x10); // call
@@ -1251,7 +1267,7 @@ impl FnEmit<'_> {
             .get_vec_elem(*a, *i)
             .zip(self.consts.scalar_of(*v, &self.f.regs[*v as usize]))
             .is_some_and(|(cur, nv)| super::const_fold::ConstEnv::scalar_same_bits(cur, nv));
-        if noop {
+        if noop && (d == a || !self.shared.written(&[*d, *a])) {
             if d != a {
                 self.emit_mark_vec_shared(*a);
                 self.local_get(self.reg_local[*a as usize]);
@@ -1275,7 +1291,7 @@ impl FnEmit<'_> {
             .get_field(*a, *idx)
             .zip(self.consts.scalar_of(*val, &self.f.regs[*val as usize]))
             .is_some_and(|(cur, nv)| super::const_fold::ConstEnv::scalar_same_bits(cur, nv));
-        if noop {
+        if noop && (d == a || !self.shared.written(&[*d, *a])) {
             if d != a {
                 self.local_get(self.reg_local[*a as usize]);
                 self.local_set(self.reg_local[*d as usize]);
@@ -1469,6 +1485,8 @@ mod arith_ops;
 mod prim_ops;
 #[path = "rand_ops.rs"]
 mod rand_ops;
+#[path = "shared.rs"]
+mod shared;
 #[path = "trig_ops.rs"]
 mod trig_ops;
 #[path = "vec_ops.rs"]
@@ -1486,7 +1504,8 @@ fn prim_value(name: &str) -> Result<(), String> {
 const NO_CLOSURE: &str = "direct WASM does not yet support a `fun` that uses variables around it \
                           as a value, only a call of it, `map` and `fold`";
 
-/// The registers of `f` that are written in more than one place.
+/// The registers of `f` that are written in more than one place, its contracts
+/// included.
 fn rewritten(f: &Func) -> BTreeSet<Reg> {
     fn writes(ops: &[Op], once: &mut BTreeSet<Reg>, again: &mut BTreeSet<Reg>) {
         for op in ops {
@@ -1506,7 +1525,9 @@ fn rewritten(f: &Func) -> BTreeSet<Reg> {
     }
     let mut once: BTreeSet<Reg> = f.params.iter().copied().collect();
     let mut again = BTreeSet::new();
-    writes(&f.body, &mut once, &mut again);
+    for ops in crate::rust::runs(f) {
+        writes(ops, &mut once, &mut again);
+    }
     again
 }
 

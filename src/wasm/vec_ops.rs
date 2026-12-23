@@ -6,110 +6,8 @@ use super::{
     G_DEPTH, G_FAULT,
 };
 use crate::ast::BinOp;
-use crate::ir::{Func, Op, Reg};
+use crate::ir::Reg;
 use crate::types::Ty;
-use std::collections::{HashMap, HashSet};
-
-/// Static escape/alias analysis: returns the set of `Vec` registers in `f` that may
-/// share their backing buffer with another binding. Any `SetIndex(d, d, ..)` on a register
-/// NOT in this set is guaranteed uniquely owned and executes in-place with 0 bytes of COW.
-pub(super) fn collect_aliased_vecs(f: &Func) -> HashSet<Reg> {
-    let mut aliased = HashSet::new();
-    let is_vec = |r: Reg| {
-        matches!(
-            f.regs.get(r as usize),
-            Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(_, _))
-        )
-    };
-    let mut reads: HashMap<Reg, u32> = HashMap::new();
-    fn count_reads(
-        ops: &[Op],
-        is_vec: &dyn Fn(Reg) -> bool,
-        reads: &mut HashMap<Reg, u32>,
-        w: u32,
-    ) {
-        let bump = |r: Reg, reads: &mut HashMap<Reg, u32>| {
-            if is_vec(r) {
-                *reads.entry(r).or_insert(0) += w;
-            }
-        };
-        for op in ops {
-            match op {
-                Op::Move(d, a) if d != a => bump(*a, reads),
-                Op::Call(_, _, args)
-                | Op::CallReg(_, _, args)
-                | Op::Closure(_, _, args)
-                | Op::Tuple(_, args)
-                | Op::Record(_, args)
-                | Op::Variant(_, _, args)
-                | Op::List(_, args)
-                | Op::Prim(_, _, args) => args.iter().for_each(|&a| bump(a, reads)),
-                Op::Index(_, a, _)
-                | Op::Len(_, a)
-                | Op::Get(_, a, _)
-                | Op::Payload(_, a, _, _)
-                | Op::IsVariant(_, a, _)
-                | Op::Ret(a)
-                | Op::Un(_, _, a) => bump(*a, reads),
-                Op::Bin(_, _, a, b) | Op::SetIndex(_, a, _, b) | Op::SetField(_, a, _, b) => {
-                    bump(*a, reads);
-                    bump(*b, reads);
-                }
-                Op::If(_, t, e) => {
-                    count_reads(t, is_vec, reads, w);
-                    count_reads(e, is_vec, reads, w);
-                }
-                Op::Block(b) => count_reads(b, is_vec, reads, w),
-                Op::Loop(b) | Op::For(_, _, _, b) => count_reads(b, is_vec, reads, 2),
-                _ => {}
-            }
-        }
-    }
-    count_reads(&f.body, &is_vec, &mut reads, 1);
-    aliased.extend(f.params.iter().copied().filter(|&p| is_vec(p)));
-    fn walk(
-        ops: &[Op],
-        is_vec: &dyn Fn(Reg) -> bool,
-        reads: &HashMap<Reg, u32>,
-        aliased: &mut HashSet<Reg>,
-    ) {
-        for op in ops {
-            match op {
-                Op::Move(d, a)
-                    if d != a
-                        && is_vec(*a)
-                        && (aliased.contains(a) || reads.get(a).copied().unwrap_or(0) > 1) =>
-                {
-                    aliased.insert(*a);
-                    aliased.insert(*d);
-                }
-                Op::Call(_, _, args)
-                | Op::CallReg(_, _, args)
-                | Op::Closure(_, _, args)
-                | Op::Tuple(_, args)
-                | Op::Record(_, args)
-                | Op::Variant(_, _, args)
-                | Op::List(_, args) => {
-                    aliased.extend(args.iter().copied().filter(|&a| is_vec(a)));
-                }
-                Op::SetField(_, _, _, v) | Op::SetIndex(_, _, _, v) if is_vec(*v) => {
-                    aliased.insert(*v);
-                }
-                Op::Get(d, _, _) | Op::Payload(d, _, _, _) | Op::Index(d, _, _) if is_vec(*d) => {
-                    aliased.insert(*d);
-                }
-                Op::If(_, t, e) => {
-                    walk(t, is_vec, reads, aliased);
-                    walk(e, is_vec, reads, aliased);
-                }
-                Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => walk(b, is_vec, reads, aliased),
-                _ => {}
-            }
-        }
-    }
-    walk(&f.body, &is_vec, &reads, &mut aliased);
-    aliased
-}
 
 impl FnEmit<'_> {
     pub(super) fn emit_call_helper(&mut self, kind: HelperKind) {
@@ -632,7 +530,7 @@ impl FnEmit<'_> {
 
     /// Mark a Vec pointer as shared (offset +4 = 1) so future SetIndex performs COW.
     pub(super) fn emit_mark_vec_shared(&mut self, r: Reg) {
-        if matches!(self.f.regs[r as usize], Ty::Vec(..)) && self.aliased_vecs.contains(&r) {
+        if matches!(self.f.regs[r as usize], Ty::Vec(..)) && self.shared.held.contains(&r) {
             let loc = self.reg_local[r as usize];
             self.local_get(loc);
             self.code.extend_from_slice(&[0x04, 0x40]);
@@ -676,7 +574,7 @@ impl FnEmit<'_> {
             self.code.extend_from_slice(&[0xad, 0x59, 0x72]);
             self.emit_if_fault(FAULT_INDEX)?;
         }
-        if d != a || self.aliased_vecs.contains(&a) {
+        if d != a || self.shared.held.contains(&a) {
             self.local_get(a_loc);
             self.i32_const(esz);
             self.i32_const(if d != a { 1 } else { 0 });
