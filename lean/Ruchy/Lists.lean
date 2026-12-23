@@ -116,6 +116,28 @@ theorem swapOps {c : Ctx} {a b : List Op} (h : apart a b = true) : Same c (a ++ 
   exact (local_ops c h3).swap (local_ops c h4) (fun r hr => h1 r (writes_dsts hr))
     (fun r hr => h2 r (writes_dsts hr)) e
 
+/-- The operations `ys` that follow `held`, in two parts: those that may go
+before `held`, and those that stay behind it, each with what it needs. -/
+def settle : List Op → List Op → List Op × List Op
+  | _, [] => ([], [])
+  | held, y :: ys =>
+    if apart held [y] then (y :: (settle held ys).1, (settle held ys).2)
+    else ((settle (held ++ [y]) ys).1, y :: (settle (held ++ [y]) ys).2)
+
+theorem settle_same {c : Ctx} : ∀ (ys held : List Op),
+    Same c (held ++ ys) ((settle held ys).1 ++ (held ++ (settle held ys).2))
+  | [], held => by simpa [settle] using Same.rfl
+  | y :: ys, held => by
+    simp only [settle]
+    split
+    · rename_i h
+      have s := (swapOps (c := c) h).append (Same.rfl (c := c) (ops := ys))
+      have t := (Same.rfl (c := c) (ops := [y])).append (settle_same (c := c) ys held)
+      simp only [List.append_assoc, List.cons_append] at s t ⊢
+      exact s.trans t
+    · have := settle_same (c := c) ys (held ++ [y])
+      simpa only [List.append_assoc, List.singleton_append] using this
+
 /-- How a value was made from what registers held before. -/
 inductive Src where
   | nat (n : Nat)

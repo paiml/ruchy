@@ -1,6 +1,8 @@
 //! How much faster one program is than another, by runs of the two in
 //! turns, so that a slow moment of the machine falls on both.
 
+use std::hash::{DefaultHasher, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -28,6 +30,8 @@ pub(crate) const QUICK: Look = Look {
 };
 /// A run shorter than this is mostly the start of a process.
 const SHORT: Duration = Duration::from_millis(5);
+/// What is said of a program that is `SHORT`.
+pub(crate) const TOO_SHORT: &str = "the program is too short to time";
 /// What a program may take before it is stopped.
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -71,8 +75,38 @@ pub(crate) fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, Strin
     Ok(exe)
 }
 
+/// What a program said: how much, the start of it, and a number that tells
+/// one text from another.
+#[derive(Debug, PartialEq)]
+struct Said {
+    size: usize,
+    hash: u64,
+    start: String,
+}
+
+/// All a program says, of which not all is kept: it can be much.
+fn listen(mut pipe: impl Read) -> std::io::Result<Said> {
+    let (mut size, mut hash, mut start) = (0, DefaultHasher::new(), Vec::new());
+    let mut some = vec![0; 1 << 16];
+    loop {
+        let n = pipe.read(&mut some)?;
+        if n == 0 {
+            break;
+        }
+        size += n;
+        hash.write(&some[..n]);
+        let kept = n.min(2000 - start.len().min(2000));
+        start.extend_from_slice(&some[..kept]);
+    }
+    Ok(Said {
+        size,
+        hash: hash.finish(),
+        start: String::from_utf8_lossy(&start).into_owned(),
+    })
+}
+
 /// What a program says, and how long it took.
-fn run(exe: &Path, limit: Duration) -> Result<(String, Duration), String> {
+fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
     let start = Instant::now();
     let child = Command::new(exe)
         .stdin(Stdio::null())
@@ -80,21 +114,34 @@ fn run(exe: &Path, limit: Duration) -> Result<(String, Duration), String> {
         .stderr(Stdio::null())
         .spawn();
     let mut child = child.map_err(|e| format!("{}: {e}", exe.display()))?;
-    // Few programs say more than a pipe holds; one that does is stopped.
-    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
-        if start.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("the program took more than {limit:?}"));
+    // A pipe that nobody reads would stop a program that says much.
+    let pipe = child.stdout.take().ok_or("the program has no output")?;
+    let said = std::thread::spawn(move || listen(pipe));
+    let status = loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => break status,
+            None if start.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("the program took more than {limit:?}"));
+            }
+            None => std::thread::sleep(Duration::from_micros(50)),
         }
-        std::thread::sleep(Duration::from_micros(50));
-    }
+    };
     let took = start.elapsed();
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let said = said.join().map_err(|_| "a thread ended")?;
+    let said = said.map_err(|e| e.to_string())?;
+    if !status.success() {
         return Err("the program stopped with a fault".to_string());
     }
-    Ok((String::from_utf8_lossy(&out.stdout).into_owned(), took))
+    Ok((said, took))
+}
+
+/// Whether a program runs long enough to be timed; an error if it fails.
+pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
+    // Twice: the first start of a file can be slow.
+    let (first, second) = (run(exe, LIMIT)?.1, run(exe, LIMIT)?.1);
+    Ok(first.min(second) >= SHORT)
 }
 
 /// Times `a` against `b`, or not at all when `a` is too short for it. They
@@ -103,7 +150,8 @@ pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, 
     let ((said, first), (other, second)) = (run(a, LIMIT)?, run(b, LIMIT)?);
     if said != other {
         return Err(format!(
-            "the two programs differ, which the proof excludes: this is a bug of ruchy\n{said}{other}"
+            "the two programs differ, which the proof excludes: this is a bug of ruchy\n{}{}",
+            said.start, other.start
         ));
     }
     let pairs = look.time.as_secs_f64() / (first + second).as_secs_f64().max(1e-6);

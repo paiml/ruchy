@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Each file after all it imports.
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 18] = [
     ("Ir", include_str!("../lean/Ruchy/Ir.lean")),
     ("Rel", include_str!("../lean/Ruchy/Rel.lean")),
     ("Regs", include_str!("../lean/Ruchy/Regs.lean")),
@@ -20,6 +20,10 @@ const FILES: [(&str, &str); 14] = [
     ("Rounds", include_str!("../lean/Ruchy/Rounds.lean")),
     ("Edit", include_str!("../lean/Ruchy/Edit.lean")),
     ("Same", include_str!("../lean/Ruchy/Same.lean")),
+    ("Grow", include_str!("../lean/Ruchy/Grow.lean")),
+    ("Whole", include_str!("../lean/Ruchy/Whole.lean")),
+    ("Inline", include_str!("../lean/Ruchy/Inline.lean")),
+    ("Guard", include_str!("../lean/Ruchy/Guard.lean")),
     ("Recipe", include_str!("../lean/Ruchy/Recipe.lean")),
     ("Prims", include_str!("../lean/Ruchy/Prims.lean")),
 ];
@@ -50,6 +54,9 @@ impl Drop for Library {
 
 /// The library, compiled by `lean` if it is not there yet.
 pub(crate) fn library(lean: &OsStr) -> Result<Library, String> {
+    // One thread compiles it, the others wait and find it.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let kept = cache_dir().map(|dir| dir.join(format!("lib-{}", key())));
     if let Some(path) = kept.clone().filter(|path| path.is_dir()) {
         return Ok(Library {

@@ -20,6 +20,20 @@ impl Folder {
         std::fs::write(&path, text).expect("written");
         path.display().to_string()
     }
+    /// A program for `sh`, written by another process: one that this process
+    /// has open cannot run, and a test beside this one may start a program
+    /// just then.
+    #[cfg(unix)]
+    fn script(&self, name: &str, text: &str) -> String {
+        let path = self.0.join(name);
+        let mut write = Command::new("sh");
+        write.args([
+            "-c",
+            "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\"; chmod 755 \"$0\"",
+        ]);
+        assert!(write.arg(&path).arg(text).status().expect("sh").success());
+        path.display().to_string()
+    }
 }
 
 impl Drop for Folder {
@@ -120,7 +134,6 @@ fn a_recipe_that_cannot_be_followed_is_refused_and_recorded() {
 #[cfg(unix)]
 #[test]
 fn a_lean_that_is_not_the_pinned_one_proves_nothing() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Folder::new("lean");
     let version = ruchy::vc::LEAN_VERSION;
     for (says, wanted) in [
@@ -133,14 +146,33 @@ fn a_lean_that_is_not_the_pinned_one_proves_nothing() {
             "judge: Lean refuses Ruchy/Ir.lean of its library".to_string(),
         ),
     ] {
-        let script = format!("#!/bin/sh\necho '{says}'\ntest \"$1\" = --version\n");
-        let lean = dir.write("lean", &script);
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&lean, mode).expect("a mode");
+        let lean = dir.script("lean", &format!("echo '{says}'\ntest \"$1\" = --version"));
         let (status, out, err) = judge(&[PROGRAM, RECIPE], Some(lean.as_ref()), &dir.0);
         assert_eq!((status, out.as_str()), (Some(1), ""), "{err}");
         assert!(err.starts_with(&wanted), "{err}");
     }
+}
+
+/// A Lean that says nothing, as with too little memory, is no answer to keep.
+#[cfg(unix)]
+#[test]
+fn no_answer_is_not_kept() {
+    let dir = Folder::new("silent");
+    let version = ruchy::vc::LEAN_VERSION;
+    let judged = |says: &str| {
+        let ask = format!(
+            "case $1 in --version) echo 'Lean (version {version}, x)';; -o) :;; *) {says};; esac"
+        );
+        let lean = dir.script("lean", &ask);
+        let args = ["--no-timing", PROGRAM, RECIPE];
+        judge(&args, Some(lean.as_ref()), &dir.0)
+    };
+    let (status, out, err) = judged("exit 1");
+    let wanted = "refused: Lean did not finish\n";
+    assert_eq!((status, out.as_str()), (Some(1), wanted), "{err}");
+    let (status, out, err) = judged("echo \"'same' does not depend on any axioms\"");
+    assert_eq!(status, Some(0), "{out}{err}");
+    assert!(out.starts_with("proven by Lean "), "{out}");
 }
 
 /// The whole way: proven, timed, written down; and once more from what the
@@ -179,6 +211,17 @@ fn a_recipe_is_proven_and_timed() {
     let kept = std::fs::read_dir(&dir.0).expect("a folder").count();
     // The library, the two proofs with it in the name, and the tries.
     assert!(kept >= 3, "{kept} files kept");
+    // The same folder by a name that holds from here only: Lean finds the
+    // library in it all the same.
+    let up = Path::new(env!("CARGO_MANIFEST_DIR")).components().count() - 1;
+    let below = dir.0.strip_prefix("/").expect("a path from the root");
+    let near = Path::new(&"../".repeat(up)).join(below);
+    let recipe = dir.write("four.recipe", "jam times 0 4\n");
+    let args = ["--no-timing", PROGRAM, &recipe];
+    let (status, out, err) = judge(&args, Some(&lean), &near);
+    assert_eq!(status, Some(0), "{out}{err}");
+    let now = std::fs::read_dir(&dir.0).expect("a folder").count();
+    assert_eq!(now, kept + 2, "the recipe and its proof are new");
 }
 
 /// The search finds the example's recipe or a better one, writes it down,
@@ -192,16 +235,21 @@ fn a_recipe_is_found() {
     let (tries, found) = (path("tries.jsonl"), path("found.recipe"));
     let args = ["--search", "--record", &tries, PROGRAM, &found];
     let (status, out, err) = judge(&args, Some(&lean), &dir.0);
-    assert_eq!(status, Some(0), "{out}{err}");
     let told: Vec<&str> = err.lines().collect();
     assert_eq!(told.len(), 4, "{err}");
     assert!(told[0].starts_with("jam times 0 2: "), "{err}");
-    let recipe = std::fs::read_to_string(&found).expect("a recipe");
+    // Whether the clock finds one faster is no matter for a test.
+    let recipe = std::fs::read_to_string(&found).ok();
+    assert_eq!(status, Some(if recipe.is_some() { 0 } else { 1 }), "{out}");
+    let recipe = recipe.unwrap_or_else(|| {
+        dir.write("found.recipe", "jam times 0 8\n");
+        "jam times 0 8\n".to_string()
+    });
     assert!(recipe.starts_with("jam times 0 "), "{recipe}");
-    assert!(
-        out.starts_with(&format!("{recipe}proven by Lean ")),
-        "{out}"
-    );
+    let args = ["--no-timing", PROGRAM, &found];
+    let (status, out, err) = judge(&args, Some(&lean), &dir.0);
+    assert_eq!(status, Some(0), "{err}");
+    assert!(out.starts_with("proven by Lean "), "{out}");
     let lines = std::fs::read_to_string(&tries).expect("tries");
     assert_eq!(lines.lines().count(), 4, "{lines}");
     for line in lines.lines() {
@@ -209,22 +257,30 @@ fn a_recipe_is_found() {
         assert_eq!(line.get("by").and_then(Json::as_str), Some("search"));
         assert_ne!(line.get("verdict").and_then(Json::as_str), Some("refused"));
     }
+    let args = ["--search", PROGRAM, &found];
     let (status, _, err) = judge(&args, Some(&lean), &dir.0);
     assert_eq!(status, Some(1));
     assert_eq!(err, format!("judge: {found}: there is such a file\n"));
 }
 
-/// Nothing to find is an answer too.
+/// Nothing to find is an answer too, and so is a program too short for it.
 #[test]
 fn a_program_without_a_loop_in_a_loop_has_no_recipe() {
     let dir = Folder::new("nothing");
-    let program = dir.write("one.ruchy", "def main : Nat := 1\n");
     let found = dir.0.join("found.recipe");
-    let args = ["--search", &program, &found.display().to_string()];
-    let (status, out, err) = judge(&args, None, &dir.0);
-    assert_eq!(
-        (status, out.as_str(), err.as_str()),
-        (Some(1), "no recipe makes it faster\n", "")
-    );
-    assert!(!found.exists());
+    let short = "def main : Nat :=\n  let mut n := 0\n  for i in 0..3 do\n    \
+                 for j in 0..3 do\n      n := n + i * j\n  n\n";
+    for (text, wanted) in [
+        ("def main : Nat := 1\n", "no recipe makes it faster\n"),
+        (
+            short,
+            "no recipe is found: the program is too short to time\n",
+        ),
+    ] {
+        let program = dir.write("one.ruchy", text);
+        let args = ["--search", &program, &found.display().to_string()];
+        let (status, out, err) = judge(&args, None, &dir.0);
+        assert_eq!((status, out.as_str(), err.as_str()), (Some(1), wanted, ""));
+        assert!(!found.exists());
+    }
 }

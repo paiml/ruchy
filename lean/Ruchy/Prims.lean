@@ -42,6 +42,9 @@ def prims (f : String) (args : List Val) : Out :=
   | "floor_f64", [.f64 x] => .ok (f64Val (f64Of x).floor)
   | "min_f64", [.f64 x, .f64 y] => .ok (f64Pick false (f64Of x) (f64Of y))
   | "max_f64", [.f64 x, .f64 y] => .ok (f64Pick true (f64Of x) (f64Of y))
+  | "wrapping_add", [.nat a, .nat b] => .ok (.nat ((a + b) % 2 ^ 64))
+  | "wrapping_sub", [.nat a, .nat b] => .ok (.nat ((a + 2 ^ 64 - b) % 2 ^ 64))
+  | "wrapping_mul", [.nat a, .nat b] => .ok (.nat (a * b % 2 ^ 64))
   | _, _ => .stuck
 
 /-! ### The text of a value -/

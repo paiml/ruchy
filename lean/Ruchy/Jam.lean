@@ -155,6 +155,26 @@ theorem nestOf_ops : ∀ (ops : List Op) (s : Nest), nestOf ops = some s → s.o
       obtain ⟨t, ht, rfl⟩ := h
       rw [← nestOf_ops ops t ht]; rfl
 
+/-- A list taken apart around the loop at the place `k`. -/
+def nestAt : Nat → List Op → Option Nest
+  | 0, .for_ z c a b body :: post => some ⟨[], z, c, a, b, body, post⟩
+  | k + 1, op :: ops => (nestAt k ops).map fun s => { s with pre := op :: s.pre }
+  | _, _ => none
+
+theorem nestAt_ops : ∀ (k : Nat) (ops : List Op) (s : Nest), nestAt k ops = some s → s.ops = ops
+  | 0, ops, s, h => by
+    cases ops with
+    | nil => cases h
+    | cons op ops =>
+      cases op with
+      | for_ z c a b body => simp only [nestAt, Option.some.injEq] at h; subst h; rfl
+      | _ => simp only [nestAt] at h; cases h
+  | k + 1, [], s, h => by cases h
+  | k + 1, op :: ops, s, h => by
+    simp only [nestAt, Option.map_eq_some_iff] at h
+    obtain ⟨t, ht, rfl⟩ := h
+    rw [← nestAt_ops k ops t ht]; rfl
+
 theorem src_same {c : Ctx} {ops : List Op} {r r' : Reg}
     (h : (match src ops r, src ops r' with | some s, some t => decide (s = t) | _, _ => false) = true)
     {e e1 : Env} (he : evalOps c ops e = .next e1) : e1 r' = e1 r := by
@@ -274,42 +294,53 @@ theorem recount {c : Ctx} {z : Bool} {i d a b : Reg} {y : List Op} (hid : i ≠ 
     · refine absurd ⟨t, ht, hdb, allKeep_or hd hb⟩ hn
     · rw [k]; trivial
 
-/-- When the first loops of two pieces may be one: the second may go before
-what follows the first, they run over the same numbers, and their turns do
-not wait for each other. -/
+def Nest.loop (s : Nest) : Op := .for_ s.z s.c s.a s.b s.body
+
+/-- The first loops of two pieces next to each other, as far as that goes:
+what stands before the second goes before the first, or behind it with what
+follows it. Nothing stands before the second then. -/
+def Nest.near (x y : Nest) : Nest :=
+  let r := settle (x.loop :: x.post) y.pre
+  { x with pre := x.pre ++ r.1, post := x.post ++ r.2 }
+
+theorem Nest.near_same {c : Ctx} (x y : Nest) :
+    Same c (x.ops ++ y.ops) ((x.near y).pre ++ ((x.near y).loop :: ((x.near y).post ++ y.loop :: y.post))) := by
+  have s := settle_same (c := c) y.pre (x.loop :: x.post)
+  have := ((Same.rfl (c := c) (ops := x.pre)).append s).append (Same.rfl (c := c) (ops := y.loop :: y.post))
+  simpa only [Nest.near, Nest.ops, Nest.loop, List.append_assoc, List.cons_append] using this
+
+/-- When two loops may be one, the second with nothing before it, if they run
+over the same numbers: the second may go before what follows the first, and
+their turns do not wait for each other. -/
 def Nest.joins (x y : Nest) : Bool :=
-  x.z == y.z && apart [.for_ x.z x.c x.a x.b x.body] y.pre
-    && apart x.post (y.pre ++ [.for_ y.z y.c y.a y.b y.body])
+  x.z == y.z && apart x.post [y.loop]
     && fusable x.c x.a x.b x.body y.a y.b (.move y.c x.c :: y.body)
     && x.c != y.c && y.c != y.b && !nameAll x.c y.body && allKeep (· == y.c) y.body
-    && (match src (x.pre ++ y.pre) x.a, src (x.pre ++ y.pre) y.a with
-        | some s, some t => decide (s = t)
-        | _, _ => false)
-    && (match src (x.pre ++ y.pre) x.b, src (x.pre ++ y.pre) y.b with
+
+/-- The two run over the same numbers, by how these were made. -/
+def Nest.level (x y : Nest) : Bool :=
+  (match src x.pre x.a, src x.pre y.a with
+    | some s, some t => decide (s = t)
+    | _, _ => false)
+    && (match src x.pre x.b, src x.pre y.b with
         | some s, some t => decide (s = t)
         | _, _ => false)
 
-/-- `x` and then `y`, with the loops of the two that may be one as one: the
-first with the first, what is in them in the same way, and then the next. -/
-def join : Nat → List Op → List Op → List Op
-  | 0, x, y => x ++ y
-  | n + 1, x, y =>
-    match nestOf x, nestOf y with
-    | some s, some t =>
-      if s.joins t then
-        let more := .move t.c s.c :: t.body
-        let body := join n s.body more
-        let body := if allKeep (fun r => r == s.c || r == s.b) body then body else s.body ++ more
-        s.pre ++ t.pre ++ .for_ s.z s.c s.a s.b body :: .const t.c (zero s.z) :: join n s.post t.post
-      else x ++ y
-    | _, _ => x ++ y
+/-- The second loop goes before what follows the first. -/
+theorem Nest.swap {c : Ctx} {x y : Nest} (h : x.joins y = true) :
+    Same c (x.loop :: (x.post ++ y.loop :: y.post)) ([x.loop, y.loop] ++ (x.post ++ y.post)) := by
+  simp only [Nest.joins, Bool.and_eq_true] at h
+  have := ((Same.rfl (c := c) (ops := [x.loop])).append (swapOps (c := c) h.1.1.1.1.1.2)).append
+    (Same.rfl (c := c) (ops := y.post))
+  simpa [List.append_assoc] using this
 
-theorem Nest.join_same {c : Ctx} {x y : Nest} (h : x.joins y = true) :
-    Same c (x.ops ++ y.ops)
-      (x.pre ++ y.pre ++ .for_ x.z x.c x.a x.b (x.body ++ .move y.c x.c :: y.body)
-        :: .const y.c (zero x.z) :: (x.post ++ y.post)) := by
+theorem Nest.join_at {c : Ctx} {x y : Nest} (h : x.joins y = true) {e : Env} (ha : e y.a = e x.a) (hb : e y.b = e x.b) :
+    (evalOps c (x.loop :: (x.post ++ y.loop :: y.post)) e).Same
+      (evalOps c (.for_ x.z x.c x.a x.b (x.body ++ .move y.c x.c :: y.body)
+        :: .const y.c (zero x.z) :: (x.post ++ y.post)) e) := by
+  refine ((Nest.swap (c := c) h) e).trans ?_
   simp only [Nest.joins, Bool.and_eq_true, bne_iff_ne, Bool.not_eq_true'] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨h0, h1⟩, h2⟩, h3⟩, hc⟩, hd⟩, hn⟩, hk⟩, h4⟩, h5⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨h0, _⟩, h3⟩, hc⟩, hd⟩, hn⟩, hk⟩ := h
   have h0 : y.z = x.z := (eq_of_beq h0).symm
   have hf := h3
   simp only [fusable, apart, Bool.and_eq_true, bne_iff_ne] at hf
@@ -318,52 +349,28 @@ theorem Nest.join_same {c : Ctx} {x y : Nest} (h : x.joins y = true) :
   have ky : allKeep (· == y.b) y.body = true := by
     simp only [allKeep, Bool.and_eq_true] at ky
     exact allKeep_mono ky.2 (by intro r hr; simp at hr ⊢; simp [hr])
-  -- what stands after the first loop goes behind the second
-  have s1 : Same c (x.ops ++ y.ops)
-      (x.pre ++ ([.for_ x.z x.c x.a x.b x.body] ++ y.pre) ++ [.for_ y.z y.c y.a y.b y.body] ++ (x.post ++ y.post)) := by
-    have := (swapOps (c := c) h2)
-    have := ((Same.rfl (c := c) (ops := x.pre ++ [.for_ x.z x.c x.a x.b x.body])).append this).append
-      (Same.rfl (c := c) (ops := y.post))
-    simpa [Nest.ops, List.append_assoc] using this
-  -- the first loop goes behind what stands before the second
-  have s2 : Same c
-      (x.pre ++ ([.for_ x.z x.c x.a x.b x.body] ++ y.pre) ++ [.for_ y.z y.c y.a y.b y.body] ++ (x.post ++ y.post))
-      ((x.pre ++ y.pre) ++ [.for_ x.z x.c x.a x.b x.body, .for_ x.z y.c y.a y.b y.body] ++ (x.post ++ y.post)) := by
-    rw [h0]
-    have := ((Same.rfl (c := c) (ops := x.pre)).append (swapOps (c := c) h1)).append
-      (Same.rfl (c := c) (ops := [.for_ x.z y.c y.a y.b y.body] ++ (x.post ++ y.post)))
-    simpa [List.append_assoc] using this
-  -- the second loop counts as the first does, and the two are one
-  have s3 : Same c
-      ((x.pre ++ y.pre) ++ [.for_ x.z x.c x.a x.b x.body, .for_ x.z y.c y.a y.b y.body] ++ (x.post ++ y.post))
-      (x.pre ++ y.pre ++ .for_ x.z x.c x.a x.b (x.body ++ .move y.c x.c :: y.body)
-        :: .const y.c (zero x.z) :: (x.post ++ y.post)) := by
-    have : Same c ((x.pre ++ y.pre) ++ [.for_ x.z x.c x.a x.b x.body, .for_ x.z y.c y.a y.b y.body])
-        ((x.pre ++ y.pre) ++ ([.for_ x.z x.c x.a x.b (x.body ++ .move y.c x.c :: y.body)] ++ [.const y.c (zero x.z)])) := by
-      intro e
-      rw [evalOps_append c (x.pre ++ y.pre), evalOps_append c (x.pre ++ y.pre)]
-      cases he : evalOps c (x.pre ++ y.pre) e with
-      | next e1 =>
-        have f := (fuseOps (c := c) (z := x.z) h3 (src_same h4 he) (src_same h5 he)).andThen
-          (k := evalOps c [.const y.c (zero x.z)]) (l := evalOps c [.const y.c (zero x.z)]) fun _ => Res.Same.rfl _
-        rw [← evalOps_append, ← evalOps_append] at f
-        refine Res.Same.trans ?_ f
-        show (evalOps c [.for_ x.z x.c x.a x.b x.body, .for_ x.z y.c y.a y.b y.body] e1).Same
-          (evalOps c [.for_ x.z x.c x.a x.b x.body, .for_ x.z x.c y.a y.b (.move y.c x.c :: y.body),
-            .const y.c (zero x.z)] e1)
-        rw [evalOps_cons, evalOps_cons c (.for_ x.z x.c x.a x.b x.body)]
-        rcases for_cases c x.z x.c x.a x.b x.body e1 with ⟨t, r⟩ | ⟨q, _⟩
-        · rw [r.eq]
-          cases hl : forN (evalOps c x.body) x.c t.2.2 t.1 t.2.1 e1 with
-          | next e2 =>
-            obtain ⟨k, hz⟩ := forN_zero (local_ops c sx).nobrk _ _ _ _ hl
-            exact recount hc hn sy hk hcb hd ky (hz.trans (turns_zero r.1 k))
-          | _ => exact Res.Same.rfl _
-        · rw [q]; exact Res.Same.rfl _
+  have two : (evalOps c [x.loop, y.loop] e).Same
+      (evalOps c [.for_ x.z x.c x.a x.b (x.body ++ .move y.c x.c :: y.body), .const y.c (zero x.z)] e) := by
+    -- the second loop counts as the first does, and the two are one
+    have f := (fuseOps (c := c) (z := x.z) h3 ha hb).andThen
+      (k := evalOps c [.const y.c (zero x.z)]) (l := evalOps c [.const y.c (zero x.z)]) fun _ => Res.Same.rfl _
+    rw [← evalOps_append, ← evalOps_append] at f
+    refine Res.Same.trans ?_ f
+    show (evalOps c [.for_ x.z x.c x.a x.b x.body, .for_ y.z y.c y.a y.b y.body] e).Same
+      (evalOps c [.for_ x.z x.c x.a x.b x.body, .for_ x.z x.c y.a y.b (.move y.c x.c :: y.body),
+        .const y.c (zero x.z)] e)
+    rw [h0, evalOps_cons, evalOps_cons c (.for_ x.z x.c x.a x.b x.body)]
+    rcases for_cases c x.z x.c x.a x.b x.body e with ⟨t, r⟩ | ⟨q, _⟩
+    · rw [r.eq]
+      cases hl : forN (evalOps c x.body) x.c t.2.2 t.1 t.2.1 e with
+      | next e2 =>
+        obtain ⟨k, hz⟩ := forN_zero (local_ops c sx).nobrk _ _ _ _ hl
+        exact recount hc hn sy hk hcb hd ky (hz.trans (turns_zero r.1 k))
       | _ => exact Res.Same.rfl _
-    have := this.append (Same.rfl (c := c) (ops := x.post ++ y.post))
-    simpa [List.append_assoc] using this
-  exact (s1.trans s2).trans s3
+    · rw [q]; exact Res.Same.rfl _
+  have := two.andThen (k := evalOps c (x.post ++ y.post)) (l := evalOps c (x.post ++ y.post)) fun _ => Res.Same.rfl _
+  rw [← evalOps_append, ← evalOps_append] at this
+  exact this
 
 /-- A loop whose turns do the same is the same. -/
 theorem Same.loop {c : Ctx} {z : Bool} {i a b : Reg} {x y : List Op} (h : Same c x y)
@@ -379,33 +386,79 @@ theorem Same.loop {c : Ctx} {z : Bool} {i a b : Reg} {x y : List Op} (h : Same c
     · trivial
   · trivial
 
+/-- The two as one: `j` does the same to the loops in them, and to those that
+follow them. -/
+def Nest.both (j : List Op → List Op → List Op) (s t : Nest) : List Op :=
+  let more := .move t.c s.c :: t.body
+  let body := j s.body more
+  let body := if allKeep (fun r => r == s.c || r == s.b) body then body else s.body ++ more
+  .for_ s.z s.c s.a s.b body :: .const t.c (zero s.z) :: j s.post t.post
+
+theorem Nest.both_at {c : Ctx} {j : List Op → List Op → List Op} (hj : ∀ x y, Same c (x ++ y) (j x y))
+    {s t : Nest} (h : s.joins t = true) {e : Env} (ha : e t.a = e s.a) (hb : e t.b = e s.b) :
+    (evalOps c (s.loop :: (s.post ++ t.loop :: t.post)) e).Same (evalOps c (s.both j t) e) := by
+  refine (Nest.join_at h ha hb).trans ?_
+  have hk : allKeep (fun r => r == s.c || r == s.b) (s.body ++ .move t.c s.c :: t.body) = true := by
+    simp only [Nest.joins, fusable, Bool.and_eq_true] at h
+    obtain ⟨⟨⟨⟨⟨_, h3⟩, _⟩, _⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨⟨_, kx⟩, ky⟩, _⟩, _⟩, _⟩ := h3
+    rw [allKeep_append, Bool.and_eq_true]
+    exact ⟨allKeep_mono kx (by intro r hr; simp at hr ⊢; rcases hr with k | k <;> simp [k]),
+      allKeep_mono ky (by intro r hr; simp at hr ⊢; rcases hr with k | k <;> simp [k])⟩
+  have one : Same c [.for_ s.z s.c s.a s.b (s.body ++ .move t.c s.c :: t.body)] [.for_ s.z s.c s.a s.b
+      (if allKeep (fun r => r == s.c || r == s.b) (j s.body (.move t.c s.c :: t.body)) then
+        j s.body (.move t.c s.c :: t.body) else s.body ++ .move t.c s.c :: t.body)] := by
+    split
+    · rename_i k; exact Same.loop (hj _ _) hk k
+    · exact Same.rfl
+  have := one.append ((Same.rfl (c := c) (ops := [.const t.c (zero s.z)])).append (hj s.post t.post))
+  exact this e
+
+/-- The loops of `s` and `t` as one, if they may be and the operations tell
+that they run over the same numbers. -/
+def glue (j : List Op → List Op → List Op) (s t : Nest) : Option (List Op) :=
+  let s := s.near t
+  if s.joins t && s.level t then some (s.pre ++ s.both j t) else none
+
+/-- `x` and then `y`, with the loops of the two that may be one as one: the
+first with the first, what is in them in the same way, and then the next. -/
+def join : Nat → List Op → List Op → List Op
+  | 0, x, y => x ++ y
+  | n + 1, x, y =>
+    match nestOf x, nestOf y with
+    | some s, some t => (glue (join n) s t).getD (x ++ y)
+    | _, _ => x ++ y
+
+theorem glue_same {c : Ctx} {j : List Op → List Op → List Op} (hj : ∀ x y, Same c (x ++ y) (j x y))
+    {s0 t : Nest} {new : List Op} (hn : glue j s0 t = some new) : Same c (s0.ops ++ t.ops) new := by
+  refine (Nest.near_same s0 t).trans ?_
+  simp only [glue] at hn
+  revert hn
+  generalize s0.near t = s
+  intro hn
+  split at hn
+  · rename_i h
+    simp only [Option.some.injEq] at hn; subst hn
+    simp only [Nest.level, Bool.and_eq_true] at h
+    obtain ⟨h, h4, h5⟩ := h
+    intro e
+    rw [evalOps_append, evalOps_append]
+    cases he : evalOps c s.pre e with
+    | next e1 => exact Nest.both_at hj h (src_same h4 he) (src_same h5 he)
+    | _ => exact Res.Same.rfl _
+  · cases hn
+
 theorem join_same {c : Ctx} : ∀ (n : Nat) (x y : List Op), Same c (x ++ y) (join n x y)
   | 0, _, _ => Same.rfl
   | n + 1, x, y => by
     simp only [join]
     split
     · rename_i s t hs ht
-      split
-      · rename_i h
-        rw [← nestOf_ops x s hs, ← nestOf_ops y t ht]
-        refine (Nest.join_same h).trans ?_
-        have hk : allKeep (fun r => r == s.c || r == s.b) (s.body ++ .move t.c s.c :: t.body) = true := by
-          simp only [Nest.joins, fusable, Bool.and_eq_true] at h
-          obtain ⟨⟨⟨⟨⟨⟨⟨_, h3⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := h
-          obtain ⟨⟨⟨⟨⟨_, kx⟩, ky⟩, _⟩, _⟩, _⟩ := h3
-          rw [allKeep_append, Bool.and_eq_true]
-          exact ⟨allKeep_mono kx (by intro r hr; simp at hr ⊢; rcases hr with k | k <;> simp [k]),
-            allKeep_mono ky (by intro r hr; simp at hr ⊢; rcases hr with k | k <;> simp [k])⟩
-        have one : Same c [.for_ s.z s.c s.a s.b (s.body ++ .move t.c s.c :: t.body)] [.for_ s.z s.c s.a s.b
-            (if allKeep (fun r => r == s.c || r == s.b) (join n s.body (.move t.c s.c :: t.body)) then
-              join n s.body (.move t.c s.c :: t.body) else s.body ++ .move t.c s.c :: t.body)] := by
-          split
-          · rename_i k; exact Same.loop (join_same n _ _) hk k
-          · exact Same.rfl
-        have := ((Same.rfl (c := c) (ops := s.pre ++ t.pre)).append one).append
-          ((Same.rfl (c := c) (ops := [.const t.c (zero s.z)])).append (join_same (c := c) n s.post t.post))
-        simpa [List.append_assoc] using this
-      · exact Same.rfl
+      cases hg : glue (join n) s t with
+      | none => exact Same.rfl
+      | some new =>
+        have := glue_same (join_same (c := c) n) hg
+        rwa [nestOf_ops x s hs, nestOf_ops y t ht] at this
     · exact Same.rfl
 
 /-- The registers of `T` agree. -/
@@ -446,7 +499,7 @@ theorem copy_rel {c : Ctx} {T : Regs} {b : List Op} {f : Reg → Reg} (hf : Rena
   rw [hrun]
   have hsim : Sim (T.add i) f (e.set i (.nat (x + j)))
       ((e'.set k (.nat j)).set (f i) (.nat (x + j))) := by
-    refine Sim.set hf.inj (fun r hr => ?_) i _
+    refine Sim.set (fun r => hf.inj r i) (fun r hr => ?_) _
     have : r ≠ k := fun q => by rw [q, hk] at hr; cases hr
     rw [hf.same r hr, Env.set_ne this, h r hr]
   have := (flowOps (Ctx.Eqv.rfl c) hf.inj b _ S' hS' _ _ hsim).no_brk (Q' := fun _ _ => False)

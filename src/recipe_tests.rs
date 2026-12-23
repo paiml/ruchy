@@ -1,9 +1,10 @@
 //! The rewrites against the interpreter, and against Lean, which must
 //! also refuse a version that a recipe did not make.
 
-use super::{apply, parse, proof, Step};
+use super::{apply, parse, proof, text, Step, What};
 use crate::ast::BinOp;
 use crate::ir::{Const, Module, Op};
+use crate::types::{Size, Ty};
 
 /// `rows` has a loop in a loop, with a count of its own for each run.
 const ROWS: &str = "\
@@ -38,29 +39,54 @@ fn module(src: &str) -> Module {
 }
 
 fn step(func: &str, which: usize, turns: u32) -> Step {
+    let func = func.to_string();
+    let what = What::Jam(which, turns);
+    Step { func, what }
+}
+
+fn fuse(func: &str, which: usize, other: usize) -> Step {
+    let what = What::Fuse(which, other);
     Step {
         func: func.to_string(),
-        which,
-        turns,
+        what,
+    }
+}
+
+fn inline(func: &str, called: &str) -> Step {
+    let what = What::Inline(called.to_string());
+    Step {
+        func: func.to_string(),
+        what,
     }
 }
 
 #[test]
 fn a_recipe_is_read_line_by_line() {
-    let text = "-- a note\njam rows 0 8 -- and why\n\n  jam cols 12 2\n";
-    assert_eq!(
-        parse(text),
-        Ok(vec![step("rows", 0, 8), step("cols", 12, 2)])
-    );
+    let note = "-- a note\njam rows 0 8 -- and why\n\n  jam cols 12 2\nfuse f 0 3\ninline f g\n";
+    let wanted = vec![
+        step("rows", 0, 8),
+        step("cols", 12, 2),
+        fuse("f", 0, 3),
+        inline("f", "g"),
+    ];
+    assert_eq!(parse(note), Ok(wanted.clone()));
+    let plain = "jam rows 0 8\njam cols 12 2\nfuse f 0 3\ninline f g\n";
+    assert_eq!(text(&wanted), plain);
     for (text, line) in [
         ("jam rows 0 1", 1),
         ("\njam rows 0 65", 2),
         ("jam rows x 4", 1),
         ("unroll f 0 4", 1),
         ("jam f 0", 1),
+        ("fuse f 0", 1),
+        ("fuse f 0 -1", 1),
+        ("inline f", 1),
+        ("inline f g 2", 1),
     ] {
-        let wanted =
-            format!("line {line}: a step is `jam <function> <loop> <turns>`, with 2 to 64 turns");
+        let wanted = format!(
+            "line {line}: a step is `jam <function> <loop> <turns>` with 2 to 64 turns, \
+             `fuse <function> <loop> <loop>` or `inline <function> <called function>`"
+        );
         assert_eq!(parse(text), Err(wanted), "{text}");
     }
 }
@@ -113,7 +139,7 @@ def main : Nat := f 3 4
         why(src, step("f", 5, 4)),
         "jam f 5 4: the function has 5 loops"
     );
-    assert_eq!(why(src, step("g", 0, 4)), "no function `g`");
+    assert_eq!(why(src, step("g", 0, 4)), "jam g 0 4: no function `g`");
     let rows = "\
 def f (n : Nat) (o : Vec Nat k) : Vec Nat k :=
   let mut y := o
@@ -360,7 +386,7 @@ def main : f64 :=
     );
     assert!(accepted(&plain, &fast, &done));
     // The turns left over are a loop in a loop again.
-    let all = crate::recipe::nests(&fast);
+    let all = crate::rewrite::nests(&fast);
     let which = *all
         .iter()
         .filter(|(f, _)| f == "product")
@@ -375,4 +401,247 @@ def main : f64 :=
         crate::vm::run(&plain).expect("a value")
     );
     assert!(accepted(&plain, &more, &done));
+}
+
+/// A program of small functions: a mean, a length and an angle, for each row.
+const HELPERS: &str = "\
+def mean (x : Vec f64 n) : f64 requires 0 < x.len :=
+  let mut s := 0.0
+  for i in 0..x.len do
+    s := s + x[i]
+  s / nat_to_f64 x.len
+
+def dot (a : Vec f64 n) (b : Vec f64 n) : f64 :=
+  let mut s := 0.0
+  for i in 0..a.len do
+    s := s + a[i] * b[i]
+  s
+
+def cosine (a : Vec f64 k) (b : Vec f64 k) : f64 requires 0 < a.len :=
+  let ab := dot a b
+  let aa := dot a a
+  let bb := dot b b
+  let m := mean a
+  ab / (aa * bb + 1.0) + m
+
+def row (x : Vec f64 n) (at : Nat) (w : Vec f64 k) : f64 requires at * w.len + w.len <= x.len && w.len < 100 && at < 100 :=
+  let mut s := 0.0
+  for j in 0..w.len do
+    s := s + x[at * w.len + j] * w[j]
+  s
+
+def rows (x : Vec f64 n) (w : Vec f64 k) (o : Vec f64 m) : Vec f64 m requires o.len * w.len <= x.len && w.len < 100 && o.len < 100 :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := row x i w
+  y
+
+def main : f64 :=
+  let ⟨n, z⟩ := zeros LENGTH
+  let mut a := z
+  let mut b := z
+  for i in 0..n do
+    a[i] := nat_to_f64 (i % 13) * 0.7 - 3.0
+    b[i] := nat_to_f64 (i % 5) * 0.3 - 0.5
+  let ⟨no, zo⟩ := zeros 5
+  let ⟨nw, w⟩ := fill 3 0.7
+  let y := rows a w zo
+  cosine a b + sum y
+";
+
+/// The four sums of `cosine` as one loop, and `rows` with a loop of its own
+/// in place of a call, several turns at once.
+fn helpers() -> Vec<Step> {
+    let mut steps = vec![inline("cosine", "dot"); 3];
+    steps.extend([inline("cosine", "mean"), fuse("cosine", 0, 1)]);
+    steps.extend([fuse("cosine", 0, 2), fuse("cosine", 0, 1)]);
+    steps.extend([inline("rows", "row"), step("rows", 0, 2)]);
+    steps
+}
+
+fn func<'a>(m: &'a Module, name: &str) -> &'a crate::ir::Func {
+    m.fns.iter().find(|f| f.name == name).expect(name)
+}
+
+/// The number of loops anywhere in `ops`.
+fn all_loops(ops: &[Op]) -> usize {
+    let inside = |op: &Op| {
+        crate::rust::inner(op)
+            .into_iter()
+            .map(all_loops)
+            .sum::<usize>()
+    };
+    let this = |op: &Op| usize::from(matches!(op, Op::For(..))) + inside(op);
+    ops.iter().map(this).sum()
+}
+
+#[test]
+fn functions_become_part_of_what_calls_them() {
+    let plain = module(&HELPERS.replace("LENGTH", "30"));
+    let (fast, _) = apply(&plain, &helpers()).expect("a version");
+    fast.verify().expect("a program");
+    // One loop, or two if `a` and `b` have not the same length: the types
+    // say that they have, and the operations do not.
+    assert_eq!(all_loops(&func(&fast, "cosine").body), 1 + 2 + 2);
+    let calls = |f: &str| {
+        let mut n = 0;
+        fn all(ops: &[Op], n: &mut usize) {
+            for op in ops {
+                *n += usize::from(matches!(op, Op::Call(..)));
+                crate::rust::inner(op).into_iter().for_each(|b| all(b, n));
+            }
+        }
+        all(&func(&fast, f).body, &mut n);
+        n
+    };
+    // What is left of a call is there to say that `requires` does not hold:
+    // once for `mean`, and in `rows` for each turn and for those left over.
+    assert_eq!((calls("cosine"), calls("rows")), (1, 3));
+    assert_eq!(crate::vm::run(&fast), crate::vm::run(&plain));
+    // The registers have the types they have where the function is called.
+    let sizes = |f: &crate::ir::Func| {
+        let ks = f.regs.iter().filter_map(|t| match t {
+            Ty::Vec(_, Size::Param(name)) => Some(name.clone()),
+            _ => None,
+        });
+        ks.collect::<std::collections::BTreeSet<_>>()
+    };
+    assert_eq!(sizes(func(&fast, "cosine")), sizes(func(&plain, "cosine")));
+    // With nothing in `a` the call of `mean` says what does not hold.
+    let empty = module(&HELPERS.replace("LENGTH", "0").replace("zeros 5", "zeros 0"));
+    let (fast, _) = apply(&empty, &helpers()[..7]).expect("a version");
+    let e = crate::vm::run(&empty).expect_err("a fault");
+    assert_eq!(crate::vm::run(&fast).expect_err("a fault"), e);
+}
+
+#[test]
+fn a_call_or_a_loop_that_has_to_stay_says_why() {
+    let src = "\
+def one (n : Nat) : Nat ensures result == n + 1 := n + 1
+def opened (n : Nat) : Nat :=
+  let ⟨k, v⟩ := fill n 2
+  let mut w := v
+  w.len + k
+def f (n : Nat) (m : Nat) : Nat :=
+  let a := one n
+  let b := opened n
+  let mut s := 0
+  for i in 0..n do
+    s := s + i + opened i
+  let mut t := s
+  for i in 0..n do
+    t := t + i
+  let mut u := 0
+  for i in 0..m do
+    u := u + i
+  let mut w : Int := 0
+  let to : Int := 4
+  for i in 0..to do
+    w := w + i
+  for i in 0..n do
+    for j in 0..n do
+      u := u + 1
+  s + t * 10 + a + b + u * 1000 + (if w == 6 then 1 else 0)
+def main : Nat := f 3 4 + f 4 4
+";
+    let plain = module(src);
+    let why = |s: Step| apply(&plain, &[s]).expect_err("no version");
+    let same = "the second loop does not follow the first in the same list";
+    for (step, wanted) in [
+        (
+            inline("f", "one"),
+            "it has `ensures`, which a call checks too",
+        ),
+        (inline("f", "main"), "the function does not call it"),
+        (fuse("f", 0, 1), "one of the two uses what the other wrote"),
+        (fuse("f", 1, 3), "one counts `Nat`s and the other `Int`s"),
+        (fuse("f", 1, 0), same),
+        (fuse("f", 1, 5), same),
+        (fuse("f", 1, 6), "the function has 6 loops"),
+    ] {
+        assert_eq!(why(step.clone()), format!("{step}: {wanted}"));
+    }
+    assert_eq!(why(inline("f", "g")), "inline f g: no function `g`");
+    // Two loops over 3 and 4 numbers, and over 4 and 4.
+    let (fast, _) = apply(&plain, &[fuse("f", 1, 2)]).expect("a version");
+    fast.verify().expect("a program");
+    assert_eq!(crate::vm::run(&fast), crate::vm::run(&plain));
+    // The first call stands in no loop, and the second one does.
+    let step = inline("f", "opened");
+    let (fast, _) = apply(&plain, std::slice::from_ref(&step)).expect("a version");
+    fast.verify().expect("a program");
+    assert_eq!(crate::vm::run(&fast), crate::vm::run(&plain));
+    let e = apply(&plain, &[step.clone(), step]).expect_err("no version");
+    let wanted = "it opens a vector, and the call is in a loop or a branch";
+    assert_eq!(e, format!("inline f opened: {wanted}"));
+}
+
+/// What a search is offered: `cosine` has no loop before it has those of
+/// what it calls, and a function that calls itself stays a call.
+#[test]
+fn a_search_is_offered_what_can_be_done() {
+    let plain = module(&HELPERS.replace("LENGTH", "30"));
+    let offered = crate::rewrite::calls(&plain);
+    let wanted = [("cosine", "mean"), ("cosine", "dot"), ("rows", "row")];
+    assert_eq!(offered, wanted.map(|(f, g)| inline(f, g)));
+    assert_eq!(crate::rewrite::pairs(&plain), []);
+    let (whole, _) = apply(&plain, &helpers()[..4]).expect("a version");
+    // Those over `a` first, and of the others the ones that have to ask.
+    let pairs = [(0, 1), (0, 3), (1, 3), (0, 2), (1, 2), (2, 3)];
+    let wanted = pairs.map(|(a, b)| fuse("cosine", a, b));
+    assert_eq!(crate::rewrite::pairs(&whole), wanted);
+    let (one, _) = apply(&plain, &helpers()[..7]).expect("a version");
+    assert_eq!(crate::rewrite::pairs(&one), []);
+    let again = "\
+def f (n : Nat) : Nat :=
+  let mut s := 0
+  for i in 0..n do
+    s := s + (if i > 2 then f (i - 1) else i)
+  s
+def g (n : Nat) : Nat := f n + 1
+def main : Nat := g 7
+";
+    assert_eq!(crate::rewrite::calls(&module(again)), []);
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn lean_accepts_functions_in_place_of_their_calls() {
+    let plain = module(&HELPERS.replace("LENGTH", "30"));
+    let steps = helpers();
+    let (fast, done) = apply(&plain, &steps).expect("a version");
+    let mut versions = vec![(fast.clone(), true)];
+    // A check left out, one that lets all go on, and another argument.
+    let mut wrong = |change: &mut dyn FnMut(&mut Op) -> bool| {
+        let mut version = fast.clone();
+        edit(&mut version, change);
+        versions.push((version, false));
+    };
+    wrong(&mut |op| match op {
+        Op::If(_, _, fails) if matches!(fails[..], [Op::Call(..), Op::Loop(_)]) => {
+            *op = Op::Block(Vec::new());
+            true
+        }
+        _ => false,
+    });
+    wrong(&mut |op| match op {
+        Op::If(_, _, fails) if matches!(fails[..], [Op::Call(..), Op::Loop(_)]) => {
+            fails.pop();
+            true
+        }
+        _ => false,
+    });
+    wrong(&mut |op| match op {
+        Op::Index(_, a, _) => {
+            *a += 1;
+            true
+        }
+        _ => false,
+    });
+    std::thread::scope(|s| {
+        for (n, (version, right)) in versions.iter().enumerate() {
+            let (plain, done) = (&plain, &done);
+            s.spawn(move || assert_eq!(accepted(plain, version, done), *right, "version {n}"));
+        }
+    });
 }

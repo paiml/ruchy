@@ -38,25 +38,26 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn cache_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os(CACHE_VAR) {
+    let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+    let dir = if let Some(v) = std::env::var_os(CACHE_VAR) {
         let s = v.to_string_lossy();
         if s.is_empty() || s == "0" || s.eq_ignore_ascii_case("off") {
             return None;
         }
-        return Some(PathBuf::from(v));
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
-        if !xdg.is_empty() {
-            return Some(PathBuf::from(xdg).join("ruchy").join("proofs"));
-        }
-    }
-    std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(|h| PathBuf::from(h).join(".cache").join("ruchy").join("proofs"))
+        PathBuf::from(v)
+    } else if let Some(xdg) = set("XDG_CACHE_HOME") {
+        PathBuf::from(xdg).join("ruchy").join("proofs")
+    } else {
+        let home = PathBuf::from(set("HOME")?);
+        home.join(".cache").join("ruchy").join("proofs")
+    };
+    // Lean runs in another folder.
+    std::path::absolute(dir).ok()
 }
 
 fn read_cache(dir: &Path, key: &str) -> Option<String> {
-    std::fs::read_to_string(dir.join(format!("{key}.out"))).ok()
+    let text = std::fs::read_to_string(dir.join(format!("{key}.out"))).ok()?;
+    (!text.trim().is_empty()).then_some(text)
 }
 
 fn write_cache(dir: &Path, key: &str, out: &str) {
@@ -269,7 +270,10 @@ fn check_part(
     let res = std::fs::read(&printed)
         .map_err(at)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    (res, completed)
+    // Every file asks something: no answer means that Lean could not work,
+    // as with too little memory, and says nothing of the proof.
+    let answered = res.as_ref().is_ok_and(|text| !text.trim().is_empty());
+    (res, completed && answered)
 }
 
 /// Minimal std-only SHA-256 (FIPS 180-4) for content-addressed proof caching.

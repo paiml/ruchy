@@ -21,6 +21,28 @@ def allStay (x : Bool) (n : Nat) : List Op → Bool
 
 end
 
+mutual
+
+theorem Op.stays_succ {x : Bool} : ∀ (op : Op) (n : Nat), op.stays x n = true → op.stays x (n + 1) = true
+  | .ite _ t f, n, h => by
+    simp only [Op.stays, Bool.and_eq_true] at h ⊢; exact ⟨allStay_succ t n h.1, allStay_succ f n h.2⟩
+  | .block b, n, h | .loop b, n, h | .for_ _ _ _ _ b, n, h => by
+    simp only [Op.stays] at h ⊢; exact allStay_succ b (n + 1) h
+  | .brk m, n, h => by
+    simp only [Op.stays, decide_eq_true_eq] at h ⊢; exact Nat.lt_succ_of_lt h
+  | .ret _, _, h => h
+  | .const .., _, _ | .move .., _, _ | .bin .., _, _ | .un .., _, _ | .call .., _, _ | .prim .., _, _
+  | .agg .., _, _ | .variant .., _, _ | .get .., _, _ | .isVariant .., _, _ | .payload .., _, _
+  | .len .., _, _ | .index .., _, _ | .setIndex .., _, _ | .setField .., _, _ => rfl
+
+/-- What stays inside `n` things that a `break` can leave stays inside more. -/
+theorem allStay_succ {x : Bool} : ∀ (ops : List Op) (n : Nat), allStay x n ops = true → allStay x (n + 1) ops = true
+  | [], _, _ => rfl
+  | op :: ops, n, h => by
+    simp only [allStay, Bool.and_eq_true] at h ⊢; exact ⟨op.stays_succ n h.1, allStay_succ ops n h.2⟩
+
+end
+
 /-- If the run goes on, the registers of `p` are as in `e`. -/
 def Res.Kept (p : Reg → Bool) (e : Env) : Res → Prop
   | .next e' | .brk _ e' => ∀ r, p r = true → e' r = e r

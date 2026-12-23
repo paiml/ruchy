@@ -1,8 +1,9 @@
 //! What `lean/Ruchy/Ir.lean` says a program means, held to the interpreter.
 //!
-//! Every operation on every pair of edge values, and whole programs. Both
-//! sides write the value or the fault as text, bits for floats, and the
-//! texts must be the same.
+//! Every operation on numbers, on every pair of edge values; places at the
+//! ends of a vector and of a string, and loops at the ends of the numbers;
+//! and whole programs. Both sides write the value or the fault as text, bits
+//! for floats, and the texts must be the same.
 
 use super::{constant, program};
 use crate::ast::{BinOp, UnOp};
@@ -169,7 +170,82 @@ fn table() -> Vec<(String, String)> {
     all
 }
 
-/// Programs for what the table does not reach: loops, `break`s, calls,
+/// Places in and outside a vector and a string, read and written, and loops
+/// over the least and the greatest numbers.
+fn places() -> Vec<Module> {
+    let nats = |ns: &[u64]| ns.iter().map(|n| Const::Nat(*n)).collect::<Vec<_>>();
+    let ints = |ns: &[i64]| ns.iter().map(|n| Const::Int(*n)).collect::<Vec<_>>();
+    let vector = Ty::Vec(Box::new(Ty::Nat), crate::types::Size::Unknown);
+    let mut all = Vec::new();
+    for (ty, places) in [
+        (Ty::Nat, nats(&[0, 1, 2, 3, 1 << 32, u64::MAX])),
+        (Ty::Int, ints(&[0, 2, 3, -1, i64::MIN, i64::MAX])),
+    ] {
+        for at in places {
+            let numbers = (0..3).map(|k| Op::Const(k, Const::Nat(5 + u64::from(k))));
+            let mut body: Vec<Op> = numbers.collect();
+            body.extend([Op::List(3, vec![0, 1, 2]), Op::Const(4, at.clone())]);
+            let regs = |last: &Ty| {
+                let (n, v) = (Ty::Nat, vector.clone());
+                vec![n.clone(), n.clone(), n, v, ty.clone(), last.clone()]
+            };
+            for (last, ty) in [
+                (Op::Index(5, 3, 4), &Ty::Nat),
+                (Op::SetIndex(5, 3, 4, 0), &vector),
+                (Op::Len(5, 3), &Ty::Nat),
+            ] {
+                let mut body = body.clone();
+                body.push(last);
+                all.push(module(regs(ty), body, 5));
+            }
+            for text in ["", "né"] {
+                let body = vec![
+                    Op::Const(0, Const::Str(text.to_string())),
+                    Op::Const(1, at.clone()),
+                    Op::Len(2, 0),
+                    Op::Index(3, 0, 1),
+                    Op::Bin(4, BinOp::Add, 2, 3),
+                ];
+                let regs = vec![Ty::Str, ty.clone(), Ty::Nat, Ty::Nat, Ty::Nat];
+                all.push(module(regs, body, 4));
+            }
+        }
+    }
+    let (least, most) = (i64::MIN, i64::MAX);
+    for (ty, from, to) in [
+        (
+            Ty::Nat,
+            nats(&[0, 3, 3, 5, u64::MAX - 2]),
+            nats(&[3, 0, 3, 6, u64::MAX]),
+        ),
+        (
+            Ty::Int,
+            ints(&[-2, 2, least, most - 1, most]),
+            ints(&[2, -2, least + 2, most, least]),
+        ),
+    ] {
+        for (lo, hi) in from.into_iter().zip(to) {
+            // The last of them, and how many.
+            let turn = vec![Op::Move(2, 3), Op::Bin(4, BinOp::Add, 4, 5)];
+            let body = vec![
+                Op::Const(0, lo.clone()),
+                Op::Const(1, hi),
+                Op::Const(2, lo),
+                Op::Const(4, Const::Nat(0)),
+                Op::Const(5, Const::Nat(1)),
+                Op::For(3, 0, 1, turn),
+                Op::Tuple(6, vec![2, 4]),
+            ];
+            let (t, n) = (ty.clone(), Ty::Nat);
+            let both = Ty::Tuple(vec![t.clone(), n.clone()]);
+            let regs = vec![t.clone(), t.clone(), t.clone(), t, n.clone(), n, both];
+            all.push(module(regs, body, 6));
+        }
+    }
+    all
+}
+
+/// Programs for what the tables do not reach: loops, `break`s, calls,
 /// contracts, records, sum types, vectors and the built-ins of `Prims.lean`.
 const PROGRAMS: &[&str] = &[
     // The end of a `for` is read once, and an empty one leaves things as they are.
@@ -185,6 +261,8 @@ const PROGRAMS: &[&str] = &[
     "def main : Nat :=\n  let mut x := 1\n  for i in 0..70 do\n    x := x * 2\n  x\n",
     "def main : Nat :=\n  let mut x := 5\n  for i in 0..6 do\n    x := x - 1\n  x\n",
     "def main : Int :=\n  let mut x : Int := 100\n  for i in 0..9 do\n    x := (0 - x) * 7 / 3 % 1000\n  x\n",
+    // Arithmetic modulo 2^64.
+    "def edge (i : Nat) : Nat :=\n  if i < 3 then i else if i < 6 then 9223372036854775804 + i else 18446744073709551607 + i\ndef main : Nat :=\n  let mut s := 7\n  for i in 0..9 do\n    for j in 0..9 do\n      s := wrapping_mul (wrapping_add s (wrapping_mul (edge i) (edge j))) 1099511628211\n      s := wrapping_add (wrapping_mul s 31) (wrapping_add (edge i) (edge j))\n      s := wrapping_sub (wrapping_mul s 5) (wrapping_sub (edge i) (edge j))\n  s\n",
     // Calls in calls, and a contract that holds and one that does not.
     "def fib (n : Nat) : Nat := if n < 2 then n else fib (n - 1) + fib (n - 2)\ndef main : Nat := fib 12\n",
     "def half (n : Nat) : Nat requires n % 2 == 0 ensures result * 2 == n :=\n  n / 2\ndef main : Nat := half 10 + half 7\n",
@@ -195,6 +273,8 @@ const PROGRAMS: &[&str] = &[
     "type L := | Nil | Cons Int L\ndef build (n : Int) (l : L) : L := if n == 0 then l else build (n - 1) (Cons n l)\ndef total_of (l : L) (acc : Int) : Int := match l | Nil => acc | Cons x rest => total_of rest (acc + x)\ndef main : Int := total_of (build 50 Nil) 0\n",
     // Floats in loops, sums and the built-ins that convert.
     "def main : f64 :=\n  let ⟨n, z⟩ := zeros 40\n  let mut a := z\n  for i in 0..40 do\n    a[i] := sqrt_f64 (nat_to_f64 i) / 3.0\n  let mut s := 0.0\n  for i in 0..40 do\n    s := s * 0.5 + max_f64 a[i] (min_f64 2.0 (abs_f64 (1.0 - a[i])))\n  s + sum a\n",
+    // Names and texts that are not ASCII.
+    "def fois_é (n : Nat) (é : Str) : Nat := n * é.len\ndef main : Nat := fois_é 3 \"né\\n→\"\n",
     "def main : f32 :=\n  let mut s := f64_to_f32 0.1\n  for i in 0..30 do\n    s := s * f64_to_f32 1.5 - nat_to_f32 i\n  s\n",
 ];
 
@@ -267,20 +347,47 @@ fn every_operation_gives_in_lean_what_the_interpreter_gives() {
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn programs_give_in_lean_what_the_interpreter_gives() {
+    let programs = PROGRAMS.iter().map(|src| {
+        let module = compiled(src);
+        module.unwrap_or_else(|e| panic!("{e}\n{src}"))
+    });
     let mut cases = Vec::new();
-    for src in PROGRAMS {
-        let module = compiled(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    for module in programs.chain(places()) {
+        module.verify().expect("a program");
         let gives = interpreted(&module).expect("few calls");
-        let prog = program(&module, "main").unwrap_or_else(|e| panic!("{e}\n{src}"));
+        let prog = program(&module, &mut vec!["main".to_string()]);
+        let prog = prog.unwrap_or_else(|e| panic!("{e}\n{}", module.dump()));
         cases.push((format!("Prog.run {prog} prims 100000 \"main\" []"), gives));
     }
-    let wrong = compare("", &cases, 4);
+    let wrong = compare("", &cases, 12);
     assert!(
         wrong.is_empty(),
         "{} differ:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+const PRIMS: &str = include_str!("../lean/Ruchy/Prims.lean");
+
+/// The built-ins that the functions of a module use.
+fn builtins(module: &Module) -> Vec<String> {
+    fn all(ops: &[Op], names: &mut Vec<String>) {
+        for op in ops {
+            if let Op::Prim(_, name, _) = op {
+                names.push(name.clone());
+            }
+            let inner = crate::rust::inner(op);
+            inner.into_iter().for_each(|ops| all(ops, names));
+        }
+    }
+    let mut names = Vec::new();
+    for f in &module.fns {
+        all(&f.body, &mut names);
+        let conds = f.requires.iter().chain(&f.ensures);
+        conds.for_each(|c| all(&c.ops, &mut names));
+    }
+    names
 }
 
 /// The programs of the list that `RUCHY_PROGRAMS` names, one path a line:
@@ -302,7 +409,13 @@ fn listed_programs_give_in_lean_what_the_interpreter_gives() {
             *left.entry("does not compile".to_string()).or_default() += 1;
             continue;
         };
-        let prog = match program(&module, "main") {
+        // The names that `Prims.lean` has a meaning for.
+        let known = |name: &str| PRIMS.contains(&format!("  | \"{name}\", ["));
+        if let Some(name) = builtins(&module).into_iter().find(|n| !known(n)) {
+            *left.entry(format!("uses `{name}`")).or_default() += 1;
+            continue;
+        }
+        let prog = match program(&module, &mut vec!["main".to_string()]) {
             Ok(prog) => prog,
             Err(e) => {
                 let why = e.split_once(": ").map_or(e.as_str(), |(_, why)| why);
@@ -321,14 +434,8 @@ fn listed_programs_give_in_lean_what_the_interpreter_gives() {
         }
     }
     let wrong = compare("", &cases, cases.len().div_ceil(16).max(1));
-    // A built-in that `Prims.lean` does not know is no difference.
-    let (unknown, wrong): (Vec<_>, Vec<_>) =
-        wrong.into_iter().partition(|w| w.ends_with("Lean: stuck"));
-    println!(
-        "{} the same, {} with a built-in not in Prims.lean, left out {left:?}",
-        cases.len() - unknown.len() - wrong.len(),
-        unknown.len()
-    );
+    let same = cases.len() - wrong.len();
+    println!("{same} the same, left out {left:?}");
     assert!(
         wrong.is_empty(),
         "{} differ:\n{}",
@@ -341,7 +448,7 @@ fn listed_programs_give_in_lean_what_the_interpreter_gives() {
 fn what_lean_has_no_meaning_for_is_refused() {
     let refused = |src: &str| {
         let module = compiled(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-        program(&module, "main").expect_err("refused")
+        program(&module, &mut vec!["main".to_string()]).expect_err("refused")
     };
     assert_eq!(
         refused("def main : f64 :=\n  let ⟨n, a⟩ := zeros 3\n  sum (a + a)\n"),

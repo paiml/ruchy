@@ -34,17 +34,32 @@ fn the_bounds_are_those_of_the_sign_test() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_fails_or_does_not_end_is_an_error() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Folder::new().expect("a folder");
+    // Written by another process: one that this process has open cannot
+    // run, and a test beside this one may start a program just then.
     let script = |text: &str| {
         let path = dir.0.join("program");
-        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).expect("written");
-        let mode = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&path, mode).expect("a mode");
+        let mut write = std::process::Command::new("sh");
+        write.args([
+            "-c",
+            "printf '#!/bin/sh\n%s\n' \"$1\" > \"$0\"; chmod 755 \"$0\"",
+        ]);
+        assert!(write.arg(&path).arg(text).status().expect("sh").success());
         path
     };
     let limit = Duration::from_secs(20);
-    assert_eq!(run(&script("echo 7"), limit).expect("runs").0, "7\n");
+    let said = run(&script("echo 7"), limit).expect("runs").0;
+    assert_eq!((said.size, said.start.as_str()), (2, "7\n"));
+    // More than a pipe holds, and two texts that differ at the end only.
+    let much = |end: &str| {
+        let lines = "seq 100000 | sed 's/.*/a line of a long text/'";
+        let program = script(&format!("{lines}; echo {end}"));
+        run(&program, limit).expect("runs").0
+    };
+    let said = much("one");
+    assert_eq!((said.size, said.start.len()), (2_200_004, 2000));
+    assert_eq!(said, much("one"));
+    assert_ne!(said, much("two"));
     let e = run(&script("exit 3"), limit).expect_err("a fault");
     assert_eq!(e, "the program stopped with a fault");
     let e = run(&script("exec sleep 30"), Duration::from_millis(100)).expect_err("too long");

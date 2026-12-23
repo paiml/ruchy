@@ -433,3 +433,185 @@ def f (x : Vec Nat n) : Nat :=
     if x[i] == 37 then
       s := s + 1
   s
+# rows-by-dot | r c | any | a x or
+def row (a : Vec T k) (x : Vec T m) (at : Nat) : T requires at + x.len <= a.len :=
+  let mut s := $0.0
+  for j in 0..x.len do
+    s := s + PAIR(a[at + j], x[j])
+  s
+def f (a : Vec T k) (x : Vec T m) (o : Vec T n) : Vec T n requires o.len * x.len <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := row a x (i * x.len)
+  y
+# angle | r | flat-long | u v
+def inner (a : Vec T n) (b : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..a.len do
+    s := s + a[i] * b[i]
+  s
+def f (a : Vec T n) (b : Vec T n) : T :=
+  let ab := inner a b
+  let aa := inner a a
+  let bb := inner b b
+  ab / ({sqrt} (aa * bb) + $0.001)
+# errors | r | flat-long | u v
+def squares (a : Vec T n) (b : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..a.len do
+    s := s + (a[i] - b[i]) * (a[i] - b[i])
+  s
+def widths (a : Vec T n) (b : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..a.len do
+    s := s + {abs} (a[i] - b[i])
+  s
+def widest (a : Vec T n) (b : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..a.len do
+    s := {max} s ({abs} (a[i] - b[i]))
+  s
+def f (a : Vec T n) (b : Vec T n) : T :=
+  squares a b * $0.001 + widths a b * $0.001 + widest a b
+# summary | r | flat-long | u
+def least (x : Vec T n) : T :=
+  let mut s := $1000.0
+  for i in 0..x.len do
+    s := {min} s x[i]
+  s
+def greatest (x : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := {max} s x[i]
+  s
+def added (x : Vec T n) : T :=
+  let mut s := $0.0
+  for i in 0..x.len do
+    s := s + ONE(x[i])
+  s
+def f (x : Vec T n) : T :=
+  greatest x - least x + added x * $0.001
+# standard-by-parts | r c | any | a cols oa
+def middle (a : Vec T k) (at : Nat) (cols : Nat) : T requires at + cols <= a.len :=
+  let mut s := $0.0
+  for j in 0..cols do
+    s := s + a[at + j]
+  s * $0.01
+def spread (a : Vec T k) (at : Nat) (cols : Nat) (m : T) : T requires at + cols <= a.len :=
+  let mut s := $0.0
+  for j in 0..cols do
+    s := s + (a[at + j] - m) * (a[at + j] - m)
+  s * $0.01
+def f (a : Vec T n) (cols : Nat) (o : Vec T n) : Vec T n requires cols > 0 :=
+  let mut y := o
+  for i in 0..o.len / cols do
+    let m := middle a (i * cols) cols
+    let v := {sqrt} (spread a (i * cols) cols m) + $0.001
+    for j in 0..cols do
+      y[i * cols + j] := (a[i * cols + j] - m) / v
+  y
+# nearest-by-pair | r c q | flat | a c cols few or
+def gap (a : Vec T k) (at : Nat) (b : Vec T l) (to : Nat) (cols : Nat) : T requires at + cols <= a.len && to + cols <= b.len :=
+  let mut s := $0.0
+  for j in 0..cols do
+    s := s + (a[at + j] - b[to + j]) * (a[at + j] - b[to + j])
+  s
+def f (a : Vec T k) (c : Vec T l) (cols : Nat) (few : Nat) (o : Vec T n) : Vec T n requires o.len * cols <= a.len && few * cols <= c.len :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut best := $1000000.0
+    for g in 0..few do
+      best := {min} best (gap a (i * cols) c (g * cols) cols)
+    y[i] := best
+  y
+# matmul-by-cell | n n n | square | a b n oa
+def cell (a : Vec T k) (at : Nat) (b : Vec T l) (to : Nat) (n : Nat) : T requires at + n <= a.len && to < n && n * n <= b.len && n < 100000 :=
+  let mut s := $0.0
+  for h in 0..n do
+    s := s + a[at + h] * b[h * n + to]
+  s
+def f (a : Vec T k) (b : Vec T l) (n : Nat) (o : Vec T m) : Vec T m requires n * n <= a.len && n * n <= b.len && n * n <= o.len && n < 100000 :=
+  let mut c := o
+  for i in 0..n do
+    for j in 0..n do
+      c[i * n + j] := cell a (i * n) b j n
+  c
+# polynomial | r w | long | u w or
+def at_point (c : Vec T m) (x : T) : T :=
+  let mut s := $0.0
+  for j in 0..c.len do
+    s := s * x + c[j]
+  s
+def f (u : Vec T k) (c : Vec T m) (o : Vec T n) : Vec T n requires o.len <= u.len :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := at_point c u[i]
+  y
+# window-by-part | r w | long | l taps or
+def part (x : Vec T k) (at : Nat) (w : Nat) : T requires at + w <= x.len :=
+  let mut s := $0.0
+  for j in 0..w do
+    s := s + ONE(x[at + j])
+  s
+def f (x : Vec T k) (w : Nat) (o : Vec T n) : Vec T n requires o.len + w <= x.len :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := part x i w * $0.01
+  y
+# peak-share | r c | any | a cols or
+def peak (a : Vec T k) (at : Nat) (cols : Nat) : T requires at + cols <= a.len :=
+  let mut s := $0.0
+  for j in 0..cols do
+    s := {max} s a[at + j]
+  s
+def whole (a : Vec T k) (at : Nat) (cols : Nat) : T requires at + cols <= a.len :=
+  let mut s := $0.0
+  for j in 0..cols do
+    s := s + a[at + j]
+  s
+def f (a : Vec T k) (cols : Nat) (o : Vec T n) : Vec T n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := peak a (i * cols) cols / (whole a (i * cols) cols + $1.0)
+  y
+# blend | r | flat-long | u v or
+def scaled (x : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..x.len do
+    y[i] := ONE(x[i])
+  y
+def sums (x : Vec T n) (z : Vec T n) (o : Vec T n) : Vec T n :=
+  let mut y := o
+  for i in 0..x.len do
+    y[i] := PAIR(x[i], z[i])
+  y
+def f (x : Vec T n) (z : Vec T n) (o : Vec T n) : Vec T n :=
+  sums (scaled x o) z o
+# digests | r c | any | a cols or | Nat
+def digest (a : Vec Nat k) (at : Nat) (cols : Nat) : Nat requires at + cols <= a.len :=
+  let mut h := 7
+  for j in 0..cols do
+    h := (h * 31 + a[at + j] % 1000) % 1000003
+  h
+def f (a : Vec Nat k) (cols : Nat) (o : Vec Nat n) : Vec Nat n requires o.len * cols <= a.len :=
+  let mut y := o
+  for i in 0..o.len do
+    y[i] := digest a (i * cols) cols
+  y
+# rolls | r | flat-long | u | Nat
+def rolled (x : Vec Nat n) (by_ : Nat) : Nat requires by_ < 1000 :=
+  let mut h := 7
+  for i in 0..x.len do
+    h := (h * by_ + x[i] % 1000) % 1000003
+  h
+def f (x : Vec Nat n) : Nat :=
+  rolled x 31 + rolled x 37 + rolled x 41
+# counts | r | flat-long | u | Nat
+def many (x : Vec Nat n) (v : Nat) : Nat :=
+  let mut s := 0
+  for i in 0..x.len do
+    if x[i] == v then
+      s := s + 1
+  s
+def f (x : Vec Nat n) : Nat :=
+  many x 3 + many x 7 * 2 + many x 11 * 3

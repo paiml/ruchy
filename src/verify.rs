@@ -192,8 +192,11 @@ impl Verify<'_> {
                 let mut inside = written.clone();
                 inside[*var as usize] = true;
                 self.breakable(ops, inside)?;
-                // The loop may run no times.
-                Ok(Some(written))
+                // The loop may run no times, and what its counter holds
+                // after it is not said.
+                let mut after = written;
+                after[*var as usize] = false;
+                Ok(Some(after))
             }
             Op::Break(n) => {
                 let depth = (*n as usize).checked_add(1);

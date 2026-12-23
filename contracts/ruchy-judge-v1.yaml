@@ -14,15 +14,15 @@ metadata:
 
 equations:
   a_proven_version_gives_the_same:
-    formula: "∀ prim fuel f args: (plain.run prim fuel f args).Eqv (fast.run prim fuel f args)"
+    formula: "∀ prim f args v: (∃ n, plain.run prim n f args = .ok v) ↔ (∃ n, fast.run prim n f args = .ok v)"
     domain: "Programs of the IR without effects and function values, for every meaning of the built-ins"
     invariants:
       - "A value of the plain program is the value of the fast one"
-      - "Where the plain program gives no value, the fast one gives none"
+      - "Where the plain program gives no value, however long it runs, the fast one gives none"
       - "The theorem rests on propext, Classical.choice and Quot.sound at most"
   lean_means_what_the_interpreter_does:
     formula: "∀ p in tested programs: Prog.run (lean p) prims == interpreter(p)"
-    domain: "Every operation on edge values, and whole programs"
+    domain: "Every operation on numbers on edge values, places in vectors and strings, the ends of loops, and whole programs"
     invariants:
       - "What Lean has no meaning for is refused, never printed as something else"
   a_word_needs_the_whole_interval:
@@ -53,7 +53,7 @@ falsification_tests:
     prediction: "verified"
     if_fails: "A planted wrong version was accepted, or a right one refused"
   - id: FALSIFY-JUDGE-002
-    rule: "Lean and the interpreter agree on every operation"
+    rule: "Lean and the interpreter agree on every operation on numbers"
     test: "every_operation_gives_in_lean_what_the_interpreter_gives"
     prediction: "verified"
     if_fails: "A theorem would be about another language than the one that runs"
@@ -73,6 +73,17 @@ falsification_tests:
     prediction: "verified"
     if_fails: "Noise could be called a gain"
 
+  - id: FALSIFY-JUDGE-006
+    rule: "A function in place of its call keeps the check of its requires"
+    test: "lean_accepts_functions_in_place_of_their_calls"
+    prediction: "verified"
+    if_fails: "A version without the check was accepted"
+  - id: FALSIFY-JUDGE-007
+    rule: "A Lean that gives no answer is asked again"
+    test: "no_answer_is_not_kept"
+    prediction: "verified"
+    if_fails: "A right version would be refused for good"
+
 qa_gate:
   id: QA-RUCHY-JUDGE
   name: "Ruchy judge soundness gate"
@@ -84,3 +95,5 @@ qa_gate:
     - "programs_give_in_lean_what_the_interpreter_gives"
     - "two_programs_that_differ_are_not_timed"
     - "the_bounds_are_those_of_the_sign_test"
+    - "lean_accepts_functions_in_place_of_their_calls"
+    - "no_answer_is_not_kept"
