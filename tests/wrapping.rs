@@ -285,6 +285,42 @@ fn direct_wasm_refuses_them_as_values() {
     }
 }
 
+/// Nor does it take those built-ins it can write in line, once they are given
+/// to a function or put in a value: that would call another function.
+#[test]
+fn direct_wasm_writes_a_built_in_in_line_or_refuses_it() {
+    for (name, from, to, one) in [
+        ("int_to_f64", "Int", "f64", "3"),
+        ("f64_to_f32", "f64", "f32", "3.5"),
+        ("f32_to_f64", "f32", "f64", "(f64_to_f32 3.5)"),
+    ] {
+        let ap = format!("def ap (g : {from} -> {to}) (x : {from}) : {to} := g x\n");
+        let given = format!("{ap}def main : {to} := ap {name} {one}\n");
+        let kept = format!("def main : {to} :=\n  let p := ({name}, 1)\n  p.1 {one}\n");
+        for src in [given, kept] {
+            let Ok(ast) = ruchy::parse::parse(&src) else {
+                panic!("{src}");
+            };
+            if ruchy::check::check(&ast).is_err() {
+                continue; // a tuple may not hold a function
+            }
+            let why = ruchy::wasm::emit_direct(&module(&src), &[]).expect_err(&src);
+            let wanted = format!("direct WASM does not yet support built-in value `{name}`");
+            assert_eq!(why, wanted, "{src}");
+        }
+        let called = format!("def main : {to} :=\n  let g := {name}\n  g {one}\n");
+        let mapped = format!("def main : {to} := (map {name} [{one}, {one}])[1]\n");
+        for (n, src) in [called, mapped].iter().enumerate() {
+            let want = run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
+            if let Some(got) = in_wasm(&format!("{name}-{n}"), src) {
+                // A runtime writes `3` for `3.0`.
+                let number = |text: &str| text.trim().parse::<f64>().expect(text);
+                assert_eq!(number(&want.expect(src)), number(&got), "{src}");
+            }
+        }
+    }
+}
+
 /// A place before the first, such as `c - 48` for a byte below `0`, is far
 /// past the end of the vector once it has wrapped.
 #[test]
