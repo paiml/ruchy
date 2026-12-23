@@ -1,4 +1,4 @@
-import Count.ExecV
+import Count.Exec
 
 /-!
 Inputs of at most 64 bytes. From 4 bytes on, two windows of the same size, one at the
@@ -9,58 +9,12 @@ the same bits, so that `or` does not count a byte twice.
 
 namespace Count
 
-open Kraken.X64
+open Kraken.X64 Asm
 
 variable {C : Ctx} {v : V} {n : Nat}
 
-/-! ### Facts for all paths -/
-
-/-- The registers that the function must give back have their values from the entry. -/
-structure Keep (C : Ctx) (g : Reg64 → BitVec 64) : Prop where
-  rsp : g .rsp = C.s0.regs.rsp
-  saved : ∀ r ∈ saved, g r = C.s0.regs.get64 r
-
-/-- The registers that the code writes. -/
-def free : Reg64 → Bool
-  | .rax | .rcx | .rdx | .rsi | .rdi => true
-  | _ => false
-
-/-- Writing one of the other registers does not disturb that. -/
-theorem Keep.upd {g : Reg64 → BitVec 64} (h : Keep C g) {d : Reg64} {x : BitVec 64}
-    (hd : free d = true) : Keep C (upd g d x) := by
-  have ne : ∀ r, r ∈ Reg64.rsp :: Count.saved → Count.upd g d x r = g r := fun r hr => by
-    unfold Count.upd
-    rw [ite_eq_right (by rintro rfl; cases r <;> simp_all [Count.saved, free])]
-  exact ⟨(ne _ (by simp)).trans h.rsp, fun r hr => (ne r (by simp [hr])).trans (h.saved r hr)⟩
-
-macro "keep" h:term : tactic =>
-  `(tactic| (repeat (refine Keep.upd ?_ rfl)) <;> exact $h)
-
-theorem E_ret' {k n : Nat} {rel : Int64}
-    (hd : listing.lookup k = some ⟨.regular .W64 .W64 .ret, n, rel⟩) (hk : Keep C v.g)
-    (h : (v.g .rax).toNat = cnt C.hit C.xs.length) : C.E k v := E_ret hd hk.rsp hk.saved h
-
-/-- The address `[rdi + e]`, when `rdi` points to byte `o`. -/
-theorem addr_start {o m : Nat} {e : Int64} (h : v.g .rdi = C.p + .ofNat 64 o)
-    (he : e.toBitVec = .ofNat 64 m) :
-    v.addr (ptr .rdi e) = some (C.p + .ofNat 64 (o + m)) := by
-  show some (v.g .rdi + e.toBitVec) = _
-  rw [h, he, BitVec.add_assoc, ← BitVec.ofNat_add]
-
-/-- The address `[rdi + rsi - m]`, when `rdi` points to byte `o` and `rsi` is `r`. -/
-theorem addr_end {o r m : Nat} {e : Int64} (h : v.g .rdi = C.p + .ofNat 64 o)
-    (hr : v.g .rsi = .ofNat 64 r) (he : .ofNat 64 m + e.toBitVec = 0#64) (hm : m ≤ o + r) :
-    v.addr (ptr2 .rdi .rsi e) = some (C.p + .ofNat 64 (o + r - m)) := by
-  show some (v.g .rdi + v.g .rsi + e.toBitVec) = _
-  obtain ⟨d, hd⟩ := Nat.exists_eq_add_of_le hm
-  rw [h, hr, BitVec.add_assoc C.p, ← BitVec.ofNat_add, hd, Nat.add_sub_cancel_left,
-    Nat.add_comm m d, BitVec.ofNat_add, BitVec.add_assoc, BitVec.add_assoc, he, BitVec.add_zero]
-
 /-- The top bit of 255 is set, that of 0 is not. -/
 theorem msb_ite (b : Bool) : (if b then 255#8 else 0#8 : BitVec 8).msb = b := by cases b <;> rfl
-
-theorem toNat_ofNat_lt {n : Nat} (h : n < 2 ^ 64) : (BitVec.ofNat 64 n).toNat = n := by
-  rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt h]
 
 /-- The mask of a comparison has a bit for each hit. -/
 theorem mask_hit {w o : Nat} {m : BitVec 64} {x : BitVec 512}
@@ -100,16 +54,16 @@ structure Entry (C : Ctx) (v : V) (n w : Nat) : Prop where
   len : C.xs.length = n
   rdi : v.g .rdi = C.p + .ofNat 64 0
   rsi : v.g .rsi = .ofNat 64 n
-  keep : Keep C v.g
+  keep : Keep C.toCtx v.g
   mm0 : ∀ i, i < w → (v.q .mm0).lane 8 i = C.c.toBitVec
 
 /-- 32 to 64 bytes. -/
 theorem path32 (h : Entry C v n 32) (h1 : 32 ≤ n) (h2 : n ≤ 64) : C.E 0x19 v := by
   have hl := h.len
   have hr : (v.g .rsi).toNat = n := by rw [h.rsi, toNat_ofNat_lt (by omega)]
-  refine E_vpcmpeqb_mem rfl (0 + 0) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
+  refine E_vpcmpeqb_hit rfl (0 + 0) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
     fun x1 hx1 => ?_
-  refine E_vpcmpeqb_mem rfl (0 + n - 32) (by show _ + 32 ≤ _; omega)
+  refine E_vpcmpeqb_hit rfl (0 + n - 32) (by show _ + 32 ≤ _; omega)
     (addr_end h.rdi h.rsi (m := 32) rfl (by omega)) h.mm0 fun x2 hx2 => ?_
   refine E_vpmovmskb rfl (by decide) fun m1 hm1 => ?_
   refine E_vpmovmskb rfl (by decide) fun m2 hm2 => ?_
@@ -132,9 +86,9 @@ theorem path32 (h : Entry C v n 32) (h1 : 32 ≤ n) (h2 : n ≤ 64) : C.E 0x19 v
 theorem path16 (h : Entry C v n 16) (h1 : 16 ≤ n) (h2 : n < 32) : C.E 0x136 v := by
   have hl := h.len
   have hr : (v.g .rsi).toNat = n := by rw [h.rsi, toNat_ofNat_lt (by omega)]
-  refine E_vpcmpeqb_mem rfl (0 + 0) (by show _ + 16 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
+  refine E_vpcmpeqb_hit rfl (0 + 0) (by show _ + 16 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
     fun x1 hx1 => ?_
-  refine E_vpcmpeqb_mem rfl (0 + n - 16) (by show _ + 16 ≤ _; omega)
+  refine E_vpcmpeqb_hit rfl (0 + n - 16) (by show _ + 16 ≤ _; omega)
     (addr_end h.rdi h.rsi (m := 16) rfl (by omega)) h.mm0 fun x2 hx2 => ?_
   refine E_vpmovmskb rfl (by decide) fun m1 hm1 => ?_
   refine E_vpmovmskb rfl (by decide) fun m2 hm2 => ?_
@@ -156,10 +110,10 @@ theorem mask_eq8 {w i j : Nat} {m : BitVec 64} {x y z : BitVec 512}
     (hm : ∀ i, m.getLsbD i = (decide (i < w) && (x.lane 8 i).msb))
     (hx : ∀ i, i < w → x.lane 8 i = eq8 (y.lane 8 i) (z.lane 8 i))
     (hz : ∀ i, i < w → z.lane 8 i = C.c.toBitVec) (hi : i < w)
-    (hy : y.lane 8 i = (C.xs.getD j 0).toBitVec) : m.getLsbD i = C.hit j := by
-  rw [hm, hx i hi, hz i hi, hy, eq8]
-  simp only [UInt8.toBitVec_inj, Ctx.hit, hi, decide_true, Bool.true_and]
-  by_cases h : C.xs.getD j 0 = C.c
+    (hy : y.lane 8 i = C.byte j) : m.getLsbD i = C.hit j := by
+  rw [hm, hx i hi, hz i hi, hy, eq8, ← byte_eq]
+  simp only [hi, decide_true, Bool.true_and]
+  by_cases h : C.byte j = C.c.toBitVec
   · rw [ite_eq_left h, h, beq_self_eq_true]; rfl
   · rw [ite_eq_right h, beq_eq_false_iff_ne.mpr h]; rfl
 
@@ -262,12 +216,9 @@ theorem path4 (h : Entry C v n 16) (h1 : 4 ≤ n) (h2 : n < 8) : C.E 0x18e v := 
       rw [b2 i hi4]; simp [hi4, show 4 + i < 32 by omega]
     · simp [hi4]
 
-theorem eq_ofNat {x : BitVec 64} {k : Nat} (h : x.toNat = k) : x = .ofNat 64 k := by
-  rw [← h, BitVec.ofNat_toNat, BitVec.setWidth_eq]
-
 /-- At most 3 bytes, one at a time from the last to the first. `r` bytes are left. -/
 theorem byte_loop (hn : C.xs.length < 32) : ∀ (r : Nat) {v : V}, 0 < r → r ≤ C.xs.length →
-    v.g .rdi = C.p + .ofNat 64 0 → v.g .rsi = .ofNat 64 r → Keep C v.g →
+    v.g .rdi = C.p + .ofNat 64 0 → v.g .rsi = .ofNat 64 r → Keep C.toCtx v.g →
     (v.g .rdx).setWidth 8 = C.c.toBitVec →
     (v.g .rax).toNat + cnt C.hit r = cnt C.hit C.xs.length → C.E 0x1c4 v
   | 0, _, h, _, _, _, _, _, _ => absurd h (by decide)
@@ -276,7 +227,7 @@ theorem byte_loop (hn : C.xs.length < 32) : ∀ (r : Nat) {v : V}, 0 < r → r �
     have hc := cnt_le C.hit C.xs.length
     have hr' : (v.g .rsi).toNat = r + 1 := by rw [h_rsi, toNat_ofNat_lt (by omega)]
     refine E_zero rfl ?_
-    refine E_cmp8 rfl (0 + (r + 1) - 1) (by omega) (addr_end h_rdi h_rsi (m := 1) rfl (by omega))
+    refine E_cmp_hit rfl (0 + (r + 1) - 1) (by omega) (addr_end h_rdi h_rsi (m := 1) rfl (by omega))
       h_rdx fun _ => ?_
     refine E_sete rfl rfl fun y hy => ?_
     have hy' : y.toNat = (C.hit r).toNat := by

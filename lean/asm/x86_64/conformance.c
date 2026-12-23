@@ -1,8 +1,8 @@
 /* Tests for the model, part two: runs the tests of Conformance.lean on this
- * processor and compares. Then calls the whole function on slices that lie next to
- * pages that may not be read.
+ * processor and compares. Then calls the two whole functions on slices that lie next
+ * to pages that may not be read.
  *
- *   conformance count.bytes < tests
+ *   conformance count.bytes parse_simple.bytes < tests
  *
  * The state is put into the processor by returning from a signal handler: the
  * kernel then loads all registers and flags from the context of the signal. The
@@ -106,32 +106,67 @@ static void *map(void *at, size_t n, int prot) {
   return p;
 }
 
-/* Calls of the whole function, at both ends of memory between two closed pages. */
-static unsigned long whole(const char *file) {
-  size_t (*count)(const uint8_t *, size_t, uint8_t) = (void *)CODE;
-  enum { ROOM = 18 * PAGE };
-  uint8_t *a = map(0, ROOM + 2 * PAGE, PROT_NONE);
+/* Room for slices, between two closed pages. */
+enum { ROOM = 18 * PAGE };
+static uint8_t *room;
+
+static void open_room(void) { if (mprotect(room, ROOM, PROT_READ | PROT_WRITE)) die("mprotect"); }
+static void close_room(void) { if (mprotect(room, ROOM, PROT_READ)) die("mprotect"); }
+
+static void load(const char *file) {
   FILE *f = fopen(file, "r");
   unsigned b, size = 0;
-  unsigned long calls = 0;
-  a += PAGE;
+  if (!f) die(file);
   memset(CODE, 0xcc, PAGE);
-  if (!f) die("count.bytes");
   while (fscanf(f, "%2x", &b) == 1) CODE[size++] = b;
   fclose(f);
-  if (mprotect(a, ROOM, PROT_READ | PROT_WRITE)) die("mprotect");
-  srand(1);
-  for (int i = 0; i < ROOM; i++) a[i] = rand() % 3 ? 0x61 : rand();
-  if (mprotect(a, ROOM, PROT_READ)) die("mprotect");
+}
+
+/* Calls of the whole functions with slices at both ends of the room. */
+static unsigned long whole_count(const char *file) {
+  size_t (*count)(const uint8_t *, size_t, uint8_t) = (void *)CODE;
+  unsigned long calls = 0;
+  load(file);
+  open_room();
+  for (int i = 0; i < ROOM; i++) room[i] = rand() % 3 ? 0x61 : rand();
+  close_room();
   for (size_t n = 0; n <= ROOM; n += n < 1300 ? 1 : 997)
     for (int end = 0; end < 2; end++)
       for (int k = 0; k < 4; k++, calls++) {
-        const uint8_t *p = end ? a + ROOM - n : a;
+        const uint8_t *p = end ? room + ROOM - n : room;
         uint8_t c = k ? k == 1 ? 0x61 : rand() : 0;
         size_t want = 0;
         for (size_t i = 0; i < n; i++) want += p[i] == c;
-        if (count(p, n, c) != want) die("the whole function gives a wrong number");
+        if (count(p, n, c) != want) die("count gives a wrong number");
       }
+  return calls;
+}
+
+/* The texts have numbers of at most 6 digits, of up to 30, more bytes that are no
+ * digits, or any bytes. */
+static unsigned long whole_parse(const char *file) {
+  uint64_t (*parse)(const uint8_t *, size_t) = (void *)CODE;
+  static const int longest[] = {6, 30, 2, 0};
+  unsigned long calls = 0;
+  load(file);
+  for (int k = 0; k < 4; k++) {
+    open_room();
+    for (int i = 0, left = 0; i < ROOM; i++) {
+      if (!longest[k]) room[i] = rand();
+      else if (left) room[i] = rand() % 500 ? '0' + rand() % 10 : rand(), left--;
+      else room[i] = rand() % 48, left = rand() % (longest[k] + 1);
+    }
+    close_room();
+    for (size_t n = 0; n <= ROOM; n += n < 1300 ? 1 : 997)
+      for (int end = 0; end < 2; end++, calls++) {
+        const uint8_t *p = end ? room + ROOM - n : room;
+        uint64_t want = 0, field = 0;
+        for (size_t i = 0; i < n; i++)
+          if (p[i] >= 48) field = field * 10 + p[i] - 48;
+          else want += field, field = 0;
+        if (parse(p, n) != want + field) die("parse gives a wrong number");
+      }
+  }
   return calls;
 }
 
@@ -141,7 +176,7 @@ int main(int argc, char **argv) {
   stack_t alt = {.ss_sp = stack, .ss_size = sizeof stack};
   struct sigaction act = {.sa_sigaction = handler, .sa_flags = SA_SIGINFO | SA_ONSTACK};
   int sig[] = {SIGUSR1, SIGTRAP, SIGSEGV, SIGBUS, SIGILL};
-  if (argc != 2) die("which file has the bytes of the function?");
+  if (argc != 3) die("which files have the bytes of the functions?");
   if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("bmi2") || !__builtin_cpu_supports("popcnt"))
     die("this processor lacks AVX2, BMI2 or POPCNT");
   __cpuid_count(13, 0, a, b, c, d);
@@ -161,6 +196,9 @@ int main(int argc, char **argv) {
   if (bad) { fprintf(stderr, "conformance: %lu differences in %lu tests\n", bad, tests); return 1; }
   printf("%lu tests, %lu of them faults and %lu jumps, %d bits of each vector register: no difference\n",
          tests, stuck, jumps, high_at ? 512 : 256);
-  printf("%lu calls of the whole function next to closed pages: all right\n", whole(argv[1]));
+  room = map(0, ROOM + 2 * PAGE, PROT_NONE) + PAGE;
+  srand(1);
+  printf("%lu calls of count next to closed pages: all right\n", whole_count(argv[1]));
+  printf("%lu calls of parse next to closed pages: all right\n", whole_parse(argv[2]));
   return 0;
 }

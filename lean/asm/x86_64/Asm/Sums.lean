@@ -4,7 +4,7 @@ import Kraken.X64.OmniSemantics
 Sums, and how many of the first `n` values of a function are true.
 -/
 
-namespace Count
+namespace Asm
 
 /-- `f 0 + f 1 + ... + f (n - 1)` -/
 def sumN : Nat → (Nat → Nat) → Nat
@@ -112,4 +112,4 @@ theorem toNat_cpop {w : Nat} (x : BitVec w) : x.cpop.toNat = cnt x.getLsbD w := 
       omega
   rw [BitVec.toNat_cpop, h, Nat.zero_add]
 
-end Count
+end Asm

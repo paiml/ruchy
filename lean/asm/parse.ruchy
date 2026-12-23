@@ -1,0 +1,16 @@
+-- The sum of the numbers in a text of bytes, modulo 2^64. A byte from 48 up is
+-- a digit, any other byte ends a number. The machine code in this folder must
+-- give the same for every list of bytes.
+def parse (xs : Vec Nat n) : Nat :=
+  let mut sum := 0
+  let mut field := 0
+  for i in 0..xs.len do
+    let x := xs[i]
+    if x >= 48 then
+      field := wrapping_add (wrapping_mul field 10) (wrapping_sub x 48)
+    else
+      sum := wrapping_add sum field
+      field := 0
+  wrapping_add sum field
+
+def main : Nat := parse [49, 50, 44, 51]
