@@ -61,6 +61,17 @@ def either (start : Vec f64 n) : f64
     r := r + 1
   sum + v[0]
 
+def inc (x : f64) : f64 := x + 1.0
+
+-- The Rust does the `map` in the loop of the sum, after `w := v`.
+def late (v : Vec f64 n) : f64
+  requires v.len > 0 :=
+  let m := map inc v
+  let mut w := v
+  let s := sum m
+  w[0] := 9.0
+  s + w[0]
+
 def main : f64 :=
   let v := [1.0, 2.0, 3.0, 4.0]
-  turns v 6 * 1000.0 + kept v + either v / 1000.0
+  turns v 6 * 1000.0 + kept v + either v / 1000.0 + late v

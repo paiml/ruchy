@@ -29,6 +29,8 @@ fn the_last_read_of_a_vector_gives_it_away() {
     // what a function returns, and what it was given to write into
     assert!(!body(&text, "sweep").contains("r1.clone()"), "{text}");
     assert!(!body(&text, "pick").contains(".clone()"), "{text}");
+    // `v` is read again in the loop of the sum
+    assert!(body(&text, "late").contains("r0.clone();"), "{text}");
     // the contract of `bump` reads `o` once more
     assert!(body(&text, "bump").contains("r0.clone()"), "{text}");
 }

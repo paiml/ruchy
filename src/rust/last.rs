@@ -10,6 +10,7 @@
 //! on, so also for the next turn of a loop. If the answer were wrong the Rust
 //! would not compile: a value used after it is taken is an error to `rustc`.
 
+use super::fusion::FusionPlan;
 use super::{copied, inner, own, reg_ty, Emit, R};
 use crate::ir::{Func, Op, Reg};
 use crate::verify::parts;
@@ -22,8 +23,8 @@ type Live = HashSet<Reg>;
 
 struct Walk<'a> {
     f: &'a Func,
-    /// Registers whose old value is of use when they get a new one.
-    kept: &'a HashSet<Reg>,
+    /// Registers that are read where this does not see it.
+    kept: Live,
     /// What the contracts read when the function has returned.
     end: Live,
     /// What is read after each block and loop around the operation.
@@ -32,8 +33,10 @@ struct Walk<'a> {
     found: Option<Last>,
 }
 
-/// The last reads of `f`.
-pub(super) fn find(f: &Func, kept: &HashSet<Reg>) -> Last {
+/// The last reads of `f`. The vectors in `again` are filled once more when
+/// they get a new value. A `map` that is part of a later loop reads its vector
+/// there, not where it stands.
+pub(super) fn find(f: &Func, again: &HashSet<Reg>, plan: &FusionPlan) -> Last {
     fn reads(ops: &[Op], out: &mut Live) {
         for op in ops {
             out.extend(parts(op).1);
@@ -44,6 +47,8 @@ pub(super) fn find(f: &Func, kept: &HashSet<Reg>) -> Last {
     for c in &f.ensures {
         reads(&c.ops, &mut end);
     }
+    let late = plan.fused_maps.values().map(|(_, xs)| *xs);
+    let kept = again.iter().copied().chain(late).collect();
     let mut walk = Walk {
         f,
         kept,

@@ -930,13 +930,13 @@ impl<'m> Emit<'m> {
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
         self.taken = Rc::new(taken(f));
         self.again = again::again(f, &self.taken);
-        self.last = last::find(f, &self.again);
         self.lent = lent::find(f);
         self.named = alias::named(f);
         self.sums = sums::Sums::of(f);
         self.data = choice::data(f);
         self.known.clone_from(&f.params);
         self.plan = fusion::analyze(f);
+        self.last = last::find(f, &self.again, &self.plan);
         let leaf = fusion::is_leaf(f);
         let mut params = String::new();
         for p in &f.params {
