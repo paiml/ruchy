@@ -1,3 +1,4 @@
+use super::mul::made;
 use super::*;
 
 impl Walk<'_> {
@@ -583,6 +584,9 @@ impl Walk<'_> {
                 return;
             }
             ("nat", [i]) => return self.kept(dst, *i),
+            ("wrapping_add", [a, b]) => return self.wrapped(dst, BinOp::Add, *a, *b),
+            ("wrapping_sub", [a, b]) => return self.wrapped(dst, BinOp::Sub, *a, *b),
+            ("wrapping_mul", [a, b]) => return self.wrapped(dst, BinOp::Mul, *a, *b),
             _ => {}
         }
         let length = match (name, args) {
@@ -598,6 +602,52 @@ impl Walk<'_> {
             (Some(n), Ty::Vec(..)) => self.set(dst, Val::Vector(n)),
             _ => self.unknown(dst),
         }
+    }
+
+    /// `a op b` modulo 2^64 into `dst`: the result over the integers `% 2^64`,
+    /// which Lean takes from 0 up, also of a difference below 0. It cannot
+    /// fault, so there is no place to record.
+    ///
+    /// The result gets a name. If it stood for itself, the walk would compare
+    /// each product of a hash with all those before it. A sum or a product is
+    /// no less than it, and a difference no more: that follows, but `omega`
+    /// misses it where a number counts more than once, as in `a * 3`.
+    fn wrapped(&mut self, dst: Reg, op: BinOp, a: Reg, b: Reg) {
+        let (Some(x), Some(y)) = (self.whole(a), self.whole(b)) else {
+            return self.unknown(dst);
+        };
+        let nat = |t: &Term| u64::try_from(t.lit?).ok();
+        if let (Some(p), Some(q)) = (nat(&x), nat(&y)) {
+            let n = match op {
+                BinOp::Add => p.wrapping_add(q),
+                BinOp::Sub => p.wrapping_sub(q),
+                _ => p.wrapping_mul(q),
+            };
+            return self.set(dst, Val::Whole(lit(i128::from(n))));
+        }
+        let word = match op {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            _ => "*",
+        };
+        let mut exact = made(&x, word, &y);
+        if op == BinOp::Mul && x.lit.is_none() && y.lit.is_none() {
+            exact = self.product(&x, &y, &exact, true);
+        }
+        self.unknown(dst);
+        let Some(name) = self.whole(dst) else {
+            return;
+        };
+        let bound = if op == BinOp::Sub {
+            rel(&exact, "<=", &name)
+        } else {
+            rel(&name, "<=", &exact)
+        };
+        let left = made(&exact, "%", &lit(NAT_MAX + 1));
+        self.facts.push(Prop {
+            order: BTreeSet::new(),
+            ..both(&rel(&name, "=", &left), r"/\", &bound)
+        });
     }
 
     /// `dst` is the whole number in `a`, under another type.

@@ -130,6 +130,36 @@ theorem chosen_at_most (x y v t : Int)
     (hx : x <= t) (hy : y <= t) (hv : v = x \/ v = y) : v <= t := by
   omega
 
+-- `src/vc_walk.rs` states the result of `wrapping_add`, `wrapping_sub` and
+-- `wrapping_mul` as the result over the integers `% 2^64`. This is what 64-bit
+-- arithmetic gives, also for a difference below 0, as Lean's `%` is never
+-- below 0 where the divisor is above it.
+theorem wrapped_sum (a b : UInt64) :
+    ((a + b).toNat : Int) = ((a.toNat : Int) + b.toNat) % 18446744073709551616 := by
+  rw [UInt64.toNat_add]
+  omega
+
+theorem wrapped_difference (a b : UInt64) :
+    ((a - b).toNat : Int) = ((a.toNat : Int) - b.toNat) % 18446744073709551616 := by
+  have ha : a.toNat < 18446744073709551616 := a.toBitVec.isLt
+  have hb : b.toNat < 18446744073709551616 := b.toBitVec.isLt
+  rw [UInt64.toNat_sub]
+  omega
+
+theorem wrapped_product (a b : UInt64) :
+    ((a * b).toNat : Int) = ((a.toNat : Int) * b.toNat) % 18446744073709551616 := by
+  rw [UInt64.toNat_mul]
+  omega
+
+-- A sum or a product of such numbers is never less than what is left of it,
+-- and a difference never more.
+theorem wrapped_at_most (t : Int) (h : 0 <= t) : t % 18446744073709551616 <= t := by
+  omega
+
+theorem wrapped_at_least (x y : Int) (hx : x < 18446744073709551616) (hy : 0 <= y) :
+    x - y <= (x - y) % 18446744073709551616 := by
+  omega
+
 theorem rect_index_in_bounds (i r j c : Int)
     (hi0 : 0 <= i) (hir : i < r) (hj0 : 0 <= j) (hjc : j < c) :
     0 <= i * c + j /\ i * c + j < r * c := by
@@ -239,6 +269,11 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
 #print axioms chosen_multiple_at_most
 #print axioms chosen_difference_at_most
 #print axioms chosen_at_most
+#print axioms wrapped_sum
+#print axioms wrapped_difference
+#print axioms wrapped_product
+#print axioms wrapped_at_most
+#print axioms wrapped_at_least
 #print axioms rect_index_in_bounds
 #print axioms window_place_in_bounds
 #print axioms window_part_no_overflow

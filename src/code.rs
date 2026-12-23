@@ -28,6 +28,12 @@ pub(crate) enum Prim {
     F32ToF64,
     NatToF64,
     NatToF32,
+    /// `wrapping_add`: the sum of two `Nat`s modulo 2^64.
+    WrappingAdd,
+    /// `wrapping_sub`: their difference modulo 2^64.
+    WrappingSub,
+    /// `wrapping_mul`: their product modulo 2^64.
+    WrappingMul,
     SumF32,
     SqrtF64,
     SqrtF32,
@@ -161,6 +167,9 @@ impl Prim {
             "f32_to_f64" => Prim::F32ToF64,
             "nat_to_f64" => Prim::NatToF64,
             "nat_to_f32" => Prim::NatToF32,
+            "wrapping_add" => Prim::WrappingAdd,
+            "wrapping_sub" => Prim::WrappingSub,
+            "wrapping_mul" => Prim::WrappingMul,
             "sum_f32" => Prim::SumF32,
             "sqrt_f64" => Prim::SqrtF64,
             "sqrt_f32" => Prim::SqrtF32,
@@ -336,6 +345,9 @@ impl Prim {
             Prim::Map
             | Prim::Fill
             | Prim::Fin
+            | Prim::WrappingAdd
+            | Prim::WrappingSub
+            | Prim::WrappingMul
             | Prim::Cholesky
             | Prim::CholeskyF32
             | Prim::LuL

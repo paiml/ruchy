@@ -125,7 +125,7 @@ fn reached(order: &BTreeSet<(u32, u32)>, from: &BTreeSet<u32>, down: bool) -> BT
 }
 
 /// `a <word> b`, as in `a + b`.
-fn made(a: &Term, word: &str, b: &Term) -> Term {
+pub(super) fn made(a: &Term, word: &str, b: &Term) -> Term {
     Term {
         text: format!("({} {word} {})", a.text, b.text),
         lit: None,

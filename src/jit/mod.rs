@@ -12,7 +12,9 @@
 //! run back to the interpreter, at the same instruction and with
 //! nothing changed, for
 //!
-//! - contracts, calls of built-ins and of function values,
+//! - contracts, calls of function values, and calls of built-ins other than
+//!   `int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`, `fin`, the `sum` of
+//!   `f64`s and the wrapping arithmetic, which have templates,
 //! - an instruction the helper could not run without a fault,
 //! - a register that does not hold the kind of value its type says,
 //! - and any result that is not plain: an overflow, a zero divisor, a

@@ -209,6 +209,7 @@ impl<'m> Emit<'m> {
             "int_to_f64" | "nat_to_f64" => format!("({} as f64)", arg(0)?),
             "f64_to_f32" | "nat_to_f32" => format!("({} as f32)", arg(0)?),
             "f32_to_f64" => format!("f64::from({})", arg(0)?),
+            "wrapping_add" | "wrapping_sub" | "wrapping_mul" => format!("{}.{name}({})", arg(0)?, arg(1)?),
             "sum_f32" => format!(
                 "{{ let xs = {}; let mut t = 0.0f32; for x in xs.iter() {{ t += *x; }} if t.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ t }} }}",
                 arg(0)?

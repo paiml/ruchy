@@ -10,6 +10,17 @@ pub fn name(func: usize, goal: usize) -> String {
     format!("ob_{func}_{goal}")
 }
 
+/// How many results of wrapping arithmetic a theorem takes by their exact
+/// value. An index needs few, and each one of the long chain of a hash is
+/// more work for `omega`.
+const WRAPPED: usize = 8;
+
+/// Whether `fact` is such an exact value, as `Walk::wrapped` states it. No
+/// other fact has a remainder in it.
+fn wrapped(fact: &Prop) -> bool {
+    fact.text.contains(" % ")
+}
+
 /// How a theorem is proven: at first without the facts `late`.
 fn proof(late: &[usize]) -> String {
     if late.is_empty() {
@@ -21,24 +32,34 @@ fn proof(late: &[usize]) -> String {
 }
 
 impl Walk<'_> {
-    /// The unknowns `goal` names and every fact that shares an unknown with
-    /// it, directly or through another fact, with the unknowns of those. Each
-    /// fact once.
-    pub(super) fn near(&self, goal: &Prop) -> (BTreeSet<u32>, Vec<&Prop>) {
-        let mut vars = goal.vars.clone();
+    /// Which facts share an unknown with `vars`, directly or through another
+    /// fact; `vars` gets the unknowns of those too. Of the `wrapped` ones only
+    /// the last few: a theorem with fewer facts says no less.
+    fn linked(&self, vars: &mut BTreeSet<u32>) -> Vec<bool> {
         let mut used = vec![false; self.facts.len()];
+        let mut room = WRAPPED;
         loop {
             let before = vars.len();
-            for (fact, used) in self.facts.iter().zip(&mut used) {
-                if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
+            // From the last fact back: what a number was made of comes before it.
+            for (fact, used) in self.facts.iter().zip(&mut used).rev() {
+                let shares = fact.vars.is_empty() || !fact.vars.is_disjoint(vars);
+                if !*used && shares && (room > 0 || !wrapped(fact)) {
+                    room -= usize::from(wrapped(fact));
                     *used = true;
                     vars.extend(&fact.vars);
                 }
             }
             if vars.len() == before {
-                break;
+                return used;
             }
         }
+    }
+
+    /// The unknowns `goal` names and every fact `linked` to them, with the
+    /// unknowns of those. Each fact once.
+    pub(super) fn near(&self, goal: &Prop) -> (BTreeSet<u32>, Vec<&Prop>) {
+        let mut vars = goal.vars.clone();
+        let used = self.linked(&mut vars);
         let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
         let mut seen = HashSet::new();
         let once = held.filter(|(fact, _)| seen.insert(fact.text.as_str()));
@@ -62,9 +83,11 @@ impl Walk<'_> {
 
     /// Which facts of the theorem of `goal` the proof leaves out at first.
     /// One that an earlier theorem states follows from the others where that
-    /// one is proven, and one that says "or" may double the work.
+    /// one is proven, one that says "or" may double the work, and few places
+    /// need the exact value of a number that wrapped.
     pub(super) fn late(&self, goal: &Prop) -> Vec<usize> {
-        let late = |fact: &Prop| self.stated.contains(&fact.text) || fact.text.contains(r"\/");
+        let costs = |fact: &Prop| fact.text.contains(r"\/") || wrapped(fact);
+        let late = |fact: &Prop| self.stated.contains(&fact.text) || costs(fact);
         let facts = self.near(goal).1.into_iter().enumerate();
         facts.filter(|(_, f)| late(f)).map(|(n, _)| n).collect()
     }

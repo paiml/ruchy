@@ -121,6 +121,8 @@ fn short(stem: &str, ty: &str, given: &[&Expr]) -> Option<Expr> {
         ("f64_to", [x]) => x.typed("f64").cast("f32"),
         ("f32_to", [x]) => Expr::call("f64::from", &[&x.typed("f32")]),
         ("copysign", [x, sign]) => copysign(ty, x, sign),
+        // `wrapping_add` and the like: the end of the name is not a type.
+        ("wrapping", [_, _]) => Expr::method(&format!("wrapping_{ty}"), "u64", given),
         ("sum", [xs]) if ty == "f32" => sum("0.0_f32", xs),
         ("sum", [xs]) if ty.is_empty() => sum("0.0_f64", xs),
         _ => return None,

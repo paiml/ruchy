@@ -575,11 +575,7 @@ impl FnEmit<'_> {
                 self.emit_canon_f64();
             }
             "nat" => {} // Fin -> Nat is identity on i64
-            other => {
-                return Err(format!(
-                    "direct WASM does not yet support built-in value `{other}`"
-                ))
-            }
+            other => return prim_value(other),
         }
         Ok(())
     }
@@ -875,6 +871,7 @@ impl FnEmit<'_> {
             Op::Const(d, c) => self.emit_const(d, c)?,
             Op::Move(d, a) => self.emit_move(d, a),
             Op::PrimRef(d, name) => {
+                prim_value(name)?;
                 self.prim_refs.insert(*d, name.clone());
                 self.fn_refs.remove(d);
                 self.closures.remove(d);
@@ -1409,6 +1406,18 @@ mod rand_ops;
 mod trig_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
+
+/// Refuses a built-in as a value, but for those `emit_prim_unary_op` writes in
+/// line. No other has a place in the table: a call of the value, as `fold`
+/// makes, would go to the first function of the module.
+fn prim_value(name: &str) -> Result<(), String> {
+    match name {
+        "int_to_f64" | "f64_to_f32" | "f32_to_f64" | "nat" => Ok(()),
+        other => Err(format!(
+            "direct WASM does not yet support built-in value `{other}`"
+        )),
+    }
+}
 
 fn collect_callees<'a>(ops: &'a [Op], out: &mut Vec<&'a str>) {
     for op in ops {

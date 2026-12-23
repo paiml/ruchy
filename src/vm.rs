@@ -6,6 +6,8 @@
 //! - `Int` and `Nat` arithmetic faults when the result does not fit, a
 //!   division or remainder by zero faults, and so does an index outside
 //!   its vector.
+//! - `wrapping_add`, `wrapping_sub` and `wrapping_mul` give the result of
+//!   two `Nat`s modulo 2^64, and never fault.
 //! - `f64` arithmetic follows IEEE 754 with round to nearest even, one
 //!   operation at a time (nothing is fused). A NaN result is replaced by
 //!   the one quiet NaN with bits `0x7ff8000000000000`.
@@ -1059,6 +1061,7 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
             args[1].clone()
         }
         Prim::Nat => args[0].clone(),
+        Prim::WrappingAdd | Prim::WrappingSub | Prim::WrappingMul => wrapped(prim, args)?,
         Prim::Sum => summed(&args[0])?,
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
@@ -1077,6 +1080,18 @@ fn filled(count: &Value, value: &Value, what: &str) -> Result<Value, Fault> {
     out.try_reserve_exact(n).map_err(|_| Fault::Memory)?;
     out.resize(n, value.clone());
     Ok(Value::agg(out))
+}
+
+/// The sum, difference or product of two `Nat`s, modulo 2^64.
+fn wrapped(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
+    let [Value::Nat(a), Value::Nat(b)] = args else {
+        return Err(bad(&format!("`{prim:?}` of a value that is not a Nat")));
+    };
+    Ok(Value::Nat(match prim {
+        Prim::WrappingAdd => a.wrapping_add(*b),
+        Prim::WrappingSub => a.wrapping_sub(*b),
+        _ => a.wrapping_mul(*b),
+    }))
 }
 
 /// Adds from the left, starting from 0.0.
