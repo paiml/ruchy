@@ -423,7 +423,12 @@ fn from_folder_of(target: &str, def: &str) -> Result<String, String> {
         path.push("..");
     }
     path.extend(to.components().skip(shared));
-    Ok(format!("{}:{name}", path.display()))
+    let path = path.display().to_string();
+    // A mark is words with spaces between them.
+    if path.contains(char::is_whitespace) {
+        return Err(format!("`{path}`: a mark cannot name a path with a space"));
+    }
+    Ok(format!("{path}:{name}"))
 }
 
 /// The function as `rustfmt` writes it, or with plain indentation when
@@ -675,14 +680,19 @@ fn root_without_std(target: &str) -> bool {
         return false;
     }
     let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
-    let named = toml.lines().filter_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        let value = value
-            .trim()
-            .strip_prefix(['"', '\''])?
-            .split(['"', '\''])
-            .next()?;
-        (key.trim() == "path" && value.ends_with(".rs")).then_some(value)
+    // `path = "own.rs"` on a line of its own, or in `lib = { … }`. A name may
+    // have the word in it too.
+    let named = toml.match_indices("path").filter_map(|(at, key)| {
+        let before = toml[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || "-_".contains(c)) {
+            return None;
+        }
+        let value = toml[at + key.len()..].trim_start().strip_prefix('=')?;
+        let value = value.trim_start().strip_prefix(['"', '\''])?;
+        let value = value.split(['"', '\'']).next()?;
+        value
+            .ends_with(".rs")
+            .then(|| value.trim_start_matches("./"))
     });
     let roots: Vec<&Path> = ["src/lib.rs", "src/main.rs"]
         .into_iter()
@@ -1117,7 +1127,8 @@ fn tight(text: &str) -> String {
     for close in [")", "]", "}"] {
         out = out.replace(&format!(",{close}"), close);
     }
-    out
+    // With `force_explicit_abi = false`.
+    out.replace("extern\"C\"fn", "externfn")
 }
 
 #[cfg(test)]
