@@ -1707,16 +1707,20 @@ fn a_secret_file_is_matched_and_never_shown() {
         gives(&shows, "Ok <secret>");
     }
     // A variable of the environment is read the same way.
-    let asks = |name: &str| {
+    let asks = |name: &str, value: &str| {
         format!(
             "def main : Result Bool IoError :=\n  \
-               let k := (secret_env \"{name}\")?\n  Ok (secret.matches k \"\")"
+               let k := (secret_env \"{name}\")?\n  Ok (secret.matches k \"{value}\")"
         )
     };
-    gives(&asks("RUCHY_TEST_NO_SUCH_VARIABLE"), "Err NotFound");
-    gives(&asks(""), "Err NotFound");
-    gives(&asks("A=B"), "Err NotFound");
-    gives(&asks("PATH"), "Ok false");
+    gives(&asks("RUCHY_TEST_NO_SUCH_VARIABLE", ""), "Err NotFound");
+    gives(&asks("", ""), "Err NotFound");
+    gives(&asks("A=B", ""), "Err NotFound");
+    // Cargo gives its tests this one.
+    gives(&asks("CARGO_PKG_NAME", "ruchy"), "Ok true");
+    for other in ["", "ruch", "ruchy ", "Ruchy"] {
+        gives(&asks("CARGO_PKG_NAME", other), "Ok false");
+    }
     gives(
         "def main : Result (secret Str) IoError := secret_env \"PATH\"",
         "Ok <secret>",
