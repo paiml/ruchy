@@ -680,10 +680,16 @@ fn root_without_std(target: &str) -> bool {
         return false;
     }
     let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
-    // `path = "own.rs"` on a line of its own, or in `lib = { … }`.
-    let named = toml.split("path").skip(1).filter_map(|rest| {
-        let value = rest.trim_start().strip_prefix('=')?.trim_start();
-        let value = value.strip_prefix(['"', '\''])?.split(['"', '\'']).next()?;
+    // `path = "own.rs"` on a line of its own, or in `lib = { … }`. A name may
+    // have the word in it too.
+    let named = toml.match_indices("path").filter_map(|(at, key)| {
+        let before = toml[..at].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric() || "-_".contains(c)) {
+            return None;
+        }
+        let value = toml[at + key.len()..].trim_start().strip_prefix('=')?;
+        let value = value.trim_start().strip_prefix(['"', '\''])?;
+        let value = value.split(['"', '\'']).next()?;
         value
             .ends_with(".rs")
             .then(|| value.trim_start_matches("./"))

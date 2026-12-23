@@ -592,8 +592,15 @@ fn a_file_that_cannot_have_it_is_refused() {
     ] {
         assert!(known("own/a.rs", other, "", ""), "{other}");
     }
-    let elsewhere = "[dependencies]\nb = { path = \"own\" }\n";
-    assert!(!known("own/a.rs", elsewhere, "", ""));
+    std::fs::write(at("own/datapath.rs"), none).expect("write");
+    let inside = "[lib]\npath = \"own/datapath.rs\"\n";
+    assert!(known("own/a.rs", inside, "", ""));
+    for elsewhere in [
+        "[dependencies]\nb = { path = \"own\" }\n",
+        "[package.metadata.a]\nold-path = \"own/first.rs\"\n",
+    ] {
+        assert!(!known("own/a.rs", elsewhere, "", ""), "{elsewhere}");
+    }
     for other in ["src/bin/b.rs", "examples/c.rs", "build.rs", "src/main.rs"] {
         assert!(!known(other, "", none, ""), "{other}");
     }
