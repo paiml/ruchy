@@ -90,6 +90,12 @@ pub(super) struct Windows {
     pointers: usize,
     /// The windows that a loop around gives at each of its turns.
     chunks: Vec<Window>,
+    /// The strip that a read of an element uses, and its place in it.
+    strips: HashMap<*const Op, (usize, u64)>,
+    /// How many strips there are.
+    strip_count: usize,
+    /// The comparisons that are true wherever they are made.
+    sure: HashSet<*const Op>,
     /// Whether this is the copy of a loop for when they are not.
     pub plain: bool,
 }
@@ -607,6 +613,7 @@ impl Windows {
         let id = std::ptr::from_ref(op);
         match op {
             Op::Index(d, ..) => Some((*d, format!("{}.clone()", self.element(op)?))),
+            Op::Bin(d, ..) if self.sure.contains(&id) => Some((*d, "true".to_string())),
             Op::Bin(d, kind, a, b) if self.smooth.contains(&id) => {
                 let word = match kind {
                     BinOp::Add => "add",
@@ -621,6 +628,9 @@ impl Windows {
 
     /// The element that `op` reads or writes, if it is in a window.
     pub(super) fn element(&self, op: &Op) -> Option<String> {
+        if let Some((k, at)) = self.strips.get(&std::ptr::from_ref(op)) {
+            return Some(format!("s{k}[{at}]"));
+        }
         let (k, far) = self.at.get(&std::ptr::from_ref(op))?;
         let Far { var, lo } = far;
         Some(match lo {
@@ -701,6 +711,25 @@ impl Windows {
         ])
     }
 
+    /// Has the loop being written use `count` strips more, whose elements are
+    /// read at `at`, with the arithmetic `smooth` and the comparison `test`.
+    /// The number of the first strip.
+    pub(super) fn strips(
+        &mut self,
+        count: usize,
+        at: Vec<(*const Op, usize, u64)>,
+        smooth: Vec<*const Op>,
+        test: Option<*const Op>,
+    ) -> usize {
+        let first = self.strip_count;
+        self.strip_count += count;
+        let at = at.into_iter().map(|(op, k, at)| (op, (first + k, at)));
+        self.strips.extend(at);
+        self.smooth.extend(smooth);
+        self.sure.extend(test);
+        first
+    }
+
     /// Whether a window in use starts at the first value of `var`.
     pub(super) fn starts_at_first(&self, var: Reg) -> bool {
         (self.at.values()).any(|(_, far)| far.var == var && far.lo.is_some())
@@ -720,25 +749,39 @@ impl Windows {
 
     /// Takes `new` too. The lines before the two copies of the loop: where
     /// each window starts and its size, and the condition under which the
-    /// first copy runs.
-    pub(super) fn open(&mut self, new: New) -> [String; 2] {
-        let (mut names, mut values) = (String::new(), String::new());
-        let (mut some, mut all) = (String::new(), String::new());
+    /// first copy runs. LLVM leaves out the bounds checks of the windows where
+    /// it sees that their size is that of the loop. So each number is there
+    /// once, and no other number takes its place where a window is missing.
+    pub(super) fn open(&mut self, new: New) -> [String; 5] {
+        let mut numbers: Vec<(&str, String)> = Vec::new();
+        let (mut some, mut all, mut each) = (String::new(), String::new(), String::new());
         for (k, (window, written)) in (self.count..).zip(&new.list) {
-            let Window { of, from, size } = window;
+            let [from, size] = [(&window.from, 'b'), (&window.size, 'n')].map(|(text, letter)| {
+                let known = numbers.iter().find(|(known, _)| known == text);
+                known.map(|(_, name)| name.clone()).unwrap_or_else(|| {
+                    numbers.push((text, format!("{letter}{k}")));
+                    format!("{letter}{k}")
+                })
+            });
             let get = if *written { "get_mut" } else { "get" };
-            names += &format!("b{k}, n{k}, ");
-            for text in [from, size] {
-                values += &format!("usize::try_from({text}).ok()?, ");
-            }
+            each += &format!("w{k}, ");
             some += &format!("Some(w{k}), ");
-            all += &format!("h{of}.{get}(b{k}..).and_then(|w| w.{get}(..n{k})), ");
+            let of = window.of;
+            all += &format!("h{of}.{get}({from}..).and_then(|w| w.{get}(..{size})), ");
         }
-        let count = 2 * new.list.len();
+        let (mut names, mut values) = (String::new(), String::new());
+        for (text, name) in &numbers {
+            names += &format!("{name}, ");
+            values += &format!("usize::try_from({text}).ok()?, ");
+        }
         self.take(new);
+        let or = "else { break 'w None };";
         [
-            format!("let [{names}] = (|| Some([{values}]))().unwrap_or([usize::MAX; {count}]);"),
-            format!("if let ({some}) = ({all}) {{"),
+            format!("if let Some(({each})) = 'w: {{"),
+            format!("    let Some([{names}]) = (|| Some([{values}]))() {or}"),
+            format!("    let ({some}) = ({all}) {or}"),
+            format!("    Some(({each}))"),
+            "} {".to_string(),
         ]
     }
 }
@@ -757,7 +800,7 @@ mod tests {
         let text =
             emitted("  let mut s := 0.0\n  for j in 0..d do\n    s := s + x[r * d + j]\n  s");
         assert!(text.contains("checked_mul"), "{text}");
-        assert!(text.contains("if let (Some(w0), ) ="), "{text}");
+        assert!(text.contains("let (Some(w0), ) ="), "{text}");
         assert!(text.contains("w0[r"), "{text}");
         // The other copy keeps its checks.
         assert!(text.contains("} else {"), "{text}");
@@ -771,11 +814,22 @@ mod tests {
             emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i - 1] * x[i]\n  s");
         assert!(text.contains(".checked_sub(1u64)?"), "{text}");
         assert!(text.contains(".saturating_sub(r"), "{text}");
-        assert!(text.contains("if let (Some(w0), Some(w1), ) ="), "{text}");
+        assert!(text.contains("let (Some(w0), Some(w1), ) ="), "{text}");
         // A sum before the difference can overflow though the place fits.
         let text =
             emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i + r - 1]\n  s");
         assert!(!text.contains("Some(w0)"), "{text}");
+    }
+
+    /// `rustc` leaves out the bounds checks of windows it knows to be as long
+    /// as the loop: so no window has a size that is only equal to that.
+    #[test]
+    fn windows_of_one_size_name_one_number() {
+        let text =
+            emitted("  let mut s := 0.0\n  for i in 0..d do\n    s := s + x[i] * x[r + i]\n  s");
+        assert!(text.contains("let Some([b0, n0, b1, ]) ="), "{text}");
+        assert_eq!(text.matches("(..n0)").count(), 2, "{text}");
+        assert!(!text.contains("usize::MAX"), "{text}");
     }
 
     #[test]
@@ -799,7 +853,7 @@ mod tests {
     /// The lines of `text` that take windows, by the variables they name.
     fn taken(text: &str) -> Vec<&str> {
         let lines = text.lines().map(str::trim);
-        lines.filter(|l| l.starts_with("if let (Some(w")).collect()
+        lines.filter(|l| l.starts_with("let (Some(w")).collect()
     }
 
     #[test]

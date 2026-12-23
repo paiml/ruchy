@@ -141,6 +141,15 @@ fn rows<T>(v: &[T], lo: u64, hi: u64, size: u64) -> Option<std::slice::ChunksExa
 }
 "##;
 
+/// The strips from number `lo` up to `hi` of `v`, of `K` elements each, if all
+/// are in `v`.
+const RUNTIME_STRIPS: &str = r##"
+fn strips<T, const K: usize>(v: &[T], lo: u64, hi: u64) -> Option<&[[T; K]]> {
+    let (lo, hi) = (usize::try_from(lo).ok()?, usize::try_from(hi).ok()?);
+    v.as_chunks::<K>().0.get(lo..hi)
+}
+"##;
+
 const RUNTIME_ZEROS: &str = r##"
 fn zeros(n: u64) -> Result<Rc<Vec<f64>>, Fault> {
     let n = usize::try_from(n).map_err(|_| Fault::Memory)?;
@@ -292,6 +301,7 @@ const PARTS: &[(&[&str], &str)] = &[
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
     (&["rows("], RUNTIME_ROWS),
+    (&["strips::<"], RUNTIME_STRIPS),
     (&["zeros(", "zeros_again("], RUNTIME_ZEROS),
     (&["fill(", "fill_again("], RUNTIME_FILL),
     (&["zeros_again("], RUNTIME_ZEROS_AGAIN),
