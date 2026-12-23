@@ -31,6 +31,11 @@ impl FnEmit<'_> {
             self.local_set(ld);
             return Ok(());
         }
+        if bop == BinOp::Rem {
+            // `x - trunc(x / y) * y` is not the remainder, as it rounds three
+            // times, and WASM has no instruction for it.
+            return Err("direct WASM does not yet support `%` on floats".into());
+        }
         let (fa, fb) = if f64_mode {
             (
                 self.consts.f64s.get(&a).copied(),
@@ -42,10 +47,10 @@ impl FnEmit<'_> {
                 self.consts.f32s.get(&b).map(|&v| f64::from(v)),
             )
         };
-        let (add, sub, mul, div, neg, trunc) = if f64_mode {
-            (0xa0u8, 0xa1, 0xa2, 0xa3, 0x9a, 0x9d)
+        let (add, sub, mul, div, neg) = if f64_mode {
+            (0xa0u8, 0xa1, 0xa2, 0xa3, 0x9a)
         } else {
-            (0x92u8, 0x93, 0x94, 0x95, 0x8c, 0x8f)
+            (0x92u8, 0x93, 0x94, 0x95, 0x8c)
         };
         let canon = |e: &mut Self| {
             if f64_mode {
@@ -80,15 +85,6 @@ impl FnEmit<'_> {
                     });
                     canon(self);
                 }
-            }
-            BinOp::Rem => {
-                self.local_get(la);
-                self.local_get(la);
-                self.local_get(lb);
-                self.code.extend_from_slice(&[div, trunc]);
-                self.local_get(lb);
-                self.code.extend_from_slice(&[mul, sub]);
-                canon(self);
             }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 self.local_get(la);

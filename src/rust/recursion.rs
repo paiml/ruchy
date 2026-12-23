@@ -6,7 +6,7 @@ use crate::types::{Ty, TypeDefBody};
 use std::collections::{HashMap, HashSet};
 
 /// What a call of `f` runs: the operations of its contracts and its body.
-pub(super) fn runs(f: &Func) -> impl Iterator<Item = &[Op]> {
+pub(crate) fn runs(f: &Func) -> impl Iterator<Item = &[Op]> {
     let contracts = f.requires.iter().chain(&f.ensures);
     contracts.map(|c| &c.ops[..]).chain([&f.body[..]])
 }
