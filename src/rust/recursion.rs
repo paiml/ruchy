@@ -1,7 +1,7 @@
 //! Whether a program can recurse, so that it needs a big stack.
 
 use super::inner;
-use crate::ir::{Func, Module, Op};
+use crate::ir::{Func, Module, Op, Reg};
 use crate::types::{Ty, TypeDefBody};
 use std::collections::{HashMap, HashSet};
 
@@ -17,14 +17,22 @@ fn makes(ops: &[Op]) -> bool {
     })
 }
 
-/// Whether a value of type `t` can hold one of the declared type `name`. A
-/// function can: it may have captured one.
+/// Whether a function made in `ops`, of `f`, has captured one, or a value that
+/// can hold one: each can hold the one before.
+fn chains(module: &Module, f: &Func, ops: &[Op]) -> bool {
+    let holds = |r: &Reg| f.regs[*r as usize].holds_fn(&module.types);
+    ops.iter().any(|op| match op {
+        Op::Closure(_, _, captured) => captured.iter().any(holds),
+        _ => inner(op).into_iter().any(|ops| chains(module, f, ops)),
+    })
+}
+
+/// Whether a value of type `t` can hold one of the declared type `name`.
 fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a str>) -> bool {
     let mut any = |ts: &'a [Ty]| ts.iter().any(|t| leads(module, t, name, seen));
     match t {
         Ty::Vec(t, _) | Ty::Secret(t) => leads(module, t, name, seen),
         Ty::Tuple(ts) => any(ts),
-        Ty::Fn(..) => true,
         Ty::Named(own, args) => {
             own == name || any(args) || {
                 let def = module.types.get(own).filter(|_| seen.insert(own));
@@ -41,9 +49,14 @@ fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a s
     }
 }
 
-/// Whether the module makes values of a type it declares that can nest.
+/// Whether the module makes values that can nest: functions, or values of a
+/// type that can hold itself.
 fn nests(module: &Module) -> bool {
     let own = |name: &String, t: &Ty| leads(module, t, name, &mut HashSet::new());
+    let mut fns = module.fns.iter();
+    if fns.any(|f| runs(f).any(|ops| chains(module, f, ops))) {
+        return true;
+    }
     module.fns.iter().flat_map(runs).any(makes)
         && (module.types.iter()).any(|(name, def)| match &def.body {
             TypeDefBody::Record(fields) => fields.iter().any(|(_, t)| own(name, t)),

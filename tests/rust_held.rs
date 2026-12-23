@@ -97,6 +97,16 @@ def main : S := Two [{ xs := [1, 2], at := Some 3 }]
     assert!(!rust(src, false).contains("Held"));
 }
 
+/// `fun`s that each hold the one before, `levels` of them.
+fn chain(levels: usize) -> (String, String) {
+    let types = "type S := | One Int | Two\ndef keep (g : Int -> Int) (x : Int) : Int := x\n";
+    let main = format!(
+        "S :=\n  let mut f : Int -> Int := fun x => x\n  for i in 0..{levels} do\n    let g := f\n    \
+           f := fun x => keep g x\n  One 1"
+    );
+    (types.to_string(), main)
+}
+
 /// Only a program whose values can nest without end, or that recurses, runs on a
 /// thread with a larger stack.
 #[test]
@@ -109,22 +119,38 @@ fn a_thread_is_made_only_for_values_that_can_nest() {
         ("type P := { x : Int }\n", "P := { x := 1 }"),
         ("type S := | One Int | Two (Vec Int ?)\n", "S := Two [1]"),
         ("type W a := | W a\n", "W (W Int) := W (W 1)"),
-        ("", "Option (Option Int) := Some (Some 1)"),
-    ] {
-        assert!(!thread(types, main), "{types}{main}");
-    }
-    for (types, main) in [
-        ("type T := { kids : Vec T ? }\n", "T := { kids := [] }"),
-        ("type L := | Nil | More L\n", "L := More Nil"),
-        (
-            "type A := { b : Option B }\ntype B := { a : A }\n",
-            "A := { b := None }",
-        ),
         (
             "type F := | End | Then (Int -> Int)\n",
             "Int :=\n  let f := Then (fun x => x)\n  1",
         ),
+        ("", "Option (Option Int) := Some (Some 1)"),
+        (
+            "",
+            "Vec Int 2 :=\n  let n := 1\n  map (fun x => x + n) [1, 2]",
+        ),
+    ] {
+        assert!(!thread(types, main), "{types}{main}");
+    }
+    let (types, main) = chain(3);
+    for (types, main) in [
+        ("type T := { kids : Vec T ? }\n", "T := { kids := [] }"),
+        ("type L := | Nil | More L\n", "L := More Nil"),
+        ("type A := { b : Option B }\ntype B := { a : A }\n", "A := { b := None }"),
+        (&types, &main),
+        (
+            "type F := | End | Then (Int -> Int)\ndef hold (g : F) (x : Int) : Int := x\n",
+            "Int :=\n  let mut f := End\n  for i in 0..3 do\n    let g := f\n    f := Then (fun x => hold g x)\n  1",
+        ),
     ] {
         assert!(thread(types, main), "{types}{main}");
     }
+}
+
+/// A chain of `fun`s is freed by a call for each: more than the main thread's
+/// stack has room for.
+#[test]
+fn a_long_chain_of_funs_is_freed() {
+    let (types, main) = chain(400_000);
+    let (_, out) = both("held-funs", &format!("{types}def main : {main}\n"), false);
+    assert_eq!(out.trim(), "One 1");
 }
