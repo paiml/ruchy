@@ -1,7 +1,7 @@
-fn parse(text: &[u8]) -> u64 {
-    text.split(|&c| c == b',')
-        .map(|f| f.iter().fold(0u64, |v, &c| v * 10 + (c - b'0') as u64))
-        .sum()
+fn parse(text: &[u8], start: u64) -> u64 {
+    let fields = text.split(|&c| c == b',');
+    let values = fields.map(|f| f.iter().fold(0u64, |v, &c| v * 10 + (c - b'0') as u64));
+    start + values.sum::<u64>()
 }
 
 fn main() {
@@ -20,7 +20,7 @@ fn main() {
     }
     let mut acc = 0u64;
     for _ in 0..50 {
-        acc += parse(&text);
+        acc = parse(&text, acc % 1000);
     }
     println!("{acc}");
 }

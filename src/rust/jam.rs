@@ -43,7 +43,7 @@ const MOST: i64 = 64;
 
 /// The fewest turns of the innermost loop, at the last turn of the one
 /// around it. LLVM unrolls a shorter one whole, which is faster than the
-/// blocks, on arm64 and x86-64: `bench/r4/README.md`.
+/// blocks, on arm64 and x86-64: `bench/r4/HISTORY.md`.
 const LEAST: i64 = 16;
 
 /// The variable of a loop, its first value and its end.

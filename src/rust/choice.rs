@@ -69,6 +69,9 @@ impl<'m> Emit<'m> {
                 is(a, &[Ty::F64, Ty::F32])
                     || is(a, &[Ty::Int, Ty::Nat]) && proven && self.schedule.use_wrapping_arith()
             }
+            Op::Prim(_, name, _) => {
+                ["wrapping_add", "wrapping_sub", "wrapping_mul"].contains(&name.as_str())
+            }
             _ => false,
         }
     }
@@ -85,7 +88,8 @@ impl<'m> Emit<'m> {
             return Ok(false);
         };
         let sides = || then.iter().chain(other);
-        let work = sides().filter(|op| matches!(op, Op::Bin(..))).count();
+        let work = |op: &&Op| matches!(op, Op::Bin(..) | Op::Prim(..));
+        let work = sides().filter(work).count();
         let good = d == e
             && self.data.contains(c)
             && reg_ty(f, *d).is_ok_and(copied)
@@ -97,10 +101,7 @@ impl<'m> Emit<'m> {
             for op in sides() {
                 self.op(f, op, depth)?;
             }
-            self.line(
-                depth,
-                &format!("r{d} = std::hint::select_unpredictable(r{c}, r{x}, r{y});"),
-            );
+            self.line(depth, &format!("r{d} = choose(r{c}, r{x}, r{y});"));
         }
         Ok(good)
     }

@@ -1,6 +1,6 @@
-def dot (a : Vec f64 ?) (b : Vec f64 ?) (n : Nat) : f64
+def dot (a : Vec f64 ?) (b : Vec f64 ?) (n : Nat) (start : f64) : f64
   requires n <= 1000000 && n * 8 <= a.len && n * 8 <= b.len :=
-  let mut s0 := 0.0
+  let mut s0 := start
   let mut s1 := 0.0
   let mut s2 := 0.0
   let mut s3 := 0.0
@@ -30,5 +30,5 @@ def main : f64 :=
     x := x * 0.5 + 0.375
   let mut acc := 0.0
   for round in 0..60000 do
-    acc := acc + dot a b 4096
+    acc := dot a b 4096 acc
   acc

@@ -1,5 +1,5 @@
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let mut s = [0.0f64; 8];
+fn dot(a: &[f64], b: &[f64], start: f64) -> f64 {
+    let mut s = [start, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     for (x, y) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
         for k in 0..8 {
             s[k] += x[k] * y[k];
@@ -20,7 +20,7 @@ fn main() {
     }
     let mut acc = 0.0f64;
     for _ in 0..1500 {
-        acc += dot(&a, &b);
+        acc = dot(&a, &b, acc);
     }
     println!("{acc:?}");
 }

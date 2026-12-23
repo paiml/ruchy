@@ -1,5 +1,5 @@
-def gather (d : Vec f64 n) (ix : Vec (Fin n) m) : f64 :=
-  let mut s := 0.0
+def gather (d : Vec f64 n) (ix : Vec (Fin n) m) (start : f64) : f64 :=
+  let mut s := start
   for i in 0..ix.len do
     s := s + d[ix[i]]
   s
@@ -19,5 +19,5 @@ def main : f64 :=
   let ⟨m, ix⟩ := js
   let mut acc := 0.0
   for round in 0..300 do
-    acc := acc + gather d ix
+    acc := gather d ix acc
   acc

@@ -1,0 +1,76 @@
+-- The sums take two rows at a time, the loss eight.
+def main : f64 :=
+  let mut x := zeros 4096
+  let mut y := zeros 512
+  let mut s := 1
+  for i in 0..4096 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    x[i] := nat_to_f64 (s / 65536) / 32768.0
+  for r in 0..512 do
+    s := (s * 1103515245 + 12345) % 2147483648
+    y[r] := nat_to_f64 (s / 65536) / 32768.0 + x[r * 8]
+  let mut acc := 0.0
+  for round in 0..40000 do
+    let mut a := zeros 64
+    let mut b := zeros 8
+    for i in 0..8 do
+      a[i * 8 + i] := nat_to_f64 (round + 1)
+    for h in 0..256 do
+      let r := h * 16
+      let t0 := y[h * 2]
+      let t1 := y[h * 2 + 1]
+      for i in 0..8 do
+        b[i] := b[i] + x[r + i] * t0 + x[r + 8 + i] * t1
+      for i in 0..8 do
+        let v0 := x[r + i]
+        let v1 := x[r + 8 + i]
+        for j in 0..i + 1 do
+          a[i * 8 + j] := a[i * 8 + j] + v0 * x[r + j] + v1 * x[r + 8 + j]
+    let mut w := zeros 8
+    match cholesky a 8
+    | Err _ => ()
+    | Ok l =>
+      match cholesky_solve l 8 b
+      | Err _ => ()
+      | Ok z =>
+        for i in 0..8 do
+          w[i] := z[i]
+    let mut loss := 0.0
+    for h in 0..64 do
+      let r := h * 64
+      let mut p0 := 0.0
+      let mut p1 := 0.0
+      let mut p2 := 0.0
+      let mut p3 := 0.0
+      let mut p4 := 0.0
+      let mut p5 := 0.0
+      let mut p6 := 0.0
+      let mut p7 := 0.0
+      for i in 0..8 do
+        let u := w[i]
+        p0 := p0 + x[r + i] * u
+        p1 := p1 + x[r + 8 + i] * u
+        p2 := p2 + x[r + 16 + i] * u
+        p3 := p3 + x[r + 24 + i] * u
+        p4 := p4 + x[r + 32 + i] * u
+        p5 := p5 + x[r + 40 + i] * u
+        p6 := p6 + x[r + 48 + i] * u
+        p7 := p7 + x[r + 56 + i] * u
+      let e0 := p0 - y[h * 8 + 0]
+      loss := loss + e0 * e0
+      let e1 := p1 - y[h * 8 + 1]
+      loss := loss + e1 * e1
+      let e2 := p2 - y[h * 8 + 2]
+      loss := loss + e2 * e2
+      let e3 := p3 - y[h * 8 + 3]
+      loss := loss + e3 * e3
+      let e4 := p4 - y[h * 8 + 4]
+      loss := loss + e4 * e4
+      let e5 := p5 - y[h * 8 + 5]
+      loss := loss + e5 * e5
+      let e6 := p6 - y[h * 8 + 6]
+      loss := loss + e6 * e6
+      let e7 := p7 - y[h * 8 + 7]
+      loss := loss + e7 * e7
+    acc := acc + sqrt_f64 (loss / 512.0)
+  acc

@@ -1,8 +1,9 @@
-def parse (t : Vec Nat n) : Nat :=
-  let mut sum := 0
+def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
+  requires codes.len == 256 :=
+  let mut sum := start
   let mut field := 0
   for i in 0..t.len do
-    let c := t[i]
+    let c := nat (t[i])
     if c >= 48 then
       field := field * 10 + (c - 48)
     else
@@ -11,19 +12,20 @@ def parse (t : Vec Nat n) : Nat :=
   sum + field
 
 def main : Nat :=
-  let mut text := fill 32768 44
+  let ⟨k, codes⟩ := zeros 256
+  let mut text := fill 524288 (fin codes 44)
   let mut x := 1
   let mut run := 0
-  for i in 0..32768 do
+  for i in 0..524288 do
     x := (x * 1103515245 + 12345) % 2147483648
     let r := x / 65536
     if run < 6 && r % 7 > 0 then
-      text[i] := 48 + r % 10
+      text[i] := fin codes (48 + r % 10)
       run := run + 1
     else
       run := 0
   let ⟨n, t⟩ := text
   let mut acc := 0
-  for round in 0..6000 do
-    acc := acc + parse t
+  for round in 0..375 do
+    acc := parse codes t (acc % 1000)
   acc

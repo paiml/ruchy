@@ -48,6 +48,9 @@ fn solve(l: &[f64], b: &[f64], d: usize) -> Vec<f64> {
 fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
     let mut a = vec![0.0f64; d * d];
     let mut b = vec![0.0f64; d];
+    for i in 0..d {
+        a[i * d + i] = ridge;
+    }
     for (row, &t) in x.chunks_exact(d).zip(y) {
         for (i, ((&v, sums), s)) in row
             .iter()
@@ -60,9 +63,6 @@ fn fit(x: &[f64], y: &[f64], d: usize, ridge: f64) -> f64 {
                 *sum += v * u;
             }
         }
-    }
-    for i in 0..d {
-        a[i * d + i] += ridge;
     }
     let l = factor(&a, d);
     let w = l.map_or_else(|| vec![0.0; d], |l| solve(&l, &b, d));

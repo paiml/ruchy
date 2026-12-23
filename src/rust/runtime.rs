@@ -131,6 +131,17 @@ fn at(index: i128, len: usize) -> Result<usize, Fault> {
 }
 "##;
 
+/// Two values that are both there: no jump on x86-64, where the compiler would
+/// make one of an `if`. On arm64 it makes none, and the hint makes it compare
+/// twice.
+const RUNTIME_CHOOSE: &str = r##"
+#[inline(always)]
+fn choose<T>(first: bool, a: T, b: T) -> T {
+    if cfg!(target_arch = "x86_64") { return std::hint::select_unpredictable(first, a, b); }
+    if first { a } else { b }
+}
+"##;
+
 /// What `window::chunks` splits a vector with: the rows from `lo` to `hi` of
 /// `size` elements each, if all are in `v`.
 const RUNTIME_ROWS: &str = r##"
@@ -300,6 +311,7 @@ const PARTS: &[(&[&str], &str)] = &[
     (&["matches("], RUNTIME_MATCHES),
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
+    (&["choose("], RUNTIME_CHOOSE),
     (&["rows("], RUNTIME_ROWS),
     (&["strips::<"], RUNTIME_STRIPS),
     (&["zeros(", "zeros_again("], RUNTIME_ZEROS),
