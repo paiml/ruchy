@@ -43,12 +43,16 @@ pub(super) const KERNEL: RustTy = RustTy {
     slice: false,
 };
 
-const SCALARS: [(&str, Ty); 5] = [
+const SCALARS: [(&str, Ty); 9] = [
     ("f64", Ty::F64),
     ("f32", Ty::F32),
     ("i64", Ty::Int),
     ("u64", Ty::Nat),
     ("bool", Ty::Bool),
+    ("u8", Ty::Nat),
+    ("u16", Ty::Nat),
+    ("u32", Ty::Nat),
+    ("usize", Ty::Nat),
 ];
 
 impl RustTy {
@@ -60,7 +64,7 @@ impl RustTy {
         known.map_or_else(
             || {
                 Err(format!(
-                    "the type `{}` is not one of f64, f32, i64, u64, bool, or a slice of them",
+                    "the type `{}` is not one of f64, f32, i64, u64, u32, u16, u8, usize, bool, or a slice of them",
                     text.trim()
                 ))
             },
@@ -71,6 +75,17 @@ impl RustTy {
                 })
             },
         )
+    }
+
+    /// The greatest value, where it is less than that of a `Nat`. A `usize`
+    /// has 64 bits where `ruchy replace` measures.
+    pub fn most(&self) -> Option<u64> {
+        match self.item {
+            "u8" => Some(u8::MAX.into()),
+            "u16" => Some(u16::MAX.into()),
+            "u32" => Some(u32::MAX.into()),
+            _ => None,
+        }
     }
 
     /// Whether a value of this type is a Ruchy value of type `ty`.

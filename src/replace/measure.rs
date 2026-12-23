@@ -46,6 +46,17 @@ pub(super) struct Speed {
     pub after: f64,
 }
 
+impl Speed {
+    /// This one against another, both measured against one original.
+    pub fn over(&self, other: &Speed) -> Speed {
+        Speed {
+            ratio: self.ratio / other.ratio,
+            before: other.after,
+            after: self.after,
+        }
+    }
+}
+
 /// Throughput and latency, for each length.
 pub(super) type Speeds = Vec<Speed>;
 

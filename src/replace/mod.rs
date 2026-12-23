@@ -6,12 +6,15 @@
 //! tried, the interpreter agrees, and it is faster by more than two runs
 //! of the same code differ. A mark in the first line of the body says
 //! which definition it came from; `--check` writes it again and compares.
+//! With `--asm` the body may call machine code that Lean has proven.
 
 mod host;
+mod machine;
 mod measure;
 mod page;
 mod ptx;
 mod source;
+mod trial;
 
 use crate::ir::{Func, Module};
 use crate::rust::plain::{self, Lanes, Style};
@@ -47,6 +50,7 @@ struct Args {
     range: Option<(f64, f64)>,
     new_order: bool,
     ptx: bool,
+    asm: bool,
     lengths: Vec<usize>,
     /// Where to write a page with what was measured.
     page: Option<String>,
@@ -76,7 +80,6 @@ pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
 fn parse(args: &[String]) -> Result<Args, Stop> {
     let mut out = Args {
         edition: "2021".into(),
-        lengths: LENGTHS.to_vec(),
         ..Args::default()
     };
     let mut files = Vec::new();
@@ -92,6 +95,7 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             "--allow-tie" => out.allow_tie = true,
             "--new-order" => out.new_order = true,
             "--ptx" => out.ptx = true,
+            "--asm" => out.asm = true,
             "--lengths" => {
                 let text = value()?;
                 out.lengths = lengths(&text).ok_or((
@@ -126,11 +130,23 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
         return Err(("`--check` measures nothing to report".into(), 2));
     }
     let tuned = out.page.is_some() || out.new_order || out.allow_tie || out.range.is_some();
-    if out.ptx && (tuned || out.check || !out.have.is_empty() || out.lengths != LENGTHS) {
+    if out.ptx && (tuned || out.check || !out.have.is_empty() || !out.lengths.is_empty()) {
         return Err((
             "`--ptx` goes only with `--dry-run` and `--edition`".into(),
             2,
         ));
+    }
+    if out.asm && (out.ptx || out.check || out.new_order || out.allow_tie) {
+        return Err((
+            "`--asm` goes without `--ptx`, `--check`, `--new-order` and `--allow-tie`".into(),
+            2,
+        ));
+    }
+    if out.lengths.is_empty() {
+        out.lengths = match out.asm {
+            true => machine::LENGTHS.to_vec(),
+            false => LENGTHS.to_vec(),
+        };
     }
     match (out.check, &files[..]) {
         (true, [file]) => out.target.clone_from(file),
@@ -180,13 +196,17 @@ fn have(text: &str) -> std::collections::BTreeMap<String, String> {
 }
 
 fn compile(path: &Path) -> Result<Module, String> {
-    let (src, name) = (read(path)?, path.display().to_string());
-    let parsed = if crate::yaml::names(&name) {
-        crate::yaml::parse(&src)
-    } else if crate::english::names(&name) {
-        crate::english::parse(&src)
+    module(&read(path)?, &path.display().to_string())
+}
+
+/// The program `src`; `name` says in which notation it is.
+fn module(src: &str, name: &str) -> Result<Module, String> {
+    let parsed = if crate::yaml::names(name) {
+        crate::yaml::parse(src)
+    } else if crate::english::names(name) {
+        crate::english::parse(src)
     } else {
-        crate::parse::parse(&src)
+        crate::parse::parse(src)
     };
     let ast = parsed.map_err(|e| format!("{name}:{e}"))?;
     let typed = crate::check::check(&ast).map_err(|e| format!("{name}:{e}"))?;
@@ -214,7 +234,13 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
             .zip(&found.params)
             .all(|(r, (_, t))| t.is(&f.regs[*r as usize]));
     if params && !found.ret.slice && found.ret.is(&f.ret) {
-        return Ok(());
+        return match found.ret.most() {
+            None => Ok(()),
+            Some(_) => Err(format!(
+                "the function returns `{}`, which not every `Nat` fits: let it return `u64` or `usize`",
+                found.ret.item
+            )),
+        };
     }
     Err(format!(
         "the types differ: the definition is ({}) -> {} and the function ({}) -> {}",
@@ -223,6 +249,22 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
         theirs.join(", "),
         found.ret.text()
     ))
+}
+
+/// The styles, with the types the function has in Rust.
+fn fitted(
+    have: &std::collections::BTreeMap<String, String>,
+    found: &Found,
+) -> [(&'static str, Style); 6] {
+    let small = |(name, ty): &(String, source::RustTy)| {
+        (ty.most().is_some() || ty.item == "usize").then(|| (name.clone(), ty.item))
+    };
+    let mut all = styles(have, &found.attributes());
+    for (_, style) in &mut all {
+        style.small = found.params.iter().filter_map(small).collect();
+        style.to_usize = found.ret.item == "usize";
+    }
+    all
 }
 
 /// The styles tried, by the name written in the mark.
@@ -244,34 +286,58 @@ fn styles(
             lanes,
             have: have.clone(),
             attributes: attributes.to_string(),
+            ..Style::default()
         };
         (name, style)
     })
 }
 
 /// A body as it is to stand in the file, with its mark.
+#[derive(Clone)]
 struct Way {
     style: &'static str,
+    /// The body without its mark, and what the mark says after the style.
+    body: String,
+    words: String,
     /// The whole file with it.
     file: String,
+}
+
+impl Way {
+    fn new(
+        style: &'static str,
+        words: String,
+        body: String,
+        found: &Found,
+        src: &str,
+        args: &Args,
+    ) -> Result<Way, String> {
+        let (file, _) = split(&args.target)?;
+        let from = from_folder_of(file, &args.def)?;
+        let marked = format!("{MARK}{from} {style}{words}\n{body}");
+        let file = with_body(src, found, &marked, folder(file), &args.edition);
+        Ok(Way {
+            style,
+            body,
+            words,
+            file,
+        })
+    }
 }
 
 fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, String> {
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
     let mut out: Vec<Way> = Vec::new();
     let mut bodies: Vec<String> = Vec::new();
-    let from = from_folder_of(&args.target, &args.def)?;
     let order = if args.new_order { " new-order" } else { "" };
-    for (style, how) in styles(&have(&args.have), &found.attributes()) {
+    for (style, how) in fitted(&have(&args.have), found) {
         let body = plain::body(f, &names, &how)?;
         if bodies.contains(&body) {
             continue;
         }
-        let used = used(&how, &body);
-        let marked = format!("{MARK}{from} {style}{used}{order}\n{body}");
-        let file = with_body(src, found, &marked, folder(&args.target), &args.edition);
-        bodies.push(body);
-        out.push(Way { style, file });
+        let words = format!("{}{order}", used(&how, &body));
+        bodies.push(body.clone());
+        out.push(Way::new(style, words, body, found, src, args)?);
     }
     Ok(out)
 }
@@ -395,6 +461,36 @@ fn indented(text: &str) -> String {
     out.trim_end().to_string()
 }
 
+/// A function with all that is needed to time bodies for it.
+struct Bench<'a> {
+    name: &'a str,
+    func: &'a Func,
+    found: &'a Found,
+    src: &'a str,
+    args: &'a Args,
+    numbers: Vec<f64>,
+    spec: String,
+}
+
+impl Bench<'_> {
+    fn run(&self, ways: &[Way]) -> Result<measure::Measured, String> {
+        let files: Vec<String> = ways.iter().map(|w| w.file.clone()).collect();
+        measure::run(&measure::Job {
+            name: self.name,
+            func: self.func,
+            found: self.found,
+            original: self.src,
+            candidates: &files,
+            edition: &self.args.edition,
+            range: self.args.range,
+            new_order: self.args.new_order,
+            lengths: &self.args.lengths,
+            numbers: self.numbers.clone(),
+            spec: self.spec.clone(),
+        })
+    }
+}
+
 fn replace(args: &Args) -> Result<String, String> {
     let (def_file, def) = split(&args.def)?;
     let (rust_file, name) = split(&args.target)?;
@@ -410,39 +506,64 @@ fn replace(args: &Args) -> Result<String, String> {
     if args.new_order && !["f32", "f64"].contains(&found.ret.item) {
         return Err("`--new-order` is for a function that returns a float".into());
     }
-    let at = Args {
-        new_order: args.new_order,
-        target: rust_file.to_string(),
-        def: args.def.clone(),
-        have: args.have.clone(),
-        edition: args.edition.clone(),
-        ..Args::default()
-    };
-    let ways = ways(func, &found, &src, &at)?;
+    let mut ways = ways(func, &found, &src, args)?;
     let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
     constants(&func.body, &mut numbers);
-    let files: Vec<String> = ways.iter().map(|w| w.file.clone()).collect();
-    let spec = crate::stack::deep(|| asked(&module, func, &numbers, args.range))?;
-    let measured = measure::run(&measure::Job {
+    let known = match args.asm {
+        true => Some(machine::find(func, &found)?),
+        false => None,
+    };
+    let mut had = None;
+    if let Some(known) = known {
+        had = trial::already(known, &found, &src)?;
+        for (style, body) in known.safe(&found) {
+            ways.push(Way::new(style, String::new(), body, &found, &src, args)?);
+        }
+        if let Some((_, safe)) = &had {
+            ways.retain(|w| w.style == *safe);
+        }
+        numbers.splice(0..0, known.turns.iter().copied());
+    }
+    let spec = crate::stack::deep(|| asked(&module, func, &found, &numbers, args.range))?;
+    let bench = Bench {
         name,
         func,
         found: &found,
-        original: &src,
-        candidates: &files,
-        edition: &args.edition,
-        range: args.range,
-        new_order: args.new_order,
-        lengths: &args.lengths,
+        src: &src,
+        args,
         numbers,
         spec,
-    })?;
-    let judged: Vec<Judged> = measured
+    };
+    let on: Vec<machine::On> = had.iter().flat_map(|(on, _)| on.clone()).collect();
+    if let Some(known) = known {
+        // For every length that is timed.
+        let least = args.lengths.iter().min().copied().unwrap_or(0);
+        let mut on = on.clone();
+        on.push((std::env::consts::ARCH, least));
+        ways.push(bench.with_code(known, &on, &ways[0])?);
+    }
+    let mut measured = bench.run(&ways)?;
+    let mut judged: Vec<Judged> = measured
         .ways
         .iter()
         .map(|w| judge(&measured.noise, w))
         .collect();
-    let best = pick(&judged, args.allow_tie);
-    let mut out = report(name, &ways, &judged, &measured, args, &found);
+    let safe = judged.len() - usize::from(known.is_some());
+    let mut best = pick(&judged[..safe], args.allow_tie);
+    let mut said = String::new();
+    if let Some(known) = known {
+        let step = bench.machine(known, &on, &ways, &judged)?;
+        // Without its machine code for another processor it would be a loss.
+        best = best.filter(|_| had.is_none());
+        if let Some(speeds) = step.speeds {
+            best = Some(safe);
+            measured.ways[safe] = speeds;
+        }
+        ways[safe] = step.way;
+        judged[safe] = step.judged;
+        said = step.said;
+    }
+    let mut out = report(name, &ways, &judged, &measured, args, &found) + &said;
     if measure::alike(func) {
         out += "  slices of one size were given one length; other lengths were not tried\n";
     }
@@ -523,12 +644,13 @@ fn command(args: &Args) -> Result<String, String> {
         (args.dry_run, "--dry-run"),
         (args.allow_tie, "--allow-tie"),
         (args.new_order, "--new-order"),
+        (args.asm, "--asm"),
     ] {
         if given {
             out += &format!(" {option}");
         }
     }
-    if args.lengths != LENGTHS {
+    if args.lengths != LENGTHS && !(args.asm && args.lengths == machine::LENGTHS) {
         let all: Vec<String> = args.lengths.iter().map(usize::to_string).collect();
         out += &format!(" --lengths {}", all.join(","));
     }
@@ -576,6 +698,7 @@ fn constants(ops: &[crate::ir::Op], out: &mut Vec<f64>) {
 fn asked(
     module: &Module,
     f: &Func,
+    found: &Found,
     numbers: &[f64],
     range: Option<(f64, f64)>,
 ) -> Result<String, String> {
@@ -596,13 +719,16 @@ fn asked(
             }
         }
         let mut args = Vec::new();
-        for reg in &f.params {
+        for (reg, (_, rust)) in f.params.iter().zip(&found.params) {
             let (item, len) = match &f.regs[*reg as usize] {
                 Ty::Vec(item, crate::types::Size::Const(n)) => (&**item, Some(*n as usize)),
                 Ty::Vec(item, _) => (&**item, Some(length)),
                 item => (item, None),
             };
-            let mut one = || sample(item, &turns, range, &mut state);
+            let mut one = || match (rust.most(), range) {
+                (None, _) => sample(item, &turns, range, &mut state),
+                (Some(most), range) => small(most, range, &mut state),
+            };
             let (value, text) = match len {
                 None => one(),
                 Some(n) => {
@@ -653,6 +779,22 @@ fn sample(ty: &Ty, turns: &[f64], range: Option<(f64, f64)>, state: &mut u64) ->
     (value, text)
 }
 
+/// A whole number up to `most`: without a range any of them, and in every
+/// other vector or so few different ones that some are equal.
+fn small(most: u64, range: Option<(f64, f64)>, state: &mut u64) -> (Value, String) {
+    let n = match range {
+        Some(_) => match sample(&Ty::Nat, &[0.0], range, state).0 {
+            Value::Nat(n) => n.min(most),
+            _ => 0,
+        },
+        None if next(state) & 1 == 0 => next(state) % 4,
+        None => next(state) & most,
+    };
+    let value = Value::Nat(n);
+    let text = bits(&value).unwrap_or_default();
+    (value, text)
+}
+
 fn bits(v: &Value) -> Option<String> {
     let bits = match v {
         Value::F64(x) => x.to_bits(),
@@ -676,6 +818,8 @@ enum Verdict {
 #[derive(Clone, Debug)]
 struct Judged {
     verdict: Verdict,
+    /// Whether it is faster in one shape, whatever it is in others.
+    won: bool,
     /// The median start, for each shape.
     speeds: Speeds,
     /// How far from 1 a speed must be to count, for each shape.
@@ -686,18 +830,23 @@ struct Judged {
 /// faster in every start beyond the noise in one shape, and not slower
 /// beyond it in the other.
 fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
+    judge_by(WIN, noise, way)
+}
+
+fn judge_by(win: f64, noise: &[Speeds], way: &[Speeds]) -> Judged {
     let (mut speeds, mut band) = (Vec::new(), Vec::new());
     let (mut faster, mut slower) = (false, false);
     for shape in 0..way.first().map_or(0, Vec::len) {
         let far = noise.iter().map(|s| (s[shape].ratio.ln()).abs());
-        let gate = WIN.ln().max(far.fold(0.0, f64::max));
+        let noisy = far.fold(WIN.ln(), f64::max);
+        let gate = win.ln().max(noisy);
         let mut all: Vec<_> = way.iter().map(|s| s[shape]).collect();
         all.sort_by(|a, b| a.ratio.total_cmp(&b.ratio));
         let middle = all[all.len() / 2];
         speeds.push(middle);
-        band.push(gate.exp());
+        band.push(noisy.exp());
         faster |= all.iter().all(|s| s.ratio.ln() > gate);
-        slower |= middle.ratio.ln() < -gate;
+        slower |= middle.ratio.ln() < -noisy;
     }
     let verdict = match (faster, slower) {
         (_, true) => Verdict::Slower,
@@ -706,6 +855,7 @@ fn judge(noise: &[Speeds], way: &[Speeds]) -> Judged {
     };
     Judged {
         verdict,
+        won: faster,
         speeds,
         band,
     }
@@ -785,12 +935,28 @@ fn report(
     out
 }
 
-/// One mark: the definition, the style and the built-ins used.
-fn mark(line: &str) -> Option<(&str, &str, &str)> {
+/// One mark: the definition, the style and what comes after them.
+struct Mark<'a> {
+    from: &'a str,
+    style: &'a str,
+    words: Vec<&'a str>,
+}
+
+impl Mark<'_> {
+    /// The built-ins used.
+    fn used(&self) -> &str {
+        let used = self.words.iter().find_map(|w| w.strip_prefix("use="));
+        used.unwrap_or("")
+    }
+}
+
+fn mark(line: &str) -> Option<Mark<'_>> {
     let mut words = line.trim().strip_prefix(MARK)?.split_whitespace();
-    let (from, style) = (words.next()?, words.next()?);
-    let used = words.find_map(|w| w.strip_prefix("use="));
-    Some((from, style, used.unwrap_or("")))
+    Some(Mark {
+        from: words.next()?,
+        style: words.next()?,
+        words: words.collect(),
+    })
 }
 
 /// Writes the body of every marked function again and compares.
@@ -806,7 +972,7 @@ fn check(args: &Args) -> Result<String, String> {
         count += 1;
         let done = mark(line)
             .ok_or_else(|| "the mark names no definition and style".to_string())
-            .and_then(|m| crate::stack::deep(|| again(args, &src, start, m)));
+            .and_then(|m| crate::stack::deep(|| again(args, &src, start, &m)));
         if let Err(e) = done {
             let number = src[..start].matches('\n').count() + 1;
             wrong.push(format!("{}:{number}: {e}", args.target));
@@ -827,8 +993,8 @@ fn check(args: &Args) -> Result<String, String> {
     ))
 }
 
-fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<(), String> {
-    let (from, style, used) = mark;
+fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
+    let (from, style) = (mark.from, mark.style);
     let (file, def) = split(from)?;
     let found = source::around(src, at)?;
     let module = compile(&folder(&args.target).join(file))?;
@@ -847,11 +1013,27 @@ fn again(args: &Args, src: &str, at: usize, mark: (&str, &str, &str)) -> Result<
         return same(&kernel_body(func, &found)?);
     }
     same_types(func, &found)?;
-    let known = styles(&have(used), &found.attributes());
-    let how = known.iter().find(|(name, _)| *name == style);
-    let (_, how) = how.ok_or_else(|| format!("no style `{style}`"))?;
+    if style == machine::STYLE {
+        let known = machine::find(func, &found)?;
+        let on = known.marked(&mark.words)?;
+        let safe = machine::safe_of(&mark.words);
+        let safe = styled(func, &found, safe, mark.used())?;
+        return same(&known.body(&on, &safe, &found)?);
+    }
+    same(&styled(func, &found, style, mark.used())?)
+}
+
+/// The body of one style, or of a version in safe Rust that `--asm` knows.
+fn styled(func: &Func, found: &Found, style: &str, used: &str) -> Result<String, String> {
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-    same(&plain::body(func, &names, how)?)
+    let all = fitted(&have(used), found);
+    if let Some((_, how)) = all.iter().find(|(name, _)| *name == style) {
+        return plain::body(func, &names, how);
+    }
+    let safe = machine::find(func, found).map(|known| known.safe(found));
+    let mut safe = safe.unwrap_or_default().into_iter();
+    let body = safe.find(|(name, _)| *name == style).map(|(_, body)| body);
+    body.ok_or_else(|| format!("no style `{style}`"))
 }
 
 /// A text without what a formatter may change.
@@ -863,6 +1045,8 @@ fn tight(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
+mod machine_tests;
 #[cfg(test)]
 mod ptx_tests;
 #[cfg(test)]

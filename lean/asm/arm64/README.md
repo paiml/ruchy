@@ -116,3 +116,8 @@ already reaches what the core can do. What `count.s` has over the Rust versions
 is that one version is good at all four sizes. On slices of 7 bytes it is slower
 than the iterator (3.3 against 2.1 ns). Data that is not aligned to 16 bytes
 costs up to 14% at 32 KiB, for the Rust versions too.
+
+These versions are called as functions. Where the compiler can put safe Rust
+into the caller, in a build without `target-cpu`, `ruchy replace --asm` finds
+`count.s` 0.73 times as fast at 64 bytes as one counter for each 64 bytes, and
+level from 1 KiB on with 128 lanes. So on arm64 it does not write `count.s`.

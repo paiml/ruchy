@@ -20,8 +20,12 @@ include = [
   "grammar/**",
   "prelude/**",
   "lean/**",
-  # Machine code with its proofs: nothing in the package uses it yet.
+  # Machine code: `ruchy replace --asm` writes it. Its proofs are only in
+  # the repository.
   "!lean/asm/**",
+  "/lean/asm/count.ruchy",
+  "/lean/asm/x86_64/count.bytes",
+  "/lean/asm/arm64/count.words",
   "wasm/**",
   "corpus/**",
   "bench/**",

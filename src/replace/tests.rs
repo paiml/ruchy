@@ -25,6 +25,17 @@ fn arguments_are_read() {
     assert!(a.lengths == LENGTHS && !a.new_order);
     let a = parse(&args("--new-order --lengths 7,4096 a.ruchy:f b.rs:g")).expect("arguments");
     assert!(a.new_order && a.lengths == [7, 4096]);
+    let a = parse(&args("--asm a.ruchy:f b.rs:g")).expect("arguments");
+    assert!(a.asm && a.lengths == machine::LENGTHS);
+    let a = parse(&args("--asm --lengths 32,1024,16384 a.ruchy:f b.rs:g")).expect("arguments");
+    assert_eq!(a.lengths, LENGTHS);
+    for with in ["--ptx", "--check", "--new-order", "--allow-tie"] {
+        let (said, status) = refused(&format!("--asm {with} a.ruchy:f b.rs:g"));
+        assert!(
+            status == 2 && said.contains("`--asm` goes without") || with == "--ptx",
+            "{said}"
+        );
+    }
     let a = parse(&args("--check --edition 2018 b.rs")).expect("arguments");
     assert_eq!((a.check, &*a.edition, &*a.target), (true, "2018", "b.rs"));
 }
@@ -87,6 +98,7 @@ fn only_a_gain_beyond_the_noise_counts() {
 fn the_fastest_body_wins_and_a_tie_is_asked_for() {
     let j = |verdict, ratio| Judged {
         verdict,
+        won: verdict == Verdict::Faster,
         speeds: speeds(ratio, 1.0),
         band: vec![1.02; 2],
     };
@@ -123,14 +135,13 @@ fn a_check_ignores_only_what_a_formatter_changes() {
     assert_eq!(tight("f(\n  a,\n  b,\n)"), tight("f(a, b)"));
     assert_ne!(tight("a + b"), tight("a - b"));
     let line = "    // ruchy replace ../m.ruchy:f as-written use=exp_f64=e";
-    assert_eq!(
-        mark(line),
-        Some(("../m.ruchy:f", "as-written", "exp_f64=e"))
-    );
+    let read = |line| mark(line).map(|m| (m.from, m.style, m.used().to_string()));
+    let want = ("../m.ruchy:f", "as-written", "exp_f64=e".to_string());
+    assert_eq!(read(line), Some(want));
     let line = "// ruchy replace m.ruchy:f lanes new-order";
-    assert_eq!(mark(line), Some(("m.ruchy:f", "lanes", "")));
-    assert_eq!(mark("// ruchy replace m.ruchy:f"), None);
-    assert_eq!(mark("// other"), None);
+    assert_eq!(read(line), Some(("m.ruchy:f", "lanes", String::new())));
+    assert_eq!(read("// ruchy replace m.ruchy:f"), None);
+    assert_eq!(read("// other"), None);
 }
 
 #[test]

@@ -25,6 +25,7 @@ fn speed(ratio: f64) -> Speed {
 fn judged(verdict: Verdict, ratios: [f64; 2]) -> Judged {
     Judged {
         verdict,
+        won: verdict == Verdict::Faster,
         speeds: ratios.map(speed).to_vec(),
         band: vec![1.02, 1.08],
     }
