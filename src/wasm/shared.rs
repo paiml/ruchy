@@ -10,13 +10,23 @@ use crate::ir::{Func, Op, Reg};
 use crate::types::Ty;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+#[derive(Default)]
 pub(super) struct Shared {
     /// Can be held in a second place.
     pub(super) held: HashSet<Reg>,
-    /// Read more than once, or in a loop: still in use when it is stored.
+    /// Read more than once, or in a loop.
     again: HashSet<Reg>,
+    /// The last read is the only move from it, and in no loop: the value goes
+    /// on under another name and gets no second owner.
+    moved: HashSet<Reg>,
     /// Written in place if they may be.
     written: HashSet<Reg>,
+    /// Tuples and records that are written and get their value in no loop. Each
+    /// gets a copy for itself with a value that is held elsewhere.
+    own: HashSet<Reg>,
+    /// Their value comes from a place that keeps it, and has no mark for that.
+    parts: HashSet<Reg>,
+    params: HashSet<Reg>,
 }
 
 /// The value that a built-in holds on to, or can give back as it is.
@@ -56,39 +66,77 @@ fn taken(op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
     }
 }
 
-fn count(ops: &[Op], weight: u32, reads: &mut HashMap<Reg, u32>) {
-    for op in ops {
-        if !matches!(op, Op::Move(d, a) if d == a) {
-            for r in crate::verify::parts(op).1 {
-                *reads.entry(r).or_insert(0) += weight;
+/// What `Shared` needs to know of all operations before it looks at one.
+#[derive(Default)]
+struct Reads {
+    /// How often a register is read. A read in a loop counts twice.
+    count: HashMap<Reg, u32>,
+    moves: HashMap<Reg, u32>,
+    /// Whether the last read is a move in no loop.
+    ends: HashMap<Reg, bool>,
+    /// Used by a `fun`, which reads the register where it is called.
+    captured: HashSet<Reg>,
+    written: HashSet<Reg>,
+    /// Get a value in a loop that another place can hold.
+    looped: HashSet<Reg>,
+}
+
+impl Reads {
+    fn walk(&mut self, ops: &[Op], looped: bool, results: &BTreeSet<&str>) {
+        for op in ops {
+            let own = matches!(op, Op::Move(d, a) if d == a);
+            for r in crate::verify::parts(op).1.into_iter().filter(|_| !own) {
+                *self.count.entry(r).or_insert(0) += if looped { 2 } else { 1 };
+                self.ends.insert(r, false);
+            }
+            let mut to = taken(op, results);
+            match op {
+                Op::Move(d, a) if d != a => {
+                    *self.moves.entry(*a).or_insert(0) += 1;
+                    self.ends.insert(*a, !looped);
+                    to = Some(*d);
+                }
+                Op::SetIndex(d, a, ..) | Op::SetField(d, a, ..) if d == a => {
+                    self.written.insert(*a);
+                }
+                Op::Closure(_, _, used) => self.captured.extend(used),
+                _ => {}
+            }
+            self.looped.extend(to.filter(|_| looped));
+            let looped = looped || matches!(op, Op::Loop(_) | Op::For(..));
+            for list in crate::rust::inner(op) {
+                self.walk(list, looped, results);
             }
         }
-        let weight = match op {
-            Op::Loop(_) | Op::For(..) => 2,
-            _ => weight,
-        };
-        for list in crate::rust::inner(op) {
-            count(list, weight, reads);
-        }
+    }
+
+    fn moved(&self, r: Reg) -> bool {
+        self.ends.get(&r) == Some(&true)
+            && self.moves.get(&r) == Some(&1)
+            && !self.captured.contains(&r)
     }
 }
 
 impl Shared {
+    /// Whether a move from `a` leaves the value with two owners.
+    fn twice(&self, a: Reg) -> bool {
+        self.held.contains(&a) || (self.again.contains(&a) && !self.moved.contains(&a))
+    }
+
     fn walk(&mut self, ops: &[Op], results: &BTreeSet<&str>, points: &dyn Fn(Reg) -> bool) {
         for op in ops {
             if let Op::Move(d, a) = op {
-                let twice = self.held.contains(a) || self.again.contains(a);
-                if d != a && points(*a) && twice {
+                if d != a && points(*a) && self.twice(*a) && !self.own.contains(d) {
                     self.held.extend([*a, *d]);
                 }
             }
-            if let Op::SetIndex(d, a, ..) | Op::SetField(d, a, ..) = op {
-                if d == a {
-                    self.written.insert(*a);
-                }
+            let to = taken(op, results).filter(|d| points(*d));
+            if !matches!(op, Op::Call(..)) {
+                self.parts.extend(to);
             }
-            let both = stored(op).iter().copied().chain(taken(op, results));
-            self.held.extend(both.filter(|r| points(*r)));
+            let to = to.filter(|d| !self.own.contains(d));
+            let stored = stored(op).iter().copied().filter(|r| points(*r));
+            self.held.extend(stored.chain(to));
             for list in crate::rust::inner(op) {
                 self.walk(list, results, points);
             }
@@ -100,13 +148,20 @@ impl Shared {
             let t = f.regs.get(r as usize);
             matches!(t, Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..)))
         };
-        let mut reads = HashMap::new();
-        count(&f.body, 1, &mut reads);
-        let again = reads.into_iter().filter(|(_, n)| *n > 1).map(|(r, _)| r);
+        let vector = |r: Reg| matches!(f.regs.get(r as usize), Some(Ty::Vec(..)));
+        let mut reads = Reads::default();
+        reads.walk(&f.body, false, results);
+        let params: HashSet<Reg> = f.params.iter().copied().filter(|p| points(*p)).collect();
+        let own = reads.written.iter().copied();
+        let own = own.filter(|r| !vector(*r) && !params.contains(r) && !reads.looped.contains(r));
         let mut shared = Shared {
-            held: f.params.iter().copied().filter(|p| points(*p)).collect(),
-            again: again.collect(),
-            written: HashSet::new(),
+            own: own.collect(),
+            again: (reads.count.iter().filter(|(_, n)| **n > 1).map(|(r, _)| *r)).collect(),
+            moved: (reads.moves.keys().copied().filter(|r| reads.moved(*r))).collect(),
+            held: params.clone(),
+            params,
+            written: reads.written,
+            parts: HashSet::new(),
         };
         shared.walk(&f.body, results, &points);
         shared
@@ -115,6 +170,28 @@ impl Shared {
     /// Whether one of them can be written in place.
     pub(super) fn written(&self, regs: &[Reg]) -> bool {
         regs.iter().any(|r| self.written.contains(r))
+    }
+
+    /// Whether `d` gets a copy for itself with a value that is held elsewhere.
+    pub(super) fn owns(&self, d: Reg) -> bool {
+        self.own.contains(&d)
+    }
+
+    /// Whether `d` gets a copy of the tuple or record in `a`, not the same one.
+    pub(super) fn copies(&self, d: Reg, a: Reg) -> bool {
+        self.own.contains(&d) && self.twice(a)
+    }
+
+    /// Whether a move from `a` marks the vector. One that a function gave back
+    /// has its mark if it needs one: see `returned`.
+    pub(super) fn marks(&self, a: Reg) -> bool {
+        !self.moved.contains(&a) || self.parts.contains(&a) || self.params.contains(&a)
+    }
+
+    /// Whether to mark `a` before the function returns it. A parameter has its
+    /// mark from the call.
+    pub(super) fn returned(&self, a: Reg) -> bool {
+        self.parts.contains(&a)
     }
 
     /// The registers to mark before `op`.
@@ -129,7 +206,8 @@ impl Shared {
         stored.filter(move |r| all || self.again.contains(r))
     }
 
-    /// The register to mark after `op`, if it is written without a move.
+    /// The register that `op` gives a value which another place can hold, if it
+    /// is then written: to mark, or to copy.
     pub(super) fn after(&self, op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
         taken(op, results).filter(|d| self.written.contains(d))
     }

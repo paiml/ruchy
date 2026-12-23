@@ -929,6 +929,9 @@ impl FnEmit<'_> {
         }
         self.emit_value(op)?;
         if let Some(d) = self.shared.after(op, self.results) {
+            if self.shared.owns(d) {
+                self.emit_copy_fields(d, d)?;
+            }
             self.emit_mark_vec_shared(d);
         }
         Ok(())
@@ -937,7 +940,7 @@ impl FnEmit<'_> {
     fn emit_value(&mut self, op: &Op) -> Result<(), String> {
         match op {
             Op::Const(d, c) => self.emit_const(d, c)?,
-            Op::Move(d, a) => self.emit_move(d, a),
+            Op::Move(d, a) => self.emit_move(d, a)?,
             Op::PrimRef(d, name) => {
                 prim_value(name)?;
                 self.prim_refs.insert(*d, name.clone());
@@ -1016,7 +1019,7 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_move(&mut self, d: &Reg, a: &Reg) {
+    fn emit_move(&mut self, d: &Reg, a: &Reg) -> Result<(), String> {
         let once = !self.rewritten.contains(d);
         if let Some(name) = self.fn_refs.get(a).filter(|_| once).cloned() {
             self.fn_refs.insert(*d, name);
@@ -1035,11 +1038,15 @@ impl FnEmit<'_> {
             self.closures.remove(d);
             self.prim_refs.remove(d);
         }
-        if d != a {
+        if d != a && self.shared.copies(*d, *a) {
+            return self.emit_copy_fields(*d, *a);
+        }
+        if d != a && self.shared.marks(*a) {
             self.emit_mark_vec_shared(*a);
         }
         self.local_get(self.reg_local[*a as usize]);
         self.local_set(self.reg_local[*d as usize]);
+        Ok(())
     }
 
     fn emit_fn_ref(&mut self, d: &Reg, name: &str) -> Result<(), String> {
@@ -1451,6 +1458,9 @@ impl FnEmit<'_> {
     }
 
     fn emit_ret(&mut self, a: &Reg) -> Result<(), String> {
+        if self.shared.returned(*a) {
+            self.emit_mark_vec_shared(*a);
+        }
         if !self.f.ensures.is_empty() {
             if let Some(res_reg) = self.f.result {
                 if res_reg != *a {

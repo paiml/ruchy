@@ -450,4 +450,105 @@ def main : Int := f 7\n",
 def main : Int := f 7 2\n",
         "70750",
     ),
+    (
+        "used_by_a_fun",
+        "def f (n : Int) : Int :=
+  let v := [n, 2]
+  let w := fun a => v[0] + a
+  let mut u := v
+  u[0] := 50
+  w 1 * 100 + u[0]
+def main : Int := f 7\n",
+        "850",
+    ),
+    (
+        "element_of_a_map",
+        "def set (v : Vec Int 2) : Int :=
+  let mut u := v
+  u[0] := 50
+  u[0]
+def f (n : Int) : Int :=
+  let o := [[n, 2], [3, 4]]
+  let s := map set o
+  o[0][0] * 100 + s[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+];
+
+/// The memory is never freed, so a write in a loop must not copy each time.
+#[test]
+fn a_value_with_one_owner_is_written_in_place() {
+    for (name, src, want) in OWNED {
+        same(name, src, want);
+    }
+}
+
+/// Each needs more than the 4 MiB of the module if a write copies too often.
+const OWNED: &[(&str, &str, &str)] = &[
+    (
+        "made_by_a_helper",
+        "type P := { x : Int, y : Int }
+def mk (n : Int) : P :=
+  let mut p : P := { x := n, y := 0 }
+  p.y := 1
+  p
+def main : Int :=
+  let mut q := mk 0
+  for i in 0..270000 do
+    q.x := q.x + 1
+  q.x\n",
+        "270000",
+    ),
+    (
+        "changed_by_a_helper",
+        "type P := { x : Int, y : Int }
+def step (p : P) : P :=
+  let mut q := p
+  q.y := q.y + 1
+  q
+def main : Int :=
+  let p : P := { x := 0, y := 0 }
+  let mut q := step p
+  for i in 0..270000 do
+    q.x := q.x + 1
+  q.x * 100 + p.x * 10 + p.y\n",
+        "27000000",
+    ),
+    (
+        "kept_by_fold",
+        "type P := { x : Int, y : Int }
+def main : Int :=
+  let p : P := { x := 0, y := 0 }
+  let mut q := fold (fun acc x => if x > 1 then acc else acc) p [1, 2]
+  for i in 0..270000 do
+    q.x := q.x + 1
+  q.x * 100 + p.x\n",
+        "27000000",
+    ),
+    (
+        "long_vector",
+        "def mk (n : Nat) : Vec Int ? :=
+  let ⟨k, z⟩ := zeros n
+  let mut v := map (fun x => 0) z
+  for i in 0..n do
+    v[i] := 1
+  v
+def main : Int :=
+  let mut v := mk 180000
+  v[0] := 5
+  v[0] * 10 + v[1]\n",
+        "51",
+    ),
+    (
+        "copied_once",
+        "type P := { x : Int, y : Int }
+def main : Int :=
+  let p : P := { x := 0, y := 7 }
+  let mut q := p
+  for i in 0..270000 do
+    q.x := q.x + 1
+  q.x * 100 + p.x + q.y\n",
+        "27000007",
+    ),
 ];
