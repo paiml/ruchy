@@ -48,6 +48,7 @@
 - **Fixed: calls in a contract count in emitted Rust.** A `requires` or `ensures` that calls functions 100,000 deep ends with the fault "more than 100000 calls in progress", as in the interpreter. The Rust had gone on. Every planted fault of `tests/planted.rs` is now also built as Rust.
 - **Fixed: `ruchy prove` said "proven" of a `requires` that other calls could break.** With Lean on, a tool's `requires` was judged by the calls in the program alone, and calls inside contracts were not looked at. Such a `requires` now says "checked at run time". The check itself was never left out.
 - **No cap on total source lines:** the 46,000-line limit on `src/` is retired. Limits on what Ruchy costs take its place (`bench/caps/limits.tsv`): binary size, the instructions to build Ruchy and to compile and run six programs, and CI time. They are checked every night on x86-64 and arm64. The limit of 2,000 lines per file stays.
+- **A string's bytes with Lean switched on:** with `RUCHY_LEAN` set, `ruchy transpile` and `ruchy build --prove` wrote Rust that `rustc` refused when a program reads a byte of a `Str` at a place that Lean had proven to be inside it. The Rust reads the byte now. Four tests that failed only with `RUCHY_LEAN` set for the whole suite pass (#711).
 
 ## [5.20.0] - 2026-12-22
 
