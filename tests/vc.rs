@@ -600,6 +600,106 @@ const CASES: &[(&str, &str)] = &[
          def main : Int := f (0 - 1)\n",
         "PPPCP",
     ),
+    // The digit of a byte: the difference wraps for a byte below `0`, so the
+    // place is in the vector by a `requires`, or by one comparison.
+    (
+        "def f (v : Vec f64 10) (c : Nat) : f64 requires c >= 48 && c < 58 := v[wrapping_sub c 48]\n\
+         def main : f64 := f [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] 57\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec f64 10) (c : Nat) : f64 requires c < 58 := v[wrapping_sub c 48]\n\
+         def main : f64 := f [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] 47\n",
+        "C",
+    ),
+    (
+        "def f (v : Vec f64 10) (c : Nat) : f64 :=\n  \
+           let d := wrapping_sub c 48\n  \
+           if d < 10 then v[d] else 0.5\n\
+         def main : f64 := f [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0] 3\n",
+        "P",
+    ),
+    // The other way round: what the one comparison says of the byte.
+    (
+        "def f (c : Nat) : Nat requires wrapping_sub c 48 < 10 := c - 48\n\
+         def main : Nat := f 50\n",
+        "P",
+    ),
+    // A sum that wraps: to `a - 1`, unless `a` is 0.
+    (
+        "def f (v : Vec Int 4) (a : Nat) : Int requires a > 0 && a <= 4 := v[wrapping_add a 18446744073709551615]\n\
+         def main : Int := f [1, 2, 3, 4] 4\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec Int 4) (a : Nat) : Int requires a <= 4 := v[wrapping_add a 18446744073709551615]\n\
+         def main : Int := f [1, 2, 3, 4] 0\n",
+        "C",
+    ),
+    // A product with a number: one that fits, and one that need not.
+    (
+        "def f (v : Vec Int 10) (a : Nat) : Int requires a < 4 := v[wrapping_mul a 3]\n\
+         def main : Int := f [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] 3\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec Int 4) (a : Nat) : Int requires a < 4 := v[wrapping_mul a 9223372036854775809]\n\
+         def main : Int := f [1, 2, 3, 4] 1\n",
+        "C",
+    ),
+    // The place in a table: its row by a number, and by an unknown.
+    (
+        "def f (v : Vec Int 12) (i j : Nat) : Int requires i < 4 requires j < 3 :=\n  \
+           v[wrapping_add (wrapping_mul i 3) j]\n\
+         def main : Int := f [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] 3 2\n",
+        "P",
+    ),
+    (
+        "def f (v : Vec Int 12) (i j : Nat) : Int requires i < 5 requires j < 3 :=\n  \
+           v[wrapping_add (wrapping_mul i 3) j]\n\
+         def main : Int := f [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] 4 0\n",
+        "C",
+    ),
+    (
+        "def f (v : Vec f64 ?) (n d i j : Nat) : f64\n  \
+           requires n * d == v.len requires i < n requires j < d := v[wrapping_add (wrapping_mul i d) j]\n\
+         def main : f64 := f [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 2 3 1 2\n",
+        "PC",
+    ),
+    (
+        "def f (v : Vec f64 ?) (n d i j : Nat) : f64\n  \
+           requires n * d == v.len requires j < d := v[wrapping_add (wrapping_mul i d) j]\n\
+         def main : f64 := f [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] 2 3 2 0\n",
+        "CC",
+    ),
+    // A step of a hash, cut to the size of the vector.
+    (
+        "def f (v : Vec f64 8) (h k : Nat) : f64 := v[wrapping_mul (wrapping_add h k) 1099511628211 % 8]\n\
+         def main : f64 := f [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0] 14695981039346656037 97\n",
+        "PP",
+    ),
+    // A difference that did not wrap, one that did, and one taken back.
+    (
+        "def f (a b : Nat) : Nat := if a >= b then a - wrapping_sub a b else 0\n\
+         def main : Nat := f 7 5\n",
+        "P",
+    ),
+    (
+        "def f (a b : Nat) : Nat := a - wrapping_sub a b\n\
+         def main : Nat := f 5 7\n",
+        "C",
+    ),
+    (
+        "def f (v : Vec Int 4) (a b : Nat) : Int requires a < 4 := v[wrapping_sub (wrapping_add a b) b]\n\
+         def main : Int := f [1, 2, 3, 4] 2 18446744073709551615\n",
+        "P",
+    ),
+    // Two numbers written out: 2, and the greatest `Nat`.
+    (
+        "def f (v : Vec Int 3) : Vec Int 2 := [v[wrapping_mul 9223372036854775809 2], v[wrapping_sub 2 3]]\n\
+         def main : Vec Int 2 := f [1, 2, 3]\n",
+        "PC",
+    ),
     // A sum too long to repeat, made in one branch: its bounds hold after it.
     (
         "def f (a : Nat) (b : Nat) (d : Nat) (e : Nat) (g : Nat) (h : Nat) (c : Nat) : Nat\n  \
@@ -802,6 +902,59 @@ fn theorems(src: &str) -> Vec<(Vec<String>, String)> {
         .collect()
 }
 
+/// What is taken as true of a number that wrapped: its exact value over the
+/// integers, and on which side of the sum, difference or product it lies.
+#[test]
+fn a_number_that_wrapped_is_stated_by_its_exact_value() {
+    for (index, exact) in [
+        ("wrapping_add a b", "(v1 + v2)"),
+        ("wrapping_sub a 48", "(v1 - (48 : Int))"),
+        ("wrapping_mul 31 b", "((31 : Int) * v2)"),
+    ] {
+        let src = format!("def f (v : Vec f64 ?) (a b : Nat) : f64 := v[{index}]\n");
+        let all = theorems(&src);
+        assert_eq!(all.len(), 1, "{index}");
+        let (facts, goal) = &all[0];
+        let side = if index.starts_with("wrapping_sub") {
+            format!("({exact} <= v3)")
+        } else {
+            format!("(v3 <= {exact})")
+        };
+        let value = format!("(v3 = ({exact} % (18446744073709551616 : Int)))");
+        let wrapped: Vec<&String> = facts.iter().filter(|f| f.contains('%')).collect();
+        assert_eq!(wrapped, [&format!("({value} /\\ {side})")]);
+        assert_eq!(goal, "(((0 : Int) <= v3) /\\ (v3 < v0))");
+    }
+}
+
+/// The chain of a hash is long: a theorem takes the last of its steps only,
+/// and its proof tries without them first.
+#[test]
+fn a_theorem_takes_the_last_few_numbers_that_wrapped() {
+    let steps = "  h := wrapping_mul (wrapping_add h k) 31\n".repeat(20);
+    let src = format!(
+        "def f (v : Vec f64 8) (k : Nat) : f64 :=\n  let mut h := k\n{steps}  v[wrapping_sub h 48]\n"
+    );
+    let stated = theorems(&src);
+    let (facts, goal) = stated.last().expect("a theorem");
+    let number = |text: &str, before: &str| -> u32 {
+        let (_, rest) = text.split_once(before).expect(before);
+        let end = rest.find(|c: char| !c.is_ascii_digit());
+        rest[..end.expect("an end")].parse().expect("a number")
+    };
+    let wrapped = facts.iter().filter(|f| f.contains('%'));
+    let wrapped: Vec<u32> = wrapped.map(|f| number(f, "((v")).collect();
+    // Each number that wrapped is one unknown, so the last follow each other.
+    let index = number(goal, " <= v");
+    assert_eq!(wrapped, (index - 7..=index).collect::<Vec<u32>>());
+
+    let module = module(&src);
+    let text = file(&module, &all(&module, &[]));
+    let last = text.rsplit("theorem ").next().expect("a theorem");
+    let clear = last.lines().find(|line| line.contains("| (clear "));
+    assert_eq!(clear.map(|line| line.matches(" h").count()), Some(8));
+}
+
 /// What is stated of the number the last `if` of `body` chose, which is in
 /// `r`: the facts of the last theorem that say "or", and its bounds.
 fn chosen(body: &str) -> (usize, String) {
@@ -843,6 +996,10 @@ fn the_bounds_of_a_chosen_number_are_those_of_what_it_was_made_of() {
         ("if c > 3 then x % 7 + 3 - 3 else 0", any),
         ("if c > 3 then x + 3 - 3 else 0", "v0"),
         ("if c > 3 then x - y + y else 0", "v0"),
+        // A number that wrapped is made of nothing: it may lie on either side.
+        ("if c > 3 then wrapping_add x 1 else 0", any),
+        ("if c > 3 then wrapping_sub x y else 0", any),
+        ("if c > 3 then wrapping_mul x 3 else 0", any),
     ] {
         let (or, last) = chosen(body);
         assert_eq!(or, 2, "{body}");
@@ -1104,7 +1261,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (76, 35), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (93, 42), "{faulted:?}");
 }
 
 #[test]

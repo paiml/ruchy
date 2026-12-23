@@ -33,6 +33,10 @@
 //!   `a < b` gives `a * c + c <= b * c`. `vc_mul.rs` states these, and
 //!   `lean/prelude_proofs.lean` proves each of any two numbers, from
 //!   `rect_mul_step` to `product_apart`.
+//! - `wrapping_add`, `wrapping_sub` and `wrapping_mul` give the result over the
+//!   integers `% 2^64`, which is no more than a sum or a product and no less
+//!   than a difference: the theorems from `wrapped_sum` to `wrapped_at_least`
+//!   in `lean/prelude_proofs.lean`, about the 64-bit arithmetic of Lean.
 //!
 //! What is not stated, and so is never proven here: that a `total`
 //! function ends (`total.rs` has its own rules), contracts, the

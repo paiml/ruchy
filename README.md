@@ -78,7 +78,7 @@ def main : f64 :=
 | `ruchy check <file>` | Type, taint (`secret`), totality, and contract check |
 | `ruchy ir <file>` | Print canonical typed IR |
 | `ruchy prove <file>` | Discharge arithmetic/bounds obligations via Lean 4.37.1 (`RUCHY_LEAN`) |
-| `ruchy transpile <file>` | Emit std-only Rust (+ `.lean` and `pv` `.contract.yaml` with `--out`; 121 built-ins) |
+| `ruchy transpile <file>` | Emit std-only Rust (+ `.lean` and `pv` `.contract.yaml` with `--out`; 124 built-ins) |
 | `ruchy build <file>` | Compile standalone native binary via `rustc` (`--prove`, `--strict`, `--size`, `--native`) |
 | `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--ptx`) |
 | `ruchy bake <file>` | Bake & SHA-256 verify `< 4 KiB` Direct WASM or offline HTML5 Canvas (`--html`) |
@@ -96,7 +96,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 - **Interpreter as specification:** VM, x86-64/ARM64 JIT, Direct WASM, and transpiled Rust must match stdout, status, and faults.
 - **No claim weakening:** Checks are elided only when Lean 4.37.1 proves them (with `debug_assert!` defense-in-depth); `sites::check` and `oblige::secret` gate all emit paths.
 - **Zero third-party crates:** `Cargo.lock` holds strictly `ruchy` plus 5 `aprender 0.82.0` leaf crates (`tests/deps.rs`); no file in `src/` is over `2,000` lines.
-- **Deterministic zero-`libm` math:** 121 transpiled built-ins with 0-ULP 4-way parity verified across x86-64 and ARM64 (`fma_f32` is Rust's own `mul_add`).
+- **Deterministic zero-`libm` math:** 124 transpiled built-ins with 0-ULP 4-way parity verified across x86-64 and ARM64 (`fma_f32` is Rust's own `mul_add`).
 - **Pure-YAML WASM & HTML bake:** 1,000+ pure-YAML games and ML kernels (`examples/yaml/`) plus 7,000+ `< 4 KiB` Direct WASM sims (`examples/wasm/`).
 
 ## Benchmarks & Self-Play

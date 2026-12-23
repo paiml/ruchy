@@ -199,6 +199,18 @@ impl ConstEnv {
         }
     }
 
+    /// `wrapping_add`, `wrapping_sub` or `wrapping_mul` of two numbers that are
+    /// known. The low 64 bits do not depend on whether the numbers have a sign.
+    fn fold_wrapping(&self, name: &str, a: Reg, b: Reg) -> Option<i64> {
+        let (&x, &y) = (self.ints.get(&a)?, self.ints.get(&b)?);
+        match name {
+            "wrapping_add" => Some(x.wrapping_add(y)),
+            "wrapping_sub" => Some(x.wrapping_sub(y)),
+            "wrapping_mul" => Some(x.wrapping_mul(y)),
+            _ => None,
+        }
+    }
+
     pub(super) fn scalar_same_bits(ea: ScalarConst, eb: ScalarConst) -> bool {
         match (ea, eb) {
             (ScalarConst::Bool(x), ScalarConst::Bool(y)) => x == y,
@@ -401,6 +413,9 @@ impl ConstEnv {
                     .zip(self.ints.get(&args[1]))
                     .and_then(|(&len, &idx)| (idx >= 0 && idx < len).then_some(idx)),
             )),
+            Op::Prim(d, name, args) if args.len() == 2 => {
+                Some((*d, self.fold_wrapping(name, args[0], args[1])))
+            }
             Op::Len(d, a) => Some((*d, self.vec_lens.get(a).copied())),
             Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) => Some((
                 *d,

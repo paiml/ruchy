@@ -509,6 +509,20 @@ fn the_dot_product_is_written_with_fused_steps() {
     assert_eq!(body, "a[0].mul_add(b[0], 1.5)\n");
 }
 
+#[test]
+fn wrapping_arithmetic_is_written_as_the_methods_of_u64() {
+    let src = "def f (a b : Nat) : Nat :=\n  \
+               wrapping_mul (wrapping_sub a 48) (wrapping_add 7 b)\n";
+    let folder = measure::Folder::new().expect("a folder");
+    let path = folder.0.join("a.ruchy");
+    std::fs::write(&path, src).expect("write");
+    let module = compile(&path).expect("compile");
+    let names = ["a".to_string(), "b".to_string()];
+    let body = plain::body(&module.fns[0], &names, &Style::default()).expect("a body");
+    let want = "a.wrapping_sub(48).wrapping_mul(u64::wrapping_add(7, b))\n";
+    assert_eq!(body, want);
+}
+
 fn examples(files: &[PathBuf], part: usize, parts: usize) -> usize {
     let (mut text, mut calls) = (String::from(COMPARE), Vec::new());
     let mut state = part as u64;

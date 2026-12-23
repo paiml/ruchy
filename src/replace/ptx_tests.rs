@@ -178,6 +178,11 @@ fn what_a_kernel_cannot_do_is_named() {
             "def f (i : Nat) : f32 := f64_to_f32 (exp_f64 1.0)",
             "`exp_f64` cannot",
         ),
+        // A `Nat` has 32 bits there, so 2^64 is out of reach.
+        (
+            "def f (a : Vec f32 n) (i : Nat) : f32 := a[wrapping_add i 1]",
+            "`wrapping_add` cannot",
+        ),
         (
             "def f (i : Nat) : f32 := if i < 5000000000 then f64_to_f32 1.0 else f64_to_f32 2.0",
             "over 32 bits",

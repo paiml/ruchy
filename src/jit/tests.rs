@@ -986,6 +986,62 @@ def main : Int := 0
     assert!(!matches!(stop_oob, Stop::Returned(_)));
 }
 
+/// The wrapping built-ins stay in machine code whatever the numbers are, in a
+/// loop with checked arithmetic, and where the result goes to the register of
+/// the first operand, of the second, or of both.
+#[test]
+fn wrapping_arithmetic_runs_in_machine_code_without_deopt() {
+    let src = "\
+def mix (a : Nat) (b : Nat) (n : Nat) : Nat :=
+  let mut h := a
+  let mut k := b
+  let mut t := 0
+  for i in 0..n do
+    h := wrapping_mul h k
+    h := wrapping_add i h
+    k := wrapping_sub i k
+    h := wrapping_sub h k
+    h := wrapping_add h h
+    t := (t * 3 + h % 1000) % 1000003
+  wrapping_add h t
+def main : Int := 0
+";
+    let (module, prog, jit) = built(src);
+    let f = named(&module, "mix");
+    let code = &prog.fns[f as usize];
+    let mut own = Vec::new();
+    for ins in &code.ins {
+        if let Ins::Prim(d, _, args) = *ins {
+            let from = &code.args[args.0 as usize..][..args.1 as usize];
+            own.push((from[0] == d, from[1] == d));
+        }
+    }
+    let (first, second, both) = ((true, false), (false, true), (true, true));
+    assert_eq!(own, [first, second, second, first, both, (false, false)]);
+    let top = u64::MAX;
+    for (a, b) in [(0, 0), (1, top), (top, top), (1 << 63, 3), (47, 48)] {
+        let mut room = vec![UNSET; code.nregs as usize];
+        room[0] = Value::Nat(a);
+        room[1] = Value::Nat(b);
+        room[2] = Value::Nat(1000);
+        let mut recs = [Rec::default()];
+        let stop = jit.run(&prog, f, 0, &mut room, 0, &mut recs);
+        let (mut h, mut k, mut t) = (a, b, 0u64);
+        for i in 0..1000u64 {
+            h = i.wrapping_add(h.wrapping_mul(k));
+            k = i.wrapping_sub(k);
+            h = h.wrapping_sub(k);
+            h = h.wrapping_add(h);
+            t = (t * 3 + h % 1000) % 1_000_003;
+        }
+        let want = h.wrapping_add(t);
+        assert!(
+            matches!(stop, Stop::Returned(Value::Nat(got)) if got == want),
+            "{a} {b}"
+        );
+    }
+}
+
 #[test]
 fn index_get_and_payload_variant_run_in_machine_code_without_deopt() {
     let src = "\

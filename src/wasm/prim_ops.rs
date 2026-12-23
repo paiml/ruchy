@@ -253,7 +253,8 @@ impl FnEmit<'_> {
         } else {
             self.local_get(idx_loc);
             self.emit_vec_len(vec_loc);
-            self.code.extend_from_slice(&[0xad, 0x59, 0x04, 0x40]);
+            // i64.extend_i32_u; i64.ge_u: an index of 2^63 or more is outside too.
+            self.code.extend_from_slice(&[0xad, 0x5a, 0x04, 0x40]);
             self.emit_fault_return(FAULT_INDEX)?;
             self.code.push(0x0b);
             self.local_get(idx_loc);
@@ -817,6 +818,10 @@ fn two_arg_opcode(name: &str) -> Option<u8> {
         "min_f64" => 0xa4,
         "max_f64" => 0xa5,
         "copysign_f64" => 0xa6,
+        // `i64.add`, `i64.sub` and `i64.mul` are modulo 2^64.
+        "wrapping_add" => 0x7c,
+        "wrapping_sub" => 0x7d,
+        "wrapping_mul" => 0x7e,
         _ => return None,
     })
 }

@@ -10,10 +10,11 @@
 //! that may be past the end, one record type and one variant type,
 //! `match` on a variant, on an integer and on a natural, `let`,
 //! `let mut`, `for`, `while`, `if`, calls of earlier functions, `fold`,
-//! `sum`, `len` and `int_to_f64`. They do not hold text, function
-//! values passed about, `print`, records or variants as parameters or
-//! results, vectors of an unknown length, or a `Fin` kept in a name:
-//! those are checked only by the tests written by hand.
+//! `sum`, `len`, `int_to_f64` and the arithmetic on naturals that wraps.
+//! They do not hold text, function values passed about, `print`, records
+//! or variants as parameters or results, vectors of an unknown length, or
+//! a `Fin` kept in a name: those are checked only by the tests written by
+//! hand.
 //!
 //! The run against the JIT is always made. The runs as Rust and under
 //! WASM are ignored unless asked for: the first needs `rustc`, the
@@ -236,6 +237,13 @@ impl Gen {
         if choice == 4 && !scope.vecs.is_empty() {
             let at = self.rng.below(scope.vecs.len());
             return format!("{}.len", scope.vecs[at].0);
+        }
+        if choice == 5 {
+            let name = self
+                .rng
+                .pick(&["wrapping_add", "wrapping_sub", "wrapping_mul"]);
+            let (a, b) = (self.expr(T::Nat, scope, d), self.expr(T::Nat, scope, d));
+            return format!("({name} {a} {b})");
         }
         // `-` goes below 0 half the time, so less of it.
         let op = self.rng.pick(&["+", "+", "+", "*", "*", "-", "/", "%"]);
@@ -499,6 +507,9 @@ fn the_programs_hold_what_the_generator_can_write() {
         "[fin v",
         " % 4)]",
         ".len",
+        "(wrapping_add ",
+        "(wrapping_sub ",
+        "(wrapping_mul ",
         "r0.x",
         "r0.y",
         "match s0 | Dot",

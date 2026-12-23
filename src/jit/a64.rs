@@ -573,7 +573,28 @@ impl Asm<'_> {
         }
     }
 
-    /// Native scalar conversion primitives (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
+    /// `wrapping_add`, `wrapping_sub` or `wrapping_mul`: arithmetic on two
+    /// `Nat`s without the check that the result fits.
+    fn wrapping(&mut self, d: Reg, p: Prim, a: Reg, b: Reg) -> bool {
+        // add, sub or mul x0, x0, x14
+        let code = match p {
+            Prim::WrappingAdd => 0x8B00_0000,
+            Prim::WrappingSub => 0xCB00_0000,
+            Prim::WrappingMul => 0x9B00_7C00,
+            _ => return false,
+        };
+        self.guard(a, Value::TAG_NAT);
+        self.guard(b, Value::TAG_NAT);
+        self.guard_plain(d);
+        self.load(Size::Quad, A, a);
+        self.load(Size::Quad, SECOND, b);
+        self.word(code | SECOND << 16 | A << 5 | A);
+        self.store(d, Value::TAG_NAT);
+        true
+    }
+
+    /// Built-ins with a template: `int_to_f64`, `f64_to_f32`, `f32_to_f64`,
+    /// `nat`, `fin`, the `sum` of `f64`s and the wrapping arithmetic.
     fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
         let Some(slice) = self
             .code
@@ -596,6 +617,9 @@ impl Asm<'_> {
             self.exit_if(HS);
             self.store(d, Value::TAG_NAT);
             return true;
+        }
+        if let &[a, b] = slice {
+            return self.wrapping(d, p, a, b);
         }
         let &[a] = slice else {
             return false;

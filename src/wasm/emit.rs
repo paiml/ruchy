@@ -575,11 +575,7 @@ impl FnEmit<'_> {
                 self.emit_canon_f64();
             }
             "nat" => {} // Fin -> Nat is identity on i64
-            other => {
-                return Err(format!(
-                    "direct WASM does not yet support built-in value `{other}`"
-                ))
-            }
+            other => return prim_value(other),
         }
         Ok(())
     }
@@ -839,7 +835,27 @@ impl FnEmit<'_> {
         }
     }
 
+    /// A built-in that `op` hands on as a value. Only a call of it and `map`
+    /// write it in line. It has no place in the table, so any other use would
+    /// call the first function there.
+    fn handed_on(&self, op: &Op) -> Option<&str> {
+        let in_line = match op {
+            Op::Move(..) => return None,
+            Op::CallReg(_, f, _) => Some(*f),
+            Op::Prim(_, name, args) if name == "map" => args.first().copied(),
+            _ => None,
+        };
+        let (_, reads) = crate::verify::parts(op);
+        let mut given = reads.iter().filter(|r| Some(**r) != in_line);
+        given
+            .find_map(|r| self.prim_refs.get(r))
+            .map(String::as_str)
+    }
+
     fn emit_op(&mut self, op: &Op) -> Result<Option<u32>, String> {
+        if let Some(name) = self.handed_on(op) {
+            return Err(no_value(name));
+        }
         if self.is_noop(op) {
             return Ok(None);
         }
@@ -875,6 +891,7 @@ impl FnEmit<'_> {
             Op::Const(d, c) => self.emit_const(d, c)?,
             Op::Move(d, a) => self.emit_move(d, a),
             Op::PrimRef(d, name) => {
+                prim_value(name)?;
                 self.prim_refs.insert(*d, name.clone());
                 self.fn_refs.remove(d);
                 self.closures.remove(d);
@@ -1409,6 +1426,19 @@ mod rand_ops;
 mod trig_ops;
 #[path = "vec_ops.rs"]
 mod vec_ops;
+
+/// Refuses a built-in as a value, but for those `emit_prim_unary_op` writes in
+/// line where the value is called: see `handed_on`.
+fn prim_value(name: &str) -> Result<(), String> {
+    match name {
+        "int_to_f64" | "f64_to_f32" | "f32_to_f64" | "nat" => Ok(()),
+        other => Err(no_value(other)),
+    }
+}
+
+fn no_value(name: &str) -> String {
+    format!("direct WASM does not yet support built-in value `{name}`")
+}
 
 fn collect_callees<'a>(ops: &'a [Op], out: &mut Vec<&'a str>) {
     for op in ops {
