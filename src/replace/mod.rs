@@ -510,12 +510,8 @@ fn replace(args: &Args) -> Result<String, String> {
     let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
     constants(&func.body, &mut numbers);
     let known = match args.asm {
-        true if without_std(&src) => {
-            return Err(
-                "a file with `#![no_std]` cannot ask what the processor has, \
-                        so it gets no machine code"
-                    .into(),
-            )
+        true if without_std(&src) || root_without_std(rust_file) => {
+            return Err(NO_STD.into());
         }
         true => Some(machine::find(func, &found)?),
         false => None,
@@ -545,6 +541,12 @@ fn replace(args: &Args) -> Result<String, String> {
     if let Some(known) = known {
         let first = ways.first();
         let first = first.ok_or("the mark names a safe version that ruchy does not have")?;
+        if had.is_some() {
+            let at = src.len() - src[found.body.start..].trim_start().len();
+            let line = src[at..].lines().next().and_then(mark);
+            let as_written = line.map(|m| again(args, &src, at, &m));
+            as_written.unwrap_or(Ok(())).map_err(|_| CHANGED)?;
+        }
         // For every length that is timed.
         let least = args.lengths.iter().min().copied().unwrap_or(0);
         let mut on = on.clone();
@@ -633,11 +635,30 @@ fn replace(args: &Args) -> Result<String, String> {
     Ok(out)
 }
 
-/// Whether the file says that it has no `std`.
+const CHANGED: &str = "the function is not as `ruchy replace` wrote it, so it gets no code \
+                       for another processor; without its mark it is measured as it is";
+const NO_STD: &str = "a crate with `no_std` cannot ask what the processor has, \
+                      so it gets no machine code";
+
+/// Whether the file says that it has no `std`, always or for some features.
 fn without_std(src: &str) -> bool {
     let code = source::code(src);
     let code: String = String::from_utf8_lossy(&code).split_whitespace().collect();
-    code.contains("#![no_std]")
+    code.split("#![").skip(1).any(|rest| {
+        let some = rest
+            .strip_prefix("cfg_attr(")
+            .and_then(|r| r.split_once(")]"));
+        rest.starts_with("no_std]") || some.is_some_and(|(all, _)| all.ends_with(",no_std"))
+    })
+}
+
+/// The same of the crate that the file is a part of.
+fn root_without_std(target: &str) -> bool {
+    let full = std::fs::canonicalize(target).unwrap_or_default();
+    let root = full.ancestors().find(|d| d.join("Cargo.toml").is_file());
+    let roots = root.map(|d| ["src/lib.rs", "src/main.rs"].map(|f| d.join(f)));
+    let mut roots = roots.into_iter().flatten();
+    roots.any(|f| std::fs::read_to_string(f).is_ok_and(|src| without_std(&src)))
 }
 
 /// Code as a report shows it: a mark names the Ruchy file, not its folder,
@@ -667,7 +688,11 @@ fn command(args: &Args) -> Result<String, String> {
             out += &format!(" {option}");
         }
     }
-    if args.lengths != LENGTHS && !(args.asm && args.lengths == machine::LENGTHS) {
+    let usual: &[usize] = match args.asm {
+        true => &machine::LENGTHS,
+        false => &LENGTHS,
+    };
+    if args.lengths != usual {
         let all: Vec<String> = args.lengths.iter().map(usize::to_string).collect();
         out += &format!(" --lengths {}", all.join(","));
     }

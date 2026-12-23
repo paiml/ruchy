@@ -368,6 +368,17 @@ fn a_second_processor_is_added_to_the_first() {
     let words = known.words(&on, safe).expect("words");
     let body = known.body(&on, &body, &found).expect("a body");
     let way = Way::new(machine::STYLE, words, body, &found, &src, &args).expect("a way");
+    let edited = way.file.replacen("total + ", "1 + total + ", 1);
+    let edited = match edited == way.file {
+        true => way
+            .file
+            .replacen("let mut ", "let mut /* by hand */ _a = 0; let mut ", 1),
+        false => edited,
+    };
+    assert_ne!(edited, way.file);
+    std::fs::write(at("a.rs"), &edited).expect("write");
+    assert_eq!(replace(&args).expect_err("changed by hand"), CHANGED);
+    assert_eq!(std::fs::read_to_string(at("a.rs")).expect("read"), edited);
     std::fs::write(at("a.rs"), &way.file).expect("write");
 
     let said = replace(&args).expect("an answer");
@@ -392,6 +403,13 @@ fn a_file_that_cannot_have_it_is_refused() {
     assert!(without_std("//! A crate.\n#![no_std]\nfn f() {}\n"));
     assert!(without_std("#![ no_std ]\n"));
     assert!(!without_std("//! #![no_std]\nfn f() {}\n"));
+    assert!(without_std("#![cfg_attr(not(test), no_std)]\n"));
+    assert!(without_std(
+        "#![cfg_attr(not(feature = \"std\"), no_std)]\n"
+    ));
+    assert!(!without_std(
+        "#![cfg_attr(test, allow(dead_code))]\nfn no_std() {}\n"
+    ));
     let folder = std::env::temp_dir().join(format!("ruchy-asm-cannot-{}", std::process::id()));
     let folder = measure::Folder(folder);
     let _ = std::fs::remove_dir_all(&folder.0);
@@ -410,7 +428,7 @@ fn a_file_that_cannot_have_it_is_refused() {
     let plain = format!("{head} {{\n    0\n}}\n");
     let marked = format!("{head} {{\n    {MARK}a.ruchy:count asm safe=other\n    0\n}}\n");
     for (src, want) in [
-        (format!("#![no_std]\n{plain}"), "`#![no_std]`"),
+        (format!("#![no_std]\n{plain}"), "`no_std`"),
         (
             format!("#[target_feature(enable = \"aes\")]\n{plain}"),
             "`#[target_feature]`",
@@ -422,4 +440,15 @@ fn a_file_that_cannot_have_it_is_refused() {
         assert!(said.contains(want), "{said}");
         assert_eq!(std::fs::read_to_string(at("a.rs")).expect("read"), src);
     }
+    // A file of a crate whose first file says so.
+    std::fs::create_dir(at("src")).expect("a folder");
+    std::fs::write(at("Cargo.toml"), "").expect("write");
+    std::fs::write(at("src/lib.rs"), "#![no_std]\nmod a;\n").expect("write");
+    std::fs::write(at("src/a.rs"), &plain).expect("write");
+    let args = Args {
+        def: at("a.ruchy:count"),
+        target: at("src/a.rs:count"),
+        ..args
+    };
+    assert_eq!(replace(&args).expect_err("no std"), NO_STD);
 }
