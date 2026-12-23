@@ -535,17 +535,22 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
     let mut map = HashMap::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = crate::vc::goals_in_module(func, module);
         let places = crate::oblige::places(func);
         let own = found[at..].iter().take_while(|o| o.func == func.name);
         let own = own.count();
         let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
-        let first = own.checked_sub(goals.len()).ok_or_else(differ)?;
+        let first = own.checked_sub(places.len()).ok_or_else(differ)?;
+        let found = &found[at + first..at + own];
+        at += own;
+        // Without Lean nothing is proven, and to state the goals takes long.
+        if !found.iter().any(|o| o.status == Status::Proven) {
+            continue;
+        }
+        let goals = crate::vc::goals_in_module(func, module);
         if places.len() != goals.len() {
             return Err(differ());
         }
-        for (g, (goal, place)) in goals.iter().zip(places).enumerate() {
-            let o = &found[at + first + g];
+        for (g, ((goal, place), o)) in goals.iter().zip(places).zip(found).enumerate() {
             if o.kind != goal.kind {
                 return Err(differ());
             }
@@ -553,7 +558,6 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
                 map.insert(place as *const Op, crate::vc::name(f, g));
             }
         }
-        at += own;
     }
     Ok(map)
 }
@@ -661,7 +665,7 @@ fn written(
     e.types()?;
     let depth = crate::vm::MAX_CALL_DEPTH;
     let regs = crate::vm::MAX_STACK_REGISTERS;
-    let runtime = assemble_runtime(&e.out);
+    let runtime = assemble_runtime(&e.out, &kernels::of(module, &e.out));
     let recursive = has_recursion(module);
     let mut full = String::with_capacity(e.out.len() + runtime.len() + 256);
     let _ = writeln!(

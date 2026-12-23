@@ -6,6 +6,10 @@
 //! the operations of the crate in the crate's order, and refuses what the
 //! interpreter refuses. `kernels/tests.rs` compares the two bit by bit.
 
+use crate::ir::{Module, Op};
+use crate::prelude::APRENDER;
+use std::collections::HashSet;
+
 /// The kernels. Each function stands alone, with a blank line after it and
 /// none in it.
 pub(super) const TEXTS: [&str; 6] = [
@@ -36,15 +40,42 @@ fn letter(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
-/// Whether the code in `text` has `mark`, and not as part of a longer name.
-fn has(text: &str, mark: &str) -> bool {
-    let whole = |line: &str, at: usize| {
-        let after = &line[at + mark.len()..];
-        !line[..at].ends_with(letter) && (mark.ends_with('(') || !after.starts_with(letter))
-    };
-    text.lines()
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .any(|line| line.match_indices(mark).any(|(at, _)| whole(line, at)))
+/// The marks in the code of `text`: each name, and each with the bracket that
+/// follows it.
+fn marks<'a>(text: &'a str, found: &mut HashSet<&'a str>) {
+    let lines = text.lines();
+    for line in lines.filter(|line| !line.trim_start().starts_with("//")) {
+        let mut from = 0;
+        while let Some(at) = line[from..].find(letter) {
+            let start = from + at;
+            let len = line[start..].find(|c| !letter(c));
+            let end = len.map_or(line.len(), |len| start + len);
+            found.insert(&line[start..end]);
+            if line[end..].starts_with('(') {
+                found.insert(&line[start..=end]);
+            }
+            from = end;
+        }
+    }
+}
+
+/// Whether `ops` use a built-in that calls aprender. No other needs a kernel.
+fn calls_aprender(ops: &[Op]) -> bool {
+    let kernel = |name: &str| APRENDER.iter().any(|entry| entry.name == name);
+    ops.iter().any(|op| match op {
+        Op::Prim(_, name, _) | Op::PrimRef(_, name) => kernel(name),
+        _ => super::inner(op).into_iter().any(calls_aprender),
+    })
+}
+
+/// The kernels of the program `module`, written as `body`.
+pub(super) fn of(module: &Module, body: &str) -> String {
+    let calls = |f| super::recursion::runs(f).any(calls_aprender);
+    if module.fns.iter().any(calls) {
+        return needed(body);
+    }
+    debug_assert_eq!(needed(body), "", "a kernel for a built-in without aprender");
+    String::new()
 }
 
 /// The kernels that `body` calls, and those they use themselves.
@@ -54,20 +85,22 @@ pub(super) fn needed(body: &str) -> String {
         .flat_map(|text| text.split("\n\n"))
         .filter_map(|item| Some((mark(item)?, item.trim_end())))
         .collect();
-    let (mut out, mut from) = (String::new(), body.to_string());
-    while !from.is_empty() {
-        // A type in `body` is a word in a string of the program.
-        let (found, others): (Vec<_>, Vec<_>) = rest
-            .into_iter()
-            .partition(|(mark, _)| has(&from, mark) && (!out.is_empty() || mark.ends_with('(')));
+    let mut used = HashSet::new();
+    marks(body, &mut used);
+    // A type in `body` is a word in a string of the program.
+    used.retain(|mark| mark.ends_with('('));
+    let mut out = String::new();
+    while !used.is_empty() {
+        let (found, others): (Vec<_>, Vec<_>) =
+            (rest.into_iter()).partition(|(mark, _)| used.contains(mark.as_str()));
         rest = others;
-        from.clear();
+        used.clear();
         for (_, item) in found {
-            from.push('\n');
-            from.push_str(item);
-            from.push('\n');
+            marks(item, &mut used);
+            out.push('\n');
+            out.push_str(item);
+            out.push('\n');
         }
-        out.push_str(&from);
     }
     out
 }
