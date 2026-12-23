@@ -26,40 +26,39 @@ fn run(module: &Module) -> Result<String, Fault> {
     want
 }
 
-/// The module as Rust, built and run: it prints what the interpreter
-/// prints and ends as it does.
-#[cfg(not(target_family = "wasm"))]
-fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
-    use std::process::Command;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
+/// The module as Rust, or `None` where the Rust is known not to keep it.
+fn written(module: &Module, want: &Result<String, Fault>) -> Option<String> {
     // Not kept by the Rust: see the module.
     if matches!(want, Err(Fault::Internal(_))) {
-        return;
+        return None;
     }
-    let source = match ruchy::rust::emit(module, "program") {
-        Ok(source) => source,
-        Err(why) => {
-            let known = module.verify().is_err()
-                || matches!(want, Err(Fault::Entry(_)))
-                || why.starts_with(ruchy::rust::NOT_YET);
-            assert!(known, "not written as Rust: {why}");
-            return;
-        }
+    let why = match ruchy::rust::emit(module, "program") {
+        Ok(source) => return Some(source),
+        Err(why) => why,
     };
+    let known = module.verify().is_err()
+        || matches!(want, Err(Fault::Entry(_)))
+        || why.starts_with(ruchy::rust::NOT_YET);
+    assert!(known, "not written as Rust: {why}");
+    None
+}
+
+/// `source` built as a program in a new folder.
+#[cfg(not(target_family = "wasm"))]
+fn built(source: &str, new_edition: bool) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("ruchy-rust-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("main.rs"), &source).unwrap();
+    std::fs::write(dir.join("main.rs"), source).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
-    // Programs are built as edition 2015 and 2021 in turn, so that what
-    // the emitter writes is built both ways over the tests.
-    let edition: &[&str] = if n.is_multiple_of(2) {
-        &[]
-    } else {
+    let edition: &[&str] = if new_edition {
         &["--edition", "2021"]
+    } else {
+        &[]
     };
-    let built = Command::new(rustc)
+    let built = std::process::Command::new(rustc)
         .args(edition)
         .args(["-o", "program", "main.rs"])
         .current_dir(&dir)
@@ -67,7 +66,20 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
         .unwrap();
     let errors = String::from_utf8_lossy(&built.stderr);
     assert!(built.status.success(), "rustc: {errors}\n{source}");
-    let ran = Command::new(dir.join("program")).output().unwrap();
+    dir
+}
+
+/// The program in `dir` prints what the interpreter prints and ends as it does.
+#[cfg(not(target_family = "wasm"))]
+fn ends_as(
+    dir: &std::path::Path,
+    args: &[String],
+    want: &Result<String, Fault>,
+    printed: &[u8],
+    source: &str,
+) {
+    let mut program = std::process::Command::new(dir.join("program"));
+    let ran = program.args(args).output().unwrap();
     let (out, err) = (
         String::from_utf8_lossy(&ran.stdout).to_string(),
         String::from_utf8_lossy(&ran.stderr).to_string(),
@@ -79,8 +91,61 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
     };
     assert_eq!((out, err), (want_out, want_err), "{source}");
     assert_eq!(ran.status.code(), Some(status));
+}
+
+/// The module as Rust, built and run: it prints what the interpreter
+/// prints and ends as it does.
+#[cfg(not(target_family = "wasm"))]
+fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Programs are built as edition 2015 and 2021 in turn, so that what
+    // the emitter writes is built both ways over the tests.
+    static NEW: AtomicBool = AtomicBool::new(true);
+    let Some(source) = written(module, want) else {
+        return;
+    };
+    let dir = built(&source, NEW.fetch_xor(true, Ordering::Relaxed));
+    ends_as(&dir, &[], want, printed, &source);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The same for many modules, each run by itself. Each is a `mod` of one of two
+/// programs, for edition 2015 and 2021: to start `rustc` takes longer than to
+/// build one of them.
+#[cfg(not(target_family = "wasm"))]
+fn each_as_rust(modules: &[Module]) {
+    for (new_edition, some) in [false, true]
+        .into_iter()
+        .zip(modules.chunks(modules.len().div_ceil(2)))
+    {
+        let (mut all, mut arms, mut runs) = (String::new(), String::new(), Vec::new());
+        for module in some {
+            let mut printed = Vec::new();
+            let want = run_with(module, &mut printed, Engine::Interpreter).map(|v| v.to_string());
+            let Some(source) = written(module, &want) else {
+                continue;
+            };
+            let k = runs.len();
+            let main = source.replacen("\nfn main() {", "\npub fn main() {", 1);
+            // In edition 2015 only the root of a crate has the name `std`.
+            let main = main.replacen("\nconst FILE", "\nuse std;\nconst FILE", 1);
+            all += &format!("mod p{k} {{\n{main}\n}}\n");
+            arms += &format!("        Some(\"{k}\") => p{k}::main(),\n");
+            runs.push((want, printed, source));
+        }
+        all += &format!(
+            "fn main() {{\n    match std::env::args().nth(1).as_deref() {{\n{arms}        _ => {{}}\n    }}\n}}\n"
+        );
+        let dir = built(&all, new_edition);
+        for (k, (want, printed, source)) in runs.iter().enumerate() {
+            ends_as(&dir, &[k.to_string()], want, printed, source);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(target_family = "wasm")]
+fn each_as_rust(_: &[Module]) {}
 
 /// Runs a program on each engine and as Rust. All give the same.
 fn in_all(module: &Module) -> Result<String, Fault> {
@@ -1255,7 +1320,7 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
         "0.0 / 0.0",
         "0.1",
     ];
-    let (mut ran, mut faulted) = (0, 0);
+    let (mut ran, mut faults, mut fines) = (0, Vec::new(), Vec::new());
     for (ty, values) in [
         ("Int", &ints[..]),
         ("Nat", &nats[..]),
@@ -1266,28 +1331,27 @@ fn the_engines_agree_at_the_edges_of_the_number_types() {
             let ret = if i < 5 { ty } else { "Bool" };
             let f = format!("def f (a : {ty}) (b : {ty}) : {ret} := a {op} b\n");
             // A fault ends a run, so each pair is a program of its own.
-            // The Rust is built once for all the pairs that give a
-            // value, and once for each pair that faults.
             let mut fine = Vec::new();
             for a in values {
                 for b in values {
                     let alone = module(&format!("{f}def main : {ret} := f ({a}) ({b})"));
                     match run(&alone) {
                         Ok(_) => fine.push(format!("f ({a}) ({b})")),
-                        Err(_) => {
-                            let _ = in_all(&alone);
-                            faulted += 1;
-                        }
+                        Err(_) => faults.push(alone),
                     }
                     ran += 1;
                 }
             }
             let (n, all) = (fine.len(), fine.join(", "));
-            let _ = in_all(&module(&format!("{f}def main : Vec {ret} {n} := [{all}]")));
+            let all = module(&format!("{f}def main : Vec {ret} {n} := [{all}]"));
+            assert!(run(&all).is_ok());
+            fines.push(all);
         }
     }
     assert_eq!(ran, 11 * (49 + 25 + 64 + 64));
-    assert_eq!(faulted, FAULTED_AT_THE_EDGES);
+    assert_eq!(faults.len(), FAULTED_AT_THE_EDGES);
+    each_as_rust(&faults);
+    each_as_rust(&fines);
 }
 
 /// The Rust replaces no NaN by the one the interpreter keeps, and shows
@@ -1544,7 +1608,7 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
         helper: None,
         vector: false,
     };
-    let (mut fine, mut faulted) = (Vec::new(), 0);
+    let (mut fine, mut faulted, mut groups) = (Vec::new(), 0, Vec::new());
     for k in 0..count {
         let defs = writer.program(k);
         let alone = module(&format!("{defs}def main : {GENERATED} := g{k}"));
@@ -1557,7 +1621,7 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
                 let kept = !matches!(fault, Fault::Internal(_));
                 assert!(kept, "{fault}\n{defs}");
                 if faulted < FAULTS_AS_RUST {
-                    let _ = in_all(&alone);
+                    groups.push(alone);
                 }
                 faulted += 1;
             }
@@ -1571,8 +1635,10 @@ fn the_engines_and_the_rust_agree_on_generated_programs() {
             "{defs}def main : Vec {GENERATED} {n} := [{calls}]"
         ));
         assert!(ruchy::rust::emit(&all, "program").is_ok(), "{defs}");
-        assert!(in_all(&all).is_ok(), "{defs}");
+        assert!(run(&all).is_ok(), "{defs}");
+        groups.push(all);
     }
+    each_as_rust(&groups);
     if count == GENERATED_PROGRAMS && given("RUCHY_SEED").is_none() {
         assert_eq!(faulted, GENERATED_FAULTS);
     }

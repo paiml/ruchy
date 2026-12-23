@@ -180,13 +180,6 @@ jobs:
           mkdir -p /tmp/wasmtime-bin
           tar -xf "/tmp/${ARCHIVE}" -C /tmp/wasmtime-bin --strip-components=1
           /tmp/wasmtime-bin/wasmtime --version
-      - name: Build WASM runtime and run WASM parity tests
-        run: |
-          set -euo pipefail
-          sh wasm/build.sh
-          RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
-          RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
-            cargo test --test wasm -- --ignored
       - name: Download and SHA-256 verify pinned cargo-nextest
         env:
           TAG: cargo-nextest-0.9.154
@@ -198,6 +191,20 @@ jobs:
           mkdir -p /tmp/nextest-bin
           tar -xf "/tmp/${ARCHIVE}" -C /tmp/nextest-bin
           /tmp/nextest-bin/cargo-nextest nextest --version
+      # Side by side: neither build needs the other, and each has long stretches on one processor.
+      - name: Build the WASM runtime and all tests
+        run: |
+          set -euo pipefail
+          sh wasm/build.sh &
+          runtime=$!
+          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci --no-run
+          wait "$runtime"
+      - name: Run the WASM parity tests
+        run: |
+          set -euo pipefail
+          RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
+          RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
+            cargo test --locked --test wasm -- --ignored
       # Every test target and the doc tests, on both architectures. `#[ignore]`d tests do not run here.
       # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.
       - name: Run the full test suite
