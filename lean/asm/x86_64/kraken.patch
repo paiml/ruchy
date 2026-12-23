@@ -1,12 +1,12 @@
 diff --git a/Kraken/X64/LabelSet.lean b/Kraken/X64/LabelSet.lean
-index 46485c0..1c1dec4 100644
+index 46485c0..579a799 100644
 --- a/Kraken/X64/LabelSet.lean
 +++ b/Kraken/X64/LabelSet.lean
 @@ -65,6 +65,7 @@ def AvxOperation.usedLabels {w} : AvxOperation w → List Label
    | .sha256msg2 d m | .vmovdqu32 d m | .vmovdqa32 d m => d.usedLabels ++ m.usedLabels
    | .pshufd d m i | .palignr d m i | .pblendw d m i | .pclmulqdq d m i | .vpror _ d m i =>
      d.usedLabels ++ m.usedLabels ++ i.usedLabels
-+  | .vpsub _ d m₁ m₂ | .vpsadbw d m₁ m₂
++  | .vpsub _ d m₁ m₂ | .vpcmpgt _ d m₁ m₂ | .vpsadbw d m₁ m₂
    | .vpadd _ d m₁ m₂ | .vpcmpeq _ d m₁ m₂ | .vperm _ d m₁ m₂ | .vpshufb d m₁ m₂ | .vpermi2 _ d m₁ m₂
    | .vpand d m₁ m₂ | .vpandn d m₁ m₂ | .vpor d m₁ m₂ | .vpxor d m₁ m₂
    | .vpunpckl _ d m₁ m₂ | .vpunpckh _ d m₁ m₂ =>
@@ -20,15 +20,16 @@ index 46485c0..1c1dec4 100644
  def Instr.usedLabels : Instr → List Label
    | .regular _ _ op => op.usedLabels
 diff --git a/Kraken/X64/PrintATT.lean b/Kraken/X64/PrintATT.lean
-index 785ba8b..31f011c 100644
+index 785ba8b..308e3b8 100644
 --- a/Kraken/X64/PrintATT.lean
 +++ b/Kraken/X64/PrintATT.lean
-@@ -187,7 +187,11 @@ def avxOperation {w} (aw : Width) (op : AvxOperation w) : String :=
+@@ -187,7 +187,12 @@ def avxOperation {w} (aw : Width) (op : AvxOperation w) : String :=
    | .vmovdqu32 d x => two "vmovdqu32" d x
    | .vmovdqa32 d x => two "vmovdqa32" d x
    | .vpadd n d a b => s!"vpadd{laneSuffix n} {avxRm aw b}, {avxRm aw a}, {avxRm aw d}"
 +  | .vpsub n d a b => s!"vpsub{laneSuffix n} {avxRm aw b}, {avxRm aw a}, {avxRm aw d}"
    | .vpcmpeq n d a b => s!"vpcmpeq{laneSuffix n} {avxRm aw b}, {avxRm aw a}, {avxRm aw d}"
++  | .vpcmpgt n d a b => s!"vpcmpgt{laneSuffix n} {avxRm aw b}, {avxRm aw a}, {avxRm aw d}"
 +  | .vpsadbw d a b => s!"vpsadbw {avxRm aw b}, {avxRm aw a}, {avxRm aw d}"
 +  | .vpbroadcast n d x => s!"vpbroadcast{laneSuffix n} {avxReg x}, {avxReg d}"
 +  | .vpmovmskb d x => s!"vpmovmskb {avxReg x}, {reg d}"
@@ -36,15 +37,17 @@ index 785ba8b..31f011c 100644
    | .vpror n d x i => s!"vpror{laneSuffix n} ${const i}, {avxRm aw x}, {avxRm aw d}"
    | .vpternlogd d b c i => s!"vpternlogd ${const i}, {avxRm aw c}, {avxRm aw b}, {avxRm aw d}"
 diff --git a/Kraken/X64/PrintIntel.lean b/Kraken/X64/PrintIntel.lean
-index 88464c8..06b2d11 100644
+index 88464c8..53eb4b0 100644
 --- a/Kraken/X64/PrintIntel.lean
 +++ b/Kraken/X64/PrintIntel.lean
-@@ -272,6 +272,11 @@ def AvxOperation.toStr {w} (op : AvxOperation w) (addr_w : Width := .W64) : Stri
+@@ -272,6 +272,13 @@ def AvxOperation.toStr {w} (op : AvxOperation w) (addr_w : Width := .W64) : Stri
      s!"vpadd{laneSuffix n} {dst.toStr addr_w}, {a.toStr addr_w}, {b.toStr addr_w}"
    | .vpcmpeq n dst a b =>
      s!"vpcmpeq{laneSuffix n} {dst.toStr addr_w}, {a.toStr addr_w}, {b.toStr addr_w}"
 +  | .vpsub n dst a b =>
 +    s!"vpsub{laneSuffix n} {dst.toStr addr_w}, {a.toStr addr_w}, {b.toStr addr_w}"
++  | .vpcmpgt n dst a b =>
++    s!"vpcmpgt{laneSuffix n} {dst.toStr addr_w}, {a.toStr addr_w}, {b.toStr addr_w}"
 +  | .vpsadbw dst a b => s!"vpsadbw {dst.toStr addr_w}, {a.toStr addr_w}, {b.toStr addr_w}"
 +  | .vpbroadcast n dst src => s!"vpbroadcast{laneSuffix n} {dst}, {src}"
 +  | .vpmovmskb dst src => s!"vpmovmskb {dst}, {src}"
@@ -74,10 +77,10 @@ index 609f6bd..dd4ce74 100644
  
  Bit `4x + 2y + z` of `imm` is the output for input bits `x` of `a`, `y` of `b`, and `z` of `c`. -/
 diff --git a/Kraken/X64/Semantics.lean b/Kraken/X64/Semantics.lean
-index d5fa6b6..27d8a36 100644
+index d5fa6b6..2d59e79 100644
 --- a/Kraken/X64/Semantics.lean
 +++ b/Kraken/X64/Semantics.lean
-@@ -991,12 +991,24 @@ match i with
+@@ -991,12 +991,31 @@ match i with
      src2.interp s p (fun b s =>
      src1.interp s p (fun a s =>
        s.setAvx dst (BitVec.packedBinOp n.toLaneWidth (· + ·) a b) p next))
@@ -91,6 +94,13 @@ index d5fa6b6..27d8a36 100644
        s.setAvx dst
          (BitVec.packedBinOp n.toLaneWidth (fun x y => if x == y then BitVec.allOnes _ else 0) a b)
          p next))
++  -- The lanes are signed numbers.
++  | .vpcmpgt n dst src1 src2 =>
++    src2.interp s p (fun b s =>
++    src1.interp s p (fun a s =>
++      s.setAvx dst
++        (BitVec.packedBinOp n.toLaneWidth (fun x y => if y.slt x then BitVec.allOnes _ else 0) a b)
++        p next))
 +  | .vpsadbw dst src1 src2 =>
 +    src2.interp s p (fun b s =>
 +    src1.interp s p (fun a s =>
@@ -103,15 +113,16 @@ index d5fa6b6..27d8a36 100644
      src2.interp s p (fun b s =>
      src1.interp s p (fun a s =>
 diff --git a/Kraken/X64/Syntax.lean b/Kraken/X64/Syntax.lean
-index 67b9021..c30ede3 100644
+index 67b9021..dc54ba3 100644
 --- a/Kraken/X64/Syntax.lean
 +++ b/Kraken/X64/Syntax.lean
-@@ -311,7 +311,12 @@ inductive AvxOperation (w : AvxWidth)
+@@ -311,7 +311,13 @@ inductive AvxOperation (w : AvxWidth)
    | vmovdqu32 (_ : AvxDst w) (src : AvxRegOrMem w)
    | vmovdqa32 (_ : AvxDst w) (src : AvxRegOrMem w)
    | vpadd (n : Width) (_ : AvxDst w) (src1 src2 : AvxRegOrMem w)
 +  | vpsub (n : Width) (_ : AvxDst w) (src1 src2 : AvxRegOrMem w)
    | vpcmpeq (n : Width) (_ : AvxDst w) (src1 src2 : AvxRegOrMem w)
++  | vpcmpgt (n : Width) (_ : AvxDst w) (src1 src2 : AvxRegOrMem w)
 +  | vpsadbw (_ : AvxDst w) (src1 src2 : AvxRegOrMem w)
 +  -- From a register. The forms that read one lane from memory are not modeled.
 +  | vpbroadcast (n : Width) (_ : AvxReg w) (src : AvxReg .W128)

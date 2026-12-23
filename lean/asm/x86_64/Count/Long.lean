@@ -10,7 +10,7 @@ the last 64 bytes of the input.
 
 namespace Count
 
-open Kraken.X64
+open Kraken.X64 Asm
 
 variable {C : Ctx} {v : V} {n o : Nat}
 
@@ -21,7 +21,7 @@ structure Mid (C : Ctx) (v : V) (n o : Nat) : Prop where
   rdi : v.g .rdi = C.p + .ofNat 64 o
   rsi : v.g .rsi = .ofNat 64 n
   rax : (v.g .rax).toNat = cnt C.hit o
-  keep : Keep C v.g
+  keep : Keep C.toCtx v.g
   mm0 : ∀ i, i < 32 → (v.q .mm0).lane 8 i = C.c.toBitVec
 
 theorem Mid.rsi_toNat (h : Mid C v n o) : (v.g .rsi).toNat = n := by
@@ -32,7 +32,7 @@ theorem toNat_add_lt {x y : BitVec 64} {a b : Nat} (hx : x.toNat = a) (hy : y.to
   rw [BitVec.toNat_add, hx, hy, Nat.mod_eq_of_lt h]
 
 /-- The end of the long path. -/
-theorem finish (hk : Keep C v.g) (h : (v.g .rax).toNat = cnt C.hit C.xs.length) :
+theorem finish (hk : Keep C.toCtx v.g) (h : (v.g .rax).toNat = cnt C.hit C.xs.length) :
     C.E 0x128 v := by
   refine E_vzeroupper rfl fun _ => ?_
   exact E_ret' rfl hk h
@@ -73,9 +73,9 @@ theorem last (h : Mid C v n o) (h1 : 64 ≤ n) (h2 : o ≤ n) (h3 : n < o + 64) 
   · have hz' : r.toNat = 0 := of_decide_eq_true hz
     exact finish (by keep h.keep) (h.rax.trans (by rw [hl, show o = n by omega]))
   have hz' : ¬ r.toNat = 0 := of_decide_eq_false hz
-  refine E_vpcmpeqb_mem rfl (o + (n - o) - 64) (by show _ + 32 ≤ _; omega)
+  refine E_vpcmpeqb_hit rfl (o + (n - o) - 64) (by show _ + 32 ≤ _; omega)
     (addr_end h.rdi (eq_ofNat hr') (m := 64) rfl (by omega)) h.mm0 fun x1 hx1 => ?_
-  refine E_vpcmpeqb_mem rfl (o + (n - o) - 32) (by show _ + 32 ≤ _; omega)
+  refine E_vpcmpeqb_hit rfl (o + (n - o) - 32) (by show _ + 32 ≤ _; omega)
     (addr_end h.rdi (eq_ofNat hr') (m := 32) rfl (by omega)) h.mm0 fun x2 hx2 => ?_
   refine E_vpmovmskb rfl (by decide) fun m1 hm1 => ?_
   refine E_vpmovmskb rfl (by decide) fun m2 hm2 => ?_
@@ -123,9 +123,9 @@ theorem tail (h : Mid C v n o) (h1 : 64 ≤ n) (h2 : o ≤ n) (h3 : n < o + 128)
   · have hz' : (v.g .rsi).toNat / 64 % 2 = 0 := of_decide_eq_true hz
     exact last { h with } h1 h2 (by omega) (by omega)
   have hz' : ¬ (v.g .rsi).toNat / 64 % 2 = 0 := of_decide_eq_false hz
-  refine E_vpcmpeqb_mem rfl (o + 0) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
+  refine E_vpcmpeqb_hit rfl (o + 0) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
     fun x1 hx1 => ?_
-  refine E_vpcmpeqb_mem rfl (o + 32) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
+  refine E_vpcmpeqb_hit rfl (o + 32) (by show _ + 32 ≤ _; omega) (addr_start h.rdi rfl) h.mm0
     fun x2 hx2 => ?_
   refine E_vpmovmskb rfl (by decide) fun m1 hm1 => ?_
   refine E_vpmovmskb rfl (by decide) fun m2 hm2 => ?_
@@ -196,13 +196,13 @@ theorem turns : ∀ (T : Nat) {v : V} {o : Nat}, 0 < T → (v.g .rdx).toNat = T 
       C.E 0xac u) → C.E 0x80 v
   | 0, _, _, h, _, _, _, _, _ => absurd h (by decide)
   | T + 1, v, o, _, h_rdx, h_rdi, hT, h0, K => by
-    refine E_vpcmpeqb_mem rfl (o + 0) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
+    refine E_vpcmpeqb_hit rfl (o + 0) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
       fun x2 hx2 => ?_
-    refine E_vpcmpeqb_mem rfl (o + 32) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
+    refine E_vpcmpeqb_hit rfl (o + 32) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
       fun x3 hx3 => ?_
-    refine E_vpcmpeqb_mem rfl (o + 64) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
+    refine E_vpcmpeqb_hit rfl (o + 64) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
       fun x4 hx4 => ?_
-    refine E_vpcmpeqb_mem rfl (o + 96) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
+    refine E_vpcmpeqb_hit rfl (o + 96) (by show _ + 32 ≤ _; omega) (addr_start h_rdi rfl) h0
       fun x5 hx5 => ?_
     refine E_vpaddb rfl fun y2 hy2 => ?_
     refine E_vpaddb rfl fun y4 hy4 => ?_

@@ -1,11 +1,11 @@
-import Count.Sums
+import Asm.Sums
 
 /-!
 Vectors, lane by lane. `x.lane c i` is lane `i` of `x`, cut into lanes of `c` bits. The
 lemmas say what the lanes are after each of Kraken's vector operations.
 -/
 
-namespace Count
+namespace Asm
 
 open Kraken.X64
 
@@ -40,6 +40,19 @@ theorem lane_zero {w : Nat} (c i : Nat) : (0#w).lane c i = 0#c := by
   apply BitVec.eq_of_getLsbD_eq
   intro j hj
   simp [getLsbD_lane]
+
+theorem lane_or {w : Nat} (x y : BitVec w) (c i : Nat) :
+    (x ||| y).lane c i = x.lane c i ||| y.lane c i := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  simp only [getLsbD_lane, BitVec.getLsbD_or, hj, decide_true, Bool.true_and]
+
+theorem lane_andn {w c i : Nat} (x y : BitVec w) (h : c * i + c ≤ w) :
+    (~~~x &&& y).lane c i = ~~~x.lane c i &&& y.lane c i := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro j hj
+  simp only [getLsbD_lane, BitVec.getLsbD_and, BitVec.getLsbD_not, hj,
+    show c * i + j < w by omega, decide_true, Bool.true_and]
 
 theorem lane_ofLanes {W : AvxWidth} {L : LaneWidth} (f : Fin (W.bits / L.bits) → BitVec L.bits)
     (h : L.bits ≤ W.bits) {i : Nat} (hi : i < W.bits / L.bits) :
@@ -89,6 +102,14 @@ theorem lane_packedBinOp {W : AvxWidth} (L : LaneWidth)
   unfold BitVec.packedBinOp Lanes.toBitVec
   rw [lane_ofLanes _ _ hi]
   simp only [Lanes.zipWith, BitVec.toLanes, lanes_get_ofFn, BitVec.lane]
+
+/-- A function on each lane. -/
+theorem lane_mapLanes {W : AvxWidth} (L : LaneWidth) (f : BitVec L.bits → BitVec L.bits)
+    (a : BitVec W.bits) (h : L.bits < W.bits) {i : Nat} (hi : i < W.bits / L.bits) :
+    (BitVec.mapLanes L f a h).lane L.bits i = f (a.lane L.bits i) := by
+  unfold BitVec.mapLanes Lanes.toBitVec
+  rw [lane_ofLanes _ _ hi]
+  simp only [Lanes.map, BitVec.toLanes, lanes_get_ofFn, BitVec.lane]
 
 theorem lane_unpack {W : AvxWidth} (L : LaneWidth) (high : Bool) (a b : BitVec W.bits)
     (h : L.bits ≤ W.bits) {i : Nat} (hi : i < W.bits / L.bits) :
@@ -222,4 +243,4 @@ theorem loadInt_bytes {m : DataMem} {a : BitVec 64} {n : Nat} {f : Nat → UInt8
       List.getElem_range]
     rfl
 
-end Count
+end Asm
