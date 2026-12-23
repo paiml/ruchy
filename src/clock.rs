@@ -132,7 +132,7 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
     let said = said.join().map_err(|_| "a thread ended")?;
     let said = said.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err("the program stopped with a fault".to_string());
+        return Err(FAULT.to_string());
     }
     Ok((said, took))
 }
@@ -146,6 +146,8 @@ pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
 
 /// How the error begins that says so.
 pub(crate) const DIFFER: &str = "the two programs differ";
+
+pub(crate) const FAULT: &str = "the program stopped with a fault";
 
 /// Times `a` against `b`, or not at all when `a` is too short for it. They
 /// have to say the same.

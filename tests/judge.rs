@@ -297,8 +297,34 @@ def main : f64 :=
     // `deep` calls itself.
     let args = ["--no-timing", &file, &recipe];
     let (_, out, _) = judge(&args, Some(&lean), &dir.0);
-    let limits = "\nnot part of the proof: how many calls can be in progress\n";
-    assert!(out.contains(limits), "{out}");
+    let limits = "not part of the proof: how many calls can be in progress\n";
+    assert!(out.contains(&format!("\n{limits}")), "{out}");
+    let (_, code, _) = judge(&["--code", &file, &recipe], Some(&lean), &dir.0);
+    assert!(code.starts_with(&format!("// {limits}")), "{code}");
+    // It is still said when there is something to say about the times.
+    let args = ["--record", &tries, &file, &recipe];
+    let (_, out, _) = judge(&args, Some(&lean), &dir.0);
+    let short = "the program is too short to time";
+    assert!(out.ends_with(&format!("\n{short}\n{limits}")), "{out}");
+    let all = std::fs::read_to_string(&tries).expect("a record");
+    let last = ruchy::json::read(all.lines().last().expect("a line")).expect("JSON");
+    let note = format!("{short}; {}", limits.trim_end());
+    assert_eq!(last.get("note").and_then(Json::as_str), Some(&*note));
+    // `f` calls itself through what `g` requires.
+    let file = dir.write(
+        "claim.ruchy",
+        "\
+def g (n : Nat) : Bool requires f n == 0 := true
+def f (n : Nat) : Nat := if n == 0 then 0 else if g (n - 1) then 0 else 1
+def one (x : f64) : f64 := x + 1.0
+def h (x : f64) : f64 := one x
+def main : f64 := h (nat_to_f64 (f 3))
+",
+    );
+    let recipe = dir.write("claim.recipe", "inline h one\n");
+    let args = ["--no-timing", &file, &recipe];
+    let (_, out, err) = judge(&args, Some(&lean), &dir.0);
+    assert!(out.contains(&format!("\n{limits}")), "{out}{err}");
 }
 
 /// The search tells each try, writes down what is faster, and leaves a file

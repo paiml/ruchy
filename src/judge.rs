@@ -114,9 +114,17 @@ pub(crate) struct Verdict {
     pub proof_seconds: f64,
     pub timing: Option<Timing>,
     pub note: Option<String>,
+    /// Whether the limits on calls can matter, which no proof is about.
+    pub pile: bool,
 }
 
 impl Verdict {
+    /// What there is to say beside the proof and the times.
+    fn notes(&self) -> impl Iterator<Item = &str> {
+        let limits = self.pile.then_some(PILE);
+        self.note.as_deref().into_iter().chain(limits)
+    }
+
     pub fn word(&self) -> &'static str {
         if self.refused.is_some() {
             return "refused";
@@ -165,7 +173,9 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
     let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
     if let Some(fast) = fast.as_ref().filter(|_| args.code) {
         record(args, &text, &verdict).map_err(wrong)?;
-        return Ok((rust(fast, &args.file).map_err(wrong)?, true));
+        let rust = rust(fast, &args.file).map_err(wrong)?;
+        let limits = verdict.pile.then(|| format!("// {PILE}\n"));
+        return Ok((limits.unwrap_or_default() + &rust, true));
     }
     if let Some(fast) = fast.filter(|_| args.time) {
         let dir = Folder::new().map_err(wrong)?;
@@ -263,9 +273,7 @@ pub(crate) fn version(
     let start = Instant::now();
     verdict.refused = prove(&proof)?;
     verdict.proof_seconds = start.elapsed().as_secs_f64();
-    if verdict.refused.is_none() && crate::rewrite::can_pile(&plain.module) {
-        verdict.note = Some(PILE.to_string());
-    }
+    verdict.pile = verdict.refused.is_none() && crate::rewrite::can_pile(&plain.module);
     let fast = verdict.refused.is_none().then_some(fast);
     Ok((verdict, fast))
 }
@@ -337,7 +345,7 @@ fn said(v: &Verdict) -> String {
             t.before * 1e3
         );
     }
-    if let Some(note) = &v.note {
+    for note in v.notes() {
         out += &format!("{note}\n");
     }
     out
@@ -366,8 +374,9 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
     if let Some(why) = &v.refused {
         all.push(("refused", Json::Str(why.clone())));
     }
-    if let Some(note) = &v.note {
-        all.push(("note", Json::Str(note.clone())));
+    let notes: Vec<&str> = v.notes().collect();
+    if !notes.is_empty() {
+        all.push(("note", Json::Str(notes.join("; "))));
     }
     if let Some(t) = v.timing {
         all.push(("speedup", Json::Float(t.ratio)));

@@ -764,7 +764,10 @@ fn returns_to(module: &Module, func: &Func) -> bool {
     let mut done = 0;
     while let Some(name) = names.get(done) {
         let next = module.fns.iter().find(|f| f.name == *name);
-        let called = next.map_or(Vec::new(), |f| called(&f.body));
+        let called = next.into_iter().flat_map(|f| {
+            let claims = f.requires.iter().chain(&f.ensures).map(|c| &c.ops);
+            claims.chain([&f.body]).flat_map(|ops| called(ops))
+        });
         for name in called {
             if name == func.name {
                 return true;

@@ -4,7 +4,7 @@
 //! loop inside is tried with several numbers of turns. Each version is
 //! proven and timed, and a step is kept if it helps.
 
-use crate::clock::{lasts, DIFFER, LONG, QUICK, TOO_SHORT};
+use crate::clock::{lasts, DIFFER, FAULT, LONG, QUICK, TOO_SHORT};
 use crate::ir::Module;
 use crate::judge::{program, version, Folder, Program, Verdict};
 use crate::recipe::{apply, Step, What};
@@ -30,6 +30,13 @@ struct Best {
     steps: Vec<Step>,
     made: PathBuf,
     ratio: f64,
+}
+
+/// Whether what a proven version did cannot be, so that nothing here is to be
+/// believed: it gives something else, or stops where the plain program does
+/// not. With calls that `pile` up it may stop at the limit on them.
+fn broken(what: &str, pile: bool) -> bool {
+    what.starts_with(DIFFER) || what == FAULT && !pile
 }
 
 /// The best recipe, or none, and what came of it; `tell` hears of every try.
@@ -61,8 +68,7 @@ pub(crate) fn search(
                 let (mut verdict, fast) = made?;
                 if let Some(fast) = &fast {
                     match verdict.time(&before, fast, QUICK) {
-                        // Then nothing here is to be believed.
-                        Err(e) if e.starts_with(DIFFER) => return Err(e),
+                        Err(e) if broken(&e, verdict.pile) => return Err(e),
                         // One that fails is not the end of the search.
                         Err(e) => verdict.note = Some(e),
                         Ok(()) => {}
@@ -176,4 +182,17 @@ fn all(
             .map(|t| t.join().unwrap_or_else(|_| ended()))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{broken, DIFFER, FAULT};
+
+    #[test]
+    fn what_ends_a_search() {
+        let differ = format!("{DIFFER}: 1 and 2");
+        assert!(broken(&differ, false) && broken(&differ, true));
+        assert!(broken(FAULT, false) && !broken(FAULT, true));
+        assert!(!broken("the program took more than 60s", false));
+    }
 }
