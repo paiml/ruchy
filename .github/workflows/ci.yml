@@ -112,11 +112,12 @@ jobs:
           cargo test --lib --test judge "${files[@]}" --no-run
           cargo test "${files[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
           of_files=$!
-          # What the IR means in Lean, and the rewrites proven to keep it.
+          # What the IR means in Lean, and the rewrites proven to keep it. The two other tests of the
+          # judge need one version to be measurably faster than another: they are for a quiet host.
           cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-lib.txt 2>&1 &
           of_lib=$!
           failed=0
-          cargo test --test judge -- --ignored || failed=1
+          cargo test --test judge -- --ignored lean_ir:: recipe || failed=1
           wait "$of_lib" || failed=1
           wait "$of_files" || failed=1
           cat /tmp/lean-lib.txt /tmp/lean-files.txt

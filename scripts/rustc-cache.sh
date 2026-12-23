@@ -30,17 +30,18 @@ for ((i = 0; i < $#; i++)); do
         [ -z "$src" ] || build "$@"
         src=$arg
         ;;
-    incremental=* | *link-arg* | *linker* | *target-cpu=native*) build "$@" ;;
+    incremental=* | *link-arg* | *linker* | *target?cpu=native* | *profile?use*) build "$@" ;;
     *) options+=("$arg") ;;
     esac
 done
 if [ -z "$out" ] || [ ! -f "$src" ]; then build "$@"; fi
 # The text must be all that goes in: no other file, and nothing of the environment. So each `mod`
-# has its text with it, `env` is only the module of that name, and there is no `include`. The words
-# count wherever they stand: a text with one of them in a comment is built too.
+# has its text with it, `env` is only the module of that name, and there is no `include`, no
+# `.incbin` and no `file!`. The words count wherever they stand: a text with one of them in a
+# comment is built too.
 words=$(tr '\n' ' ' <"$src")
 count() { { grep -oE "$1" <<<"$words" || true; } | wc -l; }
-if [ "$(count '\b(include|include_str|include_bytes|option_env)\b')" != 0 ] ||
+if [ "$(count '\b(include|include_str|include_bytes|incbin|option_env)\b|\bfile *!')" != 0 ] ||
     [ "$(count '\benv\b')" != "$(count '\benv *(::|;)')" ] ||
     [ "$(count '\bmod\b')" != "$(count '\bmod +[A-Za-z0-9_]+ *\{')" ]; then
     build "$@"

@@ -82,6 +82,13 @@ fn a_program_is_built_once() {
     let options = ["--edition", "2021", "-O", "-C", "debuginfo=0"];
     assert!(dir.built("1", "fn main() {}", &options));
     assert!(!dir.built("1", "fn main() {}", &options));
+    // CI deletes what no run asked for: one that was asked for is new again.
+    let kept = std::fs::read_dir(dir.0.join("kept")).expect("kept").next();
+    let kept = std::fs::File::open(kept.expect("one").expect("one").path()).expect("open");
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    kept.set_modified(old).expect("time");
+    assert!(!dir.built("1", "fn main() {}", &options));
+    assert!(kept.metadata().expect("time").modified().expect("time") > old);
     // Another text, other options and another rustc are another program.
     assert!(dir.built("1", "fn main() { }", &options));
     assert!(dir.built("1", "fn main() {}", &options[..3]));
@@ -122,6 +129,8 @@ fn what_more_than_the_text_goes_into_is_built_each_time() {
         "mod a { mod b; }",
         "const A: &str = env !(\"HOME\");",
         "use std::env as e;\nconst A: &str = e!(\"HOME\");",
+        "core::arch::global_asm!(\".incbin \\\"b\\\"\");",
+        "const A: &str = file!();",
         "use std::{include_str as i};\nconst A: &str = i!(\"b\");",
     ] {
         assert!(dir.built("1", text, &["-O"]), "{text}");
@@ -134,6 +143,8 @@ fn what_more_than_the_text_goes_into_is_built_each_time() {
     std::fs::remove_dir_all(dir.0.join("kept")).expect("kept");
     for options in [
         &["-C", "target-cpu=native"][..],
+        &["-C", "target_cpu=native"],
+        &["-C", "profile-use=b"],
         &["-C", "linker=cc"],
         &["-C", "link-arg=-s"],
         &["-C", "incremental=x"],
