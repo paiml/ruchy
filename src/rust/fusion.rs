@@ -226,6 +226,5 @@ pub(crate) fn is_leaf(f: &Func) -> bool {
             _ => super::inner(op).into_iter().any(has_call),
         })
     }
-    let contracts = f.requires.iter().chain(&f.ensures);
-    !has_call(&f.body) && !contracts.into_iter().any(|c| has_call(&c.ops))
+    !super::recursion::runs(f).any(has_call)
 }

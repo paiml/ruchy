@@ -1,9 +1,15 @@
 //! Whether a program can recurse, so that it needs a big stack.
 
 use super::inner;
-use crate::ir::{Module, Op};
+use crate::ir::{Func, Module, Op};
 use crate::types::TypeDefBody;
 use std::collections::HashMap;
+
+/// What a call of `f` runs: the operations of its contracts and its body.
+pub(super) fn runs(f: &Func) -> impl Iterator<Item = &[Op]> {
+    let contracts = f.requires.iter().chain(&f.ensures);
+    contracts.map(|c| &c.ops[..]).chain([&f.body[..]])
+}
 
 fn uses_variant(ops: &[Op]) -> bool {
     ops.iter()
@@ -13,7 +19,7 @@ fn uses_variant(ops: &[Op]) -> bool {
 /// Whether the module makes values of a type it declares that can nest.
 fn nests(module: &Module) -> bool {
     let known = ["Option", "Result", "IoError"];
-    module.fns.iter().any(|f| uses_variant(&f.body))
+    module.fns.iter().flat_map(runs).any(uses_variant)
         && (module.types.iter())
             .filter(|(name, _)| !known.contains(&name.as_str()))
             .any(|(_, def)| match &def.body {
@@ -58,7 +64,7 @@ pub(super) fn has_recursion(module: &Module) -> bool {
     let mut edges = HashMap::new();
     for f in &module.fns {
         let mut out = Vec::new();
-        if !calls(&f.body, &mut out) {
+        if !runs(f).all(|ops| calls(ops, &mut out)) {
             return true;
         }
         edges.insert(f.name.as_str(), out);

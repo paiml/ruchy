@@ -121,20 +121,35 @@ fn planted() -> Vec<(&'static str, String, &'static str, &'static str)> {
         ),
         (
             "deep-requires",
-            "def down (n : Nat) : Nat requires n == 0 || down (n - 1) == 0 := 0\n\
-             def main : Nat := down 1000000\n",
+            "def down (n : Nat)PARAMS : Nat requires n == 0 || (down (n - 1)NEXT == 0USED) := 0\n\
+             def main : Nat := down 1000000ZEROS\n",
             calls,
             "down#0 `requires` 1 holds at each call",
         ),
         (
             "deep-ensures",
-            "def down (n : Nat) : Nat ensures n == 0 || down (n - 1) == 0 := 0\n\
-             def main : Nat := down 1000000\n",
+            "def down (n : Nat)PARAMS : Nat ensures n == 0 || (down (n - 1)NEXT == 0USED) := 0\n\
+             def main : Nat := down 1000000ZEROS\n",
             calls,
             "down#0 `ensures` 1 holds at each return",
         ),
     ];
-    let with = |(name, src, fault, place): Planted| (name, src.replace("MIN", MIN), fault, place);
+    // Parameters that are used after the call, so that each call in progress
+    // takes stack: a program that needs a big one must get it.
+    let many = |one: &str| {
+        (0..12).fold(String::new(), |all, i| {
+            all + &one.replace('#', &i.to_string())
+        })
+    };
+    let with = |(name, src, fault, place): Planted| {
+        let src = src
+            .replace("MIN", MIN)
+            .replace("PARAMS", &many(" (a# : Nat)"));
+        let src = src
+            .replace("NEXT", &many(" (a# + 1)"))
+            .replace("USED", &many(" && a# < 2000000"));
+        (name, src.replace("ZEROS", &many(" 0")), fault, place)
+    };
     each.into_iter().map(with).collect()
 }
 
