@@ -146,6 +146,11 @@ impl<'a> FnEmit<'a> {
         Ok(())
     }
 
+    /// A copy of the tuple or record in `a` for `d` alone.
+    pub(super) fn emit_copy_fields(&mut self, d: Reg, a: Reg) -> Result<(), String> {
+        self.emit_copy_with(d, a, None)
+    }
+
     /// Emit `Op::SetField(d, a, idx, val)` — functional copy-and-update on tuple or record.
     pub(super) fn emit_set_field(
         &mut self,
@@ -161,7 +166,7 @@ impl<'a> FnEmit<'a> {
             return Ok(());
         }
         // Fast path: uniquely-owned local tuple/record mutates slot `idx` in place (0 bytes allocated).
-        if d == a && !self.aliased_vecs.contains(&a) {
+        if d == a && !self.shared.held.contains(&a) {
             let off = u64::from(idx) * 8;
             let wty = wasm_ty_in(&fields[idx as usize], self.types, &mut Vec::new())?;
             self.local_get(self.reg_local[a as usize]);
@@ -169,22 +174,30 @@ impl<'a> FnEmit<'a> {
             self.emit_store_slot(wty, off);
             return Ok(());
         }
+        self.emit_copy_with(d, a, Some((idx, val)))
+    }
+
+    /// A copy of the tuple or record in `a`, with one field replaced.
+    fn emit_copy_with(&mut self, d: Reg, a: Reg, new: Option<(u32, Reg)>) -> Result<(), String> {
+        let fields = resolve_record_fields(&self.f.regs[a as usize], self.types)?;
         let bytes = (fields.len() as i32) * 8;
         self.i32_const(bytes);
         self.local_set(self.tmp_i32_b);
         self.emit_alloc()?;
         // Copy via tmp_i32_a first in case `d` aliases `a`.
         let src_loc = self.reg_local[a as usize];
-        let val_loc = self.reg_local[val as usize];
         for (j, fty) in fields.iter().enumerate() {
             let off = (j as u64) * 8;
             let wty = wasm_ty_in(fty, self.types, &mut Vec::new())?;
             self.local_get(self.tmp_i32_a);
-            if j as u32 == idx {
-                self.local_get(val_loc);
-            } else {
-                self.local_get(src_loc);
-                self.emit_load_slot(wty, off);
+            match new {
+                Some((idx, val)) if idx == j as u32 => {
+                    self.local_get(self.reg_local[val as usize]);
+                }
+                _ => {
+                    self.local_get(src_loc);
+                    self.emit_load_slot(wty, off);
+                }
             }
             self.emit_store_slot(wty, off);
         }
