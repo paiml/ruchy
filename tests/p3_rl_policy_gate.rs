@@ -235,7 +235,7 @@ def main : f64 :=
         lean.contains("(4 : Int)"),
         "expected length-4 proof obligation in generated Lean:\n{lean}"
     );
-    // If Lean 4.15.0 is available, verify 100% (4/4) obligations are proved!
+    // If Lean is available, verify 100% (4/4) obligations are proved!
     if let Ok(lean_bin) = std::env::var("RUCHY_LEAN") {
         if !lean_bin.is_empty() && std::path::Path::new(&lean_bin).exists() {
             let dir = std::env::temp_dir().join(format!("ruchy-p63-lean-{}", std::process::id()));
@@ -252,7 +252,7 @@ def main : f64 :=
             let stdout = String::from_utf8_lossy(&out.stdout);
             assert!(
                 out.status.success() && stdout.contains("4 proven"),
-                "Prover Power 63.0: all 4 threefry_f64 index bounds must be proven by Lean 4.15.0:
+                "Prover Power 63.0: all 4 threefry_f64 index bounds must be proven by Lean:
 {stdout}
 {}",
                 String::from_utf8_lossy(&out.stderr)

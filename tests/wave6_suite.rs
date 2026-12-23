@@ -163,7 +163,7 @@ def main : Int := 0
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_signed_int_symbolic_mul_nonneg() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
@@ -202,6 +202,6 @@ def main : Int := safe_area_div 4 5
     assert_eq!(code, 0, "prove failed: stdout={stdout} stderr={stderr}");
     assert!(
         stdout.contains("\"status\":\"proven\",\"description\":\"Div\""),
-        "expected Div on (w * h + 1) proven by Lean 4.15.0: {stdout}"
+        "expected Div on (w * h + 1) proven by Lean: {stdout}"
     );
 }

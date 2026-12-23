@@ -1,4 +1,4 @@
-//! Wave 4 Pillar 3: Lean 4.15.0 proofs for symbolic `Nat` modulo ring-buffer
+//! Wave 4 Pillar 3: Lean proofs for symbolic `Nat` modulo ring-buffer
 //! indexing (`buf[i % buf.len]`) and `Nat` division bounds (`0 <= x / y <= x`).
 
 use ruchy::check::check;
@@ -32,7 +32,7 @@ fn run_lean_prove(m: &Module, lean: &str) -> Vec<ruchy::oblige::Obligation> {
 }
 
 #[test]
-#[ignore = "needs RUCHY_LEAN=/path/to/lean-4.15.0"]
+#[ignore = "needs RUCHY_LEAN=/path/to/lean"]
 fn lean_proves_dynamic_ring_buffer_modulo_indexing() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let src = r#"
@@ -51,7 +51,7 @@ def main : f64 := ring_get [10.0, 20.0, 30.0] 7
     assert_eq!(
         proven,
         obs.len(),
-        "both `i % buf.len` (non-zero) and `buf[idx]` (in-bounds) MUST be proven by Lean 4.15.0 ({proven}/{}): {obs:#?}",
+        "both `i % buf.len` (non-zero) and `buf[idx]` (in-bounds) MUST be proven by Lean ({proven}/{}): {obs:#?}",
         obs.len()
     );
     assert_eq!(obs.len(), 2);

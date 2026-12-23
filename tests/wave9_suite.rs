@@ -1,6 +1,6 @@
 //! Wave 9+10 (v5.14.0): Direct WASM Vec<Int>/Vec<Nat> `/` & `%` + Vec<T> `==`/`!=`,
 //! 13th & 14th flagship sims (Lattice Boltzmann 1D, Kalman 1D), `lean --only`,
-//! and Lean 4.15.0 both-negative product positivity (`x < 0 /\ y < 0 -> 0 < x * y`).
+//! and Lean both-negative product positivity (`x < 0 /\ y < 0 -> 0 < x * y`).
 
 use ruchy::check::check;
 use ruchy::cli;
@@ -165,7 +165,7 @@ fn cli_lean_only_filters_obligations_in_json() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_both_negative_product_div_nonzero() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
@@ -203,7 +203,7 @@ def main : Int := neg_quad (-4) (-5)
     assert_eq!(code, 0, "prove failed: {stdout}");
     assert!(
         stdout.contains("\"status\":\"proven\",\"description\":\"Div\""),
-        "expected Div by (-a)*(-b) proven by Lean 4.15.0: {stdout}"
+        "expected Div by (-a)*(-b) proven by Lean: {stdout}"
     );
 }
 
@@ -286,7 +286,7 @@ fn pid_and_option_binomial_under_4kib_zero_wasi_four_way_bit_exact() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_mixed_sign_product_div_nonzero() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
@@ -324,6 +324,6 @@ def main : Int := mixed_quad (-4) 5
     assert_eq!(code, 0, "prove failed: {stdout}");
     assert!(
         stdout.contains("\"status\":\"proven\",\"description\":\"Div\""),
-        "expected Div by (-a)*(+b) proven by Lean 4.15.0: {stdout}"
+        "expected Div by (-a)*(+b) proven by Lean: {stdout}"
     );
 }

@@ -1,6 +1,6 @@
 //! Wave 48+49+50 (v5.28.0) 75-Flagship-Sim 30x mega-milestone test suite:
 //! - Direct WASM 23.0: `fill(n, vec)` marks prototype Vec as shared so mutating one row triggers COW
-//! - Prover Power 22.0: Recursive `join_val` across nested `Val::Fields` and `Val::Variant` (Lean 4.15.0 `--strict`)
+//! - Prover Power 22.0: Recursive `join_val` across nested `Val::Fields` and `Val::Variant` (Lean `--strict`)
 //! - 75-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
 use std::path::Path;

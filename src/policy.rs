@@ -5,7 +5,7 @@
 //! Safety invariant (`THREAT_MODEL.md` + Fable52):
 //! - `.apr` is strictly an **Untrusted Hint**: it selects an index into a statically
 //!   enumerated table of bit-identical schedules or fuzz strata.
-//! - It NEVER edits contracts, weakens Lean 4.15.0 proofs, or introduces `unsafe`.
+//! - It NEVER edits contracts, weakens Lean proofs, or introduces `unsafe`.
 //! - Codegen is a pure deterministic function of `(source, apr_sha256)`.
 
 use std::collections::BTreeSet;

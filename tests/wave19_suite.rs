@@ -1,7 +1,7 @@
 //! Wave 21+22+23 (v5.19.0) 30x consolidated mega-release test suite:
 //! - Direct WASM 20.0: 100% exhaustive `ir::Op` coverage (`Op::PrimRef` for `int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat` in `CallReg` and `map`)
 //! - Direct WASM 20.1: 2-level nested structural equality (`==`, `!=`) on nested Tuples, Records, and Enums
-//! - Prover Power 17.0: Lean `4.15.0` `Op::IsVariant` static tag resolution (proves unreachable `match` arms!)
+//! - Prover Power 17.0: Lean `Op::IsVariant` static tag resolution (proves unreachable `match` arms!)
 //! - 32nd–35th flagship < 4 KiB zero-WASI sims (VM == JIT == WASM == rustc -O)
 
 use ruchy::{check, cli, lower, parse, rust, vm, wasm};
@@ -205,7 +205,7 @@ def main : Int := safe_div 5
         // Both the dead `1 / 0` arm (under False) AND the live `100 / d` arm (under d > 0) are proven!
         assert!(
             txt.contains(r#""proven_count":2"#),
-            "expected both dead and live div obligations proven by Lean 4.15.0, got:\n{txt}"
+            "expected both dead and live div obligations proven by Lean, got:\n{txt}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -1,6 +1,6 @@
 //! Wave 36+37+38 (v5.24.0) 30x mega-milestone verification suite:
 //! - Native x86-64 & ARM64 JIT Ins::Move on Value::Agg (COW + aliasing parity)
-//! - Prover Power 20.0: Loop-invariant Val::Fields field preservation across for/loop (Lean 4.15.0)
+//! - Prover Power 20.0: Loop-invariant Val::Fields field preservation across for/loop (Lean)
 //! - 55-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
 use std::path::Path;
@@ -103,7 +103,7 @@ def main : Int := sum_fields 10 20 12
         "Prover Power 20.0 failed to preserve st.xs Vec length across SetField loop!"
     );
 
-    // If RUCHY_LEAN is set, discharge the index bounds VC with real Lean 4.15.0!
+    // If RUCHY_LEAN is set, discharge the index bounds VC with real Lean!
     if let Ok(lean) = std::env::var("RUCHY_LEAN") {
         let dir = std::env::temp_dir().join("ruchy_wave24_vc");
         let _ = std::fs::create_dir_all(&dir);
@@ -120,10 +120,10 @@ def main : Int := sum_fields 10 20 12
             out.status.success(),
             "ruchy prove failed:\nstdout: {stdout}\nstderr: {stderr}"
         );
-        // The index check (0 <= i < 3) must be proven by Lean 4.15.0 omega!
+        // The index check (0 <= i < 3) must be proven by Lean omega!
         assert!(
             stdout.contains("proven") && !stdout.contains("0 proven"),
-            "expected Lean 4.15.0 to prove loop-invariant record Vec index check:\n{stdout}"
+            "expected Lean to prove loop-invariant record Vec index check:\n{stdout}"
         );
     }
 }

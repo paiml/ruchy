@@ -166,7 +166,7 @@ fn cli_run_format_json_works_for_vm_jit_and_fault() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_grid_average_div_by_symbolic_product() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
@@ -207,6 +207,6 @@ def main : Int := grid_avg 100 4 5
     assert_eq!(code, 0, "prove failed: stdout={stdout} stderr={stderr}");
     assert!(
         stdout.contains("\"status\":\"proven\",\"description\":\"Div\""),
-        "expected Div by symbolic w * h proven by Lean 4.15.0: {stdout}"
+        "expected Div by symbolic w * h proven by Lean: {stdout}"
     );
 }

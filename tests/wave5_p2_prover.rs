@@ -1,4 +1,4 @@
-//! Wave 5 P2: Lean 4.15.0 signed `Int` symbolic `%` bounds (`0 <= x /\ 0 < y -> 0 <= x % y < y`).
+//! Wave 5 P2: Lean signed `Int` symbolic `%` bounds (`0 <= x /\ 0 < y -> 0 <= x % y < y`).
 
 use ruchy::check::check;
 use ruchy::cli;
@@ -41,7 +41,7 @@ fn signed_int_symbolic_rem_emits_lean_implication() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn signed_int_symbolic_rem_is_proven_by_lean() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());

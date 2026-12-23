@@ -2,7 +2,7 @@
 //! - Direct WASM 17.0: User-defined Records (`Ty::Named` Record, `Op::Record`, `Op::Get`, `Op::SetField`)
 //! - Direct WASM 18.0: Tagged Enums / ADTs (`Op::Variant`, `Op::IsVariant`, `Op::Payload`, `match`, recursive ADTs)
 //! - Direct WASM 18.1: Structural equality (`==`, `!=`) on Tuples, Records, and Enums
-//! - Prover Power 15.0: Lean 4.15.0 `Val::Fields` propagation through Tuples, Records, and `SetField`
+//! - Prover Power 15.0: Lean `Val::Fields` propagation through Tuples, Records, and `SetField`
 //! - 23rd–26th flagship < 4 KiB zero-WASI sims (VM == JIT == WASM == rustc -O)
 
 use ruchy::{check, cli, lower, parse, rust, vm, wasm};
@@ -267,7 +267,7 @@ def main : f64 := read_via_record 2 + read_via_tuple 3
                 && txt.contains(
                     r#""id":"read_via_tuple#1","func":"read_via_tuple","status":"proven""#
                 ),
-            "expected all tuple/record bounds proven by Lean 4.15.0, got:\n{txt}"
+            "expected all tuple/record bounds proven by Lean, got:\n{txt}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
