@@ -1,7 +1,5 @@
 //! On-demand Rust runtime snippets assembled for transpiled output.
 
-use super::kernels;
-
 const RUNTIME_CORE: &str = r##"use std::io::Write;
 enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
 impl std::fmt::Display for Fault {
@@ -309,6 +307,7 @@ const DET_MATH: &[&str] = &[
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
     (&["matches("], RUNTIME_MATCHES),
+    (&["Held<"], super::held::RUNTIME_HELD),
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
     (&["choose("], RUNTIME_CHOOSE),
@@ -324,9 +323,8 @@ const PARTS: &[(&[&str], &str)] = &[
     (&["quoted("], RUNTIME_QUOTED),
 ];
 
-pub(super) fn assemble_runtime(body: &str) -> String {
+pub(super) fn assemble_runtime(body: &str, kernels: &str) -> String {
     let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
-    let kernels = kernels::needed(body);
     let aprender = !kernels.is_empty();
     let mut rt = String::new();
     if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
@@ -344,13 +342,14 @@ pub(super) fn assemble_runtime(body: &str) -> String {
     if has(DET_MATH) {
         rt.push_str(crate::det_math::RUNTIME_DET_MATH);
     }
-    rt.push_str(&kernels);
+    rt.push_str(kernels);
     rt
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{assemble_runtime, kernels, DET_MATH, PARTS};
+    use super::{assemble_runtime, DET_MATH, PARTS};
+    use crate::rust::kernels;
 
     /// All parts at once: a program may use any of them together.
     #[test]
@@ -359,7 +358,7 @@ mod tests {
         for names in PARTS.iter().map(|(names, _)| *names).chain([DET_MATH]) {
             body.push_str(&names.join(" "));
         }
-        let all = assemble_runtime(&body);
+        let all = assemble_runtime(&body, &kernels::needed(&body));
         let mut names: Vec<&str> = all
             .lines()
             .filter_map(|line| {

@@ -71,6 +71,7 @@ pub(crate) mod alias;
 pub(crate) use alias::{count as count_named, named};
 mod choice;
 mod fusion;
+mod held;
 mod jam;
 mod kernels;
 mod last;
@@ -90,6 +91,7 @@ mod strips;
 mod sums;
 mod window;
 
+use last::{element, own, read};
 use recursion::has_recursion;
 pub(crate) use recursion::runs;
 use runtime::assemble_runtime;
@@ -536,17 +538,22 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
     let mut map = HashMap::new();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
-        let goals = crate::vc::goals_in_module(func, module);
         let places = crate::oblige::places(func);
         let own = found[at..].iter().take_while(|o| o.func == func.name);
         let own = own.count();
         let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
-        let first = own.checked_sub(goals.len()).ok_or_else(differ)?;
+        let first = own.checked_sub(places.len()).ok_or_else(differ)?;
+        let found = &found[at + first..at + own];
+        at += own;
+        // Without Lean nothing is proven, and to state the goals takes long.
+        if !found.iter().any(|o| o.status == Status::Proven) {
+            continue;
+        }
+        let goals = crate::vc::goals_in_module(func, module);
         if places.len() != goals.len() {
             return Err(differ());
         }
-        for (g, (goal, place)) in goals.iter().zip(places).enumerate() {
-            let o = &found[at + first + g];
+        for (g, ((goal, place), o)) in goals.iter().zip(places).zip(found).enumerate() {
             if o.kind != goal.kind {
                 return Err(differ());
             }
@@ -554,7 +561,6 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
                 map.insert(place as *const Op, crate::vc::name(f, g));
             }
         }
-        at += own;
     }
     Ok(map)
 }
@@ -644,7 +650,8 @@ fn written(
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
 "
     );
-    if has_recursion(module) {
+    let recursive = has_recursion(module);
+    if recursive {
         let _ = writeln!(
             e.out,
             "fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
@@ -662,8 +669,7 @@ fn written(
     e.types()?;
     let depth = crate::vm::MAX_CALL_DEPTH;
     let regs = crate::vm::MAX_STACK_REGISTERS;
-    let runtime = assemble_runtime(&e.out);
-    let recursive = has_recursion(module);
+    let runtime = assemble_runtime(&e.out, &kernels::of(module, &e.out));
     let mut full = String::with_capacity(e.out.len() + runtime.len() + 256);
     let _ = writeln!(
         full,
@@ -793,44 +799,6 @@ impl<'m> Emit<'m> {
                 .map(|(variant, ts)| (variant.clone(), ts.iter().map(of).collect()))
                 .collect(),
         })
-    }
-
-    /// Writes the structs and enums, those their fields need too.
-    fn types(&mut self) -> R<()> {
-        let mut i = 0;
-        while let Some(t) = self.made.get(i).cloned() {
-            let text = match &t {
-                Ty::Fn(ps, r) => {
-                    let (ps, r) = (self.tys(ps)?, self.ty(r)?);
-                    let ps: String = ps.iter().map(|p| format!(", {p}")).collect();
-                    format!(
-                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Box<Fault>>>);\n\n\
-                         impl PartialEq for T{i} {{\n    fn eq(&self, _: &Self) -> bool {{\n        false\n    }}\n}}"
-                    )
-                }
-                Ty::Named(name, args) if self.sum(name)? => {
-                    let mut text = format!("#[derive(Clone, PartialEq)]\nenum T{i} {{\n");
-                    for (v, (_, ts)) in self.fields(name, args)?.iter().enumerate() {
-                        let _ = writeln!(text, "    V{v}({}),", listed(self.tys(ts)?));
-                    }
-                    text + "}"
-                }
-                Ty::Named(name, args) => {
-                    let fields = self.fields(name, args)?;
-                    let ts: Vec<Ty> = fields.into_iter().flat_map(|(_, ts)| ts).collect();
-                    let ts = self.tys(&ts)?;
-                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
-                }
-                Ty::Tuple(ts) => {
-                    let ts = self.tys(ts)?;
-                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
-                }
-                _ => return Err("a type that is no struct and no enum".to_string()),
-            };
-            let _ = writeln!(self.out, "\n{text}");
-            i += 1;
-        }
-        Ok(())
     }
 
     /// Writes the functions that write values, those they call too.
@@ -1107,7 +1075,8 @@ impl<'m> Emit<'m> {
                 } else {
                     format!("r{d} = r{a}.clone(); ")
                 };
-                let text = format!("{{ let v = {}; {from}r{d}.{i} = v; }}", read(f, *v)?);
+                let v = self.keep(reg_ty(f, *d)?, reg_ty(f, *v)?, read(f, *v)?)?;
+                let text = format!("{{ let v = {v}; {from}r{d}.{i} = v; }}");
                 self.line(depth, &text);
             }
             other => {
@@ -1409,8 +1378,8 @@ impl<'m> Emit<'m> {
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| self.copy(f, *r)).collect() };
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
-        if let Some(value) = self.windows.value(op) {
-            return Ok(value);
+        if let Some((d, value)) = self.windows.value(op) {
+            return Ok((d, element(f, d, value)?));
         }
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
             if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
@@ -1468,15 +1437,18 @@ impl<'m> Emit<'m> {
             Op::PrimRef(d, name) => (*d, self.prim_value(reg_ty(f, *d)?, name)?),
             Op::Tuple(d, items) | Op::Record(d, items) => {
                 let made = self.ty(reg_ty(f, *d)?)?;
-                (*d, format!("{made}({})", listed(reads(items)?)))
+                (*d, format!("{made}({})", self.kept(f, *d, items)?))
             }
             Op::Variant(d, v, items) => {
                 let made = self.made(reg_ty(f, *d)?);
-                let items = listed(reads(items)?);
+                let items = self.kept(f, *d, items)?;
                 (*d, format!("Rc::new({made}::V{v}({items}))"))
             }
             Op::List(d, items) => (*d, format!("Rc::new(vec![{}])", listed(reads(items)?))),
-            Op::Get(d, a, i) => (*d, format!("r{a}.{i}.clone()")),
+            Op::Get(d, a, i) => {
+                let field = format!("r{a}.{i}");
+                (*d, self.copied(reg_ty(f, *a)?, reg_ty(f, *d)?, &field)?)
+            }
             Op::IsVariant(d, a, v) if self.lent.results.contains(a) => (*d, Self::lent_is(*a, *v)),
             Op::Payload(d, a, v, _) if self.lent.results.contains(a) => {
                 (*d, self.lent_field(reg_ty(f, *a)?, *a, *v)?)
@@ -1498,7 +1470,8 @@ impl<'m> Emit<'m> {
                 ),
                 _ => {
                     let a = self.vector(*a);
-                    (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
+                    let place = format!("{a}[at(i128::from(r{i}), {a}.len())?]");
+                    (*d, element(f, *d, place)?)
                 }
             },
             _ => return Err("an operation that gives no value".to_string()),
@@ -1516,14 +1489,15 @@ impl<'m> Emit<'m> {
             return Err("a field of a value that is no variant".to_string());
         };
         let variants = self.fields(name, args)?;
-        let fields = variants.get(v as usize).map(|(_, ts)| ts.len());
-        let Some(fields) = fields.filter(|n| (k as usize) < *n) else {
+        let fields = variants.get(v as usize).map_or(&[][..], |(_, ts)| ts);
+        let Some(field) = fields.get(k as usize) else {
             return Err("a field a variant does not have".to_string());
         };
+        let x = self.copied(t, field, "x")?;
         let made = self.made(t);
-        let binds = (0..fields).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
+        let binds = (0..fields.len()).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
         Ok(format!(
-            "match &*r{a} {{ {made}::V{v}({}) => x.clone(), _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
+            "match &*r{a} {{ {made}::V{v}({}) => {x}, _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
             listed(binds)
         ))
     }
@@ -1575,24 +1549,6 @@ impl<'m> Emit<'m> {
 fn reg_ty(f: &Func, r: Reg) -> R<&Ty> {
     let t = f.regs.get(r as usize);
     t.ok_or_else(|| format!("the register {r} has no type"))
-}
-
-/// The value of a register, to own: the value itself where the read is
-/// the one in [`taken`], and a copy elsewhere.
-fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
-    if taken.contains(&r) {
-        return Ok(format!("r{r}"));
-    }
-    read(f, r)
-}
-
-/// A copy of the value of a register.
-fn read(f: &Func, r: Reg) -> R<String> {
-    Ok(if copied(reg_ty(f, r)?) {
-        format!("r{r}")
-    } else {
-        format!("r{r}.clone()")
-    })
 }
 
 fn constant(c: &Const) -> String {
