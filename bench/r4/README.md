@@ -9,7 +9,7 @@ of a program print the same value.
 | `dot-small`, `dot-large` | dot product of 2^15 and 2^20 `f64` in 8 sums |
 | `gather-small`, `gather-large` | sum of 2^15 and 2^20 `f64` read through a vector of places |
 | `stencil-small`, `stencil-large` | 3-point stencil over 2^15 and 2^20 `f64`, two sweeps a round |
-| `parse-small`, `parse-large` | sum of the decimal fields of a text of 2^19 and 2^22 characters |
+| `parse-small`, `parse-large` | sum of the numbers in a text of 2^19 and 2^22 characters, modulo 2^64 |
 | `pipeline-small`, `pipeline-large` | ridge regression, 512 rows of 8 and 65,536 rows of 16: normal equations, Cholesky, solve, loss |
 | `fixed-small`, `fixed-large` | the same with the sizes written in the program |
 
@@ -48,6 +48,13 @@ the set reads that:
 The references do not check whole numbers for overflow. The emitted Rust
 checks what Lean has not proven to fit.
 
+`parse` counts modulo 2^64 in every form, so all of them give the same for
+every text, also for one with a number of 40 digits. The Ruchy files say so
+with `wrapping_add` and `wrapping_mul`. That is worth a lot here: with `+` and
+`*`, which stop the program when a number does not fit, no form is faster than
+the plain one, and that takes 3.2 times as long as the best form on arm64 and
+2.8 times on x86-64.
+
 The Ruchy forms use the same methods as the references, so R4 compares what
 the two compilers make of the same idea. The plain programs show what a user
 gets without that work.
@@ -55,7 +62,7 @@ gets without that work.
 ## Faster than the references
 
 `faster/parse-*.lanes16.rs` reads 16 pieces of the text at once with 32-bit
-integers, 4 to a vector register. On arm64 it takes about 0.65 of the time of
+integers, 4 to a vector register. On arm64 it takes about 0.7 of the time of
 the best reference; on x86-64, built for any such processor, it is several
 times slower than that. Ruchy has no 32-bit integers, so by rule 5 it is no
 reference. It shows what R4 does not claim.

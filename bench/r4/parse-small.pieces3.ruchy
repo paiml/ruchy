@@ -1,4 +1,5 @@
--- Three pieces of the text at once, each from the end of a number on.
+-- Three pieces of the text at once, 8 characters of each per turn, which add to one sum.
+-- A piece ends where a number does.
 def after (codes : Vec f64 k) (t : Vec (Fin k) n) (at : Nat) : Nat
   requires at <= t.len
   ensures result <= t.len && result >= at :=
@@ -27,86 +28,86 @@ def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
   let p1 := after codes t size
   let p2 := after codes t (later p1 (size * 2))
   let turns := (least p1 (least (p2 - p1) (t.len - p2))) / 8
-  let mut s0 := 0
+  let mut s0 := start
   let mut f0 := 0
-  let mut s1 := 0
   let mut f1 := 0
-  let mut s2 := 0
   let mut f2 := 0
   for h in 0..turns do
     let c0_0 := nat (t[h * 8])
-    s0 := if c0_0 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_0 >= 48 then 0 else f0)
     f0 := if c0_0 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_0 48) else 0
     let c1_0 := nat (t[p1 + h * 8])
-    s1 := if c1_0 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_0 >= 48 then 0 else f1)
     f1 := if c1_0 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_0 48) else 0
     let c2_0 := nat (t[p2 + h * 8])
-    s2 := if c2_0 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_0 >= 48 then 0 else f2)
     f2 := if c2_0 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_0 48) else 0
     let c0_1 := nat (t[h * 8 + 1])
-    s0 := if c0_1 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_1 >= 48 then 0 else f0)
     f0 := if c0_1 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_1 48) else 0
     let c1_1 := nat (t[p1 + h * 8 + 1])
-    s1 := if c1_1 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_1 >= 48 then 0 else f1)
     f1 := if c1_1 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_1 48) else 0
     let c2_1 := nat (t[p2 + h * 8 + 1])
-    s2 := if c2_1 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_1 >= 48 then 0 else f2)
     f2 := if c2_1 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_1 48) else 0
     let c0_2 := nat (t[h * 8 + 2])
-    s0 := if c0_2 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_2 >= 48 then 0 else f0)
     f0 := if c0_2 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_2 48) else 0
     let c1_2 := nat (t[p1 + h * 8 + 2])
-    s1 := if c1_2 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_2 >= 48 then 0 else f1)
     f1 := if c1_2 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_2 48) else 0
     let c2_2 := nat (t[p2 + h * 8 + 2])
-    s2 := if c2_2 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_2 >= 48 then 0 else f2)
     f2 := if c2_2 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_2 48) else 0
     let c0_3 := nat (t[h * 8 + 3])
-    s0 := if c0_3 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_3 >= 48 then 0 else f0)
     f0 := if c0_3 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_3 48) else 0
     let c1_3 := nat (t[p1 + h * 8 + 3])
-    s1 := if c1_3 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_3 >= 48 then 0 else f1)
     f1 := if c1_3 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_3 48) else 0
     let c2_3 := nat (t[p2 + h * 8 + 3])
-    s2 := if c2_3 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_3 >= 48 then 0 else f2)
     f2 := if c2_3 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_3 48) else 0
     let c0_4 := nat (t[h * 8 + 4])
-    s0 := if c0_4 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_4 >= 48 then 0 else f0)
     f0 := if c0_4 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_4 48) else 0
     let c1_4 := nat (t[p1 + h * 8 + 4])
-    s1 := if c1_4 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_4 >= 48 then 0 else f1)
     f1 := if c1_4 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_4 48) else 0
     let c2_4 := nat (t[p2 + h * 8 + 4])
-    s2 := if c2_4 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_4 >= 48 then 0 else f2)
     f2 := if c2_4 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_4 48) else 0
     let c0_5 := nat (t[h * 8 + 5])
-    s0 := if c0_5 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_5 >= 48 then 0 else f0)
     f0 := if c0_5 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_5 48) else 0
     let c1_5 := nat (t[p1 + h * 8 + 5])
-    s1 := if c1_5 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_5 >= 48 then 0 else f1)
     f1 := if c1_5 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_5 48) else 0
     let c2_5 := nat (t[p2 + h * 8 + 5])
-    s2 := if c2_5 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_5 >= 48 then 0 else f2)
     f2 := if c2_5 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_5 48) else 0
     let c0_6 := nat (t[h * 8 + 6])
-    s0 := if c0_6 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_6 >= 48 then 0 else f0)
     f0 := if c0_6 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_6 48) else 0
     let c1_6 := nat (t[p1 + h * 8 + 6])
-    s1 := if c1_6 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_6 >= 48 then 0 else f1)
     f1 := if c1_6 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_6 48) else 0
     let c2_6 := nat (t[p2 + h * 8 + 6])
-    s2 := if c2_6 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_6 >= 48 then 0 else f2)
     f2 := if c2_6 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_6 48) else 0
     let c0_7 := nat (t[h * 8 + 7])
-    s0 := if c0_7 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0_7 >= 48 then 0 else f0)
     f0 := if c0_7 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0_7 48) else 0
     let c1_7 := nat (t[p1 + h * 8 + 7])
-    s1 := if c1_7 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1_7 >= 48 then 0 else f1)
     f1 := if c1_7 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1_7 48) else 0
     let c2_7 := nat (t[p2 + h * 8 + 7])
-    s2 := if c2_7 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2_7 >= 48 then 0 else f2)
     f2 := if c2_7 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2_7 48) else 0
-  wrapping_add (wrapping_add (wrapping_add start (rest codes t (turns * 8) p1 s0 f0)) (rest codes t (p1 + turns * 8) p2 s1 f1)) (rest codes t (p2 + turns * 8) (t.len) s2 f2)
+  let r0 := rest codes t (turns * 8) p1 s0 f0
+  let r1 := rest codes t (p1 + turns * 8) p2 r0 f1
+  rest codes t (p2 + turns * 8) (t.len) r1 f2
 
 def main : Nat :=
   let ⟨k, codes⟩ := zeros 256

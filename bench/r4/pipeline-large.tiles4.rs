@@ -1,4 +1,5 @@
-// The sums take eight rows at a time, the loss four.
+// Blocks of 64 rows; in each the sums by tiles of 4 x 4. The loss takes four rows.
+
 /// The lower factor of a symmetric matrix, by rows.
 fn factor(a: &[f64], d: usize) -> Option<Vec<f64>> {
     let mut l = vec![0.0f64; d * d];
@@ -46,42 +47,46 @@ fn solve(l: &[f64], b: &[f64], d: usize) -> Vec<f64> {
     w
 }
 
-#[inline(never)]
-fn normal(x: &[f64], y: &[f64], d: usize, a: &mut [f64], b: &mut [f64]) {
-    let mut xs = x.chunks_exact(8 * d);
-    let mut ys = y.chunks_exact(8);
-    for (rows, ts) in (&mut xs).zip(&mut ys) {
-        let r: [&[f64]; 8] = std::array::from_fn(|k| &rows[k * d..][..d]);
-        for (i, s) in b[..d].iter_mut().enumerate() {
-            let mut t = *s;
-            for k in 0..8 {
-                t += r[k][i] * ts[k];
-            }
-            *s = t;
-        }
-        for i in 0..d {
-            let v: [f64; 8] = std::array::from_fn(|k| r[k][i]);
-            let s = &mut a[i * d..][..=i];
-            let r: [&[f64]; 8] = std::array::from_fn(|k| &r[k][..=i]);
-            for j in 0..=i {
-                let mut t = s[j];
-                for k in 0..8 {
-                    t += v[k] * r[k][j];
-                }
-                s[j] = t;
+/// Adds the products of columns `i` to `i + 3` with columns `j` to `j + W - 1`.
+#[inline(always)]
+fn tile<const W: usize>(x: &[f64], d: usize, i: usize, j: usize, a: &mut [f64]) {
+    let mut s = [[0.0f64; W]; 4];
+    for (k, s) in s.iter_mut().enumerate() {
+        s.copy_from_slice(&a[(i + k) * d + j..][..W]);
+    }
+    for row in x.chunks_exact(d) {
+        let v: &[f64; 4] = row[i..i + 4].try_into().unwrap();
+        let u: &[f64; W] = row[j..j + W].try_into().unwrap();
+        for k in 0..4 {
+            for l in 0..W {
+                s[k][l] += v[k] * u[l];
             }
         }
     }
-    for (row, &t) in xs.remainder().chunks_exact(d).zip(ys.remainder()) {
-        for (i, ((&v, sums), s)) in row
-            .iter()
-            .zip(a.chunks_exact_mut(d))
-            .zip(&mut *b)
-            .enumerate()
-        {
-            *s += v * t;
-            for (sum, &u) in sums[..=i].iter_mut().zip(row) {
-                *sum += v * u;
+    for (k, s) in s.iter().enumerate() {
+        a[(i + k) * d + j..][..W].copy_from_slice(s);
+    }
+}
+
+#[inline(never)]
+fn normal(x: &[f64], y: &[f64], d: usize, a: &mut [f64], b: &mut [f64]) {
+    for (x, y) in x.chunks(64 * d).zip(y.chunks(64)) {
+        for (row, &t) in x.chunks_exact(d).zip(y) {
+            for (s, &v) in b.iter_mut().zip(row) {
+                *s += v * t;
+            }
+        }
+        for i in (0..d / 4 * 4).step_by(4) {
+            for j in (0..=i).step_by(4) {
+                tile::<4>(x, d, i, j, a);
+            }
+        }
+        for i in d / 4 * 4..d {
+            for row in x.chunks_exact(d) {
+                let v = row[i];
+                for (s, &u) in a[i * d..][..=i].iter_mut().zip(row) {
+                    *s += v * u;
+                }
             }
         }
     }

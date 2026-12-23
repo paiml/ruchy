@@ -1,4 +1,4 @@
--- Nine pieces of the text at once, each from the end of a number on.
+-- 13 pieces of the text at once, which add to one sum. A piece ends where a number does.
 def after (codes : Vec f64 k) (t : Vec (Fin k) n) (at : Nat) : Nat
   requires at <= t.len
   ensures result <= t.len && result >= at :=
@@ -23,8 +23,8 @@ def rest (codes : Vec f64 k) (t : Vec (Fin k) n) (lo : Nat) (hi : Nat) (sum0 : N
 
 def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
   requires codes.len == 256 :=
-  let size := t.len / 9
-  let p1 := after codes t size
+  let size := t.len / 13
+  let p1 := after codes t (size)
   let p2 := after codes t (later p1 (size * 2))
   let p3 := after codes t (later p2 (size * 3))
   let p4 := after codes t (later p3 (size * 4))
@@ -32,61 +32,87 @@ def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
   let p6 := after codes t (later p5 (size * 6))
   let p7 := after codes t (later p6 (size * 7))
   let p8 := after codes t (later p7 (size * 8))
-  let turns := (least p1 (least (p2 - p1) (least (p3 - p2) (least (p4 - p3) (least (p5 - p4) (least (p6 - p5) (least (p7 - p6) (least (p8 - p7) (t.len - p8)))))))))
-  let mut s0 := 0
+  let p9 := after codes t (later p8 (size * 9))
+  let p10 := after codes t (later p9 (size * 10))
+  let p11 := after codes t (later p10 (size * 11))
+  let p12 := after codes t (later p11 (size * 12))
+  let turns := least p1 (least (p2 - p1) (least (p3 - p2) (least (p4 - p3) (least (p5 - p4) (least (p6 - p5) (least (p7 - p6) (least (p8 - p7) (least (p9 - p8) (least (p10 - p9) (least (p11 - p10) (least (p12 - p11) (t.len - p12))))))))))))
+  let mut s0 := start
   let mut f0 := 0
-  let mut s1 := 0
   let mut f1 := 0
-  let mut s2 := 0
   let mut f2 := 0
-  let mut s3 := 0
   let mut f3 := 0
-  let mut s4 := 0
   let mut f4 := 0
-  let mut s5 := 0
   let mut f5 := 0
-  let mut s6 := 0
   let mut f6 := 0
-  let mut s7 := 0
   let mut f7 := 0
-  let mut s8 := 0
   let mut f8 := 0
+  let mut f9 := 0
+  let mut f10 := 0
+  let mut f11 := 0
+  let mut f12 := 0
   for h in 0..turns do
     let c0 := nat (t[h])
-    s0 := if c0 >= 48 then s0 else wrapping_add s0 f0
+    s0 := wrapping_add s0 (if c0 >= 48 then 0 else f0)
     f0 := if c0 >= 48 then wrapping_add (wrapping_mul f0 10) (wrapping_sub c0 48) else 0
     let c1 := nat (t[p1 + h])
-    s1 := if c1 >= 48 then s1 else wrapping_add s1 f1
+    s0 := wrapping_add s0 (if c1 >= 48 then 0 else f1)
     f1 := if c1 >= 48 then wrapping_add (wrapping_mul f1 10) (wrapping_sub c1 48) else 0
     let c2 := nat (t[p2 + h])
-    s2 := if c2 >= 48 then s2 else wrapping_add s2 f2
+    s0 := wrapping_add s0 (if c2 >= 48 then 0 else f2)
     f2 := if c2 >= 48 then wrapping_add (wrapping_mul f2 10) (wrapping_sub c2 48) else 0
     let c3 := nat (t[p3 + h])
-    s3 := if c3 >= 48 then s3 else wrapping_add s3 f3
+    s0 := wrapping_add s0 (if c3 >= 48 then 0 else f3)
     f3 := if c3 >= 48 then wrapping_add (wrapping_mul f3 10) (wrapping_sub c3 48) else 0
     let c4 := nat (t[p4 + h])
-    s4 := if c4 >= 48 then s4 else wrapping_add s4 f4
+    s0 := wrapping_add s0 (if c4 >= 48 then 0 else f4)
     f4 := if c4 >= 48 then wrapping_add (wrapping_mul f4 10) (wrapping_sub c4 48) else 0
     let c5 := nat (t[p5 + h])
-    s5 := if c5 >= 48 then s5 else wrapping_add s5 f5
+    s0 := wrapping_add s0 (if c5 >= 48 then 0 else f5)
     f5 := if c5 >= 48 then wrapping_add (wrapping_mul f5 10) (wrapping_sub c5 48) else 0
     let c6 := nat (t[p6 + h])
-    s6 := if c6 >= 48 then s6 else wrapping_add s6 f6
+    s0 := wrapping_add s0 (if c6 >= 48 then 0 else f6)
     f6 := if c6 >= 48 then wrapping_add (wrapping_mul f6 10) (wrapping_sub c6 48) else 0
     let c7 := nat (t[p7 + h])
-    s7 := if c7 >= 48 then s7 else wrapping_add s7 f7
+    s0 := wrapping_add s0 (if c7 >= 48 then 0 else f7)
     f7 := if c7 >= 48 then wrapping_add (wrapping_mul f7 10) (wrapping_sub c7 48) else 0
     let c8 := nat (t[p8 + h])
-    s8 := if c8 >= 48 then s8 else wrapping_add s8 f8
+    s0 := wrapping_add s0 (if c8 >= 48 then 0 else f8)
     f8 := if c8 >= 48 then wrapping_add (wrapping_mul f8 10) (wrapping_sub c8 48) else 0
-  wrapping_add (wrapping_add (wrapping_add (wrapping_add (wrapping_add (wrapping_add (wrapping_add (wrapping_add (wrapping_add start (rest codes t (turns) p1 s0 f0)) (rest codes t (p1 + turns) p2 s1 f1)) (rest codes t (p2 + turns) p3 s2 f2)) (rest codes t (p3 + turns) p4 s3 f3)) (rest codes t (p4 + turns) p5 s4 f4)) (rest codes t (p5 + turns) p6 s5 f5)) (rest codes t (p6 + turns) p7 s6 f6)) (rest codes t (p7 + turns) p8 s7 f7)) (rest codes t (p8 + turns) (t.len) s8 f8)
+    let c9 := nat (t[p9 + h])
+    s0 := wrapping_add s0 (if c9 >= 48 then 0 else f9)
+    f9 := if c9 >= 48 then wrapping_add (wrapping_mul f9 10) (wrapping_sub c9 48) else 0
+    let c10 := nat (t[p10 + h])
+    s0 := wrapping_add s0 (if c10 >= 48 then 0 else f10)
+    f10 := if c10 >= 48 then wrapping_add (wrapping_mul f10 10) (wrapping_sub c10 48) else 0
+    let c11 := nat (t[p11 + h])
+    s0 := wrapping_add s0 (if c11 >= 48 then 0 else f11)
+    f11 := if c11 >= 48 then wrapping_add (wrapping_mul f11 10) (wrapping_sub c11 48) else 0
+    let c12 := nat (t[p12 + h])
+    s0 := wrapping_add s0 (if c12 >= 48 then 0 else f12)
+    f12 := if c12 >= 48 then wrapping_add (wrapping_mul f12 10) (wrapping_sub c12 48) else 0
+  let mut sum := s0
+  sum := rest codes t (turns) p1 sum f0
+  sum := rest codes t (p1 + turns) p2 sum f1
+  sum := rest codes t (p2 + turns) p3 sum f2
+  sum := rest codes t (p3 + turns) p4 sum f3
+  sum := rest codes t (p4 + turns) p5 sum f4
+  sum := rest codes t (p5 + turns) p6 sum f5
+  sum := rest codes t (p6 + turns) p7 sum f6
+  sum := rest codes t (p7 + turns) p8 sum f7
+  sum := rest codes t (p8 + turns) p9 sum f8
+  sum := rest codes t (p9 + turns) p10 sum f9
+  sum := rest codes t (p10 + turns) p11 sum f10
+  sum := rest codes t (p11 + turns) p12 sum f11
+  sum := rest codes t (p12 + turns) (t.len) sum f12
+  sum
 
 def main : Nat :=
   let ⟨k, codes⟩ := zeros 256
-  let mut text := fill 4194304 (fin codes 44)
+  let mut text := fill 524288 (fin codes 44)
   let mut x := 1
   let mut run := 0
-  for i in 0..4194304 do
+  for i in 0..524288 do
     x := (x * 1103515245 + 12345) % 2147483648
     let r := x / 65536
     if run < 6 && r % 7 > 0 then
@@ -96,6 +122,6 @@ def main : Nat :=
       run := 0
   let ⟨n, t⟩ := text
   let mut acc := 0
-  for round in 0..50 do
+  for round in 0..375 do
     acc := parse codes t (acc % 1000)
   acc

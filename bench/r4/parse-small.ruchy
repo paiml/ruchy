@@ -1,3 +1,4 @@
+-- The sum of the numbers in a text, modulo 2^64.
 def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
   requires codes.len == 256 :=
   let mut sum := start
@@ -5,11 +6,11 @@ def parse (codes : Vec f64 k) (t : Vec (Fin k) n) (start : Nat) : Nat
   for i in 0..t.len do
     let c := nat (t[i])
     if c >= 48 then
-      field := field * 10 + (c - 48)
+      field := wrapping_add (wrapping_mul field 10) (wrapping_sub c 48)
     else
-      sum := sum + field
+      sum := wrapping_add sum field
       field := 0
-  sum + field
+  wrapping_add sum field
 
 def main : Nat :=
   let ⟨k, codes⟩ := zeros 256

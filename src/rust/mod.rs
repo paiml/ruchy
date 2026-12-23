@@ -73,6 +73,7 @@ mod choice;
 mod fusion;
 mod jam;
 mod kernels;
+mod last;
 mod lent;
 mod maps;
 mod narrow;
@@ -347,6 +348,8 @@ struct Emit<'m> {
     /// The registers of the function being written whose one read takes
     /// the value. See [`taken`].
     taken: Rc<HashSet<Reg>>,
+    /// The other reads that take the value: see `last`.
+    last: last::Last,
     /// The vectors held as `h5` for the loops being written: see `held`.
     held: Vec<Reg>,
     /// Whether a loop around the operation being written is a closure
@@ -609,6 +612,7 @@ fn written(
         proofs,
         unsafes: 0,
         taken: Rc::new(HashSet::new()),
+        last: HashSet::new(),
         held: Vec::new(),
         apart: false,
         named: Vec::new(),
@@ -926,6 +930,7 @@ impl<'m> Emit<'m> {
     fn func(&mut self, at: usize, f: &'m Func) -> R<()> {
         self.taken = Rc::new(taken(f));
         self.again = again::again(f, &self.taken);
+        self.last = last::find(f, &self.again);
         self.lent = lent::find(f);
         self.named = alias::named(f);
         self.sums = sums::Sums::of(f);
@@ -1089,7 +1094,7 @@ impl<'m> Emit<'m> {
                 };
                 self.line(depth, &format!("break 'l{label};"));
             }
-            Op::Ret(r) => self.line(depth, &format!("break 'body {};", read(f, *r)?)),
+            Op::Ret(r) => self.line(depth, &format!("break 'body {};", self.given(f, op, *r)?)),
             Op::SetIndex(d, a, i, v) => {
                 let text = self.set_index(f, op, [*d, *a, *i, *v])?;
                 self.line(depth, &text);
@@ -1434,12 +1439,13 @@ impl<'m> Emit<'m> {
         }
         Ok(match op {
             Op::Const(d, c) => (*d, constant(c)),
-            Op::Move(d, a) => (*d, own(f, &taken, *a)?),
+            Op::Move(d, a) => (*d, self.given(f, op, *a)?),
             Op::Bin(d, op, a, b) => (*d, bin(*op, reg_ty(f, *a)?, *a, *b)?),
             Op::Un(d, op, a) => (*d, un(*op, reg_ty(f, *a)?, *a)?),
             Op::Call(d, name, args) => {
                 let at = self.fn_at(name)?;
-                let args: String = reads(args)?.iter().map(|a| format!(", {a}")).collect();
+                let args: R<Vec<String>> = args.iter().map(|r| self.given(f, op, *r)).collect();
+                let args: String = args?.iter().map(|a| format!(", {a}")).collect();
                 (*d, format!("f{at}(rt{args})?"))
             }
             Op::Prim(d, name, args) => {
@@ -1943,19 +1949,21 @@ mod tests {
         }
     }
 
-    /// A value read at two places, or handed in from outside the list
-    /// that reads it, is copied at each.
+    /// A value read at two places is copied at the first and handed over at
+    /// the last, a parameter too. What a contract reads later is copied.
     #[test]
-    fn a_value_read_at_two_places_is_copied() {
+    fn a_value_is_copied_until_its_last_read() {
+        let copied = |src: &str| -> Vec<bool> {
+            let calls = calls(&format!("{LEN}{src}"));
+            calls.iter().map(|c| c.contains(".clone()")).collect()
+        };
         let two = "def main : Int :=\n  let a := Cons 1 Nil\n  len a 0 + len a 0\n";
-        let calls = calls(&format!("{LEN}{two}"));
-        assert_eq!(calls.len(), 3, "{calls:?}");
-        assert!(!calls[0].contains(".clone()"), "{}", calls[0]);
-        assert!(calls[1].contains(".clone()"), "{}", calls[1]);
-        assert!(calls[2].contains(".clone()"), "{}", calls[2]);
+        assert_eq!(copied(two), [false, true, false]);
         let param = "def again (l : L) : Int := len l 0\ndef main : Int := again Nil\n";
-        let calls = super::tests::calls(&format!("{LEN}{param}"));
-        assert!(calls[1].contains(".clone()"), "{}", calls[1]);
+        assert_eq!(copied(param), [false, false]);
+        let later = param.replace(" := len l 0", "\n  ensures len l 0 == result := len l 0");
+        // `len` itself, then the body of `again`, then its contract
+        assert_eq!(copied(&later), [false, true, true]);
     }
 
     /// A register written in a list and read once inside a loop in it

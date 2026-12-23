@@ -1,46 +1,30 @@
--- The sums take eight rows at a time, the loss four.
+-- Blocks of 64 rows; in each the sums by tiles of 4 x 4, row by row. The loss takes four rows.
+def least (a : Nat) (b : Nat) : Nat ensures result <= a && result <= b := if a < b then a else b
+
 def fit (x : Vec f64 n) (y : Vec f64 m) (d : Nat) (ridge : f64) : f64
   requires x.len == y.len * d :=
   let mut a := zeros (d * d)
   let mut b := zeros d
   for i in 0..d do
     a[i * d + i] := ridge
-  for h in 0..y.len / 8 do
-    let r0 := (h * 8) * d
-    let r1 := (h * 8 + 1) * d
-    let r2 := (h * 8 + 2) * d
-    let r3 := (h * 8 + 3) * d
-    let r4 := (h * 8 + 4) * d
-    let r5 := (h * 8 + 5) * d
-    let r6 := (h * 8 + 6) * d
-    let r7 := (h * 8 + 7) * d
-    let t0 := y[h * 8]
-    let t1 := y[h * 8 + 1]
-    let t2 := y[h * 8 + 2]
-    let t3 := y[h * 8 + 3]
-    let t4 := y[h * 8 + 4]
-    let t5 := y[h * 8 + 5]
-    let t6 := y[h * 8 + 6]
-    let t7 := y[h * 8 + 7]
-    for i in 0..d do
-      b[i] := b[i] + x[r0 + i] * t0 + x[r1 + i] * t1 + x[r2 + i] * t2 + x[r3 + i] * t3 + x[r4 + i] * t4 + x[r5 + i] * t5 + x[r6 + i] * t6 + x[r7 + i] * t7
-    for i in 0..d do
-      let v0 := x[r0 + i]
-      let v1 := x[r1 + i]
-      let v2 := x[r2 + i]
-      let v3 := x[r3 + i]
-      let v4 := x[r4 + i]
-      let v5 := x[r5 + i]
-      let v6 := x[r6 + i]
-      let v7 := x[r7 + i]
-      for j in 0..i + 1 do
-        a[i * d + j] := a[i * d + j] + v0 * x[r0 + j] + v1 * x[r1 + j] + v2 * x[r2 + j] + v3 * x[r3 + j] + v4 * x[r4 + j] + v5 * x[r5 + j] + v6 * x[r6 + j] + v7 * x[r7 + j]
-  for r in y.len / 8 * 8..y.len do
-    for i in 0..d do
-      let v := x[r * d + i]
-      b[i] := b[i] + v * y[r]
-      for j in 0..i + 1 do
-        a[i * d + j] := a[i * d + j] + v * x[r * d + j]
+  for h in 0..(y.len + 63) / 64 do
+    let end := least (h * 64 + 64) y.len
+    for r in h * 64..end do
+      let t := y[r]
+      for i in 0..d do
+        b[i] := b[i] + x[r * d + i] * t
+    for p in 0..d / 4 do
+      for q in 0..p + 1 do
+        for r in h * 64..end do
+          for i in 0..4 do
+            let v := x[r * d + (p * 4 + i)]
+            for j in 0..4 do
+              a[(p * 4 + i) * d + (q * 4 + j)] := a[(p * 4 + i) * d + (q * 4 + j)] + v * x[r * d + (q * 4 + j)]
+    for i in d / 4 * 4..d do
+      for r in h * 64..end do
+        let v := x[r * d + i]
+        for j in 0..i + 1 do
+          a[i * d + j] := a[i * d + j] + v * x[r * d + j]
   match cholesky a d
   | Err _ => 0.0
   | Ok l =>

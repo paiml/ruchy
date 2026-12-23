@@ -1,14 +1,14 @@
-// Three pieces of the text at once, 8 characters of each per block. A piece ends
-// where a number does.
+// Three pieces of the text at once, 8 characters of each per block, which add to
+// one sum. A piece ends where a number does.
 const PIECES: usize = 3;
 const BLOCK: usize = 8;
 
-/// The next sum and field are both worked out, then chosen.
+/// What is added and the next field are both worked out, then chosen.
 #[inline(always)]
 fn step(c: u8, sum: &mut u64, field: &mut u64) {
     let c = c as u64;
     let next = field.wrapping_mul(10).wrapping_add(c.wrapping_sub(48));
-    *sum = std::hint::select_unpredictable(c >= 48, *sum, sum.wrapping_add(*field));
+    *sum = sum.wrapping_add(std::hint::select_unpredictable(c >= 48, 0, *field));
     *field = std::hint::select_unpredictable(c >= 48, next, 0);
 }
 
@@ -24,21 +24,20 @@ fn parse(text: &[u8], start: u64) -> u64 {
     }
     let blocks = pieces.iter().map(|p| p.len() / BLOCK).min().unwrap();
     let heads = pieces.map(|p| &p.as_chunks::<BLOCK>().0[..blocks]);
-    let mut sums = [0u64; PIECES];
+    let mut sum = start;
     let mut fields = [0u64; PIECES];
     for b in 0..blocks {
         for k in 0..BLOCK {
             for p in 0..PIECES {
-                step(heads[p][b][k], &mut sums[p], &mut fields[p]);
+                step(heads[p][b][k], &mut sum, &mut fields[p]);
             }
         }
     }
-    let mut sum = start;
     for p in 0..PIECES {
         for &c in &pieces[p][blocks * BLOCK..] {
-            step(c, &mut sums[p], &mut fields[p]);
+            step(c, &mut sum, &mut fields[p]);
         }
-        sum = sum.wrapping_add(sums[p]).wrapping_add(fields[p]);
+        sum = sum.wrapping_add(fields[p]);
     }
     sum
 }

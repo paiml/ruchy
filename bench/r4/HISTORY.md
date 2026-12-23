@@ -192,3 +192,22 @@ runs on the arm64 host and of 7 on a busy x86-64 host:
 
 **`gather-large`.** The indices are `u32` where the program shows that
 all of them fit (`src/rust/narrow.rs`), which needs no new fault.
+
+## 2026-12-23: a reviewer beats three references
+
+An outside reviewer was asked to write faster safe Rust than the references,
+and did for three programs. Both sides of the set now have these methods.
+
+- **`parse`**, 9 to 10% faster: the pieces add to one sum or two, not to one
+  each, which leaves registers for more pieces. References have 9 and 10
+  pieces on arm64 now, the Ruchy side 13, and both have 3 on x86-64.
+- **`pipeline-large`**, 10 to 11%: tiles of 4 x 4 and 4 x 8 sums over blocks of
+  64 rows, as `fixed-large` had them already.
+- **`stencil-small`**, 4%, and 8% after some trials: the sweep is a call that
+  the compiler does not write into `main`. The Ruchy form with a call copied
+  the vector it writes on every call. The emitter now sees that nothing reads
+  the old one again and gives it away (`src/rust/last.rs`).
+
+The reviewer found as well that the forms of `parse` in pieces go on where the
+plain program stopped, at a number of more than 64 bits. All forms count modulo
+2^64 since.
