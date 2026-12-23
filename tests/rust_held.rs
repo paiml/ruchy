@@ -1,0 +1,98 @@
+//! A value of a type that holds values of itself is freed in emitted Rust as in
+//! the interpreter: at any depth, without a call for each level
+//! (`src/rust/held.rs`).
+
+#[path = "common/emitted.rs"]
+mod emitted;
+use emitted::{both, rust};
+
+/// The program makes a value of a million levels with `next`, from `first`, and
+/// ends with `last`.
+fn deep(name: &str, types: &str, ty: &str, [first, next, last]: [&str; 3], want: &str) {
+    let src = format!(
+        "{types}\ndef main : Int :=\n  let mut t : {ty} := {first}\n  for i in 0..1000000 do\n    \
+           t := {next}\n  {last}\n"
+    );
+    let (text, out) = both(name, &src, false);
+    assert_eq!(out.trim(), want, "{name}");
+    assert!(text.contains("struct Held<"), "{text}");
+}
+
+#[test]
+fn a_value_of_a_million_levels_is_freed() {
+    deep(
+        "held-record",
+        "type T := { kids : Vec T ?, k : Int }\n",
+        "T",
+        [
+            "{ kids := [], k := 0 }",
+            "{ kids := [t], k := 1 }",
+            "t.k + t.kids[0].k",
+        ],
+        "2",
+    );
+    deep(
+        "held-variant",
+        "type T := | Leaf | Node T Int T\n",
+        "T",
+        [
+            "Leaf",
+            "Node t 5 Leaf",
+            "match t\n    | Leaf => 0\n    | Node _ k _ => k",
+        ],
+        "5",
+    );
+    deep(
+        "held-tuple",
+        "type T := { next : Option (Int, T) }\n",
+        "T",
+        [
+            "{ next := None }",
+            "{ next := Some (3, t) }",
+            "match t.next\n    | None => 0\n    | Some p => p.0",
+        ],
+        "3",
+    );
+    deep(
+        "held-two",
+        "type A := | Stop | More B\ntype B := { a : Vec A ?, k : Int }\n",
+        "A",
+        [
+            "Stop",
+            "More { a := [t, Stop, t], k := 7 }",
+            "match t\n    | Stop => 0\n    | More b => b.k",
+        ],
+        "7",
+    );
+}
+
+#[test]
+fn a_field_that_is_held_is_read_written_compared_and_printed() {
+    let src = "type T := { kids : Vec T ?, k : Int }
+type L := | Nil | Cons Int L
+def leaf (k : Int) : T := { kids := [], k := k }
+def tail (l : L) : L :=
+  match l
+    | Nil => Nil
+    | Cons _ rest => rest
+def main : (T, T, Bool, Bool, L) :=
+  let mut a : T := { kids := [leaf 1, leaf 2], k := 3 }
+  let b := a
+  a.kids := [leaf 4, b]
+  a.k := 5
+  let l := Cons 1 (Cons (0 - 2) Nil)
+  (a, b, a == b, b == b, tail l)
+";
+    let (text, out) = both("held-fields", src, false);
+    assert!(text.contains("struct Held<"), "{text}");
+    assert!(out.contains("Cons (-2) Nil"), "{out}");
+}
+
+#[test]
+fn a_type_that_does_not_hold_itself_has_no_held_field() {
+    let src = "type P := { xs : Vec Int ?, at : Option Int }
+type S := | One P | Two (Vec P ?)
+def main : S := Two [{ xs := [1, 2], at := Some 3 }]
+";
+    assert!(!rust(src, false).contains("Held"));
+}

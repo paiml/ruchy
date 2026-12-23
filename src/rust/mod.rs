@@ -71,6 +71,7 @@ pub(crate) mod alias;
 pub(crate) use alias::{count as count_named, named};
 mod choice;
 mod fusion;
+mod held;
 mod jam;
 mod kernels;
 mod last;
@@ -794,44 +795,6 @@ impl<'m> Emit<'m> {
         })
     }
 
-    /// Writes the structs and enums, those their fields need too.
-    fn types(&mut self) -> R<()> {
-        let mut i = 0;
-        while let Some(t) = self.made.get(i).cloned() {
-            let text = match &t {
-                Ty::Fn(ps, r) => {
-                    let (ps, r) = (self.tys(ps)?, self.ty(r)?);
-                    let ps: String = ps.iter().map(|p| format!(", {p}")).collect();
-                    format!(
-                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Box<Fault>>>);\n\n\
-                         impl PartialEq for T{i} {{\n    fn eq(&self, _: &Self) -> bool {{\n        false\n    }}\n}}"
-                    )
-                }
-                Ty::Named(name, args) if self.sum(name)? => {
-                    let mut text = format!("#[derive(Clone, PartialEq)]\nenum T{i} {{\n");
-                    for (v, (_, ts)) in self.fields(name, args)?.iter().enumerate() {
-                        let _ = writeln!(text, "    V{v}({}),", listed(self.tys(ts)?));
-                    }
-                    text + "}"
-                }
-                Ty::Named(name, args) => {
-                    let fields = self.fields(name, args)?;
-                    let ts: Vec<Ty> = fields.into_iter().flat_map(|(_, ts)| ts).collect();
-                    let ts = self.tys(&ts)?;
-                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
-                }
-                Ty::Tuple(ts) => {
-                    let ts = self.tys(ts)?;
-                    format!("#[derive(Clone, PartialEq)]\nstruct T{i}({});", listed(ts))
-                }
-                _ => return Err("a type that is no struct and no enum".to_string()),
-            };
-            let _ = writeln!(self.out, "\n{text}");
-            i += 1;
-        }
-        Ok(())
-    }
-
     /// Writes the functions that write values, those they call too.
     fn show_fns(&mut self) -> R<()> {
         let mut i = 0;
@@ -1106,7 +1069,8 @@ impl<'m> Emit<'m> {
                 } else {
                     format!("r{d} = r{a}.clone(); ")
                 };
-                let text = format!("{{ let v = {}; {from}r{d}.{i} = v; }}", read(f, *v)?);
+                let v = self.keep(reg_ty(f, *d)?, reg_ty(f, *v)?, read(f, *v)?)?;
+                let text = format!("{{ let v = {v}; {from}r{d}.{i} = v; }}");
                 self.line(depth, &text);
             }
             other => {
@@ -1467,15 +1431,18 @@ impl<'m> Emit<'m> {
             Op::PrimRef(d, name) => (*d, self.prim_value(reg_ty(f, *d)?, name)?),
             Op::Tuple(d, items) | Op::Record(d, items) => {
                 let made = self.ty(reg_ty(f, *d)?)?;
-                (*d, format!("{made}({})", listed(reads(items)?)))
+                (*d, format!("{made}({})", self.kept(f, *d, items)?))
             }
             Op::Variant(d, v, items) => {
                 let made = self.made(reg_ty(f, *d)?);
-                let items = listed(reads(items)?);
+                let items = self.kept(f, *d, items)?;
                 (*d, format!("Rc::new({made}::V{v}({items}))"))
             }
             Op::List(d, items) => (*d, format!("Rc::new(vec![{}])", listed(reads(items)?))),
-            Op::Get(d, a, i) => (*d, format!("r{a}.{i}.clone()")),
+            Op::Get(d, a, i) => {
+                let field = format!("r{a}.{i}");
+                (*d, self.copied(reg_ty(f, *a)?, reg_ty(f, *d)?, &field)?)
+            }
             Op::IsVariant(d, a, v) if self.lent.results.contains(a) => (*d, Self::lent_is(*a, *v)),
             Op::Payload(d, a, v, _) if self.lent.results.contains(a) => {
                 (*d, self.lent_field(reg_ty(f, *a)?, *a, *v)?)
@@ -1515,14 +1482,15 @@ impl<'m> Emit<'m> {
             return Err("a field of a value that is no variant".to_string());
         };
         let variants = self.fields(name, args)?;
-        let fields = variants.get(v as usize).map(|(_, ts)| ts.len());
-        let Some(fields) = fields.filter(|n| (k as usize) < *n) else {
+        let fields = variants.get(v as usize).map_or(&[][..], |(_, ts)| ts);
+        let Some(field) = fields.get(k as usize) else {
             return Err("a field a variant does not have".to_string());
         };
+        let x = self.copied(t, field, "x")?;
         let made = self.made(t);
-        let binds = (0..fields).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
+        let binds = (0..fields.len()).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
         Ok(format!(
-            "match &*r{a} {{ {made}::V{v}({}) => x.clone(), _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
+            "match &*r{a} {{ {made}::V{v}({}) => {x}, _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
             listed(binds)
         ))
     }
