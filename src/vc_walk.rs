@@ -781,7 +781,11 @@ impl Walk<'_> {
             Op::If(c, then, other) => return self.branch(*c, then, other),
             Op::Block(body) if !breaks(body) => return self.ops(body),
             Op::Block(body) => self.left(body, false),
-            Op::Loop(body) => self.left(body, true),
+            Op::Loop(body) => {
+                self.left(body, true);
+                // Nothing follows a loop that no `break` leaves.
+                return breaks(body);
+            }
             Op::For(var, lo, hi, body) => self.counted(*var, *lo, *hi, body),
             Op::Call(d, callee_name, args) => {
                 if let Some(&callee) = self.fns.get(callee_name.as_str()) {

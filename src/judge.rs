@@ -24,6 +24,7 @@ struct Args {
     record: Option<String>,
     by: Option<String>,
     lean: bool,
+    code: bool,
     time: bool,
     search: bool,
 }
@@ -49,6 +50,7 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
         record: None,
         by: None,
         lean: false,
+        code: false,
         time: true,
         search: false,
     };
@@ -65,6 +67,7 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
             "--by" => out.by = Some(value()?),
             "--search" => out.search = true,
             "--lean" => out.lean = true,
+            "--code" => out.code = true,
             "--no-timing" => out.time = false,
             other if other.starts_with("--") => {
                 return Err((format!("unknown option `{other}`"), 2))
@@ -75,7 +78,7 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
     let Ok([file, recipe]) = <[String; 2]>::try_from(files) else {
         return Err((help.to_string(), 2));
     };
-    if out.search && (out.lean || !out.time) {
+    if out.search && (out.lean || out.code || !out.time) {
         return Err(("`--search` proves and times every version".to_string(), 2));
     }
     (out.file, out.recipe) = (file, recipe);
@@ -137,7 +140,7 @@ impl Verdict {
     ) -> Result<(), String> {
         self.timing = compare(plain, fast, look)?;
         if self.timing.is_none() {
-            self.note = Some("the program is too short to time".to_string());
+            self.note = Some(crate::clock::TOO_SHORT.to_string());
         }
         Ok(())
     }
@@ -158,6 +161,9 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
         return Ok((proof, true));
     }
     let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
+    if let Some(fast) = fast.as_ref().filter(|_| args.code) {
+        return Ok((rust(fast, &args.file).map_err(wrong)?, true));
+    }
     if let Some(fast) = fast.filter(|_| args.time) {
         let dir = Folder::new().map_err(wrong)?;
         // The two at the same time: each waits for Lean and for `rustc`.
@@ -170,9 +176,13 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
             )
         });
         let (a, b) = (a.map_err(wrong)?, b.map_err(wrong)?);
-        verdict.time(&a, &b, LONG).map_err(wrong)?;
+        let failed = verdict.time(&a, &b, LONG);
+        verdict.note = failed.as_ref().err().cloned().or(verdict.note);
+        record(args, &text, &verdict).map_err(wrong)?;
+        failed.map_err(wrong)?;
+    } else {
+        record(args, &text, &verdict).map_err(wrong)?;
     }
-    record(args, &text, &verdict).map_err(wrong)?;
     Ok((said(&verdict), verdict.refused.is_none()))
 }
 
@@ -186,7 +196,9 @@ fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
         let text = recipe::text(steps);
         let speed = v
             .timing
-            .map_or(String::new(), |t| format!(" {:.2}x", t.ratio));
+            .map(|t| format!(" {:.2}x", t.ratio))
+            .or(v.note.as_ref().map(|note| format!(" ({note})")))
+            .unwrap_or_default();
         let line = format!(
             "{}: {}{speed}\n",
             text.trim_end().replace('\n', "; "),
@@ -197,7 +209,11 @@ fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
         record(args, &text, v)
     })?;
     if steps.is_empty() {
-        return Ok(("no recipe makes it faster\n".to_string(), false));
+        let why = verdict
+            .note
+            .map(|note| format!("no recipe is found: {note}\n"));
+        let none = || "no recipe makes it faster\n".to_string();
+        return Ok((why.unwrap_or_else(none), false));
     }
     let text = recipe::text(&steps);
     let out = format!("{text}{}", said(&verdict));
@@ -342,6 +358,9 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
     ];
     if let Some(why) = &v.refused {
         all.push(("refused", Json::Str(why.clone())));
+    }
+    if let Some(note) = &v.note {
+        all.push(("note", Json::Str(note.clone())));
     }
     if let Some(t) = v.timing {
         all.push(("speedup", Json::Float(t.ratio)));

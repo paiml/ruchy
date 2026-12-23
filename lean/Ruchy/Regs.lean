@@ -109,13 +109,13 @@ end
 /-- The registers of `S` hold in `e` what those they are renamed to hold in `e'`. -/
 def Sim (S : Regs) (f : Reg → Reg) (e e' : Env) : Prop := ∀ r, S r = true → e r = e' (f r)
 
-theorem Sim.set {S : Regs} {f : Reg → Reg} {e e' : Env} (hf : ∀ a b, f a = f b → a = b)
-    (h : Sim S f e e') (d : Reg) (v : Val) : Sim (S.add d) f (e.set d v) (e'.set (f d) v) := by
+theorem Sim.set {S : Regs} {f : Reg → Reg} {e e' : Env} {d : Reg} (hf : ∀ r, f r = f d → r = d)
+    (h : Sim S f e e') (v : Val) : Sim (S.add d) f (e.set d v) (e'.set (f d) v) := by
   intro r hr
   by_cases hrd : r = d
   · subst hrd; rw [Env.set_same, Env.set_same]
   · have : S r = true := by simpa [Regs.add, hrd] using hr
-    rw [Env.set_ne hrd, Env.set_ne (fun h => hrd (hf _ _ h)), h r this]
+    rw [Env.set_ne hrd, Env.set_ne (fun h => hrd (hf _ h)), h r this]
 
 theorem Sim.weaken {S S' : Regs} {f : Reg → Reg} {e e' : Env} (h : Sim S f e e')
     (hs : ∀ r, S' r = true → S r = true) : Sim S' f e e' := fun r hr => h r (hs r hr)
@@ -127,11 +127,11 @@ theorem Sim.args {S : Regs} {f : Reg → Reg} {e e' : Env} (h : Sim S f e e') {a
   intro r hr
   exact h r (List.all_eq_true.mp ha r hr)
 
-theorem Out.Eqv.into {S : Regs} {f : Reg → Reg} {e e' : Env} {o o' : Out} (ho : o.Eqv o')
-    (hf : ∀ a b, f a = f b → a = b) (h : Sim S f e e') (d : Reg) :
+theorem Out.Eqv.into {S : Regs} {f : Reg → Reg} {e e' : Env} {o o' : Out} (ho : o.Eqv o') {d : Reg}
+    (hf : ∀ r, f r = f d → r = d) (h : Sim S f e e') :
     Rel (Sim (S.add d) f) (Sim S f) (o.into d e) (o'.into (f d) e') := by
   cases o with
-  | ok v => cases ho; exact ⟨_, Eq.refl _, h.set hf d v⟩
+  | ok v => cases ho; exact ⟨_, Eq.refl _, h.set hf v⟩
   | _ => cases o' <;> first | trivial | exact False.elim ho
 
 theorem Regs.sub_add (S : Regs) (d r : Reg) (h : S r = true) : (S.add d) r = true := by

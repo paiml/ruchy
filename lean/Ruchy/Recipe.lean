@@ -1,4 +1,4 @@
-import Ruchy.Edit
+import Ruchy.Guard
 import Ruchy.Same
 /-!
 The rewrites a recipe may name, each with its proof, and the theorem of a
@@ -114,13 +114,72 @@ theorem jam_stands {n u : Nat} {dead : List Reg} (c : Ctx) (op : Op) (new : List
     · cases h
   | _ => simp only [jam] at h; cases h
 
-/-- One step of a recipe. -/
+/-- The loops at `k` and `m` of the list as one, the loops in them in the
+same way, and then those that follow them. What stands between the two goes
+before them, or behind them with what it needs. Where only the run tells
+whether the two run over the same numbers, `n` and `n + 1` ask. -/
+def fuse (n k m : Nat) (ops : List Op) : Option (List Op) :=
+  match nestAt k ops with
+  | some s =>
+    match nestAt (m - (k + 1)) s.post with
+    | some t =>
+      match glue (join deep) { s with post := [] } t with
+      | some new => if allInside (firsts n) ops then some new else none
+      | none =>
+        match guard n (join deep) { s with post := [] } { t with post := [] } with
+        | some new => if allInside (firsts n) t.post then some (new ++ t.post) else none
+        | none => none
+    | none => none
+  | none => none
+
+theorem fuse_stands {c : Ctx} {n k m : Nat} {ops new : List Op} (h : fuse n k m ops = some new) :
+    Stands c (firsts n) ops new := by
+  simp only [fuse] at h
+  split at h
+  · rename_i s hs
+    split at h
+    · rename_i t ht
+      have cut : { s with post := [] }.ops ++ t.ops = ops := by
+        rw [nestAt_ops _ _ _ ht, ← nestAt_ops _ _ _ hs]; simp [Nest.ops, List.append_assoc]
+      split at h
+      · rename_i new' hg
+        split at h
+        · rename_i hi
+          cases h
+          have := glue_same (join_same (c := c) deep) hg
+          rw [cut] at this
+          exact fun e e' he => (agreed hi he).trans (this e') (fun _ _ _ x y => y ▸ x) (fun _ _ _ x y => y ▸ x)
+        · cases h
+      · split at h
+        · rename_i new' hg
+          split at h
+          · rename_i hi
+            cases h
+            have g := guard_stands (join_same (c := c) deep) hg
+            have cut' : { s with post := [] }.ops ++ { t with post := [] }.ops ++ t.post = ops := by
+              rw [← cut]; simp [Nest.ops, List.append_assoc]
+            intro e e' he
+            rw [← cut', evalOps_append c (_ ++ _) t.post, evalOps_append c new' t.post]
+            exact (g e e' he).andThen fun _ _ k => agreed hi k
+          · cases h
+        · cases h
+    · cases h
+  · cases h
+
+/-- One step of a recipe. A path leads to a list of operations in `func`,
+and `k` is the place of the one that is meant. -/
 inductive Step where
-  /-- `turns` turns at once of the loop that `path` leads to in `func`. -/
-  | jam (func : String) (path : Path) (turns n : Nat) (dead : List Reg)
+  /-- `turns` turns of a loop at once. -/
+  | jam (func : String) (path : Path) (k turns n : Nat) (dead : List Reg)
+  /-- Two loops as one. -/
+  | fuse (func : String) (path : Path) (k m n : Nat)
+  /-- The body of a function in place of a call. -/
+  | inline (func : String) (path : Path) (k n : Nat)
 
 def Step.apply (p : Prog) : Step → Option Prog
-  | .jam f path u n dead => p.edit f (needed n dead) (Ruchy.jam n u dead) path
+  | .jam f path k u n dead => p.edit f (needed n dead) (one (needed n dead) k (Ruchy.jam n u dead)) path
+  | .fuse f path k m n => p.edit f (firsts n) (Ruchy.fuse n k m) path
+  | .inline f path k n => p.edit f (firsts n) (one (firsts n) k (Ruchy.inline p n)) path
 
 abbrev Recipe := List Step
 
@@ -131,9 +190,11 @@ def Recipe.apply : Recipe → Prog → Option Prog
     | none => none
 
 theorem Step.apply_eqv {p q : Prog} : ∀ {s : Step}, s.apply p = some q → p.Eqv q
-  | .jam _ _ _ _ _, h => Prog.edit_eqv h fun c op new hn => jam_stands c op new hn
+  | .jam _ _ _ _ _ _, h => Prog.edit_stands h (one_toward jam_stands)
+  | .fuse _ _ _ _ _, h => Prog.edit_stands h fun _ _ _ hn => ⟨(fuse_stands hn).toward, (fuse_stands hn).back⟩
+  | .inline _ _ _ _, h => inline_eqv h
 
-theorem Prog.Eqv.rfl (p : Prog) : p.Eqv p := fun _ _ _ _ => Out.Eqv.rfl _
+theorem Prog.Eqv.rfl (p : Prog) : p.Eqv p := fun _ _ _ _ => Iff.rfl
 
 theorem Recipe.apply_eqv : ∀ {r : Recipe} {p q : Prog}, r.apply p = some q → p.Eqv q
   | [], p, q, h => by cases h; exact Prog.Eqv.rfl p
@@ -150,7 +211,8 @@ def Recipe.makes (r : Recipe) (p q : Prog) : Bool :=
   | some t => t.same q
   | none => false
 
-/-- The theorem of a recipe: `q` gives what `p` gives. -/
+/-- The theorem of a recipe: a call gives a value in `q` when it gives one in
+`p`, and the same one. -/
 theorem Recipe.makes_eqv {r : Recipe} {p q : Prog} (h : r.makes p q = true) : p.Eqv q := by
   simp only [Recipe.makes] at h
   split at h

@@ -1,10 +1,14 @@
-//! Looking for the recipe that makes a program fastest: each loop with a
-//! loop inside is tried with several numbers of turns, each version proven
-//! and timed, and the best number kept if it helps.
+//! Looking for the recipe that makes a program fastest. It starts from the
+//! program as it is, from one with functions in place of their calls, and
+//! from each of the two with loops as one. From each start every loop with a
+//! loop inside is tried with several numbers of turns. Each version is
+//! proven and timed, and a step is kept if it helps.
 
-use crate::clock::{LONG, QUICK};
+use crate::clock::{lasts, LONG, QUICK, TOO_SHORT};
+use crate::ir::Module;
 use crate::judge::{program, version, Folder, Program, Verdict};
-use crate::recipe::{apply, nests, Step};
+use crate::recipe::{apply, Step, What};
+use crate::rewrite::{calls, nests, pairs};
 use std::path::PathBuf;
 
 /// The numbers of turns that are tried.
@@ -13,9 +17,20 @@ const TURNS: [u32; 4] = [2, 4, 8, 16];
 const GAIN: f64 = 1.05;
 /// How many versions are proven and built at a time.
 const AT_ONCE: usize = 3;
+/// The most calls that become functions, and the most loops that become one
+/// with another, before the first version is timed.
+const MOST: usize = 12;
 
 /// Hears what came of a try.
 type Tell<'a> = dyn FnMut(&[Step], &Verdict) -> Result<(), String> + 'a;
+
+/// A version, and how much faster it is.
+#[derive(Clone)]
+struct Best {
+    steps: Vec<Step>,
+    made: PathBuf,
+    ratio: f64,
+}
 
 /// The best recipe, or none, and what came of it; `tell` hears of every try.
 pub(crate) fn search(
@@ -23,53 +38,115 @@ pub(crate) fn search(
     file: &str,
     tell: &mut Tell,
 ) -> Result<(Vec<Step>, Verdict), String> {
+    let starts = starts(&plain.module);
+    if starts.len() == 1 && nests(&plain.module).is_empty() {
+        return Ok(Default::default());
+    }
     let dir = Folder::new()?;
     let before = program(&dir.0, "plain", plain, file)?;
-    // The steps, what they make, and how much faster that is.
-    let mut best: (Vec<Step>, PathBuf, f64) = (Vec::new(), before.clone(), 1.0);
-    // The last loop first: a step moves the numbers of later loops only.
-    for (place, (func, which)) in nests(&plain.module).into_iter().enumerate().rev() {
-        let with = |turns| {
-            let mut steps = best.0.clone();
-            let func = func.clone();
-            steps.push(Step { func, which, turns });
-            steps
-        };
-        let tries: Vec<Vec<Step>> = TURNS.into_iter().map(with).collect();
-        let tries: Vec<_> = tries
-            .into_iter()
-            .filter(|steps| apply(&plain.module, steps).is_ok())
-            .collect();
-        for (n, some) in tries.chunks(AT_ONCE).enumerate() {
-            let name = |k: usize| format!("fast-{place}-{n}-{k}");
-            for (steps, made) in some
-                .iter()
-                .zip(all(plain, some, &|k, p| program(&dir.0, &name(k), p, file)))
-            {
+    if !lasts(&before)? {
+        let note = Some(TOO_SHORT.to_string());
+        let verdict = Verdict::default();
+        return Ok((Vec::new(), Verdict { note, ..verdict }));
+    }
+    let mut files = 0;
+    // Those of `tries` that are right, and how much faster each is.
+    let mut judge = |tries: &[Vec<Step>]| -> Result<Vec<Best>, String> {
+        let mut right = Vec::new();
+        for some in tries.chunks(AT_ONCE) {
+            files += some.len();
+            let name = |k: usize| format!("fast-{}", files - k);
+            let made = all(plain, some, &|k, p| program(&dir.0, &name(k), p, file));
+            for (steps, made) in some.iter().zip(made) {
                 let (mut verdict, fast) = made?;
                 if let Some(fast) = &fast {
-                    verdict.time(&before, fast, QUICK)?;
+                    // One that fails is not the end of the search.
+                    if let Err(e) = verdict.time(&before, fast, QUICK) {
+                        verdict.note = Some(e);
+                    }
                 }
                 tell(steps, &verdict)?;
-                let wanted = match best.0.len() == steps.len() {
-                    true => best.2,
-                    false => best.2 * GAIN,
-                };
-                if let (Some(fast), Some(t)) = (fast, verdict.timing) {
-                    if t.ratio > wanted {
-                        best = (steps.clone(), fast, t.ratio);
-                    }
+                if let (Some(made), Some(t)) = (fast, verdict.timing) {
+                    let (steps, ratio) = (steps.clone(), t.ratio);
+                    right.push(Best { steps, made, ratio });
                 }
             }
         }
+        Ok(right)
+    };
+    let mut best = Best {
+        steps: Vec::new(),
+        made: before.clone(),
+        ratio: 1.0,
+    };
+    for start in starts {
+        let mut here = match start.is_empty() {
+            true => best.clone(),
+            false => match judge(std::slice::from_ref(&start))?.pop() {
+                Some(here) => here,
+                None => continue,
+            },
+        };
+        let module = apply(&plain.module, &start)?.0;
+        // The last loop first: a step moves the numbers of later loops only.
+        for (func, which) in nests(&module).into_iter().rev() {
+            let with = |turns| {
+                let (func, what) = (func.clone(), What::Jam(which, turns));
+                let mut steps = here.steps.clone();
+                steps.push(Step { func, what });
+                steps
+            };
+            let mut tries: Vec<Vec<Step>> = TURNS.into_iter().map(with).collect();
+            tries.retain(|steps| apply(&plain.module, steps).is_ok());
+            let most = judge(&tries)?
+                .into_iter()
+                .max_by(|a, b| a.ratio.total_cmp(&b.ratio));
+            here = most.filter(|b| b.ratio > here.ratio * GAIN).unwrap_or(here);
+        }
+        if here.ratio > best.ratio * GAIN {
+            best = here;
+        }
     }
     let mut verdict = Verdict::default();
-    if !best.0.is_empty() {
+    if !best.steps.is_empty() {
         // Once more, and longer: the best of many is partly the luckiest.
-        verdict = version(plain, &best.0)?.0;
-        verdict.time(&before, &best.1, LONG)?;
+        verdict = version(plain, &best.steps)?.0;
+        verdict.time(&before, &best.made, LONG)?;
     }
-    Ok((best.0, verdict))
+    Ok((best.steps, verdict))
+}
+
+/// The steps before the first loop is done several turns at once: none, all
+/// functions in place of their calls, and each of the two with all loops as
+/// one that can be.
+fn starts(module: &Module) -> Vec<Vec<Step>> {
+    let mut out = vec![Vec::new()];
+    let whole = more(module, Vec::new(), &calls);
+    for steps in [Vec::new(), whole] {
+        let one = more(module, steps.clone(), &pairs);
+        for steps in [steps, one] {
+            if !out.contains(&steps) {
+                out.push(steps);
+            }
+        }
+    }
+    out
+}
+
+/// `steps`, and then the first of those that `offer` names for what they
+/// make, as long as there is one.
+fn more(module: &Module, mut steps: Vec<Step>, offer: &dyn Fn(&Module) -> Vec<Step>) -> Vec<Step> {
+    for _ in 0..MOST {
+        let Ok((made, _)) = apply(module, &steps) else {
+            break;
+        };
+        let can = |step: &Step| apply(&made, std::slice::from_ref(step)).is_ok();
+        let Some(step) = offer(&made).into_iter().find(can) else {
+            break;
+        };
+        steps.push(step);
+    }
+    steps
 }
 
 type Made = Result<(Verdict, Option<PathBuf>), String>;
