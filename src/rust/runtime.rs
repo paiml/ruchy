@@ -309,6 +309,7 @@ const DET_MATH: &[&str] = &[
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
     (&["matches("], RUNTIME_MATCHES),
+    (&["Held<"], super::held::RUNTIME_HELD),
     (WHOLE, RUNTIME_WHOLE),
     (&["at("], RUNTIME_AT),
     (&["choose("], RUNTIME_CHOOSE),
