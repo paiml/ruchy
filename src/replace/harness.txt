@@ -329,7 +329,10 @@ fn main() {
             let shift = vec![0u8; std::process::id() as usize % 4096];
             let mut r = Rng(0x71e5);
             for (k, n) in LENGTHS.iter().enumerate() {
-                let xs: Vec<In> = (0..CASES).map(|_| usual(&mut r, *n)).collect();
+                // Of a few short inputs a processor learns by heart where
+                // each branch goes; so there are 32 KB of them, or CASES.
+                let cases = (32_768 / (n * BYTES).max(1)).clamp(CASES, CASES.max(1024));
+                let xs: Vec<In> = (0..cases).map(|_| usual(&mut r, *n)).collect();
                 black_box(&shift);
                 // An input that makes the original panic is not timed.
                 let xs: Vec<In> = xs.into_iter().filter(|i| ways.iter().all(|w| guarded(w, i).is_some())).collect();

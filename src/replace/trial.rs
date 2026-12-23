@@ -243,7 +243,10 @@ pub(super) fn already<'a>(
 ) -> Result<Option<(Vec<On<'a>>, &'a str)>, String> {
     let here = std::env::consts::ARCH;
     if !known.has(here) {
-        return Err(format!("there is no machine code for {here}"));
+        return Err(format!(
+            "there is no proven machine code for {here} that does this, only for {}",
+            known.processors()
+        ));
     }
     let first = src[found.body.clone()].trim_start().lines().next();
     let Some(mark) = first.and_then(mark).filter(|m| m.style == machine::STYLE) else {

@@ -470,6 +470,7 @@ struct Bench<'a> {
     args: &'a Args,
     numbers: Vec<f64>,
     spec: String,
+    usual: Option<&'static str>,
 }
 
 impl Bench<'_> {
@@ -487,6 +488,7 @@ impl Bench<'_> {
             lengths: &self.args.lengths,
             numbers: self.numbers.clone(),
             spec: self.spec.clone(),
+            usual: self.usual,
         })
     }
 }
@@ -536,6 +538,7 @@ fn replace(args: &Args) -> Result<String, String> {
         args,
         numbers,
         spec,
+        usual: known.and_then(|k| k.usual),
     };
     let on: Vec<machine::On> = had.iter().flat_map(|(on, _)| on.clone()).collect();
     if let Some(known) = known {

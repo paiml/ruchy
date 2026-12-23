@@ -349,6 +349,40 @@ pub fn last(text: &[u8], one: u8) -> u64 { (*text.last().unwrap_or(&one)).into()
     assert_eq!(ran.status, Some(0), "{}", ran.err);
 }
 
+/// The numbers of a text: timed on a text with numbers, not on any bytes.
+#[test]
+fn a_sum_of_numbers_gets_its_machine_code_on_x86_64() {
+    let ruchy = include_str!("../lean/asm/parse.ruchy");
+    let rust = "pub fn sum(text: &[u8]) -> usize {
+    let (mut all, mut one) = (0usize, 0usize);
+    for c in text {
+        if *c >= 48 {
+            one = one.wrapping_mul(10).wrapping_add(usize::from(*c) - 48);
+        } else {
+            all = all.wrapping_add(one);
+            one = 0;
+        }
+    }
+    all.wrapping_add(one)
+}
+";
+    let pair = Pair::new("replace-parse", ruchy, rust);
+    let ran = pair.replace_as("parse", "sum", &["--asm", "--lengths", "100,8192"]);
+    if std::env::consts::ARCH != "x86_64" {
+        assert_eq!(ran.status, Some(1), "{}", ran.out);
+        let none = "there is no proven machine code for aarch64 that does this, only for x86-64";
+        assert!(ran.err.contains(none), "{}", ran.err);
+        assert_eq!(pair.rust(), rust);
+        return;
+    }
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+    assert!(ran.out.contains("376 bytes for x86-64"), "{}", ran.out);
+    let kept = ran.out.contains("  kept from ");
+    assert_eq!(kept, pair.rust().contains("naked_asm!"), "{}", ran.out);
+    assert_ne!(pair.rust(), rust, "each safe version is much faster");
+    assert_eq!(pair.check().status, Some(0));
+}
+
 #[test]
 fn a_new_order_of_sums_is_asked_for_and_marked() {
     let ruchy = "def added (a : Vec f32 n) : f32 :=

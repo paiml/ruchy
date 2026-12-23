@@ -24,7 +24,9 @@ include = [
   # the repository.
   "!lean/asm/**",
   "/lean/asm/count.ruchy",
+  "/lean/asm/parse.ruchy",
   "/lean/asm/x86_64/count.bytes",
+  "/lean/asm/x86_64/parse_simple.bytes",
   "/lean/asm/arm64/count.words",
   "wasm/**",
   "corpus/**",
