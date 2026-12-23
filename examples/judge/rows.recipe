@@ -1,0 +1,3 @@
+-- Eight rows at once: the sums of eight rows do not wait for each other,
+-- so the processor adds eight numbers in the time of one.
+jam times 0 8

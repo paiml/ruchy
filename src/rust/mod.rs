@@ -68,6 +68,7 @@
 
 mod again;
 pub(crate) mod alias;
+pub(crate) use alias::{count as count_named, named};
 mod choice;
 mod fusion;
 mod jam;

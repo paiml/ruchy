@@ -1,0 +1,86 @@
+metadata:
+  version: "1.0.0"
+  kind: pattern
+  author: "PAIML Engineering"
+  description: >-
+    `ruchy judge`: a faster version of a program counts only when Lean proves
+    that it gives what the plain program gives, and is called faster only when
+    a clock says so beyond the noise.
+  crate: "ruchy"
+  references:
+    - "THREAT_MODEL.md"
+    - "lean/Ruchy/Recipe.lean"
+    - "docs/specifications/ruchy-5.0-diet.md"
+
+equations:
+  a_proven_version_gives_the_same:
+    formula: "∀ prim fuel f args: (plain.run prim fuel f args).Eqv (fast.run prim fuel f args)"
+    domain: "Programs of the IR without effects and function values, for every meaning of the built-ins"
+    invariants:
+      - "A value of the plain program is the value of the fast one"
+      - "Where the plain program gives no value, the fast one gives none"
+      - "The theorem rests on propext, Classical.choice and Quot.sound at most"
+  lean_means_what_the_interpreter_does:
+    formula: "∀ p in tested programs: Prog.run (lean p) prims == interpreter(p)"
+    domain: "Every operation on edge values, and whole programs"
+    invariants:
+      - "What Lean has no meaning for is refused, never printed as something else"
+  a_word_needs_the_whole_interval:
+    formula: "faster ⇒ low > 1.02 ∧ slower ⇒ high < 0.98"
+    domain: "The bounds of the sign test for the median of the ratios of 7 to 25 pairs of runs"
+    invariants:
+      - "Two programs whose outputs differ are not timed"
+      - "A program under 5 ms gets no speed"
+
+proof_obligations:
+  - type: soundness
+    property: "What a recipe makes gives what the program gives"
+    formal: "Recipe.makes_eqv : r.makes p q = true → p.Eqv q"
+    applies_to: all
+  - type: equivalence
+    property: "The meaning of the IR in Lean is the interpreter's"
+    formal: "Ir.lean == vm"
+    applies_to: all
+  - type: invariant
+    property: "No word for speed without bounds that hold it 19 times in 20"
+    formal: "2 * P(X <= k) <= 0.05"
+    applies_to: all
+
+falsification_tests:
+  - id: FALSIFY-JUDGE-001
+    rule: "Lean refuses a version that no recipe made"
+    test: "lean_accepts_what_a_recipe_makes_and_nothing_else"
+    prediction: "verified"
+    if_fails: "A planted wrong version was accepted, or a right one refused"
+  - id: FALSIFY-JUDGE-002
+    rule: "Lean and the interpreter agree on every operation"
+    test: "every_operation_gives_in_lean_what_the_interpreter_gives"
+    prediction: "verified"
+    if_fails: "A theorem would be about another language than the one that runs"
+  - id: FALSIFY-JUDGE-003
+    rule: "Lean and the interpreter agree on whole programs"
+    test: "programs_give_in_lean_what_the_interpreter_gives"
+    prediction: "verified"
+    if_fails: "Loops, calls or registers mean something else in Lean"
+  - id: FALSIFY-JUDGE-004
+    rule: "Programs that differ are never timed"
+    test: "two_programs_that_differ_are_not_timed"
+    prediction: "verified"
+    if_fails: "A wrong program could be called faster"
+  - id: FALSIFY-JUDGE-005
+    rule: "The bounds are those of the sign test"
+    test: "the_bounds_are_those_of_the_sign_test"
+    prediction: "verified"
+    if_fails: "Noise could be called a gain"
+
+qa_gate:
+  id: QA-RUCHY-JUDGE
+  name: "Ruchy judge soundness gate"
+  min_coverage: 1.00
+  max_complexity: 25
+  required_tests:
+    - "lean_accepts_what_a_recipe_makes_and_nothing_else"
+    - "every_operation_gives_in_lean_what_the_interpreter_gives"
+    - "programs_give_in_lean_what_the_interpreter_gives"
+    - "two_programs_that_differ_are_not_timed"
+    - "the_bounds_are_those_of_the_sign_test"

@@ -14,6 +14,8 @@ include = [
   "tests/**",
   # It needs examples/replace, a crate of its own, which no package can hold.
   "!tests/replace_example.rs",
+  # And this one examples/judge, which is not in the package either.
+  "!tests/judge.rs",
   "grammar/**",
   "prelude/**",
   "lean/**",

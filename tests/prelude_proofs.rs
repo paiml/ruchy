@@ -64,12 +64,29 @@ fn everything_names_the_pinned_lean() {
         let line = field(target);
         assert!(line[1].len() == 64 && line[2].contains(version), "{line:?}");
     }
-    for (name, text) in [
-        ("README.md", include_str!("../README.md")),
-        ("THREAT_MODEL.md", include_str!("../THREAT_MODEL.md")),
+    let mut named = 0;
+    for name in [
+        "README.md",
+        "THREAT_MODEL.md",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "lean/lean.pin",
     ] {
-        assert!(text.contains(&format!("Lean {version}")), "{name}");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue; // not in the package
+        };
+        for before in ["Lean 4.", "lean-4.", "download/v4."] {
+            for (at, _) in text.match_indices(before) {
+                let number = &text[at + before.len() - 2..];
+                let end = number.find(|c: char| c != '.' && !c.is_ascii_digit());
+                let number = &number[..end.unwrap_or(number.len())];
+                assert_eq!(number.trim_end_matches('.'), version, "{name}, byte {at}");
+                named += 1;
+            }
+        }
     }
+    assert!(named >= 5, "{named} places");
 }
 
 #[test]

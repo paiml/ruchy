@@ -29,7 +29,12 @@ pub mod ir;
 mod jit;
 pub mod json;
 #[cfg(not(target_family = "wasm"))]
+mod judge;
+#[cfg(not(target_family = "wasm"))]
 pub mod lean;
+pub mod lean_ir;
+#[cfg(not(target_family = "wasm"))]
+mod lean_lib;
 pub mod lex;
 pub mod lm;
 pub mod lower;
@@ -44,6 +49,7 @@ pub mod policy;
 pub mod prelude;
 mod rand;
 pub mod rattle;
+pub mod recipe;
 #[cfg(not(target_family = "wasm"))]
 mod replace;
 pub mod rust;
