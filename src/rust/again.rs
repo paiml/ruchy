@@ -4,10 +4,11 @@
 //! asks for the same memory again. So where a loop gives a register a new
 //! vector of `zeros` or `fill`, the Rust looks whether the one it has is of
 //! the size asked for and has no other owner, and if so fills it. Otherwise
-//! it makes one, as it does everywhere else. Whether this happens does not
-//! show in any result: the elements are the same, a vector with another
-//! owner is left alone, and one that is there needs no memory that may be
-//! missing.
+//! it makes one, as it does everywhere else, and so it does for 16,384
+//! zeros or more, which the system has ready. Whether this happens does not
+//! show in any result: the elements are the same, and a vector with another
+//! owner is left alone. The program asks for less memory, so it may go on
+//! where it would have run out.
 
 use super::{bare, inner, reg_ty};
 use crate::ir::{Func, Op, Reg};

@@ -1397,10 +1397,13 @@ impl<'m> Emit<'m> {
                     "{{ debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ ({element}).clone() }} }}"
                 )));
             }
+            // A nest of blocks has its registers once for each row, and
+            // does not list them as known.
             let last = self
                 .sums
                 .after(op)
-                .filter(|_| self.schedule.use_wrapping_arith());
+                .filter(|_| self.schedule.use_wrapping_arith())
+                .filter(|regs| regs.iter().all(|r| self.known.contains(r)));
             if let (Op::Bin(d, ..), Some([row, more])) = (op, last) {
                 return Ok((
                     *d,

@@ -71,6 +71,32 @@ fn both(name: &str, src: &str, proven: bool) -> (String, String) {
 /// `main` gives all elements of all results.
 const FOLD: &str = include_str!("rows/fold.ruchy");
 
+/// `y * 17` is `y * 16` and `y`, and `y` is another number in each row of a
+/// block: the register that holds it is written in the loop around.
+#[test]
+fn a_product_in_a_nest_in_blocks_is_not_written_from_another_row() {
+    let src = "def main : (Vec f64 ?, Vec Nat ?) :=
+  let mut x := zeros 640
+  for t in 0..640 do
+    x[t] := nat_to_f64 (t % 7)
+  let mut a := zeros 256
+  let mut c := fill 256 0
+  for r in 0..16 do
+    let k := r % 3
+    let y := k + 0
+    for i in 0..16 do
+      let v := x[r * 16 + i]
+      for j in 0..16 do
+        let p := y * 16
+        let q := y * 17
+        c[i * 16 + j] := p + q
+        a[i * 16 + j] := a[i * 16 + j] + v * x[r * 16 + j]
+  (a, c)
+";
+    let (text, _) = both("product", src, true);
+    assert_eq!(blocks(&text), 1, "{text}");
+}
+
 #[test]
 fn a_nest_in_blocks_gives_every_bit_the_interpreter_gives() {
     let (rust, out) = both("fold", FOLD, true);

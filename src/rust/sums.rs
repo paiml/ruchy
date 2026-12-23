@@ -7,7 +7,7 @@
 //!
 //! `after` is about values. Of the rows `(h * 8) * d`, `(h * 8 + 1) * d` and
 //! so on each is the one before and `d`. Where it is proven that a product
-//! fits, that sum is the same number: `next_row_is_a_sum` in
+//! fits, that sum is the same number: `product_apart` in
 //! `lean/prelude_proofs.lean`. Written so, LLVM sees that the rows are at
 //! fixed distances and reaches all of them from one register.
 
