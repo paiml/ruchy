@@ -223,8 +223,10 @@ fn check_part(
     let mut completed = false;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                completed = true;
+            Ok(Some(status)) => {
+                // One that a signal ended, as when memory is short, is not
+                // done: its answer is not kept.
+                completed = status.code().is_some();
                 break;
             }
             Ok(None) if start.elapsed() < budget => std::thread::sleep(Duration::from_millis(20)),

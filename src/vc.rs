@@ -358,9 +358,6 @@ struct Walk<'a> {
     sizes: BTreeMap<String, Term>,
     /// The products of two unknowns found on the way to where the walk is.
     products: Vec<mul::Product>,
-    /// For the text of a sum, a difference or a product, what it was made
-    /// of. It holds of the texts, whatever the unknowns in them stand for.
-    made: BTreeMap<String, (BinOp, [Term; 2])>,
     /// How many places in the function name each register.
     named: OnceCell<Vec<u32>>,
     /// What the theorems so far state.
@@ -682,7 +679,6 @@ impl Walk<'_> {
                     (None, Some(simp)) => simp,
                     (None, None) => result,
                 };
-                self.made.insert(t.text.clone(), (op, [x, y]));
                 self.set(dst, Val::Whole(t));
             }
             _ => self.divided(dst, kind, &x, &y, lo),
@@ -725,7 +721,6 @@ impl<'a> Walk<'a> {
             quiet: true,
             sizes: BTreeMap::new(),
             products: Vec::new(),
-            made: BTreeMap::new(),
             named: OnceCell::new(),
             stated: BTreeSet::new(),
             ensures_checks: Vec::new(),

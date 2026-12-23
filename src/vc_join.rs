@@ -12,10 +12,68 @@
 use super::*;
 use crate::rust::alias;
 
-/// A sum of terms that are each 0 or more on both sides of a branch: by the
-/// text of the term, the term and how often it is in the sum. The number 1
-/// has no text.
-type Top = BTreeMap<String, (Term, i128)>;
+/// A sum of terms that are each 0 or more on both sides of a branch: how
+/// often each is in it. The number 1 has no text.
+type Top<'a> = BTreeMap<&'a str, i128>;
+
+/// The two parts of `(a + b)` and the word between them. A number is
+/// `(3 : Int)`. Each part is shorter than `text`.
+fn parts(text: &str) -> Option<(&str, &str, &str)> {
+    let inner = text.strip_prefix('(')?.strip_suffix(')')?;
+    let mut depth = 0;
+    for (at, c) in inner.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ' ' if depth == 0 => {
+                let (word, b) = inner[at + 1..].split_once(' ')?;
+                return Some((&inner[..at], word, b));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn number(text: &str) -> Option<i128> {
+    parts(text)
+        .filter(|(_, word, _)| *word == ":")?
+        .0
+        .parse()
+        .ok()
+}
+
+/// Whether `text` is 0 or more on both sides, by the terms `held` that are.
+fn low(held: &BTreeSet<String>, text: &str) -> bool {
+    let sum = || match parts(text) {
+        Some((n, ":", _)) => n.parse().is_ok_and(|n: i128| n >= 0),
+        Some((a, "+" | "*", b)) => low(held, a) && low(held, b),
+        _ => false,
+    };
+    held.contains(text) || sum()
+}
+
+/// A sum that is no less than `text` on both sides. It goes only by which
+/// terms are 0 or more there. What the program checked on the way to `text`
+/// holds on one side alone, and is not used.
+fn top<'a>(held: &BTreeSet<String>, text: &'a str) -> Option<Top<'a>> {
+    if let Some(n) = number(text) {
+        return (n >= 0).then(|| Top::from([("", n)]));
+    }
+    if held.contains(text) {
+        return Some(Top::from([(text, 1)]));
+    }
+    match parts(text)? {
+        (a, "-", b) if low(held, b) => top(held, a),
+        (a, "+", b) => joined(top(held, a)?, top(held, b)?, i128::checked_add),
+        (a, "*", b) => match (number(a), number(b)) {
+            (_, Some(n)) => times(top(held, a)?, n),
+            (Some(n), _) => times(top(held, b)?, n),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 /// The number that is known, if it is one.
 pub(super) fn whole(val: &Val) -> Option<Term> {
@@ -26,9 +84,9 @@ pub(super) fn whole(val: &Val) -> Option<Term> {
 }
 
 /// `a` with what `b` has, each term as often as `both` says.
-fn joined(mut a: Top, b: Top, both: fn(i128, i128) -> Option<i128>) -> Option<Top> {
-    for (text, (term, n)) in b {
-        let (_, times) = a.entry(text).or_insert((term, 0));
+fn joined<'a>(mut a: Top<'a>, b: Top<'a>, both: fn(i128, i128) -> Option<i128>) -> Option<Top<'a>> {
+    for (text, n) in b {
+        let times = a.entry(text).or_default();
         *times = both(*times, n)?;
     }
     Some(a)
@@ -36,19 +94,30 @@ fn joined(mut a: Top, b: Top, both: fn(i128, i128) -> Option<i128>) -> Option<To
 
 /// `a` as often as `n` says.
 fn times(mut a: Top, n: i128) -> Option<Top> {
-    for (_, times) in a.values_mut() {
+    for times in a.values_mut() {
         *times = times.checked_mul(n).filter(|_| n >= 0)?;
     }
     Some(a)
 }
 
+/// The term `text`, with the unknowns it names.
+fn read(text: &str) -> Term {
+    let words = text.split(|c: char| !c.is_ascii_alphanumeric());
+    let vars = words.filter_map(|w| w.strip_prefix('v')?.parse().ok());
+    Term {
+        text: text.to_string(),
+        lit: None,
+        vars: vars.collect(),
+    }
+}
+
 fn written(top: &Top) -> Term {
     let mut sum = lit(0);
-    for (term, n) in top.values().filter(|(_, n)| *n > 0) {
-        let one = match (term.lit, n) {
-            (Some(_), n) => lit(*n),
-            (None, 1) => term.clone(),
-            (None, n) => two(term, "*", &lit(*n)),
+    for (text, n) in top.iter().filter(|(_, n)| **n > 0) {
+        let one = match (*text, n) {
+            ("", n) => lit(*n),
+            (text, 1) => read(text),
+            (text, n) => two(&read(text), "*", &lit(*n)),
         };
         sum = match sum.lit {
             Some(0) => one,
@@ -94,36 +163,6 @@ impl Walk<'_> {
             .collect()
     }
 
-    /// Whether `t` is 0 or more on both sides, by the terms that are.
-    fn low(&self, held: &BTreeSet<String>, t: &Term) -> bool {
-        let made = || match self.made.get(&t.text) {
-            Some((BinOp::Add | BinOp::Mul, both)) => both.iter().all(|t| self.low(held, t)),
-            _ => false,
-        };
-        t.lit
-            .map_or_else(|| held.contains(&t.text) || made(), |n| n >= 0)
-    }
-
-    /// A sum that is no less than `t` on both sides. It goes only by which
-    /// terms are 0 or more there. What the program checked on the way to `t`
-    /// holds on one side alone, and is not used.
-    fn top(&self, held: &BTreeSet<String>, t: &Term) -> Option<Top> {
-        if let Some(n) = t.lit {
-            return (n >= 0).then(|| Top::from([(String::new(), (lit(1), n))]));
-        }
-        if held.contains(&t.text) {
-            return Some(Top::from([(t.text.clone(), (t.clone(), 1))]));
-        }
-        let (op, [x, y]) = self.made.get(&t.text)?;
-        match (op, x.lit, y.lit) {
-            (BinOp::Sub, ..) if self.low(held, y) => self.top(held, x),
-            (BinOp::Add, ..) => joined(self.top(held, x)?, self.top(held, y)?, i128::checked_add),
-            (BinOp::Mul, _, Some(n)) => times(self.top(held, x)?, n),
-            (BinOp::Mul, Some(n), _) => times(self.top(held, y)?, n),
-            _ => None,
-        }
-    }
-
     /// The bounds of `v`, the number in `reg`, which is `x` or `y`. `held`
     /// is from before the branch.
     pub(super) fn bounds(
@@ -136,7 +175,7 @@ impl Walk<'_> {
             return None;
         };
         let more = |a: i128, b: i128| Some(a.max(b));
-        let top = self.top(held, x).zip(self.top(held, y));
+        let top = top(held, &x.text).zip(top(held, &y.text));
         let top = top.and_then(|(x, y)| joined(x, y, more));
         let top = top.map_or_else(|| lit(most), |top| written(&top));
         Some(both(&rel(&lit(0), "<=", v), r"/\", &rel(v, "<=", &top)))

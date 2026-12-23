@@ -775,6 +775,11 @@ fn the_bounds_of_a_chosen_number_are_those_of_what_it_was_made_of() {
         // Not known to be 0 or more where the side was not taken.
         ("if c > 3 then x - (y - c) else 0", any),
         ("if c > 3 then x / 3 else 0", any),
+        // The same number again: what it is made of leads back to it.
+        ("if c > 3 then x % 7 * 1 else 0", any),
+        ("if c > 3 then x % 7 + 3 - 3 else 0", any),
+        ("if c > 3 then x + 3 - 3 else 0", "v0"),
+        ("if c > 3 then x - y + y else 0", "v0"),
     ] {
         let (or, last) = chosen(body);
         assert_eq!(or, 2, "{body}");
@@ -1105,18 +1110,30 @@ fn prove_marks_what_lean_proved() {
 /// A program that says it is Lean and leaves a file when it is run.
 #[cfg(unix)]
 fn decoy(name: &str, says: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    let (script, mark) = (dir.join(name), dir.join(format!("{name}.ran")));
+    let mark = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.ran"));
     let _ = std::fs::remove_file(&mark);
-    let text = format!(
-        "#!/bin/sh\necho ran > '{}'\necho '{says}'\n",
-        mark.display()
+    let script = script(
+        name,
+        &format!("echo ran > '{}'\necho '{says}'\n", mark.display()),
     );
-    std::fs::write(&script, text).unwrap_or_else(|e| panic!("{e}"));
-    let mode = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(&script, mode).unwrap_or_else(|e| panic!("{e}"));
     (script, mark)
+}
+
+/// A program for `sh` in the place of Lean.
+fn script(name: &str, text: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{text}")).unwrap_or_else(|e| panic!("{e}"));
+    let mode = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(&path, mode).unwrap_or_else(|e| panic!("{e}"));
+    path
+}
+
+/// Says the version Lean is asked for first.
+fn version() -> String {
+    format!(
+        "if [ \"$1\" = --version ]; then echo 'Lean (version {LEAN_VERSION}, a decoy)'; exit; fi\n"
+    )
 }
 
 #[cfg(unix)]
@@ -1190,19 +1207,40 @@ fn a_lean_that_proves_nothing_marks_nothing() {
     assert!(String::from_utf8_lossy(&none.stderr).contains("RUCHY_LEAN: "));
 }
 
+/// A Lean that a signal ended, as when memory is short, may not have got to
+/// every theorem: its answer is not kept for the next run.
+#[test]
+fn the_answer_of_a_lean_that_was_killed_is_not_kept() {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vc-killed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let source = dir.join("a.ruchy");
+    std::fs::write(&source, "def main : Int := 6 * 7\n").unwrap_or_else(|e| panic!("{e}"));
+    let ran = dir.join("ran");
+    let ran = ran.display();
+    let text = format!(
+        "if [ ! -e '{ran}' ]; then : > '{ran}'; kill -9 $$; fi\n\
+         echo \"'ob_0_0' depends on axioms: [propext]\"\n"
+    );
+    let lean = script("vc-killed-lean", &(version() + &text));
+    for proven in [0, 1, 1] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+            .arg("prove")
+            .arg(&source)
+            .env(ruchy::lean::LEAN_VAR, &lean)
+            .env("RUCHY_PROOF_CACHE", dir.join("cache"))
+            .output()
+            .unwrap_or_else(|e| panic!("{e}"));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(said.contains(&format!(": {proven} proven, ")), "{said}");
+    }
+}
+
 /// A long file goes to more than one Lean, and what they print is put
 /// together in the order of the file.
 #[test]
 fn a_long_file_is_read_in_parts_and_the_answers_are_put_together() {
-    use std::os::unix::fs::PermissionsExt;
-    let script = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vc-parts-lean");
-    let text = format!(
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Lean (version {LEAN_VERSION}, a decoy)'\n\
-         else echo begins; cat \"$1\"; fi\n"
-    );
-    std::fs::write(&script, text).unwrap_or_else(|e| panic!("{e}"));
-    let mode = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(&script, mode).unwrap_or_else(|e| panic!("{e}"));
+    let script = script("vc-parts-lean", &(version() + "echo begins; cat \"$1\"\n"));
     // 60 numbers, each made of the one before.
     let mut src = String::from("def f (x0 : Nat) : Nat :=\n");
     for n in 1..=60 {
