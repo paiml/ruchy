@@ -47,6 +47,7 @@ mod mcp_client;
 pub mod mcp_http;
 pub mod oblige;
 pub mod parse;
+mod place;
 pub mod policy;
 pub mod prelude;
 mod rand;

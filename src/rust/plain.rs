@@ -43,6 +43,11 @@ pub(crate) struct Style {
     pub attributes: String,
     /// Built-ins the Rust file already has: the name here, the name there.
     pub have: BTreeMap<String, String>,
+    /// The parameters that are, or hold, a smaller whole number than the
+    /// `u64` of a `Nat`: the name, and the type in Rust.
+    pub small: BTreeMap<String, &'static str>,
+    /// Whether the function returns a `usize` for a `Nat`.
+    pub to_usize: bool,
 }
 
 /// The body of `f` without its braces, its parameters called `params`.
@@ -60,6 +65,12 @@ pub(crate) fn body(f: &Func, params: &[String], style: &Style) -> R<String> {
             return Err(format!(
                 "a value of type `{ty}` cannot be written as plain Rust yet"
             ));
+        }
+    }
+    for (reg, name) in f.params.iter().zip(params) {
+        if let (true, Some(item)) = (scalar(w.ty(*reg)), style.small.get(name)) {
+            let wide = Expr::name(name).widened(item);
+            w.line(&format!("let {name} = {};", wide.text));
         }
     }
     for cond in &f.requires {
@@ -351,8 +362,8 @@ impl<'a> Writer<'a> {
                     let e = self.take(*reg);
                     self.flush(|e| e.panics);
                     match tail {
-                        Tail::Result if last => self.line(&e.text),
-                        _ => self.line(&format!("return {};", e.text)),
+                        Tail::Result if last => self.line(&self.result(&e)),
+                        _ => self.line(&format!("return {};", self.result(&e))),
                     }
                     self.pending.clear();
                 }
@@ -413,7 +424,9 @@ impl<'a> Writer<'a> {
             Op::Index(d, a, i) => {
                 let (a, i) = (self.take(*a), self.take(*i));
                 let part = self.window.as_ref().and_then(|w| w.index(&a, &i));
-                self.set(*d, part.unwrap_or_else(|| Expr::index(&a, &i)));
+                let e = part.unwrap_or_else(|| Expr::index(&a, &i));
+                let small = self.prims.style().small.get(&a.text);
+                self.set(*d, small.map_or(e.clone(), |item| e.widened(item)));
             }
             Op::If(..) | Op::Block(_) | Op::Loop(_) | Op::For(..) => self.control(op, rest)?,
             Op::Break(n) => self.leave(*n),
@@ -426,6 +439,15 @@ impl<'a> Writer<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The value a function returns, in the type it has in Rust.
+    fn result(&self, e: &Expr) -> String {
+        match &e.place {
+            _ if !self.prims.style().to_usize || e.untyped => e.text.clone(),
+            Some(place) => place.clone(),
+            None => format!("usize::try_from({}).expect(\"a result that fits\")", e.text),
+        }
     }
 
     /// Writes one element of an array.

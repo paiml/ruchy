@@ -325,7 +325,7 @@ impl ConstEnv {
             BinOp::Sub => x - y,
             BinOp::Mul => x * y,
             BinOp::Div => x / y,
-            BinOp::Rem if y != 0.0 => x - (x / y).trunc() * y,
+            BinOp::Rem => x % y,
             _ => return None,
         };
         r.is_finite().then_some(r)
@@ -338,7 +338,7 @@ impl ConstEnv {
             BinOp::Sub => x - y,
             BinOp::Mul => x * y,
             BinOp::Div => x / y,
-            BinOp::Rem if y != 0.0 => x - (x / y).trunc() * y,
+            BinOp::Rem => x % y,
             _ => return None,
         };
         r.is_finite().then_some(r)

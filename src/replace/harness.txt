@@ -72,6 +72,23 @@ impl Val for u64 {
     fn bits(self) -> u64 { self }
     fn from_bits64(b: u64) -> Self { b }
 }
+macro_rules! small {
+    ($($t:ident)*) => { $(
+        impl Val for $t {
+            fn edges() -> &'static [Self] { &[0, 1, 2, 47, 48, $t::MAX / 2, $t::MAX / 2 + 1, $t::MAX - 1, $t::MAX] }
+            fn wider(r: &mut Rng) -> Self { Self::usual(r) }
+            fn usual(r: &mut Rng) -> Self { if WHOLE_ANY { r.next() as $t } else { Self::near(r, LEAST, MOST) } }
+            // Few different ones as well, so that some are equal.
+            fn any(r: &mut Rng) -> Self { if WHOLE_ANY && r.next() & 1 == 0 { (r.next() % 4) as $t } else { Self::usual(r) } }
+            fn near(r: &mut Rng, lo: f64, hi: f64) -> Self { (lo + (hi - lo) * r.unit()).round() as $t }
+            fn bits(self) -> u64 { self as u64 }
+            fn from_bits64(b: u64) -> Self { b as $t }
+        }
+        impl Real for $t { fn real(self) -> f64 { self as f64 } }
+        impl Raw for $t { fn raw(self) -> u64 { self as u64 } }
+    )* };
+}
+small!(u8 u16 u32 usize);
 impl Val for bool {
     fn edges() -> &'static [Self] { &[false, true] }
     fn any(r: &mut Rng) -> Self { r.next() & 1 == 1 }

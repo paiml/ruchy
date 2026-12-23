@@ -362,7 +362,7 @@ impl Used {
 }
 
 /// Adds the registers `ops` writes to `out`.
-fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
+pub(crate) fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         if let Op::For(var, ..) = op {
@@ -566,12 +566,15 @@ impl<'a> Near<'a> {
 
     /// Why they cannot be one: `Ruchy.Nest.joins` and `Ruchy.Nest.level`.
     fn apart(&self, int: &dyn Fn(Reg) -> bool) -> Option<Apart> {
-        let [([c, lo, hi], _), ([d, from, end], _)] = self.loops();
+        let [([c, lo, hi], body), ([d, from, end], more)] = self.loops();
+        let turn = [&[Op::Move(d, c)], more].concat();
         let same = |a: Reg, b: Reg| match (src(&self.pre, a), src(&self.pre, b)) {
             (Some(a), Some(b)) => a == b,
             _ => false,
         };
-        if !apart(&self.held, &self.next[..1]) {
+        if !apart(&self.held[1..], &self.next[..1])
+            || !crate::place::fusable([c, hi], body, [from, end], &turn)
+        {
             Some(Apart::Uses)
         } else if int(c) != int(d) {
             Some(Apart::Kinds)
@@ -632,7 +635,7 @@ fn apart(a: &[Op], b: &[Op]) -> bool {
 }
 
 /// Calls `f` with each register `ops` names.
-fn names(ops: &[Op], f: &mut dyn FnMut(Reg)) {
+pub(crate) fn names(ops: &[Op], f: &mut dyn FnMut(Reg)) {
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         read.into_iter().chain(dst).for_each(&mut *f);
@@ -648,7 +651,7 @@ fn names(ops: &[Op], f: &mut dyn FnMut(Reg)) {
 /// How a value was made from what registers held before some operations:
 /// `Ruchy.Src`.
 #[derive(Clone, PartialEq)]
-enum Src {
+pub(crate) enum Src {
     Nat(u64),
     Int(i64),
     Reg(Reg),
@@ -658,8 +661,30 @@ enum Src {
 }
 
 impl Src {
+    /// The same made of what `facts` tells of each register: `Ruchy.Src.subst`.
+    pub(crate) fn subst(&self, facts: &dyn Fn(Reg) -> Option<Src>) -> Option<Src> {
+        let new = |a: &Src| a.subst(facts).map(Box::new);
+        Some(match self {
+            Src::Nat(_) | Src::Int(_) => self.clone(),
+            Src::Reg(r) => return facts(*r),
+            Src::Len(a) => Src::Len(new(a)?),
+            Src::Get(a, i) => Src::Get(new(a)?, *i),
+            Src::Bin(o, a, b) => Src::Bin(*o, new(a)?, new(b)?),
+        })
+    }
+
+    /// Whether it is made of `r`: `Ruchy.Src.uses`.
+    pub(crate) fn uses(&self, r: Reg) -> bool {
+        match self {
+            Src::Nat(_) | Src::Int(_) => false,
+            Src::Reg(x) => *x == r,
+            Src::Len(a) | Src::Get(a, _) => a.uses(r),
+            Src::Bin(_, a, b) => a.uses(r) || b.uses(r),
+        }
+    }
+
     /// The same value from what registers held before `op`.
-    fn over(self, op: &Op) -> Option<Src> {
+    pub(crate) fn over(self, op: &Op) -> Option<Src> {
         let reg = |r: &Reg| Box::new(Src::Reg(*r));
         Some(match self {
             Src::Nat(_) | Src::Int(_) => self,
@@ -690,7 +715,7 @@ fn src(ops: &[Op], r: Reg) -> Option<Src> {
 
 /// Whether `ops`, inside `depth` things a `break` can leave, can go
 /// anywhere but to their end or to a fault.
-fn leaves(ops: &[Op], depth: u32) -> bool {
+pub(crate) fn leaves(ops: &[Op], depth: u32) -> bool {
     ops.iter().any(|op| match op {
         Op::Ret(_) => true,
         Op::Break(n) => *n >= depth,

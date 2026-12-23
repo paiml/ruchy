@@ -249,6 +249,16 @@ impl Expr {
         e
     }
 
+    /// A smaller whole number of the type `item` as a `u64`.
+    pub fn widened(&self, item: &str) -> Expr {
+        let mut e = match item {
+            "usize" => Expr::new(format!("{} as u64", self.operand(CAST)), CAST, &[self]),
+            _ => Expr::new(format!("u64::from({})", self.text), POSTFIX, &[self]),
+        };
+        e.place = (item == "usize").then(|| self.text.clone());
+        e
+    }
+
     /// `[x; n]`.
     pub fn filled(x: &Expr, n: u64) -> Expr {
         Expr::new(format!("[{}; {n}]", x.text), POSTFIX, &[x])

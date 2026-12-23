@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// Each file after all it imports.
-const FILES: [(&str, &str); 18] = [
+const FILES: [(&str, &str); 19] = [
     ("Ir", include_str!("../lean/Ruchy/Ir.lean")),
     ("Rel", include_str!("../lean/Ruchy/Rel.lean")),
     ("Regs", include_str!("../lean/Ruchy/Regs.lean")),
@@ -16,6 +16,7 @@ const FILES: [(&str, &str); 18] = [
     ("Kept", include_str!("../lean/Ruchy/Kept.lean")),
     ("Local", include_str!("../lean/Ruchy/Local.lean")),
     ("Lists", include_str!("../lean/Ruchy/Lists.lean")),
+    ("Place", include_str!("../lean/Ruchy/Place.lean")),
     ("Jam", include_str!("../lean/Ruchy/Jam.lean")),
     ("Rounds", include_str!("../lean/Ruchy/Rounds.lean")),
     ("Edit", include_str!("../lean/Ruchy/Edit.lean")),

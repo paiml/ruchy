@@ -25,10 +25,11 @@ def parseWord (line : String) : Option (BitVec 32) := do
   IO.println s!"count.words holds the {lines.length} words of the theorem"
 
 #eval show Elab.Command.CommandElabM Unit from do
-  for theorem_ in [``Count.count_correct, ``Count.same_as_ruchy] do
+  for theorem_ in [``Count.count_correct, ``Count.same_as_ruchy, ``Count.hypotheses_can_be_met] do
     for a in ← collectAxioms theorem_ do
       unless [``propext, ``Classical.choice, ``Quot.sound].contains a do
         throwError "{theorem_} rests on {a}"
 
 #print axioms Count.count_correct
 #print axioms Count.same_as_ruchy
+#print axioms Count.hypotheses_can_be_met

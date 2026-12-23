@@ -156,6 +156,8 @@ if [ -x "$bin/leanchecker" ]; then
   LEAN_NUM_THREADS=2 "$bin/lake" env "$bin/leanchecker" "${modules[@]//\//.}" ||
     die "leanchecker failed (under a limit of the address space, see ulimit -v, set LEAN_STACK_SIZE_KB=65536)"
   say "leanchecker accepts all ${#modules[@]} files of the proofs"
+else
+  say "this Lean has no leanchecker: the proofs were checked once, when they were compiled"
 fi
 
 if [ -n "$tests" ]; then

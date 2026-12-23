@@ -1,7 +1,7 @@
 //! Direct-WASM primitive codegen (`zeros`, `fill`, `int_to_f64`, `f64_to_f32`,
 //! `f32_to_f64`, `nat`, `fin`, `sum`, `map`, `fold`, math) extracted from `src/wasm/emit.rs`.
 
-use super::{elem_size, FnEmit, HelperKind, FAULT_INDEX, G_FAULT};
+use super::{elem_size, FnEmit, HelperKind, FAULT_INDEX, FAULT_MEMORY, G_FAULT, MAX_MEM_BYTES};
 use crate::ir::Reg;
 use crate::types::Ty;
 
@@ -105,6 +105,15 @@ impl FnEmit<'_> {
     }
 
     /// A vector of zeros.
+    /// A fault if so many elements cannot fit in memory: what follows works on
+    /// the low 32 bits of the count and of the size in bytes.
+    fn emit_count_fits(&mut self, count: u32, size: i32) -> Result<(), String> {
+        self.local_get(count);
+        self.i64_const(i64::from(MAX_MEM_BYTES / size));
+        self.code.push(0x56); // i64.gt_u
+        self.emit_if_fault(FAULT_MEMORY)
+    }
+
     fn emit_zeros(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
         let dst = self.reg_local[d as usize];
         if self.consts.ints.get(&args[0]) == Some(&0) {
@@ -129,6 +138,7 @@ impl FnEmit<'_> {
             }
         }
         let n_loc = self.reg_local[args[0] as usize];
+        self.emit_count_fits(n_loc, 8)?;
         self.local_get(n_loc);
         self.code.push(0xa7);
         self.local_tee(self.tmp_i32_b);
@@ -203,6 +213,7 @@ impl FnEmit<'_> {
             self.i32_const(1);
             self.code.extend_from_slice(&[0x36, 0x02, 0x04]);
         }
+        self.emit_count_fits(n_loc, esz)?;
         self.local_get(n_loc);
         self.code.push(0xa7);
         self.i32_const(esz);

@@ -139,7 +139,10 @@ impl<'a> Writer<'a> {
 
     /// The type of a register in Rust.
     pub(super) fn type_text(&self, reg: Reg) -> String {
+        let small = self.names.get(&reg);
+        let small = small.and_then(|e| self.prims.style().small.get(&e.text));
         match (self.ty(reg), self.arrays.get(&reg)) {
+            (Ty::Vec(..), None) if small.is_some() => format!("&[{}]", small.unwrap_or(&"")),
             (Ty::Vec(item, _), Some(n)) => format!("[{}; {n}]", rust_type(item)),
             (Ty::Vec(item, _), None) => format!("&[{}]", rust_type(item)),
             (ty, _) => rust_type(ty).to_string(),

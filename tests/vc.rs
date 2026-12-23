@@ -1584,6 +1584,26 @@ fn proven_arithmetic_is_wrapping_and_not_unsafe() {
     );
 }
 
+/// A byte of a string whose place is proven, taken twice: as a number,
+/// and to choose from a table.
+const BYTES: &str = "def bytes (s : Str) (t : Vec Nat 3) : Nat :=\n  \
+                       let mut n := 0\n  \
+                       for i in 0..s.len do\n    \
+                         n := n % 1000 * 3 + s[i] + t[i % 3]\n  \
+                       n\n\
+                     def main : Nat := bytes \"A\u{e9}C\" [1, 2, 3]\n";
+
+#[test]
+fn proven_bytes_of_a_string_are_read_as_bytes() {
+    let module = module(BYTES);
+    let rust = rust_with_all_proved(&module);
+    assert_eq!(unsafes(&rust).len(), 2, "{rust}");
+    let mut out = Vec::new();
+    let value = run_with(&module, &mut out, Engine::Interpreter).expect("a value");
+    let want = (format!("{value}\n"), String::new(), Some(0));
+    assert_eq!(built(&rust, 9_000), want, "{rust}");
+}
+
 /// Builds `rust` and runs it: what it prints, and its status.
 fn built(rust: &str, n: usize) -> (String, String, Option<i32>) {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("vc-rust-{n}"));
@@ -1798,6 +1818,7 @@ fn a_vector_the_loop_also_uses_whole_is_not_reached_from_a_row() {
 fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
     let mut sources: Vec<String> = CASES.iter().map(|c| c.0.to_string()).collect();
     sources.extend(corpus());
+    sources.push(BYTES.to_string());
     // The normal equations of R4 on 100 rows, which run in blocks.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/bench/r4/fixed-large.ruchy");
     let fixed = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{e}"));

@@ -91,6 +91,7 @@ mod sums;
 mod window;
 
 use recursion::has_recursion;
+pub(crate) use recursion::runs;
 use runtime::assemble_runtime;
 #[cfg(test)]
 use runtime::RUNTIME;
@@ -1719,8 +1720,12 @@ fn proven(
         }
         Op::Index(d, a, i) => {
             let letter = if held.contains(a) { 'h' } else { 'r' };
+            let (all, end) = match bare(reg_ty(f, *a)?) {
+                Ty::Str => (".as_bytes()", " as u64"),
+                _ => ("", ""),
+            };
             let value = format!(
-                "{{ debug_assert!((r{i} as usize) < {letter}{a}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ core::hint::assert_unchecked((r{i} as usize) < {letter}{a}.len()); {letter}{a}.get_unchecked(r{i} as usize) }}.clone() }}"
+                "{{ debug_assert!((r{i} as usize) < {letter}{a}.len(), \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ core::hint::assert_unchecked((r{i} as usize) < {letter}{a}.len()); {letter}{a}{all}.get_unchecked(r{i} as usize) }}.clone(){end} }}"
             );
             (*d, value, 1)
         }

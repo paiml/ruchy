@@ -6,6 +6,9 @@ use crate::ast::BinOp;
 use crate::ir::{Const, Module, Op};
 use crate::types::{Size, Ty};
 
+#[path = "place_tests.rs"]
+mod places;
+
 /// `rows` has a loop in a loop, with a count of its own for each run.
 const ROWS: &str = "\
 def rows (a : Vec f64 ?) (x : Vec f64 ?) (o : Vec f64 n) : Vec f64 n requires o.len * x.len <= a.len :=
