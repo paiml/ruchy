@@ -4,7 +4,7 @@
 //! loop inside is tried with several numbers of turns. Each version is
 //! proven and timed, and a step is kept if it helps.
 
-use crate::clock::{lasts, LONG, QUICK, TOO_SHORT};
+use crate::clock::{lasts, DIFFER, LONG, QUICK, TOO_SHORT};
 use crate::ir::Module;
 use crate::judge::{program, version, Folder, Program, Verdict};
 use crate::recipe::{apply, Step, What};
@@ -60,9 +60,12 @@ pub(crate) fn search(
             for (steps, made) in some.iter().zip(made) {
                 let (mut verdict, fast) = made?;
                 if let Some(fast) = &fast {
-                    // One that fails is not the end of the search.
-                    if let Err(e) = verdict.time(&before, fast, QUICK) {
-                        verdict.note = Some(e);
+                    match verdict.time(&before, fast, QUICK) {
+                        // Then nothing here is to be believed.
+                        Err(e) if e.starts_with(DIFFER) => return Err(e),
+                        // One that fails is not the end of the search.
+                        Err(e) => verdict.note = Some(e),
+                        Ok(()) => {}
                     }
                 }
                 tell(steps, &verdict)?;

@@ -15,6 +15,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// What a proof leaves out where functions call themselves.
+const PILE: &str = "not part of the proof: how many calls can be in progress";
 /// A difference this small is none.
 const MARGIN: f64 = 0.02;
 
@@ -162,6 +164,7 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
     }
     let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
     if let Some(fast) = fast.as_ref().filter(|_| args.code) {
+        record(args, &text, &verdict).map_err(wrong)?;
         return Ok((rust(fast, &args.file).map_err(wrong)?, true));
     }
     if let Some(fast) = fast.filter(|_| args.time) {
@@ -229,8 +232,9 @@ fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
 /// The version that `steps` make of `plain`, and the proof that is right.
 fn made(plain: &Program, steps: &[Step]) -> Result<(Program, String), String> {
     let (module, done) = recipe::apply(&plain.module, steps)?;
+    // The types are no part of the theorem.
     module
-        .verify()
+        .verify_types()
         .map_err(|e| format!("the version is no program: {e}"))?;
     let proof = recipe::proof(&plain.module, &module, &done, "main")?;
     let fast = Program {
@@ -259,6 +263,9 @@ pub(crate) fn version(
     let start = Instant::now();
     verdict.refused = prove(&proof)?;
     verdict.proof_seconds = start.elapsed().as_secs_f64();
+    if verdict.refused.is_none() && crate::rewrite::can_pile(&plain.module) {
+        verdict.note = Some(PILE.to_string());
+    }
     let fast = verdict.refused.is_none().then_some(fast);
     Ok((verdict, fast))
 }

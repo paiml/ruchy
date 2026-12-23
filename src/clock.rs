@@ -144,13 +144,16 @@ pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
     Ok(first.min(second) >= SHORT)
 }
 
+/// How the error begins that says so.
+pub(crate) const DIFFER: &str = "the two programs differ";
+
 /// Times `a` against `b`, or not at all when `a` is too short for it. They
 /// have to say the same.
 pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, String> {
     let ((said, first), (other, second)) = (run(a, LIMIT)?, run(b, LIMIT)?);
     if said != other {
         return Err(format!(
-            "the two programs differ, which the proof excludes: this is a bug of ruchy\n{}{}",
+            "{DIFFER}, which the proof excludes: this is a bug of ruchy\n{}{}",
             said.start, other.start
         ));
     }

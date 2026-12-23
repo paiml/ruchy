@@ -224,8 +224,85 @@ fn a_recipe_is_proven_and_timed() {
     assert_eq!(now, kept + 2, "the recipe and its proof are new");
 }
 
-/// The search finds the example's recipe or a better one, writes it down,
-/// and leaves a file that is there alone.
+/// A chain of steps for each place: several places at once keep more of the
+/// processor busy, many times over.
+const CHAINS: &str = "\
+def f (x : Vec f64 n) (o : Vec f64 n) : Vec f64 n :=
+  let mut y := o
+  for i in 0..o.len do
+    let mut s := 0.0
+    for j in 0..300 do
+      s := s * x[i] + 0.5
+    y[i] := s
+  y
+def main : f64 :=
+  let ⟨n, z⟩ := zeros 64
+  let mut a := z
+  for t in 0..1000 do
+    a := f a z
+  sum a
+";
+
+/// What is much faster is found, written down and faster again.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn a_faster_version_is_found() {
+    let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN names a Lean binary");
+    let dir = Folder::new("faster");
+    let (file, found) = (dir.write("chains.ruchy", CHAINS), dir.0.join("found"));
+    let found = found.display().to_string();
+    let (status, out, err) = judge(&["--search", &file, &found], Some(&lean), &dir.0);
+    assert_eq!(status, Some(0), "{out}{err}");
+    let recipe = std::fs::read_to_string(&found).expect("a recipe");
+    assert!(recipe.starts_with("jam f 0 "), "{recipe}");
+    let (status, out, _) = judge(&[&file, &found], Some(&lean), &dir.0);
+    assert_eq!(status, Some(0), "{out}");
+    assert!(out.contains("\nfaster: "), "{out}");
+}
+
+/// The Rust of a version: the check of `requires` comes first and spares
+/// those of the places after it. The try goes into the record.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn the_rust_of_a_version_is_printed() {
+    let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN names a Lean binary");
+    let dir = Folder::new("code");
+    let file = dir.write(
+        "part.ruchy",
+        "\
+def part (x : Vec f64 k) (at : Nat) : f64 requires at + 4 <= x.len :=
+  let mut s := 0.0
+  for j in 0..4 do
+    s := s + x[at + j]
+  s
+def f (x : Vec f64 k) (at : Nat) : f64 := part x at
+def deep (n : Nat) (x : Vec f64 k) : f64 := if n == 0 then f x 2 else deep (n - 1) x
+def main : f64 :=
+  let ⟨n, z⟩ := zeros 9
+  deep 3 z
+",
+    );
+    let recipe = dir.write("recipe", "inline f part\n");
+    let tries = dir.0.join("tries.jsonl").display().to_string();
+    let args = ["--code", "--record", &tries, &file, &recipe];
+    let (status, out, err) = judge(&args, Some(&lean), &dir.0);
+    assert_eq!(status, Some(0), "{err}");
+    let f = out.split("// f\n").nth(1).expect("the function");
+    let f = f.split("\n}\n").next().expect("its body");
+    assert!(f.contains("PROOF ob_"), "{f}");
+    assert!(!f.contains("at("), "{f}");
+    let line = std::fs::read_to_string(&tries).expect("a record");
+    let line = ruchy::json::read(line.trim_end()).expect("JSON");
+    assert_eq!(line.get("verdict").and_then(Json::as_str), Some("proven"));
+    // `deep` calls itself.
+    let args = ["--no-timing", &file, &recipe];
+    let (_, out, _) = judge(&args, Some(&lean), &dir.0);
+    let limits = "\nnot part of the proof: how many calls can be in progress\n";
+    assert!(out.contains(limits), "{out}");
+}
+
+/// The search tells each try, writes down what is faster, and leaves a file
+/// that is there alone.
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn a_recipe_is_found() {

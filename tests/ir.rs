@@ -834,6 +834,27 @@ fn verify_refuses_bad_functions_and_contracts() {
     );
 }
 
+/// After a `for` its counter holds nothing: a loop that ran no turn never
+/// gave it a value.
+#[test]
+fn a_counter_is_not_read_after_its_loop() {
+    let after = |reg: u32| {
+        let body = vec![
+            Op::Const(0, Const::Nat(0)),
+            Op::Const(1, Const::Nat(3)),
+            Op::For(2, 0, 1, vec![Op::Move(3, 2)]),
+            Op::Ret(reg),
+        ];
+        let f = func(vec![Ty::Nat; 4], vec![], body);
+        let (types, fns) = (BTreeMap::new(), vec![Func { ret: Ty::Nat, ..f }]);
+        Module { types, fns }.verify()
+    };
+    let unread = |reg: u32| Err(format!("f: register {reg} is read before it is written"));
+    assert_eq!(after(1), Ok(()));
+    assert_eq!(after(2), unread(2));
+    assert_eq!(after(3), unread(3));
+}
+
 #[test]
 fn the_deepest_nesting_the_parser_gives_is_lowered() {
     let max = ruchy::parse::MAX_DEPTH as usize;
