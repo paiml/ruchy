@@ -9,7 +9,7 @@ def fold_rows (x : Vec f64 n) (lo : Nat) (hi : Nat) : Vec f64 ? :=
       b[i] := b[i] + v * t
       for j in 0..i + 1 do
         a[i * 16 + j] := a[i * 16 + j] + v * x[r * 16 + j]
-        c[i * 32 + j * 2] := c[i * 32 + j * 2] * 3 % 1000 + r + 1
+        c[i * 32 + j * 2] := c[i * 32 + j * 2] % 1000 * 3 + r + 1
   for i in 0..14 do
     a[i * 16 + 15] := b[i]
     a[i * 16 + 14] := a[i * 16 + 14] + nat_to_f64 c[i * 34]

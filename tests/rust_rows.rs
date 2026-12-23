@@ -1,10 +1,10 @@
 //! A nest the emitter runs eight rows at a time, and vectors of indices
-//! it holds in 4 bytes each, give what the interpreter gives
+//! it holds in 1, 2 or 4 bytes each, give what the interpreter gives
 //! (`src/rust/jam.rs` and `src/rust/narrow.rs`).
 //!
 //! No program here faults where a check is proven, so all are taken as
 //! proven, without Lean. The Rust is built with its debug checks: each
-//! proven index and each index put into 4 bytes is then checked.
+//! proven index and each index put into fewer bytes is then checked.
 
 #[path = "common/emitted.rs"]
 mod emitted;
@@ -15,9 +15,9 @@ fn blocks(rust: &str) -> usize {
     rust.matches(".saturating_sub(n").count()
 }
 
-/// How many vectors have 4-byte indices.
-fn narrow(rust: &str) -> usize {
-    rust.matches("Rc<Vec<u32>>").count()
+/// How many vectors have indices of the type `ty`.
+fn narrow(rust: &str, ty: &str) -> usize {
+    rust.matches(&format!("Rc<Vec<{ty}>>")).count()
 }
 
 /// The nest of a ridge regression, 40 rows of 16. `x` holds numbers whose
@@ -213,19 +213,58 @@ fn gather(made: &str, call: &str) -> String {
 }
 
 #[test]
-fn indices_of_a_short_vector_take_4_bytes() {
+fn indices_of_a_short_vector_take_one_byte() {
     let made = "let mut is := fill 5 (fin v 8)";
     for proven in [true, false] {
         let name = if proven { "narrow" } else { "narrow-checked" };
         let (rust, _) = both(name, &gather(made, "g v at"), proven);
-        assert!(narrow(&rust) >= 2, "{rust}");
+        assert!(narrow(&rust, "u8") >= 2, "{rust}");
         assert!(rust.contains("u64::from("), "{rust}");
         assert_eq!(rust.contains("unsafe {"), proven);
     }
     // A copy that is then changed is a vector of its own.
     let copy = "let mut old := at\n  old[0] := at[1]\n  g v at + 100.0 * g v old";
     let (rust, _) = both("narrow-copy", &gather(made, copy), true);
-    assert!(narrow(&rust) >= 3, "{rust}");
+    assert!(narrow(&rust, "u8") >= 3, "{rust}");
+}
+
+/// `gather` with a vector of `n` elements, whose last place is used.
+fn last_of(n: u64) -> String {
+    let made = "let mut is := fill 5 (fin v 8)";
+    let src = gather(made, "g v at").replace("zeros 9", &format!("zeros {n}"));
+    src.replace("(k * 7) % 9)", &format!("(k * 7 + 8) % 9 + {})", n - 9))
+}
+
+#[test]
+fn indices_take_the_fewest_bytes_that_hold_the_last_place() {
+    std::thread::scope(|s| {
+        for (n, ty) in [(256, "u8"), (257, "u16"), (65536, "u16"), (65537, "u32")] {
+            s.spawn(move || {
+                let (rust, _) = both(&format!("narrow-{n}"), &last_of(n), true);
+                assert!(narrow(&rust, ty) >= 2, "{n}\n{rust}");
+            });
+        }
+    });
+    // Too long to run here.
+    for (n, ty) in [(1 << 32, "u32"), ((1 << 32) + 1, "u64")] {
+        let rust = rust(&last_of(n), true);
+        assert!(narrow(&rust, ty) >= 2, "{n}\n{rust}");
+    }
+}
+
+/// A list in the source is as long as it is written.
+#[test]
+fn a_written_list_counts_its_elements() {
+    let filled = "let mut x := zeros 257\n  for i in 0..9 do\n    x[i] := nat_to_f64 (i * i)\n";
+    for (n, ty) in [(256, "u8"), (257, "u16")] {
+        let made = filled.replace("257", &n.to_string());
+        let items: Vec<String> = (0..n).map(|i| format!("{i}.0")).collect();
+        let src = last_of(n);
+        let list = format!("let v := [{}]\n", items.join(", "));
+        let src = src.replace(&format!("{made}  let ⟨n, v⟩ := x\n"), &list);
+        let (rust, _) = both(&format!("narrow-list-{n}"), &src, false);
+        assert!(narrow(&rust, ty) >= 2, "{n}\n{rust}");
+    }
 }
 
 #[test]
@@ -255,17 +294,18 @@ fn indices_keep_8_bytes_where_the_program_does_not_show_they_fit() {
         for (name, src) in &cases {
             s.spawn(move || {
                 let (rust, _) = both(&format!("wide-{name}"), src, true);
-                assert_eq!(narrow(&rust), 0, "{name}\n{rust}");
+                let short = ["u8", "u16", "u32"].map(|ty| narrow(&rust, ty));
+                assert_eq!(short, [0; 3], "{name}\n{rust}");
             });
         }
     });
 }
 
-/// The fault of `fin` comes at the same turn with 4-byte indices.
+/// The fault of `fin` comes at the same turn with short indices.
 #[test]
 fn an_index_out_of_range_faults_before_it_is_stored() {
     let made = "let mut is := fill 5 (fin v 8)";
     let src = gather(made, "g v at").replace("% 9)", "% 11 + k)");
     let (rust, _) = both("narrow-fault", &src, false);
-    assert!(narrow(&rust) >= 2, "{rust}");
+    assert!(narrow(&rust, "u8") >= 2, "{rust}");
 }

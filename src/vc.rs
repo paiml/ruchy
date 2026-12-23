@@ -36,8 +36,10 @@
 //!
 //! What is not stated, and so is never proven here: that a `total`
 //! function ends (`total.rs` has its own rules), contracts, the
-//! precondition of a built-in, negation on a `Nat`, and any place where
-//! a value the statement needs is not tracked.
+//! precondition of a built-in, negation on a `Nat`, any place where a
+//! value the statement needs is not tracked, and a sum, a difference or a
+//! product by a number where nothing but its type says how large one side
+//! is (`Walk::hopeless`): `omega` could only search in vain.
 //!
 //! A length the type of a register states is taken as true of the
 //! vector in it: `Vec T 3` has three elements, and every `Vec T n` of
@@ -114,7 +116,7 @@ use alg::*;
 mod between;
 #[path = "vc_contract.rs"]
 mod contract;
-use between::whole;
+use between::{spelled, whole};
 #[path = "vc_mul.rs"]
 mod mul;
 
@@ -594,7 +596,13 @@ impl Walk<'_> {
                     self.set(dst, Val::Whole(v));
                     return;
                 }
-                self.checked(kind, Some(within(&result, lo, hi)));
+                let fits = within(&result, lo, hi);
+                if self.hopeless(op, &x, &y, lo, hi) {
+                    self.site(kind, None);
+                    self.given(fits);
+                } else {
+                    self.checked(kind, Some(fits));
+                }
                 let identity = match op {
                     BinOp::Add if y.lit == Some(0) => Some(x.clone()),
                     BinOp::Add if x.lit == Some(0) => Some(y.clone()),

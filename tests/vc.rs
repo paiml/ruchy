@@ -600,6 +600,17 @@ const CASES: &[(&str, &str)] = &[
          def main : Int := f (0 - 1)\n",
         "PPPCP",
     ),
+    // A sum too long to repeat, made in one branch: its bounds hold after it.
+    (
+        "def f (a : Nat) (b : Nat) (d : Nat) (e : Nat) (g : Nat) (h : Nat) (c : Nat) : Nat\n  \
+           requires a < 9 && b < 9 && d < 9 && e < 9 && g < 9 && h < 9 :=\n  \
+           let mut s := a\n  \
+           if c > 3 then\n    \
+             s := a * 3 + b * 5 + d * 7 + e * 9 + g * 11 + h * 13 + (a + b) * 17 + (d + e) * 19\n  \
+           s + 1\n\
+         def main : Nat := f 1 2 3 4 5 6 7\n",
+        "PPPPPPPPPPPPPPPPPP",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -718,25 +729,77 @@ fn the_lean_file_of_a_small_program() {
     assert_eq!(text, wanted);
 }
 
+/// A sum is not stated where nothing is known of one side: no proof can be.
+#[test]
+fn a_sum_that_no_proof_could_show_to_fit_has_no_theorem() {
+    let stated = |of: &str, body: &str| {
+        let src = format!("def f (x : {of}) (y : {of}) : {of} :=\n  {body}\n");
+        theorems(&src).len()
+    };
+    for body in [
+        "x + 1",
+        "1 + x",
+        "x + y",
+        "x - 1",
+        "x - y",
+        "x * 2",
+        "2 * x",
+        "1 - x",
+        "x % 7 + y",
+        "y - x % 7",
+    ] {
+        // The remainder is.
+        let others = usize::from(body.contains('%'));
+        assert_eq!(stated("Nat", body), others, "{body}");
+    }
+    // Each of these fits, whatever `x` is, or is known to be small enough,
+    // or the other side has to do with it.
+    for body in [
+        "x + 0",
+        "0 + x",
+        "x - 0",
+        "x * 1",
+        "1 * x",
+        "x * 0",
+        "0 * x",
+        "18446744073709551615 - x",
+        "x - x",
+        "x + x",
+        "x * y",
+        "if x < 9 then x + 1 else 0",
+        "if y < x then x - y else 0",
+    ] {
+        assert_eq!(stated("Nat", body), 1, "{body}");
+    }
+    // The first is that 1 can be negated.
+    assert_eq!(stated("Int", "(-1) - x"), 2);
+    assert_eq!(stated("Int", "0 - x"), 0);
+    // Such a sum still fits where the program goes on.
+    let (facts, _) = theorems("def f (x : Nat) : Nat := x + 7 - 7\n").remove(0);
+    let fits = "((v0 + (7 : Int)) <= (18446744073709551615 : Int))";
+    assert!(facts.iter().any(|f| f.contains(fits)), "{facts:?}");
+}
+
 /// The theorems of the places of `f` in `src`, in order: what each takes
 /// as true, one text a fact, and what it states.
 fn theorems(src: &str) -> Vec<(Vec<String>, String)> {
     let module = module(src);
     let text = file(&module, &all(&module, &[]));
     let of_f = text.split("\n-- ").filter(|part| part.starts_with("f#"));
-    of_f.map(|part| {
-        let (_, stated) = part.split_once("theorem ").expect("a theorem");
-        let (given, goal) = stated.rsplit_once(" :\n").expect("a goal");
-        let facts = given.lines().skip(1);
-        let bare = |fact: &str| {
-            let (_, fact) = fact.split_once(" : ").expect("a fact");
-            fact.strip_suffix(')').expect("a bracket").to_string()
-        };
-        let goal = goal.lines().next().expect("a goal").trim();
-        let goal = goal.strip_suffix(" := by").expect("a proof");
-        (facts.map(bare).collect(), goal.to_string())
-    })
-    .collect()
+    let stated = of_f.filter_map(|part| part.split_once("theorem "));
+    stated
+        .map(|(_, stated)| {
+            let (given, goal) = stated.rsplit_once(" :\n").expect("a goal");
+            let facts = given.lines().skip(1);
+            let bare = |fact: &str| {
+                let (_, fact) = fact.split_once(" : ").expect("a fact");
+                fact.strip_suffix(')').expect("a bracket").to_string()
+            };
+            let goal = goal.lines().next().expect("a goal").trim();
+            let goal = goal.strip_suffix(" := by").expect("a proof");
+            (facts.map(bare).collect(), goal.to_string())
+        })
+        .collect()
 }
 
 /// What is stated of the number the last `if` of `body` chose, which is in
@@ -876,7 +939,8 @@ fn a_product_has_one_name_until_its_loop_is_over() {
 
 #[test]
 fn only_a_theorem_lean_proved_marks_its_obligation() {
-    let module = module("def f (a : Int) (b : Int) : Int requires b > 0 := (a + 1) / b\n");
+    let src = "def f (a : Int) (b : Int) : Int requires b > 0 && a < 9 := (a + 1) / b\n";
+    let module = module(src);
     let sound = "[propext, Classical.choice, Quot.sound]";
     let statuses = |printed: &str| {
         let mut found = all(&module, &[]);
@@ -1040,7 +1104,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (75, 35), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (76, 35), "{faulted:?}");
 }
 
 #[test]
@@ -1344,7 +1408,8 @@ fn a_weaker_statement_of_an_index_allows_no_unchecked_access() {
 
 #[test]
 fn proven_arithmetic_is_wrapping_and_not_unsafe() {
-    let src = "def f (a : Int) (b : Int) : Int := (a + b) * (a - b) / 3 % 5 + -a\n\
+    let src = "def f (a : Int) (b : Int) : Int requires a < 99 && b < 99 :=\n  \
+                 (a + b) * (a - b) / 3 % 5 + -a\n\
                def main : Int := f 7 2\n";
     let module = module(src);
     let rust = rust_with_all_proved(&module);
