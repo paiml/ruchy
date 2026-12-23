@@ -11,7 +11,7 @@
 //! would not compile: a value used after it is taken is an error to `rustc`.
 
 use super::fusion::FusionPlan;
-use super::{alias, copied, inner, own, reg_ty, Emit, R};
+use super::{alias, copied, inner, reg_ty, Emit, R};
 use crate::ir::{Func, Op, Reg};
 use crate::verify::parts;
 use std::collections::HashSet;
@@ -147,4 +147,32 @@ impl Emit<'_> {
         }
         own(f, &self.taken, r)
     }
+}
+
+/// The value of a register, to own: the value itself where the read is
+/// the one in [`taken`], and a copy elsewhere.
+pub(super) fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
+    if taken.contains(&r) {
+        return Ok(format!("r{r}"));
+    }
+    read(f, r)
+}
+
+/// A copy of the element at `place`, for the register `d`.
+pub(super) fn element(f: &Func, d: Reg, place: String) -> R<String> {
+    let copy = if copied(reg_ty(f, d)?) {
+        ""
+    } else {
+        ".clone()"
+    };
+    Ok(place + copy)
+}
+
+/// A copy of the value of a register.
+pub(super) fn read(f: &Func, r: Reg) -> R<String> {
+    Ok(if copied(reg_ty(f, r)?) {
+        format!("r{r}")
+    } else {
+        format!("r{r}.clone()")
+    })
 }

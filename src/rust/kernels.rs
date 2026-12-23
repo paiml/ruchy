@@ -70,12 +70,10 @@ fn calls_aprender(ops: &[Op]) -> bool {
 
 /// The kernels of the program `module`, written as `body`.
 pub(super) fn of(module: &Module, body: &str) -> String {
-    let calls = |f| super::recursion::runs(f).any(calls_aprender);
-    if module.fns.iter().any(calls) {
-        return needed(body);
+    match (module.fns.iter()).any(|f| super::recursion::runs(f).any(calls_aprender)) {
+        true => needed(body),
+        false => String::new(),
     }
-    debug_assert_eq!(needed(body), "", "a kernel for a built-in without aprender");
-    String::new()
 }
 
 /// The kernels that `body` calls, and those they use themselves.

@@ -90,6 +90,7 @@ mod strips;
 mod sums;
 mod window;
 
+use last::{element, own, read};
 use recursion::has_recursion;
 use runtime::assemble_runtime;
 #[cfg(test)]
@@ -1412,8 +1413,8 @@ impl<'m> Emit<'m> {
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| self.copy(f, *r)).collect() };
         let reads =
             |regs: &[Reg]| -> R<Vec<String>> { regs.iter().map(|r| own(f, &taken, *r)).collect() };
-        if let Some(value) = self.windows.value(op) {
-            return Ok(value);
+        if let Some((d, value)) = self.windows.value(op) {
+            return Ok((d, element(f, d, value)?));
         }
         if let Some(id) = self.proofs.get(&(op as *const Op)) {
             if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
@@ -1501,7 +1502,8 @@ impl<'m> Emit<'m> {
                 ),
                 _ => {
                     let a = self.vector(*a);
-                    (*d, format!("{a}[at(i128::from(r{i}), {a}.len())?].clone()"))
+                    let place = format!("{a}[at(i128::from(r{i}), {a}.len())?]");
+                    (*d, element(f, *d, place)?)
                 }
             },
             _ => return Err("an operation that gives no value".to_string()),
@@ -1578,24 +1580,6 @@ impl<'m> Emit<'m> {
 fn reg_ty(f: &Func, r: Reg) -> R<&Ty> {
     let t = f.regs.get(r as usize);
     t.ok_or_else(|| format!("the register {r} has no type"))
-}
-
-/// The value of a register, to own: the value itself where the read is
-/// the one in [`taken`], and a copy elsewhere.
-fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
-    if taken.contains(&r) {
-        return Ok(format!("r{r}"));
-    }
-    read(f, r)
-}
-
-/// A copy of the value of a register.
-fn read(f: &Func, r: Reg) -> R<String> {
-    Ok(if copied(reg_ty(f, r)?) {
-        format!("r{r}")
-    } else {
-        format!("r{r}.clone()")
-    })
 }
 
 fn constant(c: &Const) -> String {

@@ -608,11 +608,12 @@ fn measured(ops: &[Op], a: Reg) -> bool {
 }
 
 impl Windows {
-    /// The value of `op` if it is simpler with the windows there.
+    /// The value of `op` if it is simpler with the windows there; of an element
+    /// its place.
     pub(super) fn value(&self, op: &Op) -> Option<(Reg, String)> {
         let id = std::ptr::from_ref(op);
         match op {
-            Op::Index(d, ..) => Some((*d, format!("{}.clone()", self.element(op)?))),
+            Op::Index(d, ..) => Some((*d, self.element(op)?)),
             Op::Bin(d, ..) if self.sure.contains(&id) => Some((*d, "true".to_string())),
             Op::Bin(d, kind, a, b) if self.smooth.contains(&id) => {
                 let word = match kind {
@@ -759,6 +760,9 @@ impl Windows {
         let (mut some, mut all, mut each) = (String::new(), String::new(), String::new());
         for (k, (window, written)) in (self.count..).zip(&new.list) {
             let [from, size] = [(&window.from, 'b'), (&window.size, 'n')].map(|(text, letter)| {
+                if text == "0u64" {
+                    return "0".to_string();
+                }
                 let known = numbers.iter().find(|(known, _)| known == text);
                 known.map(|(_, name)| name.clone()).unwrap_or_else(|| {
                     numbers.push((text, format!("{letter}{k}")));
@@ -841,7 +845,7 @@ mod tests {
     fn windows_of_one_size_name_one_number() {
         let text =
             emitted("  let mut s := 0.0\n  for i in 0..d do\n    s := s + x[i] * x[r + i]\n  s");
-        assert!(text.contains("let [b0, n0, b1, ] ="), "{text}");
+        assert!(text.contains("let [n0, b1, ] ="), "{text}");
         assert_eq!(text.matches("(..n0)").count(), 2, "{text}");
         // LLVM learns once that it is the number of turns.
         assert_eq!(text.matches(".len() as u64 == ").count(), 1, "{text}");
