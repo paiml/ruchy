@@ -2,8 +2,8 @@
 //! beats cargo, and it never starts Lean.
 //!
 //! The test for Lean runs in every `cargo test`. The measurement is run
-//! by hand, on a quiet host and one core:
-//! `taskset -c N cargo test --release --test r3 -- --ignored --nocapture`.
+//! by hand, on a quiet host, where cargo may use every core:
+//! `cargo test --release --test r3 -- --ignored --nocapture`.
 
 mod common;
 
@@ -206,6 +206,6 @@ fn an_edit_shows_its_result_sooner_than_with_cargo() {
         }
     }
     fs::remove_dir_all(&tmp).expect("removed");
-    host.counts();
+    host.counts_with_all_cores();
     assert!(lost.is_empty(), "cargo was as fast: {lost:?}");
 }

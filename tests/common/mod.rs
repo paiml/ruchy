@@ -89,11 +89,23 @@ pub fn host() -> Host {
 impl Host {
     /// Panics unless these figures may be a verdict: the host was quiet,
     /// and the test was held to one core (`taskset -c N cargo test ...`).
+    #[allow(dead_code)]
     pub fn counts(&self) {
+        self.has(1);
+    }
+
+    /// The same for a test that may use every core of the host.
+    #[allow(dead_code)]
+    pub fn counts_with_all_cores(&self) {
+        let cpus = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+        self.has(cpus.lines().filter(|l| l.starts_with("processor")).count());
+    }
+
+    fn has(&self, cores: usize) {
         let quiet = self.load.parse::<f64>().is_ok_and(|l| l < LOAD);
         assert!(
-            quiet && self.cores == 1,
-            "no verdict: it needs a load under {LOAD} at the start (was {}) and one core (had {})",
+            quiet && self.cores == cores,
+            "no verdict: it needs a load under {LOAD} at the start (was {}) and {cores} cores (had {})",
             self.load,
             self.cores
         );

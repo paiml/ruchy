@@ -1,4 +1,4 @@
-# R3 and R5 benchmark set (not frozen)
+# R3 and R5 benchmark set
 
 Programs for requirements R3 and R5 of
 `docs/specifications/ruchy-5.0-diet.md`: how soon `ruchy run` shows the
@@ -10,22 +10,27 @@ The set is 12 programs. Eight come from `corpus/`: `calls`, `cholesky`,
 Rust that uses only `std` and prints the same value. The one for
 `cholesky` is here, the others are next to their programs.
 
-One author wrote both sides. The set is not frozen until two people who
-wrote neither side have reviewed it.
+## Frozen
+
+One author wrote both sides, and two reviewers who wrote neither side have
+reviewed them. `FROZEN.sha256` has the digest of every file of the set and
+of `absolute.tsv`, and `tests/frozen.rs` fails if one of them changes, goes
+or is added. A change needs two such reviews again.
 
 ## How to measure
 
-On a quiet host, held to one core `N`:
+On a quiet host, R5 held to one core `N`, and R3 on all cores, because
+cargo may use them:
 
 ```
 taskset -c N cargo test --release --test r5 -- --ignored --nocapture --test-threads=1
-taskset -c N cargo test --release --test r3 -- --ignored --nocapture
 taskset -c N cargo test --release --lib the_rate_of_code_generation -- --ignored --nocapture
+cargo test --release --test r3 -- --ignored --nocapture
 ```
 
-The first two print their numbers on any host, but give no verdict where
-the 1-minute load at the start is 1.0 or more, or where the run is not
-held to one core.
+The tests `r5` and `r3` print their numbers on any host, but give no
+verdict where the 1-minute load at the start is 1.0 or more, or where the
+run has other cores than these.
 
 - **R5, machine code**: each engine runs a program 5 times and the median
   counts. The geometric mean over the set must be at least 3 times the
@@ -76,7 +81,7 @@ built-in that both engines call, and the machine code of `fold` goes
 through the interpreter's `fold` for every element.
 
 R3 is met: `ruchy run` is sooner than cargo on every program, by 1.7
-times on `list` at the least. The last column divides the faster of the
+times on `list` at the least. This run held cargo to one core as well. The last column divides the faster of the
 two cargo builds by `ruchy run`.
 
 | Program | `ruchy run`, ms | cargo, ms | cargo, incremental, ms | Reference alone, ms | Times |
