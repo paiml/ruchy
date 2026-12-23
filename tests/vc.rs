@@ -369,6 +369,180 @@ const CASES: &[(&str, &str)] = &[
          def main : Int := f [1, 2, 3]\n",
         "C",
     ),
+    // A product of two unknowns. The row `i` of a table with `d` rows of
+    // `d` elements ends before the table does, and `i * d` fits where
+    // `d * d` did.
+    (
+        "def f (d : Nat) : Nat :=\n  \
+           let mut a := fill (d * d) 0\n  \
+           for i in 0..d do\n    \
+             for j in 0..i + 1 do\n      \
+               a[i * d + j] := 7\n  \
+           if a.len > 0 then a[0] else 0\n\
+         def main : Nat := f 3\n",
+        "CPPPPP",
+    ),
+    // One row too many, and one column.
+    (
+        "def f (d : Nat) : Nat :=\n  \
+           let mut a := fill (d * d) 0\n  \
+           for i in 0..d + 1 do\n    \
+             for j in 0..i + 1 do\n      \
+               a[i * d + j] := 7\n  \
+           if a.len > 0 then a[0] else 0\n\
+         def main : Nat := f 3\n",
+        "CCPCCCP",
+    ),
+    (
+        "def f (d : Nat) : Nat :=\n  \
+           let mut a := fill (d * d) 0\n  \
+           for i in 0..d do\n    \
+             for j in 0..i + 2 do\n      \
+               a[i * d + j] := 7\n  \
+           if a.len > 0 then a[0] else 0\n\
+         def main : Nat := f 3\n",
+        "CCPPCP",
+    ),
+    // Two rows at a time, each factor on either side.
+    (
+        "def f (x : Vec Nat n) (m : Nat) (d : Nat) : Nat requires x.len == m * d :=\n  \
+           let mut s := 0\n  \
+           for h in 0..m / 2 do\n    \
+             let r := (h * 2) * d\n    \
+             let q := d * (h * 2 + 1)\n    \
+             for j in 0..d do\n      \
+               if x[r + j] < x[q + j] then\n        \
+                 s := j\n  \
+           s\n\
+         def main : Nat := f [1, 2, 3, 4, 5, 6] 3 2\n",
+        "PPPPPPPPPPC",
+    ),
+    // The second row of the two is one too far. That its start fits is so,
+    // but not proven: no fact says that equal factors give equal products.
+    (
+        "def f (x : Vec Nat n) (m : Nat) (d : Nat) : Nat requires x.len == m * d :=\n  \
+           let mut s := 0\n  \
+           for h in 0..m / 2 do\n    \
+             let r := (h * 2) * d\n    \
+             let q := (h * 2 + 2) * d\n    \
+             for j in 0..d do\n      \
+               if x[r + j] < x[q + j] then\n        \
+                 s := j\n  \
+           s\n\
+         def main : Nat := f [1, 2, 3, 4] 2 2\n",
+        "PPPPPCPPCCC",
+    ),
+    // A table of tables.
+    (
+        "def f (x : Vec Nat n) (h : Nat) (m : Nat) (d : Nat) : Nat requires x.len == h * m * d :=\n  \
+           let mut s := 0\n  \
+           for k in 0..h do\n    \
+             for r in 0..m do\n      \
+               for j in 0..d do\n        \
+                 s := x[(k * m + r) * d + j]\n  \
+           s\n\
+         def main : Nat := f [1, 2, 3, 4, 5, 6, 7, 8] 2 2 2\n",
+        "PPPPPCC",
+    ),
+    // The same product, whichever factor comes first.
+    (
+        "def f (a : Nat) (b : Nat) : Nat := a * b - b * a\n\
+         def main : Nat := f 3 4\n",
+        "CPP",
+    ),
+    // A product is not zero where no factor is, and has a sign.
+    (
+        "def f (a : Nat) (b : Nat) : Nat := if a > 0 && b > 0 then 10 / (a * b) else 0\n\
+         def main : Nat := f 2 3\n",
+        "CP",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) : Nat := if a > 0 then 10 / (a * b) else 0\n\
+         def main : Nat := f 2 0\n",
+        "CC",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int := if a < 0 && b < 0 then 10 / (a * b) else 0\n\
+         def main : Int := f (-2) (-3)\n",
+        "CPPP",
+    ),
+    (
+        "def f (a : Int) (b : Int) : Int := if a < 0 && b >= 0 then 10 / (a * b) else 0\n\
+         def main : Int := f (-2) 0\n",
+        "CCP",
+    ),
+    // What orders two products can come after them: a condition, a
+    // `requires`, a range, an index that was checked, what a call ensures.
+    (
+        "def f (a : Nat) (b : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := b * c\n  \
+           if a < b then q - p else if a > b then p - q else 0\n\
+         def main : Nat := f 3 4 5\n",
+        "CCPP",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := b * c\n  \
+           if a > b then q - p else 0\n\
+         def main : Nat := f 4 3 5\n",
+        "CCC",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) : Nat :=\n  \
+           let p := a * b\n  \
+           if a > 0 && b > 0 then 10 / p else 0\n\
+         def main : Nat := f 2 3\n",
+        "CP",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) (c : Nat) : Nat\n  \
+           requires a * c <= 1000\n  \
+           requires b * c <= 1000\n  \
+           requires a < b := b * c - a * c\n\
+         def main : Nat := f 2 3 4\n",
+        "PPPCC",
+    ),
+    (
+        "def f (a : Nat) (b : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := b * c\n  \
+           let mut s := 0\n  \
+           for i in a..b do\n    \
+             s := q - p\n  \
+           s\n\
+         def main : Nat := f 2 4 3\n",
+        "CCP",
+    ),
+    (
+        "def f (x : Vec Nat n) (a : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := x.len * c\n  \
+           let y := x[a]\n  \
+           q - p + y\n\
+         def main : Nat := f [1, 2, 3] 1 4\n",
+        "CCCPC",
+    ),
+    (
+        "def f (x : Vec Nat n) (a : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := x.len * c\n  \
+           let i := fin x a\n  \
+           q - p + x[i]\n\
+         def main : Nat := f [1, 2, 3] 1 4\n",
+        "CCCPPC",
+    ),
+    (
+        "def g (a : Nat) (b : Nat) : Nat requires a < b ensures a < b := b - a\n\
+         def f (a : Nat) (b : Nat) (c : Nat) : Nat :=\n  \
+           let p := a * c\n  \
+           let q := b * c\n  \
+           let r := g a b\n  \
+           q - p + r\n\
+         def main : Nat := f 2 4 3\n",
+        "PCCPC",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -465,6 +639,102 @@ fn the_lean_file_of_a_small_program() {
          #print axioms ob_0_1\n"
     );
     assert_eq!(text, wanted);
+}
+
+/// The theorems of the places of `f` in `src`, in order: what each takes
+/// as true, one text a fact, and what it states.
+fn theorems(src: &str) -> Vec<(Vec<String>, String)> {
+    let module = module(src);
+    let text = file(&module, &all(&module, &[]));
+    let of_f = text.split("\n-- ").filter(|part| part.starts_with("f#"));
+    of_f.map(|part| {
+        let (_, stated) = part.split_once("theorem ").expect("a theorem");
+        let (given, goal) = stated.rsplit_once(" :\n").expect("a goal");
+        let facts = given.lines().skip(1);
+        let bare = |fact: &str| {
+            let (_, fact) = fact.split_once(" : ").expect("a fact");
+            fact.strip_suffix(')').expect("a bracket").to_string()
+        };
+        let goal = goal.lines().next().expect("a goal").trim();
+        let goal = goal.strip_suffix(" := by").expect("a proof");
+        (facts.map(bare).collect(), goal.to_string())
+    })
+    .collect()
+}
+
+/// The facts of the last theorem of `f` that say "or".
+fn compared(src: &str) -> Vec<String> {
+    let (facts, _) = theorems(src).pop().expect("a theorem");
+    facts.into_iter().filter(|f| f.contains(r"\/")).collect()
+}
+
+/// `f` of three numbers: `p` and `q` are the products, `body` what follows.
+fn of_products(p: &str, q: &str, body: &str) -> String {
+    format!(
+        "def f (a : Nat) (b : Nat) (c : Nat) : Nat :=\n  \
+           let p := {p}\n  let q := {q}\n  {body}\n"
+    )
+}
+
+#[test]
+fn two_products_are_compared_only_where_the_facts_order_their_factors() {
+    let step = "((v1 <= v0) \\/ ((v3 + v2) <= v4))";
+    let back = "((v0 <= v1) \\/ ((v4 + v2) <= v3))";
+    for p in ["a * c", "c * a"] {
+        for q in ["b * c", "c * b"] {
+            // Nothing puts `a` below `b`, or `b` below `a`.
+            assert!(compared(&of_products(p, q, "p + q")).is_empty());
+            let known =
+                |cond: &str| compared(&of_products(p, q, &format!("if {cond} then p + q else 0")));
+            assert_eq!(known("a < b"), [step], "{p} {q}");
+            assert_eq!(known("b < a"), [back], "{p} {q}");
+            assert_eq!(known("a > b"), [back], "{p} {q}");
+            // By way of another number, and from both sides.
+            assert_eq!(known("a < c && c <= b")[..], [step], "{p} {q}");
+            assert_eq!(known("a == b").len(), 2, "{p} {q}");
+            // Below a number that is written tells nothing of `b`.
+            assert!(known("a < 9 && 3 < b").iter().all(|f| f != step));
+        }
+    }
+    // No factor in common.
+    let src = of_products("a * a", "b * c", "if a < b then p + q else 0");
+    assert!(compared(&src).is_empty());
+}
+
+#[test]
+fn a_fact_of_two_products_is_stated_once() {
+    let body = "if a < b then (if a < b then (if a <= b then q - p else 0) else 0) else 0";
+    let src = of_products("a * c", "b * c", body);
+    assert_eq!(compared(&src).len(), 1);
+    // The products come after what orders them.
+    let after = "def f (a : Nat) (b : Nat) (c : Nat) : Nat requires a < b := b * c - a * c\n";
+    let (facts, goal) = theorems(after).remove(2);
+    let steps: Vec<_> = facts.iter().filter(|f| f.contains(r"\/")).collect();
+    assert_eq!(steps, ["((v1 <= v0) \\/ ((v4 + v2) <= v3))"]);
+    assert!(goal.contains("(v3 - v4)"), "{goal}");
+}
+
+#[test]
+fn a_product_has_one_name_until_its_loop_is_over() {
+    // `omega` sees each product once: what it is, then its name alone.
+    let named = |facts: &[String]| facts.iter().filter(|f| f.contains(" * ")).count();
+    let (facts, goal) = theorems(&of_products("a * b", "b * a", "p + q")).remove(2);
+    assert_eq!(named(&facts), 1, "{facts:?}");
+    assert!(goal.contains("(v3 + v3)"), "{goal}");
+    let src = "def f (d : Nat) (c : Nat) : Nat :=\n  \
+                 let mut s := 0\n  \
+                 for i in 0..d do\n    \
+                   s := i * c\n  \
+                 d * c\n";
+    let all = theorems(src);
+    assert_eq!(all.len(), 2);
+    assert_eq!(named(&all[0].0), 1);
+    assert_eq!(named(&all[1].0), 1, "{:?}", all[1]);
+    // Rows that lie a number apart are tied by an equation.
+    let rows = "def f (r : Nat) (d : Nat) : Nat := (r + 1) * d - r * d\n";
+    let (facts, _) = theorems(rows).pop().expect("a theorem");
+    let tie = "(v3 = (v2 + ((-1 : Int) * v1)))";
+    assert!(facts.iter().any(|f| f == tie), "{facts:?}");
 }
 
 #[test]
@@ -633,7 +903,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (50, 25), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (69, 31), "{faulted:?}");
 }
 
 #[test]

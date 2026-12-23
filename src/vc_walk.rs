@@ -193,30 +193,14 @@ impl Walk<'_> {
                         BinOp::Ge => Some(xv >= yv),
                         _ => None,
                     };
-                    b.map(|t| Prop {
-                        text: if t {
-                            "((0 : Int) = (0 : Int))"
-                        } else {
-                            "((1 : Int) = (0 : Int))"
-                        }
-                        .to_string(),
-                        vars: BTreeSet::new(),
-                    })
+                    b.map(settled)
                 } else if x.text == y.text {
                     let b = match op {
                         BinOp::Eq | BinOp::Le | BinOp::Ge => Some(true),
                         BinOp::Ne | BinOp::Lt | BinOp::Gt => Some(false),
                         _ => None,
                     };
-                    b.map(|t| Prop {
-                        text: if t {
-                            "((0 : Int) = (0 : Int))"
-                        } else {
-                            "((1 : Int) = (0 : Int))"
-                        }
-                        .to_string(),
-                        vars: BTreeSet::new(),
-                    })
+                    b.map(settled)
                 } else if let Some(taut) = range(self.ty(a)).and_then(|(lo, hi)| {
                     if y.lit == Some(lo) || x.lit == Some(hi) {
                         match op {
@@ -234,15 +218,7 @@ impl Walk<'_> {
                         None
                     }
                 }) {
-                    Some(Prop {
-                        text: if taut {
-                            "((0 : Int) = (0 : Int))"
-                        } else {
-                            "((1 : Int) = (0 : Int))"
-                        }
-                        .to_string(),
-                        vars: BTreeSet::new(),
-                    })
+                    Some(settled(taut))
                 } else {
                     match op {
                         BinOp::Eq => Some(rel(&x, "=", &y)),
@@ -265,15 +241,7 @@ impl Walk<'_> {
                     |x: &Prop| matches!(x.text.as_str(), "False" | "((1 : Int) = (0 : Int))");
                 let eq = op == BinOp::Eq;
                 let res = if p.text == q.text {
-                    Prop {
-                        text: if eq {
-                            "((0 : Int) = (0 : Int))"
-                        } else {
-                            "((1 : Int) = (0 : Int))"
-                        }
-                        .to_string(),
-                        vars: BTreeSet::new(),
-                    }
+                    settled(eq)
                 } else if is_t(&q) {
                     if eq {
                         p
@@ -306,14 +274,8 @@ impl Walk<'_> {
                 Val::Bool(res)
             }
             (Val::Variant(ta, _), Val::Variant(tb, _)) if ta != tb => match op {
-                BinOp::Eq => Val::Bool(Prop {
-                    text: "((1 : Int) = (0 : Int))".to_string(),
-                    vars: BTreeSet::new(),
-                }),
-                BinOp::Ne => Val::Bool(Prop {
-                    text: "((0 : Int) = (0 : Int))".to_string(),
-                    vars: BTreeSet::new(),
-                }),
+                BinOp::Eq => Val::Bool(settled(false)),
+                BinOp::Ne => Val::Bool(settled(true)),
                 _ => self.fresh(&Ty::Bool),
             },
             (Val::Variant(ta, fa), Val::Variant(tb, fb))
@@ -333,14 +295,8 @@ impl Walk<'_> {
                 }
             }
             (Val::Vector(x), Val::Vector(y)) => match (x.lit, y.lit, op) {
-                (Some(xl), Some(yl), BinOp::Eq) if xl != yl => Val::Bool(Prop {
-                    text: "((1 : Int) = (0 : Int))".to_string(),
-                    vars: BTreeSet::new(),
-                }),
-                (Some(xl), Some(yl), BinOp::Ne) if xl != yl => Val::Bool(Prop {
-                    text: "((0 : Int) = (0 : Int))".to_string(),
-                    vars: BTreeSet::new(),
-                }),
+                (Some(xl), Some(yl), BinOp::Eq) if xl != yl => Val::Bool(settled(false)),
+                (Some(xl), Some(yl), BinOp::Ne) if xl != yl => Val::Bool(settled(true)),
                 _ => self.fresh(&Ty::Bool),
             },
             _ => self.fresh(&Ty::Bool),
@@ -401,6 +357,17 @@ impl Walk<'_> {
         }
     }
 
+    /// How many facts and products there are, for `back`.
+    fn known(&self) -> (usize, usize) {
+        (self.facts.len(), self.products.len())
+    }
+
+    /// Lets go of the facts and products found since `known` gave these.
+    fn back(&mut self, (facts, products): (usize, usize)) {
+        self.facts.truncate(facts);
+        self.products.truncate(products);
+    }
+
     /// Walks `ops`; whether the end of them is reached.
     pub(super) fn ops(&mut self, ops: &[Op]) -> bool {
         let mut reached = true;
@@ -418,31 +385,33 @@ impl Walk<'_> {
     fn branch(&mut self, cond: Reg, then: &[Op], other: &[Op]) -> bool {
         let c = self.truth(cond);
         let before = self.state.clone();
-        let base = self.facts.len();
-        self.facts.push(c.clone());
+        let base = self.known();
+        self.given(c.clone());
         let then_ends = self.ops(then);
         let then_state = std::mem::replace(&mut self.state, before.clone());
-        let then_facts = self.facts.split_off(base);
-        self.facts.push(not(&c));
+        let then_facts = self.facts.split_off(base.0);
+        let then_products = self.products.split_off(base.1);
+        self.given(not(&c));
         let other_ends = self.ops(other);
         match (then_ends, other_ends) {
             // What the branch that goes on left holds from here.
             (false, true) => return true,
             (true, false) => {
-                self.facts.truncate(base);
+                self.back(base);
                 self.facts.extend(then_facts);
+                self.products.extend(then_products);
                 self.state = then_state;
                 return true;
             }
             (false, false) => {
-                self.facts.truncate(base);
+                self.back(base);
                 self.state = before;
                 return false;
             }
             (true, true) => {}
         }
         let other_state = std::mem::replace(&mut self.state, before);
-        self.facts.truncate(base);
+        self.back(base);
         for (reg, (t, o)) in then_state.into_iter().zip(other_state).enumerate() {
             if t == o {
                 self.state[reg] = t;
@@ -533,10 +502,10 @@ impl Walk<'_> {
                 // Zero-trip loop: body never executes at runtime. Still walk body under
                 // `False` so all obligation sites are counted, then restore exact state.
                 let saved_state = self.state.clone();
-                let base = self.facts.len();
+                let base = self.known();
                 self.facts.push(fixed("False"));
                 self.ops(body);
-                self.facts.truncate(base);
+                self.back(base);
                 self.state = saved_state;
                 return;
             }
@@ -545,16 +514,15 @@ impl Walk<'_> {
         let same =
             bare(self.ty(lo)) == bare(self.ty(var)) && bare(self.ty(hi)) == bare(self.ty(var));
         regs.insert(var, WriteKind::Clobber);
-        let base = self.facts.len();
+        let base = self.known();
         self.forget(&regs);
         if let (true, true, Some(low), Some(high), Some(i)) =
             (steady, same, low, high, self.whole(var))
         {
-            self.facts
-                .push(both(&rel(&low, "<=", &i), "/\\", &rel(&i, "<", &high)));
+            self.given(both(&rel(&low, "<=", &i), "/\\", &rel(&i, "<", &high)));
         }
         self.ops(body);
-        self.facts.truncate(base);
+        self.back(base);
         self.forget(&regs);
     }
 
@@ -599,7 +567,7 @@ impl Walk<'_> {
                 self.kept(dst, *i);
                 if let (Val::Vector(len), Some(x)) = (self.get(*a), self.whole(dst)) {
                     self.facts.push(rel(&lit(0), "<=", &x));
-                    self.facts.push(rel(&x, "<", &len));
+                    self.given(rel(&x, "<", &len));
                 }
                 return;
             }
@@ -634,12 +602,12 @@ impl Walk<'_> {
     fn left(&mut self, body: &[Op], again: bool) {
         let mut regs = BTreeMap::new();
         written(body, &mut regs);
-        let base = self.facts.len();
+        let base = self.known();
         if again {
             self.forget(&regs);
         }
         self.ops(body);
-        self.facts.truncate(base);
+        self.back(base);
         self.forget(&regs);
     }
 
@@ -726,15 +694,7 @@ impl Walk<'_> {
             }
             Op::IsVariant(d, a, tag) => match self.get(*a) {
                 Val::Variant(t, _) => {
-                    let p = Prop {
-                        text: if t == *tag {
-                            "((0 : Int) = (0 : Int))"
-                        } else {
-                            "((1 : Int) = (0 : Int))"
-                        }
-                        .to_string(),
-                        vars: BTreeSet::new(),
-                    };
+                    let p = settled(t == *tag);
                     self.set(*d, Val::Bool(p));
                 }
                 _ => self.unknown(*d),
@@ -784,7 +744,7 @@ impl Walk<'_> {
                                     goals: Vec::new(),
                                     quiet: true,
                                     sizes: BTreeMap::new(),
-                                    mul_atoms: Vec::new(),
+                                    products: Vec::new(),
                                     ensures_checks: Vec::new(),
                                     req_checks: Vec::new(),
                                 };
@@ -805,7 +765,7 @@ impl Walk<'_> {
                                 for cond in &callee.ensures {
                                     sub.ops(&cond.ops);
                                     if let Val::Bool(prop) = sub.get(cond.holds) {
-                                        self.facts.push(prop);
+                                        self.given(prop);
                                     }
                                 }
                                 self.next = sub.next;

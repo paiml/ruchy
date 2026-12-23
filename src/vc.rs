@@ -25,6 +25,12 @@
 //!   written; replacing an element keeps the length.
 //! - The quotient and the remainder of a division by a literal above
 //!   zero lie between zero and the dividend, or below the divisor.
+//! - A product of two unknowns has a sign that follows from theirs, is
+//!   no less than one factor where the other is not zero, and is at least
+//!   `c` more than another where its other factor is the greater:
+//!   `a < b` gives `a * c + c <= b * c`. `vc_mul.rs` states these, and
+//!   `lean/prelude_proofs.lean` proves each of any two numbers, from
+//!   `rect_mul_step` to `product_apart`.
 //!
 //! What is not stated, and so is never proven here: that a `total`
 //! function ends (`total.rs` has its own rules), contracts, the
@@ -72,10 +78,13 @@ struct Term {
 }
 
 /// A statement: Lean text over the unknowns `vars`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Prop {
     text: String,
     vars: BTreeSet<u32>,
+    /// `(a, b)` where it may say that `a` is no more than `b`. Only which
+    /// products are compared goes by it (`vc_mul.rs`), never what is stated.
+    order: BTreeSet<(u32, u32)>,
 }
 
 /// What is known of the value in a register.
@@ -101,6 +110,8 @@ mod alg;
 use alg::*;
 #[path = "vc_contract.rs"]
 mod contract;
+#[path = "vc_mul.rs"]
+mod mul;
 
 fn lit(n: i128) -> Term {
     Term {
@@ -117,8 +128,17 @@ fn join(a: &BTreeSet<u32>, b: &BTreeSet<u32>) -> BTreeSet<u32> {
 fn fixed(text: &str) -> Prop {
     Prop {
         text: text.to_string(),
-        vars: BTreeSet::new(),
+        ..Prop::default()
     }
+}
+
+/// A statement about nothing unknown that holds, or one that does not.
+fn settled(holds: bool) -> Prop {
+    fixed(if holds {
+        "((0 : Int) = (0 : Int))"
+    } else {
+        "((1 : Int) = (0 : Int))"
+    })
 }
 
 /// `a <word> b`, as in `a <= b`.
@@ -126,22 +146,18 @@ fn rel(a: &Term, word: &str, b: &Term) -> Prop {
     Prop {
         text: format!("({} {word} {})", a.text, b.text),
         vars: join(&a.vars, &b.vars),
+        order: mul::order(a, word, b),
     }
 }
 
 fn not(p: &Prop) -> Prop {
     if matches!(p.text.as_str(), "True" | "((0 : Int) = (0 : Int))") {
-        return Prop {
-            text: "((1 : Int) = (0 : Int))".to_string(),
-            vars: BTreeSet::new(),
-        };
+        return settled(false);
     }
     if matches!(p.text.as_str(), "False" | "((1 : Int) = (0 : Int))") {
-        return Prop {
-            text: "((0 : Int) = (0 : Int))".to_string(),
-            vars: BTreeSet::new(),
-        };
+        return settled(true);
     }
+    let order = p.order.iter().map(|(a, b)| (*b, *a)).collect();
     if let Some(inner) = p
         .text
         .strip_prefix("(Not ")
@@ -151,12 +167,14 @@ fn not(p: &Prop) -> Prop {
             return Prop {
                 text: inner.to_string(),
                 vars: p.vars.clone(),
+                order,
             };
         }
     }
     Prop {
         text: format!("(Not {})", p.text),
         vars: p.vars.clone(),
+        order,
     }
 }
 
@@ -165,6 +183,7 @@ fn both(p: &Prop, word: &str, q: &Prop) -> Prop {
     Prop {
         text: format!("({} {word} {})", p.text, q.text),
         vars: join(&p.vars, &q.vars),
+        order: p.order.union(&q.order).copied().collect(),
     }
 }
 
@@ -329,8 +348,8 @@ struct Walk<'a> {
     quiet: bool,
     /// The unknown that stands for each size name of the function.
     sizes: BTreeMap<String, Term>,
-    /// Nonlinear products `(x, y, v)` where `v = x * y`, for `rect_mul_step` bilinear bounds.
-    mul_atoms: Vec<(Term, Term, Term)>,
+    /// The products of two unknowns found on the way to where the walk is.
+    products: Vec<mul::Product>,
     /// Per-`ensures` Lean proof statements collected at every `Op::Ret`.
     ensures_checks: Vec<Option<Vec<contract::SiteGoal>>>,
     /// Per-`Op::Call` `requires` Lean proof statements collected in body.
@@ -525,7 +544,7 @@ impl Walk<'_> {
     fn checked(&mut self, kind: Kind, goal: Option<Prop>) {
         self.site(kind, goal.clone());
         if let Some(goal) = goal {
-            self.facts.push(goal);
+            self.given(goal);
         }
     }
 
@@ -577,6 +596,15 @@ impl Walk<'_> {
                     lit: None,
                     vars: join(&x.vars, &y.vars),
                 };
+                // A product of two unknowns is given a name, so that the
+                // statements stay linear, and what is known of it comes
+                // before its own place: `i * d` fits where `d * d` does.
+                if op == BinOp::Mul && x.lit.is_none() && y.lit.is_none() {
+                    let v = self.product(&x, &y, &result, lo == 0);
+                    self.checked(kind, Some(within(&v, lo, hi)));
+                    self.set(dst, Val::Whole(v));
+                    return;
+                }
                 self.checked(kind, Some(within(&result, lo, hi)));
                 let identity = match op {
                     BinOp::Add if y.lit == Some(0) => Some(x.clone()),
@@ -657,79 +685,10 @@ impl Walk<'_> {
                         }),
                     _ => None,
                 };
-                // A product of two unknowns is given a name: the
-                // statements stay linear.
-                let linear = op != BinOp::Mul || x.lit.is_some() || y.lit.is_some();
                 match (value, identity) {
                     (Some(n), _) => self.set(dst, Val::Whole(lit(n))),
                     (None, Some(simp)) => self.set(dst, Val::Whole(simp)),
-                    (None, None) if linear => self.set(dst, Val::Whole(result)),
-                    (None, None) => {
-                        let v = self.var();
-                        self.facts.push(rel(&v, "=", &result));
-                        if op == BinOp::Mul {
-                            let zero = lit(0);
-                            if x.text == y.text {
-                                self.facts.push(rel(&zero, "<=", &v));
-                            } else {
-                                let nonneg =
-                                    both(&rel(&zero, "<=", &x), r"/\", &rel(&zero, "<=", &y));
-                                self.facts
-                                    .push(both(&not(&nonneg), r"\/", &rel(&zero, "<=", &v)));
-                                let pos = both(&rel(&zero, "<", &x), r"/\", &rel(&zero, "<", &y));
-                                self.facts
-                                    .push(both(&not(&pos), r"\/", &rel(&zero, "<", &v)));
-                                let neg_pos =
-                                    both(&rel(&x, "<", &zero), r"/\", &rel(&y, "<", &zero));
-                                self.facts
-                                    .push(both(&not(&neg_pos), r"\/", &rel(&zero, "<", &v)));
-                                let mix1 = both(&rel(&x, "<", &zero), r"/\", &rel(&zero, "<", &y));
-                                self.facts
-                                    .push(both(&not(&mix1), r"\/", &rel(&v, "<", &zero)));
-                                let mix2 = both(&rel(&zero, "<", &x), r"/\", &rel(&y, "<", &zero));
-                                self.facts
-                                    .push(both(&not(&mix2), r"\/", &rel(&v, "<", &zero)));
-                            }
-                            let add_step = |facts: &mut Vec<Prop>,
-                                            i_t: &Term,
-                                            r_t: &Term,
-                                            c_t: &Term,
-                                            ic: &Term,
-                                            rc: &Term| {
-                                let zero = lit(0);
-                                let cond = both(
-                                    &rel(&zero, "<=", i_t),
-                                    r"/\",
-                                    &both(&rel(i_t, "<", r_t), r"/\", &rel(&zero, "<=", c_t)),
-                                );
-                                let ic_plus_c = Term {
-                                    text: format!("({} + {})", ic.text, c_t.text),
-                                    lit: None,
-                                    vars: join(&ic.vars, &c_t.vars),
-                                };
-                                let concl =
-                                    both(&rel(&zero, "<=", ic), r"/\", &rel(&ic_plus_c, "<=", rc));
-                                facts.push(both(&not(&cond), r"\/", &concl));
-                            };
-                            for (px, py, pv) in &self.mul_atoms {
-                                if x.text == px.text && y.text != py.text {
-                                    add_step(&mut self.facts, &y, py, &x, &v, pv);
-                                    add_step(&mut self.facts, py, &y, &x, pv, &v);
-                                } else if x.text == py.text && y.text != px.text {
-                                    add_step(&mut self.facts, &y, px, &x, &v, pv);
-                                    add_step(&mut self.facts, px, &y, &x, pv, &v);
-                                } else if y.text == px.text && x.text != py.text {
-                                    add_step(&mut self.facts, &x, py, &y, &v, pv);
-                                    add_step(&mut self.facts, py, &x, &y, pv, &v);
-                                } else if y.text == py.text && x.text != px.text {
-                                    add_step(&mut self.facts, &x, px, &y, &v, pv);
-                                    add_step(&mut self.facts, px, &x, &y, pv, &v);
-                                }
-                            }
-                            self.mul_atoms.push((x.clone(), y.clone(), v.clone()));
-                        }
-                        self.set(dst, Val::Whole(v));
-                    }
+                    (None, None) => self.set(dst, Val::Whole(result)),
                 }
             }
             _ => self.divided(dst, kind, &x, &y, lo),
@@ -769,7 +728,7 @@ fn walk_body<'a>(
         goals: Vec::new(),
         quiet: true,
         sizes: BTreeMap::new(),
-        mul_atoms: Vec::new(),
+        products: Vec::new(),
         ensures_checks: vec![Some(Vec::new()); func.ensures.len()],
         req_checks: Vec::new(),
     };
@@ -779,7 +738,7 @@ fn walk_body<'a>(
     for cond in &func.requires {
         walk.ops(&cond.ops);
         let holds = walk.truth(cond.holds);
-        walk.facts.push(holds);
+        walk.given(holds);
     }
     walk.quiet = false;
     walk.ops(&func.body);
@@ -795,7 +754,7 @@ fn goals_with(
     let enter = |walk: &mut Walk| {
         walk.state = vec![Val::Other; func.regs.len()];
         walk.facts.clear();
-        walk.mul_atoms.clear();
+        walk.products.clear();
         for p in &func.params {
             walk.unknown(*p);
         }
@@ -805,13 +764,14 @@ fn goals_with(
     for cond in &func.requires {
         walk.ops(&cond.ops);
         let holds = walk.truth(cond.holds);
-        walk.facts.push(holds);
+        walk.given(holds);
     }
     // Each `ensures`, with nothing known: the body may have written any
     // register.
     for cond in &func.ensures {
         walk.state = vec![Val::Other; func.regs.len()];
         walk.facts.clear();
+        walk.products.clear();
         for reg in 0..func.regs.len() {
             walk.unknown(reg as Reg);
         }

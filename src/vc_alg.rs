@@ -1,6 +1,6 @@
 //! Pure algebraic & structural simplification helpers for `src/vc.rs`.
 
-use super::{both, rel, Prop, Term, Val};
+use super::{both, rel, settled, Prop, Term, Val};
 use std::collections::BTreeSet;
 
 pub(super) fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
@@ -10,10 +10,7 @@ pub(super) fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
             (Val::Whole(x), Val::Whole(y)) => {
                 if let (Some(xl), Some(yl)) = (x.lit, y.lit) {
                     if xl != yl {
-                        return Some(Prop {
-                            text: "((1 : Int) = (0 : Int))".to_string(),
-                            vars: BTreeSet::new(),
-                        });
+                        return Some(settled(false));
                     }
                     continue;
                 }
@@ -31,10 +28,7 @@ pub(super) fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
             (Val::Fields(sa), Val::Fields(sb)) if sa.len() == sb.len() => fields_eq_prop(sa, sb)?,
             (Val::Variant(ta, sa), Val::Variant(tb, sb)) => {
                 if ta != tb {
-                    return Some(Prop {
-                        text: "((1 : Int) = (0 : Int))".to_string(),
-                        vars: BTreeSet::new(),
-                    });
+                    return Some(settled(false));
                 }
                 if sa.len() != sb.len() {
                     return None;
@@ -48,10 +42,7 @@ pub(super) fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
             None => step,
         });
     }
-    Some(acc.unwrap_or_else(|| Prop {
-        text: "((0 : Int) = (0 : Int))".to_string(),
-        vars: BTreeSet::new(),
-    }))
+    Some(acc.unwrap_or_else(|| settled(true)))
 }
 
 pub(super) fn strip_neg(t: &Term) -> Option<Term> {
