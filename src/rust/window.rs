@@ -90,6 +90,12 @@ pub(super) struct Windows {
     pointers: usize,
     /// The windows that a loop around gives at each of its turns.
     chunks: Vec<Window>,
+    /// The strip that a read of an element uses, and its place in it.
+    strips: HashMap<*const Op, (usize, u64)>,
+    /// How many strips there are.
+    strip_count: usize,
+    /// The comparisons that are true wherever they are made.
+    sure: HashSet<*const Op>,
     /// Whether this is the copy of a loop for when they are not.
     pub plain: bool,
 }
@@ -607,6 +613,7 @@ impl Windows {
         let id = std::ptr::from_ref(op);
         match op {
             Op::Index(d, ..) => Some((*d, format!("{}.clone()", self.element(op)?))),
+            Op::Bin(d, ..) if self.sure.contains(&id) => Some((*d, "true".to_string())),
             Op::Bin(d, kind, a, b) if self.smooth.contains(&id) => {
                 let word = match kind {
                     BinOp::Add => "add",
@@ -621,6 +628,9 @@ impl Windows {
 
     /// The element that `op` reads or writes, if it is in a window.
     pub(super) fn element(&self, op: &Op) -> Option<String> {
+        if let Some((k, at)) = self.strips.get(&std::ptr::from_ref(op)) {
+            return Some(format!("s{k}[{at}]"));
+        }
         let (k, far) = self.at.get(&std::ptr::from_ref(op))?;
         let Far { var, lo } = far;
         Some(match lo {
@@ -699,6 +709,25 @@ impl Windows {
             format!("m{of}"),
             format!("*q{k}.wrapping_add(r{var} as usize)"),
         ])
+    }
+
+    /// Has the loop being written use `count` strips more, whose elements are
+    /// read at `at`, with the arithmetic `smooth` and the comparison `test`.
+    /// The number of the first strip.
+    pub(super) fn strips(
+        &mut self,
+        count: usize,
+        at: Vec<(*const Op, usize, u64)>,
+        smooth: Vec<*const Op>,
+        test: Option<*const Op>,
+    ) -> usize {
+        let first = self.strip_count;
+        self.strip_count += count;
+        let at = at.into_iter().map(|(op, k, at)| (op, (first + k, at)));
+        self.strips.extend(at);
+        self.smooth.extend(smooth);
+        self.sure.extend(test);
+        first
     }
 
     /// Whether a window in use starts at the first value of `var`.
