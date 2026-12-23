@@ -5,6 +5,7 @@
 
 use ruchy::cli::{run, FAULTED, OK, REJECTED};
 use std::path::PathBuf;
+use std::process::Command;
 
 /// A file holding `src`, in a directory of this test run.
 fn file(name: &str, src: &str) -> String {
@@ -110,6 +111,28 @@ fn planted() -> Vec<(&'static str, String, &'static str, &'static str)> {
             calls,
             "down#1 the result of a `+` fits",
         ),
+        (
+            "requires",
+            "def small (n : Nat) : Bool requires n <= 5 := n <= 3\n\
+             def f (n : Nat) : Nat requires small n := n\n\
+             def main : Nat := if small 2 then f 9 else 0\n",
+            "a `requires` of `small` does not hold",
+            "small#0 `requires` 1 holds at each call",
+        ),
+        (
+            "deep-requires",
+            "def down (n : Nat) : Nat requires n == 0 || down (n - 1) == 0 := 0\n\
+             def main : Nat := down 1000000\n",
+            calls,
+            "down#0 `requires` 1 holds at each call",
+        ),
+        (
+            "deep-ensures",
+            "def down (n : Nat) : Nat ensures n == 0 || down (n - 1) == 0 := 0\n\
+             def main : Nat := down 1000000\n",
+            calls,
+            "down#0 `ensures` 1 holds at each return",
+        ),
     ];
     let with = |(name, src, fault, place): Planted| (name, src.replace("MIN", MIN), fault, place);
     each.into_iter().map(with).collect()
@@ -130,6 +153,30 @@ fn each_planted_fault_is_reported() {
         assert!(out.lines().any(|l| l == line), "{name}: {out}");
         assert_eq!(ruchy(&["prove", "--strict", &f]).0, REJECTED, "{name}");
     }
+}
+
+/// The emitted Rust of a planted program ends as its run does.
+#[test]
+fn each_planted_fault_is_in_the_rust() {
+    let build = |(name, src, fault, _): (&str, String, &str, &str)| {
+        let f = file(&format!("rust-{name}"), &src);
+        let bin = format!("{f}.bin");
+        let args = ["build", &f, "-o", &bin];
+        let (status, _, err) = ruchy(&args);
+        assert_eq!((status, err.as_str()), (OK, ""), "{name}");
+        let done = Command::new(&bin).output().unwrap();
+        assert_eq!(done.status.code(), Some(FAULTED.into()), "{name}: {done:?}");
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(
+            err.ends_with(&format!(": fault: {fault}\n")),
+            "{name}: {err}"
+        );
+    };
+    std::thread::scope(|s| {
+        for plant in planted() {
+            s.spawn(move || build(plant));
+        }
+    });
 }
 
 /// With Lean looking for a proof of each place: the place that faults

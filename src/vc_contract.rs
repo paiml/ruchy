@@ -18,27 +18,37 @@ pub(super) struct ContractGoals {
     pub(super) req_calls: Vec<(String, Vec<Option<SiteGoal>>)>,
 }
 
+/// The functions with calls that no walk records, so that their `requires`
+/// is not settled by the calls that are: `main`, a tool and an exported
+/// function are called from outside, a function that is a value may be called
+/// anywhere, and a call in a contract is left out by the walk of a body.
 fn escaped_fns(module: &Module) -> BTreeSet<&str> {
-    fn scan<'a>(ops: &'a [Op], out: &mut BTreeSet<&'a str>) {
+    fn scan<'a>(ops: &'a [Op], contract: bool, out: &mut BTreeSet<&'a str>) {
         for op in ops {
             match op {
                 Op::FnRef(_, name) | Op::Closure(_, name, _) => {
                     out.insert(name.as_str());
                 }
-                Op::If(_, t, e) => {
-                    scan(t, out);
-                    scan(e, out);
+                Op::Call(_, name, _) if contract => {
+                    out.insert(name.as_str());
                 }
-                Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => scan(b, out),
+                Op::If(_, t, e) => {
+                    scan(t, contract, out);
+                    scan(e, contract, out);
+                }
+                Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => scan(b, contract, out),
                 _ => {}
             }
         }
     }
     let mut out = BTreeSet::new();
     for f in &module.fns {
-        scan(&f.body, &mut out);
+        if f.name == "main" || f.tool || f.export {
+            out.insert(f.name.as_str());
+        }
+        scan(&f.body, false, &mut out);
         for c in f.requires.iter().chain(&f.ensures) {
-            scan(&c.ops, &mut out);
+            scan(&c.ops, true, &mut out);
         }
     }
     out
@@ -123,8 +133,7 @@ pub(super) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTr
                     ens_idx += 1;
                 }
                 Kind::Requires => {
-                    if func.name != "main" && !func.export && !escaped.contains(func.name.as_str())
-                    {
+                    if !escaped.contains(func.name.as_str()) {
                         if let Some(calls) = by_callee.get(func.name.as_str()) {
                             if !calls.is_empty()
                                 && calls
@@ -170,7 +179,7 @@ pub(super) fn emit_fn_contract_theorems(
                 ens_idx += 1;
             }
             Kind::Requires => {
-                if func.name != "main" && !func.export && !escaped.contains(func.name.as_str()) {
+                if !escaped.contains(func.name.as_str()) {
                     if let Some(calls) = by_callee.get(func.name.as_str()) {
                         if !calls.is_empty() {
                             let sites: Option<Vec<SiteGoal>> = calls
