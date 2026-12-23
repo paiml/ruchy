@@ -12,7 +12,7 @@
 use crate::ast::UnOp;
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
@@ -454,8 +454,16 @@ struct FnEmit<'a> {
     block_depths: Vec<u32>,
     block_broken: Vec<bool>,
     fn_refs: BTreeMap<Reg, String>,
-    closures: BTreeMap<Reg, (String, Vec<Reg>)>,
+    /// A `fun` that uses variables around it: its function, and the locals
+    /// with their values.
+    closures: BTreeMap<Reg, (String, Vec<u32>)>,
+    /// The local for a variable that a `fun` uses and that is written again
+    /// somewhere: it keeps the value of when the `fun` was made.
+    kept: BTreeMap<(Reg, Reg), u32>,
     prim_refs: BTreeMap<Reg, String>,
+    /// Registers that more than one operation writes, or an operation and a
+    /// call: which function such a one holds is known only at run time.
+    rewritten: BTreeSet<Reg>,
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
     helpers: &'a mut Vec<HelperKind>,
@@ -504,6 +512,14 @@ fn emit_func(
     let tmp_f32 = next_local + 5;
     extra_locals.push(F32);
 
+    let rewritten = rewritten(f);
+    let mut kept = BTreeMap::new();
+    keep(&f.body, &rewritten, &mut |of, r| {
+        extra_locals.push(wasm_ty_in(&f.regs[r as usize], types, &mut Vec::new())?);
+        kept.insert((of, r), tmp_f32 + 1 + kept.len() as u32);
+        Ok(())
+    })?;
+
     let mut em = FnEmit {
         f,
         fn_index,
@@ -520,7 +536,9 @@ fn emit_func(
         block_broken: Vec::new(),
         fn_refs: BTreeMap::new(),
         closures: BTreeMap::new(),
+        kept,
         prim_refs: BTreeMap::new(),
+        rewritten,
         type_sigs,
         used_table,
         helpers,
@@ -835,26 +853,37 @@ impl FnEmit<'_> {
         }
     }
 
-    /// A built-in that `op` hands on as a value. Only a call of it and `map`
-    /// write it in line. It has no place in the table, so any other use would
-    /// call the first function there.
-    fn handed_on(&self, op: &Op) -> Option<&str> {
+    /// Why `op` cannot be written, if it hands on as a value a built-in or a
+    /// `fun` that uses variables around it. Only a call, `map` and `fold`
+    /// write these in line. They have no place in the table, so any other use
+    /// would call the first function there. A register that is written again
+    /// may hold another by the time it is called.
+    fn handed_on(&self, op: &Op) -> Option<String> {
         let in_line = match op {
-            Op::Move(..) => return None,
+            Op::Move(d, _) if !self.rewritten.contains(d) => return None,
             Op::CallReg(_, f, _) => Some(*f),
-            Op::Prim(_, name, args) if name == "map" => args.first().copied(),
+            Op::Prim(_, name, args) if name == "map" || name == "fold" => args.first().copied(),
             _ => None,
         };
-        let (_, reads) = crate::verify::parts(op);
+        let (dst, reads) = crate::verify::parts(op);
+        let again = dst.is_some_and(|d| self.rewritten.contains(&d));
+        match op {
+            Op::PrimRef(_, name) if again => return Some(no_value(name)),
+            Op::Closure(_, _, used) if again && !used.is_empty() => {
+                return Some(NO_CLOSURE.to_string());
+            }
+            _ => {}
+        }
         let mut given = reads.iter().filter(|r| Some(**r) != in_line);
-        given
-            .find_map(|r| self.prim_refs.get(r))
-            .map(String::as_str)
+        given.find_map(|r| {
+            let closure = self.closures.get(r).map(|_| NO_CLOSURE.to_string());
+            self.prim_refs.get(r).map(|n| no_value(n)).or(closure)
+        })
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<Option<u32>, String> {
-        if let Some(name) = self.handed_on(op) {
-            return Err(no_value(name));
+        if let Some(why) = self.handed_on(op) {
+            return Err(why);
         }
         if self.is_noop(op) {
             return Ok(None);
@@ -969,7 +998,8 @@ impl FnEmit<'_> {
     }
 
     fn emit_move(&mut self, d: &Reg, a: &Reg) {
-        if let Some(name) = self.fn_refs.get(a).cloned() {
+        let once = !self.rewritten.contains(d);
+        if let Some(name) = self.fn_refs.get(a).filter(|_| once).cloned() {
             self.fn_refs.insert(*d, name);
             self.closures.remove(d);
             self.prim_refs.remove(d);
@@ -998,7 +1028,9 @@ impl FnEmit<'_> {
             .fn_index
             .get(name)
             .ok_or_else(|| format!("direct WASM unknown function ref `{name}`"))?;
-        self.fn_refs.insert(*d, name.to_string());
+        if !self.rewritten.contains(d) {
+            self.fn_refs.insert(*d, name.to_string());
+        }
         self.closures.remove(d);
         self.i32_const(idx as i32);
         self.local_set(self.reg_local[*d as usize]);
@@ -1009,8 +1041,23 @@ impl FnEmit<'_> {
         if !self.fn_index.contains_key(name) {
             return Err(format!("direct WASM unknown closure target `{name}`"));
         }
-        self.closures
-            .insert(*d, (name.to_string(), captures.to_vec()));
+        // One that uses nothing around it is a function like any other.
+        if captures.is_empty() {
+            return self.emit_fn_ref(d, name);
+        }
+        let mut values = Vec::with_capacity(captures.len());
+        for r in captures {
+            let local = self.reg_local[*r as usize];
+            let Some(&own) = self.kept.get(&(*d, *r)) else {
+                values.push(local);
+                continue;
+            };
+            self.emit_mark_vec_shared(*r);
+            self.local_get(local);
+            self.local_set(own);
+            values.push(own);
+        }
+        self.closures.insert(*d, (name.to_string(), values));
         self.fn_refs.remove(d);
         self.i32_const(0);
         self.local_set(self.reg_local[*d as usize]);
@@ -1022,8 +1069,8 @@ impl FnEmit<'_> {
             self.emit_prim_unary_inline(&pname, args)?;
         } else if let Some((name, caps)) = self.closures.get(f_reg).cloned() {
             let callee_idx = self.fn_index[name.as_str()];
-            for c in &caps {
-                self.local_get(self.reg_local[*c as usize]);
+            for local in caps {
+                self.local_get(local);
             }
             for a in args {
                 self.local_get(self.reg_local[*a as usize]);
@@ -1434,6 +1481,53 @@ fn prim_value(name: &str) -> Result<(), String> {
         "int_to_f64" | "f64_to_f32" | "f32_to_f64" | "nat" => Ok(()),
         other => Err(no_value(other)),
     }
+}
+
+const NO_CLOSURE: &str = "direct WASM does not yet support a `fun` that uses variables around it \
+                          as a value, only a call of it, `map` and `fold`";
+
+/// The registers of `f` that are written in more than one place.
+fn rewritten(f: &Func) -> BTreeSet<Reg> {
+    fn writes(ops: &[Op], once: &mut BTreeSet<Reg>, again: &mut BTreeSet<Reg>) {
+        for op in ops {
+            let var = match op {
+                Op::For(var, ..) => Some(*var),
+                _ => None,
+            };
+            for d in crate::verify::parts(op).0.into_iter().chain(var) {
+                if !once.insert(d) {
+                    again.insert(d);
+                }
+            }
+            for list in crate::rust::inner(op) {
+                writes(list, once, again);
+            }
+        }
+    }
+    let mut once: BTreeSet<Reg> = f.params.iter().copied().collect();
+    let mut again = BTreeSet::new();
+    writes(&f.body, &mut once, &mut again);
+    again
+}
+
+/// Calls `each` for a `fun` and a variable that it uses, of those in `again`.
+fn keep(
+    ops: &[Op],
+    again: &BTreeSet<Reg>,
+    each: &mut dyn FnMut(Reg, Reg) -> Result<(), String>,
+) -> Result<(), String> {
+    for op in ops {
+        if let Op::Closure(d, _, used) = op {
+            let used: BTreeSet<Reg> = used.iter().copied().collect();
+            for r in used.intersection(again) {
+                each(*d, *r)?;
+            }
+        }
+        for list in crate::rust::inner(op) {
+            keep(list, again, each)?;
+        }
+    }
+    Ok(())
 }
 
 fn no_value(name: &str) -> String {

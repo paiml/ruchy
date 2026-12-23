@@ -508,7 +508,7 @@ impl FnEmit<'_> {
         &mut self,
         fn_arg: Reg,
         prim_ref: Option<&str>,
-        closure: Option<&(String, Vec<Reg>)>,
+        closure: Option<&(String, Vec<u32>)>,
         fn_ref: Option<&str>,
         sig: impl FnOnce(&mut Self) -> Result<(Vec<u8>, u8), String>,
         ctx: &str,
@@ -559,8 +559,8 @@ impl FnEmit<'_> {
         self.emit_alloc_vec_loop(dst_loc, out_esz, |e| e.emit_vec_len(xs_loc))?;
         self.emit_elem_addr(dst_loc, out_esz);
         if let Some((_, ref caps)) = closure {
-            for c in caps {
-                self.local_get(self.reg_local[*c as usize]);
+            for local in caps {
+                self.local_get(*local);
             }
         }
         self.emit_elem_addr(xs_loc, in_esz);
@@ -605,8 +605,8 @@ impl FnEmit<'_> {
         self.local_set(self.tmp_i32_a);
         self.emit_loop_start();
         if let Some((_, ref caps)) = closure {
-            for c in caps {
-                self.local_get(self.reg_local[*c as usize]);
+            for local in caps {
+                self.local_get(*local);
             }
         }
         self.local_get(dst_loc);
