@@ -80,7 +80,7 @@ def main : f64 :=
 | `ruchy prove <file>` | Discharge arithmetic/bounds obligations via Lean 4.37.1 (`RUCHY_LEAN`) |
 | `ruchy transpile <file>` | Emit std-only Rust (+ `.lean` and `pv` `.contract.yaml` with `--out`; 124 built-ins) |
 | `ruchy build <file>` | Compile standalone native binary via `rustc` (`--prove`, `--strict`, `--size`, `--native`) |
-| `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--ptx`) |
+| `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--asm`, `--ptx`) |
 | `ruchy judge <program> <recipe>` | Prove with Lean that a faster version gives the same for every input, then time both |
 | `ruchy bake <file>` | Bake & SHA-256 verify `< 4 KiB` Direct WASM or offline HTML5 Canvas (`--html`) |
 | `ruchy wasm <file>` | Emit Direct WASM (`--direct`) or WASI module (`RUCHY_WASM_RUNTIME`) |

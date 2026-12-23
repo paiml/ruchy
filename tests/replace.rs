@@ -46,7 +46,11 @@ impl Pair {
     }
 
     fn replace(&self, name: &str, options: &[&str]) -> Ran {
-        let def = format!("{}:{name}", self.at("a.ruchy"));
+        self.replace_as(name, name, options)
+    }
+
+    fn replace_as(&self, def: &str, name: &str, options: &[&str]) -> Ran {
+        let def = format!("{}:{def}", self.at("a.ruchy"));
         let target = format!("{}:{name}", self.at("a.rs"));
         let mut args = vec!["replace", &def, &target];
         args.extend(options);
@@ -217,6 +221,132 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
             assert!((101_900..=102_000).contains(&inputs), "{inputs}");
         }
     }
+}
+
+/// Whole numbers smaller than a `Nat`: as numbers, in slices, and the
+/// `usize` of a length or a count as the result.
+#[test]
+fn bytes_and_other_small_whole_numbers_are_a_nat() {
+    let ruchy = "def count (xs : Vec Nat n) (c : Nat) : Nat :=
+  let mut k := 0
+  for i in 0..xs.len do
+    if xs[i] == c then
+      k := k + 1
+  k
+def mixed (a : Vec Nat n) (b : Vec Nat n) (c : Nat) (d : Nat) : Nat :=
+  let mut s := c
+  for i in 0..a.len do
+    s := wrapping_add (wrapping_mul s 31) (a[i] + b[i])
+  if d > 7 then wrapping_add s d else s
+def size (xs : Vec Nat n) : Nat := xs.len
+";
+    let rust = "#[inline(never)]
+pub fn count(xs: &[u8], c: u8) -> usize {
+    let mut k = 0;
+    for x in xs {
+        if std::hint::black_box(*x) == c { k += 1; }
+    }
+    k
+}
+#[inline(never)]
+pub fn mixed(a: &[u16], b: &[u32], c: usize, d: u8) -> u64 {
+    let mut s = c as u64;
+    for (x, y) in a.iter().zip(b) {
+        s = s.wrapping_mul(31).wrapping_add(u64::from(std::hint::black_box(*x)) + u64::from(*y));
+    }
+    if d > 7 { s.wrapping_add(d.into()) } else { s }
+}
+pub fn size(xs: &[u8]) -> usize { std::hint::black_box(xs).iter().map(|_| 1).sum() }
+pub fn short(xs: &[u8]) -> u8 { xs.len() as u8 }
+pub fn wrong(xs: &[u8], c: u8) -> usize { xs.iter().filter(|x| **x == c && c != 255).count() }
+";
+    let pair = Pair::new("replace-bytes", ruchy, rust);
+    for name in ["count", "mixed"] {
+        let ran = pair.replace(name, &[]);
+        assert_eq!(ran.status, Some(0), "{name}: {}{}", ran.err, ran.out);
+        assert!(ran.out.contains("the same result for"), "{}", ran.out);
+    }
+    let ran = pair.replace("size", &["--allow-tie"]);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+    let written = pair.rust();
+    assert!(written.contains("xs.len()\n"), "{written}");
+    let ran = pair.check();
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+
+    let ran = pair.replace_as("size", "short", &[]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(
+        ran.err.contains("which not every `Nat` fits"),
+        "{}",
+        ran.err
+    );
+    // The mistake is only at one value of 256.
+    let ran = pair.replace_as("count", "wrong", &[]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("not the same function"), "{}", ran.err);
+}
+
+/// Which body wins depends on the machine; that it is one of those there
+/// are, right and as `--check` writes it does not.
+#[test]
+fn proven_machine_code_is_written_only_where_it_is_faster() {
+    let ruchy = "def count (text : Vec Nat n) (one : Nat) : Nat :=
+  let mut found := 0
+  for i in 0..text.len do
+    if text[i] == one then
+      found := found + 1
+  found
+def last (text : Vec Nat n) (one : Nat) : Nat :=
+  let mut found := one
+  for i in 0..text.len do
+    found := text[i]
+  found
+";
+    let rust = "#[inline(never)]
+pub fn count(text: &[u8], one: u8) -> usize {
+    let mut found = 0;
+    for x in text {
+        if std::hint::black_box(*x) == one { found += 1; }
+    }
+    found
+}
+pub fn last(text: &[u8], one: u8) -> u64 { (*text.last().unwrap_or(&one)).into() }
+";
+    let pair = Pair::new("replace-asm", ruchy, rust);
+    let ran = pair.replace("last", &["--asm"]);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(
+        ran.err.contains("no proven machine code for this"),
+        "{}",
+        ran.err
+    );
+    assert_eq!(pair.rust(), rust);
+
+    let page = pair.at("page.html");
+    let options = ["--asm", "--lengths", "64,4096", "--report", &page];
+    let ran = pair.replace("count", &options);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+    assert!(ran.out.contains("proven in Lean: lean/asm/"), "{}", ran.out);
+    let written = pair.rust();
+    let kept = ran.out.contains("  kept from ");
+    assert_ne!(kept, ran.out.contains("  not kept: "), "{}", ran.out);
+    assert_eq!(
+        kept,
+        written.contains("// ruchy replace a.ruchy:count asm safe=")
+    );
+    assert_eq!(kept, written.contains("naked_asm!"));
+    assert_eq!(usize::from(kept), written.matches("unsafe { code(").count());
+    assert_ne!(
+        written, rust,
+        "each safe version is much faster than this one"
+    );
+    let page = std::fs::read_to_string(&page).expect("the page");
+    assert!(
+        page.contains("ruchy replace --asm --lengths 64,4096"),
+        "the command"
+    );
+    let ran = pair.check();
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
 }
 
 #[test]
