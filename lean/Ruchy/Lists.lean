@@ -141,6 +141,7 @@ theorem settle_same {c : Ctx} : ∀ (ys held : List Op),
 /-- How a value was made from what registers held before. -/
 inductive Src where
   | nat (n : Nat)
+  | int (n : Int)
   | reg (r : Reg)
   | len (a : Src)
   | get (a : Src) (i : Nat)
@@ -153,6 +154,7 @@ def Out.val : Out → Val
 
 def Src.val (e : Env) : Src → Val
   | .nat n => .nat n
+  | .int n => .int n
   | .reg r => e r
   | .len a => (lenOf (a.val e)).val
   | .get a i => (getOf i (a.val e)).val
@@ -164,6 +166,7 @@ def Op.src (op : Op) (r : Reg) : Option Src :=
   else
     match op with
     | .const _ (.nat n) => some (.nat n)
+    | .const _ (.int n) => some (.int n)
     | .move _ a => some (.reg a)
     | .len _ a => some (.len (.reg a))
     | .get _ a i => some (.get (.reg a) i)
@@ -190,6 +193,7 @@ theorem Op.src_val {c : Ctx} {op : Op} {r : Reg} {s : Src} (h : op.src r = some 
       subst hk
     · simp only [evalOp, Res.next.injEq] at he; subst he; rw [Env.set_same]; rfl
     · simp only [evalOp, Res.next.injEq] at he; subst he; rw [Env.set_same]; rfl
+    · simp only [evalOp, Res.next.injEq] at he; subst he; rw [Env.set_same]; rfl
     · simp only [evalOp] at he; rw [Out.into_next he, Env.set_same]; rfl
     · simp only [evalOp] at he; rw [Out.into_next he, Env.set_same]; rfl
     · simp only [evalOp] at he; rw [Out.into_next he, Env.set_same]; rfl
@@ -197,6 +201,7 @@ theorem Op.src_val {c : Ctx} {op : Op} {r : Reg} {s : Src} (h : op.src r = some 
 /-- The same value from what registers held before `op`. -/
 def Src.over (op : Op) : Src → Option Src
   | .nat n => some (.nat n)
+  | .int n => some (.int n)
   | .reg r => op.src r
   | .len a => match a.over op with
     | some a => some (.len a)
@@ -211,6 +216,7 @@ def Src.over (op : Op) : Src → Option Src
 theorem Src.over_val {c : Ctx} {op : Op} {e e1 : Env} (he : evalOp c op e = .next e1) :
     ∀ {s t : Src}, s.over op = some t → s.val e1 = t.val e
   | .nat n, t, h => by simp only [Src.over, Option.some.injEq] at h; subst h; rfl
+  | .int n, t, h => by simp only [Src.over, Option.some.injEq] at h; subst h; rfl
   | .reg r, t, h => Op.src_val h he
   | .len a, t, h => by
     simp only [Src.over] at h

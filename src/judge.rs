@@ -15,6 +15,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+/// What a proof leaves out where functions call themselves.
+const PILE: &str = "not part of the proof: how many calls can be in progress";
 /// A difference this small is none.
 const MARGIN: f64 = 0.02;
 
@@ -112,9 +114,17 @@ pub(crate) struct Verdict {
     pub proof_seconds: f64,
     pub timing: Option<Timing>,
     pub note: Option<String>,
+    /// Whether the limits on calls can matter, which no proof is about.
+    pub pile: bool,
 }
 
 impl Verdict {
+    /// What there is to say beside the proof and the times.
+    fn notes(&self) -> impl Iterator<Item = &str> {
+        let limits = self.pile.then_some(PILE);
+        self.note.as_deref().into_iter().chain(limits)
+    }
+
     pub fn word(&self) -> &'static str {
         if self.refused.is_some() {
             return "refused";
@@ -162,7 +172,10 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
     }
     let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
     if let Some(fast) = fast.as_ref().filter(|_| args.code) {
-        return Ok((rust(fast, &args.file).map_err(wrong)?, true));
+        record(args, &text, &verdict).map_err(wrong)?;
+        let rust = rust(fast, &args.file).map_err(wrong)?;
+        let limits = verdict.pile.then(|| format!("// {PILE}\n"));
+        return Ok((limits.unwrap_or_default() + &rust, true));
     }
     if let Some(fast) = fast.filter(|_| args.time) {
         let dir = Folder::new().map_err(wrong)?;
@@ -229,8 +242,9 @@ fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
 /// The version that `steps` make of `plain`, and the proof that is right.
 fn made(plain: &Program, steps: &[Step]) -> Result<(Program, String), String> {
     let (module, done) = recipe::apply(&plain.module, steps)?;
+    // The types are no part of the theorem.
     module
-        .verify()
+        .verify_types()
         .map_err(|e| format!("the version is no program: {e}"))?;
     let proof = recipe::proof(&plain.module, &module, &done, "main")?;
     let fast = Program {
@@ -259,6 +273,7 @@ pub(crate) fn version(
     let start = Instant::now();
     verdict.refused = prove(&proof)?;
     verdict.proof_seconds = start.elapsed().as_secs_f64();
+    verdict.pile = verdict.refused.is_none() && crate::rewrite::can_pile(&plain.module);
     let fast = verdict.refused.is_none().then_some(fast);
     Ok((verdict, fast))
 }
@@ -330,7 +345,7 @@ fn said(v: &Verdict) -> String {
             t.before * 1e3
         );
     }
-    if let Some(note) = &v.note {
+    for note in v.notes() {
         out += &format!("{note}\n");
     }
     out
@@ -359,8 +374,9 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
     if let Some(why) = &v.refused {
         all.push(("refused", Json::Str(why.clone())));
     }
-    if let Some(note) = &v.note {
-        all.push(("note", Json::Str(note.clone())));
+    let notes: Vec<&str> = v.notes().collect();
+    if !notes.is_empty() {
+        all.push(("note", Json::Str(notes.join("; "))));
     }
     if let Some(t) = v.timing {
         all.push(("speedup", Json::Float(t.ratio)));

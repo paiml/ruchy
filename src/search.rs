@@ -4,7 +4,7 @@
 //! loop inside is tried with several numbers of turns. Each version is
 //! proven and timed, and a step is kept if it helps.
 
-use crate::clock::{lasts, LONG, QUICK, TOO_SHORT};
+use crate::clock::{lasts, DIFFER, FAULT, LONG, QUICK, TOO_SHORT};
 use crate::ir::Module;
 use crate::judge::{program, version, Folder, Program, Verdict};
 use crate::recipe::{apply, Step, What};
@@ -30,6 +30,13 @@ struct Best {
     steps: Vec<Step>,
     made: PathBuf,
     ratio: f64,
+}
+
+/// Whether what a proven version did cannot be, so that nothing here is to be
+/// believed: it gives something else, or stops where the plain program does
+/// not. With calls that `pile` up it may stop at the limit on them.
+fn broken(what: &str, pile: bool) -> bool {
+    what.starts_with(DIFFER) || what == FAULT && !pile
 }
 
 /// The best recipe, or none, and what came of it; `tell` hears of every try.
@@ -60,9 +67,11 @@ pub(crate) fn search(
             for (steps, made) in some.iter().zip(made) {
                 let (mut verdict, fast) = made?;
                 if let Some(fast) = &fast {
-                    // One that fails is not the end of the search.
-                    if let Err(e) = verdict.time(&before, fast, QUICK) {
-                        verdict.note = Some(e);
+                    match verdict.time(&before, fast, QUICK) {
+                        Err(e) if broken(&e, verdict.pile) => return Err(e),
+                        // One that fails is not the end of the search.
+                        Err(e) => verdict.note = Some(e),
+                        Ok(()) => {}
                     }
                 }
                 tell(steps, &verdict)?;
@@ -173,4 +182,17 @@ fn all(
             .map(|t| t.join().unwrap_or_else(|_| ended()))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{broken, DIFFER, FAULT};
+
+    #[test]
+    fn what_ends_a_search() {
+        let differ = format!("{DIFFER}: 1 and 2");
+        assert!(broken(&differ, false) && broken(&differ, true));
+        assert!(broken(FAULT, false) && !broken(FAULT, true));
+        assert!(!broken("the program took more than 60s", false));
+    }
 }

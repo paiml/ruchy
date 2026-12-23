@@ -650,6 +650,7 @@ fn names(ops: &[Op], f: &mut dyn FnMut(Reg)) {
 #[derive(Clone, PartialEq)]
 enum Src {
     Nat(u64),
+    Int(i64),
     Reg(Reg),
     Len(Box<Src>),
     Get(Box<Src>, u32),
@@ -661,7 +662,7 @@ impl Src {
     fn over(self, op: &Op) -> Option<Src> {
         let reg = |r: &Reg| Box::new(Src::Reg(*r));
         Some(match self {
-            Src::Nat(n) => Src::Nat(n),
+            Src::Nat(_) | Src::Int(_) => self,
             Src::Len(a) => Src::Len(Box::new(a.over(op)?)),
             Src::Get(a, i) => Src::Get(Box::new(a.over(op)?), i),
             Src::Bin(o, a, b) => Src::Bin(o, Box::new(a.over(op)?), Box::new(b.over(op)?)),
@@ -671,6 +672,7 @@ impl Src {
                 match op {
                     _ if !wrote.contains(&r) => Src::Reg(r),
                     Op::Const(_, Const::Nat(n)) => Src::Nat(*n),
+                    Op::Const(_, Const::Int(n)) => Src::Int(*n),
                     Op::Move(_, a) => Src::Reg(*a),
                     Op::Len(_, a) => Src::Len(reg(a)),
                     Op::Get(_, a, i) => Src::Get(reg(a), *i),
@@ -749,13 +751,23 @@ pub fn calls(module: &Module) -> Vec<Step> {
     out
 }
 
+/// Whether calls can pile up to the limits of the language, which a version
+/// can reach sooner or later than the plain program.
+pub fn can_pile(module: &Module) -> bool {
+    let regs: usize = module.fns.iter().map(|f| f.regs.len()).sum();
+    regs > crate::vm::MAX_STACK_REGISTERS || module.fns.iter().any(|f| returns_to(module, f))
+}
+
 /// Whether a call of `func` can lead to another.
 fn returns_to(module: &Module, func: &Func) -> bool {
     let mut names = vec![func.name.clone()];
     let mut done = 0;
     while let Some(name) = names.get(done) {
         let next = module.fns.iter().find(|f| f.name == *name);
-        let called = next.map_or(Vec::new(), |f| called(&f.body));
+        let called = next.into_iter().flat_map(|f| {
+            let claims = f.requires.iter().chain(&f.ensures).map(|c| &c.ops);
+            claims.chain([&f.body]).flat_map(|ops| called(ops))
+        });
         for name in called {
             if name == func.name {
                 return true;

@@ -132,7 +132,7 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
     let said = said.join().map_err(|_| "a thread ended")?;
     let said = said.map_err(|e| e.to_string())?;
     if !status.success() {
-        return Err("the program stopped with a fault".to_string());
+        return Err(FAULT.to_string());
     }
     Ok((said, took))
 }
@@ -144,13 +144,18 @@ pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
     Ok(first.min(second) >= SHORT)
 }
 
+/// How the error begins that says so.
+pub(crate) const DIFFER: &str = "the two programs differ";
+
+pub(crate) const FAULT: &str = "the program stopped with a fault";
+
 /// Times `a` against `b`, or not at all when `a` is too short for it. They
 /// have to say the same.
 pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, String> {
     let ((said, first), (other, second)) = (run(a, LIMIT)?, run(b, LIMIT)?);
     if said != other {
         return Err(format!(
-            "the two programs differ, which the proof excludes: this is a bug of ruchy\n{}{}",
+            "{DIFFER}, which the proof excludes: this is a bug of ruchy\n{}{}",
             said.start, other.start
         ));
     }

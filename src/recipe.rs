@@ -14,7 +14,9 @@
 //! Each is a definition of `lean/Ruchy/Recipe.lean` with a proof that it
 //! changes no result. `src/rewrite.rs` does the same to the IR, and nobody
 //! has to trust that it does: [`proof`] has Lean work the recipe out itself
-//! and compare what it gets with the function that is compiled.
+//! and compare what it gets with the function that is compiled. Lean's
+//! programs have no types, so those of the registers are not compared:
+//! `Module::verify_types` checks them, but not the lengths in them.
 
 use crate::ir::Module;
 use crate::lean_ir;
