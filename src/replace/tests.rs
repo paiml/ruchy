@@ -200,8 +200,7 @@ fn inputs(f: &Func, state: &mut u64) -> Vec<Vec<(Value, String)>> {
             };
             let all = (0..n).map(|_| sample(item, &turns, range, state));
             let (values, words): (Vec<_>, Vec<_>) = all.unzip();
-            let words: Vec<String> = words.iter().map(|w| literal(item, w)).collect();
-            (Value::agg(values), format!("&[{}]", words.join(", ")))
+            (Value::agg(values), slice(item, &words))
         }
         ty => {
             let (value, word) = sample(ty, &turns, range, state);
@@ -211,6 +210,20 @@ fn inputs(f: &Func, state: &mut u64) -> Vec<Vec<(Value, String)>> {
     (0..rows)
         .map(|_| f.params.iter().map(|reg| one(state, reg)).collect())
         .collect()
+}
+
+/// A slice of numbers. Floats are one text of their bits, which `rustc` reads
+/// in less time than a call per number.
+fn slice(item: &Ty, words: &[String]) -> String {
+    let table = |f: &str| format!("{f}(\"{}\")", words.join(" "));
+    match item {
+        Ty::F64 => table("f64s"),
+        Ty::F32 => table("f32s"),
+        _ => {
+            let words: Vec<String> = words.iter().map(|w| literal(item, w)).collect();
+            format!("&[{}]", words.join(", "))
+        }
+    }
 }
 
 fn literal(ty: &Ty, bits: &str) -> String {
@@ -274,15 +287,28 @@ fn example(
             Ok(v) => format!("Some({})", literal(&f.ret, &bits(&v)?)),
             Err(_) => "None".to_string(),
         };
-        let given = given.join(", ");
-        for way in 0..bodies.len() {
-            let _ = writeln!(
-                calls,
-                "same(\"{} {path}\", {want}, || f{k}_{way}({given}));",
-                f.name
-            );
+        calls += "{\n";
+        for (name, given) in names.iter().zip(&given) {
+            let _ = writeln!(calls, "let {name} = {given};");
         }
+        let _ = writeln!(
+            calls,
+            "for f in WAYS {{ same(WHAT, {want}, &|| f({})); }}",
+            names.join(", ")
+        );
+        calls += "}\n";
     }
+    let types: Vec<&str> = params
+        .iter()
+        .filter_map(|p| Some(p.split_once(": ")?.1))
+        .collect();
+    let ways: Vec<String> = (0..bodies.len()).map(|way| format!("f{k}_{way}")).collect();
+    let calls = format!(
+        "const WHAT: &str = \"{} {path}\";\nconst WAYS: &[fn({}) -> {ret}] = &[{}];\n{calls}",
+        f.name,
+        types.join(", "),
+        ways.join(", ")
+    );
     Some((text, calls))
 }
 
@@ -293,8 +319,10 @@ impl Is for f32 { fn is(self, o: f32) -> bool { self.to_bits() == o.to_bits() ||
 impl Is for i64 { fn is(self, o: i64) -> bool { self == o } }
 impl Is for u64 { fn is(self, o: u64) -> bool { self == o } }
 impl Is for bool { fn is(self, o: bool) -> bool { self == o } }
-fn same<T: Is>(name: &str, want: Option<T>, f: impl Fn() -> T + std::panic::UnwindSafe) {
-    let got = std::panic::catch_unwind(f).ok();
+fn f64s(bits: &str) -> &'static [f64] { bits.split_whitespace().map(|b| f64::from_bits(u64::from_str_radix(b, 16).unwrap())).collect::<Vec<_>>().leak() }
+fn f32s(bits: &str) -> &'static [f32] { bits.split_whitespace().map(|b| f32::from_bits(u32::from_str_radix(b, 16).unwrap())).collect::<Vec<_>>().leak() }
+fn same<T: Is>(name: &str, want: Option<T>, f: &dyn Fn() -> T) {
+    let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f())).ok();
     let ok = match (want, got) { (Some(a), Some(b)) => a.is(b), (None, None) => true, _ => false };
     if !ok { println!(\"{name}: {want:?} but {got:?}\"); }
 }
