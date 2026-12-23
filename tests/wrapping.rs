@@ -297,7 +297,9 @@ fn direct_wasm_writes_a_built_in_in_line_or_refuses_it() {
         let ap = format!("def ap (g : {from} -> {to}) (x : {from}) : {to} := g x\n");
         let given = format!("{ap}def main : {to} := ap {name} {one}\n");
         let kept = format!("def main : {to} :=\n  let p := ({name}, 1)\n  p.1 {one}\n");
-        for src in [given, kept] {
+        let made = format!("def mk (n : Nat) : {from} -> {to} := {name}\n");
+        let made = format!("{made}def main : {to} :=\n  let g := mk 0\n  g {one}\n");
+        for src in [given, kept, made] {
             let Ok(ast) = ruchy::parse::parse(&src) else {
                 panic!("{src}");
             };

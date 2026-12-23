@@ -853,6 +853,9 @@ impl FnEmit<'_> {
     }
 
     fn emit_op(&mut self, op: &Op) -> Result<Option<u32>, String> {
+        if let Some(name) = self.handed_on(op) {
+            return Err(no_value(name));
+        }
         if self.is_noop(op) {
             return Ok(None);
         }
@@ -884,9 +887,6 @@ impl FnEmit<'_> {
 
     /// An op that gives a register its value and falls through.
     fn emit_value_op(&mut self, op: &Op) -> Result<(), String> {
-        if let Some(name) = self.handed_on(op) {
-            return Err(no_value(name));
-        }
         match op {
             Op::Const(d, c) => self.emit_const(d, c)?,
             Op::Move(d, a) => self.emit_move(d, a),
