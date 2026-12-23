@@ -186,6 +186,8 @@ fn written(text: &str, ty: &str, one: &str, pair: &str) -> String {
     }
     made.replace("Vec T ", &format!("Vec {ty} "))
         .replace(": T :=", &format!(": {ty} :="))
+        .replace(": T requires ", &format!(": {ty} requires "))
+        .replace(": T)", &format!(": {ty})"))
         + "\n"
 }
 

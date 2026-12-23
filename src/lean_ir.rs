@@ -3,23 +3,22 @@
 //! `lean/Ruchy/Ir.lean` says what the text means, and this module writes
 //! it: `program` gives a function and all it calls as a `Ruchy.Prog`. What
 //! `Ir.lean` has no meaning for is refused here, so that no theorem is
-//! about a program that only gets `stuck` there. `tests/lean_ir.rs` holds
-//! that meaning to the interpreter's.
+//! about a program that only gets `stuck` there. `src/lean_ir_tests.rs`
+//! holds that meaning to the interpreter's.
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
 use crate::types::Ty;
 use std::fmt::Write;
 
-/// `root` and every function it calls, as a term of type `Ruchy.Prog`. The
-/// error says what is not in `Ir.lean`.
-pub fn program(module: &Module, root: &str) -> Result<String, String> {
-    let mut names = vec![root.to_string()];
+/// The functions `names` and every one they call, which is added to them, as
+/// a term of type `Ruchy.Prog`. The error says what is not in `Ir.lean`.
+pub fn program(module: &Module, names: &mut Vec<String>) -> Result<String, String> {
     let (mut out, mut done) = (String::from("["), 0);
     while let Some(name) = names.get(done).cloned() {
         let func = module.fns.iter().find(|f| f.name == name);
         let func = func.ok_or_else(|| format!("no function `{name}`"))?;
-        let text = function(func, &mut names).map_err(|e| format!("`{name}`: {e}"))?;
+        let text = function(func, names).map_err(|e| format!("`{name}`: {e}"))?;
         out += if done == 0 { "\n  " } else { ",\n  " };
         out += &text;
         done += 1;
@@ -87,8 +86,10 @@ fn text(name: &str) -> String {
     for c in name.chars() {
         match c {
             ' '..='~' if c != '"' && c != '\\' => out.push(c),
+            // Lean reads a letter that is not ASCII as it is.
+            _ if !c.is_ascii() => out.push(c),
             _ => {
-                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+                let _ = write!(out, "\\x{:02x}", c as u32);
             }
         }
     }

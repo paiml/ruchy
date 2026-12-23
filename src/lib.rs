@@ -54,6 +54,7 @@ pub mod rattle;
 pub mod recipe;
 #[cfg(not(target_family = "wasm"))]
 mod replace;
+mod rewrite;
 pub mod rust;
 #[cfg(not(target_family = "wasm"))]
 mod search;
