@@ -211,3 +211,8 @@ and did for three programs. Both sides of the set now have these methods.
 The reviewer found as well that the forms of `parse` in pieces go on where the
 plain program stopped, at a number of more than 64 bits. All forms count modulo
 2^64 since.
+
+## 2026-12-23: frozen
+
+The set as #705 left it is frozen: 70 files, by the digests in
+`FROZEN.sha256`. Its two reviewers wrote neither side.
