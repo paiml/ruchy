@@ -133,6 +133,8 @@ fn a_body_is_indented_without_rustfmt() {
 fn a_check_ignores_only_what_a_formatter_changes() {
     assert_eq!(tight("f(\n  a,\n  b,\n)"), tight("f(a, b)"));
     assert_ne!(tight("a + b"), tight("a - b"));
+    assert_eq!(tight("extern \"C\" fn f()"), tight("extern fn f()"));
+    assert_ne!(tight("extern \"sysv64\" fn f()"), tight("extern fn f()"));
     let line = "    // ruchy replace ../m.ruchy:f as-written use=exp_f64=e";
     let read = |line| mark(line).map(|m| (m.from, m.style, m.used().to_string()));
     let want = ("../m.ruchy:f", "as-written", "exp_f64=e".to_string());
@@ -141,6 +143,20 @@ fn a_check_ignores_only_what_a_formatter_changes() {
     assert_eq!(read(line), Some(("m.ruchy:f", "lanes", String::new())));
     assert_eq!(read("// ruchy replace m.ruchy:f"), None);
     assert_eq!(read("// other"), None);
+}
+
+/// It would end the name of the file in the mark.
+#[test]
+fn a_path_with_a_space_is_refused() {
+    let folder = measure::Folder::new().expect("a folder");
+    let at = |name: &str| folder.0.join(name).display().to_string();
+    for name in ["m.ruchy", "my m.ruchy", "a.rs"] {
+        std::fs::write(at(name), "").expect("write");
+    }
+    let from = |name: &str| from_folder_of(&at("a.rs"), &at(name));
+    assert_eq!(from("m.ruchy:f").expect("a name"), "m.ruchy:f");
+    let said = from("my m.ruchy:f").expect_err("a space");
+    assert_eq!(said, "`my m.ruchy`: a mark cannot name a path with a space");
 }
 
 #[test]

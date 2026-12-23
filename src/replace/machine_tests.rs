@@ -148,8 +148,8 @@ fn holds(file: &[u8], text: &str) -> bool {
 const PARSE: &str = include_str!("../../lean/asm/parse.ruchy");
 
 /// Compares every way with the plain loop: on texts of short numbers, of
-/// long ones, of zeros with a digit here and there, of no numbers and of any
-/// bytes, at each start in a line of the cache and around each length where
+/// long ones, of zeros with a digit here and there, of no numbers, of any bytes
+/// and of bytes just above the digits, at each start in a line of the cache and around each length where
 /// a version does something else.
 const COMPARE_PARSE: &str = "
 fn main() {
@@ -159,8 +159,8 @@ fn main() {
         (x >> 16) as usize % n
     };
     let mut run = 0;
-    let mut texts = vec![Vec::new(); 6];
-    for _ in 0..5000 {
+    let mut texts = vec![Vec::new(); 7];
+    for i in 0..5000 {
         run = if run < 6 && next(7) > 0 { run + 1 } else { 0 };
         texts[0].push(if run > 0 { 48 + next(10) as u8 } else { 44 });
         texts[1].push(if next(30) > 0 { 48 + next(10) as u8 } else { 10 });
@@ -168,6 +168,8 @@ fn main() {
         texts[3].push(next(48) as u8);
         texts[4].push(next(256) as u8);
         texts[5].push(255);
+        // The most that a sum of 8 bits in a version has to hold.
+        texts[6].push(if i % 4 < 3 { 63 } else { 44 });
     }
     for (t, text) in texts.iter().enumerate() {
         let look = |at: usize, len: usize| {
@@ -584,6 +586,14 @@ fn a_file_that_cannot_have_it_is_refused() {
     assert!(!known("src/a.rs", "", "", ""));
     assert!(known("own/a.rs", cargo, "", ""));
     assert!(!known("src/a.rs", cargo, "", ""));
+    for other in [
+        "lib = { path = \"own/first.rs\" }\n",
+        "[lib]\nname = \"a\"\npath='./own/first.rs'\n",
+    ] {
+        assert!(known("own/a.rs", other, "", ""), "{other}");
+    }
+    let elsewhere = "[dependencies]\nb = { path = \"own\" }\n";
+    assert!(!known("own/a.rs", elsewhere, "", ""));
     for other in ["src/bin/b.rs", "examples/c.rs", "build.rs", "src/main.rs"] {
         assert!(!known(other, "", none, ""), "{other}");
     }

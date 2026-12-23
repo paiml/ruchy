@@ -22,7 +22,8 @@ fn digit(c: u8) -> u8 {
 }
 /// What the digits before the last 6 bytes add to the sum: each counts for
 /// itself, times 1 + 9 + 90 + ..., one more term for each digit behind it.
-/// None if more than 5 are behind one that is not 0, or for a byte above 127.
+/// None if more than 5 are behind one that is not 0, or for a byte above 63, of
+/// the last 6 only above 127.
 #[inline(never)]
 fn block(text: &[u8]) -> Option<u64> {
     let mut lanes = [[0u8; 32]; 6];
@@ -48,12 +49,12 @@ fn block(text: &[u8]) -> Option<u64> {
         }
     }
     let or = |of: &[u8]| of.iter().fold(0, |a, b| a | b);
-    // 16 turns of at most 15 fit a byte
+    // 17 turns of at most 15 fit a byte
     if or(&all) > 15 || or(&long) > 0 || or(&text[text.len() - 6..]) > 127 {
         return None;
     }
     // Not `lanes.map`: in some programs that is a call, which costs as much as
-    // the rest for a short text. 240 times 32 fits 16 bits.
+    // the rest for a short text. 255 times 32 fits 16 bits.
     let mut sums = [0u16; 6];
     for (sum, lane) in sums.iter_mut().zip(&lanes) {
         *sum = lane.iter().map(|x| u16::from(*x)).sum();
