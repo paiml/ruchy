@@ -141,6 +141,9 @@ impl<'a> Search<'a> {
                 for r in items.iter().chain([d]) {
                     self.strike(false, (f, *r));
                 }
+                if items.len() as u64 > self.short {
+                    self.strike(true, (f, *d));
+                }
             }
             Op::Call(d, name, args) => {
                 self.other(f, &Op::Move(*d, *d));

@@ -252,6 +252,21 @@ fn indices_take_the_fewest_bytes_that_hold_the_last_place() {
     }
 }
 
+/// A list in the source is as long as it is written.
+#[test]
+fn a_written_list_counts_its_elements() {
+    let filled = "let mut x := zeros 257\n  for i in 0..9 do\n    x[i] := nat_to_f64 (i * i)\n";
+    for (n, ty) in [(256, "u8"), (257, "u16")] {
+        let made = filled.replace("257", &n.to_string());
+        let items: Vec<String> = (0..n).map(|i| format!("{i}.0")).collect();
+        let src = last_of(n);
+        let list = format!("let v := [{}]\n", items.join(", "));
+        let src = src.replace(&format!("{made}  let ⟨n, v⟩ := x\n"), &list);
+        let (rust, _) = both(&format!("narrow-list-{n}"), &src, false);
+        assert!(narrow(&rust, ty) >= 2, "{n}\n{rust}");
+    }
+}
+
 #[test]
 fn indices_keep_8_bytes_where_the_program_does_not_show_they_fit() {
     let made = "let mut is := fill 5 (fin v 8)";
