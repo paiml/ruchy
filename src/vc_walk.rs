@@ -411,6 +411,7 @@ impl Walk<'_> {
             (true, true) => {}
         }
         let other_state = std::mem::replace(&mut self.state, before);
+        let other_facts = self.facts.split_off(base.0);
         self.back(base);
         let held = self.held();
         let own = self.own(then, other);
@@ -424,6 +425,7 @@ impl Walk<'_> {
                 continue;
             }
             let reg = reg as Reg;
+            let (t, o) = (spelled(t, &then_facts), spelled(o, &other_facts));
             let sides = whole(&t).zip(whole(&o));
             let joined = self.join_val(&c, t, o);
             if let (Some((x, y)), Val::Whole(v)) = (sides, &joined) {

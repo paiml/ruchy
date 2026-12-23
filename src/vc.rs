@@ -116,7 +116,7 @@ use alg::*;
 mod between;
 #[path = "vc_contract.rs"]
 mod contract;
-use between::whole;
+use between::{spelled, whole};
 #[path = "vc_mul.rs"]
 mod mul;
 

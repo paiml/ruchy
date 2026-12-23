@@ -1302,17 +1302,15 @@ impl<'m> Emit<'m> {
             self.line(depth, "}");
             return Ok(());
         }
-        let [starts, open] = self.windows.open(new);
-        self.line(depth, "{");
-        self.line(depth + 1, &starts);
-        self.line(depth + 1, &open);
-        self.turns(f, op, depth + 2, 0)?;
-        self.line(depth + 1, "} else {");
+        for line in self.windows.open(new) {
+            self.line(depth, &line);
+        }
+        self.turns(f, op, depth + 1, 0)?;
+        self.line(depth, "} else {");
         self.windows = before.clone();
         self.windows.plain = true;
-        self.turns(f, op, depth + 2, 0)?;
+        self.turns(f, op, depth + 1, 0)?;
         self.windows = before;
-        self.line(depth + 1, "}");
         self.line(depth, "}");
         Ok(())
     }

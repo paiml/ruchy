@@ -600,6 +600,17 @@ const CASES: &[(&str, &str)] = &[
          def main : Int := f (0 - 1)\n",
         "PPPCP",
     ),
+    // A sum too long to repeat, made in one branch: its bounds hold after it.
+    (
+        "def f (a : Nat) (b : Nat) (d : Nat) (e : Nat) (g : Nat) (h : Nat) (c : Nat) : Nat\n  \
+           requires a < 9 && b < 9 && d < 9 && e < 9 && g < 9 && h < 9 :=\n  \
+           let mut s := a\n  \
+           if c > 3 then\n    \
+             s := a * 3 + b * 5 + d * 7 + e * 9 + g * 11 + h * 13 + (a + b) * 17 + (d + e) * 19\n  \
+           s + 1\n\
+         def main : Nat := f 1 2 3 4 5 6 7\n",
+        "PPPPPPPPPPPPPPPPPP",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -1093,7 +1104,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (75, 35), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (76, 35), "{faulted:?}");
 }
 
 #[test]
