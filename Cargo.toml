@@ -16,9 +16,12 @@ include = [
   "!tests/replace_example.rs",
   # And this one examples/judge, which is not in the package either.
   "!tests/judge.rs",
+  "!tests/asm.rs",
   "grammar/**",
   "prelude/**",
   "lean/**",
+  # Machine code with its proofs: nothing in the package uses it yet.
+  "!lean/asm/**",
   "wasm/**",
   "corpus/**",
   "bench/**",

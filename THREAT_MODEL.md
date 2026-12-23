@@ -263,6 +263,15 @@ Every round emitted by `ruchy lm --self-play --emit-dir <dir>` records explicit 
 - **`.rt` (`refused` / `emitted-unchecked` / `built-unproved` / `memory-safe-proved`)**: Real `#![dialect(Rust)]` lowering (`src/rattle.rs`) for the Stage 1–2 subset (scalar `Int`/`Nat`/`Bool`, `if`, calls, bounded `for`, read-only `Vec Int`); out-of-subset IR (closures, CoW mutation, floats, `prim`s, ADTs, `std::io`) is deterministically `refused` with zero `{ 0 }` stubs. Verification runs on **x86-64 Linux only** against a **pre-exec SHA-256 digest-pinned** canonicalized `RUCHY_RATTLE` binary inside an atomic `create_dir` fresh temp dir requiring a freshly written `\x7fELF` `.verdict` artifact (`RUCHY_RATTLE=/bin/true` and stale `.verdict` files are rejected; `--unproved` never exceeds `built-unproved`). `#![dialect(Rust)]` panics/aborts on integer overflow or OOB (whereas Ruchy returns `Fault`) and never claims `requires`/`ensures` as proved contracts.
 - **`.contract.yaml` (`schema-checked` / `emitted-unchecked`)**: `pv` schema emitted by `crate::contract::file`; `pv validate` checks YAML schema shape only, not semantic equivalence.
 
+## Machine code (`lean/asm/`)
+
+Machine code for x86-64 and arm64 that counts the bytes of a slice that equal a given byte. No program of Ruchy uses it yet, and it is not in the package.
+
+- **Claimed:** for every list of bytes the machine code gives the number that the Ruchy program `lean/asm/count.ruchy` gives, changes no memory, reads nothing but the slice (and its return address on x86-64), and keeps the registers of the calling convention (`count_correct`, `same_as_ruchy`). The theorems are about the bytes and rest on `propext`, `Classical.choice` and `Quot.sound` alone.
+- **Trusted:** that a processor does what the models say, Kraken and LNSym at fixed commits, each with a patch of ours for instructions it lacked; and for x86-64 our decoder from bytes to instructions (`Count/Machine.lean`). These are tested on real processors, 1,000 random states for each instruction, and not proven. A mistake in a model that these tests miss could make a theorem say too much.
+- **Not claimed:** anything about speed, or about a processor without AVX2, BMI2 and POPCNT on x86-64.
+- **Checked:** `lean/asm/*/check.sh` checks proof, axioms and bytes from nothing but this repository, every night (`.github/workflows/asm.yml`); `tests/asm.rs` checks that the proven program is the one in the file.
+
 ## The GPU bench (`bench/gpu/`)
 
 - **Rule 1 scoping**: `bench/gpu` is a crate of its own with its own `Cargo.lock`, like `site/`. It depends on `aprender-gpu` and, through it, on crates that are not ours (`libloading`, `thiserror`, `zstd` and others). Nothing in the root package depends on it, `cargo package` leaves it out, and the root `Cargo.lock` keeps its 6 packages (`tests/deps.rs`). It is not published.

@@ -1,0 +1,1038 @@
+diff --git a/Arm/Cosim.lean b/Arm/Cosim.lean
+index 01f1721..0e913d3 100644
+--- a/Arm/Cosim.lean
++++ b/Arm/Cosim.lean
+@@ -51,23 +51,41 @@ machines. See `gpr_mismatch` and `regStates_match` for details.
+ 
+ open BitVec
+ 
+-/-- A default concrete state to begin co-simulations. -/
+-def init_cosim_state : ArmState :=
++/-- The address of the instruction under test: the section `.modtext`, and 32
++landing pads of 8 bytes each (see `armsimulate` and `template.S` in
++`Arm/Insts/Cosim`). -/
++def test_pc : BitVec 64 := 0x2000100#64
++
++/-- Loads and stores under test may use `data_words` words of 64 bits that start
++at `data_base` (see `armsimulate` and `simulator.c` in `Arm/Insts/Cosim`). -/
++def data_base : BitVec 64 := 0x3000000#64
++
++@[inherit_doc data_base]
++def data_words : Nat := 64
++
++/-- A default concrete state to begin co-simulations, with the given 64-bit
++words in memory at `data_base`. -/
++def init_cosim_state (mem : List (BitVec 64)) : ArmState :=
+   { gpr := (fun (_ : BitVec 5) => 0#64),
+     sfp := (fun (_ : BitVec 5) => 0#128),
+-    pc  := 0#64,
++    pc  := test_pc,
+     pstate := PState.zero,
+-    mem := (fun (_ : BitVec 64) => 0#8),
++    mem := (fun (a : BitVec 64) =>
++      let offset := (a - data_base).toNat
++      extractLsb' (8 * (offset % 8)) 8 (mem[offset / 8]?.getD 0#64)),
+     program := Map.empty,
+     error := StateError.None }
+ 
+ /-- A structure to hold both the input and output values for a
+-co-simulation test. -/
++co-simulation test. `pc` is the address where execution goes on, and `mem` the
++memory that the test may use. -/
+ structure regState where
+   inst  : BitVec 32
+   gpr   : List (BitVec 64)
+   nzcv  : BitVec 4
+   sfp   : List (BitVec 64)
++  pc    : BitVec 64 := test_pc
++  mem   : List (BitVec 64)
+ deriving DecidableEq, Repr
+ 
+ instance : ToString regState where toString a := toString (repr a)
+@@ -80,12 +98,55 @@ def collect [Monad m] (n : Nat) (f : m α) : m (List α) := do
+     acc := acc ++ [inst]
+   pure acc
+ 
++/-- A list of `n` random 64-bit values. Half of the lists have uniform bits.
++The others are made of one, two or three different bytes, so that comparisons
++of registers and of their lanes find equal values often. -/
++def rand_values (n : Nat) : IO (List (BitVec 64)) := do
++  if (← IO.rand 0 1) = 0 then
++    collect n (BitVec.rand 64)
++  else
++    let bytes ← collect (m := IO) (← IO.rand 1 3) (do
++      match ← IO.rand 0 3 with
++      | 0 => pure 0x00#8
++      | 1 => pure 0xff#8
++      | _ => BitVec.rand 8)
++    collect n (do
++      let mut value := 0#64
++      for _ in [0:8] do
++        let byte := bytes[← IO.rand 0 (bytes.length - 1)]!
++        value := (value <<< 8) ||| (byte.setWidth 64)
++      pure value)
++
++/-- Some instructions need special values in the general-purpose registers
++`gpr`: an address in the memory that the test may use, the address of a landing
++pad, or, half of the time, zero. -/
++def aim (inst : BitVec 32) (gpr : List (BitVec 64)) : IO (List (BitVec 64)) := do
++  let data_bytes := 8 * data_words
++  match decode_raw_inst inst with
++  | some (.LDST (.Reg_pair_signed_offset i)) =>
++    let scale := if i.V = 1#1 then 2 + i.opc.toNat else 2 + (lsb i.opc 1).toNat
++    let address := data_base + (← BitVec.rand 64 0 (data_bytes - (2 <<< scale)))
++    return gpr.set i.Rn.toNat (address - ((signExtend 64 i.imm7) <<< scale))
++  | some (.LDST (.Reg_imm_post_indexed i)) =>
++    return gpr.set i.Rn.toNat (data_base + (← BitVec.rand 64 0 (data_bytes - 16)))
++  | some (.BR (.Uncond_branch_reg i)) =>
++    return gpr.set i.Rn.toNat (test_pc + BitVec.ofInt 64 (4 * (← rand_landing_pad)))
++  | some (.BR (.Compare_branch i)) =>
++    if (← IO.rand 0 1) = 0 then
++      return gpr
++    else
++      -- The 32-bit forms ignore the upper half of the register.
++      let upper ← BitVec.rand 32
++      return gpr.set i.Rt.toNat (if i.sf = 1#1 then 0#64 else upper ++ 0#32)
++  | _ => return gpr
++
+ /-- Initialize a regState with random values. -/
+ def input_regState (inst : BitVec 32) : IO regState := do
+-  let gpr  ← collect (m := IO) 31 (BitVec.rand 64)
++  let gpr  ← aim inst (← rand_values 31)
+   let nzcv ← BitVec.rand 4
+-  let sfp  ← collect (m := IO) 64 (BitVec.rand 64)
+-  pure { inst, gpr, nzcv, sfp }
++  let sfp  ← rand_values 64
++  let mem  ← rand_values data_words
++  pure { inst, gpr, nzcv, sfp, mem }
+ 
+ /-- Populate the general-purpose registers in the ArmState s with
+ `gprs`. -/
+@@ -114,8 +175,8 @@ def init_flags (flags : BitVec 4) (s : ArmState) : ArmState := Id.run do
+ 
+ /-- Initialize an ArmState for cosimulation from a given regState. -/
+ def regState_to_armState (r : regState) : ArmState :=
+-  let s := init_gprs r.gpr (init_flags r.nzcv (init_sfps r.sfp init_cosim_state))
+-  let s := set_program s (def_program [(0x0#64, r.inst)])
++  let s := init_gprs r.gpr (init_flags r.nzcv (init_sfps r.sfp (init_cosim_state r.mem)))
++  let s := set_program s (def_program [(test_pc, r.inst)])
+   s
+ 
+ def bitvec_to_hex (x : BitVec n) : String :=
+@@ -140,7 +201,9 @@ def machine_to_regState (inst : BitVec 32) (str : String) : regState :=
+   let flags := List.map (fun x => (BitVec.ofNat 4 x.toNat!)) (strs.take 1)
+   let strs := strs.drop 1
+   let sfp := List.map (fun x => (BitVec.ofNat 64 x.toNat!)) (strs.take 64)
+-  { inst, gpr, nzcv := flags[0]!, sfp }
++  let strs := strs.drop 64
++  let rest := List.map (fun x => (BitVec.ofNat 64 x.toNat!)) (strs.take (1 + data_words))
++  { inst, gpr, nzcv := flags[0]!, sfp, pc := rest[0]!, mem := rest.drop 1 }
+ 
+ /--
+ Call the `armsimulate <uniqueBaseName> <input>` script to
+@@ -155,11 +218,13 @@ def arm_cosim_test (input : regState) (uniqueBaseName : String) : IO String := d
+   --  then 31 64-bit GPRs (no SP)
+   --  then 1 4-bit Flags
+   --  then 32*2 64-bit SPFs
++  --  then `data_words` 64-bit words of memory
+   let inst'   := bitvec_to_hex input.inst
+   let gprs'   := bitvec_to_hex_list input.gpr
+   let flags'  := bitvec_to_hex input.nzcv
+   let sfps'   := bitvec_to_hex_list input.sfp
+-  let args    := [uniqueBaseName] ++ [inst'] ++ gprs' ++ [flags'] ++ sfps' |>.toArray
++  let mem'    := bitvec_to_hex_list input.mem
++  let args    := [uniqueBaseName] ++ [inst'] ++ gprs' ++ [flags'] ++ sfps' ++ mem' |>.toArray
+   let sargs := { cmd := "Arm/Insts/Cosim/armsimulate", args }
+   -- Copied from IO.Process.run:
+   let out ← IO.Process.output sargs
+@@ -210,12 +275,19 @@ def nzcv (s : ArmState) : BitVec 4 :=
+   let v := read_flag PFlag.V s
+   n ++ z ++ c ++ v
+ 
++/-- Get the memory that a test may use as a list of 64-bit words. -/
++def mem_list (s : ArmState) : List (BitVec 64) :=
++  (List.range data_words).map fun i =>
++    read_mem_bytes 8 (data_base + BitVec.ofNat 64 (8 * i)) s
++
+ /-- Convert an ArmState's contents to a regState. -/
+ def model_to_regState (inst : BitVec 32) (s : ArmState) : regState :=
+   { inst,
+     gpr  := gpr_list s,
+     nzcv := nzcv s,
+-    sfp  := sfp_list s }
++    sfp  := sfp_list s,
++    pc   := read_pc s,
++    mem  := mem_list s }
+ 
+ /-- Check whether the machine and model GPRs match. We ignore register
+ `x18` on Arm-based Apple platforms because `x18` cannot be guaranteed
+@@ -243,6 +315,15 @@ def sfp_mismatch (x1 x2 : List (BitVec 64)) : IO String := do
+       acc := acc ++ s!"SFP{i} machine {v1} model {v2}"
+   pure acc
+ 
++def pc_mem_mismatch (o1 o2 : regState) : String := Id.run do
++  let mut acc := ""
++  if o1.pc != o2.pc then
++    acc := acc ++ s!"PC machine {o1.pc} model {o2.pc}"
++  for i in [0:data_words] do
++    if o1.mem[i]! != o2.mem[i]! then
++      acc := acc ++ s!"MEM{i} machine {o1.mem[i]!} model {o2.mem[i]!}"
++  acc
++
+ def nzcv_mismatch (x1 x2 : BitVec 4) : IO String := do
+   let mut acc := ""
+   for i in [0:4] do
+@@ -268,9 +349,11 @@ def regStates_match (uniqueBaseName : String) (input o1 o2 : regState) :
+      let gpr_mismatch ← gpr_mismatch isDarwin o1.gpr o2.gpr
+      let nzcv_mismatch ← nzcv_mismatch o1.nzcv o2.nzcv
+      let sfp_mismatch  ← sfp_mismatch o1.sfp o2.sfp
++     let pc_mem_mismatch := pc_mem_mismatch o1 o2
+      if gpr_mismatch.isEmpty &&
+         nzcv_mismatch.isEmpty &&
+-        sfp_mismatch.isEmpty then
++        sfp_mismatch.isEmpty &&
++        pc_mem_mismatch.isEmpty then
+         -- If we are on an Arm-based Apple platform where only the
+         -- value of `x18` differs between the model and the machine,
+         -- then we don't flag a mismatch. This register is not
+@@ -281,7 +364,7 @@ def regStates_match (uniqueBaseName : String) (input o1 o2 : regState) :
+        IO.println s!"ID: {uniqueBaseName}"
+        IO.println s!"Instruction: {decode_raw_inst input.inst}"
+        IO.println s!"input: {toString input}"
+-       IO.println s!"Mismatch found: {gpr_mismatch} {nzcv_mismatch} {sfp_mismatch}"
++       IO.println s!"Mismatch found: {gpr_mismatch} {nzcv_mismatch} {sfp_mismatch} {pc_mem_mismatch}"
+        pure false
+ 
+ /-- Run one random test for the instruction `inst`. -/
+@@ -317,6 +400,9 @@ def mk_one_test_task (verbose : Bool) (logPrefix : String)
+       throw (IO.userError "Mismatch found!")
+       return false
+      else
++       -- Keep the files of a failed test only.
++       for ext in [".S", ".o", ".out"] do
++         IO.FS.removeFile s!"Arm/Insts/Cosim/tests/{uniqueBaseName}{ext}"
+        return true
+ 
+ 
+@@ -332,22 +418,23 @@ def run_n_tests (verbose : Bool) (logPrefix : String)
+       tasks := tasks.push t
+   return tasks
+ 
+-/-- Run n random tests for each random instruction generator in
+-`Insts.rand`. -/
+-def run_all_tests_go (verbose : Bool) (n : Nat) : Cosim.CosimM UInt32 := do
++/-- Run n random tests for each of the given random instruction generators. -/
++def run_tests_go (verbose : Bool) (n : Nat)
++    (insts : List (CosimM (Option (BitVec 32)))) : Cosim.CosimM UInt32 := do
+   IO.println s!"Performing conformance testing..."
+   let mut tasks := #[]
+   if ← Cosim.aarch64? then
+     -- We are on an Aarch64 machine.
+-    -- Insts.rand is a list of functions of each class of instructions
++    -- `insts` is a list of functions of each class of instructions
+     -- that generate legal, random 32-bit instructions.
+     -- v4.17: `List.enum` is deprecated (removed by v4.26); `List.zipIdx` yields
+     -- `(elem, idx)` pairs — note the swapped binding order.
+-    for (inst_fn, i) in Insts.rand.zipIdx do
+-      let logPrefix := s!"Instruction Class ({i + 1}/{Insts.rand.length})"
++    for (inst_fn, i) in insts.zipIdx do
++      let logPrefix := s!"Instruction Class ({i + 1}/{insts.length})"
+       tasks ← run_n_tests verbose logPrefix n inst_fn tasks
+ 
+     let taskResults ← tasks.mapM (fun t => IO.wait t) -- wait on all tasks
++    IO.println s!"[Conformance Testing] {taskResults.size} tests, {n} for each of {insts.length} instructions"
+     let mut allSucceeded? := true  -- accumulator of all task results
+     for result in taskResults do
+       match result with
+@@ -369,7 +456,21 @@ def run_all_tests_go (verbose : Bool) (n : Nat) : Cosim.CosimM UInt32 := do
+     IO.println s!"[Conformance Testing] Skipping; Aarch64 host not detected."
+     pure 0
+ 
++/-- Run n random tests for each random instruction generator in
++`Insts.rand`. -/
+ def run_all_tests (verbose : Bool) (n : Nat) : IO UInt32 :=
+-  run_all_tests_go verbose n |>.run
++  run_tests_go verbose n Insts.rand |>.run
++
++/-- Run n random tests for each of the given instruction words, e.g., those of a
++program. The input of a test is random; the word is as given, but for the
++displacement of a compare-and-branch: it has to go to a landing pad. -/
++def run_word_tests (verbose : Bool) (n : Nat) (words : List (BitVec 32)) : IO UInt32 :=
++  let inst (word : BitVec 32) : CosimM (Option (BitVec 32)) := do
++    match decode_raw_inst word with
++    | some (.BR (.Compare_branch i)) =>
++      let imm19 := BitVec.ofInt 19 (← rand_landing_pad)
++      pure (some { i with imm19 }.toBitVec32)
++    | _ => pure (some word)
++  run_tests_go verbose n (words.map inst) |>.run
+ 
+ end Cosim
+diff --git a/Arm/Decode.lean b/Arm/Decode.lean
+index a3f710b..ace275f 100644
+--- a/Arm/Decode.lean
++++ b/Arm/Decode.lean
+@@ -177,6 +177,8 @@ def decode_data_proc_sfp (i : BitVec 32) : Option ArmInst :=
+     DPSFP (Advanced_simd_three_same {Q, U, size, Rm, opcode, Rn, Rd})
+   | [0, Q:1, U:1, 01110, size:2, 1, Rm:5, opcode:4, 00, Rn:5, Rd:5] =>
+     DPSFP (Advanced_simd_three_different {Q, U, size, Rm, opcode, Rn, Rd})
++  | [0, Q:1, U:1, 01110, size:2, 11000, opcode:5, 10, Rn:5, Rd:5] =>
++    DPSFP (Advanced_simd_across_lanes {Q, U, size, opcode, Rn, Rd})
+   | [sf:1, 0, S:1, 11110, ftype:2, 1, rmode:2, opcode:3, 000000, Rn:5, Rd:5] =>
+     DPSFP (Conversion_between_FP_and_Int {sf, S, ftype, rmode, opcode, Rn, Rd})
+   | _ => none
+diff --git a/Arm/Decode/BR.lean b/Arm/Decode/BR.lean
+index 87b150c..00787fe 100644
+--- a/Arm/Decode/BR.lean
++++ b/Arm/Decode/BR.lean
+@@ -15,7 +15,7 @@ open BitVec
+ 
+ structure Compare_branch_cls where
+   sf     : BitVec 1               -- [31:31]
+-  _fixed : BitVec 5 := 0b011010#5 -- [30:25]
++  _fixed : BitVec 6 := 0b011010#6 -- [30:25]
+   op     : BitVec 1               -- [24:24]
+   imm19  : BitVec 19              -- [23:5]
+   Rt     : BitVec 5               --  [4:0]
+@@ -23,6 +23,9 @@ deriving DecidableEq, Repr
+ 
+ instance : ToString Compare_branch_cls where toString a := toString (repr a)
+ 
++def Compare_branch_cls.toBitVec32 (x : Compare_branch_cls) : BitVec 32 :=
++  x.sf ++ x._fixed ++ x.op ++ x.imm19 ++ x.Rt
++
+ structure Uncond_branch_imm_cls where
+   op     : BitVec 1              -- [31:31]
+   _fixed : BitVec 5 := 0b00101#5 -- [30:26]
+@@ -45,6 +48,9 @@ deriving DecidableEq, Repr
+ 
+ instance : ToString Uncond_branch_reg_cls where toString a := toString (repr a)
+ 
++def Uncond_branch_reg_cls.toBitVec32 (x : Uncond_branch_reg_cls) : BitVec 32 :=
++  x._fixed ++ x.opc ++ x.op2 ++ x.op3 ++ x.Rn ++ x.op4
++
+ structure Cond_branch_imm_cls where
+   _fixed : BitVec 8 := 0b01010100#8 -- [31:24]
+   imm19  : BitVec 19                -- [23:5]
+diff --git a/Arm/Decode/DPSFP.lean b/Arm/Decode/DPSFP.lean
+index a0e42d0..5871a67 100644
+--- a/Arm/Decode/DPSFP.lean
++++ b/Arm/Decode/DPSFP.lean
+@@ -282,6 +282,24 @@ instance : ToString Advanced_simd_three_different_cls where toString a := toStri
+ def Advanced_simd_three_different_cls.toBitVec32 (x : Advanced_simd_three_different_cls) : BitVec 32 :=
+   x._fixed1 ++ x.Q ++ x.U ++ x._fixed2 ++ x.size ++ x._fixed3 ++ x.Rm ++ x.opcode ++ x._fixed4 ++ x.Rn ++ x.Rd
+ 
++structure Advanced_simd_across_lanes_cls where
++  _fixed1 : BitVec 1 := 0b0#1     -- [31:31]
++  Q       : BitVec 1              -- [30:30]
++  U       : BitVec 1              -- [29:29]
++  _fixed2 : BitVec 5 := 0b01110#5 -- [28:24]
++  size    : BitVec 2              -- [23:22]
++  _fixed3 : BitVec 5 := 0b11000#5 -- [21:17]
++  opcode  : BitVec 5              -- [16:12]
++  _fixed4 : BitVec 2 := 0b10#2    -- [11:10]
++  Rn      : BitVec 5              -- [9:5]
++  Rd      : BitVec 5              -- [4:0]
++deriving DecidableEq, Repr
++
++instance : ToString Advanced_simd_across_lanes_cls where toString a := toString (repr a)
++
++def Advanced_simd_across_lanes_cls.toBitVec32 (x : Advanced_simd_across_lanes_cls) : BitVec 32 :=
++  x._fixed1 ++ x.Q ++ x.U ++ x._fixed2 ++ x.size ++ x._fixed3 ++ x.opcode ++ x._fixed4 ++ x.Rn ++ x.Rd
++
+ structure Conversion_between_FP_and_Int_cls where
+   sf      : BitVec 1               -- [31:31]
+   _fixed1 : BitVec 1 := 0b0#1      -- [30:30]
+@@ -332,6 +350,8 @@ inductive DataProcSFPInst where
+     Advanced_simd_three_same_cls → DataProcSFPInst
+   | Advanced_simd_three_different :
+     Advanced_simd_three_different_cls → DataProcSFPInst
++  | Advanced_simd_across_lanes :
++    Advanced_simd_across_lanes_cls → DataProcSFPInst
+   | Conversion_between_FP_and_Int :
+     Conversion_between_FP_and_Int_cls → DataProcSFPInst
+ deriving DecidableEq, Repr
+diff --git a/Arm/Decode/LDST.lean b/Arm/Decode/LDST.lean
+index 2eacfb1..001f52e 100644
+--- a/Arm/Decode/LDST.lean
++++ b/Arm/Decode/LDST.lean
+@@ -28,6 +28,9 @@ deriving DecidableEq, Repr
+ 
+ instance : ToString Reg_imm_post_indexed_cls where toString a := toString (repr a)
+ 
++def Reg_imm_post_indexed_cls.toBitVec32 (x : Reg_imm_post_indexed_cls) : BitVec 32 :=
++  x.size ++ x._fixed1 ++ x.V ++ x._fixed2 ++ x.opc ++ x._fixed3 ++ x.imm9 ++ x._fixed4 ++ x.Rn ++ x.Rt
++
+ structure Reg_unsigned_imm_cls where
+   size    : BitVec 2            -- [31:30]
+   _fixed1 : BitVec 3 := 0b111#3 -- [29:27]
+@@ -98,6 +101,9 @@ deriving DecidableEq, Repr
+ 
+ instance : ToString Reg_pair_signed_offset_cls where toString a := toString (repr a)
+ 
++def Reg_pair_signed_offset_cls.toBitVec32 (x : Reg_pair_signed_offset_cls) : BitVec 32 :=
++  x.opc ++ x._fixed1 ++ x.V ++ x._fixed2 ++ x.L ++ x.imm7 ++ x.Rt2 ++ x.Rn ++ x.Rt
++
+ structure Advanced_simd_multiple_struct_cls where
+   _fixed1 : BitVec 1 := 0b0#1       -- [31:31]
+   Q       : BitVec 1                -- [30:30]
+diff --git a/Arm/Exec.lean b/Arm/Exec.lean
+index 765a419..f1b7a67 100644
+--- a/Arm/Exec.lean
++++ b/Arm/Exec.lean
+@@ -77,6 +77,8 @@ def exec_inst (ai : ArmInst) (s : ArmState) : ArmState :=
+     DPSFP.exec_advanced_simd_three_same i s
+   | DPSFP (DataProcSFPInst.Advanced_simd_three_different i) =>
+     DPSFP.exec_advanced_simd_three_different i s
++  | DPSFP (DataProcSFPInst.Advanced_simd_across_lanes i) =>
++    DPSFP.exec_advanced_simd_across_lanes i s
+   | DPSFP (DataProcSFPInst.Conversion_between_FP_and_Int i) =>
+     DPSFP.exec_conversion_between_FP_and_Int i s
+ 
+diff --git a/Arm/Insts.lean b/Arm/Insts.lean
+index 9134e30..62b2149 100644
+--- a/Arm/Insts.lean
++++ b/Arm/Insts.lean
+@@ -14,4 +14,5 @@ def Insts.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
+   BR.rand ++
+   DPI.rand ++
+   DPR.rand ++
+-  DPSFP.rand
++  DPSFP.rand ++
++  LDST.rand
+diff --git a/Arm/Insts/BR/Compare_branch.lean b/Arm/Insts/BR/Compare_branch.lean
+index 519931d..d142bcf 100644
+--- a/Arm/Insts/BR/Compare_branch.lean
++++ b/Arm/Insts/BR/Compare_branch.lean
+@@ -10,6 +10,7 @@ import Arm.Decode
+ import Arm.State
+ import Arm.Insts.Common
+ import Arm.BitVec
++import Arm.Insts.CosimM
+ 
+ namespace BR
+ 
+@@ -49,4 +50,15 @@ def exec_compare_branch (inst : Compare_branch_cls) (s : ArmState) : ArmState :=
+     let s            := write_pc next_pc s
+     s
+ 
++/-- Generate random instructions of the Compare_branch class. -/
++def Compare_branch_cls.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  -- The branch has to go to a landing pad, and these exist on Linux only.
++  if ← Cosim.darwin? then return none
++  let sf    ← BitVec.rand 1
++  let op    ← BitVec.rand 1
++  let imm19 := BitVec.ofInt 19 (← Cosim.rand_landing_pad)
++  let Rt    ← GPRIndex.rand
++  let inst : Compare_branch_cls := { sf, op, imm19, Rt }
++  pure (some (inst.toBitVec32))
++
+ end BR
+diff --git a/Arm/Insts/BR/Insts.lean b/Arm/Insts/BR/Insts.lean
+index 37a024b..357fc3b 100644
+--- a/Arm/Insts/BR/Insts.lean
++++ b/Arm/Insts/BR/Insts.lean
+@@ -13,4 +13,6 @@ import Arm.Insts.CosimM
+ /-- List of functions to generate random instructions of the
+ BR class. -/
+ def BR.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
+-  [ BR.Hints_cls.rand ]
++  [ BR.Hints_cls.rand,
++    BR.Compare_branch_cls.rand,
++    BR.Uncond_branch_reg_cls.ret.rand ]
+diff --git a/Arm/Insts/BR/Uncond_branch_reg.lean b/Arm/Insts/BR/Uncond_branch_reg.lean
+index 1e3cbb9..1417a4a 100644
+--- a/Arm/Insts/BR/Uncond_branch_reg.lean
++++ b/Arm/Insts/BR/Uncond_branch_reg.lean
+@@ -10,6 +10,7 @@ import Arm.Decode
+ import Arm.State
+ import Arm.Insts.Common
+ import Arm.BitVec
++import Arm.Insts.CosimM
+ 
+ namespace BR
+ 
+@@ -29,4 +30,13 @@ def exec_uncond_branch_reg (inst : Uncond_branch_reg_cls) (s : ArmState) : ArmSt
+       let s := write_pc target s
+       s
+ 
++/-- Generate random `RET` instructions. -/
++def Uncond_branch_reg_cls.ret.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  -- The branch has to go to a landing pad, and these exist on Linux only.
++  if ← Cosim.darwin? then return none
++  let Rn ← GPRIndex.rand (lo := 0) (hi := 30)
++  let inst : Uncond_branch_reg_cls :=
++    { opc := 0b0010#4, op2 := 0b11111#5, op3 := 0b000000#6, Rn, op4 := 0b00000#5 }
++  pure (some (inst.toBitVec32))
++
+ end BR
+diff --git a/Arm/Insts/Cosim/armsimulate b/Arm/Insts/Cosim/armsimulate
+index 198a72a..cddd922 100755
+--- a/Arm/Insts/Cosim/armsimulate
++++ b/Arm/Insts/Cosim/armsimulate
+@@ -8,6 +8,7 @@
+ #  - 31 x <64-bit GPRs (no SP)>
+ #  - 1 x <4-bit Flags>
+ #  - 32*2 x <64-bit SPFs>
++#  - 64 x <64-bit words of data memory>
+ 
+ OUTFILE="$1" # basename for the output file
+ INST="$2" # instruction to be simulated
+@@ -16,10 +17,24 @@ COSIMDIR="${GITDIR}/Arm/Insts/Cosim"
+ 
+ echo "Writing asm to: '${COSIMDIR}/tests/${OUTFILE}.S'. Executable to: '${COSIMDIR}/tests/${OUTFILE}.out'." >&2
+ 
+-mkdir -p tests/
++mkdir -p "${COSIMDIR}/tests"
++
++# Fixed addresses for the instruction under test and for the data memory:
++# `test_pc` (the section plus 32 landing pads) and `data_base` in Arm/Cosim.lean.
++PLACE=""
++if [ "$(uname -s)" = Linux ]; then
++    PLACE="-no-pie -Wl,--section-start=.modtext=0x2000000 -Wl,--section-start=.testdata=0x3000000"
++fi
++
++# The simulator is the same for all tests; compile it once.
++SIMOBJ="${COSIMDIR}/tests/simulator.o"
++if [ ! -e "${SIMOBJ}" ] || [ "${COSIMDIR}/simulator.c" -nt "${SIMOBJ}" ]; then
++    gcc -c "${COSIMDIR}/simulator.c" -o "${SIMOBJ}.$$" && mv "${SIMOBJ}.$$" "${SIMOBJ}"
++fi
++
+ cat "${COSIMDIR}/template.S" | sed -e "s/ICODE/${INST}/" > "${COSIMDIR}/tests/${OUTFILE}.S"
+ gcc -c "${COSIMDIR}/tests/${OUTFILE}.S"  -o "${COSIMDIR}/tests/${OUTFILE}.o"
+-gcc -o "${COSIMDIR}/tests/${OUTFILE}.out" "${COSIMDIR}/simulator.c" "${COSIMDIR}/tests/${OUTFILE}.o"
++gcc ${PLACE} -o "${COSIMDIR}/tests/${OUTFILE}.out" "${SIMOBJ}" "${COSIMDIR}/tests/${OUTFILE}.o"
+ 
+ shift 2
+ "${COSIMDIR}/tests/${OUTFILE}.out" "$@"
+diff --git a/Arm/Insts/Cosim/disasm.sh b/Arm/Insts/Cosim/disasm.sh
+index 9a3012d..68c3320 100755
+--- a/Arm/Insts/Cosim/disasm.sh
++++ b/Arm/Insts/Cosim/disasm.sh
+@@ -16,7 +16,7 @@ if [ -e "${COSIMDIR}/tests/${INFILE}.o" ]; then
+     # Get 1 line (i.e., 1 instruction) after a "modinst" match.  Given
+     # the layout of instance.S, this will always be the instruction
+     # under test.
+-    raw_inst="grep -A 1 \"modinst\" | tail -n 1"
++    raw_inst="grep -A 1 \"<modinst>:\" | tail -n 1"
+ 
+     # Do not print the address -- just the instruction bytes and its
+     # corresponding disassembly.
+diff --git a/Arm/Insts/Cosim/simulator.c b/Arm/Insts/Cosim/simulator.c
+index fb081fb..83e8bca 100644
+--- a/Arm/Insts/Cosim/simulator.c
++++ b/Arm/Insts/Cosim/simulator.c
+@@ -11,7 +11,17 @@
+ // regs[0 ~ 31]:  X registers
+ // regs[32 + 2*i]: Qi.d[0]
+ // regs[32 + 2*i+1]: Qi.d[1]
+-static uint64_t regs[32 + /*Q registers */2 * 32];
++// regs[96]: output only, the address where execution went on (see template.S)
++static uint64_t regs[32 + /*Q registers */2 * 32 + 1];
++
++// The memory that a load or store under test may use. On Linux, armsimulate
++// puts it at a fixed address: see `data_base` in Arm/Cosim.lean. It is
++// volatile because the compiler cannot see that harness() uses it.
++#define DATA_WORDS 64
++#ifdef __linux__
++__attribute__((section(".testdata")))
++#endif
++volatile uint64_t data[DATA_WORDS] __attribute__((aligned(4096))) = { 1 };
+ 
+ // [Shilpi]: We explicitly specify the asm routine name to use (i.e.,
+ // "harness" instead of "_harness") for predictable behavior across
+@@ -32,6 +42,8 @@ int main(int argc, char *argv[])
+ 
+   for (i = 1; i < argc && i <= 32 + 2 * 32; ++i)
+     regs[i-1] = strtoul(argv[i],NULL,0);
++  for (i = 0; i < DATA_WORDS; ++i)
++    data[i] = (97 + i < argc) ? strtoul(argv[97 + i],NULL,0) : 0;
+ 
+   if (DEBUG)
+    { printf("About to call harness with these arguments\n");
+@@ -45,7 +57,8 @@ int main(int argc, char *argv[])
+      print_regs();
+    }
+   else
+-   { for (i = 0; i < 32 + 2 * 32; ++i) printf("%lu ",regs[i]);
++   { for (i = 0; i < 32 + 2 * 32 + 1; ++i) printf("%lu ",regs[i]);
++     for (i = 0; i < DATA_WORDS; ++i) printf("%lu ",data[i]);
+      printf("\n");
+    }
+ 
+diff --git a/Arm/Insts/Cosim/template.S b/Arm/Insts/Cosim/template.S
+index d8cf9ee..17ff05d 100644
+--- a/Arm/Insts/Cosim/template.S
++++ b/Arm/Insts/Cosim/template.S
+@@ -20,7 +20,16 @@
+ //         Q31.d[1] = regfile[95]
+ //
+ // executes the instruction at "modinst", then copies the new state
+-// back into the same array, also returning new value X0 directly.
++// back into the same array, also returning new value X0 directly, and
++// stores in regfile[96] the address where execution went on after the
++// instruction (modinst + 4 unless it is a branch that was taken).
++//
++// To learn that address, "modinst" stands between two rows of landing
++// pads. A pad is two instructions: it saves X30 and calls "landed", so
++// that X30 is then the address of the pad plus 8. A branch under test has
++// to go to the start of a pad, i.e., to modinst - 8k for k in 1 .. 32 or
++// modinst + 4 + 8k for k in 0 .. 31. On Linux, armsimulate puts the
++// section .modtext at a fixed address: see `test_pc` in Arm/Cosim.lean.
+ // -------------------------------------------------------------------------
+ 
+         .globl  harness
+@@ -131,13 +140,37 @@ harness:
+ 
+ // Execute the instruction, which may be modified from this placeholder
+ 
++                b       modinst
++
++.macro  PADS
++                .rept   32
++                str     x30, [sp, -16]!
++                bl      landed
++                .endr
++.endm
++
++#ifdef __linux__
++                .section .modtext, "ax", %progbits
++#endif
++                .balign 4
++                PADS
+ modinst:
+                 .inst      ICODE   // To be modified by script
++                PADS
++
++#ifdef __linux__
++                .text
++#endif
++landed:
+ 
+ // Copy new state back to the buffer
+ 
+                 stp     x0, x1, [sp, -16]!
+-                ldr     regfile, [sp, 16]
++                ldr     regfile, [sp, 32]
++
++                sub     x1, x30, #8        // the pad that was reached
++                str     x1, [regfile, 8*96]
++                ldr     x30, [sp, 16]      // X30 as the pad found it
+ 
+                 str     q31, [regfile, 16*47]
+                 str     q30, [regfile, 16*46]
+@@ -198,7 +231,7 @@ modinst:
+ 
+ // Load back the preserved registers
+ 
+-                add     sp, sp, 16
++                add     sp, sp, 32         // X30 of the pad, and the arguments
+                 ldp     x18, x19, [sp], #16
+                 ldp     x20, x21, [sp], #16
+                 ldp     x22, x23, [sp], #16
+diff --git a/Arm/Insts/CosimM.lean b/Arm/Insts/CosimM.lean
+index da8c55c..a2876ea 100644
+--- a/Arm/Insts/CosimM.lean
++++ b/Arm/Insts/CosimM.lean
+@@ -44,11 +44,17 @@ def Context.new : IO Context := do
+ 
+ def aarch64? : CosimM Bool := do return (← read).aarch64?
+ 
+-def darwin? : CosimM Bool := do return (← read).aarch64?
++def darwin? : CosimM Bool := do return (← read).darwin?
+ 
+ def sha3? : CosimM Bool := do return (← read).sha3?
+ 
+ def sha512? : CosimM Bool := do return (← read).sha512?
+ 
++/-- The distance, in instructions, from the instruction under test to a random
++landing pad of `Arm/Insts/Cosim/template.S`. Branches under test go there. -/
++def rand_landing_pad : IO Int := do
++  let k ← IO.rand 0 31
++  if (← IO.rand 0 1) = 0 then return 1 + 2 * (k : Int) else return -2 * (k + 1 : Int)
++
+ def CosimM.run (m : CosimM α) : IO α := do ReaderT.run m (← Context.new)
+ end Cosim
+diff --git a/Arm/Insts/DPR/Conditional_select.lean b/Arm/Insts/DPR/Conditional_select.lean
+index d763ec5..d5a9e1f 100644
+--- a/Arm/Insts/DPR/Conditional_select.lean
++++ b/Arm/Insts/DPR/Conditional_select.lean
+@@ -26,6 +26,12 @@ def exec_conditional_select (inst : Conditional_select_cls) (s : ArmState) : Arm
+               read_gpr_zr datasize inst.Rn s
+             else
+               read_gpr_zr datasize inst.Rm s)
++        | 0b0#1, 0b0#1, 0b01#2 => -- CSINC
++          (false,
++            if ConditionHolds inst.cond s then
++              read_gpr_zr datasize inst.Rn s
++            else
++              read_gpr_zr datasize inst.Rm s + 1#datasize)
+         | _, _, _ =>
+           (true, BitVec.ofNat datasize 0)
+     -- State Updates
+@@ -47,7 +53,7 @@ def Conditional_select_cls.rand : Cosim.CosimM (Option (BitVec 32)) := do
+       S     := ← pure 0#1,
+       Rm    := ← GPRIndex.rand,
+       cond  := ← BitVec.rand 4,
+-      op2   := ← pure 0b00#2,
++      op2   := ← BitVec.rand 2 (lo := 0) (hi := 1), -- CSEL and CSINC
+       Rn    := ← GPRIndex.rand,
+       Rd    := ← GPRIndex.rand }
+   pure (some (inst.toBitVec32))
+diff --git a/Arm/Insts/DPSFP/Advanced_simd_across_lanes.lean b/Arm/Insts/DPSFP/Advanced_simd_across_lanes.lean
+new file mode 100644
+index 0000000..809a1dd
+--- /dev/null
++++ b/Arm/Insts/DPSFP/Advanced_simd_across_lanes.lean
+@@ -0,0 +1,108 @@
++/-
++Copyright (c) 2026 Pragmatic AI Labs. All Rights Reserved.
++Released under Apache 2.0 license as described in the file LICENSE.
++Author(s): The Ruchy authors
++-/
++-- UADDLV, SADDLV
++
++import Arm.Decode
++import Arm.State
++import Arm.Insts.Common
++import Arm.Insts.CosimM
++
++----------------------------------------------------------------------
++
++namespace DPSFP
++
++open BitVec
++
++/-- Add the elements `e, e + 1, ..., elems - 1` of `x` to `sum`. The elements
++are `esize` bits wide and are read as unsigned or as signed integers. -/
++def sum_elems_aux (e : Nat) (elems : Nat) (esize : Nat) (unsigned : Bool)
++  (x : BitVec n) (sum : Int) : Int :=
++  if elems ≤ e then
++    sum
++  else
++    let element := Int_with_unsigned unsigned (elem_get x e esize)
++    sum_elems_aux (e + 1) elems esize unsigned x (sum + element)
++  termination_by (elems - e)
++
++theorem sum_elems_aux_of_lt {n} {e elems} (h : e < elems) (esize unsigned)
++    (x : BitVec n) (sum : Int) :
++    sum_elems_aux e elems esize unsigned x sum
++    = sum_elems_aux (e + 1) elems esize unsigned x
++        (sum + Int_with_unsigned unsigned (elem_get x e esize)) := by
++  conv => { lhs; unfold sum_elems_aux }
++  have : ¬(elems ≤ e) := by omega
++  simp only [this, ↓reduceIte]
++
++theorem sum_elems_aux_of_not_lt {n} {e elems} (h : ¬(e < elems))
++    (esize unsigned) (x : BitVec n) (sum : Int) :
++    sum_elems_aux e elems esize unsigned x sum = sum := by
++  unfold sum_elems_aux
++  simp only [ite_eq_left_iff, Nat.not_le, h, false_implies]
++
++/--
++`UADDLV` and `SADDLV`: the sum of all elements of a vector, as a scalar of twice
++the width of an element.
++
++Ref.: `UADDLV` and `SADDLV` in the Arm Architecture Reference Manual,
++https://developer.arm.com/documentation/ddi0602/2024-09/SIMD-FP-Instructions/UADDLV--Unsigned-sum-long-across-vector-?lang=en
++
++```
++if size:Q == '100' then EndOfDecode(Decode_UNDEF);
++if size == '11' then EndOfDecode(Decode_UNDEF);
++constant bits(datasize) operand = V[n, datasize];
++integer sum = Int(Elem[operand, 0, esize], unsigned);
++for e = 1 to elements-1
++    sum = sum + Int(Elem[operand, e, esize], unsigned);
++V[d, 2*esize] = sum<2*esize-1:0>;
++```
++-/
++@[state_simp_rules]
++-- Assumes CheckFPAdvSIMDEnabled64();
++def exec_add_long_across (inst : Advanced_simd_across_lanes_cls) (s : ArmState) : ArmState :=
++  if inst.size = 0b11#2 ∨ (inst.size = 0b10#2 ∧ inst.Q = 0b0#1) then
++    write_err (StateError.Illegal s!"Illegal {inst} encountered!") s
++  else
++    let esize := 8 <<< inst.size.toNat
++    let datasize := 64 <<< inst.Q.toNat
++    let elements := datasize / esize
++    let unsigned := inst.U = 1#1
++    let operand := read_sfp datasize inst.Rn s
++    let sum := sum_elems_aux 0 elements esize unsigned operand 0
++    -- State Updates
++    let s := write_sfp (2 * esize) inst.Rd (BitVec.ofInt (2 * esize) sum) s
++    let s := write_pc ((read_pc s) + 4#64) s
++    s
++
++@[state_simp_rules]
++def exec_advanced_simd_across_lanes
++  (inst : Advanced_simd_across_lanes_cls) (s : ArmState) : ArmState :=
++  match inst.opcode with
++  | 0b00011#5 => exec_add_long_across inst s
++  | _ => write_err (StateError.Unimplemented s!"Unsupported instruction {inst} encountered!") s
++
++----------------------------------------------------------------------
++
++partial def Advanced_simd_across_lanes_cls.add_long.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  let Q := ← BitVec.rand 1
++  let size := ← BitVec.rand 2
++  if size = 0b11#2 ∨ (size = 0b10#2 ∧ Q = 0b0#1) then
++    Advanced_simd_across_lanes_cls.add_long.rand
++  else
++    let inst : Advanced_simd_across_lanes_cls :=
++      { Q := Q,
++        U := ← BitVec.rand 1,
++        size := size,
++        opcode := 0b00011#5,
++        Rn := ← BitVec.rand 5,
++        Rd := ← BitVec.rand 5
++      }
++    pure (some (inst.toBitVec32))
++
++/-- Generate random instructions of Advanced_simd_across_lanes class. -/
++def Advanced_simd_across_lanes_cls.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
++  [Advanced_simd_across_lanes_cls.add_long.rand]
++
++end DPSFP
+diff --git a/Arm/Insts/DPSFP/Advanced_simd_three_same.lean b/Arm/Insts/DPSFP/Advanced_simd_three_same.lean
+index 377d662..d6bab9c 100644
+--- a/Arm/Insts/DPSFP/Advanced_simd_three_same.lean
++++ b/Arm/Insts/DPSFP/Advanced_simd_three_same.lean
+@@ -3,7 +3,7 @@ Copyright (c) 2023 Amazon.com, Inc. or its affiliates. All Rights Reserved.
+ Released under Apache 2.0 license as described in the file LICENSE.
+ Author(s): Shilpi Goel, Yan Peng
+ -/
+--- ADD, ORR, AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF (vector)
++-- ADD, SUB, CMEQ, CMTST, ORR, AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF (vector)
+ 
+ import Arm.Decode
+ import Arm.State
+@@ -71,6 +71,43 @@ def exec_binary_vector (inst : Advanced_simd_three_same_cls) (s : ArmState) : Ar
+     let s := write_sfp datasize inst.Rd result s
+     s
+ 
++/-- One element of `CMEQ` and `CMTST`: all ones if the test passes, else all
++zeros. The test is `x = y`, or, for `and_test`, that `x &&& y` is not zero. -/
++def compare_bitwise_elem {esize : Nat} (and_test : Bool) (x y : BitVec esize) : BitVec esize :=
++  let test_passed : Bool := if and_test then x &&& y ≠ BitVec.zero esize else x = y
++  if test_passed then allOnes esize else BitVec.zero esize
++
++/--
++`CMEQ (register)` and `CMTST`.
++
++Ref.: `CMEQ (register)` in the Arm Architecture Reference Manual,
++https://developer.arm.com/documentation/ddi0602/2024-09/SIMD-FP-Instructions/CMEQ--register---Compare-bitwise-equal--vector--?lang=en
++
++```
++if size:Q == '110' then EndOfDecode(Decode_UNDEF);
++for e = 0 to elements-1
++    element1 = Elem[operand1, e, esize];
++    element2 = Elem[operand2, e, esize];
++    Elem[result, e, esize] = if element1 == element2 then Ones(esize) else Zeros(esize);
++V[d, datasize] = result;
++```
++
++`CMTST` has U = 0 instead of 1, and the condition `!IsZero(element1 AND element2)`.
++-/
++@[state_simp_rules]
++def exec_compare_bitwise_vector (inst : Advanced_simd_three_same_cls) (s : ArmState) : ArmState :=
++  if inst.size = 0b11#2 ∧ inst.Q = 0b0#1 then
++    write_err (StateError.Illegal s!"Illegal {inst} encountered!") s
++  else
++    let datasize := if inst.Q = 1#1 then 128 else 64
++    let esize := 8 <<< (BitVec.toNat inst.size)
++    let and_test := inst.U = 0b0#1
++    let operand1 := read_sfp datasize inst.Rn s
++    let operand2 := read_sfp datasize inst.Rm s
++    let result := binary_vector_op esize (compare_bitwise_elem and_test) operand1 operand2
++    let s := write_sfp datasize inst.Rd result s
++    s
++
+ @[state_simp_rules]
+ def decode_logical_op (U : BitVec 1) (size : BitVec 2) : SIMDThreeSameLogicalType :=
+   match U, size with
+@@ -115,6 +152,7 @@ def exec_advanced_simd_three_same
+     match inst.opcode with
+     | 0b10000#5 => exec_binary_vector inst s
+     | 0b00011#5 => exec_logic_vector inst s
++    | 0b10001#5 => exec_compare_bitwise_vector inst s
+     | _ =>
+       write_err (StateError.Unimplemented s!"Unsupported instruction {inst} encountered!") s
+   write_pc ((read_pc s) + 4#64) s
+@@ -129,10 +167,11 @@ theorem pc_of_exec_advanced_simd_three_same
+   simp only [exec_advanced_simd_three_same, exec_binary_vector,
+              Bool.and_eq_true, beq_iff_eq, binary_vector_op,
+              ofNat_eq_ofNat, zero_eq, exec_logic_vector,
+-             logic_vector_op]
++             logic_vector_op, exec_compare_bitwise_vector]
+   split
+   · split <;> simp only [state_simp_rules, minimal_theory]
+   · simp only [state_simp_rules, minimal_theory]
++  · split <;> simp only [state_simp_rules, minimal_theory]
+   · simp only [state_simp_rules, minimal_theory]
+ 
+ ----------------------------------------------------------------------
+@@ -150,6 +189,19 @@ def Advanced_simd_three_same_cls.binary.rand : Cosim.CosimM (Option (BitVec 32))
+       Rd := ← BitVec.rand 5 }
+   pure (inst.toBitVec32)
+ 
++def Advanced_simd_three_same_cls.compare.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  let Q := ← BitVec.rand 1
++  let size := ← if Q = 0#1 then BitVec.rand 2 (lo := 0) (hi := 2) else BitVec.rand 2
++  let inst : Advanced_simd_three_same_cls :=
++    { Q := Q,
++      U := ← BitVec.rand 1,
++      size := size,
++      Rm := ← BitVec.rand 5,
++      opcode := ← pure 0b10001#5,
++      Rn := ← BitVec.rand 5,
++      Rd := ← BitVec.rand 5 }
++  pure (inst.toBitVec32)
++
+ def Advanced_simd_three_same_cls.logic.rand : Cosim.CosimM (Option (BitVec 32)) := do
+   let inst : Advanced_simd_three_same_cls :=
+     { Q := ← BitVec.rand 1,
+@@ -164,6 +216,7 @@ def Advanced_simd_three_same_cls.logic.rand : Cosim.CosimM (Option (BitVec 32))
+ /-- Generate random instructions of Advanced_simd_three_same class. -/
+ def Advanced_simd_three_same_cls.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
+   [ Advanced_simd_three_same_cls.binary.rand,
++    Advanced_simd_three_same_cls.compare.rand,
+     Advanced_simd_three_same_cls.logic.rand ]
+ 
+ end DPSFP
+diff --git a/Arm/Insts/DPSFP/Insts.lean b/Arm/Insts/DPSFP/Insts.lean
+index 9747baa..0e321c4 100644
+--- a/Arm/Insts/DPSFP/Insts.lean
++++ b/Arm/Insts/DPSFP/Insts.lean
+@@ -14,6 +14,7 @@ import Arm.Insts.DPSFP.Advanced_simd_scalar_copy
+ import Arm.Insts.DPSFP.Advanced_simd_table_lookup
+ import Arm.Insts.DPSFP.Advanced_simd_three_same
+ import Arm.Insts.DPSFP.Advanced_simd_three_different
++import Arm.Insts.DPSFP.Advanced_simd_across_lanes
+ import Arm.Insts.DPSFP.Crypto_aes
+ import Arm.Insts.DPSFP.Crypto_two_reg_sha512
+ import Arm.Insts.DPSFP.Crypto_three_reg_sha512
+@@ -33,6 +34,7 @@ def DPSFP.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
+   DPSFP.Advanced_simd_table_lookup_cls.rand ++
+   DPSFP.Advanced_simd_three_same_cls.rand ++
+   DPSFP.Advanced_simd_three_different_cls.rand ++
++  DPSFP.Advanced_simd_across_lanes_cls.rand ++
+   DPSFP.Advanced_simd_two_reg_misc_cls.rand ++
+   DPSFP.Crypto_aes_cls.rand ++
+   DPSFP.Crypto_three_reg_sha512_cls.rand ++
+diff --git a/Arm/Insts/LDST/Insts.lean b/Arm/Insts/LDST/Insts.lean
+index fbb201b..58b250a 100644
+--- a/Arm/Insts/LDST/Insts.lean
++++ b/Arm/Insts/LDST/Insts.lean
+@@ -7,3 +7,10 @@ import Arm.Insts.LDST.Reg_imm
+ import Arm.Insts.LDST.Reg_unscaled_imm
+ import Arm.Insts.LDST.Reg_pair
+ import Arm.Insts.LDST.Advanced_simd_multiple_struct
++import Arm.Insts.CosimM
++
++/-- List of functions to generate random instructions of the
++LDST class. -/
++def LDST.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
++  LDST.Reg_pair_signed_offset_cls.rand ++
++  LDST.Reg_imm_post_indexed_cls.rand
+diff --git a/Arm/Insts/LDST/Reg_imm.lean b/Arm/Insts/LDST/Reg_imm.lean
+index 15ef22f..fea2bef 100644
+--- a/Arm/Insts/LDST/Reg_imm.lean
++++ b/Arm/Insts/LDST/Reg_imm.lean
+@@ -8,6 +8,7 @@ Author(s): Shilpi Goel, Yan Peng
+ 
+ import Arm.Decode
+ import Arm.Insts.Common
++import Arm.Insts.CosimM
+ 
+ ----------------------------------------------------------------------
+ 
+@@ -140,4 +141,26 @@ def exec_reg_imm_post_indexed
+       imm       := Sum.inr inst.imm9 }
+   exec_reg_imm_common extracted_inst s!"{inst}" s
+ 
++----------------------------------------------------------------------
++
++/-- Generate random instructions of the Reg_imm_post_indexed class. The input
++of the test (`Cosim.aim`) makes the base register point to memory that the test
++may use, which exists on Linux only. -/
++partial def Reg_imm_post_indexed_cls.inst.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  if ← Cosim.darwin? then return none
++  let V    ← BitVec.rand 1
++  let size ← BitVec.rand 2
++  let opc  ← BitVec.rand 2
++  let Rt   ← GPRIndex.rand
++  let Rn   ← GPRIndex.rand (lo := 0) (hi := 30)
++  if ¬ supported_reg_imm size opc (V = 1#1) ∨ (V = 0#1 ∧ Rn = Rt) then
++    Reg_imm_post_indexed_cls.inst.rand
++  else
++    let imm9 ← BitVec.rand 9
++    let inst : Reg_imm_post_indexed_cls := { size, V, opc, imm9, Rn, Rt }
++    pure (some (inst.toBitVec32))
++
++def Reg_imm_post_indexed_cls.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
++  [ Reg_imm_post_indexed_cls.inst.rand ]
++
+ end LDST
+diff --git a/Arm/Insts/LDST/Reg_pair.lean b/Arm/Insts/LDST/Reg_pair.lean
+index b0f9437..d5fbf82 100644
+--- a/Arm/Insts/LDST/Reg_pair.lean
++++ b/Arm/Insts/LDST/Reg_pair.lean
+@@ -7,6 +7,7 @@ Author(s): Shilpi Goel, Yan Peng
+ 
+ import Arm.Decode
+ import Arm.Insts.Common
++import Arm.Insts.CosimM
+ 
+ ----------------------------------------------------------------------
+ 
+@@ -149,4 +150,27 @@ def exec_reg_pair_signed_offset
+       Rt := inst.Rt }
+   exec_reg_pair_common extracted_inst s!"{inst}" s
+ 
++----------------------------------------------------------------------
++
++/-- Generate random instructions of the Reg_pair_signed_offset class. The input
++of the test (`Cosim.aim`) makes the base register point to memory that the test
++may use, which exists on Linux only. -/
++partial def Reg_pair_signed_offset_cls.inst.rand : Cosim.CosimM (Option (BitVec 32)) := do
++  if ← Cosim.darwin? then return none
++  let V   ← BitVec.rand 1
++  let L   ← BitVec.rand 1
++  let opc ← BitVec.rand 2 (lo := 0) (hi := 2)
++  let Rt  ← GPRIndex.rand
++  let Rt2 ← GPRIndex.rand
++  if (V = 0#1 ∧ L = 0#1 ∧ opc = 0b01#2) ∨ (L = 1#1 ∧ Rt = Rt2) then
++    Reg_pair_signed_offset_cls.inst.rand
++  else
++    let imm7 ← BitVec.rand 7
++    let Rn   ← GPRIndex.rand (lo := 0) (hi := 30)
++    let inst : Reg_pair_signed_offset_cls := { opc, V, L, imm7, Rt2, Rn, Rt }
++    pure (some (inst.toBitVec32))
++
++def Reg_pair_signed_offset_cls.rand : List (Cosim.CosimM (Option (BitVec 32))) :=
++  [ Reg_pair_signed_offset_cls.inst.rand ]
++
+ end LDST
+diff --git a/Main.lean b/Main.lean
+index e19036d..bd52c2d 100644
+--- a/Main.lean
++++ b/Main.lean
+@@ -39,7 +39,18 @@ def numTests_option (args : List String) : IO Nat :=
+                       ("Expected --num-tests to be followed by " ++
+                        s!"a natural number, but found '{n_str}' instead!"))
+ 
++/-- The instruction words in a file: one in each line, in hexadecimal. -/
++def read_words (file : String) : IO (List (BitVec 32)) := do
++  let digit (c : Char) : Nat :=
++    if c.isDigit then c.toNat - 48 else c.toLower.toNat - 87
++  let lines := (← IO.FS.lines file).toList.filter (· ≠ "")
++  pure <| (lines.map fun line =>
++    BitVec.ofNat 32 (line.toList.foldl (fun n c => 16 * n + digit c) 0)).eraseDups
++
+ def main (args : List String) : IO UInt32 := do
+   let verbose := verbose_option args
+   let num_tests ← numTests_option args
+-  Cosim.run_all_tests verbose num_tests
++  -- `--words FILE` tests the words in FILE instead of random instructions.
++  match find_index "--words" args with
++  | some idx => Cosim.run_word_tests verbose num_tests (← read_words args[idx + 1]!)
++  | none => Cosim.run_all_tests verbose num_tests
