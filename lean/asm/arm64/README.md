@@ -120,5 +120,7 @@ costs up to 14% at 32 KiB, for the Rust versions too.
 `ruchy replace --asm` times `count.s` against five safe versions that the
 compiler may put into the caller, in a build without `target-cpu`, for 31, 64,
 127, 256, 1000 and 16384 bytes. One of them counts what is left over after blocks
-of 128 bytes in steps of 16. For no length was `count.s` 1.15 times as fast as
-all of them, so on arm64 it is not written.
+of 128 bytes in steps of 16. In place of a plain counting loop it was not
+written: for no length was `count.s` 1.15 times as fast as all of them. In place
+of a loop that the compiler could not turn into vector code it was written from
+1000 bytes on, 1.19 times as fast there. So on arm64 it is at the limit.
