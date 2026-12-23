@@ -29,6 +29,8 @@ struct Args {
     code: bool,
     time: bool,
     search: bool,
+    /// Print the steps that can be done next.
+    steps: bool,
 }
 
 /// Why it stopped, and the status to stop with.
@@ -55,6 +57,7 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
         code: false,
         time: true,
         search: false,
+        steps: false,
     };
     let mut files = Vec::new();
     let mut rest = args.iter();
@@ -68,6 +71,7 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
             "--record" => out.record = Some(value()?),
             "--by" => out.by = Some(value()?),
             "--search" => out.search = true,
+            "--steps" => out.steps = true,
             "--lean" => out.lean = true,
             "--code" => out.code = true,
             "--no-timing" => out.time = false,
@@ -76,6 +80,14 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
             }
             file => files.push(file.to_string()),
         }
+    }
+    let other = out.search || out.lean || out.code || !out.time || out.record.is_some();
+    if out.steps && (other || out.by.is_some()) {
+        return Err(("`--steps` takes no other option".to_string(), 2));
+    }
+    if out.steps && files.len() == 1 {
+        out.file = files.remove(0);
+        return Ok(out);
     }
     let Ok([file, recipe]) = <[String; 2]>::try_from(files) else {
         return Err((help.to_string(), 2));
@@ -164,8 +176,15 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
         return search(args, &plain).map_err(wrong);
     }
     let named = |e: String| (format!("{}: {e}", args.recipe), 1);
-    let text = std::fs::read_to_string(&args.recipe).map_err(|e| named(e.to_string()))?;
+    let text = match args.recipe.as_str() {
+        "" if args.steps => String::new(),
+        path => std::fs::read_to_string(path).map_err(|e| named(e.to_string()))?,
+    };
     let steps = recipe::parse(&text).map_err(named)?;
+    if args.steps {
+        let (made, _) = recipe::apply(&plain.module, &steps).map_err(wrong)?;
+        return Ok((recipe::text(&crate::search::steps(&made)), true));
+    }
     if args.lean {
         let (_, proof) = made(&plain, &steps).map_err(wrong)?;
         return Ok((proof, true));

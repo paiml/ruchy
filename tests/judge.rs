@@ -99,6 +99,49 @@ fn the_claim_can_be_read_without_lean() {
     assert!(out.ends_with("#print axioms same\n"), "{out}");
 }
 
+/// What can be done next: each step is one that `judge` takes, and what
+/// cannot be done is not among them.
+#[test]
+fn the_steps_that_can_be_done_are_printed() {
+    let dir = Folder::new("steps");
+    let program = dir.write(
+        "p.ruchy",
+        "def row (a : Vec f64 k) (x : Vec f64 n) (r : Nat) : f64 requires (r + 1) * x.len <= a.len :=\n  \
+           let mut s := 0.0\n  \
+           for j in 0..x.len do\n    \
+             s := s + a[r * x.len + j] * x[j]\n  \
+           s\n\
+         def f (a : Vec f64 k) (x : Vec f64 n) (o : Vec f64 m) : Vec f64 m requires o.len * x.len <= a.len :=\n  \
+           let mut y := o\n  \
+           for i in 0..o.len do\n    \
+             y[i] := row a x i\n  \
+           y\n\
+         def main : f64 := sum (f [1.0, 2.0, 3.0, 4.0] [1.0, 2.0] [0.0, 0.0])\n",
+    );
+    let steps = |args: &[&str]| {
+        let args = [&["--steps", &program], args].concat();
+        let (status, out, err) = judge(&args, None, &dir.0);
+        assert_eq!((status, err.as_str()), (Some(0), ""));
+        out
+    };
+    assert_eq!(steps(&[]), "inline f row\n");
+    let one = dir.write("one.recipe", "inline f row\n");
+    let jams = "jam f 0 2\njam f 0 4\njam f 0 8\njam f 0 16\n";
+    assert_eq!(steps(&[&one]), jams);
+    for step in jams.lines() {
+        let recipe = dir.write("two.recipe", &format!("inline f row\n{step}\n"));
+        let (status, _, err) = judge(&["--lean", &program, &recipe], None, &dir.0);
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{step}");
+    }
+    let (status, _, err) = judge(&["--steps", "--search", &program], None, &dir.0);
+    let want = "judge: `--steps` takes no other option\n";
+    assert_eq!((status, err.as_str()), (Some(2), want));
+    let wrong = dir.write("wrong.recipe", "jam f 3 4\n");
+    let (status, out, err) = judge(&["--steps", &program, &wrong], None, &dir.0);
+    assert_eq!((status, out.as_str()), (Some(1), ""));
+    assert_eq!(err, "judge: jam f 3 4: the function has 1 loops\n");
+}
+
 /// A try that is refused is written down like any other.
 #[test]
 fn a_recipe_that_cannot_be_followed_is_refused_and_recorded() {

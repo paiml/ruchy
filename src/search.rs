@@ -125,6 +125,19 @@ pub(crate) fn search(
     Ok((best.steps, verdict))
 }
 
+/// Every step that can be done next. Whether it helps is another question.
+pub(crate) fn steps(module: &Module) -> Vec<Step> {
+    let jams = nests(module).into_iter().flat_map(|(func, which)| {
+        TURNS.map(|turns| Step {
+            func: func.clone(),
+            what: What::Jam(which, turns),
+        })
+    });
+    let all = calls(module).into_iter().chain(pairs(module)).chain(jams);
+    let can = |step: &Step| apply(module, std::slice::from_ref(step)).is_ok();
+    all.filter(can).collect()
+}
+
 /// The steps before the first loop is done several turns at once: none, all
 /// functions in place of their calls, and each of the two with all loops as
 /// one that can be.
