@@ -1,0 +1,36 @@
+# Every night on `main`: the proofs about machine code in `lean/asm/`, from
+# nothing but this repository and the two processor models at fixed commits.
+# Red when a proof, an axiom or a byte is not as it was. Says nothing of speed.
+name: Assembly
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: asm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  proofs:
+    name: proofs (${{ matrix.dir }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Each on its own processor, for the test of the model on the chip.
+          - { dir: x86_64, os: ubuntu-24.04, args: "--conformance 200" }
+          - { dir: arm64, os: ubuntu-24.04-arm, args: "--conformance 200" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the proof, its axioms and the bytes
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q && sudo apt-get install -yq binutils gcc zstd
+          lean/asm/${{ matrix.dir }}/check.sh ${{ matrix.args }}

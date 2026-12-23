@@ -1,0 +1,10 @@
+-- How many numbers of a list equal a given one. The machine code in this
+-- folder must give the same for every list of bytes.
+def count (xs : Vec Nat n) (c : Nat) : Nat :=
+  let mut s := 0
+  for i in 0..xs.len do
+    if xs[i] == c then
+      s := s + 1
+  s
+
+def main : Nat := count [1, 2, 1] 1
