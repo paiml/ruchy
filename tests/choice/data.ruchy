@@ -1,0 +1,42 @@
+-- Choices on what a vector holds, on the turn of the loop, and some that
+-- must stay an `if`.
+def walk (t : Vec Nat n) (w : Vec f64 n) : (Vec Nat 12, Vec f64 2) :=
+  let mut sum := 0
+  let mut field := 0
+  let mut most := 0
+  let mut last := 0
+  let mut after := 0
+  let mut long := 0
+  let mut part := 0
+  let mut at := 0
+  let mut turn := 0
+  let mut both := 0
+  let mut high := 0.0
+  let mut low := 1.0
+  for i in 0..t.len do
+    let c := t[i]
+    -- Chosen: the side not taken wraps, and is thrown away.
+    sum := if c >= 48 then sum else sum + field
+    field := if c >= 48 then (field * 10 + (c - 48)) % 1000 else 0
+    let next := if c >= 48 then part * 10 + (c - 48) else 0
+    part := if next < 100000 then next else 0
+    most := if c > most then c else most
+    let x := w[i]
+    high := if x > high then x else high
+    low := if x < 0.0 then low * 0.5 + x else low - 0.25
+    -- Of the element before, which the loop has read by then.
+    after := if last > 50 then after + 1 else after
+    last := c
+    -- Not chosen: too long, a division, an index, a side that does more.
+    long := if c > 50 then c * c + c * 3 + 7 * c else long
+    at := if c < t.len then at + t[c] else at
+    turn := if c > 0 then turn + 1000 / c else turn
+    both := if c > 50 then (if c > 55 then 2 else 1) else both
+    -- On the turn of the loop.
+    sum := if i > 3 then sum + 1 else sum
+  ([sum, field, most, last, after, long, part, at, turn, both, 0, 0], [high, low])
+
+def main : (Vec Nat 12, Vec f64 2) :=
+  let t := [49, 50, 44, 57, 57, 0, 3, 48, 44, 44, 53, 1, 60, 47, 55, 56]
+  let w := [0.5, 1.5, 0.0 - 2.0, 0.25, 3.0, 0.0 / 0.0, 1.0, 2.0, 0.0 - 1.0, 0.0, 4.0, 1.0 / 0.0, 7.0, (-0.0), 5.0, 6.0]
+  walk t w

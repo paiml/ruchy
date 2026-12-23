@@ -67,7 +67,8 @@
 //! stopped by the system and not by the fault.
 
 mod again;
-mod alias;
+pub(crate) mod alias;
+mod choice;
 mod fusion;
 mod jam;
 mod kernels;
@@ -350,6 +351,8 @@ struct Emit<'m> {
     named: Vec<u32>,
     /// Its whole numbers.
     sums: sums::Sums,
+    /// The registers whose value comes from an element of a vector.
+    data: HashSet<Reg>,
     /// The registers that surely have a value at the operation being
     /// written: see [`alias::locals`].
     known: Vec<Reg>,
@@ -605,6 +608,7 @@ fn written(
         apart: false,
         named: Vec::new(),
         sums: sums::Sums::default(),
+        data: HashSet::new(),
         known: Vec::new(),
         lent: lent::Lent::default(),
         again: HashSet::new(),
@@ -916,6 +920,7 @@ impl<'m> Emit<'m> {
         self.lent = lent::find(f);
         self.named = alias::named(f);
         self.sums = sums::Sums::of(f);
+        self.data = choice::data(f);
         self.known.clone_from(&f.params);
         self.plan = fusion::analyze(f);
         let leaf = fusion::is_leaf(f);
@@ -995,9 +1000,12 @@ impl<'m> Emit<'m> {
         let before = self.known.len();
         let mut at = 0;
         while let Some(op) = ops.get(at) {
-            let more = self.filled(f, &ops[at..], depth)?;
-            if more {
+            let two = &ops[at..];
+            if self.filled(f, two, depth)? {
                 self.known.extend(crate::verify::parts(op).0);
+                at += 1;
+            } else if let Some([d, a, b]) = choice::cut(f, two, &self.named, &self.sums) {
+                self.line(depth, &format!("r{d} = r{a}.saturating_sub(r{b});"));
                 at += 1;
             } else {
                 self.op(f, op, depth)?;
@@ -1051,6 +1059,7 @@ impl<'m> Emit<'m> {
         let taken = Rc::clone(&self.taken);
         let read = |f: &Func, r: Reg| own(f, &taken, r);
         match op {
+            Op::If(..) if self.choice(f, op, depth)? => {}
             Op::If(c, then, other) => {
                 self.line(depth, &format!("if r{c} {{"));
                 self.ops(f, then, depth + 1)?;

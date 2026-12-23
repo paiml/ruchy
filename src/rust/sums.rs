@@ -130,6 +130,15 @@ impl Sums {
         self.of.get(&r).cloned().unwrap_or_else(itself)
     }
 
+    /// The number in `r`, if it is written out in the program.
+    pub(super) fn number(&self, r: Reg) -> Option<i128> {
+        let sum = self.of.get(&r)?;
+        match sum.first_key_value() {
+            None => Some(0),
+            Some((product, n)) => (product.is_empty() && sum.len() == 1).then_some(*n),
+        }
+    }
+
     /// The number in `a` less the one in `b`, if that is always the same.
     pub(super) fn apart(&self, a: Reg, b: Reg) -> Option<i128> {
         let left = plus(&self.sum(a), &self.sum(b), -1)?;

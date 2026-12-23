@@ -1,10 +1,73 @@
 use super::*;
 use std::fmt::Write;
 
+/// How each file begins: `lean::split` goes by it.
+pub const HEAD: &str = "-- The obligations of a ruchy program";
+
 /// The name of the theorem of place `goal` of function `func`, both
 /// counted from 0.
 pub fn name(func: usize, goal: usize) -> String {
     format!("ob_{func}_{goal}")
+}
+
+/// How a theorem is proven: at first without the facts `late`.
+fn proof(late: &[usize]) -> String {
+    if late.is_empty() {
+        return "  omega\n".to_string();
+    }
+    let names: Vec<String> = late.iter().map(|n| format!("h{n}")).collect();
+    let names = names.join(" ");
+    format!("  first\n  | (clear {names}; omega)\n  | omega\n")
+}
+
+impl Walk<'_> {
+    /// The unknowns `goal` names and every fact that shares an unknown with
+    /// it, directly or through another fact, with the unknowns of those. Each
+    /// fact once.
+    pub(super) fn near(&self, goal: &Prop) -> (BTreeSet<u32>, Vec<&Prop>) {
+        let mut vars = goal.vars.clone();
+        let mut used = vec![false; self.facts.len()];
+        loop {
+            let before = vars.len();
+            for (fact, used) in self.facts.iter().zip(&mut used) {
+                if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
+                    *used = true;
+                    vars.extend(&fact.vars);
+                }
+            }
+            if vars.len() == before {
+                break;
+            }
+        }
+        let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
+        let mut seen = HashSet::new();
+        let once = held.filter(|(fact, _)| seen.insert(fact.text.as_str()));
+        (vars, once.map(|(fact, _)| fact).collect())
+    }
+
+    /// The binders and the statement of the theorem of `goal`.
+    pub(super) fn format_lean(&self, goal: &Prop) -> String {
+        let (vars, facts) = self.near(goal);
+        let mut text = String::new();
+        if !vars.is_empty() {
+            let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
+            let _ = write!(text, " ({} : Int)", names.join(" "));
+        }
+        for (n, fact) in facts.iter().enumerate() {
+            let _ = write!(text, "\n    (h{n} : {})", fact.text);
+        }
+        let _ = write!(text, " :\n    {}", goal.text);
+        text
+    }
+
+    /// Which facts of the theorem of `goal` the proof leaves out at first.
+    /// One that an earlier theorem states follows from the others where that
+    /// one is proven, and one that says "or" may double the work.
+    pub(super) fn late(&self, goal: &Prop) -> Vec<usize> {
+        let late = |fact: &Prop| self.stated.contains(&fact.text) || fact.text.contains(r"\/");
+        let facts = self.near(goal).1.into_iter().enumerate();
+        facts.filter(|(_, f)| late(f)).map(|(n, _)| n).collect()
+    }
 }
 
 /// The Lean file of `module`: a theorem for each place that is stated,
@@ -12,9 +75,10 @@ pub fn name(func: usize, goal: usize) -> String {
 /// `found` is `oblige::all` of the module.
 pub fn file(module: &Module, found: &[Obligation]) -> String {
     let mut text = format!(
-        "-- The obligations of a ruchy program, for Lean {LEAN_VERSION}.\n\
+        "{}, for Lean {LEAN_VERSION}.\n\
          -- Each theorem is one place where the program could fault. A place\n\
-         -- whose theorem `omega` proves cannot.\n"
+         -- whose theorem `omega` proves cannot.\n",
+        HEAD
     );
     let cctx = contract::contract_ctx(module);
     let mut rest = found;
@@ -48,7 +112,8 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
                     let name = name(f, g);
                     let _ = write!(
                         text,
-                        "theorem {name}{lean} := by\n  omega\n#print axioms {name}\n"
+                        "theorem {name}{lean} := by\n{}#print axioms {name}\n",
+                        proof(&goal.late)
                     );
                 }
                 None => text.push_str("-- not stated\n"),

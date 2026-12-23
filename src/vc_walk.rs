@@ -412,13 +412,24 @@ impl Walk<'_> {
         }
         let other_state = std::mem::replace(&mut self.state, before);
         self.back(base);
+        let held = self.held();
+        let own = self.own(then, other);
         for (reg, (t, o)) in then_state.into_iter().zip(other_state).enumerate() {
             if t == o {
                 self.state[reg] = t;
                 continue;
             }
+            if own[reg] {
+                self.state[reg] = Val::Other;
+                continue;
+            }
             let reg = reg as Reg;
+            let sides = whole(&t).zip(whole(&o));
             let joined = self.join_val(&c, t, o);
+            if let (Some((x, y)), Val::Whole(v)) = (sides, &joined) {
+                let bounds = self.bounds(&held, reg, [&x, &y, v]);
+                self.facts.extend(bounds);
+            }
             if matches!(joined, Val::Other) {
                 self.unknown(reg);
             } else {
@@ -735,18 +746,8 @@ impl Walk<'_> {
                             if params_immutable {
                                 let empty_fns = BTreeMap::new();
                                 let mut sub = Walk {
-                                    func: callee,
-                                    types: self.types,
-                                    fns: &empty_fns,
-                                    state: vec![Val::Other; callee.regs.len()],
-                                    facts: Vec::new(),
                                     next: self.next,
-                                    goals: Vec::new(),
-                                    quiet: true,
-                                    sizes: BTreeMap::new(),
-                                    products: Vec::new(),
-                                    ensures_checks: Vec::new(),
-                                    req_checks: Vec::new(),
+                                    ..Walk::new(callee, self.types, &empty_fns)
                                 };
                                 for (p, a) in callee.params.iter().zip(args.iter()) {
                                     let av = self.get(*a);

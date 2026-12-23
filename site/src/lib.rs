@@ -778,7 +778,7 @@ mod tests {
 
     const SAMPLE: &str = "\
 build_commit=abc123456789\n\
-sp_date=2026-12-21\n\
+sp_date=2026-12-23\n\
 sp_rounds=6\n\
 sp_bundles=6\n\
 sp_files=30\n\
@@ -786,7 +786,7 @@ sp_promoted=true\n\
 sp_loss_before=4.859443\n\
 sp_loss_after=4.857834\n\
 sp_apr_sha=6527f11469c8e935f8232ecf644e4c092a5ca71323f9a3c338cb958f49c4f66b\n\
-sp_triples_sha=2bd9576f2f64c25705fbb136d0592dafcbc5f3a6f64c6fd3e7a2a3225229bfa8\n\
+sp_triples_sha=fc74e81a3d9b06de976d5172067cf567ecd9384254ba592f5f429ae950388c6f\n\
 sp_hosts_bit_exact=true\n\
 sc_n_tasks=300\n\
 sc_k_hidden=8\n\

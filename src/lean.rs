@@ -122,15 +122,84 @@ fn check_mode(
     result
 }
 
+/// The most text one Lean is given where there is more than one.
+const PART: usize = 1 << 16;
+
+/// The most of them at a time.
+const MOST: usize = 8;
+
+/// `file` in at most `most` parts of about the same length, in its order.
+/// A file of `vc::file` is a list of theorems that do not name each other,
+/// each with a last line that has Lean print what its proof rests on. Any
+/// other file is one part.
+fn split(file: &str, most: usize) -> Vec<&str> {
+    const MARK: &str = "\n#print axioms ";
+    let parts = match file.starts_with(crate::vc::HEAD) {
+        true => file.len().div_ceil(PART).min(most).max(1),
+        false => 1,
+    };
+    let (mut out, mut rest) = (Vec::new(), file);
+    for left in (2..=parts).rev() {
+        // The end of the first line with the mark after the part's share.
+        let share = rest.len() / left;
+        let marked = rest.get(share..).and_then(|r| r.find(MARK));
+        let line = marked.map(|at| share + at + 1);
+        let end = line.and_then(|at| Some(at + rest[at..].find('\n')? + 1));
+        let Some((part, after)) = end.map(|at| rest.split_at(at)) else {
+            break;
+        };
+        out.push(part);
+        rest = after;
+    }
+    if out.is_empty() || !rest.is_empty() {
+        out.push(rest);
+    }
+    out
+}
+
 fn check_in(
     lean: &std::ffi::OsStr,
     dir: &Path,
     file: &str,
     budget: Duration,
 ) -> (Result<String, String>, bool) {
+    let start = Instant::now();
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let parts = split(file, cores.min(MOST));
+    let run = |(n, part): (usize, &str)| check_part(lean, dir, n, part, budget, start);
+    let ran: Vec<_> = std::thread::scope(|s| {
+        let parts = parts.iter().copied().enumerate();
+        let started: Vec<_> = parts.map(|part| s.spawn(move || run(part))).collect();
+        started.into_iter().map(|one| one.join()).collect()
+    });
+    let mut completed = true;
+    let mut printed = String::new();
+    for part in ran {
+        let Ok((said, done)) = part else {
+            return (Err("the thread that ran Lean ended".to_string()), false);
+        };
+        completed &= done;
+        match said {
+            Ok(said) => printed.push_str(&said),
+            Err(e) => return (Err(e), false),
+        }
+    }
+    (Ok(printed), completed)
+}
+
+/// What Lean prints for part `n` of a file, and whether it was done with it
+/// by `budget` after `start`.
+fn check_part(
+    lean: &std::ffi::OsStr,
+    dir: &Path,
+    n: usize,
+    file: &str,
+    budget: Duration,
+    start: Instant,
+) -> (Result<String, String>, bool) {
     let at = |e: std::io::Error| format!("{}: {e}", dir.display());
-    let source = dir.join("Obligations.lean");
-    let printed = dir.join("printed.txt");
+    let source = dir.join(format!("Obligations{n}.lean"));
+    let printed = dir.join(format!("printed{n}.txt"));
     if let Err(e) = std::fs::write(&source, file).map_err(at) {
         return (Err(e), false);
     }
@@ -151,7 +220,6 @@ fn check_in(
         Ok(c) => c,
         Err(e) => return (Err(e), false),
     };
-    let start = Instant::now();
     let mut completed = false;
     loop {
         match child.try_wait() {
@@ -276,5 +344,44 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.len(), 64);
         assert_ne!(a, c);
+    }
+
+    /// `n` theorems of about `long` bytes, as `vc::file` writes them.
+    fn theorems(n: usize, long: usize) -> String {
+        let mut file = format!("{}.\n", crate::vc::HEAD);
+        for k in 0..n {
+            let fact = "x".repeat(long + k);
+            file += &format!("\n-- f#{k}\ntheorem ob_0_{k} {fact} := by\n  omega\n");
+            file += &format!("#print axioms ob_0_{k}\n");
+        }
+        file
+    }
+
+    #[test]
+    fn a_long_file_is_split_between_theorems() {
+        let file = theorems(100, 4000);
+        for most in 1..9 {
+            let parts = split(&file, most);
+            assert_eq!(parts.concat(), file);
+            assert_eq!(parts.len(), most.min(file.len().div_ceil(PART)));
+            let even = 2 * file.len() / parts.len();
+            for (n, part) in parts.iter().enumerate() {
+                let whole = part.matches("\ntheorem ").count() == part.matches("\n#print ").count();
+                assert!(whole && part.ends_with('\n') && part.len() < even);
+                assert_eq!(part.starts_with("\n-- f#"), n > 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_short_file_or_any_other_is_one_part() {
+        let short = theorems(3, 10);
+        assert_eq!(split(&short, 8), [short.as_str()]);
+        // Its theorems may rest on each other.
+        let other = theorems(100, 4000).split_off(10);
+        assert_eq!(split(&other, 8), [other.as_str()]);
+        // One theorem is never cut, and nothing is left after the last.
+        let long = theorems(1, 10 * PART);
+        assert_eq!(split(&long, 8), [long.as_str()]);
     }
 }

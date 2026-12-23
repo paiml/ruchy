@@ -14,7 +14,9 @@
 //! - After a place that can fault, what it checks holds: the program
 //!   went on.
 //! - In a branch, its condition; after an `if`, a register written in a
-//!   branch holds what that branch left in it.
+//!   branch holds what that branch left in it. If its type starts at 0, it
+//!   holds no more than a sum that neither branch gives more than
+//!   (`vc_join.rs`). Of a register that one branch alone names, nothing.
 //! - In a `for`, the counter is from the low bound up to below the high
 //!   one, when the body writes neither the counter nor the high bound.
 //! - A register written in a loop, or in a block that a `break` leaves,
@@ -50,8 +52,8 @@ use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The Lean release the statements are written for and checked with.
 pub const LEAN_VERSION: &str = "4.15.0";
@@ -108,8 +110,11 @@ enum Val {
 #[path = "vc_alg.rs"]
 mod alg;
 use alg::*;
+#[path = "vc_join.rs"]
+mod between;
 #[path = "vc_contract.rs"]
 mod contract;
+use between::whole;
 #[path = "vc_mul.rs"]
 mod mul;
 
@@ -218,6 +223,9 @@ pub struct Goal {
     pub lean: Option<String>,
     /// What the theorem concludes, without what it takes as known.
     pub states: Option<String>,
+    /// The numbers of the facts of `lean` that its proof does without at
+    /// first.
+    pub late: Vec<usize>,
 }
 
 /// A way to state less than a place needs. Only tests use one: with it
@@ -350,6 +358,13 @@ struct Walk<'a> {
     sizes: BTreeMap<String, Term>,
     /// The products of two unknowns found on the way to where the walk is.
     products: Vec<mul::Product>,
+    /// For the text of a sum, a difference or a product, what it was made
+    /// of. It holds of the texts, whatever the unknowns in them stand for.
+    made: BTreeMap<String, (BinOp, [Term; 2])>,
+    /// How many places in the function name each register.
+    named: OnceCell<Vec<u32>>,
+    /// What the theorems so far state.
+    stated: BTreeSet<String>,
     /// Per-`ensures` Lean proof statements collected at every `Op::Ret`.
     ensures_checks: Vec<Option<Vec<contract::SiteGoal>>>,
     /// Per-`Op::Call` `requires` Lean proof statements collected in body.
@@ -501,50 +516,26 @@ impl Walk<'_> {
         }
     }
 
-    /// Records a place that can fault. Its theorem has the unknowns the
-    /// statement names, and every fact that shares an unknown with it,
-    /// directly or through another fact.
-    pub(super) fn format_lean(&self, goal: &Prop) -> String {
-        let mut vars = goal.vars.clone();
-        let mut used = vec![false; self.facts.len()];
-        loop {
-            let before = vars.len();
-            for (fact, used) in self.facts.iter().zip(&mut used) {
-                if fact.vars.is_empty() || !fact.vars.is_disjoint(&vars) {
-                    *used = true;
-                    vars.extend(&fact.vars);
-                }
-            }
-            if vars.len() == before {
-                break;
-            }
-        }
-        let mut text = String::new();
-        if !vars.is_empty() {
-            let names: Vec<String> = vars.iter().map(|v| format!("v{v}")).collect();
-            let _ = write!(text, " ({} : Int)", names.join(" "));
-        }
-        let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
-        for (n, (fact, _)) in held.enumerate() {
-            let _ = write!(text, "\n    (h{n} : {})", fact.text);
-        }
-        let _ = write!(text, " :\n    {}", goal.text);
-        text
-    }
-
+    /// Records a place that can fault.
     fn site(&mut self, kind: Kind, goal: Option<Prop>) {
         if self.quiet {
             return;
         }
+        let late = goal.as_ref().map(|goal| self.late(goal));
         let states = goal.as_ref().map(|goal| goal.text.clone());
-        let lean = goal.map(|goal| self.format_lean(&goal));
-        self.goals.push(Goal { kind, lean, states });
+        self.goals.push(Goal {
+            kind,
+            lean: goal.map(|goal| self.format_lean(&goal)),
+            states,
+            late: late.unwrap_or_default(),
+        });
     }
 
     /// A place that can fault, and that what it checks holds after it.
     fn checked(&mut self, kind: Kind, goal: Option<Prop>) {
         self.site(kind, goal.clone());
         if let Some(goal) = goal {
+            self.stated.insert(goal.text.clone());
             self.given(goal);
         }
     }
@@ -686,11 +677,13 @@ impl Walk<'_> {
                         }),
                     _ => None,
                 };
-                match (value, identity) {
-                    (Some(n), _) => self.set(dst, Val::Whole(lit(n))),
-                    (None, Some(simp)) => self.set(dst, Val::Whole(simp)),
-                    (None, None) => self.set(dst, Val::Whole(result)),
-                }
+                let t = match (value, identity) {
+                    (Some(n), _) => lit(n),
+                    (None, Some(simp)) => simp,
+                    (None, None) => result,
+                };
+                self.made.insert(t.text.clone(), (op, [x, y]));
+                self.set(dst, Val::Whole(t));
             }
             _ => self.divided(dst, kind, &x, &y, lo),
         }
@@ -714,24 +707,41 @@ pub fn goals_in_module(func: &Func, module: &Module) -> Vec<Goal> {
     goals_with(func, &module.types, &fns)
 }
 
+impl<'a> Walk<'a> {
+    /// A walk of `func` that has not begun, and only gathers facts.
+    fn new(
+        func: &'a Func,
+        types: &'a BTreeMap<String, TypeDef>,
+        fns: &'a BTreeMap<String, &'a Func>,
+    ) -> Walk<'a> {
+        Walk {
+            func,
+            types,
+            fns,
+            state: vec![Val::Other; func.regs.len()],
+            facts: Vec::new(),
+            next: 0,
+            goals: Vec::new(),
+            quiet: true,
+            sizes: BTreeMap::new(),
+            products: Vec::new(),
+            made: BTreeMap::new(),
+            named: OnceCell::new(),
+            stated: BTreeSet::new(),
+            ensures_checks: Vec::new(),
+            req_checks: Vec::new(),
+        }
+    }
+}
+
 fn walk_body<'a>(
     func: &'a Func,
     types: &'a BTreeMap<String, TypeDef>,
     fns: &'a BTreeMap<String, &'a Func>,
 ) -> Walk<'a> {
     let mut walk = Walk {
-        func,
-        types,
-        fns,
-        state: vec![Val::Other; func.regs.len()],
-        facts: Vec::new(),
-        next: 0,
-        goals: Vec::new(),
-        quiet: true,
-        sizes: BTreeMap::new(),
-        products: Vec::new(),
         ensures_checks: vec![Some(Vec::new()); func.ensures.len()],
-        req_checks: Vec::new(),
+        ..Walk::new(func, types, fns)
     };
     for p in &func.params {
         walk.unknown(*p);
@@ -790,7 +800,7 @@ pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTr
 mod lean;
 #[cfg(test)]
 use lean::proved;
-pub use lean::{file, mark, name};
+pub use lean::{file, mark, name, HEAD};
 #[path = "vc_walk.rs"]
 mod walk;
 
