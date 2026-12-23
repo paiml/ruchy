@@ -13,7 +13,7 @@ const HARNESS: &str = include_str!("harness.txt");
 /// Random inputs of each comparison, besides the edges.
 const SAMPLES: u32 = 2_000_000;
 const ROUNDS: u32 = 101;
-/// How many timing programs there are: see `build`. Each is started once.
+/// How often the timing program is started.
 const STARTS: usize = 3;
 /// What a program may take before it is stopped.
 const LIMIT: Duration = Duration::from_secs(120);
@@ -121,24 +121,19 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
     dir.write("spec.txt", &job.spec)?;
     // One build has the overflow checks, so that an original that wraps
     // in a release build is seen to panic; the other is what is timed.
-    // There is one of those for each start, with the functions elsewhere.
-    let built: Result<Vec<PathBuf>, String> = std::thread::scope(|s| {
-        let dir = &dir.0;
-        let build =
-            |name, overflow, at| s.spawn(move || build(dir, job.edition, name, overflow, at));
-        let mut all = vec![build("checked".to_string(), "on", 0)];
-        all.extend((0..STARTS).map(|k| build(format!("plain{k}"), "off", k)));
-        let done = |one: std::thread::ScopedJoinHandle<_>| one.join();
-        all.into_iter()
-            .map(|one| done(one).unwrap_or_else(|_| Err("rustc".into())))
-            .collect()
+    let (checked, plain) = std::thread::scope(|s| {
+        let checked = s.spawn(|| build(&dir.0, job.edition, "checked", "on"));
+        let plain = build(&dir.0, job.edition, "plain", "off");
+        (
+            checked.join().unwrap_or_else(|_| Err("rustc".into())),
+            plain,
+        )
     });
-    let built = built?;
-    let (checked, plain) = (&built[0], &built[1..]);
+    let (checked, plain) = (checked?, plain?);
     let spec = dir.0.join("spec.txt").display().to_string();
     let (mut inputs, mut farthest) = (0, None);
     // Both builds are given the same inputs, which count once.
-    for (exe, args) in [(checked, vec!["check", &spec]), (&plain[0], vec!["loose"])] {
+    for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
         let said = start(exe, &args)?;
         let mut words = said.strip_prefix("ok ").unwrap_or("").split_whitespace();
         let count = words.next().and_then(|n| n.parse::<u64>().ok());
@@ -153,8 +148,8 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
         noise: Vec::new(),
         ways: vec![Vec::new(); job.candidates.len()],
     };
-    for exe in plain {
-        let said = start(exe, &["time"])?;
+    for _ in 0..STARTS {
+        let said = start(&plain, &["time"])?;
         let mut speeds = read_times(
             &said,
             job.candidates.len() + 1,
@@ -205,17 +200,8 @@ fn read_times(said: &str, ways: usize, shapes: usize) -> Option<Vec<Speeds>> {
     (lines == shapes * ways).then_some(all)
 }
 
-/// Builds the program. Where a function lies in it changes its speed, often by
-/// some percent, so `at` says where: each module starts with 16 times as many bytes
-/// after a multiple of 64.
-fn build(
-    dir: &Path,
-    edition: &str,
-    name: String,
-    overflow: &str,
-    at: usize,
-) -> Result<PathBuf, String> {
-    let exe = dir.join(&name);
+fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBuf, String> {
+    let exe = dir.join(name);
     let done = Command::new("rustc")
         .args([
             "-C",
@@ -228,10 +214,8 @@ fn build(
         .args([
             "-C",
             &format!("overflow-checks={overflow}"),
-            "--cfg",
-            &format!("ruchy_replace_at=\"{at}\""),
             "--crate-name",
-            &name,
+            name,
             "-o",
         ])
         .arg(&exe)
@@ -277,18 +261,6 @@ fn start(exe: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&done.stdout).into_owned())
 }
 
-/// The bytes that `build` speaks of, for the start of a module's functions.
-fn moved() -> String {
-    let one = |at: usize| {
-        format!(
-            "#[cfg(all(ruchy_replace_at = \"{at}\", any(target_arch = \"x86_64\", target_arch = \"aarch64\")))]\n\
-             core::arch::global_asm!(\".text\", \".balign 64\", \".skip {}\");\n",
-            16 * at
-        )
-    };
-    (0..STARTS).map(one).collect()
-}
-
 /// A copy of the file with a way in from outside.
 fn open(job: &Job, text: &str) -> String {
     let (params, ret) = (&job.found.params, job.found.ret.text());
@@ -300,8 +272,7 @@ fn open(job: &Job, text: &str) -> String {
     let names: Vec<String> = (0..params.len()).map(|k| format!("a{k}")).collect();
     let call = if job.found.direct { "" } else { "unsafe " };
     format!(
-        "{text}\n{}#[inline]\npub fn ruchy_replace_call({}) -> {ret} {{ {call}{{ {}({}) }} }}\n",
-        moved(),
+        "{text}\n#[inline]\npub fn ruchy_replace_call({}) -> {ret} {{ {call}{{ {}({}) }} }}\n",
         given.join(", "),
         job.name,
         names.join(", ")
@@ -575,27 +546,4 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
         )
         + &list("EDGE_I64", "i64", signed.map(i128::to_string).collect())
         + &list("EDGE_U64", "u64", plus)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The same function starts at another place of a cache line in each build.
-    #[test]
-    fn each_build_has_the_functions_elsewhere() {
-        let dir = Folder::new().expect("a folder");
-        let text = "#[inline(never)] fn one(x: u64) -> u64 { std::hint::black_box(x) * 3 }
-fn main() { assert_eq!(one(2), 6); println!(\"{}\", one as fn(u64) -> u64 as usize % 64); }
-";
-        dir.write("main.rs", &(moved() + text)).expect("write");
-        let place = |at: usize| {
-            let exe = build(&dir.0, "2018", format!("at{at}"), "off", at).expect("rustc");
-            let said = start(&exe, &[]).expect("it runs");
-            said.trim().parse::<usize>().expect("a number")
-        };
-        let first = place(0);
-        let others: Vec<usize> = (1..STARTS).map(place).collect();
-        assert_eq!(others, [(first + 16) % 64, (first + 32) % 64]);
-    }
 }

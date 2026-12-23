@@ -52,9 +52,14 @@ fn block(text: &[u8]) -> Option<u64> {
     if or(&all) > 15 || or(&long) > 0 || or(&text[text.len() - 6..]) > 127 {
         return None;
     }
-    let sums = lanes.map(|lane| lane.iter().map(|x| u32::from(*x)).sum::<u32>());
-    let [s0, s1, s2, s3, s4, s5] = sums.map(u64::from);
-    Some(s0 + 9 * (s1 + 10 * (s2 + 10 * (s3 + 10 * (s4 + 10 * s5)))))
+    // Not `lanes.map`: in some programs that is a call, which costs as much as
+    // the rest for a short text. 240 times 32 fits 16 bits.
+    let mut sums = [0u16; 6];
+    for (sum, lane) in sums.iter_mut().zip(&lanes) {
+        *sum = lane.iter().map(|x| u16::from(*x)).sum();
+    }
+    let behind = sums[1..].iter().rev().fold(0, |b, s| 10 * b + u64::from(*s));
+    Some(u64::from(sums[0]) + 9 * behind)
 }
 const N: usize = 512;
 let (mut sum, mut rest) = (0u64, xs);
