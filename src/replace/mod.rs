@@ -545,7 +545,9 @@ fn replace(args: &Args) -> Result<String, String> {
             let at = src.len() - src[found.body.start..].trim_start().len();
             let line = src[at..].lines().next().and_then(mark);
             let as_written = line.map(|m| again(args, &src, at, &m));
-            as_written.unwrap_or(Ok(())).map_err(|_| CHANGED)?;
+            as_written
+                .unwrap_or(Ok(()))
+                .map_err(|e| format!("{CHANGED}: {e}"))?;
         }
         // For every length that is timed.
         let least = args.lengths.iter().min().copied().unwrap_or(0);
@@ -648,17 +650,48 @@ fn without_std(src: &str) -> bool {
         let some = rest
             .strip_prefix("cfg_attr(")
             .and_then(|r| r.split_once(")]"));
-        rest.starts_with("no_std]") || some.is_some_and(|(all, _)| all.ends_with(",no_std"))
+        rest.starts_with("no_std]")
+            || some.is_some_and(|(all, _)| all.split(',').skip(1).any(|one| one == "no_std"))
     })
 }
 
-/// The same of the crate that the file is a part of.
+/// The same of the crate that the file is a part of: of a first file, at its
+/// usual place or where `Cargo.toml` says, in a folder that the file is in.
+/// The other targets of a package are crates of their own.
 fn root_without_std(target: &str) -> bool {
     let full = std::fs::canonicalize(target).unwrap_or_default();
-    let root = full.ancestors().find(|d| d.join("Cargo.toml").is_file());
-    let roots = root.map(|d| ["src/lib.rs", "src/main.rs"].map(|f| d.join(f)));
-    let mut roots = roots.into_iter().flatten();
-    roots.any(|f| std::fs::read_to_string(f).is_ok_and(|src| without_std(&src)))
+    let package = full
+        .ancestors()
+        .skip(1)
+        .find(|d| d.join("Cargo.toml").is_file());
+    let Some((dir, file)) = package.and_then(|d| Some((d, full.strip_prefix(d).ok()?))) else {
+        return false;
+    };
+    let others = ["examples", "tests", "benches", "src/bin", "build.rs"];
+    if others.iter().any(|other| file.starts_with(other)) {
+        return false;
+    }
+    let toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap_or_default();
+    let named = toml.lines().filter_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        let value = value
+            .trim()
+            .strip_prefix(['"', '\''])?
+            .split(['"', '\''])
+            .next()?;
+        (key.trim() == "path" && value.ends_with(".rs")).then_some(value)
+    });
+    let roots: Vec<&Path> = ["src/lib.rs", "src/main.rs"]
+        .into_iter()
+        .chain(named)
+        .map(Path::new)
+        .collect();
+    // A first file speaks for itself.
+    !roots.contains(&file)
+        && roots.iter().any(|root| {
+            root.parent().is_some_and(|folder| file.starts_with(folder))
+                && std::fs::read_to_string(dir.join(root)).is_ok_and(|src| without_std(&src))
+        })
 }
 
 /// Code as a report shows it: a mark names the Ruchy file, not its folder,

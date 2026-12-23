@@ -377,7 +377,11 @@ fn a_second_processor_is_added_to_the_first() {
     };
     assert_ne!(edited, way.file);
     std::fs::write(at("a.rs"), &edited).expect("write");
-    assert_eq!(replace(&args).expect_err("changed by hand"), CHANGED);
+    let said = replace(&args).expect_err("changed by hand");
+    assert!(
+        said.starts_with(CHANGED) && said.contains("the body is not"),
+        "{said}"
+    );
     assert_eq!(std::fs::read_to_string(at("a.rs")).expect("read"), edited);
     std::fs::write(at("a.rs"), &way.file).expect("write");
 
@@ -410,6 +414,9 @@ fn a_file_that_cannot_have_it_is_refused() {
     assert!(!without_std(
         "#![cfg_attr(test, allow(dead_code))]\nfn no_std() {}\n"
     ));
+    assert!(without_std(
+        "#![cfg_attr(\n    all(a, b),\n    no_std,\n    no_main,\n)]\n"
+    ));
     let folder = std::env::temp_dir().join(format!("ruchy-asm-cannot-{}", std::process::id()));
     let folder = measure::Folder(folder);
     let _ = std::fs::remove_dir_all(&folder.0);
@@ -440,15 +447,54 @@ fn a_file_that_cannot_have_it_is_refused() {
         assert!(said.contains(want), "{said}");
         assert_eq!(std::fs::read_to_string(at("a.rs")).expect("read"), src);
     }
-    // A file of a crate whose first file says so.
-    std::fs::create_dir(at("src")).expect("a folder");
-    std::fs::write(at("Cargo.toml"), "").expect("write");
-    std::fs::write(at("src/lib.rs"), "#![no_std]\nmod a;\n").expect("write");
-    std::fs::write(at("src/a.rs"), &plain).expect("write");
+    // The crate that a file is a part of.
+    for folder in ["src", "src/bin", "examples", "own"] {
+        std::fs::create_dir(at(folder)).expect("a folder");
+    }
+    let none = "#![no_std]\nmod a;\n";
+    let cargo = "[package]\n[lib]\npath = \"own/first.rs\"\n";
+    let known = |file: &str, toml: &str, lib: &str, main: &str| {
+        std::fs::write(at("Cargo.toml"), toml).expect("write");
+        std::fs::write(at("src/lib.rs"), lib).expect("write");
+        std::fs::write(at("src/main.rs"), main).expect("write");
+        std::fs::write(at("own/first.rs"), none).expect("write");
+        if !Path::new(&at(file)).exists() {
+            std::fs::write(at(file), &plain).expect("write");
+        }
+        root_without_std(&at(file))
+    };
+    assert!(known("src/a.rs", "", none, ""));
+    assert!(known("src/a.rs", "", "", none));
+    assert!(!known("src/a.rs", "", "", ""));
+    assert!(known("own/a.rs", cargo, "", ""));
+    assert!(!known("src/a.rs", cargo, "", ""));
+    for other in ["src/bin/b.rs", "examples/c.rs", "build.rs", "src/main.rs"] {
+        assert!(!known(other, "", none, ""), "{other}");
+    }
+    assert!(known("src/a.rs", "", none, ""));
     let args = Args {
         def: at("a.ruchy:count"),
         target: at("src/a.rs:count"),
         ..args
     };
     assert_eq!(replace(&args).expect_err("no std"), NO_STD);
+}
+
+/// The page names the lengths unless they are those that the same command
+/// takes without being told.
+#[test]
+fn the_command_of_a_page_measures_the_same_lengths() {
+    let said = |asm: bool, lengths: &[usize]| {
+        let args = Args {
+            def: "a.ruchy:f".into(),
+            target: "b.rs:f".into(),
+            edition: "2021".into(),
+            asm,
+            lengths: lengths.to_vec(),
+            ..Args::default()
+        };
+        command(&args).expect("a command").contains("--lengths")
+    };
+    assert!(!said(false, &LENGTHS) && !said(true, &machine::LENGTHS));
+    assert!(said(true, &LENGTHS) && said(false, &machine::LENGTHS));
 }
