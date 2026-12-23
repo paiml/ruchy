@@ -102,6 +102,33 @@ fn loops_that_share_a_vector_are_one_if_each_turn_has_its_own_place() {
     }
 }
 
+/// The first loop writes a number the second one, or itself, runs up to.
+#[test]
+fn a_bound_that_a_turn_writes_keeps_loops_apart() {
+    let src = "\
+def g (x : Vec f64 n) (m : Nat) : f64 requires m <= x.len && m <= 4 :=
+  let mut t := 0.0
+  for i in 0..m do
+    t := t * 0.5 + x[i]
+  t
+def f (x : Vec f64 n) : f64 requires x.len >= 4 :=
+  let mut m := 4
+  for i in 0..m do
+    m := 2
+  g x m
+def main : f64 :=
+  let ⟨n, z⟩ := zeros 4
+  let mut x := z
+  for i in 0..4 do
+    x[i] := nat_to_f64 i + 1.0
+  f x
+";
+    let both = [super::inline("f", "g"), fuse("f", 0, 1)];
+    let why = apply(&module(src), &both).map(|_| ());
+    let wanted = "fuse f 0 1: one of the two uses what the other wrote";
+    assert_eq!(why, Err(wanted.to_string()));
+}
+
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn lean_accepts_loops_that_share_a_vector() {

@@ -12,19 +12,22 @@ use crate::rewrite::{leaves, names, writes, Src};
 use crate::rust::inner;
 use std::collections::{HashMap, HashSet};
 
-/// Whether a loop over `c` with the turns `x` and one with the turns `y` may
-/// be one: `Ruchy.fusable`.
-pub(crate) fn fusable(c: Reg, x: &[Op], y: &[Op]) -> bool {
+/// Whether a loop over `c` up to `b` with the turns `x`, and one from `from`
+/// up to `end` with the turns `y`, may be one: `Ruchy.fusable`.
+pub(crate) fn fusable([c, b]: [Reg; 2], x: &[Op], [from, end]: [Reg; 2], y: &[Op]) -> bool {
     let shared = shared(x, y);
     let place = spot(&shared, &mut Facts::default(), x).unwrap_or(Src::Reg(c));
-    let good = |ops: &[Op]| {
+    // Both run over the numbers that the bounds give before the first one.
+    let good = |ops: &[Op], bounds: &[Reg]| {
         let mut wrote = HashSet::new();
         writes(ops, &mut wrote);
         !leaves(ops, 0)
+            && !wrote.contains(&c)
+            && !bounds.iter().any(|r| *r == c || wrote.contains(r))
             && placed(&shared, &place, Facts::default(), ops)
             && !wrote.iter().any(|r| *r != c && place.uses(*r))
     };
-    !shared.contains(&c) && grows(&place, c) && good(x) && good(y)
+    !shared.contains(&c) && grows(&place, c) && good(x, &[b, from, end]) && good(y, &[b, end])
 }
 
 /// What one of them writes and the other names.

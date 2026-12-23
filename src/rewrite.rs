@@ -572,7 +572,9 @@ impl<'a> Near<'a> {
             (Some(a), Some(b)) => a == b,
             _ => false,
         };
-        if !apart(&self.held[1..], &self.next[..1]) || !crate::place::fusable(c, body, &turn) {
+        if !apart(&self.held[1..], &self.next[..1])
+            || !crate::place::fusable([c, hi], body, [from, end], &turn)
+        {
             Some(Apart::Uses)
         } else if int(c) != int(d) {
             Some(Apart::Kinds)
