@@ -338,11 +338,12 @@ proof_obligations:\n\
             .collect();
         assert_eq!(cited, ["ob_0_0"]);
         assert!(
-            text.contains(
+            text.contains(&format!(
                 "- id: FALSIFY-ob_0_0\n  name: ob_0_0\n  \
-                 prediction: \"Lean 4.15.0 proves `ob_0_0` of `small.lean` from the axioms of its logic alone\"\n  \
-                 test_harness: \"lean small.lean\"\n"
-            ),
+                 prediction: \"Lean {} proves `ob_0_0` of `small.lean` from the axioms of its logic alone\"\n  \
+                 test_harness: \"lean small.lean\"\n",
+                crate::vc::LEAN_VERSION
+            )),
             "{text}"
         );
     }

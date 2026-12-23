@@ -101,7 +101,7 @@ fn cli_transpile_format_json_emits_structured_rust() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_unconditional_square_plus_one_div_for_any_signed_int() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
@@ -135,7 +135,7 @@ def main : Int := lorentzian (-7)
     assert_eq!(code, 0, "prove failed: {stdout}");
     assert!(
         stdout.contains("\"status\":\"proven\",\"description\":\"Div\""),
-        "expected unconditional Div on (x*x + 1) proven by Lean 4.15.0: {stdout}"
+        "expected unconditional Div on (x*x + 1) proven by Lean: {stdout}"
     );
 }
 

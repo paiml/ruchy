@@ -54,7 +54,7 @@ usage: ruchy <command> [--strict] <file>
   ir <file>      print the typed IR of the program
   prove <file>   print each obligation of the program, and whether it
                  is proven or checked at run time. When the variable
-                 RUCHY_LEAN names the binary of Lean 4.15.0, Lean
+                 RUCHY_LEAN names the binary of Lean 4.37.1, Lean
                  checks the theorems of `lean`, and an obligation
                  whose theorem it proves is proven
   lean <file>    print the obligations that are stated as Lean 4
@@ -62,7 +62,7 @@ usage: ruchy <command> [--strict] <file>
   transpile <file>
                  print the program as one Rust source file that needs
                  only the standard library and runs as `run` does.
-                 When RUCHY_LEAN names the binary of Lean 4.15.0, a
+                 When RUCHY_LEAN names the binary of Lean 4.37.1, a
                  arithmetic check or index check whose theorem Lean
                  proves is left out, and an element read or written
                  without its check is in an `unsafe` block that
@@ -362,11 +362,11 @@ fn subcommand_help(command: &str) -> String {
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the typed IR of the program.\n",
-        "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.15.0) or checked at run time.\n",
-        "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.15.0 theorems for each place that could fault.\n",
+        "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.37.1) or checked at run time.\n",
+        "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.37.1 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\n",
-        "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.15.0 proven check elimination under --prove).\n",
+        "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.37.1 proven check elimination under --prove).\n",
         "replace" => "usage: ruchy replace [--dry-run] [--allow-tie] [--new-order] [--lengths N,..] [--range LOW:HIGH] [--use <built-in>[=<fn>],..] [--edition <year>] [--report <page.html>] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --ptx [--dry-run] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --check <file.rs>\n\nPut a faster body, written from the Ruchy definition, into a function of a Rust file. The file is changed only when the new body gives the same result for every input tried and is faster beyond the noise. With --new-order the result it must give is the interpreter's.\n\n  --check      write each marked body again and fail if it differs\n  --dry-run    print the function instead of changing the file\n  --allow-tie  also accept a body that is neither faster nor slower\n  --range      inputs for timings, and for whole numbers in comparisons\n  --new-order  the definition adds floats in another order: hold the bodies to it\n               and the interpreter, and say how far the results move\n  --lengths    how long slices are in timings (32,1024,16384)\n  --use        built-ins the Rust file has itself, such as exp_f64\n  --edition    the edition of the Rust file (2021)\n  --report     write an HTML page with the code, the timings of every style and\n               what was compared; also when nothing is changed\n  --ptx        the function builds a GPU kernel with `aprender-gpu`: it takes\n               nothing and returns `PtxKernel`. Thread `i` stores the\n               definition's result for `i`, its last parameter. The function\n               is written without a timing\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] [--html <out.html>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
 
@@ -621,7 +621,7 @@ fn proved(
     }
     let given = crate::oblige::assumptions(module);
     let hint = if checked.is_empty() && !proven {
-        "hint: set RUCHY_LEAN=/path/to/lean-4.15.0 to discharge obligations with Lean 4.15.0\n"
+        "hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.37.1\n"
     } else {
         ""
     };

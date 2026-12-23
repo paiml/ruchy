@@ -1,7 +1,7 @@
 //! R9 / Decision 16: shipped prelude proofs are free of `sorry` and
 //! `axiom`, carry a content-addressed cache key over all inputs
 //! (`lean.pin`, `Cargo.lock`, `prelude_proofs.lean`), and check clean
-//! under pinned Lean 4.15.0.
+//! under pinned Lean.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -50,8 +50,30 @@ fn prelude_proofs_have_no_sorry_or_custom_axioms() {
     assert_ne!(k1, k3, "cache key must depend on lean pin");
 }
 
+/// CI installs the release in `lean.pin`, and `ruchy prove` accepts the one
+/// in `LEAN_VERSION`; a reader installs the one that the documents name.
 #[test]
-#[ignore = "needs RUCHY_LEAN pointing to pinned Lean 4.15.0"]
+fn everything_names_the_pinned_lean() {
+    let version = ruchy::vc::LEAN_VERSION;
+    let field = |name: &str| {
+        let mut lines = LEAN_PIN.lines().map(|l| l.split(' ').collect::<Vec<_>>());
+        lines.find(|l| l[0] == name).expect(name)
+    };
+    assert_eq!(field("version")[1], version);
+    for target in ["x86_64-linux", "aarch64-linux"] {
+        let line = field(target);
+        assert!(line[1].len() == 64 && line[2].contains(version), "{line:?}");
+    }
+    for (name, text) in [
+        ("README.md", include_str!("../README.md")),
+        ("THREAT_MODEL.md", include_str!("../THREAT_MODEL.md")),
+    ] {
+        assert!(text.contains(&format!("Lean {version}")), "{name}");
+    }
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN pointing to pinned Lean"]
 fn lean_checks_shipped_prelude_proofs_without_sorry() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let ver = Command::new(&lean)
@@ -61,8 +83,9 @@ fn lean_checks_shipped_prelude_proofs_without_sorry() {
     assert!(ver.status.success());
     let ver_text = String::from_utf8_lossy(&ver.stdout);
     assert!(
-        ver_text.contains("4.15.0"),
-        "expected Lean 4.15.0, got: {ver_text}"
+        ver_text.contains(&format!("version {},", ruchy::vc::LEAN_VERSION)),
+        "expected Lean {}, got: {ver_text}",
+        ruchy::vc::LEAN_VERSION
     );
 
     let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lean/prelude_proofs.lean");

@@ -5,7 +5,7 @@
 //! - All 6 compile to `< 4 KiB` zero-WASI Direct WASM (15x under `interactive.paiml.com`'s 57 KB gz cap).
 //! - All 6 pass 4-way bit-exact parity: VM == JIT == Direct WASM (`wasmtime`).
 //! - All 6 pass `ruchy bake --out --archive` + `ruchy bake --verify`.
-//! - Live Lean `4.15.0` proves `an index is inside its vector: proven` on the kernels and `ensures` on `breakout_game.yaml`.
+//! - Live Lean proves `an index is inside its vector: proven` on the kernels and `ensures` on `breakout_game.yaml`.
 
 use std::process::Command;
 

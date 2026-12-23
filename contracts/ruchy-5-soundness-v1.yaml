@@ -3,7 +3,7 @@ metadata:
   kind: pattern
   author: "PAIML Engineering"
   description: >-
-    Ruchy 5.0 core soundness, zero-third-party-crate, Direct WASM parity, Lean 4.15.0
+    Ruchy 5.0 core soundness, zero-third-party-crate, Direct WASM parity, Lean
     contract proving, deterministic math/Threefry, and ruchy bake verification contract.
   crate: "ruchy"
   references:
@@ -27,7 +27,7 @@ equations:
     formula: "bake(src) == bake(src) ∧ verify(tamper(bake(src))) = Err"
     domain: "Pure Ruchy / YAML simulations and ML kernels"
     invariants:
-      - "Lean 4.15.0 proves requires/ensures and 2D rect_index_in_bounds with standard axioms only"
+      - "Lean proves requires/ensures and 2D rect_index_in_bounds with standard axioms only"
       - "ruchy bake emits byte-identical .wasm, .bake.yaml, and POSIX ustar .tar"
 
 proof_obligations:
@@ -40,7 +40,7 @@ proof_obligations:
     formal: "VM == JIT == DirectWASM == Rust"
     applies_to: all
   - type: soundness
-    property: "Lean 4.15.0 proves contracts and 2D tensor bounds without sorry"
+    property: "Lean proves contracts and 2D tensor bounds without sorry"
     formal: "axioms(thm) ⊆ {propext, Classical.choice, Quot.sound}"
     applies_to: all
 
@@ -56,7 +56,7 @@ falsification_tests:
     prediction: "verified"
     if_fails: "Direct WASM diverged from interpreter fault semantics"
   - id: FALSIFY-R5-M2-001
-    rule: "Lean 4.15.0 contract proving and 2D rect_index_in_bounds"
+    rule: "Lean contract proving and 2D rect_index_in_bounds"
     test: "m2_rect_index_in_bounds_2d_tensor_proven_and_falsified"
     prediction: "verified"
     if_fails: "Lean failed to prove valid 2D bounds or accepted mutated i <= rows"

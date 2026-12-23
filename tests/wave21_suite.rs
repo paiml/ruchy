@@ -1,7 +1,7 @@
 //! Wave 27+28+29 (v5.21.0) 30x consolidated mega-milestone test suite:
 //! - Native x86-64 & ARM64 JIT in-place COW `Ins::SetField` (strong == 1 && weak == 1) + shared-COW deopt parity
 //! - Native x86-64 & ARM64 JIT `BinOp::Eq | BinOp::Ne` on `Kind::Bool`
-//! - Prover Power 19.0: Lean `4.15.0` `Val::Variant` branch join across `Op::If`
+//! - Prover Power 19.0: Lean `Val::Variant` branch join across `Op::If`
 //! - 41st–45th flagship < 4 KiB zero-WASI sims (45 `.ruchy` flagship Direct-WASM sims!)
 
 use ruchy::{check, cli, lower, parse, rust, vm, wasm};
@@ -180,7 +180,7 @@ def main : f64 := read_joined true + read_joined false
         let txt = String::from_utf8_lossy(&pout);
         assert!(
             txt.contains(r#""id":"read_joined#0","func":"read_joined","status":"proven""#),
-            "expected variant bounds after if-branch join proven by Lean 4.15.0, got:\n{txt}"
+            "expected variant bounds after if-branch join proven by Lean, got:\n{txt}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

@@ -101,7 +101,7 @@ use std::fmt::Write;
 use std::rc::Rc;
 
 /// Finite table of provably bit-exact Rust lowering schedules (Unified Spec v3.1 Phase 3).
-/// Untrusted-Hint invariant: selecting any arm preserves 0-ULP parity and Lean 4.15.0 proofs.
+/// Untrusted-Hint invariant: selecting any arm preserves 0-ULP parity and Lean proofs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RustSchedule {
     /// S0: `&[T]` loop slices + checked arithmetic (retains Lean proof comments & unchecked indexing).

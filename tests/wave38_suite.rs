@@ -90,7 +90,7 @@ fn sims_106_to_110_under_4kib_zero_wasi_four_way_bit_exact() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_named_record_param_and_call_return_bounds() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let src = "\

@@ -7,7 +7,7 @@
 //! 3. `ruchy bake` + `ruchy bake --verify`:
 //!    - F-3 repeatability: two independent bakes produce byte-identical `.wasm`, `.bake.yaml`, `.tar`.
 //!    - Tamper falsification: flipping 1 byte in `.wasm` MUST fail `--verify`!
-//!    - `--strict` gate: succeeds with live Lean `4.15.0` on a 100%-proven YAML program.
+//!    - `--strict` gate: succeeds with live Lean on a 100%-proven YAML program.
 
 use std::process::Command;
 

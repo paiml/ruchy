@@ -1,6 +1,6 @@
 //! Wave 13+14 (v5.16.0): Direct WASM multi-return `Ty::Tuple` & `Op::Get`,
 //! 21st & 22nd flagship sims (Lotka-Volterra RK4, Complex Oscillator),
-//! `ruchy ir --only`, and Lean `4.15.0` symbolic `% <= x` bounds proof.
+//! `ruchy ir --only`, and Lean symbolic `% <= x` bounds proof.
 
 use ruchy::check::check;
 use ruchy::cli;
@@ -114,7 +114,7 @@ fn cli_ir_only_filters_functions_in_json_and_text() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_nat_rem_le_dividend_indexing() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());

@@ -1,5 +1,5 @@
 -- Shipped prelude proofs for ruchy 5.0 (Decision 16, R9).
--- Checked by Lean 4.15.0 with zero `sorry` and standard axioms only.
+-- Checked by Lean with zero `sorry` and standard axioms only.
 
 theorem zeros_len_nonneg (n : Int) (h : 0 <= n) : 0 <= n := by
   omega

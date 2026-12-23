@@ -2,7 +2,7 @@
 
 Ruchy 5.0 is the lean, provable scripting language specified in
 `docs/specifications/ruchy-5.0-diet.md` and governed by provable contracts
-(`pv validate`, `corpus/*.contract.yaml`, and Lean 4.15.0 obligations in
+(`pv validate`, `corpus/*.contract.yaml`, and Lean 4.37.1 obligations in
 `lean/prelude_proofs.lean`). Follow a contract-first workflow: every change
 must preserve `pv` contracts and `THREAT_MODEL.md` claims.
 
@@ -16,13 +16,13 @@ must preserve `pv` contracts and `THREAT_MODEL.md` claims.
    and transpiled Rust must match the interpreter's output, exit status, and
    faults (including `MAX_CALL_DEPTH` and `MAX_STACK_REGISTERS`).
 3. **No claim weakening**: never weaken a contract, add stronger `requires`,
-   omit a check without a Lean 4.15.0 proof, or skip a proof. Keep
+   omit a check without a Lean 4.37.1 proof, or skip a proof. Keep
    `THREAT_MODEL.md` current whenever a claim changes.
 4. **Gates**:
    - `cargo fmt --check`
    - `cargo clippy --all-targets -- -D warnings`
    - `cargo test`
-   - Lean proofs: `RUCHY_LEAN=/path/to/lean-4.15.0 cargo test --test vc --test prelude_proofs -- --ignored`
+   - Lean proofs: `RUCHY_LEAN=/path/to/lean-4.37.1 cargo test --test vc --test prelude_proofs -- --ignored`
    - WASM: `wasm/build.sh` + `RUCHY_WASM_RUNTIME=... RUCHY_WASMTIME=... cargo test --test wasm -- --ignored`
 5. **Deploy cadence (AT MOST once/day)**: never publish or release more than
    once per 24 hours (enforced by `scripts/deploy-cadence-gate.sh` and

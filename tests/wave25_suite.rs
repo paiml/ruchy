@@ -1,6 +1,6 @@
 //! Wave 39+40+41 (v5.25.0) 60-Flagship-Sim 30x mega-milestone test suite:
 //! - Native x86-64 & ARM64 JIT Ins::Move on Value::Variant (zero-deopt refcount increment)
-//! - Prover Power 21.0: Exact linear `k * (x / k)` bounds for constant divisors (binary search midpoint & stride proofs in Lean 4.15.0)
+//! - Prover Power 21.0: Exact linear `k * (x / k)` bounds for constant divisors (binary search midpoint & stride proofs in Lean)
 //! - 60-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
 use std::path::Path;

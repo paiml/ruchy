@@ -1,4 +1,4 @@
-//! Wave 3 Pillar 6: Lean 4.15.0 proofs for `-v` vector length preservation and
+//! Wave 3 Pillar 6: Lean proofs for `-v` vector length preservation and
 //! `fin(v, i)` post-condition bounds (`0 <= k < len(v)`).
 
 use ruchy::check::check;
@@ -32,7 +32,7 @@ fn run_lean_prove(m: &Module, lean: &str) -> Vec<ruchy::oblige::Obligation> {
 }
 
 #[test]
-#[ignore = "needs RUCHY_LEAN=/path/to/lean-4.15.0"]
+#[ignore = "needs RUCHY_LEAN=/path/to/lean"]
 fn lean_proves_neg_vec_and_fin_postcondition_indexing() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let src = r#"
@@ -47,7 +47,7 @@ def main : f64 := negated_at [1.0, 2.0, 3.0] 1
     let m = module(src);
     let obs = run_lean_prove(&m, &lean);
     // Obligation 0 is `fin v i` (unproven runtime check because `i` is arbitrary);
-    // Obligation 1 is `neg_v[k]` (MUST BE PROVEN by Lean 4.15.0!).
+    // Obligation 1 is `neg_v[k]` (MUST BE PROVEN by Lean!).
     assert_eq!(obs.len(), 2, "expected 2 obligations: {obs:#?}");
     assert_eq!(
         obs[0].status,
@@ -57,6 +57,6 @@ def main : f64 := negated_at [1.0, 2.0, 3.0] 1
     assert_eq!(
         obs[1].status,
         Status::Proven,
-        "neg_v[k] after fin v i MUST be Proven by Lean 4.15.0"
+        "neg_v[k] after fin v i MUST be Proven by Lean"
     );
 }

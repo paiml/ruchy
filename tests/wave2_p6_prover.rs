@@ -1,4 +1,4 @@
-//! Wave 2 Pillar 6: Lean 4.15.0 length preservation for `map(f, xs)` and
+//! Wave 2 Pillar 6: Lean length preservation for `map(f, xs)` and
 //! elementwise vector arithmetic after existential unpack (`let ⟨n, v⟩ := xs`).
 
 use ruchy::check::check;
@@ -61,7 +61,7 @@ def main : f64 := map_and_add_indexed [1.0, 2.0, 3.0]
 }
 
 #[test]
-#[ignore = "needs RUCHY_LEAN=/path/to/lean-4.15.0"]
+#[ignore = "needs RUCHY_LEAN=/path/to/lean"]
 fn lean_proves_map_and_vec_add_indexing_and_rejects_oob() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     let safe_src = r#"
@@ -84,7 +84,7 @@ def main : f64 := map_and_add_indexed [1.0, 2.0, 3.0]
     assert_eq!(
         proven,
         obs.len(),
-        "both ys[i] and zs[i] must be proven by Lean 4.15.0 ({proven}/{})",
+        "both ys[i] and zs[i] must be proven by Lean ({proven}/{})",
         obs.len()
     );
     assert_eq!(obs.len(), 2);

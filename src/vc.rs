@@ -56,7 +56,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// The Lean release the statements are written for and checked with.
-pub const LEAN_VERSION: &str = "4.15.0";
+pub const LEAN_VERSION: &str = "4.37.1";
 
 /// The axioms a proof may rest on: those of Lean's own logic that
 /// `omega` uses. A proof that failed rests on `sorryAx`.

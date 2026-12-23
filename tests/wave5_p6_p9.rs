@@ -117,7 +117,7 @@ fn boids_1d_wasm_matches_interpreter_under_wasmtime() {
 }
 
 #[test]
-#[ignore = "requires RUCHY_LEAN=lean-4.15.0"]
+#[ignore = "requires RUCHY_LEAN"]
 fn signed_int_symbolic_div_bounds_proven_by_lean() {
     let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
     assert!(!lean.is_empty());
