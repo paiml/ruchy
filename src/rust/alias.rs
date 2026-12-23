@@ -125,6 +125,25 @@ pub(super) fn locals(
     Some(own)
 }
 
+/// Leaves out of `taken` what a loop writes and does not read. The one read
+/// is before the loop or after it, and before it the value must stay: the
+/// loop may be a closure, which cannot hold a register that is given away.
+pub(super) fn outside(ops: &[Op], taken: &mut HashSet<Reg>) {
+    for op in ops {
+        if matches!(op, Op::Loop(_) | Op::For(..)) {
+            let op = std::slice::from_ref(op);
+            let mut wrote = HashSet::new();
+            writes(op, &mut wrote);
+            let most = wrote.iter().max().map_or(0, |r| *r as usize + 1);
+            let mut reads = vec![0; most];
+            super::count(op, &mut reads);
+            wrote.retain(|r| reads[*r as usize] == 0);
+            taken.retain(|r| !wrote.contains(r));
+        }
+        inner(op).into_iter().for_each(|ops| outside(ops, taken));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::locals;

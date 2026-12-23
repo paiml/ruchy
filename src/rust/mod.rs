@@ -509,6 +509,7 @@ fn taken(f: &Func) -> HashSet<Reg> {
     }
     let mut out = HashSet::new();
     pick(&f.body, &reads, &mut out);
+    alias::outside(&f.body, &mut out);
     for c in conds() {
         pick(&c.ops, &reads, &mut out);
     }

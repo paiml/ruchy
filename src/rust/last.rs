@@ -11,7 +11,7 @@
 //! would not compile: a value used after it is taken is an error to `rustc`.
 
 use super::fusion::FusionPlan;
-use super::{copied, inner, own, reg_ty, Emit, R};
+use super::{alias, copied, inner, own, reg_ty, Emit, R};
 use crate::ir::{Func, Op, Reg};
 use crate::verify::parts;
 use std::collections::HashSet;
@@ -107,6 +107,9 @@ impl Walk<'_> {
                     self.list(ops, live.clone());
                 }
                 self.exits.pop();
+                // A loop may be a closure, and none can hold a register that
+                // is given away before, even if it writes that first.
+                alias::writes(std::slice::from_ref(op), &mut live);
                 live
             }
             _ => {

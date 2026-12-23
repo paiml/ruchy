@@ -72,6 +72,29 @@ def late (v : Vec f64 n) : f64
   w[0] := 9.0
   s + w[0]
 
+-- `x` is given to `bump`, and the loop writes it before it reads it.
+def anew (s : Vec f64 n) : f64
+  requires s.len > 0 :=
+  let mut x := bump s 1.0
+  let p := bump x 2.0
+  let mut o := s
+  let mut acc := 0.0
+  for i in 0..s.len do
+    x := s
+    o[i] := p[i] + 1.0
+    acc := acc + x[0]
+  acc + o[0]
+
+-- The same where nothing reads `x` again at all.
+def unread (s : Vec f64 n) : f64
+  requires s.len > 0 :=
+  let mut x := bump s 1.0
+  let mut p := bump x 2.0
+  for i in 0..s.len do
+    x := s
+    p[i] := p[i] * 0.5 + s[i]
+  p[0]
+
 def main : f64 :=
   let v := [1.0, 2.0, 3.0, 4.0]
-  turns v 6 * 1000.0 + kept v + either v / 1000.0 + late v
+  turns v 6 * 1000.0 + kept v + either v / 1000.0 + late v + anew v + unread v
