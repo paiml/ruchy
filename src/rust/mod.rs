@@ -647,7 +647,8 @@ fn written(
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
 "
     );
-    if has_recursion(module) {
+    let recursive = has_recursion(module);
+    if recursive {
         let _ = writeln!(
             e.out,
             "fn main() {{\n    let thread = std::thread::Builder::new().stack_size(STACK).spawn(run);\n    \
@@ -666,7 +667,6 @@ fn written(
     let depth = crate::vm::MAX_CALL_DEPTH;
     let regs = crate::vm::MAX_STACK_REGISTERS;
     let runtime = assemble_runtime(&e.out, &kernels::of(module, &e.out));
-    let recursive = has_recursion(module);
     let mut full = String::with_capacity(e.out.len() + runtime.len() + 256);
     let _ = writeln!(
         full,

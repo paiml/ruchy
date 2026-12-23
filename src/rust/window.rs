@@ -749,10 +749,12 @@ impl Windows {
 
     /// Takes `new` too. The lines before the two copies of the loop: where
     /// each window starts and its size, and the condition under which the
-    /// first copy runs. LLVM leaves out the bounds checks of the windows where
-    /// it sees that their size is that of the loop. So each number is there
-    /// once, and no other number takes its place where a window is missing.
-    pub(super) fn open(&mut self, new: New) -> [String; 5] {
+    /// first copy runs. A number that does not fit is `usize::MAX`, where no
+    /// window is: LLVM leaves such numbers before an outer loop, and a branch
+    /// for each in this one. It leaves out the bounds checks of the windows
+    /// where it sees that their size is that of the loop, so the size is
+    /// compared with it once more.
+    pub(super) fn open(&mut self, new: New) -> [String; 4] {
         let mut numbers: Vec<(&str, String)> = Vec::new();
         let (mut some, mut all, mut each) = (String::new(), String::new(), String::new());
         for (k, (window, written)) in (self.count..).zip(&new.list) {
@@ -769,18 +771,27 @@ impl Windows {
             let of = window.of;
             all += &format!("h{of}.{get}({from}..).and_then(|w| w.{get}(..{size})), ");
         }
-        let (mut names, mut values) = (String::new(), String::new());
+        let (mut names, mut values, mut sizes) = (String::new(), String::new(), Vec::new());
         for (text, name) in &numbers {
             names += &format!("{name}, ");
             values += &format!("usize::try_from({text}).ok()?, ");
+            // Another size may not fit, and is not a number of the loop.
+            if let Some(k) = name.strip_prefix('n').filter(|_| !text.contains('?')) {
+                sizes.push(format!("w{k}.len() as u64 == {text}"));
+            }
         }
+        let same = match sizes.is_empty() {
+            true => String::new(),
+            false => format!("if {} ", sizes.join(" && ")),
+        };
+        let count = numbers.len();
         self.take(new);
-        let or = "else { break 'w None };";
         [
-            format!("if let Some(({each})) = 'w: {{"),
-            format!("    let Some([{names}]) = (|| Some([{values}]))() {or}"),
-            format!("    let ({some}) = ({all}) {or}"),
-            format!("    Some(({each}))"),
+            format!("if let Some(({each})) = {{"),
+            format!(
+                "    let [{names}] = (|| Some([{values}]))().unwrap_or([usize::MAX; {count}]);"
+            ),
+            format!("    match ({all}) {{ ({some}) {same}=> Some(({each})), _ => None }}"),
             "} {".to_string(),
         ]
     }
@@ -800,7 +811,10 @@ mod tests {
         let text =
             emitted("  let mut s := 0.0\n  for j in 0..d do\n    s := s + x[r * d + j]\n  s");
         assert!(text.contains("checked_mul"), "{text}");
-        assert!(text.contains("let (Some(w0), ) ="), "{text}");
+        assert!(
+            text.contains("(Some(w0), ) if w0.len() as u64 == r"),
+            "{text}"
+        );
         assert!(text.contains("w0[r"), "{text}");
         // The other copy keeps its checks.
         assert!(text.contains("} else {"), "{text}");
@@ -814,7 +828,7 @@ mod tests {
             emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i - 1] * x[i]\n  s");
         assert!(text.contains(".checked_sub(1u64)?"), "{text}");
         assert!(text.contains(".saturating_sub(r"), "{text}");
-        assert!(text.contains("let (Some(w0), Some(w1), ) ="), "{text}");
+        assert!(text.contains("(Some(w0), Some(w1), )"), "{text}");
         // A sum before the difference can overflow though the place fits.
         let text =
             emitted("  let mut s := 0.0\n  for i in 1..d do\n    s := s + x[i + r - 1]\n  s");
@@ -827,9 +841,10 @@ mod tests {
     fn windows_of_one_size_name_one_number() {
         let text =
             emitted("  let mut s := 0.0\n  for i in 0..d do\n    s := s + x[i] * x[r + i]\n  s");
-        assert!(text.contains("let Some([b0, n0, b1, ]) ="), "{text}");
+        assert!(text.contains("let [b0, n0, b1, ] ="), "{text}");
         assert_eq!(text.matches("(..n0)").count(), 2, "{text}");
-        assert!(!text.contains("usize::MAX"), "{text}");
+        // LLVM learns once that it is the number of turns.
+        assert_eq!(text.matches(".len() as u64 == ").count(), 1, "{text}");
     }
 
     #[test]
@@ -853,7 +868,7 @@ mod tests {
     /// The lines of `text` that take windows, by the variables they name.
     fn taken(text: &str) -> Vec<&str> {
         let lines = text.lines().map(str::trim);
-        lines.filter(|l| l.starts_with("let (Some(w")).collect()
+        lines.filter(|l| l.contains("=> Some((w")).collect()
     }
 
     #[test]
