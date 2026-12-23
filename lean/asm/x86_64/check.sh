@@ -141,6 +141,8 @@ if [ -x "$bin/leanchecker" ]; then
   modules=("${modules[@]%.lean}")
   "$bin/lake" env "$bin/leanchecker" "${modules[@]//\//.}" || die "leanchecker failed (it needs more than 64 GB of address space: see ulimit -v)"
   say "leanchecker accepts all ${#modules[@]} files of the proof"
+else
+  say "this Lean has no leanchecker: the proof was checked once, when it was compiled"
 fi
 
 if [ -n "$tests" ]; then
