@@ -172,31 +172,31 @@ impl Walk<'_> {
         if let Some(found) = self.products.iter().find(|p| p.is(x, y)) {
             return found.name.clone();
         }
-        let v = self.var();
-        self.facts.push(Prop {
-            order: BTreeSet::new(),
-            ..rel(&v, "=", result)
-        });
-        self.sign(x, y, &v, natural);
-        // `(r + 1) * d` is `r * d + d`. One such tie is enough.
+        // `(r + 1) * d` is `r * d + d`, and needs no unknown of its own.
         let tie = self.products.iter().find_map(|p| {
             let [c, a, b] = p.shares(x, y)?;
             Some(made(&p.name, "+", &made(&lit(apart(a, b)?), "*", c)))
         });
-        if let Some(moved) = tie {
-            self.facts.push(rel(&v, "=", &moved));
-        }
+        let name = tie.unwrap_or_else(|| {
+            let v = self.var();
+            self.facts.push(Prop {
+                order: BTreeSet::new(),
+                ..rel(&v, "=", result)
+            });
+            v
+        });
+        self.sign(x, y, &name, natural);
         self.products.push(Product {
             x: x.clone(),
             y: y.clone(),
-            name: v.clone(),
+            name: name.clone(),
             natural,
         });
         let order = self.order();
         self.compare(self.products.len() - 1, &|a, b| {
             !reached(&order, a, false).is_disjoint(b)
         });
-        v
+        name
     }
 
     /// Takes `fact` to hold from here on, and states what it may tell of

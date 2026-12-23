@@ -1,0 +1,54 @@
+-- What the built-ins of the solver give, used where they give it, kept, and
+-- in a loop. `tests/rust_aprender.rs` compares the Rust with the interpreter.
+
+def kind (e : SolveError) : f64 := match e
+  | NotSquare => 1.0
+  | NotPositiveDefinite k => 10.0 + nat_to_f64 k
+  | WrongLength => 2.0
+  | Singular k => 20.0 + nat_to_f64 k
+  | NotTall => 3.0
+
+def fit (a : Vec f64 ?) (b : Vec f64 ?) (n : Nat) : f64 :=
+  match cholesky a n
+  | Err e => kind e
+  | Ok l =>
+    match cholesky_solve l n b
+    | Err e => 100.0 + kind e
+    | Ok x =>
+      let mut t := nat_to_f64 (x.len)
+      for i in 0..x.len do
+        t := t + x[i] * l[i]
+      t
+
+def through_lu (a : Vec f32 ?) (b : Vec f32 ?) : f64 :=
+  match lu_solve a 2 b
+  | Ok x => f32_to_f64 (x[1])
+  | Err e => kind e
+
+def kept (a : Vec f64 ?) : (f64, Vec f64 ?) :=
+  match cholesky a 2
+  | Ok l => (l[0], l)
+  | Err _ => (0.0, a)
+
+def whole (a : Vec f64 ?) : Result (Vec f64 ?) SolveError :=
+  let r := cholesky a 2
+  match r
+  | Ok l => if l[0] < 1.5 then Ok [9.0] else r
+  | Err _ => r
+
+def turns (first : f64) : f64 :=
+  let mut a := [first, 2.0, 2.0, 5.0]
+  let mut t := 0.0
+  for k in 0..4 do
+    a[0] := a[0] - 1.0
+    match cholesky a 2
+    | Ok l =>
+      t := t * 3.0 + l[0] * l[3]
+    | Err e =>
+      t := t * 3.0 + kind e
+  t
+
+def main : (Vec f64 ?, (f64, Vec f64 ?), Vec (Result (Vec f64 ?) SolveError) ?) :=
+  let good := [4.0, 2.0, 2.0, 5.0]
+  let fits := [fit good [1.0, 2.0] 2, fit [4.0, 2.0] [1.0, 2.0] 2, fit [1.0, 2.0, 2.0, 1.0] [1.0, 2.0] 2, fit good [1.0] 2, fit [0.0 / 0.0] [1.0] 1, through_lu [f64_to_f32 1.0, f64_to_f32 2.0, f64_to_f32 3.0, f64_to_f32 4.0] [f64_to_f32 5.0, f64_to_f32 6.0], through_lu [f64_to_f32 1.0, f64_to_f32 2.0, f64_to_f32 2.0, f64_to_f32 4.0] [f64_to_f32 5.0, f64_to_f32 6.0], turns 4.0]
+  (fits, kept good, [whole good, whole [1.0, 0.0, 0.0, 1.0], whole [1.0]])

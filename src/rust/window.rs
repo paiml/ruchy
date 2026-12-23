@@ -29,20 +29,26 @@
 //! `window_row_in_bounds`.
 //!
 //! Elements that are proven need no window. A loop with no loop in it that
-//! reads a vector at two or more distances from its variable, as a stencil
-//! does, takes them all the same: from one slice LLVM keeps the elements
-//! of a turn for the next one, and moving them between vector registers
-//! costs more than loading them again. It still does so if the loop does
-//! not count from 0, so a loop with such a difference is written to.
+//! reads neighbours in a vector, as a stencil does, takes them all the
+//! same: from one slice LLVM keeps the elements of a turn for the next one,
+//! and moving them between vector registers costs more than loading them
+//! again. It still does so if the loop does not count from 0, so a loop
+//! with such a difference is written to. A loop that is known to be short
+//! takes none, as opening them costs more than they gain there: see
+//! `spread`.
 //!
-//! In any other loop with no loop in it, proven elements of a row, as in
-//! `x[r * d + j]`, are reached from a pointer to the start of the row, which
-//! is made before the loop: see `rows`. That leaves fewer operations in the
-//! loop, and LLVM unrolls a short loop in a loop only if these are few.
-//! Making the pointer is safe whatever it points to, as `wrapping_add` is.
-//! Each element is the one it was, read or written under the theorem that
-//! it is in the vector, so no check is left out that was there without this.
+//! In any other loop, proven elements of a row, as in `x[r * d + j]`, are
+//! reached from a pointer to the start of the row, which is made before the
+//! loop: see `rows`. That leaves fewer operations in the loop, and LLVM
+//! unrolls a short loop in a loop only if these are few. It also sees that
+//! rows next to each other are at fixed distances, and keeps one of them in
+//! a register instead of all. Making the pointer is safe whatever it points
+//! to, as `wrapping_add` is. Each element is the one it was, read or written
+//! under the theorem that it is in the vector, so no check is left out that
+//! was there without this. A vector that is written has such pointers only
+//! in a loop with no loop in it, as the inner loop could use its slice.
 
+use super::sums::Sums;
 use super::{bare, constant, held, inner, reg_ty};
 use crate::ast::BinOp;
 use crate::ir::{Func, Op, Reg};
@@ -51,6 +57,13 @@ use std::collections::{HashMap, HashSet};
 
 /// The longest text of the start of a window.
 const LONG: usize = 200;
+
+/// How far apart two elements are that are neighbours.
+const NEAR: i128 = 4;
+
+/// The most turns of a loop that takes no windows for neighbours: opening
+/// them costs more than they gain there.
+const SHORT: i128 = 128;
 
 /// A window: `size` elements of the vector `of` from `from` on, both texts
 /// of values that are the same at every turn.
@@ -111,6 +124,7 @@ struct Moves {
 struct Seen {
     op: *const Op,
     of: Reg,
+    index: Reg,
     write: bool,
     /// Whether it needs no window: it is proven, or has one.
     done: bool,
@@ -126,6 +140,7 @@ pub(super) struct Around<'a> {
     /// Whether these are known not to overlap.
     pub apart: bool,
     pub proven: &'a dyn Fn(&Op) -> bool,
+    pub sums: &'a Sums,
     pub windows: &'a Windows,
 }
 
@@ -136,7 +151,7 @@ struct Search<'a> {
     seen: Vec<Seen>,
 }
 
-fn writes(ops: &[Op], all: &mut HashMap<Reg, u32>) {
+pub(super) fn writes(ops: &[Op], all: &mut HashMap<Reg, u32>) {
     for op in ops {
         let var = match op {
             Op::For(var, ..) => Some(*var),
@@ -232,6 +247,7 @@ impl Search<'_> {
                 self.seen.push(Seen {
                     op: id,
                     of,
+                    index: i,
                     write,
                     done: proven || self.around.windows.at.contains_key(&id),
                     proven,
@@ -248,23 +264,31 @@ impl Search<'_> {
     }
 
     /// Has the elements of a vector that is only read take windows, though
-    /// they are proven, if they are at different distances from a variable.
-    fn spread(&mut self) {
-        let at = |s: &Seen| {
-            let place = s.place.as_ref()?;
-            Some((s.of, place.moves.as_ref()?.far.var, place.base.clone()))
-        };
-        let places: Vec<_> = self.seen.iter().map(at).collect();
+    /// they are proven, if they are neighbours. `range` is where the loop
+    /// starts and ends.
+    fn spread(&mut self, range: [Reg; 2]) {
+        let sums = self.around.sums;
+        let [lo, hi] = range;
+        if sums.apart(hi, lo).is_some_and(|turns| turns <= SHORT) {
+            return;
+        }
         let written: HashSet<Reg> = self.seen.iter().filter(|s| s.write).map(|s| s.of).collect();
-        for (one, place) in self.seen.iter_mut().zip(&places) {
-            let Some((of, var, base)) = place else {
-                continue;
-            };
-            let other = |p: &(Reg, Reg, String)| p.0 == *of && p.1 == *var && p.2 != *base;
-            let apart = places.iter().flatten().any(other);
-            if apart && !written.contains(of) && !self.around.windows.at.contains_key(&one.op) {
-                one.done = false;
-            }
+        let place = |s: &Seen| s.place.as_ref()?.moves.as_ref().map(|m| m.far.var);
+        let near = |a: &Seen, b: &Seen| {
+            let apart = || sums.apart(a.index, b.index);
+            a.of == b.of
+                && place(a).is_some()
+                && place(a) == place(b)
+                && apart().is_some_and(|k| (1..=NEAR).contains(&k.abs()))
+        };
+        let one = |s: &Seen| {
+            !written.contains(&s.of)
+                && !self.around.windows.at.contains_key(&s.op)
+                && self.seen.iter().any(|other| near(s, other))
+        };
+        let taken: Vec<bool> = self.seen.iter().map(one).collect();
+        for (s, taken) in self.seen.iter_mut().zip(taken) {
+            s.done &= !taken;
         }
     }
 
@@ -427,8 +451,8 @@ fn wholes(ops: &[Op]) -> impl Fn(Reg) -> bool + '_ {
 /// only if every element that needs one has one.
 fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
     let mut search = seen(around, op)?;
-    if all {
-        search.spread();
+    if let (true, Op::For(_, lo, hi, _)) = (all, op) {
+        search.spread([*lo, *hi]);
     }
     let whole = wholes(inner(op).into_iter().next()?);
     let mut tried = New::default();
@@ -524,7 +548,8 @@ impl Rows {
 fn from_a_row(around: &Around, s: &Seen) -> Option<(String, Reg)> {
     let n = s.place.as_ref().filter(|_| s.proven)?;
     let far = n.moves.as_ref()?.far;
-    let free = far.lo.is_none() && !around.windows.at.contains_key(&s.op);
+    let taken = around.windows.at.contains_key(&s.op) || around.windows.rows.contains_key(&s.op);
+    let free = far.lo.is_none() && !taken;
     free.then(|| (n.base.clone(), far.var))
 }
 
@@ -536,14 +561,14 @@ pub(super) struct Rows {
     at: Vec<(*const Op, usize, Reg)>,
 }
 
-/// The rows of proven elements in `op`, if it is a loop with no loop in it
-/// that has any. A vector the loop writes is used through pointers alone or
-/// not at all: a use of its slice would end what the pointers may reach.
+/// The rows of proven elements in `op`, if it is a loop that has any. A
+/// vector the loop writes is used through pointers alone or not at all: a
+/// use of its slice would end what the pointers may reach.
 pub(super) fn rows(around: &Around, op: &Op) -> Option<Rows> {
     let ops = inner(op).into_iter().next()?;
     let mut nested = Vec::new();
     loops(ops, &mut nested);
-    if around.windows.plain || !nested.is_empty() {
+    if around.windows.plain {
         return None;
     }
     let search = seen(around, op)?;
@@ -553,7 +578,7 @@ pub(super) fn rows(around: &Around, op: &Op) -> Option<Rows> {
         let same: Vec<&Seen> = search.seen.iter().filter(|o| o.of == s.of).collect();
         let write = same.iter().any(|o| o.write);
         let places: Vec<_> = same.iter().map(|o| from_a_row(around, o)).collect();
-        if write && (whole(s.of) || places.contains(&None)) {
+        if write && (!nested.is_empty() || whole(s.of) || places.contains(&None)) {
             continue;
         }
         let Some((from, var)) = from_a_row(around, s) else {

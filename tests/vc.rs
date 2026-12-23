@@ -637,7 +637,7 @@ fn the_lean_file_of_a_small_program() {
          \n\
          -- f#1 the result of a `+` fits\n\
          theorem ob_0_0 (v0 v1 : Int)\n    \
-             (h0 : ((0 : Int) <= v0))\n    \
+             (h0 : (((0 : Int) <= v0) /\\ (v0 <= (18446744073709551615 : Int))))\n    \
              (h1 : (((0 : Int) <= v1) /\\ (v1 <= (18446744073709551615 : Int))))\n    \
              (h2 : (v1 < (2 : Int)))\n    \
              (h3 : (v1 < v0)) :\n    \
@@ -647,7 +647,7 @@ fn the_lean_file_of_a_small_program() {
          \n\
          -- f#2 an index is inside its vector\n\
          theorem ob_0_1 (v0 v1 : Int)\n    \
-             (h0 : ((0 : Int) <= v0))\n    \
+             (h0 : (((0 : Int) <= v0) /\\ (v0 <= (18446744073709551615 : Int))))\n    \
              (h1 : (((0 : Int) <= v1) /\\ (v1 <= (18446744073709551615 : Int))))\n    \
              (h2 : (v1 < (2 : Int)))\n    \
              (h3 : (v1 < v0))\n    \
@@ -748,11 +748,15 @@ fn a_product_has_one_name_until_its_loop_is_over() {
     assert_eq!(all.len(), 2);
     assert_eq!(named(&all[0].0), 1);
     assert_eq!(named(&all[1].0), 1, "{:?}", all[1]);
-    // Rows that lie a number apart are tied by an equation.
+    // Of rows that lie a number apart one has a name, and the others are it
+    // and a multiple of `d`.
     let rows = "def f (r : Nat) (d : Nat) : Nat := (r + 1) * d - r * d\n";
-    let (facts, _) = theorems(rows).pop().expect("a theorem");
-    let tie = "(v3 = (v2 + ((-1 : Int) * v1)))";
-    assert!(facts.iter().any(|f| f == tie), "{facts:?}");
+    let (facts, goal) = theorems(rows).pop().expect("a theorem");
+    let equal = facts.iter().filter(|f| f.starts_with("(v2 = "));
+    assert_eq!(equal.count(), 1, "{facts:?}");
+    assert!(!facts.iter().any(|f| f.contains("v3")), "{facts:?}");
+    let apart = "(v2 - (v2 + ((-1 : Int) * v1)))";
+    assert!(goal.contains(apart), "{goal}");
 }
 
 #[test]
@@ -1237,6 +1241,86 @@ fn proven_elements_of_a_row_are_reached_from_its_start() {
     let value = value.unwrap_or_else(|fault| panic!("{fault}"));
     let want = (format!("{value}\n"), String::new(), Some(0));
     assert_eq!(built(&rust, 1000), want, "{rust}");
+}
+
+/// Two loops over four rows of `x` at a time, the second with a loop in it.
+const FOUR: &str = "def f (x : Vec f64 ?) (d : Nat) : f64 :=\n  \
+                      let mut a := zeros 16\n  \
+                      let mut b := 0.0\n  \
+                      for h in 0..2 do\n    \
+                        let r0 := (h * 4) * d\n    \
+                        let r1 := (h * 4 + 1) * d\n    \
+                        let r2 := (h * 4 + 2) * d\n    \
+                        let r3 := (h * 4 + 3) * d\n    \
+                        for i in 0..d do\n      \
+                          let v := x[r0 + i] - x[r1 + i] + x[r2 + i] * x[r3 + i]\n      \
+                          b := b * 0.5 + v\n      \
+                          for j in 0..d do\n        \
+                            a[i * d + j] := a[i * d + j] + v * x[r0 + j] + x[r1 + j] + x[r2 + j] + x[r3 + j]\n  \
+                      for i in 0..16 do\n    \
+                        b := b * 1.5 + a[i]\n  \
+                      b\n\
+                    def main : f64 :=\n  \
+                      let mut x := zeros 32\n  \
+                      for i in 0..32 do\n    \
+                        x[i] := nat_to_f64 (i * i % 11)\n  \
+                      f x 4\n";
+
+/// The rows are counted on from each other, and the four pointers to them
+/// are made once, before the loop with the inner loop, which makes only the
+/// one to `a`, as it is written.
+#[test]
+fn rows_of_a_block_are_made_once_and_counted_on() {
+    let module = module(FOUR);
+    let rust = rust_with_all_proved(&module);
+    let after = |l: &&str| l.contains("/* PROOF: ") && !l.contains("as usize");
+    let sums = rust.lines().filter(after).filter(|l| {
+        let (_, sum) = l.split_once("*/ r").unwrap_or_default();
+        let (row, more) = sum.split_once(".wrapping_add(").unwrap_or_default();
+        row != "1" && more == "r1);"
+    });
+    assert_eq!(sums.count(), 3, "{rust}");
+    let at = |what: &str| rust.find(what).unwrap_or_else(|| panic!("{what}:\n{rust}"));
+    assert!(at("let q3 = p0") < at("'l1: for"), "{rust}");
+    assert_eq!(rust.matches(".as_ptr()").count(), 1, "{rust}");
+    assert_eq!(rust.matches(".as_mut_ptr()").count(), 1, "{rust}");
+    let value = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+    let value = value.unwrap_or_else(|fault| panic!("{fault}"));
+    let want = (format!("{value}\n"), String::new(), Some(0));
+    assert_eq!(built(&rust, 1003), want, "{rust}");
+}
+
+/// Neighbours in a vector that is only read come from windows, unless the
+/// loop is known to be short; elements that are further apart do not.
+#[test]
+fn proven_neighbours_have_windows_in_a_long_loop() {
+    let windows = |range: &str, value: &str| {
+        let src = format!(
+            "def f (x : Vec f64 ?) (d : Nat) (h : Nat) : f64 :=\n  \
+               let mut a := zeros 600\n  \
+               for i in {range} do\n    \
+                 a[i] := {value}\n  \
+               a[2] + a[200]\n\
+             def main : f64 := f (fill 600 1.5) 300 1\n"
+        );
+        let module = module(&src);
+        let rust = rust_with_all_proved(&module);
+        let value = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+        let value = value.unwrap_or_else(|fault| panic!("{fault}"));
+        (rust.contains("Some(w0)"), value.to_string())
+    };
+    let three = "x[i - 1] + x[i] + x[i + 1]";
+    let sum = "4.5".to_string();
+    assert_eq!(windows("1..d", three), (true, "9.0".to_string()));
+    assert_eq!(windows("1..200", three), (true, sum.clone()));
+    assert!(windows("h * 64..h * 64 + 129", three).0);
+    for short in ["1..129", "h * 64..h * 64 + 128", "h..h + 3"] {
+        assert!(!windows(short, three).0, "{short}");
+    }
+    assert!(windows("1..200", "x[i] + x[i + 4]").0);
+    for far in ["x[i] + x[i + 5]", "x[i] + x[i + d]", "x[i] + x[i]"] {
+        assert!(!windows("1..200", far).0, "{far}");
+    }
 }
 
 /// A pointer is made for elements that are proven and for no other: with
