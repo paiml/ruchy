@@ -91,6 +91,7 @@ mod sums;
 mod window;
 
 use recursion::has_recursion;
+pub(crate) use recursion::runs;
 use runtime::assemble_runtime;
 #[cfg(test)]
 use runtime::RUNTIME;
