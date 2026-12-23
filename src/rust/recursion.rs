@@ -27,12 +27,15 @@ fn chains(module: &Module, f: &Func, ops: &[Op]) -> bool {
     })
 }
 
-/// Whether a value of type `t` can hold one of the declared type `name`.
+/// Whether the type `t` leads to the declared type `name`: a value of `t` can
+/// hold one, or a function in it takes or gives one. Such a function can be
+/// given the value it is in, and so run again without a cycle in the calls.
 fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a str>) -> bool {
     let mut any = |ts: &'a [Ty]| ts.iter().any(|t| leads(module, t, name, seen));
     match t {
         Ty::Vec(t, _) | Ty::Secret(t) => leads(module, t, name, seen),
         Ty::Tuple(ts) => any(ts),
+        Ty::Fn(ts, t) => any(ts) || leads(module, t, name, seen),
         Ty::Named(own, args) => {
             own == name || any(args) || {
                 let def = module.types.get(own).filter(|_| seen.insert(own));
@@ -49,8 +52,8 @@ fn leads<'a>(module: &'a Module, t: &'a Ty, name: &str, seen: &mut HashSet<&'a s
     }
 }
 
-/// Whether the module makes values that can nest: functions, or values of a
-/// type that can hold itself.
+/// Whether the module makes values that can nest: functions that hold others,
+/// or values of a type that leads to itself.
 fn nests(module: &Module) -> bool {
     let own = |name: &String, t: &Ty| leads(module, t, name, &mut HashSet::new());
     let mut fns = module.fns.iter();

@@ -107,6 +107,15 @@ fn chain(levels: usize) -> (String, String) {
     (types.to_string(), main)
 }
 
+/// `h` runs again by a function that its argument holds. No function calls
+/// itself, and no `fun` is called by its name.
+const AGAIN: &str = "type F := | F (F -> Int) Int
+def h (x : F) : Int :=
+  match x
+    | F g n =>
+      if n == 0 then 7 else (map g [F g (n - 1)])[0]
+";
+
 /// Only a program whose values can nest without end, or that recurses, runs on a
 /// thread with a larger stack.
 #[test]
@@ -137,6 +146,7 @@ fn a_thread_is_made_only_for_values_that_can_nest() {
         ("type L := | Nil | More L\n", "L := More Nil"),
         ("type A := { b : Option B }\ntype B := { a : A }\n", "A := { b := None }"),
         (&types, &main),
+        (AGAIN, "Int := h (F h 3)"),
         (
             "type F := | End | Then (Int -> Int)\ndef hold (g : F) (x : Int) : Int := x\n",
             "Int :=\n  let mut f := End\n  for i in 0..3 do\n    let g := f\n    f := Then (fun x => hold g x)\n  1",
@@ -153,4 +163,27 @@ fn a_long_chain_of_funs_is_freed() {
     let (types, main) = chain(400_000);
     let (_, out) = both("held-funs", &format!("{types}def main : {main}\n"), false);
     assert_eq!(out.trim(), "One 1");
+}
+
+/// 90,000 calls are more than the main thread's stack has room for, and
+/// 1,000,000 are more than may be in progress.
+#[test]
+fn a_function_that_a_value_holds_can_run_again() {
+    let (_, out) = both(
+        "held-again",
+        &format!("{AGAIN}def main : Int := h (F h 90000)\n"),
+        false,
+    );
+    assert_eq!(out.trim(), "7");
+    let record = "type R := { g : R -> Int, n : Int }
+def h (x : R) : Int :=
+  let g := x.g
+  if x.n == 0 then 7 else (map g [{ g := g, n := x.n - 1 }])[0]
+";
+    let (_, out) = both(
+        "held-again-record",
+        &format!("{record}def main : Int := h {{ g := h, n := 90000 }}\n"),
+        false,
+    );
+    assert_eq!(out.trim(), "7");
 }
