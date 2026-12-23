@@ -114,12 +114,10 @@ fn as_rust(module: &Module, want: &Result<String, Fault>, printed: &[u8]) {
 /// build one of them.
 #[cfg(not(target_family = "wasm"))]
 fn each_as_rust(modules: &[Module]) {
-    for (new_edition, some) in [false, true]
-        .into_iter()
-        .zip(modules.chunks(modules.len().div_ceil(2)))
-    {
+    // By turns, so that each edition gets some of every kind.
+    for (first, new_edition) in [false, true].into_iter().enumerate() {
         let (mut all, mut arms, mut runs) = (String::new(), String::new(), Vec::new());
-        for module in some {
+        for module in modules.iter().skip(first).step_by(2) {
             let mut printed = Vec::new();
             let want = run_with(module, &mut printed, Engine::Interpreter).map(|v| v.to_string());
             let Some(source) = written(module, &want) else {
