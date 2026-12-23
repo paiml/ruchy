@@ -86,6 +86,15 @@ fn a_program_is_built_once() {
     assert!(dir.built("1", "fn main() { }", &options));
     assert!(dir.built("1", "fn main() {}", &options[..3]));
     assert!(dir.built("1", "fn main() {}", &["--edition=2018", "-O"]));
+    // Also where only a value or the order is another.
+    for other in [
+        ["--edition", "2018", "-O", "-C", "debuginfo=0"],
+        ["--edition", "2021", "-O", "-C", "debuginfo=1"],
+        ["-C", "debuginfo=0", "--edition", "2021", "-O"],
+    ] {
+        assert!(dir.built("1", "fn main() {}", &other), "{other:?}");
+        assert!(!dir.built("1", "fn main() {}", &other), "{other:?}");
+    }
     assert!(dir.built("2", "fn main() {}", &options));
     assert!(!dir.built("1", "fn main() {}", &options));
     // A name goes into the program: it is that of the crate.
@@ -107,10 +116,22 @@ fn what_more_than_the_text_goes_into_is_built_each_time() {
         "const A: Option<&str> = option_env!(\"HOME\");",
         "mod b;",
         "pub mod b ;",
+        "mod b\n// c\n;",
+        "mod /* c */ b;",
+        "mod r#b;",
+        "mod a { mod b; }",
+        "const A: &str = env !(\"HOME\");",
+        "use std::env as e;\nconst A: &str = e!(\"HOME\");",
+        "use std::{include_str as i};\nconst A: &str = i!(\"b\");",
     ] {
         assert!(dir.built("1", text, &["-O"]), "{text}");
         assert!(dir.built("1", text, &["-O"]), "{text}");
     }
+    // What is all in the text is not.
+    let whole = "use std::env;\nmod b { pub fn f() { std::env::args(); } }\npub mod c\n{}";
+    assert!(dir.built("1", whole, &["-O"]));
+    assert!(!dir.built("1", whole, &["-O"]));
+    std::fs::remove_dir_all(dir.0.join("kept")).expect("kept");
     for options in [
         &["-C", "target-cpu=native"][..],
         &["-C", "linker=cc"],

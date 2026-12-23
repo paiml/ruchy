@@ -101,18 +101,25 @@ jobs:
           LEAN_BIN=$(which lean)
           "$LEAN_BIN" --version
           export RUCHY_LEAN="$LEAN_BIN"
+          # The files in tests/ with a test whose `ignore` says that it needs Lean. The one that
+          # needs pv too is run below.
+          files=()
+          for file in $(grep -lE 'ignore = "[^"]*RUCHY_LEAN' tests/*.rs); do
+            [ "$file" = tests/judge.rs ] || files+=(--test "$(basename "$file" .rs)")
+          done
+          test "${#files[@]}" -gt 40
           # Built together, then run side by side. Each has to end well.
-          cargo test --lib --test prelude_proofs --test vc --test judge --no-run
-          cargo test --test prelude_proofs --test vc -- --ignored >/tmp/lean-vc.txt 2>&1 &
-          vc=$!
+          cargo test --lib --test judge "${files[@]}" --no-run
+          cargo test "${files[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
+          of_files=$!
           # What the IR means in Lean, and the rewrites proven to keep it.
-          cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-ir.txt 2>&1 &
-          ir=$!
+          cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-lib.txt 2>&1 &
+          of_lib=$!
           failed=0
-          cargo test --test judge -- --ignored lean_ir:: recipe || failed=1
-          wait "$ir" || failed=1
-          wait "$vc" || failed=1
-          cat /tmp/lean-ir.txt /tmp/lean-vc.txt
+          cargo test --test judge -- --ignored || failed=1
+          wait "$of_lib" || failed=1
+          wait "$of_files" || failed=1
+          cat /tmp/lean-lib.txt /tmp/lean-files.txt
           exit "$failed"
       - name: Verify transpile --out and transpile --check on corpus
         run: |

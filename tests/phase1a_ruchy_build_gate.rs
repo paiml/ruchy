@@ -125,7 +125,7 @@ fn phase1a_ruchy_build_std_yaml_size_asm_and_prove_guard() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn phase1a_ruchy_build_prove_with_live_lean_discharges_and_runs() {
     let bin = env!("CARGO_BIN_EXE_ruchy");
     let root = std::env::temp_dir().join(format!("ruchy-p1a-lean-{}", std::process::id()));

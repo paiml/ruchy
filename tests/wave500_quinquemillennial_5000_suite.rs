@@ -193,7 +193,7 @@ fn wave500_apex_5000_four_way_including_transpiled_rust() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn wave500_prover_power_64_lean_discharges_yaml_and_apex() {
     let bin = env!("CARGO_BIN_EXE_ruchy");
     for path in [
