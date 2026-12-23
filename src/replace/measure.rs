@@ -34,6 +34,8 @@ pub(super) struct Job<'a> {
     pub lengths: &'a [usize],
     /// Numbers of the source, where a comparison may turn.
     pub numbers: Vec<f64>,
+    /// The lengths of slices around which a body may do something else.
+    pub turning: &'a [usize],
     /// Cases with what the interpreter gives.
     pub spec: String,
     /// An input of `n` elements, where `generator` would not give what the
@@ -346,7 +348,7 @@ fn program(job: &Job, mods: &[String]) -> String {
     let ways: String = mods.iter().map(|m| format!("way!({m}), ")).collect();
     let _ = writeln!(out, "macro_rules! WAYS {{ () => {{ vec![{ways}] }}; }}");
     let mut tried = vec![0, 1, 2, 3, 5, 8, 17, 33, 100];
-    tried.extend(turning(&job.numbers));
+    tried.extend(job.turning);
     let some = format!("{tried:?}[r.below({})]", tried.len());
     let mut any = generator(job, &some, "<T>::pick(r)");
     let mut usual = generator(job, "n", "<T>::usual(r)");

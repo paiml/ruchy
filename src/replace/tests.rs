@@ -36,6 +36,13 @@ fn arguments_are_read() {
             "{said}"
         );
     }
+    let a = parse(&args("--avx2 --new-order a.ruchy:f b.rs:g")).expect("arguments");
+    assert!(a.avx2 && a.new_order && a.lengths == machine::LENGTHS);
+    for with in ["--ptx", "--check", "--asm", "--allow-tie"] {
+        let (said, status) = refused(&format!("--avx2 {with} a.ruchy:f b.rs:g"));
+        let want = "`--avx2` goes without `--ptx`, `--check`, `--asm` and `--allow-tie`";
+        assert!(status == 2 && said.contains(want), "{with}: {said}");
+    }
     let a = parse(&args("--check --edition 2018 b.rs")).expect("arguments");
     assert_eq!((a.check, &*a.edition, &*a.target), (true, "2018", "b.rs"));
 }
