@@ -6,12 +6,12 @@ The processor as the theorem sees it: it fetches the bytes at the program counte
 decodes them, and does what Kraken says about the instruction.
 
 Kraken has the meaning of instructions but no machine code. The decoder is ours. It
-knows the instruction forms of `count.s` and no others: for all other bytes it
-answers `none`, and then the machine is stuck. The names of the fields are those of
-the processor's manual (Intel SDM, volume 2, chapter 2).
+knows the instruction forms of `count.s` and `parse_simple.s` and no others: for all
+other bytes it answers `none`, and then the machine is stuck. The names of the fields
+are those of the processor's manual (Intel SDM, volume 2, chapter 2).
 -/
 
-namespace Count
+namespace Asm
 
 open Kraken.X64
 open Kraken (Labels)
@@ -20,11 +20,12 @@ open Kraken (Labels)
 
 /-- A decoded instruction. -/
 structure Decoded where
-  /-- The instruction. A jump goes to the label `"target"`. -/
+  /-- The instruction. A conditional jump goes to the label `"target"`. -/
   instr : Instr
   /-- How many bytes it has. -/
   len : Nat
-  /-- For a jump: how far the target is from the end of the instruction. -/
+  /-- For a conditional jump: how far the target is from the end of the instruction. For
+  `jmp` Kraken has that distance in the instruction itself. -/
   rel : Int64 := 0
   deriving DecidableEq
 
@@ -168,12 +169,17 @@ def plain (b : Nat → UInt8) (h : Head) : Option Decoded :=
     some { instr := .regular .W64 .W8 o, len }
   let jump (cc : Option CondCode) (len : Nat) (rel : Int64) : Option Decoded :=
     cc.map fun cc => { instr := .regular .W64 .W64 (.jcc cc "target"), len, rel }
+  let goto (len : Nat) (rel : Int64) : Option Decoded :=
+    some { instr := .regular .W64 .W64 (.jmp (.rel (.int64 rel))), len }
   match h.map, h.pp, h.op / 16, h.op % 16 with
   | 0, 0, 0x7, cc => jump (cond cc) (h.len + 1) (s8 (b h.len))
   | 1, 0, 0x8, cc => jump (cond cc) (h.len + 4) (s32 b h.len)
   | 0, 0, 0xC, 0x3 => some { instr := .regular .W64 .W64 .ret, len := h.len }
-  | 0, 0, 0xB, 0xA =>
-    if h.rex then none else ins (.mov (.reg (.low .rdx w)) (.imm (.int64 (s32 b h.len)))) (h.len + 4)
+  | 0, 0, 0xE, 0x9 => goto (h.len + 4) (s32 b h.len)
+  | 0, 0, 0xE, 0xB => goto (h.len + 1) (s8 (b h.len))
+  | 0, 0, 0xB, r =>
+    if h.rex ∨ r < 8 then none
+    else ins (.mov (.reg (.low (gpr (r - 8)) w)) (.imm (.int64 (s32 b h.len)))) (h.len + 4)
   | map, pp, hi, lo =>
     (args b h).bind fun a =>
     let rm := a.rm.gp w
@@ -188,6 +194,10 @@ def plain (b : Nat → UInt8) (h : Head) : Option Decoded :=
     | 0, 0, 0x3, 0x9 => ins (.cmp rm (.reg reg)) a.len
     | 0, 0, 0x8, 0x5 => ins (.test rm (.reg reg)) a.len
     | 0, 0, 0x8, 0x9 => ins (.mov rm (.reg reg)) a.len
+    | 0, 0, 0x8, 0xD =>
+      match a.rm with
+      | .mem m => ins (.lea reg m) a.len
+      | .reg _ => none
     | 0, 0, 0x8, 0x3 =>
       match digit with
       | 0 => ins (.add rm (.imm (.int64 i8))) (a.len + 1)
@@ -231,14 +241,23 @@ def vector (b : Nat → UInt8) (h : Head) : Option Decoded :=
   let src2 := a.rm.vec w
   match h.map, h.pp, h.op / 16, h.op % 16 with
   | 1, 1, 0x6, 0x2 => ins (.vpunpckl .W32 dst src1 src2)
+  | 1, 1, 0x6, 0x4 => ins (.vpcmpgt .W8 dst src1 src2)
   | 1, 1, 0x6, 0xC => ins (.vpunpckl .W64 dst src1 src2)
   | 1, 1, 0x6, 0xD => ins (.vpunpckh .W64 dst src1 src2)
   | 1, 1, 0x7, 0x4 => ins (.vpcmpeq .W8 dst src1 src2)
   | 1, 1, 0xD, 0x4 => ins (.vpadd .W64 dst src1 src2)
+  | 1, 1, 0xD, 0xF => ins (.vpandn dst src1 src2)
+  | 1, 1, 0xE, 0xB => ins (.vpor dst src1 src2)
   | 1, 1, 0xE, 0xF => ins (.vpxor dst src1 src2)
   | 1, 1, 0xF, 0x6 => ins (.vpsadbw dst src1 src2)
   | 1, 1, 0xF, 0x8 => ins (.vpsub .W8 dst src1 src2)
   | 1, 1, 0xF, 0xC => ins (.vpadd .W8 dst src1 src2)
+  | 1, 2, 0x6, 0xF => two (ins (.vmovdqu dst src2))
+  | 1, 1, 0x7, 0x3 =>
+    -- The destination is in `vvvv`; `reg` belongs to the opcode.
+    match a.reg % 8, a.rm with
+    | 6, .reg n => ins (.vpsll .W64 src1 (.avx (vreg w n)) (.imm8 (.int64 (s8 (b a.len))))) (a.len + 1)
+    | _, _ => none
   | 1, 1, 0x6, 0xE =>
     if h.L then none
     else two (some { instr := .avx .W64 .W128 (.vmovIn g (vreg .W128 a.reg) (a.rm.gp g)), len := a.len })
@@ -254,6 +273,10 @@ def vector (b : Nat → UInt8) (h : Head) : Option Decoded :=
     match a.rm with
     | .reg n => two (ins (.vpmovmskb (.low (gpr a.reg) .W32) (vreg w n)))
     | .mem _ => none
+  | 2, 1, 0x5, 0x8 =>
+    match h.W, a.rm with
+    | false, .reg n => two (ins (.vpbroadcast .W32 (vreg w a.reg) (vreg .W128 n)))
+    | _, _ => none
   | 2, 1, 0x7, 0x8 =>
     match h.W, a.rm with
     | false, .reg n => two (ins (.vpbroadcast .W8 (vreg w a.reg) (vreg .W128 n)))
@@ -292,4 +315,4 @@ def step (code : Int64 → UInt8) (s : MachineState) (post : MachineState → Pr
   | none => False
   | some e => e.All post
 
-end Count
+end Asm

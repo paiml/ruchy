@@ -1,12 +1,13 @@
 import Count.Code
+import Parse.Code
 
 /-!
 Tests for the model, part one: writes tests to the standard output. Each has an
-instruction of `count.s`, a random state, and the state after it as the theorem's
-own function `Count.effects` gives it. `conformance.c` runs them on the processor.
+instruction of `count.s` or `parse_simple.s`, a random state, and the state after it as
+the theorems' own function `Asm.effects` gives it. `conformance.c` runs them on the processor.
 -/
 
-open Kraken.X64 Count
+open Kraken.X64 Asm
 
 /-- The page that the instructions may read: 4096 bytes, and nothing around them. -/
 def page : Nat := 0x20000000
@@ -30,7 +31,7 @@ def pick {α : Type} [Inhabited α] (l : Array α) : Rand α := return l[← bel
 
 /-- A byte, more often than by chance one of a few. -/
 def someByte : Rand UInt8 := do
-  if (← below 4) = 0 then return (← rand).toUInt8 else pick #[0, 1, 0x61, 0x7f, 0x80, 0xff]
+  if (← below 4) = 0 then return (← rand).toUInt8 else pick #[0, 1, 0x2f, 0x30, 0x39, 0x61, 0x7f, 0x80, 0xff]
 
 /-- The contents of the page: chosen bytes, random bytes, and in the last quarter
 addresses that a `ret` can go to. -/
@@ -51,7 +52,7 @@ def someWord : Rand (BitVec 64) := do
   let w ← match ← below 9 with
     | 0 => return .ofNat 64 (← below 4)
     | 1 => return .ofNat 64 (← below 130)
-    | 2 => pick #[3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65]
+    | 2 => pick #[3, 4, 7, 8, 15, 16, 31, 32, 37, 38, 47, 48, 63, 64, 65]
     | 3 => pure (one <<< (r % 64))
     | 4 => pure ((one <<< (r % 64)) - 1)
     | 5 => pure (0 - r % 130)
@@ -76,10 +77,11 @@ def someVector : Rand (BitVec 512) := do
     for _ in [0:8] do l := (← rand) :: l
     return ofWords l
 
-/-- The memory operand of an instruction. -/
+/-- The memory that an instruction reads, other than `ret`. -/
 def operand : Instr → Option AddrExpr
-  | .avx _ _ (.vpcmpeq _ _ _ (.mem a)) | .avx _ _ (.vmovIn _ _ (.mem a))
-  | .regular _ _ (.cmp (.mem a) _) => some a
+  | .avx _ _ (.vpcmpeq _ _ _ (.mem a)) | .avx _ _ (.vpcmpgt _ _ _ (.mem a))
+  | .avx _ _ (.vpor _ _ (.mem a)) | .avx _ _ (.vmovdqu _ (.mem a)) | .avx _ _ (.vmovIn _ _ (.mem a))
+  | .regular _ _ (.cmp (.mem a) _) | .regular _ _ (.movzx _ (.mem a)) => some a
   | _ => none
 
 /-- An address, mostly inside the page and sometimes across one of its ends. -/
@@ -162,7 +164,8 @@ def main (args : List String) : IO Unit := do
     (fun m i => m.insert (.ofNat 64 (page + i)) memory[i]!) ∅
   out.write ⟨memory⟩
   -- Each instruction once, also if it stands at several places.
-  let instrs := (listing.map fun e => ((bytes.drop e.1).take e.2.len, e.2)).foldl
+  let all (c : Code) := c.listing.map fun e => ((c.bytes.drop e.1).take e.2.len, e.2)
+  let instrs := (all Count.code ++ all Parse.code).foldl
     (fun l e => if l.any (·.1 = e.1) then l else e :: l) []
   let mut seed := seed
   for (b, d) in instrs.reverse do

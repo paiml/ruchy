@@ -1,4 +1,4 @@
-import Count.Machine
+import Asm.Code
 
 /-!
 The code: its bytes, and the instructions that they decode to.
@@ -6,7 +6,7 @@ The code: its bytes, and the instructions that they decode to.
 
 namespace Count
 
-open Kraken.X64
+open Kraken.X64 Asm
 
 /-- The bytes of `count.s`, the same as in the file `count.bytes`. The `0xcc` stand
 between two parts of the code and are never run. -/
@@ -41,14 +41,6 @@ def bytes : List UInt8 := [
   0xee, 0x04, 0xc4, 0xe2, 0x49, 0xf7, 0xd2, 0x09, 0xd0, 0xf3, 0x0f, 0xb8, 0xc0, 0xc3, 0x31, 0xc0,
   0x85, 0xf6, 0x74, 0x10, 0x31, 0xc9, 0x38, 0x54, 0x37, 0xff, 0x0f, 0x94, 0xc1, 0x01, 0xc8, 0x83,
   0xee, 0x01, 0x75, 0xf0, 0xc3]
-
-/-- The memory operand `[b + d]`. -/
-abbrev ptr (b : Reg64) (d : Int64) : AddrExpr :=
-  { base := some (.reg b), idx := none, disp := .int64 d }
-
-/-- The memory operand `[b + i + d]`. -/
-abbrev ptr2 (b i : Reg64) (d : Int64) : AddrExpr :=
-  { base := some (.reg b), idx := some { reg := i, scale := .W8 }, disp := .int64 d }
 
 /-- The instructions: where each begins, what it is, its length, and for a jump the
 distance to its target. The comments are what a disassembler says. -/
@@ -302,24 +294,11 @@ def listing : List (Nat × Decoded) := [
   -- ret
   (0x1d4, ⟨.regular .W64 .W64 .ret, 1, 0⟩)]
 
-/-- The code from its byte `k` on, and whatever `r` says after the end. -/
-def codeFrom (k : Nat) (r : Nat → UInt8) (i : Nat) : UInt8 := bytes.getD (k + i) (r i)
-
-/-- Closes a goal `a = b` where the kernel finds by computation that both sides are the
-same. -/
-elab "kernel_rfl" : tactic => do
-  let goal ← Lean.Elab.Tactic.getMainGoal
-  let some (α, a, _) := (← goal.getType).eq? | throwError "kernel_rfl: not an equality"
-  let u ← Lean.Meta.getLevel α
-  goal.assign (Lean.mkApp2 (.const ``Eq.refl [u]) α a)
-
 theorem listing_map :
-    listing.map (fun e r => decode (codeFrom e.1 r)) = listing.map (fun e _ => some e.2) := by
+    listing.map (fun e r => decode (codeFrom bytes e.1 r)) = listing.map fun e _ => some e.2 := by
   kernel_rfl
 
-/-- The bytes decode to the listing, whatever follows them. -/
-theorem decode_listing {k : Nat} {d : Decoded} (h : (k, d) ∈ listing) (r : Nat → UInt8) :
-    decode (codeFrom k r) = some d :=
-  congrFun (List.map_eq_map_iff.mp listing_map (k, d) h) r
+/-- The code of `count.s`. -/
+def code : Code := ⟨bytes, listing, listing_map⟩
 
 end Count

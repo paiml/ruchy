@@ -9,7 +9,8 @@
 #           No stack but the return address, no store.
 #   needs   AVX2. The caller has to check for it.
 #
-# Not proven yet, only tested against the plain code below.
+# Lean proves that it returns this sum, for the bytes in parse_simple.bytes: see
+# README.md.
 #
 # A byte from 48 up is a digit with the value byte - 48 (so 0 to 207), any other
 # byte ends a number. All sums are modulo 2^64. In plain code:
