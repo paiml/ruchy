@@ -1648,11 +1648,12 @@ impl Asm<'_> {
         self.word(0xD65F_03C0);
     }
 
-    /// A call of the code that writes a record. It is behind this
-    /// place and nearer than `MAX_CODE`.
-    fn record(&mut self) {
-        let back = far(self.bytes.len(), RECORD, 26).unwrap_or(0);
-        self.word(0x9400_0000 | back);
+    /// A call of the code that writes a record, which is behind this
+    /// place. `None` when it is too far.
+    fn record(&mut self) -> Option<()> {
+        let place = self.bytes.len();
+        self.word(0);
+        link(&mut self.bytes, place, RECORD)
     }
 
     /// Where a call that did not return a value goes. The callee
@@ -1660,7 +1661,7 @@ impl Asm<'_> {
     /// `w0`) or with its own calls recorded (`w1` is 2). Writes a
     /// record for the callee in the first case, then one for this
     /// function, and returns 2 in `w1`.
-    fn unwind(&mut self, pc: u32, callee: u32, d: Reg) {
+    fn unwind(&mut self, pc: u32, callee: u32, d: Reg) -> Option<()> {
         // mov x17, x30: a call of the code that writes a record
         // changes `x30`.
         self.word(0xAA1E_03F1);
@@ -1670,7 +1671,7 @@ impl Asm<'_> {
         // mov w11, callee; mov w12, #0
         self.number(FUNC, callee.into());
         self.word(0x5280_0000 | DST);
-        self.record();
+        self.record()?;
         let skipped = ((self.bytes.len() - over) / 4) as u32;
         self.bytes[over..over + 4]
             .copy_from_slice(&(0x3500_0000 | skipped << 5 | STOP).to_le_bytes());
@@ -1679,11 +1680,12 @@ impl Asm<'_> {
         self.number(FUNC, self.func.into());
         self.number(A, (u64::from(pc)) + 1);
         self.number(DST, d.into());
-        self.record();
+        self.record()?;
         // mov x30, x17; mov w1, #2; ret
         self.word(0xAA11_03FE);
         self.word(0x5280_0040 | STOP);
         self.word(0xD65F_03C0);
+        Some(())
     }
 
     /// The code of an instruction. Whether it has a template: without one
@@ -1743,7 +1745,7 @@ impl Asm<'_> {
                 },
                 To::Unwind(pc, callee, d) => {
                     let stub = self.bytes.len() as u32;
-                    self.unwind(pc, callee, d);
+                    self.unwind(pc, callee, d)?;
                     stub
                 }
             };
@@ -1758,5 +1760,23 @@ impl Asm<'_> {
             self.bytes[place..place + 4].copy_from_slice(&set.to_le_bytes());
         }
         (self.bytes.len() <= MAX_CODE).then_some(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::link;
+
+    #[test]
+    fn a_call_that_is_too_far_is_not_made() {
+        let mut bytes = [0u8; 12];
+        assert_eq!(link(&mut bytes, 8, 0), Some(()));
+        assert_eq!(bytes[8..], 0x97FF_FFFEu32.to_le_bytes());
+        // 26 bits of distance, one of them the sign.
+        let most = 1 << 27;
+        assert_eq!(link(&mut bytes, 4, most), Some(()));
+        assert_eq!(bytes[4..8], 0x95FF_FFFFu32.to_le_bytes());
+        assert_eq!(link(&mut bytes, 0, most), None);
+        assert_eq!(bytes[..4], [0; 4]);
     }
 }

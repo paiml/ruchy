@@ -60,9 +60,9 @@ pub type Count = BTreeMap<(String, Class), usize>;
 
 /// The types of the registers of the function being read, by name. The
 /// printed IR gives the type of a register where it is first written
-/// and in the header, and not again. Only the types on lines that
-/// write with `=` and in the header are kept; a register of a `for` or
-/// of an `ensures` is taken to be whole.
+/// and in the header, and not again. Kept are the types in the header,
+/// of a `for` and on lines that write with `=`. That of an `ensures` is
+/// not: its register is taken to be one that can fault.
 type Types<'a> = BTreeMap<&'a str, &'a str>;
 
 /// The name of the function a line of the printed IR starts, if it
@@ -84,8 +84,8 @@ fn header<'a>(line: &'a str, types: &mut Types<'a>) -> Option<(&'a str, bool)> {
                 types.insert(reg, ty);
                 last = Some(reg);
             }
-            // The rest of a type that is not one word is not needed:
-            // only `Int` and `Nat` are asked for.
+            // A type with a comma in it has no arithmetic: the rest of
+            // it is not needed.
             _ => {
                 if let Some(reg) = last {
                     types.insert(reg, "");
@@ -125,6 +125,10 @@ fn class<'a>(line: &'a str, types: &mut Types<'a>) -> Option<Class> {
     if line.starts_with("holds ") {
         return Some(Class::Contract);
     }
+    if let Some((reg, rest)) = line.strip_prefix("for ").and_then(|l| l.split_once(": ")) {
+        types.insert(reg, rest.split(" in").next().unwrap_or(rest));
+        return None;
+    }
     let (written, by) = line.split_once(" = ")?;
     let reg = match written.split_once(": ") {
         Some((reg, ty)) => {
@@ -137,14 +141,15 @@ fn class<'a>(line: &'a str, types: &mut Types<'a>) -> Option<Class> {
     match words.next()? {
         "index" | "setindex" => Some(Class::Index),
         "add" | "sub" | "mul" | "div" | "rem" | "neg" => {
-            // A register of a type never given is taken to be whole:
-            // too many places stop `transpile`, too few would not.
-            let ty = types.get(reg).copied().unwrap_or("Int");
+            // Only a float is known not to fault. A type never given, or
+            // one not known here, counts: too many places stop
+            // `transpile`, too few would not.
+            let ty = types.get(reg).copied().unwrap_or("");
             let ty = ty.strip_prefix("secret ").unwrap_or(ty);
             // On a vector it is done to each element.
             let of = ty.strip_prefix("Vec ");
             let ty = of.map_or(ty, |of| of.split(' ').next().unwrap_or(of));
-            (ty == "Int" || ty == "Nat").then_some(Class::Arithmetic)
+            (ty != "f64" && ty != "f32").then_some(Class::Arithmetic)
         }
         "prim" if words.clone().next() == Some("fin") => Some(Class::Index),
         "prim" | "primref" => {
@@ -262,6 +267,21 @@ mod tests {
         assert_eq!(read("  r1: Nat = sub r0 r0"), Some(Class::Arithmetic));
         assert_eq!(read("  r1: secret Int = neg r0"), Some(Class::Arithmetic));
         assert_eq!(read("  r1: f64 = add r0 r0"), None);
+        assert_eq!(read("  r1: Vec f64 3 = add r0 r0"), None);
+        assert_eq!(read("  r1: Vec Int 3 = add r0 r0"), Some(Class::Arithmetic));
+        // A type this file does not know, and one that was never given.
+        assert_eq!(read("  r1: Word = add r0 r0"), Some(Class::Arithmetic));
+        assert_eq!(read("  r1 = add r0 r0"), Some(Class::Arithmetic));
+        // The register of a `for` has the type stated there.
+        assert_eq!(class("  for r7: f64 in r0 r1", &mut types), None);
+        assert_eq!(class("    r7 = add r7 r7", &mut types), None);
+        assert_eq!(class("  for r8: Nat in r0 r1", &mut types), None);
+        assert_eq!(
+            class("    r8 = add r8 r8", &mut types),
+            Some(Class::Arithmetic)
+        );
+        assert_eq!(class("  for r7 in r0 r1", &mut types), None);
+        assert_eq!(types.get("r7"), Some(&"f64"));
         assert_eq!(read("  r1: Bool = lt r0 r0"), None);
         assert_eq!(read("  holds r3"), Some(Class::Contract));
         assert_eq!(read("  ret r3"), None);
