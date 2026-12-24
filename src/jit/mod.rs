@@ -185,6 +185,11 @@ fn step(prog: &Program, room: &mut [Value], func: u32, pc: u32) -> bool {
             frame[0] = value;
             true
         }
+        // The one that comes most often, without the search for it.
+        Ins::Agg(d, parts) => {
+            crate::vm::agg(code, frame, d, parts);
+            true
+        }
         _ => helped(ins) && crate::vm::step(code, frame, ins).is_ok(),
     }
 }

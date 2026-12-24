@@ -26,7 +26,7 @@ All of these are fixed. Each has a test, but for the one that says it has none. 
 - The wrong proof above.
 - `map` over `map` as one loop told of another fault, or printed in another order.
 - `ruchy prove --only` proved a `requires` without its callers.
-- Two tests that were called tests of soundness never touched the prover. One of them now does, with programs that read out of range behind conditions.
+- Two tests that were called tests of soundness never touched the prover. Both now ask Lean where CI has it, one of them about programs that read out of range behind conditions.
 
 ## C. JIT and direct WebAssembly (#736, #737)
 
