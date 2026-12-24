@@ -19,7 +19,7 @@ done
 [ -n "$src" ] || { echo "rustc 1.0"; exit 0; }
 if grep -q wrong "$src"; then echo "error: wrong" >&2; exit 1; fi
 if grep -q unused "$src"; then echo "warning: unused" >&2; fi
-cp "$src" "$out" && chmod 755 "$out"
+cp "$src" "$out" && { [ ! -f "$out" ] || chmod 755 "$out"; }
 "#;
 
 struct Dir(PathBuf);
