@@ -458,3 +458,38 @@ fn all_corpus_programs_pass_verify_types() {
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     }
 }
+
+/// A size is a part of a type: the prover takes it as given.
+#[test]
+fn rejects_a_value_under_a_size_it_does_not_have() {
+    let vector = |n| Ty::Vec(Box::new(Ty::Int), Size::Const(n));
+    let nat = Op::Const(0, Const::Nat(999));
+    let fin = |n| Ty::Fin(Size::Const(n));
+    let moved = |regs: Vec<Ty>, first: Vec<Op>| {
+        let ret = regs[1].clone();
+        one_fn(
+            regs,
+            ret,
+            [first, vec![Op::Move(1, 0), Op::Ret(1)]].concat(),
+        )
+    };
+    assert_rejected("a Nat as a Fin", moved(vec![Ty::Nat, fin(3)], vec![nat]));
+    assert_rejected("a Fin 9 as a Fin 3", moved(vec![fin(9), fin(3)], vec![]));
+    assert_rejected(
+        "a Vec of 0 as one of 100",
+        moved(vec![vector(0), vector(100)], vec![Op::List(0, vec![])]),
+    );
+    let in_pair = |size| Ty::Tuple(vec![Ty::Int, fin(size)]);
+    assert_rejected("in a tuple", moved(vec![in_pair(9), in_pair(3)], vec![]));
+    let list = |n| {
+        one_fn(
+            vec![vector(n)],
+            vector(n),
+            vec![Op::List(0, vec![]), Op::Ret(0)],
+        )
+    };
+    assert_rejected("a list of 0 as a Vec of 100", list(100));
+    assert_eq!(list(0).verify_types(), Ok(()));
+    let same = moved(vec![vector(0), vector(0)], vec![Op::List(0, vec![])]);
+    assert_eq!(same.verify_types(), Ok(()));
+}

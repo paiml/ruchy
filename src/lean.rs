@@ -64,7 +64,10 @@ fn write_cache(dir: &Path, key: &str, out: &str) {
     if std::fs::create_dir_all(dir).is_err() {
         return;
     }
-    let tmp = dir.join(format!("{key}.{}.tmp", std::process::id()));
+    // One for each writer: two threads may come with the same key.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!("{key}.{}.{n}.tmp", std::process::id()));
     let dst = dir.join(format!("{key}.out"));
     if std::fs::write(&tmp, out).is_ok() {
         let _ = std::fs::rename(&tmp, &dst);

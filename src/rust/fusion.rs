@@ -3,7 +3,12 @@
 //! Fuses arbitrary straight-line chains of `map(f_k, ... map(f_1, xs))` into
 //! `sum`, `fold`, or an outer `map` in a SINGLE loop with zero `Rc<dyn Fn>` boxing
 //! and zero intermediate `Vec` allocations while preserving exact left-to-right
-//! IEEE-754 evaluation and fault order.
+//! IEEE-754 evaluation.
+//!
+//! The interpreter runs the first function on every element before the
+//! second sees one; the single loop runs both on each element. So only pure
+//! functions share a loop, and when a later one faults, the earlier ones
+//! first finish all elements (`maps`): their fault would have come first.
 
 use crate::ir::{Func, Op, Reg};
 use std::collections::{HashMap, HashSet};
@@ -35,8 +40,11 @@ struct PendingMap {
 }
 
 /// Analyze a function body to find direct `FnRef` bindings and single-use
-/// pure-pipeline `map` chains.
-pub(crate) fn analyze(f: &Func) -> FusionPlan {
+/// pure-pipeline `map` chains. `pure` names the functions that only compute.
+pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
+    let fits = |chain: &[String], next: &str| {
+        pure.contains(next) && chain.iter().all(|one| pure.contains(one.as_str()))
+    };
     let mut plan = FusionPlan::default();
     let mut def_count: HashMap<Reg, usize> = HashMap::new();
     let mut use_count: HashMap<Reg, usize> = HashMap::new();
@@ -74,7 +82,11 @@ pub(crate) fn analyze(f: &Func) -> FusionPlan {
                 let single_use = def_count.get(d).copied().unwrap_or(0) == 1
                     && use_count.get(d).copied().unwrap_or(0) == 1;
                 if let Some(fn_name) = plan.fn_refs.get(&args[0]).cloned() {
-                    if let Some(mut pm) = pending_maps.remove(&args[1]) {
+                    let fit = |pm: &PendingMap| fits(&pm.chain, &fn_name);
+                    if pending_maps.get(&args[1]).is_some_and(fit) {
+                        let Some(mut pm) = pending_maps.remove(&args[1]) else {
+                            continue;
+                        };
                         finalize_pending(&mut pending_maps, &mut plan);
                         pm.inner_dsts.push(args[1]);
                         if single_use {
@@ -118,7 +130,14 @@ pub(crate) fn analyze(f: &Func) -> FusionPlan {
             Op::Prim(_, name, args)
                 if name == "fold" && args.len() == 3 && plan.fn_refs.contains_key(&args[0]) =>
             {
-                if let Some(pm) = pending_maps.remove(&args[2]) {
+                let fit = |pm: &PendingMap| {
+                    plan.fn_refs
+                        .get(&args[0])
+                        .is_some_and(|g| fits(&pm.chain, g))
+                };
+                if !pending_maps.get(&args[2]).is_some_and(fit) {
+                    // The `map` stays a loop of its own.
+                } else if let Some(pm) = pending_maps.remove(&args[2]) {
                     for skip in pm.inner_dsts {
                         plan.skip_map_dsts.insert(skip);
                     }
