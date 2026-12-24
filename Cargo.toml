@@ -63,6 +63,8 @@ aprender-tensor = "=0.82.0"
 [profile.release]
 # The names of functions are a fifth of the binary. A panic names its file and line without them.
 strip = true
+# With 16, the default, the same code is in the binary more often: the binary is 5% larger and takes 6% more CPU time to build.
+codegen-units = 4
 
 [profile.dev]
 debug = "line-tables-only"

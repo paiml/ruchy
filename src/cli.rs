@@ -981,25 +981,35 @@ fn tested(
     if let Some(prefix) = only {
         tests.retain(|f| f.name.starts_with(prefix));
     }
+    // With `--format json` every answer is a document.
+    let refused = |problem: String, status| {
+        if format_json {
+            let error = ("error".into(), Json::Str(problem));
+            let fields = vec![("ok".into(), Json::Bool(false)), error];
+            return (Ok(document(file, fields)), status);
+        }
+        (Err(format!("{file}: {problem}\n")), status)
+    };
     if tests.is_empty() {
         let none = match only {
-            Some(p) => format!("{file}: no `test_*` function matches `--only {p}`\n"),
-            None => format!("{file}: no function has a name that starts with `test_`\n"),
+            Some(p) => format!("no `test_*` function matches `--only {p}`"),
+            None => "no function has a name that starts with `test_`".to_string(),
         };
-        return (Err(none), REJECTED);
+        return refused(none, REJECTED);
     }
     if let Some(f) = tests.iter().find(|f| !is_shaped(f)) {
         let name = &f.name;
-        let wrong =
-            format!("{file}: the test `{name}` must take no parameters and give a `Bool` or a `Result Bool e`\n");
-        return (Err(wrong), REJECTED);
+        let wrong = format!(
+            "the test `{name}` must take no parameters and give a `Bool` or a `Result Bool e`"
+        );
+        return refused(wrong, REJECTED);
     }
     let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
     let mut printed = Vec::new();
     let out = if format_json { &mut printed } else { out };
     let ran = match vm::run_each(module, out, engine, &names) {
         Ok(ran) => ran,
-        Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
+        Err(fault) => return refused(format!("fault: {fault}"), FAULTED),
     };
     let (mut text, mut failed) = (String::new(), 0);
     let mut cases = Vec::with_capacity(names.len());
