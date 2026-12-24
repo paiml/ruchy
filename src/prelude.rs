@@ -839,7 +839,12 @@ mod tests {
             SURFACE.lines().next(),
             Some(format!("# aprender {APRENDER_COMMIT}").as_str())
         );
-        let manifest = include_str!("../Cargo.toml");
+        let mut manifest = include_str!("../Cargo.toml").to_string();
+        if crate::tests::in_package() {
+            // There a dependency is a table of its own.
+            manifest = manifest.replace("[dependencies.", "");
+            manifest = manifest.replace("]\nversion = ", " = ");
+        }
         let deps: Vec<&str> = manifest
             .lines()
             .filter(|l| l.starts_with("aprender-"))
