@@ -1,6 +1,6 @@
 # Threat model
 
-This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.20.0 release, and it changes with each pull request that changes a claim. The tests and scripts it names are in the repository; those that need other files of it are not in the published crate. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
+This page says what ruchy 5 claims about a program, what those claims rest on, and where they are known not to hold. It describes the code in this folder as it is now, as of the 5.21.0 release, and it changes with each pull request that changes a claim. The tests and scripts it names are in the repository; those that need other files of it are not in the published crate. The layout follows the threat model of the [Rattle](https://github.com/anthropics/rattle) research compiler.
 
 We do not defend against a hostile program, a hostile dependency or an attacker on the machine that builds or runs ruchy.
 
