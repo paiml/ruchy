@@ -87,6 +87,7 @@
 - **`ruchy judge` asks about secrets on every way to a verdict:** with `--no-timing` or `--code` it could show a program whose checks tell of a `secret` value. (#439)
 - **Fixed: cut-off text on the Pages site.** Panel 3 cut off its figures at the right edge, bars of panel 2 covered the ends of their labels, and panels 1 and 2 cut text in narrow windows. The charts now have a least width and scroll in their box.
 - **A new tab on the Pages site:** emitted Rust beside the fastest safe Rust of `bench/r4` that uses only `std`, program by program, from the newest run on a quiet arm64 host.
+- **Another tab on the Pages site:** the six kinds of output `ruchy` writes, the command for each, and what checks it.
 
 ## [5.20.0] - 2026-12-22
 
