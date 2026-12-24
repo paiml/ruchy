@@ -22,11 +22,10 @@ That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-a
 
 ## The limits
 
-- 1% over the highest count for `transpile`, `rustc`, `run` and `jit`: four times the widest spread.
-- 10% over for `binary-bytes`, because 5.21.0 is still getting new code; 1% over for `build-ruchy`.
+- At most 1% over the highest count or size of five CI runs. For `transpile`, `rustc`, `run` and `jit` that is about six times the widest spread between those runs (0.17%).
 - 240 seconds for the longest CI job; it was 174. Jobs on our own machines are not counted.
 
-Each release sets the limits to what it measured plus 1%. A limit is loosened only by a ruling of the owner.
+Each release sets the limits to what it measured plus 1%, and never above the old limit: a limit is loosened only by a ruling of the owner. For 5.21.0 that made 39 of them tighter, by up to 33%, and none looser.
 
 Loosened so far:
 
