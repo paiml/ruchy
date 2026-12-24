@@ -1,7 +1,10 @@
 //! Brick-tier (`<= 64 KiB` gz) `aprender-present-core` WASM dashboard for `https://paiml.github.io/ruchy/`.
 //!
-//! Renders 4 interactive panels strictly from bundled receipt data (`docs/benchmarks/*.json`)
+//! Renders 6 interactive panels; every figure is from a receipt in the repository
 //! via `RecordingCanvas` + `DirtySubtreeTracker` -> `Vec<DrawCommand>` JSON + XML-escaped SVG.
+
+mod outputs;
+mod writes;
 
 use presentar_core::dirty_layout::DirtySubtreeTracker;
 use presentar_core::draw::DrawCommand;
@@ -60,6 +63,8 @@ pub struct DashboardData {
     // Panel 3: bench-receipt-{x86_64,arm64}.json
     pub jit_x64: Vec<JitRow>,
     pub jit_arm: Vec<JitRow>,
+    // Panel 4: bench/r4/results
+    pub outputs: outputs::Outputs,
 }
 
 impl Default for DashboardData {
@@ -90,6 +95,7 @@ impl Default for DashboardData {
             kernels_arm: Vec::new(),
             jit_x64: Vec::new(),
             jit_arm: Vec::new(),
+            outputs: outputs::Outputs::default(),
         }
     }
 }
@@ -131,7 +137,8 @@ pub fn mcnemar_verdict(n_tasks: u32, b: u32, c: u32) -> (&'static str, f64, f64)
 }
 
 /// Parse line-oriented manifest (`KEY=VALUE`, `K64|...`, `KARM|...`, `J64|...`, `JARM|...`)
-/// produced from real `docs/benchmarks/*.json` receipts.
+/// produced from real `docs/benchmarks/*.json` receipts, and `R4|...` and `R4N|...` from
+/// `bench/r4/results`.
 #[must_use]
 pub fn parse_manifest(text: &str) -> DashboardData {
     let mut d = DashboardData::default();
@@ -162,6 +169,10 @@ pub fn parse_manifest(text: &str) -> DashboardData {
             if let Some(r) = parse_jit_row(rest) {
                 d.jit_arm.push(r);
             }
+            continue;
+        }
+        if line.starts_with("R4") {
+            d.outputs.take(line);
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -299,7 +310,7 @@ const PURPLE: Color = Color {
     a: 1.0,
 };
 
-/// Render one of the 4 dashboard panels via `aprender-present-core` `RecordingCanvas`.
+/// Render one of the dashboard panels via `aprender-present-core` `RecordingCanvas`.
 #[must_use]
 pub fn build_panel_commands(
     data: &DashboardData,
@@ -310,9 +321,9 @@ pub fn build_panel_commands(
     hover_x: f32,
     hover_y: f32,
 ) -> Vec<DrawCommand> {
-    let mut tracker = DirtySubtreeTracker::new(4);
-    tracker.mark_dirty((panel_id as usize).min(3));
-    let _dirty = tracker.is_dirty((panel_id as usize).min(3));
+    let mut tracker = DirtySubtreeTracker::new(6);
+    tracker.mark_dirty((panel_id as usize).min(5));
+    let _dirty = tracker.is_dirty((panel_id as usize).min(5));
 
     let mut c = RecordingCanvas::new();
     let w = width.max(320.0);
@@ -323,7 +334,9 @@ pub fn build_panel_commands(
         0 => draw_panel_self_play(&mut c, data, w, h),
         1 => draw_panel_scorecard(&mut c, data, w, h),
         2 => draw_panel_speedup(&mut c, data, w, h, arch_idx, hover_x, hover_y),
-        _ => draw_panel_determinism(&mut c, data, w, h, arch_idx),
+        3 => draw_panel_determinism(&mut c, data, w, h, arch_idx),
+        4 => outputs::draw_best_rust(&mut c, &data.outputs, w, arch_idx),
+        _ => writes::draw(&mut c, w),
     }
 
     let foot = format!(
@@ -817,14 +830,16 @@ sc_m1_sha=5023cf8289dfc9252f7ce456102fe095e40f31a93a4d2225e49daec401b8e0fb\n\
 K64|gather_hot|2/5|17.755|34.753|39.914|1.96|2.25\n\
 KARM|gather_hot|0/5|21.100|30.000|24.000|1.42|1.14\n\
 J64|corpus/loop.ruchy|771.34|59.33|10.35|13.00\n\
-JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
+JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n\
+R4|parse-large|0.0708|0.0697|1.016\n\
+R4N|arm64 host, 2026-12-24, quiet, rustc 1.100.1, and as long as the build script allows with some\n";
 
     #[test]
-    fn falsify_pages_01_all_4_panels_render_and_mutation_changes_output() {
+    fn falsify_pages_01_all_6_panels_render_and_mutation_changes_output() {
         let d1 = parse_manifest(SAMPLE);
         let d2 =
             parse_manifest(&SAMPLE.replace("sp_loss_after=4.857834", "sp_loss_after=1.234567"));
-        for p in 0..4 {
+        for p in 0..6 {
             let cmds = build_panel_commands(&d1, p, 900.0, 380.0, 0, 100.0, 80.0);
             assert!(!cmds.is_empty(), "panel {p} must emit commands");
             let json = encode_commands_json(&cmds);
@@ -863,5 +878,89 @@ JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
         let svg = encode_commands_svg(&cmds, 900.0, 380.0);
         assert!(!svg.contains("<script>"), "raw <script> leaked into SVG");
         assert!(svg.contains("&lt;script&gt;"));
+    }
+
+    /// The sample with large counts and times, and with as many rows and names at
+    /// least as long as the receipts have.
+    fn large() -> String {
+        let line = |l: &str| match l.split_once('=') {
+            Some((k, v)) if v.parse::<u32>().is_ok() => format!("{k}=9999\n"),
+            Some(_) => format!("{l}\n"),
+            None => {
+                let mut f: Vec<_> = l.split('|').map(str::to_string).collect();
+                let (rows, long) = match f[0].as_str() {
+                    "K64" | "KARM" => (10, 30),
+                    "R4" => (12, 30),
+                    "R4N" => (5, 114),
+                    _ => (4, 52),
+                };
+                f[1] = format!("{:_<long$}", f[1]);
+                for x in f[2..].iter_mut().filter(|x| x.contains('.')) {
+                    *x = "123456.78".into();
+                }
+                format!("{}\n", f.join("|")).repeat(rows)
+            }
+        };
+        SAMPLE.lines().map(line).collect()
+    }
+
+    /// At the least width of the page, and with large figures, each text is whole:
+    /// inside the chart and each box it touches, not covered by a later shape or text.
+    #[test]
+    fn every_text_fits() {
+        assert!(include_str!("../index.html").contains(" min-width: 860px; height: 420px;"));
+        let apart = |a: &Rect, b: &Rect| {
+            let x = a.x >= b.x + b.width || b.x >= a.x + a.width;
+            x || a.y >= b.y + b.height || b.y >= a.y + a.height
+        };
+        let holds = |a: &Rect, x: f32, y: f32| {
+            (a.x..=a.x + a.width).contains(&x) && (a.y..=a.y + a.height).contains(&y)
+        };
+        let chart = Rect::new(0.0, 0.0, 860.0, 420.0);
+        let large = large();
+        let pages = [SAMPLE, &large]
+            .into_iter()
+            .flat_map(|t| (0..24).map(move |i| (t, i)));
+        for (text, i) in pages {
+            let (panel, arch, pointer) = (i / 4, i % 2, (i / 2 % 2) as f32 * 100.0);
+            let data = parse_manifest(text);
+            let (mut texts, mut boxes): (Vec<Rect>, Vec<Rect>) = (Vec::new(), Vec::new());
+            for command in &build_panel_commands(&data, panel, 860.0, 420.0, arch, pointer, pointer)
+            {
+                if let DrawCommand::Rect { bounds, .. } = command {
+                    assert!(
+                        texts.iter().all(|t| apart(t, bounds)),
+                        "panel {panel}: {bounds:?}"
+                    );
+                    // a bar is no box: its text may stand beside it
+                    if bounds.height > 30.0 && bounds.width > 30.0 {
+                        boxes.push(*bounds);
+                    }
+                }
+                if let DrawCommand::Text {
+                    content,
+                    position: p,
+                    style,
+                } = command
+                {
+                    let wide = content.chars().count() as f32 * style.size * 0.602;
+                    // a letter reaches 0.75 em above the line and 0.24 em below it
+                    let t = Rect::new(p.x, p.y - 0.75 * style.size, wide, 0.99 * style.size);
+                    let end = (t.x + t.width, t.y + t.height);
+                    let whole = |b: &Rect| holds(b, t.x, t.y) && holds(b, end.0, end.1);
+                    let mut near = boxes.iter().filter(|b| !apart(&t, b));
+                    let fits = whole(&chart) && near.all(whole);
+                    let free = texts.iter().all(|o| apart(&t, o));
+                    assert!(fits && free, "panel {panel}: {content} at {t:?}");
+                    texts.push(t);
+                }
+            }
+            // title and foot, and each text of the panel: none is missing
+            let (kernels, benchmarks, programs, notes) =
+                [(1, 1, 1, 1), (10, 4, 12, 5)][usize::from(text != SAMPLE)];
+            let best = [3, 4 + notes + 2 * programs][arch as usize];
+            let all = [16, 14, 2 + 2 * kernels, 7 + 5 * benchmarks, best, 20];
+            assert_eq!(texts.len(), all[panel as usize], "texts of panel {panel}");
+        }
     }
 }
