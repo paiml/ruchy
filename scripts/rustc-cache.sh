@@ -25,7 +25,7 @@ for ((i = 0; i < $#; i++)); do
     -O | -A | -C | -D | --edition | --edition=* | --cap-lints | --crate-name | --crate-type | --cfg)
         options+=("$arg")
         ;;
-    -*) build "$@" ;;
+    -* | @*) build "$@" ;;
     *.rs)
         [ -z "$src" ] || build "$@"
         src=$arg
@@ -41,7 +41,7 @@ if [ -z "$out" ] || [ ! -f "$src" ]; then build "$@"; fi
 # comment is built too.
 words=$(tr '\n' ' ' <"$src")
 count() { { grep -oE "$1" <<<"$words" || true; } | wc -l; }
-if [ "$(count '\b(include|include_str|include_bytes|incbin|option_env)\b|\bfile *!')" != 0 ] ||
+if [ "$(count '\b(include|include_str|include_bytes|incbin|option_env)\b|\bfile *(!|as\b)')" != 0 ] ||
     [ "$(count '\benv\b')" != "$(count '\benv *(::|;)')" ] ||
     [ "$(count '\bmod\b')" != "$(count '\bmod +[A-Za-z0-9_]+ *\{')" ]; then
     build "$@"
@@ -51,7 +51,8 @@ key=$({ printf '%s\n' "$version" "${src##*/}" "${options[@]}" && cat "$src"; } |
 kept=$cache/${key%% *}
 if [ -f "$kept" ]; then
     touch -c "$kept"
-    cp -f "$kept" "$out"
+    rm -f "$out"
+    cp "$kept" "$out"
     exit 0
 fi
 said=$(mktemp)

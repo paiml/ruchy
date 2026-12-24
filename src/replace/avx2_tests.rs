@@ -368,9 +368,25 @@ fn a_body_for_avx2_is_timed_and_compared() {
     s := s + xs[i]
   s
 ";
-    let slow = "let mut s = 0;\nfor x in xs {\ns += u64::from(std::hint::black_box(*x));\n}\ns\n";
+    // Each is several times as fast as the one before it, so that what else
+    // the machine does decides nothing.
+    let sum = |passes: u32| {
+        format!(
+            "let mut s = 0;
+for x in xs {{
+let mut v = u64::from(*x);
+for _ in 0..{passes} {{
+v = std::hint::black_box(v);
+}}
+s += v;
+}}
+s
+"
+        )
+    };
+    let (slowest, slow) = (sum(12), sum(1));
     let fast = "xs.iter().map(|x| u64::from(*x)).sum()\n";
-    let src = format!("fn count(xs: &[u8]) -> u64 {{\n{slow}}}\n");
+    let src = format!("fn count(xs: &[u8]) -> u64 {{\n{slowest}}}\n");
     let found = source::find(&src, "count").expect("the function");
     let module = module(program, "a.ruchy").expect("a program");
     let func = definition(&module, "added").expect("the definition");
@@ -388,7 +404,7 @@ fn a_body_for_avx2_is_timed_and_compared() {
         usual: None,
     };
     let decided = |body: &str| {
-        let way = Way::new("chunks", String::new(), slow.into(), &found, &src, &args);
+        let way = Way::new("chunks", String::new(), slow.clone(), &found, &src, &args);
         let mut ways = vec![way.expect("a body")];
         let wide = avx2::Wide {
             style: "lanes",
@@ -404,8 +420,8 @@ fn a_body_for_avx2_is_timed_and_compared() {
         file.contains(" avx2 safe=chunks wide=lanes from=8192\n"),
         "{file}"
     );
-    let (best, said, _) = decided(slow).expect("the same");
-    assert_eq!(best, None, "{said}");
+    let (best, said, _) = decided(&slowest).expect("the same");
+    assert_eq!(best, Some(0), "{said}");
     assert!(said.contains("  not kept: "), "{said}");
     let wrong = format!("if xs.len() == 3 {{\nreturn 1;\n}}\n{fast}");
     let said = decided(&wrong).expect_err("another result");

@@ -57,7 +57,10 @@ impl Dir {
     /// The program is always that of `text`.
     fn built(&self, version: &str, text: &str, options: &[&str]) -> bool {
         self.write("a.rs", text);
-        let _ = std::fs::remove_file(self.0.join("a"));
+        // What was there before does not count, nor who may run it.
+        std::fs::write(self.0.join("a"), "old").expect("write");
+        let mode = std::fs::Permissions::from_mode(0o644);
+        std::fs::set_permissions(self.0.join("a"), mode).expect("mode");
         let before = self.calls();
         let args = [options, &["-o", "a", "a.rs"]].concat();
         let out = self.rustc(version, &args);
@@ -131,6 +134,7 @@ fn what_more_than_the_text_goes_into_is_built_each_time() {
         "use std::env as e;\nconst A: &str = e!(\"HOME\");",
         "core::arch::global_asm!(\".incbin \\\"b\\\"\");",
         "const A: &str = file!();",
+        "use std::file as f;\nconst A: &str = f!();",
         "use std::{include_str as i};\nconst A: &str = i!(\"b\");",
     ] {
         assert!(dir.built("1", text, &["-O"]), "{text}");
@@ -153,6 +157,7 @@ fn what_more_than_the_text_goes_into_is_built_each_time() {
         &["--test"],
         &["--emit=obj"],
         &["-Copt-level=3"],
+        &["@options"],
     ] {
         assert!(dir.built("1", "fn main() {}", options), "{options:?}");
         assert!(dir.built("1", "fn main() {}", options), "{options:?}");
