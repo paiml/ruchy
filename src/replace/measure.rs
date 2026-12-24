@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 const HARNESS: &str = include_str!("harness.txt");
 /// Random inputs of each comparison, besides the edges.
 const SAMPLES: u32 = 2_000_000;
-const ROUNDS: u32 = 101;
+/// How often each body is timed. The tests run a debug build, and need no
+/// fine answer: whoever measures runs a release build.
+const ROUNDS: u32 = if cfg!(debug_assertions) { 15 } else { 101 };
 /// How often the timing program is started.
 const STARTS: usize = 3;
 /// What a program may take before it is stopped.

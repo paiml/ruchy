@@ -19,7 +19,7 @@ done
 [ -n "$src" ] || { echo "rustc 1.0"; exit 0; }
 if grep -q wrong "$src"; then echo "error: wrong" >&2; exit 1; fi
 if grep -q unused "$src"; then echo "warning: unused" >&2; fi
-cp "$src" "$out" && chmod 755 "$out"
+cp "$src" "$out" && { [ ! -f "$out" ] || chmod 755 "$out"; }
 "#;
 
 struct Dir(PathBuf);
@@ -113,6 +113,20 @@ fn a_program_is_built_once() {
     let args = [&options[..], &["-o", "b", "b.rs"]].concat();
     assert!(dir.rustc("1", &args).status.success());
     assert_eq!(dir.calls(), before + 1);
+}
+
+/// `/dev/null` is written to and stays, also for a program that is kept.
+#[test]
+fn a_program_for_a_device_does_not_replace_it() {
+    let dir = Dir::new("device");
+    assert!(dir.built("1", "fn main() {}", &["-O"]));
+    for calls in 1..3 {
+        let done = dir.rustc("1", &["-O", "-o", "/dev/null", "a.rs"]);
+        assert!(done.status.success(), "{done:?}");
+        let null = std::fs::metadata("/dev/null").expect("a device");
+        assert!(!null.is_file());
+        assert_eq!(dir.calls(), 1 + calls);
+    }
 }
 
 #[test]

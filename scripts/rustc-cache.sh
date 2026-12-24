@@ -35,6 +35,8 @@ for ((i = 0; i < $#; i++)); do
     esac
 done
 if [ -z "$out" ] || [ ! -f "$src" ]; then build "$@"; fi
+# A device, such as `/dev/null`: as root, putting a file in its place would remove it.
+if [ -e "$out" ] && [ ! -f "$out" ]; then build "$@"; fi
 # The text must be all that goes in: no other file, and nothing of the environment. So each `mod`
 # has its text with it, `env` is only the module of that name, and there is no `include`, no
 # `.incbin` and no `file!`. The words count wherever they stand: a text with one of them in a
