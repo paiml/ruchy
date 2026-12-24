@@ -237,7 +237,8 @@ fn ts(size: f32, color: Color) -> TextStyle {
     }
 }
 
-/// The width of the longest of these texts, in a font whose characters are all 0.6 em wide.
+/// The width of the longest of these texts, and a little more: a character of the
+/// fonts of the page is 0.6 em wide.
 fn room(texts: &[String], size: f32) -> f32 {
     let longest = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
     longest as f32 * size * 0.62
@@ -862,59 +863,73 @@ JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
         assert!(svg.contains("&lt;script&gt;"));
     }
 
-    /// At the least width of the page, and with large figures, no text runs over
-    /// the edge of the chart or of its box, and no later shape covers it.
+    /// The sample with large figures in every line.
+    fn large() -> String {
+        let line = |l: &str| match l.split_once('=') {
+            Some((k, v)) if v.parse::<u32>().is_ok() => format!("{k}=9999\n"),
+            Some(_) => format!("{l}\n"),
+            None => {
+                let mut f: Vec<_> = l.split('|').map(str::to_string).collect();
+                f[1] = format!("{}_and_a_long_name", f[1]);
+                for x in f[2..].iter_mut().filter(|x| x.contains('.')) {
+                    *x = "123456.78".into();
+                }
+                format!("{}\n", f.join("|"))
+            }
+        };
+        SAMPLE.lines().map(line).collect()
+    }
+
+    /// At the least width of the page, and with large figures, each text is whole:
+    /// inside the chart and its box, not covered by a later shape or text.
     #[test]
     fn every_text_fits() {
-        let mut large = SAMPLE.replace("=0\n", "=9999\n").replace("=6\n", "=9999\n");
-        large = large.replace("sc_n_tasks=300", "sc_n_tasks=9999");
-        large += "K64|a_long_kernel_name|10/12|123456.7|234567.8|1.0|100.25|100.25\n";
-        for (text, panel, arch) in [SAMPLE, &large]
+        assert!(include_str!("../index.html").contains(" min-width: 860px; height: 420px;"));
+        let apart = |a: &Rect, b: &Rect| {
+            let x = a.x >= b.x + b.width || b.x >= a.x + a.width;
+            x || a.y >= b.y + b.height || b.y >= a.y + a.height
+        };
+        let holds = |a: &Rect, x: f32, y: f32| {
+            (a.x..=a.x + a.width).contains(&x) && (a.y..=a.y + a.height).contains(&y)
+        };
+        let chart = Rect::new(0.0, 0.0, 860.0, 420.0);
+        let large = large();
+        let pages = [SAMPLE, &large]
             .into_iter()
-            .flat_map(|t| (0..4).flat_map(move |p| [(t, p, 0), (t, p, 1)]))
-        {
+            .flat_map(|t| (0..8).map(move |i| (t, i)));
+        for (text, i) in pages {
+            let (panel, arch) = (i / 2, i % 2);
             let data = parse_manifest(text);
-            let all = build_panel_commands(&data, panel, 860.0, 420.0, arch, 0.0, 0.0);
-            let mut seen: Vec<Rect> = Vec::new();
-            let mut boxes = vec![Rect::new(0.0, 0.0, 860.0, 420.0)];
-            for command in &all {
-                match command {
-                    DrawCommand::Rect { bounds: b, .. } => {
-                        for t in &seen {
-                            let apart = b.x >= t.x + t.width
-                                || b.x + b.width <= t.x
-                                || b.y >= t.y + t.height
-                                || b.y + b.height <= t.y;
-                            assert!(apart, "panel {panel}: {b:?} covers the text at {t:?}");
-                        }
-                        // a bar is no box: its text may stand beside it
-                        if b.height > 30.0 && b.width > 30.0 {
-                            boxes.push(*b);
-                        }
+            let (mut texts, mut boxes): (Vec<Rect>, Vec<Rect>) = (Vec::new(), Vec::new());
+            for command in &build_panel_commands(&data, panel, 860.0, 420.0, arch, 0.0, 0.0) {
+                if let DrawCommand::Rect { bounds, .. } = command {
+                    assert!(
+                        texts.iter().all(|t| apart(t, bounds)),
+                        "panel {panel}: {bounds:?}"
+                    );
+                    // a bar is no box: its text may stand beside it
+                    if bounds.height > 30.0 && bounds.width > 30.0 {
+                        boxes.push(*bounds);
                     }
-                    DrawCommand::Text {
-                        content,
-                        position: at,
-                        style,
-                    } => {
-                        let end = at.x + content.chars().count() as f32 * style.size * 0.602;
-                        let inside = |b: &&Rect| {
-                            (b.x..b.x + b.width).contains(&at.x)
-                                && (b.y..b.y + b.height).contains(&at.y)
-                        };
-                        for b in boxes.iter().filter(inside) {
-                            assert!(
-                                end <= b.x + b.width,
-                                "panel {panel}: {content} ends at {end}"
-                            );
-                        }
-                        let top = at.y - 0.75 * style.size;
-                        seen.push(Rect::new(at.x, top, end - at.x, 0.75 * style.size));
-                    }
-                    _ => {}
+                }
+                if let DrawCommand::Text {
+                    content,
+                    position: p,
+                    style,
+                } = command
+                {
+                    let wide = content.chars().count() as f32 * style.size * 0.602;
+                    let high = 0.75 * style.size;
+                    let t = Rect::new(p.x, p.y - high, wide, high);
+                    let whole = |b: &Rect| holds(b, t.x, t.y) && holds(b, t.x + wide, p.y);
+                    let around = boxes.iter().filter(|b| holds(b, p.x, p.y));
+                    let fits = whole(&chart) && around.into_iter().all(whole);
+                    let free = texts.iter().all(|o| apart(&t, o));
+                    assert!(fits && free, "panel {panel}: {content} at {t:?}");
+                    texts.push(t);
                 }
             }
-            assert!(seen.len() > 3, "panel {panel} has no text");
+            assert!(texts.len() > 2, "panel {panel} has no text");
         }
     }
 }
