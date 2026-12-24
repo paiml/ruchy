@@ -193,15 +193,15 @@ generate_manifest() {
     r4=$(printf '%s\n' bench/r4/results/????-??-??-arm64.tsv | sort | tail -n 1)
     printf "R4DATE|%s\n" "$(basename "$r4" -arm64.tsv)"
     awk -F'\t' '
-      /^# track [12]:/ { split($0, p, /[^0-9.]+/); printf "R4T|%s|%s\n", p[3], p[4] }
+      /^# track [12]:/ { split($0, p, /[^0-9.]+/); printf "R4T|%s|%s|%s|%s|%s\n", p[2], p[3], p[4], p[5], p[6] }
       $1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }
     ' "$r4"
   } > "$out"
 
   local kind
-  for kind in 'K64|' 'R4|' 'R4T|'; do
-    if ! grep -qF -e "$kind" "$out"; then
-      echo "FAIL build-pages: generated manifest has no line of $kind" >&2
+  for kind in '^K64[|]' '^R4([|][^|]+){4}$' '^R4T[|]1([|][0-9.]+){4}$' '^R4T[|]2([|][0-9.]+){4}$'; do
+    if ! grep -qE "$kind" "$out"; then
+      echo "FAIL build-pages: generated manifest has no line like $kind" >&2
       return 1
     fi
   done
