@@ -43,13 +43,17 @@ const FALSE_CASES: &[(&str, &str)] = &[
 #[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
 fn with_lean_as_well() {
     assert!(std::env::var_os("RUCHY_LEAN").is_some());
-    rejects_all_26_false_contracts_under_strict_prove();
+    reject_all("with-lean");
 }
 
 #[test]
 fn rejects_all_26_false_contracts_under_strict_prove() {
+    reject_all("without");
+}
+
+fn reject_all(of: &str) {
     assert!(FALSE_CASES.len() >= 25);
-    let dir = std::env::temp_dir().join(format!("ruchy-m7-false-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("ruchy-m7-false-{of}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, src) in FALSE_CASES {
         let p = dir.join(format!("{name}.ruchy"));

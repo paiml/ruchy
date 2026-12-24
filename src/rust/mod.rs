@@ -612,11 +612,10 @@ fn written(
         return Err("`main` takes parameters".to_string());
     }
     let fns = module.fns.iter().enumerate();
-    let pure = module.fns.iter().filter(|f| f.effects.is_pure());
     let mut e = Emit {
         module,
         fns: fns.map(|(i, f)| (f.name.as_str(), i)).collect(),
-        pure: pure.map(|f| f.name.as_str()).collect(),
+        pure: fusion::pure(module),
         made: Vec::new(),
         shows: Vec::new(),
         labels: Vec::new(),

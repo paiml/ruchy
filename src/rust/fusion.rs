@@ -6,11 +6,12 @@
 //! IEEE-754 evaluation.
 //!
 //! The interpreter runs the first function on every element before the
-//! second sees one; the single loop runs both on each element. So only pure
+//! second sees one; the single loop runs both on each element. So only `pure`
 //! functions share a loop, and when a later one faults, the earlier ones
 //! first finish all elements (`maps`): their fault would have come first.
 
-use crate::ir::{Func, Op, Reg};
+use crate::ir::{Func, Module, Op, Reg};
+use crate::types::Ty;
 use std::collections::{HashMap, HashSet};
 
 /// Analysis of a function body for direct `FnRef` specialization and
@@ -28,6 +29,46 @@ pub(crate) struct FusionPlan {
     /// (`map` or `fold`), so neither their `let mut rN` declaration nor their
     /// `Rc<dyn Fn>` closure wrapper needs to be emitted.
     pub dead_fn_refs: HashSet<Reg>,
+}
+
+/// The functions that do nothing but compute, whatever they are given. The
+/// effects of a function leave out those of the function values it calls, so
+/// one that holds such a value is not among them, nor one that calls it.
+pub(crate) fn pure(module: &Module) -> HashSet<&str> {
+    fn holds(ty: &Ty) -> bool {
+        match ty {
+            Ty::Fn(..) => true,
+            Ty::Vec(of, _) | Ty::Secret(of) => holds(of),
+            Ty::Tuple(all) | Ty::Named(_, all) => all.iter().any(holds),
+            _ => false,
+        }
+    }
+    fn calls<'m>(ops: &'m [Op], out: &mut Vec<&'m str>) {
+        for op in ops {
+            if let Op::Call(_, name, _) = op {
+                out.push(name);
+            }
+            for sub in super::inner(op) {
+                calls(sub, out);
+            }
+        }
+    }
+    let mut pure: HashMap<&str, Vec<&str>> = HashMap::new();
+    for f in &module.fns {
+        if f.effects.is_pure() && !f.regs.iter().any(holds) {
+            let mut all = Vec::new();
+            let conds = f.requires.iter().chain(&f.ensures).map(|c| &c.ops);
+            conds.chain([&f.body]).for_each(|ops| calls(ops, &mut all));
+            pure.insert(&f.name, all);
+        }
+    }
+    loop {
+        let names: HashSet<&str> = pure.keys().copied().collect();
+        pure.retain(|_, calls| calls.iter().all(|name| names.contains(name)));
+        if pure.len() == names.len() {
+            return names;
+        }
+    }
 }
 
 struct PendingMap {

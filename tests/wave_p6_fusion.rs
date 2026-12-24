@@ -147,6 +147,19 @@ fn functions_share_a_loop_only_so_that_nobody_can_tell() {
                   if n == 0 then\n    let v := map g (map f [1, 0])\n    v[0]\n  \
                   else down (n - 1) + 1\n\
                 def main : Int := down 99997\n";
+    // What a function value does is not in the effects of who calls it, nor
+    // in those of who calls that.
+    let value = "def say (x : Int) : Result Int IoError :=\n  let _ := (print \"say\")?\n  Ok x\n\
+                 def ask (g : Int -> Result Int IoError) : Result Int IoError := g 1\n\
+                 def two (r : Result Int IoError) : Int := 10 / 0\n\
+                 def main : Result Int IoError :=\n  let v := map two (map ask [say, say])\n  Ok v[0]\n";
+    let within = "type Holder := { g : Int -> Result Int IoError }\n\
+                  def say (x : Int) : Result Int IoError :=\n  let _ := (print \"say\")?\n  Ok x\n\
+                  def ask (h : Holder) : Result Int IoError :=\n  let g := h.g\n  g 1\n\
+                  def f (h : Holder) : Result Int IoError := ask h\n\
+                  def two (r : Result Int IoError) : Int := 10 / 0\n\
+                  def main : Result Int IoError :=\n  let h : Holder := { g := say }\n  \
+                    let v := map two (map f [h, h])\n  Ok v[0]\n";
     // Without a fault everything is as it was.
     let fine = "def f (x : Int) : Int := x * x\ndef g (x : Int) : Int := x + 1\n\
                 def h (a : Int) (x : Int) : Int := a + x\n\
@@ -154,6 +167,12 @@ fn functions_share_a_loop_only_so_that_nobody_can_tell() {
     for (tag, src, end) in [
         ("middle", middle, "division by zero\n"),
         ("deep", deep, "division by zero\n"),
+        ("value", value, "division by zero\n"),
+        (
+            "within",
+            within,
+            "say\nsay\np.ruchy: fault: division by zero\n",
+        ),
         ("fine", fine, "18\n"),
         ("print", print, "Ok 1\n"),
         ("divide", divide, "division by zero\n"),
