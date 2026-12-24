@@ -2,8 +2,8 @@
 //! loads nothing, runs no script and holds the same facts as JSON.
 
 use super::host::Host;
+use super::machine;
 use super::measure::Speed;
-use super::{avx2, machine};
 use super::{Judged, Verdict, SPEC_CASES};
 use crate::json::Json;
 use crate::lex::{lex, Tok};
@@ -44,8 +44,9 @@ pub(super) struct Report<'a> {
     pub range: Option<(f64, f64)>,
     /// Slices of one size were given one length.
     pub alike: bool,
-    /// With `--asm` and `--avx2`: how that body did against the safe ones.
-    pub choice: &'a str,
+    /// With `--asm` and `--avx2`: the style of that body, and how it did
+    /// against the safe ones.
+    pub choice: Option<(&'a str, &'a str)>,
     pub host: Host,
     /// Of Ruchy.
     pub version: &'a str,
@@ -69,6 +70,21 @@ fn text(raw: &str) -> String {
         }
     }
     out
+}
+
+/// The same, with what is between two backticks as code.
+fn ticked(raw: &str) -> String {
+    let raw = text(raw);
+    let mut out = String::new();
+    let mut rest = raw.as_str();
+    while let Some((before, code, after)) = rest
+        .split_once('`')
+        .and_then(|(a, b)| b.split_once('`').map(|(b, c)| (a, b, c)))
+    {
+        let _ = write!(out, "{before}<code>{code}</code>");
+        rest = after;
+    }
+    out + rest
 }
 
 /// `1234567` as `1,234,567`.
@@ -125,25 +141,33 @@ impl Report<'_> {
         }
     }
 
-    /// What was compared, in words that claim no more than was done.
     /// The body with `unsafe`: what is known of it, and its timings.
     fn choice(&self) -> String {
-        if self.choice.is_empty() {
+        let Some((style, said)) = self.choice else {
             return String::new();
-        }
-        let about = match self.styles[self.shown] {
-            machine::STYLE => "This body calls machine code. Lean has proven of its bytes that they give what the definition gives, for every slice. The Rust around them, and the safe body beside them, were tested as above and are not proven.",
-            avx2::STYLE => "This body has the safe Rust twice. The second is compiled for AVX2 and is called, with one <code>unsafe</code>, where the processor has it. Both were tested as above, and nothing is proven of them.",
-            _ => "It was not kept.",
         };
-        let lines = self.choice.lines().map(str::trim);
+        let about = match style {
+            machine::STYLE => "It calls machine code. Lean has proven, with a model of the processor, that its bytes give what the definition gives, for every slice. The Rust around them and the safe body beside them are not proven: they were tested, on this processor only.",
+            _ => "It has safe Rust twice, in one style or in two. The second is compiled for AVX2 and is called, with one <code>unsafe</code>, where the processor has it. Both were tested as above, and nothing is proven of them.",
+        };
+        // The nearest body is shown too where nothing was changed.
+        let kept = self.outcome != Outcome::Unchanged && self.styles[self.shown] == style;
+        let kept = if kept {
+            ""
+        } else {
+            "It was tried and not kept. "
+        };
         // `rows512  64 long, one after another: 1.257x`, and what is said of them.
-        let (speeds, said): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.ends_with('x'));
-        let mut out = format!("<h2>The body with <code>unsafe</code></h2>\n<p>{about}</p>\n");
+        let speed = |line: &&str| {
+            let last = line.rsplit(' ').next().and_then(|w| w.strip_suffix('x'));
+            last.is_some_and(|n| n.parse::<f64>().is_ok())
+        };
+        let (speeds, said): (Vec<&str>, Vec<&str>) = said.lines().map(str::trim).partition(speed);
+        let mut out = format!("<h2>The body with <code>unsafe</code></h2>\n<p>{kept}{about}</p>\n");
         for line in said {
             let first = line.chars().next().map_or(0, char::len_utf8);
             let line = line[..first].to_uppercase() + &line[first..];
-            let _ = writeln!(out, "<p>{}</p>", text(&line));
+            let _ = writeln!(out, "<p>{}</p>", ticked(&line));
             if line.ends_with(':') {
                 let speeds = text(&speeds.join("\n"));
                 let _ = writeln!(out, "<pre tabindex=\"0\">{speeds}</pre>");
@@ -152,6 +176,7 @@ impl Report<'_> {
         out
     }
 
+    /// What was compared, in words that claim no more than was done.
     fn compared(&self) -> String {
         let mut out = format!(
             "<p>Tested, not proved: {} for {} inputs. The Ruchy interpreter was asked for {} of them.</p>\n",
@@ -319,7 +344,7 @@ impl Report<'_> {
             ("one_length_for_equal_sizes", Json::Bool(self.alike)),
             (
                 "unsafe_body",
-                maybe((!self.choice.is_empty()).then(|| string(self.choice.trim_end()))),
+                maybe(self.choice.map(|(_, said)| string(said.trim_end()))),
             ),
             ("original_twice", speeds(self.copy, &[])),
             (

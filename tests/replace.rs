@@ -345,12 +345,36 @@ pub fn last(text: &[u8], one: u8) -> u64 { (*text.last().unwrap_or(&one)).into()
         page.contains("ruchy replace --asm --lengths 64,4096"),
         "the command"
     );
-    assert!(
-        page.contains("<p>Not kept: ") || page.contains("<p>Kept from "),
-        "what came of it"
-    );
+    the_page_has_what_was_said(&page, &ran.out);
     let ran = pair.check();
     assert_eq!(ran.status, Some(0), "{}", ran.err);
+}
+
+/// Of the body with `unsafe`, line by line.
+fn the_page_has_what_was_said(page: &str, out: &str) {
+    let from = "<h2>The body with <code>unsafe</code></h2>";
+    let (_, page) = page.split_once(from).expect("its section");
+    let (page, _) = page.split_once("<h2>").expect("the next");
+    let kept = page.contains("<p>Kept from ");
+    assert_eq!(kept, out.contains("  kept from "), "{page}{out}");
+    assert_ne!(kept, page.contains("<p>Not kept: "), "{page}");
+    assert_ne!(kept, page.contains("It was tried and not kept."), "{page}");
+    // Its timings, if there was a last round.
+    let after = |line: &&str| line.contains(" against the fastest without, ");
+    let mut lines = out.lines().skip_while(|line| !after(line));
+    let speeds: Vec<&str> = match lines.next() {
+        Some(_) => lines
+            .map_while(|l| l.ends_with('x').then(|| l.trim()))
+            .collect(),
+        None => vec![],
+    };
+    let shown = page.split_once("<pre tabindex=\"0\">").map(|(_, p)| p);
+    let shown = shown.and_then(|p| p.split_once("</pre>")).map(|(p, _)| p);
+    assert_eq!(shown.map_or(vec![], |p| p.lines().collect()), speeds);
+    assert!(
+        speeds.is_empty() || speeds.len() == 4,
+        "two lengths, two ways to call"
+    );
 }
 
 /// Adds the numbers of a text.
@@ -416,6 +440,7 @@ fn a_sum_of_numbers_is_compiled_for_avx2_on_x86_64() {
     let page = std::fs::read_to_string(&page).expect("the page");
     let command = "ruchy replace --avx2 --lengths 100,8192";
     assert!(page.contains(command), "the command");
+    the_page_has_what_was_said(&page, &ran.out);
     assert_eq!(pair.check().status, Some(0));
 }
 

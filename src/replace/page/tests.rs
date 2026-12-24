@@ -1,5 +1,6 @@
 use super::*;
 use crate::ast::Decl;
+use crate::replace::avx2;
 
 const GOLDEN: &str = include_str!("golden.html");
 
@@ -54,7 +55,7 @@ fn report<'a>(judged: &'a [Judged], copy: &'a [Speed], shapes: &'a [String]) -> 
         farthest: None,
         range: None,
         alike: false,
-        choice: "",
+        choice: None,
         host: host(),
         version: "5.21.0",
         features: &[],
@@ -108,7 +109,7 @@ fn no_text_ends_an_element_or_an_attribute() {
     report.after = bad;
     report.styles = vec![bad];
     report.farthest = Some(bad);
-    report.choice = bad;
+    report.choice = Some((bad, bad));
     report.new_order = true;
     report.host.cpu = bad.into();
     report.host.rustc = bad.into();
@@ -123,31 +124,41 @@ fn no_text_ends_an_element_or_an_attribute() {
     }
 }
 
-/// Only of machine code does a page say that something is proven.
+/// Only of machine code does a page say that something is proven, and of a
+/// body that was not kept it says so, also where it is the nearest and shown.
 #[test]
 fn a_page_says_what_is_proven_of_a_body_with_unsafe() {
     let judged = [judged(Verdict::Faster, [2.0, 1.25])];
     let (copy, shapes) = ([speed(1.0), speed(1.0)], shapes());
-    let of = |style, choice| {
+    let of = |outcome, shown, choice| {
         let mut report = report(&judged, &copy, &shapes);
-        (report.styles, report.choice) = (vec![style], choice);
+        (report.outcome, report.styles, report.choice) = (outcome, vec![shown], choice);
         report.page()
     };
-    let said = "  for each length:\n  rows 64 long: 1.257x\n  a b: 1.3x\n  kept from 31 on\n";
-    for (style, about) in [
-        (machine::STYLE, "Lean has proven of its bytes"),
-        (avx2::STYLE, "nothing is proven of them"),
-        ("chunks", "It was not kept."),
-    ] {
-        let page = of(style, said);
-        assert!(page.contains(about), "{style}: {page}");
-        let lines = "<p>For each length:</p>\n<pre tabindex=\"0\">rows 64 long: 1.257x\na b: 1.3x</pre>\n<p>Kept from 31 on</p>\n";
-        assert!(page.contains(lines), "{page}");
-        assert_eq!(page.contains("Lean has proven"), style == machine::STYLE);
-        let json = Json::Str(said.trim_end().into());
-        assert_eq!(get(&facts(&page), "unsafe_body"), &json);
+    let said = "  for each length:\n  rows 64 long: 1.257x\n  a b: 1.3x\n  proven: linux\n  kept, with `a<b`\n  a ` b\n";
+    for style in [machine::STYLE, avx2::STYLE] {
+        for (outcome, shown, kept) in [
+            (Outcome::Written, style, true),
+            (Outcome::Shown, style, true),
+            (Outcome::Unchanged, style, false),
+            (Outcome::Unchanged, "chunks", false),
+            (Outcome::Written, "chunks", false),
+        ] {
+            let page = of(outcome, shown, Some((style, said)));
+            let proven = style == machine::STYLE;
+            assert_eq!(
+                page.contains("Lean has proven, with a model of the processor"),
+                proven
+            );
+            assert_eq!(page.contains("nothing is proven of them"), !proven);
+            assert_eq!(page.contains("It was tried and not kept."), !kept, "{page}");
+            let lines = "<p>For each length:</p>\n<pre tabindex=\"0\">rows 64 long: 1.257x\na b: 1.3x</pre>\n<p>Proven: linux</p>\n<p>Kept, with <code>a&lt;b</code></p>\n<p>A ` b</p>\n";
+            assert!(page.contains(lines), "{page}");
+            let json = Json::Str(said.trim_end().into());
+            assert_eq!(get(&facts(&page), "unsafe_body"), &json);
+        }
     }
-    let page = of("chunks", "");
+    let page = of(Outcome::Written, "chunks", None);
     assert!(!page.contains("unsafe</code>"), "{page}");
     assert_eq!(get(&facts(&page), "unsafe_body"), &Json::Null);
 }
