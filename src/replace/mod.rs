@@ -20,7 +20,7 @@ mod trial;
 
 use crate::ir::{Func, Module};
 use crate::rust::plain::{self, Lanes, Style};
-use crate::types::Ty;
+use crate::types::{Size, Ty};
 use crate::value::Value;
 use measure::Speeds;
 use page::{Outcome, Report};
@@ -210,10 +210,19 @@ fn read(path: &Path) -> Result<String, String> {
 }
 
 /// `exp_f64,ln_f64=my_ln`: the built-ins the Rust file has.
-fn have(text: &str) -> std::collections::BTreeMap<String, String> {
+/// Names only: a mark that anyone may have edited is one place they are from.
+fn have(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let name = |t: &str| {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        t.chars().all(word) && !t.starts_with(|c: char| c.is_ascii_digit()) && !t.is_empty()
+    };
     let one = |t: &str| {
         let (ours, theirs) = t.split_once('=').unwrap_or((t, t));
-        (ours.trim().to_string(), theirs.trim().to_string())
+        let (ours, theirs) = (ours.trim(), theirs.trim());
+        match name(ours) && theirs.split("::").all(name) {
+            true => Ok((ours.to_string(), theirs.to_string())),
+            false => Err(format!("`{t}` is not the name of a function")),
+        }
     };
     text.split(',')
         .filter(|t| !t.trim().is_empty())
@@ -259,6 +268,14 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
             .iter()
             .zip(&found.params)
             .all(|(r, (_, t))| t.is(&f.regs[*r as usize]));
+    for (r, (name, _)) in f.params.iter().zip(&found.params).filter(|_| params) {
+        if let Ty::Vec(_, Size::Const(n)) = &f.regs[*r as usize] {
+            return Err(format!(
+                "`{name}` has {n} elements in the definition and any number in the function: \
+                 write the definition for a `Vec` of any length"
+            ));
+        }
+    }
     if params && !found.ret.slice && found.ret.is(&f.ret) {
         return match found.ret.most() {
             None => Ok(()),
@@ -356,7 +373,7 @@ fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, Str
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
     let mut out: Vec<Way> = Vec::new();
     let mut bodies: Vec<String> = Vec::new();
-    let have = have(&args.have);
+    let have = have(&args.have)?;
     for (style, how) in fitted(&have, found, &found.attributes()) {
         let body = plain::body(f, &names, &how)?;
         if bodies.contains(&body) {
@@ -557,7 +574,10 @@ fn replace(args: &Args) -> Result<String, String> {
     }
     let mut ways = ways(func, &found, &src, args)?;
     let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
+    numbers.extend(source::constants(&src, found.body.clone()));
     constants(&func.body, &mut numbers);
+    let mut seen = std::collections::HashSet::new();
+    numbers.retain(|n| seen.insert(n.to_bits()));
     if (args.asm || args.avx2) && (without_std(&src) || root_without_std(rust_file)) {
         return Err(NO_STD.into());
     }
@@ -666,6 +686,7 @@ fn replace(args: &Args) -> Result<String, String> {
         copy: &judge(&[], &measured.noise).speeds,
         shapes: &measure::shapes(&found, &args.lengths),
         inputs: measured.inputs,
+        wraps: measured.wraps,
         new_order: args.new_order,
         farthest: measured.farthest.as_deref(),
         range: args.range,
@@ -843,7 +864,7 @@ fn asked(
         let mut args = Vec::new();
         for (reg, (_, rust)) in f.params.iter().zip(&found.params) {
             let (item, len) = match &f.regs[*reg as usize] {
-                Ty::Vec(item, crate::types::Size::Const(n)) => (&**item, Some(*n as usize)),
+                Ty::Vec(item, Size::Const(n)) => (&**item, Some(*n as usize)),
                 Ty::Vec(item, _) => (&**item, Some(length)),
                 item => (item, None),
             };
@@ -1025,6 +1046,9 @@ fn report(
     if let Some(far) = &measured.farthest {
         out += &format!("  the new order moves a result by at most {far}\n");
     }
+    if measured.wraps {
+        out += "  without overflow checks the original wraps where the new body panics\n";
+    }
     if let Some((lo, hi)) = args.range {
         out += &format!("  whole numbers and timings are for inputs from {lo} to {hi}\n");
     }
@@ -1081,11 +1105,10 @@ fn mark(line: &str) -> Option<Mark<'_>> {
 /// Writes the body of every marked function again and compares.
 fn check(args: &Args) -> Result<String, String> {
     let src = read(Path::new(&args.target))?;
-    let (mut at, mut count, mut wrong) = (0, 0, Vec::new());
-    for line in src.split_inclusive('\n') {
-        let start = at + line.len() - line.trim_start().len();
-        at += line.len();
-        if !line.trim_start().starts_with(MARK) {
+    let (mut count, mut wrong) = (0, Vec::new());
+    for (piece, at) in source::pieces(&src) {
+        let (start, line) = (at.start, &src[at]);
+        if piece != source::Piece::Comment || !line.starts_with(MARK) {
             continue;
         }
         count += 1;
@@ -1116,6 +1139,11 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
     let (from, style) = (mark.from, mark.style);
     let (file, def) = split(from)?;
     let found = source::around(src, at)?;
+    if Path::new(file).is_absolute() {
+        return Err(format!(
+            "`{file}`: a mark names a file from the folder it is in"
+        ));
+    }
     let module = compile(&folder(&args.target).join(file))?;
     let func = definition(&module, def)?;
     if !src[found.body.start..at].trim().is_empty() {
@@ -1181,7 +1209,7 @@ fn styled(
     attributes: &str,
 ) -> Result<String, String> {
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-    let all = fitted(&have(used), found, attributes);
+    let all = fitted(&have(used)?, found, attributes);
     if let Some((_, how)) = all.iter().find(|(name, _)| *name == style) {
         return plain::body(func, &names, how);
     }
@@ -1194,14 +1222,31 @@ fn styled(
     Ok(body.replace(apart, &format!("{attributes}{apart}")))
 }
 
-/// A text without what a formatter may change.
-fn tight(text: &str) -> String {
-    let mut out: String = text.split_whitespace().collect();
-    for close in [")", "]", "}"] {
-        out = out.replace(&format!(",{close}"), close);
+/// The pieces of a text, without what a formatter may change. A comment ends
+/// with its line, so what follows it cannot be made a part of it.
+fn tight(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (piece, at) in source::pieces(text) {
+        let one = match piece {
+            source::Piece::Comment => {
+                let words: Vec<&str> = text[at].split_whitespace().collect();
+                words.join(" ")
+            }
+            _ => text[at].to_string(),
+        };
+        let last = out.last().map(String::as_str);
+        let gone = match one.as_str() {
+            ")" | "]" | "}" => last == Some(","),
+            // With `force_explicit_abi = false`.
+            "fn" => last == Some("\"C\""),
+            _ => false,
+        };
+        if gone {
+            out.pop();
+        }
+        out.push(one);
     }
-    // With `force_explicit_abi = false`.
-    out.replace("extern\"C\"fn", "externfn")
+    out
 }
 
 #[cfg(test)]

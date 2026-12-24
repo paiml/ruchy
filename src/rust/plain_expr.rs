@@ -34,6 +34,8 @@ pub(super) struct Expr {
     pub update: Option<(String, &'static str, String)>,
     /// The same value as a `usize`.
     pub place: Option<String>,
+    /// That value may be so large that a small number added to it wraps.
+    pub far: bool,
     /// The value, if it is a float literal.
     pub float: Option<f64>,
 }
@@ -54,6 +56,7 @@ impl Expr {
             step: None,
             update: None,
             place: None,
+            far: false,
             float: None,
         }
     }
@@ -97,7 +100,10 @@ impl Expr {
         let mut e = Expr::new(text, binds, &[]);
         e.untyped = !matches!(c, Const::Bool(_)) && !e.text.contains("::");
         match c {
-            Const::Nat(n) => e.place = Some(n.to_string()),
+            Const::Nat(n) => {
+                e.place = Some(n.to_string());
+                e.far = *n > 1 << 62;
+            }
             Const::F64(x) => e.float = Some(*x),
             Const::F32(x) => e.float = Some(f64::from(*x)),
             _ => {}
@@ -256,6 +262,7 @@ impl Expr {
             _ => Expr::new(format!("u64::from({})", self.text), POSTFIX, &[self]),
         };
         e.place = (item == "usize").then(|| self.text.clone());
+        e.far = true;
         e
     }
 

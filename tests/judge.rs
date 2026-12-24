@@ -327,6 +327,32 @@ def main : f64 := h (nat_to_f64 (f 3))
     assert!(out.contains(&format!("\n{limits}")), "{out}{err}");
 }
 
+/// A check that reads a secret and is not proven would tell of it when it
+/// faults: no way to ask gives a verdict on such a program or its Rust.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn a_check_that_could_tell_a_secret_is_refused_each_way() {
+    let lean = std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN names a Lean binary");
+    let dir = Folder::new("secret");
+    let file = dir.write(
+        "blind.ruchy",
+        "\
+def blind (k : secret Int) (x : Int) : secret Int := k + x
+def one (x : f64) : f64 := x + 1.0
+def h (x : f64) : f64 := one x
+def main : f64 := h 1.0
+",
+    );
+    let recipe = dir.write("recipe", "inline h one\n");
+    for way in [&["--no-timing"][..], &["--code"], &[]] {
+        let args = [way, &[&file, &recipe]].concat();
+        let (status, out, err) = judge(&args, Some(&lean), &dir.0);
+        assert_ne!(status, Some(0), "{way:?}: {out}");
+        assert!(err.contains("secret"), "{way:?}: {err}{out}");
+        assert!(!out.contains("fn "), "{way:?}: {out}");
+    }
+}
+
 /// The search tells each try, writes down what is faster, and leaves a file
 /// that is there alone.
 #[test]

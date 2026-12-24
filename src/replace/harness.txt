@@ -73,9 +73,9 @@ impl Val for u64 {
     fn from_bits64(b: u64) -> Self { b }
 }
 macro_rules! small {
-    ($($t:ident)*) => { $(
+    ($($t:ident $edges:ident)*) => { $(
         impl Val for $t {
-            fn edges() -> &'static [Self] { &[0, 1, 2, 47, 48, $t::MAX / 2, $t::MAX / 2 + 1, $t::MAX - 1, $t::MAX] }
+            fn edges() -> &'static [Self] { $edges }
             fn wider(r: &mut Rng) -> Self { Self::usual(r) }
             fn usual(r: &mut Rng) -> Self { if WHOLE_ANY { r.next() as $t } else { Self::near(r, LEAST, MOST) } }
             // Few different ones as well, so that some are equal.
@@ -88,7 +88,7 @@ macro_rules! small {
         impl Raw for $t { fn raw(self) -> u64 { self as u64 } }
     )* };
 }
-small!(u8 u16 u32 usize);
+small!(u8 EDGE_U8 u16 EDGE_U16 u32 EDGE_U32 usize EDGE_USIZE);
 impl Val for bool {
     fn edges() -> &'static [Self] { &[false, true] }
     fn any(r: &mut Rng) -> Self { r.next() & 1 == 1 }
@@ -170,7 +170,8 @@ fn said(o: Option<Out>) -> String {
 /// and when there is none.
 ///
 /// `loose`: built without overflow checks, where the original may give a
-/// wrapped number and the candidate panics.
+/// wrapped number and the candidate panics, which is said (`WRAPS`).
+static WRAPS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn compare(ways: &[Way], i: &In, loose: bool) -> Option<(usize, String)> {
     let want = guarded(&ways[0], i);
     let first = if NEW_ORDER && want.is_some() { guarded(&ways[2], i) } else { want };
@@ -178,6 +179,9 @@ fn compare(ways: &[Way], i: &In, loose: bool) -> Option<(usize, String)> {
         let got = guarded(w, i);
         if NEW_ORDER && !loose && want.is_some() && got.is_none() {
             return Some((k - 2, format!("for {} the original gives {} and the new one a panic", short(i), said(want))));
+        }
+        if loose && got.is_none() && want.is_some() {
+            WRAPS.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         if got.map(Val::bits) != first.map(Val::bits) && !(loose && got.is_none()) {
             let whose = if NEW_ORDER && want.is_some() { "the first new body" } else { "the original" };
@@ -207,6 +211,10 @@ fn check(ways: &[Way], loose: bool) -> Result<u64, (usize, String)> {
                 };
                 for i in edges.iter().skip(t).step_by(threads) {
                     if look(i) { break; }
+                }
+                for k in (t..32).step_by(threads) {
+                    let mut r = Rng(0xfa5 + k as u64);
+                    for n in FAR { look(&usual(&mut r, *n)); }
                 }
                 for _ in 0..SAMPLES / threads {
                     if look(&any(&mut r)) { break; }
@@ -323,7 +331,7 @@ fn main() {
         "check" => spec(&ways, &args[2]).and_then(|n| {
             check(&ways, false).map(|m| if EVERY { 1 << 32 } else { n + m })
         }),
-        "loose" => check(&ways, true),
+        "loose" => spec(&ways, &args[2]).and_then(|_| check(&ways, true)),
         _ => {
             // The inputs lie at another address in each run.
             let shift = vec![0u8; std::process::id() as usize % 4096];
@@ -346,7 +354,11 @@ fn main() {
         }
     };
     match done {
-        Ok(n) => println!("ok {n}{}", if NEW_ORDER { farthest(&ways) } else { String::new() }),
+        Ok(n) => {
+            let far = if NEW_ORDER { farthest(&ways) } else { String::new() };
+            let wraps = WRAPS.load(std::sync::atomic::Ordering::Relaxed);
+            println!("ok {n}{far}{}", if wraps { " wraps" } else { "" });
+        }
         Err((k, text)) => println!("bad {k} {text}"),
     }
 }

@@ -85,6 +85,9 @@ pub(super) fn shapes(found: &Found, lengths: &[usize]) -> Vec<String> {
 
 pub(super) struct Measured {
     pub inputs: u64,
+    /// For some input the original gives a number without overflow checks
+    /// and the new body panics.
+    pub wraps: bool,
     /// For a new order: how far it is from the old one, and both results.
     pub farthest: Option<String>,
     /// The original against a copy of itself.
@@ -115,6 +118,7 @@ impl Drop for Folder {
 pub(super) fn run(job: &Job) -> Result<Measured, String> {
     let dir = Folder::new()?;
     let mut mods = vec!["original".to_string(), "again".to_string()];
+    there(job, &dir)?;
     dir.write("original.rs", &open(job, job.original))?;
     dir.write("again.rs", &open(job, job.original))?;
     for (k, text) in job.candidates.iter().enumerate() {
@@ -135,19 +139,24 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
     });
     let (checked, plain) = (checked?, plain?);
     let spec = dir.0.join("spec.txt").display().to_string();
-    let (mut inputs, mut farthest) = (0, None);
+    let (mut inputs, mut farthest, mut wraps) = (0, None, false);
     // Both builds are given the same inputs, which count once.
-    for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
+    for (exe, args) in [(&checked, ["check", &spec]), (&plain, ["loose", &spec])] {
         let said = start(exe, &args)?;
         let mut words = said.strip_prefix("ok ").unwrap_or("").split_whitespace();
         let count = words.next().and_then(|n| n.parse::<u64>().ok());
         inputs = inputs.max(count.ok_or_else(|| wrong(&said))?);
-        if let [far, before, after] = words.collect::<Vec<_>>()[..] {
+        let mut words: Vec<&str> = words.collect();
+        let all = words.len();
+        words.retain(|w| *w != "wraps");
+        wraps |= words.len() < all;
+        if let [far, before, after] = words[..] {
             farthest = Some(format!("{far} of it: {after}, was {before}"));
         }
     }
     let mut got = Measured {
         inputs,
+        wraps,
         farthest,
         noise: Vec::new(),
         ways: vec![Vec::new(); job.candidates.len()],
@@ -202,6 +211,38 @@ fn read_times(said: &str, ways: usize, shapes: usize) -> Option<Vec<Speeds>> {
         lines += 1;
     }
     (lines == shapes * ways).then_some(all)
+}
+
+/// Whether the function is compiled at all: under a `cfg` that does not hold
+/// another of its name would be compared.
+fn there(job: &Job, dir: &Folder) -> Result<(), String> {
+    const SEEN: &str = "ruchy replace looks for this";
+    if !job.found.cfg {
+        return Ok(());
+    }
+    let (before, after) = (job.found.body.start, job.found.body.end);
+    let body = format!(" compile_error!({SEEN:?}) ");
+    let text = format!(
+        "{}{body}{}",
+        &job.original[..before],
+        &job.original[after..]
+    );
+    dir.write("there.rs", &text)?;
+    let done = Command::new("rustc")
+        .args(["--crate-type", "lib", "--emit", "metadata", "--edition"])
+        .arg(job.edition)
+        .arg("-o")
+        .arg(dir.0.join("there"))
+        .arg(dir.0.join("there.rs"))
+        .output()
+        .map_err(|e| format!("start rustc: {e}"))?;
+    match String::from_utf8_lossy(&done.stderr).contains(SEEN) {
+        true => Ok(()),
+        false => Err(format!(
+            "`{}` is under a `cfg` that does not hold here, so nothing would be compared",
+            job.name
+        )),
+    }
 }
 
 fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBuf, String> {
@@ -388,9 +429,14 @@ fn program(job: &Job, mods: &[String]) -> String {
         "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}\nconst EVERY: bool = {every};"
     );
     out += &features(job.found);
+    let long = if slices {
+        far(&job.numbers, job.lengths)
+    } else {
+        vec![]
+    };
     let _ = writeln!(
         out,
-        "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};",
+        "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};\nconst FAR: &[usize] = &{long:?};",
         job.new_order,
         if slices { job.lengths } else { &[0] }
     );
@@ -431,6 +477,21 @@ pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
             ]
         })
         .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The lengths that are timed, and those around greater whole numbers of
+/// the source: a few inputs of each are compared.
+fn far(numbers: &[f64], timed: &[usize]) -> Vec<usize> {
+    let whole = numbers
+        .iter()
+        .filter(|n| n.fract() == 0.0 && **n > 5000.0 && **n <= 65_536.0);
+    let near = whole
+        .take(12)
+        .flat_map(|n| [*n as usize - 1, *n as usize, *n as usize + 1]);
+    let mut out: Vec<usize> = near.chain(timed.iter().copied()).collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -527,7 +588,8 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
         whole.extend([-1, 0, 1].map(|d| *n as i128 + d));
     }
     whole.retain(|n| near(*n));
-    whole.push(range.map_or(0, |(lo, _)| lo.ceil() as i128));
+    // Of a range without a whole number of the type, the nearest.
+    whole.push(range.map_or(0, |(lo, _)| i128::from(lo.ceil() as i64)));
     whole.sort_unstable();
     whole.dedup();
     let signed = whole.iter().filter(|n| i64::try_from(**n).is_ok());
@@ -550,4 +612,33 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
         )
         + &list("EDGE_I64", "i64", signed.map(i128::to_string).collect())
         + &list("EDGE_U64", "u64", plus)
+        + &small(numbers, range)
+}
+
+/// The same for the smaller types: around the zero and the 1 of a text, and
+/// the limits, too.
+fn small(numbers: &[f64], range: Option<(f64, f64)>) -> String {
+    let near = |n: &u64| range.is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi);
+    let whole = numbers
+        .iter()
+        .take(12)
+        .filter(|n| n.fract() == 0.0 && (1.0..1.0e18).contains(*n));
+    let around: Vec<u64> = whole
+        .flat_map(|n| [*n as u64 - 1, *n as u64, *n as u64 + 1])
+        .filter(near)
+        .collect();
+    let list = |(ty, most): (&str, u64)| {
+        let mut all = vec![0, 1, 2, 47, 48, most / 2, most / 2 + 1, most - 1, most];
+        all.extend(around.iter().filter(|n| **n <= most));
+        all.sort_unstable();
+        all.dedup();
+        format!("const EDGE_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
+    };
+    let types = [
+        ("u8", u8::MAX.into()),
+        ("u16", u16::MAX.into()),
+        ("u32", u32::MAX.into()),
+        ("usize", u64::MAX),
+    ];
+    types.into_iter().map(list).collect()
 }

@@ -51,6 +51,7 @@ fn report<'a>(judged: &'a [Judged], copy: &'a [Speed], shapes: &'a [String]) -> 
         copy,
         shapes,
         inputs: 202_000,
+        wraps: false,
         new_order: false,
         farthest: None,
         range: None,
@@ -109,6 +110,7 @@ fn no_text_ends_an_element_or_an_attribute() {
     report.after = bad;
     report.styles = vec![bad];
     report.farthest = Some(bad);
+    report.wraps = true;
     report.choice = Some((bad, bad));
     report.new_order = true;
     report.host.cpu = bad.into();
