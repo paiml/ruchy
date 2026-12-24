@@ -43,7 +43,8 @@ fn escaped_fns(module: &Module) -> BTreeSet<&str> {
     }
     let mut out = BTreeSet::new();
     for f in &module.fns {
-        if f.name == "main" || f.tool || f.export {
+        // `ruchy test` calls each `test_` function itself.
+        if f.name == "main" || f.name.starts_with("test_") || f.tool || f.export {
             out.insert(f.name.as_str());
         }
         scan(&f.body, false, &mut out);

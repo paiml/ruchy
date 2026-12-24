@@ -19,7 +19,7 @@
 use crate::effect::Effects;
 use crate::ir::{Cond, Func, Module, Op, Reg};
 use crate::stack;
-use crate::types::Ty;
+use crate::types::{Size, Ty};
 use std::collections::{BTreeMap, HashMap};
 
 /// The registers written so far, or `None` where control cannot be.
@@ -326,6 +326,20 @@ fn is_int_or_nat(t: &Ty) -> bool {
     matches!(unsecret(t), Ty::Int | Ty::Nat | Ty::Fin(_))
 }
 
+/// Whether a value of the type `from` is one of the type `to` also in its
+/// size: a `Fin` comes from nothing but a `Fin` of the same size, and a
+/// vector of a stated length from none of another.
+fn sized(to: &Ty, from: &Ty) -> bool {
+    match (unsecret(to), unsecret(from)) {
+        (Ty::Fin(n), other) => matches!(other, Ty::Fin(m) if m == n),
+        (Ty::Vec(to, n), Ty::Vec(from, m)) => {
+            sized(to, from) && !matches!((n, m), (Size::Const(n), Size::Const(m)) if n != m)
+        }
+        (Ty::Tuple(to), Ty::Tuple(from)) => to.iter().zip(from).all(|(to, from)| sized(to, from)),
+        _ => true,
+    }
+}
+
 fn same_base(a: &Ty, b: &Ty) -> bool {
     match (unsecret(a), unsecret(b)) {
         (Ty::Fin(_), Ty::Nat) | (Ty::Nat, Ty::Fin(_)) | (Ty::Fin(_), Ty::Fin(_)) => true,
@@ -384,7 +398,7 @@ fn verify_op_types(
             }
         }
         Op::Move(d, a) => {
-            if !same_base(reg(*d), reg(*a)) {
+            if !same_base(reg(*d), reg(*a)) || !sized(reg(*d), reg(*a)) {
                 return err(format!(
                     "move r{d} ({}) <- r{a} ({}) mismatch",
                     reg(*d),
@@ -503,7 +517,10 @@ fn verify_op_types(
             }
         },
         Op::List(d, args) => match unsecret(reg(*d)) {
-            Ty::Vec(elem, _) => {
+            Ty::Vec(elem, size) => {
+                if matches!(size, Size::Const(n) if *n != args.len() as u64) {
+                    return err(format!("list of {} into r{d} ({})", args.len(), reg(*d)));
+                }
                 for a in args {
                     if !same_base(reg(*a), elem) {
                         return err(format!("list elem r{a} ({}) != ({elem})", reg(*a)));

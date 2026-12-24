@@ -569,18 +569,29 @@ fn proved(
     only: Option<&str>,
 ) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
-    let filtered_mod = only.map(|prefix| Module {
+    if let Err(problem) = crate::sites::check(&module.dump(), &found) {
+        return (Err(format!("{file}: {problem}\n")), REJECTED);
+    }
+    let every = found.len();
+    let asked = |name: &str| only.is_none_or(|prefix| name.starts_with(prefix));
+    // Whether a `requires` holds is a question to every caller, so with
+    // one the whole program is looked at.
+    let part = only.filter(|_| {
+        let mut fns = module.fns.iter();
+        fns.all(|f| !asked(&f.name) || f.requires.is_empty())
+    });
+    let filtered_mod = part.map(|_| Module {
         types: module.types.clone(),
         fns: module
             .fns
             .iter()
-            .filter(|f| f.name.starts_with(prefix))
+            .filter(|f| asked(&f.name))
             .cloned()
             .collect(),
     });
     let target_mod = filtered_mod.as_ref().unwrap_or(module);
-    if let Some(prefix) = only {
-        found.retain(|o| o.func.starts_with(prefix));
+    if part.is_some() {
+        found.retain(|o| asked(&o.func));
     }
     let checked = if found.is_empty() {
         String::new()
@@ -590,7 +601,17 @@ fn proved(
             Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
         }
     };
-    if let Err(problem) = crate::oblige::secret(target_mod, &found) {
+    found.retain(|o| asked(&o.func));
+    let asked_mod = Module {
+        types: module.types.clone(),
+        fns: target_mod
+            .fns
+            .iter()
+            .filter(|f| asked(&f.name))
+            .cloned()
+            .collect(),
+    };
+    if let Err(problem) = crate::oblige::secret(&asked_mod, &found) {
         return (Err(format!("{file}: {problem}\n")), REJECTED);
     }
     let proven = found.iter().all(|o| o.status == Status::Proven);
@@ -619,6 +640,10 @@ fn proved(
             ("proven_count".into(), Json::Int(proven_count as i64)),
             ("checked_count".into(), Json::Int(checked_count as i64)),
             ("total".into(), Json::Int(found.len() as i64)),
+            (
+                "not_asked_for".into(),
+                Json::Int((every - found.len()) as i64),
+            ),
             ("ok".into(), Json::Bool(status == OK)),
             ("all_proven".into(), Json::Bool(proven)),
             ("obligations".into(), Json::Array(items)),
@@ -631,7 +656,15 @@ fn proved(
     } else {
         ""
     };
-    let report = crate::oblige::report(&found) + &given + &checked + hint;
+    let others = match (every - found.len(), only) {
+        (n @ 1.., Some(prefix)) => {
+            format!(
+                "not asked for: {n} obligations of functions that do not start with `{prefix}`\n"
+            )
+        }
+        _ => String::new(),
+    };
+    let report = crate::oblige::report(&found) + &others + &given + &checked + hint;
     (Ok(report), status)
 }
 
