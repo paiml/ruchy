@@ -57,7 +57,7 @@ fn lowered(src: &str) -> crate::ir::Module {
 #[test]
 fn every_operation_on_floats_gives_the_bits_of_the_interpreter() {
     let (mut source, mut wat) = (String::new(), String::from("(module\n"));
-    let (mut names, mut checks, mut refused) = (Vec::new(), String::new(), Vec::new());
+    let (mut names, mut checks) = (Vec::new(), String::new());
     let mut want = Vec::new();
     for (k, (text, types, ret)) in functions().into_iter().enumerate() {
         let params: Vec<String> = ["a", "b", "c"]
@@ -68,10 +68,7 @@ fn every_operation_on_floats_gives_the_bits_of_the_interpreter() {
         let one = format!("def p{k} {} : {ret} := {text}\n", params.join(" "));
         let module = lowered(&format!("{one}def main : Int := 0\n"));
         let name = format!("p{k}");
-        if super::emit_direct(&module, &[&name]).is_err() {
-            refused.push(text);
-            continue;
-        }
+        super::emit_direct(&module, &[&name]).unwrap_or_else(|e| panic!("{text}: {e}"));
         source += &one;
         let ready = Ready::new(&module, Engine::Interpreter).unwrap_or_else(|e| panic!("{e}"));
         let _ = writeln!(
@@ -112,11 +109,7 @@ fn every_operation_on_floats_gives_the_bits_of_the_interpreter() {
         want.push((text, hash));
         names.push(name);
     }
-    assert!(
-        names.len() > 70,
-        "{} functions, refused: {refused:?}",
-        names.len()
-    );
+    assert!(names.len() > 70, "{} functions", names.len());
     let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") else {
         return assert_eq!(std::env::var_os("RUCHY_REQUIRE_WASMTIME"), None);
     };

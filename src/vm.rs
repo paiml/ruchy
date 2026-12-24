@@ -359,7 +359,7 @@ fn canon32(x: f32) -> f32 {
 
 /// Float arithmetic, with one NaN for every NaN.
 macro_rules! float {
-    ($op:expr, $x:expr, $y:expr, $canon:ident, $make:path) => {{
+    ($op:expr, $x:expr, $y:expr, $canon:ident) => {{
         let result = match $op {
             BinOp::Add => $x + $y,
             BinOp::Sub => $x - $y,
@@ -368,12 +368,12 @@ macro_rules! float {
             BinOp::Rem => $x % $y,
             _ => return Err(bad("not an arithmetic operation")),
         };
-        Ok($make($canon(result)))
+        Ok($canon(result))
     }};
 }
 
 macro_rules! whole {
-    ($op:expr, $x:expr, $y:expr, $wrap:path) => {{
+    ($op:expr, $x:expr, $y:expr) => {{
         let (x, y) = ($x, $y);
         let result = match $op {
             BinOp::Add => x.checked_add(y),
@@ -384,7 +384,7 @@ macro_rules! whole {
             BinOp::Rem => x.checked_rem(y),
             _ => return Err(bad("not an arithmetic operation")),
         };
-        result.map($wrap).ok_or(Fault::Overflow)
+        result.ok_or(Fault::Overflow)
     }};
 }
 
@@ -393,10 +393,10 @@ macro_rules! whole {
 /// divided by `-1`, or its remainder, faults.
 fn scalar(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
     match (a, b) {
-        (Value::Int(x), Value::Int(y)) => whole!(op, *x, *y, Value::Int),
-        (Value::Nat(x), Value::Nat(y)) => whole!(op, *x, *y, Value::Nat),
-        (Value::F64(x), Value::F64(y)) => float!(op, *x, *y, canon, Value::F64),
-        (Value::F32(x), Value::F32(y)) => float!(op, *x, *y, canon32, Value::F32),
+        (Value::Int(x), Value::Int(y)) => whole!(op, *x, *y).map(Value::Int),
+        (Value::Nat(x), Value::Nat(y)) => whole!(op, *x, *y).map(Value::Nat),
+        (Value::F64(x), Value::F64(y)) => float!(op, *x, *y, canon).map(Value::F64),
+        (Value::F32(x), Value::F32(y)) => float!(op, *x, *y, canon32).map(Value::F32),
         _ => Err(bad(
             "arithmetic on values that are not two numbers of one type",
         )),
@@ -438,15 +438,49 @@ fn ordered(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
     })
 }
 
-fn bin(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
+/// The answer of a comparison.
+fn compared(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
     let same = || equal(a, b).ok_or_else(|| bad("`==` on values without it"));
-    Ok(match op {
-        BinOp::Eq => Value::Bool(same()?),
-        BinOp::Ne => Value::Bool(!same()?),
-        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => Value::Bool(ordered(op, a, b)?),
-        BinOp::And | BinOp::Or => return Err(bad("`and` and `or` are not operations")),
-        _ => return arith(op, a, b),
-    })
+    match op {
+        BinOp::Eq => same(),
+        BinOp::Ne => Ok(!same()?),
+        BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => ordered(op, a, b),
+        _ => Err(bad("`and` and `or` are not operations")),
+    }
+}
+
+/// Runs an operation on two registers. A number goes from the operation
+/// right to its register. Where a `Value` is put together first, rustc may
+/// copy it over the stack in parts of other sizes than it was written in,
+/// and a processor waits for each: on arm64 that made loops take 1.5 times
+/// as long.
+fn bin(frame: &mut [Value], d: Reg, op: BinOp, a: Reg, b: Reg) -> Result<(), Fault> {
+    use BinOp::{Add, Div, Mul, Rem, Sub};
+    let (a, b) = (&frame[a as usize], &frame[b as usize]);
+    let value = if matches!(op, Add | Sub | Mul | Div | Rem) {
+        match (a, b) {
+            (&Value::Int(x), &Value::Int(y)) => {
+                let z = whole!(op, x, y)?;
+                frame[d as usize].put(Value::Int(z));
+                return Ok(());
+            }
+            (&Value::Nat(x), &Value::Nat(y)) => {
+                let z = whole!(op, x, y)?;
+                frame[d as usize].put(Value::Nat(z));
+                return Ok(());
+            }
+            (&Value::F64(x), &Value::F64(y)) => {
+                let z = float!(op, x, y, canon)?;
+                frame[d as usize].put(Value::F64(z));
+                return Ok(());
+            }
+            _ => arith(op, a, b)?,
+        }
+    } else {
+        Value::Bool(compared(op, a, b)?)
+    };
+    frame[d as usize].put(value);
+    Ok(())
 }
 
 fn negated(a: &Value) -> Result<Value, Fault> {
@@ -525,29 +559,53 @@ pub(crate) fn step(code: &Code, frame: &mut [Value], ins: Ins) -> Result<(), Fau
     Ok(())
 }
 
+/// Puts a copy of a value into a register, a number without a `Value`
+/// between (see `bin`).
+macro_rules! copy {
+    ($frame:expr, $d:expr, $from:expr) => {
+        match $from {
+            &Value::Int(x) => $frame[$d as usize].put(Value::Int(x)),
+            &Value::Nat(x) => $frame[$d as usize].put(Value::Nat(x)),
+            &Value::F64(x) => $frame[$d as usize].put(Value::F64(x)),
+            other => {
+                let value = other.clone();
+                $frame[$d as usize].put(value);
+            }
+        }
+    };
+}
+
 /// The instructions that make a value from their operands. `false`
 /// for any other instruction.
 fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
     let reg = |r: Reg| &frame[r as usize];
-    let (dst, value) = match ins {
-        Ins::Const(d, k) => (d, code.consts[k as usize].clone()),
-        Ins::Move(d, a) => (d, reg(a).clone()),
-        Ins::Bin(d, op, a, b) => (d, bin(op, reg(a), reg(b))?),
-        Ins::Un(d, op, a) => (d, un(op, reg(a))?),
+    match ins {
+        Ins::Const(d, k) => copy!(frame, d, &code.consts[k as usize]),
+        Ins::Move(d, a) => copy!(frame, d, reg(a)),
+        Ins::Bin(d, op, a, b) => bin(frame, d, op, a, b)?,
+        Ins::Un(d, op, a) => {
+            let value = un(op, reg(a))?;
+            frame[d as usize].put(value);
+        }
         Ins::Closure(d, func, caps) => {
             let caps = Items(values(code, frame, caps));
             let target = Target::Fn(func);
-            (d, Value::Fn(Rc::new(FnVal { target, caps })))
+            frame[d as usize].put(Value::Fn(Rc::new(FnVal { target, caps })));
         }
         Ins::PrimRef(d, prim) => {
             let (target, caps) = (Target::Prim(prim), Items::default());
-            (d, Value::Fn(Rc::new(FnVal { target, caps })))
+            frame[d as usize].put(Value::Fn(Rc::new(FnVal { target, caps })));
         }
-        Ins::Agg(d, parts) => (d, Value::Agg(held(code, frame, parts))),
-        Ins::Variant(d, index, fields) => (d, Value::Variant(index, held(code, frame, fields))),
+        Ins::Agg(d, parts) => {
+            let parts = held(code, frame, parts);
+            frame[d as usize].put(Value::Agg(parts));
+        }
+        Ins::Variant(d, index, fields) => {
+            let fields = held(code, frame, fields);
+            frame[d as usize].put(Value::Variant(index, fields));
+        }
         _ => return Ok(false),
-    };
-    frame[dst as usize].put(value);
+    }
     Ok(true)
 }
 
@@ -555,49 +613,54 @@ fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
 fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
     let missing = || bad("a part the value does not have");
     let reg = |r: Reg| &frame[r as usize];
-    let (dst, value) = match ins {
+    match ins {
         Ins::Get(d, a, i) => {
             let part = items(reg(a))?.get(i as usize);
-            (d, part.ok_or_else(missing)?.clone())
+            copy!(frame, d, part.ok_or_else(missing)?);
         }
-        Ins::IsVariant(d, a, v) => match reg(a) {
-            Value::Variant(index, _) => (d, Value::Bool(*index == v)),
-            _ => return Err(bad("a value that is not a variant")),
-        },
-        Ins::Payload(d, a, v, i) => match reg(a) {
-            Value::Variant(index, fields) if *index == v => (
-                d,
-                fields
-                    .as_slice()
-                    .get(i as usize)
-                    .ok_or_else(missing)?
-                    .clone(),
-            ),
-            _ => return Err(bad("a value that is not the variant read")),
-        },
-        Ins::Len(d, a) => match reg(a) {
-            Value::Str(text) => (d, Value::Nat(text.len() as u64)),
-            other => (d, Value::Nat(items(other)?.len() as u64)),
-        },
+        Ins::IsVariant(d, a, v) => {
+            let Value::Variant(index, _) = reg(a) else {
+                return Err(bad("a value that is not a variant"));
+            };
+            let same = *index == v;
+            frame[d as usize].put(Value::Bool(same));
+        }
+        Ins::Payload(d, a, v, i) => {
+            let fields = match reg(a) {
+                Value::Variant(index, fields) if *index == v => fields.as_slice(),
+                _ => return Err(bad("a value that is not the variant read")),
+            };
+            copy!(frame, d, fields.get(i as usize).ok_or_else(missing)?);
+        }
+        Ins::Len(d, a) => {
+            let len = match reg(a) {
+                Value::Str(text) => text.len(),
+                other => items(other)?.len(),
+            };
+            frame[d as usize].put(Value::Nat(len as u64));
+        }
         Ins::Index(d, a, i) => match reg(a) {
             Value::Str(text) => {
                 let bytes = text.as_bytes();
-                let at = position(reg(i), bytes.len())?;
-                (d, Value::Nat(u64::from(bytes[at])))
+                let byte = bytes[position(reg(i), bytes.len())?];
+                frame[d as usize].put(Value::Nat(u64::from(byte)));
             }
             other => {
                 let all = items(other)?;
-                (d, all[position(reg(i), all.len())?].clone())
+                copy!(frame, d, &all[position(reg(i), all.len())?]);
             }
         },
         Ins::SetIndex(d, a, i, v) => {
             let at = position(reg(i), items(reg(a))?.len())?;
-            (d, replaced(frame, d, a, at, v)?)
+            let whole = replaced(frame, d, a, at, v)?;
+            frame[d as usize].put(whole);
         }
-        Ins::SetField(d, a, i, v) => (d, replaced(frame, d, a, i as usize, v)?),
+        Ins::SetField(d, a, i, v) => {
+            let whole = replaced(frame, d, a, i as usize, v)?;
+            frame[d as usize].put(whole);
+        }
         _ => return Err(bad("an instruction the interpreter does not have")),
-    };
-    frame[dst as usize].put(value);
+    }
     Ok(())
 }
 
