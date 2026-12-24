@@ -3,27 +3,27 @@
 use super::{ts, ACCENT, BORDER, CARD, MUTED, TEXT};
 use presentar_core::{Canvas, Point, RecordingCanvas, Rect};
 
-/// Output, command, and what checks it. `THREAT_MODEL.md` has each in full.
+/// Output, command, and what checks it, in one line each.
 const ROWS: [[&str; 3]; 6] = [
     [
         "Rust",
         "ruchy transpile",
-        "Keeps every check that Lean did not prove",
+        "Makes the interpreter's checks, but for two limits and those that a theorem of Lean covers",
     ],
     [
         "WebAssembly",
         "ruchy wasm --direct",
-        "Tested to give the interpreter's results and faults",
+        "Tests compare its results and faults with the interpreter's",
     ],
     [
         "A function of your crate",
         "ruchy replace",
-        "Taken if it was faster (--allow-tie: or as fast), with the same result for every input tried",
+        "Compared with the old one (--new-order: with the interpreter) on many inputs, and timed",
     ],
     [
         "The same for AVX2",
         "ruchy replace --avx2",
-        "Compiled a second time, for AVX2, and used if the processor has it",
+        "No proof: compared in the same way. Runs from a measured length on, if there is AVX2",
     ],
     [
         "PTX for NVIDIA GPUs",
@@ -33,12 +33,13 @@ const ROWS: [[&str; 3]; 6] = [
     [
         "Machine code",
         "ruchy replace --asm",
-        "Proven by Lean, to the byte: count on arm64 and x86_64, parse on x86_64",
+        "Proven by Lean, to the byte: count on arm64, count on x86_64, parse on x86_64. \
+         Short slices run safe Rust",
     ],
 ];
 
 pub fn draw(c: &mut RecordingCanvas, w: f32) {
-    let title = "Panel 6: What Ruchy writes, and what checks it";
+    let title = "Panel 6: What Ruchy writes, and what checks it (in full: THREAT_MODEL.md)";
     c.draw_text(title, Point::new(20.0, 30.0), &ts(16.0, TEXT));
     for (i, [output, command, check]) in ROWS.into_iter().enumerate() {
         let y = 48.0 + 56.0 * i as f32;
@@ -53,8 +54,7 @@ pub fn draw(c: &mut RecordingCanvas, w: f32) {
 
 #[cfg(test)]
 mod tests {
-    /// Each function that the page calls proven has its bytes in `lean/asm`, and the
-    /// other way round.
+    /// The functions that the page calls proven are those with their bytes in `lean/asm`.
     #[test]
     fn the_functions_in_machine_code_are_those_of_lean_asm() {
         let mut found = Vec::new();
@@ -62,13 +62,13 @@ mod tests {
             for file in std::fs::read_dir(format!("../lean/asm/{arch}")).unwrap() {
                 let file = file.unwrap().file_name().into_string().unwrap();
                 if let Some((name, "bytes" | "words")) = file.split_once('.') {
-                    found.push((name.replace("_simple", ""), arch));
+                    found.push(format!("{} on {arch}", name.replace("_simple", "")));
                 }
             }
         }
         found.sort();
-        let named = [("count", "arm64"), ("count", "x86_64"), ("parse", "x86_64")];
-        assert_eq!(found, named.map(|(n, a)| (n.to_string(), a)));
-        assert!(super::ROWS[5][2].ends_with(": count on arm64 and x86_64, parse on x86_64"));
+        let row = super::ROWS[5][2];
+        let named = row.split(". ").next().unwrap().split(": ").nth(1);
+        assert_eq!(named, Some(found.join(", ").as_str()));
     }
 }
