@@ -59,7 +59,8 @@
 - **What an outside audit found about `ruchy wasm --direct` and the JIT:** (#439)
   - A `requires` or `ensures` that writes to its own copy of a vector or a record changed the caller's, or the result, or let a false contract pass.
   - The module did not count `MAX_STACK_REGISTERS`, and gave a value where the interpreter faults. It is fault 7 now.
-  - `x * 1.0`, `min_f64`, `max_f64`, `clamp`, `lerp`, `relu`, `hypot` and `smoothstep` could pass on a NaN with other bits than the interpreter's.
+  - A NaN could have other bits than the interpreter's: from `x * 1.0`, and from most built-ins that give a float, such as `min_f64`, `floor_f64`, `copysign_f64` and `gelu_f64`. A test now compares the bits of every built-in from floats to a float, and of the operations on floats, in the module and in the interpreter (`src/wasm/parity.rs`).
+  - The interpreter's own `sqrt_f64` and `sqrt_f32` gave a NaN with its sign set for a number below zero, since rustc leaves out the test for a NaN after a square root. No Ruchy program could tell.
   - `==` on records with a variant inside read past the end of the shorter variant, and could trap.
   - `--export memory`, and the other names a module has for itself, gave a module no host takes. They are refused.
   - The arm64 JIT wrote wrong jumps for a call with about 10,000 arguments. None was run: a function of that length goes to the interpreter. A call with more than 64 arguments goes through a helper now.

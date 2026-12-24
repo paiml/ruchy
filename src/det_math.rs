@@ -28,12 +28,18 @@ pub fn canon_f32(x: f32) -> f32 {
 
 #[inline]
 pub fn sqrt_f64(x: f64) -> f64 {
-    canon_f64(x.sqrt())
+    // Not `canon_f64`: rustc knows that a root is a NaN below zero, and leaves
+    // out a test of the root for one, with the sign that the machine gives it.
+    let bits = x.sqrt().to_bits();
+    let nan = bits << 1 > f64::INFINITY.to_bits() << 1;
+    f64::from_bits(if nan { CANON_NAN_F64.to_bits() } else { bits })
 }
 
 #[inline]
 pub fn sqrt_f32(x: f32) -> f32 {
-    canon_f32(x.sqrt())
+    let bits = x.sqrt().to_bits();
+    let nan = bits << 1 > f32::INFINITY.to_bits() << 1;
+    f32::from_bits(if nan { CANON_NAN_F32.to_bits() } else { bits })
 }
 
 #[inline]

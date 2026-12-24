@@ -88,7 +88,6 @@ impl FnEmit<'_> {
             }
             _ => return false,
         }
-        self.emit_canon(f64_mode);
         self.local_set(dst);
         true
     }
@@ -734,7 +733,22 @@ impl FnEmit<'_> {
         true
     }
 
+    /// A built-in, and the one NaN if its float is none. An instruction may
+    /// give a NaN any sign, but for `abs`.
     pub(super) fn emit_prim(&mut self, d: Reg, name: &str, args: &[Reg]) -> Result<(), String> {
+        self.emit_prim_as_is(d, name, args)?;
+        let ty = &self.f.regs[d as usize];
+        let sure = name.starts_with("abs_") || name.contains("_to_");
+        if matches!(ty, Ty::F64 | Ty::F32) && !sure {
+            let (dst, f64_mode) = (self.reg_local[d as usize], *ty == Ty::F64);
+            self.local_get(dst);
+            self.emit_canon(f64_mode);
+            self.local_set(dst);
+        }
+        Ok(())
+    }
+
+    fn emit_prim_as_is(&mut self, d: Reg, name: &str, args: &[Reg]) -> Result<(), String> {
         let dst = self.reg_local[d as usize];
         if let Some(op) = one_arg_opcode(name) {
             self.local_get(self.reg_local[args[0] as usize]);
@@ -745,16 +759,13 @@ impl FnEmit<'_> {
         if let Some(op) = two_arg_opcode(name) {
             self.local_get(self.reg_local[args[0] as usize]);
             self.local_get(self.reg_local[args[1] as usize]);
-            // `copysign` takes a NaN as positive, whatever its sign bit.
+            // `copysign` takes a NaN as positive, also one that the host gave.
             match op {
                 0x98 => self.emit_canon_f32(),
                 0xa6 => self.emit_canon_f64(),
                 _ => {}
             }
             self.code.push(op);
-            if matches!(op, 0x96 | 0x97 | 0xa4 | 0xa5) {
-                self.emit_canon(op >= 0xa4);
-            }
             self.local_set(dst);
             return Ok(());
         }

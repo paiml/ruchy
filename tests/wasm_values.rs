@@ -638,32 +638,6 @@ fn a_contract_changes_nothing_that_is_held_elsewhere() {
     faults("own", own);
 }
 
-/// The interpreter knows one NaN. `copysign` makes another, and no operation
-/// on it passes it on.
-#[test]
-fn a_nan_has_the_bits_of_the_interpreter() {
-    let n = "let n := copysign_f64 (0.0 / 0.0) (-1.0)\n  let z := copysign_f64 1.0 0.0\n  ";
-    for (i, e) in [
-        "n * 1.0",
-        "1.0 * n",
-        "n / 1.0",
-        "n * z",
-        "min_f64 n 1.0",
-        "max_f64 1.0 n",
-        "clamp_f64 n 0.0 1.0",
-        "relu_f64 n",
-        "lerp_f64 n 1.0 0.5",
-        "hypot_f64 n 1.0",
-        "smoothstep_f64 0.0 1.0 n",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let src = format!("def main : f64 :=\n  {n}{e}\n");
-        same(&format!("nan{i}"), &src, "NaN");
-    }
-}
-
 /// Two variants of one type can have different fields: `None` is at the very
 /// end of the memory here, and nothing after it is read.
 #[test]
