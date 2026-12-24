@@ -16,7 +16,8 @@ concurrency:
 
 jobs:
   # Programs that no run has seen, on every engine (#439). A failure prints its seed, and
-  # `RUCHY_FUZZ_FIRST=<seed> RUCHY_FUZZ_SEEDS=1 cargo test --test fuzz` shows it again.
+  # `RUCHY_FUZZ_FIRST=<seed> RUCHY_FUZZ_SEEDS=1 cargo test --test fuzz -- --include-ignored`
+  # shows it again; for WASM with RUCHY_WASM_RUNTIME and RUCHY_WASMTIME, as below.
   programs:
     name: programs (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

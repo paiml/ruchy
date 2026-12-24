@@ -2,6 +2,7 @@
 //! signature and its body, and no more.
 
 use crate::types::Ty;
+use std::collections::HashSet;
 use std::ops::Range;
 
 #[derive(Debug)]
@@ -18,6 +19,8 @@ pub(super) struct Found {
     pub features: Vec<String>,
     /// Whether it can be called without `unsafe`.
     pub direct: bool,
+    /// It is there only if some `cfg` holds.
+    pub cfg: bool,
 }
 
 impl Found {
@@ -130,28 +133,68 @@ impl RustTy {
     }
 }
 
-/// The file with every byte of a comment, a string or a character
-/// replaced by a space, so that what is left is code. Same length.
-pub(super) fn code(src: &str) -> Vec<u8> {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Piece {
+    Comment,
+    /// A string or a character.
+    Literal,
+    /// A name or a number; `1.5` is three pieces.
+    Word,
+    Sign,
+}
+
+/// The signs that are more than one byte, each before what it starts with.
+const SIGNS: [&str; 24] = [
+    "..=", "...", "<<=", ">>=", "&&", "||", "==", "!=", "<=", ">=", "->", "=>", "::", "..", "<<",
+    ">>", "+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=",
+];
+
+/// The pieces of a Rust file, without the spaces between them.
+pub(super) fn pieces(src: &str) -> Vec<(Piece, Range<usize>)> {
     let b = src.as_bytes();
-    let mut out = b.to_vec();
-    let mut i = 0;
+    let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
-        let end = literal_end(b, i).unwrap_or(i);
-        for c in &mut out[i..end] {
-            if *c != b'\n' {
-                *c = b' ';
-            }
+        if b[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
         }
-        i = if end > i { end } else { word_end(b, i) };
+        let word = word_end(b, i);
+        let (piece, end) = match literal_end(b, i).filter(|end| *end > i) {
+            Some(end) if b[i] == b'/' => (Piece::Comment, end),
+            Some(end) => (Piece::Literal, end),
+            None if word > i + 1 || is_word(b[i]) => (Piece::Word, word),
+            None => {
+                let sign = SIGNS.iter().find(|s| b[i..].starts_with(s.as_bytes()));
+                (Piece::Sign, i + sign.map_or(1, |s| s.len()))
+            }
+        };
+        out.push((piece, i..end));
+        i = end;
     }
     out
 }
 
+/// The file with every byte of a comment, a string or a character
+/// replaced by a space, so that what is left is code. Same length.
+pub(super) fn code(src: &str) -> Vec<u8> {
+    let mut out = src.as_bytes().to_vec();
+    for (piece, at) in pieces(src) {
+        if matches!(piece, Piece::Comment | Piece::Literal) {
+            for c in out[at].iter_mut().filter(|c| **c != b'\n') {
+                *c = b' ';
+            }
+        }
+    }
+    out
+}
+
+fn is_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
+}
+
 /// The end of the word at `i`, or of the one byte there.
 fn word_end(b: &[u8], i: usize) -> usize {
-    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_' || *c >= 0x80;
-    let len = b[i..].iter().take_while(|c| word(c)).count();
+    let len = b[i..].iter().take_while(|c| is_word(**c)).count();
     i + len.max(1)
 }
 
@@ -353,7 +396,7 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         }
         k = end;
     }
-    let features = features(src, code, head);
+    let (features, cfg) = features(src, code, head).map_err(|what| bad(&what))?;
     Ok(Found {
         head: head..brace,
         muts,
@@ -365,16 +408,17 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         },
         direct: features.is_empty() && !is("unsafe"),
         features,
+        cfg,
     })
 }
 
-/// What the attributes before `head` enable.
-fn features(src: &str, code: &[u8], head: usize) -> Vec<String> {
-    let (mut out, mut end) = (Vec::new(), head);
+/// What the attributes before `head` enable, and whether one is a `cfg`.
+fn features(src: &str, code: &[u8], head: usize) -> Result<(Vec<String>, bool), String> {
+    let (mut out, mut end, mut cfg) = (Vec::new(), head, false);
     loop {
         let before = String::from_utf8_lossy(&code[..end]).trim_end().len();
         if before == 0 || code[before - 1] != b']' {
-            return out;
+            return Ok((out, cfg));
         }
         let mut depth = 0i32;
         let open = code[..before].iter().rposition(|c| {
@@ -382,23 +426,62 @@ fn features(src: &str, code: &[u8], head: usize) -> Vec<String> {
             depth == 0
         });
         let Some(open) = open.filter(|k| *k > 0 && code[k - 1] == b'#') else {
-            return out;
+            return Ok((out, cfg));
         };
         let text = &src[open + 1..before - 1];
-        if text.trim_start().starts_with("target_feature") {
-            // Every other piece is a text in quotes.
-            let names = text.split('"').skip(1).step_by(2);
-            let names = names
+        let mut all = pieces(text);
+        all.retain(|(piece, _)| *piece != Piece::Comment);
+        let is = |at: &Range<usize>| &text[at.clone()] == "target_feature";
+        cfg |= all.iter().any(|(_, at)| &text[at.clone()] == "cfg");
+        if all.first().is_some_and(|(_, at)| is(at)) {
+            let texts = all.iter().filter(|(piece, _)| *piece == Piece::Literal);
+            let names = texts
+                .filter_map(|(_, at)| text[at.clone()].split('"').nth(1))
                 .flat_map(|n| n.split(','))
                 .map(|n| n.trim().to_string());
             out.extend(names.filter(|n| !n.is_empty()));
+        } else if all.iter().any(|(_, at)| is(at)) {
+            return Err("has a `target_feature` inside another attribute".to_string());
         }
         end = open - 1;
     }
 }
 
-/// The float and whole-number literals in a piece of code.
+/// The numbers written in a piece of code.
 pub(super) fn numbers(code: &[u8]) -> Vec<f64> {
+    literals(code).iter().filter_map(|t| number(t)).collect()
+}
+
+/// The whole numbers written in a piece of code, each as it is.
+pub(super) fn wholes(code: &[u8]) -> Vec<i128> {
+    literals(code).iter().filter_map(|t| whole(t)).collect()
+}
+
+/// `1_000u64`, `0x3e8` and `1000`: the same number.
+fn whole(text: &str) -> Option<i128> {
+    let (radix, digits) = match text.get(..2) {
+        Some("0x") => (16, &text[2..]),
+        Some("0o") => (8, &text[2..]),
+        Some("0b") => (2, &text[2..]),
+        _ => (10, text),
+    };
+    let end = digits.find(|c: char| !c.is_digit(radix));
+    let (digits, rest) = digits.split_at(end.unwrap_or(digits.len()));
+    let typed = rest.is_empty() || rest.starts_with(['i', 'u']);
+    i128::from_str_radix(digits, radix).ok().filter(|_| typed)
+}
+
+/// `1.5e-3`, `2f64`, or a whole number.
+fn number(text: &str) -> Option<f64> {
+    if let Some(n) = whole(text) {
+        return Some(n as f64);
+    }
+    let end = text.find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'));
+    let digits = &text[..end.unwrap_or(text.len())];
+    digits.trim_end_matches('.').parse().ok()
+}
+
+fn literals(code: &[u8]) -> Vec<String> {
     let (mut out, mut i) = (Vec::new(), 0);
     while i < code.len() {
         if !code[i].is_ascii_digit() {
@@ -409,10 +492,42 @@ pub(super) fn numbers(code: &[u8]) -> Vec<f64> {
         while end < code.len() && number_byte(code, end) {
             end += 1;
         }
-        let text: String = String::from_utf8_lossy(&code[i..end]).replace('_', "");
-        let text = text.trim_end_matches("f64").trim_end_matches("f32");
-        out.extend(text.trim_end_matches('.').parse::<f64>());
+        out.push(String::from_utf8_lossy(&code[i..end]).replace('_', ""));
         i = end;
+    }
+    out
+}
+
+/// The values of the constants of the file that a piece of it names.
+pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<u8> {
+    let all = pieces(src);
+    let text = |k: usize| all.get(k).map_or("", |(_, at)| &src[at.clone()]);
+    let named: HashSet<&str> = (0..all.len())
+        .filter(|k| all[*k].0 == Piece::Word && body.contains(&all[*k].1.start))
+        .map(text)
+        .collect();
+    let (code, mut out) = (code(src), Vec::new());
+    for k in 0..all.len() {
+        let name = k + 1 + usize::from(text(k + 1) == "mut");
+        if matches!(text(k), "const" | "static") && named.contains(text(name)) {
+            let value = (k..all.len()).find(|k| text(*k) == "=");
+            // Not the `;` of `[0; 4]` or of a block.
+            let mut open = 0;
+            let end = value.and_then(|v| {
+                (v..all.len()).find(|k| {
+                    match text(*k) {
+                        "(" | "[" | "{" => open += 1,
+                        ")" | "]" | "}" => open -= 1,
+                        _ => {}
+                    }
+                    open == 0 && text(*k) == ";"
+                })
+            });
+            if let (Some(value), Some(end)) = (value, end) {
+                out.push(b' ');
+                out.extend(&code[all[value].1.end..all[end].1.start]);
+            }
+        }
     }
     out
 }
@@ -504,11 +619,42 @@ mod tests {
         let none = |direct| (String::new(), direct, String::new());
         assert_eq!(of("#[inline] fn f() -> f64 { 1.0 }"), none(true));
         assert_eq!(of("unsafe fn f() -> f64 { 1.0 }"), none(false));
+        let noted =
+            "#[/* a */ target_feature(/* \" */ enable = r\"avx2,fma\")] fn f() -> f64 { 1.0 }";
+        assert_eq!(of(noted), ("avx2 fma".into(), false, line.into()));
+        let inside = "#[cfg_attr(unix, target_feature(enable = \"avx2\"))] fn f() -> f64 { 1.0 }";
+        let said = find(inside, "f").expect_err("not read");
+        assert_eq!(said, "`f` has a `target_feature` inside another attribute");
+        for (src, cfg) in [
+            ("#[inline] #[cfg(unix)] fn f() -> f64 { 1.0 }", true),
+            ("#[cfg_attr(unix, cfg(unix))] fn f() -> f64 { 1.0 }", true),
+            (
+                "#[cfg(unix)] fn g() {} #[inline] fn f() -> f64 { 1.0 }",
+                false,
+            ),
+        ] {
+            assert_eq!(find(src, "f").expect("found").cfg, cfg, "{src}");
+        }
+    }
+
+    #[test]
+    fn constants_that_are_named_are_read() {
+        let src = "const N: usize = 1_024;\nstatic W: [f64; 2] = [0.5, 3.0 /* 9 */];\nconst M: u8 = 7;\nfn f(x: usize) -> usize { x % N + W.len() }";
+        let body = find(src, "f").expect("found").body;
+        assert_eq!(numbers(&constants(src, body)), [1024.0, 0.5, 3.0]);
+        let src =
+            "const B: u8 = { let a = [1; 2]; a[0] + 3 }; static mut C: u8 = 4;\nfn f() -> u8 { B + C }";
+        let body = find(src, "f").expect("found").body;
+        assert_eq!(numbers(&constants(src, body)), [1.0, 2.0, 0.0, 3.0, 4.0]);
     }
 
     #[test]
     fn numbers_are_read_from_code() {
         let got = numbers(b"x1 + 1.5e-3 * 709.782_712 - 2f64; 0..7; 1.0.max(3)");
-        assert_eq!(got[..5], [1.5e-3, 709.782_712, 2.0, 0.0, 7.0]);
+        assert_eq!(got, [1.5e-3, 709.782_712, 2.0, 0.0, 7.0, 1.0, 3.0]);
+        let code = b"12u8 + 0x1E_240 + 0b11usize + 0o17 + 1_0i32 + 3f32 + 0xffff_ffff_ffff_fffb";
+        let whole = [12, 123_456, 3, 15, 10, 0xffff_ffff_ffff_fffb];
+        assert_eq!(wholes(code), whole);
+        assert_eq!(numbers(code)[..6], [12.0, 123_456.0, 3.0, 15.0, 10.0, 3.0]);
     }
 }

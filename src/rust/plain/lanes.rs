@@ -287,7 +287,7 @@ impl<'a> Writer<'a> {
                     given.splice(0..0, parts);
                     let text = w.over(s, &slices, &slices)?;
                     w.helpers += &helper.replace("BODY", &text);
-                    let name = format!("lanes{}", w.helpers_made);
+                    let name = w.helper.clone();
                     w.line(&format!("{name}({});", given.join(", ")));
                 }
                 None => {
@@ -397,20 +397,26 @@ impl<'a> Writer<'a> {
             takes.push(format!("{name}: {ty}"));
             given.push(value);
         }
-        self.helpers_made += 1;
+        self.helper = loop {
+            self.helpers_made += 1;
+            let name = format!("lanes{}", self.helpers_made);
+            if self.taken.insert(name.clone()) {
+                break name;
+            }
+        };
         let style = self.prims.style();
         let head = format!(
-            "{}#[inline(never)]\nfn lanes{}({}) {{\nBODY}}\n",
+            "{}#[inline(never)]\nfn {}({}) {{\nBODY}}\n",
             style.attributes,
-            self.helpers_made,
+            self.helper,
             takes.join(", ")
         );
         Some((head, given))
     }
 
     /// Whether `reg`, a `usize`, is read only as the place of an element,
-    /// or in a sum that is.
-    pub(super) fn only_place(&self, ops: &[Op], reg: Reg) -> bool {
+    /// or in a sum that is, if `sums` are allowed: `i + 6` must not wrap.
+    pub(super) fn only_place(&self, ops: &[Op], reg: Reg, sums: bool) -> bool {
         ops.iter().all(|op| {
             let here = match op {
                 Op::Index(_, a, _) => *a != reg,
@@ -419,11 +425,14 @@ impl<'a> Writer<'a> {
                     let other = if *a == reg { *b } else { *a };
                     let small = self.number(other).is_some_and(|n| n <= u64::from(u16::MAX));
                     let part = self.window.as_ref().is_some_and(|w| w.at == other);
-                    (small || part) && self.writes[*d as usize] == 1 && self.only_place(ops, *d)
+                    let ok = sums && (small || part) && self.writes[*d as usize] == 1;
+                    ok && self.only_place(ops, *d, sums)
                 }
                 _ => !crate::verify::parts(op).1.contains(&reg),
             };
-            here && inner(op).into_iter().all(|ops| self.only_place(ops, reg))
+            here && inner(op)
+                .into_iter()
+                .all(|ops| self.only_place(ops, reg, sums))
         })
     }
 

@@ -166,6 +166,8 @@ struct Writer<'a> {
     /// Functions for loops, and how many.
     helpers: String,
     helpers_made: u32,
+    /// The name of the last one.
+    helper: String,
     prims: PrimCx<'a>,
     out: String,
 }
@@ -180,7 +182,7 @@ impl<'a> Writer<'a> {
             names: BTreeMap::new(),
             pending: Vec::new(),
             declared: HashSet::new(),
-            taken: params.iter().cloned().collect(),
+            taken: params.iter().chain(style.have.values()).cloned().collect(),
             count: 0,
             passed: None,
             around: Vec::new(),
@@ -193,6 +195,7 @@ impl<'a> Writer<'a> {
             live: Vec::new(),
             helpers: String::new(),
             helpers_made: 0,
+            helper: String::new(),
             prims: PrimCx::new(style),
             out: String::new(),
         };
@@ -738,10 +741,11 @@ impl<'a> Writer<'a> {
         let (lo, hi) = (self.take(lo), self.take(hi));
         let name = self.fresh();
         let range = match (&lo.place, &hi.place) {
-            (Some(lo), Some(hi)) if self.only_place(ops, var) => {
+            // A slice ends long before a sum of its places could wrap.
+            (Some(lo), Some(place)) if self.only_place(ops, var, !hi.far) => {
                 self.names.insert(var, Expr::place(&name));
                 self.places.insert(var);
-                format!("{lo}..{hi}")
+                format!("{lo}..{place}")
             }
             _ => {
                 self.names.insert(var, Expr::name(&name));

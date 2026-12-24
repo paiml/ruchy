@@ -19,7 +19,7 @@ fn arguments_are_read() {
     assert_eq!((&*a.def, &*a.target), ("a.ruchy:f", "b.rs:g"));
     assert_eq!(a.range, Some((-1.5, 2000.0)));
     assert!(a.allow_tie && !a.check && !a.dry_run && a.edition == "2021");
-    let used = have(&a.have);
+    let used = have(&a.have).expect("names");
     assert_eq!(used["exp_f64"], "my_exp");
     assert_eq!(used["ln_f64"], "ln_f64");
     assert!(a.lengths == LENGTHS && !a.new_order);
@@ -142,6 +142,20 @@ fn a_check_ignores_only_what_a_formatter_changes() {
     assert_ne!(tight("a + b"), tight("a - b"));
     assert_eq!(tight("extern \"C\" fn f()"), tight("extern fn f()"));
     assert_ne!(tight("extern \"sysv64\" fn f()"), tight("extern fn f()"));
+    // Without the line's end the test is a part of the comment.
+    let guard = "    // 17 turns fit a byte.\n    if long { return None; }";
+    let moved = "// 17 turns fit a byte. \nif long {return None;}";
+    assert_eq!(tight(guard), tight(moved));
+    assert_ne!(tight(guard), tight(&guard.replace('\n', " ")));
+    for (one, other) in [
+        ("a & &b", "a && b"),
+        ("a = = b", "a == b"),
+        ("\"a b\"", "\"ab\""),
+        ("/* a */ b", "/* a b */"),
+        ("let a", "leta"),
+    ] {
+        assert_ne!(tight(one), tight(other), "{one}");
+    }
     let line = "    // ruchy replace ../m.ruchy:f as-written use=exp_f64=e";
     let read = |line| mark(line).map(|m| (m.from, m.style, m.used().to_string()));
     let want = ("../m.ruchy:f", "as-written", "exp_f64=e".to_string());
@@ -150,6 +164,32 @@ fn a_check_ignores_only_what_a_formatter_changes() {
     assert_eq!(read(line), Some(("m.ruchy:f", "lanes", String::new())));
     assert_eq!(read("// ruchy replace m.ruchy:f"), None);
     assert_eq!(read("// other"), None);
+}
+
+/// A mark is read from a file that anyone may have edited.
+#[test]
+fn a_function_the_file_has_is_a_name() {
+    let of = |text: &str| have(text).map(|all| all.into_iter().collect::<Vec<_>>());
+    let one = |a: &str, b: &str| Ok(vec![(a.to_string(), b.to_string())]);
+    assert_eq!(of("exp_f64=f64::exp"), one("exp_f64", "f64::exp"));
+    assert_eq!(of(" exp_f64 "), one("exp_f64", "exp_f64"));
+    for bad in ["(|_|42.0)", "f64::", "a.b", "4", "a=b", "f::<g>", "", "{f}"] {
+        assert!(of(&format!("sqrt_f64={bad}")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_vector_of_a_stated_size_is_no_slice() {
+    let folder = measure::Folder::new().expect("a folder");
+    let path = folder.0.join("m.ruchy");
+    std::fs::write(&path, "def f (w : Vec f64 4) : f64 := w[0]\n").expect("write");
+    let module = compile(&path).expect("compile");
+    let found = source::find("fn f(w: &[f64]) -> f64 { w[0] }", "f").expect("found");
+    let said = same_types(&module.fns[0], &found).expect_err("any size");
+    assert!(
+        said.starts_with("`w` has 4 elements in the definition"),
+        "{said}"
+    );
 }
 
 /// It would end the name of the file in the mark.
@@ -269,7 +309,7 @@ fn example(
 ) -> Option<(String, String)> {
     let names: Vec<String> = (0..f.params.len()).map(|k| format!("p{k}")).collect();
     let mut bodies = Vec::new();
-    for (_, style) in styles(&have(""), "") {
+    for (_, style) in styles(&have("").expect("no names"), "") {
         let body = plain::body(f, &names, &style).ok()?;
         if !bodies.contains(&body) {
             bodies.push(body);
@@ -511,7 +551,7 @@ fn random_loops_over_slices_give_what_the_interpreter_gives() {
             let module = compile(&path).unwrap_or_else(|e| panic!("{e}"));
             let names = ["a", "b", "i", "j"].map(str::to_string);
             let seen = |f: &&Func| {
-                let style = &styles(&have(""), "")[2].1;
+                let style = &styles(&have("").expect("no names"), "")[2].1;
                 let body = plain::body(f, &names, style).expect("a body");
                 body.contains("as_chunks") || body.contains("].iter()")
             };
@@ -607,7 +647,7 @@ fn the_place_after_a_loop_over_parts_is_right() {
             std::fs::write(&path, src).expect("write");
             let module = compile(&path).unwrap_or_else(|e| panic!("{e}"));
             let seen = |f: &&Func| {
-                let style = &styles(&have(""), "")[2].1;
+                let style = &styles(&have("").expect("no names"), "")[2].1;
                 let body = plain::body(f, &["a".to_string()], style).expect("a body");
                 // `if v5 > 0 { … v2 = v2.checked_add(v5)… }`
                 let counts = body.split("if ").filter_map(|s| s.split_once(" > 0 {"));
@@ -637,7 +677,7 @@ fn a_loop_over_parts_is_seen() {
     assert!(module.fns.len() >= 14);
     for f in &module.fns {
         let names: Vec<String> = (0..f.params.len()).map(|k| format!("p{k}")).collect();
-        let bodies = styles(&have(""), "#[cold]\n").map(|(_, s)| {
+        let bodies = styles(&have("").expect("no names"), "#[cold]\n").map(|(_, s)| {
             let body = plain::body(f, &names, &s);
             body.unwrap_or_else(|e| panic!("{}: {e}", f.name))
         });
@@ -801,7 +841,7 @@ fn no_body_has_a_warning() {
         let (src, found) = super::machine_tests::found(head);
         same_types(func, &found).expect("the types");
         let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-        for (style, how) in fitted(&have(""), &found, "") {
+        for (style, how) in fitted(&have("").expect("no names"), &found, "") {
             let body = plain::body(func, &names, &how).expect("a body");
             let file = with_body(&src, &found, &body, Path::new("."), "2021");
             let style = style.replace('-', "_");
