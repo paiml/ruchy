@@ -160,6 +160,14 @@ fn functions_share_a_loop_only_so_that_nobody_can_tell() {
                   def two (r : Result Int IoError) : Int := 10 / 0\n\
                   def main : Result Int IoError :=\n  let h : Holder := { g := say }\n  \
                     let v := map two (map f [h, h])\n  Ok v[0]\n";
+    // A function that never ends does not hide the fault of an earlier one.
+    let endless = "def f (x : Int) : Int := 10 / x\ndef g (x : Int) : Int :=\n  let mut s := x\n  \
+                   while s > 0 do\n    s := s + 0\n  s\n\
+                   def main : Vec Int 2 := map g (map f [1, 0])\n";
+    let round = "def f (x : Int) : Int := 10 / x\n\
+                def g (x : Int) : Int := if x > 0 then h x else x\n\
+                def h (x : Int) : Int := g x\n\
+                def main : Vec Int 2 := map g (map f [1, 0])\n";
     // Without a fault everything is as it was.
     let fine = "def f (x : Int) : Int := x * x\ndef g (x : Int) : Int := x + 1\n\
                 def h (a : Int) (x : Int) : Int := a + x\n\
@@ -173,6 +181,8 @@ fn functions_share_a_loop_only_so_that_nobody_can_tell() {
             within,
             "say\nsay\np.ruchy: fault: division by zero\n",
         ),
+        ("endless", endless, "division by zero\n"),
+        ("round", round, "division by zero\n"),
         ("fine", fine, "18\n"),
         ("print", print, "Ok 1\n"),
         ("divide", divide, "division by zero\n"),

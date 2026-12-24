@@ -31,9 +31,11 @@ pub(crate) struct FusionPlan {
     pub dead_fn_refs: HashSet<Reg>,
 }
 
-/// The functions that do nothing but compute, whatever they are given. The
-/// effects of a function leave out those of the function values it calls, so
-/// one that holds such a value is not among them, nor one that calls it.
+/// The functions that do nothing but compute, whatever they are given, and
+/// that are sure to end: one that does not would keep the fault of an earlier
+/// one from being told. So none has a `while`, none calls itself, and none
+/// holds a function value: the effects of its caller leave out those of the
+/// value, and what it calls is not known.
 pub(crate) fn pure(module: &Module) -> HashSet<&str> {
     fn holds(ty: &Ty) -> bool {
         match ty {
@@ -43,30 +45,31 @@ pub(crate) fn pure(module: &Module) -> HashSet<&str> {
             _ => false,
         }
     }
-    fn calls<'m>(ops: &'m [Op], out: &mut Vec<&'m str>) {
-        for op in ops {
-            if let Op::Call(_, name, _) = op {
-                out.push(name);
-            }
-            for sub in super::inner(op) {
-                calls(sub, out);
-            }
-        }
+    /// Whether every call is one of `known`, and nothing loops without a bound.
+    fn ends(ops: &[Op], known: &HashSet<&str>) -> bool {
+        ops.iter().all(|op| match op {
+            Op::Loop(_) => false,
+            Op::Call(_, name, _) if !known.contains(name.as_str()) => false,
+            _ => super::inner(op).into_iter().all(|ops| ends(ops, known)),
+        })
     }
-    let mut pure: HashMap<&str, Vec<&str>> = HashMap::new();
-    for f in &module.fns {
-        if f.effects.is_pure() && !f.regs.iter().any(holds) {
-            let mut all = Vec::new();
-            let conds = f.requires.iter().chain(&f.ensures).map(|c| &c.ops);
-            conds.chain([&f.body]).for_each(|ops| calls(ops, &mut all));
-            pure.insert(&f.name, all);
-        }
-    }
+    let plain = |f: &&Func| f.effects.is_pure() && !f.regs.iter().any(holds);
+    let mut left: Vec<&Func> = module.fns.iter().filter(plain).collect();
+    let mut known = HashSet::new();
+    // Those that call none, those that call only these, and so on: one that
+    // calls itself, or is called by what it calls, never gets in.
     loop {
-        let names: HashSet<&str> = pure.keys().copied().collect();
-        pure.retain(|_, calls| calls.iter().all(|name| names.contains(name)));
-        if pure.len() == names.len() {
-            return names;
+        let before = known.len();
+        left.retain(|f| {
+            let conds = f.requires.iter().chain(&f.ensures).map(|c| &c.ops);
+            let all = conds.chain([&f.body]).all(|ops| ends(ops, &known));
+            if all {
+                known.insert(f.name.as_str());
+            }
+            !all
+        });
+        if known.len() == before {
+            return known;
         }
     }
 }
