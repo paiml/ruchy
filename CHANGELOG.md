@@ -62,7 +62,7 @@
   - `x * 1.0`, `min_f64`, `max_f64`, `clamp`, `lerp`, `relu`, `hypot` and `smoothstep` could pass on a NaN with other bits than the interpreter's.
   - `==` on records with a variant inside read past the end of the shorter variant, and could trap.
   - `--export memory`, and the other names a module has for itself, gave a module no host takes. They are refused.
-  - The arm64 JIT wrote a wrong jump for a call with about 10,000 arguments.
+  - The arm64 JIT wrote wrong jumps for a call with about 10,000 arguments. None was run: a function of that length goes to the interpreter. A call with more than 64 arguments goes through a helper now.
   - `THREAT_MODEL.md` says what a fault in such a module looks like to a host that does not read `__ruchy_fault`.
 
 ## [5.20.0] - 2026-12-22

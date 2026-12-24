@@ -1609,8 +1609,9 @@ fn a_sum_over_its_own_vector_does_not_lose_it() {
     assert_eq!(pair.strong_count(), 1);
 }
 
-/// The code that hands over each argument is long, and the jumps out of it
-/// reach only so far: with many the helper does it.
+/// The code that hands over each argument is long, and on arm64 the jumps out
+/// of it reach only so far: with many the helper does it. Of a program longer
+/// still there is no machine code.
 #[test]
 fn a_call_with_very_many_arguments_is_right() {
     let most = MAX_CLEARED as usize;
@@ -1625,6 +1626,11 @@ fn a_call_with_very_many_arguments_is_right() {
              def main : Int :=\n  let s := \"hi\"\n{lets}  wide s{args}\n"
         );
         let module = lowered(&src);
+        let prog = crate::code::compile(&module).expect("compile");
+        assert_eq!(
+            Jit::compile(&prog, &module).is_some(),
+            n < 10_000 || cfg!(target_arch = "x86_64")
+        );
         for engine in [crate::vm::Engine::Interpreter, crate::vm::Engine::Jit] {
             let got = crate::vm::run_with(&module, &mut Vec::new(), engine);
             assert_eq!(got.expect("a value").to_string(), n.to_string());
