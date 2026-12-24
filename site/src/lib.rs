@@ -339,7 +339,7 @@ fn draw_panel_self_play(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
         ("Stdio JSON-RPC", "propose -> complete", PURPLE),
         ("Student Binary", "--self-play", ACCENT),
         ("RLVR Oracle", "VM == JIT + Lean", GREEN),
-        ("5-Artifact Bundle", ".ruchy/.rs/.lean/.rt/.yaml", AMBER),
+        ("5-Artifact Bundle", "ruchy rs lean rt yaml", AMBER),
     ];
     let pad = 12.0;
     let box_w = ((w - 40.0) - pad * 4.0) / 5.0;
@@ -407,17 +407,20 @@ fn draw_panel_scorecard(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
         &ts(14.0, badge_col),
     );
 
-    let stat_line = format!(
-        "N={} tasks (K={} hidden) | b={} c={} | delta={:+.2}pp | exact 1-sided p={:.5}",
-        d.sc_n_tasks, d.sc_k_hidden, d.sc_b, d.sc_c, delta_pp, pval
+    let counts = format!(
+        "N={} tasks (K={} hidden) | b={} c={}",
+        d.sc_n_tasks, d.sc_k_hidden, d.sc_b, d.sc_c
     );
-    c.draw_text(&stat_line, Point::new(280.0, 77.0), &ts(12.5, TEXT));
+    let result = format!("delta={delta_pp:+.2}pp | exact 1-sided p={pval:.5}");
+    c.draw_text(&counts, Point::new(280.0, 68.0), &ts(12.5, TEXT));
+    c.draw_text(&result, Point::new(280.0, 88.0), &ts(12.5, TEXT));
 
     // Bars for Control vs Trained (pass@1 and pass@5)
     c.fill_rect(Rect::new(20.0, 112.0, w - 40.0, 175.0), CARD);
     c.stroke_rect(Rect::new(20.0, 112.0, w - 40.0, 175.0), BORDER, 1.0);
     let n_f = d.sc_n_tasks.max(1) as f32;
-    let bar_max = (w - 300.0).max(80.0);
+    let left = 290.0;
+    let bar_max = (w - left - 30.0).max(80.0);
     let items = [
         ("Control M0 pass@1 (grammar+random)", d.sc_ctrl_p1, MUTED),
         ("Trained M1 pass@1 (primary gate)", d.sc_trn_p1, ACCENT),
@@ -427,12 +430,12 @@ fn draw_panel_scorecard(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
     for (i, (label, val, col)) in items.iter().enumerate() {
         let y = 134.0 + (i as f32) * 34.0;
         c.draw_text(label, Point::new(34.0, y + 14.0), &ts(12.0, TEXT));
-        c.fill_rect(Rect::new(270.0, y, bar_max, 18.0), BG);
+        c.fill_rect(Rect::new(left, y, bar_max, 18.0), BG);
         let bw = ((*val as f32) / n_f * bar_max).max(2.0);
-        c.fill_rect(Rect::new(270.0, y, bw, 18.0), *col);
+        c.fill_rect(Rect::new(left, y, bw, 18.0), *col);
         c.draw_text(
             &format!("{}/{}", val, d.sc_n_tasks),
-            Point::new(276.0 + bw.min(bar_max - 55.0), y + 13.0),
+            Point::new(left + 6.0 + bw.min(bar_max - 55.0), y + 13.0),
             &ts(11.0, TEXT),
         );
     }
