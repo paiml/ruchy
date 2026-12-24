@@ -187,10 +187,25 @@ generate_manifest() {
         }
       ' "$file"
     done
+
+    # Panel 4: the newest run of the R4 comparison with the best safe Rust
+    local r4
+    r4=$(printf '%s\n' bench/r4/results/????-??-??-arm64.tsv | sort | tail -n 1)
+    sed -n 's/^# /R4N|/p' "$r4"
+    awk -F'\t' '$1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }' "$r4"
   } > "$out"
 
-  if [ ! -s "$out" ] || ! grep -q '^K64|' "$out"; then
-    echo "FAIL build-pages: generated manifest missing kernel rows" >&2
+  local kind
+  for kind in '^K64[|]' '^R4N[|]'; do
+    if ! grep -qE "$kind" "$out"; then
+      echo "FAIL build-pages: generated manifest has no line like $kind" >&2
+      return 1
+    fi
+  done
+  local n='[|][0-9]+([.][0-9]+)?' programs
+  programs=$(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | sort)
+  if [ "$(grep -E "^R4[|][^|]+($n){3}\$" "$out" | cut -d'|' -f2 | sort)" != "$programs" ]; then
+    echo "FAIL build-pages: not every program of bench/r4 has one line with three figures" >&2
     return 1
   fi
 }

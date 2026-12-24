@@ -1,7 +1,9 @@
 //! Brick-tier (`<= 64 KiB` gz) `aprender-present-core` WASM dashboard for `https://paiml.github.io/ruchy/`.
 //!
-//! Renders 4 interactive panels strictly from bundled receipt data (`docs/benchmarks/*.json`)
+//! Renders 5 interactive panels strictly from receipts in the repository
 //! via `RecordingCanvas` + `DirtySubtreeTracker` -> `Vec<DrawCommand>` JSON + XML-escaped SVG.
+
+mod outputs;
 
 use presentar_core::dirty_layout::DirtySubtreeTracker;
 use presentar_core::draw::DrawCommand;
@@ -60,6 +62,8 @@ pub struct DashboardData {
     // Panel 3: bench-receipt-{x86_64,arm64}.json
     pub jit_x64: Vec<JitRow>,
     pub jit_arm: Vec<JitRow>,
+    // Panel 4: bench/r4/results
+    pub outputs: outputs::Outputs,
 }
 
 impl Default for DashboardData {
@@ -90,6 +94,7 @@ impl Default for DashboardData {
             kernels_arm: Vec::new(),
             jit_x64: Vec::new(),
             jit_arm: Vec::new(),
+            outputs: outputs::Outputs::default(),
         }
     }
 }
@@ -162,6 +167,10 @@ pub fn parse_manifest(text: &str) -> DashboardData {
             if let Some(r) = parse_jit_row(rest) {
                 d.jit_arm.push(r);
             }
+            continue;
+        }
+        if line.starts_with("R4") {
+            d.outputs.take(line);
             continue;
         }
         let Some((k, v)) = line.split_once('=') else {
@@ -303,9 +312,9 @@ pub fn build_panel_commands(
     hover_x: f32,
     hover_y: f32,
 ) -> Vec<DrawCommand> {
-    let mut tracker = DirtySubtreeTracker::new(4);
-    tracker.mark_dirty((panel_id as usize).min(3));
-    let _dirty = tracker.is_dirty((panel_id as usize).min(3));
+    let mut tracker = DirtySubtreeTracker::new(5);
+    tracker.mark_dirty((panel_id as usize).min(4));
+    let _dirty = tracker.is_dirty((panel_id as usize).min(4));
 
     let mut c = RecordingCanvas::new();
     let w = width.max(320.0);
@@ -316,7 +325,8 @@ pub fn build_panel_commands(
         0 => draw_panel_self_play(&mut c, data, w, h),
         1 => draw_panel_scorecard(&mut c, data, w, h),
         2 => draw_panel_speedup(&mut c, data, w, h, arch_idx, hover_x, hover_y),
-        _ => draw_panel_determinism(&mut c, data, w, h, arch_idx),
+        3 => draw_panel_determinism(&mut c, data, w, h, arch_idx),
+        _ => outputs::draw_best_rust(&mut c, &data.outputs, w, arch_idx),
     }
 
     let foot = format!(
@@ -465,7 +475,7 @@ fn draw_panel_speedup(
     );
     let max_x = 3.5_f32;
     let bar_x = 185.0_f32;
-    let bar_w = (w - 310.0).max(100.0);
+    let bar_w = (w - 375.0).max(100.0);
     // 1.0x parity reference line
     let ref_x = bar_x + (1.0 / max_x) * bar_w;
     c.fill_rect(
@@ -804,11 +814,11 @@ J64|corpus/loop.ruchy|771.34|59.33|10.35|13.00\n\
 JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
 
     #[test]
-    fn falsify_pages_01_all_4_panels_render_and_mutation_changes_output() {
+    fn falsify_pages_01_all_5_panels_render_and_mutation_changes_output() {
         let d1 = parse_manifest(SAMPLE);
         let d2 =
             parse_manifest(&SAMPLE.replace("sp_loss_after=4.857834", "sp_loss_after=1.234567"));
-        for p in 0..4 {
+        for p in 0..5 {
             let cmds = build_panel_commands(&d1, p, 900.0, 380.0, 0, 100.0, 80.0);
             assert!(!cmds.is_empty(), "panel {p} must emit commands");
             let json = encode_commands_json(&cmds);
