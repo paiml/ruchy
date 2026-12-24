@@ -36,6 +36,8 @@ pub(super) struct Job<'a> {
     pub lengths: &'a [usize],
     /// Numbers of the source, where a comparison may turn.
     pub numbers: Vec<f64>,
+    /// The whole ones among them, each as it is.
+    pub whole: &'a [i128],
     /// The lengths of slices around which a body may do something else.
     pub turning: &'a [usize],
     /// Cases with what the interpreter gives.
@@ -229,8 +231,9 @@ fn there(job: &Job, dir: &Folder) -> Result<(), String> {
     );
     dir.write("there.rs", &text)?;
     let done = Command::new("rustc")
-        .args(["--crate-type", "lib", "--emit", "metadata", "--edition"])
-        .arg(job.edition)
+        // As `build` does it: `debug_assertions` is one that would differ.
+        .args(["--crate-type", "lib", "--emit", "metadata"])
+        .args(["-C", "opt-level=3", "--edition", job.edition])
         .arg("-o")
         .arg(dir.0.join("there"))
         .arg(dir.0.join("there.rs"))
@@ -457,8 +460,13 @@ fn program(job: &Job, mods: &[String]) -> String {
         job.range.is_none()
     );
     // The macros above are used below, so they come first.
-    out + &numbers(&job.numbers, job.range) + HARNESS
+    out + &numbers("EDGE", MANY, job) + &numbers("FEW", FEW, job) + HARNESS
 }
+
+/// How many numbers of the source are tried, each with its neighbours: in
+/// every pair of parameters, and in every three of them.
+pub(super) const MANY: usize = 100;
+pub(super) const FEW: usize = 12;
 
 /// The lengths around the whole numbers of the source, where a loop over
 /// a part of a slice ends.
@@ -467,7 +475,7 @@ pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
         .iter()
         .filter(|n| n.fract() == 0.0 && (4.0..=5000.0).contains(*n));
     let mut out: Vec<usize> = whole
-        .take(12)
+        .take(FEW)
         .flat_map(|n| {
             [
                 *n as usize - 1,
@@ -489,7 +497,7 @@ fn far(numbers: &[f64], timed: &[usize]) -> Vec<usize> {
         .iter()
         .filter(|n| n.fract() == 0.0 && **n > 5000.0 && **n <= 65_536.0);
     let near = whole
-        .take(12)
+        .take(FEW)
         .flat_map(|n| [*n as usize - 1, *n as usize, *n as usize + 1]);
     let mut out: Vec<usize> = near.chain(timed.iter().copied()).collect();
     out.sort_unstable();
@@ -533,8 +541,9 @@ fn held(ty: &RustTy) -> String {
 fn edges(params: &[(String, RustTy)]) -> String {
     let mut out = String::from("fn edges() -> Vec<In> { let mut all = Vec::new(); ");
     if params.len() <= 3 && params.iter().all(|(_, ty)| !ty.slice) {
+        let all = if params.len() < 3 { "edges" } else { "few" };
         for (k, (_, ty)) in params.iter().enumerate() {
-            let _ = write!(out, "for a{k} in <{}>::edges() {{ ", ty.item);
+            let _ = write!(out, "for a{k} in <{}>::{all}() {{ ", ty.item);
         }
         let given: String = (0..params.len()).map(|k| format!("*a{k}, ")).collect();
         let _ = write!(out, "all.push(({given})); {}", "} ".repeat(params.len()));
@@ -553,7 +562,7 @@ pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
         f64::INFINITY,
         f64::NAN,
     ]);
-    for n in numbers.iter().take(12) {
+    for n in numbers {
         out.extend([*n, n.next_up(), n.next_down()]);
     }
     let minus: Vec<f64> = out.iter().map(|x| -x).collect();
@@ -563,14 +572,16 @@ pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
     out
 }
 
-fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
+fn numbers(name: &str, most: usize, job: &Job) -> String {
+    let (numbers, range) = (&job.numbers[..job.numbers.len().min(most)], job.range);
     let all = turns(numbers);
-    let list = |name: &str, ty: &str, items: Vec<String>| {
-        format!("const {name}: &[{ty}] = &[{}];\n", items.join(", "))
+    let list = |ty: &str, items: Vec<String>| {
+        let of = ty.to_uppercase();
+        format!("const {name}_{of}: &[{ty}] = &[{}];\n", items.join(", "))
     };
     let wide = |x: &f64| format!("f64::from_bits({:#x})", x.to_bits());
     let mut narrow: Vec<u32> = all.iter().map(|x| (*x as f32).to_bits()).collect();
-    for n in numbers.iter().take(12).map(|n| *n as f32) {
+    for n in numbers.iter().map(|n| *n as f32) {
         narrow.extend([n.next_up(), n.next_down(), -n.next_up(), -n.next_down()].map(f32::to_bits));
     }
     narrow.extend([f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON].map(f32::to_bits));
@@ -580,12 +591,8 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
     let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
     whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
-    for n in numbers
-        .iter()
-        .take(12)
-        .filter(|n| n.fract() == 0.0 && n.abs() < 1.0e18)
-    {
-        whole.extend([-1, 0, 1].map(|d| *n as i128 + d));
+    for n in job.whole.iter().take(most) {
+        whole.extend([-1, 0, 1].map(|d| n.saturating_add(d)));
     }
     whole.retain(|n| near(*n));
     // Of a range without a whole number of the type, the nearest.
@@ -601,30 +608,30 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
     if plus.is_empty() {
         plus.push("0".into());
     }
-    list("EDGE_F64", "f64", all.iter().map(wide).collect())
+    list("f64", all.iter().map(wide).collect())
         + &list(
-            "EDGE_F32",
             "f32",
             narrow
                 .iter()
                 .map(|b| format!("f32::from_bits({b:#x})"))
                 .collect(),
         )
-        + &list("EDGE_I64", "i64", signed.map(i128::to_string).collect())
-        + &list("EDGE_U64", "u64", plus)
-        + &small(numbers, range)
+        + &list("i64", signed.map(i128::to_string).collect())
+        + &list("u64", plus)
+        + &small(name, most, job)
 }
 
 /// The same for the smaller types: around the zero and the 1 of a text, and
 /// the limits, too.
-fn small(numbers: &[f64], range: Option<(f64, f64)>) -> String {
-    let near = |n: &u64| range.is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi);
-    let whole = numbers
-        .iter()
-        .take(12)
-        .filter(|n| n.fract() == 0.0 && (1.0..1.0e18).contains(*n));
+fn small(name: &str, most: usize, job: &Job) -> String {
+    let near = |n: &u64| {
+        job.range
+            .is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi)
+    };
+    let whole = job.whole.iter().take(most);
     let around: Vec<u64> = whole
-        .flat_map(|n| [*n as u64 - 1, *n as u64, *n as u64 + 1])
+        .flat_map(|n| [-1, 0, 1].map(|d| n.saturating_add(d)))
+        .filter_map(|n| u64::try_from(n).ok())
         .filter(near)
         .collect();
     let list = |(ty, most): (&str, u64)| {
@@ -632,7 +639,7 @@ fn small(numbers: &[f64], range: Option<(f64, f64)>) -> String {
         all.extend(around.iter().filter(|n| **n <= most));
         all.sort_unstable();
         all.dedup();
-        format!("const EDGE_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
+        format!("const {name}_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
     };
     let types = [
         ("u8", u8::MAX.into()),

@@ -51,14 +51,23 @@ cat >"$DIR/planted.rs" <<'RS'
 fn main() {
     let (a, b) = (vec![1i64; 8], vec![7i64; 8]);
     let far = (b.as_ptr() as usize).wrapping_sub(a.as_ptr() as usize) / 8;
-    let at = if std::env::args().len() > 1 { far } else { a.len() };
-    println!("{} {b:?}", unsafe { *a.get_unchecked(std::hint::black_box(at)) });
+    let way = std::env::args().nth(1).unwrap_or_default();
+    let at = std::hint::black_box(if way == "far" { far } else { a.len() });
+    let got = match &*way {
+        "raw" => unsafe { *a.as_ptr().wrapping_add(at) },
+        _ => unsafe { *a.get_unchecked(at) },
+    };
+    println!("{got} {b:?}");
 }
 RS
 asan "$DIR/planted.rs" "$DIR/planted"
-for far in "" far; do
-  if "$DIR/planted" $far >/dev/null 2>"$DIR/planted.err" || ! grep -qE "$BAD" "$DIR/planted.err"; then
-    echo "FAIL the planted error was not seen: ${far:-near}" >&2
+# Which of the two sees each: `-Zub-checks` a bad index, and AddressSanitizer a
+# read that asks nothing before.
+for way in near far raw; do
+  sees='unsafe precondition'
+  [ $way != raw ] || sees=AddressSanitizer
+  if "$DIR/planted" $way >/dev/null 2>"$DIR/planted.err" || ! grep -q "$sees" "$DIR/planted.err"; then
+    echo "FAIL the planted error was not seen: $way" >&2
     exit 1
   fi
 done

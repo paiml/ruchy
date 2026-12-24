@@ -209,6 +209,13 @@ fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
 }
 
+/// The words that are no name in Rust. `self` and `super` begin a path.
+const KEYWORDS: [&str; 34] = [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "static", "struct", "trait", "true", "type", "unsafe", "while", "yield",
+];
+
 /// `exp_f64,ln_f64=my_ln`: the built-ins the Rust file has.
 /// Names only: a mark that anyone may have edited is one place they are from.
 fn have(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
@@ -219,7 +226,9 @@ fn have(text: &str) -> Result<std::collections::BTreeMap<String, String>, String
     let one = |t: &str| {
         let (ours, theirs) = t.split_once('=').unwrap_or((t, t));
         let (ours, theirs) = (ours.trim(), theirs.trim());
-        match name(ours) && theirs.split("::").all(name) {
+        // `sqrt_f64=return` would leave out what the definition says.
+        let word = |t: &str| t != "crate" && KEYWORDS.contains(&t);
+        match name(ours) && theirs.split("::").all(|t| name(t) && !word(t)) {
             true => Ok((ours.to_string(), theirs.to_string())),
             false => Err(format!("`{t}` is not the name of a function")),
         }
@@ -518,6 +527,7 @@ struct Bench<'a> {
     src: &'a str,
     args: &'a Args,
     numbers: Vec<f64>,
+    whole: Vec<i128>,
     turning: Vec<usize>,
     spec: String,
     usual: Option<&'static str>,
@@ -537,6 +547,7 @@ impl Bench<'_> {
             new_order: self.args.new_order,
             lengths: &self.args.lengths,
             numbers: self.numbers.clone(),
+            whole: &self.whole,
             turning: &self.turning,
             spec: self.spec.clone(),
             usual: self.usual,
@@ -573,9 +584,11 @@ fn replace(args: &Args) -> Result<String, String> {
         return Err("`--new-order` is for a function that returns a float".into());
     }
     let mut ways = ways(func, &found, &src, args)?;
-    let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
-    numbers.extend(source::constants(&src, found.body.clone()));
+    let mut code = source::code(&src)[found.body.clone()].to_vec();
+    code.extend(source::constants(&src, found.body.clone()));
+    let (mut numbers, mut whole) = (source::numbers(&code), source::wholes(&code));
     constants(&func.body, &mut numbers);
+    wholes(&func.body, &mut whole);
     let mut seen = std::collections::HashSet::new();
     numbers.retain(|n| seen.insert(n.to_bits()));
     if (args.asm || args.avx2) && (without_std(&src) || root_without_std(rust_file)) {
@@ -602,6 +615,7 @@ fn replace(args: &Args) -> Result<String, String> {
             ways.retain(|w| w.style == *safe);
         }
         numbers.splice(0..0, known.turns.iter().copied());
+        whole.splice(0..0, known.turns.iter().map(|n| *n as i128));
     }
     let turning = turning(&numbers, args);
     let ask = || asked(&module, func, &found, &numbers, &turning, args.range);
@@ -613,6 +627,7 @@ fn replace(args: &Args) -> Result<String, String> {
         src: &src,
         args,
         numbers,
+        whole,
         turning,
         spec,
         usual: known.and_then(|k| k.usual),
@@ -815,22 +830,47 @@ fn command(args: &Args) -> Result<String, String> {
 }
 
 /// The numbers a definition is written with.
-fn constants(ops: &[crate::ir::Op], out: &mut Vec<f64>) {
-    use crate::ir::{Const, Op};
+fn literals<'a>(ops: &'a [crate::ir::Op], out: &mut Vec<&'a crate::ir::Const>) {
+    use crate::ir::Op;
     for op in ops {
         match op {
-            Op::Const(_, Const::F64(x)) => out.push(*x),
-            Op::Const(_, Const::F32(x)) => out.push(f64::from(*x)),
-            Op::Const(_, Const::Int(n)) => out.push(*n as f64),
-            Op::Const(_, Const::Nat(n)) => out.push(*n as f64),
+            Op::Const(_, one) => out.push(one),
             Op::If(_, a, b) => {
-                constants(a, out);
-                constants(b, out);
+                literals(a, out);
+                literals(b, out);
             }
-            Op::Block(ops) | Op::Loop(ops) | Op::For(_, _, _, ops) => constants(ops, out),
+            Op::Block(ops) | Op::Loop(ops) | Op::For(_, _, _, ops) => literals(ops, out),
             _ => {}
         }
     }
+}
+
+/// The whole numbers of a definition, each once and as it is.
+fn wholes(ops: &[crate::ir::Op], out: &mut Vec<i128>) {
+    use crate::ir::Const;
+    let mut all = Vec::new();
+    literals(ops, &mut all);
+    out.extend(all.into_iter().filter_map(|one| match one {
+        Const::Int(n) => Some(i128::from(*n)),
+        Const::Nat(n) => Some(i128::from(*n)),
+        _ => None,
+    }));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|n| seen.insert(*n));
+}
+
+/// The numbers of a definition.
+fn constants(ops: &[crate::ir::Op], out: &mut Vec<f64>) {
+    use crate::ir::Const;
+    let mut all = Vec::new();
+    literals(ops, &mut all);
+    out.extend(all.into_iter().filter_map(|one| match one {
+        Const::F64(x) => Some(*x),
+        Const::F32(x) => Some(f64::from(*x)),
+        Const::Int(n) => Some(*n as f64),
+        Const::Nat(n) => Some(*n as f64),
+        _ => None,
+    }));
     out.retain(|x| x.is_finite());
     let mut seen = std::collections::HashSet::new();
     out.retain(|x| seen.insert(x.to_bits()));
@@ -848,7 +888,7 @@ fn asked(
 ) -> Result<String, String> {
     let ready = crate::vm::Ready::new(module, crate::vm::Engine::Interpreter);
     let ready = ready.map_err(|e| e.to_string())?;
-    let turns = measure::turns(numbers);
+    let turns = measure::turns(&numbers[..numbers.len().min(measure::FEW)]);
     let mut state = 0x5bec_u64;
     let mut out = String::new();
     let mut long = SPEC_LONG;

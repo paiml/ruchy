@@ -447,8 +447,41 @@ fn features(src: &str, code: &[u8], head: usize) -> Result<(Vec<String>, bool), 
     }
 }
 
-/// The float and whole-number literals in a piece of code.
+/// The numbers written in a piece of code.
 pub(super) fn numbers(code: &[u8]) -> Vec<f64> {
+    literals(code).iter().filter_map(|t| number(t)).collect()
+}
+
+/// The whole numbers written in a piece of code, each as it is.
+pub(super) fn wholes(code: &[u8]) -> Vec<i128> {
+    literals(code).iter().filter_map(|t| whole(t)).collect()
+}
+
+/// `1_000u64`, `0x3e8` and `1000`: the same number.
+fn whole(text: &str) -> Option<i128> {
+    let (radix, digits) = match text.get(..2) {
+        Some("0x") => (16, &text[2..]),
+        Some("0o") => (8, &text[2..]),
+        Some("0b") => (2, &text[2..]),
+        _ => (10, text),
+    };
+    let end = digits.find(|c: char| !c.is_digit(radix));
+    let (digits, rest) = digits.split_at(end.unwrap_or(digits.len()));
+    let typed = rest.is_empty() || rest.starts_with(['i', 'u']);
+    i128::from_str_radix(digits, radix).ok().filter(|_| typed)
+}
+
+/// `1.5e-3`, `2f64`, or a whole number.
+fn number(text: &str) -> Option<f64> {
+    if let Some(n) = whole(text) {
+        return Some(n as f64);
+    }
+    let end = text.find(|c: char| c.is_ascii_alphabetic() && !matches!(c, 'e' | 'E'));
+    let digits = &text[..end.unwrap_or(text.len())];
+    digits.trim_end_matches('.').parse().ok()
+}
+
+fn literals(code: &[u8]) -> Vec<String> {
     let (mut out, mut i) = (Vec::new(), 0);
     while i < code.len() {
         if !code[i].is_ascii_digit() {
@@ -459,16 +492,14 @@ pub(super) fn numbers(code: &[u8]) -> Vec<f64> {
         while end < code.len() && number_byte(code, end) {
             end += 1;
         }
-        let text: String = String::from_utf8_lossy(&code[i..end]).replace('_', "");
-        let text = text.trim_end_matches("f64").trim_end_matches("f32");
-        out.extend(text.trim_end_matches('.').parse::<f64>());
+        out.push(String::from_utf8_lossy(&code[i..end]).replace('_', ""));
         i = end;
     }
     out
 }
 
-/// The numbers in the constants of the file that a piece of it names.
-pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<f64> {
+/// The values of the constants of the file that a piece of it names.
+pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<u8> {
     let all = pieces(src);
     let text = |k: usize| all.get(k).map_or("", |(_, at)| &src[at.clone()]);
     let named: HashSet<&str> = (0..all.len())
@@ -481,7 +512,8 @@ pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<f64> {
             let value = (k..all.len()).find(|k| text(*k) == "=");
             let end = value.and_then(|v| (v..all.len()).find(|k| text(*k) == ";"));
             if let (Some(value), Some(end)) = (value, end) {
-                out.extend(numbers(&code[all[value].1.end..all[end].1.start]));
+                out.push(b' ');
+                out.extend(&code[all[value].1.end..all[end].1.start]);
             }
         }
     }
@@ -597,12 +629,16 @@ mod tests {
     fn constants_that_are_named_are_read() {
         let src = "const N: usize = 1_024;\nstatic W: [f64; 2] = [0.5, 3.0 /* 9 */];\nconst M: u8 = 7;\nfn f(x: usize) -> usize { x % N + W.len() }";
         let body = find(src, "f").expect("found").body;
-        assert_eq!(constants(src, body), [1024.0, 0.5, 3.0]);
+        assert_eq!(numbers(&constants(src, body)), [1024.0, 0.5, 3.0]);
     }
 
     #[test]
     fn numbers_are_read_from_code() {
         let got = numbers(b"x1 + 1.5e-3 * 709.782_712 - 2f64; 0..7; 1.0.max(3)");
-        assert_eq!(got[..5], [1.5e-3, 709.782_712, 2.0, 0.0, 7.0]);
+        assert_eq!(got, [1.5e-3, 709.782_712, 2.0, 0.0, 7.0, 1.0, 3.0]);
+        let code = b"12u8 + 0x1E_240 + 0b11usize + 0o17 + 1_0i32 + 3f32 + 0xffff_ffff_ffff_fffb";
+        let whole = [12, 123_456, 3, 15, 10, 0xffff_ffff_ffff_fffb];
+        assert_eq!(wholes(code), whole);
+        assert_eq!(numbers(code)[..6], [12.0, 123_456.0, 3.0, 15.0, 10.0, 3.0]);
     }
 }

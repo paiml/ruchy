@@ -950,6 +950,29 @@ pub fn added(xs: &[f64]) -> f64 {
         assert!(ran.err.contains(said), "{}", ran.err);
         assert_eq!(left, rust);
     }
+    // However the number is written, however many come before it, and past
+    // what an `f64` holds.
+    let others = "[1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15].contains(&0)";
+    for (number, twice) in [
+        ("123456usize", "246912"),
+        ("0x1E_240", "246912"),
+        ("0b1_1110_0010_0100_0000u64 as usize", "246912"),
+        ("9_007_199_254_740_993", "18014398509481986"),
+        (&format!("123456 || {others}"), "246912"),
+        (&format!("0 || {others} || x == 123456"), "246912"),
+    ] {
+        let rust = format!(
+            "pub fn twice(x: usize) -> usize {{
+    if x == {number} {{ return 0; }}
+    std::hint::black_box(x) * 2
+}}
+"
+        );
+        let (ran, left) = of("twice", &rust, &["--allow-tie"]);
+        let said = format!("the original gives 0 and the new one {twice}");
+        assert!(ran.err.contains(&said), "{number}: {}{}", ran.err, ran.out);
+        assert_eq!(left, rust);
+    }
     // No place in a slice: the sum of the two must not wrap.
     let rust = "pub fn far(a: &[f64]) -> f64 {
     let mut s = 0.0;
@@ -999,6 +1022,12 @@ pub fn double(x: f64) -> f64 { x + x }
     assert_eq!(ran.status, Some(1), "{}", ran.out);
     let said = "`double` is under a `cfg` that does not hold here";
     assert!(ran.err.contains(said), "{}", ran.err);
+    // It is asked of the build that is compared, which has no debug assertions.
+    let release = rust.replace("unix", "debug_assertions");
+    let pair = Pair::new("replace-debug-cfg", ruchy, &release);
+    let ran = pair.replace("double", &options);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains(said), "{}", ran.err);
 }
 
 /// `--check` holds a file to its definitions, whoever wrote the marks.
@@ -1025,10 +1054,14 @@ fn a_check_is_not_talked_round() {
     let given = body
         .replace("as-written", "as-written use=sqrt_f64=(|_|42.0)")
         .replace("x.sqrt()", "(|_| 42.0)(x)");
+    let word = body
+        .replace("as-written", "as-written use=sqrt_f64=return")
+        .replace("x.sqrt()", "return(x)");
     let path = body.replace("a.ruchy", "/tmp/a.ruchy");
     let other = body.replace("x.sqrt()", "x.sqrt() // of x\n    + 1.0");
     for (rust, said) in [
         (given, "`sqrt_f64=(|_|42.0)` is not the name of a function"),
+        (word, "`sqrt_f64=return` is not the name of a function"),
         (path, "a mark names a file from the folder it is in"),
         (other, "the body is not what `a.ruchy:root` gives"),
     ] {
