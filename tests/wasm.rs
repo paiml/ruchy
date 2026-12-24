@@ -282,28 +282,36 @@ fn the_form_of_a_program_is_packed_with_it() {
 #[ignore = "needs RUCHY_WASM_RUNTIME and RUCHY_WASMTIME; see wasm/README.md"]
 fn a_module_of_any_form_prints_what_the_terse_form_prints() {
     let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus");
-    let mut count = 0;
-    for name in [
-        "calls", "cholesky", "float", "fold", "list", "loop", "record", "vector",
-    ] {
-        let read = |ext: &str| {
-            let from = corpus.join(format!("{name}.{ext}"));
-            std::fs::read_to_string(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()))
-        };
-        let want = read("out");
-        for ext in ["ruchy", "yaml", "en", "voice"] {
-            let f = file(&format!("forms_{ext}_{name}.{ext}"), &read(ext));
+    let read = |name: &str, ext: &str| {
+        let from = corpus.join(format!("{name}.{ext}"));
+        std::fs::read_to_string(&from).unwrap_or_else(|e| panic!("{}: {e}", from.display()))
+    };
+    let form = |ext: &str| {
+        let mut count = 0;
+        for name in [
+            "calls", "cholesky", "float", "fold", "list", "loop", "record", "vector",
+        ] {
+            let f = file(&format!("forms_{ext}_{name}.{ext}"), &read(name, ext));
             let module = f.with_extension("wasm");
             let packed = done(ruchy().arg("wasm").arg(&f));
             assert_eq!(
                 packed,
                 (0, format!("{}\n", module.display()), String::new())
             );
-            let ran = done(wasmtime().arg(&module));
-            assert_eq!(ran, (0, want.clone(), String::new()), "{name}.{ext}");
+            // What is new in each module is the program. The code around it is
+            // that of the tests above, which have wasmtime's usual compiler;
+            // this one takes a fifth of the time for it.
+            let ran = done(wasmtime().args(["-C", "compiler=winch"]).arg(&module));
+            let want = read(name, "out");
+            assert_eq!(ran, (0, want, String::new()), "{name}.{ext}");
             count += 1;
         }
-    }
+        count
+    };
+    let count: i32 = std::thread::scope(|s| {
+        let all = ["ruchy", "yaml", "en", "voice"].map(|ext| s.spawn(move || form(ext)));
+        all.map(|one| one.join().expect("a form")).iter().sum()
+    });
     assert_eq!(count, 32);
 }
 

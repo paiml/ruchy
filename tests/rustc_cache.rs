@@ -115,6 +115,20 @@ fn a_program_is_built_once() {
     assert_eq!(dir.calls(), before + 1);
 }
 
+/// `/dev/null` is written to and stays, also for a program that is kept.
+#[test]
+fn a_program_for_a_device_does_not_replace_it() {
+    let dir = Dir::new("device");
+    assert!(dir.built("1", "fn main() {}", &["-O"]));
+    for calls in 1..3 {
+        let done = dir.rustc("1", &["-O", "-o", "/dev/null", "a.rs"]);
+        assert!(done.status.success(), "{done:?}");
+        let null = std::fs::metadata("/dev/null").expect("a device");
+        assert!(!null.is_file());
+        assert_eq!(dir.calls(), 1 + calls);
+    }
+}
+
 #[test]
 fn what_more_than_the_text_goes_into_is_built_each_time() {
     let dir = Dir::new("more");
