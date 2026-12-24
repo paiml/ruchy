@@ -108,7 +108,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 - **60 balanced Rust comparisons:** 240 files (`examples/vs_rust/`, Jaccard `< 0.85`) sealed in [`docs/benchmarks/vs-rust-table.md`](docs/benchmarks/vs-rust-table.md) (`--size` ELF `276–304 KiB` vs default unstripped `rustc -O` `4.4 MiB`).
 - **10 dual-host hot-loop kernels:** 40 sealed sources in [`docs/benchmarks/vs-rust-speedup.json`](docs/benchmarks/vs-rust-speedup.json) (`scripts/bench-vs-rust-hot.sh`, including both `--prove` wins and unproved/Expert losses).
 - **Self-play LM (experimental):** the committed scorecard solves 0/300 sealed tasks, trained and control alike: [`docs/benchmarks/self-play-scorecard.json`](docs/benchmarks/self-play-scorecard.json).
-- **Against the best safe Rust we found (arm64, `bench/r4`):** 1.008 times as fast on average. That meets the target for Rust with only `std` (0.996), not the one for Rust with `aprender` (1.02).
+- **Against the best safe Rust by the rules of `bench/r4` (arm64):** 1.008 times as fast. That meets the `std` target (0.996), not the `aprender` one (1.02). The rules exclude faster 32-bit code for `parse`.
 
 ## Documentation
 
