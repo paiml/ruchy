@@ -247,12 +247,8 @@ impl Known {
     /// ends in one call, so the one for short slices has only a comparison
     /// more than `safe` alone.
     pub fn body(&self, on: &[On], safe: &str, found: &Found) -> Result<String, String> {
-        let theirs = found.params.iter();
-        let all: Vec<String> = theirs
-            .map(|(n, ty)| format!("{n}: {}", ty.text()))
-            .collect();
-        let names: Vec<&str> = found.params.iter().map(|(n, _)| n.as_str()).collect();
-        let (all, names, ret) = (all.join(", "), names.join(", "), found.ret.text());
+        let (all, names) = found.takes_and_names();
+        let ret = found.ret.text();
         let [short, long, machine] = ["safe", "long", "code"].map(|name| free(name, found));
         let mut out = format!("#[inline(always)]\nfn {short}({all}) -> {ret} {{\n{safe}}}\n");
         for (code, from) in self.codes(on) {
@@ -409,7 +405,7 @@ pub(super) fn safe_of<'a>(words: &[&'a str]) -> &'a str {
 }
 
 /// A name for a function in the body that no parameter has.
-fn free(name: &str, found: &Found) -> String {
+pub(super) fn free(name: &str, found: &Found) -> String {
     let mut name = name.to_string();
     while found.params.iter().any(|(theirs, _)| *theirs == name) {
         name.push('_');

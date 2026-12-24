@@ -349,11 +349,8 @@ pub fn last(text: &[u8], one: u8) -> u64 { (*text.last().unwrap_or(&one)).into()
     assert_eq!(ran.status, Some(0), "{}", ran.err);
 }
 
-/// The numbers of a text: timed on a text with numbers, not on any bytes.
-#[test]
-fn a_sum_of_numbers_gets_its_machine_code_on_x86_64() {
-    let ruchy = include_str!("../lean/asm/parse.ruchy");
-    let rust = "pub fn sum(text: &[u8]) -> usize {
+/// Adds the numbers of a text.
+const SUM: &str = "pub fn sum(text: &[u8]) -> usize {
     let (mut all, mut one) = (0usize, 0usize);
     for c in text {
         if *c >= 48 {
@@ -366,20 +363,55 @@ fn a_sum_of_numbers_gets_its_machine_code_on_x86_64() {
     all.wrapping_add(one)
 }
 ";
-    let pair = Pair::new("replace-parse", ruchy, rust);
+
+/// The numbers of a text: timed on a text with numbers, not on any bytes.
+#[test]
+fn a_sum_of_numbers_gets_its_machine_code_on_x86_64() {
+    let ruchy = include_str!("../lean/asm/parse.ruchy");
+    let pair = Pair::new("replace-parse", ruchy, SUM);
     let ran = pair.replace_as("parse", "sum", &["--asm", "--lengths", "100,8192"]);
     if std::env::consts::ARCH != "x86_64" {
         assert_eq!(ran.status, Some(1), "{}", ran.out);
         let none = "there is no proven machine code for aarch64 that does this, only for x86-64";
         assert!(ran.err.contains(none), "{}", ran.err);
-        assert_eq!(pair.rust(), rust);
+        assert_eq!(pair.rust(), SUM);
         return;
     }
     assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
     assert!(ran.out.contains("376 bytes for x86-64"), "{}", ran.out);
     let kept = ran.out.contains("  kept from ");
     assert_eq!(kept, pair.rust().contains("naked_asm!"), "{}", ran.out);
-    assert_ne!(pair.rust(), rust, "each safe version is much faster");
+    assert_ne!(pair.rust(), SUM, "each safe version is much faster");
+    assert_eq!(pair.check().status, Some(0));
+}
+
+/// The same compiled for AVX2 has one `unsafe`, for the call.
+#[test]
+fn a_sum_of_numbers_is_compiled_for_avx2_on_x86_64() {
+    let ruchy = include_str!("../lean/asm/parse.ruchy");
+    let pair = Pair::new("replace-avx2", ruchy, SUM);
+    let page = pair.at("page.html");
+    let options = ["--avx2", "--lengths", "100,8192", "--report", &page];
+    let ran = pair.replace_as("parse", "sum", &options);
+    if std::env::consts::ARCH != "x86_64" {
+        assert_eq!(ran.status, Some(1), "{}", ran.out);
+        assert!(ran.err.contains("has no AVX2"), "{}", ran.err);
+        assert_eq!(pair.rust(), SUM);
+        return;
+    }
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+    let about = "  AVX2: `";
+    assert!(ran.out.contains(about), "{}", ran.out);
+    let kept = ran.out.contains("  kept from ");
+    assert_ne!(kept, ran.out.contains("  not kept: "), "{}", ran.out);
+    let written = pair.rust();
+    let marked = written.contains("// ruchy replace a.ruchy:parse avx2 safe=");
+    assert_eq!(kept, marked, "{}", ran.out);
+    assert_eq!(usize::from(kept), written.matches("unsafe").count());
+    assert_ne!(written, SUM, "each safe version is much faster");
+    let page = std::fs::read_to_string(&page).expect("the page");
+    let command = "ruchy replace --avx2 --lengths 100,8192";
+    assert!(page.contains(command), "the command");
     assert_eq!(pair.check().status, Some(0));
 }
 

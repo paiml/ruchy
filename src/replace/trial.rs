@@ -1,14 +1,32 @@
-//! Decides whether a function gets machine code: for which slices it is
-//! faster than every version in safe Rust, and what those cost that it is
-//! not for.
+//! Decides whether a function gets machine code, or a body compiled for
+//! AVX2: for which slices it is faster than every version in safe Rust, and
+//! what those cost that it is not for.
 
+use super::avx2::Wide;
 use super::machine::{self, Known, On};
 use super::measure::{self, Speeds};
 use super::source::Found;
-use super::{judge, judge_by, mark, Bench, Judged, Verdict, Way};
+use super::{gain, judge, judge_by, mark, pick, Bench, Judged, Verdict, Way};
 
-/// What came of the body with machine code.
-pub(super) struct Step {
+/// What was timed, and what came of it.
+pub(super) struct Decided {
+    pub measured: measure::Measured,
+    pub judged: Vec<Judged>,
+    /// The body for the file.
+    pub best: Option<usize>,
+    pub said: String,
+}
+
+/// A way to be faster that not every processor has.
+struct Fast<'a> {
+    /// The body that has it from a length on, and `Way` for the rest.
+    with: &'a dyn Fn(&Way, usize) -> Result<Way, String>,
+    what: &'a str,
+    about: String,
+}
+
+/// What came of the body with it.
+struct Step {
     pub way: Way,
     /// Against the function as it is.
     pub judged: Judged,
@@ -18,6 +36,98 @@ pub(super) struct Step {
 }
 
 impl Bench<'_> {
+    /// Times the `ways`, which are safe Rust, and takes the best.
+    pub fn safe(&self, ways: &[Way]) -> Result<Decided, String> {
+        let measured = self.run(ways)?;
+        let all = measured.ways.iter();
+        let judged: Vec<Judged> = all.map(|w| judge(&measured.noise, w)).collect();
+        Ok(Decided {
+            best: pick(&judged, self.args.allow_tie),
+            measured,
+            judged,
+            said: String::new(),
+        })
+    }
+
+    /// The same with one more way: machine code, beside that for the
+    /// processors `had`.
+    pub fn asm(
+        &self,
+        known: &Known,
+        had: Option<Vec<On>>,
+        ways: &mut Vec<Way>,
+    ) -> Result<Decided, String> {
+        let here = std::env::consts::ARCH;
+        let with = |safe: &Way, from: usize| {
+            let mut on = had.clone().unwrap_or_default();
+            on.push((here, from));
+            self.with_code(known, &on, safe)
+        };
+        let first = ways.first();
+        let first = first.ok_or("the mark names a safe version that ruchy does not have")?;
+        ways.push(with(first, self.least())?);
+        let out = self.safe(ways)?;
+        let fast = Fast {
+            with: &with,
+            what: "machine code",
+            about: known.about(here)?,
+        };
+        // Without its machine code for another processor it would be a loss.
+        self.fast(&fast, ways, out, had.is_none())
+    }
+
+    /// The same with one more way: the best of the bodies `wides`, one for
+    /// each of the `ways`, compiled for AVX2.
+    pub fn avx2(&self, mut wides: Vec<Wide>, ways: &mut Vec<Way>) -> Result<Decided, String> {
+        let safe = ways.len();
+        for (k, wide) in wides.iter().enumerate() {
+            // For every slice that has an element, so that all inputs tried
+            // compare it, and not only those from some length on.
+            ways.push(self.with_avx2(wide, &ways[k], 1)?);
+        }
+        let mut out = self.safe(ways)?;
+        let best = best_wide(&self.args.lengths, &out.judged, safe);
+        ways.swap(safe, safe + best);
+        ways.truncate(safe + 1);
+        out.judged.swap(safe, safe + best);
+        out.judged.truncate(safe + 1);
+        out.measured.ways.swap(safe, safe + best);
+        out.measured.ways.truncate(safe + 1);
+        let wide = wides.swap_remove(best);
+        let fast = Fast {
+            with: &|safe, from| self.with_avx2(&wide, safe, from),
+            what: "AVX2",
+            about: format!("`{}`, compiled a second time", wide.style),
+        };
+        self.fast(&fast, ways, out, true)
+    }
+
+    /// The shortest length that is timed.
+    fn least(&self) -> usize {
+        self.args.lengths.iter().min().copied().unwrap_or(0)
+    }
+
+    /// Puts what `machine` decides in the place of the last way.
+    fn fast(
+        &self,
+        fast: &Fast,
+        ways: &mut [Way],
+        mut out: Decided,
+        or_safe: bool,
+    ) -> Result<Decided, String> {
+        let last = ways.len() - 1;
+        let step = self.decide(fast, ways, &out.judged)?;
+        out.best = pick(&out.judged[..last], self.args.allow_tie).filter(|_| or_safe);
+        if let Some(speeds) = step.speeds {
+            out.best = Some(last);
+            out.measured.ways[last] = speeds;
+        }
+        ways[last] = step.way;
+        out.judged[last] = step.judged;
+        out.said = step.said;
+        Ok(out)
+    }
+
     /// The body with the machine code on the processors `on`.
     pub fn with_code(&self, known: &Known, on: &[On], safe: &Way) -> Result<Way, String> {
         let words = known.words(on, safe.style)? + &safe.words;
@@ -25,26 +135,18 @@ impl Bench<'_> {
         Way::new(machine::STYLE, words, body, self.found, self.src, self.args)
     }
 
-    /// Decides about the machine code. The last of the `ways` calls it for
-    /// every length that was timed; the others are safe Rust. From the
-    /// length on where it is no slower than any of them it is kept, with
-    /// the best of them for shorter slices and for other processors `on`
-    /// which it has no code. That body is timed once more, against the
-    /// fastest without for each length; all are in one program and take
-    /// turns.
-    pub fn machine(
-        &self,
-        known: &Known,
-        on: &[On],
-        ways: &[Way],
-        judged: &[Judged],
-    ) -> Result<Step, String> {
-        let here = std::env::consts::ARCH;
+    /// Decides about the last of the `ways`, which is the fast one for every
+    /// length that was timed; the others are safe Rust. From the length on
+    /// where it is no slower than any of them it is kept, with the best of
+    /// them for shorter slices and for other processors. That body is timed
+    /// once more, against the fastest without for each length; all are in
+    /// one program and take turns.
+    fn decide(&self, fast: &Fast, ways: &[Way], judged: &[Judged]) -> Result<Step, String> {
         let (Some((trial, judged)), Some((way, ways))) = (judged.split_last(), ways.split_last())
         else {
             return Err("there is nothing to decide".into());
         };
-        let about = format!("  machine code: {}\n", known.about(here)?);
+        let about = format!("  {}: {}\n", fast.what, fast.about);
         let not = |why: &str| Step {
             way: way.clone(),
             judged: trial.clone(),
@@ -61,17 +163,16 @@ impl Bench<'_> {
         let Some(first) = for_the_rest(&self.args.lengths, from, judged) else {
             return Ok(not("every safe body is slower than the function as it is, and other processors would run one"));
         };
-        let mut on = on.to_vec();
-        on.push((here, from));
-        let way = self.with_code(known, &on, &ways[first])?;
+        let way = (fast.with)(&ways[first], from)?;
         let last = self.last_round(way, ways, &best, first, from)?;
         let paid = price(&self.args.lengths, from, &last.other);
         let slower = last.judged.verdict == Verdict::Slower || paid.is_none();
-        // Where the machine code runs it must win, and lose nowhere.
+        // Where the fast one runs it must win, and lose nowhere.
         let won = last.there.verdict == Verdict::Faster;
         let kept = won && !slower;
-        let mut said = String::from(
-            "  the body with machine code against the fastest without, for each length:\n",
+        let mut said = format!(
+            "  the body with {} against the fastest without, for each length:\n",
+            fast.what
         );
         let shapes = measure::shapes(self.found, &self.args.lengths);
         for ((s, shape), rival) in last.each.speeds.iter().zip(&shapes).zip(&last.rivals) {
@@ -156,13 +257,13 @@ impl Bench<'_> {
     }
 }
 
-/// The body with machine code after its last timing.
+/// The fast body after its last timing.
 struct Last {
     way: Way,
     speeds: Vec<Speeds>,
     /// Against the fastest without it for each shape, and their names.
     each: Judged,
-    /// The same, for the lengths alone for which the machine code runs.
+    /// The same, for the lengths alone for which the fast one runs.
     there: Judged,
     rivals: Vec<&'static str>,
     /// Against the safe version it has in it.
@@ -181,6 +282,18 @@ pub(super) fn fastest(judged: &[Judged]) -> Vec<Option<usize>> {
         (ratio(&k) > 1.0).then_some(k)
     };
     (0..shapes).map(best).collect()
+}
+
+/// Which of the ways after the first `safe` is the best to go on with: one
+/// that would be kept, if there is one.
+pub(super) fn best_wide(lengths: &[usize], judged: &[Judged], safe: usize) -> usize {
+    let (safe, wides) = judged.split_at(safe);
+    let good = |k: &usize| from_length(lengths, &wides[*k], safe).is_some();
+    let best = (0..wides.len()).max_by(|a, b| {
+        let by_gain = gain(&wides[*a]).total_cmp(&gain(&wides[*b]));
+        good(a).cmp(&good(b)).then(by_gain)
+    });
+    best.unwrap_or(0)
 }
 
 /// The shortest length from which on machine code is not slower than any

@@ -19,6 +19,17 @@ pub(super) struct Found {
 }
 
 impl Found {
+    /// The parameters with their types, for a function that has the same,
+    /// and the names alone, for a call of it.
+    pub fn takes_and_names(&self) -> (String, String) {
+        let (mut takes, mut names) = (Vec::new(), Vec::new());
+        for (name, ty) in &self.params {
+            takes.push(format!("{name}: {}", ty.text()));
+            names.push(name.as_str());
+        }
+        (takes.join(", "), names.join(", "))
+    }
+
     /// The attribute, for a function that its body calls.
     pub fn attributes(&self) -> String {
         if self.features.is_empty() {

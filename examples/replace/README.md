@@ -48,7 +48,9 @@ so not a verdict:
    ```
 
    With `--dry-run` it changes nothing, and with `--report page.html` it
-   writes a page with everything it measured.
+   writes a page with everything it measured. On x86-64, `--avx2` also tries
+   each body compiled for AVX2, for a processor that has it. That takes one
+   `unsafe`, for the call.
 3. Have your CI run this. It fails if the body and its definition no longer
    match, and measures nothing:
 
