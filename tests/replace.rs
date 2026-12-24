@@ -345,6 +345,10 @@ pub fn last(text: &[u8], one: u8) -> u64 { (*text.last().unwrap_or(&one)).into()
         page.contains("ruchy replace --asm --lengths 64,4096"),
         "the command"
     );
+    assert!(
+        page.contains("<p>Not kept: ") || page.contains("<p>Kept from "),
+        "what came of it"
+    );
     let ran = pair.check();
     assert_eq!(ran.status, Some(0), "{}", ran.err);
 }

@@ -3,6 +3,7 @@
 
 use super::host::Host;
 use super::measure::Speed;
+use super::{avx2, machine};
 use super::{Judged, Verdict, SPEC_CASES};
 use crate::json::Json;
 use crate::lex::{lex, Tok};
@@ -43,6 +44,8 @@ pub(super) struct Report<'a> {
     pub range: Option<(f64, f64)>,
     /// Slices of one size were given one length.
     pub alike: bool,
+    /// With `--asm` and `--avx2`: how that body did against the safe ones.
+    pub choice: &'a str,
     pub host: Host,
     /// Of Ruchy.
     pub version: &'a str,
@@ -123,6 +126,32 @@ impl Report<'_> {
     }
 
     /// What was compared, in words that claim no more than was done.
+    /// The body with `unsafe`: what is known of it, and its timings.
+    fn choice(&self) -> String {
+        if self.choice.is_empty() {
+            return String::new();
+        }
+        let about = match self.styles[self.shown] {
+            machine::STYLE => "This body calls machine code. Lean has proven of its bytes that they give what the definition gives, for every slice. The Rust around them, and the safe body beside them, were tested as above and are not proven.",
+            avx2::STYLE => "This body has the safe Rust twice. The second is compiled for AVX2 and is called, with one <code>unsafe</code>, where the processor has it. Both were tested as above, and nothing is proven of them.",
+            _ => "It was not kept.",
+        };
+        let lines = self.choice.lines().map(str::trim);
+        // `rows512  64 long, one after another: 1.257x`, and what is said of them.
+        let (speeds, said): (Vec<&str>, Vec<&str>) = lines.partition(|l| l.ends_with('x'));
+        let mut out = format!("<h2>The body with <code>unsafe</code></h2>\n<p>{about}</p>\n");
+        for line in said {
+            let first = line.chars().next().map_or(0, char::len_utf8);
+            let line = line[..first].to_uppercase() + &line[first..];
+            let _ = writeln!(out, "<p>{}</p>", text(&line));
+            if line.ends_with(':') {
+                let speeds = text(&speeds.join("\n"));
+                let _ = writeln!(out, "<pre tabindex=\"0\">{speeds}</pre>");
+            }
+        }
+        out
+    }
+
     fn compared(&self) -> String {
         let mut out = format!(
             "<p>Tested, not proved: {} for {} inputs. The Ruchy interpreter was asked for {} of them.</p>\n",
@@ -288,6 +317,10 @@ impl Report<'_> {
                 ),
             ),
             ("one_length_for_equal_sizes", Json::Bool(self.alike)),
+            (
+                "unsafe_body",
+                maybe((!self.choice.is_empty()).then(|| string(self.choice.trim_end()))),
+            ),
             ("original_twice", speeds(self.copy, &[])),
             (
                 "styles",
@@ -345,7 +378,7 @@ impl Report<'_> {
 <p class=\"soft\">Above 1 is faster. The gray band is what does not count: two copies of the original differed by that much, or it is under 2%. The scale is one of ratios: a bar for twice as fast is as long as one for half as fast.</p>
 <div class=\"wide\" tabindex=\"0\" role=\"region\" aria-label=\"Speed\">
 {chart}</div>
-<h2>The code</h2>
+{choice}<h2>The code</h2>
 {code}<h2>Every style tried</h2>
 <p class=\"soft\">Nanoseconds for one call. Speed is the middle of many turns in which both ran one after the other, so it is not quite before divided by after. A style is slower if one kind of call is, and faster if one kind is in every start of the program and none is slower. A style that gives the same code as one above it is left out.</p>
 {table}<h2>How it was measured</h2>
@@ -358,6 +391,7 @@ impl Report<'_> {
             css = include_str!("page.css"),
             verdict = text(&self.verdict()),
             compared = self.compared(),
+            choice = self.choice(),
             code = self.code(),
             style = text(style),
             chart = chart(self.shapes, &self.judged[self.shown]),

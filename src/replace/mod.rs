@@ -665,6 +665,7 @@ fn replace(args: &Args) -> Result<String, String> {
         farthest: measured.farthest.as_deref(),
         range: args.range,
         alike: measure::alike(func),
+        choice: &said,
         host: host::here(),
         version: env!("CARGO_PKG_VERSION"),
         features: &found.features,
