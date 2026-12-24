@@ -638,7 +638,9 @@ fn the_wasm_module_gives_what_the_interpreter_gives() {
         assert_eq!(packed.0, Some(0), "seed {seed}: {}\n{src}", packed.2);
         let ran = done(
             Command::new(&wasmtime)
-                .args(["run", "-W", "max-wasm-stack=4194304"])
+                // The fast compiler: only the program in the module is new.
+                .args(["run", "-C", "compiler=winch"])
+                .args(["-W", "max-wasm-stack=4194304"])
                 .arg(file.with_extension("wasm")),
         );
         assert_eq!(

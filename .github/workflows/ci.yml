@@ -151,8 +151,9 @@ jobs:
           set -euo pipefail
           APR_VER=$(awk -F'"' '/^aprender-fft = /{gsub(/^=/,"",$2); print $2; exit}' Cargo.toml)
           test -n "$APR_VER"
-          if ! command -v pv >/dev/null 2>&1; then
-            cargo install aprender-contracts-cli --version "$APR_VER" --locked
+          # The cache may hold the one of an older pin.
+          if ! pv --version 2>/dev/null | grep -qF "pv $APR_VER "; then
+            cargo install aprender-contracts-cli --version "$APR_VER" --locked --force
           fi
           PV_BIN=$(command -v pv)
           "$PV_BIN" --version
@@ -174,11 +175,9 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            pin_target: x86_64-linux
             nextest_target: x86_64-unknown-linux-gnu
             nextest_sha: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
           - os: ubuntu-24.04-arm
-            pin_target: aarch64-linux
             nextest_target: aarch64-unknown-linux-gnu
             nextest_sha: 991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80
     steps:
@@ -188,18 +187,7 @@ jobs:
           targets: wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
       - name: Download and SHA-256 verify pinned wasmtime from wasm/runtime.pin
-        run: |
-          set -euo pipefail
-          VER=$(awk '$1=="version"{print $2}' wasm/runtime.pin)
-          ROW=$(awk -v t="${{ matrix.pin_target }}" '$1==t{print $2 " " $3}' wasm/runtime.pin)
-          SHA=$(echo "$ROW" | awk '{print $1}')
-          ARCHIVE=$(echo "$ROW" | awk '{print $2}')
-          test -n "$SHA" && test -n "$ARCHIVE"
-          curl -fsSL "https://github.com/bytecodealliance/wasmtime/releases/download/v${VER}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
-          echo "${SHA}  /tmp/${ARCHIVE}" | sha256sum -c -
-          mkdir -p /tmp/wasmtime-bin
-          tar -xf "/tmp/${ARCHIVE}" -C /tmp/wasmtime-bin --strip-components=1
-          /tmp/wasmtime-bin/wasmtime --version
+        run: scripts/fetch-wasmtime.sh /tmp/wasmtime-bin
       - name: Download and SHA-256 verify pinned cargo-nextest
         env:
           TAG: cargo-nextest-0.9.154

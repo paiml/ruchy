@@ -1,0 +1,91 @@
+# Every night on `main`, what takes too long for each pull request. It stops nothing: a red night
+# is a finding for the ticket named at the job.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Programs that no run has seen, on every engine (#439). A failure prints its seed, and
+  # `RUCHY_FUZZ_FIRST=<seed> RUCHY_FUZZ_SEEDS=1 cargo test --test fuzz` shows it again.
+  programs:
+    name: programs (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the WASM runtime and the tests
+        run: |
+          set -euo pipefail
+          scripts/fetch-wasmtime.sh /tmp/wasmtime-bin
+          sh wasm/build.sh
+          cargo test --locked --test fuzz --no-run
+      - name: Compare the engines on new programs
+        run: |
+          set -euo pipefail
+          # 100,000 seeds for each day.
+          export RUCHY_FUZZ_FIRST=$(($(date -u +%s) / 86400 * 100000))
+          export RUCHY_WASM_RUNTIME=$PWD/target/wasm32-wasip1/release/ruchy.wasm
+          export RUCHY_WASMTIME=/tmp/wasmtime-bin/wasmtime
+          some() { RUCHY_FUZZ_SEEDS=$1 cargo test --locked --test fuzz -- "${@:2}"; }
+          some 100000 the_jit_gives_what_the_interpreter_gives &
+          jit=$!
+          some 600 --ignored the_rust_gives_what_the_interpreter_gives &
+          rust=$!
+          some 400 --ignored the_wasm_module_gives_what_the_interpreter_gives
+          wait "$rust"
+          wait "$jit"
+
+  # Memory, and the same bytes twice (#438, #439).
+  memory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # Not the newest: one that has Miri, and that this was tried with.
+      NIGHTLY: nightly-2026-03-22
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the pinned Lean and the nightly Rust
+        run: |
+          set -euo pipefail
+          LEAN_VERSION=$(awk '$1 == "version" { print $2 }' lean/lean.pin)
+          test -n "$LEAN_VERSION"
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
+            sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
+          # Its first use installs it.
+          "$HOME/.elan/bin/lean" --version | tee /dev/stderr | grep -qF "version $LEAN_VERSION,"
+          echo "RUCHY_LEAN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
+          rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - name: The `unsafe` of the values, under Miri
+        run: |
+          set -euo pipefail
+          MIRIFLAGS=-Zmiri-disable-isolation cargo "+$NIGHTLY" miri test --locked --lib -- \
+            agg:: value::tests --skip a_tall_value | tee /tmp/miri.txt
+          grep -qE '^test result: ok\. [1-9]' /tmp/miri.txt
+      - name: The Rust that `ruchy transpile` writes, under AddressSanitizer
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin ruchy
+          RUSTC=$(rustup which --toolchain "$NIGHTLY" rustc)
+          scripts/check-emitted.sh target/release/ruchy "$RUSTC" 4
+      - name: Two clean builds give the same file
+        run: scripts/check-double-build.sh 2
