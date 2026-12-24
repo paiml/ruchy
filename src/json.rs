@@ -54,6 +54,16 @@ impl Json {
         }
     }
 
+    /// The whole number, if it fits. `-0` is one, and a float here: only
+    /// a float keeps its sign.
+    pub fn int(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            Json::Float(x) if x.to_bits() == (-0.0f64).to_bits() => Some(0),
+            _ => None,
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),

@@ -483,8 +483,11 @@ fn a_check_that_could_tell_a_secret_is_refused_by_each_command() {
     let html = file("secret-each.html", "");
     let rust = file("secret-each.rs", "pub fn twice(x: f64) -> f64 { x + x }\n");
     let (def, target) = (format!("{f}:twice"), format!("{rust}:twice"));
+    let policy = ruchy::policy::AprPolicy::new(4, 1.0, &["vm", "jit"]);
+    let policy = file("secret-each.apr", &policy.to_apr_text());
     for args in [
         &["run", &f][..],
+        &["run", "--policy", &policy, &f],
         &["bake", "--html", &html, &f],
         &["transpile", &f],
         &["wasm", "--direct", &f],

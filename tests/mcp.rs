@@ -471,6 +471,14 @@ fn the_server_says_what_it_is_and_what_it_cannot_do() {
     assert_eq!(got, want);
 }
 
+/// `-0` is a whole number, and its sign is kept only for a float.
+#[test]
+fn a_zero_with_a_sign_is_an_id() {
+    let answer = &answers(&[r#"{"jsonrpc":"2.0","id":-0,"method":"ping"}"#])[0];
+    assert_eq!(answer.get("id").and_then(Json::int), Some(0));
+    assert!(answer.get("error").is_none(), "{answer:?}");
+}
+
 #[test]
 fn a_message_that_is_not_a_request_is_refused_with_the_id_it_gave() {
     for (message, code, why) in [

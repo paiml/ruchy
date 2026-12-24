@@ -453,10 +453,10 @@ impl Reading<'_> {
 
     fn value(&mut self, j: &Json, ty: &Ty) -> Result<Value, String> {
         match (ty, j) {
+            // `-0` is a float here: see `Json::int`.
+            (Ty::Int, Json::Float(_)) if j.int().is_some() => Ok(Value::Int(0)),
+            (Ty::Nat, Json::Float(_)) if j.int().is_some() => Ok(Value::Nat(0)),
             (Ty::Int, Json::Int(n)) => Ok(Value::Int(*n)),
-            // `-0`, the one number whose sign only a float keeps.
-            (Ty::Int, Json::Float(x)) if x.to_bits() == (-0.0f64).to_bits() => Ok(Value::Int(0)),
-            (Ty::Nat, Json::Float(x)) if x.to_bits() == (-0.0f64).to_bits() => Ok(Value::Nat(0)),
             (Ty::Int, Json::Big(_)) => self.err("a number too large for `Int`"),
             (Ty::Nat, Json::Int(n)) => match u64::try_from(*n) {
                 Ok(n) => Ok(Value::Nat(n)),
@@ -692,7 +692,8 @@ impl<'m> Session<'m> {
         // A refusal carries the `id` of the message when it has one
         // that is an `id`, and `null` when it has none to give back.
         let id = msg.get("id");
-        let fit = matches!(id, None | Some(Json::Int(_) | Json::Big(_) | Json::Str(_)));
+        let fit = matches!(id, None | Some(Json::Big(_) | Json::Str(_)))
+            || id.and_then(Json::int).is_some();
         let back = id.filter(|_| fit).unwrap_or(&no_id);
         let invalid = |why: &str| Some(reply(back, Err(refusal(INVALID, why))));
         if !matches!(msg, Json::Object(_)) {
@@ -1151,7 +1152,8 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
     }
     let bad = |why: &str| Refused::BadReply(why.to_string());
     let answer = json::read(body).map_err(|e| Refused::BadReply(format!("not JSON: {e}")))?;
-    let id = answer.get("id");
+    // `null` is what a server gives back that could not read the `id`.
+    let id = answer.get("id").filter(|id| **id != Json::Null);
     if id.is_some_and(|id| *id != Json::Int(1)) {
         return Err(bad("a reply whose `id` does not match the request"));
     }
@@ -1160,15 +1162,17 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
         s.unwrap_or_default().to_string()
     };
     if let Some(error) = answer.get("error") {
-        let code = match error.get("code") {
-            Some(Json::Int(code)) => *code,
-            _ => return Err(bad("an `error` with no `code`")),
-        };
+        let code = error.get("code").and_then(Json::int);
+        let code = code.ok_or_else(|| bad("an `error` with no `code`"))?;
         return Err(Refused::Failed(code, said(error, "message")));
     }
     let Some(result) = answer.get("result") else {
         return Err(bad("neither a `result` nor an `error`"));
     };
+    // An error may come without one: the server may not have read it.
+    if id.is_none() {
+        return Err(bad("a `result` with no `id`"));
+    }
     if matches!(result.get("isError"), Some(Json::Bool(true))) {
         let first = match result.get("content") {
             Some(Json::Array(pieces)) => pieces.first().map(|p| said(p, "text")),
@@ -1179,12 +1183,8 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
     let structured = result
         .get("structuredContent")
         .and_then(|s| s.get("result"));
-    let given = structured
-        .cloned()
-        .ok_or_else(|| bad("a `result` with no `structuredContent.result`"))?;
-    // An error may come without one: the server may not have read it.
-    id.map(|_| given)
-        .ok_or_else(|| bad("a `result` with no `id`"))
+    let given = structured.cloned();
+    given.ok_or_else(|| bad("a `result` with no `structuredContent.result`"))
 }
 
 #[cfg(test)]

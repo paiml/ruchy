@@ -1418,19 +1418,10 @@ fn run_with_policy(
         Ok(s) => s,
         Err(e) => return (Err(format!("{file}: {e}\n")), 1),
     };
-    let ast = match if crate::yaml::names(file) {
-        crate::yaml::parse(&src)
-    } else {
-        crate::parse::parse(&src)
-    } {
-        Ok(a) => a,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    let module = match compile(&src, file, false).and_then(no_secret_fault) {
+        Ok((module, ..)) => module,
+        Err(why) => return (Err(format!("{file}:{why}\n")), REJECTED),
     };
-    let typed = match crate::check::check(&ast) {
-        Ok(t) => t,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
-    };
-    let module = crate::lower::lower(&typed);
     let ctx = crate::policy::module_features(&module, pol.dim);
     let engine = if !pol.arms.is_empty() {
         let idx = pol.select_arm(&ctx);

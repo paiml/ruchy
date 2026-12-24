@@ -653,7 +653,7 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
         ),
         (b"HTTP/1.1 200 OK\r\n\r\n{}", "Err (BadReply \"neither a `result` nor an `error`\")"),
         (
-            b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{}}",
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{}}",
             "Err (BadReply \"a `result` with no `structuredContent.result`\")",
         ),
         (
@@ -672,10 +672,20 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
         (b"HTTP/1.1 200 OK\r\n\r\n{\"error\":{}}", "Err (BadReply \"an `error` with no `code`\")"),
         (b"HTTP/1.1 200 OK\r\n\r\n{\"error\":{\"code\":-7}}", "Err (ToolFailed (-7) \"\")"),
         (
-            b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}}",
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"no\"}]}}",
             "Err (ToolFailed 0 \"no\")",
         ),
-        (b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"isError\":true}}", "Err (ToolFailed 0 \"\")"),
+        (b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{\"isError\":true}}", "Err (ToolFailed 0 \"\")"),
+        (
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":null,\"result\":{\"isError\":true}}",
+            "Err (BadReply \"a `result` with no `id`\")",
+        ),
+        // A server that cannot read a request gives back no `id`.
+        (
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":null,\"error\":{\"code\":-32700,\"message\":\"no\"}}",
+            "Err (ToolFailed (-32700) \"no\")",
+        ),
+        (b"HTTP/1.1 200 OK\r\n\r\n{\"error\":{\"code\":-0}}", "Err (ToolFailed 0 \"\")"),
         (
             b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{\"structuredContent\":{\"result\":\"5\"}}}",
             "Err (BadReply \"`the result`: expected a whole number in the range of the type\")",
