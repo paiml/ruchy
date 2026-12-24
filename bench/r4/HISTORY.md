@@ -216,3 +216,12 @@ plain program stopped, at a number of more than 64 bits. All forms count modulo
 
 The set as #705 left it is frozen: 70 files, by the digests in
 `FROZEN.sha256`. Its two reviewers wrote neither side.
+
+## 2026-12-24: the frozen set on a quiet arm64 host
+
+`results/2026-12-24-arm64.tsv`: track 1 is met, 1.008 against 0.996, the
+slowest program at 0.998 against 0.97. Track 2 is not, 1.008 against 1.02. The
+two tracks give the same figure: the fastest reference of a program is the same
+on both, but for `fixed-large`, where the two are equally fast. So the
+primitives of `aprender` give a reference nothing here that safe Rust with only
+`std` does not have, nor do they give the Ruchy side more.

@@ -472,6 +472,33 @@ fn test_gives_one_json_document_whatever_is_printed() {
     assert_eq!(doc.get("passed"), Some(&ruchy::json::Json::Int(2)));
 }
 
+/// The answer is a document also when there is nothing to run.
+#[test]
+fn a_file_without_a_right_test_gets_a_json_document() {
+    let none = file("no-tests.ruchy", "def main : Int := 1\n");
+    let shape = file("shape.ruchy", "def test_a (n : Int) : Bool := n == 1\n");
+    let wrong = "the test `test_a` must take no parameters and give a `Bool` or a `Result Bool e`";
+    for (args, error) in [
+        (
+            vec![&*none],
+            "no function has a name that starts with `test_`",
+        ),
+        (
+            vec!["--only", "test_b", &none],
+            "no `test_*` function matches `--only test_b`",
+        ),
+        (vec![&*shape], wrong),
+    ] {
+        let (status, out, err) = ruchy(&[&["test", "--format", "json"], &args[..]].concat());
+        assert_eq!((status, err.as_str()), (REJECTED, ""));
+        let doc = ruchy::json::read(out.trim_end()).unwrap_or_else(|e| panic!("{e:?}\n{out}"));
+        assert_eq!(
+            doc.get("error"),
+            Some(&ruchy::json::Json::Str(error.into()))
+        );
+    }
+}
+
 /// A check that reads a secret and is not proven would tell of it. Every
 /// command that gives something out for the program refuses it, also where
 /// `main` does not call the function.

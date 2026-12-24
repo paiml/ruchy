@@ -474,6 +474,11 @@ fn bin(frame: &mut [Value], d: Reg, op: BinOp, a: Reg, b: Reg) -> Result<(), Fau
                 frame[d as usize].put(Value::F64(z));
                 return Ok(());
             }
+            (&Value::F32(x), &Value::F32(y)) => {
+                let z = float!(op, x, y, canon32)?;
+                frame[d as usize].put(Value::F32(z));
+                return Ok(());
+            }
             _ => arith(op, a, b)?,
         }
     } else {
@@ -567,6 +572,7 @@ macro_rules! copy {
             &Value::Int(x) => $frame[$d as usize].put(Value::Int(x)),
             &Value::Nat(x) => $frame[$d as usize].put(Value::Nat(x)),
             &Value::F64(x) => $frame[$d as usize].put(Value::F64(x)),
+            &Value::F32(x) => $frame[$d as usize].put(Value::F32(x)),
             other => {
                 let value = other.clone();
                 $frame[$d as usize].put(value);
