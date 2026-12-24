@@ -9,11 +9,10 @@ type Row = (String, f64, f64, f64);
 
 #[derive(Clone, Debug, Default)]
 pub struct Outputs {
-    date: String,
     rows: Vec<Row>,
-    /// The two averages as the file has them. Whether a target is met is not said
-    /// here: `tests/r4.rs` judges it, on figures that are not rounded.
-    averages: Vec<String>,
+    /// How it was measured, and both means as the file has them. Whether a target
+    /// is met is not said here: `tests/r4.rs` judges it, on unrounded figures.
+    notes: Vec<String>,
 }
 
 impl Outputs {
@@ -22,16 +21,16 @@ impl Outputs {
         let p: Vec<&str> = line.split('|').collect();
         let num = |i: usize| p[i].parse::<f64>().ok();
         match p[..] {
-            ["R4DATE", date] => self.date = date.into(),
+            ["R4HOW", how] => self.notes.push(how.into()),
             ["R4", name, ..] if p.len() == 5 => {
                 if let (Some(a), Some(b), Some(c)) = (num(2), num(3), num(4)) {
                     self.rows.push((name.into(), a, b, c));
                 }
             }
-            ["R4T", track, average, target, slowest, floor] => {
+            ["R4T", track, mean, target, slowest, floor] => {
                 let who = ["only std", "aprender allowed"][usize::from(track != "1")];
-                self.averages.push(format!(
-                    "{who}: average {average}x (target {target}), slowest {slowest}x (floor {floor})"
+                self.notes.push(format!(
+                    "{who}: geometric mean {mean}x (target {target}), slowest {slowest}x (floor {floor})"
                 ));
             }
             _ => {}
@@ -48,10 +47,9 @@ pub fn draw_best_rust(c: &mut RecordingCanvas, d: &Outputs, w: f32, arch_idx: u3
         let why = "Not measured: we have no quiet x86-64 machine. Switch to aarch64.";
         return c.draw_text(why, at(20.0, 62.0), &ts(13.0, AMBER));
     }
-    for (i, line) in d.averages.iter().enumerate() {
+    for (i, line) in d.notes.iter().enumerate() {
         let y = 74.0 + 23.0 * d.rows.len() as f32 + 20.0 * i as f32;
-        let line = format!("{}, {line}", d.date);
-        c.draw_text(&line, at(20.0, y), &ts(12.0, TEXT));
+        c.draw_text(line, at(20.0, y), &ts(12.0, TEXT));
     }
     let (left, full) = (150.0, (w - 410.0).max(80.0));
     for (i, (name, safe, ours, ratio)) in d.rows.iter().enumerate() {
@@ -75,7 +73,8 @@ pub fn draw_best_rust(c: &mut RecordingCanvas, d: &Outputs, w: f32, arch_idx: u3
 mod tests {
     use crate::{build_panel_commands, encode_commands_json, parse_manifest};
 
-    const LINES: &str = "R4DATE|2026-12-24\nR4|dot|0.37|0.36|1.028\nR4|bad|x|1|1\nR4|short\n\
+    const LINES: &str =
+        "R4HOW|2026-12-24, load at start: 0.42\nR4|dot|0.37|0.36|1.028\nR4|bad|x|1|1\nR4|short\n\
         R4T|1|1.008|0.996|0.998|0.97\nR4T|2|1.008|1.02|0.998|0.97\nR4T|1|1.008|0.996\n";
 
     fn page(text: &str, panel: u32, arch: u32) -> String {
@@ -91,12 +90,13 @@ mod tests {
     }
 
     #[test]
-    fn best_rust_shows_each_row_and_both_averages() {
+    fn best_rust_shows_each_row_and_both_means() {
         let arm = page(LINES, 4, 1);
         for part in [
             "1.028x (0.3600 s, best 0.3700 s)",
-            "2026-12-24, only std: average 1.008x (target 0.996), slowest 0.998x (floor 0.97)",
-            "2026-12-24, aprender allowed: average 1.008x (target 1.02)",
+            "2026-12-24, load at start: 0.42",
+            "only std: geometric mean 1.008x (target 0.996), slowest 0.998x (floor 0.97)",
+            "aprender allowed: geometric mean 1.008x (target 1.02)",
         ] {
             assert!(arm.contains(part), "{part} is not in {arm}");
         }

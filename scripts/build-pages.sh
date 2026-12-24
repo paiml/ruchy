@@ -191,22 +191,26 @@ generate_manifest() {
     # Panel 4: the newest run of the R4 comparison with the best safe Rust
     local r4
     r4=$(printf '%s\n' bench/r4/results/????-??-??-arm64.tsv | sort | tail -n 1)
-    printf "R4DATE|%s\n" "$(basename "$r4" -arm64.tsv)"
-    awk -F'\t' '
+    awk -F'\t' -v day="$(basename "$r4" -arm64.tsv)" '
+      /^# aarch64, / { how = substr($0, 12) }
+      /^# load at start: / { printf "R4HOW|%s, %s, %s\n", day, how, substr($0, 3) }
       /^# track [12]:/ { split($0, p, /[^0-9.]+/); printf "R4T|%s|%s|%s|%s|%s\n", p[2], p[3], p[4], p[5], p[6] }
       $1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }
     ' "$r4"
   } > "$out"
 
   local kind
-  for kind in '^K64[|]' '^R4[|]' '^R4T[|]1[|]' '^R4T[|]2[|]'; do
+  for kind in '^K64[|]' '^R4HOW[|].*, load at start: [0-9.]+$' '^R4T[|]1[|]' '^R4T[|]2[|]'; do
     if ! grep -qE "$kind" "$out"; then
       echo "FAIL build-pages: generated manifest has no line like $kind" >&2
       return 1
     fi
   done
-  if grep -E '^R4T?[|]' "$out" | grep -vE '^R4[|][^|]+([|][0-9.]+){3}$|^R4T([|][0-9.]+){5}$'; then
-    echo "FAIL build-pages: an R4 line lacks a figure" >&2
+  local n='[|][0-9]+([.][0-9]+)?' programs
+  programs=$(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | sort)
+  if grep -E '^R4T?[|]' "$out" | grep -vE "^R4[|][^|]+($n){3}\$|^R4T($n){5}\$" ||
+    [ "$(sed -n 's/^R4|\([^|]*\)|.*/\1/p' "$out" | sort)" != "$programs" ]; then
+    echo "FAIL build-pages: an R4 line lacks a figure, or not every program has one line" >&2
     return 1
   fi
 }

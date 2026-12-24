@@ -85,7 +85,7 @@
 - **`ruchy prove --only f` no longer proves a `requires` whose callers it did not look at,** and says how many obligations it left out. A `requires` of a `test_` function has no proof: `ruchy test` calls it itself. (#439)
 - **An outside audit of `ruchy replace`, and what it found:** a guard moved behind a `//` passed `--check`; an index that wrapped only without overflow checks, and an input that only a number in the file tells of, were not tried; `target_feature` inside `cfg_attr`, quotes in comments, a parameter called `lanes1` and `--range 1e20:2e20` were misread. All are fixed, each with a test. The report also says when the original wraps where the new body panics. (#439)
 - **`ruchy judge` asks about secrets on every way to a verdict:** with `--no-timing` or `--code` it could show a program whose checks tell of a `secret` value. (#439)
-- **Site:** a new tab compares emitted Rust with the best safe Rust we found, program by program, with the averages beside their targets. Figures are no longer cut off at the right edge, and on a phone the charts scroll.
+- **Site:** a new tab compares emitted Rust with the best safe Rust we found, program by program, with the means beside their targets. Figures are no longer cut off at the right edge, and on a phone the charts scroll.
 
 ## [5.20.0] - 2026-12-22
 
