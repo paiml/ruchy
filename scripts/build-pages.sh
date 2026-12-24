@@ -76,22 +76,27 @@ check_site_lock_sources() {
 # the form that is expected, line by line (blank lines at its end aside), or there
 # is no output and no page. Whether the figures are right is not looked at here.
 r4_lines() {
-  local file="$1" want got p N='[0-9]{1,4}[.][0-9]{1,4}'
+  local file="$1" want got p n=$'\001' number='[0-9]{1,4}[.][0-9]{1,4}'
+  # Only printable ASCII, tabs and line ends; so `n`, which stands for a number, is not in it
+  if [ "$(LC_ALL=C tr -d '\t\n -~' < "$file" | wc -c)" -ne 0 ]; then
+    echo "FAIL build-pages: $file has bytes that no such file should have" >&2
+    return 1
+  fi
   want=$(
-    printf '# arm64 host, %s\n' "$(basename "$file" -arm64.tsv)"
-    printf '%s\n' '# aarch64, core N, proven checks left out: true, median of N runs' '# load at start: N'
+    printf '# arm64 host, %s, %s\n' "$(basename "$file" -arm64.tsv)" "$n"
+    printf '%s\n' "# aarch64, core $n, proven checks left out: true, median of $n runs" "# load at start: $n"
     printf 'track\tprogram\treference s\temitted s\tratio\n'
     for p in $(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | LC_ALL=C sort); do
-      printf '%s\t%s\tN\tN\tN\n' 1 "$p" 2 "$p"
+      printf "%s\t%s\t$n\t$n\t$n\n" 1 "$p" 2 "$p"
     done
-    printf '# track %s: geometric mean N (target N), worst N (floor N)\n' 1 2
+    printf "# track %s: geometric mean $n (target $n), worst $n (floor $n)\n" 1 2
   )
-  # Without the names of the two sides, and with N for each number
-  got=$(LC_ALL=C sed -E "1s/^(# arm64 host, [-0-9]+), [ -~]{1,90}\$/\1/; 2s/\b[0-9]+\b/N/g
-    s/^([^#\t]+\t[^\t]+)\t[^\t]+\t[^\t]+\t/\1\t/; s/\b$N\b/N/g" "$file")
+  # Without the names of the two sides, and with `n` for each number and the text of line 1
+  got=$(LC_ALL=C sed -E "1s/^(# arm64 host, [-0-9]+, )[ -~]{1,90}\$/\1$n/; 2s/\b[0-9]{1,3}\b/$n/g
+    s/^([^#\t]+\t[^\t]+)\t[^\t]+\t[^\t]+\t/\1\t/; s/\b$number\b/$n/g" "$file")
   if [ "$got" != "$want" ]; then
-    echo "FAIL build-pages: $file has not the lines that are expected:" >&2
-    diff <(echo "$want") <(echo "$got") >&2
+    echo "FAIL build-pages: $file has not the lines that are expected (@ is a number):" >&2
+    diff <(echo "$want") <(echo "$got") | tr "$n" @ >&2
     return 1
   fi
   sed -n 's/^# /R4N|/p' "$file"
@@ -274,6 +279,11 @@ s/1.008/1.0.08/
 s/1.008/1,008/
 s/1.008/-1.008/
 s/1.021$/NaN/
+s/1.021$/N/
+s/1.021$/\x01/
+s/0.42$/&\x00/
+1s/, quiet.*//
+1s/quiet.*//
 s/1.021$/1e3/
 s/1.021$/12345.6/
 s/^(1.parse-small.*)1.021$/\1.021/
