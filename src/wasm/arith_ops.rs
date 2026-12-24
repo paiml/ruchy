@@ -52,19 +52,15 @@ impl FnEmit<'_> {
         } else {
             (0x92u8, 0x93, 0x94, 0x95, 0x8c)
         };
-        let canon = |e: &mut Self| {
-            if f64_mode {
-                e.emit_canon_f64();
-            } else {
-                e.emit_canon_f32();
-            }
-        };
+        let canon = |e: &mut Self| e.emit_canon(f64_mode);
         match bop {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
                 if (bop == BinOp::Mul || bop == BinOp::Div) && fb == Some(1.0) {
                     self.local_get(la);
+                    canon(self);
                 } else if bop == BinOp::Mul && fa == Some(1.0) {
                     self.local_get(lb);
+                    canon(self);
                 } else if bop == BinOp::Mul && fb == Some(-1.0) {
                     self.local_get(la);
                     self.code.push(neg);

@@ -1,5 +1,5 @@
 //! Generated programs on every engine: the interpreter is the reference,
-//! and the JIT, the Rust of `transpile` and the WASM module must give
+//! and the JIT, the Rust of `transpile` and both WASM modules must give
 //! what it gives, the same value or the same fault.
 //!
 //! A program is made from a seed alone, so a failure names the seed
@@ -16,9 +16,10 @@
 //! a `Fin` kept in a name: those are checked only by the tests written by
 //! hand.
 //!
-//! The run against the JIT is always made. The runs as Rust and under
-//! WASM are ignored unless asked for: the first needs `rustc`, the
-//! second what `tests/wasm.rs` needs.
+//! The run against the JIT is always made, and that of `wasm --direct`
+//! where `RUCHY_WASMTIME` names a wasmtime. The runs as Rust and in the
+//! module that holds the interpreter are ignored unless asked for: the first
+//! needs `rustc`, the second what `tests/wasm.rs` needs.
 
 use ruchy::check::check;
 use ruchy::ir::Module;
@@ -615,6 +616,87 @@ fn the_rust_gives_what_the_interpreter_gives() {
     // without it none has. A run of very few seeds can fail here.
     let lean = std::env::var_os("RUCHY_LEAN").is_some();
     assert_eq!(unsafes > 0, lean, "{unsafes} `unsafe` blocks");
+}
+
+/// The module of `--direct` holds the program itself. `main` gives a tuple,
+/// which is four places of 8 bytes in its memory.
+#[test]
+fn the_direct_wasm_gives_what_the_interpreter_gives() {
+    let dir = scratch("fuzz-direct");
+    let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") else {
+        let needed = std::env::var_os("RUCHY_REQUIRE_WASMTIME");
+        return assert_eq!(needed, None, "RUCHY_WASMTIME is not set");
+    };
+    let harness = dir.join("harness.wat");
+    let wat = r#"(module
+  (import "m" "main" (func $main (result i32)))
+  (import "m" "memory" (memory 1))
+  (import "m" "__ruchy_fault" (global $fault (mut i32)))
+  (import "m" "__ruchy_depth" (global $depth (mut i32)))
+  (func (export "check") (result i64 i64 i32 i64 i32 i32) (local $at i32)
+    (local.set $at (call $main))
+    (if (global.get $fault) (then (local.set $at (i32.const 0))))
+    (i64.load (local.get $at)) (i64.load offset=8 (local.get $at))
+    (i32.load offset=16 (local.get $at)) (i64.load offset=24 (local.get $at))
+    (global.get $fault) (global.get $depth)))"#;
+    std::fs::write(&harness, wat).unwrap_or_else(|e| panic!("{e}"));
+    let file = dir.join("program.wasm");
+    let (seeds, mut ran_all) = (seeds(300), 0);
+    for seed in seeds.clone() {
+        let src = Gen::program(seed);
+        let module = module(seed, &src);
+        let wasm = match ruchy::wasm::emit_direct(&module, &[]) {
+            Ok(wasm) => wasm,
+            // The one thing here that `--direct` refuses.
+            Err(why) if why.ends_with("`%` on floats") => continue,
+            Err(why) => panic!("seed {seed}: {why}\n{src}"),
+        };
+        ran_all += 1;
+        std::fs::write(&file, wasm).unwrap_or_else(|e| panic!("{e}"));
+        let ran = done(
+            Command::new(&wasmtime)
+                .args([
+                    "run",
+                    "-C",
+                    "compiler=winch",
+                    "-W",
+                    "nan-canonicalization=n",
+                ])
+                .arg(format!("--preload=m={}", file.display()))
+                .args(["--invoke", "check"])
+                .arg(&harness),
+        );
+        assert_eq!(ran.0, Some(0), "seed {seed}: {}\n{src}", ran.2);
+        let got: Vec<i64> = ran
+            .1
+            .lines()
+            .map(|n| n.parse().expect("a number"))
+            .collect();
+        let fault = match on(&module, Engine::Interpreter) {
+            Ok(tuple) => {
+                let parts: Vec<&str> = tuple[1..tuple.len() - 1].split(", ").collect();
+                let [int, float, truth, nat] = parts[..] else {
+                    panic!("seed {seed}: {tuple}");
+                };
+                let want = [
+                    int.parse().expect("an Int"),
+                    float.parse::<f64>().expect("an f64").to_bits() as i64,
+                    i64::from(truth == "true"),
+                    nat.parse::<u64>().expect("a Nat") as i64,
+                ];
+                assert_eq!(got[..4], want, "seed {seed}:\n{src}");
+                0
+            }
+            Err(Fault::Overflow) => 1,
+            Err(Fault::DivideByZero) => 2,
+            Err(Fault::Index { .. }) => 3,
+            Err(other) => panic!("seed {seed}: {other}\n{src}"),
+        };
+        assert_eq!(got[4..], [fault, 0], "seed {seed}:\n{src}");
+    }
+    // Most hold no such remainder.
+    let all = seeds.end - seeds.start;
+    assert!(ran_all * 3 >= all, "only {ran_all} of {all} programs ran");
 }
 
 #[test]

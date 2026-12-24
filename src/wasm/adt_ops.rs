@@ -339,6 +339,9 @@ impl<'a> FnEmit<'a> {
                     self.local_get(lb);
                     self.emit_load_slot(I64, 0);
                     self.code.push(0x51); // i64.eq (tags equal)
+                                          // Only then do both have the same fields to read.
+                    self.code.extend_from_slice(&[0x04, I32]); // if (result i32)
+                    self.i32_const(1);
                     for (v_idx, fs) in variants.iter().enumerate() {
                         if fs.is_empty() {
                             continue;
@@ -359,6 +362,9 @@ impl<'a> FnEmit<'a> {
                         self.code.push(0x0b); // end
                         self.code.push(0x71); // i32.and
                     }
+                    self.code.push(0x05); // else
+                    self.i32_const(0);
+                    self.code.push(0x0b); // end
                     Ok(())
                 }
             }

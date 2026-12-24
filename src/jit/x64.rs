@@ -134,7 +134,10 @@ impl Asm<'_> {
     /// Leaves unless `r` holds a value without a reference count, which
     /// can be written over without a drop.
     fn guard_plain(&mut self, r: Reg) {
-        if self.seen.iter().any(|(seen, _)| *seen == r) {
+        // Of a register seen before: with no tag it was seen here, and a tag
+        // tells whether what it holds is counted.
+        let plain = |tag: &Option<u8>| tag.is_none_or(|tag| tag <= LAST_PLAIN);
+        if self.seen.iter().any(|(seen, tag)| *seen == r && plain(tag)) {
             return;
         }
         self.tag(&[0x48, 0x83, 0xBF], r);
@@ -957,6 +960,9 @@ impl Asm<'_> {
     /// the register, the parameter and the tag, or no tag for a value
     /// that may count references. None when the helper has to.
     fn passes(&self, regs: &[Reg], params: &[Reg], kinds: &[Kind]) -> Option<Vec<Pass>> {
+        if regs.len() > MAX_CLEARED as usize {
+            return None;
+        }
         let mut passed: Vec<Pass> = Vec::new();
         for (arg, param) in regs.iter().zip(params) {
             let kind = self.kind(*arg);

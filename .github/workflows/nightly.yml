@@ -50,7 +50,10 @@ jobs:
           jit=$!
           some 600 --ignored the_rust_gives_what_the_interpreter_gives &
           rust=$!
+          some 20000 the_direct_wasm_gives_what_the_interpreter_gives &
+          direct=$!
           some 400 --ignored the_wasm_module_gives_what_the_interpreter_gives
+          wait "$direct"
           wait "$rust"
           wait "$jit"
 

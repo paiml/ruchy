@@ -3,7 +3,7 @@
 
 use super::{
     elem_size, uleb, wasm_ty_in, FnEmit, HelperKind, FAULT_DIV_ZERO, FAULT_INDEX, FAULT_OVERFLOW,
-    G_DEPTH, G_FAULT,
+    G_FAULT,
 };
 use crate::ast::BinOp;
 use crate::ir::Reg;
@@ -80,10 +80,7 @@ impl FnEmit<'_> {
     pub(super) fn emit_fault_propagate(&mut self) -> Result<(), String> {
         self.global_get(G_FAULT);
         self.code.extend_from_slice(&[0x04, 0x40]);
-        self.global_get(G_DEPTH);
-        self.i32_const(1);
-        self.code.push(0x6b);
-        self.global_set(G_DEPTH);
+        self.emit_leave();
         self.emit_default_ret()?;
         self.code.extend_from_slice(&[0x0f, 0x0b]);
         Ok(())

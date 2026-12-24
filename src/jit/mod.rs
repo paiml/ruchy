@@ -40,7 +40,7 @@
 //! register of the call. A helper does each of these as a whole when a
 //! value is a text or a function, when a count would go to 0, when an
 //! argument is given twice, or when the frame has more than
-//! `MAX_CLEARED` registers.
+//! `MAX_CLEARED` registers or the call more than so many arguments.
 //!
 //! A read of an element of a vector, its length, and a write of an
 //! element back to the same variable have templates, for elements that
@@ -92,7 +92,8 @@ pub(crate) enum Stop {
 const _: () = assert!(std::mem::size_of::<Rec>() == 12);
 
 /// A `ret` has a template in a function with no more registers than
-/// this: its code is a few instructions for each.
+/// this, and a call one with no more arguments: the code is a few
+/// instructions for each, and no jump over it gets far.
 const MAX_CLEARED: u32 = 64;
 
 /// The bytes of a register in a frame: the tag, then the value.

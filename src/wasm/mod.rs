@@ -476,4 +476,6 @@ mod tests {
 
 mod const_fold;
 pub mod emit;
+#[cfg(test)]
+mod parity;
 pub use emit::emit_direct;

@@ -12,6 +12,7 @@
 use crate::ast::UnOp;
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
+use crate::vm::MAX_STACK_REGISTERS;
 use shared::Shared;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -35,8 +36,10 @@ const F64: u8 = 0x7c;
 const G_FAULT: u32 = 0;
 const G_DEPTH: u32 = 1;
 const G_HEAP: u32 = 2;
+/// Only in a module that counts them: see `frames`.
+const G_REGS: u32 = 3;
 
-const MAX_CALL_DEPTH: i32 = 100_000;
+const MAX_CALL_DEPTH: i32 = crate::vm::MAX_CALL_DEPTH as i32;
 const MAX_MEM_PAGES: u32 = 64; // 4 MiB
 const MAX_MEM_BYTES: i32 = (MAX_MEM_PAGES as i32) * 65536;
 const HEAP_BASE: i32 = 16;
@@ -48,6 +51,8 @@ const FAULT_INDEX: i32 = 3;
 const FAULT_DEPTH: i32 = 4;
 const FAULT_MEMORY: i32 = 5;
 const FAULT_CONTRACT: i32 = 6;
+const FAULT_REGISTERS: i32 = 7;
+const TOO_WIDE: &str = "direct WASM refuses a function with more registers than a program may use";
 
 fn uleb(out: &mut Vec<u8>, mut n: u64) {
     loop {
@@ -193,16 +198,18 @@ fn reachable<'a>(
             continue;
         }
         if let Some(f) = by_name.get(name) {
-            collect_callees(&f.body, &mut worklist);
-            for c in &f.requires {
-                collect_callees(&c.ops, &mut worklist);
-            }
-            for c in &f.ensures {
-                collect_callees(&c.ops, &mut worklist);
-            }
+            callees(f, &mut worklist);
         }
     }
     reachable
+}
+
+/// The functions that `f` names, its contracts included.
+fn callees<'a>(f: &'a Func, out: &mut Vec<&'a str>) {
+    collect_callees(&f.body, out);
+    for c in f.requires.iter().chain(&f.ensures) {
+        collect_callees(&c.ops, out);
+    }
 }
 
 type Sig = (Vec<u8>, u8);
@@ -312,10 +319,13 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     uleb(&mut sec_mem, 1);
     uleb(&mut sec_mem, u64::from(MAX_MEM_PAGES));
 
-    // Section 6: Global section (__ruchy_fault, __ruchy_depth, __ruchy_heap)
+    // Section 6: Global section (__ruchy_fault, __ruchy_depth, __ruchy_heap, and
+    // the registers in use where they can be too many)
+    let counted = frames::counted(&live_fns);
     let mut sec_global = Vec::new();
-    uleb(&mut sec_global, 3);
-    for init in [0i32, 0i32, HEAP_BASE] {
+    let inits = &[0i32, 0i32, HEAP_BASE, 0i32][..if counted { 4 } else { 3 }];
+    uleb(&mut sec_global, inits.len() as u64);
+    for &init in inits {
         sec_global.push(I32);
         sec_global.push(0x01); // mutable
         sec_global.push(0x41); // i32.const
@@ -324,11 +334,13 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     }
 
     // Section 7: Export section (memory, globals, main, plus extra_exports)
+    frames::exportable(&root_exports.iter().copied().collect())?;
+    let [memory, fault, depth, heap] = frames::OWN.map(String::from);
     let mut exports: Vec<(String, u8, u32)> = vec![
-        ("memory".into(), 0x02, 0),
-        ("__ruchy_fault".into(), 0x03, G_FAULT),
-        ("__ruchy_depth".into(), 0x03, G_DEPTH),
-        ("__ruchy_heap".into(), 0x03, G_HEAP),
+        (memory, 0x02, 0),
+        (fault, 0x03, G_FAULT),
+        (depth, 0x03, G_DEPTH),
+        (heap, 0x03, G_HEAP),
     ];
     let mut exported_fns: BTreeMap<&str, u32> = BTreeMap::new();
     for &name in &root_exports {
@@ -371,6 +383,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
             &mut helpers,
             base_helper_idx,
             &results,
+            counted,
         )?;
         fn_bodies.push(body);
     }
@@ -475,6 +488,8 @@ struct FnEmit<'a> {
     cow_fn_idx: u32,
     shared: Shared,
     results: &'a BTreeSet<&'a str>,
+    /// Whether the registers in use are counted: see `frames`.
+    counted: bool,
     consts: super::const_fold::ConstEnv,
 }
 
@@ -488,6 +503,7 @@ fn emit_func(
     helpers: &mut Vec<HelperKind>,
     base_helper_idx: u32,
     results: &BTreeSet<&str>,
+    counted: bool,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
     let mut reg_local = vec![u32::MAX; f.regs.len()];
@@ -553,6 +569,7 @@ fn emit_func(
         cow_fn_idx: base_helper_idx,
         shared: Shared::of(f, results),
         results,
+        counted,
         consts: super::const_fold::ConstEnv::default(),
     };
 
@@ -668,6 +685,7 @@ impl FnEmit<'_> {
     fn emit_fault_return(&mut self, code: i32) -> Result<(), String> {
         self.i32_const(code);
         self.emit_call_helper(HelperKind::FaultLeave);
+        self.emit_fewer(G_REGS, self.f.regs.len(), self.counted);
         match wasm_ty_in(&self.f.ret, self.types, &mut Vec::new())? {
             I64 => self.code.push(0xad), // i64.extend_i32_u
             F64 => self.code.push(0xb7), // f64.convert_i32_s
@@ -690,19 +708,50 @@ impl FnEmit<'_> {
     fn emit_depth_enter(&mut self) -> Result<(), String> {
         self.global_get(G_DEPTH);
         self.i32_const(MAX_CALL_DEPTH);
-        self.code.push(0x4e); // i32.ge_s
-        self.code.push(0x04); // if
-        self.code.push(0x40); // void
-        self.i32_const(FAULT_DEPTH);
-        self.global_set(G_FAULT);
-        self.emit_default_ret()?;
-        self.code.push(0x0f); // return
-        self.code.push(0x0b); // end if
+        self.emit_no_room(FAULT_DEPTH)?;
+        if self.counted {
+            let mine = self.f.regs.len();
+            self.global_get(G_REGS);
+            // Never below 0: a function with more than all is refused.
+            let room = MAX_STACK_REGISTERS.checked_sub(mine);
+            self.i32_const(room.ok_or(TOO_WIDE)? as i32 + 1);
+            self.emit_no_room(FAULT_REGISTERS)?;
+            self.global_get(G_REGS);
+            self.i32_const(mine as i32);
+            self.code.push(0x6a); // i32.add
+            self.global_set(G_REGS);
+        }
         self.global_get(G_DEPTH);
         self.i32_const(1);
         self.code.push(0x6a); // i32.add
         self.global_set(G_DEPTH);
         Ok(())
+    }
+
+    /// Leaves with this fault if the first of the two numbers on the stack is
+    /// not below the second. The call has not been counted yet.
+    fn emit_no_room(&mut self, fault: i32) -> Result<(), String> {
+        self.code.extend_from_slice(&[0x4e, 0x04, 0x40]); // i32.ge_s; if
+        self.i32_const(fault);
+        self.global_set(G_FAULT);
+        self.emit_default_ret()?;
+        self.code.extend_from_slice(&[0x0f, 0x0b]); // return; end
+        Ok(())
+    }
+
+    /// Takes the call that ends from what is counted.
+    pub(super) fn emit_leave(&mut self) {
+        self.emit_fewer(G_DEPTH, 1, true);
+        self.emit_fewer(G_REGS, self.f.regs.len(), self.counted);
+    }
+
+    fn emit_fewer(&mut self, global: u32, by: usize, counted: bool) {
+        if counted {
+            self.global_get(global);
+            self.i32_const(by as i32);
+            self.code.push(0x6b); // i32.sub
+            self.global_set(global);
+        }
     }
 
     fn emit_canon_f64(&mut self) {
@@ -1477,10 +1526,7 @@ impl FnEmit<'_> {
             }
             self.consts = saved_consts;
         }
-        self.global_get(G_DEPTH);
-        self.i32_const(1);
-        self.code.push(0x6b);
-        self.global_set(G_DEPTH);
+        self.emit_leave();
         self.local_get(self.reg_local[*a as usize]);
         self.code.push(0x0f); // return
         Ok(())
@@ -1491,6 +1537,8 @@ impl FnEmit<'_> {
 mod adt_ops;
 #[path = "arith_ops.rs"]
 mod arith_ops;
+#[path = "frames.rs"]
+mod frames;
 #[path = "prim_ops.rs"]
 mod prim_ops;
 #[path = "rand_ops.rs"]

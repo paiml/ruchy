@@ -3,7 +3,8 @@
 //! Needs `RUCHY_WASMTIME` to run the modules; what is refused needs nothing.
 
 use ruchy::ir::Module;
-use ruchy::vm::{self, Engine};
+use ruchy::types::Ty;
+use ruchy::vm::{self, Engine, Fault};
 
 const TWO: &str = "def up (x : Int) : Int := x + 1\n\
                    def down (x : Int) : Int := x - 1\n\
@@ -17,26 +18,71 @@ fn module(src: &str) -> Module {
     ruchy::lower::lower(&checked)
 }
 
-/// What the module prints, if there is a `wasmtime` to run it.
-fn in_wasm(name: &str, src: &str) -> Option<String> {
-    let wasm = ruchy::wasm::emit_direct(&module(src), &[]);
+/// What `main` of the module gives and what its `__ruchy_fault` is after it,
+/// if there is a `wasmtime` to run it. No call is counted as in progress then.
+fn in_wasm(name: &str, src: &str) -> Option<(String, String)> {
+    let module = module(src);
+    let wasm = ruchy::wasm::emit_direct(&module, &[]);
     let wasm = wasm.unwrap_or_else(|e| panic!("{name}: {e}"));
     let wasmtime = std::env::var_os("RUCHY_WASMTIME");
     if wasmtime.is_none() && std::env::var_os("RUCHY_REQUIRE_WASMTIME").is_some() {
         panic!("RUCHY_WASMTIME is not set");
     }
-    let file =
-        std::env::temp_dir().join(format!("ruchy-values-{name}-{}.wasm", std::process::id()));
-    std::fs::write(&file, wasm).expect("written");
+    let main = module.fns.iter().find(|f| f.name == "main").expect("main");
+    // A float comes as its bits: a printed one does not tell the sign of a NaN.
+    let (ty, out, bits) = match main.ret {
+        Ty::F64 => ("f64", "i64", "i64.reinterpret_f64"),
+        Ty::F32 => ("f32", "i32", "i32.reinterpret_f32"),
+        Ty::Bool => ("i32", "i32", "i32.const 0 i32.or"),
+        _ => ("i64", "i64", "i64.const 0 i64.or"),
+    };
+    let of = format!("ruchy-values-{name}-{}", std::process::id());
+    let file = |ext: &str| std::env::temp_dir().join(format!("{of}.{ext}"));
+    let (wasm_file, harness) = (file("wasm"), file("wat"));
+    std::fs::write(&wasm_file, wasm).expect("written");
+    let wat = format!(
+        r#"(module
+  (import "m" "main" (func $main (result {ty})))
+  (import "m" "__ruchy_fault" (global $fault (mut i32)))
+  (import "m" "__ruchy_depth" (global $depth (mut i32)))
+  (func (export "check") (result {out} i32 i32)
+    call $main {bits} (global.get $fault) (global.get $depth)))"#
+    );
+    std::fs::write(&harness, wat).expect("written");
     let ran = std::process::Command::new(wasmtime?)
-        .args(["-W", "nan-canonicalization=n", "--invoke", "main"])
-        .arg(&file)
+        .args(["run", "-W", "nan-canonicalization=n", "--preload"])
+        .arg(format!("m={}", wasm_file.display()))
+        .args(["--invoke", "check"])
+        .arg(&harness)
         .output()
         .expect("wasmtime runs");
-    std::fs::remove_file(&file).expect("removed");
+    for file in [&wasm_file, &harness] {
+        std::fs::remove_file(file).expect("removed");
+    }
     let err = String::from_utf8_lossy(&ran.stderr);
     assert!(ran.status.success(), "{name}: {err}");
-    Some(String::from_utf8_lossy(&ran.stdout).trim().to_string())
+    let out = String::from_utf8_lossy(&ran.stdout);
+    let [value, fault, "0"] = out.lines().collect::<Vec<_>>()[..] else {
+        panic!("{name}: a value, a fault and a depth of 0, not {out}");
+    };
+    Some((value.to_string(), fault.to_string()))
+}
+
+/// The interpreter ends with a fault, and the module with the number of it.
+fn faults(name: &str, src: &str) {
+    let given = vm::run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
+    let want = match given.expect_err(name) {
+        Fault::Overflow => 1,
+        Fault::DivideByZero => 2,
+        Fault::Index { .. } => 3,
+        Fault::Depth => 4,
+        Fault::Requires(_) | Fault::Ensures(_) => 6,
+        Fault::Registers => 7,
+        other => panic!("{name}: {other}"),
+    };
+    if let Some(got) = in_wasm(name, src) {
+        assert_eq!(got, ("0".to_string(), want.to_string()), "{name}");
+    }
 }
 
 /// The same as the interpreter, and that is `want`. The two write the same
@@ -44,12 +90,13 @@ fn in_wasm(name: &str, src: &str) -> Option<String> {
 fn same(name: &str, src: &str, want: &str) {
     let given = vm::run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
     assert_eq!(given.expect(name).to_string(), want, "{name}");
-    let Some(got) = in_wasm(name, src) else {
+    let Some((got, fault)) = in_wasm(name, src) else {
         return;
     };
-    if want.contains('.') {
-        let bits = |text: &str| text.parse::<f64>().expect("a float").to_bits();
-        assert_eq!(bits(&got), bits(want), "{name}: {got}");
+    assert_eq!(fault, "0", "{name}");
+    if want.contains('.') || want == "NaN" {
+        let want = want.parse::<f64>().expect("a float").to_bits();
+        assert_eq!(got, (want as i64).to_string(), "{name}");
     } else {
         assert_eq!(got, want, "{name}");
     }
@@ -96,12 +143,7 @@ fn a_function_chosen_in_a_contract_is_the_right_one() {
         "ensures (if c then down else up) result > 10",
     ];
     for (i, contract) in broken.iter().enumerate() {
-        let src = program(contract);
-        let given = vm::run_with(&module(&src), &mut Vec::new(), Engine::Interpreter);
-        given.expect_err(contract);
-        if let Some(got) = in_wasm(&format!("broken{i}"), &src) {
-            assert_eq!(got, "0", "{contract}");
-        }
+        faults(&format!("broken{i}"), &program(contract));
     }
     refused(
         &program("requires (if c then (fun a => a + x) else up) 1 > 10"),
@@ -201,7 +243,8 @@ fn a_count_of_more_than_32_bits_is_a_fault() {
         same(name, &long(of, "1000"), "1000");
         for n in ["4294967299", "536870913", "18446744073709551615"] {
             if let Some(got) = in_wasm(name, &long(of, n)) {
-                assert_eq!(got, "0", "{of} {n}");
+                // 5: no memory for so many.
+                assert_eq!(got, ("0".to_string(), "5".to_string()), "{of} {n}");
             }
         }
     }
@@ -552,3 +595,114 @@ def main : Int :=
         "27000007",
     ),
 ];
+
+/// A contract runs in the registers of its function: what it writes is its
+/// own, not the caller's and not what is returned.
+#[test]
+fn a_contract_changes_nothing_that_is_held_elsewhere() {
+    let clause = |of: &str, set: &str| {
+        format!("if true then\n      let mut u := {of}\n      {set}\n    else false")
+    };
+    let vector = "u[0] := 99\n      u[0] == 99";
+    let record = "u.x := 99\n      u.x == 99";
+    let given = format!(
+        "def mk (n : Int) : Vec Int 2 := [n, 2]\n\
+         def f (v : Vec Int 2) : Int\n    requires {} := v[0]\n\
+         def main : Int :=\n  let xs := mk 7\n  let a := f xs\n  xs[0] * 100 + a\n",
+        clause("v", vector)
+    );
+    same("given", &given, "707");
+    let part = format!(
+        "type P := {{ x : Int, y : Int }}\n\
+         def f (p : P) : Int\n    requires {} := p.x\n\
+         def main : Int :=\n  let p : P := {{ x := 7, y := 1 }}\n  let a := f p\n  p.x * 100 + a\n",
+        clause("p", record)
+    );
+    same("part", &part, "707");
+    let result = format!(
+        "def f (n : Int) : Vec Int 2\n    ensures {} := [n, 2]\n\
+         def main : Int := (f 7)[0]\n",
+        clause("result", vector)
+    );
+    same("result", &result, "7");
+    let result = format!(
+        "type P := {{ x : Int, y : Int }}\n\
+         def f (n : Int) : P\n    ensures {} := {{ x := n, y := 1 }}\n\
+         def main : Int := (f 7).x\n",
+        clause("result", record)
+    );
+    same("result-part", &result, "7");
+    let own = "def f (x : Int) : Int\n    requires if true then\n      let mut v := [x, 2]\n      \
+               let w := v\n      v[0] := 99\n      w[0] == 99\n    else false := x\n\
+               def main : Int := f 7\n";
+    faults("own", own);
+}
+
+/// Two variants of one type can have different fields: `None` is at the very
+/// end of the memory here, and nothing after it is read.
+#[test]
+fn fields_are_compared_only_of_the_same_variant() {
+    let src = "type Box := { v : Option Int, tag : Int }\n\
+               def main : Int :=\n  let a : Box := { v := Some 42, tag := 0 }\n  \
+                 let mut b : Box := { v := Some 0, tag := 0 }\n  \
+                 let c : Box := { v := Some 42, tag := 0 }\n  let ⟨k, pad⟩ := fill 8176 0\n  \
+                 b.v := None\n  \
+                 (if a == b then 10 else 0) + (if a == c then 1 else 0) + pad[0]\n";
+    same("apart", src, "1");
+}
+
+/// The registers of the calls in progress are counted where they can be too
+/// many before `MAX_CALL_DEPTH` is reached, and only there.
+#[test]
+fn too_many_registers_are_a_fault() {
+    let wide = |calls: &str, n: u32| {
+        let row = vec!["0"; 200].join(", ");
+        let rows: String = (0..50)
+            .map(|k| format!("    let v{k} := [{row}]\n"))
+            .collect();
+        format!(
+            "def f (n : Int) : Int :=\n  if false then\n{rows}    0\n  else\n    \
+             if n == 0 then 0 else {calls}\ndef main : Int := f {n}\n"
+        )
+    };
+    same("room", &wide("1 + f (n - 1)", 1500), "1500");
+    faults("full", &wide("1 + f (n - 1)", 1700));
+    // What a call held is free again after it.
+    same(
+        "again",
+        &wide("1 + 0 * f (n / 100) + f (n - 1)", 1500),
+        "1500",
+    );
+    let globals = |src: &str| {
+        let wasm = ruchy::wasm::emit_direct(&module(src), &[]).expect("a module");
+        let at = wasm.windows(4).position(|w| w[0] == 6 && w[3] == 0x7f);
+        wasm[at.expect("the section of the globals") + 2]
+    };
+    assert_eq!(globals(&wide("1 + f (n - 1)", 1)), 4);
+    assert_eq!(globals(&wide("1", 1)), 3);
+    assert_eq!(
+        globals(
+            "def f (n : Int) : Int := if n == 0 then 0 else f (n - 1)\ndef main : Int := f 9\n"
+        ),
+        3
+    );
+}
+
+/// With no memory left for its result, `threefry` ends as any other operation.
+#[test]
+fn a_fault_in_a_helper_ends_the_call() {
+    let src = "def main : Nat :=\n  let k : Vec Nat 4 := [1, 2, 3, 4]\n  \
+               let ⟨n, pad⟩ := zeros 524280\n  let out := threefry k k\n  out.len\n";
+    if let Some(got) = in_wasm("helper", src) {
+        assert_eq!(got, ("0".to_string(), "5".to_string()));
+    }
+}
+
+/// A module has some names for itself, and no module has two of one name.
+#[test]
+fn a_name_the_module_has_is_no_name_to_export() {
+    let src = "def memory : Int := 42\ndef main : Int := memory\n";
+    same("memory", src, "42");
+    let why = ruchy::wasm::emit_direct(&module(src), &["memory"]).expect_err(src);
+    assert!(why.contains("`memory`"), "{why}");
+}

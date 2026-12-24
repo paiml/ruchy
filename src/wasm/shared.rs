@@ -149,9 +149,22 @@ impl Shared {
             matches!(t, Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..)))
         };
         let vector = |r: Reg| matches!(f.regs.get(r as usize), Some(Ty::Vec(..)));
+        // The contracts run in the same registers as the body.
+        let parts = || {
+            let requires = f.requires.iter().map(|c| &c.ops);
+            requires
+                .chain([&f.body])
+                .chain(f.ensures.iter().map(|c| &c.ops))
+        };
         let mut reads = Reads::default();
-        reads.walk(&f.body, false, results);
-        let params: HashSet<Reg> = f.params.iter().copied().filter(|p| points(*p)).collect();
+        parts().for_each(|ops| reads.walk(ops, false, results));
+        // The result is returned after an `ensures` has seen it: held twice,
+        // as a parameter is.
+        let given = f
+            .params
+            .iter()
+            .chain(f.result.iter().filter(|_| !f.ensures.is_empty()));
+        let params: HashSet<Reg> = given.copied().filter(|p| points(*p)).collect();
         let own = reads.written.iter().copied();
         let own = own.filter(|r| !vector(*r) && !params.contains(r) && !reads.looped.contains(r));
         let mut shared = Shared {
@@ -163,7 +176,7 @@ impl Shared {
             written: reads.written,
             parts: HashSet::new(),
         };
-        shared.walk(&f.body, results, &points);
+        parts().for_each(|ops| shared.walk(ops, results, &points));
         shared
     }
 

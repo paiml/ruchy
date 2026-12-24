@@ -67,7 +67,14 @@ pub(super) fn build_threefry_helper_body() -> Vec<u8> {
     c.extend_from_slice(&[0x04, 0x40]);
     i32c(&mut c, 1);
     c.extend_from_slice(&[0x40, 0x00]);
-    c.push(0x1a);
+    i32c(&mut c, -1);
+    c.push(0x46); // i32.eq: the host gives no more
+    c.extend_from_slice(&[0x04, 0x40]);
+    i32c(&mut c, FAULT_MEMORY);
+    c.push(0x24);
+    uleb(&mut c, u64::from(G_FAULT));
+    i32c(&mut c, 0);
+    c.extend_from_slice(&[0x0f, 0x0b]);
     c.push(0x0b);
 
     for (i, dst) in [ks0, ks1, ks2, ks3].iter().enumerate() {

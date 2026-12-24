@@ -270,7 +270,10 @@ impl Asm<'_> {
     /// Leaves unless `r` holds a value without a reference count, which
     /// can be written over without a drop.
     fn guard_plain(&mut self, r: Reg) {
-        if self.seen.iter().any(|(seen, _)| *seen == r) {
+        // Of a register seen before: with no tag it was seen here, and a tag
+        // tells whether what it holds is counted.
+        let plain = |tag: &Option<u8>| tag.is_none_or(|tag| tag <= LAST_PLAIN);
+        if self.seen.iter().any(|(seen, tag)| *seen == r && plain(tag)) {
             return;
         }
         self.slot(false, Size::Quad, TAG, r as usize, 0);
@@ -1043,6 +1046,9 @@ impl Asm<'_> {
     /// the register, the parameter and the tag, or no tag for a value
     /// that may count references. None when the helper has to.
     fn passes(&self, regs: &[Reg], params: &[Reg], kinds: &[Kind]) -> Option<Vec<Pass>> {
+        if regs.len() > MAX_CLEARED as usize {
+            return None;
+        }
         let mut passed: Vec<Pass> = Vec::new();
         for (arg, param) in regs.iter().zip(params) {
             let kind = self.kind(*arg);
@@ -1190,6 +1196,7 @@ impl Asm<'_> {
     /// the next instruction written. It is a few words on.
     fn goes_here(&mut self, at: usize, bit: u32) {
         let words = ((self.bytes.len() - at) / 4) as u32;
+        assert!(words < 1 << 18, "a jump over more code than it can");
         for (byte, more) in self.bytes[at..at + 4]
             .iter_mut()
             .zip((words << bit).to_le_bytes())
