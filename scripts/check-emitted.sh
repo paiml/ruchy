@@ -18,10 +18,10 @@ export RUCHY RUSTC DIR
 asan() { "$RUSTC" -O --edition 2021 --crate-name p -Zsanitizer=address --cap-lints allow -o "$2" "$1"; }
 one() {
   set -uo pipefail
-  local n status want
+  local n status want count
   # Each in its own folder: rustc names its parts after the name before the first dot.
   n=$DIR/$(basename "$1" .ruchy)/p
-  mkdir "${n%/p}"
+  mkdir "${n%/p}" || fail "$1" "two programs of one name"
   fail() { echo "FAIL $1: $2"; exit 1; }
   "$RUCHY" transpile "$1" >"$n.rs" 2>"$n.err" || fail "$1" "transpile: $(head -n 1 "$n.err")"
   "$RUCHY" transpile "$1" 2>/dev/null | cmp -s - "$n.rs" || fail "$1" "transpiled twice it differs"
@@ -29,10 +29,16 @@ one() {
   "$n" >"$n.out" 2>"$n.err"
   status=$?
   ! grep -m 1 AddressSanitizer "$n.err" || fail "$1" "an access outside its allocation"
-  "$RUCHY" run "$1" >"$n.want" 2>/dev/null
+  "$RUCHY" run "$1" >"$n.want" 2>"$n.fault"
   want=$?
   [ "$status" = "$want" ] && cmp -s "$n.out" "$n.want" || fail "$1" "ruchy run gives another result"
-  echo "ok $1: $(grep -o 'unsafe {' "$n.rs" | wc -l) unsafe"
+  # Each names the program in its own way before the fault.
+  cmp -s <(sed -n 's/.*fault: //p' "$n.err") <(sed -n 's/.*fault: //p' "$n.fault") ||
+    fail "$1" "ruchy run gives another fault"
+  count=$(grep -o 'unsafe {' "$n.rs" | wc -l)
+  # Each program for R4 indexes a vector where Lean proves that it may.
+  [[ $1 != bench/r4/* || $count -gt 0 ]] || fail "$1" "no unsafe block: did Lean run?"
+  echo "ok $1: $count unsafe"
 }
 export -f asan one
 

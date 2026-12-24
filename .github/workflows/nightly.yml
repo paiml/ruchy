@@ -71,6 +71,9 @@ jobs:
           test -n "$LEAN_VERSION"
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
             sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
+          # Its first use installs it.
+          "$HOME/.elan/bin/lean" --version | tee /dev/stderr | grep -qF "version $LEAN_VERSION,"
+          echo "RUCHY_LEAN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
       - name: The `unsafe` of the values, under Miri
         run: |
@@ -82,7 +85,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked --bin ruchy
-          RUCHY_LEAN=$("$HOME/.elan/bin/elan" which lean) scripts/check-emitted.sh \
-            target/release/ruchy "$(rustup which --toolchain "$NIGHTLY" rustc)" 4
+          RUSTC=$(rustup which --toolchain "$NIGHTLY" rustc)
+          scripts/check-emitted.sh target/release/ruchy "$RUSTC" 4
       - name: Two clean builds give the same file
         run: scripts/check-double-build.sh 2
