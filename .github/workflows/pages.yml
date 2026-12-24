@@ -8,6 +8,7 @@ on:
       - 'scripts/build-pages.sh'
       - 'docs/benchmarks/**'
       - 'bench/r4/**'
+      - 'lean/asm/**'
       - '.github/workflows/pages.yml'
   push:
     branches: [main]

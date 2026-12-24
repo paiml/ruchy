@@ -1,9 +1,10 @@
 //! Brick-tier (`<= 64 KiB` gz) `aprender-present-core` WASM dashboard for `https://paiml.github.io/ruchy/`.
 //!
-//! Renders 5 interactive panels strictly from receipts in the repository
+//! Renders 6 interactive panels; every figure is from a receipt in the repository
 //! via `RecordingCanvas` + `DirtySubtreeTracker` -> `Vec<DrawCommand>` JSON + XML-escaped SVG.
 
 mod outputs;
+mod writes;
 
 use presentar_core::dirty_layout::DirtySubtreeTracker;
 use presentar_core::draw::DrawCommand;
@@ -320,9 +321,9 @@ pub fn build_panel_commands(
     hover_x: f32,
     hover_y: f32,
 ) -> Vec<DrawCommand> {
-    let mut tracker = DirtySubtreeTracker::new(5);
-    tracker.mark_dirty((panel_id as usize).min(4));
-    let _dirty = tracker.is_dirty((panel_id as usize).min(4));
+    let mut tracker = DirtySubtreeTracker::new(6);
+    tracker.mark_dirty((panel_id as usize).min(5));
+    let _dirty = tracker.is_dirty((panel_id as usize).min(5));
 
     let mut c = RecordingCanvas::new();
     let w = width.max(320.0);
@@ -334,7 +335,8 @@ pub fn build_panel_commands(
         1 => draw_panel_scorecard(&mut c, data, w, h),
         2 => draw_panel_speedup(&mut c, data, w, h, arch_idx, hover_x, hover_y),
         3 => draw_panel_determinism(&mut c, data, w, h, arch_idx),
-        _ => outputs::draw_best_rust(&mut c, &data.outputs, w, arch_idx),
+        4 => outputs::draw_best_rust(&mut c, &data.outputs, w, arch_idx),
+        _ => writes::draw(&mut c, w),
     }
 
     let foot = format!(
@@ -833,11 +835,11 @@ R4|parse-large|0.0708|0.0697|1.016\n\
 R4N|arm64 host, 2026-12-24, quiet, rustc 1.100.1, and as long as the build script allows with some\n";
 
     #[test]
-    fn falsify_pages_01_all_5_panels_render_and_mutation_changes_output() {
+    fn falsify_pages_01_all_6_panels_render_and_mutation_changes_output() {
         let d1 = parse_manifest(SAMPLE);
         let d2 =
             parse_manifest(&SAMPLE.replace("sp_loss_after=4.857834", "sp_loss_after=1.234567"));
-        for p in 0..5 {
+        for p in 0..6 {
             let cmds = build_panel_commands(&d1, p, 900.0, 380.0, 0, 100.0, 80.0);
             assert!(!cmds.is_empty(), "panel {p} must emit commands");
             let json = encode_commands_json(&cmds);
@@ -918,7 +920,7 @@ R4N|arm64 host, 2026-12-24, quiet, rustc 1.100.1, and as long as the build scrip
         let large = large();
         let pages = [SAMPLE, &large]
             .into_iter()
-            .flat_map(|t| (0..20).map(move |i| (t, i)));
+            .flat_map(|t| (0..24).map(move |i| (t, i)));
         for (text, i) in pages {
             let (panel, arch, pointer) = (i / 4, i % 2, (i / 2 % 2) as f32 * 100.0);
             let data = parse_manifest(text);
@@ -957,7 +959,7 @@ R4N|arm64 host, 2026-12-24, quiet, rustc 1.100.1, and as long as the build scrip
             let (kernels, benchmarks, programs, notes) =
                 [(1, 1, 1, 1), (10, 4, 12, 5)][usize::from(text != SAMPLE)];
             let best = [3, 4 + notes + 2 * programs][arch as usize];
-            let all = [16, 14, 2 + 2 * kernels, 7 + 5 * benchmarks, best];
+            let all = [16, 14, 2 + 2 * kernels, 7 + 5 * benchmarks, best, 20];
             assert_eq!(texts.len(), all[panel as usize], "texts of panel {panel}");
         }
     }
