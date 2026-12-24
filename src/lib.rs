@@ -104,6 +104,13 @@ impl std::error::Error for Error {}
 mod tests {
     use super::*;
 
+    /// Whether this is the published package, which has no examples and has the
+    /// repository's manifest under this name.
+    pub(crate) fn in_package() -> bool {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        root.join("Cargo.toml.orig").exists() && !root.join("examples").exists()
+    }
+
     #[test]
     fn error_display_has_line_and_column() {
         let e = Error::at(Pos { line: 3, col: 7 }, "bad");
