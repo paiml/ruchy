@@ -648,6 +648,11 @@ fn replace(args: &Args) -> Result<String, String> {
     let Some(path) = &args.page else {
         return Ok(out);
     };
+    let fast = if args.asm {
+        machine::STYLE
+    } else {
+        avx2::STYLE
+    };
     let report = Report {
         name,
         command: command(args)?,
@@ -665,6 +670,7 @@ fn replace(args: &Args) -> Result<String, String> {
         farthest: measured.farthest.as_deref(),
         range: args.range,
         alike: measure::alike(func),
+        choice: (!said.is_empty()).then_some((fast, &said)),
         host: host::here(),
         version: env!("CARGO_PKG_VERSION"),
         features: &found.features,
