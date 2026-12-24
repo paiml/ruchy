@@ -27,7 +27,7 @@ def main : f64 :=
     );
     assert!(
         rs.contains(
-            "for x in xs.iter() { let mid = f0(rt, x.clone())?; acc = f1(rt, acc, mid)?; }"
+            "for x in xs.iter() { let mid = f0(rt, x.clone())?; acc = match f1(rt, acc, mid) { "
         ),
         "expected fused zero-alloc fold(map(sq, xs)) loop in emitted Rust:\n{rs}"
     );

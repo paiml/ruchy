@@ -39,6 +39,8 @@ pub(super) struct Report<'a> {
     pub copy: &'a [Speed],
     pub shapes: &'a [String],
     pub inputs: u64,
+    /// The original gives a wrapped number where the new body panics.
+    pub wraps: bool,
     pub new_order: bool,
     pub farthest: Option<&'a str>,
     pub range: Option<(f64, f64)>,
@@ -199,6 +201,9 @@ impl Report<'_> {
             }
             out += "</p>\n";
         }
+        if self.wraps {
+            out += "<p>Without overflow checks, as in a release build, the original gives a wrapped number for some inputs where the new body panics.</p>\n";
+        }
         if let Some((lo, hi)) = self.range {
             let _ = writeln!(
                 out,
@@ -342,6 +347,7 @@ impl Report<'_> {
                 ),
             ),
             ("one_length_for_equal_sizes", Json::Bool(self.alike)),
+            ("original_wraps", Json::Bool(self.wraps)),
             (
                 "unsafe_body",
                 maybe(self.choice.map(|(_, said)| string(said.trim_end()))),

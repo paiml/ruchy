@@ -1,0 +1,30 @@
+# arm64 host, 2026-12-24, quiet, rustc 1.100.1, emitter and references at 2926bc7f0 (frozen set), Lean 4.37.1
+# aarch64, core 19, proven checks left out: true, median of 10 runs
+# load at start: 0.42
+track	program	reference	emitted	reference s	emitted s	ratio
+1	dot-large	dot-large	dot-large-emitted	0.3706	0.3711	0.999
+2	dot-large	dot-large	dot-large-emitted	0.3706	0.3711	0.999
+1	dot-small	dot-small	dot-small-emitted	0.4482	0.4468	1.003
+2	dot-small	dot-small	dot-small-emitted	0.4482	0.4468	1.003
+1	fixed-large	fixed-large-tiles8	fixed-large-tiles2-emitted	0.0622	0.0621	1.000
+2	fixed-large	track2/fixed-large-tiles8	fixed-large-tiles2-emitted	0.0621	0.0621	1.000
+1	fixed-small	fixed-small-rows4	fixed-small-rows4-emitted	0.0735	0.0737	0.998
+2	fixed-small	fixed-small-rows4	fixed-small-rows4-emitted	0.0735	0.0737	0.998
+1	gather-large	gather-large-u32	gather-large-emitted	0.3995	0.3988	1.002
+2	gather-large	gather-large-u32	gather-large-emitted	0.3995	0.3988	1.002
+1	gather-small	gather-small-u32	gather-small-emitted	0.3380	0.3379	1.001
+2	gather-small	gather-small-u32	gather-small-emitted	0.3380	0.3379	1.001
+1	parse-large	parse-large-pieces10	parse-large-pieces13-emitted	0.0708	0.0697	1.016
+2	parse-large	parse-large-pieces10	parse-large-pieces13-emitted	0.0708	0.0697	1.016
+1	parse-small	parse-small-pieces9	parse-small-pieces13-emitted	0.0578	0.0566	1.021
+2	parse-small	parse-small-pieces9	parse-small-pieces13-emitted	0.0578	0.0566	1.021
+1	pipeline-large	pipeline-large-tiles8	pipeline-large-tiles8-emitted	0.0646	0.0644	1.004
+2	pipeline-large	pipeline-large-tiles8	pipeline-large-tiles8-emitted	0.0646	0.0644	1.004
+1	pipeline-small	pipeline-small-rows2	pipeline-small-rows4-emitted	0.0785	0.0764	1.028
+2	pipeline-small	pipeline-small-rows2	pipeline-small-rows4-emitted	0.0785	0.0764	1.028
+1	stencil-large	stencil-large-blocks	stencil-large-blocks-emitted	0.0967	0.0944	1.024
+2	stencil-large	stencil-large-blocks	stencil-large-blocks-emitted	0.0967	0.0944	1.024
+1	stencil-small	stencil-small	stencil-small-call-emitted	0.0789	0.0789	1.000
+2	stencil-small	stencil-small	stencil-small-call-emitted	0.0789	0.0789	1.000
+# track 1: geometric mean 1.008 (target 0.996), worst 0.998 (floor 0.97)
+# track 2: geometric mean 1.008 (target 1.02), worst 0.998 (floor 0.97)

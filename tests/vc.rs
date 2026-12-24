@@ -711,6 +711,26 @@ const CASES: &[(&str, &str)] = &[
          def main : Nat := f 1 2 3 4 5 6 7\n",
         "PPPPPPPPPPPPPPPPPP",
     ),
+    // A `Fin n` says that `n` is not 0 only where one was made: not after a
+    // loop of no turns, not before it is made, and not in an `ensures`.
+    (
+        "def f (v : Vec Int n) : Int :=\n  let mut s := 0\n  for i in 0..v.len do\n    \
+           let k := fin v i\n    s := v[k]\n  if v.len == 0 then v[999] else s\n\
+         def main : Int :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "PPC",
+    ),
+    (
+        "def f (v : Vec Int n) : Int :=\n  let mut s := 0\n  for i in 0..2 do\n    \
+           s := if v.len == 0 then v[999] else s\n    let k := fin v 0\n    s := v[k]\n  s\n\
+         def main : Int :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "CCP",
+    ),
+    (
+        "def f (v : Vec Int n) : Int ensures if v.len == 0 then v[999] == 0 else true :=\n  \
+           if v.len > 0 then\n    let k := fin v 0\n    v[k]\n  else\n    0\n\
+         def main : Int :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "PPC",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -1229,6 +1249,77 @@ fn lean_proves_nothing_that_can_fault_in_ir_built_by_hand() {
     assert_eq!(by_hand(stayed), ("P".to_string(), false));
 }
 
+/// A call that writes its result over its own argument: what the callee
+/// ensures is of the argument as it was.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn a_call_over_its_argument_ensures_nothing_false() {
+    let mut module = module(
+        "def inc (x : Nat) : Nat ensures result == x + 999 := x + 999\n\
+         def main : Int :=\n  let a : Nat := 0\n  let b := inc a\n  [7][b]\n",
+    );
+    let main = module.fns.iter_mut().find(|f| f.name == "main").unwrap();
+    let mut over = None;
+    for op in &mut main.body {
+        match op {
+            Op::Call(d, _, args) => {
+                over = Some((*d, args[0]));
+                *d = args[0];
+            }
+            Op::Move(_, i) | Op::Index(_, _, i) if over.is_some_and(|(d, _)| d == *i) => {
+                *i = over.unwrap().1;
+            }
+            _ => {}
+        }
+    }
+    assert!(over.is_some());
+    module.verify().unwrap_or_else(|e| panic!("{e}"));
+    let ran = run_with(&module, &mut Vec::new(), Engine::Interpreter);
+    assert!(ran.is_err(), "{ran:?}");
+    let mut found = all(&module, &[]);
+    let text = file(&module, &found);
+    let printed =
+        ruchy::lean::check(&lean(), &text, ruchy::lean::BUDGET).unwrap_or_else(|e| panic!("{e}"));
+    mark(&module, &mut found, &printed).unwrap_or_else(|f| panic!("{f}"));
+    let index = |o: &&ruchy::oblige::Obligation| o.func == "main" && o.kind == Kind::Index;
+    let index = found.iter().find(index).unwrap();
+    assert_eq!(index.status, Status::Checked, "{text}");
+}
+
+/// `--only` asks for a part of the obligations. Whether a `requires` holds is
+/// still asked of every caller, and what is left out is counted.
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn a_part_of_a_program_is_proven_as_in_the_whole() {
+    let path = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("vc-only.ruchy");
+    let src = "def helper (x : Nat) : Nat requires x < 5 := x\n\
+               def helper_ok : Nat := helper 2\n\
+               def test_it : Bool requires 1 == 2 := true\n\
+               def never : Bool := if false then test_it else false\n\
+               def main : Nat := helper 99 + 1\n";
+    std::fs::write(&path, src).unwrap_or_else(|e| panic!("{e}"));
+    let prove = |only: &str| {
+        let mut ruchy = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+        ruchy.args(["prove", "--strict", "--only", only]).arg(&path);
+        let out = ruchy.env(ruchy::lean::LEAN_VAR, lean()).output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        (out.status.code(), said)
+    };
+    let (status, said) = prove("helper");
+    assert_eq!(status, Some(1), "{said}");
+    let line = "helper#0 `requires` 1 holds at each call: checked at run time\n";
+    assert!(said.starts_with(line), "{said}");
+    let others = "\nnot asked for: 2 obligations of functions that do not start with `helper`\n";
+    assert!(said.contains(others), "{said}");
+    // `ruchy test` calls a test whatever the program does.
+    let (status, said) = prove("test_");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.starts_with("test_it#0 `requires` 1 holds at each call: checked"),
+        "{said}"
+    );
+}
+
 /// The Lean binary the ignored tests run.
 fn lean() -> std::ffi::OsString {
     let name = ruchy::lean::LEAN_VAR;
@@ -1261,7 +1352,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (93, 42), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (96, 45), "{faulted:?}");
 }
 
 #[test]

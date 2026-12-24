@@ -89,7 +89,7 @@ pub(super) fn marked<'a>(words: &[&'a str]) -> Result<(&'a str, usize), String> 
 impl Bench<'_> {
     pub fn with_avx2(&self, wide: &Wide, safe: &Way, from: usize) -> Result<Way, String> {
         let body = body(&safe.body, &wide.body, from, self.func, self.found);
-        let used = used(&have(&self.args.have), &body);
+        let used = used(&have(&self.args.have)?, &body);
         let order = self.args.order();
         let words = format!(
             " safe={} wide={} from={from}{used}{order}",

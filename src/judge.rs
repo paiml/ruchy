@@ -11,6 +11,7 @@ use crate::ir::Module;
 use crate::json::Json;
 use crate::lean::{BUDGET, LEAN_VAR};
 use crate::recipe::{self, Step};
+use crate::types::Ty;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -170,6 +171,15 @@ fn judge(args: &Args) -> Result<(String, bool), Stop> {
         let (_, proof) = made(&plain, &steps).map_err(wrong)?;
         return Ok((proof, true));
     }
+    // Building it would say so as well, but not each way through here builds.
+    if plain
+        .module
+        .fns
+        .iter()
+        .any(|f| f.regs.iter().any(Ty::has_secret))
+    {
+        rust(&plain, &args.file).map_err(wrong)?;
+    }
     let (mut verdict, fast) = version(&plain, &steps).map_err(wrong)?;
     if let Some(fast) = fast.as_ref().filter(|_| args.code) {
         record(args, &text, &verdict).map_err(wrong)?;
@@ -273,7 +283,8 @@ pub(crate) fn version(
     let start = Instant::now();
     verdict.refused = prove(&proof)?;
     verdict.proof_seconds = start.elapsed().as_secs_f64();
-    verdict.pile = verdict.refused.is_none() && crate::rewrite::can_pile(&plain.module);
+    let pile = [&plain.module, &fast.module].map(crate::rewrite::can_pile);
+    verdict.pile = verdict.refused.is_none() && pile.contains(&true);
     let fast = verdict.refused.is_none().then_some(fast);
     Ok((verdict, fast))
 }
