@@ -407,15 +407,12 @@ fn same<T: Is>(name: &str, want: Option<T>, f: &dyn Fn() -> T) {
 /// what the interpreter gives.
 #[test]
 fn plain_rust_gives_what_the_interpreter_gives() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    // Only a published package has this file, and it has no examples to compare.
-    if root.join("Cargo.toml.orig").exists() {
-        return;
+    let mut files: Vec<PathBuf> = Vec::new();
+    if !crate::tests::in_package() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/wasm");
+        let all = std::fs::read_dir(dir).expect("the examples");
+        files.extend(all.map(|e| e.expect("an entry").path()));
     }
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("examples/wasm"))
-        .expect("the examples")
-        .map(|e| e.expect("an entry").path())
-        .collect();
     for name in ["strides", "constants"] {
         let name = format!("tests/data/{name}.ruchy");
         files.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(name));
@@ -429,7 +426,8 @@ fn plain_rust_gives_what_the_interpreter_gives() {
             .collect();
         jobs.into_iter().map(|j| j.join().expect("a part")).sum()
     });
-    assert!(count > 1_200, "only {count} functions were compared");
+    let least = [1_200, 25][usize::from(crate::tests::in_package())];
+    assert!(count > least, "only {count} functions were compared");
 }
 
 /// A loop that walks slices, with bounds, steps and indexes drawn at random.

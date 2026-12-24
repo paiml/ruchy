@@ -137,7 +137,7 @@ fn the_examples_of_the_prelude() {
         }
     }
     assert!(cases.len() > 80, "{}", cases.len());
-    same("examples", &program(&cases));
+    same("some cases", &program(&cases));
 }
 
 /// Numbers whose sums are rounded, no elements, sizes past 32 bits, and

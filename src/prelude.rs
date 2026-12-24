@@ -839,10 +839,12 @@ mod tests {
             SURFACE.lines().next(),
             Some(format!("# aprender {APRENDER_COMMIT}").as_str())
         );
-        // In a published package a dependency is a table of its own.
-        let manifest = include_str!("../Cargo.toml")
-            .replace("[dependencies.", "")
-            .replace("]\nversion = ", " = ");
+        let mut manifest = include_str!("../Cargo.toml").to_string();
+        if crate::tests::in_package() {
+            // There a dependency is a table of its own.
+            manifest = manifest.replace("[dependencies.", "");
+            manifest = manifest.replace("]\nversion = ", " = ");
+        }
         let deps: Vec<&str> = manifest
             .lines()
             .filter(|l| l.starts_with("aprender-"))

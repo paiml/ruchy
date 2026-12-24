@@ -167,33 +167,68 @@ fn left_out(manifest: &str, file: &str) -> bool {
     })
 }
 
-/// `cargo test` works in the published package: no test in it names a folder
-/// that only the repository has.
+/// No test in the package names, in a string, a file or folder at the top of the
+/// repository that is not in the package, or a file of `lean/asm` that is not.
+/// This looks at the text only, and not at its own: `cargo test` in an unpacked
+/// package is what shows that all is there.
 #[test]
-fn a_test_in_the_package_needs_no_file_outside_it() {
+fn a_test_in_the_package_names_no_file_outside_it() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the manifest");
+    let list = manifest.split("include = [").nth(1).expect("a list");
+    let list = &list[..list.find("\n]").expect("its end")];
+    let packed = |name: &str| {
+        let mut lines = list.lines().filter_map(|l| l.trim().strip_prefix('"'));
+        lines.any(|l| {
+            let l = l.trim_start_matches('/').trim_end_matches("\",");
+            l == name || l.split('/').next() == Some(name) && l.contains('/')
+        })
+    };
+    // `.ruchy` is how a program ends, and those of cargo and git are no files of ours.
+    let outside: Vec<String> = std::fs::read_dir(root)
+        .expect("the repository")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| {
+            !["target", ".git", ".ruchy"].contains(&&**n) && !n.starts_with("LICENSE") && !packed(n)
+        })
+        .collect();
+    // Only a published package has this file.
+    let package = root.join("Cargo.toml.orig").exists() && !root.join("examples").exists();
+    assert!(package || outside.len() > 20, "{outside:?}");
+    let mut paths = vec![root.join("tests")];
     let (mut seen, mut found) = (0, Vec::new());
-    for entry in std::fs::read_dir(root.join("tests")).expect("the tests") {
-        let path = entry.expect("an entry").path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        if !name.ends_with(".rs") || left_out(&manifest, &name) {
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            let entries = std::fs::read_dir(&path).expect("the tests");
+            paths.extend(entries.map(|e| e.expect("an entry").path()));
+            continue;
+        }
+        let name = path.strip_prefix(root.join("tests")).expect("a test");
+        let name = name.to_string_lossy().into_owned();
+        let skip = name == "deps.rs" || left_out(&manifest, &name);
+        if !name.ends_with(".rs") || skip {
             continue;
         }
         seen += 1;
         let text = std::fs::read_to_string(&path).expect("a test");
         for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
-            for folder in [
-                "examples",
-                "docs",
-                "scripts",
-                "contracts",
-                "site",
-                ".github",
-            ] {
-                if line.contains(&format!("{folder}/")) {
-                    found.push(format!("{name}: {}", line.trim()));
-                }
+            let names = |n: &String| {
+                ["\"", "/"].iter().any(|a| {
+                    ["\"", "/"]
+                        .iter()
+                        .any(|b| line.contains(&format!("{a}{n}{b}")))
+                })
+            };
+            let asm = line
+                .split("\"lean/asm/")
+                .nth(1)
+                .and_then(|l| l.split('"').next());
+            let asm = asm.is_some_and(|f| !list.contains(&format!("\"/lean/asm/{f}\"")));
+            // This one reads them only if they are there.
+            let known = name == "prelude_proofs.rs"
+                && ["\"CLAUDE.md\",", "\"AGENTS.md\","].contains(&line.trim());
+            if !known && (asm || outside.iter().any(names)) {
+                found.push(format!("{name}: {}", line.trim()));
             }
         }
     }

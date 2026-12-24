@@ -309,10 +309,6 @@ fn nats(xs: &[u64]) -> Value {
 #[test]
 fn no_other_built_in_needs_a_kernel() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    // Only a published package has this file, and it has no examples to look at.
-    if root.join("Cargo.toml.orig").exists() {
-        return;
-    }
     let mut files = Vec::new();
     for (folder, each) in [
         ("corpus", 1),
@@ -320,6 +316,9 @@ fn no_other_built_in_needs_a_kernel() {
         ("bench/r4", 1),
         ("examples/wasm", 40),
     ] {
+        if folder == "examples/wasm" && crate::tests::in_package() {
+            continue;
+        }
         let entries = std::fs::read_dir(root.join(folder)).expect("a folder");
         let mut all: Vec<_> = entries.map(|e| e.expect("an entry").path()).collect();
         all.retain(|p| p.extension().is_some_and(|e| e == "ruchy"));
@@ -347,7 +346,8 @@ fn no_other_built_in_needs_a_kernel() {
             assert_eq!(super::needed(&text), "", "{}", file.display());
         }
     }
-    assert!(with > 5 && without > 100, "{with} and {without}");
+    let least = [100, 20][usize::from(crate::tests::in_package())];
+    assert!(with > 5 && without > least, "{with} and {without}");
 }
 
 /// A kernel comes with what it uses, once, and nothing else.
