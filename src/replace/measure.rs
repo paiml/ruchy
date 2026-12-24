@@ -572,6 +572,16 @@ pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
     out
 }
 
+impl Job<'_> {
+    /// `most` of the whole numbers, and of those written as `1024.0`.
+    fn wholes(&self, most: usize) -> impl Iterator<Item = i128> + '_ {
+        let floats = self.numbers.iter().take(most);
+        let floats = floats.filter(|n| n.fract() == 0.0 && n.abs() < 1.0e20);
+        let whole = self.whole.iter().copied().take(most);
+        whole.chain(floats.map(|n| *n as i128))
+    }
+}
+
 fn numbers(name: &str, most: usize, job: &Job) -> String {
     let (numbers, range) = (&job.numbers[..job.numbers.len().min(most)], job.range);
     let all = turns(numbers);
@@ -591,7 +601,7 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
     let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
     whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
-    for n in job.whole.iter().take(most) {
+    for n in job.wholes(most) {
         // A `-` before a number is not a part of it.
         whole.extend([-1, 0, 1].map(|d| n.saturating_add(d)));
         whole.extend([-1, 0, 1].map(|d| n.saturating_neg().saturating_add(d)));
@@ -630,8 +640,8 @@ fn small(name: &str, most: usize, job: &Job) -> String {
         job.range
             .is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi)
     };
-    let whole = job.whole.iter().take(most);
-    let around: Vec<u64> = whole
+    let around: Vec<u64> = job
+        .wholes(most)
         .flat_map(|n| [-1, 0, 1].map(|d| n.saturating_add(d)))
         .filter_map(|n| u64::try_from(n).ok())
         .filter(near)

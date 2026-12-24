@@ -508,9 +508,21 @@ pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<u8> {
         .collect();
     let (code, mut out) = (code(src), Vec::new());
     for k in 0..all.len() {
-        if matches!(text(k), "const" | "static") && named.contains(text(k + 1)) {
+        let name = k + 1 + usize::from(text(k + 1) == "mut");
+        if matches!(text(k), "const" | "static") && named.contains(text(name)) {
             let value = (k..all.len()).find(|k| text(*k) == "=");
-            let end = value.and_then(|v| (v..all.len()).find(|k| text(*k) == ";"));
+            // Not the `;` of `[0; 4]` or of a block.
+            let mut open = 0;
+            let end = value.and_then(|v| {
+                (v..all.len()).find(|k| {
+                    match text(*k) {
+                        "(" | "[" | "{" => open += 1,
+                        ")" | "]" | "}" => open -= 1,
+                        _ => {}
+                    }
+                    open == 0 && text(*k) == ";"
+                })
+            });
             if let (Some(value), Some(end)) = (value, end) {
                 out.push(b' ');
                 out.extend(&code[all[value].1.end..all[end].1.start]);
@@ -630,6 +642,10 @@ mod tests {
         let src = "const N: usize = 1_024;\nstatic W: [f64; 2] = [0.5, 3.0 /* 9 */];\nconst M: u8 = 7;\nfn f(x: usize) -> usize { x % N + W.len() }";
         let body = find(src, "f").expect("found").body;
         assert_eq!(numbers(&constants(src, body)), [1024.0, 0.5, 3.0]);
+        let src =
+            "const B: u8 = { let a = [1; 2]; a[0] + 3 }; static mut C: u8 = 4;\nfn f() -> u8 { B + C }";
+        let body = find(src, "f").expect("found").body;
+        assert_eq!(numbers(&constants(src, body)), [1.0, 2.0, 0.0, 3.0, 4.0]);
     }
 
     #[test]
