@@ -465,7 +465,7 @@ fn draw_panel_speedup(
     );
     let max_x = 3.5_f32;
     let bar_x = 185.0_f32;
-    let bar_w = (w - 310.0).max(100.0);
+    let bar_w = (w - 375.0).max(100.0);
     // 1.0x parity reference line
     let ref_x = bar_x + (1.0 / max_x) * bar_w;
     c.fill_rect(
