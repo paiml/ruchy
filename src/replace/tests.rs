@@ -642,7 +642,7 @@ fn a_page_names_no_folder_of_a_mark() {
     assert_eq!(no_folders(want), want);
 }
 
-/// A file may refuse every warning, so a body has none, in any style, also
+/// A file may refuse every warning, so these have none, in any style, also
 /// where a parameter was `mut`.
 #[test]
 fn no_body_has_a_warning() {
@@ -681,7 +681,12 @@ fn no_body_has_a_warning() {
     at := at + 8
 ";
     let rest = "  while at < a.len do\n    s[0] := s[0] + a[at]\n    at := at + 1\n";
-    for rest in ["", rest] {
+    // Again from the start, and three times over.
+    let turn = "while at + 8 <= a.len do\n    for j in 0..8 do\n      s[j] := s[j] * a[at + j]\n    at := at + 8\n";
+    let again = format!("  at := 0\n  {turn}");
+    let turn = turn.replace('\n', "\n  ");
+    let thrice = format!("  for k in 0..3 do\n    at := 0\n    {}\n", turn.trim_end());
+    for rest in ["", rest, &again, &thrice] {
         defs.push((
             format!("{parts}{rest}  s[0] + s[1] + s[7]\n"),
             "fn count(a: &[f64], mut b: f64) -> f64".into(),

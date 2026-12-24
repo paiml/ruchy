@@ -527,11 +527,13 @@ impl Bench<'_> {
         .map_err(|said| self.explained(said))
     }
 
-    /// What `rustc` said, with the reason if it is one that no change of
-    /// the file but this one takes away.
+    /// What `rustc` said, with the way out if the function is `const` and
+    /// has what such a function cannot.
     fn explained(&self, said: String) -> String {
         let head = self.found.head(self.src);
-        match said.contains("error[E0015]") && head.split_whitespace().any(|w| w == "const") {
+        match said.contains(" in constant functions")
+            && head.split_whitespace().any(|w| w == "const")
+        {
             true => format!("a `const fn` cannot have this body; it can without `const`\n{said}"),
             false => said,
         }

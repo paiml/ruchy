@@ -518,9 +518,7 @@ impl<'a> Writer<'a> {
     }
 
     fn control(&mut self, op: &'a Op, rest: &'a [Op]) -> R<()> {
-        let mut later = BTreeSet::new();
-        used(rest, &mut later);
-        self.live.push(later);
+        self.live.push(read_first(rest));
         let done = self.control_of(op, rest);
         self.live.pop();
         done
@@ -651,9 +649,7 @@ impl<'a> Writer<'a> {
     ) -> R<()> {
         self.settle(ops);
         if is_loop {
-            let mut again = BTreeSet::new();
-            used(ops, &mut again);
-            self.live.push(again);
+            self.live.push(read_first(ops));
         }
         let label = format!("'at{}", self.around.len() + 1);
         self.around.push((label.clone(), is_loop));
@@ -750,9 +746,29 @@ impl<'a> Writer<'a> {
                 format!("{}{gap}{ty}..{}", lo.operand(UNARY), hi.operand(UNARY))
             }
         };
+        let name = match self.reads[var as usize] {
+            0 => "_",
+            _ => &name,
+        };
         let head = format!("for {name} in {range} ");
         self.around(ops, true, &head, |_| Ok(()))
     }
+}
+
+/// What `ops` reads that has its value from before them.
+fn read_first(ops: &[Op]) -> BTreeSet<Reg> {
+    let (mut out, mut given) = (BTreeSet::new(), BTreeSet::new());
+    for op in ops {
+        let (dst, read) = crate::verify::parts(op);
+        let mut read: BTreeSet<Reg> = read.into_iter().collect();
+        for ops in inner(op) {
+            read.extend(read_first(ops));
+        }
+        out.extend(read.difference(&given));
+        // Not what a list inside gives: it may not run.
+        given.extend(dst);
+    }
+    out
 }
 
 /// Whether every way through `ops` ends in a write of `d` or leaves.

@@ -348,7 +348,8 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
     while k < shut {
         let end = word_end(code, k).max(k + 1);
         if &code[k..end] == b"mut" {
-            muts.push(k..end + usize::from(code[end] == b' '));
+            // A comment that follows is blank in `code`, and stays.
+            muts.push(k..end + usize::from(src.as_bytes()[end] == b' '));
         }
         k = end;
     }
@@ -448,6 +449,9 @@ mod tests {
         let two = "fn f(a: u8, mut\n  b: u8, /* mut */ mut mute: u8) -> u8 { 1 }";
         let head = "fn f(a: u8, \n  b: u8, /* mut */ mute: u8) -> u8";
         assert_eq!(find(two, "f").expect("found").head(two), head);
+        let three = "fn f(mut/* k */ a: u8, mut// k\nb: u8) -> u8 { 1 }";
+        let head = "fn f(/* k */ a: u8, // k\nb: u8) -> u8";
+        assert_eq!(find(three, "f").expect("found").head(three), head);
         let names: Vec<(&str, String)> = f
             .params
             .iter()
