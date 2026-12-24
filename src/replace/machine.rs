@@ -249,7 +249,8 @@ impl Known {
     pub fn body(&self, on: &[On], safe: &str, found: &Found) -> Result<String, String> {
         let (all, names) = found.takes_and_names();
         let ret = found.ret.text();
-        let [short, long, machine] = ["safe", "long", "code"].map(|name| free(name, found));
+        let [short, long, machine] =
+            ["safe", "long", "code"].map(|name| free(name, found, &[safe]));
         let mut out = format!("#[inline(always)]\nfn {short}({all}) -> {ret} {{\n{safe}}}\n");
         for (code, from) in self.codes(on) {
             let naked = self.naked(code, &machine)?;
@@ -404,10 +405,18 @@ pub(super) fn safe_of<'a>(words: &[&'a str]) -> &'a str {
     safe.unwrap_or("")
 }
 
-/// A name for a function in the body that no parameter has.
-pub(super) fn free(name: &str, found: &Found) -> String {
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|w| w == word)
+}
+
+/// A name for a function in the body that no parameter has, and none of the
+/// `bodies` in it: they may call one of that name in the file.
+pub(super) fn free(name: &str, found: &Found, bodies: &[&str]) -> String {
     let mut name = name.to_string();
-    while found.params.iter().any(|(theirs, _)| *theirs == name) {
+    while found.params.iter().any(|(theirs, _)| *theirs == name)
+        || bodies.iter().any(|body| has_word(body, &name))
+    {
         name.push('_');
     }
     name

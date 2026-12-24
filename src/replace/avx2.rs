@@ -5,6 +5,8 @@
 use super::machine::free;
 use super::source::Found;
 use super::{have, used, Bench, Way};
+use crate::ir::Func;
+use crate::types::{Size, Ty};
 
 pub(super) const STYLE: &str = "avx2";
 /// What stands before a function that is compiled for AVX2.
@@ -16,15 +18,27 @@ pub(super) struct Wide {
     pub body: String,
 }
 
+/// The slice whose length decides: the first that has not the same length
+/// in every call.
+fn slice<'a>(func: &Func, found: &'a Found) -> Option<&'a str> {
+    let mut all = func.params.iter().zip(&found.params);
+    let any = |reg: u32| match &func.regs[reg as usize] {
+        Ty::Vec(_, size) => !matches!(size, Size::Const(_)),
+        _ => false,
+    };
+    all.find(|(reg, _)| any(**reg))
+        .map(|(_, (name, _))| name.as_str())
+}
+
 /// Why the function cannot have such a body, or why it cannot be timed.
-pub(super) fn refused(found: &Found) -> Result<(), String> {
+pub(super) fn refused(func: &Func, found: &Found) -> Result<(), String> {
     if !found.features.is_empty() {
         return Err(
             "a function with `#[target_feature]` is compiled for its processor already".into(),
         );
     }
-    if !found.params.iter().any(|(_, ty)| ty.slice) {
-        return Err("`--avx2` is for a function that takes a slice".into());
+    if slice(func, found).is_none() {
+        return Err("`--avx2` is for a function that takes a slice of any length".into());
     }
     #[cfg(target_arch = "x86_64")]
     let has = std::arch::is_x86_feature_detected!("avx2");
@@ -38,12 +52,11 @@ pub(super) fn refused(found: &Found) -> Result<(), String> {
 
 /// The body that is `wide` for slices from `from` long on where the
 /// processor has AVX2, and `safe` otherwise.
-pub(super) fn body(safe: &str, wide: &str, from: usize, found: &Found) -> String {
+pub(super) fn body(safe: &str, wide: &str, from: usize, func: &Func, found: &Found) -> String {
     let (takes, names) = found.takes_and_names();
     let ret = found.ret.text();
-    let [short, long] = ["safe", "wide"].map(|name| free(name, found));
-    let slice = found.params.iter().find(|(_, ty)| ty.slice);
-    let slice = slice.map_or("", |(name, _)| name);
+    let [short, long] = ["safe", "wide"].map(|name| free(name, found, &[safe, wide]));
+    let slice = slice(func, found).unwrap_or_default();
     let again = format!("{short}({names})\n");
     let wide = if wide == safe { &again } else { wide };
     format!(
@@ -75,7 +88,7 @@ pub(super) fn marked<'a>(words: &[&'a str]) -> Result<(&'a str, usize), String> 
 
 impl Bench<'_> {
     pub fn with_avx2(&self, wide: &Wide, safe: &Way, from: usize) -> Result<Way, String> {
-        let body = body(&safe.body, &wide.body, from, self.found);
+        let body = body(&safe.body, &wide.body, from, self.func, self.found);
         let used = used(&have(&self.args.have), &body);
         let order = self.args.order();
         let words = format!(

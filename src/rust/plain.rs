@@ -85,6 +85,10 @@ pub(crate) fn body(f: &Func, params: &[String], style: &Style) -> R<String> {
     let mut out = w.prims.helpers()?;
     out += &w.helpers;
     out += &w.out;
+    for name in &w.still {
+        let is = |word: &str| format!("{word} {name}: u64 = ");
+        out = out.replace(&is("let mut"), &is("let"));
+    }
     Ok(out)
 }
 
@@ -155,6 +159,8 @@ struct Writer<'a> {
     /// The registers that are a `usize` and only the place of an element.
     places: HashSet<Reg>,
     window: Option<lanes::Window>,
+    /// The places in a slice that no operation left in the body moves on.
+    still: Vec<String>,
     /// What is read after each of the lists around, or on their next turn.
     live: Vec<BTreeSet<Reg>>,
     /// Functions for loops, and how many.
@@ -183,6 +189,7 @@ impl<'a> Writer<'a> {
             arrays: BTreeMap::new(),
             places: HashSet::new(),
             window: None,
+            still: Vec::new(),
             live: Vec::new(),
             helpers: String::new(),
             helpers_made: 0,
@@ -511,9 +518,7 @@ impl<'a> Writer<'a> {
     }
 
     fn control(&mut self, op: &'a Op, rest: &'a [Op]) -> R<()> {
-        let mut later = BTreeSet::new();
-        used(rest, &mut later);
-        self.live.push(later);
+        self.live.push(read_first(rest));
         let done = self.control_of(op, rest);
         self.live.pop();
         done
@@ -644,9 +649,7 @@ impl<'a> Writer<'a> {
     ) -> R<()> {
         self.settle(ops);
         if is_loop {
-            let mut again = BTreeSet::new();
-            used(ops, &mut again);
-            self.live.push(again);
+            self.live.push(read_first(ops));
         }
         let label = format!("'at{}", self.around.len() + 1);
         self.around.push((label.clone(), is_loop));
@@ -677,7 +680,6 @@ impl<'a> Writer<'a> {
         self.flush(|e| e.panics || e.vars.iter().any(|r| changed.contains(r)));
     }
 
-    /// A `loop`; `while` when it begins with its test.
     fn repeat(&mut self, ops: &'a [Op]) -> R<()> {
         self.settle(ops);
         if self.prims.style().lanes != Lanes::Plain {
@@ -685,6 +687,15 @@ impl<'a> Writer<'a> {
                 return self.strided(&stride);
             }
         }
+        // The next turn begins with the test, which `around` is not given.
+        self.live.push(read_first(ops));
+        let done = self.turns(ops);
+        self.live.pop();
+        done
+    }
+
+    /// A `loop`; `while` when it begins with its test.
+    fn turns(&mut self, ops: &'a [Op]) -> R<()> {
         let test = ops.iter().position(|op| !inner(op).is_empty());
         let Some((k, cond)) = test.and_then(|k| match &ops[k] {
             Op::If(cond, then, other) if then.is_empty() && *other == [Op::Break(0)] => {
@@ -743,9 +754,29 @@ impl<'a> Writer<'a> {
                 format!("{}{gap}{ty}..{}", lo.operand(UNARY), hi.operand(UNARY))
             }
         };
+        let name = match self.reads[var as usize] {
+            0 => "_",
+            _ => &name,
+        };
         let head = format!("for {name} in {range} ");
         self.around(ops, true, &head, |_| Ok(()))
     }
+}
+
+/// What `ops` reads that has its value from before them.
+fn read_first(ops: &[Op]) -> BTreeSet<Reg> {
+    let (mut out, mut given) = (BTreeSet::new(), BTreeSet::new());
+    for op in ops {
+        let (dst, read) = crate::verify::parts(op);
+        let mut read: BTreeSet<Reg> = read.into_iter().collect();
+        for ops in inner(op) {
+            read.extend(read_first(ops));
+        }
+        out.extend(read.difference(&given));
+        // Not what a list inside gives: it may not run.
+        given.extend(dst);
+    }
+    out
 }
 
 /// Whether every way through `ops` ends in a write of `d` or leaves.

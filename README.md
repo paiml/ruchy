@@ -104,7 +104,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 
 - **Faster functions in your own Rust:** [`examples/replace`](examples/replace) is a crate without any dependency, two of whose functions `ruchy replace` wrote.
 - **AVX2 where the processor has it:** `--avx2` compiles the same safe Rust a second time and asks at run time. A text's numbers were added twice as fast as by the best body without.
-- **Also PTX and machine code:** `--ptx` writes GPU kernels; `--asm` writes code Lean proves to the byte, for two functions so far. Its gain is the proof: Rust built for AVX2 was as fast.
+- **Also PTX and machine code:** `--ptx` writes GPU kernels; `--asm` writes code Lean proves to the byte, for two functions so far. Its gain is the proof: Rust built for AVX2 is about as fast.
 - **60 balanced Rust comparisons:** 240 files (`examples/vs_rust/`, Jaccard `< 0.85`) sealed in [`docs/benchmarks/vs-rust-table.md`](docs/benchmarks/vs-rust-table.md) (`--size` ELF `276–304 KiB` vs default unstripped `rustc -O` `4.4 MiB`).
 - **10 dual-host hot-loop kernels:** 40 sealed sources in [`docs/benchmarks/vs-rust-speedup.json`](docs/benchmarks/vs-rust-speedup.json) (`scripts/bench-vs-rust-hot.sh`, including both `--prove` wins and unproved/Expert losses).
 - **Self-play LM (experimental):** the committed scorecard solves 0/300 sealed tasks, trained and control alike: [`docs/benchmarks/self-play-scorecard.json`](docs/benchmarks/self-play-scorecard.json).
