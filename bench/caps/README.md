@@ -1,6 +1,6 @@
 # What Ruchy may cost
 
-`limits.tsv` holds one limit for each measure and machine: `<machine> <measure> <limit>`. The `Caps` workflow measures `main` every night on x86-64 and arm64 and is red when a measure is over its limit, has none, or was not taken.
+`limits.tsv` holds one limit for each measure and machine: `<machine> <measure> <limit>`. The `caps` job of CI measures every pull request on x86-64 and arm64. It is red, and the pull request cannot be merged, when a measure is over its limit, has none, or was not taken. The time CI takes is measured every night.
 
 | Measure | What is counted |
 |---|---|
@@ -18,12 +18,12 @@ Instructions are counted by `valgrind` with Rust 1.95.0. A count is not a time: 
 
 Yes. They were taken 28 times on GitHub's machines (Intel, AMD, Neoverse N2 and V3; valgrind 3.22 and 3.26). The binary's size and the counts of running programs were the same to 0.005%, building Ruchy to 0.012%, `transpile` to 0.16% and `rustc` to 0.24%.
 
-That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-arm`, and the workflow names both. On `ubuntu-24.04`, with an older C library and an older valgrind, `transpile` takes 4 to 6% more instructions on x86-64: a new image needs new measurements of the same commit.
+That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-arm`, and the job names both. On `ubuntu-24.04`, with an older C library and an older valgrind, `transpile` takes 4 to 6% more instructions on x86-64: a new image needs new measurements of the same commit.
 
 ## The limits
 
 - 1% over the highest count for `transpile`, `rustc`, `run` and `jit`: four times the widest spread.
-- 10% over for `binary-bytes` and `build-ruchy`, because 5.21.0 is still getting new code.
+- 10% over for `binary-bytes`, because 5.21.0 is still getting new code; 1% over for `build-ruchy`.
 - 240 seconds for the longest CI job; it was 174. Jobs on our own machines are not counted.
 
 Each release sets the limits to what it measured plus 1%. A limit is loosened only by a ruling of the owner.
@@ -31,7 +31,7 @@ Each release sets the limits to what it measured plus 1%. A limit is loosened on
 Loosened so far:
 
 - On 2026-12-24 the owner had four limits set again, on both machines: `run-dot-large`, `rustc-dot-large`, `rustc-parse-large` and `jit-parse-large`. They had been measured on the programs of `bench/r4` before those got their fastest form on both sides (#705) and were frozen. The new ones are 1% over the counts of run 51433550261, with the frozen programs. `dot-large` runs about 70% more instructions than before; in R4 on a loaded arm64 host it had 0.99 times the speed of the Rust it is compared with.
-- On 2026-12-24 the owner ruled that `build-ruchy` gets a new limit at the release of 5.21.0, "set to the measured value plus 1%", and that later releases have to stay under it. The code had grown by about 19% since the limit was set, most of it `ruchy replace` and the writer of Rust. The new ones are 1% over the counts of run 51545980577. They are set before the release because it waits for three green nights.
+- On 2026-12-24 the owner ruled that `build-ruchy` gets a new limit at the release of 5.21.0, "set to the measured value plus 1%", and that later releases have to stay under it. The code had grown by about 19% since the limit was set, most of it `ruchy replace` and the writer of Rust. The new ones are 1% over the counts of run 51545980577. They hold from the pull request that set them: the owner wants no gate to wait for a number of green nights, but small steps all the time.
 
 ```sh
 scripts/measure-caps.sh caps.tsv          # needs valgrind and Rust 1.95.0; a few minutes

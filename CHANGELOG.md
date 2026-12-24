@@ -59,7 +59,7 @@
 - **The interpreter is faster, most of all in loops:** a number goes from an operation right to its register, not through a value put together on the stack. Over the eight programs of `corpus/`, `ruchy run --engine vm` takes 11 to 49% less time than the commit before on arm64, and 0 to 37% less on x86-64. On arm64 that also undoes a slowdown: since 2026-12-22, and in no release, rustc had laid out the same source so that loops took 1.5 times as long. The machine code is as fast as before. (#737)
 - **`f32` too:** a loop over `f32` takes 61% less time in the interpreter on arm64, for the same reason.
 - **Programs that make many tuples, records or vectors run faster in the JIT:** the machine code asks for each with fewer steps between. A program that adds the numbers of a text takes 8% fewer instructions on arm64.
-- **A new limit for the cost of building Ruchy,** by a ruling of the owner: 1% over what it takes now, which is 18% over the old limit. It holds from this release on. (#675)
+- **What Ruchy costs is checked on every pull request:** the size of the binary and the instructions to build Ruchy, to compile programs and to run them. One that is over its limit cannot be merged. The limit for building Ruchy is new, by a ruling of the owner: 1% over what it takes now, and 19% higher than the old one. (#675)
 - **The binary is 4.6% smaller** (x86-64)**:** Ruchy is built with 4 code units instead of 16. That takes 6% less CPU time and 1.1 GB of memory instead of 0.8.
 - **The report of the outside audit** is `docs/audits/attack-audit-2026-12-24.md`, with the prompt beside it for the next one. (#439)
 - **What an outside audit found about `ruchy wasm --direct` and the JIT:** (#439)
