@@ -56,6 +56,14 @@
 - **`ruchy replace` times short slices fairly:** each length is timed on up to 1,024 different slices instead of 16. A processor learns by heart where each branch goes for so few: a loop over 31 bytes of text seemed twice as fast as it is.
 - **Fixed: `ruchy wasm --direct` gave wrong results in several cases** (#702). A vector that was stored in a tuple, record, variant or vector, or that came back from a function or `fold`, was changed there too by a later write to it, and so was a record that came back from a function. A function chosen by an `if` or changed in a loop called the wrong one, and a `fun` kept in a variable could not be handed on; both work now. A `fun` that uses variables around it is still only called in line, by `map` and by `fold`, and any other use is refused by name. `%` on floats rounded three times, so `2.5 % 0.1` gave 0: between constants it is exact now, and other uses are refused. `zeros` and `fill` kept the low 32 bits of a count; a count that does not fit in memory is a fault now.
 - **Fixed: a built program overflowed its stack when it freed a deeply nested value** (#712). A record that holds itself through a vector crashed at 1,000,000 levels, a variant type at 10,000,000. Such values are now freed without a call for each level, as in the interpreter. A program that only builds, reads and frees trees is about 7% slower, as a node takes 32 bytes in place of 24.
+- **What an outside audit found about `ruchy wasm --direct` and the JIT:** (#439)
+  - A `requires` or `ensures` that writes to its own copy of a vector or a record changed the caller's, or the result, or let a false contract pass.
+  - The module did not count `MAX_STACK_REGISTERS`, and gave a value where the interpreter faults. It is fault 7 now.
+  - `x * 1.0`, `min_f64`, `max_f64`, `clamp`, `lerp`, `relu`, `hypot` and `smoothstep` could pass on a NaN with other bits than the interpreter's.
+  - `==` on records with a variant inside read past the end of the shorter variant, and could trap.
+  - `--export memory`, and the other names a module has for itself, gave a module no host takes. They are refused.
+  - The arm64 JIT wrote a wrong jump for a call with about 10,000 arguments.
+  - `THREAT_MODEL.md` says what a fault in such a module looks like to a host that does not read `__ruchy_fault`.
 
 ## [5.20.0] - 2026-12-22
 

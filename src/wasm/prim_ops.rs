@@ -1,7 +1,7 @@
 //! Direct-WASM primitive codegen (`zeros`, `fill`, `int_to_f64`, `f64_to_f32`,
 //! `f32_to_f64`, `nat`, `fin`, `sum`, `map`, `fold`, math) extracted from `src/wasm/emit.rs`.
 
-use super::{elem_size, FnEmit, HelperKind, FAULT_INDEX, FAULT_MEMORY, G_FAULT, MAX_MEM_BYTES};
+use super::{elem_size, FnEmit, HelperKind, FAULT_INDEX, FAULT_MEMORY, MAX_MEM_BYTES};
 use crate::ir::Reg;
 use crate::types::Ty;
 
@@ -88,8 +88,18 @@ impl FnEmit<'_> {
             }
             _ => return false,
         }
+        self.emit_canon(f64_mode);
         self.local_set(dst);
         true
+    }
+
+    /// The one NaN the interpreter knows, for whichever is on the stack.
+    pub(super) fn emit_canon(&mut self, f64_mode: bool) {
+        if f64_mode {
+            self.emit_canon_f64();
+        } else {
+            self.emit_canon_f32();
+        }
     }
 
     fn emit_empty_vec(&mut self, d: Reg) -> Result<(), String> {
@@ -742,6 +752,9 @@ impl FnEmit<'_> {
                 _ => {}
             }
             self.code.push(op);
+            if matches!(op, 0x96 | 0x97 | 0xa4 | 0xa5) {
+                self.emit_canon(op >= 0xa4);
+            }
             self.local_set(dst);
             return Ok(());
         }
@@ -779,10 +792,7 @@ impl FnEmit<'_> {
                 self.local_get(self.reg_local[args[1] as usize]);
                 self.emit_call_helper(HelperKind::Threefry);
                 self.local_set(dst);
-                self.global_get(G_FAULT);
-                self.code.extend_from_slice(&[0x04, 0x40]);
-                self.emit_default_ret()?;
-                self.code.extend_from_slice(&[0x0f, 0x0b]);
+                self.emit_fault_propagate()?;
                 if name == "threefry_f64" {
                     self.local_get(dst);
                     self.emit_call_helper(HelperKind::U64x4ToF64x4);

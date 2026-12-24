@@ -1585,3 +1585,49 @@ fn a_large_frame_that_holds_references_is_cleared() {
     drop(args);
     assert_eq!(pair.strong_count(), 1);
 }
+
+/// A sum put over the vector it is of, which only IR made by hand has: what
+/// the register held is counted, so its place is not simply written over.
+#[test]
+fn a_sum_over_its_own_vector_does_not_lose_it() {
+    use crate::ir::Op;
+    let src = "def f (v : Vec f64 2) : f64 := sum v\ndef main : f64 := f [1.0, 2.0]\n";
+    let mut module = lowered(src);
+    let f = named(&module, "f");
+    let func = &mut module.fns[f as usize];
+    let v = func.params[0];
+    func.regs[v as usize] = crate::types::Ty::F64;
+    func.body = vec![Op::Prim(v, "sum".into(), vec![v]), Op::Ret(v)];
+    module.verify().expect("its shape is right");
+    let prog = crate::code::compile(&module).expect("compile");
+    let jit = Jit::compile(&prog, &module).expect("memory for code");
+    let pair = crate::agg::AggRc::new(vec![Value::F64(1.0), Value::F64(2.0)]);
+    let mut room = vec![UNSET; 64];
+    room[v as usize] = Value::Agg(pair.clone());
+    jit.run(&prog, f, 0, &mut room, 1, &mut [Rec::default(); 2]);
+    drop(room);
+    assert_eq!(pair.strong_count(), 1);
+}
+
+/// The code that hands over each argument is long, and the jumps out of it
+/// reach only so far: with many the helper does it.
+#[test]
+fn a_call_with_very_many_arguments_is_right() {
+    let most = MAX_CLEARED as usize;
+    for n in [most, most + 1, 10_000] {
+        let each = |of: &dyn Fn(usize) -> String| (1..n).map(of).collect::<String>();
+        let params = each(&|k| format!(" (p{k} : Vec Int 1)"));
+        let lets = each(&|k| format!("  let v{k} := [{k}]\n"));
+        let args = each(&|k| format!(" v{k}"));
+        let last = n - 1;
+        let src = format!(
+            "def wide (p0 : Str){params} : Int := p{last}[0] + p1[0]\n\
+             def main : Int :=\n  let s := \"hi\"\n{lets}  wide s{args}\n"
+        );
+        let module = lowered(&src);
+        for engine in [crate::vm::Engine::Interpreter, crate::vm::Engine::Jit] {
+            let got = crate::vm::run_with(&module, &mut Vec::new(), engine);
+            assert_eq!(got.expect("a value").to_string(), n.to_string());
+        }
+    }
+}
