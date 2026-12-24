@@ -8,6 +8,8 @@ use std::ops::Range;
 pub(super) struct Found {
     /// From `pub`, `const` or `fn` to the `{`.
     pub head: Range<usize>,
+    /// Where a parameter is `mut`, which no body of ours needs.
+    pub muts: Vec<Range<usize>>,
     /// Between the braces.
     pub body: Range<usize>,
     pub params: Vec<(String, RustTy)>,
@@ -28,6 +30,16 @@ impl Found {
             names.push(name.as_str());
         }
         (takes.join(", "), names.join(", "))
+    }
+
+    /// The head as it stands before a body of ours.
+    pub fn head(&self, src: &str) -> String {
+        let (mut out, mut from) = (String::new(), self.head.start);
+        for word in &self.muts {
+            out += &src[from..word.start];
+            from = word.end;
+        }
+        out + src[from..self.head.end].trim_end()
     }
 
     /// The attribute, for a function that its body calls.
@@ -320,7 +332,9 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         }
         let (var, ty) = param.split_once(':').ok_or_else(|| bad("takes `self`"))?;
         let var = var.trim();
-        let var = var.strip_prefix("mut ").unwrap_or(var).trim();
+        let own = var.strip_prefix("mut");
+        let own = own.filter(|name| name.starts_with(char::is_whitespace));
+        let var = own.unwrap_or(var).trim();
         if var == "_" || word_end(var.as_bytes(), 0) != var.len() {
             return Err(bad(&format!(
                 "has the parameter `{var}`, which is not a name"
@@ -329,9 +343,19 @@ fn signature(src: &str, code: &[u8], name: &str, at: usize) -> Result<Found, Str
         params.push((var.to_string(), RustTy::parse(ty)?));
     }
     debug_assert!(src.is_char_boundary(head));
+    // No type that is known has a `mut` in it.
+    let (mut muts, mut k) = (Vec::new(), open + 1);
+    while k < shut {
+        let end = word_end(code, k).max(k + 1);
+        if &code[k..end] == b"mut" {
+            muts.push(k..end + usize::from(code[end] == b' '));
+        }
+        k = end;
+    }
     let features = features(src, code, head);
     Ok(Found {
         head: head..brace,
+        muts,
         body: brace + 1..end - 1,
         params,
         ret: match ret.trim() == KERNEL.item {
@@ -419,7 +443,11 @@ mod tests {
         let src = "mod m { fn f() {} }\n/// Doc { \n#[inline(always)]\npub(crate) fn f(mut x: f64, /* c, */ ys: & [ f32 ],) -> bool { let s = \"}\"; { x > 0.0 } }\n";
         let f = find(src, "f").expect("found");
         assert_eq!(&src[f.body.clone()], " let s = \"}\"; { x > 0.0 } ");
-        assert!(src[f.head.clone()].starts_with("pub(crate) fn f("));
+        let head = "pub(crate) fn f(x: f64, /* c, */ ys: & [ f32 ],) -> bool";
+        assert_eq!(f.head(src), head);
+        let two = "fn f(a: u8, mut\n  b: u8, /* mut */ mut mute: u8) -> u8 { 1 }";
+        let head = "fn f(a: u8, \n  b: u8, /* mut */ mute: u8) -> u8";
+        assert_eq!(find(two, "f").expect("found").head(two), head);
         let names: Vec<(&str, String)> = f
             .params
             .iter()

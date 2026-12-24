@@ -55,11 +55,11 @@ fn bodies(program: &str, def: &str, head: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (way, wide) in ways.iter().zip(&wides) {
         assert_eq!(way.style, wide.style);
-        out.push(avx2::body(&way.body, &wide.body, 40, &found));
+        out.push(avx2::body(&way.body, &wide.body, 40, func, &found));
         if has() {
             let (_, names) = found.takes_and_names();
             let none = format!("let _ = ({names},);\nunreachable!()\n");
-            let only = avx2::body(&none, &wide.body, 0, &found);
+            let only = avx2::body(&none, &wide.body, 0, func, &found);
             out.push(only.replace(".len() >= 0", ".len() < usize::MAX"));
         }
     }
@@ -179,17 +179,42 @@ fn main() {
 
 #[test]
 fn a_function_that_gains_nothing_from_it_is_refused() {
-    let (_, one) = found("fn count(a: f64, b: f64) -> f64");
-    let said = avx2::refused(&one).expect_err("no slice");
+    let defs = "def one (a : f64) (b : f64) : f64 := a * b
+def four (a : Vec f64 4) : f64 := a[1]
+def any (a : Vec f64 n) : f64 := if a.len > 1 then a[1] else 0.0
+";
+    let module = module(defs, "a.ruchy").expect("a program");
+    let refused = |def: &str, head: &str| {
+        let func = definition(&module, def).expect("the definition");
+        avx2::refused(func, &found(head).1)
+    };
+    let said = refused("one", "fn count(a: f64, b: f64) -> f64").expect_err("no slice");
     assert!(said.contains("takes a slice"), "{said}");
-    let (_, own) = found("#[target_feature(enable = \"avx2\")]\nfn count(a: &[f64]) -> f64");
-    let said = avx2::refused(&own).expect_err("compiled for it already");
+    let said = refused("four", "fn count(a: &[f64]) -> f64").expect_err("one length");
+    assert!(said.contains("a slice of any length"), "{said}");
+    let own = "#[target_feature(enable = \"avx2\")]\nfn count(a: &[f64]) -> f64";
+    let said = refused("any", own).expect_err("compiled for it already");
     assert!(said.contains("`#[target_feature]`"), "{said}");
-    let (_, slice) = found("fn count(a: &[f64]) -> f64");
-    match avx2::refused(&slice) {
+    match refused("any", "fn count(a: &[f64]) -> f64") {
         Ok(()) => assert!(has()),
         Err(said) => assert!(!has() && said.contains("has no AVX2"), "{said}"),
     }
+}
+
+/// The length that decides is that of a slice which can have any, and a
+/// function of the file that the body calls is not hidden by one in it.
+#[test]
+fn the_length_and_the_names_are_those_of_the_file() {
+    let def = "def f (w : Vec f64 4) (xs : Vec f64 n) : f64 := if xs.len > 4 then w[0] else 0.0";
+    let module = module(def, "a.ruchy").expect("a program");
+    let func = definition(&module, "f").expect("the definition");
+    let (_, found) = found("fn count(w: &[f64], ys: &[f64]) -> f64");
+    let body = avx2::body("safe_(w[0])\n", "wide(safe(w[0]))\n", 40, func, &found);
+    assert!(body.contains("if ys.len() >= 40 &&"), "{body}");
+    assert!(
+        body.contains("fn safe__(") && body.contains("fn wide_("),
+        "{body}"
+    );
 }
 
 /// `--check` writes the body again from its mark, on every processor, and
@@ -426,4 +451,21 @@ s
     let wrong = format!("if xs.len() == 3 {{\nreturn 1;\n}}\n{fast}");
     let said = decided(&wrong).expect_err("another result");
     assert!(said.contains("not the same function"), "{said}");
+}
+
+/// A gain that is sure but smaller than the help says is not enough for a
+/// body with `unsafe`.
+#[test]
+fn a_small_gain_is_not_worth_an_unsafe() {
+    let at = |ratio: f64| {
+        let one = measure::Speed {
+            ratio,
+            ..measure::Speed::default()
+        };
+        vec![vec![one; 2]; 5]
+    };
+    let least = |ratio| judge_by(machine::WIN, &at(1.0), &at(ratio)).verdict;
+    assert_ne!(least(1.14), Verdict::Faster);
+    assert_eq!(least(1.16), Verdict::Faster);
+    assert_eq!(judge(&at(1.0), &at(1.14)).verdict, Verdict::Faster);
 }

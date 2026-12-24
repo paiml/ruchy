@@ -641,3 +641,69 @@ fn a_page_names_no_folder_of_a_mark() {
     assert_eq!(no_folders(code), want);
     assert_eq!(no_folders(want), want);
 }
+
+/// A file may refuse every warning, so a body has none, in any style, also
+/// where a parameter was `mut`.
+#[test]
+fn no_body_has_a_warning() {
+    let sum = |ty: &str, turn: &str| {
+        let zero = if ty == "f32" { "f64_to_f32 0.0" } else { "0.0" };
+        format!("(a : Vec {ty} n) (b : Vec {ty} n) : {ty} :=\n  let mut s := {zero}\n  for i in 0..a.len do\n    {turn}\n  s\n")
+    };
+    let mut defs = Vec::new();
+    for ty in ["f64", "f32"] {
+        let head = format!("fn count(mut a: &[{ty}], mut b: &[{ty}]) -> {ty}");
+        for turn in [
+            "s := s + (a[i] + b[i])",
+            "s := s + a[i] * b[i]",
+            "s := max_f64 s (a[i] - b[i])",
+            "s := if a[i] < b[i] then s + a[i] else s",
+        ] {
+            let turn = turn.replace("max_f64", &format!("max_{ty}"));
+            defs.push((sum(ty, &turn), head.clone()));
+        }
+    }
+    defs.push((
+        "(a : f64) (b : f64) : f64 := a * b + 1.0\n".into(),
+        "fn count(mut a: f64, mut b: f64) -> f64".into(),
+    ));
+    defs.push((
+        "(a : Vec Nat n) (b : Nat) : Nat :=\n  let mut c := 0\n  for i in 0..a.len do\n    if a[i] == b then\n      c := c + 1\n  c\n".into(),
+        "fn count(mut a: &[u8], mut b: u8) -> usize".into(),
+    ));
+    // The place in the slice, with and without a use of it after the loop.
+    let parts = "(a : Vec f64 n) (b : f64) : f64 :=
+  let mut s := fill 8 0.0
+  let mut at := 0
+  while at + 8 <= a.len do
+    for j in 0..8 do
+      s[j] := s[j] + a[at + j] * b
+    at := at + 8
+";
+    let rest = "  while at < a.len do\n    s[0] := s[0] + a[at]\n    at := at + 1\n";
+    for rest in ["", rest] {
+        defs.push((
+            format!("{parts}{rest}  s[0] + s[1] + s[7]\n"),
+            "fn count(a: &[f64], mut b: f64) -> f64".into(),
+        ));
+    }
+    let mut program = String::new();
+    for (k, (def, head)) in defs.iter().enumerate() {
+        let module = module(&format!("def f {def}"), "a.ruchy").expect(def);
+        let func = definition(&module, "f").expect("the definition");
+        let (src, found) = super::machine_tests::found(head);
+        same_types(func, &found).expect("the types");
+        let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
+        for (style, how) in fitted(&have(""), &found, "") {
+            let body = plain::body(func, &names, &how).expect("a body");
+            let file = with_body(&src, &found, &body, Path::new("."), "2021");
+            let style = style.replace('-', "_");
+            let _ = write!(program, "pub mod {style}{k} {{\npub {file}}}\n");
+        }
+    }
+    super::machine_tests::run(
+        "warnings",
+        &(program + "fn main() {}\n"),
+        &["-A", "dead_code"],
+    );
+}

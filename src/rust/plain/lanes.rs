@@ -268,6 +268,10 @@ impl<'a> Writer<'a> {
             .map(|a| format!("&{a}[{from}..][..{long}]"))
             .collect();
         let live = self.live.iter().any(|regs| regs.contains(&s.at));
+        // Its first value, and the step of this loop.
+        if !live && self.writes[s.at as usize] == 2 {
+            self.still.push(at.clone());
+        }
         let before = self.window.take();
         let text = self.apart(|w| {
             for (name, value) in [(&from, &at), (&long, &count)] {

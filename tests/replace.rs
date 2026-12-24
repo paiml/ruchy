@@ -537,6 +537,11 @@ fn what_cannot_be_done_is_said() {
     let defs = "def f (x : f64) : f64 := x
 def s (x : f64) : Str := \"a\"
 def g (x : f64) : f64 := f x
+def total_of (xs : Vec f64 n) : f64 :=
+  let mut s := 0.0
+  for i in 0..xs.len do
+    s := s + xs[i]
+  s
 ";
     let rust = "pub fn f(x: f32) -> f32 { x }
 pub fn g(x: f64) -> f64 { x }
@@ -564,6 +569,11 @@ pub fn h(x: f64) -> f64 { crate::missing(x) }
     assert_eq!(none.status, Some(1));
     assert!(none.err.contains("has no function from"), "{}", none.err);
     assert_eq!(pair.rust(), rust);
+    let first = "pub const fn first(xs: &[f64]) -> f64 { xs[0] }\n";
+    std::fs::write(pair.at("a.rs"), first).expect("write");
+    let ran = run("total_of", "first");
+    assert!(ran.err.contains("can without `const`"), "{}", ran.err);
+    assert_eq!(pair.rust(), first);
     assert_eq!(ruchy(&["replace", "a"]).status, Some(2));
     let missing = ruchy(&["replace", "none.ruchy:f", "none.rs:f"]);
     assert!(missing.err.contains("read none.ruchy"), "{}", missing.err);

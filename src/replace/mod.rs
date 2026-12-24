@@ -371,7 +371,7 @@ fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, Str
 
 /// The file with another body in one function.
 fn with_body(src: &str, found: &Found, body: &str, dir: &Path, edition: &str) -> String {
-    let function = format!("{} {{\n{body}}}", src[found.head.clone()].trim_end());
+    let function = format!("{} {{\n{body}}}", found.head(src));
     let function = pretty(&function, dir, edition);
     let (before, after) = (&src[..found.head.start], &src[found.body.end + 1..]);
     format!("{before}{function}{after}")
@@ -524,6 +524,17 @@ impl Bench<'_> {
             spec: self.spec.clone(),
             usual: self.usual,
         })
+        .map_err(|said| self.explained(said))
+    }
+
+    /// What `rustc` said, with the reason if it is one that no change of
+    /// the file but this one takes away.
+    fn explained(&self, said: String) -> String {
+        let head = self.found.head(self.src);
+        match said.contains("error[E0015]") && head.split_whitespace().any(|w| w == "const") {
+            true => format!("a `const fn` cannot have this body; it can without `const`\n{said}"),
+            false => said,
+        }
     }
 }
 
@@ -549,7 +560,7 @@ fn replace(args: &Args) -> Result<String, String> {
         return Err(NO_STD.into());
     }
     if args.avx2 {
-        avx2::refused(&found)?;
+        avx2::refused(func, &found)?;
     }
     let known = match args.asm {
         true => Some(machine::find(func, &found)?),
@@ -1125,7 +1136,7 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
         let safe = machine::safe_of(&mark.words);
         let safe = styled(func, &found, safe, mark.used(), "")?;
         let wide = styled(func, &found, wide, mark.used(), avx2::ENABLE)?;
-        return same(&avx2::body(&safe, &wide, from, &found));
+        return same(&avx2::body(&safe, &wide, from, func, &found));
     }
     let own = found.attributes();
     same(&styled(func, &found, style, mark.used(), &own)?)

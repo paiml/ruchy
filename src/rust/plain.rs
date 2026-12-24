@@ -85,6 +85,10 @@ pub(crate) fn body(f: &Func, params: &[String], style: &Style) -> R<String> {
     let mut out = w.prims.helpers()?;
     out += &w.helpers;
     out += &w.out;
+    for name in &w.still {
+        let is = |word: &str| format!("{word} {name}: u64 = ");
+        out = out.replace(&is("let mut"), &is("let"));
+    }
     Ok(out)
 }
 
@@ -155,6 +159,8 @@ struct Writer<'a> {
     /// The registers that are a `usize` and only the place of an element.
     places: HashSet<Reg>,
     window: Option<lanes::Window>,
+    /// The places in a slice that no operation left in the body moves on.
+    still: Vec<String>,
     /// What is read after each of the lists around, or on their next turn.
     live: Vec<BTreeSet<Reg>>,
     /// Functions for loops, and how many.
@@ -183,6 +189,7 @@ impl<'a> Writer<'a> {
             arrays: BTreeMap::new(),
             places: HashSet::new(),
             window: None,
+            still: Vec::new(),
             live: Vec::new(),
             helpers: String::new(),
             helpers_made: 0,
