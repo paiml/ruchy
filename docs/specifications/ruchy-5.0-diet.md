@@ -87,6 +87,8 @@ Result (`tests/r3.rs`, 2026-12-22): met on arm64, 1.7 to 27 times as fast as car
 - Track 2: reference is safe Rust that may call the same aprender primitives.
 Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets were set once from the Phase 0 spike, as decision 17 provides and under the owner's ruling of 2026-12-18 that the implementer sets them from its results: 0.996x on track 1 (owner ruling of 2026-12-19; it was 1.05x) and 1.02x on track 2. The spike, its figures and the reasons are in `ruchy-5.0-diet-phase0.md`. Each numeric kernel is measured at two sizes, one that fits in the L2 cache and one that does not, and the reference is the fastest safe version the reviewers can write.
 
+Result (`tests/r4.rs`, 2026-12-24, `bench/r4/results/2026-12-24-arm64.tsv`): track 1 is met on arm64, 1.008 against 0.996, the slowest program at 0.998. Track 2 is not met, 1.008 against 1.02; the owner waived it for 5.21.0 only (#433). Not yet measured on a quiet x86-64 host.
+
 **R5. Fast JIT.** One pass from typed IR to machine code.
 Measure, on x86-64 and arm64:
 - code generation at least 1,000,000 IR operations per second per core, with parsing and inference timed and reported separately;

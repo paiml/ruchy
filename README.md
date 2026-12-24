@@ -11,7 +11,7 @@
 
 </div>
 
-Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.20.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.37.1-verified Rust.
+Ruchy 5.0 is a terse, provable scripting language and native compiler (`v5.21.0`) with `aprender 0.82.0` built in and **zero third-party crates** (`Cargo.lock == 6`). Write in **terse `.ruchy`, structured `.yaml`, or controlled English (`.en` / `.voice` text)** — all lower to one typed IR targeting a VM, x86-64/ARM64 JIT, Direct WASM, and Lean 4.37.1-verified Rust.
 
 > **Breaking change from 4.x and `5.0.0-beta.*`:** Ruchy `5.0` is a rewrite specified in [`docs/specifications/ruchy-5.0-diet.md`](docs/specifications/ruchy-5.0-diet.md). Cargo matches `^5.0.0-beta.3` to `5.0.0`, so legacy users must pin `=5.0.0-beta.3` or `4.2.1`.
 
@@ -108,7 +108,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 - **60 balanced Rust comparisons:** 240 files (`examples/vs_rust/`, Jaccard `< 0.85`) sealed in [`docs/benchmarks/vs-rust-table.md`](docs/benchmarks/vs-rust-table.md) (`--size` ELF `276–304 KiB` vs default unstripped `rustc -O` `4.4 MiB`).
 - **10 dual-host hot-loop kernels:** 40 sealed sources in [`docs/benchmarks/vs-rust-speedup.json`](docs/benchmarks/vs-rust-speedup.json) (`scripts/bench-vs-rust-hot.sh`, including both `--prove` wins and unproved/Expert losses).
 - **Self-play LM (experimental):** the committed scorecard solves 0/300 sealed tasks, trained and control alike: [`docs/benchmarks/self-play-scorecard.json`](docs/benchmarks/self-play-scorecard.json).
-- **Speed gates:** R3 and R4 of the spec are open and waived for `v5.20.0`, so no general faster-than-Rust claim is made.
+- **Against the best safe Rust we found (arm64, `bench/r4`):** 1.008 times as fast on average. That meets the target for Rust with only `std` (0.996), not the one for Rust with `aprender` (1.02).
 
 ## Documentation
 
