@@ -554,6 +554,13 @@ fn held(code: &Code, frame: &[Value], args: Args) -> AggRc {
     AggRc::of(regs, |r| frame[*r as usize].clone())
 }
 
+/// Puts a tuple, a record or a vector of some registers into a register.
+#[inline]
+pub(crate) fn agg(code: &Code, frame: &mut [Value], d: Reg, parts: Args) {
+    let parts = held(code, frame, parts);
+    frame[d as usize].put(Value::Agg(parts));
+}
+
 /// Runs an instruction that reads and writes only the registers of its
 /// frame, which `frame` starts with. On a fault no register has
 /// changed, so the instruction can be run again for the same fault.
@@ -602,10 +609,7 @@ fn build(code: &Code, frame: &mut [Value], ins: Ins) -> Result<bool, Fault> {
             let (target, caps) = (Target::Prim(prim), Items::default());
             frame[d as usize].put(Value::Fn(Rc::new(FnVal { target, caps })));
         }
-        Ins::Agg(d, parts) => {
-            let parts = held(code, frame, parts);
-            frame[d as usize].put(Value::Agg(parts));
-        }
+        Ins::Agg(d, parts) => agg(code, frame, d, parts),
         Ins::Variant(d, index, fields) => {
             let fields = held(code, frame, fields);
             frame[d as usize].put(Value::Variant(index, fields));

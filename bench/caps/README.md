@@ -31,6 +31,7 @@ Each release sets the limits to what it measured plus 1%. A limit is loosened on
 Loosened so far:
 
 - On 2026-12-24 the owner had four limits set again, on both machines: `run-dot-large`, `rustc-dot-large`, `rustc-parse-large` and `jit-parse-large`. They had been measured on the programs of `bench/r4` before those got their fastest form on both sides (#705) and were frozen. The new ones are 1% over the counts of run 51433550261, with the frozen programs. `dot-large` runs about 70% more instructions than before; in R4 on a loaded arm64 host it had 0.99 times the speed of the Rust it is compared with.
+- On 2026-12-24 the owner ruled that `build-ruchy` gets a new limit at the release of 5.21.0, "set to the measured value plus 1%", and that later releases have to stay under it. The code had grown by about 19% since the limit was set, most of it `ruchy replace` and the writer of Rust. The new ones are 1% over the counts of run 51545980577. They are set before the release because it waits for three green nights.
 
 ```sh
 scripts/measure-caps.sh caps.tsv          # needs valgrind and Rust 1.95.0; a few minutes
