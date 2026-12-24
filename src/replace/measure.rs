@@ -592,7 +592,9 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
     whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
     for n in job.whole.iter().take(most) {
+        // A `-` before a number is not a part of it.
         whole.extend([-1, 0, 1].map(|d| n.saturating_add(d)));
+        whole.extend([-1, 0, 1].map(|d| n.saturating_neg().saturating_add(d)));
     }
     whole.retain(|n| near(*n));
     // Of a range without a whole number of the type, the nearest.

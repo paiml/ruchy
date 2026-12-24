@@ -917,6 +917,8 @@ def far (a : Vec f64 n) : f64 :=
 
 def same (x : f64) (n : Int) : f64 := x
 
+def minus (x : Int) : Int := x * 2
+
 def plus (x : Nat) (y : Nat) : Nat := x + y
 ";
     let of = |name: &str, rust: &str, options: &[&str]| {
@@ -971,6 +973,19 @@ pub fn added(xs: &[f64]) -> f64 {
         let (ran, left) = of("twice", &rust, &["--allow-tie"]);
         let said = format!("the original gives 0 and the new one {twice}");
         assert!(ran.err.contains(&said), "{number}: {}{}", ran.err, ran.out);
+        assert_eq!(left, rust);
+    }
+    for number in ["-123456", "LOW"] {
+        let rust = format!(
+            "const LOW: i64 = -123_456;
+pub fn minus(x: i64) -> i64 {{
+    match x {{ {number} => 0, _ => std::hint::black_box(x) * 2 }}
+}}
+"
+        );
+        let (ran, left) = of("minus", &rust, &["--allow-tie"]);
+        let said = "the original gives 0 and the new one -246912";
+        assert!(ran.err.contains(said), "{number}: {}{}", ran.err, ran.out);
         assert_eq!(left, rust);
     }
     // No place in a slice: the sum of the two must not wrap.
