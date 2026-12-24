@@ -2,11 +2,11 @@
 
 Two reviewers who did not write the code tried to show that claims of `THREAT_MODEL.md` are false: `gemini-4-hydrogen-low` and `claude-sonnet-5-6`. Each read all four areas of [the prompt](attack-audit-prompt.md), one area at a time, at commit 6197831d4. The author, `claude-opus-5-6`, then ran each finding on that commit before changing anything.
 
-All of these are fixed, each with a test, unless a line says otherwise.
+All of these are fixed. Each has a test, but for the one that says it has none. The list has the findings by kind; `CHANGELOG.md` and the pull requests have the details.
 
 ## The worst
 
-**`ruchy prove` said `proven` of reads outside a vector (#734).** A register of type `Fin n` was taken as proof that `n` is not 0, also where the value was never made: after a loop that may have no turns, before it, or in an `ensures`. The Rust of `ruchy transpile`, and of `ruchy build --prove`, with `RUCHY_LEAN` left out the check and read there. The interpreter and the JIT fault as they should. This is in every release with proven indexes up to 5.20.0. After the fix the same 1,812 places of our own programs are proven as before. In a random search the old prover was wrong in 3 of 120 programs and the new one in none of 2,520.
+**`ruchy prove` said `proven` of reads outside a vector (#734).** A register of type `Fin n` was taken as proof that `n` is not 0, also where the value was never made: after a loop that may have no turns, before it, or in an `ensures`. The Rust of `ruchy transpile`, and of `ruchy build --prove`, with `RUCHY_LEAN` left out the check and read there. The interpreter and the JIT fault as they should. This is in every release from 5.0.0 to 5.20.0: 5.0.0, 5.2.0, 5.6.0 and 5.12.0 were tried and call a read at 999 of an empty vector proven. After the fix the same 1,812 places of our own programs are proven as before. In a random search the old prover was wrong in 3 of 120 programs and the new one in none of 2,520.
 
 **A contract in a module of `ruchy wasm --direct` could change the program's data (#736).** A `requires` or `ensures` that writes to its own copy of a vector or a record wrote into the caller's. A program gave 9999 for 707, and a false `requires` could pass.
 
@@ -16,7 +16,7 @@ All of these are fixed, each with a test, unless a line says otherwise.
 - `s[0] := 65` on a `Str` passed the checker and ended in an internal fault.
 - `fin` given to a function as a value had no obligation, so `ruchy prove --strict` accepted a program that could fault there.
 - `ruchy bake --html`, `ruchy replace` and `ruchy run --policy` did not ask whether a check tells of a `secret`.
-- `ruchy bake` compared the JIT with itself.
+- `ruchy bake` compared the JIT with itself instead of with the interpreter. This has no test: it takes a program on which the two differ, and none is known.
 - A program that calls a tool read without a limit what frames a chunked reply, and took a result without an `id`.
 - The server passed over a `RUCHY_MCP_TOKEN` that is no text.
 - `ruchy test --format json` wrote what the tests print in front of the document.
@@ -44,6 +44,7 @@ All of these are fixed, each with a test, unless a line says otherwise.
 - An index that wraps without overflow checks gave another result in a release build where the interpreter faults.
 - Lengths that only the source file tells of were never tried.
 - A definition for vectors of one length replaced a function on slices of any length.
+- A function under a `cfg` that does not hold here was replaced without being compiled.
 - `ruchy judge --no-timing` gave a verdict on a program with an unproven check that reads a `secret`.
 - `target_feature` inside `cfg_attr`, quotes in comments and a parameter called `lanes1` were misread.
 
@@ -53,7 +54,7 @@ All of these are fixed, each with a test, unless a line says otherwise.
 
 - A host that does not read `__ruchy_fault` takes the 0 of a function that faulted for its answer.
 - `ruchy replace --check` takes the mark in the file as given. A change of a mark, also of the path in it, is for a reviewer to read.
-- The new body panics where the old one wrapped, and the report says where.
+- The new body of `ruchy replace` panics where the old one wraps without overflow checks. The command and its page say so when an input showed it, but not for which.
 
 - Who can write into the folder of the proof cache, or runs a false `lean` that answers for the right version, is believed. `ruchy build --prove` and `ruchy bake` do not use the cache.
 

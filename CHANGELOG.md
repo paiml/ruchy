@@ -59,7 +59,7 @@
 - **The interpreter is faster, most of all in loops:** a number goes from an operation right to its register, not through a value put together on the stack. Over the eight programs of `corpus/`, `ruchy run --engine vm` takes 11 to 49% less time than the commit before on arm64, and 0 to 37% less on x86-64. On arm64 that also undoes a slowdown: since 2026-12-22, and in no release, rustc had laid out the same source so that loops took 1.5 times as long. The machine code is as fast as before. (#737)
 - **`f32` too:** a loop over `f32` takes 61% less time in the interpreter on arm64, for the same reason.
 - **The binary is 4.6% smaller:** Ruchy is built with 4 code units instead of 16. That takes 6% less CPU time and 1.1 GB of memory instead of 0.8.
-- **The report of the outside audit** is `docs/audits/attack-audit-2026-12-24.md`, with the prompt beside it for the next one. `THREAT_MODEL.md` also says who can decide what the cache of proofs answers. (#439)
+- **The report of the outside audit** is `docs/audits/attack-audit-2026-12-24.md`, with the prompt beside it for the next one. (#439)
 - **What an outside audit found about `ruchy wasm --direct` and the JIT:** (#439)
   - A `requires` or `ensures` that writes to its own copy of a vector or a record changed the caller's, or the result, or let a false contract pass.
   - The module did not count `MAX_STACK_REGISTERS`, and gave a value where the interpreter faults. It is fault 7 now.
@@ -78,7 +78,7 @@
   - A `RUCHY_MCP_TOKEN` that is no text was passed over, and the server made a token of its own. It is refused.
   - `ruchy test --format json` wrote what the tests print in front of the document. It is now in `stdout`. A file with no tests gets a document too.
   - The JSON number `-0` keeps its sign in an `f64`.
-- **A proof that was wrong:** `ruchy prove` could say `proven` of a read outside a vector: after a loop that may have no turns, before it, or in an `ensures`, where a `Fin n` was made elsewhere, Lean was told that `n` is not 0. The Rust of `ruchy transpile` and `ruchy build --prove` with `RUCHY_LEAN` then read there without a check. This was so in every release with proven indexes up to 5.20.0. A new test looks for such errors in random programs. (#439)
+- **A proof that was wrong:** `ruchy prove` could say `proven` of a read outside a vector: after a loop that may have no turns, before it, or in an `ensures`, where a `Fin n` was made elsewhere, Lean was told that `n` is not 0. The Rust of `ruchy transpile` and `ruchy build --prove` with `RUCHY_LEAN` then read there without a check. This was so in every release from 5.0.0 to 5.20.0. A new test looks for such errors in random programs. (#439)
 - **`map` over `map` faults and prints in the order of the interpreter:** the emitted Rust ran both functions in one loop, and could tell another fault or print in another order. (#439)
 - **`ruchy prove --only f` no longer proves a `requires` whose callers it did not look at,** and says how many obligations it left out. A `requires` of a `test_` function has no proof: `ruchy test` calls it itself. (#439)
 - **An outside audit of `ruchy replace`, and what it found:** a guard moved behind a `//` passed `--check`; an index that wrapped only without overflow checks, and an input that only a number in the file tells of, were not tried; `target_feature` inside `cfg_attr`, quotes in comments, a parameter called `lanes1` and `--range 1e20:2e20` were misread. All are fixed, each with a test. The report also says when the original wraps where the new body panics. (#439)
