@@ -36,6 +36,8 @@ pub(super) struct Job<'a> {
     pub lengths: &'a [usize],
     /// Numbers of the source, where a comparison may turn.
     pub numbers: Vec<f64>,
+    /// The whole ones among them, each as it is.
+    pub whole: &'a [i128],
     /// The lengths of slices around which a body may do something else.
     pub turning: &'a [usize],
     /// Cases with what the interpreter gives.
@@ -85,6 +87,9 @@ pub(super) fn shapes(found: &Found, lengths: &[usize]) -> Vec<String> {
 
 pub(super) struct Measured {
     pub inputs: u64,
+    /// For some input the original gives a number without overflow checks
+    /// and the new body panics.
+    pub wraps: bool,
     /// For a new order: how far it is from the old one, and both results.
     pub farthest: Option<String>,
     /// The original against a copy of itself.
@@ -115,6 +120,7 @@ impl Drop for Folder {
 pub(super) fn run(job: &Job) -> Result<Measured, String> {
     let dir = Folder::new()?;
     let mut mods = vec!["original".to_string(), "again".to_string()];
+    there(job, &dir)?;
     dir.write("original.rs", &open(job, job.original))?;
     dir.write("again.rs", &open(job, job.original))?;
     for (k, text) in job.candidates.iter().enumerate() {
@@ -135,19 +141,24 @@ pub(super) fn run(job: &Job) -> Result<Measured, String> {
     });
     let (checked, plain) = (checked?, plain?);
     let spec = dir.0.join("spec.txt").display().to_string();
-    let (mut inputs, mut farthest) = (0, None);
+    let (mut inputs, mut farthest, mut wraps) = (0, None, false);
     // Both builds are given the same inputs, which count once.
-    for (exe, args) in [(&checked, vec!["check", &spec]), (&plain, vec!["loose"])] {
+    for (exe, args) in [(&checked, ["check", &spec]), (&plain, ["loose", &spec])] {
         let said = start(exe, &args)?;
         let mut words = said.strip_prefix("ok ").unwrap_or("").split_whitespace();
         let count = words.next().and_then(|n| n.parse::<u64>().ok());
         inputs = inputs.max(count.ok_or_else(|| wrong(&said))?);
-        if let [far, before, after] = words.collect::<Vec<_>>()[..] {
+        let mut words: Vec<&str> = words.collect();
+        let all = words.len();
+        words.retain(|w| *w != "wraps");
+        wraps |= words.len() < all;
+        if let [far, before, after] = words[..] {
             farthest = Some(format!("{far} of it: {after}, was {before}"));
         }
     }
     let mut got = Measured {
         inputs,
+        wraps,
         farthest,
         noise: Vec::new(),
         ways: vec![Vec::new(); job.candidates.len()],
@@ -202,6 +213,39 @@ fn read_times(said: &str, ways: usize, shapes: usize) -> Option<Vec<Speeds>> {
         lines += 1;
     }
     (lines == shapes * ways).then_some(all)
+}
+
+/// Whether the function is compiled at all: under a `cfg` that does not hold
+/// another of its name would be compared.
+fn there(job: &Job, dir: &Folder) -> Result<(), String> {
+    const SEEN: &str = "ruchy replace looks for this";
+    if !job.found.cfg {
+        return Ok(());
+    }
+    let (before, after) = (job.found.body.start, job.found.body.end);
+    let body = format!(" compile_error!({SEEN:?}) ");
+    let text = format!(
+        "{}{body}{}",
+        &job.original[..before],
+        &job.original[after..]
+    );
+    dir.write("there.rs", &text)?;
+    let done = Command::new("rustc")
+        // As `build` does it: `debug_assertions` is one that would differ.
+        .args(["--crate-type", "lib", "--emit", "metadata"])
+        .args(["-C", "opt-level=3", "--edition", job.edition])
+        .arg("-o")
+        .arg(dir.0.join("there"))
+        .arg(dir.0.join("there.rs"))
+        .output()
+        .map_err(|e| format!("start rustc: {e}"))?;
+    match String::from_utf8_lossy(&done.stderr).contains(SEEN) {
+        true => Ok(()),
+        false => Err(format!(
+            "`{}` is under a `cfg` that does not hold here, so nothing would be compared",
+            job.name
+        )),
+    }
 }
 
 fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBuf, String> {
@@ -388,9 +432,14 @@ fn program(job: &Job, mods: &[String]) -> String {
         "macro_rules! ALL {{ ($look:ident, $t:ident, $n:ident) => {{ {all} }}; }}\nconst EVERY: bool = {every};"
     );
     out += &features(job.found);
+    let long = if slices {
+        far(&job.numbers, job.lengths)
+    } else {
+        vec![]
+    };
     let _ = writeln!(
         out,
-        "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};",
+        "const NEW_ORDER: bool = {};\nconst LENGTHS: &[usize] = &{:?};\nconst FAR: &[usize] = &{long:?};",
         job.new_order,
         if slices { job.lengths } else { &[0] }
     );
@@ -411,8 +460,13 @@ fn program(job: &Job, mods: &[String]) -> String {
         job.range.is_none()
     );
     // The macros above are used below, so they come first.
-    out + &numbers(&job.numbers, job.range) + HARNESS
+    out + &numbers("EDGE", MANY, job) + &numbers("FEW", FEW, job) + HARNESS
 }
+
+/// How many numbers of the source are tried, each with its neighbours: in
+/// every pair of parameters, and in every three of them.
+pub(super) const MANY: usize = 100;
+pub(super) const FEW: usize = 12;
 
 /// The lengths around the whole numbers of the source, where a loop over
 /// a part of a slice ends.
@@ -421,7 +475,7 @@ pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
         .iter()
         .filter(|n| n.fract() == 0.0 && (4.0..=5000.0).contains(*n));
     let mut out: Vec<usize> = whole
-        .take(12)
+        .take(FEW)
         .flat_map(|n| {
             [
                 *n as usize - 1,
@@ -431,6 +485,21 @@ pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
             ]
         })
         .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The lengths that are timed, and those around greater whole numbers of
+/// the source: a few inputs of each are compared.
+fn far(numbers: &[f64], timed: &[usize]) -> Vec<usize> {
+    let whole = numbers
+        .iter()
+        .filter(|n| n.fract() == 0.0 && **n > 5000.0 && **n <= 65_536.0);
+    let near = whole
+        .take(FEW)
+        .flat_map(|n| [*n as usize - 1, *n as usize, *n as usize + 1]);
+    let mut out: Vec<usize> = near.chain(timed.iter().copied()).collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -472,8 +541,9 @@ fn held(ty: &RustTy) -> String {
 fn edges(params: &[(String, RustTy)]) -> String {
     let mut out = String::from("fn edges() -> Vec<In> { let mut all = Vec::new(); ");
     if params.len() <= 3 && params.iter().all(|(_, ty)| !ty.slice) {
+        let all = if params.len() < 3 { "edges" } else { "few" };
         for (k, (_, ty)) in params.iter().enumerate() {
-            let _ = write!(out, "for a{k} in <{}>::edges() {{ ", ty.item);
+            let _ = write!(out, "for a{k} in <{}>::{all}() {{ ", ty.item);
         }
         let given: String = (0..params.len()).map(|k| format!("*a{k}, ")).collect();
         let _ = write!(out, "all.push(({given})); {}", "} ".repeat(params.len()));
@@ -492,7 +562,7 @@ pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
         f64::INFINITY,
         f64::NAN,
     ]);
-    for n in numbers.iter().take(12) {
+    for n in numbers {
         out.extend([*n, n.next_up(), n.next_down()]);
     }
     let minus: Vec<f64> = out.iter().map(|x| -x).collect();
@@ -502,14 +572,26 @@ pub(super) fn turns(numbers: &[f64]) -> Vec<f64> {
     out
 }
 
-fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
+impl Job<'_> {
+    /// `most` of the whole numbers, and of those written as `1024.0`.
+    fn wholes(&self, most: usize) -> impl Iterator<Item = i128> + '_ {
+        let floats = self.numbers.iter().take(most);
+        let floats = floats.filter(|n| n.fract() == 0.0 && n.abs() < 1.0e20);
+        let whole = self.whole.iter().copied().take(most);
+        whole.chain(floats.map(|n| *n as i128))
+    }
+}
+
+fn numbers(name: &str, most: usize, job: &Job) -> String {
+    let (numbers, range) = (&job.numbers[..job.numbers.len().min(most)], job.range);
     let all = turns(numbers);
-    let list = |name: &str, ty: &str, items: Vec<String>| {
-        format!("const {name}: &[{ty}] = &[{}];\n", items.join(", "))
+    let list = |ty: &str, items: Vec<String>| {
+        let of = ty.to_uppercase();
+        format!("const {name}_{of}: &[{ty}] = &[{}];\n", items.join(", "))
     };
     let wide = |x: &f64| format!("f64::from_bits({:#x})", x.to_bits());
     let mut narrow: Vec<u32> = all.iter().map(|x| (*x as f32).to_bits()).collect();
-    for n in numbers.iter().take(12).map(|n| *n as f32) {
+    for n in numbers.iter().map(|n| *n as f32) {
         narrow.extend([n.next_up(), n.next_down(), -n.next_up(), -n.next_down()].map(f32::to_bits));
     }
     narrow.extend([f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON].map(f32::to_bits));
@@ -519,15 +601,14 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
     let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
     whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
-    for n in numbers
-        .iter()
-        .take(12)
-        .filter(|n| n.fract() == 0.0 && n.abs() < 1.0e18)
-    {
-        whole.extend([-1, 0, 1].map(|d| *n as i128 + d));
+    for n in job.wholes(most) {
+        // A `-` before a number is not a part of it.
+        whole.extend([-1, 0, 1].map(|d| n.saturating_add(d)));
+        whole.extend([-1, 0, 1].map(|d| n.saturating_neg().saturating_add(d)));
     }
     whole.retain(|n| near(*n));
-    whole.push(range.map_or(0, |(lo, _)| lo.ceil() as i128));
+    // Of a range without a whole number of the type, the nearest.
+    whole.push(range.map_or(0, |(lo, _)| i128::from(lo.ceil() as i64)));
     whole.sort_unstable();
     whole.dedup();
     let signed = whole.iter().filter(|n| i64::try_from(**n).is_ok());
@@ -539,15 +620,44 @@ fn numbers(numbers: &[f64], range: Option<(f64, f64)>) -> String {
     if plus.is_empty() {
         plus.push("0".into());
     }
-    list("EDGE_F64", "f64", all.iter().map(wide).collect())
+    list("f64", all.iter().map(wide).collect())
         + &list(
-            "EDGE_F32",
             "f32",
             narrow
                 .iter()
                 .map(|b| format!("f32::from_bits({b:#x})"))
                 .collect(),
         )
-        + &list("EDGE_I64", "i64", signed.map(i128::to_string).collect())
-        + &list("EDGE_U64", "u64", plus)
+        + &list("i64", signed.map(i128::to_string).collect())
+        + &list("u64", plus)
+        + &small(name, most, job)
+}
+
+/// The same for the smaller types: around the zero and the 1 of a text, and
+/// the limits, too.
+fn small(name: &str, most: usize, job: &Job) -> String {
+    let near = |n: &u64| {
+        job.range
+            .is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi)
+    };
+    let around: Vec<u64> = job
+        .wholes(most)
+        .flat_map(|n| [-1, 0, 1].map(|d| n.saturating_add(d)))
+        .filter_map(|n| u64::try_from(n).ok())
+        .filter(near)
+        .collect();
+    let list = |(ty, most): (&str, u64)| {
+        let mut all = vec![0, 1, 2, 47, 48, most / 2, most / 2 + 1, most - 1, most];
+        all.extend(around.iter().filter(|n| **n <= most));
+        all.sort_unstable();
+        all.dedup();
+        format!("const {name}_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
+    };
+    let types = [
+        ("u8", u8::MAX.into()),
+        ("u16", u16::MAX.into()),
+        ("u32", u32::MAX.into()),
+        ("usize", u64::MAX),
+    ];
+    types.into_iter().map(list).collect()
 }
