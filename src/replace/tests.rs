@@ -525,6 +525,108 @@ fn random_loops_over_slices_give_what_the_interpreter_gives() {
     assert!((24..200).contains(&seen), "{seen} of 240 are over parts");
 }
 
+/// A loop over parts with more around it: loops, resets of the place, all of
+/// the slice again, and reads of the place, each there or not.
+fn random_rest(name: usize, state: &mut u64) -> String {
+    let mut pick = |all: &[&str]| all[next(state) as usize % all.len()].to_string();
+    let reset = [
+        "",
+        "",
+        "at := 0",
+        "at := 0",
+        "if t > 1 then",
+        "if at > 6 then",
+    ];
+    let part = "while at + 4 <= a.len do
+      for k in 0..4 do
+        s[k] := s[k] * 0.5 + a[at + k]
+      at := at + 4";
+    let read = "t := t + at";
+    let tail = "while at < a.len do
+      s[0] := s[0] + a[at]
+      at := at + 1";
+    let mut lines = vec![pick(&reset), pick(&["", read]), part.to_string()];
+    for _ in 0..pick(&["", "1", "22", "333"]).len() {
+        lines.push(pick(&[
+            "",
+            read,
+            "at := 1",
+            "if at > 6 then",
+            part,
+            part,
+            tail,
+        ]));
+    }
+    lines.push(pick(&["", read, "at := 0"]));
+    let around = pick(&[
+        "",
+        "for o in 0..3 do",
+        "while turn * 9 + at < 30 do",
+        "while turn < 3 do",
+        "while turn < 3 && at < 9 do",
+        "while turn < 3 || at > 9 && turn < 5 do",
+    ]);
+    let mut text = String::new();
+    if !around.is_empty() {
+        let _ = writeln!(text, "  {around}\n    turn := turn + 1");
+    }
+    for line in lines.iter().filter(|line| !line.is_empty()) {
+        let then = if line.ends_with("then") {
+            "\n      at := 0"
+        } else {
+            ""
+        };
+        let _ = writeln!(text, "    {line}{then}");
+    }
+    if around.is_empty() {
+        text = text.replace("\n  ", "\n")[2..].to_string();
+    }
+    let last = pick(&["", "", " + nat_to_f64 at"]);
+    format!(
+        "def f{name} (a : Vec f64 ?) : f64 :=
+  let mut s := fill 4 0.0
+  let mut t := 0
+  let mut turn := 0
+  let mut at := 0
+{text}  s[0] + s[1] * 3.0 + s[2] * 5.0 + s[3] * 7.0 + nat_to_f64 (t + turn){last}
+
+"
+    )
+}
+
+/// The step of a loop over parts is left out only where nobody reads the
+/// place it gives.
+#[test]
+fn the_place_after_a_loop_over_parts_is_right() {
+    let seen: usize = std::thread::scope(|s| {
+        let one = |part: usize| {
+            let folder = measure::Folder::new().expect("a folder");
+            let path = folder.0.join(format!("{part}_strides.ruchy"));
+            let mut state = 2_000 + part as u64;
+            let src: String = (0..40).map(|k| random_rest(k, &mut state)).collect();
+            std::fs::write(&path, src).expect("write");
+            let module = compile(&path).unwrap_or_else(|e| panic!("{e}"));
+            let seen = |f: &&Func| {
+                let style = &styles(&have(""), "")[2].1;
+                let body = plain::body(f, &["a".to_string()], style).expect("a body");
+                // `if v5 > 0 { … v2 = v2.checked_add(v5)… }`
+                let counts = body.split("if ").filter_map(|s| s.split_once(" > 0 {"));
+                let mut counts = counts.map(|(count, _)| count);
+                counts.any(|count| !body.contains(&format!("checked_add({count})")))
+            };
+            let seen = module.fns.iter().filter(seen).count();
+            assert_eq!(examples(&[path], 0, 1), 40);
+            seen
+        };
+        let jobs = [0, 1, 2, 3].map(|part| s.spawn(move || crate::stack::deep(|| one(part))));
+        jobs.into_iter().map(|j| j.join().expect("a part")).sum()
+    });
+    assert!(
+        (12..80).contains(&seen),
+        "{seen} of 160 have a step left out"
+    );
+}
+
 /// The loops of `strides.ruchy` are over parts of the slices exactly where
 /// it says so.
 #[test]

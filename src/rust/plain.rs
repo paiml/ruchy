@@ -680,7 +680,6 @@ impl<'a> Writer<'a> {
         self.flush(|e| e.panics || e.vars.iter().any(|r| changed.contains(r)));
     }
 
-    /// A `loop`; `while` when it begins with its test.
     fn repeat(&mut self, ops: &'a [Op]) -> R<()> {
         self.settle(ops);
         if self.prims.style().lanes != Lanes::Plain {
@@ -688,6 +687,15 @@ impl<'a> Writer<'a> {
                 return self.strided(&stride);
             }
         }
+        // The next turn begins with the test, which `around` is not given.
+        self.live.push(read_first(ops));
+        let done = self.turns(ops);
+        self.live.pop();
+        done
+    }
+
+    /// A `loop`; `while` when it begins with its test.
+    fn turns(&mut self, ops: &'a [Op]) -> R<()> {
         let test = ops.iter().position(|op| !inner(op).is_empty());
         let Some((k, cond)) = test.and_then(|k| match &ops[k] {
             Op::If(cond, then, other) if then.is_empty() && *other == [Op::Break(0)] => {
