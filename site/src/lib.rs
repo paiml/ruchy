@@ -136,7 +136,8 @@ pub fn mcnemar_verdict(n_tasks: u32, b: u32, c: u32) -> (&'static str, f64, f64)
 }
 
 /// Parse line-oriented manifest (`KEY=VALUE`, `K64|...`, `KARM|...`, `J64|...`, `JARM|...`)
-/// produced from real `docs/benchmarks/*.json` receipts.
+/// produced from real `docs/benchmarks/*.json` receipts, and `R4|...` and `R4N|...` from
+/// `bench/r4/results`.
 #[must_use]
 pub fn parse_manifest(text: &str) -> DashboardData {
     let mut d = DashboardData::default();
@@ -955,7 +956,7 @@ R4N|arm64 host, 2026-12-24, quiet, rustc 1.100.1, and as long as the build scrip
             // title and foot, and each text of the panel: none is missing
             let (kernels, benchmarks, programs, notes) =
                 [(1, 1, 1, 1), (10, 4, 12, 5)][usize::from(text != SAMPLE)];
-            let best = [3, 3 + notes + 2 * programs][arch as usize];
+            let best = [3, 4 + notes + 2 * programs][arch as usize];
             let all = [16, 14, 2 + 2 * kernels, 7 + 5 * benchmarks, best];
             assert_eq!(texts.len(), all[panel as usize], "texts of panel {panel}");
         }

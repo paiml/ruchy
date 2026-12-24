@@ -47,18 +47,22 @@ pub fn draw_best_rust(c: &mut RecordingCanvas, d: &Outputs, w: f32, arch_idx: u3
     for (i, line) in d.notes.iter().enumerate() {
         c.draw_text(line, at(20.0, 332.0 + 14.0 * i as f32), &ts(11.0, TEXT));
     }
-    let tracks = "Each row is of track 1. In track 2 a reference may also use aprender. \
-        Methods that Ruchy cannot be written in are left out.";
-    c.draw_text(tracks, at(20.0, 49.0), &ts(11.0, MUTED));
-    let step = 252.0 / d.rows.len().max(1) as f32;
+    let forms = "How many times as fast Rust from Ruchy is. On each side the fastest of several \
+        forms counts, not always the plain one.";
+    let rules = "Each row is of track 1, only std. In track 2 a reference may also use aprender. \
+        Left out: methods Ruchy cannot be written in.";
+    c.draw_text(forms, at(20.0, 49.0), &ts(11.0, MUTED));
+    c.draw_text(rules, at(20.0, 63.0), &ts(11.0, MUTED));
+    let step = 240.0 / d.rows.len().max(1) as f32;
     let names: Vec<_> = d.rows.iter().map(|r| r.0.clone()).collect();
-    let figures = |r: &Row| format!("{:.3}x ({:.4} s, fastest {:.4} s)", r.3, r.2, r.1);
+    let figures = |r: &Row| format!("{:.3}x (Ruchy {:.4} s, reference {:.4} s)", r.3, r.2, r.1);
     let figures: Vec<_> = d.rows.iter().map(figures).collect();
     let left = 32.0 + room(&names, 11.5);
     let full = (w - left - room(&figures, 11.5) - 30.0).max(20.0);
+    let top = d.rows.iter().map(|r| r.3 as f32).fold(1.2, f32::max);
     for (i, (_, _, _, ratio)) in d.rows.iter().enumerate() {
-        let y = 58.0 + step * i as f32;
-        let bar = (*ratio as f32).clamp(0.0, 1.2) / 1.2 * full;
+        let y = 70.0 + step * i as f32;
+        let bar = *ratio as f32 / top * full;
         c.draw_text(&names[i], at(20.0, y + 13.0), &ts(11.5, TEXT));
         c.draw_text(
             &figures[i],
@@ -67,7 +71,7 @@ pub fn draw_best_rust(c: &mut RecordingCanvas, d: &Outputs, w: f32, arch_idx: u3
         );
         c.fill_rect(Rect::new(left, y + 2.0, bar, 15.0), ACCENT);
     }
-    let one = Rect::new(left + full / 1.2, 56.0, 1.5, 254.0);
+    let one = Rect::new(left + full / top, 68.0, 1.5, 242.0);
     c.fill_rect(one, AMBER);
 }
 
@@ -89,7 +93,7 @@ mod tests {
     fn best_rust_shows_each_row_and_the_notes_word_for_word() {
         let arm = page(LINES, 1);
         for part in [
-            "1.028x (0.3600 s, fastest 0.3700 s)",
+            "1.028x (Ruchy 0.3600 s, reference 0.3700 s)",
             "quiet|load = 0.42",
             "track 1: geometric mean 1.008 (target 0.996)",
         ] {
