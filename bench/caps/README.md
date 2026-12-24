@@ -28,6 +28,10 @@ That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-a
 
 Each release sets the limits to what it measured plus 1%. A limit is loosened only by a ruling of the owner.
 
+Loosened so far:
+
+- On 2026-12-24 the owner had four limits set again, on both machines: `run-dot-large`, `rustc-dot-large`, `rustc-parse-large` and `jit-parse-large`. They had been measured on the programs of `bench/r4` before those got their fastest form on both sides (#705) and were frozen. The new ones are 1% over the counts of run 51433550261, with the frozen programs. `dot-large` runs about 70% more instructions than before; in R4 on a loaded arm64 host it had 0.99 times the speed of the Rust it is compared with.
+
 ```sh
 scripts/measure-caps.sh caps.tsv          # needs valgrind and Rust 1.95.0; a few minutes
 scripts/check-caps.sh caps.tsv bench/caps/limits.tsv
