@@ -80,7 +80,7 @@ def main : f64 :=
 | `ruchy prove <file>` | Discharge arithmetic/bounds obligations via Lean 4.37.1 (`RUCHY_LEAN`) |
 | `ruchy transpile <file>` | Emit std-only Rust (+ `.lean` and `pv` `.contract.yaml` with `--out`; 124 built-ins) |
 | `ruchy build <file>` | Compile standalone native binary via `rustc` (`--prove`, `--strict`, `--size`, `--native`) |
-| `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--asm`, `--ptx`) |
+| `ruchy replace <file.ruchy>:<def> <file.rs>:<fn>` | Replace a function of any Rust file with a faster one from Ruchy (`--report`, `--check`, `--avx2`, `--asm`, `--ptx`) |
 | `ruchy judge <program> <recipe>` | Prove with Lean that a faster version gives the same for every input, then time both |
 | `ruchy bake <file>` | Bake & SHA-256 verify `< 4 KiB` Direct WASM or offline HTML5 Canvas (`--html`) |
 | `ruchy wasm <file>` | Emit Direct WASM (`--direct`) or WASI module (`RUCHY_WASM_RUNTIME`) |
@@ -103,6 +103,7 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 ## Benchmarks & Self-Play
 
 - **Faster functions in your own Rust:** [`examples/replace`](examples/replace) is a crate without any dependency, two of whose functions `ruchy replace` wrote.
+- **AVX2 where the processor has it:** `--avx2` compiles the same safe Rust a second time and asks at run time. A text's numbers were added twice as fast as by the best body without.
 - **Also PTX and machine code:** `--ptx` writes GPU kernels; `--asm` writes code Lean proves to the byte, for two functions so far. Its gain is the proof: Rust built for AVX2 was as fast.
 - **60 balanced Rust comparisons:** 240 files (`examples/vs_rust/`, Jaccard `< 0.85`) sealed in [`docs/benchmarks/vs-rust-table.md`](docs/benchmarks/vs-rust-table.md) (`--size` ELF `276–304 KiB` vs default unstripped `rustc -O` `4.4 MiB`).
 - **10 dual-host hot-loop kernels:** 40 sealed sources in [`docs/benchmarks/vs-rust-speedup.json`](docs/benchmarks/vs-rust-speedup.json) (`scripts/bench-vs-rust-hot.sh`, including both `--prove` wins and unproved/Expert losses).

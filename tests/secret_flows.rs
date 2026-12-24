@@ -233,6 +233,24 @@ const FLOWS: &[Flow] = &[
         TYPE,
         true,
     ),
+    // What a built-in called as a value checks is not looked at again:
+    // no such call may have a secret.
+    (
+        "prelude call",
+        "a built-in as a function of a secret",
+        "def g (f : secret Nat -> Vec f64 ?) (k : secret Nat) : Vec f64 ? := f k\n\
+         def f (k : secret Nat) : Vec f64 ? := g zeros k\n",
+        "expected secret Nat -> Vec f64 ?, found Nat -> Vec f64 ?",
+        true,
+    ),
+    (
+        "prelude call",
+        "a secret given to a function of what is public",
+        "def g (f : Nat -> Vec f64 ?) (k : secret Nat) : Vec f64 ? := f k\n\
+         def f (k : secret Nat) : Vec f64 ? := g zeros k\n",
+        TYPE,
+        true,
+    ),
     (
         "prelude call",
         "the place `fin` checks",

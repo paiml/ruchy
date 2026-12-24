@@ -15,7 +15,7 @@ const COUNT: &str = "def count (xs : Vec Nat n) (c : Nat) : Nat :=
 const HERE: &str = std::env::consts::ARCH;
 
 /// The function `head` of a Rust file, and the definition for it.
-fn found(head: &str) -> (String, Found) {
+pub(super) fn found(head: &str) -> (String, Found) {
     let src = format!("{head} {{\n    0\n}}\n");
     let found = source::find(&src, "count").expect("the function");
     (src, found)
@@ -27,7 +27,7 @@ fn known(def: &str, found: &Found) -> Result<&'static machine::Known, String> {
 }
 
 /// Builds a program and gives what it prints, and the file it is.
-fn run(name: &str, source: &str) -> (String, Vec<u8>) {
+pub(super) fn run(name: &str, source: &str, options: &[&str]) -> (String, Vec<u8>) {
     let folder = std::env::temp_dir().join(format!("ruchy-{name}-{}", std::process::id()));
     let folder = measure::Folder(folder);
     let _ = std::fs::remove_dir_all(&folder.0);
@@ -35,6 +35,7 @@ fn run(name: &str, source: &str) -> (String, Vec<u8>) {
     let (rs, exe) = (folder.0.join("main.rs"), folder.0.join("main"));
     std::fs::write(&rs, source).expect("write");
     let mut rustc = Command::new("rustc");
+    rustc.args(options);
     rustc.args(["--edition", "2021", "-O", "-D", "warnings", "-o"]);
     let built = rustc.args([&exe, &rs]).output().expect("rustc");
     let said = String::from_utf8_lossy(&built.stderr);
@@ -124,7 +125,7 @@ fn every_body_counts_what_a_loop_counts() {
         ways.len(),
         ways.join(", ")
     );
-    let (said, file) = run("asm-bodies", &(out + &ways + COMPARE));
+    let (said, file) = run("asm-bodies", &(out + &ways + COMPARE), &[]);
     assert_eq!(said, "");
     // The compiler has the very bytes of the proof in the program.
     let text = match HERE {
@@ -237,7 +238,7 @@ fn every_body_adds_what_a_loop_adds() {
         ways.len(),
         ways.join(", ")
     );
-    let (said, file) = run("asm-parse", &(out + &ways + COMPARE_PARSE));
+    let (said, file) = run("asm-parse", &(out + &ways + COMPARE_PARSE), &[]);
     assert_eq!(said, "");
     let text = include_str!("../../lean/asm/x86_64/parse_simple.bytes");
     assert_eq!(holds(&file, text), HERE == "x86_64");
@@ -328,7 +329,7 @@ fn a_file_with_machine_code_is_compared_as_a_whole() {
     };
     let module = module(COUNT, "a.ruchy").expect("a program");
     let func = definition(&module, "count").expect("the definition");
-    let written = styled(func, &found, "as-written", "").expect("a body");
+    let written = styled(func, &found, "as-written", "", "").expect("a body");
     let both = [("x86_64", 256), ("aarch64", 32)];
     for (safe, body) in [known.safe(&found).remove(1), ("as-written", written)] {
         for on in [&both[..1], &both[1..], &both[..]] {

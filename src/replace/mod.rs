@@ -6,8 +6,10 @@
 //! tried, the interpreter agrees, and it is faster by more than two runs
 //! of the same code differ. A mark in the first line of the body says
 //! which definition it came from; `--check` writes it again and compares.
-//! With `--asm` the body may call machine code that Lean has proven.
+//! With `--asm` the body may call machine code that Lean has proven, and
+//! with `--avx2` the same safe Rust compiled for that.
 
+mod avx2;
 mod host;
 mod machine;
 mod measure;
@@ -51,9 +53,29 @@ struct Args {
     new_order: bool,
     ptx: bool,
     asm: bool,
+    avx2: bool,
     lengths: Vec<usize>,
     /// Where to write a page with what was measured.
     page: Option<String>,
+}
+
+impl Args {
+    /// How long the slices are in the timings of such a command.
+    fn usual(&self) -> &'static [usize] {
+        match self.asm || self.avx2 {
+            true => &machine::LENGTHS,
+            false => &LENGTHS,
+        }
+    }
+
+    /// What a mark says of the order of sums.
+    fn order(&self) -> &'static str {
+        if self.new_order {
+            " new-order"
+        } else {
+            ""
+        }
+    }
 }
 
 /// An error, and the status to end with.
@@ -96,6 +118,7 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             "--new-order" => out.new_order = true,
             "--ptx" => out.ptx = true,
             "--asm" => out.asm = true,
+            "--avx2" => out.avx2 = true,
             "--lengths" => {
                 let text = value()?;
                 out.lengths = lengths(&text).ok_or((
@@ -142,11 +165,14 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             2,
         ));
     }
+    if out.avx2 && (out.ptx || out.check || out.asm || out.allow_tie) {
+        return Err((
+            "`--avx2` goes without `--ptx`, `--check`, `--asm` and `--allow-tie`".into(),
+            2,
+        ));
+    }
     if out.lengths.is_empty() {
-        out.lengths = match out.asm {
-            true => machine::LENGTHS.to_vec(),
-            false => LENGTHS.to_vec(),
-        };
+        out.lengths = out.usual().to_vec();
     }
     match (out.check, &files[..]) {
         (true, [file]) => out.target.clone_from(file),
@@ -255,11 +281,12 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
 fn fitted(
     have: &std::collections::BTreeMap<String, String>,
     found: &Found,
+    attributes: &str,
 ) -> [(&'static str, Style); 6] {
     let small = |(name, ty): &(String, source::RustTy)| {
         (ty.most().is_some() || ty.item == "usize").then(|| (name.clone(), ty.item))
     };
-    let mut all = styles(have, &found.attributes());
+    let mut all = styles(have, attributes);
     for (_, style) in &mut all {
         style.small = found.params.iter().filter_map(small).collect();
         style.to_usize = found.ret.item == "usize";
@@ -329,13 +356,13 @@ fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, Str
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
     let mut out: Vec<Way> = Vec::new();
     let mut bodies: Vec<String> = Vec::new();
-    let order = if args.new_order { " new-order" } else { "" };
-    for (style, how) in fitted(&have(&args.have), found) {
+    let have = have(&args.have);
+    for (style, how) in fitted(&have, found, &found.attributes()) {
         let body = plain::body(f, &names, &how)?;
         if bodies.contains(&body) {
             continue;
         }
-        let words = format!("{}{order}", used(&how, &body));
+        let words = used(&have, &body) + args.order();
         bodies.push(body.clone());
         out.push(Way::new(style, words, body, found, src, args)?);
     }
@@ -383,9 +410,9 @@ fn kernel_body(func: &Func, found: &Found) -> Result<String, String> {
 }
 
 /// ` use=…` with the built-ins of the file that a body calls.
-fn used(how: &Style, body: &str) -> String {
+fn used(have: &std::collections::BTreeMap<String, String>, body: &str) -> String {
     let calls = |theirs: &str| body.contains(&format!("{theirs}("));
-    let all = how.have.iter().filter(|(_, theirs)| calls(theirs));
+    let all = have.iter().filter(|(_, theirs)| calls(theirs));
     let all: Vec<String> = all
         .map(|(ours, theirs)| match ours == theirs {
             true => ours.clone(),
@@ -474,6 +501,7 @@ struct Bench<'a> {
     src: &'a str,
     args: &'a Args,
     numbers: Vec<f64>,
+    turning: Vec<usize>,
     spec: String,
     usual: Option<&'static str>,
 }
@@ -492,6 +520,7 @@ impl Bench<'_> {
             new_order: self.args.new_order,
             lengths: &self.args.lengths,
             numbers: self.numbers.clone(),
+            turning: &self.turning,
             spec: self.spec.clone(),
             usual: self.usual,
         })
@@ -516,16 +545,23 @@ fn replace(args: &Args) -> Result<String, String> {
     let mut ways = ways(func, &found, &src, args)?;
     let mut numbers = source::numbers(&source::code(&src)[found.body.clone()]);
     constants(&func.body, &mut numbers);
+    if (args.asm || args.avx2) && (without_std(&src) || root_without_std(rust_file)) {
+        return Err(NO_STD.into());
+    }
+    if args.avx2 {
+        avx2::refused(&found)?;
+    }
     let known = match args.asm {
-        true if without_std(&src) || root_without_std(rust_file) => {
-            return Err(NO_STD.into());
-        }
         true => Some(machine::find(func, &found)?),
+        // For its versions in safe Rust.
+        false if args.avx2 => machine::find(func, &found).ok(),
         false => None,
     };
     let mut had = None;
     if let Some(known) = known {
-        had = trial::already(known, &found, &src)?;
+        if args.asm {
+            had = trial::already(known, &found, &src)?;
+        }
         for (style, body) in known.safe(&found) {
             ways.push(Way::new(style, String::new(), body, &found, &src, args)?);
         }
@@ -534,7 +570,9 @@ fn replace(args: &Args) -> Result<String, String> {
         }
         numbers.splice(0..0, known.turns.iter().copied());
     }
-    let spec = crate::stack::deep(|| asked(&module, func, &found, &numbers, args.range))?;
+    let turning = turning(&numbers, args);
+    let ask = || asked(&module, func, &found, &numbers, &turning, args.range);
+    let spec = crate::stack::deep(ask)?;
     let bench = Bench {
         name,
         func,
@@ -542,49 +580,29 @@ fn replace(args: &Args) -> Result<String, String> {
         src: &src,
         args,
         numbers,
+        turning,
         spec,
         usual: known.and_then(|k| k.usual),
     };
-    let on: Vec<machine::On> = had.iter().flat_map(|(on, _)| on.clone()).collect();
-    if let Some(known) = known {
-        let first = ways.first();
-        let first = first.ok_or("the mark names a safe version that ruchy does not have")?;
-        if had.is_some() {
-            let at = src.len() - src[found.body.start..].trim_start().len();
-            let line = src[at..].lines().next().and_then(mark);
-            let as_written = line.map(|m| again(args, &src, at, &m));
-            as_written
-                .unwrap_or(Ok(()))
-                .map_err(|e| format!("{CHANGED}: {e}"))?;
-        }
-        // For every length that is timed.
-        let least = args.lengths.iter().min().copied().unwrap_or(0);
-        let mut on = on.clone();
-        on.push((std::env::consts::ARCH, least));
-        let way = bench.with_code(known, &on, first)?;
-        ways.push(way);
+    if had.is_some() && !ways.is_empty() {
+        let at = src.len() - src[found.body.start..].trim_start().len();
+        let line = src[at..].lines().next().and_then(mark);
+        let as_written = line.map(|m| again(args, &src, at, &m));
+        as_written
+            .unwrap_or(Ok(()))
+            .map_err(|e| format!("{CHANGED}: {e}"))?;
     }
-    let mut measured = bench.run(&ways)?;
-    let mut judged: Vec<Judged> = measured
-        .ways
-        .iter()
-        .map(|w| judge(&measured.noise, w))
-        .collect();
-    let safe = judged.len() - usize::from(known.is_some());
-    let mut best = pick(&judged[..safe], args.allow_tie);
-    let mut said = String::new();
-    if let Some(known) = known {
-        let step = bench.machine(known, &on, &ways, &judged)?;
-        // Without its machine code for another processor it would be a loss.
-        best = best.filter(|_| had.is_none());
-        if let Some(speeds) = step.speeds {
-            best = Some(safe);
-            measured.ways[safe] = speeds;
-        }
-        ways[safe] = step.way;
-        judged[safe] = step.judged;
-        said = step.said;
-    }
+    let decided = match known {
+        Some(known) if args.asm => bench.asm(known, had.map(|(on, _)| on), &mut ways),
+        _ if args.avx2 => bench.avx2(wides(func, &found, &ways, args)?, &mut ways),
+        _ => bench.safe(&ways),
+    };
+    let trial::Decided {
+        measured,
+        judged,
+        best,
+        said,
+    } = decided?;
     let mut out = report(name, &ways, &judged, &measured, args, &found) + &said;
     if measure::alike(func) {
         out += "  slices of one size were given one length; other lengths were not tried\n";
@@ -648,7 +666,7 @@ fn replace(args: &Args) -> Result<String, String> {
 const CHANGED: &str = "the function is not as `ruchy replace` wrote it, so it gets no code \
                        for another processor; without its mark it is measured as it is";
 const NO_STD: &str = "a crate with `no_std` cannot ask what the processor has, \
-                      so it gets no machine code";
+                      so it gets neither machine code nor AVX2";
 
 /// Whether the file says that it has no `std`, always or for some features.
 fn without_std(src: &str) -> bool {
@@ -729,16 +747,13 @@ fn command(args: &Args) -> Result<String, String> {
         (args.allow_tie, "--allow-tie"),
         (args.new_order, "--new-order"),
         (args.asm, "--asm"),
+        (args.avx2, "--avx2"),
     ] {
         if given {
             out += &format!(" {option}");
         }
     }
-    let usual: &[usize] = match args.asm {
-        true => &machine::LENGTHS,
-        false => &LENGTHS,
-    };
-    if args.lengths != usual {
+    if args.lengths != args.usual() {
         let all: Vec<String> = args.lengths.iter().map(usize::to_string).collect();
         out += &format!(" --lengths {}", all.join(","));
     }
@@ -788,6 +803,7 @@ fn asked(
     f: &Func,
     found: &Found,
     numbers: &[f64],
+    turning: &[usize],
     range: Option<(f64, f64)>,
 ) -> Result<String, String> {
     let ready = crate::vm::Ready::new(module, crate::vm::Engine::Interpreter);
@@ -795,7 +811,6 @@ fn asked(
     let turns = measure::turns(numbers);
     let mut state = 0x5bec_u64;
     let mut out = String::new();
-    let turning = measure::turning(numbers);
     let mut long = SPEC_LONG;
     for k in 0..SPEC_CASES {
         let mut length = next(&mut state) as usize % (SPEC_LEN + 1);
@@ -1102,23 +1117,62 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
         let known = machine::find(func, &found)?;
         let on = known.marked(&mark.words)?;
         let safe = machine::safe_of(&mark.words);
-        let safe = styled(func, &found, safe, mark.used())?;
+        let safe = styled(func, &found, safe, mark.used(), "")?;
         return same(&known.body(&on, &safe, &found)?);
     }
-    same(&styled(func, &found, style, mark.used())?)
+    if style == avx2::STYLE {
+        let (wide, from) = avx2::marked(&mark.words)?;
+        let safe = machine::safe_of(&mark.words);
+        let safe = styled(func, &found, safe, mark.used(), "")?;
+        let wide = styled(func, &found, wide, mark.used(), avx2::ENABLE)?;
+        return same(&avx2::body(&safe, &wide, from, &found));
+    }
+    let own = found.attributes();
+    same(&styled(func, &found, style, mark.used(), &own)?)
+}
+
+/// The lengths of slices around which a body may do something else.
+fn turning(numbers: &[f64], args: &Args) -> Vec<usize> {
+    let mut out = measure::turning(numbers);
+    if args.avx2 {
+        // So that what is compiled for AVX2 is asked for, too.
+        let mut lengths: Vec<f64> = args.lengths.iter().map(|n| *n as f64).collect();
+        lengths.sort_by(f64::total_cmp);
+        out.extend(measure::turning(&lengths));
+    }
+    out
+}
+
+/// Each of the `ways` as it is compiled for AVX2.
+fn wides(f: &Func, found: &Found, ways: &[Way], args: &Args) -> Result<Vec<avx2::Wide>, String> {
+    let mut out = Vec::new();
+    for Way { style, .. } in ways {
+        let body = styled(f, found, style, &args.have, avx2::ENABLE)?;
+        out.push(avx2::Wide { style, body });
+    }
+    Ok(out)
 }
 
 /// The body of one style, or of a version in safe Rust that `--asm` knows.
-fn styled(func: &Func, found: &Found, style: &str, used: &str) -> Result<String, String> {
+fn styled(
+    func: &Func,
+    found: &Found,
+    style: &str,
+    used: &str,
+    attributes: &str,
+) -> Result<String, String> {
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-    let all = fitted(&have(used), found);
+    let all = fitted(&have(used), found, attributes);
     if let Some((_, how)) = all.iter().find(|(name, _)| *name == style) {
         return plain::body(func, &names, how);
     }
     let safe = machine::find(func, found).map(|known| known.safe(found));
     let mut safe = safe.unwrap_or_default().into_iter();
     let body = safe.find(|(name, _)| *name == style).map(|(_, body)| body);
-    body.ok_or_else(|| format!("no style `{style}`"))
+    let body = body.ok_or_else(|| format!("no style `{style}`"))?;
+    // A function that is not made a part of the body needs them itself.
+    let apart = "#[inline(never)]\n";
+    Ok(body.replace(apart, &format!("{attributes}{apart}")))
 }
 
 /// A text without what a formatter may change.
@@ -1131,6 +1185,8 @@ fn tight(text: &str) -> String {
     out.replace("extern\"C\"fn", "externfn")
 }
 
+#[cfg(test)]
+mod avx2_tests;
 #[cfg(test)]
 mod machine_tests;
 #[cfg(test)]

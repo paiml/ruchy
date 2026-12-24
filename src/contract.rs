@@ -137,6 +137,16 @@ fn says(of: &Obligation) -> String {
     head.to_string()
 }
 
+/// `path` as one word of a shell.
+fn shell(path: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+,:@%=".contains(c);
+    if path.chars().all(plain) {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    }
+}
+
 /// How the entry can be shown false: what is run and what it must give.
 fn test(entry: &Entry, file: &str, stem: &str) -> [String; 4] {
     let id = &entry.id;
@@ -145,19 +155,19 @@ fn test(entry: &Entry, file: &str, stem: &str) -> [String; 4] {
     match (entry.of.status, entry.theorem) {
         (Status::Proven, true) => [
             format!("Lean {lean} proves `{id}` of `{stem}.lean` from the axioms of its logic alone"),
-            format!("lean {stem}.lean"),
+            format!("lean {}", shell(&format!("{stem}.lean"))),
             format!("the line that follows `#print axioms {id}` names no axiom Lean does not have"),
             "the Rust is not to be used: transpile again, and the check stays".to_string(),
         ],
         (Status::Proven, false) => [
             format!("`ruchy prove` reports `{says}` as proven"),
-            format!("ruchy prove {file}"),
+            format!("ruchy prove {}", shell(file)),
             format!("{says}: proven"),
             "the program is not the one this contract was written for".to_string(),
         ],
         (Status::Checked, _) => [
             format!("`{says}` is checked where the Rust runs, and a failure ends the program with a fault"),
-            format!("ruchy prove {file}"),
+            format!("ruchy prove {}", shell(file)),
             format!("{says}: checked at run time"),
             "the program is not the one this contract was written for".to_string(),
         ],
@@ -280,6 +290,18 @@ mod tests {
         assert_eq!(word(Kind::Requires), "precondition");
         assert_eq!(word(Kind::Prim), "precondition");
         assert_eq!(word(Kind::Ensures), "postcondition");
+    }
+
+    #[test]
+    fn a_path_is_one_word_of_the_command() {
+        assert_eq!(shell("dir/small-1.ruchy"), "dir/small-1.ruchy");
+        assert_eq!(shell("my dir/a.ruchy"), "'my dir/a.ruchy'");
+        assert_eq!(shell("it's $(x).ruchy"), "'it'\\''s $(x).ruchy'");
+        let module = module(SMALL);
+        let found = crate::oblige::all(&module, &[]);
+        let text = file(&module, &found, "my dir/small.ruchy", "small").expect("a contract");
+        assert!(text.contains("test_harness: \"ruchy prove 'my dir/small.ruchy'\"\n"));
+        assert!(!text.contains("prove my dir"));
     }
 
     const SMALL: &str = "total def at (v : Vec Int 3) (i : Nat) : Int requires i < 3 := v[i]\n\

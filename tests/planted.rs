@@ -216,8 +216,8 @@ fn no_planted_fault_is_proven() {
 /// A call of a built-in that breaks what the built-in requires, with
 /// Lean looking. Where the list of built-ins says the run reports the
 /// call (a test of that list runs it; this one does not), every line
-/// of `prove` that names the built-in, but the one that lists what is
-/// taken as given, says checked at run time.
+/// of `prove` that names the built-in says checked at run time, but
+/// the last of them, which lists it with what is taken as given.
 #[test]
 #[ignore = "needs RUCHY_LEAN to name the binary of Lean"]
 fn no_call_that_breaks_what_a_built_in_requires_is_proven() {
@@ -231,8 +231,10 @@ fn no_call_that_breaks_what_a_built_in_requires_is_proven() {
         let (status, out, err) = ruchy(&["prove", &f]);
         assert_eq!(status, OK, "{}: {err}", e.name);
         let named = format!("`{}`", e.name);
-        let about = |l: &&str| l.contains(&named) && !l.starts_with("taken as given");
-        let lines: Vec<&str> = out.lines().filter(about).collect();
+        let mut lines: Vec<&str> = out.lines().filter(|l| l.contains(&named)).collect();
+        let given = lines.pop().unwrap_or_default();
+        let start = "taken as given: the reading of the source into IR, and ";
+        assert!(given.starts_with(start), "{}: {out}", e.name);
         assert!(!lines.is_empty(), "{}: {out}", e.name);
         for line in lines {
             assert!(
