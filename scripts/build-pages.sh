@@ -72,6 +72,32 @@ check_site_lock_sources() {
   return 0
 }
 
+# The lines of the manifest from one result file of R4. All of the file must have
+# the form that is expected, line by line (blank lines at its end aside), or there
+# is no output and no page. Whether the figures are right is not looked at here.
+r4_lines() {
+  local file="$1" want got p N='[0-9]{1,4}[.][0-9]{1,4}'
+  want=$(
+    printf '# arm64 host, %s\n' "$(basename "$file" -arm64.tsv)"
+    printf '%s\n' '# aarch64, core N, proven checks left out: true, median of N runs' '# load at start: N'
+    printf 'track\tprogram\treference s\temitted s\tratio\n'
+    for p in $(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | LC_ALL=C sort); do
+      printf '%s\t%s\tN\tN\tN\n' 1 "$p" 2 "$p"
+    done
+    printf '# track %s: geometric mean N (target N), worst N (floor N)\n' 1 2
+  )
+  # Without the names of the two sides, and with N for each number
+  got=$(LC_ALL=C sed -E "1s/^(# arm64 host, [-0-9]+), [ -~]{1,90}\$/\1/; 2s/\b[0-9]+\b/N/g
+    s/^([^#\t]+\t[^\t]+)\t[^\t]+\t[^\t]+\t/\1\t/; s/\b$N\b/N/g" "$file")
+  if [ "$got" != "$want" ]; then
+    echo "FAIL build-pages: $file has not the lines that are expected:" >&2
+    diff <(echo "$want") <(echo "$got") >&2
+    return 1
+  fi
+  sed -n 's/^# /R4N|/p' "$file"
+  awk -F'\t' '$1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }' "$file"
+}
+
 generate_manifest() {
   local out="$1"
   local sp="docs/benchmarks/cross-arch-self-play-receipt.json"
@@ -187,6 +213,9 @@ generate_manifest() {
         }
       ' "$file"
     done
+
+    # The newest run of R4: `R4N` is a comment of the file, `R4` a program of track 1
+    r4_lines "$(printf '%s\n' bench/r4/results/????-??-??-arm64.tsv | LC_ALL=C sort | tail -n 1)" || return 1
   } > "$out"
 
   if [ ! -s "$out" ] || ! grep -q '^K64|' "$out"; then
@@ -232,7 +261,36 @@ if [ "$SELF_TEST" -eq 1 ]; then
   if check_site_lock_sources "$tmp/bad.lock" >/dev/null 2>&1; then
     echo "SELF-TEST FAIL: disallowed lock source accepted" >&2; exit 1
   fi
-  echo "SELF-TEST OK: build-pages assertions passed (6/6)"
+  # 7. Any line of an R4 result file that is damaged, missing or too many fails
+  r4=2026-12-24-arm64.tsv
+  r4_lines "bench/r4/results/$r4" > "$tmp/r4" || { echo "SELF-TEST FAIL: good R4 file rejected" >&2; exit 1; }
+  while read -r fault; do
+    sed -E "$fault" "bench/r4/results/$r4" > "$tmp/$r4"
+    if cmp -s "bench/r4/results/$r4" "$tmp/$r4" || r4_lines "$tmp/$r4" > "$tmp/r4" 2>&1; then
+      echo "SELF-TEST FAIL: R4 file accepted after: $fault" >&2; exit 1
+    fi
+  done <<'FAULTS'
+s/1.008/1.0.08/
+s/1.008/1,008/
+s/1.008/-1.008/
+s/1.021$/NaN/
+s/1.021$/1e3/
+s/1.021$/12345.6/
+s/^(1.parse-small.*)1.021$/\1.021/
+/^1.parse-small/p
+/^1.parse-small/d
+s/^1.parse-small/1\tparse-large/
+s/^1.parse-small.*/&\n1\tother\ta\tb\t9.0\t0.001\t-5/
+s/^1.parse-small.*/&\t1.0/
+/track 1:/d
+s/track 1:/track 2:/
+s/^# load at start: .*/# load at start: ./
+/^#/d
+1s/12-24/12-23/
+1s/$/ and more words than fit into the chart, so many that they would run over its edge/
+s/$/\r/
+FAULTS
+  echo "SELF-TEST OK: build-pages assertions passed (7/7)"
   exit 0
 fi
 
