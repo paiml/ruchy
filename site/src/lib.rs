@@ -237,6 +237,12 @@ fn ts(size: f32, color: Color) -> TextStyle {
     }
 }
 
+/// The width of the longest of these texts, in a font whose characters are all 0.6 em wide.
+fn room(texts: &[String], size: f32) -> f32 {
+    let longest = texts.iter().map(|t| t.chars().count()).max().unwrap_or(0);
+    longest as f32 * size * 0.62
+}
+
 const BG: Color = Color {
     r: 0.055,
     g: 0.071,
@@ -339,7 +345,7 @@ fn draw_panel_self_play(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
         ("Stdio JSON-RPC", "propose -> complete", PURPLE),
         ("Student Binary", "--self-play", ACCENT),
         ("RLVR Oracle", "VM == JIT + Lean", GREEN),
-        ("5-Artifact Bundle", ".ruchy/.rs/.lean/.rt/.yaml", AMBER),
+        ("5-Artifact Bundle", "ruchy rs lean rt yaml", AMBER),
     ];
     let pad = 12.0;
     let box_w = ((w - 40.0) - pad * 4.0) / 5.0;
@@ -407,17 +413,20 @@ fn draw_panel_scorecard(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
         &ts(14.0, badge_col),
     );
 
-    let stat_line = format!(
-        "N={} tasks (K={} hidden) | b={} c={} | delta={:+.2}pp | exact 1-sided p={:.5}",
-        d.sc_n_tasks, d.sc_k_hidden, d.sc_b, d.sc_c, delta_pp, pval
+    let counts = format!(
+        "N={} tasks (K={} hidden) | b={} c={}",
+        d.sc_n_tasks, d.sc_k_hidden, d.sc_b, d.sc_c
     );
-    c.draw_text(&stat_line, Point::new(280.0, 77.0), &ts(12.5, TEXT));
+    let result = format!("delta={delta_pp:+.2}pp | exact 1-sided p={pval:.5}");
+    c.draw_text(&counts, Point::new(280.0, 68.0), &ts(12.5, TEXT));
+    c.draw_text(&result, Point::new(280.0, 88.0), &ts(12.5, TEXT));
 
     // Bars for Control vs Trained (pass@1 and pass@5)
     c.fill_rect(Rect::new(20.0, 112.0, w - 40.0, 175.0), CARD);
     c.stroke_rect(Rect::new(20.0, 112.0, w - 40.0, 175.0), BORDER, 1.0);
     let n_f = d.sc_n_tasks.max(1) as f32;
-    let bar_max = (w - 300.0).max(80.0);
+    let left = 290.0;
+    let bar_max = (w - left - 30.0).max(80.0);
     let items = [
         ("Control M0 pass@1 (grammar+random)", d.sc_ctrl_p1, MUTED),
         ("Trained M1 pass@1 (primary gate)", d.sc_trn_p1, ACCENT),
@@ -427,12 +436,14 @@ fn draw_panel_scorecard(c: &mut RecordingCanvas, d: &DashboardData, w: f32, _h: 
     for (i, (label, val, col)) in items.iter().enumerate() {
         let y = 134.0 + (i as f32) * 34.0;
         c.draw_text(label, Point::new(34.0, y + 14.0), &ts(12.0, TEXT));
-        c.fill_rect(Rect::new(270.0, y, bar_max, 18.0), BG);
+        c.fill_rect(Rect::new(left, y, bar_max, 18.0), BG);
         let bw = ((*val as f32) / n_f * bar_max).max(2.0);
-        c.fill_rect(Rect::new(270.0, y, bw, 18.0), *col);
+        c.fill_rect(Rect::new(left, y, bw, 18.0), *col);
+        let count = [format!("{}/{}", val, d.sc_n_tasks)];
+        let last = bar_max - 8.0 - room(&count, 11.0);
         c.draw_text(
-            &format!("{}/{}", val, d.sc_n_tasks),
-            Point::new(276.0 + bw.min(bar_max - 55.0), y + 13.0),
+            &count[0],
+            Point::new(left + 6.0 + bw.min(last), y + 13.0),
             &ts(11.0, TEXT),
         );
     }
@@ -464,8 +475,17 @@ fn draw_panel_speedup(
         &ts(16.0, TEXT),
     );
     let max_x = 3.5_f32;
-    let bar_x = 185.0_f32;
-    let bar_w = (w - 310.0).max(100.0);
+    let figures = |r: &KernelRow| {
+        let times = format!("{:.1}ms vs {:.1}ms", r.ruchy_ms, r.idiomatic_ms);
+        format!("{:.2}x ({times})", r.vs_idiomatic)
+    };
+    let names: Vec<_> = rows
+        .iter()
+        .map(|r| format!("{} ({})", r.id, r.proved))
+        .collect();
+    let figures: Vec<_> = rows.iter().map(figures).collect();
+    let bar_x = 32.0 + room(&names, 11.5);
+    let bar_w = (w - bar_x - room(&figures, 11.0) - 30.0).max(20.0);
     // 1.0x parity reference line
     let ref_x = bar_x + (1.0 / max_x) * bar_w;
     c.fill_rect(
@@ -479,11 +499,7 @@ fn draw_panel_speedup(
         if hovered {
             c.fill_rect(Rect::new(16.0, y - 2.0, w - 32.0, 24.0), CARD);
         }
-        c.draw_text(
-            &format!("{} ({})", r.id, r.proved),
-            Point::new(22.0, y + 14.0),
-            &ts(11.5, TEXT),
-        );
+        c.draw_text(&names[i], Point::new(22.0, y + 14.0), &ts(11.5, TEXT));
         let ratio = (r.vs_idiomatic as f32).clamp(0.05, max_x);
         let col = if r.vs_idiomatic >= 0.98 { GREEN } else { AMBER };
         c.fill_rect(
@@ -491,10 +507,7 @@ fn draw_panel_speedup(
             col,
         );
         c.draw_text(
-            &format!(
-                "{:.2}x ({:.1}ms vs {:.1}ms)",
-                r.vs_idiomatic, r.ruchy_ms, r.idiomatic_ms
-            ),
+            &figures[i],
             Point::new(bar_x + bar_w + 10.0, y + 14.0),
             &ts(11.0, MUTED),
         );
@@ -847,5 +860,61 @@ JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
         let svg = encode_commands_svg(&cmds, 900.0, 380.0);
         assert!(!svg.contains("<script>"), "raw <script> leaked into SVG");
         assert!(svg.contains("&lt;script&gt;"));
+    }
+
+    /// At the least width of the page, and with large figures, no text runs over
+    /// the edge of the chart or of its box, and no later shape covers it.
+    #[test]
+    fn every_text_fits() {
+        let mut large = SAMPLE.replace("=0\n", "=9999\n").replace("=6\n", "=9999\n");
+        large = large.replace("sc_n_tasks=300", "sc_n_tasks=9999");
+        large += "K64|a_long_kernel_name|10/12|123456.7|234567.8|1.0|100.25|100.25\n";
+        for (text, panel, arch) in [SAMPLE, &large]
+            .into_iter()
+            .flat_map(|t| (0..4).flat_map(move |p| [(t, p, 0), (t, p, 1)]))
+        {
+            let data = parse_manifest(text);
+            let all = build_panel_commands(&data, panel, 860.0, 420.0, arch, 0.0, 0.0);
+            let mut seen: Vec<Rect> = Vec::new();
+            let mut boxes = vec![Rect::new(0.0, 0.0, 860.0, 420.0)];
+            for command in &all {
+                match command {
+                    DrawCommand::Rect { bounds: b, .. } => {
+                        for t in &seen {
+                            let apart = b.x >= t.x + t.width
+                                || b.x + b.width <= t.x
+                                || b.y >= t.y + t.height
+                                || b.y + b.height <= t.y;
+                            assert!(apart, "panel {panel}: {b:?} covers the text at {t:?}");
+                        }
+                        // a bar is no box: its text may stand beside it
+                        if b.height > 30.0 && b.width > 30.0 {
+                            boxes.push(*b);
+                        }
+                    }
+                    DrawCommand::Text {
+                        content,
+                        position: at,
+                        style,
+                    } => {
+                        let end = at.x + content.chars().count() as f32 * style.size * 0.602;
+                        let inside = |b: &&Rect| {
+                            (b.x..b.x + b.width).contains(&at.x)
+                                && (b.y..b.y + b.height).contains(&at.y)
+                        };
+                        for b in boxes.iter().filter(inside) {
+                            assert!(
+                                end <= b.x + b.width,
+                                "panel {panel}: {content} ends at {end}"
+                            );
+                        }
+                        let top = at.y - 0.75 * style.size;
+                        seen.push(Rect::new(at.x, top, end - at.x, 0.75 * style.size));
+                    }
+                    _ => {}
+                }
+            }
+            assert!(seen.len() > 3, "panel {panel} has no text");
+        }
     }
 }
