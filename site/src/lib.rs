@@ -301,7 +301,7 @@ const PURPLE: Color = Color {
     a: 1.0,
 };
 
-/// Render one of the 4 dashboard panels via `aprender-present-core` `RecordingCanvas`.
+/// Render one of the dashboard panels via `aprender-present-core` `RecordingCanvas`.
 #[must_use]
 pub fn build_panel_commands(
     data: &DashboardData,

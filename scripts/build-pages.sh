@@ -195,17 +195,21 @@ generate_manifest() {
     awk -F'\t' '$1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }' "$r4"
   } > "$out"
 
-  local kind
-  for kind in '^K64[|]' '^R4N[|]'; do
-    if ! grep -qE "$kind" "$out"; then
-      echo "FAIL build-pages: generated manifest has no line like $kind" >&2
-      return 1
-    fi
-  done
+  if ! grep -q '^K64|' "$out"; then
+    echo "FAIL build-pages: generated manifest missing kernel rows" >&2
+    return 1
+  fi
   local n='[|][0-9]+([.][0-9]+)?' programs
   programs=$(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | sort)
-  if [ "$(grep -E "^R4[|][^|]+($n){3}\$" "$out" | cut -d'|' -f2 | sort)" != "$programs" ]; then
+  if grep '^R4|' "$out" | grep -qvE "^R4[|][^|]+($n){3}\$" ||
+    [ "$(grep '^R4|' "$out" | cut -d'|' -f2 | sort)" != "$programs" ]; then
     echo "FAIL build-pages: not every program of bench/r4 has one line with three figures" >&2
+    return 1
+  fi
+  # The chart has room for five comments, and two of them are the means.
+  if [ "$(grep -c '^R4N|' "$out")" -ne 5 ] ||
+    [ "$(grep -oE '^R4N[|]track [12]: geometric mean ' "$out" | tr -dc 12)" != 12 ]; then
+    echo "FAIL build-pages: the R4 file needs three comments and the means of both tracks" >&2
     return 1
   fi
 }

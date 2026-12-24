@@ -1,5 +1,5 @@
-//! Panel 5: emitted Rust against the best safe Rust we found. Every number comes
-//! from the manifest, so from a file in the repository.
+//! Panel 5: emitted Rust against the best safe Rust in `bench/r4`. Every number
+//! comes from the manifest, so from a file in the repository.
 
 use super::{ts, ACCENT, AMBER, MUTED, TEXT};
 use presentar_core::{Canvas, Point, RecordingCanvas, Rect};
@@ -11,7 +11,7 @@ type Row = (String, f64, f64, f64);
 pub struct Outputs {
     rows: Vec<Row>,
     /// The comments of the file, word for word: how it was measured, and both
-    /// means. `tests/r4.rs` judges them, on figures that are not rounded.
+    /// means. The verdict is for `tests/r4.rs`, on figures that are not rounded.
     notes: Vec<String>,
 }
 
@@ -34,7 +34,8 @@ impl Outputs {
 pub fn draw_best_rust(c: &mut RecordingCanvas, d: &Outputs, w: f32, arch_idx: u32) {
     let at = |x, y| Point::new(x, y);
     let arch = ["x86_64", "aarch64"][arch_idx.min(1) as usize];
-    let title = format!("Panel 5: Rust from Ruchy vs the best safe Rust with only std — {arch}");
+    let title =
+        format!("Panel 5: Rust from Ruchy vs the best safe Rust by the rules of bench/r4 — {arch}");
     c.draw_text(&title, at(20.0, 30.0), &ts(16.0, TEXT));
     if arch_idx == 0 {
         let why = "Not measured: we have no quiet x86-64 machine. Switch to aarch64.";
