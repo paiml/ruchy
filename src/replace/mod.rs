@@ -228,7 +228,8 @@ fn have(text: &str) -> Result<std::collections::BTreeMap<String, String>, String
         let (ours, theirs) = (ours.trim(), theirs.trim());
         // `sqrt_f64=return` would leave out what the definition says.
         let word = |t: &str| t != "crate" && KEYWORDS.contains(&t);
-        match name(ours) && theirs.split("::").all(|t| name(t) && !word(t)) {
+        let path = theirs.strip_prefix("::").unwrap_or(theirs);
+        match name(ours) && path.split("::").all(|t| name(t) && !word(t)) {
             true => Ok((ours.to_string(), theirs.to_string())),
             false => Err(format!("`{t}` is not the name of a function")),
         }
@@ -256,6 +257,8 @@ fn module(src: &str, name: &str) -> Result<Module, String> {
     let typed = crate::check::check(&ast).map_err(|e| format!("{name}:{e}"))?;
     let module = crate::lower::lower(&typed);
     module.verify().map_err(|e| format!("{name}: {e}"))?;
+    let found = crate::oblige::all(&module, &crate::total::fallback_names(&typed));
+    crate::oblige::secret(&module, &found).map_err(|e| format!("{name}: {e}"))?;
     Ok(module)
 }
 

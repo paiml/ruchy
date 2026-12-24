@@ -73,14 +73,15 @@ fn float(prim: Prim) -> Option<Float> {
 /// The value of `prim` for `args`. `None` when it is not one of these, or
 /// its arguments are not what it takes.
 pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Value> {
+    use crate::det_math::{canon_f32, canon_f64};
     use Value::{F32, F64};
     Some(match (float(prim)?, args) {
-        (Float::One(f), [F64(a)]) => F64(f(*a)),
-        (Float::Two(f), [F64(a), F64(b)]) => F64(f(*a, *b)),
-        (Float::Three(f), [F64(a), F64(b), F64(c)]) => F64(f(*a, *b, *c)),
-        (Float::One32(f), [F32(a)]) => F32(f(*a)),
-        (Float::Two32(f), [F32(a), F32(b)]) => F32(f(*a, *b)),
-        (Float::Three32(f), [F32(a), F32(b), F32(c)]) => F32(f(*a, *b, *c)),
+        (Float::One(f), [F64(a)]) => F64(canon_f64(f(*a))),
+        (Float::Two(f), [F64(a), F64(b)]) => F64(canon_f64(f(*a, *b))),
+        (Float::Three(f), [F64(a), F64(b), F64(c)]) => F64(canon_f64(f(*a, *b, *c))),
+        (Float::One32(f), [F32(a)]) => F32(canon_f32(f(*a))),
+        (Float::Two32(f), [F32(a), F32(b)]) => F32(canon_f32(f(*a, *b))),
+        (Float::Three32(f), [F32(a), F32(b), F32(c)]) => F32(canon_f32(f(*a, *b, *c))),
         _ => return None,
     })
 }

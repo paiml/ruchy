@@ -1016,6 +1016,20 @@ pub fn minus(x: i64) -> i64 {{
     assert!(ran.out.contains(wraps), "{}", ran.out);
 }
 
+/// A `u64` can be more than an `i64`, and a range can hold only such numbers.
+#[test]
+fn a_range_past_the_largest_signed_number_holds_no_other() {
+    let ruchy = "def plus (x : Nat) : Nat := x + 1\n";
+    let rust = "pub fn plus(x: u64) -> u64 {
+    assert!(x >= 10_000_000_000_000_000_000);
+    x + 1
+}
+";
+    let options = ["--allow-tie", "--dry-run", "--range", "1e19:1.8e19"];
+    let ran = Pair::new("replace-range-high", ruchy, rust).replace("plus", &options);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+}
+
 #[test]
 fn only_the_function_that_is_compiled_is_replaced() {
     let ruchy = "def double (x : f64) : f64 := x * 2.0

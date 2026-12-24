@@ -1368,6 +1368,23 @@ fn a_nan_of_any_sign_is_the_same_in_the_rust() {
     );
 }
 
+/// A built-in may give a NaN with its sign set, and a text may hold any
+/// byte: the Rust writes them as the interpreter does.
+#[test]
+fn what_is_printed_does_not_tell_the_bits_of_a_nan_and_hides_no_byte() {
+    gives(
+        "def main : (Option f64, Option f32, Option f64, Option f64, Option f64) :=\n  \
+           let n := 0.0 / 0.0\n  \
+           let inf := 1.0 / 0.0\n  \
+           (Some (copysign_f64 n (-1.0)), Some (copysign_f32 (f64_to_f32 n) (-1.0)), Some (lerp_f64 inf inf 0.0), Some (floor_f64 (inf - inf)), Some (copysign_f64 0.0 (-1.0)))",
+        "(Some NaN, Some NaN, Some NaN, Some NaN, Some (-0.0))",
+    );
+    gives(
+        "def main : (Str, Str) := (\"\\0a\u{1}\u{1f} \u{7f}\u{80}\", \"\\n\\t\\r\\\"\\\\\")",
+        "(\"\\u{0}a\\u{1}\\u{1f} \\u{7f}\u{80}\", \"\\n\\t\\r\\\"\\\\\")",
+    );
+}
+
 /// `copysign` takes every NaN as positive. The sign a machine gives a NaN
 /// it makes differs between x86-64 and arm64, and `rustc` may choose
 /// another. Each term is a power of two, so the sum names the wrong ones.

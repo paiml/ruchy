@@ -536,7 +536,12 @@ pub(super) fn constants(src: &str, body: Range<usize>) -> Vec<u8> {
 fn number_byte(code: &[u8], k: usize) -> bool {
     match code[k] {
         b'.' => code.get(k + 1) != Some(&b'.') && code[k - 1] != b'.',
-        b'-' | b'+' => matches!(code[k - 1], b'e' | b'E'),
+        // The `E` of `0x1E+5` is a digit.
+        b'-' | b'+' => {
+            let word = |c: &&u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.');
+            let from = k - code[..k].iter().rev().take_while(word).count();
+            matches!(code[k - 1], b'e' | b'E') && !code[from..].starts_with(b"0x")
+        }
         c => c.is_ascii_alphanumeric() || c == b'_',
     }
 }
@@ -656,5 +661,7 @@ mod tests {
         let whole = [12, 123_456, 3, 15, 10, 0xffff_ffff_ffff_fffb];
         assert_eq!(wholes(code), whole);
         assert_eq!(numbers(code)[..6], [12.0, 123_456.0, 3.0, 15.0, 10.0, 3.0]);
+        // The last `E` is a digit, and the `+` no part of the number.
+        assert_eq!(numbers(b"0x1E+5 1.0E+5"), [30.0, 5.0, 100_000.0]);
     }
 }

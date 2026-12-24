@@ -225,8 +225,8 @@ fn one<'a>(
         (Ty::Fn(..), _) => "<fn>".to_string(),
         (Ty::Int, Value::Int(n)) => wrapped(n.to_string(), arg && *n < 0),
         (Ty::Nat | Ty::Fin(_), Value::Nat(n)) => n.to_string(),
-        (Ty::F64, Value::F64(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
-        (Ty::F32, Value::F32(x)) => wrapped(format!("{x:?}"), arg && x.is_sign_negative()),
+        (Ty::F64, Value::F64(x)) => wrapped(format!("{x:?}"), arg && minus(*x)),
+        (Ty::F32, Value::F32(x)) => wrapped(format!("{x:?}"), arg && minus((*x).into())),
         (Ty::Bool, Value::Bool(b)) => b.to_string(),
         (Ty::Str, Value::Str(s)) => quoted(s),
         (Ty::Vec(elem, _), Value::Agg(items)) => {
@@ -302,6 +302,11 @@ fn named<'a>(
         }
         _ => parts.push(Piece::Text("<?>")),
     }
+}
+
+/// Whether it is written with a `-`: a NaN has none, whatever its bits.
+fn minus(x: f64) -> bool {
+    x.is_sign_negative() && !x.is_nan()
 }
 
 fn quoted(s: &str) -> String {

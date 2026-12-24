@@ -173,7 +173,19 @@ fn a_function_the_file_has_is_a_name() {
     let one = |a: &str, b: &str| Ok(vec![(a.to_string(), b.to_string())]);
     assert_eq!(of("exp_f64=f64::exp"), one("exp_f64", "f64::exp"));
     assert_eq!(of(" exp_f64 "), one("exp_f64", "exp_f64"));
-    for bad in ["(|_|42.0)", "f64::", "a.b", "4", "a=b", "f::<g>", "", "{f}"] {
+    assert_eq!(of("f=::std::f"), one("f", "::std::f"));
+    for bad in [
+        "(|_|42.0)",
+        "f64::",
+        "a.b",
+        "4",
+        "a=b",
+        "f::<g>",
+        "",
+        "{f}",
+        "::",
+        "f::::g",
+    ] {
         assert!(of(&format!("sqrt_f64={bad}")).is_err(), "{bad}");
     }
 }

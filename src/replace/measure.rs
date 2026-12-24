@@ -580,6 +580,13 @@ impl Job<'_> {
         let whole = self.whole.iter().copied().take(most);
         whole.chain(floats.map(|n| *n as i128))
     }
+
+    /// Whether `n` is in the range asked for. As a float a large one would
+    /// pass for its neighbour.
+    fn near(&self, n: i128) -> bool {
+        let of = |(lo, hi): (f64, f64)| lo.ceil() as i128 <= n && n <= hi.floor() as i128;
+        self.range.is_none_or(of)
+    }
 }
 
 fn numbers(name: &str, most: usize, job: &Job) -> String {
@@ -597,7 +604,7 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
     narrow.extend([f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON].map(f32::to_bits));
     narrow.sort_unstable();
     narrow.dedup();
-    let near = |n: i128| range.is_none_or(|(lo, hi)| (n as f64) >= lo && (n as f64) <= hi);
+    let near = |n: i128| job.near(n);
     let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
     whole.extend([u64::MAX - 1, u64::MAX, 1 << 63].map(i128::from));
@@ -606,20 +613,23 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
         whole.extend([-1, 0, 1].map(|d| n.saturating_add(d)));
         whole.extend([-1, 0, 1].map(|d| n.saturating_neg().saturating_add(d)));
     }
+    let low = range.map_or(0.0, |(lo, _)| lo.ceil());
+    whole.push(low as i128);
     whole.retain(|n| near(*n));
-    // Of a range without a whole number of the type, the nearest.
-    whole.push(range.map_or(0, |(lo, _)| i128::from(lo.ceil() as i64)));
     whole.sort_unstable();
     whole.dedup();
-    let signed = whole.iter().filter(|n| i64::try_from(**n).is_ok());
-    let mut plus: Vec<String> = whole
-        .iter()
-        .filter(|n| u64::try_from(**n).is_ok())
-        .map(i128::to_string)
-        .collect();
-    if plus.is_empty() {
-        plus.push("0".into());
-    }
+    // Of a range without a number of the type, the nearest.
+    let of = |fits: fn(i128) -> bool, nearest: String| {
+        let all = whole.iter().filter(|n| fits(**n)).map(i128::to_string);
+        let all: Vec<String> = all.collect();
+        if all.is_empty() {
+            vec![nearest]
+        } else {
+            all
+        }
+    };
+    let signed = of(|n| i64::try_from(n).is_ok(), (low as i64).to_string());
+    let plus = of(|n| u64::try_from(n).is_ok(), (low as u64).to_string());
     list("f64", all.iter().map(wide).collect())
         + &list(
             "f32",
@@ -628,7 +638,7 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
                 .map(|b| format!("f32::from_bits({b:#x})"))
                 .collect(),
         )
-        + &list("i64", signed.map(i128::to_string).collect())
+        + &list("i64", signed)
         + &list("u64", plus)
         + &small(name, most, job)
 }
@@ -636,15 +646,11 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
 /// The same for the smaller types: around the zero and the 1 of a text, and
 /// the limits, too.
 fn small(name: &str, most: usize, job: &Job) -> String {
-    let near = |n: &u64| {
-        job.range
-            .is_none_or(|(lo, hi)| (*n as f64) >= lo && (*n as f64) <= hi)
-    };
     let around: Vec<u64> = job
         .wholes(most)
         .flat_map(|n| [-1, 0, 1].map(|d| n.saturating_add(d)))
         .filter_map(|n| u64::try_from(n).ok())
-        .filter(near)
+        .filter(|n| job.near((*n).into()))
         .collect();
     let list = |(ty, most): (&str, u64)| {
         let mut all = vec![0, 1, 2, 47, 48, most / 2, most / 2 + 1, most - 1, most];

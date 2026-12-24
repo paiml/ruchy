@@ -832,7 +832,9 @@ fn serve_http(addr: &str, file: &str, err: &mut dyn Write) -> Outcome {
         Ok(listener) => listener,
         Err(problem) => return rejected(problem),
     };
-    let (token, made) = match token(crate::io::env(TOKEN_VAR).ok()) {
+    // One that is no text is refused below, not passed over.
+    let given = std::env::var_os(TOKEN_VAR).map(|t| t.to_string_lossy().into_owned());
+    let (token, made) = match token(given) {
         Ok(token) => token,
         Err(problem) => return rejected(problem),
     };
@@ -939,8 +941,13 @@ fn ran(
 /// A test that reads or writes gives a `Result`, as every function that
 /// does must.
 fn is_shaped(f: &crate::ir::Func) -> bool {
-    let gives = f.ret.to_string();
-    f.params.is_empty() && (gives == "Bool" || gives.starts_with("Result Bool "))
+    use crate::types::Ty;
+    let gives = match &f.ret {
+        Ty::Bool => true,
+        Ty::Named(name, of) => name == "Result" && of.first() == Some(&Ty::Bool),
+        _ => false,
+    };
+    f.params.is_empty() && gives
 }
 
 fn is_test(name: &str) -> bool {
@@ -988,6 +995,8 @@ fn tested(
         return (Err(wrong), REJECTED);
     }
     let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
+    let mut printed = Vec::new();
+    let out = if format_json { &mut printed } else { out };
     let ran = match vm::run_each(module, out, engine, &names) {
         Ok(ran) => ran,
         Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
@@ -1013,8 +1022,10 @@ fn tested(
     let passed = names.len() - failed;
     let status = if failed == 0 { OK } else { FAULTED };
     if format_json {
+        let printed = String::from_utf8_lossy(&printed).into_owned();
         let fields = vec![
             ("ok".into(), Json::Bool(failed == 0)),
+            ("stdout".into(), Json::Str(printed)),
             ("passed".into(), Json::Int(passed as i64)),
             ("failed".into(), Json::Int(failed as i64)),
             ("cases".into(), Json::Array(cases)),
@@ -1407,19 +1418,10 @@ fn run_with_policy(
         Ok(s) => s,
         Err(e) => return (Err(format!("{file}: {e}\n")), 1),
     };
-    let ast = match if crate::yaml::names(file) {
-        crate::yaml::parse(&src)
-    } else {
-        crate::parse::parse(&src)
-    } {
-        Ok(a) => a,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    let module = match compile(&src, file, false).and_then(no_secret_fault) {
+        Ok((module, ..)) => module,
+        Err(why) => return (Err(format!("{file}:{why}\n")), REJECTED),
     };
-    let typed = match crate::check::check(&ast) {
-        Ok(t) => t,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
-    };
-    let module = crate::lower::lower(&typed);
     let ctx = crate::policy::module_features(&module, pol.dim);
     let engine = if !pol.arms.is_empty() {
         let idx = pol.select_arm(&ctx);
