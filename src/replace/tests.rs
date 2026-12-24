@@ -407,8 +407,12 @@ fn same<T: Is>(name: &str, want: Option<T>, f: &dyn Fn() -> T) {
 /// what the interpreter gives.
 #[test]
 fn plain_rust_gives_what_the_interpreter_gives() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/wasm");
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Only a published package has this file, and it has no examples to compare.
+    if root.join("Cargo.toml.orig").exists() {
+        return;
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("examples/wasm"))
         .expect("the examples")
         .map(|e| e.expect("an entry").path())
         .collect();

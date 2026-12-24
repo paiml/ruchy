@@ -19,6 +19,17 @@ include = [
   # And this one a script of CI.
   "!tests/rustc_cache.rs",
   "!tests/asm.rs",
+  # These need examples, documents, contracts or scripts of the repository
+  # (`tests/deps.rs` finds any other).
+  "!tests/wave*.rs",
+  "!tests/phase*.rs",
+  "!tests/fable52_pre_release_audit_gate.rs",
+  "!tests/m4_yaml_game_and_kernels_gate.rs",
+  "!tests/m6_aprender_fusion_llm.rs",
+  "!tests/p3_rl_policy_gate.rs",
+  "!tests/readme_contract.rs",
+  "!tests/vs_rust_gate.rs",
+  "!tests/wasm_direct.rs",
   "grammar/**",
   "prelude/**",
   "lean/**",

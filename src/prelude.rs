@@ -839,7 +839,10 @@ mod tests {
             SURFACE.lines().next(),
             Some(format!("# aprender {APRENDER_COMMIT}").as_str())
         );
-        let manifest = include_str!("../Cargo.toml");
+        // In a published package a dependency is a table of its own.
+        let manifest = include_str!("../Cargo.toml")
+            .replace("[dependencies.", "")
+            .replace("]\nversion = ", " = ");
         let deps: Vec<&str> = manifest
             .lines()
             .filter(|l| l.starts_with("aprender-"))

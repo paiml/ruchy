@@ -309,6 +309,10 @@ fn nats(xs: &[u64]) -> Value {
 #[test]
 fn no_other_built_in_needs_a_kernel() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // Only a published package has this file, and it has no examples to look at.
+    if root.join("Cargo.toml.orig").exists() {
+        return;
+    }
     let mut files = Vec::new();
     for (folder, each) in [
         ("corpus", 1),

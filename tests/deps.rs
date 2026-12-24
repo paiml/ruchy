@@ -152,3 +152,52 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     assert!(found.is_empty(), "{found:#?}");
     assert!(seen >= 6, "expected >= 6 resolved packages, got {seen}");
 }
+
+/// Whether the `include` list of a manifest leaves out a file of `tests/`.
+fn left_out(manifest: &str, file: &str) -> bool {
+    manifest.lines().any(|l| {
+        let l = l.trim().trim_end_matches(',').trim_matches('"');
+        let Some(pattern) = l.strip_prefix("!tests/") else {
+            return false;
+        };
+        match pattern.split_once('*') {
+            Some((start, end)) => file.starts_with(start) && file.ends_with(end),
+            None => pattern == file,
+        }
+    })
+}
+
+/// `cargo test` works in the published package: no test in it names a folder
+/// that only the repository has.
+#[test]
+fn a_test_in_the_package_needs_no_file_outside_it() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("the manifest");
+    let (mut seen, mut found) = (0, Vec::new());
+    for entry in std::fs::read_dir(root.join("tests")).expect("the tests") {
+        let path = entry.expect("an entry").path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rs") || left_out(&manifest, &name) {
+            continue;
+        }
+        seen += 1;
+        let text = std::fs::read_to_string(&path).expect("a test");
+        for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            for folder in [
+                "examples",
+                "docs",
+                "scripts",
+                "contracts",
+                "site",
+                ".github",
+            ] {
+                if line.contains(&format!("{folder}/")) {
+                    found.push(format!("{name}: {}", line.trim()));
+                }
+            }
+        }
+    }
+    assert!(seen > 40, "only {seen} tests are in the package");
+    assert!(found.is_empty(), "{found:#?}");
+    assert!(left_out(&manifest, "wave20_suite.rs") && !left_out(&manifest, "deps.rs"));
+}
