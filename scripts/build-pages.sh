@@ -187,10 +187,26 @@ generate_manifest() {
         }
       ' "$file"
     done
+
+    # Panel 4: the newest run of the R4 comparison with the best safe Rust
+    local r4
+    r4=$(printf '%s\n' bench/r4/results/????-??-??-arm64.tsv | sort | tail -n 1)
+    printf "R4DATE|%s\n" "$(basename "$r4" -arm64.tsv)"
+    awk -F'\t' '
+      /^# track [12]:/ { split($0, p, /[^0-9.]+/); printf "R4T|%s|%s|%s|%s|%s\n", p[2], p[3], p[4], p[5], p[6] }
+      $1 == "1" { printf "R4|%s|%s|%s|%s\n", $2, $5, $6, $7 }
+    ' "$r4"
   } > "$out"
 
-  if [ ! -s "$out" ] || ! grep -q '^K64|' "$out"; then
-    echo "FAIL build-pages: generated manifest missing kernel rows" >&2
+  local kind
+  for kind in '^K64[|]' '^R4[|]' '^R4T[|]1[|]' '^R4T[|]2[|]'; do
+    if ! grep -qE "$kind" "$out"; then
+      echo "FAIL build-pages: generated manifest has no line like $kind" >&2
+      return 1
+    fi
+  done
+  if grep -E '^R4T?[|]' "$out" | grep -vE '^R4[|][^|]+([|][0-9.]+){3}$|^R4T([|][0-9.]+){5}$'; then
+    echo "FAIL build-pages: an R4 line lacks a figure" >&2
     return 1
   fi
 }
