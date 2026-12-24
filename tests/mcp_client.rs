@@ -640,11 +640,11 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
             "Err (BadReply \"both `Transfer-Encoding: chunked` and `Content-Length`\")",
         ),
         (
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2d\r\n{\"result\":{\"structuredContent\":{\"result\":7}}}\r\n0\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n34\r\n{\"id\":1,\"result\":{\"structuredContent\":{\"result\":7}}}\r\n0\r\n\r\n",
             "Ok 7",
         ),
         (
-            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: message\r\ndata: {\"result\":{\"structuredContent\":{\"result\":9}}}\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: message\r\ndata: {\"id\":1,\"result\":{\"structuredContent\":{\"result\":9}}}\r\n\r\n",
             "Ok 9",
         ),
         (
@@ -656,6 +656,19 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
             b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{}}",
             "Err (BadReply \"a `result` with no `structuredContent.result`\")",
         ),
+        (
+            b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"structuredContent\":{\"result\":7}}}",
+            "Err (BadReply \"a `result` with no `id`\")",
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":2,\"result\":{\"structuredContent\":{\"result\":7}}}",
+            "Err (BadReply \"a reply whose `id` does not match the request\")",
+        ),
+        // What is behind a body of a stated length is not waited for.
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 7\r\n\r\ndata:{}  and more",
+            "Err (BadReply \"neither a `result` nor an `error`\")",
+        ),
         (b"HTTP/1.1 200 OK\r\n\r\n{\"error\":{}}", "Err (BadReply \"an `error` with no `code`\")"),
         (b"HTTP/1.1 200 OK\r\n\r\n{\"error\":{\"code\":-7}}", "Err (ToolFailed (-7) \"\")"),
         (
@@ -664,12 +677,20 @@ fn a_reply_that_is_no_answer_to_the_call_is_an_error_of_it() {
         ),
         (b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"isError\":true}}", "Err (ToolFailed 0 \"\")"),
         (
-            b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"structuredContent\":{\"result\":\"5\"}}}",
+            b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{\"structuredContent\":{\"result\":\"5\"}}}",
             "Err (BadReply \"`the result`: expected a whole number in the range of the type\")",
         ),
     ] {
         let (said, _) = told(reply);
         assert_eq!(said, result, "{}", String::from_utf8_lossy(reply));
+    }
+    // What frames a body is a part of it: a line that never ends, and what
+    // follows the last chunk.
+    for framed in ["2;", "0\r\nT: "] {
+        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let reply = format!("{head}{framed}{}", "e".repeat((4 << 20) + 1));
+        let (said, _) = told(Box::leak(reply.into_boxed_str()).as_bytes());
+        assert_eq!(said, "Err (BadReply \"a body of more than 4194304 bytes\")");
     }
     let (said, _) = told(b"HTTP/1.1 200 OK\r\n\r\nnot json");
     assert!(said.starts_with("Err (BadReply \"not JSON: "), "{said}");
@@ -717,8 +738,9 @@ fn a_line_end_in_the_address_does_not_compile() {
 /// A tool with no parameters is called with no arguments.
 #[test]
 fn a_tool_with_no_parameters_is_called() {
-    let (at, thread) =
-        fixed(b"HTTP/1.1 200 OK\r\n\r\n{\"result\":{\"structuredContent\":{\"result\":7}}}");
+    let (at, thread) = fixed(
+        b"HTTP/1.1 200 OK\r\n\r\n{\"id\":1,\"result\":{\"structuredContent\":{\"result\":7}}}",
+    );
     let src = format!(
         "{}def main : Result Int McpError := seven\n",
         tool(at, "seven : Result Int")

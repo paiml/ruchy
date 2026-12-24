@@ -726,6 +726,10 @@ fn statements_refused() {
             "def f : Nat :=\n  let mut v := [1, 2]\n  v.len := 3\n  1\n",
             "cannot assign to a length",
         ),
+        (
+            "def f : Str :=\n  let mut s := \"hi\"\n  s[0] := 65\n  s\n",
+            "cannot assign to a byte of a `Str`",
+        ),
         ("def f : Int :=\n  let mut x := 1\n  x := \"s\"\n  x\n", "expected Int, found Str"),
         (
             "def f : Int :=\n  for i in 0.0..2.0 do\n    inc 1\n  1\n",

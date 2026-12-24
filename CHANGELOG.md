@@ -56,6 +56,15 @@
 - **`ruchy replace` times short slices fairly:** each length is timed on up to 1,024 different slices instead of 16. A processor learns by heart where each branch goes for so few: a loop over 31 bytes of text seemed twice as fast as it is.
 - **Fixed: `ruchy wasm --direct` gave wrong results in several cases** (#702). A vector that was stored in a tuple, record, variant or vector, or that came back from a function or `fold`, was changed there too by a later write to it, and so was a record that came back from a function. A function chosen by an `if` or changed in a loop called the wrong one, and a `fun` kept in a variable could not be handed on; both work now. A `fun` that uses variables around it is still only called in line, by `map` and by `fold`, and any other use is refused by name. `%` on floats rounded three times, so `2.5 % 0.1` gave 0: between constants it is exact now, and other uses are refused. `zeros` and `fill` kept the low 32 bits of a count; a count that does not fit in memory is a fault now.
 - **Fixed: a built program overflowed its stack when it freed a deeply nested value** (#712). A record that holds itself through a vector crashed at 1,000,000 levels, a variant type at 10,000,000. Such values are now freed without a call for each level, as in the interpreter. A program that only builds, reads and frees trees is about 7% slower, as a node takes 32 bytes in place of 24.
+- **What an outside audit found about running programs and tools:** (#439)
+  - The emitted Rust wrote control characters of a text as they are, where the interpreter writes `\u{1}`. A NaN with its sign set printed as `(NaN)` inside a variant.
+  - `s[0] := 65` on a `Str` passed the checker and stopped the program with an internal fault. It is refused.
+  - `fin` given to a function as a value had no obligation, so `ruchy prove --strict` accepted a program that could fault there.
+  - `ruchy bake --html` and `ruchy replace` did not ask whether a check tells of a `secret`. `ruchy bake` compared the JIT with itself; it now compares it with the interpreter, with what is printed.
+  - A program that calls a tool read without a limit what frames a chunked reply, and took a result without an `id`.
+  - A `RUCHY_MCP_TOKEN` that is no text was passed over, and the server made a token of its own. It is refused.
+  - `ruchy test --format json` wrote what the tests print in front of the document. It is now in `stdout`.
+  - The JSON number `-0` keeps its sign in an `f64`.
 
 ## [5.20.0] - 2026-12-22
 

@@ -184,6 +184,11 @@ impl Fx<'_> {
         if matches!(target.kind, TKind::Len(_)) {
             return err("cannot assign to a length".to_string());
         }
+        if let TKind::Index(of, _) = &target.kind {
+            if self.st.shallow(&of.ty) == Ty::Str {
+                return err("cannot assign to a byte of a `Str`".to_string());
+            }
+        }
         let value = self.check(value, &target.ty)?;
         Ok(TStmt::Assign { target, value, pos })
     }

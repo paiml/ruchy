@@ -454,6 +454,9 @@ impl Reading<'_> {
     fn value(&mut self, j: &Json, ty: &Ty) -> Result<Value, String> {
         match (ty, j) {
             (Ty::Int, Json::Int(n)) => Ok(Value::Int(*n)),
+            // `-0`, the one number whose sign only a float keeps.
+            (Ty::Int, Json::Float(x)) if x.to_bits() == (-0.0f64).to_bits() => Ok(Value::Int(0)),
+            (Ty::Nat, Json::Float(x)) if x.to_bits() == (-0.0f64).to_bits() => Ok(Value::Nat(0)),
             (Ty::Int, Json::Big(_)) => self.err("a number too large for `Int`"),
             (Ty::Nat, Json::Int(n)) => match u64::try_from(*n) {
                 Ok(n) => Ok(Value::Nat(n)),
@@ -1148,10 +1151,9 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
     }
     let bad = |why: &str| Refused::BadReply(why.to_string());
     let answer = json::read(body).map_err(|e| Refused::BadReply(format!("not JSON: {e}")))?;
-    if let Some(id) = answer.get("id") {
-        if *id != Json::Int(1) {
-            return Err(bad("a reply whose `id` does not match the request"));
-        }
+    let id = answer.get("id");
+    if id.is_some_and(|id| *id != Json::Int(1)) {
+        return Err(bad("a reply whose `id` does not match the request"));
     }
     let said = |j: &Json, name: &str| {
         let s = j.get(name).and_then(Json::as_str);
@@ -1177,9 +1179,12 @@ fn answered(status: u16, body: &str) -> Result<Json, Refused> {
     let structured = result
         .get("structuredContent")
         .and_then(|s| s.get("result"));
-    structured
+    let given = structured
         .cloned()
-        .ok_or_else(|| bad("a `result` with no `structuredContent.result`"))
+        .ok_or_else(|| bad("a `result` with no `structuredContent.result`"))?;
+    // An error may come without one: the server may not have read it.
+    id.map(|_| given)
+        .ok_or_else(|| bad("a `result` with no `id`"))
 }
 
 #[cfg(test)]

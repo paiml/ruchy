@@ -886,3 +886,24 @@ fn the_binary_rejects_an_address_or_a_token_it_will_not_serve_with() {
         assert!(ended.stdout.is_empty());
     }
 }
+
+/// A token that is no text is refused, as one that is too short is: without
+/// it the server would make a token of its own, and say nothing.
+#[cfg(unix)]
+#[test]
+fn a_token_that_is_no_text_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("http-token.ruchy");
+    std::fs::write(&path, "tool def one : Int := 1\n").expect("a file");
+    let mut serve = std::process::Command::new(env!("CARGO_BIN_EXE_ruchy"));
+    serve.args(["serve", "--http", "127.0.0.1:0"]).arg(&path);
+    let token = std::ffi::OsStr::from_bytes(b"0123456789abcdef\xff");
+    let out = serve
+        .env("RUCHY_MCP_TOKEN", token)
+        .output()
+        .expect("ruchy runs");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    let said = "the token in RUCHY_MCP_TOKEN is not visible ASCII without spaces";
+    assert!(err.contains(said), "{err}");
+}

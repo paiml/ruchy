@@ -106,7 +106,7 @@ fn read_reply(stream: &mut TcpStream, started: Instant) -> Result<Vec<u8>, Refus
 
 /// Reads once into `reply`, and says whether more may come.
 fn more(stream: &mut TcpStream, reply: &mut Vec<u8>) -> Result<bool, Refused> {
-    let mut buf = [0u8; 8192];
+    let mut buf = [0u8; 65_536];
     match stream.read(&mut buf) {
         Ok(0) => Ok(false),
         Ok(n) => {
@@ -146,6 +146,10 @@ fn parse(reply: &[u8], ended: bool) -> Result<Option<(u16, String)>, String> {
     let h = head_of(head)?;
     let raw = &reply[end + 4..];
     let too_long = || Err(format!("a body of more than {MAX_MESSAGE} bytes"));
+    // What frames the body is a part of it.
+    if h.length.is_none() && raw.len() > MAX_MESSAGE {
+        return too_long();
+    }
     let decoded: Vec<u8> = if h.chunked {
         match decode_chunked(raw)? {
             Some(bytes) => bytes,
@@ -156,7 +160,6 @@ fn parse(reply: &[u8], ended: bool) -> Result<Option<(u16, String)>, String> {
             Some(n) if n > MAX_MESSAGE => return too_long(),
             Some(n) if raw.len() < n => return Ok(None),
             Some(n) => &raw[..n],
-            None if raw.len() > MAX_MESSAGE => return too_long(),
             None if !ended => return Ok(None),
             None => raw,
         };
@@ -164,6 +167,8 @@ fn parse(reply: &[u8], ended: bool) -> Result<Option<(u16, String)>, String> {
     };
     let body = String::from_utf8(decoded).map_err(|_| "a body that is not text".to_string())?;
     if h.sse {
+        // A body of a stated length, or with a last chunk, is all there is.
+        let ended = ended || h.chunked || h.length.is_some();
         return match extract_sse(&body, ended)? {
             Some(payload) => Ok(Some((h.status, payload))),
             None => Ok(None),

@@ -775,7 +775,10 @@ impl Walk<'_> {
             },
             Op::Prim(d, name, args) => self.called(*d, name, args),
             Op::PrimRef(d, name) => {
-                self.builtin(name);
+                match name.as_str() {
+                    "fin" => self.checked(Kind::Index, None),
+                    _ => self.builtin(name),
+                }
                 self.unknown(*d);
             }
             Op::If(c, then, other) => return self.branch(*c, then, other),

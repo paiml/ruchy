@@ -238,6 +238,8 @@ fn module(src: &str, name: &str) -> Result<Module, String> {
     let typed = crate::check::check(&ast).map_err(|e| format!("{name}:{e}"))?;
     let module = crate::lower::lower(&typed);
     module.verify().map_err(|e| format!("{name}: {e}"))?;
+    let found = crate::oblige::all(&module, &crate::total::fallback_names(&typed));
+    crate::oblige::secret(&module, &found).map_err(|e| format!("{name}: {e}"))?;
     Ok(module)
 }
 
