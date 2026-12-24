@@ -151,7 +151,7 @@ fn class<'a>(line: &'a str, types: &mut Types<'a>) -> Option<Class> {
             let ty = of.map_or(ty, |of| of.split(' ').next().unwrap_or(of));
             (ty != "f64" && ty != "f32").then_some(Class::Arithmetic)
         }
-        "prim" if words.clone().next() == Some("fin") => Some(Class::Index),
+        "prim" | "primref" if words.clone().next() == Some("fin") => Some(Class::Index),
         "prim" | "primref" => {
             let name = words.next()?;
             let known = crate::prelude::APRENDER.iter().any(|e| e.name == name);
@@ -286,8 +286,8 @@ mod tests {
         assert_eq!(read("  holds r3"), Some(Class::Contract));
         assert_eq!(read("  ret r3"), None);
         assert_eq!(read("  r1: Nat = prim len r0"), None);
-        // `fin` as a value has no obligation, as in `oblige`.
-        assert_eq!(read("  r1: Int = primref fin"), None);
+        assert_eq!(read("  r1: Int = primref fin"), Some(Class::Index));
+        assert_eq!(read("  r1: Int = primref nat"), None);
         let built_in = crate::prelude::APRENDER[0].name;
         assert_eq!(
             read(&format!("  r1: f64 = prim {built_in} r0")),

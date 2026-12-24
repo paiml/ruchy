@@ -569,18 +569,29 @@ fn proved(
     only: Option<&str>,
 ) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
-    let filtered_mod = only.map(|prefix| Module {
+    if let Err(problem) = crate::sites::check(&module.dump(), &found) {
+        return (Err(format!("{file}: {problem}\n")), REJECTED);
+    }
+    let every = found.len();
+    let asked = |name: &str| only.is_none_or(|prefix| name.starts_with(prefix));
+    // Whether a `requires` holds is a question to every caller, so with
+    // one the whole program is looked at.
+    let part = only.filter(|_| {
+        let mut fns = module.fns.iter();
+        fns.all(|f| !asked(&f.name) || f.requires.is_empty())
+    });
+    let filtered_mod = part.map(|_| Module {
         types: module.types.clone(),
         fns: module
             .fns
             .iter()
-            .filter(|f| f.name.starts_with(prefix))
+            .filter(|f| asked(&f.name))
             .cloned()
             .collect(),
     });
     let target_mod = filtered_mod.as_ref().unwrap_or(module);
-    if let Some(prefix) = only {
-        found.retain(|o| o.func.starts_with(prefix));
+    if part.is_some() {
+        found.retain(|o| asked(&o.func));
     }
     let checked = if found.is_empty() {
         String::new()
@@ -590,7 +601,17 @@ fn proved(
             Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
         }
     };
-    if let Err(problem) = crate::oblige::secret(target_mod, &found) {
+    found.retain(|o| asked(&o.func));
+    let asked_mod = Module {
+        types: module.types.clone(),
+        fns: target_mod
+            .fns
+            .iter()
+            .filter(|f| asked(&f.name))
+            .cloned()
+            .collect(),
+    };
+    if let Err(problem) = crate::oblige::secret(&asked_mod, &found) {
         return (Err(format!("{file}: {problem}\n")), REJECTED);
     }
     let proven = found.iter().all(|o| o.status == Status::Proven);
@@ -619,6 +640,10 @@ fn proved(
             ("proven_count".into(), Json::Int(proven_count as i64)),
             ("checked_count".into(), Json::Int(checked_count as i64)),
             ("total".into(), Json::Int(found.len() as i64)),
+            (
+                "not_asked_for".into(),
+                Json::Int((every - found.len()) as i64),
+            ),
             ("ok".into(), Json::Bool(status == OK)),
             ("all_proven".into(), Json::Bool(proven)),
             ("obligations".into(), Json::Array(items)),
@@ -631,7 +656,15 @@ fn proved(
     } else {
         ""
     };
-    let report = crate::oblige::report(&found) + &given + &checked + hint;
+    let others = match (every - found.len(), only) {
+        (n @ 1.., Some(prefix)) => {
+            format!(
+                "not asked for: {n} obligations of functions that do not start with `{prefix}`\n"
+            )
+        }
+        _ => String::new(),
+    };
+    let report = crate::oblige::report(&found) + &others + &given + &checked + hint;
     (Ok(report), status)
 }
 
@@ -799,7 +832,9 @@ fn serve_http(addr: &str, file: &str, err: &mut dyn Write) -> Outcome {
         Ok(listener) => listener,
         Err(problem) => return rejected(problem),
     };
-    let (token, made) = match token(crate::io::env(TOKEN_VAR).ok()) {
+    // One that is no text is refused below, not passed over.
+    let given = std::env::var_os(TOKEN_VAR).map(|t| t.to_string_lossy().into_owned());
+    let (token, made) = match token(given) {
         Ok(token) => token,
         Err(problem) => return rejected(problem),
     };
@@ -906,8 +941,13 @@ fn ran(
 /// A test that reads or writes gives a `Result`, as every function that
 /// does must.
 fn is_shaped(f: &crate::ir::Func) -> bool {
-    let gives = f.ret.to_string();
-    f.params.is_empty() && (gives == "Bool" || gives.starts_with("Result Bool "))
+    use crate::types::Ty;
+    let gives = match &f.ret {
+        Ty::Bool => true,
+        Ty::Named(name, of) => name == "Result" && of.first() == Some(&Ty::Bool),
+        _ => false,
+    };
+    f.params.is_empty() && gives
 }
 
 fn is_test(name: &str) -> bool {
@@ -955,6 +995,8 @@ fn tested(
         return (Err(wrong), REJECTED);
     }
     let names: Vec<&str> = tests.iter().map(|f| f.name.as_str()).collect();
+    let mut printed = Vec::new();
+    let out = if format_json { &mut printed } else { out };
     let ran = match vm::run_each(module, out, engine, &names) {
         Ok(ran) => ran,
         Err(fault) => return (Err(format!("{file}: fault: {fault}\n")), FAULTED),
@@ -980,8 +1022,10 @@ fn tested(
     let passed = names.len() - failed;
     let status = if failed == 0 { OK } else { FAULTED };
     if format_json {
+        let printed = String::from_utf8_lossy(&printed).into_owned();
         let fields = vec![
             ("ok".into(), Json::Bool(failed == 0)),
+            ("stdout".into(), Json::Str(printed)),
             ("passed".into(), Json::Int(passed as i64)),
             ("failed".into(), Json::Int(failed as i64)),
             ("cases".into(), Json::Array(cases)),
@@ -1374,19 +1418,10 @@ fn run_with_policy(
         Ok(s) => s,
         Err(e) => return (Err(format!("{file}: {e}\n")), 1),
     };
-    let ast = match if crate::yaml::names(file) {
-        crate::yaml::parse(&src)
-    } else {
-        crate::parse::parse(&src)
-    } {
-        Ok(a) => a,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
+    let module = match compile(&src, file, false).and_then(no_secret_fault) {
+        Ok((module, ..)) => module,
+        Err(why) => return (Err(format!("{file}:{why}\n")), REJECTED),
     };
-    let typed = match crate::check::check(&ast) {
-        Ok(t) => t,
-        Err(e) => return (Err(format!("{file}: {e}\n")), REJECTED),
-    };
-    let module = crate::lower::lower(&typed);
     let ctx = crate::policy::module_features(&module, pol.dim);
     let engine = if !pol.arms.is_empty() {
         let idx = pol.select_arm(&ctx);

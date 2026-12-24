@@ -146,11 +146,13 @@ pub fn bake(
         .iter()
         .any(|f| f.name == "main" && f.params.is_empty())
     {
-        let vm_out = crate::vm::run(&module).map_err(|e| format!("vm fault: {e}"))?;
-        let mut sink = Vec::new();
-        let jit_out = crate::vm::run_with(&module, &mut sink, crate::vm::Engine::Jit)
-            .map_err(|e| format!("jit fault: {e}"))?;
-        if vm_out != jit_out {
+        use crate::vm::{run_with, Engine};
+        let (mut vm_said, mut jit_said) = (Vec::new(), Vec::new());
+        let vm_out = run_with(&module, &mut vm_said, Engine::Interpreter)
+            .map_err(|e| format!("vm fault: {e}"))?;
+        let jit_out =
+            run_with(&module, &mut jit_said, Engine::Jit).map_err(|e| format!("jit fault: {e}"))?;
+        if (&vm_out, &vm_said) != (&jit_out, &jit_said) {
             return Err(format!(
                 "bake parity failure: VM `{}` != JIT `{}`",
                 vm_out.trim(),
@@ -480,6 +482,9 @@ pub fn bake_html(file: &str, html_out: &Path, strict: bool) -> Result<String, St
     }
     let module = crate::lower::lower(&typed);
     module.verify()?;
+    let found = crate::oblige::all(&module, &fell);
+    crate::sites::check(&module.dump(), &found)?;
+    crate::oblige::secret(&module, &found)?;
     let wasm = crate::wasm::emit::emit_direct(&module, &[])?;
     let (sha, b64, title) = (hex_sha256(&wasm), base64_encode(&wasm), stem_of(file));
     let exports: Vec<String> = module

@@ -360,6 +360,8 @@ struct Walk<'a> {
     goals: Vec<Goal>,
     /// Set while the walk only gathers facts.
     quiet: bool,
+    /// Whether the values made now are for registers that may hold none.
+    perhaps: bool,
     /// The unknown that stands for each size name of the function.
     sizes: BTreeMap<String, Term>,
     /// The products of two unknowns found on the way to where the walk is.
@@ -418,19 +420,11 @@ impl Walk<'_> {
                 }
                 Val::Whole(v)
             }
-            // Below its size: the checker gives the type to nothing else.
-            // For `Fin 0` the two facts cannot both hold, and no run
-            // that has not faulted holds a value of that type.
             Ty::Fin(size) => {
                 let v = self.var();
                 self.facts.push(within(&v, 0, NAT_MAX));
-                let top = match size {
-                    Size::Const(n) => Some(lit(i128::from(*n))),
-                    Size::Param(name) => Some(self.size(name)),
-                    _ => None,
-                };
-                if let Some(top) = top {
-                    self.facts.push(rel(&v, "<", &top));
+                if !self.perhaps {
+                    self.below(&v, size);
                 }
                 Val::Whole(v)
             }
@@ -496,6 +490,41 @@ impl Walk<'_> {
         if let Some(slot) = self.state.get_mut(reg as usize) {
             *slot = val;
         }
+    }
+
+    /// `v` is below `size`: the checker gives the type `Fin size` to
+    /// nothing else. For a size of 0 no number is, so this holds only
+    /// where a value of the type is known to be: a run that reaches
+    /// this place has made one.
+    fn below(&mut self, v: &Term, size: &Size) {
+        let top = match size {
+            Size::Const(n) => lit(i128::from(*n)),
+            Size::Param(name) => self.size(name),
+            _ => return,
+        };
+        let fact = rel(v, "<", &top);
+        if !self.facts.contains(&fact) {
+            self.facts.push(fact);
+        }
+    }
+
+    /// The registers `op` reads hold values, so a `Fin` among them is
+    /// below its size.
+    fn reads(&mut self, op: &Op) {
+        for reg in crate::verify::parts(op).1 {
+            if let (Ty::Fin(size), Val::Whole(v)) = (bare(self.ty(reg)).clone(), self.get(reg)) {
+                self.below(&v, &size);
+            }
+        }
+    }
+
+    /// Any value of its type for a register that may not have been written:
+    /// after a loop of no turns, or on the other side of a branch. That it
+    /// has a value is then known where it is read, and not before.
+    fn perhaps(&mut self, reg: Reg) {
+        self.perhaps = true;
+        self.unknown(reg);
+        self.perhaps = false;
     }
 
     fn unknown(&mut self, reg: Reg) {
@@ -731,6 +760,7 @@ impl<'a> Walk<'a> {
             next: 0,
             goals: Vec::new(),
             quiet: true,
+            perhaps: false,
             sizes: BTreeMap::new(),
             products: Vec::new(),
             named: OnceCell::new(),
@@ -785,13 +815,13 @@ fn goals_with(
         walk.given(holds);
     }
     // Each `ensures`, with nothing known: the body may have written any
-    // register.
+    // register, or not.
     for cond in &func.ensures {
         walk.state = vec![Val::Other; func.regs.len()];
         walk.facts.clear();
         walk.products.clear();
         for reg in 0..func.regs.len() {
-            walk.unknown(reg as Reg);
+            walk.perhaps(reg as Reg);
         }
         walk.ops(&cond.ops);
     }

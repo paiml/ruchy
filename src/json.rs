@@ -54,6 +54,16 @@ impl Json {
         }
     }
 
+    /// The whole number, if it fits. `-0` is one, and a float here: only
+    /// a float keeps its sign.
+    pub fn int(&self) -> Option<i64> {
+        match self {
+            Json::Int(n) => Some(*n),
+            Json::Float(x) if x.to_bits() == (-0.0f64).to_bits() => Some(0),
+            _ => None,
+        }
+    }
+
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Json::Str(s) => Some(s),
@@ -281,6 +291,9 @@ impl Reader<'_> {
         let start = self.at;
         let exact = self.number_text()?;
         let text = self.text.get(start..self.at).unwrap_or("");
+        if text == "-0" {
+            return Ok(Json::Float(-0.0));
+        }
         if let (true, Ok(n)) = (exact, text.parse::<i64>()) {
             return Ok(Json::Int(n));
         }
@@ -462,7 +475,11 @@ mod tests {
             read("-9223372036854775809"),
             Ok(Json::Float(-9223372036854775809.0))
         );
-        assert_eq!(read("-0"), Ok(Json::Int(0)));
+        let sign = |src: &str| match read(src) {
+            Ok(Json::Float(x)) => x.is_sign_negative(),
+            other => panic!("{other:?}"),
+        };
+        assert!(sign("-0") && sign("-0.0") && !sign("0.0"));
         assert_eq!(read("1.0"), Ok(Json::Float(1.0)));
         assert_eq!(read("1E+2"), Ok(Json::Float(100.0)));
         assert_eq!(read("2e-1"), Ok(Json::Float(0.2)));

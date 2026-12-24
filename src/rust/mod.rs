@@ -336,6 +336,8 @@ struct Emit<'m> {
     module: &'m Module,
     /// The position of each function.
     fns: HashMap<&'m str, usize>,
+    /// The functions that do nothing but compute.
+    pure: HashSet<&'m str>,
     /// The types written as a struct or an enum: `T0`, `T1` and so on.
     made: Vec<Ty>,
     /// The types with a function that writes their values: `show0`.
@@ -613,6 +615,7 @@ fn written(
     let mut e = Emit {
         module,
         fns: fns.map(|(i, f)| (f.name.as_str(), i)).collect(),
+        pure: fusion::pure(module),
         made: Vec::new(),
         shows: Vec::new(),
         labels: Vec::new(),
@@ -905,7 +908,7 @@ impl<'m> Emit<'m> {
         self.sums = sums::Sums::of(f);
         self.data = choice::data(f);
         self.known.clone_from(&f.params);
-        self.plan = fusion::analyze(f);
+        self.plan = fusion::analyze(f, &self.pure);
         self.last = last::find(f, &self.again, &self.plan);
         let leaf = fusion::is_leaf(f);
         let mut params = String::new();

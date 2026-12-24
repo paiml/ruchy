@@ -333,7 +333,8 @@ impl Walk<'_> {
         }
     }
 
-    /// Gives every register `ops` write any value of its type.
+    /// Gives every register `ops` write any value of its type, if it was
+    /// written at all.
     fn forget(&mut self, regs: &BTreeMap<Reg, WriteKind>) {
         for (reg, kind) in regs {
             match (kind, self.get(*reg)) {
@@ -353,7 +354,7 @@ impl Walk<'_> {
                     self.set(*reg, Val::Fields(kept));
                     continue;
                 }
-                _ => self.unknown(*reg),
+                _ => self.perhaps(*reg),
             }
         }
     }
@@ -434,7 +435,7 @@ impl Walk<'_> {
                 self.facts.extend(bounds);
             }
             if matches!(joined, Val::Other) {
-                self.unknown(reg);
+                self.perhaps(reg);
             } else {
                 self.set(reg, joined);
             }
@@ -676,6 +677,7 @@ impl Walk<'_> {
 
     /// Walks one operation; whether the one after it is reached.
     fn op(&mut self, op: &Op) -> bool {
+        self.reads(op);
         match op {
             Op::Const(d, Const::Int(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
             Op::Const(d, Const::Nat(n)) => self.set(*d, Val::Whole(lit(i128::from(*n)))),
@@ -775,7 +777,10 @@ impl Walk<'_> {
             },
             Op::Prim(d, name, args) => self.called(*d, name, args),
             Op::PrimRef(d, name) => {
-                self.builtin(name);
+                match name.as_str() {
+                    "fin" => self.checked(Kind::Index, None),
+                    _ => self.builtin(name),
+                }
                 self.unknown(*d);
             }
             Op::If(c, then, other) => return self.branch(*c, then, other),
@@ -791,6 +796,8 @@ impl Walk<'_> {
                 if let Some(&callee) = self.fns.get(callee_name.as_str()) {
                     self.record_requires(callee, args);
                 }
+                // The result may go where an argument was.
+                let given: Vec<Val> = args.iter().map(|a| self.get(*a)).collect();
                 self.unknown(*d);
                 if let Some(&callee) = self.fns.get(callee_name.as_str()) {
                     if !callee.ensures.is_empty() && callee.params.len() == args.len() {
@@ -805,8 +812,7 @@ impl Walk<'_> {
                                     next: self.next,
                                     ..Walk::new(callee, self.types, &empty_fns)
                                 };
-                                for (p, a) in callee.params.iter().zip(args.iter()) {
-                                    let av = self.get(*a);
+                                for (p, av) in callee.params.iter().zip(given) {
                                     if matches!(av, Val::Other) {
                                         sub.unknown(*p);
                                     } else {

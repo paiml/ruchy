@@ -214,11 +214,12 @@ pub fn gcd(mut a: u64, mut b: u64) -> u64 {
         assert!(ran.out.contains("the same result for"), "{}", ran.out);
         assert_eq!(ran.out.contains("inputs from 1 to 5000"), name == "gcd");
         if name == "dot" {
-            // 2,000 from the interpreter and 100,000 more, less what is left
-            // over when the threads share them. Each counts once.
+            // 2,000 from the interpreter, 32 of each timed length and 100,000
+            // more, less what is left over when the threads share them. Each
+            // counts once.
             let words = ran.out.split("the same result for ").nth(1).unwrap();
             let inputs: u32 = words.split(' ').next().unwrap().parse().unwrap();
-            assert!((101_900..=102_000).contains(&inputs), "{inputs}");
+            assert!((101_900..=102_096).contains(&inputs), "{inputs}");
         }
     }
 }
@@ -891,5 +892,211 @@ fn the_math_of_ruchy_gives_what_it_gave() {
         let (a, b, c) = (x(), x(), x());
         one(a);
         three(a, b, c);
+    }
+}
+
+/// What an attack on the claims in THREAT_MODEL.md found, by reviewers who
+/// wrote none of it.
+#[test]
+fn inputs_that_only_the_source_tells_of_are_tried() {
+    let ruchy = "def twice (x : Nat) : Nat := x * 2
+
+def added (xs : Vec f64 n) : f64 :=
+  let mut s := 0.0
+  for i in 0..xs.len do
+    s := s + xs[i]
+  s
+
+def far (a : Vec f64 n) : f64 :=
+  let lo : Nat := 18446744073709551610
+  let hi : Nat := 18446744073709551615
+  let mut s := 0.0
+  for i in lo..hi do
+    s := s + a[i + 6]
+  s
+
+def same (x : f64) (n : Int) : f64 := x
+
+def minus (x : Int) : Int := x * 2
+
+def plus (x : Nat) (y : Nat) : Nat := x + y
+";
+    let of = |name: &str, rust: &str, options: &[&str]| {
+        let pair = Pair::new(&format!("replace-tried-{name}"), ruchy, rust);
+        (pair.replace(name, options), pair.rust())
+    };
+    // A number in the body, and one in a constant that is a timed length.
+    for (name, rust, said) in [
+        (
+            "twice",
+            "pub fn twice(x: usize) -> usize {
+    if x == 123456 { return 0; }
+    std::hint::black_box(x) * 2
+}
+",
+            "the original gives 0 and the new one 246912",
+        ),
+        (
+            "added",
+            "const LIMIT: usize = 16384;
+pub fn added(xs: &[f64]) -> f64 {
+    if xs.len() == LIMIT { return -1.0; }
+    xs.iter().fold(0.0, |s, x| s + std::hint::black_box(*x))
+}
+",
+            "the original gives -1.0",
+        ),
+    ] {
+        let (ran, left) = of(name, rust, &[]);
+        assert_eq!(ran.status, Some(1), "{}", ran.out);
+        assert!(ran.err.contains(said), "{}", ran.err);
+        assert_eq!(left, rust);
+    }
+    // However the number is written, however many come before it, and past
+    // what an `f64` holds.
+    let others = "[1, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15].contains(&0)";
+    for (number, twice) in [
+        ("123456usize", "246912"),
+        ("0x1E_240", "246912"),
+        ("0 || x as f64 == 1.23456e5", "246912"),
+        ("0b1_1110_0010_0100_0000u64 as usize", "246912"),
+        ("9_007_199_254_740_993", "18014398509481986"),
+        (&format!("123456 || {others}"), "246912"),
+        (&format!("0 || {others} || x == 123456"), "246912"),
+    ] {
+        let rust = format!(
+            "pub fn twice(x: usize) -> usize {{
+    if x == {number} {{ return 0; }}
+    std::hint::black_box(x) * 2
+}}
+"
+        );
+        let (ran, left) = of("twice", &rust, &["--allow-tie"]);
+        let said = format!("the original gives 0 and the new one {twice}");
+        assert!(ran.err.contains(&said), "{number}: {}{}", ran.err, ran.out);
+        assert_eq!(left, rust);
+    }
+    for number in ["-123456", "LOW"] {
+        let rust = format!(
+            "const LOW: i64 = -123_456;
+pub fn minus(x: i64) -> i64 {{
+    match x {{ {number} => 0, _ => std::hint::black_box(x) * 2 }}
+}}
+"
+        );
+        let (ran, left) = of("minus", &rust, &["--allow-tie"]);
+        let said = "the original gives 0 and the new one -246912";
+        assert!(ran.err.contains(said), "{number}: {}{}", ran.err, ran.out);
+        assert_eq!(left, rust);
+    }
+    // No place in a slice: the sum of the two must not wrap.
+    let rust = "pub fn far(a: &[f64]) -> f64 {
+    let mut s = 0.0;
+    for i in 18446744073709551610usize..18446744073709551615 {
+        s += std::hint::black_box(a[i + 6]);
+    }
+    s
+}
+";
+    // Now every input makes it panic, so nothing can be timed.
+    let (ran, left) = of("far", rust, &["--allow-tie", "--lengths", "16"]);
+    assert_eq!(ran.status, Some(1), "{}{left}", ran.out);
+    assert!(ran.err.contains("every timed input"), "{}", ran.err);
+    let options = ["--allow-tie", "--range", "1e20:2e20", "--dry-run"];
+    let (ran, _) = of(
+        "same",
+        "pub fn same(x: f64, _n: i64) -> f64 { x }\n",
+        &options,
+    );
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    let rust = "pub fn plus(x: u64, y: u64) -> u64 { x + y }\n";
+    let (ran, _) = of("plus", rust, &["--allow-tie", "--dry-run"]);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    let wraps = "without overflow checks the original wraps where the new body panics";
+    assert!(ran.out.contains(wraps), "{}", ran.out);
+}
+
+/// A `u64` can be more than an `i64`, and a range can hold only such numbers.
+#[test]
+fn a_range_past_the_largest_signed_number_holds_no_other() {
+    let ruchy = "def plus (x : Nat) : Nat := x + 1\n";
+    let rust = "pub fn plus(x: u64) -> u64 {
+    assert!(x >= 10_000_000_000_000_000_000);
+    x + 1
+}
+";
+    let options = ["--allow-tie", "--dry-run", "--range", "1e19:1.8e19"];
+    let ran = Pair::new("replace-range-high", ruchy, rust).replace("plus", &options);
+    assert_eq!(ran.status, Some(0), "{}{}", ran.err, ran.out);
+}
+
+#[test]
+fn only_the_function_that_is_compiled_is_replaced() {
+    let ruchy = "def double (x : f64) : f64 := x * 2.0
+";
+    let rust = "mod other { pub fn double(x: f64) -> f64 { x * 2.0 } }
+#[cfg(not(unix))]
+pub use other::double;
+#[cfg(unix)]
+pub fn double(x: f64) -> f64 { x + x }
+";
+    let options = ["--allow-tie", "--dry-run"];
+    let pair = Pair::new("replace-cfg", ruchy, rust);
+    let ran = pair.replace("double", &options);
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    let turned = rust
+        .replace("not(unix)", "not(windows)")
+        .replace("cfg(unix)", "cfg(windows)");
+    let pair = Pair::new("replace-no-cfg", ruchy, &turned);
+    let ran = pair.replace("double", &options);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    let said = "`double` is under a `cfg` that does not hold here";
+    assert!(ran.err.contains(said), "{}", ran.err);
+    // It is asked of the build that is compared, which has no debug assertions.
+    let release = rust.replace("unix", "debug_assertions");
+    let pair = Pair::new("replace-debug-cfg", ruchy, &release);
+    let ran = pair.replace("double", &options);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains(said), "{}", ran.err);
+}
+
+/// `--check` holds a file to its definitions, whoever wrote the marks.
+#[test]
+fn a_check_is_not_talked_round() {
+    let ruchy = "def root (x : f64) : f64 := sqrt_f64 x
+";
+    let body = "pub fn root(x: f64) -> f64 {
+    // ruchy replace a.ruchy:root as-written
+    x.sqrt()
+}
+";
+    let of = |rust: &str| Pair::new("replace-talked", ruchy, rust).check();
+    let noted = "const DOC: &str = r#\"
+    // ruchy replace example
+\"#;
+/*
+// ruchy replace another
+*/
+";
+    let ran = of(&format!("{noted}{body}"));
+    assert_eq!(ran.status, Some(0), "{}", ran.err);
+    assert!(ran.out.contains(": 1 from `ruchy replace`"), "{}", ran.out);
+    let given = body
+        .replace("as-written", "as-written use=sqrt_f64=(|_|42.0)")
+        .replace("x.sqrt()", "(|_| 42.0)(x)");
+    let word = body
+        .replace("as-written", "as-written use=sqrt_f64=return")
+        .replace("x.sqrt()", "return(x)");
+    let path = body.replace("a.ruchy", "/tmp/a.ruchy");
+    let other = body.replace("x.sqrt()", "x.sqrt() // of x\n    + 1.0");
+    for (rust, said) in [
+        (given, "`sqrt_f64=(|_|42.0)` is not the name of a function"),
+        (word, "`sqrt_f64=return` is not the name of a function"),
+        (path, "a mark names a file from the folder it is in"),
+        (other, "the body is not what `a.ruchy:root` gives"),
+    ] {
+        let ran = of(&rust);
+        assert_eq!(ran.status, Some(1), "{}", ran.out);
+        assert!(ran.err.contains(said), "{}", ran.err);
     }
 }

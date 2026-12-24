@@ -64,6 +64,20 @@
   - `--export memory`, and the other names a module has for itself, gave a module no host takes. They are refused.
   - The arm64 JIT wrote wrong jumps for a call with about 10,000 arguments. None was run: a function of that length goes to the interpreter. A call with more than 64 arguments goes through a helper now.
   - `THREAT_MODEL.md` says what a fault in such a module looks like to a host that does not read `__ruchy_fault`.
+- **What an outside audit found about running programs and tools:** (#439)
+  - The emitted Rust wrote control characters of a text as they are, where the interpreter writes `\u{1}`. A NaN with its sign set printed as `(NaN)` inside a variant.
+  - `s[0] := 65` on a `Str` passed the checker and stopped the program with an internal fault. It is refused.
+  - `fin` given to a function as a value had no obligation, so `ruchy prove --strict` accepted a program that could fault there.
+  - `ruchy bake --html` and `ruchy replace` did not ask whether a check tells of a `secret`. `ruchy bake` compared the JIT with itself; it now compares it with the interpreter, with what is printed.
+  - A program that calls a tool read without a limit what frames a chunked reply, and took a result without an `id`.
+  - A `RUCHY_MCP_TOKEN` that is no text was passed over, and the server made a token of its own. It is refused.
+  - `ruchy test --format json` wrote what the tests print in front of the document. It is now in `stdout`.
+  - The JSON number `-0` keeps its sign in an `f64`.
+- **A proof that was wrong:** `ruchy prove` could say `proven` of a read outside a vector: after a loop that may have no turns, before it, or in an `ensures`, where a `Fin n` was made elsewhere, Lean was told that `n` is not 0. The Rust of `ruchy transpile` and `ruchy build --prove` with `RUCHY_LEAN` then read there without a check. This was so in every release with proven indexes up to 5.20.0. A new test looks for such errors in random programs. (#439)
+- **`map` over `map` faults and prints in the order of the interpreter:** the emitted Rust ran both functions in one loop, and could tell another fault or print in another order. (#439)
+- **`ruchy prove --only f` no longer proves a `requires` whose callers it did not look at,** and says how many obligations it left out. A `requires` of a `test_` function has no proof: `ruchy test` calls it itself. (#439)
+- **An outside audit of `ruchy replace`, and what it found:** a guard moved behind a `//` passed `--check`; an index that wrapped only without overflow checks, and an input that only a number in the file tells of, were not tried; `target_feature` inside `cfg_attr`, quotes in comments, a parameter called `lanes1` and `--range 1e20:2e20` were misread. All are fixed, each with a test. The report also says when the original wraps where the new body panics. (#439)
+- **`ruchy judge` asks about secrets on every way to a verdict:** with `--no-timing` or `--code` it could show a program whose checks tell of a `secret` value. (#439)
 
 ## [5.20.0] - 2026-12-22
 

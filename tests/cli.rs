@@ -460,6 +460,60 @@ fn test_runs_each_test_from_a_fresh_start_and_counts() {
     assert_eq!(ruchy(&["test", &passing]), (OK, all, String::new()));
 }
 
+/// What the tests print is a member of the document, and not in front of it.
+#[test]
+fn test_gives_one_json_document_whatever_is_printed() {
+    let f = file("tests-json.ruchy", TESTS);
+    let (status, out, err) = ruchy(&["test", "--format", "json", &f]);
+    assert_eq!((status, err.as_str()), (FAULTED, ""));
+    let doc = ruchy::json::read(out.trim_end()).unwrap_or_else(|e| panic!("{e:?}\n{out}"));
+    let stdout = doc.get("stdout").and_then(ruchy::json::Json::as_str);
+    assert_eq!(stdout, Some("seen\n"));
+    assert_eq!(doc.get("passed"), Some(&ruchy::json::Json::Int(2)));
+}
+
+/// A check that reads a secret and is not proven would tell of it. Every
+/// command that gives something out for the program refuses it, also where
+/// `main` does not call the function.
+#[test]
+fn a_check_that_could_tell_a_secret_is_refused_by_each_command() {
+    let src = "def blind (k : secret Int) (x : Int) : secret Int := k + x\n\
+               def twice (x : f64) : f64 := x * 2.0\ndef main : f64 := twice 1.0\n";
+    let f = file("secret-each.ruchy", src);
+    let html = file("secret-each.html", "");
+    let rust = file("secret-each.rs", "pub fn twice(x: f64) -> f64 { x + x }\n");
+    let (def, target) = (format!("{f}:twice"), format!("{rust}:twice"));
+    let policy = ruchy::policy::AprPolicy::new(4, 1.0, &["vm", "jit"]);
+    let policy = file("secret-each.apr", &policy.to_apr_text());
+    for args in [
+        &["run", &f][..],
+        &["run", "--policy", &policy, &f],
+        &["bake", "--html", &html, &f],
+        &["transpile", &f],
+        &["wasm", "--direct", &f],
+        &["replace", "--dry-run", "--allow-tie", &def, &target],
+    ] {
+        let (status, out, err) = without_lean(args);
+        assert_ne!(status, OK, "{args:?}: {out}");
+        assert!(err.contains("secret"), "{args:?}: {err}");
+    }
+}
+
+/// `fin` given to a function is called where nobody sees with what: the check
+/// it makes is on the list, and not proven.
+#[test]
+fn fin_as_a_value_has_an_obligation() {
+    let src = "def at (g : Vec Int 3 -> Nat -> Fin 3) (v : Vec Int 3) : Fin 3 := g v 7\n\
+               def main : Nat := nat (at fin [1, 2, 3])\n";
+    let f = file("fin-value.ruchy", src);
+    let (status, _, err) = ruchy(&["run", &f]);
+    assert_eq!(status, FAULTED, "{err}");
+    let (status, out, err) = without_lean(&["prove", "--strict", &f]);
+    assert_eq!(status, REJECTED, "{out}{err}");
+    let line = "main#0 an index is inside its vector: checked at run time\n";
+    assert!(out.starts_with(line), "{out}");
+}
+
 #[test]
 fn test_needs_no_main_and_reads_the_yaml_skin() {
     let f = file(
