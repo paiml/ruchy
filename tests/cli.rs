@@ -642,6 +642,11 @@ fn pv_and_lean_take_what_transpile_out_writes() {
     let (status, _, err) = ruchy(&["transpile", "--out", &d, &f]);
     assert_eq!((status, err.as_str()), (OK, ""));
     let contract = dir.join("taken.contract.yaml");
+    // The pinned pv, and not one that a cache or a host has.
+    let version = Command::new(&pv).arg("--version").output().expect("pv");
+    let version = String::from_utf8_lossy(&version.stdout).into_owned();
+    let named = format!("pv {} ", ruchy::contract::PV_VERSION);
+    assert!(version.starts_with(&named), "{version}");
     let out = Command::new(pv)
         .arg("validate")
         .arg(&contract)

@@ -17,6 +17,10 @@ use crate::ir::{Func, Module};
 use crate::oblige::{Kind, Obligation, Status};
 use std::fmt::Write as _;
 
+/// The pv whose `validate` takes what is written here: that of the aprender
+/// crates in `Cargo.toml`.
+pub const PV_VERSION: &str = crate::prelude::APRENDER_VERSION;
+
 /// `text` as a YAML string in double quotes, on one line.
 fn quoted(text: &str) -> String {
     let mut out = String::from("\"");
