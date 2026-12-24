@@ -864,4 +864,81 @@ JARM|corpus/loop.ruchy|612.00|48.00|8.10|12.75\n";
         assert!(!svg.contains("<script>"), "raw <script> leaked into SVG");
         assert!(svg.contains("&lt;script&gt;"));
     }
+
+    /// The sample with large counts and times, and with as many rows and names at
+    /// least as long as the receipts have.
+    fn large() -> String {
+        let line = |l: &str| match l.split_once('=') {
+            Some((k, v)) if v.parse::<u32>().is_ok() => format!("{k}=9999\n"),
+            Some(_) => format!("{l}\n"),
+            None => {
+                let mut f: Vec<_> = l.split('|').map(str::to_string).collect();
+                let (rows, long) = [(4, 52), (10, 30)][usize::from(l.starts_with('K'))];
+                f[1] = format!("{:_<long$}", f[1]);
+                for x in f[2..].iter_mut().filter(|x| x.contains('.')) {
+                    *x = "123456.78".into();
+                }
+                format!("{}\n", f.join("|")).repeat(rows)
+            }
+        };
+        SAMPLE.lines().map(line).collect()
+    }
+
+    /// At the least width of the page, and with large figures, each text is whole:
+    /// inside the chart and each box it touches, not covered by a later shape or text.
+    #[test]
+    fn every_text_fits() {
+        assert!(include_str!("../index.html").contains(" min-width: 860px; height: 420px;"));
+        let apart = |a: &Rect, b: &Rect| {
+            let x = a.x >= b.x + b.width || b.x >= a.x + a.width;
+            x || a.y >= b.y + b.height || b.y >= a.y + a.height
+        };
+        let holds = |a: &Rect, x: f32, y: f32| {
+            (a.x..=a.x + a.width).contains(&x) && (a.y..=a.y + a.height).contains(&y)
+        };
+        let chart = Rect::new(0.0, 0.0, 860.0, 420.0);
+        let large = large();
+        let pages = [SAMPLE, &large]
+            .into_iter()
+            .flat_map(|t| (0..16).map(move |i| (t, i)));
+        for (text, i) in pages {
+            let (panel, arch, pointer) = (i / 4, i % 2, (i / 2 % 2) as f32 * 100.0);
+            let data = parse_manifest(text);
+            let (mut texts, mut boxes): (Vec<Rect>, Vec<Rect>) = (Vec::new(), Vec::new());
+            for command in &build_panel_commands(&data, panel, 860.0, 420.0, arch, pointer, pointer)
+            {
+                if let DrawCommand::Rect { bounds, .. } = command {
+                    assert!(
+                        texts.iter().all(|t| apart(t, bounds)),
+                        "panel {panel}: {bounds:?}"
+                    );
+                    // a bar is no box: its text may stand beside it
+                    if bounds.height > 30.0 && bounds.width > 30.0 {
+                        boxes.push(*bounds);
+                    }
+                }
+                if let DrawCommand::Text {
+                    content,
+                    position: p,
+                    style,
+                } = command
+                {
+                    let wide = content.chars().count() as f32 * style.size * 0.602;
+                    // a letter reaches 0.75 em above the line and 0.24 em below it
+                    let t = Rect::new(p.x, p.y - 0.75 * style.size, wide, 0.99 * style.size);
+                    let end = (t.x + t.width, t.y + t.height);
+                    let whole = |b: &Rect| holds(b, t.x, t.y) && holds(b, end.0, end.1);
+                    let mut near = boxes.iter().filter(|b| !apart(&t, b));
+                    let fits = whole(&chart) && near.all(whole);
+                    let free = texts.iter().all(|o| apart(&t, o));
+                    assert!(fits && free, "panel {panel}: {content} at {t:?}");
+                    texts.push(t);
+                }
+            }
+            // title and foot, and each text of the panel: none is missing
+            let (kernels, benchmarks) = [(1, 1), (10, 4)][usize::from(text != SAMPLE)];
+            let all = [16, 14, 2 + 2 * kernels, 7 + 5 * benchmarks];
+            assert_eq!(texts.len(), all[panel as usize], "texts of panel {panel}");
+        }
+    }
 }
