@@ -1,5 +1,5 @@
-//! The templates for arm64 Linux: what `jit` says of its templates
-//! holds of these, instruction for instruction.
+//! The steps the templates in `both.rs` are made of, in machine code for
+//! arm64 Linux.
 //!
 //! The registers:
 //!

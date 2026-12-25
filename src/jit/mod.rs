@@ -1,5 +1,6 @@
 //! The JIT: machine code for the bytecode, on x86-64 and arm64 Linux.
-//! `x64` and `a64` have the same templates, one for each.
+//! `both` has the templates; `x64` and `a64` write each step of them in
+//! machine code.
 //!
 //! One pass, one template per instruction, no register allocation: the
 //! values stay in the interpreter's frame, and machine code and the
