@@ -40,7 +40,7 @@ jobs:
         run: |
           scripts/fetch-bashrs.sh "$RUNNER_TEMP/bashrs"
           # One at a time: of several files bashrs passes over one it cannot read.
-          # It reports no syntax error; `bash -n` does.
+          # `bash -n` finds syntax errors that it misses, but none inside `...` or $(...).
           git ls-files -z '*.sh' | xargs -0 -n 1 -P 4 "$RUNNER_TEMP/bashrs/bashrs" lint --level error
           git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
       - name: Run examples/prove/prove-ruchy-5.sh (QUIET=1)
