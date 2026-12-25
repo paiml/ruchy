@@ -84,24 +84,27 @@ as then, within 4%; the interpreter became faster (#737).
 built-in that both engines call, and the machine code of `fold` goes
 through the interpreter's `fold` for every element.
 
-R3 is met (2026-12-22): `ruchy run` is sooner than cargo on every program, by 1.7
-times on `list` at the least. This run held cargo to one core as well. The last column divides the faster of the
-two cargo builds by `ruchy run`.
+R3 is met: `ruchy run` is sooner than cargo on every program, by 1.8
+times on `fold` at the least. This was measured on 2026-12-24 with the code
+of 2926bc7f0, load 0.34 at the start, 20 cores. The interpreter and the JIT
+have changed since (#737, #746), and the code of 5.21.0 was not measured
+again. The last column divides the faster of the two cargo builds by
+`ruchy run`.
 
 | Program | `ruchy run`, ms | cargo, ms | cargo, incremental, ms | Reference alone, ms | Times |
 |---|---|---|---|---|---|
-| `calls` | 7.1 | 65.7 | 66.7 | 0.5 | 9.3 |
-| `cholesky` | 4.2 | 77.2 | 76.2 | 0.3 | 17.9 |
-| `collatz` | 13.4 | 70.3 | 73.5 | 1.3 | 5.2 |
-| `float` | 23.3 | 70.3 | 73.0 | 6.6 | 3.0 |
-| `fold` | 36.5 | 74.1 | 75.4 | 0.8 | 2.0 |
-| `gather` | 3.5 | 83.7 | 80.8 | 0.8 | 22.8 |
-| `list` | 48.7 | 86.8 | 84.8 | 11.7 | 1.7 |
-| `loop` | 25.6 | 71.2 | 73.4 | 3.1 | 2.8 |
-| `matmul` | 3.3 | 89.2 | 96.0 | 0.3 | 26.9 |
-| `record` | 27.2 | 66.6 | 68.3 | 0.5 | 2.5 |
-| `sieve` | 3.3 | 79.2 | 77.6 | 0.6 | 23.4 |
-| `vector` | 3.4 | 75.1 | 75.5 | 0.5 | 22.3 |
+| `calls` | 9.1 | 102.3 | 86.8 | 0.8 | 9.6 |
+| `cholesky` | 7.7 | 124.3 | 107.2 | 0.5 | 14.0 |
+| `collatz` | 20.1 | 93.9 | 108.8 | 1.7 | 4.7 |
+| `float` | 31.9 | 104.9 | 91.7 | 7.0 | 2.9 |
+| `fold` | 65.1 | 115.8 | 115.0 | 0.9 | 1.8 |
+| `gather` | 6.0 | 127.1 | 116.4 | 1.1 | 19.4 |
+| `list` | 51.0 | 126.4 | 126.4 | 12.5 | 2.5 |
+| `loop` | 44.8 | 112.8 | 112.6 | 7.9 | 2.5 |
+| `matmul` | 4.0 | 123.1 | 123.9 | 0.8 | 30.7 |
+| `record` | 43.5 | 92.1 | 104.5 | 0.8 | 2.1 |
+| `sieve` | 6.5 | 114.8 | 109.9 | 1.5 | 16.8 |
+| `vector` | 6.3 | 104.8 | 103.8 | 0.8 | 16.5 |
 
 The references themselves run faster than `ruchy run` on every program.
 R3 is about the time from an edit to its result, which for cargo is

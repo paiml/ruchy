@@ -80,7 +80,7 @@ Measure: a generated test calls each prelude primitive once; 100% pass. A second
 
 **R3. Edit-to-result beats Rust.** For each benchmark program, time from a source edit to printed result under `ruchy run` is lower than incremental `cargo build --release` plus run of the reference Rust.
 Measure: `ruchy run` uses the JIT. The time includes execution. Inputs are sized so the reference Rust runs in under 100 ms, because the claim is about the edit loop and not about long computations; R4 covers run speed. The edit changes one numeric literal in the main function; cargo has a warm target directory and the reference is a single crate with no dependencies outside the track rules. Median of 10 per program; ruchy wins on every program. `ruchy run` never starts Lean; a test fails if a Lean process is spawned during `run`.
-Result (`tests/r3.rs`, 2026-12-22): met on arm64, 1.7 to 27 times as fast as cargo (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host.
+Result (`tests/r3.rs`, 2026-12-24): met on arm64, 1.8 to 30.7 times as fast as cargo (`bench/r5/README.md`), with the code of 2926bc7f0; 5.21.0 itself was not measured again. Not yet measured on a quiet x86-64 host.
 
 **R4. Emitted Rust beats hand-written safe Rust.** Two tracks:
 - Track 1: reference is plain safe Rust using only `std`. The ruchy side may use the prelude, so a win on this track includes the gain from aprender kernels and is reported as such.

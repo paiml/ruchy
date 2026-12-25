@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [5.21.0] - 2026-12-25
 
 **Wrong proofs in 5.0.0 to 5.20.0 (#740).** `ruchy prove` could call a read outside a vector "proven". The Rust of `ruchy build --prove`, and of `ruchy transpile` with `RUCHY_LEAN` set, then read there without a check. If you use one of these, update, and write Rust you kept again. `ruchy run`, `ruchy build` without `--prove`, and `ruchy transpile` without `RUCHY_LEAN` checked every index.
 

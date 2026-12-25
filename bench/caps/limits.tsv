@@ -18,7 +18,7 @@ aarch64	rustc-fixed-large	1444845317
 aarch64	rustc-gather-large	655583793
 aarch64	rustc-parse-large	608185211
 aarch64	rustc-pipeline-large	1392590882
-aarch64	rustc-stencil-large	759796331
+aarch64	rustc-stencil-large	766901622
 aarch64	transpile-dot-large	7754654
 aarch64	transpile-fixed-large	15077877
 aarch64	transpile-gather-large	4145753
