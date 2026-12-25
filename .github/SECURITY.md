@@ -43,7 +43,7 @@ If you discover a security vulnerability in Ruchy, please report it responsibly:
 
 ### Build Integrity
 
-- Reproducible builds via `flake.nix`
+- Two clean release builds of one commit give the same file: `scripts/check-double-build.sh`, every night
 - Locked dependencies in `Cargo.lock`
 - CI/CD runs all security checks
 
