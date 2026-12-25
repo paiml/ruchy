@@ -5,87 +5,8 @@
 //! 3. Prover Power 49.0 (`src/vc.rs`): mismatched `Val::Variant(ta, _)` vs `Val::Variant(tb, _)`
 //!    `==`/`!=` folding in `vc::compared` so unreachable branches prove vacuously under Lean.
 
-use std::path::Path;
+use crate::four::{bin, direct, in_wasmtime, lowered};
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
-
-fn emit_direct_src(src: &str) -> Vec<u8> {
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
-    ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct")
-}
-
-#[test]
-fn wave64_flagship_340_sims_4way_and_under_4kib() {
-    let wasmtime = std::env::var("RUCHY_WASMTIME").ok();
-    let sims = [
-        "examples/wasm/newton_sqrt_heron.ruchy",
-        "examples/wasm/secant_root_cubic.ruchy",
-        "examples/wasm/brent_bisect_poly.ruchy",
-        "examples/wasm/halley_cubic_root.ruchy",
-        "examples/wasm/chebyshev_eval_8.ruchy",
-        "examples/wasm/lagrange_interp_5.ruchy",
-        "examples/wasm/neville_interp_5.ruchy",
-        "examples/wasm/romberg_quad_4.ruchy",
-        "examples/wasm/gauss_legendre_4pt.ruchy",
-        "examples/wasm/simpson_composite_16.ruchy",
-    ];
-    let tmp = std::env::temp_dir().join(format!("ruchy_wave64_sims_{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).expect("mkdir");
-    for path in sims {
-        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-        let wasm = emit_direct_src(&src);
-        assert!(
-            wasm.len() < 4096,
-            "{path} wasm {} bytes >= 4096",
-            wasm.len()
-        );
-        assert!(
-            !wasm.windows(4).any(|w| w == b"wasi"),
-            "{path} must have zero WASI imports"
-        );
-        let vm = Command::new(bin())
-            .args(["run", "--engine", "vm", path])
-            .output()
-            .expect("vm");
-        assert!(vm.status.success(), "vm failed on {path}: {:?}", vm);
-        let jit = Command::new(bin())
-            .args(["run", "--engine", "jit", path])
-            .output()
-            .expect("jit");
-        assert!(jit.status.success(), "jit failed on {path}: {:?}", jit);
-        assert_eq!(
-            String::from_utf8_lossy(&jit.stdout),
-            String::from_utf8_lossy(&vm.stdout),
-            "JIT != VM on {path}"
-        );
-        if let Some(ref wt) = wasmtime {
-            let wp = tmp.join(format!(
-                "{}.wasm",
-                Path::new(path).file_stem().unwrap().to_string_lossy()
-            ));
-            std::fs::write(&wp, &wasm).expect("write wasm");
-            let out = Command::new(wt)
-                .args(["--invoke", "main"])
-                .arg(&wp)
-                .output()
-                .expect("wasmtime");
-            assert!(
-                out.status.success(),
-                "wasmtime failed on {path}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-            let vm_s = String::from_utf8_lossy(&vm.stdout).trim().to_string();
-            let wt_s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            assert_eq!(wt_s, vm_s, "WASM != VM on {path}");
-        }
-    }
-    let _ = std::fs::remove_dir_all(&tmp);
-}
 
 #[test]
 fn wave64_direct_wasm_known_tuple_and_variant_eq_folding() {
@@ -109,13 +30,11 @@ def cmp (t1 : (Int, Int)) (t2 : (Int, Int)) (v1 : Tag) (v2 : Tag) : Int :=
 def main : Int :=
   cmp (10, 20) (10, 20) (A 5) (B 5)
 "#;
-    let ast = ruchy::parse::parse(folded_src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
+    let module = lowered(folded_src);
     assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "42");
 
-    let folded_wasm = emit_direct_src(folded_src);
-    let dyn_wasm = emit_direct_src(dyn_src);
+    let folded_wasm = direct(folded_src);
+    let dyn_wasm = direct(dyn_src);
     assert!(folded_wasm.len() < 4096);
     assert!(
         folded_wasm.len() < dyn_wasm.len(),
@@ -123,17 +42,8 @@ def main : Int :=
         folded_wasm.len(),
         dyn_wasm.len()
     );
-    if let Ok(wt) = std::env::var("RUCHY_WASMTIME") {
-        let wp = std::env::temp_dir().join(format!("ruchy_w64_tv_{}.wasm", std::process::id()));
-        std::fs::write(&wp, &folded_wasm).expect("write wasm");
-        let out = Command::new(wt)
-            .args(["--invoke", "main"])
-            .arg(&wp)
-            .output()
-            .expect("wasmtime");
-        let _ = std::fs::remove_file(&wp);
-        assert!(out.status.success());
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+    if let Some(out) = in_wasmtime(&folded_wasm) {
+        assert_eq!(out, "42");
     }
 }
 
@@ -151,9 +61,7 @@ def safe_var (x : Int) : Int :=
 
 def main : Int := safe_var 9
 "#;
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
+    let module = lowered(src);
     assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "42");
 
     if let Ok(lean) = std::env::var("RUCHY_LEAN") {

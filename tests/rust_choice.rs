@@ -4,8 +4,7 @@
 //! No place of these programs faults, so all checks are taken as proven,
 //! without Lean. The Rust is built with its debug checks.
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 use emitted::both;
 
 /// `a - b` or 0, eight ways round and three with a number written out.

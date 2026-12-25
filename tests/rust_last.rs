@@ -2,8 +2,7 @@
 //! (`src/rust/last.rs`), and the program still gives what the interpreter
 //! gives.
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 use emitted::both;
 
 /// The text of the function `name`.

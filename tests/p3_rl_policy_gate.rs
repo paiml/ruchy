@@ -7,6 +7,7 @@
 //! 5. Root-Cause-Deduped EXP3 Fuzzing: strictly more distinct root causes than uniform AND ignores duplicates.
 //! 6. SHA-256 Tamper Detection: flipping 1 byte in `.apr` fails verification.
 
+use crate::four::lowered;
 use ruchy::policy::{AprPolicy, DedupedExp3, StageAGate};
 
 const PASS: StageAGate = StageAGate {
@@ -226,9 +227,7 @@ def main : f64 :=
   let u := threefry_f64 [1, 2, 3, 4] [0, 0, 0, 0]
   u[0] + u[1] + u[2] + u[3]
 "#;
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
+    let module = lowered(src);
     let lean = ruchy::vc::file(&module, &ruchy::oblige::all(&module, &[]));
     // All 4 index obligations (u[0]..u[3]) must be stated with concrete `((4 : Int))` length!
     assert!(

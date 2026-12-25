@@ -1,8 +1,7 @@
 //! A loop the emitter runs over strips of its vectors gives what the
 //! interpreter gives, also where a strip is missing (`src/rust/strips.rs`).
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 use emitted::{both, rust};
 
 /// The strips the Rust takes: `strips::<_, 4>(h1, r2, r3)` is `4 h1`.

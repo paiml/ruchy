@@ -4,6 +4,7 @@
 name = "ruchy"
 version = "5.20.0"
 edition = "2021"
+autotests = false
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/ruchy"
@@ -13,6 +14,7 @@ include = [
   "src/**",
   "tests/**",
   # It needs examples/replace, a crate of its own, which no package can hold.
+  "!tests/repo.rs",
   "!tests/replace_example.rs",
   # And this one examples/judge, which is not in the package either.
   "!tests/judge.rs",
@@ -74,6 +76,60 @@ path = "src/lib.rs"
 [[bin]]
 name = "ruchy"
 path = "src/main.rs"
+
+# Two programs hold most tests (see their first lines). The others are called by name in CI,
+# or need a quiet host.
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "repo"
+path = "tests/repo.rs"
+
+[[test]]
+name = "r3"
+path = "tests/r3.rs"
+
+[[test]]
+name = "r4"
+path = "tests/r4.rs"
+
+[[test]]
+name = "r5"
+path = "tests/r5.rs"
+
+[[test]]
+name = "fuzz"
+path = "tests/fuzz.rs"
+
+[[test]]
+name = "wasm"
+path = "tests/wasm.rs"
+
+[[test]]
+name = "judge"
+path = "tests/judge.rs"
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+
+[[test]]
+name = "readme_contract"
+path = "tests/readme_contract.rs"
+
+[[test]]
+name = "vc"
+path = "tests/vc.rs"
+
+[[test]]
+name = "m2_proof_core_gate"
+path = "tests/m2_proof_core_gate.rs"
+
+[[test]]
+name = "prelude_proofs"
+path = "tests/prelude_proofs.rs"
 
 [dependencies]
 # paiml crates only (allowlist.txt), each with no third-party dependency.

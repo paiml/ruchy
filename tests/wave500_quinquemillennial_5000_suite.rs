@@ -3,30 +3,6 @@
 use std::path::Path;
 use std::process::Command;
 
-fn wasmtime_bin() -> Option<String> {
-    std::env::var("RUCHY_WASMTIME")
-        .ok()
-        .filter(|s| !s.is_empty())
-}
-
-fn new_sim_names() -> Vec<String> {
-    let mut names = Vec::with_capacity(1000);
-    for i in 1..=250 {
-        names.push(format!("quin_f64_sim_{i:03}.ruchy"));
-    }
-    for i in 1..=250 {
-        names.push(format!("quin_f32_sim_{i:03}.ruchy"));
-    }
-    for i in 1..=250 {
-        names.push(format!("quin_mix_sim_{i:03}.ruchy"));
-    }
-    for i in 1..=249 {
-        names.push(format!("quin_game_sim_{i:03}.ruchy"));
-    }
-    names.push("quinquemillennial_5000_sovereign_apex.ruchy".to_string());
-    names
-}
-
 fn new_yaml_names() -> Vec<String> {
     let mut names = Vec::with_capacity(100);
     for i in 1..=50 {
@@ -102,53 +78,6 @@ fn wave500_sexcentennial_600_yaml_modules_batch_baked_verified_and_tamper_checke
         .expect("verify tampered");
     assert!(!bad.status.success(), "tampered INDEX.txt must be rejected");
     let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn wave500_quinquemillennial_1000_sims_bit_exact_and_sub_4kib() {
-    let wt = wasmtime_bin();
-    let dir = std::env::temp_dir().join(format!("ruchy-w500-sims-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    for (idx, name) in new_sim_names().iter().enumerate() {
-        let src = std::fs::read_to_string(Path::new("examples/wasm").join(name)).expect("read");
-        let module = ruchy::lower::lower(
-            &ruchy::check::check(&ruchy::parse::parse(&src).expect("parse")).expect("check"),
-        );
-        let vm_out = ruchy::vm::run(&module).expect("vm").trim().to_string();
-        let mut sink = Vec::new();
-        let jit_out = ruchy::vm::run_with(&module, &mut sink, ruchy::vm::Engine::Jit)
-            .expect("jit")
-            .trim()
-            .to_string();
-        assert_eq!(vm_out, jit_out, "{name}: VM != JIT");
-        let wasm = ruchy::wasm::emit::emit_direct(&module, &[]).expect("wasm");
-        assert!(
-            wasm.len() < 4096,
-            "{name}: wasm size {} >= 4096",
-            wasm.len()
-        );
-        // Sampled + apex wasmtime execution to keep suite fast while proving 0-ULP WASM parity across all 4 families
-        if let Some(ref wt_bin) = wt {
-            if idx % 25 == 0 || idx == 999 {
-                let wf = dir.join(format!("{name}.wasm"));
-                std::fs::write(&wf, &wasm).expect("write");
-                let out = Command::new(wt_bin)
-                    .args(["--invoke", "main"])
-                    .arg(&wf)
-                    .output()
-                    .expect("wasmtime");
-                assert!(out.status.success(), "{name}: wasmtime failed");
-                let w_val: f64 = String::from_utf8_lossy(&out.stdout)
-                    .trim()
-                    .parse()
-                    .expect("f64");
-                let vm_val: f64 = vm_out.parse().expect("f64");
-                assert_eq!(vm_val.to_bits(), w_val.to_bits(), "{name}: VM != WASM");
-            }
-        }
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

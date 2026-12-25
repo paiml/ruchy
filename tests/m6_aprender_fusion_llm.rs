@@ -1,8 +1,5 @@
+use crate::four::bin;
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
 
 #[test]
 fn pure_pipeline_fusion_and_zero_dyn_fn_match_interpreter() {

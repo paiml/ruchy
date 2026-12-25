@@ -2,8 +2,7 @@
 //! Rust's own methods of these names give for a `u64`, and leave nothing to
 //! prove.
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 
 use ruchy::ir::Module;
 use ruchy::vm::{run_with, Engine, Fault};

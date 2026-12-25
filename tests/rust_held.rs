@@ -2,8 +2,7 @@
 //! the interpreter: at any depth, without a call for each level
 //! (`src/rust/held.rs`).
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 use emitted::{both, rust};
 
 /// The program makes a value of a million levels with `next`, from `first`, and

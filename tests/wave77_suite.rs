@@ -2,79 +2,8 @@
 //! + Direct WASM `sum` f32 Constant Folding & Loop-Free `sum(1..=4)` Unrolling
 //! + Prover Power 62.0 (`combine_like_terms` linear combination folding).
 
+use crate::four::{bin, direct, lowered};
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
-
-fn emit_direct_src(src: &str) -> Vec<u8> {
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
-    ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct")
-}
-
-const SIMS: &[&str] = &[
-    "michaelis_menten_ode",
-    "hill_binding_curve",
-    "lotka_volterra_2sp",
-    "sis_endemic_ode",
-    "seir_vaccine_wave",
-    "fitzhugh_nagumo_spike",
-    "hodgkin_huxley_gate",
-    "moran_allele_drift",
-    "chemostat_monod",
-    "pharmacokinetic_2comp",
-];
-
-#[test]
-fn wave77_ten_sims_vm_jit_wasm_parity_and_budget() {
-    let wasmtime = std::env::var("RUCHY_WASMTIME").ok();
-    for name in SIMS {
-        let path = format!("examples/wasm/{name}.ruchy");
-        let src = std::fs::read_to_string(&path).expect(&path);
-        let vm = Command::new(bin())
-            .args(["run", "--engine", "vm", &path])
-            .output()
-            .expect("vm");
-        assert!(vm.status.success(), "{name} vm failed: {:?}", vm);
-        let vm_out = String::from_utf8_lossy(&vm.stdout).trim().to_string();
-
-        let jit = Command::new(bin())
-            .args(["run", "--engine", "jit", &path])
-            .output()
-            .expect("jit");
-        assert!(jit.status.success(), "{name} jit failed: {:?}", jit);
-        let jit_out = String::from_utf8_lossy(&jit.stdout).trim().to_string();
-        assert_eq!(vm_out, jit_out, "{name} VM != JIT");
-
-        let bytes = emit_direct_src(&src);
-        assert!(
-            bytes.len() < 4096,
-            "{name} wasm {} bytes >= 4096",
-            bytes.len()
-        );
-        assert!(
-            !bytes.windows(4).any(|w| w == b"wasi"),
-            "{name} imported WASI"
-        );
-
-        if let Some(wt) = &wasmtime {
-            let tmp =
-                std::env::temp_dir().join(format!("ruchy_w77_{name}_{}.wasm", std::process::id()));
-            std::fs::write(&tmp, &bytes).unwrap();
-            let out = Command::new(wt)
-                .args(["run", "--invoke", "main", tmp.to_str().unwrap()])
-                .output()
-                .expect("wasmtime");
-            let _ = std::fs::remove_file(&tmp);
-            assert!(out.status.success(), "{name} wasmtime failed: {:?}", out);
-            let w_out = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            assert_eq!(vm_out, w_out, "{name} VM != Direct WASM");
-        }
-    }
-}
 
 #[test]
 fn direct_wasm_sum_unrolled_small_vec_parity() {
@@ -85,7 +14,7 @@ def tri_sum (a : f64) (b : f64) (c : f64) : f64 :=
 
 def main : f64 := tri_sum 1.25 2.5 3.75
 "#;
-    let bytes = emit_direct_src(src);
+    let bytes = direct(src);
     assert!(
         bytes.len() < 700,
         "expected loop-free unrolled sum(3) wasm, got {}",
@@ -115,9 +44,7 @@ def safe_linear (x : Int) : Int requires x >= 1 && x <= 100 :=
 
 def main : Int := safe_linear 25
 "#;
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
+    let module = lowered(src);
     assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "40");
 
     let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);

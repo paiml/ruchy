@@ -7,11 +7,8 @@
 //! - All 6 pass `ruchy bake --out --archive` + `ruchy bake --verify`.
 //! - Live Lean proves `an index is inside its vector: proven` on the kernels and `ensures` on `breakout_game.yaml`.
 
+use crate::four::bin;
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
 
 const ARTIFACTS: &[&str] = &[
     "examples/yaml/breakout_game.yaml",

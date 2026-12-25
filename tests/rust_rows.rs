@@ -6,8 +6,7 @@
 //! proven, without Lean. The Rust is built with its debug checks: each
 //! proven index and each index put into fewer bytes is then checked.
 
-#[path = "common/emitted.rs"]
-mod emitted;
+use crate::emitted;
 use emitted::{both, rust};
 
 /// How many nests run in blocks.

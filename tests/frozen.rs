@@ -3,7 +3,7 @@
 #![cfg(target_os = "linux")]
 
 #[allow(dead_code)]
-mod common;
+use crate::common;
 
 use std::collections::BTreeSet;
 use std::fs;
