@@ -30,7 +30,7 @@ impl Hasher for Spread {
 
     /// The highest bits depend on all of the number; a table takes the lowest.
     fn finish(&self) -> u64 {
-        self.0.rotate_left(26)
+        self.0.rotate_left(30)
     }
 }
 
