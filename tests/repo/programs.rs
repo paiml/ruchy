@@ -341,6 +341,10 @@ fn a_wrong_table_of_variants_is_an_error() {
         "= k.ruchy 1\na.ruchy 7 8\n",
         "= k.ruchy 1\na.ruchy 7\na.ruchy 8\n",
         "= k.ruchy 1\nk.ruchy 7\n",
+        "= k.ruchy 1\na.ruchy x\n",
+        "= k.ruchy 1 1\na.ruchy 7 8\n",
+        "= k.ruchy 1\n",
+        "= k.ruchy 1\n= k.ruchy 1\na.ruchy 7\n",
     ] {
         assert!(!by_table(wrong).status.success(), "{wrong}");
     }
@@ -349,12 +353,18 @@ fn a_wrong_table_of_variants_is_an_error() {
     let into = |before: &str, out: &str| {
         let mut script = Command::new("bash");
         script.arg("-c").arg(format!(
-            "{before} exec bash scripts/examples.sh \"$1\" \"$2\""
+            "{before} exec bash scripts/examples.sh \"$1\" {out}"
         ));
-        script.arg("_").arg(&dir).arg(dir.join(out));
+        script.arg("_").arg(&dir).arg(dir.join("out"));
         script.output().expect("bash starts").status.success()
     };
-    assert!(into("", "room"));
-    assert!(!into("trap '' XFSZ; ulimit -f 0;", "full"));
+    assert!(into("", "\"$2\""));
+    assert!(!into("trap '' XFSZ; ulimit -f 0;", "\"$2\""));
+    assert!(!into("", "> /dev/full"));
+    // One byte too long, and that is the last newline.
+    let long = format!("def main : Int := 1\n-- {}\n", "x".repeat(1001));
+    std::fs::write(dir.join("k.ruchy"), long).expect("write");
+    assert!(into("", "\"$2\""));
+    assert!(!into("trap '' XFSZ; ulimit -f 1;", "\"$2\""));
     std::fs::remove_dir_all(&dir).expect("remove");
 }

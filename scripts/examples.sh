@@ -25,9 +25,13 @@ LC_ALL=C awk -v out="$out" '
     print "examples.sh: " what "\n" > "/dev/stderr"
     exit 1
   }
-  function load(file, line, text, got) {
-    while ((got = (getline line < file)) > 0) text = text line "\n"
-    if (got < 0 || text == "") stop("cannot read " file)
+  # The whole file, to its last newline: byte 1 stands in none.
+  function load(file, text, more, lines) {
+    lines = RS
+    RS = "\001"
+    if ((getline text < file) < 1 || text == "") stop("cannot read " file)
+    if ((getline more < file) != 0) stop("byte 1 in " file)
+    RS = lines
     close(file)
     return text
   }
@@ -45,6 +49,8 @@ LC_ALL=C awk -v out="$out" '
     for (i = 2; i < ARGC; i++) { put(ARGV[i], load(ARGV[i])); ARGV[i] = "" }
   }
   $1 == "=" {
+    if (alone != "") stop("no program of " alone)
+    alone = $2
     rest = load($2)
     split("", number)
     for (count = 0; match(rest, /[0-9]+(\.[0-9]+)?/); rest = substr(rest, RSTART + RLENGTH)) {
@@ -52,15 +58,19 @@ LC_ALL=C awk -v out="$out" '
       number[count] = substr(rest, RSTART, RLENGTH)
     }
     places = split($0, place, " ")
-    for (i = 3; i <= places; i++) if (!(place[i] in number)) stop($2 " has no number " place[i])
+    for (i = 3; i <= places; i++) if (!(place[i] in number) || place[i] + 0 <= place[i - 1] + 0) stop($2 " has no number " place[i] " here")
     next
   }
   {
     if (NF != places - 1) stop("line " NR " has " NF " fields")
-    for (i = 3; i <= places; i++) number[place[i]] = $(i - 1)
+    alone = ""
+    for (i = 3; i <= places; i++) {
+      if ($(i - 1) !~ /^[0-9]+(\.[0-9]+)?$/) stop("line " NR ": not a number: " $(i - 1))
+      number[place[i]] = $(i - 1)
+    }
     text = ""
     for (i = 1; i <= count; i++) text = text before[i] number[i]
     put($1, text rest)
   }
-  END { if (NR == 0 && !stopped) stop("variants.txt is empty") }
-' variants.txt "${files[@]}"
+  END { if (!stopped && (NR == 0 || alone != "")) stop("variants.txt ends too early") }
+' variants.txt "${files[@]}" | cat # which says that stdout is full; not every awk does
