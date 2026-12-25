@@ -125,6 +125,28 @@ impl BanditArm {
         false
     }
 
+    /// Takes `A` and `b` from a `stat:` line, if the weights follow from them.
+    #[cfg(not(target_family = "wasm"))]
+    fn restore(&mut self, line: &str) -> Result<(), String> {
+        let refused = |why: &str| format!("policy refused: stat of arm {}: {why}", self.name);
+        let (a, b) = line.split_once(' ').ok_or_else(|| refused("malformed"))?;
+        let (a, b) = (floats(a)?, floats(b)?);
+        let d = self.theta.len();
+        if a.len() != d * d || b.len() != d || a.iter().chain(&b).any(|x| !x.is_finite()) {
+            return Err(refused("wrong size, or a number that is not finite"));
+        }
+        let solved = trueno_solve::cholesky_f64(&a, d)
+            .ok()
+            .and_then(|c| c.solve(&b).ok())
+            .ok_or_else(|| refused("not positive definite"))?;
+        let near = |(x, y): (&f64, &f64)| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+        if !solved.iter().zip(&self.theta).all(near) {
+            return Err(refused("the weights are not its solution"));
+        }
+        (self.a_mat, self.b_vec) = (a, b);
+        Ok(())
+    }
+
     /// Deterministic no-FMA dot product `x · theta`.
     pub fn score(&self, ctx: &[f64]) -> f64 {
         let mut acc = 0.0f64;
@@ -133,6 +155,28 @@ impl BanditArm {
         }
         acc
     }
+}
+
+/// The bits of the numbers in hex, with commas.
+#[cfg(not(target_family = "wasm"))]
+fn hexes(all: &[f64]) -> String {
+    let all: Vec<String> = all
+        .iter()
+        .map(|x| format!("{:016x}", x.to_bits()))
+        .collect();
+    all.join(",")
+}
+
+/// The numbers that `hexes` wrote.
+#[cfg(not(target_family = "wasm"))]
+fn floats(text: &str) -> Result<Vec<f64>, String> {
+    text.split(',')
+        .map(|h| {
+            u64::from_str_radix(h, 16)
+                .map(f64::from_bits)
+                .map_err(|_| format!("policy refused: invalid f64 hex `{h}`"))
+        })
+        .collect()
 }
 
 /// Deterministic Ridge Linear Contextual Bandit (`policy/aprender-tuner.apr`).
@@ -177,18 +221,18 @@ impl AprPolicy {
         let _ = writeln!(body, "dim: {}", self.dim);
         let _ = writeln!(body, "arms: {}", self.arms.len());
         for arm in &self.arms {
-            let weights: Vec<String> = arm
-                .theta
-                .iter()
-                .map(|w| format!("{:016x}", w.to_bits()))
-                .collect();
             let _ = writeln!(
                 body,
                 "arm: {} {} {}",
                 arm.name,
                 arm.updates,
-                weights.join(",")
+                hexes(&arm.theta)
             );
+            // What the weights follow from. Without it, a policy that is read
+            // back gives one new observation as much say as all before it.
+            if arm.updates > 0 {
+                let _ = writeln!(body, "stat: {} {}", hexes(&arm.a_mat), hexes(&arm.b_vec));
+            }
         }
         let hex = crate::bake::hex_sha256(body.as_bytes());
         format!("{body}sha256: {hex}\n")
@@ -233,15 +277,7 @@ impl AprPolicy {
                 let updates: u64 = parts[1]
                     .parse()
                     .map_err(|_| "policy refused: invalid updates".to_string())?;
-                let theta: Result<Vec<f64>, String> = parts[2]
-                    .split(',')
-                    .map(|h| {
-                        u64::from_str_radix(h, 16)
-                            .map(f64::from_bits)
-                            .map_err(|_| format!("policy refused: invalid f64 hex `{h}`"))
-                    })
-                    .collect();
-                let theta = theta?;
+                let theta = floats(parts[2])?;
                 if theta.len() != dim {
                     return Err("policy refused: arm weight dim mismatch".to_string());
                 }
@@ -253,6 +289,11 @@ impl AprPolicy {
                 arm.theta = theta;
                 arm.updates = updates;
                 arms.push(arm);
+            } else if let Some(v) = line.strip_prefix("stat: ") {
+                let arm = arms
+                    .last_mut()
+                    .ok_or_else(|| "policy refused: stat before its arm".to_string())?;
+                arm.restore(v)?;
             }
         }
         if schema != "aprender-rl-policy-v1"
@@ -821,6 +862,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 }
                 if rows.len() == 4 {
                     let (base_us, base_kib, base_loc, ref base_out, _) = rows[0];
+                    let mut learned = false;
                     for (k, (med_us, kib, loc, out_b, ok)) in rows.iter().enumerate() {
                         let out_s = String::from_utf8_lossy(out_b);
                         let vm_ok = vm_expected
@@ -835,15 +877,22 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         };
                         let speedup = (base_us as f64) / (*med_us as f64);
                         let reward = pareto_reward(speedup, *kib, base_kib, *loc, base_loc);
-                        pol.arms[k].observe(&ctx, reward, gate);
+                        learned |= pol.arms[k].observe(&ctx, reward, gate);
                     }
-                    trained += 1;
+                    // A kernel whose every observation the gate rejects taught nothing.
+                    trained += usize::from(learned);
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp);
             if trained == 0 {
+                let why = match use_prove {
+                    true => "",
+                    false => ": without RUCHY_LEAN the gate rejects every observation",
+                };
                 return (
-                    Err("policy train-rust: 0 kernels trained (anti-vacuity)\n".into()),
+                    Err(format!(
+                        "policy train-rust: 0 kernels trained (anti-vacuity){why}\n"
+                    )),
                     1,
                 );
             }
