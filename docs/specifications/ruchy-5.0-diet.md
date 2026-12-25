@@ -94,7 +94,7 @@ Measure, on x86-64 and arm64:
 - code generation at least 1,000,000 IR operations per second per core, with parsing and inference timed and reported separately;
 - process start to first result under 10 ms for a hello program, with the prelude bound lazily;
 - steady-state speed at least 3x the interpreter on the geometric mean of the benchmark set, and no slower than an absolute time per benchmark that Phase 0 freezes from a prototype of three stencils. The interpreter is a register bytecode VM. Neither figure changes after Phase 0. An IR operation is one line of the canonical dump (section 6.2).
-Result (`tests/r5.rs`, 2026-12-22): met on arm64 (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host. The absolute times were not frozen in Phase 0, so this departs from the text above: they are in `bench/r5/absolute.tsv`, taken on a quiet host from the JIT that came with that file, a tenth more than each program took, and are frozen with the set (`bench/r5/FROZEN.sha256`).
+Result (`tests/r5.rs`, 2026-12-25): met on arm64, 5.5 million operations a second, 0.59 ms to the first result and 7.33 times the interpreter (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host. The absolute times were not frozen in Phase 0, so this departs from the text above: they are in `bench/r5/absolute.tsv`, taken on a quiet host from the JIT that came with that file, a tenth more than each program took, and are frozen with the set (`bench/r5/FROZEN.sha256`).
 
 **R6. Terse grammar.**
 Measure: the core grammar file has at most 60 productions. Corpus programs have at least 30% fewer tokens than the same programs in the old grammar (the grammar at tag `v5.0.0-beta.3`), counting lexical tokens only (no indent, dedent or newline tokens on either side).

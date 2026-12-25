@@ -54,33 +54,37 @@ and the test fails there.
 
 ## Results on arm64
 
-Cortex-X925, one core, 2026-12-22, load 0.77 to 0.81 at the start.
+Cortex-X925, one core, 2026-12-25, load 0.41 to 0.65 at the start.
 
-R5 is met: the geometric mean is 8.38 times the interpreter, every
-program is within its limit, the first result comes after 0.65 ms, and
-5,590,147 operations a second become machine code (4,666,181 with the
+R5 is met: the geometric mean is 7.33 times the interpreter, every
+program is within its limit, the first result comes after 0.59 ms, and
+5,470,384 operations a second become machine code (4,592,279 with the
 bytecode they are made from).
+
+The number of times depends on the interpreter's speed as much as on the
+machine code's. On 2026-12-22 it was 8.38. The machine code takes the same time
+as then, within 4%; the interpreter became faster (#737).
 
 | Program | Interpreter, ms | Machine code, ms | Times |
 |---|---|---|---|
-| `calls` | 48.56 | 4.75 | 10.23 |
-| `cholesky` | 5.20 | 3.37 | 1.54 |
-| `collatz` | 211.90 | 12.69 | 16.70 |
-| `float` | 383.13 | 22.06 | 17.36 |
-| `fold` | 61.74 | 35.11 | 1.76 |
-| `gather` | 35.50 | 2.60 | 13.63 |
-| `list` | 167.31 | 44.35 | 3.77 |
-| `loop` | 429.93 | 24.76 | 17.37 |
-| `matmul` | 39.52 | 2.29 | 17.27 |
-| `record` | 84.81 | 26.82 | 3.16 |
-| `sieve` | 32.11 | 1.87 | 17.21 |
-| `vector` | 44.68 | 2.53 | 17.66 |
+| `calls` | 45.08 | 4.88 | 9.24 |
+| `cholesky` | 5.06 | 3.38 | 1.50 |
+| `collatz` | 194.13 | 13.01 | 14.92 |
+| `float` | 305.22 | 22.32 | 13.67 |
+| `fold` | 54.31 | 34.47 | 1.58 |
+| `gather` | 29.63 | 2.67 | 11.09 |
+| `list` | 163.82 | 45.14 | 3.63 |
+| `loop` | 334.63 | 24.89 | 13.44 |
+| `matmul` | 33.39 | 2.29 | 14.58 |
+| `record` | 78.23 | 25.89 | 3.02 |
+| `sieve` | 30.67 | 1.92 | 15.96 |
+| `vector` | 35.99 | 2.54 | 14.17 |
 
 `cholesky` and `fold` gain least. `cholesky` spends its time in a
 built-in that both engines call, and the machine code of `fold` goes
 through the interpreter's `fold` for every element.
 
-R3 is met: `ruchy run` is sooner than cargo on every program, by 1.7
+R3 is met (2026-12-22): `ruchy run` is sooner than cargo on every program, by 1.7
 times on `list` at the least. This run held cargo to one core as well. The last column divides the faster of the
 two cargo builds by `ruchy run`.
 
