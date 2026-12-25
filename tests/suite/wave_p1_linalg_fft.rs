@@ -1,8 +1,5 @@
-use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
+use crate::four::{by, rust_agrees};
+use ruchy::vm::Engine;
 
 #[test]
 fn linalg_lu_qr_and_fft_transpile_and_match_interpreter() {
@@ -38,52 +35,8 @@ def main : Int :=
     | Err _ => 0
   q_ok + l_ok + f_ok + r_ok
 "#;
-    let dir = std::env::temp_dir().join(format!("ruchy-p1-linalg-fft-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rpath = dir.join("p1.ruchy");
-    let rspath = dir.join("p1.rs");
-    let exe = dir.join("p1");
-    std::fs::write(&rpath, src).unwrap();
-
-    let vm = Command::new(bin())
-        .args(["run", "--engine", "vm"])
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&vm.stdout).trim(), "4");
-
-    let tr = Command::new(bin())
-        .arg("transpile")
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        tr.status.success(),
-        "transpile failed: {}",
-        String::from_utf8_lossy(&tr.stderr)
-    );
-    std::fs::write(&rspath, &tr.stdout).unwrap();
-
-    let rc = Command::new("rustc")
-        .args(["-O", "-o"])
-        .arg(&exe)
-        .arg(&rspath)
-        .output()
-        .unwrap();
-    assert!(
-        rc.status.success(),
-        "rustc failed: {}",
-        String::from_utf8_lossy(&rc.stderr)
-    );
-    let native = Command::new(&exe).output().unwrap();
-    assert!(native.status.success());
-    assert_eq!(vm.stdout, native.stdout);
-    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(by(Engine::Interpreter, src), "4");
+    rust_agrees(src);
 }
 
 #[test]
@@ -96,52 +49,5 @@ def main : Vec Nat 4 :=
     | Some b => [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
     | None => [0, 0, 0, 0]
 "#;
-    let dir = std::env::temp_dir().join(format!("ruchy-p2-rand-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rpath = dir.join("rand.ruchy");
-    let rspath = dir.join("rand.rs");
-    let exe = dir.join("rand");
-    std::fs::write(&rpath, src).unwrap();
-
-    let vm = Command::new(bin())
-        .args(["run", "--engine", "vm"])
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-
-    let tr = Command::new(bin())
-        .arg("transpile")
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        tr.status.success(),
-        "transpile failed: {}",
-        String::from_utf8_lossy(&tr.stderr)
-    );
-    std::fs::write(&rspath, &tr.stdout).unwrap();
-
-    let rc = Command::new("rustc")
-        .args(["-O", "-o"])
-        .arg(&exe)
-        .arg(&rspath)
-        .output()
-        .unwrap();
-    assert!(
-        rc.status.success(),
-        "rustc failed: {}",
-        String::from_utf8_lossy(&rc.stderr)
-    );
-    let native = Command::new(&exe).output().unwrap();
-    assert!(native.status.success());
-    assert_eq!(
-        vm.stdout, native.stdout,
-        "Philox/Threefry bit-exact mismatch!"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    rust_agrees(src);
 }

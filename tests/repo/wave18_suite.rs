@@ -4,7 +4,7 @@
 //! - Prover Power 16.0: Lean `Val::Variant` propagation through `Op::Variant` + `match` / `Op::Payload`
 //! - 28th–31st flagship < 4 KiB zero-WASI sims (30 `.ruchy` flagship Direct-WASM sims milestone!)
 
-use crate::four::{by, by_rust, direct, engines, in_wasmtime, proven};
+use crate::four::{engines, proven};
 
 #[test]
 fn wave18_direct_wasm_call_indirect_and_dynamic_map_fold() {
@@ -33,33 +33,6 @@ def main : Int :=
   f 10 + total_y
 "#;
     assert_eq!(engines(src), "102");
-}
-
-#[test]
-fn wave18_four_new_flagship_sims_four_way_bit_exact() {
-    for file in [
-        "examples/wasm/simpson_quadrature.ruchy",
-        "examples/wasm/bisection_root.ruchy",
-        "examples/wasm/spring_cloth_1d.ruchy",
-        "examples/wasm/matrix_2d_stencil.ruchy",
-    ] {
-        let src = std::fs::read_to_string(file).expect(file);
-        let vm_out = by(ruchy::vm::Engine::Interpreter, &src);
-        let jit_out = by(ruchy::vm::Engine::Jit, &src);
-        let rs_out = by_rust(&src);
-        let bytes = direct(&src);
-        assert!(
-            bytes.len() < 4096,
-            "{file} wasm size {} >= 4096",
-            bytes.len()
-        );
-        assert!(!bytes.windows(4).any(|w| w == b"wasi"));
-        assert_eq!(jit_out, vm_out, "{file} JIT != VM");
-        assert_eq!(rs_out, vm_out, "{file} rustc -O != VM");
-        if let Some(w) = in_wasmtime(&bytes) {
-            assert_eq!(w, vm_out, "{file} WASM != VM");
-        }
-    }
 }
 
 #[test]

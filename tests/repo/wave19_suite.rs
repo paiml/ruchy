@@ -4,7 +4,7 @@
 //! - Prover Power 17.0: Lean `Op::IsVariant` static tag resolution (proves unreachable `match` arms!)
 //! - 32nd–35th flagship < 4 KiB zero-WASI sims (VM == JIT == WASM == rustc -O)
 
-use crate::four::{by, by_rust, direct, engines, in_wasmtime, proven};
+use crate::four::{engines, proven};
 
 #[test]
 fn wave19_direct_wasm_primref_in_map_and_callreg() {
@@ -38,33 +38,6 @@ def main : Int :=
   score
 "#;
     assert_eq!(engines(src), "15");
-}
-
-#[test]
-fn wave19_four_new_flagship_sims_four_way_bit_exact() {
-    for file in [
-        "examples/wasm/dft_spectrum.ruchy",
-        "examples/wasm/monte_carlo_pi.ruchy",
-        "examples/wasm/verlet_pendulum_2d.ruchy",
-        "examples/wasm/pagerank_graph.ruchy",
-    ] {
-        let src = std::fs::read_to_string(file).expect(file);
-        let vm_out = by(ruchy::vm::Engine::Interpreter, &src);
-        let jit_out = by(ruchy::vm::Engine::Jit, &src);
-        let rs_out = by_rust(&src);
-        let bytes = direct(&src);
-        assert!(
-            bytes.len() < 4096,
-            "{file} wasm size {} >= 4096",
-            bytes.len()
-        );
-        assert!(!bytes.windows(4).any(|w| w == b"wasi"));
-        assert_eq!(jit_out, vm_out, "{file} JIT != VM");
-        assert_eq!(rs_out, vm_out, "{file} rustc -O != VM");
-        if let Some(w) = in_wasmtime(&bytes) {
-            assert_eq!(w, vm_out, "{file} WASM != VM");
-        }
-    }
 }
 
 #[test]

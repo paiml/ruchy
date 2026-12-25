@@ -126,23 +126,59 @@ fn a_wrong_value_is_found() {
     std::panic::catch_unwind(|| in_one_wasmtime(&wrong)).expect_err("one bit less");
 }
 
-macro_rules! tenths {
-    ($($name:ident $part:expr),*) => {
+macro_rules! parts {
+    ($of:ident: $($name:ident $part:expr),*) => {
         $(#[test]
         fn $name() {
-            tenth($part);
+            $of($part);
         })*
     };
 }
 
-tenths!(programs_0 0, programs_1 1, programs_2 2, programs_3 3, programs_4 4);
-tenths!(programs_5 5, programs_6 6, programs_7 7, programs_8 8, programs_9 9);
+parts!(tenth: programs_0 0, programs_1 1, programs_2 2, programs_3 3, programs_4 4);
+parts!(tenth: programs_5 5, programs_6 6, programs_7 7, programs_8 8, programs_9 9);
+parts!(in_rust: in_rust_0 0, in_rust_1 1, in_rust_2 2, in_rust_3 3);
 
-/// The two largest milestones, compiled by `rustc -O`, give the same.
-#[test]
-fn two_programs_agree_with_their_rust() {
-    for name in ["quinquemillennial_5000", "septemmillennial_7000"] {
-        let file = format!("examples/wasm/{name}_sovereign_apex.ruchy");
+/// Programs whose Rust, compiled by `rustc -O`, has to give the same. `ruchy
+/// bench` asks that of `EXPORTED`.
+const IN_RUST: [&str; 31] = [
+    "bellman_ford_path",
+    "bezier_curve_eval",
+    "bisection_root",
+    "black_scholes_mc",
+    "cellular_traffic",
+    "conjugate_gradient",
+    "crc32_checksum",
+    "dft_spectrum",
+    "floyd_warshall_4x4",
+    "gaussian_elim_3x3",
+    "huffman_tree_sum",
+    "k_means_1d",
+    "knapsack_01_dp",
+    "levenshtein_edit",
+    "mandelbrot_escape",
+    "matrix_2d_stencil",
+    "monte_carlo_pi",
+    "newton_raphson_sys",
+    "pagerank_graph",
+    "particle_swarm_vec",
+    "prime_sieve_count",
+    "ray_sphere_trace",
+    "rk4_orbital_2body",
+    "runge_kutta_sir_age",
+    "schrodinger_1d",
+    "simpson_quadrature",
+    "spring_cloth_1d",
+    "state_machine_fsm",
+    "verlet_pendulum_2d",
+    "quinquemillennial_5000_sovereign_apex",
+    "septemmillennial_7000_sovereign_apex",
+];
+
+/// One of four parts of them.
+fn in_rust(part: usize) {
+    for name in IN_RUST.iter().skip(part).step_by(4) {
+        let file = format!("examples/wasm/{name}.ruchy");
         rust_agrees(&std::fs::read_to_string(file).expect("the program"));
     }
 }

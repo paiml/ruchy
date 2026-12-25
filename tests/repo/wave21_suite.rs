@@ -4,7 +4,7 @@
 //! - Prover Power 19.0: Lean `Val::Variant` branch join across `Op::If`
 //! - 41st–45th flagship < 4 KiB zero-WASI sims (45 `.ruchy` flagship Direct-WASM sims!)
 
-use crate::four::{by, by_rust, direct, in_wasmtime, proven};
+use crate::four::{by, direct, in_wasmtime, proven};
 
 #[test]
 fn wave21_jit_setfield_unique_and_shared_cow_plus_bool_eq_ne() {
@@ -27,34 +27,6 @@ def main : Int :=
     assert!(bytes.len() < 4096);
     if let Some(w) = in_wasmtime(&bytes) {
         assert_eq!(w, vm_out);
-    }
-}
-
-#[test]
-fn wave21_five_new_flagship_sims_four_way_bit_exact_reaching_45() {
-    for file in [
-        "examples/wasm/gaussian_elim_3x3.ruchy",
-        "examples/wasm/newton_raphson_sys.ruchy",
-        "examples/wasm/prime_sieve_count.ruchy",
-        "examples/wasm/runge_kutta_sir_age.ruchy",
-        "examples/wasm/bellman_ford_path.ruchy",
-    ] {
-        let src = std::fs::read_to_string(file).expect(file);
-        let vm_out = by(ruchy::vm::Engine::Interpreter, &src);
-        let jit_out = by(ruchy::vm::Engine::Jit, &src);
-        let rs_out = by_rust(&src);
-        let bytes = direct(&src);
-        assert!(
-            bytes.len() < 4096,
-            "{file} wasm size {} >= 4096",
-            bytes.len()
-        );
-        assert!(!bytes.windows(4).any(|w| w == b"wasi"));
-        assert_eq!(jit_out, vm_out, "{file} JIT != VM");
-        assert_eq!(rs_out, vm_out, "{file} rustc -O != VM");
-        if let Some(w) = in_wasmtime(&bytes) {
-            assert_eq!(w, vm_out, "{file} WASM != VM");
-        }
     }
 }
 
