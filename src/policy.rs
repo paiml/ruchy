@@ -135,9 +135,7 @@ impl BanditArm {
         if a.len() != d * d || b.len() != d || a.iter().chain(&b).any(|x| !x.is_finite()) {
             return Err(refused("wrong size, or a number that is not finite"));
         }
-        let solved = trueno_solve::cholesky_f64(&a, d)
-            .ok()
-            .and_then(|c| c.solve(&b).ok())
+        let solved = crate::aprender::solve_definite(&a, d, &b)
             .ok_or_else(|| refused("not positive definite"))?;
         let near = |(x, y): (&f64, &f64)| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
         if !solved.iter().zip(&self.theta).all(near) {

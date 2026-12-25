@@ -42,7 +42,7 @@ pub(super) struct Window {
 
 impl Window {
     /// The one element of each slice that a turn at `at` sees.
-    pub fn of_one(at: Reg, parts: BTreeMap<String, String>) -> Window {
+    pub fn of_one(at: Reg, parts: Map<String, String>) -> Window {
         Window {
             at,
             width: 1,
@@ -337,7 +337,7 @@ impl<'a> Writer<'a> {
             Ty::Vec(item, _) if **item == Ty::F32 => 4,
             _ => 8,
         };
-        let mut writes = BTreeSet::new();
+        let mut writes = Set::new();
         written(s.body, &mut writes);
         let long = writes.iter().filter(|reg| {
             let bytes = self.arrays.get(reg).map(|n| n.min(&s.width) * size(reg));

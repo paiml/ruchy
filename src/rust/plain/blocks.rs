@@ -16,7 +16,7 @@
 use super::{Expr, Reg, Ty, Writer, R};
 use crate::ast::BinOp;
 use crate::ir::Op;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::ordered::{Map, Set};
 
 /// The fewest elements of a block for which it is worth its own sum.
 const LEAST: u128 = 128;
@@ -44,9 +44,9 @@ struct Terms<'w, 'a> {
     var: Reg,
     /// The sum, and what is written to it next.
     sum: Option<Reg>,
-    next: BTreeSet<Reg>,
+    next: Set<Reg>,
     /// The most that a register can be.
-    most: BTreeMap<Reg, u128>,
+    most: Map<Reg, u128>,
     /// The most that all turns' additions come to, for each turn.
     added: u128,
     slices: Vec<Reg>,
@@ -136,8 +136,8 @@ impl<'a> Writer<'a> {
             w: self,
             var,
             sum: None,
-            next: BTreeSet::new(),
-            most: BTreeMap::new(),
+            next: Set::new(),
+            most: Map::new(),
             added: 0,
             slices: Vec::new(),
         };
@@ -152,7 +152,7 @@ impl<'a> Writer<'a> {
         };
         let long = all.checked_div(terms.added)?;
         // A slice has one name here, also where the program has two.
-        let mut seen = BTreeSet::new();
+        let mut seen = Set::new();
         let mut slices = terms.slices;
         slices.retain(|a| seen.insert(self.names[a].text.clone()));
         let fits = self.numbers.get(&lo) == Some(&0)
@@ -173,7 +173,7 @@ impl<'a> Writer<'a> {
         self.settle(ops);
         let (sum, long) = (self.names[&b.sum].text.clone(), b.long);
         let (mut some, mut one) = (Vec::new(), Vec::new());
-        let mut parts = BTreeMap::new();
+        let mut parts = Map::new();
         for a in &b.slices {
             let (part, item) = (self.fresh(), self.fresh());
             let slice = self.names[a].text.clone();
