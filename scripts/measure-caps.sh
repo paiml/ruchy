@@ -85,7 +85,11 @@ for p in $PROGRAMS; do
   # its rounds, or this count alone would take ten minutes.
   awk '/for round in 0\.\.[0-9]+ do/ { split($0, a, /\.\.| do/); sub(/\.\.[0-9]+/, ".." int(a[2] / 20)); n++ }
     { print } END { exit n != 1 }' "bench/r4/${p%-large}-small.ruchy" >"$WORK/$p.ruchy"
-  TASKS+=("rustc:$p" "run:$p" "jit:$p" "transpile:$p")
+done
+# The longest first, so that none is still running alone at the end: under valgrind `rustc` takes
+# about a minute, `transpile` a second.
+for kind in rustc jit run transpile; do
+  for p in $PROGRAMS; do TASKS+=("$kind:$p"); done
 done
 printf '%s\n' $PROGRAMS | xargs -P "$JOBS" -I{} \
   "$RUSTC" --edition 2021 -O -C codegen-units=1 -o "$WORK/{}" "$WORK/{}.rs"

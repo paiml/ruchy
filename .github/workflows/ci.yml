@@ -23,6 +23,8 @@ jobs:
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@main
     with:
       repo: ${{ github.event.repository.name }}
+      # Its job `test` runs the unit tests of the library: no other job runs them on x86-64.
+      heavy_on: always
       coverage_on: tag
       # The shared workflow pins an x86-64-only image; without X64 a job can land on an arm64 runner and fail to pull it.
       runs_on: '["self-hosted","X64","clean-room"]'
@@ -77,30 +79,20 @@ jobs:
           workspaces: |
             .
             bench/gpu
-      - name: Read the version of Lean from its pin
-        run: |
-          set -euo pipefail
-          LEAN_VERSION=$(awk '$1 == "version" { print $2 }' lean/lean.pin)
-          test -n "$LEAN_VERSION"
-          echo "LEAN_VERSION=$LEAN_VERSION" >> "$GITHUB_ENV"
-      - name: Cache the Lean toolchain
+      - name: Cache the pinned Lean
         id: lean-cache
         uses: actions/cache@v4
         with:
-          path: ~/.elan
-          key: elan-lean-${{ env.LEAN_VERSION }}-${{ runner.arch }}
-      - name: Install the pinned Lean
+          path: /tmp/lean
+          key: lean-${{ runner.arch }}-${{ hashFiles('lean/lean.pin', 'scripts/fetch-lean.sh') }}
+      - name: Download and SHA-256 verify the pinned Lean
         if: steps.lean-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
+        run: scripts/fetch-lean.sh /tmp/lean
       - name: Verify the prelude proofs and VC theorems with Lean
         run: |
           set -euo pipefail
-          export PATH="$HOME/.elan/bin:$PATH"
-          LEAN_BIN=$(which lean)
-          "$LEAN_BIN" --version
-          export RUCHY_LEAN="$LEAN_BIN"
+          export RUCHY_LEAN=/tmp/lean/bin/lean
+          "$RUCHY_LEAN" --version
           # The programs of tests/ that hold a test whose `ignore` says that it needs Lean. The
           # one test that needs pv too is run below.
           programs=(--test suite --test repo --test cli --test vc --test prelude_proofs)
@@ -127,11 +119,20 @@ jobs:
           wait "$of_power" || failed=1
           cat /tmp/lean-lib.txt /tmp/lean-files.txt /tmp/lean-power.txt
           exit "$failed"
+      # A unit test of the library, so it is not in `wasm-and-arm64` on x86-64, and `ci / test` has
+      # no wasmtime. `cargo test` ends well too when a name fits no test: hence the count.
+      - name: Compare what the direct WASM computes on floats with the interpreter
+        run: |
+          set -euo pipefail
+          scripts/fetch-wasmtime.sh /tmp/wasmtime-bin
+          RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME=/tmp/wasmtime-bin/wasmtime \
+            cargo test --lib -- --exact wasm::parity::every_operation_on_floats_gives_the_bits_of_the_interpreter |
+            tee /tmp/parity.txt
+          grep -q '^test result: ok\. 1 passed' /tmp/parity.txt
       - name: Verify transpile --out and transpile --check on corpus
         run: |
           set -euo pipefail
-          export PATH="$HOME/.elan/bin:$PATH"
-          export RUCHY_LEAN=$(which lean)
+          export RUCHY_LEAN=/tmp/lean/bin/lean
           cargo build --bin ruchy
           OUT_DIR=$(mktemp -d)
           trap 'rm -rf "$OUT_DIR"' EXIT
@@ -164,11 +165,10 @@ jobs:
           "$PV_BIN" validate contracts/ruchy-readme-v1.yaml
           "$PV_BIN" validate contracts/ruchy-5-soundness-v1.yaml
           "$PV_BIN" validate contracts/ruchy-judge-v1.yaml
-          export PATH="$HOME/.elan/bin:$PATH"
-          RUCHY_LEAN=$(command -v lean) RUCHY_PV="$PV_BIN" \
+          RUCHY_LEAN=/tmp/lean/bin/lean RUCHY_PV="$PV_BIN" \
             cargo test --test cli pv_and_lean_take_what_transpile_out_writes -- --ignored
           cargo test --test readme_contract readme_emitted_pv_contracts_pass_pv_validate -- --ignored
-          RUCHY_LEAN=$(command -v lean) cargo test --test m2_proof_core_gate
+          RUCHY_LEAN=/tmp/lean/bin/lean cargo test --test m2_proof_core_gate
 
   wasm-and-arm64:
     name: wasm-and-arm64 (${{ matrix.os }})
@@ -178,12 +178,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # All but the unit tests of the library: those run on x86-64 in `ci / test`, and the one
+          # that needs wasmtime in `lean-and-pv`.
           - os: ubuntu-latest
-            nextest_target: x86_64-unknown-linux-gnu
-            nextest_sha: 4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
+            targets: --bins --test '*'
+          # Everything: no other job is on arm64.
           - os: ubuntu-24.04-arm
-            nextest_target: aarch64-unknown-linux-gnu
-            nextest_sha: 991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80
+            targets: ''
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -193,30 +194,15 @@ jobs:
       - name: Download and SHA-256 verify pinned wasmtime from wasm/runtime.pin
         run: scripts/fetch-wasmtime.sh /tmp/wasmtime-bin
       - name: Download and SHA-256 verify pinned cargo-nextest
-        env:
-          TAG: cargo-nextest-0.9.154
-        run: |
-          set -euo pipefail
-          ARCHIVE="${TAG}-${{ matrix.nextest_target }}.tar.gz"
-          curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/${TAG}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
-          echo "${{ matrix.nextest_sha }}  /tmp/${ARCHIVE}" | sha256sum -c -
-          mkdir -p /tmp/nextest-bin
-          tar -xf "/tmp/${ARCHIVE}" -C /tmp/nextest-bin
-          /tmp/nextest-bin/cargo-nextest nextest --version
+        run: scripts/fetch-nextest.sh /tmp/nextest-bin
       # Side by side: neither build needs the other, and each has long stretches on one processor.
       - name: Build the WASM runtime and all tests
         run: |
           set -euo pipefail
           sh wasm/build.sh &
           runtime=$!
-          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci --no-run
+          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci ${{ matrix.targets }} --no-run
           wait "$runtime"
-      - name: Run the WASM parity tests
-        run: |
-          set -euo pipefail
-          RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
-          RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime" \
-            cargo test --locked --test wasm -- --ignored
       # Only a run on `main` fills it, at the end of this job.
       - name: Fetch the programs that the tests of an earlier run built
         uses: actions/cache/restore@v4
@@ -224,9 +210,11 @@ jobs:
           path: /tmp/rustc-cache
           key: rustc-cache-${{ runner.arch }}-${{ github.sha }}
           restore-keys: rustc-cache-${{ runner.arch }}-
-      # Every test target and the doc tests, on both architectures. `#[ignore]`d tests do not run here.
+      # Every test target and the doc tests, but for what `matrix` leaves to another job. Of the
+      # `#[ignore]`d tests only those of the WASM runtime run here: four, of which two take most of
+      # the time, so the rest of the suite runs beside them.
       # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.
-      - name: Run the full test suite
+      - name: Run the full test suite and the WASM parity tests
         run: |
           set -euo pipefail
           export RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME="/tmp/wasmtime-bin/wasmtime"
@@ -238,7 +226,15 @@ jobs:
           RUSTC_VERSION=$("$RUSTC_REAL" -vV; cc --version)
           export RUSTC_REAL RUSTC_VERSION RUSTC_CACHE=/tmp/rustc-cache
           touch /tmp/rustc-began
-          PATH="/tmp/rustc-bin:$PATH" /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci
+          RUCHY_WASM_RUNTIME="$PWD/target/wasm32-wasip1/release/ruchy.wasm" \
+            cargo test --locked --test wasm -- --ignored >/tmp/parity.txt 2>&1 &
+          parity=$!
+          failed=0
+          PATH="/tmp/rustc-bin:$PATH" \
+            /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci ${{ matrix.targets }} || failed=1
+          wait "$parity" || failed=1
+          cat /tmp/parity.txt
+          test "$failed" = 0
           cargo test --locked --doc
           # What no test asked for in this run is not kept for the next.
           find /tmp/rustc-cache -type f ! -newer /tmp/rustc-began -delete
@@ -264,11 +260,16 @@ jobs:
         os: [ubuntu-26.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned compiler and valgrind
+      # Side by side. The library is most of the build that `measure-caps.sh` needs, and it finds it
+      # there. Nothing is linked yet: with valgrind come new files of the C library.
+      - name: Install the pinned compiler and valgrind, and build the library
         run: |
           set -euo pipefail
+          { sudo apt-get update -q && sudo apt-get install -yq valgrind; } >/tmp/apt.txt 2>&1 &
+          apt=$!
           rustup toolchain install 1.95.0 --profile minimal
-          sudo apt-get update -q && sudo apt-get install -yq valgrind
+          cargo +1.95.0 build --locked --release --lib --target-dir target/caps
+          wait "$apt" || { cat /tmp/apt.txt; exit 1; }
           valgrind --version
       - name: Measure
         run: scripts/measure-caps.sh caps.tsv

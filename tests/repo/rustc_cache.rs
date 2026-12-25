@@ -115,6 +115,45 @@ fn a_program_is_built_once() {
     assert_eq!(dir.calls(), before + 1);
 }
 
+/// The parts of a program in files beside its text are part of it.
+#[test]
+fn a_program_in_parts_is_built_once_for_the_same_parts() {
+    let dir = Dir::new("parts");
+    let text = "#[path = \"b.rs\"]\nmod b;\n#[path = \"way0.rs\"]\nmod way0;\nfn main() {}";
+    dir.write("b.rs", "pub mod c {}");
+    assert!(dir.built("1", text, &["-O"]));
+    assert!(dir.built("1", text, &["-O"]), "a part is not there");
+    dir.write("way0.rs", "");
+    assert!(dir.built("1", text, &["-O"]));
+    assert!(!dir.built("1", text, &["-O"]));
+    dir.write("way0.rs", "// Another text.");
+    assert!(dir.built("1", text, &["-O"]));
+    assert!(!dir.built("1", text, &["-O"]));
+    // The texts of two parts the other way round.
+    dir.write("way0.rs", "pub mod c {}");
+    dir.write("b.rs", "// Another text.");
+    assert!(dir.built("1", text, &["-O"]));
+    // Here a line `mod b;` can be for another file, or a part is not all in its text.
+    for other in [
+        "#[path = \"c.rs\"]\nmod b;",
+        "mod b;",
+        "mod a {\n#[path = \"b.rs\"]\nmod b;\n}",
+        "#[path = \"b.rs\"]\nmod b;\nmod a {\n#[path = \"way0.rs\"]\nmod way0;\n}",
+    ] {
+        assert!(dir.built("1", other, &["-O"]), "{other}");
+        assert!(dir.built("1", other, &["-O"]), "{other}");
+    }
+    for part in [
+        "mod c;",
+        "include!(\"c\");",
+        "const A: &str = env!(\"HOME\");",
+    ] {
+        dir.write("b.rs", part);
+        assert!(dir.built("1", text, &["-O"]), "{part}");
+        assert!(dir.built("1", text, &["-O"]), "{part}");
+    }
+}
+
 /// `/dev/null` is written to and stays, also for a program that is kept.
 #[test]
 fn a_program_for_a_device_does_not_replace_it() {

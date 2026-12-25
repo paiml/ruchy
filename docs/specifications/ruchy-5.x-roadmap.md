@@ -59,7 +59,7 @@ Rather than cloning Rattle's 1990s x86/OS-kernel lane, Ruchy 5.x proves the **20
 ## Standing Gates (Required on Every Versioned Milestone)
 
 1. **Living `THREAT_MODEL.md` Sync (`CLAUDE.md` Rule 3):** Every milestone PR touching `src/{wasm,rust,vc,oblige,sites,jit,mcp,mcp_http,verify}` must include a reviewed `THREAT_MODEL.md` diff listing claims added, closed, or still open, with updated test counts.
-2. **Zero Third-Party Crates (`CLAUDE.md` Rule 1):** `cargo test --test deps` passes unchanged with `Cargo.lock` containing exactly **6 packages** (`ruchy` + 5 pinned `aprender-*` leaf crates, which only the tests use).
+2. **Zero Third-Party Crates (`CLAUDE.md` Rule 1):** `cargo test --test suite deps` passes unchanged with `Cargo.lock` containing exactly **6 packages** (`ruchy` + 5 pinned `aprender-*` leaf crates, which only the tests use).
 3. **Diet & Modularity Budget:** no cap on the total of `src/` (retired by the owner on 2026-12-22 for caps on build, compile and run performance), max single `.rs` file `<= 2,000 LOC`, `cargo package` tarball `< 2 MiB`.
 4. **Books Compatibility Gate:** All 4 external book repos pass `--self-test` against the release candidate before crates.io publish.
 
@@ -184,7 +184,7 @@ Rather than cloning Rattle's 1990s x86/OS-kernel lane, Ruchy 5.x proves the **20
     3. Upgrade `src/mcp_client.rs` to strictly validate JSON-RPC `id`/`jsonrpc` and decode `Transfer-Encoding: chunked` and `text/event-stream` SSE responses; test server-to-tool forwarding explicitly (or refuse cleanly).
   * Complete MCP Streamable HTTP (`GET` SSE streams, session lifecycle, `initialize`, `MCP-Protocol-Version`, tool `annotations`: `readOnlyHint`/`destructiveHint`/`idempotentHint`).
   * **No in-crate `tls`:** Root `ruchy` remains loopback-only and 100% std-only (`Cargo.lock` == 6 packages forever). Optional TLS is deferred to a workspace-excluded `tools/ruchy-tls/` companion proxy if requested.
-* **Exit Gate:** `tests/suite/secret_flows.rs` proves a `secret Str` bound to Tool A is compile-time rejected and never transmitted to Tool B; 16 concurrent infinite-loop tool calls terminate within `2 × call_deadline` and subsequent valid calls return `200 OK`; pre-auth connection flood cannot starve authenticated callers; `src/mcp_client.rs` passes chunked JSON, SSE frame, and mismatched-`id` (`Err`) tests; pinned MCP Inspector conformance suite & recorded Claude Code transcript replay pass in CI; `cargo test --test deps` passes with 6 packages in `Cargo.lock`.
+* **Exit Gate:** `tests/suite/secret_flows.rs` proves a `secret Str` bound to Tool A is compile-time rejected and never transmitted to Tool B; 16 concurrent infinite-loop tool calls terminate within `2 × call_deadline` and subsequent valid calls return `200 OK`; pre-auth connection flood cannot starve authenticated callers; `src/mcp_client.rs` passes chunked JSON, SSE frame, and mismatched-`id` (`Err`) tests; pinned MCP Inspector conformance suite & recorded Claude Code transcript replay pass in CI; `cargo test --test suite deps` passes with 6 packages in `Cargo.lock`.
 
 ---
 

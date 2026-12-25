@@ -37,19 +37,31 @@ done
 if [ -z "$out" ] || [ ! -f "$src" ]; then build "$@"; fi
 # A device, such as `/dev/null`: as root, putting a file in its place would remove it.
 if [ -e "$out" ] && [ ! -f "$out" ]; then build "$@"; fi
+# The programs of `ruchy replace` begin with their parts: `#[path = "way0.rs"]` and `mod way0;`, for
+# a file beside the text. Those go in too, by name and digest. Only the first lines count: further
+# down such a pair can be in a `mod` with a body, and for a file in another folder.
+parts=() folder=$(dirname "$src")
+while read -r where && read -r what; do
+    [[ $where =~ ^'#[path = "'([a-z0-9_]+)'.rs"]'$ ]] || break
+    part=$folder/${BASH_REMATCH[1]}.rs
+    if [ "$what" != "mod ${BASH_REMATCH[1]};" ] || [ ! -f "$part" ]; then break; fi
+    parts+=("$part")
+done <"$src"
 # The text must be all that goes in: no other file, and nothing of the environment. So each `mod`
-# has its text with it, `env` is only the module of that name, and there is no `include`, no
-# `.incbin` and no `file!`. The words count wherever they stand: a text with one of them in a
-# comment is built too.
-words=$(tr '\n' ' ' <"$src")
+# has its text with it or is one of the parts, `env` is only the module of that name, and there is
+# no `include`, no `.incbin` and no `file!`. The words count wherever they stand: a text with one of
+# them in a comment is built too.
+words=$(cat "$src" "${parts[@]}" | tr '\n' ' ')
 count() { { grep -oE "$1" <<<"$words" || true; } | wc -l; }
 if [ "$(count '\b(include|include_str|include_bytes|incbin|option_env)\b|\bfile *(!|as\b)')" != 0 ] ||
     [ "$(count '\benv\b')" != "$(count '\benv *(::|;)')" ] ||
-    [ "$(count '\bmod\b')" != "$(count '\bmod +[A-Za-z0-9_]+ *\{')" ]; then
+    [ "$(count '\bmod\b')" != $(($(count '\bmod +[A-Za-z0-9_]+ *\{') + ${#parts[@]})) ]; then
     build "$@"
 fi
 
-key=$({ printf '%s\n' "$version" "${src##*/}" "${options[@]}" && cat "$src"; } | sha256sum)
+digests=()
+for part in "${parts[@]}"; do digests+=("${part##*/} $(sha256sum <"$part")"); done
+key=$({ printf '%s\n' "$version" "${src##*/}" "${options[@]}" "${digests[@]}" && cat "$src"; } | sha256sum)
 kept=$cache/${key%% *}
 if [ -f "$kept" ]; then
     touch -c "$kept"
