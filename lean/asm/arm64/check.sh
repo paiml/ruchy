@@ -162,7 +162,7 @@ if [ -n "$tests" ]; then
   build lnsym
   say "conformance: $tests tests for each word of count.words"
   (
-    cd "$model"
+    cd "$model" || exit 1
     ../.lake/build/bin/lnsym --num-tests "$tests" --words ../count.words
   ) |
     tail -n 12 || die "the model and this processor differ"

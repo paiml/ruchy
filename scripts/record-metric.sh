@@ -36,7 +36,7 @@ fi
 START_MS="$(cat "$START_FILE")"
 END_US=${EPOCHREALTIME/[.,]/}
 END_MS=${END_US%???}
-NOW=$(date -u -d "@${SOURCE_DATE_EPOCH:-$EPOCHSECONDS}" +%Y-%m-%dT%H:%M:%SZ)
+TZ=UTC printf -v NOW '%(%Y-%m-%dT%H:%M:%SZ)T' -1
 DURATION_MS="$((END_MS - START_MS))"
 
 # Capture result based on metric type

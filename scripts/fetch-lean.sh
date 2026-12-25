@@ -18,4 +18,4 @@ TO=$(realpath -m -- "$1")
 mkdir -p "$TO"
 tar --zstd -xf "$DIR/$ARCHIVE" -C "$TO" --strip-components=1 \
     --exclude='*/lib/lean/Lean' --exclude='*/lib/lean/Std' --exclude='*/lib/lean/Lake' --exclude='*.a'
-"$1/bin/lean" --version | tee /dev/stderr | grep -qF "version $VERSION,"
+"$TO/bin/lean" --version | tee /dev/stderr | grep -qF "version $VERSION,"

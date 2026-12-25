@@ -342,6 +342,10 @@ fn a_wrong_table_of_variants_is_an_error() {
         "= k.ruchy 1\na.ruchy 7\na.ruchy 8\n",
         "= k.ruchy 1\nk.ruchy 7\n",
         "= k.ruchy 1\na.ruchy x\n",
+        "= k.ruchy 1\na.ruchy 7\n./a.ruchy 8\n",
+        "= k.ruchy 1\n../a.ruchy 7\n",
+        "= k.ruchy 1\na.txt 7\n",
+        "= variants.txt 1\na.ruchy 7\n",
         "= k.ruchy 1 1\na.ruchy 7 8\n",
         "= k.ruchy 1\n",
         "= k.ruchy 1\n= k.ruchy 1\na.ruchy 7\n",
@@ -352,10 +356,18 @@ fn a_wrong_table_of_variants_is_an_error() {
     std::fs::write(dir.join("2d.ruchy"), "def main : Int := 1\n").expect("write");
     let digit = by_table("= 2d.ruchy 1\n3d.ruchy 7\n");
     assert!(digit.status.success(), "{digit:?}");
-    // Byte 1 comes before each name, so it can stand in no file.
-    std::fs::write(dir.join("2d.ruchy"), "def main : Int := 1\n\u{1}").expect("write");
-    assert!(!by_table("= k.ruchy 1\na.ruchy 7\n").status.success());
+    // Byte 1 comes before each name, and not every awk reads a byte 0.
+    for end in ["\u{1}", "\0"] {
+        let text = format!("def main : Int := 1\n{end}");
+        std::fs::write(dir.join("2d.ruchy"), text).expect("write");
+        assert!(!by_table("= k.ruchy 1\na.ruchy 7\n").status.success());
+    }
     std::fs::remove_file(dir.join("2d.ruchy")).expect("remove");
+    // What an editor leaves, and a folder, are no programs.
+    std::os::unix::fs::symlink("gone", dir.join(".#k.ruchy")).expect("link");
+    std::fs::create_dir(dir.join("folder.yaml")).expect("folder");
+    let other = by_table("= k.ruchy 1\na.ruchy 7\n");
+    assert!(other.status.success(), "{other:?}");
     // As on a full disk: files can be made, and nothing written to them.
     std::fs::write(dir.join("variants.txt"), "= k.ruchy 1\na.ruchy 7\n").expect("write");
     let into = |before: &str, out: &str| {
@@ -363,7 +375,7 @@ fn a_wrong_table_of_variants_is_an_error() {
         script.arg("-c").arg(format!(
             "{before} exec bash scripts/examples.sh \"$1\" {out}"
         ));
-        script.arg("_").arg(&dir).arg(dir.join("out"));
+        script.arg("_").arg(&dir).arg(dir.join("out\\t"));
         script.output().expect("bash starts").status.success()
     };
     assert!(into("", "\"$2\""));

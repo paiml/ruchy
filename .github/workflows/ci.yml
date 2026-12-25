@@ -38,11 +38,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Lint every shell script with bashrs (0 errors)
         run: |
-          export PATH="${HOME}/.cargo/bin:${PATH}"
-          if ! command -v bashrs >/dev/null 2>&1; then
-            cargo install --locked bashrs
-          fi
-          git ls-files -z '*.sh' | xargs -0 bashrs lint --level error
+          scripts/fetch-bashrs.sh "$RUNNER_TEMP/bashrs"
+          git ls-files -z '*.sh' | xargs -0 "$RUNNER_TEMP/bashrs/bashrs" lint --level error
       - name: Run examples/prove/prove-ruchy-5.sh (QUIET=1)
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"

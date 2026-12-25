@@ -4,6 +4,7 @@
 # Every program of FOLDER (examples/wasm or examples/yaml): its files, and those
 # that differ from one of them only in numbers, which stand in its variants.txt.
 # They are written to OUT, or to stdout, each after a line of byte 1 and its name.
+# A hidden file or a folder is no program. A file with a byte 0 or 1 is refused.
 #
 # variants.txt: "= FILE PLACE ..." names a file and which of its numbers change
 # (1 is the first). Each line below it is a program: its name, then its numbers.
@@ -15,30 +16,33 @@ if [ -n "${2:-}" ]; then
   mkdir -p "$out"
 fi
 cd "$folder"
-shopt -s nullglob dotglob
-files=(*.ruchy *.yaml)
-if LC_ALL=C grep -l $'\001' -- variants.txt "${files[@]}" >&2; then
-  echo "examples.sh: byte 1 stands in these files" >&2
+files=()
+for file in *.ruchy *.yaml; do
+  if [ -f "$file" ]; then files+=("$file"); fi
+done
+all() { cat -- variants.txt "${files[@]}"; }
+if ! all | tr -d '\000\001' | cmp -s - <(all); then
+  echo "examples.sh: a file cannot be read, or has a byte 0 or 1" >&2
   exit 1
 fi
-LC_ALL=C awk -v out="$out" '
+OUT=$out LC_ALL=C awk '
   function stop(what) {
     stopped = 1
     print "examples.sh: " what "\n" > "/dev/stderr"
     exit 1
   }
   # The whole file, to its last newline: byte 1 stands in none.
-  function load(file, text, more, lines) {
+  function load(file, text, lines) {
     lines = RS
     RS = "\001"
     if ((getline text < file) < 1 || text == "") stop("cannot read " file)
-    if ((getline more < file) != 0) stop("byte 0 in " file)
     RS = lines
     close(file)
     return text
   }
   # Read again: not every awk says that a disk is full.
   function put(name, text) {
+    if (name !~ /^[^.\/\n][^\/\n]*[.](ruchy|yaml)$/) stop("not a name for a program: " name)
     if (name in written) stop("two programs are called " name)
     written[name] = 1
     if (out == "") { print "\001" name "\n" text; return }
@@ -48,11 +52,13 @@ LC_ALL=C awk -v out="$out" '
   }
   BEGIN {
     ORS = ""
-    for (i = 2; i < ARGC; i++) { put(ARGV[i], load(ARGV[i])); ARGV[i] = "" }
+    out = ENVIRON["OUT"]
+    for (i = 2; i < ARGC; i++) { put(ARGV[i], load(ARGV[i])); kept[ARGV[i]] = 1; ARGV[i] = "" }
   }
   $1 == "=" {
     if (alone != "") stop("no program of " alone)
     alone = $2
+    if (!($2 in kept)) stop("no program " $2 " in the folder")
     rest = load($2)
     split("", number)
     for (count = 0; match(rest, /[0-9]+(\.[0-9]+)?/); rest = substr(rest, RSTART + RLENGTH)) {
