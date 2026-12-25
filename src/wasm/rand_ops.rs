@@ -1,6 +1,7 @@
 //! On-demand Direct-WASM 1.0 helper functions for deterministic PRNG (`threefry`)
 //! and zero-`libm`, zero-FMA IEEE-754 math (`exp_f64`, `ln_f64`).
 
+use super::steps::{below_zero, body, horner, reduced, return_if};
 use super::{
     f64c, i32c, i64c, lget, lset, ltee, uleb, F64, FAULT_MEMORY, G_FAULT, G_HEAP, I32, I64,
     MAX_MEM_BYTES,
@@ -145,14 +146,7 @@ pub(super) fn build_threefry_helper_body() -> Vec<u8> {
     lget(&mut c, out_ptr);
     c.push(0x0b);
 
-    let mut out = Vec::new();
-    uleb(&mut out, 2);
-    uleb(&mut out, 9);
-    out.push(I64);
-    uleb(&mut out, 1);
-    out.push(I32);
-    out.extend_from_slice(&c);
-    out
+    body(&[(9, I64), (1, I32)], &c)
 }
 
 /// Pure WASM 1.0 no-FMA `exp_f64(x: f64) -> f64` bit-identical to `src/det_math.rs::exp_f64`.
@@ -163,26 +157,17 @@ pub(super) fn build_exp_f64_helper_body() -> Vec<u8> {
     lget(&mut c, x);
     lget(&mut c, x);
     c.push(0x62);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::from_bits(0x7ff8_0000_0000_0000));
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::from_bits(0x7ff8_0000_0000_0000));
 
     lget(&mut c, x);
     f64c(&mut c, 709.782_712_893_384);
     c.push(0x64);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::INFINITY);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::INFINITY);
 
     lget(&mut c, x);
     f64c(&mut c, -745.133_219_101_941_2);
     c.push(0x63);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, 0.0);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, 0.0);
 
     lget(&mut c, x);
     f64c(&mut c, std::f64::consts::LOG2_E);
@@ -194,20 +179,16 @@ pub(super) fn build_exp_f64_helper_body() -> Vec<u8> {
     c.push(0xb0);
     lset(&mut c, k);
 
-    lget(&mut c, x);
-    lget(&mut c, kf);
-    f64c(&mut c, 0.693_147_180_369_123_8);
-    c.push(0xa2);
-    c.push(0xa1);
-    lget(&mut c, kf);
-    f64c(&mut c, 1.908_214_929_270_587_7e-10);
-    c.push(0xa2);
-    c.push(0xa1);
+    reduced(
+        &mut c,
+        x,
+        kf,
+        0.693_147_180_369_123_8,
+        1.908_214_929_270_587_7e-10,
+    );
     lset(&mut c, r);
 
-    f64c(&mut c, 1.0 / 39_916_800.0);
-    lset(&mut c, p);
-    for coeff in [
+    let others = [
         1.0 / 3_628_800.0,
         1.0 / 362_880.0,
         1.0 / 40_320.0,
@@ -219,14 +200,8 @@ pub(super) fn build_exp_f64_helper_body() -> Vec<u8> {
         0.5,
         1.0,
         1.0,
-    ] {
-        lget(&mut c, p);
-        lget(&mut c, r);
-        c.push(0xa2);
-        f64c(&mut c, coeff);
-        c.push(0xa0);
-        lset(&mut c, p);
-    }
+    ];
+    horner(&mut c, p, r, 1.0 / 39_916_800.0, &others);
 
     lget(&mut c, k);
     i64c(&mut c, -1022);
@@ -254,14 +229,7 @@ pub(super) fn build_exp_f64_helper_body() -> Vec<u8> {
     c.push(0x0b);
     c.push(0x0b);
 
-    let mut out = Vec::new();
-    uleb(&mut out, 2);
-    uleb(&mut out, 3);
-    out.push(F64);
-    uleb(&mut out, 1);
-    out.push(I64);
-    out.extend_from_slice(&c);
-    out
+    body(&[(3, F64), (1, I64)], &c)
 }
 
 /// Pure WASM 1.0 no-FMA `ln_f64(x: f64) -> f64` bit-identical to `src/det_math.rs::ln_f64`.
@@ -272,30 +240,19 @@ pub(super) fn build_ln_f64_helper_body() -> Vec<u8> {
     lget(&mut c, x);
     lget(&mut c, x);
     c.push(0x62);
-    lget(&mut c, x);
-    f64c(&mut c, 0.0);
-    c.push(0x63);
+    below_zero(&mut c, x);
     c.push(0x72);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::from_bits(0x7ff8_0000_0000_0000));
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::from_bits(0x7ff8_0000_0000_0000));
 
     lget(&mut c, x);
     f64c(&mut c, 0.0);
     c.push(0x61);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::NEG_INFINITY);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::NEG_INFINITY);
 
     lget(&mut c, x);
     f64c(&mut c, f64::INFINITY);
     c.push(0x61);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::INFINITY);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::INFINITY);
 
     i64c(&mut c, 0);
     lset(&mut c, e);
@@ -359,9 +316,7 @@ pub(super) fn build_ln_f64_helper_body() -> Vec<u8> {
     c.push(0xa2);
     lset(&mut c, t2);
 
-    f64c(&mut c, 1.0 / 15.0);
-    lset(&mut c, s);
-    for coeff in [
+    let others = [
         1.0 / 13.0,
         1.0 / 11.0,
         1.0 / 9.0,
@@ -369,14 +324,8 @@ pub(super) fn build_ln_f64_helper_body() -> Vec<u8> {
         1.0 / 5.0,
         1.0 / 3.0,
         1.0,
-    ] {
-        lget(&mut c, s);
-        lget(&mut c, t2);
-        c.push(0xa2);
-        f64c(&mut c, coeff);
-        c.push(0xa0);
-        lset(&mut c, s);
-    }
+    ];
+    horner(&mut c, s, t2, 1.0 / 15.0, &others);
 
     lget(&mut c, e);
     c.push(0xb9);
@@ -395,14 +344,7 @@ pub(super) fn build_ln_f64_helper_body() -> Vec<u8> {
     c.push(0xa0);
     c.push(0x0b);
 
-    let mut out = Vec::new();
-    uleb(&mut out, 2);
-    uleb(&mut out, 5);
-    out.push(F64);
-    uleb(&mut out, 2);
-    out.push(I64);
-    out.extend_from_slice(&c);
-    out
+    body(&[(5, F64), (2, I64)], &c)
 }
 
 /// Pure WASM 1.0 helper `(ptr: i32) -> i32`: converts a freshly allocated
@@ -424,8 +366,5 @@ pub(super) fn build_u64x4_to_f64x4_helper_body() -> Vec<u8> {
     }
     lget(&mut c, 0);
     c.push(0x0b);
-    let mut out = Vec::new();
-    uleb(&mut out, 0);
-    out.extend_from_slice(&c);
-    out
+    body(&[], &c)
 }
