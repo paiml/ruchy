@@ -1,4 +1,5 @@
 use super::*;
+use crate::ordered::Set;
 use std::fmt::Write;
 
 /// How each file begins: `lean::split` goes by it.
@@ -35,7 +36,7 @@ impl Walk<'_> {
     /// Which facts share an unknown with `vars`, directly or through another
     /// fact; `vars` gets the unknowns of those too. Of the `wrapped` ones only
     /// the last few: a theorem with fewer facts says no less.
-    fn linked(&self, vars: &mut BTreeSet<u32>) -> Vec<bool> {
+    fn linked(&self, vars: &mut Set<u32>) -> Vec<bool> {
         let mut used = vec![false; self.facts.len()];
         let mut room = WRAPPED;
         loop {
@@ -57,7 +58,7 @@ impl Walk<'_> {
 
     /// The unknowns `goal` names and every fact `linked` to them, with the
     /// unknowns of those. Each fact once.
-    pub(super) fn near(&self, goal: &Prop) -> (BTreeSet<u32>, Vec<&Prop>) {
+    pub(super) fn near(&self, goal: &Prop) -> (Set<u32>, Vec<&Prop>) {
         let mut vars = goal.vars.clone();
         let used = self.linked(&mut vars);
         let held = self.facts.iter().zip(&used).filter(|(_, used)| **used);
@@ -92,7 +93,11 @@ impl Walk<'_> {
     /// program writes that number.
     pub(super) fn hopeless(&self, op: BinOp, a: &Term, b: &Term, lo: i128, hi: i128) -> bool {
         let any = |t: &Term, other: &Term| {
-            let named = t.vars.first().is_some_and(|v| t.text == format!("v{v}"));
+            let named = t
+                .vars
+                .iter()
+                .next()
+                .is_some_and(|v| t.text == format!("v{v}"));
             let range = within(t, lo, hi).text;
             named
                 && t.vars.is_disjoint(&other.vars)
@@ -176,8 +181,8 @@ pub fn file(module: &Module, found: &[Obligation]) -> String {
 
 /// The theorems Lean proved, by name, from what it printed for `file`:
 /// those it says rest on nothing or only on the axioms of its logic.
-pub(super) fn proved(printed: &str) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
+pub(super) fn proved(printed: &str) -> Set<String> {
+    let mut names = Set::new();
     let mut rest = printed;
     while let Some(at) = rest.find('\'') {
         rest = &rest[at + 1..];

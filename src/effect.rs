@@ -18,6 +18,7 @@
 //! that can hold a function, because what a function handed in does is
 //! not known where the contract is written.
 
+use crate::ordered::Map;
 use crate::prelude;
 use crate::typed::{TExpr, TFn, TKind, TStmt};
 use crate::types::{Ty, TypeDef};
@@ -77,7 +78,7 @@ impl fmt::Display for Effects {
 }
 
 /// The effects of each declared function, by name.
-pub(crate) type Table = BTreeMap<String, Effects>;
+pub(crate) type Table = Map<String, Effects>;
 
 /// What an expression names: the effects of its built-ins, and its
 /// declared functions.
@@ -288,7 +289,7 @@ mod tests {
             fns: vec!["known", "unknown"],
             locals: Vec::new(),
         };
-        let table = Table::from([("known".to_string(), Effects::IO)]);
+        let table = Table::from_iter([("known".to_string(), Effects::IO)]);
         assert_eq!(uses.effects(&table), Effects::IO.with(Effects::MCP));
         assert_eq!(uses.effects(&Table::new()), Effects::MCP);
     }

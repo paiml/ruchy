@@ -7,8 +7,9 @@
 //! and the write copies if it is set. The copy has no mark.
 
 use crate::ir::{Func, Op, Reg};
+use crate::ordered::Set;
 use crate::types::Ty;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Shared {
@@ -57,7 +58,7 @@ fn stored(op: &Op) -> &[Reg] {
 
 /// The register that gets a value which another place can still hold.
 /// `results`: the functions that can return one.
-fn taken(op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
+fn taken(op: &Op, results: &Set<&str>) -> Option<Reg> {
     match op {
         Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) | Op::CallReg(d, ..) => Some(*d),
         Op::Call(d, name, _) if results.contains(name.as_str()) => Some(*d),
@@ -82,7 +83,7 @@ struct Reads {
 }
 
 impl Reads {
-    fn walk(&mut self, ops: &[Op], looped: bool, results: &BTreeSet<&str>) {
+    fn walk(&mut self, ops: &[Op], looped: bool, results: &Set<&str>) {
         for op in ops {
             let own = matches!(op, Op::Move(d, a) if d == a);
             for r in crate::verify::parts(op).1.into_iter().filter(|_| !own) {
@@ -123,7 +124,7 @@ impl Shared {
         self.held.contains(&a) || (self.again.contains(&a) && !self.moved.contains(&a))
     }
 
-    fn walk(&mut self, ops: &[Op], results: &BTreeSet<&str>, points: &dyn Fn(Reg) -> bool) {
+    fn walk(&mut self, ops: &[Op], results: &Set<&str>, points: &dyn Fn(Reg) -> bool) {
         for op in ops {
             if let Op::Move(d, a) = op {
                 if d != a && points(*a) && self.twice(*a) && !self.own.contains(d) {
@@ -143,7 +144,7 @@ impl Shared {
         }
     }
 
-    pub(super) fn of(f: &Func, results: &BTreeSet<&str>) -> Shared {
+    pub(super) fn of(f: &Func, results: &Set<&str>) -> Shared {
         let points = |r: Reg| {
             let t = f.regs.get(r as usize);
             matches!(t, Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..)))
@@ -221,21 +222,21 @@ impl Shared {
 
     /// The register that `op` gives a value which another place can hold, if it
     /// is then written: to mark, or to copy.
-    pub(super) fn after(&self, op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
+    pub(super) fn after(&self, op: &Op, results: &Set<&str>) -> Option<Reg> {
         taken(op, results).filter(|d| self.written.contains(d))
     }
 }
 
 /// The functions that can return a value which another place still holds, such
 /// as a parameter or a part of one.
-pub(super) fn results<'a>(fns: &[&'a Func]) -> BTreeSet<&'a str> {
+pub(super) fn results<'a>(fns: &[&'a Func]) -> Set<&'a str> {
     fn returns(ops: &[Op], held: &HashSet<Reg>) -> bool {
         ops.iter().any(|op| {
             matches!(op, Op::Ret(a) if held.contains(a))
                 || (crate::rust::inner(op).into_iter()).any(|list| returns(list, held))
         })
     }
-    let mut found = BTreeSet::new();
+    let mut found = Set::new();
     loop {
         let before = found.len();
         for f in fns {

@@ -21,12 +21,13 @@
 //! never whether what is stated is so.
 
 use super::*;
+use crate::ordered::Set;
 
 /// Stands for "a literal" in the order of a statement.
 const LITERAL: u32 = u32::MAX;
 
 /// Whether a number of the first unknowns may be below one of the second.
-type May<'a> = &'a dyn Fn(&BTreeSet<u32>, &BTreeSet<u32>) -> bool;
+type May<'a> = &'a dyn Fn(&Set<u32>, &Set<u32>) -> bool;
 
 /// `x * y` under its name; `natural` where both are 0 or more.
 #[derive(Clone)]
@@ -59,7 +60,7 @@ impl Product {
         if !self.natural || x.text == y.text {
             return Vec::new();
         }
-        let above_zero = |a: &Term| may(&BTreeSet::from([LITERAL]), &a.vars);
+        let above_zero = |a: &Term| may(&Set::from_iter([LITERAL]), &a.vars);
         let either = [(x, y), (y, x)].into_iter();
         let told = either.filter(|(a, _)| above_zero(a));
         told.map(|(a, b)| both(&rel(a, "<=", &lit(0)), r"\/", &rel(b, "<=", &self.name)))
@@ -86,12 +87,12 @@ impl Product {
 /// The order `a <word> b` tells of: `(p, q)` where `p` may be no more than
 /// `q`. A literal is in it where the statement, or its opposite, may say
 /// that an unknown is above zero.
-pub(super) fn order(a: &Term, word: &str, b: &Term) -> BTreeSet<(u32, u32)> {
+pub(super) fn order(a: &Term, word: &str, b: &Term) -> Set<(u32, u32)> {
     let ends = |t: &Term, least: i128| match t.lit {
-        Some(n) if n >= least => BTreeSet::from([LITERAL]),
+        Some(n) if n >= least => Set::from_iter([LITERAL]),
         _ => t.vars.clone(),
     };
-    let pairs = |a: &BTreeSet<u32>, b: &BTreeSet<u32>| -> BTreeSet<(u32, u32)> {
+    let pairs = |a: &Set<u32>, b: &Set<u32>| -> Set<(u32, u32)> {
         a.iter()
             .flat_map(|p| b.iter().map(move |q| (*p, *q)))
             .collect()
@@ -104,13 +105,13 @@ pub(super) fn order(a: &Term, word: &str, b: &Term) -> BTreeSet<(u32, u32)> {
             all.extend(pairs(&ends(b, 1), &ends(a, 0)));
             all
         }
-        _ => BTreeSet::new(),
+        _ => Set::new(),
     }
 }
 
 /// The unknowns that may be no less than one of `from`, from one to the
 /// next by `order`, or no more than one where `down`.
-fn reached(order: &BTreeSet<(u32, u32)>, from: &BTreeSet<u32>, down: bool) -> BTreeSet<u32> {
+fn reached(order: &Set<(u32, u32)>, from: &Set<u32>, down: bool) -> Set<u32> {
     let along = |(p, q): &(u32, u32)| if down { (*q, *p) } else { (*p, *q) };
     let mut all = from.clone();
     loop {
@@ -180,7 +181,7 @@ impl Walk<'_> {
         let name = tie.unwrap_or_else(|| {
             let v = self.var();
             self.facts.push(Prop {
-                order: BTreeSet::new(),
+                order: Set::new(),
                 ..rel(&v, "=", result)
             });
             v
@@ -219,7 +220,7 @@ impl Walk<'_> {
 
     /// The order of the unknowns by all facts. That one is no more than a
     /// literal puts it below no other.
-    fn order(&self) -> BTreeSet<(u32, u32)> {
+    fn order(&self) -> Set<(u32, u32)> {
         let all = self.facts.iter().flat_map(|fact| &fact.order);
         all.filter(|(_, q)| *q != LITERAL).copied().collect()
     }

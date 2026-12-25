@@ -46,6 +46,7 @@ mod mcp_client;
 #[cfg(not(target_family = "wasm"))]
 pub mod mcp_http;
 pub mod oblige;
+mod ordered;
 pub mod parse;
 mod place;
 pub mod policy;

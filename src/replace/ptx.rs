@@ -9,8 +9,9 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Op, Reg};
+use crate::ordered::Map;
 use crate::types::Ty;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// The style in the mark.
 pub(super) const STYLE: &str = "ptx";
@@ -84,7 +85,7 @@ struct Writer<'a> {
     f: &'a Func,
     writes: Vec<u32>,
     /// The registers that always hold this number.
-    known: BTreeMap<Reg, Const>,
+    known: Map<Reg, Const>,
     /// The registers that are another name for a slice of the parameters.
     slices: HashMap<Reg, String>,
     names: HashMap<Reg, String>,
@@ -116,7 +117,7 @@ impl<'a> Writer<'a> {
         let mut w = Writer {
             f,
             writes: vec![0; f.regs.len()],
-            known: BTreeMap::new(),
+            known: Map::new(),
             slices: HashMap::new(),
             names: HashMap::new(),
             used: HashSet::new(),

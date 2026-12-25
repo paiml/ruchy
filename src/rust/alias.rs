@@ -121,7 +121,7 @@ pub(super) fn locals(
             return None;
         }
     }
-    own.sort_unstable();
+    own.sort();
     Some(own)
 }
 

@@ -9,8 +9,8 @@
 use super::{rust_type, used, written, Expr, Lanes, Reg, Ty, Writer, R};
 use crate::ast::BinOp;
 use crate::ir::{Const, Func, Op};
+use crate::ordered::{Map, Set};
 use crate::rust::inner;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The most elements of a local array.
 const MOST: u64 = 4096;
@@ -28,7 +28,7 @@ pub(super) struct Stride<'a> {
     /// What a turn does, without the step.
     body: &'a [Op],
     /// The slices read from `at`.
-    slices: BTreeSet<Reg>,
+    slices: Set<Reg>,
 }
 
 /// The part of the slices that a turn sees.
@@ -37,7 +37,7 @@ pub(super) struct Window {
     at: Reg,
     width: u64,
     /// The name of the part for the name of the slice.
-    parts: BTreeMap<String, String>,
+    parts: Map<String, String>,
 }
 
 impl Window {
@@ -53,8 +53,8 @@ impl Window {
 }
 
 /// The numbers written once, as a constant.
-pub(super) fn constants(f: &Func, writes: &[u32]) -> BTreeMap<Reg, u64> {
-    let mut out = BTreeMap::new();
+pub(super) fn constants(f: &Func, writes: &[u32]) -> Map<Reg, u64> {
+    let mut out = Map::new();
     each(f, &mut |op| {
         if let Op::Const(d, Const::Nat(n)) = op {
             if writes[*d as usize] == 1 {
@@ -82,11 +82,11 @@ fn each(f: &Func, see: &mut dyn FnMut(&Op)) {
 
 /// The registers that hold a vector of a length known here, made in the
 /// function and only written an element at a time: arrays in Rust.
-pub(super) fn arrays(f: &Func, numbers: &BTreeMap<Reg, u64>) -> BTreeMap<Reg, u64> {
+pub(super) fn arrays(f: &Func, numbers: &Map<Reg, u64>) -> Map<Reg, u64> {
     let mut found = Arrays {
         f,
         numbers,
-        all: BTreeMap::new(),
+        all: Map::new(),
         not: f.params.iter().copied().collect(),
     };
     loop {
@@ -100,11 +100,11 @@ pub(super) fn arrays(f: &Func, numbers: &BTreeMap<Reg, u64>) -> BTreeMap<Reg, u6
 
 struct Arrays<'a> {
     f: &'a Func,
-    numbers: &'a BTreeMap<Reg, u64>,
+    numbers: &'a Map<Reg, u64>,
     /// The arrays so far, with their lengths.
-    all: BTreeMap<Reg, u64>,
+    all: Map<Reg, u64>,
     /// What is known to be none.
-    not: BTreeSet<Reg>,
+    not: Set<Reg>,
 }
 
 impl Arrays<'_> {
@@ -169,7 +169,7 @@ impl<'a> Writer<'a> {
             }
             _ => return None,
         };
-        let measured: Option<BTreeSet<Reg>> = lengths
+        let measured: Option<Set<Reg>> = lengths
             .iter()
             .map(|op| match op {
                 Op::Len(d, a) if self.writes[*d as usize] == 1 => Some(*a),
@@ -200,34 +200,34 @@ impl<'a> Writer<'a> {
             whole: whole.is_some(),
             lengths,
             body: &rest[..last - 1],
-            slices: BTreeSet::new(),
+            slices: Set::new(),
         };
-        let (mut sure, mut apart) = (BTreeSet::new(), BTreeSet::new());
+        let (mut sure, mut apart) = (Set::new(), Set::new());
         let mut seen = Seen {
             w: self,
-            places: BTreeMap::new(),
+            places: Map::new(),
             sure: &mut sure,
             apart: &mut apart,
         };
         let fits = seen.list(&mut stride, None, true);
         // Which slice a name stands for may not change on the way.
-        let mut changed = BTreeSet::new();
+        let mut changed = Set::new();
         written(stride.body, &mut changed);
         let same = changed.is_disjoint(&stride.slices) && changed.is_disjoint(&measured);
         // A slice may have two names in the program, and has one here.
         let read = self.called(&stride.slices)?;
-        let apart: BTreeSet<Reg> = apart
+        let apart: Set<Reg> = apart
             .into_iter()
             .filter(|r| self.names.contains_key(r))
             .collect();
         let same = same && self.called(&apart)?.is_disjoint(&read);
-        let mut one = BTreeSet::new();
+        let mut one = Set::new();
         stride.slices.retain(|a| one.insert(&self.names[a].text));
         (fits && same && !read.is_empty() && self.called(&sure)? == read).then_some(stride)
     }
 
     /// The names that values have in the Rust, if they all have one yet.
-    fn called(&self, regs: &BTreeSet<Reg>) -> Option<BTreeSet<&str>> {
+    fn called(&self, regs: &Set<Reg>) -> Option<Set<&str>> {
         let name = |r| self.names.get(r).map(|e| e.text.as_str());
         regs.iter().map(name).collect()
     }
@@ -311,7 +311,7 @@ impl<'a> Writer<'a> {
     fn over(&mut self, s: &Stride<'a>, slices: &[String], from: &[String]) -> R<String> {
         let one = s.width == 1;
         let (mut names, mut over) = (String::new(), String::new());
-        let mut parts = BTreeMap::new();
+        let mut parts = Map::new();
         for (k, (slice, from)) in slices.iter().zip(from).enumerate() {
             let name = self.fresh();
             let from = match from.strip_prefix('&') {
@@ -353,7 +353,7 @@ impl<'a> Writer<'a> {
     /// In a function of its own the lanes are written to memory in order,
     /// which is what makes the compiler use whole vector registers.
     fn taken_out(&mut self, s: &Stride<'a>, slices: &[String]) -> Option<(String, Vec<String>)> {
-        let (mut reads, mut writes) = (BTreeSet::new(), BTreeSet::new());
+        let (mut reads, mut writes) = (Set::new(), Set::new());
         used(s.body, &mut reads);
         written(s.body, &mut writes);
         reads.remove(&s.at);
@@ -363,7 +363,7 @@ impl<'a> Writer<'a> {
             .map(|(name, reg)| format!("{name}: {}", self.type_text(*reg)))
             .collect();
         let mut given = Vec::new();
-        let mut had: BTreeSet<String> = slices.iter().cloned().collect();
+        let mut had: Set<String> = slices.iter().cloned().collect();
         for reg in reads.difference(&s.slices) {
             let Some(e) = self.names.get(reg) else {
                 continue;
@@ -473,13 +473,13 @@ struct Seen<'w, 'a> {
     w: &'w Writer<'a>,
     /// The sums of `at` and the variable of a loop that stays in the part,
     /// and whether that loop goes through all of it.
-    places: BTreeMap<Reg, bool>,
+    places: Map<Reg, bool>,
     /// The slices of which every turn reads the whole part.
-    sure: &'w mut BTreeSet<Reg>,
+    sure: &'w mut Set<Reg>,
     /// What is read in any other way: at a place that `at` does not give, or
     /// for its length. In the loop over parts the name of a slice means its
     /// part, so no slice may be among these.
-    apart: &'w mut BTreeSet<Reg>,
+    apart: &'w mut Set<Reg>,
 }
 
 impl Seen<'_, '_> {

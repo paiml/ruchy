@@ -212,10 +212,8 @@ impl Bench<'_> {
         first: usize,
         from: usize,
     ) -> Result<Last, String> {
-        let mut all: Vec<usize> = best.iter().flatten().copied().collect();
-        all.retain(|k| *k != first);
-        all.sort_unstable();
-        all.dedup();
+        let others = best.iter().flatten().filter(|k| **k != first);
+        let mut all = measure::in_order(others.copied());
         all.insert(0, first);
         let mut timed: Vec<Way> = all.iter().map(|k| ways[*k].clone()).collect();
         timed.push(way);

@@ -1,7 +1,7 @@
 //! Pure algebraic & structural simplification helpers for `src/vc.rs`.
 
 use super::{both, rel, settled, Prop, Term, Val};
-use std::collections::BTreeSet;
+use crate::ordered::Set;
 
 pub(super) fn fields_eq_prop(fa: &[Val], fb: &[Val]) -> Option<Prop> {
     let mut acc: Option<Prop> = None;
@@ -157,7 +157,7 @@ pub(super) fn combine_const_mul(x: &Term, y: &Term) -> Option<Term> {
         text,
         lit: (prod == 0).then_some(0),
         vars: if prod == 0 {
-            BTreeSet::new()
+            Set::new()
         } else {
             x.vars.clone()
         },
@@ -211,7 +211,7 @@ pub(super) fn combine_like_terms(x: &Term, sign_y: i128, y: &Term) -> Option<Ter
     }
     let net = cx.checked_add(cy.checked_mul(sign_y)?)?;
     let (text, lit, vars) = match net {
-        0 => ("(0 : Int)".to_string(), Some(0), BTreeSet::new()),
+        0 => ("(0 : Int)".to_string(), Some(0), Set::new()),
         1 => (bx.to_string(), None, x.vars.clone()),
         -1 => (format!("((0 : Int) - {bx})"), None, x.vars.clone()),
         k => (format!("({bx} * ({k} : Int))"), None, x.vars.clone()),

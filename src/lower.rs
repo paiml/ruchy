@@ -16,6 +16,7 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
+use crate::ordered::Map;
 use crate::stack;
 use crate::typed::{Checked, TArm, TExpr, TFn, TKind, TPat, TStmt};
 use crate::types::{Ty, TypeDef, TypeDefBody};
@@ -344,9 +345,8 @@ impl Lower<'_> {
             TKind::Record(fields) => {
                 let values: Vec<&TExpr> = fields.iter().map(|f| &f.1).collect();
                 let regs = self.operands(&values);
-                let mut by_index: Vec<(u32, Reg)> = fields.iter().map(|f| f.0).zip(regs).collect();
-                by_index.sort_by_key(|f| f.0);
-                parts = by_index.into_iter().map(|f| f.1).collect();
+                let by_index: Map<u32, Reg> = fields.iter().map(|f| f.0).zip(regs).collect();
+                parts = by_index.values().copied().collect();
                 op = Op::Record;
             }
             TKind::Len(a) => {

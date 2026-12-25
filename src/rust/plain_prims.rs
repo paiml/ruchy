@@ -5,12 +5,12 @@ use super::plain_expr::Expr;
 use super::R;
 use crate::det_math::RUNTIME_DET_MATH;
 use crate::ir::Const;
-use std::collections::BTreeSet;
+use crate::ordered::Set;
 
 /// The built-ins written, and the helpers they need.
 pub(super) struct PrimCx<'a> {
     style: &'a Style,
-    needs: BTreeSet<String>,
+    needs: Set<String>,
 }
 
 /// The built-ins that are one method of the float type.
@@ -29,7 +29,7 @@ impl<'a> PrimCx<'a> {
     pub fn new(style: &'a Style) -> Self {
         PrimCx {
             style,
-            needs: BTreeSet::new(),
+            needs: Set::new(),
         }
     }
 
@@ -71,7 +71,7 @@ impl<'a> PrimCx<'a> {
 
     /// The text of the helpers the calls need, and of those they need.
     pub fn helpers(&self) -> R<String> {
-        let mut all: BTreeSet<String> = BTreeSet::new();
+        let mut all: Set<String> = Set::new();
         let mut next: Vec<String> = self.needs.iter().cloned().collect();
         while let Some(name) = next.pop() {
             let text = helper(&name).ok_or_else(|| format!("no helper `{name}`"))?;

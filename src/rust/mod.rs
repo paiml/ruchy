@@ -438,11 +438,10 @@ fn held(f: &Func, ops: &[Op]) -> Vec<(Reg, bool)> {
     uses(ops, &mut all);
     let vector = |r: &&Reg| matches!(reg_ty(f, **r).map(bare), Ok(Ty::Vec(..)));
     let free = (all.set.union(&all.got)).filter(|r| !all.other.contains(r));
-    let mut out: Vec<(Reg, bool)> = (free.filter(vector))
-        .map(|r| (*r, all.set.contains(r)))
-        .collect();
-    out.sort_unstable();
-    out
+    let mut out: Vec<Reg> = free.filter(vector).copied().collect();
+    out.sort();
+    let set = |r| (r, all.set.contains(&r));
+    out.into_iter().map(set).collect()
 }
 
 /// The lists of operations directly inside one.

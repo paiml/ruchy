@@ -350,12 +350,12 @@ impl<'m> Emit<'m> {
         let mut given: Vec<Reg> = (reads(ops).into_iter())
             .filter(|r| nest.levels[..k].iter().any(|l| makes(l, *r)))
             .collect();
-        given.sort_unstable();
+        given.sort();
         let mut kept: Vec<Reg> = (nest.levels[k + 1..].iter())
             .flat_map(|l| reads(&l.ops))
             .filter(|r| makes(&nest.levels[k], *r))
             .collect();
-        kept.sort_unstable();
+        kept.sort();
         kept.dedup();
         for op in ops.iter().filter(|op| !varies(op)) {
             self.op(f, op, depth)?;

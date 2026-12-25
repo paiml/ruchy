@@ -43,7 +43,7 @@ pub(super) struct Expr {
 impl Expr {
     fn new(text: String, binds: u8, from: &[&Expr]) -> Expr {
         let mut vars: Vec<Reg> = from.iter().flat_map(|e| e.vars.clone()).collect();
-        vars.sort_unstable();
+        vars.sort();
         vars.dedup();
         Expr {
             text,

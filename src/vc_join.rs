@@ -10,11 +10,12 @@
 //! `chosen_sum_grows` to `chosen_at_most`.
 
 use super::*;
+use crate::ordered::{Map, Set};
 use crate::rust::alias;
 
 /// A sum of terms that are each 0 or more on both sides of a branch: how
 /// often each is in it. The number 1 has no text.
-type Top<'a> = BTreeMap<&'a str, i128>;
+type Top<'a> = Map<&'a str, i128>;
 
 /// The two parts of `(a + b)` and the word between them. A number is
 /// `(3 : Int)`. Each part is shorter than `text`.
@@ -44,7 +45,7 @@ fn number(text: &str) -> Option<i128> {
 }
 
 /// Whether `text` is 0 or more on both sides, by the terms `held` that are.
-fn low(held: &BTreeSet<String>, text: &str) -> bool {
+fn low(held: &Set<String>, text: &str) -> bool {
     let sum = || match parts(text) {
         Some((n, ":", _)) => n.parse().is_ok_and(|n: i128| n >= 0),
         Some((a, "+" | "*", b)) => low(held, a) && low(held, b),
@@ -56,12 +57,12 @@ fn low(held: &BTreeSet<String>, text: &str) -> bool {
 /// A sum that is no less than `text` on both sides. It goes only by which
 /// terms are 0 or more there. What the program checked on the way to `text`
 /// holds on one side alone, and is not used.
-fn top<'a>(held: &BTreeSet<String>, text: &'a str) -> Option<Top<'a>> {
+fn top<'a>(held: &Set<String>, text: &'a str) -> Option<Top<'a>> {
     if let Some(n) = number(text) {
-        return (n >= 0).then(|| Top::from([("", n)]));
+        return (n >= 0).then(|| Map::from_iter([("", n)]));
     }
     if held.contains(text) {
-        return Some(Top::from([(text, 1)]));
+        return Some(Map::from_iter([(text, 1)]));
     }
     match parts(text)? {
         (a, "-", b) if low(held, b) => top(held, a),
@@ -98,7 +99,7 @@ pub(super) fn spelled(val: Val, facts: &[Prop]) -> Val {
 /// `a` with what `b` has, each term as often as `both` says.
 fn joined<'a>(mut a: Top<'a>, b: Top<'a>, both: fn(i128, i128) -> Option<i128>) -> Option<Top<'a>> {
     for (text, n) in b {
-        let times = a.entry(text).or_default();
+        let times = a.or_insert(text, 0);
         *times = both(*times, n)?;
     }
     Some(a)
@@ -165,7 +166,7 @@ impl Walk<'_> {
 
     /// The terms that are 0 or more wherever a branch from here goes:
     /// each is the number in a register that holds no less.
-    pub(super) fn held(&self) -> BTreeSet<String> {
+    pub(super) fn held(&self) -> Set<String> {
         let terms = self.state.iter().zip(&self.func.regs);
         terms
             .filter_map(|(val, ty)| match (val, range(ty)) {
@@ -179,7 +180,7 @@ impl Walk<'_> {
     /// is from before the branch.
     pub(super) fn bounds(
         &self,
-        held: &BTreeSet<String>,
+        held: &Set<String>,
         reg: Reg,
         [x, y, v]: [&Term; 3],
     ) -> Option<Prop> {

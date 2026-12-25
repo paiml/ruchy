@@ -3,10 +3,11 @@
 //! trusted: Lean does each again and compares.
 
 use crate::ir::{Const, Func, Module, Op, Reg};
+use crate::ordered::Set;
 use crate::recipe::{Step, What};
 use crate::rust::inner;
 use crate::types::{Size, Ty};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// Where an operation is: its place in a list, and which list of it to go
 /// on in, `true` for the first.
@@ -127,7 +128,7 @@ fn jam(func: &mut Func, which: usize, many: u32) -> Result<(Path, How), String> 
     writes(one, &mut written);
     let mut dead: Vec<Reg> = written.into_iter().collect();
     dead.retain(|r| here[*r as usize] == named[*r as usize]);
-    dead.sort_unstable();
+    dead.sort();
     if !matches!(ops[k], Op::For(i, ..) if matches!(regs[i as usize], Ty::Nat)) {
         return Err("the loop does not count `Nat`s".to_string());
     }
@@ -339,8 +340,8 @@ fn bind<T: Clone + PartialEq>(names: &mut HashMap<String, T>, name: &str, to: &T
 /// The names in types.
 #[derive(Default)]
 struct Used {
-    types: BTreeSet<String>,
-    sizes: BTreeSet<String>,
+    types: Set<String>,
+    sizes: Set<String>,
 }
 
 impl Used {
