@@ -64,9 +64,13 @@ It is faster on NEON, where aprender has one sum of four lanes. On x86-64
 it is not, so the command changes nothing there.
 
 With AVX-512, LLVM cuts the 32 sums into pieces that suit the additions
-after the loop, and moves numbers between them at every turn. The style `held` passes
-the sums through `core::hint::black_box` after the loop, which stops that;
-`dot.rs` has not been written again with it yet.
+after the loop, and moves numbers between them at every turn. The style
+`lanes` stops that with a function of its own for the loop, and `held` by
+passing the sums through `core::hint::black_box` after it. With `held` the
+ratio to aprender's AVX-512 function is 0.58 at 64 elements, 0.76 at 256,
+0.89 at 1,024 and 0.98 at 4,096 on a busy Intel Xeon at 2.80 GHz, 2026-12-25;
+with `lanes` it is 0.46, 0.65, 0.92 and 0.98. So it is a tie at best, and
+`dot.rs` has not been written again. `docs/guides/faster-kernels.md` has more.
 
 - NEON: Cortex-X925. AVX2 and AVX-512: Threadripper 7960X. 2026-12-22.
 - **Both hosts were busy.** Old and new run in turns, so the ratios hold
