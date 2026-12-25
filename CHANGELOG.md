@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [5.21.0] - 2026-12-25
+
+**Wrong proofs in 5.0.0 to 5.20.0 (#740).** Where a vector can be empty, `ruchy prove` could call a check "proven" that fails: an index inside the vector, for a read or a write, a sum that fits, or a divisor that is not zero. The Rust of `ruchy build --prove`, and of `ruchy transpile` with `RUCHY_LEAN` set, then went without that check. It could read or write outside the vector, which can corrupt memory, or give a wrong number. `ruchy lm --self-play` and `ruchy policy --train-rust` with Lean wrote Rust in the same way. If you use one of these, update, write any Rust, contract or Lean file you kept again, and build again what you built with `--prove`. `ruchy run`, `ruchy build` without `--prove`, and `ruchy transpile` without `RUCHY_LEAN` are not affected.
+
+**Waiver.** Track 2 of R4 of `docs/specifications/ruchy-5.0-diet.md` is not met: on a quiet arm64 host emitted Rust is 1.008 times as fast as the best safe Rust that the rules of `bench/r4` allow and that may also use `aprender`, and the target is 1.02. On 2026-12-24 the owner chose the option that reads: "You waive track 2 for v5.21.0 only. README and release notes state 1.008 against 1.02, not met, and claim nothing more. The target stays for later releases." (#433)
 
 - **Faster emitted Rust for loops over several vectors:** `ruchy transpile` and `ruchy build` tell `rustc` that a loop's vectors do not overlap, by passing them to a closure as parameters. Checks and results are the same.
 - **Rows of a matrix are read as slices:** a loop over `x[r * d + j]` takes the row as a slice before the loop, with every check, and then runs on the slice without the overflow checks on `r * d + j`. If the row does not fit, the loop runs as before and faults at the same turn.
@@ -86,6 +90,8 @@
 - **An outside audit of `ruchy replace`, and what it found:** a guard moved behind a `//` passed `--check`; an index that wrapped only without overflow checks, and an input that only a number in the file tells of, were not tried; `target_feature` inside `cfg_attr`, quotes in comments, a parameter called `lanes1` and `--range 1e20:2e20` were misread. All are fixed, each with a test. The report also says when the original wraps where the new body panics. (#439)
 - **`ruchy judge` asks about secrets on every way to a verdict:** with `--no-timing` or `--code` it could show a program whose checks tell of a `secret` value. (#439)
 - **Fixed: cut-off text on the Pages site.** Panel 3 cut off its figures at the right edge, bars of panel 2 covered the ends of their labels, and panels 1 and 2 cut text in narrow windows. The charts now have a least width and scroll in their box.
+- **A new tab on the Pages site:** emitted Rust beside the fastest safe Rust of `bench/r4` that uses only `std`, program by program, from the newest run on a quiet arm64 host.
+- **Another tab on the Pages site:** the six kinds of output `ruchy` writes, the command for each, and what checks it.
 - **Fixed: `cargo test` in the published crate.** It did not compile, and many tests looked for examples, documents and scripts that only the repository has. Those tests are no longer in the package; all others pass there.
 
 ## [5.20.0] - 2026-12-22
