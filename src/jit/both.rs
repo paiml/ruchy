@@ -2,7 +2,7 @@
 //! template an instruction has and which checks come in which order. The
 //! two files write the machine code for each step.
 
-use super::{exe, Kind, Pass, To, MAX_CLEARED};
+use super::{exe, Kind, Pass, To, MAX_CLEARED, MAX_CODE, SLOT};
 use crate::ast::BinOp;
 use crate::code::{Code, Ins, Program};
 use crate::ir::Reg;
@@ -66,9 +66,9 @@ impl Asm<'_> {
             Ins::SetIndex(d, a, i, v) => self.set_index(d, a, i, v),
             Ins::SetField(d, a, k, v) => self.set_field(d, a, k, v),
             Ins::Len(d, a) => self.len(d, a),
-            Ins::Get(d, a, k) => self.get(d, a, k),
+            Ins::Get(d, a, k) => self.part(d, a, None, k),
             Ins::IsVariant(d, a, v) => self.is_variant(d, a, v),
-            Ins::Payload(d, a, v, k) => self.payload(d, a, v, k),
+            Ins::Payload(d, a, v, k) => self.part(d, a, Some(v), k),
             Ins::Prim(d, p, args) => self.prim(d, p, args),
             Ins::Check(c, _) if self.kind(c) == Kind::Bool => {
                 self.guard(c, Value::TAG_BOOL);
@@ -202,9 +202,30 @@ impl Asm<'_> {
         true
     }
 
+    /// `d` takes part `k` of the record or tuple in `a`, or of the variant
+    /// there, which has to be variant `want`.
+    fn part(&mut self, d: Reg, a: Reg, want: Option<u32>, k: u32) -> bool {
+        let (Some(shape), true) = (self.shape, d != a) else {
+            return false;
+        };
+        // Where the part is from the first: three words each.
+        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
+            return false;
+        };
+        let tag = self.kind(d).tag();
+        let holds = want.map_or(Value::TAG_AGG, |_| Value::TAG_VARIANT);
+        self.guard(a, holds);
+        if tag.is_some() {
+            self.guard_plain(d);
+        }
+        self.parts_of(a, want);
+        self.take_part(shape, d, k, part, tag);
+        true
+    }
+
     /// The code of an instruction. Whether it has a template: without one
     /// it leaves for the interpreter.
-    pub(super) fn instruction(&mut self, ins: Ins) -> bool {
+    fn instruction(&mut self, ins: Ins) -> bool {
         let start = self.bytes.len();
         let (fixups, calls) = (self.fixups.len(), self.calls.len());
         if self.template(ins) {
@@ -224,5 +245,47 @@ impl Asm<'_> {
             self.seen.clear();
         }
         made
+    }
+
+    /// Assembles the function. Gives, for each instruction, where its
+    /// code starts and whether it has a template. `None` when a jump
+    /// would be too long.
+    pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
+        let landed_on = super::landed_on(self.code);
+        let mut at = Vec::new();
+        for (pc, ins) in self.code.ins.iter().enumerate() {
+            self.pc = pc as u32;
+            if landed_on[pc] {
+                self.seen.clear();
+            }
+            let start = self.bytes.len() as u32;
+            at.push((start, self.instruction(*ins)));
+        }
+        // Past the last instruction, and where the templates leave.
+        let end = self.code.ins.len() as u32;
+        let mut exits = vec![None; at.len()];
+        let past = self.bytes.len() as u32;
+        self.leave(end);
+        for (place, to) in std::mem::take(&mut self.fixups) {
+            let target = match to {
+                To::Pc(pc) => at.get(pc as usize).map_or(past, |(start, _)| *start),
+                To::Exit(pc) => match exits[pc as usize] {
+                    Some(stub) => stub,
+                    None => {
+                        let stub = self.bytes.len() as u32;
+                        self.leave(pc);
+                        exits[pc as usize] = Some(stub);
+                        stub
+                    }
+                },
+                To::Unwind(pc, callee, d) => {
+                    let stub = self.bytes.len() as u32;
+                    self.unwind(pc, callee, d)?;
+                    stub
+                }
+            };
+            self.reaches(place, target as usize)?;
+        }
+        (self.bytes.len() <= MAX_CODE).then_some(at)
     }
 }

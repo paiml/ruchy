@@ -70,10 +70,10 @@ mod exe;
 mod x64;
 
 #[cfg(target_arch = "aarch64")]
-use a64::{link, start};
+use a64::{link, start, MAX_CODE};
 use both::Asm;
 #[cfg(target_arch = "x86_64")]
-use x64::{link, start};
+use x64::{link, start, MAX_CODE};
 
 pub(crate) use exe::Rec;
 

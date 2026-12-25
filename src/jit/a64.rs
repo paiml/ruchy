@@ -55,7 +55,7 @@ pub(super) fn start() -> Vec<u8> {
 }
 
 /// No code is longer than this: every jump and call then reaches.
-const MAX_CODE: usize = 1 << 27;
+pub(super) const MAX_CODE: usize = 1 << 27;
 
 // The registers.
 const A: u32 = 0;
@@ -1385,31 +1385,37 @@ impl Asm<'_> {
         true
     }
 
-    /// `d` takes part `k` of the record or tuple in `a`.
-    pub(super) fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
-        let (Some(shape), true) = (self.shape, d != a) else {
-            return false;
+    /// The address of a record or tuple in `a` goes to `VECTOR`, or that of
+    /// the parts of a variant, which has to be variant `want`.
+    pub(super) fn parts_of(&mut self, a: Reg, want: Option<u32>) {
+        let Some(want) = want else {
+            self.load(Size::Quad, VECTOR, a);
+            return;
         };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
-        };
-        // Where the part is from the first: three words each.
-        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
-            return false;
-        };
-        self.guard(a, Value::TAG_AGG);
-        if !is_agg {
-            self.guard_plain(d);
-        }
+        self.load(Size::Word, TAG, a);
+        self.number(SECOND, want.into());
+        self.cmp(TAG, SECOND);
+        self.exit_if(NE);
+        self.access(false, Size::Quad, VECTOR, FRAME, a as usize * SLOT + 16);
+    }
+
+    /// `d` takes part `k` of what `VECTOR` points to, which starts `part`
+    /// bytes after the first. A plain `d` has a `tag`.
+    pub(super) fn take_part(
+        &mut self,
+        shape: exe::Shape,
+        d: Reg,
+        k: u32,
+        part: u32,
+        tag: Option<u8>,
+    ) {
         // Leaves when the value has `k` parts or fewer.
-        self.load(Size::Quad, VECTOR, a);
         self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
         self.number(SECOND, k.into());
         self.cmp(TAG, SECOND);
         self.exit_if(LS);
         self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
-        if !is_agg {
+        if let Some(tag) = tag {
             self.access(false, Size::Quad, TAG, VECTOR, part as usize);
             self.cmp_imm(TAG, tag.into());
             self.exit_if(NE);
@@ -1423,7 +1429,6 @@ impl Asm<'_> {
             }
             self.read_other_from_vector(shape, d);
         }
-        true
     }
 
     /// Native `Ins::IsVariant(d, a, want)` on `#[repr(C, u64)] Value::Variant`.
@@ -1437,49 +1442,6 @@ impl Asm<'_> {
         self.number(SECOND, want.into());
         self.cmp(A, SECOND);
         self.store_cond(d, EQ);
-        true
-    }
-
-    /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
-    pub(super) fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
-        let (Some(shape), true) = (self.shape, d != a) else {
-            return false;
-        };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
-        };
-        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
-            return false;
-        };
-        self.guard(a, Value::TAG_VARIANT);
-        if !is_agg {
-            self.guard_plain(d);
-        }
-        self.load(Size::Word, TAG, a);
-        self.number(SECOND, want.into());
-        self.cmp(TAG, SECOND);
-        self.exit_if(NE);
-        self.access(false, Size::Quad, VECTOR, FRAME, a as usize * SLOT + 16);
-        self.access(false, Size::Quad, TAG, VECTOR, shape.len.into());
-        self.number(SECOND, k.into());
-        self.cmp(TAG, SECOND);
-        self.exit_if(LS);
-        self.access(false, Size::Quad, VECTOR, VECTOR, shape.ptr.into());
-        if !is_agg {
-            self.access(false, Size::Quad, TAG, VECTOR, part as usize);
-            self.cmp_imm(TAG, tag.into());
-            self.exit_if(NE);
-            self.access(false, Size::Quad, A, VECTOR, part as usize + 8);
-            self.store(d, tag);
-        } else {
-            if part > 0 {
-                self.number(SECOND, part.into());
-                // add VECTOR, VECTOR, SECOND
-                self.word(0x8B00_0000 | SECOND << 16 | VECTOR << 5 | VECTOR);
-            }
-            self.read_other_from_vector(shape, d);
-        }
         true
     }
 
@@ -1503,7 +1465,7 @@ impl Asm<'_> {
     /// `w0`) or with its own calls recorded (`w1` is 2). Writes a
     /// record for the callee in the first case, then one for this
     /// function, and returns 2 in `w1`.
-    fn unwind(&mut self, pc: u32, callee: u32, d: Reg) -> Option<()> {
+    pub(super) fn unwind(&mut self, pc: u32, callee: u32, d: Reg) -> Option<()> {
         // mov x17, x30: a call of the code that writes a record
         // changes `x30`.
         self.word(0xAA1E_03F1);
@@ -1530,54 +1492,18 @@ impl Asm<'_> {
         Some(())
     }
 
-    /// Assembles the function. Gives, for each instruction, where its
-    /// code starts and whether it has a template. `None` when a jump
-    /// would be too long.
-    pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
-        let landed_on = super::landed_on(self.code);
-        let mut at = Vec::new();
-        for (pc, ins) in self.code.ins.iter().enumerate() {
-            self.pc = pc as u32;
-            if landed_on[pc] {
-                self.seen.clear();
-            }
-            let start = self.bytes.len() as u32;
-            at.push((start, self.instruction(*ins)));
-        }
-        // Past the last instruction, and where the templates leave.
-        let end = self.code.ins.len() as u32;
-        let mut exits = vec![None; at.len()];
-        let past = self.bytes.len() as u32;
-        self.leave(end);
-        for (place, to) in std::mem::take(&mut self.fixups) {
-            let target = match to {
-                To::Pc(pc) => at.get(pc as usize).map_or(past, |(start, _)| *start),
-                To::Exit(pc) => match exits[pc as usize] {
-                    Some(stub) => stub,
-                    None => {
-                        let stub = self.bytes.len() as u32;
-                        self.leave(pc);
-                        exits[pc as usize] = Some(stub);
-                        stub
-                    }
-                },
-                To::Unwind(pc, callee, d) => {
-                    let stub = self.bytes.len() as u32;
-                    self.unwind(pc, callee, d)?;
-                    stub
-                }
-            };
-            let bytes: [u8; 4] = self.bytes.get(place..place + 4)?.try_into().ok()?;
-            let jump = u32::from_le_bytes(bytes);
-            // b.cond has 19 bits of distance, b has 26
-            let set = if jump >> 24 == 0x54 {
-                jump | far(place, target as usize, 19)? << 5
-            } else {
-                jump | far(place, target as usize, 26)?
-            };
-            self.bytes[place..place + 4].copy_from_slice(&set.to_le_bytes());
-        }
-        (self.bytes.len() <= MAX_CODE).then_some(at)
+    /// Has the branch at `place` go to `target`. `None` when it is too far.
+    pub(super) fn reaches(&mut self, place: usize, target: usize) -> Option<()> {
+        let bytes: [u8; 4] = self.bytes.get(place..place + 4)?.try_into().ok()?;
+        let jump = u32::from_le_bytes(bytes);
+        // b.cond has 19 bits of distance, b has 26
+        let set = if jump >> 24 == 0x54 {
+            jump | far(place, target, 19)? << 5
+        } else {
+            jump | far(place, target, 26)?
+        };
+        self.bytes[place..place + 4].copy_from_slice(&set.to_le_bytes());
+        Some(())
     }
 }
 

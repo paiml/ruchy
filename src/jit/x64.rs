@@ -19,6 +19,9 @@ const START: [u8; 26] = [
 /// Where the code that writes a record starts.
 const RECORD: usize = 5;
 
+/// No code is longer than this: every jump and call then reaches.
+pub(super) const MAX_CODE: usize = i32::MAX as usize;
+
 /// The code every program starts with.
 pub(super) fn start() -> Vec<u8> {
     START.to_vec()
@@ -1349,32 +1352,43 @@ impl Asm<'_> {
         true
     }
 
-    /// `d` takes part `k` of the record or tuple in `a`.
-    pub(super) fn get(&mut self, d: Reg, a: Reg, k: u32) -> bool {
-        let (Some(shape), true) = (self.shape, d != a) else {
-            return false;
+    /// The address of a record or tuple in `a` goes to rdx, or that of the
+    /// parts of a variant, which has to be variant `want`.
+    pub(super) fn parts_of(&mut self, a: Reg, want: Option<u32>) {
+        let Some(want) = want else {
+            // mov rdx, [a + 8]
+            self.val(&[0x48, 0x8B, 0x97], a);
+            return;
         };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
-        };
-        // Where the part is from the first: three words each.
-        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
-            return false;
-        };
-        self.guard(a, Value::TAG_AGG);
-        if !is_agg {
-            self.guard_plain(d);
-        }
-        // mov rdx, [a + 8]; cmp qword [rdx + len], k: leaves when the
-        // value has `k` parts or fewer.
-        self.val(&[0x48, 0x8B, 0x97], a);
+        // mov eax, [rdi + a*24 + 8]; cmp eax, want; jne exit
+        self.val(&[0x8B, 0x87], a);
+        self.bytes.push(0x3D);
+        self.bytes.extend_from_slice(&want.to_le_bytes());
+        self.exit_if(NE);
+        // mov rdx, [rdi + a*24 + 16] (AggRc -> *const AggInner)
+        let off16 = (a as usize * SLOT + 16) as u32;
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x97]);
+        self.bytes.extend_from_slice(&off16.to_le_bytes());
+    }
+
+    /// `d` takes part `k` of what rdx points to, which starts `part` bytes
+    /// after the first. A plain `d` has a `tag`.
+    pub(super) fn take_part(
+        &mut self,
+        shape: exe::Shape,
+        d: Reg,
+        k: u32,
+        part: u32,
+        tag: Option<u8>,
+    ) {
+        // cmp qword [rdx + len], k: leaves when the value has `k` parts
+        // or fewer.
         self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
         self.bytes.extend_from_slice(&k.to_le_bytes());
         self.exit_if(BE);
         // mov rdx, [rdx + ptr]
         self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        if !is_agg {
+        if let Some(tag) = tag {
             self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
             self.bytes.extend_from_slice(&part.to_le_bytes());
             self.bytes.push(tag);
@@ -1390,7 +1404,6 @@ impl Asm<'_> {
             }
             self.read_other_from_rdx(shape, d);
         }
-        true
     }
 
     /// Native `Ins::IsVariant(d, a, want)` on `#[repr(C, u64)] Value::Variant`.
@@ -1408,56 +1421,6 @@ impl Asm<'_> {
         self.bytes
             .extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0]);
         self.store(d, Value::TAG_BOOL);
-        true
-    }
-
-    /// Native `Ins::Payload(d, a, want, k)` on `#[repr(C, u64)] Value::Variant`.
-    pub(super) fn payload(&mut self, d: Reg, a: Reg, want: u32, k: u32) -> bool {
-        let (Some(shape), true) = (self.shape, d != a) else {
-            return false;
-        };
-        let (tag, is_agg) = match self.kind(d).tag() {
-            Some(t) => (t, false),
-            None => (Value::TAG_AGG, true),
-        };
-        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
-            return false;
-        };
-        self.guard(a, Value::TAG_VARIANT);
-        if !is_agg {
-            self.guard_plain(d);
-        }
-        // mov eax, [rdi + a*24 + 8]; cmp eax, want; jne exit
-        self.val(&[0x8B, 0x87], a);
-        self.bytes.push(0x3D);
-        self.bytes.extend_from_slice(&want.to_le_bytes());
-        self.exit_if(NE);
-        // mov rdx, [rdi + a*24 + 16] (AggRc -> *const AggInner)
-        let off16 = (a as usize * SLOT + 16) as u32;
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x97]);
-        self.bytes.extend_from_slice(&off16.to_le_bytes());
-        // cmp qword [rdx + shape.len], k; jbe exit
-        self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
-        self.bytes.extend_from_slice(&k.to_le_bytes());
-        self.exit_if(BE);
-        // mov rdx, [rdx + shape.ptr]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        if !is_agg {
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
-            self.bytes.extend_from_slice(&part.to_le_bytes());
-            self.bytes.push(tag);
-            self.exit_if(NE);
-            self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
-            self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
-            self.store(d, tag);
-        } else {
-            if part > 0 {
-                // add rdx, part
-                self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
-                self.bytes.extend_from_slice(&part.to_le_bytes());
-            }
-            self.read_other_from_rdx(shape, d);
-        }
         true
     }
 
@@ -1479,8 +1442,9 @@ impl Asm<'_> {
     /// stopped at an instruction (`edx` is 0, the instruction is in
     /// `eax`) or with its own calls recorded (`edx` is 2). Writes a
     /// record for the callee in the first case, then one for this
-    /// function, and returns 2 in `edx`.
-    fn unwind(&mut self, pc: u32, callee: u32, d: Reg) {
+    /// function, and returns 2 in `edx`. Never `None`, as it can be on ARM64.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn unwind(&mut self, pc: u32, callee: u32, d: Reg) -> Option<()> {
         // test edx, edx; jne over the callee's record
         self.bytes.extend_from_slice(&[0x85, 0xD2, 0x75, 12]);
         // mov esi, callee; xor ecx, ecx
@@ -1500,54 +1464,15 @@ impl Asm<'_> {
         // mov edx, 2; ret
         self.bytes
             .extend_from_slice(&[0xBA, 0x02, 0x00, 0x00, 0x00, 0xC3]);
+        Some(())
     }
 
-    /// Assembles the function, as `function` does.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(super) fn assembled(&mut self) -> Option<Vec<(u32, bool)>> {
-        Some(self.function())
-    }
-
-    /// Assembles the function. Gives, for each instruction, where its
-    /// code starts and whether it has a template.
-    fn function(&mut self) -> Vec<(u32, bool)> {
-        let landed_on = super::landed_on(self.code);
-        let mut at = Vec::new();
-        for (pc, ins) in self.code.ins.iter().enumerate() {
-            self.pc = pc as u32;
-            if landed_on[pc] {
-                self.seen.clear();
-            }
-            let start = self.bytes.len() as u32;
-            at.push((start, self.instruction(*ins)));
-        }
-        // Past the last instruction, and where the templates leave.
-        let end = self.code.ins.len() as u32;
-        let mut exits = vec![None; at.len()];
-        let past = self.bytes.len() as u32;
-        self.leave(end);
-        for (place, to) in std::mem::take(&mut self.fixups) {
-            let target = match to {
-                To::Pc(pc) => at.get(pc as usize).map_or(past, |(start, _)| *start),
-                To::Exit(pc) => match exits[pc as usize] {
-                    Some(stub) => stub,
-                    None => {
-                        let stub = self.bytes.len() as u32;
-                        self.leave(pc);
-                        exits[pc as usize] = Some(stub);
-                        stub
-                    }
-                },
-                To::Unwind(pc, callee, d) => {
-                    let stub = self.bytes.len() as u32;
-                    self.unwind(pc, callee, d);
-                    stub
-                }
-            };
-            let distance = (target as i64 - (place as i64 + 4)) as i32;
-            self.bytes[place..place + 4].copy_from_slice(&distance.to_le_bytes());
-        }
-        at
+    /// Has the jump at `place`, whose distance is its last four bytes, go to
+    /// `target`. `None` when it is too far.
+    pub(super) fn reaches(&mut self, place: usize, target: usize) -> Option<()> {
+        let distance = i32::try_from(target as i64 - (place as i64 + 4)).ok()?;
+        self.bytes[place..place + 4].copy_from_slice(&distance.to_le_bytes());
+        Some(())
     }
 }
 
