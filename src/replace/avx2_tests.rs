@@ -134,6 +134,53 @@ fn main() {
     both("avx2-dot", &program(head, &bodies, ty, main));
 }
 
+/// Fused steps need FMA, which is asked for with AVX2: without it each is a
+/// call. The sums of the loop go through `black_box` in one of the bodies.
+#[test]
+fn fused_steps_are_compiled_for_fma() {
+    let fused = DOT.replace(
+        "s[k] + a[at + k] * b[at + k]",
+        "fma_f32 a[at + k] b[at + k] s[k]",
+    );
+    let head = "fn count(a: &[f32], b: &[f32]) -> f32";
+    let bodies = bodies(&fused, "dot", head);
+    for body in &bodies {
+        assert!(body.contains(avx2::ENABLE_FMA), "{body}");
+        assert!(!body.contains(avx2::ENABLE), "{body}");
+        let asks =
+            "is_x86_feature_detected!(\"avx2\") && std::arch::is_x86_feature_detected!(\"fma\")";
+        assert!(body.contains(asks), "{body}");
+    }
+    assert!(bodies
+        .iter()
+        .any(|b| b.contains("= core::hint::black_box(")));
+    let main = "
+fn main() {
+    let mut x = 1u32;
+    let mut next = || {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        ((x >> 16) as f32 - 16_000.0) * 1.0e-3 * [1.0, 1.0e-6, 1.0e6][(x >> 8) as usize % 3]
+    };
+    let a: Vec<f32> = (0..3000).map(|_| next()).collect();
+    let b: Vec<f32> = (0..3000).map(|_| next()).collect();
+    for len in (0..100).chain([1023, 1024, 1025, 2900]) {
+        let (a, b) = (&a[len % 8..][..len], &b[len % 5..][..len]);
+        let mut lanes = [0.0f32; 16];
+        for i in 0..len / 16 * 16 { lanes[i % 16] = a[i].mul_add(b[i], lanes[i % 16]); }
+        let mut want = 0.0f32;
+        for lane in lanes { want += lane; }
+        for i in len / 16 * 16..len { want += a[i] * b[i]; }
+        for (k, way) in WAYS.iter().enumerate() {
+            let got = way(a, b);
+            if got.to_bits() != want.to_bits() { println!(\"way {k}, {len} long: {got}, not {want}\"); }
+        }
+    }
+}
+";
+    let ty = "fn(&[f32], &[f32]) -> f32";
+    both("avx2-fused", &program(head, &bodies, ty, main));
+}
+
 /// The versions written by hand have functions of their own.
 #[test]
 fn the_numbers_of_a_text_are_added_as_a_loop_adds_them() {

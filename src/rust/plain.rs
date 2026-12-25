@@ -33,6 +33,8 @@ pub(crate) enum Lanes {
     Chunks,
     /// Over `chunks_exact`, in a function of its own.
     Apart,
+    /// Over `chunks_exact`, and the sums go through `black_box` after it.
+    Held,
 }
 
 /// How a body is to be written.

@@ -60,9 +60,9 @@ It is faster on NEON, where aprender has one sum of four lanes. On x86-64
 it is not, so the command changes nothing there.
 
 With AVX-512, LLVM cuts the 32 sums into pieces that suit the additions
-after the loop, and moves numbers between them at every turn. With the loop
-in a function of its own the ratio is 0.9 to 1.0 from 1,024 elements on: a
-tie at best, so the writer does not do it yet.
+after the loop, and moves numbers between them at every turn. The style `held` passes
+the sums through `core::hint::black_box` after the loop, which stops that;
+`dot.rs` has not been written again with it yet.
 
 - NEON: Cortex-X925. AVX2 and AVX-512: Threadripper 7960X. 2026-12-22.
 - **Both hosts were busy.** Old and new run in turns, so the ratios hold

@@ -313,7 +313,7 @@ fn fitted(
     have: &Map<String, String>,
     found: &Found,
     attributes: &str,
-) -> [(&'static str, Style); 6] {
+) -> [(&'static str, Style); 8] {
     let small = |(name, ty): &(String, source::RustTy)| {
         (ty.most().is_some() || ty.item == "usize").then(|| (name.clone(), ty.item))
     };
@@ -326,7 +326,7 @@ fn fitted(
 }
 
 /// The styles tried, by the name written in the mark.
-fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style); 6] {
+fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style); 8] {
     [
         ("as-written", false, Lanes::Plain),
         ("fixed-bounds", true, Lanes::Plain),
@@ -334,6 +334,8 @@ fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style
         ("chunks-fixed-bounds", true, Lanes::Chunks),
         ("lanes", false, Lanes::Apart),
         ("lanes-fixed-bounds", true, Lanes::Apart),
+        ("held", false, Lanes::Held),
+        ("held-fixed-bounds", true, Lanes::Held),
     ]
     .map(|(name, fixed_bounds, lanes)| {
         let style = Style {
@@ -1214,7 +1216,7 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
         let (wide, from) = avx2::marked(&mark.words)?;
         let safe = machine::safe_of(&mark.words);
         let safe = styled(func, &found, safe, mark.used(), "")?;
-        let wide = styled(func, &found, wide, mark.used(), avx2::ENABLE)?;
+        let wide = wide_styled(func, &found, wide, mark.used())?;
         return same(&avx2::body(&safe, &wide, from, func, &found));
     }
     let own = found.attributes();
@@ -1237,10 +1239,20 @@ fn turning(numbers: &[f64], args: &Args) -> Vec<usize> {
 fn wides(f: &Func, found: &Found, ways: &[Way], args: &Args) -> Result<Vec<avx2::Wide>, String> {
     let mut out = Vec::new();
     for Way { style, .. } in ways {
-        let body = styled(f, found, style, &args.have, avx2::ENABLE)?;
+        let body = wide_styled(f, found, style, &args.have)?;
         out.push(avx2::Wide { style, body });
     }
     Ok(out)
+}
+
+/// The body of one style as it is compiled for AVX2, and for the fused steps
+/// of FMA if it has one: without FMA each of these is a call.
+fn wide_styled(func: &Func, found: &Found, style: &str, used: &str) -> Result<String, String> {
+    let body = styled(func, found, style, used, avx2::ENABLE)?;
+    match avx2::fuses(&body) {
+        true => styled(func, found, style, used, avx2::ENABLE_FMA),
+        false => Ok(body),
+    }
 }
 
 /// The body of one style, or of a version in safe Rust that `--asm` knows.

@@ -291,8 +291,15 @@ impl<'a> Writer<'a> {
                     w.line(&format!("{name}({});", given.join(", ")));
                 }
                 None => {
+                    let held = match w.prims.style().lanes {
+                        Lanes::Held => w.held(s),
+                        _ => Vec::new(),
+                    };
                     let text = w.over(s, &slices, &parts)?;
                     w.out += &text;
+                    for name in held {
+                        w.line(&format!("{name} = core::hint::black_box({name});"));
+                    }
                 }
             }
             if live {
@@ -305,6 +312,30 @@ impl<'a> Writer<'a> {
         self.window = before;
         self.line(&format!("if {count} > 0 {{\n{}}}", text?));
         Ok(())
+    }
+
+    /// The arrays from outside a loop that it writes, if one is longer than
+    /// a vector register of AVX2.
+    ///
+    /// LLVM makes 32 numbers of an array with 32 elements, and vectors of
+    /// them again from the end: of the four or eight that the additions
+    /// after the loop take together. These short vectors then run in the
+    /// loop, too. An array that goes through `black_box` is stored after
+    /// the loop, which wants its elements in order, so the loop has the
+    /// longest registers there are. The value is the same.
+    fn held(&self, s: &Stride) -> Vec<String> {
+        let size = |reg: &Reg| match self.ty(*reg) {
+            Ty::Vec(item, _) if **item == Ty::F32 => 4,
+            _ => 8,
+        };
+        let mut writes = BTreeSet::new();
+        written(s.body, &mut writes);
+        let long = writes.iter().filter(|reg| {
+            let bytes = self.arrays.get(reg).map(|n| n.min(&s.width) * size(reg));
+            bytes.is_some_and(|n| n > 32)
+        });
+        let names = long.filter_map(|reg| self.names.get(reg));
+        names.map(|e| e.text.clone()).collect()
     }
 
     /// `for (x, y) in a.as_chunks::<32>().0.iter().zip(…) { … }`.
