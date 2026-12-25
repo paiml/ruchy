@@ -518,8 +518,6 @@ struct FnEmit<'a> {
     used_table: &'a mut bool,
     helpers: &'a mut Vec<HelperKind>,
     base_helper_idx: u32,
-    #[allow(dead_code)]
-    cow_fn_idx: u32,
     shared: Shared,
     results: &'a Set<&'a str>,
     /// Whether the registers in use are counted: see `frames`.
@@ -600,7 +598,6 @@ fn emit_func(
         used_table,
         helpers,
         base_helper_idx,
-        cow_fn_idx: base_helper_idx,
         shared: Shared::of(f, results),
         results,
         counted,

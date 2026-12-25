@@ -123,6 +123,29 @@ impl FnEmit<'_> {
         self.emit_if_fault(FAULT_MEMORY)
     }
 
+    /// With a count on the stack, which `n_loc` holds as well: makes a vector
+    /// in `dst` of as many elements of `esz` bytes, and starts a loop over
+    /// them that has the address of an element on the stack.
+    fn emit_places(&mut self, n_loc: u32, dst: u32, esz: i32) -> Result<(), String> {
+        self.i32_const(esz);
+        self.code.push(0x6c);
+        self.i32_const(8);
+        self.code.push(0x6a);
+        self.local_set(self.tmp_i32_b);
+        self.emit_alloc()?;
+        self.local_get(self.tmp_i32_a);
+        self.local_get(n_loc);
+        self.code.extend_from_slice(&[0xa7, 0x36, 0x02, 0x00]);
+        self.local_get(self.tmp_i32_a);
+        self.local_set(dst);
+        self.local_get(n_loc);
+        self.code.push(0xa7);
+        self.local_set(self.tmp_i32_a);
+        self.emit_loop_start();
+        self.emit_elem_addr(dst, esz);
+        Ok(())
+    }
+
     fn emit_zeros(&mut self, d: Reg, args: &[Reg]) -> Result<(), String> {
         let dst = self.reg_local[d as usize];
         if self.consts.ints.get(&args[0]) == Some(&0) {
@@ -151,22 +174,7 @@ impl FnEmit<'_> {
         self.local_get(n_loc);
         self.code.push(0xa7);
         self.local_tee(self.tmp_i32_b);
-        self.i32_const(8);
-        self.code.push(0x6c);
-        self.i32_const(8);
-        self.code.push(0x6a);
-        self.local_set(self.tmp_i32_b);
-        self.emit_alloc()?;
-        self.local_get(self.tmp_i32_a);
-        self.local_get(n_loc);
-        self.code.extend_from_slice(&[0xa7, 0x36, 0x02, 0x00]);
-        self.local_get(self.tmp_i32_a);
-        self.local_set(dst);
-        self.local_get(n_loc);
-        self.code.push(0xa7);
-        self.local_set(self.tmp_i32_a);
-        self.emit_loop_start();
-        self.emit_elem_addr(dst, 8);
+        self.emit_places(n_loc, dst, 8)?;
         self.i64_const(0);
         self.code.extend_from_slice(&[0x37, 0x03, 0x08]);
         self.emit_loop_step_end();
@@ -225,22 +233,7 @@ impl FnEmit<'_> {
         self.emit_count_fits(n_loc, esz)?;
         self.local_get(n_loc);
         self.code.push(0xa7);
-        self.i32_const(esz);
-        self.code.push(0x6c);
-        self.i32_const(8);
-        self.code.push(0x6a);
-        self.local_set(self.tmp_i32_b);
-        self.emit_alloc()?;
-        self.local_get(self.tmp_i32_a);
-        self.local_get(n_loc);
-        self.code.extend_from_slice(&[0xa7, 0x36, 0x02, 0x00]);
-        self.local_get(self.tmp_i32_a);
-        self.local_set(dst);
-        self.local_get(n_loc);
-        self.code.push(0xa7);
-        self.local_set(self.tmp_i32_a);
-        self.emit_loop_start();
-        self.emit_elem_addr(dst, esz);
+        self.emit_places(n_loc, dst, esz)?;
         self.local_get(v_loc);
         match elem {
             Ty::Int | Ty::Nat | Ty::Fin(_) => self.code.extend_from_slice(&[0x37, 0x03, 0x08]),
