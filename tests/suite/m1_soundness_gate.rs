@@ -7,14 +7,8 @@
 //! - (b) `zeros(n > 4)` emits an explicit zero-fill loop so dirty linear memory on heap reuse
 //!   still yields all `0.0`s, matching VM.
 
+use crate::four::direct;
 use std::process::Command;
-
-fn emit_direct_src(src: &str) -> Vec<u8> {
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
-    ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct")
-}
 
 fn vm_err(src: &str) -> String {
     let ast = ruchy::parse::parse(src).expect("parse");
@@ -79,7 +73,7 @@ def main : Int := need_pos (-5)
         err.contains("requires") || err.contains("contract"),
         "vm err: {err}"
     );
-    let wasm = emit_direct_src(req_src);
+    let wasm = direct(req_src);
     if let Some(code) = wasm_fault_code(&wasm, "req_fail") {
         assert_eq!(code, 6, "expected FAULT_CONTRACT (6) on requires failure");
     }
@@ -94,7 +88,7 @@ def main : Int := broken_abs (-7)
         err.contains("ensures") || err.contains("contract"),
         "vm err: {err}"
     );
-    let wasm = emit_direct_src(ens_src);
+    let wasm = direct(ens_src);
     if let Some(code) = wasm_fault_code(&wasm, "ens_fail") {
         assert_eq!(code, 6, "expected FAULT_CONTRACT (6) on ensures failure");
     }
@@ -104,7 +98,7 @@ def main : Int := broken_abs (-7)
 def inc_pos (x : Int) : Int requires x > 0 ensures result > x := x + 1
 def main : Int := inc_pos 41
 "#;
-    let wasm = emit_direct_src(ok_src);
+    let wasm = direct(ok_src);
     if let Some(code) = wasm_fault_code(&wasm, "contract_ok") {
         assert_eq!(code, 0, "expected fault 0 when contracts hold");
     }
@@ -129,7 +123,7 @@ fn m1_hole_a2_direct_wasm_checked_int_and_nat_overflow_matches_vm() {
             err.contains("does not fit") || err.contains("overflow"),
             "{tag}: unexpected VM err: {err}"
         );
-        let wasm = emit_direct_src(src);
+        let wasm = direct(src);
         if let Some(code) = wasm_fault_code(&wasm, tag) {
             assert_eq!(code, 1, "{tag}: expected FAULT_OVERFLOW (1), got {code}");
         }
@@ -144,7 +138,7 @@ def sum_zeros (n : Nat) : f64 :=
   sum v
 def main : f64 := sum_zeros 8
 "#;
-    let wasm = emit_direct_src(src);
+    let wasm = direct(src);
     if let Ok(wt) = std::env::var("RUCHY_WASMTIME") {
         let dir = std::env::temp_dir().join(format!("ruchy_m1_zeros_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

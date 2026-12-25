@@ -4,11 +4,8 @@
 //! proven at all, so the test says something of the prover only where Lean is:
 //! `with_lean_as_well` asks for it.
 
+use crate::four::bin;
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
 
 const FALSE_CASES: &[(&str, &str)] = &[
     ("01_oob_upper_index", "def f (xs : Vec Int 4) : Int := xs[4]\ndef main : Int := f [1, 2, 3, 4]\n"),

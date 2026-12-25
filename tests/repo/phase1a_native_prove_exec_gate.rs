@@ -2,12 +2,8 @@
 //! Compiles representative `examples/vs_rust/` programs to standalone native ELF binaries,
 //! runs them, asserts exact stdout parity with `ruchy run --engine vm`, and enforces < 512 KiB.
 
-use std::path::PathBuf;
+use crate::four::bin;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn native_build_size_matches_vm_stdout_and_emits_compact_elf_and_asm() {
@@ -21,7 +17,7 @@ fn native_build_size_matches_vm_stdout_and_emits_compact_elf_and_asm() {
         "examples/vs_rust/harmonic_div_safe.ruchy",
     ];
     for (idx, file) in cases.iter().enumerate() {
-        let vm = Command::new(ruchy_bin())
+        let vm = Command::new(bin())
             .args(["run", "--engine", "vm", file])
             .output()
             .expect("ruchy run --engine vm");
@@ -29,7 +25,7 @@ fn native_build_size_matches_vm_stdout_and_emits_compact_elf_and_asm() {
         let vm_out = String::from_utf8_lossy(&vm.stdout).trim().to_string();
 
         let bin_path = tmp.join(format!("bin_{idx}"));
-        let built = Command::new(ruchy_bin())
+        let built = Command::new(bin())
             .args(["build", "--size", "-o", bin_path.to_str().unwrap(), file])
             .output()
             .expect("ruchy build --size");
@@ -53,7 +49,7 @@ fn native_build_size_matches_vm_stdout_and_emits_compact_elf_and_asm() {
     // Verify --asm emits native assembly file cleanly
     let dotted_bin = tmp.join("gather.out");
     let asm_path = tmp.join("gather.out.s");
-    let asm = Command::new(ruchy_bin())
+    let asm = Command::new(bin())
         .args([
             "build",
             "--asm",

@@ -1,13 +1,9 @@
 //! Regression gate for all 7 Fable52 adversarial pre-release audit findings.
 
+use crate::four::bin;
 use ruchy::lm::model::{encode, TinyLm, N_PARAMS};
 use ruchy::policy::AprPolicy;
-use std::path::PathBuf;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn fable52_p1_1_lm_encode_handles_non_ascii_utf8_without_panic() {
@@ -25,7 +21,7 @@ fn fable52_p1_2_run_policy_honors_dim4_policy() {
     pol.arms[0].theta = vec![10.0, 10.0, 10.0, 10.0];
     pol.arms[1].theta = vec![-10.0, -10.0, -10.0, -10.0];
     std::fs::write(&tmp, pol.to_apr_text()).expect("write apr");
-    let out = Command::new(ruchy_bin())
+    let out = Command::new(bin())
         .args([
             "run",
             "--policy",

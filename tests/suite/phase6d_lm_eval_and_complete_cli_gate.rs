@@ -1,12 +1,8 @@
 //! Phase 6D — Full CLI contract gate for `ruchy lm` (`--help`, `--init`, `--pretrain`,
 //! `--eval`, `--complete` with UTF-8, empty-dir anti-vacuity refusal, and 1-byte tamper refusal).
 
-use std::path::PathBuf;
+use crate::four::bin;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
@@ -15,7 +11,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
     std::fs::create_dir_all(tmp.join("empty")).expect("mkdir empty");
 
     // 1. --help
-    let h = Command::new(ruchy_bin())
+    let h = Command::new(bin())
         .args(["lm", "--help"])
         .output()
         .expect("lm --help");
@@ -25,14 +21,14 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
     // 2. --init + --eval before pretrain
     let init = tmp.join("init.apr");
     let pre = tmp.join("pre.apr");
-    assert!(Command::new(ruchy_bin())
+    assert!(Command::new(bin())
         .args(["lm", "--init", init.to_str().unwrap(), "--seed", "101"])
         .output()
         .expect("init")
         .status
         .success());
 
-    let ev0 = Command::new(ruchy_bin())
+    let ev0 = Command::new(bin())
         .args(["lm", "--eval", init.to_str().unwrap(), "corpus"])
         .output()
         .expect("eval before");
@@ -44,7 +40,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
     };
 
     // 3. --pretrain + --eval after pretrain (perplexity strictly drops)
-    assert!(Command::new(ruchy_bin())
+    assert!(Command::new(bin())
         .args([
             "lm",
             "--pretrain",
@@ -60,7 +56,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
         .status
         .success());
 
-    let ev1 = Command::new(ruchy_bin())
+    let ev1 = Command::new(bin())
         .args(["lm", "--eval", pre.to_str().unwrap(), "corpus"])
         .output()
         .expect("eval after");
@@ -77,7 +73,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
 
     // 4. --complete on both ASCII and non-ASCII UTF-8 prompts
     for prompt in ["def main : Int := ", "é🚀 def main : Int := "] {
-        let comp = Command::new(ruchy_bin())
+        let comp = Command::new(bin())
             .args(["lm", "--complete", pre.to_str().unwrap(), prompt])
             .output()
             .expect("complete");
@@ -91,7 +87,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
     }
 
     // 5. Anti-vacuity: --eval on empty directory MUST fail
-    let empty_ev = Command::new(ruchy_bin())
+    let empty_ev = Command::new(bin())
         .args([
             "lm",
             "--eval",
@@ -107,7 +103,7 @@ fn phase6d_lm_cli_eval_complete_utf8_anti_vacuity_and_tamper_guards() {
     tampered.replace_range(0..1, "Z");
     let bad = tmp.join("bad.apr");
     std::fs::write(&bad, tampered).expect("write bad");
-    let bad_ev = Command::new(ruchy_bin())
+    let bad_ev = Command::new(bin())
         .args(["lm", "--eval", bad.to_str().unwrap(), "corpus"])
         .output()
         .expect("eval bad");

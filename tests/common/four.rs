@@ -187,3 +187,13 @@ pub fn marked(module: &ruchy::ir::Module, lean: &str) -> Vec<ruchy::oblige::Obli
     ruchy::vc::mark(module, &mut all, &String::from_utf8_lossy(&out.stdout)).expect("mark");
     all
 }
+
+/// The command line inside this process: its status, and what it writes to
+/// both outputs.
+pub fn run_cli(args: &[&str]) -> (u8, String, String) {
+    let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = ruchy::cli::run(&args, &mut out, &mut err);
+    let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
+    (status, text(out), text(err))
+}

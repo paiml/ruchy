@@ -1,17 +1,6 @@
 //! Wave v5.7.0 Pillar 8: `ruchy test --format json` and `ruchy bench`.
 
-use ruchy::cli::run;
-
-fn run_cli(args: &[&str]) -> (u8, String, String) {
-    let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run(&args, &mut out, &mut err);
-    (
-        code,
-        String::from_utf8_lossy(&out).into_owned(),
-        String::from_utf8_lossy(&err).into_owned(),
-    )
-}
+use crate::four::run_cli;
 
 #[test]
 fn test_format_json_reports_pass_and_fail_counts() {

@@ -3,13 +3,9 @@
 //! 2. Hardened `.apr` deserialization rejecting `dim > 16`, `arms > 16`, `NaN`, `Inf`, and SHA-256 tamper.
 //! 3. End-to-end `ruchy policy --train` creates `dim: 4` `.apr` and passes `--verify` & `--eval`.
 
+use crate::four::bin;
 use ruchy::policy::AprPolicy;
-use std::path::PathBuf;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase5_dim4_module_features_distinguish_loops_from_branchless() {
@@ -76,7 +72,7 @@ fn phase5_hardened_apr_deserialization_rejects_dim_arms_bounds_and_nan_inf() {
 fn phase5_cli_train_creates_dim4_apr_and_passes_verify() {
     let tmp = std::env::temp_dir().join("ruchy_phase5_policy_v2.apr");
     let _ = std::fs::remove_file(&tmp);
-    let out = Command::new(ruchy_bin())
+    let out = Command::new(bin())
         .args([
             "policy",
             "--train",
@@ -94,7 +90,7 @@ fn phase5_cli_train_creates_dim4_apr_and_passes_verify() {
     let (pol, _) = AprPolicy::from_apr_text(&text).expect("parse apr");
     assert_eq!(pol.dim, 4, "new trained .apr must use dim=4");
 
-    let ver = Command::new(ruchy_bin())
+    let ver = Command::new(bin())
         .args(["policy", "--verify", tmp.to_str().unwrap()])
         .output()
         .expect("verify");

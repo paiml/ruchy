@@ -1,12 +1,8 @@
 //! Phase 4B — Pure-YAML 2-token scaled dot-product attention head:
 //! < 2 KiB Direct WASM, 0-ULP VM==JIT parity, and zero-framework `ruchy bake --html`.
 
-use std::path::PathBuf;
+use crate::four::bin;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase4b_pure_yaml_attention_head_sub_2kib_wasm_and_html_bake() {
@@ -29,7 +25,7 @@ fn phase4b_pure_yaml_attention_head_sub_2kib_wasm_and_html_bake() {
     );
 
     let out_html = std::env::temp_dir().join("ruchy_phase4b_attn.html");
-    let out = Command::new(ruchy_bin())
+    let out = Command::new(bin())
         .args([
             "bake",
             "--strict",

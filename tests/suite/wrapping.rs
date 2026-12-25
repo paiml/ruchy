@@ -3,8 +3,8 @@
 //! prove.
 
 use crate::emitted;
+use crate::four::lowered;
 
-use ruchy::ir::Module;
 use ruchy::vm::{run_with, Engine, Fault};
 
 /// Numbers next to a carry, a borrow or the sign bit, the bytes around the
@@ -62,12 +62,6 @@ const OPS: [(&str, Op); 3] = [
     ("wrapping_sub", u64::wrapping_sub),
     ("wrapping_mul", u64::wrapping_mul),
 ];
-
-fn module(src: &str) -> Module {
-    let parsed = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    let checked = ruchy::check::check(&parsed).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    ruchy::lower::lower(&checked)
-}
 
 fn list(of: impl Iterator<Item = u64>) -> String {
     let all: Vec<String> = of.map(|n| n.to_string()).collect();
@@ -157,7 +151,7 @@ def main : ((Vec Nat ?, Vec Nat ?, Vec Nat ?), Vec Nat 3, Vec Nat 3) :=
         list(written.into_iter()),
         list(values.into_iter())
     );
-    let module = module(&src);
+    let module = lowered(&src);
     for engine in [Engine::Interpreter, Engine::Jit] {
         let got = run_with(&module, &mut Vec::new(), engine);
         assert_eq!(got.as_deref(), Ok(&*want), "{engine:?}");
@@ -182,19 +176,19 @@ fn they_leave_no_obligation() {
              def main : Nat := f 1 (g 2 1)\n"
         )
     };
-    let wrapping = module(&program("wrapping_add", "wrapping_sub", "wrapping_mul"));
+    let wrapping = lowered(&program("wrapping_add", "wrapping_sub", "wrapping_mul"));
     assert_eq!(ruchy::oblige::all(&wrapping, &[]), []);
     assert!(wrapping.fns.iter().all(|f| ruchy::vc::goals(f).is_empty()));
     let own = "def add (a b : Nat) : Nat := a + b\n\
                def sub (a b : Nat) : Nat := a - b\n\
                def mul (a b : Nat) : Nat := a * b\n";
-    let checked = module(&format!("{own}{}", program("add", "sub", "mul")));
+    let checked = lowered(&format!("{own}{}", program("add", "sub", "mul")));
     assert_eq!(ruchy::oblige::all(&checked, &[]).len(), 3);
 }
 
 /// What `main` of the Direct WASM module gives, or `None` without wasmtime.
 fn in_wasm(name: &str, src: &str) -> Option<String> {
-    let wasm = ruchy::wasm::emit_direct(&module(src), &[]).expect("a module");
+    let wasm = ruchy::wasm::emit_direct(&lowered(src), &[]).expect("a module");
     let Some(wasmtime) = std::env::var_os("RUCHY_WASMTIME") else {
         let needed = std::env::var_os("RUCHY_REQUIRE_WASMTIME").is_some();
         assert!(!needed, "RUCHY_WASMTIME names no wasmtime");
@@ -247,7 +241,7 @@ def main : Nat :=
         mixed(0xcbf2_9ce4_8422_2325, 3, 1000)
     );
     let want = (3 * pairs.len() + 4).to_string();
-    let spec = run_with(&module(&src), &mut Vec::new(), Engine::Interpreter);
+    let spec = run_with(&lowered(&src), &mut Vec::new(), Engine::Interpreter);
     assert_eq!(spec.as_deref(), Ok(&*want));
     if let Some(got) = in_wasm("wrapping", &src) {
         assert_eq!(got, want);
@@ -255,7 +249,7 @@ def main : Nat :=
     // Two reads and one instruction, which needs no runtime to see.
     for ((name, _), code) in OPS.iter().zip([0x7c, 0x7d, 0x7e]) {
         let src = format!("def main : Nat := f 1 2\ndef f (a b : Nat) : Nat := {name} a b\n");
-        let wasm = ruchy::wasm::emit_direct(&module(&src), &["f"]).expect("a module");
+        let wasm = ruchy::wasm::emit_direct(&lowered(&src), &["f"]).expect("a module");
         let body = [0x20, 0, 0x20, 1, code];
         assert!(wasm.windows(5).any(|w| w == body), "{name}");
     }
@@ -270,14 +264,14 @@ fn direct_wasm_refuses_them_as_values() {
             "def first (a b : Nat) : Nat := a\n\
              def main : Nat := first (fold {name} 7 [1, 2]) 0\n"
         );
-        let why = ruchy::wasm::emit_direct(&module(&src), &[]).expect_err(name);
+        let why = ruchy::wasm::emit_direct(&lowered(&src), &[]).expect_err(name);
         assert_eq!(
             why,
             format!("direct WASM does not yet support built-in value `{name}`")
         );
         // In a function of its own it is a call as any other.
         let src = src.replace(name, &format!("(fun a b => {name} a b)"));
-        let want = run_with(&module(&src), &mut Vec::new(), Engine::Interpreter);
+        let want = run_with(&lowered(&src), &mut Vec::new(), Engine::Interpreter);
         if let Some(got) = in_wasm(&format!("fold-{name}"), &src) {
             assert_eq!(want.as_deref(), Ok(&*got));
         }
@@ -305,14 +299,14 @@ fn direct_wasm_writes_a_built_in_in_line_or_refuses_it() {
             if ruchy::check::check(&ast).is_err() {
                 continue; // a tuple may not hold a function
             }
-            let why = ruchy::wasm::emit_direct(&module(&src), &[]).expect_err(&src);
+            let why = ruchy::wasm::emit_direct(&lowered(&src), &[]).expect_err(&src);
             let wanted = format!("direct WASM does not yet support built-in value `{name}`");
             assert_eq!(why, wanted, "{src}");
         }
         let called = format!("def main : {to} :=\n  let g := {name}\n  g {one}\n");
         let mapped = format!("def main : {to} := (map {name} [{one}, {one}])[1]\n");
         for (n, src) in [called, mapped].iter().enumerate() {
-            let want = run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
+            let want = run_with(&lowered(src), &mut Vec::new(), Engine::Interpreter);
             if let Some(got) = in_wasm(&format!("{name}-{n}"), src) {
                 // A runtime writes `3` for `3.0`.
                 let number = |text: &str| text.trim().parse::<f64>().expect(text);
@@ -333,7 +327,7 @@ fn a_place_that_wrapped_is_outside_the_vector() {
         len: 3,
     };
     for engine in [Engine::Interpreter, Engine::Jit] {
-        let got = run_with(&module(src), &mut Vec::new(), engine);
+        let got = run_with(&lowered(src), &mut Vec::new(), engine);
         assert_eq!(got, Err(outside.clone()));
     }
     // A module with a fault gives 0. Without one here it would give the place

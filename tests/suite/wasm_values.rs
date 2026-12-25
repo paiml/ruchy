@@ -2,7 +2,7 @@
 //! `ruchy wasm --direct`: what the interpreter gives, or refused by name.
 //! Needs `RUCHY_WASMTIME` to run the modules; what is refused needs nothing.
 
-use ruchy::ir::Module;
+use crate::four::lowered;
 use ruchy::types::Ty;
 use ruchy::vm::{self, Engine, Fault};
 
@@ -12,16 +12,10 @@ const TWO: &str = "def up (x : Int) : Int := x + 1\n\
 const CLOSURE: &str = "direct WASM does not yet support a `fun` that uses variables around it \
                        as a value, only a call of it, `map` and `fold`";
 
-fn module(src: &str) -> Module {
-    let parsed = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    let checked = ruchy::check::check(&parsed).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    ruchy::lower::lower(&checked)
-}
-
 /// What `main` of the module gives and what its `__ruchy_fault` is after it,
 /// if there is a `wasmtime` to run it. No call is counted as in progress then.
 fn in_wasm(name: &str, src: &str) -> Option<(String, String)> {
-    let module = module(src);
+    let module = lowered(src);
     let wasm = ruchy::wasm::emit_direct(&module, &[]);
     let wasm = wasm.unwrap_or_else(|e| panic!("{name}: {e}"));
     let wasmtime = std::env::var_os("RUCHY_WASMTIME");
@@ -70,7 +64,7 @@ fn in_wasm(name: &str, src: &str) -> Option<(String, String)> {
 
 /// The interpreter ends with a fault, and the module with the number of it.
 fn faults(name: &str, src: &str) {
-    let given = vm::run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
+    let given = vm::run_with(&lowered(src), &mut Vec::new(), Engine::Interpreter);
     let want = match given.expect_err(name) {
         Fault::Overflow => 1,
         Fault::DivideByZero => 2,
@@ -88,7 +82,7 @@ fn faults(name: &str, src: &str) {
 /// The same as the interpreter, and that is `want`. The two write the same
 /// float in different ways.
 fn same(name: &str, src: &str, want: &str) {
-    let given = vm::run_with(&module(src), &mut Vec::new(), Engine::Interpreter);
+    let given = vm::run_with(&lowered(src), &mut Vec::new(), Engine::Interpreter);
     assert_eq!(given.expect(name).to_string(), want, "{name}");
     let Some((got, fault)) = in_wasm(name, src) else {
         return;
@@ -103,7 +97,7 @@ fn same(name: &str, src: &str, want: &str) {
 }
 
 fn refused(src: &str, want: &str) {
-    let why = ruchy::wasm::emit_direct(&module(src), &[]).expect_err(src);
+    let why = ruchy::wasm::emit_direct(&lowered(src), &[]).expect_err(src);
     assert!(why.contains(want), "{why}\n{src}");
 }
 
@@ -674,7 +668,7 @@ fn too_many_registers_are_a_fault() {
         "1500",
     );
     let globals = |src: &str| {
-        let wasm = ruchy::wasm::emit_direct(&module(src), &[]).expect("a module");
+        let wasm = ruchy::wasm::emit_direct(&lowered(src), &[]).expect("a module");
         let at = wasm.windows(4).position(|w| w[0] == 6 && w[3] == 0x7f);
         wasm[at.expect("the section of the globals") + 2]
     };
@@ -703,6 +697,6 @@ fn a_fault_in_a_helper_ends_the_call() {
 fn a_name_the_module_has_is_no_name_to_export() {
     let src = "def memory : Int := 42\ndef main : Int := memory\n";
     same("memory", src, "42");
-    let why = ruchy::wasm::emit_direct(&module(src), &["memory"]).expect_err(src);
+    let why = ruchy::wasm::emit_direct(&lowered(src), &["memory"]).expect_err(src);
     assert!(why.contains("`memory`"), "{why}");
 }

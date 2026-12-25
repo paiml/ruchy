@@ -5,13 +5,9 @@
 //! 4. Real two-binary `ruchy lm --self-play` over stdio JSON-RPC + RLVR oracle.
 //! 5. `scripts/export-hf-bundle.sh --self-test` passes.
 
+use crate::four::bin;
 use ruchy::lm::model::{encode, TinyLm, CTX, D, FF, VOCAB};
-use std::path::PathBuf;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 fn max_rel_grad_err(lm: &TinyLm, tokens: &[usize], analytic: &[f64], indices: &[usize]) -> f64 {
     let eps = 1e-5_f64;
@@ -108,7 +104,7 @@ fn phase6_pretrain_determinism_tamper_rejection_and_two_binary_self_play() {
     let self_out = tmp.join("self_play.apr");
 
     // 1. Init deterministic .apr
-    let r = Command::new(ruchy_bin())
+    let r = Command::new(bin())
         .args(["lm", "--init", init_a.to_str().unwrap(), "--seed", "77"])
         .output()
         .expect("lm --init");
@@ -120,7 +116,7 @@ fn phase6_pretrain_determinism_tamper_rejection_and_two_binary_self_play() {
 
     // 2. Pretrain twice -> byte-identical .apr SHA-256 and strictly lower loss
     for out_p in [&pre_a, &pre_b] {
-        let p = Command::new(ruchy_bin())
+        let p = Command::new(bin())
             .args([
                 "lm",
                 "--pretrain",
@@ -168,7 +164,7 @@ fn phase6_pretrain_determinism_tamper_rejection_and_two_binary_self_play() {
     );
 
     // 4. Real two-binary self-play over stdio JSON-RPC
-    let sp = Command::new(ruchy_bin())
+    let sp = Command::new(bin())
         .args([
             "lm",
             "--self-play",

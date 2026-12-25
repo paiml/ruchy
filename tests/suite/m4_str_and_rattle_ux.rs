@@ -2,18 +2,8 @@
 //! interpreter, JIT, and transpiled Rust + Rattle named contract clauses
 //! + `ruchy check/prove --format json` & `ruchy prove --only <prefix>`.
 
-use ruchy::cli::{run, FAULTED, OK};
-
-fn run_cli(args: &[&str]) -> (u8, String, String) {
-    let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let status = run(&args, &mut out, &mut err);
-    (
-        status,
-        String::from_utf8(out).unwrap(),
-        String::from_utf8(err).unwrap(),
-    )
-}
+use crate::four::run_cli;
+use ruchy::cli::{FAULTED, OK};
 
 #[test]
 fn str_byte_indexing_and_len_match_across_vm_jit_and_transpiled_rust() {

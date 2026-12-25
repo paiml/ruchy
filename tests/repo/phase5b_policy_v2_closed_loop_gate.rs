@@ -2,12 +2,8 @@
 //! loop-heavy (`corpus/loop.ruchy`) + pure-YAML (`sovereign_attention_head.yaml`,
 //! `sovereign_lora_block.yaml`, `sovereign_paddle_game.yaml`) workload.
 
-use std::path::PathBuf;
+use crate::four::bin;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
@@ -30,7 +26,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
     let cand_apr = tmp.join("cand.apr");
 
     // 1. Seed baseline dim=4 policy on 1 file
-    assert!(Command::new(ruchy_bin())
+    assert!(Command::new(bin())
         .args([
             "policy",
             "--train",
@@ -43,7 +39,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
         .success());
 
     // 2. Train candidate dim=4 policy across the full 4-file pure-YAML showcase dir
-    let td = Command::new(ruchy_bin())
+    let td = Command::new(bin())
         .args([
             "policy",
             "--train-dir",
@@ -59,7 +55,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
     );
 
     // 3. --eval confirms 4/4 Stage-A parity
-    let ev = Command::new(ruchy_bin())
+    let ev = Command::new(bin())
         .args([
             "policy",
             "--eval",
@@ -80,7 +76,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
     ));
 
     // 4. --diff and --promote succeed cleanly
-    assert!(Command::new(ruchy_bin())
+    assert!(Command::new(bin())
         .args([
             "policy",
             "--diff",
@@ -92,7 +88,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
         .status
         .success());
 
-    assert!(Command::new(ruchy_bin())
+    assert!(Command::new(bin())
         .args([
             "policy",
             "--promote",
@@ -106,7 +102,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
         .success());
 
     // 5. `ruchy run --policy` matches `ruchy run --engine vm` on sovereign_attention_head.yaml
-    let vm = Command::new(ruchy_bin())
+    let vm = Command::new(bin())
         .args([
             "run",
             "--engine",
@@ -115,7 +111,7 @@ fn phase5b_dim4_policy_closed_loop_train_eval_diff_promote_and_run() {
         ])
         .output()
         .expect("vm");
-    let pol = Command::new(ruchy_bin())
+    let pol = Command::new(bin())
         .args([
             "run",
             "--policy",
