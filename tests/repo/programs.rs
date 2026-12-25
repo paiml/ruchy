@@ -290,3 +290,28 @@ fn yaml_modules_are_baked_and_verified() {
         std::fs::remove_dir_all(dir).expect("remove");
     }
 }
+
+/// What a release uploads as the dataset is made by a script, which has to write the modules of the table too.
+#[test]
+fn the_export_of_the_dataset_holds_every_module() {
+    let dir = fresh("export_of_the_dataset");
+    let out = Command::new("bash")
+        .args(["scripts/export-hf-bundle.sh", "--out"])
+        .arg(&dir)
+        .env_remove("HF_TOKEN")
+        .output()
+        .expect("bash starts");
+    assert!(out.status.success(), "{out:?}");
+    let list = std::fs::read_to_string(dir.join("dataset/ruchy-source-corpus.jsonl"));
+    let list = list.expect("the list of files");
+    let modules = every("examples/yaml");
+    let of_modules = "{\"path\":\"examples/yaml/";
+    let listed = list.lines().filter(|l| l.starts_with(of_modules)).count();
+    assert_eq!((listed, modules.len()), (1021, 1021));
+    for (name, _) in modules {
+        assert!(
+            list.contains(&format!("{of_modules}{name}\"")),
+            "{name} is not exported"
+        );
+    }
+}

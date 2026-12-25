@@ -69,6 +69,7 @@ fn one(name: &str, limit: usize, page: bool) {
         assert!(html == again, "{name}: two pages differ");
         assert!(html.contains("<canvas"), "{name}");
         assert!(html.contains("WebAssembly.instantiate"), "{name}");
+        assert!(html.contains("REPLAY_LOG"), "{name}");
     }
 
     let bundle = at("-bundle");

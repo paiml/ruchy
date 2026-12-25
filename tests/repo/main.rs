@@ -98,3 +98,31 @@ mod wave800_millennial_1000_yaml_and_7000_sims;
 mod wave8_suite;
 mod wave900_threat_model_and_diet_cap_gate;
 mod wave9_suite;
+
+/// Cargo is told each program of tests, and each program its files, so a file that neither names would never run.
+#[test]
+fn every_file_of_tests_is_in_a_program() {
+    let read = |path: &str| std::fs::read_to_string(path).expect(path);
+    let named = |folder: &str, list: &str, entry: &dyn Fn(&str) -> String| {
+        for file in std::fs::read_dir(folder).expect(folder) {
+            let file = file
+                .expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("UTF-8");
+            if let Some(name) = file.strip_suffix(".rs").filter(|name| *name != "main") {
+                assert!(
+                    list.contains(&entry(name)),
+                    "{folder}/{file} is in no program"
+                );
+            }
+        }
+    };
+    named("tests", &read("Cargo.toml"), &|name| {
+        format!("path = \"tests/{name}.rs\"")
+    });
+    for folder in ["tests/suite", "tests/repo"] {
+        let main = read(&format!("{folder}/main.rs"));
+        named(folder, &main, &|name| format!("\nmod {name};"));
+    }
+}

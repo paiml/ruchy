@@ -4,7 +4,7 @@
 
 - **An installed `ruchy` has no dependency:** the interpreter runs the same kernels as emitted Rust (`src/rust/kernels/`). The five `aprender` crates are used by the tests only, which compare every kernel with them bit by bit.
 - **`matmul` in the interpreter takes far fewer instructions:** 6.4 million for two matrices of 128 by 128, and 4,978 million before. The solvers and FFTs take 1 to 58% fewer, `threefry` 1 to 2% more.
-- **Examples of one kind are one file and a table:** `examples/wasm` has 1,115 programs and `examples/yaml` 235; the other 6,671 differ from one of them only in numbers, which stand in `variants.txt`. `scripts/examples.sh FOLDER OUT` writes all 8,021. The tests run every one, as before.
+- **Examples of one kind are one file and a table:** `examples/wasm` has 1,115 programs and `examples/yaml` 235; the other 6,671 differ from one of them only in numbers, which stand in `variants.txt`. `scripts/examples.sh FOLDER OUT` writes all 8,021. The tests run every one, as before. Two programs that ended in inf and NaN without anyone noticing, `newton_sqrt_batch` and `secant_root_cubic`, now end in a number.
 - **Files that nothing used are gone:** state and logs of tools, dead scripts, the built notebook book, and the archives of documents of earlier versions. All of it is in the history up to v5.21.0.
 
 ## [5.21.0] - 2026-12-25

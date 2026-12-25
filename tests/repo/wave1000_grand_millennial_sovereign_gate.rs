@@ -1,6 +1,6 @@
 //! GRAND MILLENNIAL v5.1000.0 SOVEREIGN GATE:
-//! Exhaustively parses & type-checks EVERY pure-YAML module in `examples/yaml/` (1,001+ files)
-//! and verifies the full closed-loop RL + batch-bake CI seed pipeline end-to-end.
+//! The full closed-loop RL + batch-bake CI seed pipeline, end to end. `programs.rs` bakes and
+//! verifies every module of `examples/yaml/`.
 
 use std::path::Path;
 use std::process::Command;

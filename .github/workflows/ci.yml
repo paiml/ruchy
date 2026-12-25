@@ -101,6 +101,8 @@ jobs:
             echo "these files have Lean tests that nothing here runs"
             exit 1
           fi
+          # A test that is lost, or no longer marked, is noticed here.
+          test "$(grep -rhE 'ignore = "[^"]*RUCHY_LEAN' tests | wc -l)" -ge 43
           # Built together, then run side by side. Each has to end well.
           cargo test --lib --test judge "${programs[@]}" --no-run
           cargo test "${programs[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
@@ -119,16 +121,6 @@ jobs:
           wait "$of_power" || failed=1
           cat /tmp/lean-lib.txt /tmp/lean-files.txt /tmp/lean-power.txt
           exit "$failed"
-      # A unit test of the library, so it is not in `wasm-and-arm64` on x86-64, and `ci / test` has
-      # no wasmtime. `cargo test` ends well too when a name fits no test: hence the count.
-      - name: Compare what the direct WASM computes on floats with the interpreter
-        run: |
-          set -euo pipefail
-          scripts/fetch-wasmtime.sh /tmp/wasmtime-bin
-          RUCHY_REQUIRE_WASMTIME=1 RUCHY_WASMTIME=/tmp/wasmtime-bin/wasmtime \
-            cargo test --lib -- --exact wasm::parity::every_operation_on_floats_gives_the_bits_of_the_interpreter |
-            tee /tmp/parity.txt
-          grep -q '^test result: ok\. 1 passed' /tmp/parity.txt
       - name: Verify transpile --out and transpile --check on corpus
         run: |
           set -euo pipefail
@@ -177,14 +169,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # All but the unit tests of the library: those run on x86-64 in `ci / test`, and the one
-          # that needs wasmtime in `lean-and-pv`.
-          - os: ubuntu-latest
-            targets: --bins --test '*'
-          # Everything: no other job is on arm64.
-          - os: ubuntu-24.04-arm
-            targets: ''
+        os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -201,7 +186,7 @@ jobs:
           set -euo pipefail
           sh wasm/build.sh &
           runtime=$!
-          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci ${{ matrix.targets }} --no-run
+          /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci --no-run
           wait "$runtime"
       # Only a run on `main` fills it, at the end of this job.
       - name: Fetch the programs that the tests of an earlier run built
@@ -231,7 +216,7 @@ jobs:
           parity=$!
           failed=0
           PATH="/tmp/rustc-bin:$PATH" \
-            /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci ${{ matrix.targets }} || failed=1
+            /tmp/nextest-bin/cargo-nextest nextest run --locked --profile ci || failed=1
           wait "$parity" || failed=1
           cat /tmp/parity.txt
           test "$failed" = 0
