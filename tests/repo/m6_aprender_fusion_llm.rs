@@ -1,5 +1,5 @@
-use crate::four::bin;
-use std::process::Command;
+use crate::four::{by, rust_agrees};
+use ruchy::vm::Engine;
 
 #[test]
 fn pure_pipeline_fusion_and_zero_dyn_fn_match_interpreter() {
@@ -37,106 +37,14 @@ def main : f64 :=
         "expected leaf fast-path in emitted Rust"
     );
 
-    // Compile and compare output with interpreter.
-    let dir = std::env::temp_dir().join(format!("ruchy-m6-fusion-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rpath = dir.join("fusion.ruchy");
-    let rspath = dir.join("fusion.rs");
-    let exe = dir.join("fusion");
-    std::fs::write(&rpath, src).unwrap();
-    std::fs::write(&rspath, &rs).unwrap();
-
-    let vm = Command::new(bin())
-        .args(["run", "--engine", "vm"])
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-
-    let rc = Command::new("rustc")
-        .args(["-O", "-o"])
-        .arg(&exe)
-        .arg(&rspath)
-        .output()
-        .unwrap();
-    assert!(
-        rc.status.success(),
-        "rustc failed: {}",
-        String::from_utf8_lossy(&rc.stderr)
-    );
-    let native = Command::new(&exe).output().unwrap();
-    assert!(native.status.success());
-    assert_eq!(vm.stdout, native.stdout);
-    let _ = std::fs::remove_dir_all(&dir);
+    rust_agrees(src);
 }
 
 #[test]
 fn llm_inference_slice_matches_across_vm_jit_and_transpiled_rust() {
-    let rpath = std::path::Path::new("examples/llm/tiny_transformer.ruchy");
-    let vm = Command::new(bin())
-        .args(["run", "--engine", "vm"])
-        .arg(rpath)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-
-    let jit = Command::new(bin())
-        .args(["run", "--engine", "jit"])
-        .arg(rpath)
-        .output()
-        .unwrap();
-    assert!(
-        jit.status.success(),
-        "jit failed: {}",
-        String::from_utf8_lossy(&jit.stderr)
-    );
-    assert_eq!(
-        vm.stdout, jit.stdout,
-        "VM vs JIT mismatch on tiny_transformer"
-    );
-
-    let tr = Command::new(bin())
-        .arg("transpile")
-        .arg(rpath)
-        .output()
-        .unwrap();
-    assert!(
-        tr.status.success(),
-        "transpile failed: {}",
-        String::from_utf8_lossy(&tr.stderr)
-    );
-
-    let dir = std::env::temp_dir().join(format!("ruchy-m6-llm-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rspath = dir.join("llm.rs");
-    let exe = dir.join("llm");
-    std::fs::write(&rspath, &tr.stdout).unwrap();
-    let rc = Command::new("rustc")
-        .args(["-O", "-o"])
-        .arg(&exe)
-        .arg(&rspath)
-        .output()
-        .unwrap();
-    assert!(
-        rc.status.success(),
-        "rustc failed: {}",
-        String::from_utf8_lossy(&rc.stderr)
-    );
-    let native = Command::new(&exe).output().unwrap();
-    assert!(native.status.success());
-    assert_eq!(
-        vm.stdout, native.stdout,
-        "VM vs transpiled Rust mismatch on tiny_transformer"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let src = std::fs::read_to_string("examples/llm/tiny_transformer.ruchy").expect("read");
+    assert_eq!(by(Engine::Interpreter, &src), by(Engine::Jit, &src));
+    rust_agrees(&src);
 }
 
 #[test]
@@ -161,52 +69,5 @@ def main : f64 :=
     | Err _ => -2.0
   r1 + r2
 "#;
-    let dir = std::env::temp_dir().join(format!("ruchy-m6-aprender-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let rpath = dir.join("solve.ruchy");
-    let rspath = dir.join("solve.rs");
-    let exe = dir.join("solve");
-    std::fs::write(&rpath, src).unwrap();
-
-    let vm = Command::new(bin())
-        .args(["run", "--engine", "vm"])
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        vm.status.success(),
-        "vm failed: {}",
-        String::from_utf8_lossy(&vm.stderr)
-    );
-
-    let tr = Command::new(bin())
-        .arg("transpile")
-        .arg(&rpath)
-        .output()
-        .unwrap();
-    assert!(
-        tr.status.success(),
-        "transpile failed: {}",
-        String::from_utf8_lossy(&tr.stderr)
-    );
-    std::fs::write(&rspath, &tr.stdout).unwrap();
-
-    let rc = Command::new("rustc")
-        .args(["-O", "-o"])
-        .arg(&exe)
-        .arg(&rspath)
-        .output()
-        .unwrap();
-    assert!(
-        rc.status.success(),
-        "rustc failed: {}",
-        String::from_utf8_lossy(&rc.stderr)
-    );
-    let native = Command::new(&exe).output().unwrap();
-    assert!(native.status.success());
-    assert_eq!(
-        vm.stdout, native.stdout,
-        "VM vs transpiled Rust mismatch on cholesky_solve/lu_solve"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    rust_agrees(src);
 }

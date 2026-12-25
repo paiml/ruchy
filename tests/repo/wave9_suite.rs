@@ -2,7 +2,7 @@
 //! 13th & 14th flagship sims (Lattice Boltzmann 1D, Kalman 1D), `lean --only`,
 //! and Lean both-negative product positivity (`x < 0 /\ y < 0 -> 0 < x * y`).
 
-use crate::four::proven;
+use crate::four::proof_says;
 use ruchy::check::check;
 use ruchy::cli;
 use ruchy::lower::lower;
@@ -91,8 +91,7 @@ fn cli_lean_only_filters_obligations_in_json() {
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_both_negative_product_div_nonzero() {
     std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
-    proven(
-        r#"
+    let src = r#"
 def neg_quad (a : Int) (b : Int) : Int :=
   if a < 0 then
     if a > -1000 then
@@ -106,7 +105,10 @@ def neg_quad (a : Int) (b : Int) : Int :=
   else 0
 
 def main : Int := neg_quad (-4) (-5)
-"#,
+"#;
+    proof_says(
+        src,
+        "neg_quad#3 the divisor of a `/` is not zero, and the result fits: proven",
     );
 }
 
@@ -114,8 +116,7 @@ def main : Int := neg_quad (-4) (-5)
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_mixed_sign_product_div_nonzero() {
     std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
-    proven(
-        r#"
+    let src = r#"
 def mixed_quad (a : Int) (b : Int) : Int :=
   if a < 0 then
     if a > -1000 then
@@ -129,6 +130,9 @@ def mixed_quad (a : Int) (b : Int) : Int :=
   else 0
 
 def main : Int := mixed_quad (-4) 5
-"#,
+"#;
+    proof_says(
+        src,
+        "mixed_quad#2 the divisor of a `/` is not zero, and the result fits: proven",
     );
 }

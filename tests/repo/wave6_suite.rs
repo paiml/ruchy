@@ -1,7 +1,7 @@
 //! Wave 6 (v5.12.0): Direct WASM `fin` & `sum` on `Vec<f32>`, 8th flagship
 //! `examples/wasm/nbody_gravity.ruchy`, `ruchy test --only`, and Lean symbolic `Int` `*` non-negativity.
 
-use crate::four::proven;
+use crate::four::proof_says;
 use ruchy::check::check;
 use ruchy::cli;
 use ruchy::lower::lower;
@@ -94,8 +94,7 @@ def main : Int := 0
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_signed_int_symbolic_mul_nonneg() {
     std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
-    proven(
-        r#"
+    let src = r#"
 def safe_area_div (w : Int) (h : Int) : Int :=
   if w >= 0 then
     if w < 1000 then
@@ -109,6 +108,9 @@ def safe_area_div (w : Int) (h : Int) : Int :=
   else 0
 
 def main : Int := safe_area_div 4 5
-"#,
+"#;
+    proof_says(
+        src,
+        "safe_area_div#2 the divisor of a `/` is not zero, and the result fits: proven",
     );
 }

@@ -2,7 +2,7 @@
 //! + Direct WASM `sum` f32 Constant Folding & Loop-Free `sum(1..=4)` Unrolling
 //! + Prover Power 62.0 (`combine_like_terms` linear combination folding).
 
-use crate::four::{direct, lowered, proven};
+use crate::four::{direct, simplified};
 use std::process::Command;
 
 #[test]
@@ -35,7 +35,8 @@ def main : f64 := tri_sum 1.25 2.5 3.75
 
 #[test]
 fn prover_power_62_combine_like_terms_linear_folding() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_linear (x : Int) : Int requires x >= 1 && x <= 100 :=
   let a : Int := x * 3
   let b : Int := x * 2
@@ -43,16 +44,8 @@ def safe_linear (x : Int) : Int requires x >= 1 && x <= 100 :=
   1000 / d
 
 def main : Int := safe_linear 25
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "40");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not (v0 = (0 : Int)))"),
-        "Prover Power 62.0 should fold (x * 3) - (x * 2) -> x, got:
-{last_states}"
+"#,
+        "40",
+        &["(Not (v0 = (0 : Int)))"],
     );
-    proven(src);
 }

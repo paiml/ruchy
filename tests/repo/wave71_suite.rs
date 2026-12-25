@@ -5,7 +5,7 @@
 //! 3. Prover Power 56.0 (`src/vc.rs`): `x - (x - y) == y`, `x - (x + y) == -y`, and
 //!    `x - (y + x) == -y` cancellation in `vc::arith`.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave71_direct_wasm_unrolled_zeros_2_fast_path() {
@@ -27,7 +27,8 @@ def main : f64 := mk 2
 
 #[test]
 fn wave71_prover_power_56_sub_nested_sub_add_cancellation() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_rem_diff (n : Int) (k : Int) : Int
   requires n > 0 && n < 1000 && k > 0 && k < 1000 :=
   let rem := n - k
@@ -35,15 +36,8 @@ def safe_rem_diff (n : Int) (k : Int) : Int
   1000 / used
 
 def main : Int := safe_rem_diff 50 10
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "100");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not (v1 = (0 : Int)))"),
-        "expected n - (n - k) to collapse to v1 in final div goal, got:\n{last_states}"
+"#,
+        "100",
+        &["(Not (v1 = (0 : Int)))"],
     );
-    proven(src);
 }

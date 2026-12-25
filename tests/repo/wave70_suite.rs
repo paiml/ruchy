@@ -5,7 +5,7 @@
 //! 3. Prover Power 55.0 (`src/vc.rs`): chained constant-multiplier combining `(x * c1) * c2 -> x * (c1 * c2)`
 //!    in `vc::arith`, composing with Prover Power 52.0 so `((x * 2) * 3) / 6` collapses directly to `x`.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave70_direct_wasm_single_elem_zeros_fill_fast_path() {
@@ -27,7 +27,8 @@ def main : Int := mk 1
 
 #[test]
 fn wave70_prover_power_55_chained_const_mul_combining() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_mul_chain (x : Int) : Int
   requires x > 0 && x < 1000 :=
   let a := x * 2
@@ -36,15 +37,8 @@ def safe_mul_chain (x : Int) : Int
   1000 / c
 
 def main : Int := safe_mul_chain 10
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "100");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not (v0 = (0 : Int)))"),
-        "expected ((x * 2) * 3) / 6 to collapse to v0 in final div goal, got:\n{last_states}"
+"#,
+        "100",
+        &["(Not (v0 = (0 : Int)))"],
     );
-    proven(src);
 }
