@@ -119,16 +119,20 @@ aprender-tensor = "=0.82.0"
 [profile.release]
 # The names of functions are a fifth of the binary. A panic names its file and line without them.
 strip = true
-# With 16, the default, the same code is in the binary more often: the binary is 5% larger and takes 6% more CPU time to build.
-codegen-units = 4
-# The default optimizes each unit a second time, with code of the others at hand. That takes a quarter of the CPU time of a build,
-# and the binary is not smaller or faster for it.
+# With 16, the default, the same code is in the binary more often, which makes it larger and slower to build. With 4 the binary
+# is 3% larger than with 2. With 1 it is 6% smaller and commands take 2 to 9% fewer instructions, but the build takes 18% more
+# CPU time, all of it on one thread.
+codegen-units = 2
+# The default optimizes each unit a second time, with code of the others at hand. That takes a quarter of the CPU time of a build
+# and saves commands 2 to 8% of their instructions.
 lto = "off"
 
 [profile.dev]
 debug = "line-tables-only"
 # The suite runs long loops: level 1 takes 59% off its CPU time. Overflow checks and debug assertions stay on.
 opt-level = 1
+# As for a release: a quarter of the CPU time of building the tests.
+lto = "off"
 
 [profile.dev.package."*"]
 debug = 0
