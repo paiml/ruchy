@@ -37,6 +37,10 @@ Above 1 the generated ones are faster.
 
 - RTX 4090, driver 580.119.02, 2026-12-22. **Another program used the GPU too
   (10% of it just before this run)**, so this is no verdict from a quiet host.
+- **These are the times of the kernels of 5.21.0.** The writer has changed
+  since: shifts for divisions by powers of two, one address for each slice in
+  a loop, and no second read of an element. The kernels of now have not run
+  on a GPU.
 - From 16 million elements on, both are as fast as the GPU's memory.
 - The same run compared the bits: 72 dot products with `dot.rs`, and 122,880
   results of the small kernels with the simulator. None differed. NaNs count

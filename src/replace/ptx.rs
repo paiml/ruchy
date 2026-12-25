@@ -82,6 +82,9 @@ struct Stride {
 /// elements at once, where each read alone would wait for the one before.
 const WIDE: u32 = 8;
 
+/// A body with more operations than this stands once.
+const LONG: u32 = 32;
+
 struct Writer<'a> {
     f: &'a Func,
     writes: Vec<u32>,
@@ -96,6 +99,9 @@ struct Writer<'a> {
     inside: Vec<(String, Reg)>,
     /// The sums that fit.
     fits: RegSet,
+    /// An element that was read on every way to here, and the kernel register
+    /// with it: NVIDIA's compiler reads it again when a branch is between.
+    read: Map<(String, Reg), String>,
     /// Where a `Break` goes, for each block and loop around.
     ends: Vec<String>,
     count: u32,
@@ -124,6 +130,7 @@ impl<'a> Writer<'a> {
             used: HashSet::default(),
             inside: Vec::new(),
             fits: HashSet::default(),
+            read: Map::new(),
             ends: Vec::new(),
             count: 0,
             labels: 0,
@@ -278,12 +285,34 @@ impl<'a> Writer<'a> {
         ops.iter().try_for_each(|op| self.op(op))
     }
 
+    /// Operations that may be left out or left early: what they read is not
+    /// known to be read after them.
+    fn part(&mut self, ops: &[Op]) -> Result<(), String> {
+        let before = self.read.clone();
+        self.list(ops)?;
+        self.read = before;
+        self.forget(ops);
+        Ok(())
+    }
+
+    /// Drops the elements at registers that `ops` change.
+    fn forget(&mut self, ops: &[Op]) {
+        each(ops, &mut |op| {
+            if let Some(dst) = crate::verify::parts(op).0 {
+                self.read.retain(|(_, at), _| *at != dst);
+            }
+        });
+    }
+
     fn op(&mut self, op: &Op) -> Result<(), String> {
         if crate::verify::parts(op)
             .0
             .is_some_and(|d| self.known.contains_key(&d))
         {
             return Ok(());
+        }
+        if crate::rust::inner(op).is_empty() {
+            self.forget(std::slice::from_ref(op));
         }
         match op {
             Op::Const(dst, value) => {
@@ -331,7 +360,7 @@ impl<'a> Writer<'a> {
             Op::Block(ops) => {
                 let end = format!("end{}", self.label());
                 self.ends.push(end.clone());
-                self.list(ops)?;
+                self.part(ops)?;
                 self.ends.pop();
                 self.line(&format!("k.label({end:?});"));
                 Ok(())
@@ -401,6 +430,14 @@ impl<'a> Writer<'a> {
         let x = self.name(a)?;
         // These need no register for a constant.
         match (op, known) {
+            // NVIDIA's compiler of PTX makes no shift of a division: that is
+            // left to the compiler before it, which is this one.
+            (BinOp::Div, Some(n)) if n.is_power_of_two() => {
+                return Ok(self.set(&format!("shr_u32_imm({x}, {})", n.trailing_zeros())));
+            }
+            (BinOp::Rem, Some(n)) if n.is_power_of_two() => {
+                return Ok(self.set(&format!("and_u32_imm({x}, {})", n - 1)));
+            }
             (BinOp::Div, Some(n)) if n > 0 => return Ok(self.set(&format!("div_u32({x}, {n})"))),
             (BinOp::Rem, Some(n)) if n > 0 => return Ok(self.set(&format!("rem_u32({x}, {n})"))),
             (BinOp::Mul, Some(n)) if n > 0 => {
@@ -492,6 +529,9 @@ impl<'a> Writer<'a> {
 
     fn element(&mut self, dst: Reg, slice: Reg, at: Reg) -> Result<(), String> {
         let slice = self.slice(slice)?;
+        if let Some(value) = self.read.get(&(slice.clone(), at)).cloned() {
+            return self.give(dst, &value);
+        }
         let index = self.name(at)?;
         if !self.inside.contains(&(slice.clone(), at)) {
             let length = self.length(&slice);
@@ -501,6 +541,7 @@ impl<'a> Writer<'a> {
         self.used.insert(base.clone());
         let place = self.place(&base, &index);
         let value = self.set(&format!("ld_global_f32({place})"));
+        self.read.insert((slice, at), value.clone());
         self.give(dst, &value)
     }
 
@@ -513,12 +554,12 @@ impl<'a> Writer<'a> {
         }
         let n = self.label();
         self.line(&format!("k.branch_if_not({on}, \"else{n}\");"));
-        self.list(then)?;
+        self.part(then)?;
         if !other.is_empty() {
             self.line(&format!("k.branch(\"end{n}\");"));
         }
         self.line(&format!("k.label(\"else{n}\");"));
-        self.list(other)?;
+        self.part(other)?;
         if !other.is_empty() {
             self.line(&format!("k.label(\"end{n}\");"));
         }
@@ -563,6 +604,10 @@ impl<'a> Writer<'a> {
     ) -> Result<(), String> {
         let n = self.label();
         let known = self.inside.len();
+        self.forget(ops);
+        if let Some((k, _)) = &counter {
+            self.read.retain(|(_, at), _| at != k);
+        }
         if let Some(stride) = stride.filter(|s| !s.slices.is_empty()) {
             self.check_once(n, &stride)?;
             self.wide(n, ops, &stride)?;
@@ -575,7 +620,7 @@ impl<'a> Writer<'a> {
             self.line(&format!("k.branch_if_not({more}, {end:?});"));
         }
         self.ends.push(end.clone());
-        self.list(ops)?;
+        self.part(ops)?;
         self.ends.pop();
         self.inside.truncate(known);
         if let Some((k, _)) = &counter {
@@ -596,7 +641,10 @@ impl<'a> Writer<'a> {
         let one = self.set("mov_u32_imm(1)");
         let far = self.set(&format!("sub_u32_reg({stop}, {at})"));
         let mut far = self.set(&format!("sub_u32_reg({far}, {one})"));
-        if s.step > 1 {
+        if s.step > 1 && s.step.is_power_of_two() {
+            // `far - far % step`
+            far = self.set(&format!("and_u32_imm({far}, {})", !(s.step - 1)));
+        } else if s.step > 1 {
             far = self.set(&format!("div_u32({far}, {})", s.step));
             far = self.set(&format!("mul_u32({far}, {})", s.step));
         }
@@ -620,19 +668,32 @@ impl<'a> Writer<'a> {
 
     /// The first turns of a loop that `check_once` has checked, `WIDE` at a
     /// time and in the same order; the loop after it does the others.
+    ///
+    /// The reads of all these turns come first, from one address for each
+    /// slice: `check_once` knows that `at` does not wrap, which NVIDIA's
+    /// compiler does not, so it would work out each address from `at`.
     fn wide(&mut self, n: u32, ops: &[Op], s: &Stride) -> Result<(), String> {
         let mut body: Vec<&Op> = ops.iter().collect();
         if let Some(test) = s.test {
             body.drain(test..test + 2);
         }
         let less = s.test.and_then(|test| crate::verify::parts(&ops[test]).0);
-        let plain = body.iter().all(|op| {
-            let read = crate::verify::parts(op).1;
-            crate::rust::inner(op).is_empty() && less.is_none_or(|less| !read.contains(&less))
+        let (mut plain, mut size) = (true, 0);
+        each(ops, &mut |op| {
+            size += 1;
+            plain &= !matches!(op, Op::Loop(_) | Op::For(..) | Op::Block(_) | Op::Ret(_));
         });
-        let Some(more) = s.step.checked_mul(WIDE - 1).filter(|_| plain) else {
+        for op in &body {
+            each(std::slice::from_ref(*op), &mut |op| {
+                let read = crate::verify::parts(op).1;
+                plain &= less.is_none_or(|less| !read.contains(&less));
+            });
+        }
+        let more = s.step.checked_mul(WIDE - 1);
+        let Some(more) = more.filter(|_| plain && size <= LONG) else {
             return Ok(());
         };
+        let before = self.read.clone();
         // `at + more < stop`, with no sum that may not fit.
         let (at, stop) = (self.name(s.at)?, self.name(s.stop)?);
         let more = self.set(&format!("mov_u32_imm({more})"));
@@ -642,7 +703,31 @@ impl<'a> Writer<'a> {
         self.line(&format!("k.label(\"wide{n}\");"));
         let all = self.set(&format!("setp_lt_u32({at}, {last})"));
         self.line(&format!("k.branch_if_not({all}, \"loop{n}\");"));
-        for _ in 0..WIDE {
+        let mut reads: Vec<(String, Vec<String>)> = Vec::new();
+        for slice in &s.slices {
+            let slice = self.slice(*slice)?;
+            if reads.iter().all(|(old, _)| *old != slice) {
+                let base = format!("p_{slice}");
+                self.used.insert(base.clone());
+                let first = self.place(&base, &at);
+                reads.push((slice, vec![first]));
+            }
+        }
+        for turn in 0..WIDE {
+            for (_, all) in &mut reads {
+                let mut place = all[0].clone();
+                if turn > 0 {
+                    let far = u64::from(turn) * u64::from(s.step) * 4;
+                    let far = self.set(&format!("mov_u64_imm({far})"));
+                    place = self.set(&format!("add_u64({place}, {far})"));
+                }
+                all.push(self.set(&format!("ld_global_f32({place})")));
+            }
+        }
+        for turn in 1..=WIDE as usize {
+            for (slice, all) in &reads {
+                self.read.insert((slice.clone(), s.at), all[turn].clone());
+            }
             for op in &body {
                 self.op(op)?;
             }
@@ -651,6 +736,7 @@ impl<'a> Writer<'a> {
             }
         }
         self.line(&format!("k.branch(\"wide{n}\");"));
+        self.read = before;
         Ok(())
     }
 
