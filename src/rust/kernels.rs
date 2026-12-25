@@ -1,10 +1,10 @@
 //! The aprender built-ins as Rust text, for the programs that `ruchy
 //! transpile` writes.
 //!
-//! The interpreter calls the `aprender-*` crates. A transpiled program uses
-//! no crate, so `kernels/*.rs` has the same algorithms once more: each does
-//! the operations of the crate in the crate's order, and refuses what the
-//! interpreter refuses. `kernels/tests.rs` compares the two bit by bit.
+//! `kernels/*.rs` has the algorithms of the `aprender-*` crates: each does the
+//! operations of its crate in the crate's order. The interpreter runs these
+//! same files (`src/aprender.rs`), and `src/aprender/compare.rs` holds them
+//! against the crates bit by bit.
 
 use crate::ir::{Module, Op};
 use crate::prelude::APRENDER;

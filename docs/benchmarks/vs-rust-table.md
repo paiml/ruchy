@@ -3,7 +3,7 @@
 - **Host:** `Linux x86_64` | **Compiler:** `rustc 1.100.0 (0ef1bc386 2026-11-09)`
 - **Pairs:** `60` | **Distinct Mechanisms Verified:** `12` (12/12 closed taxonomy)
 - **Flags:** Ruchy `--size` uses `-C opt-level=z -C panic=abort -C lto=fat -C codegen-units=1 -C strip=symbols`; baseline Rust columns use default unstripped `rustc -O`.
-- **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/vs_rust_gate.rs`)
+- **Anti-Clone Gate:** Jaccard token similarity `< 0.85` (verified by `tests/repo/vs_rust_gate.rs`)
 
 | Pair ID | Mechanism | Safety | Ruchy `--size` ELF | Naive `rustc -O` | Idiomatic `rustc -O` | Expert `rustc -O` | Direct WASM | Ruchy `panic_bounds_check` |
 |---|---|---|---|---|---|---|---|---|

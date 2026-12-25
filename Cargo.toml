@@ -1,4 +1,4 @@
-# The ruchy 5.0 core. It has no third-party dependencies outside paiml.
+# The ruchy 5.0 core. It builds with no dependency; its tests use paiml crates.
 # See docs/specifications/ruchy-5.0-diet.md.
 [package]
 name = "ruchy"
@@ -103,7 +103,11 @@ name = "prelude_proofs"
 path = "tests/prelude_proofs.rs"
 
 [dependencies]
-# paiml crates only (allowlist.txt), each with no third-party dependency.
+# None. The algorithms of the crates below are in src/rust/kernels.
+
+[dev-dependencies]
+# paiml crates only (allowlist.txt), each with no third-party dependency. The
+# tests hold src/rust/kernels against them, bit by bit.
 aprender-fft = "=0.82.0"
 aprender-rand = "=0.82.0"
 aprender-solve = "=0.82.0"

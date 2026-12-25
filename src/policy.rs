@@ -115,13 +115,11 @@ impl BanditArm {
             }
         }
         // Dogfood aprender-solve 0.82.0 Cholesky factorization for exact ridge posterior!
-        if let Ok(chol) = trueno_solve::cholesky_f64(&self.a_mat, d) {
-            if let Ok(sol) = chol.solve(&self.b_vec) {
-                if sol.iter().all(|v| v.is_finite()) {
-                    self.theta = sol;
-                    self.updates += 1;
-                    return true;
-                }
+        if let Some(sol) = crate::aprender::solve_definite(&self.a_mat, d, &self.b_vec) {
+            if sol.iter().all(|v| v.is_finite()) {
+                self.theta = sol;
+                self.updates += 1;
+                return true;
             }
         }
         false

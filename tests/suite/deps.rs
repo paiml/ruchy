@@ -1,5 +1,6 @@
-//! R1: every package the build resolves is on the allowlist of paiml
-//! crates, and comes from crates.io or from a paiml repository.
+//! R1: a build of ruchy needs no package but ruchy. Every package its tests
+//! resolve is on the allowlist of paiml crates, and comes from crates.io or
+//! from a paiml repository.
 
 use ruchy::json::{self, Json};
 use std::collections::HashMap;
@@ -70,6 +71,41 @@ fn metadata_problems(text: &str, allowed: &str) -> (usize, Vec<String>) {
         }
     }
     (nodes.len(), out)
+}
+
+/// What is wrong with the dependencies `ruchy` declares in the JSON of
+/// `cargo metadata`, for any target: a build must need none, and the tests
+/// must need the packages of the allowlist and no other.
+fn declared_problems(text: &str, allowed: &str) -> Vec<String> {
+    let doc = json::read(text).expect("valid cargo metadata json");
+    let Some(Json::Array(packages)) = doc.get("packages") else {
+        panic!("missing packages array in cargo metadata");
+    };
+    let named = |p: &Json, name: &str| p.get("name").and_then(Json::as_str) == Some(name);
+    let ruchy = packages.iter().find(|p| named(p, "ruchy"));
+    let Some(Json::Array(declared)) = ruchy.expect("ruchy").get("dependencies") else {
+        panic!("missing dependencies of ruchy in cargo metadata");
+    };
+    let mut wanted: Vec<&str> = (allowed.lines())
+        .filter(|l| !l.starts_with('#') && *l != "ruchy")
+        .collect();
+    let mut out = Vec::new();
+    for dependency in declared {
+        let name = dependency.get("name").and_then(Json::as_str).expect("name");
+        // A normal dependency has the kind `null`.
+        match dependency.get("kind").and_then(Json::as_str) {
+            Some("dev") => match wanted.iter().position(|w| *w == name) {
+                Some(at) => drop(wanted.remove(at)),
+                None => out.push(format!("a test needs {name}, and must not")),
+            },
+            kind => out.push(format!(
+                "a build needs {name} ({})",
+                kind.unwrap_or("normal")
+            )),
+        }
+    }
+    out.extend(wanted.iter().map(|w| format!("no test needs {w}")));
+    out
 }
 
 #[test]
@@ -151,4 +187,30 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let (seen, found) = metadata_problems(&text, ALLOWED);
     assert!(found.is_empty(), "{found:#?}");
     assert!(seen >= 6, "expected >= 6 resolved packages, got {seen}");
+    let found = declared_problems(&text, ALLOWED);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn a_dependency_of_the_build_is_reported() {
+    let declares = |dependencies: &str| {
+        let text =
+            format!(r#"{{"packages": [{{"name": "ruchy", "dependencies": [{dependencies}]}}]}}"#);
+        declared_problems(&text, "# paiml\naprender-fft\nruchy\n")
+    };
+    let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
+    assert!(declares(dev).is_empty());
+    assert_eq!(declares(""), ["no test needs aprender-fft"]);
+    for (kind, said) in [("null", "normal"), (r#""build""#, "build")] {
+        for target in ["null", r#""cfg(windows)""#] {
+            let more =
+                format!(r#"{dev}, {{"name": "aprender-fft", "kind": {kind}, "target": {target}}}"#);
+            assert_eq!(
+                declares(&more),
+                [format!("a build needs aprender-fft ({said})")]
+            );
+        }
+    }
+    let other = format!(r#"{dev}, {{"name": "serde", "kind": "dev", "target": null}}"#);
+    assert_eq!(declares(&other), ["a test needs serde, and must not"]);
 }

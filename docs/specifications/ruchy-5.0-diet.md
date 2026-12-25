@@ -55,7 +55,7 @@ Owner rulings, 2026-12-18.
 12. "Delete 80%" is tracked, not a gate.
 13. The 10x build target is a clean release build on this host.
 14. Version is 5.0.0.
-15. **Zero third-party crates in the default build.** ruchy uses dependency-free aprender crates and its own std-only MCP layer. pmcp leaves ruchy. The one exception is an optional `tls` feature, off by default, which may use a third-party TLS crate.
+15. **Zero third-party crates in the default build.** ruchy has the algorithms of the dependency-free aprender crates as code of its own, uses the crates only in its tests, and has its own std-only MCP layer. pmcp leaves ruchy. The one exception is an optional `tls` feature, off by default, which may use a third-party TLS crate.
 16. **Cached prelude proofs ship with ruchy.** Lean is needed only for new user obligations and for `ruchy prove`.
 17. **The benchmark set and reference Rust are reviewed by two reviewers who wrote neither side**, then frozen in the repo. The R4 targets are set once from the Phase 0 spike.
 18. **There is no migration tool.**
@@ -72,7 +72,7 @@ Owner rulings, 2026-12-18.
 
 Each requirement except R14 has a measurement that can fail. R3 and R4 are gates. If one fails, the release is blocked unless the owner waives it in writing by name, and a waived release does not make that claim. No target in this section is lowered without an owner ruling.
 
-**R1. No third-party crates.** Every package the build resolves is on an in-repo allowlist of paiml crates.
+**R1. No third-party crates.** Every package the build resolves is on an in-repo allowlist of paiml crates. A build of ruchy itself needs none of them: they are for its tests.
 Measure: a script reads `cargo metadata --locked` (all targets, dev-dependencies included) and fails on any package of the default build not on the allowlist, and on any allowlist entry whose crates.io owner is not paiml. The script is first shown to fail on a planted third-party crate. `Cargo.lock` alone is not used, because it holds no ownership data.
 
 **R2. aprender is built in.** Every prelude primitive is callable with no import.

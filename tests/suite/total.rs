@@ -417,7 +417,7 @@ fn a_declared_function_value_that_takes_a_function_is_not_called() {
 #[test]
 fn a_fun_that_names_the_variable_it_is_assigned_to_holds_the_old_value() {
     // `c x` calls the `fun` that `c` held before the assignment, so the
-    // function ends, and it is proven. tests/run.rs holds the rule that
+    // function ends, and it is proven. tests/suite/run.rs holds the rule that
     // a `fun` keeps the values from when it was made.
     let src = "total def f (n : Int) : Int :=\n  \
                  let mut c := fun x => 0\n  \

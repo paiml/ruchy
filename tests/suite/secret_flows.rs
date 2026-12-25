@@ -653,7 +653,7 @@ fn a_program_that_sends_a_secret_is_not_written_as_rust_and_none_is_as_wasm() {
             "{err}"
         );
         // Reading a secret and asking whether it matches are written
-        // as Rust (`tests/run.rs` runs them so); sending one is not.
+        // as Rust (`tests/suite/run.rs` runs them so); sending one is not.
         let (status, err) = ruchy("transpile", &format!("out-{n}"), src);
         if n == 0 {
             assert_eq!(status, REJECTED, "{src}{err}");

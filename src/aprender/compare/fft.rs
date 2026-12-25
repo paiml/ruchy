@@ -117,3 +117,35 @@ fn grids() {
         seen.all(what, &[0, 1, 2]);
     }
 }
+
+/// Every vector of so few zeros and ones of either sign: there the sign of a
+/// zero in a table shows in the result, which it does in no number by chance.
+#[test]
+fn signs_of_zeros() {
+    const EACH: [f32; 4] = [0.0, -0.0, 1.0, -1.0];
+    for len in [2, 3, 4] {
+        for all in 0..1_usize << (4 * len) {
+            let part = |from: usize| -> Vec<f32> {
+                let digit = |k: usize| all >> (2 * (from + k)) & 3;
+                (0..len).map(|k| EACH[digit(k)]).collect()
+            };
+            let (re, im) = (part(0), part(len));
+            let args = |more: Vec<Value>| [vec![f32s(&re), f32s(&im)], more].concat();
+            let (n, half) = (len as u64, 2 * (len as u64 - 1));
+            for inverse in [false, true] {
+                let flag = Value::Bool(inverse);
+                same(Prim::Dft, &args(vec![flag]), dft_f32(&re, &im, inverse));
+                if len == 3 {
+                    continue;
+                }
+                let prim = [Prim::Fft, Prim::Ifft][usize::from(inverse)];
+                same(prim, &args(vec![]), fft_f32(&re, &im, inverse));
+                let prim = [Prim::Fft3, Prim::Ifft3][usize::from(inverse)];
+                let sizes = vec![Value::Nat(1), Value::Nat(n), Value::Nat(1)];
+                same(prim, &args(sizes), fft3_f32(&re, &im, 1, n, 1, inverse));
+            }
+            let given = irfft_f32(&re, &im, half);
+            same(Prim::Irfft, &args(vec![Value::Nat(half)]), given);
+        }
+    }
+}
