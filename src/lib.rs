@@ -1,6 +1,6 @@
 //! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
 //! the terse skin, the type checker, and the typed IR with the lowering to
-//! it, and the interpreter that runs it. Its only dependencies are aprender crates.
+//! it, and the interpreter that runs it. It has no dependencies; its tests use aprender crates.
 // `unsafe` is allowed in `jit::exe` alone, which says why.
 #![deny(unsafe_code)]
 
@@ -20,7 +20,6 @@ pub mod contract;
 pub mod det_math;
 pub mod effect;
 pub mod english;
-mod fft;
 mod floats;
 mod io;
 pub mod ir;
@@ -50,7 +49,6 @@ pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
-mod rand;
 pub mod rattle;
 pub mod recipe;
 #[cfg(not(target_family = "wasm"))]
@@ -60,10 +58,8 @@ pub mod rust;
 #[cfg(not(target_family = "wasm"))]
 mod search;
 pub mod sites;
-mod sparse;
 mod stack;
 mod temp;
-mod tensor;
 mod total;
 pub mod typed;
 pub mod types;

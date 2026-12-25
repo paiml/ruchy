@@ -8,10 +8,10 @@ fn words(x: &impl Words) -> Vec<u64> {
     out
 }
 
-/// What the interpreter's `prim` gives, which is no `Result`.
+/// What the crate gives for `prim`, which is no `Result`.
 fn wanted(prim: Prim, key: &[u64], counter: &[u64]) -> Value {
-    match crate::rand::call(prim, &[nats(key), nats(counter)]) {
-        Some(Ok(v)) => v,
+    match by_the_crate(prim, &[nats(key), nats(counter)]) {
+        Ok(v) => v,
         _ => panic!("prim {} {key:?} {counter:?}", prim as usize),
     }
 }

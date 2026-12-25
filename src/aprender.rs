@@ -1,70 +1,159 @@
-//! The aprender primitives of the prelude, as the interpreter calls them.
+//! The aprender built-ins of the prelude, as the interpreter calls them.
 //!
-//! Each function here checks what the aprender function requires before
-//! it calls it, so no input makes one panic: an input that breaks the
-//! requirement gives the `Err` of the primitive. What each one covers and
-//! who audited it is recorded in `prelude::APRENDER`.
+//! What they compute is in `rust/kernels/*.rs`: the algorithms of the
+//! `aprender-*` crates, each with the operations of the crate in the crate's
+//! order. `ruchy transpile` writes the same text into its programs, so the
+//! interpreter and a generated program run one implementation, and no crate
+//! is needed to build ruchy. `aprender/compare.rs` holds each kernel, and
+//! each built-in here, against its crate, bit by bit.
+//!
+//! A kernel checks all it requires, so no input makes one panic: an input
+//! that breaks the requirement gives the `Err` of the built-in. Here and in
+//! `fft`, `rand`, `sparse` and `tensor` values are read into slices, and
+//! results made into values. What each built-in covers and who audited it is
+//! recorded in `prelude::APRENDER`.
 
+#![allow(clippy::too_many_arguments, clippy::type_complexity)]
+
+use crate::agg::AggRc;
 use crate::code::Prim;
 use crate::value::Value;
-use crate::vm::Fault;
-use trueno_solve::{
-    cholesky as cholesky_of_f32, cholesky_f64, lu_factorize, qr_factorize, symm, syr2k, syrk, trmm,
-    trsm, CholeskyF64, CholeskyFactorization, DiagonalType, LuFactorization, QrFactorization,
-    SolverError, TriangularSide,
-};
+use crate::vm;
+use std::rc::Rc;
 
-/// The variants of `Result`, and of `SolveError`, by index.
+// They are below this module because the kernels are private to it: their
+// text is that of a program, which has nothing public.
+#[path = "fft.rs"]
+mod fft;
+#[path = "rand.rs"]
+mod rand;
+#[path = "sparse.rs"]
+mod sparse;
+#[path = "tensor.rs"]
+mod tensor;
+
+#[cfg(test)]
+mod compare;
+
+/// How a kernel can end without a result. A program has more of these; the
+/// kernels name only these two.
+#[derive(Clone, Debug, PartialEq)]
+enum Fault {
+    Memory,
+    Internal(&'static str),
+}
+
+include!("rust/kernels/common.rs");
+include!("rust/kernels/solve.rs");
+include!("rust/kernels/fft.rs");
+include!("rust/kernels/rand.rs");
+include!("rust/kernels/sparse.rs");
+include!("rust/kernels/tensor.rs");
+
+/// The fault of the machine for that of a kernel.
+fn stop(fault: Fault) -> vm::Fault {
+    match fault {
+        Fault::Memory => vm::Fault::Memory,
+        Fault::Internal(what) => bad(what),
+    }
+}
+
+/// The variants of `Result`, by index.
 pub(crate) const OK: u32 = 0;
 const ERR: u32 = 1;
-const NOT_SQUARE: u32 = 0;
-const NOT_POSITIVE_DEFINITE: u32 = 1;
-const WRONG_LENGTH: u32 = 2;
-const SINGULAR: u32 = 3;
-const NOT_TALL: u32 = 4;
+
+type Answer = Result<Value, vm::Fault>;
 
 /// Runs the built-in `prim` if it is one of aprender's. `args` has as
 /// many values as the built-in takes.
-pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Result<Value, Fault>> {
-    Some(match prim {
-        Prim::Cholesky => cholesky(&args[0], &args[1]),
-        Prim::CholeskySolve => cholesky_solve(&args[0], &args[1], &args[2]),
-        Prim::CholeskyF32 => cholesky_f32(&args[0], &args[1]),
-        Prim::CholeskySolveF32 => cholesky_solve_f32(&args[0], &args[1], &args[2]),
-        Prim::LuSolve => lu_solve(&args[0], &args[1], &args[2]),
-        Prim::LuL => lu_part(&args[0], &args[1], LuFactorization::extract_l),
-        Prim::LuU => lu_part(&args[0], &args[1], LuFactorization::extract_u),
-        Prim::LuP => lu_part(&args[0], &args[1], LuFactorization::extract_p),
-        Prim::Syrk | Prim::Syr2k | Prim::Trmm | Prim::Symm => update(prim, args),
-        Prim::QrR => qr_part(args, |_| Ok(()), QrFactorization::extract_r),
-        Prim::QrQ => qr_part(args, room_for_q, QrFactorization::extract_q),
-        Prim::QrSolve => qr_solve(args),
-        Prim::Trsm => solve_triangular(args),
-        _ => return crate::fft::call(prim, args),
-    })
+pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
+    run(prim, args).transpose()
 }
 
-pub(crate) fn bad(what: &str) -> Fault {
-    Fault::Internal(what.to_string())
+/// The dense solvers, in the order of `SolveError`: a pivot that is not
+/// positive and one that is 0 come with their number.
+fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, vm::Fault> {
+    let v = |k: usize| floats::<f32>(&args[k]);
+    let n = |k: usize| size(&args[k]);
+    let x = |k: usize| float(&args[k]);
+    let given = match prim {
+        Prim::Cholesky => {
+            let factor = cholesky_f64(&floats(&args[0])?, n(1)?);
+            return answer(factor, &[1]).map(Some);
+        }
+        Prim::CholeskySolve => {
+            let solved = cholesky_solve_f64(&floats(&args[0])?, &floats(&args[2])?, n(1)?);
+            return answer(solved, &[]).map(Some);
+        }
+        Prim::CholeskyF32 => cholesky_f32(&v(0)?, n(1)?),
+        Prim::CholeskySolveF32 => cholesky_solve_f32(&v(0)?, &v(2)?, n(1)?),
+        Prim::LuSolve => lu_solve_f32(&v(0)?, &v(2)?, n(1)?),
+        Prim::LuL => lu_l_f32(&v(0)?, n(1)?),
+        Prim::LuU => lu_u_f32(&v(0)?, n(1)?),
+        Prim::LuP => lu_p_f32(&v(0)?, n(1)?),
+        Prim::Syrk => syrk_f32(&v(0)?, n(1)?, n(2)?, x(3)?, x(4)?, &v(5)?),
+        Prim::Syr2k => syr2k_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, x(4)?, x(5)?, &v(6)?),
+        Prim::Trmm => trmm_f32(&v(0)?, n(1)?, n(2)?, x(3)?, &v(4)?),
+        Prim::Symm => symm_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, x(4)?, x(5)?, &v(6)?),
+        Prim::QrR => qr_r_f32(&v(0)?, n(1)?, n(2)?),
+        Prim::QrQ => qr_q_f32(&v(0)?, n(1)?, n(2)?),
+        Prim::QrSolve => qr_solve_f32(&v(0)?, n(1)?, n(2)?, &v(3)?),
+        Prim::Trsm => {
+            // `Lower` and `Ones` are the first of their types.
+            let (upper, ones) = (choice(&args[3])? != 0, choice(&args[4])? == 0);
+            trsm_f32(&v(0)?, n(1)?, n(2)?, upper, ones, &v(5)?)
+        }
+        _ => return fft::run(prim, args),
+    };
+    answer(given, &[1, 3]).map(Some)
+}
+
+/// The `x` with `a * x = b`, for an `n` by `n` matrix `a` that is positive
+/// definite, by its Cholesky factor.
+pub(crate) fn solve_definite(a: &[f64], n: usize, b: &[f64]) -> Option<Vec<f64>> {
+    let l = cholesky_f64(a, n as u64).ok()?.ok()?;
+    cholesky_solve_f64(&l, b, n as u64).ok()?.ok()
+}
+
+pub(crate) fn bad(what: &str) -> vm::Fault {
+    vm::Fault::Internal(what.to_string())
 }
 
 pub(crate) fn variant(index: u32, fields: Vec<Value>) -> Value {
-    Value::Variant(index, crate::agg::AggRc::new(fields))
+    Value::Variant(index, AggRc::new(fields))
 }
 
 pub(crate) fn err(index: u32, fields: Vec<Value>) -> Value {
     variant(ERR, vec![variant(index, fields)])
 }
 
-/// A float of the language that a vector can be read as and built from.
-pub(crate) trait Float: Copy {
+/// A variant with one field, in one block and no vector.
+fn holding(index: u32, field: Value) -> Value {
+    Value::Variant(index, AggRc::of(&[field], Value::clone))
+}
+
+/// A number of the language that a vector can be read as and built from.
+trait Number: Copy {
     fn of(v: &Value) -> Option<Self>;
     /// The value, with a NaN stored as the canonical one, as every float
     /// of the language is.
     fn value(self) -> Value;
 }
 
-impl Float for f64 {
+impl Number for u64 {
+    fn of(v: &Value) -> Option<u64> {
+        match v {
+            Value::Nat(n) => Some(*n),
+            _ => None,
+        }
+    }
+
+    fn value(self) -> Value {
+        Value::Nat(self)
+    }
+}
+
+impl Number for f64 {
     fn of(v: &Value) -> Option<f64> {
         match v {
             Value::F64(x) => Some(*x),
@@ -77,7 +166,7 @@ impl Float for f64 {
     }
 }
 
-impl Float for f32 {
+impl Number for f32 {
     fn of(v: &Value) -> Option<f32> {
         match v {
             Value::F32(x) => Some(*x),
@@ -90,161 +179,104 @@ impl Float for f32 {
     }
 }
 
-/// A vector of floats, copied out of its value.
-pub(crate) fn floats<T: Float>(v: &Value) -> Result<Vec<T>, Fault> {
-    let Value::Agg(items) = v else {
-        return Err(bad(
-            "an aprender primitive given a value that is not a vector",
-        ));
+/// What a kernel gives, as a value.
+trait Held {
+    fn held(&self) -> Answer;
+}
+
+impl Held for u64 {
+    fn held(&self) -> Answer {
+        Ok(self.value())
+    }
+}
+
+impl Held for f32 {
+    fn held(&self) -> Answer {
+        Ok(self.value())
+    }
+}
+
+impl<T: Number> Held for Vec<T> {
+    fn held(&self) -> Answer {
+        // The few words of a generator go straight into a block of values.
+        if self.len() <= 4 {
+            return Ok(Value::Agg(AggRc::of(self, |x| x.value())));
+        }
+        let mut out = room(self.len()).map_err(stop)?;
+        out.extend(self.iter().map(|x| x.value()));
+        Ok(Value::agg(out))
+    }
+}
+
+impl<T: Held> Held for Rc<T> {
+    fn held(&self) -> Answer {
+        T::held(self)
+    }
+}
+
+/// A tuple is the list of its fields.
+macro_rules! tuple_held {
+    ($($field:ident)+) => {
+        impl<$($field: Held),+> Held for ($($field,)+) {
+            #[allow(non_snake_case)]
+            fn held(&self) -> Answer {
+                let ($($field,)+) = self;
+                Ok(Value::agg(vec![$($field.held()?),+]))
+            }
+        }
     };
-    let mut out = Vec::new();
-    out.try_reserve_exact(items.len())
-        .map_err(|_| Fault::Memory)?;
+}
+
+tuple_held!(A B);
+tuple_held!(A B C);
+tuple_held!(A B C D E F);
+
+/// The `Result` of a built-in: `Ok` of what its kernel gave, or `Err` of the
+/// error with the number the kernel gave. The errors in `noted` have a field.
+fn answer<T: Held>(given: Given<T>, noted: &[u32]) -> Answer {
+    Ok(match given.map_err(stop)? {
+        Ok(x) => holding(OK, x.held()?),
+        Err((which, field)) if noted.contains(&which) => err(which, vec![field.value()]),
+        Err((which, _)) => err(which, Vec::new()),
+    })
+}
+
+/// A vector of numbers, copied out of its value. `none` is said of a value
+/// that is no vector, `other` of one of other elements.
+fn list<T: Number>(v: &Value, none: &str, other: &str) -> Result<Vec<T>, vm::Fault> {
+    let Value::Agg(items) = v else {
+        return Err(bad(none));
+    };
+    let mut out = room(items.len()).map_err(stop)?;
     for item in items.as_slice() {
-        out.push(
-            T::of(item).ok_or_else(|| {
-                bad("an aprender primitive given a vector of another element type")
-            })?,
-        );
+        out.push(T::of(item).ok_or_else(|| bad(other))?);
     }
     Ok(out)
 }
 
-pub(crate) fn size(v: &Value) -> Result<u64, Fault> {
-    match v {
-        Value::Nat(n) => Ok(*n),
-        _ => Err(bad("an aprender primitive given a size that is not a Nat")),
-    }
+fn floats<T: Number>(v: &Value) -> Result<Vec<T>, vm::Fault> {
+    list(
+        v,
+        "an aprender primitive given a value that is not a vector",
+        "an aprender primitive given a vector of another element type",
+    )
 }
 
-/// `Ok` of a vector of floats.
-pub(crate) fn ok_floats<T: Float>(xs: &[T]) -> Result<Value, Fault> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(xs.len()).map_err(|_| Fault::Memory)?;
-    out.extend(xs.iter().map(|x| x.value()));
-    Ok(variant(OK, vec![Value::agg(out)]))
-}
+/// What is said of a size, or an element of a list of them, that is no `Nat`.
+const NO_SIZE: &str = "an aprender primitive given a size that is not a Nat";
 
-/// Whether `len` is `n * n`, and `n` as the host counts.
-fn square(len: usize, n: u64) -> Option<usize> {
-    let n = usize::try_from(n).ok()?;
-    (n.checked_mul(n)? == len).then_some(n)
-}
-
-/// `cholesky a n`: the lower factor `L` of the `n` by `n` matrix `a`, in
-/// rows, with `a = L * transpose L`. Only the lower half of `a` is read.
-pub(crate) fn cholesky(a: &Value, n: &Value) -> Result<Value, Fault> {
-    let a: Vec<f64> = floats(a)?;
-    let Some(n) = square(a.len(), size(n)?) else {
-        return Ok(err(NOT_SQUARE, Vec::new()));
-    };
-    match cholesky_f64(&a, n) {
-        Ok(factor) => ok_floats(&factor.l),
-        Err(SolverError::NotPositiveDefinite(j)) => {
-            Ok(err(NOT_POSITIVE_DEFINITE, vec![Value::Nat(j as u64)]))
-        }
-        Err(_) => Err(bad(
-            "`cholesky` refused a matrix of the length it was checked to have",
-        )),
-    }
-}
-
-/// `cholesky_solve l n b`: the `x` with `l * transpose l * x = b`, for a
-/// lower factor `l` that `cholesky` gave.
-pub(crate) fn cholesky_solve(l: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
-    let (l, b): (Vec<f64>, Vec<f64>) = (floats(l)?, floats(b)?);
-    let Some(n) = square(l.len(), size(n)?) else {
-        return Ok(err(NOT_SQUARE, Vec::new()));
-    };
-    match (CholeskyF64 { n, l }).solve(&b) {
-        Ok(x) => ok_floats(&x),
-        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
-        Err(_) => Err(bad("`cholesky_solve` gave an error it does not have")),
-    }
-}
-
-/// `cholesky_f32 a n`: as `cholesky`, on f32. The sums are kept in f64
-/// and each entry of the factor is rounded to f32. A pivot that is zero
-/// or negative gives `NotPositiveDefinite`; a NaN pivot does not, and
-/// gives a factor with NaN in it.
-pub(crate) fn cholesky_f32(a: &Value, n: &Value) -> Result<Value, Fault> {
-    let a: Vec<f32> = floats(a)?;
-    let Some(n) = square(a.len(), size(n)?) else {
-        return Ok(err(NOT_SQUARE, Vec::new()));
-    };
-    match cholesky_of_f32(&a, n) {
-        Ok(factor) => ok_floats(&factor.l),
-        Err(SolverError::NotPositiveDefinite(j)) => {
-            Ok(err(NOT_POSITIVE_DEFINITE, vec![Value::Nat(j as u64)]))
-        }
-        Err(_) => Err(bad(
-            "`cholesky_f32` refused a matrix of the length it was checked to have",
-        )),
-    }
-}
-
-/// `cholesky_solve_f32 l n b`: as `cholesky_solve`, on f32.
-pub(crate) fn cholesky_solve_f32(l: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
-    let (l, b): (Vec<f32>, Vec<f32>) = (floats(l)?, floats(b)?);
-    let Some(n) = square(l.len(), size(n)?) else {
-        return Ok(err(NOT_SQUARE, Vec::new()));
-    };
-    match (CholeskyFactorization { n, l }).solve(&b) {
-        Ok(x) => ok_floats(&x),
-        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
-        Err(_) => Err(bad("`cholesky_solve_f32` gave an error it does not have")),
-    }
-}
-
-/// The LU factors of the `n` by `n` matrix `a`, with rows swapped so the
-/// largest entry of each column is its pivot; or the `Err` of the
-/// primitive. A column whose pivot is below `1000 * f32::EPSILON` gives
-/// `Singular` with its number.
-fn factored(a: &Value, n: &Value) -> Result<Result<LuFactorization, Value>, Fault> {
-    let a: Vec<f32> = floats(a)?;
-    let Some(n) = square(a.len(), size(n)?) else {
-        return Ok(Err(err(NOT_SQUARE, Vec::new())));
-    };
-    match lu_factorize(&a, n) {
-        Ok(factors) => Ok(Ok(factors)),
-        Err(SolverError::SingularMatrix(k)) => Ok(Err(err(SINGULAR, vec![Value::Nat(k as u64)]))),
-        Err(_) => Err(bad(
-            "an LU built-in refused a matrix of the length it was checked to have",
-        )),
-    }
-}
-
-/// `lu_solve a n b`: the `x` with `a * x = b`, by LU with row swaps.
-pub(crate) fn lu_solve(a: &Value, n: &Value, b: &Value) -> Result<Value, Fault> {
-    let b: Vec<f32> = floats(b)?;
-    let factors = match factored(a, n)? {
-        Ok(factors) => factors,
-        Err(refused) => return Ok(refused),
-    };
-    match factors.solve(&b) {
-        Ok(x) => ok_floats(&x),
-        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
-        Err(_) => Err(bad("`lu_solve` gave an error it does not have")),
-    }
-}
-
-/// `lu_l a n`, `lu_u a n` and `lu_p a n`: the `L`, `U` and `P` of
-/// `P * a = L * U`, each `n` by `n` in rows. `L` has ones on its
-/// diagonal, and `P` is the row swaps as a matrix of zeros and ones.
-fn lu_part(a: &Value, n: &Value, part: fn(&LuFactorization) -> Vec<f32>) -> Result<Value, Fault> {
-    match factored(a, n)? {
-        Ok(factors) => ok_floats(&part(&factors)),
-        Err(refused) => Ok(refused),
-    }
+#[inline]
+fn size(v: &Value) -> Result<u64, vm::Fault> {
+    u64::of(v).ok_or_else(|| bad(NO_SIZE))
 }
 
 /// An `f32` argument that is one number.
-fn float(v: &Value) -> Result<f32, Fault> {
+fn float(v: &Value) -> Result<f32, vm::Fault> {
     f32::of(v).ok_or_else(|| bad("an aprender primitive given a scale that is not an f32"))
 }
 
 /// Which variant an argument of a type with no fields is.
-fn choice(v: &Value) -> Result<u32, Fault> {
+fn choice(v: &Value) -> Result<u32, vm::Fault> {
     match v {
         Value::Variant(index, _) => Ok(*index),
         _ => Err(bad(
@@ -253,189 +285,41 @@ fn choice(v: &Value) -> Result<u32, Fault> {
     }
 }
 
-/// The two sizes as the host counts, if a `rows` by `cols` matrix has
-/// `len` entries. Next to a size of 0 the length bounds nothing, so
-/// there a size of 2^32 or more is refused: a 32-bit host cannot count
-/// it, and every host must say the same.
-fn shape(len: usize, rows: u64, cols: u64) -> Option<(usize, usize)> {
-    if rows.min(cols) == 0 && rows.max(cols) > u64::from(u32::MAX) {
-        return None;
-    }
-    let (rows, cols) = (usize::try_from(rows).ok()?, usize::try_from(cols).ok()?);
-    (rows.checked_mul(cols)? == len).then_some((rows, cols))
-}
-
-/// The level-3 updates. Each gives the matrix that aprender writes over
-/// its last argument, and `WrongLength` if a vector is not as long as
-/// its two sizes say.
-///
-/// - `syrk a n k alpha beta c`: `alpha * a * transpose a + beta * c`,
-///   with `a` `n` by `k` and `c` `n` by `n`.
-/// - `syr2k a b n k alpha beta c`: `alpha * (a * transpose b +
-///   b * transpose a) + beta * c`, with `a` and `b` `n` by `k`.
-/// - `trmm a n nrhs alpha b`: `alpha * a * b`, reading only the lower
-///   half of the `n` by `n` `a`, with `b` `n` by `nrhs`.
-/// - `symm a b n m alpha beta c`: `alpha * a * b + beta * c`, with `a`
-///   `n` by `n` and read whole, and `b` and `c` `n` by `m`.
-fn update(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
-    let last = args.len() - 1;
-    let mut out: Vec<f32> = floats(&args[last])?;
-    let a: Vec<f32> = floats(&args[0])?;
-    let wrong = || Ok(err(WRONG_LENGTH, Vec::new()));
-    let done = match prim {
-        Prim::Syrk => {
-            let (n, k) = (size(&args[1])?, size(&args[2])?);
-            let (Some((n, k)), Some(_)) = (shape(a.len(), n, k), shape(out.len(), n, n)) else {
-                return wrong();
-            };
-            syrk(&a, &mut out, n, k, float(&args[3])?, float(&args[4])?)
-        }
-        Prim::Syr2k => {
-            let b: Vec<f32> = floats(&args[1])?;
-            let (n, k) = (size(&args[2])?, size(&args[3])?);
-            let (Some((n, k)), Some(_)) = (shape(a.len(), n, k), shape(out.len(), n, n)) else {
-                return wrong();
-            };
-            if b.len() != a.len() {
-                return wrong();
-            }
-            syr2k(&a, &b, &mut out, n, k, float(&args[4])?, float(&args[5])?)
-        }
-        Prim::Trmm => {
-            let (n, nrhs) = (size(&args[1])?, size(&args[2])?);
-            let (Some(_), Some((n, nrhs))) = (shape(a.len(), n, n), shape(out.len(), n, nrhs))
-            else {
-                return wrong();
-            };
-            // aprender keeps the product in a second matrix of this size.
-            room(out.len())?;
-            trmm(&a, &mut out, n, nrhs, float(&args[3])?)
-        }
-        _ => {
-            let b: Vec<f32> = floats(&args[1])?;
-            let (n, m) = (size(&args[2])?, size(&args[3])?);
-            let (Some(_), Some((n, m))) = (shape(a.len(), n, n), shape(out.len(), n, m)) else {
-                return wrong();
-            };
-            if b.len() != out.len() {
-                return wrong();
-            }
-            symm(&a, &b, &mut out, n, m, float(&args[4])?, float(&args[5])?)
-        }
-    };
-    match done {
-        Ok(()) => ok_floats(&out),
-        Err(_) => Err(bad(
-            "a level-3 built-in refused vectors of the lengths they were checked to have",
-        )),
-    }
-}
-
-/// Faults unless `len` more floats can be reserved now. aprender
-/// allocates its results itself, and a failure there would end the
-/// process.
-pub(crate) fn room(len: usize) -> Result<(), Fault> {
-    let mut probe: Vec<f32> = Vec::new();
-    probe.try_reserve_exact(len).map_err(|_| Fault::Memory)
-}
-
-/// Room for the `m` by `m` matrix that `qr_q` gives.
-fn room_for_q(m: usize) -> Result<(), Fault> {
-    room(m.checked_mul(m).ok_or(Fault::Memory)?)
-}
-
-/// The Householder QR of the `m` by `n` matrix `a`, `m >= n`; or the
-/// `Err` of the primitive: `NotTall` when `m < n`, checked first, and
-/// `WrongLength` when `a` has not `m * n` entries.
-fn qr_of(a: &Value, m: &Value, n: &Value) -> Result<Result<QrFactorization, Value>, Fault> {
-    let a: Vec<f32> = floats(a)?;
-    let (m, n) = (size(m)?, size(n)?);
-    if m < n {
-        return Ok(Err(err(NOT_TALL, Vec::new())));
-    }
-    let Some((m, n)) = shape(a.len(), m, n) else {
-        return Ok(Err(err(WRONG_LENGTH, Vec::new())));
-    };
-    // aprender copies the matrix.
-    room(a.len())?;
-    match qr_factorize(&a, m, n) {
-        Ok(factors) => Ok(Ok(factors)),
-        Err(_) => Err(bad(
-            "a QR built-in refused a matrix of the shape it was checked to have",
-        )),
-    }
-}
-
-/// `qr_r a m n`: the upper triangular `n` by `n` `R`. `qr_q a m n`: the
-/// orthogonal `m` by `m` `Q`. `Q * R = a` in the first `n` columns.
-fn qr_part(
-    args: &[Value],
-    room_for: fn(usize) -> Result<(), Fault>,
-    part: fn(&QrFactorization) -> Vec<f32>,
-) -> Result<Value, Fault> {
-    match qr_of(&args[0], &args[1], &args[2])? {
-        Ok(factors) => {
-            room_for(factors.m)?;
-            ok_floats(&part(&factors))
-        }
-        Err(refused) => Ok(refused),
-    }
-}
-
-/// `qr_solve a m n b`: the `x` of `n` entries that makes `a * x` nearest
-/// to `b` in least squares. `WrongLength` when `b` has not `m` entries,
-/// and `Singular i` for the last row `i` of `R` whose diagonal entry is
-/// below `f32::EPSILON` in size.
-fn qr_solve(args: &[Value]) -> Result<Value, Fault> {
-    let b: Vec<f32> = floats(&args[3])?;
-    let factors = match qr_of(&args[0], &args[1], &args[2])? {
-        Ok(factors) => factors,
-        Err(refused) => return Ok(refused),
-    };
-    match factors.solve(&b) {
-        Ok(x) => ok_floats(&x),
-        Err(SolverError::DimensionMismatch { .. }) => Ok(err(WRONG_LENGTH, Vec::new())),
-        Err(SolverError::SingularMatrix(i)) => Ok(err(SINGULAR, vec![Value::Nat(i as u64)])),
-        Err(_) => Err(bad("`qr_solve` gave an error it does not have")),
-    }
-}
-
-/// `trsm a n nrhs side diagonal b`: the `x` with `a * x = b`, for a
-/// triangular `n` by `n` `a` and an `n` by `nrhs` `b`. `side` says which
-/// half of `a` is read, and with `Ones` its diagonal is taken as ones
-/// and not read. With `Stored`, the first diagonal entry met that is
-/// below `f32::EPSILON` in size gives `Singular` with its row.
-fn solve_triangular(args: &[Value]) -> Result<Value, Fault> {
-    let (a, b): (Vec<f32>, Vec<f32>) = (floats(&args[0])?, floats(&args[5])?);
-    let (n, nrhs) = (size(&args[1])?, size(&args[2])?);
-    let side = match choice(&args[3])? {
-        0 => TriangularSide::Lower,
-        _ => TriangularSide::Upper,
-    };
-    let diagonal = match choice(&args[4])? {
-        0 => DiagonalType::Unit,
-        _ => DiagonalType::NonUnit,
-    };
-    let (Some(_), Some((n, nrhs))) = (shape(a.len(), n, n), shape(b.len(), n, nrhs)) else {
-        return Ok(err(WRONG_LENGTH, Vec::new()));
-    };
-    if n == 0 {
-        // Nothing to solve. aprender would still count through every
-        // column, and `nrhs` has no bound when there are no rows.
-        return ok_floats::<f32>(&[]);
-    }
-    match trsm(&a, &b, n, nrhs, side, diagonal) {
-        Ok(solved) => ok_floats(&solved.x),
-        Err(SolverError::SingularMatrix(i)) => Ok(err(SINGULAR, vec![Value::Nat(i as u64)])),
-        Err(_) => Err(bad(
-            "`trsm` refused vectors of the lengths they were checked to have",
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::Fault;
+
+    /// The variants of `SolveError`, by index.
+    const NOT_SQUARE: u32 = 0;
+    const NOT_POSITIVE_DEFINITE: u32 = 1;
+    const WRONG_LENGTH: u32 = 2;
+    const SINGULAR: u32 = 3;
+    const NOT_TALL: u32 = 4;
+
+    fn built_in<const N: usize>(prim: Prim, args: [&Value; N]) -> Answer {
+        call(prim, &args.map(Value::clone)).unwrap()
+    }
+
+    fn cholesky(a: &Value, n: &Value) -> Answer {
+        built_in(Prim::Cholesky, [a, n])
+    }
+
+    fn cholesky_solve(l: &Value, n: &Value, b: &Value) -> Answer {
+        built_in(Prim::CholeskySolve, [l, n, b])
+    }
+
+    fn cholesky_f32(a: &Value, n: &Value) -> Answer {
+        built_in(Prim::CholeskyF32, [a, n])
+    }
+
+    fn cholesky_solve_f32(l: &Value, n: &Value, b: &Value) -> Answer {
+        built_in(Prim::CholeskySolveF32, [l, n, b])
+    }
+
+    fn lu_solve(a: &Value, n: &Value, b: &Value) -> Answer {
+        built_in(Prim::LuSolve, [a, n, b])
+    }
 
     /// xorshift64*: the inputs are the same on every run.
     struct Gen(u64);
@@ -800,7 +684,7 @@ mod tests {
             (WRONG_LENGTH, None)
         );
         assert_eq!(
-            show(lu_part(&v(&[0.0; 4]), &n(2), LuFactorization::extract_p).unwrap()),
+            show(built_in(Prim::LuP, [&v(&[0.0; 4]), &n(2)]).unwrap()),
             (SINGULAR, Some(0))
         );
         // The empty matrix has empty factors.
@@ -837,7 +721,7 @@ mod tests {
         assert!(internal(cholesky_solve_f32(&f32s, &one, &f64s)));
         assert!(internal(lu_solve(&f32s, &one, &f64s)));
         assert!(internal(lu_solve(&f64s, &one, &f32s)));
-        assert!(internal(lu_part(&f32s, &f32s, LuFactorization::extract_l)));
+        assert!(internal(built_in(Prim::LuL, [&f32s, &f32s])));
     }
 
     #[test]

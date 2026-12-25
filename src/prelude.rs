@@ -65,10 +65,10 @@ pub struct Audit {
 /// The aprender commit the prelude was audited at.
 pub const APRENDER_COMMIT: &str = "498ebe29d1789fcc5367ffaa3d35a5876fb0ee90";
 
-/// The aprender release the build takes from crates.io. For each of the
-/// five crates, `src` of this release was compared by hand with `src`
-/// at `APRENDER_COMMIT` (`diff -r`) and is the same; no test here
-/// repeats that comparison.
+/// The aprender release the tests take from crates.io, to hold the kernels
+/// of `src/rust/kernels` against. For each of the five crates, `src` of this
+/// release was compared by hand with `src` at `APRENDER_COMMIT` (`diff -r`)
+/// and is the same; no test here repeats that comparison.
 pub const APRENDER_VERSION: &str = "0.82.0";
 
 const fn audit(method: &'static str) -> Audit {
@@ -110,7 +110,7 @@ const TENSOR_AUDIT: Audit =
 const SPARSE_AUDIT: Audit =
     audit("review, and 1,000,000 fuzz inputs with no panic (src/sparse.rs)");
 
-/// The built-ins that call aprender.
+/// The built-ins with an algorithm of aprender, and what it covers there.
 pub const APRENDER: &[Entry] = &[
     entry("cholesky", &["solve::cholesky_f64::cholesky_f64"], "contracts/simular/f64-dense-solve-v1.yaml", CHOLESKY_AUDIT, ("def main : Result (Vec f64 ?) SolveError := cholesky [4.0, 2.0, 2.0, 5.0] 2", "Ok [2.0, 0.0, 1.0, 2.0]"), ("def main : Result (Vec f64 ?) SolveError := cholesky [1.0, 2.0, 2.0, 1.0] 2", "Err (NotPositiveDefinite 1)")),
     entry("cholesky_solve", &["solve::cholesky_f64::CholeskyF64::solve"], "contracts/simular/f64-dense-solve-v1.yaml", CHOLESKY_AUDIT, ("def main : Result (Vec f64 ?) SolveError := cholesky_solve [2.0, 0.0, 1.0, 2.0] 2 [8.0, 12.0]", "Ok [1.0, 2.0]"), ("def main : Result (Vec f64 ?) SolveError := cholesky_solve [2.0, 0.0, 1.0, 2.0] 2 [8.0]", "Err WrongLength")),
@@ -842,7 +842,7 @@ mod tests {
         let mut manifest = include_str!("../Cargo.toml").to_string();
         if crate::tests::in_package() {
             // There a dependency is a table of its own.
-            manifest = manifest.replace("[dependencies.", "");
+            manifest = manifest.replace("[dev-dependencies.", "");
             manifest = manifest.replace("]\nversion = ", " = ");
         }
         let deps: Vec<&str> = manifest
@@ -856,7 +856,7 @@ mod tests {
             assert!(dep.ends_with(&wants), "{dep}");
         }
         assert!(!manifest.contains("git =") && !manifest.contains("rev ="));
-        // What the build resolves: `ruchy`, and those five at that
+        // What the tests resolve: `ruchy`, and those five at that
         // release from the registry. A dependency written any other
         // way in the manifest shows here.
         let lock = include_str!("../Cargo.lock");
@@ -912,8 +912,8 @@ mod tests {
         for e in APRENDER {
             assert_eq!(record_problems(e), Vec::<&str>::new(), "{}", e.name);
         }
-        // A built-in is recorded exactly when the code that calls
-        // aprender runs it.
+        // A built-in is recorded exactly when the code that runs the
+        // kernels of aprender runs it.
         for (name, ..) in PRIMS {
             let prim = crate::code::Prim::named(name).unwrap();
             let args = vec![crate::value::Value::Nat(0); prim.arity()];

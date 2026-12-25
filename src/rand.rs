@@ -1,32 +1,52 @@
-//! The random-number built-ins of the prelude, over aprender's
-//! counter-based generators.
+//! The random-number built-ins of the prelude: aprender's counter-based
+//! generators.
 //!
 //! Neither keeps state: a result is a function of a key and a counter,
 //! so a program asks for the numbers at any counter in any order, on
 //! any number of threads, and gets the same bits on every host.
 
-use crate::aprender::{bad, size, variant};
-use crate::code::Prim;
-use crate::value::Value;
+use super::*;
 use crate::vm::Fault;
-use trueno_rand::{Philox4x32, Threefry4x64};
 
 /// The variants of `Option`, by index.
 const NONE: u32 = 0;
 const SOME: u32 = 1;
 
-type Answer = Result<Value, Fault>;
-
 /// Runs the built-in `prim` if it is one of the generators. `args` has
 /// as many values as the built-in takes.
-pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
-    Some(match prim {
-        Prim::Philox => philox(&args[0], &args[1]),
-        Prim::Threefry => threefry(&args[0], &args[1]),
-        Prim::ThreefryF64 => threefry_f64(&args[0], &args[1]),
-        _ => return crate::tensor::call(prim, args),
-    })
+pub(super) fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, Fault> {
+    let result = match prim {
+        // `None` if a word of the key or of the counter is 2^32 or more.
+        Prim::Philox => {
+            let (key, counter) = (words::<2>(&args[0])?, words::<4>(&args[1])?);
+            match philox4x32_10(&key, &counter).map_err(stop)? {
+                Some(out) => holding(SOME, out.held()?),
+                None => variant(NONE, Vec::new()),
+            }
+        }
+        // Every key and counter has a result.
+        Prim::Threefry | Prim::ThreefryF64 => {
+            let (key, counter) = (words::<4>(&args[0])?, words::<4>(&args[1])?);
+            let out = threefry4x64_20(&key, &counter).map_err(stop)?;
+            if prim == Prim::Threefry {
+                out.held()?
+            } else {
+                Value::Agg(AggRc::of(&out, |word| Value::F64(unit(*word))))
+            }
+        }
+        _ => return tensor::run(prim, args),
+    };
+    Ok(Some(result))
 }
+
+/// What the kernel `threefry4x64_20_f64` makes of one word. A program calls
+/// that kernel; it makes two vectors more, which for four numbers takes a
+/// third of the time again. `compare` holds both against the crate.
+fn unit(word: u64) -> f64 {
+    ((word >> 11) as f64) * (1.0 / 9_007_199_254_740_992.0)
+}
+
+const _: fn(&[u64], &[u64]) -> Result<Rc<Vec<f64>>, super::Fault> = threefry4x64_20_f64;
 
 /// The `N` words of a vector the type gives exactly `N` entries.
 fn words<const N: usize>(v: &Value) -> Result<[u64; N], Fault> {
@@ -44,57 +64,16 @@ fn words<const N: usize>(v: &Value) -> Result<[u64; N], Fault> {
     Ok(out)
 }
 
-fn vector(words: impl Iterator<Item = u64>) -> Value {
-    Value::agg(words.map(Value::Nat).collect())
-}
-
-/// The words as 32-bit words, if each is below 2^32.
-fn narrow<const N: usize>(words: [u64; N]) -> Option<[u32; N]> {
-    let mut out = [0_u32; N];
-    for (slot, word) in out.iter_mut().zip(words) {
-        *slot = u32::try_from(word).ok()?;
-    }
-    Some(out)
-}
-
-/// `philox key counter`: the four 32-bit words of Philox 4x32-10 for a
-/// key of two 32-bit words and a counter of four. `None` if a word of
-/// the key or of the counter is 2^32 or more.
-fn philox(key: &Value, counter: &Value) -> Answer {
-    let (key, counter) = (words::<2>(key)?, words::<4>(counter)?);
-    let (Some(key), Some(counter)) = (narrow(key), narrow(counter)) else {
-        return Ok(variant(NONE, Vec::new()));
-    };
-    let out = Philox4x32::generate_at(key, counter);
-    Ok(variant(SOME, vec![vector(out.into_iter().map(u64::from))]))
-}
-
-/// `threefry key counter`: the four 64-bit words of Threefry 4x64-20
-/// for a key of four 64-bit words and a counter of four. It requires
-/// nothing: every key and counter has a result.
-fn threefry(key: &Value, counter: &Value) -> Answer {
-    let out = Threefry4x64::generate_at(words(key)?, words(counter)?);
-    Ok(vector(out.into_iter()))
-}
-
-/// `threefry_f64 key counter`: four uniform `f64` values in `[0.0, 1.0)`
-/// derived from Threefry 4x64-20 via `((word >> 11) as f64) * 2^-53`.
-fn threefry_f64(key: &Value, counter: &Value) -> Answer {
-    const SCALE: f64 = 1.0 / 9_007_199_254_740_992.0;
-    let out = Threefry4x64::generate_at(words(key)?, words(counter)?);
-    Ok(Value::agg(
-        out.into_iter()
-            .map(|w| Value::F64(((w >> 11) as f64) * SCALE))
-            .collect(),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
+        super::run(prim, args).transpose()
+    }
+
     fn nats(xs: &[u64]) -> Value {
-        vector(xs.iter().copied())
+        Value::agg(xs.iter().copied().map(Value::Nat).collect())
     }
 
     /// The words of a result: of the vector, or of the `Some` of one.
