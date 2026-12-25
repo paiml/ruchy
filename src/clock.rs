@@ -183,12 +183,19 @@ pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, 
     }
     let out = outside(pairs);
     Ok(Some(Timing {
-        ratio: ratios[pairs / 2],
+        ratio: middle(&ratios),
         low: ratios[out],
         high: ratios[pairs - 1 - out],
         pairs,
-        before: times[pairs / 2],
+        before: middle(&times),
     }))
+}
+
+/// The median of sorted values. Of an even number it is between the middle
+/// two: the upper one alone makes every ratio look too good.
+fn middle(sorted: &[f64]) -> f64 {
+    let n = sorted.len();
+    (sorted[(n - 1) / 2] + sorted[n / 2]) / 2.0
 }
 
 /// How many of `n` sorted values can be left out at each end, so that

@@ -115,6 +115,9 @@ fn a_recipe_that_cannot_be_followed_is_refused_and_recorded() {
         let line = ruchy::json::read(lines.lines().last().expect("a line")).expect("JSON");
         let text = |k: &str| line.get(k).and_then(Json::as_str).unwrap_or(k).to_string();
         assert_eq!(text("verdict"), "refused");
+        let bits = line.get("vector_bits");
+        assert!(matches!(bits, Some(Json::Int(128 | 256 | 512))), "{bits:?}");
+        assert!(matches!(line.get("cpu"), Some(Json::Str(_))));
         assert_eq!(text("refused"), "jam times 7 4: the function has 2 loops");
         assert_eq!(
             (text("by"), text("try")),
@@ -222,6 +225,50 @@ fn a_recipe_is_proven_and_timed() {
     assert_eq!(status, Some(0), "{out}{err}");
     let now = std::fs::read_dir(&dir.0).expect("a folder").count();
     assert_eq!(now, kept + 2, "the recipe and its proof are new");
+}
+
+/// No rewrite can make this faster yet, and the search says why.
+#[test]
+fn a_search_tells_which_rewrites_are_refused() {
+    let dir = Folder::new("told");
+    let file = dir.write(
+        "outer.ruchy",
+        "\
+def f (u : Vec f64 k) (o : Vec f64 n) : Vec f64 n requires u.len * 64 <= o.len :=
+  let mut y := o
+  for i in 0..u.len do
+    for j in 0..64 do
+      y[i * 64 + j] := u[i] * 0.5
+  y
+def main : f64 :=
+  let ⟨k, u⟩ := zeros 512
+  let ⟨n, z⟩ := zeros 32768
+  let mut all := 0.0
+  for t in 0..3000 do
+    let y := f u z
+    all := all + y[t]
+  all
+",
+    );
+    let found = dir.0.join("found").display().to_string();
+    let tries = dir.0.join("tries.jsonl").display().to_string();
+    let args = ["--search", "--record", &tries, &file, &found];
+    let (status, out, err) = judge(&args, None, &dir.0);
+    assert_eq!(
+        (status, out.as_str()),
+        (Some(1), "no recipe makes it faster\n"),
+        "{err}"
+    );
+    for turns in [2, 4, 8, 16] {
+        let wanted = format!("jam f 0 {turns}: refused\n");
+        assert!(err.contains(&wanted), "{err}");
+    }
+    let lines = std::fs::read_to_string(&tries).expect("tries");
+    assert_eq!(lines.lines().count(), 4, "{lines}");
+    assert!(
+        lines.contains("a turn uses what an earlier turn wrote"),
+        "{lines}"
+    );
 }
 
 /// A chain of steps for each place: several places at once keep more of the

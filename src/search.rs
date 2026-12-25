@@ -1,8 +1,9 @@
 //! Looking for the recipe that makes a program fastest. It starts from the
 //! program as it is, from one with functions in place of their calls, and
 //! from each of the two with loops as one. From each start every loop with a
-//! loop inside is tried with several numbers of turns. Each version is
-//! proven and timed, and a step is kept if it helps.
+//! loop inside is tried with several numbers of turns, on top of the steps
+//! found so far and in place of them. Each version is proven and timed, and
+//! a step is kept if it helps.
 
 use crate::clock::{lasts, DIFFER, FAULT, LONG, QUICK, TOO_SHORT};
 use crate::ir::Module;
@@ -99,14 +100,24 @@ pub(crate) fn search(
         let module = apply(&plain.module, &start)?.0;
         // The last loop first: a step moves the numbers of later loops only.
         for (func, which) in nests(&module).into_iter().rev() {
-            let with = |turns| {
+            let with = |steps: &[Step], turns| {
                 let (func, what) = (func.clone(), What::Jam(which, turns));
-                let mut steps = here.steps.clone();
+                let mut steps = steps.to_vec();
                 steps.push(Step { func, what });
                 steps
             };
-            let mut tries: Vec<Vec<Step>> = TURNS.into_iter().map(with).collect();
-            tries.retain(|steps| apply(&plain.module, steps).is_ok());
+            // On top of what is found, and in place of it: several turns of an
+            // inner loop at once can stand in the way of the loop around it.
+            let mut tries: Vec<Vec<Step>> = Vec::new();
+            for steps in [&here.steps, &start] {
+                for steps in TURNS.map(|turns| with(steps, turns)) {
+                    if !tries.contains(&steps) {
+                        tries.push(steps);
+                    }
+                }
+            }
+            // One that no rewrite can make is said and written down too: it
+            // names the rewrite that is missing.
             let most = judge(&tries)?
                 .into_iter()
                 .max_by(|a, b| a.ratio.total_cmp(&b.ratio));
