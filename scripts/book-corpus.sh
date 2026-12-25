@@ -26,6 +26,11 @@ SIBLINGS="ruchy-book ruchy-cookbook rosetta-ruchy ruchy-repl-demos"
 MISSING=""
 PRESENT=""
 
+VARIANTS=$(mktemp -d) || exit 1
+trap 'rm -rf "$VARIANTS"' EXIT
+bash "$SCRIPT_DIR/examples.sh" "$ROOT/examples/wasm" "$VARIANTS" || exit 1
+for kept in "$ROOT"/examples/wasm/*.ruchy; do rm -f "$VARIANTS/$(basename "$kept")"; done
+
 usage() {
     echo "usage: bash scripts/book-corpus.sh [--dry-run]" >&2
 }
@@ -35,6 +40,8 @@ corpus_files() {
     local dir=$1
     [ -d "$dir" ] || return 0
     find "$dir" -type f -name '*.ruchy' | sort
+    # examples/wasm holds one program of each kind; its table gives the others.
+    [ "$dir" != "$ROOT/examples" ] || find "$VARIANTS" -type f -name '*.ruchy' | sort
 }
 
 # Split the sibling corpora into PRESENT and MISSING. Called in the current

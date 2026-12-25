@@ -46,27 +46,25 @@ fn tenth(part: usize) {
     assert!(all.len() >= 7000, "{} programs", all.len());
     let dir = fresh("programs");
     let mut script = String::new();
-    for (i, (name, src)) in all.iter().skip(part).step_by(10).enumerate() {
+    for (name, src) in all.iter().skip(part).step_by(10) {
         let file = name.as_str();
         let module = lowered(src);
         let vm = run(&module).unwrap_or_else(|e| panic!("{file}: {e}"));
         let jit = run_with(&module, &mut Vec::new(), Engine::Jit);
         let jit = jit.unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(vm, jit, "{file}: interpreter, then machine code");
-        if i % 10 == 0 {
-            let path = dir.join(name);
-            std::fs::write(&path, src).expect("write");
-            let path = path.to_str().expect("UTF-8");
-            let json = ["vm", "jit"].map(|engine| {
-                let said = ruchy_says(&["run", "--engine", engine, path]);
-                assert_eq!(said.trim(), vm.trim(), "{file}: {engine}");
-                let said = ruchy_says(&["run", "--engine", engine, "--format", "json", path]);
-                let name = format!("\"engine\":\"{engine}\"");
-                assert!(said.contains(&name), "{file}: {said}");
-                said.replace(&name, "")
-            });
-            assert_eq!(json[0], json[1], "{file}: as JSON");
-        }
+        let path = dir.join(name);
+        std::fs::write(&path, src).expect("write");
+        let path = path.to_str().expect("UTF-8");
+        let json = ["vm", "jit"].map(|engine| {
+            let said = ruchy_says(&["run", "--engine", engine, path]);
+            assert_eq!(said.trim(), vm.trim(), "{file}: {engine}");
+            let said = ruchy_says(&["run", "--engine", engine, "--format", "json", path]);
+            let name = format!("\"engine\":\"{engine}\"");
+            assert!(said.contains(&name), "{file}: {said}");
+            said.replace(&name, "")
+        });
+        assert_eq!(json[0], json[1], "{file}: as JSON");
         let rust = ruchy::rust::emit(&module, file).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert!(!rust.is_empty(), "{file}: no Rust");
         let wasm = direct(src);
@@ -314,4 +312,30 @@ fn the_export_of_the_dataset_holds_every_module() {
             "{name} is not exported"
         );
     }
+    std::fs::remove_dir_all(&dir).expect("remove");
+}
+
+/// A table that names a file or a number that is not there gives an error, not a program with a hole.
+#[test]
+fn a_wrong_table_of_variants_is_an_error() {
+    let dir = fresh("a_wrong_table");
+    std::fs::write(dir.join("k.ruchy"), "def main : Int := 1\n").expect("write");
+    let by_table = |table: &str| {
+        std::fs::write(dir.join("variants.txt"), table).expect("write");
+        let mut script = Command::new("bash");
+        script.arg("scripts/examples.sh").arg(&dir);
+        script.output().expect("bash starts")
+    };
+    let right = by_table("= k.ruchy 1\na.ruchy 7\n");
+    assert!(right.status.success(), "{right:?}");
+    let text = String::from_utf8(right.stdout).expect("UTF-8");
+    assert!(text.contains("def main : Int := 7"), "{text}");
+    for wrong in [
+        "= gone.ruchy 1\na.ruchy 7\n",
+        "= k.ruchy 5\na.ruchy 7\n",
+        "= k.ruchy 1\na.ruchy 7 8\n",
+    ] {
+        assert!(!by_table(wrong).status.success(), "{wrong}");
+    }
+    std::fs::remove_dir_all(&dir).expect("remove");
 }

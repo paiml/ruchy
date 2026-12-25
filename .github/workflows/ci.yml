@@ -23,7 +23,7 @@ jobs:
     uses: paiml/.github/.github/workflows/sovereign-ci.yml@main
     with:
       repo: ${{ github.event.repository.name }}
-      # Its job `test` runs the unit tests of the library: no other job runs them on x86-64.
+      # Its job `test` runs the unit tests of the library, with the Rust of its image.
       heavy_on: always
       coverage_on: tag
       # The shared workflow pins an x86-64-only image; without X64 a job can land on an arm64 runner and fail to pull it.
@@ -195,7 +195,7 @@ jobs:
           path: /tmp/rustc-cache
           key: rustc-cache-${{ runner.arch }}-${{ github.sha }}
           restore-keys: rustc-cache-${{ runner.arch }}-
-      # Every test target and the doc tests, but for what `matrix` leaves to another job. Of the
+      # Every test target and the doc tests, on both architectures. Of the
       # `#[ignore]`d tests only those of the WASM runtime run here: four, of which two take most of
       # the time, so the rest of the suite runs beside them.
       # nextest runs tests of all binaries side by side; `cargo test` runs one binary at a time.

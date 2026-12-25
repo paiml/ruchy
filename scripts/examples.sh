@@ -20,8 +20,13 @@ for i in "${!files[@]}"; do
   [ -f "${files[$i]}" ] || unset "files[$i]"
 done
 LC_ALL=C awk -v out="$out" '
-  function load(file, line, text) {
-    while ((getline line < file) > 0) text = text line "\n"
+  function stop(what) {
+    print "examples.sh: " what "\n" > "/dev/stderr"
+    exit 1
+  }
+  function load(file, line, text, got) {
+    while ((got = (getline line < file)) > 0) text = text line "\n"
+    if (got < 0 || text == "") stop("cannot read " file)
     close(file)
     return text
   }
@@ -36,15 +41,17 @@ LC_ALL=C awk -v out="$out" '
   }
   $1 == "=" {
     rest = load($2)
+    split("", number)
     for (count = 0; match(rest, /[0-9]+(\.[0-9]+)?/); rest = substr(rest, RSTART + RLENGTH)) {
       before[++count] = substr(rest, 1, RSTART - 1)
       number[count] = substr(rest, RSTART, RLENGTH)
     }
     places = split($0, place, " ")
+    for (i = 3; i <= places; i++) if (!(place[i] in number)) stop($2 " has no number " place[i])
     next
   }
   {
-    if (NF != places - 1) { print "examples.sh: line " NR " has " NF " fields\n" > "/dev/stderr"; exit 1 }
+    if (NF != places - 1) stop("line " NR " has " NF " fields")
     for (i = 3; i <= places; i++) number[place[i]] = $(i - 1)
     text = ""
     for (i = 1; i <= count; i++) text = text before[i] number[i]
