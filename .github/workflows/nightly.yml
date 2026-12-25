@@ -71,14 +71,12 @@ jobs:
       - name: Install the pinned Lean and the nightly Rust
         run: |
           set -euo pipefail
-          LEAN_VERSION=$(awk '$1 == "version" { print $2 }' lean/lean.pin)
-          test -n "$LEAN_VERSION"
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
-            sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
-          # Its first use installs it.
-          "$HOME/.elan/bin/lean" --version | tee /dev/stderr | grep -qF "version $LEAN_VERSION,"
-          echo "RUCHY_LEAN=$HOME/.elan/bin/lean" >> "$GITHUB_ENV"
+          # Side by side: each is a large download.
+          scripts/fetch-lean.sh /tmp/lean &
+          lean=$!
           rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+          wait "$lean"
+          echo "RUCHY_LEAN=/tmp/lean/bin/lean" >> "$GITHUB_ENV"
       - name: The `unsafe` of the values, under Miri
         run: |
           set -euo pipefail

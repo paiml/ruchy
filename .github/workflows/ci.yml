@@ -79,30 +79,20 @@ jobs:
           workspaces: |
             .
             bench/gpu
-      - name: Read the version of Lean from its pin
-        run: |
-          set -euo pipefail
-          LEAN_VERSION=$(awk '$1 == "version" { print $2 }' lean/lean.pin)
-          test -n "$LEAN_VERSION"
-          echo "LEAN_VERSION=$LEAN_VERSION" >> "$GITHUB_ENV"
-      - name: Cache the Lean toolchain
+      - name: Cache the pinned Lean
         id: lean-cache
         uses: actions/cache@v4
         with:
-          path: ~/.elan
-          key: elan-lean-${{ env.LEAN_VERSION }}-${{ runner.arch }}
-      - name: Install the pinned Lean
+          path: /tmp/lean
+          key: lean-${{ runner.arch }}-${{ hashFiles('lean/lean.pin', 'scripts/fetch-lean.sh') }}
+      - name: Download and SHA-256 verify the pinned Lean
         if: steps.lean-cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "leanprover/lean4:v$LEAN_VERSION"
+        run: scripts/fetch-lean.sh /tmp/lean
       - name: Verify the prelude proofs and VC theorems with Lean
         run: |
           set -euo pipefail
-          export PATH="$HOME/.elan/bin:$PATH"
-          LEAN_BIN=$(which lean)
-          "$LEAN_BIN" --version
-          export RUCHY_LEAN="$LEAN_BIN"
+          export RUCHY_LEAN=/tmp/lean/bin/lean
+          "$RUCHY_LEAN" --version
           # The files in tests/ with a test whose `ignore` says that it needs Lean. The one that
           # needs pv too is run below.
           files=()
@@ -138,8 +128,7 @@ jobs:
       - name: Verify transpile --out and transpile --check on corpus
         run: |
           set -euo pipefail
-          export PATH="$HOME/.elan/bin:$PATH"
-          export RUCHY_LEAN=$(which lean)
+          export RUCHY_LEAN=/tmp/lean/bin/lean
           cargo build --bin ruchy
           OUT_DIR=$(mktemp -d)
           trap 'rm -rf "$OUT_DIR"' EXIT
@@ -172,11 +161,10 @@ jobs:
           "$PV_BIN" validate contracts/ruchy-readme-v1.yaml
           "$PV_BIN" validate contracts/ruchy-5-soundness-v1.yaml
           "$PV_BIN" validate contracts/ruchy-judge-v1.yaml
-          export PATH="$HOME/.elan/bin:$PATH"
-          RUCHY_LEAN=$(command -v lean) RUCHY_PV="$PV_BIN" \
+          RUCHY_LEAN=/tmp/lean/bin/lean RUCHY_PV="$PV_BIN" \
             cargo test --test cli pv_and_lean_take_what_transpile_out_writes -- --ignored
           cargo test --test readme_contract readme_emitted_pv_contracts_pass_pv_validate -- --ignored
-          RUCHY_LEAN=$(command -v lean) cargo test --test m2_proof_core_gate
+          RUCHY_LEAN=/tmp/lean/bin/lean cargo test --test m2_proof_core_gate
 
   wasm-and-arm64:
     name: wasm-and-arm64 (${{ matrix.os }})
