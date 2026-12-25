@@ -8,26 +8,27 @@
 
 use crate::ir::{Func, Op, Reg};
 use crate::ordered::Set;
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Shared {
     /// Can be held in a second place.
-    pub(super) held: HashSet<Reg>,
+    pub(super) held: RegSet,
     /// Read more than once, or in a loop.
-    again: HashSet<Reg>,
+    again: RegSet,
     /// The last read is the only move from it, and in no loop: the value goes
     /// on under another name and gets no second owner.
-    moved: HashSet<Reg>,
+    moved: RegSet,
     /// Written in place if they may be.
-    written: HashSet<Reg>,
+    written: RegSet,
     /// Tuples and records that are written and get their value in no loop. Each
     /// gets a copy for itself with a value that is held elsewhere.
-    own: HashSet<Reg>,
+    own: RegSet,
     /// Their value comes from a place that keeps it, and has no mark for that.
-    parts: HashSet<Reg>,
-    params: HashSet<Reg>,
+    parts: RegSet,
+    params: RegSet,
 }
 
 /// The value that a built-in holds on to, or can give back as it is.
@@ -71,15 +72,15 @@ fn taken(op: &Op, results: &Set<&str>) -> Option<Reg> {
 #[derive(Default)]
 struct Reads {
     /// How often a register is read. A read in a loop counts twice.
-    count: HashMap<Reg, u32>,
-    moves: HashMap<Reg, u32>,
+    count: RegMap<u32>,
+    moves: RegMap<u32>,
     /// Whether the last read is a move in no loop.
-    ends: HashMap<Reg, bool>,
+    ends: RegMap<bool>,
     /// Used by a `fun`, which reads the register where it is called.
-    captured: HashSet<Reg>,
-    written: HashSet<Reg>,
+    captured: RegSet,
+    written: RegSet,
     /// Get a value in a loop that another place can hold.
-    looped: HashSet<Reg>,
+    looped: RegSet,
 }
 
 impl Reads {
@@ -165,7 +166,7 @@ impl Shared {
             .params
             .iter()
             .chain(f.result.iter().filter(|_| !f.ensures.is_empty()));
-        let params: HashSet<Reg> = given.copied().filter(|p| points(*p)).collect();
+        let params: RegSet = given.copied().filter(|p| points(*p)).collect();
         let own = reads.written.iter().copied();
         let own = own.filter(|r| !vector(*r) && !params.contains(r) && !reads.looped.contains(r));
         let mut shared = Shared {
@@ -175,7 +176,7 @@ impl Shared {
             held: params.clone(),
             params,
             written: reads.written,
-            parts: HashSet::new(),
+            parts: HashSet::default(),
         };
         parts().for_each(|ops| shared.walk(ops, results, &points));
         shared
@@ -230,7 +231,7 @@ impl Shared {
 /// The functions that can return a value which another place still holds, such
 /// as a parameter or a part of one.
 pub(super) fn results<'a>(fns: &[&'a Func]) -> Set<&'a str> {
-    fn returns(ops: &[Op], held: &HashSet<Reg>) -> bool {
+    fn returns(ops: &[Op], held: &RegSet) -> bool {
         ops.iter().any(|op| {
             matches!(op, Op::Ret(a) if held.contains(a))
                 || (crate::rust::inner(op).into_iter()).any(|list| returns(list, held))

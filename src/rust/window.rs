@@ -52,6 +52,7 @@ use super::sums::Sums;
 use super::{bare, constant, held, inner, reg_ty};
 use crate::ast::BinOp;
 use crate::ir::{Func, Op, Reg};
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
 use std::collections::{HashMap, HashSet};
 
@@ -153,11 +154,11 @@ pub(super) struct Around<'a> {
 struct Search<'a> {
     around: &'a Around<'a>,
     /// How many places in the loop write each register.
-    wrote: HashMap<Reg, u32>,
+    wrote: RegMap<u32>,
     seen: Vec<Seen>,
 }
 
-pub(super) fn writes(ops: &[Op], all: &mut HashMap<Reg, u32>) {
+pub(super) fn writes(ops: &[Op], all: &mut RegMap<u32>) {
     for op in ops {
         let var = match op {
             Op::For(var, ..) => Some(*var),
@@ -190,7 +191,7 @@ impl Search<'_> {
 
     /// What is known of the number in `r`. A register the loop does not
     /// write is the same at every turn.
-    fn number(&self, known: &HashMap<Reg, Number>, r: Reg) -> Option<Number> {
+    fn number(&self, known: &RegMap<Number>, r: Reg) -> Option<Number> {
         if let Some(n) = known.get(&r) {
             return Some(n.clone());
         }
@@ -198,7 +199,7 @@ impl Search<'_> {
     }
 
     /// The number an operation makes from ones that are known.
-    fn made(&self, known: &HashMap<Reg, Number>, op: &Op) -> Option<(Reg, Number)> {
+    fn made(&self, known: &RegMap<Number>, op: &Op) -> Option<(Reg, Number)> {
         let (d, number) = match op {
             Op::Const(d, c) => (*d, fixed(constant(c))),
             Op::Move(d, a) => (*d, self.number(known, *a)?),
@@ -228,7 +229,7 @@ impl Search<'_> {
 
     /// The variable of a loop in the loop, if what it stays below is the
     /// same at every turn.
-    fn variable(&self, known: &HashMap<Reg, Number>, op: &Op) -> Option<(Reg, Number)> {
+    fn variable(&self, known: &RegMap<Number>, op: &Op) -> Option<(Reg, Number)> {
         let Op::For(var, lo, hi, ops) = op else {
             return None;
         };
@@ -240,7 +241,7 @@ impl Search<'_> {
 
     /// Goes through `ops` in order. What a branch or a loop finds out
     /// holds only in it.
-    fn walk(&mut self, ops: &[Op], known: &mut HashMap<Reg, Number>) {
+    fn walk(&mut self, ops: &[Op], known: &mut RegMap<Number>) {
         for op in ops {
             let place = match op {
                 Op::Index(_, a, i) => Some((*a, *i, false)),
@@ -278,7 +279,7 @@ impl Search<'_> {
         if sums.apart(hi, lo).is_some_and(|turns| turns <= SHORT) {
             return;
         }
-        let written: HashSet<Reg> = self.seen.iter().filter(|s| s.write).map(|s| s.of).collect();
+        let written: RegSet = self.seen.iter().filter(|s| s.write).map(|s| s.of).collect();
         let place = |s: &Seen| s.place.as_ref()?.moves.as_ref().map(|m| m.far.var);
         let near = |a: &Seen, b: &Seen| {
             let apart = || sums.apart(a.index, b.index);
@@ -430,14 +431,14 @@ fn seen<'a>(around: &'a Around<'a>, op: &Op) -> Option<Search<'a>> {
     let Op::For(var, lo, hi, ops) = op else {
         return None;
     };
-    let mut wrote = HashMap::new();
+    let mut wrote = HashMap::default();
     writes(ops, &mut wrote);
     let mut search = Search {
         around,
         wrote,
         seen: Vec::new(),
     };
-    let mut known = HashMap::new();
+    let mut known = HashMap::default();
     if search.nat(*var) && !search.wrote.contains_key(var) {
         let start = Some(format!("r{lo}"));
         known.insert(*var, turns(*var, *lo, start, format!("r{hi}"), ops));
@@ -470,7 +471,7 @@ fn search(around: &Around, op: &Op, all: bool) -> Option<New> {
     // A vector the loop writes is used through its window everywhere or
     // nowhere, and then no arithmetic is safe because of that window.
     let written = |of: Reg| search.seen.iter().any(|s| s.of == of && s.write);
-    let out: HashSet<Reg> = none.iter().map(|s| s.of).filter(|r| written(*r)).collect();
+    let out: RegSet = none.iter().map(|s| s.of).filter(|r| written(*r)).collect();
     let mut new = New::default();
     for one in search.seen.iter().filter(|s| !out.contains(&s.of)) {
         let _ = search.window(one, whole(one.of), &mut new);
@@ -488,7 +489,7 @@ pub(super) fn chunks(around: &Around, op: &Op) -> Option<Vec<Window>> {
     };
     let mut nested = Vec::new();
     loops(ops, &mut nested);
-    let mut wrote = HashMap::new();
+    let mut wrote = HashMap::default();
     writes(ops, &mut wrote);
     let moved = wrote.contains_key(var) || around.windows.starts_at_first(*var);
     if around.windows.plain || moved || nested.is_empty() || !kept(around, &nested) {
@@ -683,7 +684,7 @@ impl Windows {
     /// one from the slice would end what the first may reach.
     pub(super) fn point(&mut self, new: Rows) -> Vec<String> {
         let mut lines = Vec::new();
-        let mut made = HashSet::new();
+        let mut made = RegSet::default();
         for (k, (of, write, from)) in (self.pointers..).zip(&new.list) {
             if made.insert(*of) {
                 let mark = if *write { "_mut" } else { "" };

@@ -31,8 +31,8 @@
 use super::{alias, bare, copied, inner, reg_ty, Emit, R};
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Op, Reg};
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
-use std::collections::{HashMap, HashSet};
 
 /// How many turns of the outer loop are done together.
 const ROWS: u64 = 8;
@@ -60,7 +60,7 @@ struct Level<'m> {
 pub(super) struct Nest<'m> {
     levels: [Level<'m>; 3],
     /// The registers whose values differ among the turns of a block.
-    vary: HashSet<Reg>,
+    vary: RegSet,
 }
 
 /// A whole number as `c + ci * i + cj * j`.
@@ -131,13 +131,13 @@ fn times(a: Sum, b: Sum) -> Option<Sum> {
 #[derive(Default)]
 struct Known {
     /// Those written so far.
-    made: HashSet<Reg>,
-    sums: HashMap<Reg, Sum>,
-    vary: HashSet<Reg>,
+    made: RegSet,
+    sums: RegMap<Sum>,
+    vary: RegSet,
     /// The vectors the nest writes.
-    wrote: HashSet<Reg>,
+    wrote: RegSet,
     /// The loop each of these is used in, and the place.
-    places: HashMap<Reg, (usize, Sum)>,
+    places: RegMap<(usize, Sum)>,
 }
 
 impl Known {
@@ -149,7 +149,7 @@ impl Known {
         let mut known = Known::default();
         known.vary.insert(row);
         known.made.insert(row);
-        let mut dsts: HashSet<Reg> = levels.iter().map(|l| l.range[0]).collect();
+        let mut dsts: RegSet = levels.iter().map(|l| l.range[0]).collect();
         for op in levels.iter().flat_map(|l| l.ops.iter()) {
             dsts.extend(crate::verify::parts(op).0);
             if let Op::SetIndex(d, ..) = op {
@@ -177,7 +177,7 @@ impl Known {
 
     /// Whether `op` reads a register of the nest, `dsts`, before it is
     /// written.
-    fn early(&self, dsts: &HashSet<Reg>, op: &Op) -> bool {
+    fn early(&self, dsts: &RegSet, op: &Op) -> bool {
         (crate::verify::parts(op).1.iter())
             .any(|r| dsts.contains(r) && !self.made.contains(r) && !self.wrote.contains(r))
     }
@@ -331,7 +331,7 @@ impl<'m> Emit<'m> {
     /// The operations of one loop of a block: those that are the same for
     /// all its turns, and the others for each turn.
     fn eight(&mut self, f: &'m Func, nest: &Nest<'m>, k: usize, from: &str, depth: usize) -> R<()> {
-        let reads = |ops: &[&Op]| -> HashSet<Reg> {
+        let reads = |ops: &[&Op]| -> RegSet {
             (ops.iter())
                 .flat_map(|op| crate::verify::parts(op).1)
                 .collect()

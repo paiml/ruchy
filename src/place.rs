@@ -8,9 +8,10 @@
 
 use crate::ast::BinOp;
 use crate::ir::{Op, Reg};
+use crate::regs::{RegMap, RegSet};
 use crate::rewrite::{leaves, names, writes, Src};
 use crate::rust::inner;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Whether a loop over `c` up to `b` with the turns `x`, and one from `from`
 /// up to `end` with the turns `y`, may be one: `Ruchy.fusable`.
@@ -19,7 +20,7 @@ pub(crate) fn fusable([c, b]: [Reg; 2], x: &[Op], [from, end]: [Reg; 2], y: &[Op
     let place = spot(&shared, &mut Facts::default(), x).unwrap_or(Src::Reg(c));
     // Both run over the numbers that the bounds give before the first one.
     let good = |ops: &[Op], bounds: &[Reg]| {
-        let mut wrote = HashSet::new();
+        let mut wrote = HashSet::default();
         writes(ops, &mut wrote);
         !leaves(ops, 0)
             && !wrote.contains(&c)
@@ -31,10 +32,10 @@ pub(crate) fn fusable([c, b]: [Reg; 2], x: &[Op], [from, end]: [Reg; 2], y: &[Op
 }
 
 /// What one of them writes and the other names.
-fn shared(x: &[Op], y: &[Op]) -> HashSet<Reg> {
-    let mut all = HashSet::new();
+fn shared(x: &[Op], y: &[Op]) -> RegSet {
+    let mut all = HashSet::default();
     for (a, b) in [(x, y), (y, x)] {
-        let mut wrote = HashSet::new();
+        let mut wrote = HashSet::default();
         writes(a, &mut wrote);
         names(b, &mut |r| {
             if wrote.contains(&r) {
@@ -58,7 +59,7 @@ fn grows(place: &Src, c: Reg) -> bool {
 /// What registers hold, made from what they held when the turn started. One
 /// that is not here holds what it held then: `Ruchy.Facts`.
 #[derive(Clone, Default)]
-struct Facts(HashMap<Reg, Option<Src>>);
+struct Facts(RegMap<Option<Src>>);
 
 impl Facts {
     fn get(&self, r: Reg) -> Option<Src> {
@@ -67,7 +68,7 @@ impl Facts {
 
     /// `Ruchy.Facts.after`.
     fn after(&mut self, op: &Op) {
-        let mut wrote = HashSet::new();
+        let mut wrote = HashSet::default();
         writes(std::slice::from_ref(op), &mut wrote);
         let new = |r: Reg| Src::Reg(r).over(op)?.subst(&|r| self.get(r));
         let new: Vec<_> = wrote.into_iter().map(|r| (r, new(r))).collect();
@@ -76,7 +77,7 @@ impl Facts {
 
     /// What is still so in each turn of the loop `op`: `Ruchy.Facts.only`.
     fn inside(&self, op: &Op) -> Facts {
-        let mut wrote = HashSet::new();
+        let mut wrote = HashSet::default();
         writes(std::slice::from_ref(op), &mut wrote);
         let mut here = self.clone();
         here.0.extend(wrote.into_iter().map(|r| (r, None)));
@@ -85,7 +86,7 @@ impl Facts {
 }
 
 /// The first place in a vector of `shared` that `ops` touch: `Ruchy.spotAll`.
-fn spot(shared: &HashSet<Reg>, facts: &mut Facts, ops: &[Op]) -> Option<Src> {
+fn spot(shared: &RegSet, facts: &mut Facts, ops: &[Op]) -> Option<Src> {
     ops.iter().find_map(|op| {
         let found = match op {
             Op::Index(_, a, i) | Op::SetIndex(a, _, i, _) if shared.contains(a) => facts.get(*i),
@@ -98,7 +99,7 @@ fn spot(shared: &HashSet<Reg>, facts: &mut Facts, ops: &[Op]) -> Option<Src> {
 
 /// Whether `ops` touch the vectors of `shared` only at `place`:
 /// `Ruchy.placedAll`.
-fn placed(shared: &HashSet<Reg>, place: &Src, mut facts: Facts, ops: &[Op]) -> bool {
+fn placed(shared: &RegSet, place: &Src, mut facts: Facts, ops: &[Op]) -> bool {
     ops.iter().all(|op| {
         let good = one(shared, place, &facts, op);
         facts.after(op);
@@ -107,7 +108,7 @@ fn placed(shared: &HashSet<Reg>, place: &Src, mut facts: Facts, ops: &[Op]) -> b
 }
 
 /// The same for one operation: `Ruchy.Op.placed`.
-fn one(shared: &HashSet<Reg>, place: &Src, facts: &Facts, op: &Op) -> bool {
+fn one(shared: &RegSet, place: &Src, facts: &Facts, op: &Op) -> bool {
     let free = |r: &Reg| !shared.contains(r);
     let at = |i: &Reg| facts.get(*i).as_ref() == Some(place);
     let list = |ops: &[Op]| placed(shared, place, facts.clone(), ops);

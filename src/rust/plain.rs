@@ -19,6 +19,7 @@ use super::{inner, R};
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Func, Op, Reg};
 use crate::ordered::{Map, Set};
+use crate::regs::RegSet;
 use crate::types::Ty;
 use std::collections::HashSet;
 
@@ -140,11 +141,11 @@ struct Writer<'a> {
     writes: Vec<u32>,
     reads: Vec<u32>,
     /// The registers written where they are read, and only there.
-    inline: HashSet<Reg>,
+    inline: RegSet,
     names: Map<Reg, Expr>,
     /// Expressions not written yet, in the order they were computed.
     pending: Vec<(Reg, Expr)>,
-    declared: HashSet<Reg>,
+    declared: RegSet,
     taken: Set<String>,
     count: u32,
     /// The register the next operation passes on as it is.
@@ -152,13 +153,13 @@ struct Writer<'a> {
     /// The blocks and loops around: the label, and whether it is a loop.
     around: Vec<(String, bool)>,
     /// The registers only one `if` writes, as its value.
-    single: HashSet<Reg>,
+    single: RegSet,
     /// The registers written once, as this number.
     numbers: Map<Reg, u64>,
     /// The registers that are arrays, and their lengths.
     arrays: Map<Reg, u64>,
     /// The registers that are a `usize` and only the place of an element.
-    places: HashSet<Reg>,
+    places: RegSet,
     window: Option<lanes::Window>,
     /// The places in a slice that no operation left in the body moves on.
     still: Vec<String>,
@@ -179,18 +180,18 @@ impl<'a> Writer<'a> {
             f,
             writes: vec![0; f.regs.len()],
             reads: vec![0; f.regs.len()],
-            inline: HashSet::new(),
+            inline: HashSet::default(),
             names: Map::new(),
             pending: Vec::new(),
-            declared: HashSet::new(),
+            declared: HashSet::default(),
             taken: params.iter().chain(style.have.values()).cloned().collect(),
             count: 0,
             passed: None,
             around: Vec::new(),
-            single: HashSet::new(),
+            single: HashSet::default(),
             numbers: Map::new(),
             arrays: Map::new(),
-            places: HashSet::new(),
+            places: HashSet::default(),
             window: None,
             still: Vec::new(),
             live: Vec::new(),
@@ -234,7 +235,7 @@ impl<'a> Writer<'a> {
 
     /// Finds the registers written once and read once, in the same list.
     fn pick(&mut self, ops: &[Op], last: Option<Reg>) {
-        let mut here = HashSet::new();
+        let mut here = RegSet::default();
         for op in ops {
             let (dst, read) = crate::verify::parts(op);
             self.inline

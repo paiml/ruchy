@@ -71,6 +71,7 @@ pub mod prelude;
 mod rand;
 pub mod rattle;
 pub mod recipe;
+mod regs;
 #[cfg(not(target_family = "wasm"))]
 mod replace;
 mod rewrite;

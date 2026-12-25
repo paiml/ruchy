@@ -15,7 +15,8 @@ use super::inner;
 use crate::ast::BinOp;
 use crate::ir::{Const, Func, Op, Reg};
 use crate::ordered::Map;
-use std::collections::{HashMap, HashSet};
+use crate::regs::{RegMap, RegSet};
+use std::collections::HashMap;
 
 /// How often each product is in a number. The empty product is 1.
 type Sum = Map<Vec<Reg>, i128>;
@@ -26,14 +27,14 @@ const MOST: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Sums {
-    of: HashMap<Reg, Sum>,
+    of: RegMap<Sum>,
     /// The registers with one value in a call, or in a turn of the loop
     /// that writes them, as far as they are written.
-    steady: HashSet<Reg>,
+    steady: RegSet,
     /// The products that are the one in a register and another register.
     after: HashMap<*const Op, [Reg; 2]>,
     /// The numbers of the program, by the register that holds nothing else.
-    literal: HashMap<Reg, i128>,
+    literal: RegMap<i128>,
 }
 
 /// One product, this many times.
@@ -67,7 +68,7 @@ fn times(a: &Sum, b: &Sum) -> Option<Sum> {
 impl Sums {
     /// Of the function `f`.
     pub(super) fn of(f: &Func) -> Sums {
-        let mut wrote: HashMap<Reg, u32> = f.params.iter().map(|p| (*p, 1)).collect();
+        let mut wrote: RegMap<u32> = f.params.iter().map(|p| (*p, 1)).collect();
         let mut sums = Sums::default();
         super::recursion::runs(f).for_each(|ops| super::window::writes(ops, &mut wrote));
         let whole = f.params.iter().filter(|p| wrote.get(p) == Some(&1));
@@ -76,7 +77,7 @@ impl Sums {
         sums
     }
 
-    fn walk(&mut self, ops: &[Op], wrote: &HashMap<Reg, u32>) {
+    fn walk(&mut self, ops: &[Op], wrote: &RegMap<u32>) {
         let mut products = Vec::new();
         for op in ops {
             let once = |d: &Reg| wrote.get(d) == Some(&1);
@@ -172,7 +173,7 @@ mod tests {
     /// Does the whole numbers of `ops` from the values in `at`, and compares
     /// each product that `sums` has as an earlier one and a register. The
     /// products seen, and those of them.
-    fn run(ops: &[Op], sums: &Sums, at: &mut HashMap<Reg, u64>, seen: &mut [Vec<*const Op>; 2]) {
+    fn run(ops: &[Op], sums: &Sums, at: &mut RegMap<u64>, seen: &mut [Vec<*const Op>; 2]) {
         for op in ops {
             match op {
                 Op::Const(d, Const::Nat(n)) => {
@@ -217,7 +218,7 @@ mod tests {
             "def f (h : Nat) (d : Nat) : Nat :=\n{body}\ndef main : Nat := f 5 7\n"
         ));
         let f = module.fns.iter().find(|f| f.name == "f").unwrap();
-        let mut at: HashMap<Reg, u64> = f.params.iter().copied().zip([5, 7]).collect();
+        let mut at: RegMap<u64> = f.params.iter().copied().zip([5, 7]).collect();
         let mut seen = [Vec::new(), Vec::new()];
         run(&f.body, &Sums::of(f), &mut at, &mut seen);
         seen.map(|ops| ops.len())

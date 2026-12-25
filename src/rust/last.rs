@@ -13,13 +13,14 @@
 use super::fusion::FusionPlan;
 use super::{alias, copied, inner, reg_ty, Emit, R};
 use crate::ir::{Func, Op, Reg};
+use crate::regs::RegSet;
 use crate::verify::parts;
 use std::collections::HashSet;
 
 /// The operations that read a register for the last time, with it.
 pub(super) type Last = HashSet<(*const Op, Reg)>;
 
-type Live = HashSet<Reg>;
+type Live = RegSet;
 
 struct Walk<'a> {
     f: &'a Func,
@@ -36,14 +37,14 @@ struct Walk<'a> {
 /// The last reads of `f`. The vectors in `again` are filled once more when
 /// they get a new value. A `map` that is part of a later loop reads its vector
 /// there, not where it stands.
-pub(super) fn find(f: &Func, again: &HashSet<Reg>, plan: &FusionPlan) -> Last {
+pub(super) fn find(f: &Func, again: &RegSet, plan: &FusionPlan) -> Last {
     fn reads(ops: &[Op], out: &mut Live) {
         for op in ops {
             out.extend(parts(op).1);
             inner(op).into_iter().for_each(|ops| reads(ops, out));
         }
     }
-    let mut end = Live::new();
+    let mut end = Live::default();
     for c in &f.ensures {
         reads(&c.ops, &mut end);
     }
@@ -56,7 +57,7 @@ pub(super) fn find(f: &Func, again: &HashSet<Reg>, plan: &FusionPlan) -> Last {
         exits: Vec::new(),
         found: Some(Last::new()),
     };
-    walk.list(&f.body, Live::new());
+    walk.list(&f.body, Live::default());
     walk.found.unwrap_or_default()
 }
 
@@ -92,7 +93,7 @@ impl Walk<'_> {
             }
             Op::Loop(ops) | Op::For(_, _, _, ops) => {
                 let ends = matches!(op, Op::For(..));
-                let mut live = if ends { after.clone() } else { Live::new() };
+                let mut live = if ends { after.clone() } else { Live::default() };
                 self.exits.push(after);
                 let found = self.found.take();
                 loop {
@@ -151,7 +152,7 @@ impl Emit<'_> {
 
 /// The value of a register, to own: the value itself where the read is
 /// the one in [`taken`], and a copy elsewhere.
-pub(super) fn own(f: &Func, taken: &HashSet<Reg>, r: Reg) -> R<String> {
+pub(super) fn own(f: &Func, taken: &RegSet, r: Reg) -> R<String> {
     if taken.contains(&r) {
         return Ok(format!("r{r}"));
     }

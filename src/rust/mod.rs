@@ -101,6 +101,7 @@ use runtime::RUNTIME;
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Cond, Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
+use crate::regs::RegSet;
 use crate::types::{Size, Ty, TypeDefBody};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
@@ -352,7 +353,7 @@ struct Emit<'m> {
     unsafes: usize,
     /// The registers of the function being written whose one read takes
     /// the value. See [`taken`].
-    taken: Rc<HashSet<Reg>>,
+    taken: Rc<RegSet>,
     /// The other reads that take the value: see `last`.
     last: last::Last,
     /// The vectors held as `h5` for the loops being written: see `held`.
@@ -365,14 +366,14 @@ struct Emit<'m> {
     /// Its whole numbers.
     sums: sums::Sums,
     /// The registers whose value comes from an element of a vector.
-    data: HashSet<Reg>,
+    data: RegSet,
     /// The registers that surely have a value at the operation being
     /// written: see [`alias::locals`].
     known: Vec<Reg>,
     /// The registers that hold what a kernel gave: see `lent`.
     lent: lent::Lent,
     /// The registers whose vectors are filled again: see `again`.
-    again: HashSet<Reg>,
+    again: RegSet,
     /// The registers that hold a vector of short indices: see `narrow`.
     narrow: HashMap<narrow::Place, &'static str>,
     /// The windows of the loops being written: see `window`.
@@ -389,9 +390,9 @@ struct Emit<'m> {
 /// those.
 #[derive(Default)]
 struct Uses {
-    set: HashSet<Reg>,
-    got: HashSet<Reg>,
-    other: HashSet<Reg>,
+    set: RegSet,
+    got: RegSet,
+    other: RegSet,
 }
 
 fn uses(ops: &[Op], all: &mut Uses) {
@@ -478,8 +479,8 @@ fn count(ops: &[Op], reads: &mut [u32]) {
 /// Adds to `out` the registers of `ops` that are read at one place in
 /// the function, by an operation that holds no others and comes, in the
 /// same list, after one that writes the register.
-fn pick(ops: &[Op], reads: &[u32], out: &mut HashSet<Reg>) {
-    let mut here = HashSet::new();
+fn pick(ops: &[Op], reads: &[u32], out: &mut RegSet) {
+    let mut here = RegSet::default();
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         let lists = inner(op);
@@ -501,7 +502,7 @@ fn pick(ops: &[Op], reads: &[u32], out: &mut HashSet<Reg>) {
 /// time the read runs the register was written since the read last ran,
 /// and nothing else ever reads it. If this were wrong the Rust would
 /// not compile: a value used after it is taken is an error to `rustc`.
-fn taken(f: &Func) -> HashSet<Reg> {
+fn taken(f: &Func) -> RegSet {
     let mut reads = vec![0; f.regs.len()];
     let conds = || f.requires.iter().chain(&f.ensures);
     count(&f.body, &mut reads);
@@ -511,7 +512,7 @@ fn taken(f: &Func) -> HashSet<Reg> {
             *n += 1;
         }
     }
-    let mut out = HashSet::new();
+    let mut out = HashSet::default();
     pick(&f.body, &reads, &mut out);
     alias::outside(&f.body, &mut out);
     for c in conds() {
@@ -536,7 +537,7 @@ fn enough(goal: &crate::vc::Goal) -> bool {
 /// what the unchecked access needs. `found` is `oblige::all` of the
 /// module after `vc::mark`.
 fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>> {
-    let mut map = HashMap::new();
+    let mut map = HashMap::default();
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
         let places = crate::oblige::places(func);
@@ -595,7 +596,7 @@ pub fn emit(module: &Module, file: &str) -> R<String> {
 /// As [`emit`], parameterized by a provably bit-exact [`RustSchedule`] (`S0..S3`).
 pub fn emit_with_schedule(module: &Module, file: &str, schedule: RustSchedule) -> R<String> {
     module.verify_types()?;
-    written(module, file, HashMap::new(), schedule)
+    written(module, file, HashMap::default(), schedule)
 }
 
 fn written(
@@ -621,16 +622,16 @@ fn written(
         label: 0,
         proofs,
         unsafes: 0,
-        taken: Rc::new(HashSet::new()),
-        last: HashSet::new(),
+        taken: Rc::new(HashSet::default()),
+        last: HashSet::default(),
         held: Vec::new(),
         apart: false,
         named: Vec::new(),
         sums: sums::Sums::default(),
-        data: HashSet::new(),
+        data: HashSet::default(),
         known: Vec::new(),
         lent: lent::Lent::default(),
-        again: HashSet::new(),
+        again: HashSet::default(),
         narrow: narrow::find(module),
         windows: window::Windows::default(),
         schedule,
@@ -790,7 +791,7 @@ impl<'m> Emit<'m> {
             return Err(format!("the type `{name}` is not declared"));
         };
         let by_name: HashMap<String, Ty> = def.params.iter().cloned().zip(args.to_vec()).collect();
-        let of = |t: &Ty| t.subst(&by_name, &HashMap::new());
+        let of = |t: &Ty| t.subst(&by_name, &HashMap::default());
         Ok(match &def.body {
             TypeDefBody::Record(fields) => fields
                 .iter()
@@ -1940,7 +1941,7 @@ mod tests {
         let reads = [1, 1, 1];
         let made = Op::List(0, Vec::new());
         let inside = Op::Loop(vec![Op::Move(1, 0), Op::Move(2, 1), Op::Break(0)]);
-        let mut out = std::collections::HashSet::new();
+        let mut out = std::collections::HashSet::default();
         super::pick(&[made, inside], &reads, &mut out);
         assert_eq!(out.into_iter().collect::<Vec<_>>(), [1]);
         let mut reads = [0; 3];

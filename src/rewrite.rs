@@ -5,6 +5,7 @@
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::ordered::Set;
 use crate::recipe::{Step, What};
+use crate::regs::RegSet;
 use crate::rust::inner;
 use crate::types::{Size, Ty};
 use std::collections::{HashMap, HashSet};
@@ -124,7 +125,7 @@ fn jam(func: &mut Func, which: usize, many: u32) -> Result<(Path, How), String> 
     let one = std::slice::from_ref(&ops[k]);
     let mut here = vec![0; regs.len()];
     crate::rust::count_named(one, &mut here);
-    let mut written = HashSet::new();
+    let mut written = HashSet::default();
     writes(one, &mut written);
     let mut dead: Vec<Reg> = written.into_iter().collect();
     dead.retain(|r| here[*r as usize] == named[*r as usize]);
@@ -363,7 +364,7 @@ impl Used {
 }
 
 /// Adds the registers `ops` writes to `out`.
-pub(crate) fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
+pub(crate) fn writes(ops: &[Op], out: &mut RegSet) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         if let Op::For(var, ..) = op {
@@ -624,12 +625,12 @@ fn apart(a: &[Op], b: &[Op]) -> bool {
     if leaves(a, 0) || leaves(b, 0) {
         return false;
     }
-    let names = |ops: &[Op], other: &HashSet<Reg>| {
+    let names = |ops: &[Op], other: &RegSet| {
         let mut found = false;
         names(ops, &mut |r| found |= other.contains(&r));
         found
     };
-    let (mut wa, mut wb) = (HashSet::new(), HashSet::new());
+    let (mut wa, mut wb) = (HashSet::default(), HashSet::default());
     writes(a, &mut wa);
     writes(b, &mut wb);
     !names(b, &wa) && !names(a, &wb)
@@ -693,7 +694,7 @@ impl Src {
             Src::Get(a, i) => Src::Get(Box::new(a.over(op)?), i),
             Src::Bin(o, a, b) => Src::Bin(o, Box::new(a.over(op)?), Box::new(b.over(op)?)),
             Src::Reg(r) => {
-                let mut wrote = HashSet::new();
+                let mut wrote = HashSet::default();
                 writes(std::slice::from_ref(op), &mut wrote);
                 match op {
                     _ if !wrote.contains(&r) => Src::Reg(r),
