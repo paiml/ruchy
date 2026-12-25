@@ -2,9 +2,6 @@
 # Record build/test/lint metrics for O(1) pre-commit validation
 # Spec: docs/specifications/quick-test-build-O(1)-checking.md
 # Pattern: Hash-based caching (similar to 27fea2ae)
-# shellcheck disable=DET002,SEC010
-# DET002: Timestamps intentionally used for metric recording
-# SEC010: Paths are controlled by script (METRICS_DIR=.pmat-metrics)
 set -euo pipefail
 
 METRIC_NAME=${1:-}
@@ -37,7 +34,9 @@ if [ ! -f "$START_FILE" ]; then
 fi
 
 START_MS="$(cat "$START_FILE")"
-END_MS="$(date +%s%3N)"
+END_US=${EPOCHREALTIME/[.,]/}
+END_MS=${END_US%???}
+NOW=$(date -u -d "@${SOURCE_DATE_EPOCH:-$EPOCHSECONDS}" +%Y-%m-%dT%H:%M:%SZ)
 DURATION_MS="$((END_MS - START_MS))"
 
 # Capture result based on metric type
@@ -48,7 +47,7 @@ case "$METRIC_NAME" in
 {
   "duration_ms": "${DURATION_MS}",
   "passed": true,
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "timestamp": "${NOW}"
 }
 EOF
         ;;
@@ -61,7 +60,7 @@ EOF
   "duration_ms": "${DURATION_MS}",
   "passed": true,
   "tests": "${TESTS}",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "timestamp": "${NOW}"
 }
 EOF
         ;;
@@ -73,7 +72,7 @@ EOF
 {
   "duration_ms": "${DURATION_MS}",
   "coverage_pct": "${COVERAGE_PCT}",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "timestamp": "${NOW}"
 }
 EOF
         ;;
@@ -85,7 +84,7 @@ EOF
 {
   "duration_ms": "${DURATION_MS}",
   "binary_size": "${BINARY_SIZE}",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "timestamp": "${NOW}"
 }
 EOF
         ;;
@@ -96,7 +95,7 @@ EOF
         cat > "$METRICS_DIR/deps-default.result" <<EOF
 {
   "count": "${DEPS_COUNT}",
-  "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "timestamp": "${NOW}"
 }
 EOF
         ;;

@@ -714,7 +714,7 @@ fn a_broken_mark_is_an_error() {
     assert_eq!(pair.check().status, Some(0), "{}", pair.check().err);
 }
 
-/// The functions of `src/det_math.rs` as they were written by hand. The
+/// The functions of `src/det_math/by_hand.rs` as they were written by hand. The
 /// interpreter calls the new ones, so it cannot be what they are held to.
 mod original {
     use ruchy::det_math::{clamp_f64, exp_f64};
@@ -753,7 +753,7 @@ mod original {
 
 #[test]
 fn the_math_of_ruchy_is_what_its_definitions_give() {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/det_math.rs");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/det_math/by_hand.rs");
     let ran = ruchy(&["replace", "--check", &file.display().to_string()]);
     assert_eq!(ran.status, Some(0), "{}", ran.err);
     assert!(ran.out.contains("4 from `ruchy replace`"), "{}", ran.out);

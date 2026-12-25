@@ -15,9 +15,10 @@ aarch64) SHA=991bd6d0abb41769429936b95e3ae3f925e61a6098cc205d73aca3b1bffabe80 ;;
 esac
 ARCHIVE=$TAG-$MACHINE-unknown-linux-gnu.tar.gz
 DIR=$(mktemp -d)
-trap 'rm -rf "$DIR"' EXIT
+trap 'rm -rf "${DIR:?}"' EXIT
 curl -fsSL "https://github.com/nextest-rs/nextest/releases/download/$TAG/$ARCHIVE" -o "$DIR/$ARCHIVE"
 echo "$SHA  $DIR/$ARCHIVE" | sha256sum -c -
-mkdir -p "$1"
-tar -xf "$DIR/$ARCHIVE" -C "$1"
-"$1/cargo-nextest" nextest --version
+TO=$(realpath -m -- "$1")
+mkdir -p "$TO"
+tar -xf "$DIR/$ARCHIVE" -C "$TO"
+"$TO/cargo-nextest" nextest --version

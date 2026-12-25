@@ -88,9 +88,9 @@ r4_lines() {
     printf '%s\n' "# aarch64, core $n, proven checks left out: true, median of $n runs" "# load at start: $n"
     printf 'track\tprogram\treference s\temitted s\tratio\n'
     for p in $(printf '%s\n' bench/r4/*-small.ruchy bench/r4/*-large.ruchy | sed 's|.*/||; s|[.]ruchy$||' | LC_ALL=C sort); do
-      printf "%s\t%s\t$n\t$n\t$n\n" 1 "$p" 2 "$p"
+      printf '%s\t%s\t%s\t%s\t%s\n' 1 "$p" "$n" "$n" "$n" 2 "$p" "$n" "$n" "$n"
     done
-    printf "# track %s: geometric mean $n (target $n), worst $n (floor $n)\n" 1 2
+    for t in 1 2; do printf '# track %s: geometric mean %s (target %s), worst %s (floor %s)\n' "$t" "$n" "$n" "$n" "$n"; done
   )
   # Without the names of the two sides, and with `n` for each number and the text of line 1
   got=$(LC_ALL=C sed -E "1s/^(# arm64 host, [-0-9]+, )[ -~]{1,90}\$/\1$n/; 2s/\b[0-9]{1,3}\b/$n/g

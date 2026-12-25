@@ -216,11 +216,11 @@ export_bundle() {
     every=""
     if [ -f "$full_dir/variants.txt" ]; then
       every=$(mktemp -d) || return 1
-      bash "$src_root/scripts/examples.sh" "$full_dir" "$every" || {
-        rm -rf "$every"
+      if ! bash "$src_root/scripts/examples.sh" "$full_dir" "$every"; then
+        rm -rf "${every:?}"
         echo "export-hf-bundle: cannot write the variants of $rel_dir" >&2
         return 1
-      }
+      fi
       full_dir="$every"
     fi
     for f in "$full_dir"/*.ruchy "$full_dir"/*.yaml; do

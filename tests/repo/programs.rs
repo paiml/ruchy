@@ -348,6 +348,14 @@ fn a_wrong_table_of_variants_is_an_error() {
     ] {
         assert!(!by_table(wrong).status.success(), "{wrong}");
     }
+    // A name that begins with a digit is a name, not a place.
+    std::fs::write(dir.join("2d.ruchy"), "def main : Int := 1\n").expect("write");
+    let digit = by_table("= 2d.ruchy 1\n3d.ruchy 7\n");
+    assert!(digit.status.success(), "{digit:?}");
+    // Byte 1 comes before each name, so it can stand in no file.
+    std::fs::write(dir.join("2d.ruchy"), "def main : Int := 1\n\u{1}").expect("write");
+    assert!(!by_table("= k.ruchy 1\na.ruchy 7\n").status.success());
+    std::fs::remove_file(dir.join("2d.ruchy")).expect("remove");
     // As on a full disk: files can be made, and nothing written to them.
     std::fs::write(dir.join("variants.txt"), "= k.ruchy 1\na.ruchy 7\n").expect("write");
     let into = |before: &str, out: &str| {

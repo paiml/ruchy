@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 [ $# -ge 2 ] && [ -x "${RUCHY_LEAN:-}" ] || { sed -n '2,/^set/s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 RUCHY=$(realpath "$1") RUSTC=$(realpath "$2")
 DIR=$(mktemp -d)
-trap 'rm -rf "$DIR"' EXIT
+trap 'rm -rf "${DIR:?}"' EXIT
 export RUCHY RUSTC DIR
 
 BAD='AddressSanitizer|unsafe precondition'

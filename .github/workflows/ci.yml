@@ -36,13 +36,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Lint examples/prove/prove-ruchy-5.sh with bashrs (0 errors)
+      - name: Lint every shell script with bashrs (0 errors)
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"
           if ! command -v bashrs >/dev/null 2>&1; then
             cargo install --locked bashrs
           fi
-          bashrs lint --level error examples/prove/prove-ruchy-5.sh
+          git ls-files -z '*.sh' | xargs -0 bashrs lint --level error
       - name: Run examples/prove/prove-ruchy-5.sh (QUIET=1)
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"

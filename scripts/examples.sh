@@ -8,17 +8,19 @@
 # variants.txt: "= FILE PLACE ..." names a file and which of its numbers change
 # (1 is the first). Each line below it is a program: its name, then its numbers.
 set -euo pipefail
-folder=${1:?usage: examples.sh FOLDER [OUT]}
-out=${2:-}
-if [ -n "$out" ]; then
+folder=$(realpath -- "${1:?usage: examples.sh FOLDER [OUT]}")
+out=
+if [ -n "${2:-}" ]; then
+  out=$(realpath -m -- "$2")
   mkdir -p "$out"
-  out=$(cd "$out" && pwd)
 fi
 cd "$folder"
+shopt -s nullglob dotglob
 files=(*.ruchy *.yaml)
-for i in "${!files[@]}"; do
-  [ -f "${files[$i]}" ] || unset "files[$i]"
-done
+if LC_ALL=C grep -l $'\001' -- variants.txt "${files[@]}" >&2; then
+  echo "examples.sh: byte 1 stands in these files" >&2
+  exit 1
+fi
 LC_ALL=C awk -v out="$out" '
   function stop(what) {
     stopped = 1
@@ -30,7 +32,7 @@ LC_ALL=C awk -v out="$out" '
     lines = RS
     RS = "\001"
     if ((getline text < file) < 1 || text == "") stop("cannot read " file)
-    if ((getline more < file) != 0) stop("byte 1 in " file)
+    if ((getline more < file) != 0) stop("byte 0 in " file)
     RS = lines
     close(file)
     return text
@@ -58,7 +60,7 @@ LC_ALL=C awk -v out="$out" '
       number[count] = substr(rest, RSTART, RLENGTH)
     }
     places = split($0, place, " ")
-    for (i = 3; i <= places; i++) if (!(place[i] in number) || place[i] + 0 <= place[i - 1] + 0) stop($2 " has no number " place[i] " here")
+    for (i = 3; i <= places; i++) if (!(place[i] in number) || (i > 3 && place[i] + 0 <= place[i - 1] + 0)) stop($2 " has no number " place[i] " here")
     next
   }
   {

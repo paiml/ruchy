@@ -9,11 +9,13 @@ set -euo pipefail
 PIN=$(dirname "$0")/../lean/lean.pin
 VERSION=$(awk '$1 == "version" { print $2 }' "$PIN")
 read -r SHA ARCHIVE < <(awk -v t="$(uname -m)-linux" '$1 == t { print $2, $3 }' "$PIN")
+case $ARCHIVE in */* | *..* | "") echo "no archive for this machine in $PIN" >&2; exit 1 ;; esac
 DIR=$(mktemp -d)
-trap 'rm -rf "$DIR"' EXIT
+trap 'rm -rf "${DIR:?}"' EXIT
 curl -fsSL "https://github.com/leanprover/lean4/releases/download/v$VERSION/$ARCHIVE" -o "$DIR/$ARCHIVE"
 echo "$SHA  $DIR/$ARCHIVE" | sha256sum -c -
-mkdir -p "$1"
-tar --zstd -xf "$DIR/$ARCHIVE" -C "$1" --strip-components=1 \
+TO=$(realpath -m -- "$1")
+mkdir -p "$TO"
+tar --zstd -xf "$DIR/$ARCHIVE" -C "$TO" --strip-components=1 \
     --exclude='*/lib/lean/Lean' --exclude='*/lib/lean/Std' --exclude='*/lib/lean/Lake' --exclude='*.a'
 "$1/bin/lean" --version | tee /dev/stderr | grep -qF "version $VERSION,"

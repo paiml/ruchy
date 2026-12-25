@@ -1,4 +1,4 @@
--- Functions of `det_math.rs`, which `ruchy replace` writes from these.
+-- Functions of `by_hand.rs`, which `ruchy replace` writes from these.
 -- `cargo test` fails if the two differ (`tests/suite/replace.rs`).
 
 def tanh (x : f64) : f64 :=

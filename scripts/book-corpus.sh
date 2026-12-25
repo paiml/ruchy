@@ -27,7 +27,7 @@ MISSING=""
 PRESENT=""
 
 VARIANTS=$(mktemp -d) || exit 1
-trap 'rm -rf "$VARIANTS"' EXIT
+trap 'rm -rf "${VARIANTS:?}"' EXIT
 bash "$SCRIPT_DIR/examples.sh" "$ROOT/examples/wasm" "$VARIANTS" || exit 1
 for kept in "$ROOT"/examples/wasm/*.ruchy; do rm -f "$VARIANTS/$(basename "$kept")"; done
 
