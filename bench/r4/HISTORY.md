@@ -225,3 +225,10 @@ two tracks give the same figure: the fastest reference of a program is the same
 on both, but for `fixed-large`, where the two are equally fast. So the
 primitives of `aprender` give a reference nothing here that safe Rust with only
 `std` does not have, nor do they give the Ruchy side more.
+
+## 5.21.0
+
+The Rust that 5.21.0 writes for the 26 programs of the frozen set, with proofs
+and without, is byte for byte the Rust written at 2926bc7f0, and the programs,
+the references and `tests/r4.rs` did not change either. So the figures of
+2026-12-24 above are those of 5.21.0, and it was not timed again.
