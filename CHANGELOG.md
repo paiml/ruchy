@@ -12,6 +12,7 @@
 - **PTX kernels do less work:** shifts for divisions by powers of two, one address for each slice in an unrolled loop, and no second read of an element after a branch. NVIDIA's `ptxas` 12.9 makes 98 instructions of `dot_lane` where it made 139. The new kernels have not run on a GPU.
 - **`ruchy judge --search` tries an outer loop also without the steps it kept for the inner one,** says which steps no rewrite can make, and records the processor and its vector width.
 - **Fixed: the median of an even number of timings** was the upper of the middle two, so a ratio looked better than it was.
+- **Fixed: `ruchy judge` on a busy machine** took a program that is too short to time for one that is long enough, if two starts of it were slow. Where it is close it now starts it up to eight times more.
 - **Fixed: a policy file forgot how much it had seen.** After it was read back, one new observation weighed as much as all before it. Older files are still read.
 - **A guide to faster kernels:** `docs/guides/faster-kernels.md`.
 

@@ -142,8 +142,15 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
 /// Whether a program runs long enough to be timed; an error if it fails.
 pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
     // Twice: the first start of a file can be slow.
-    let (first, second) = (run(exe, LIMIT)?.1, run(exe, LIMIT)?.1);
-    Ok(first.min(second) >= SHORT)
+    let mut best = run(exe, LIMIT)?.1.min(run(exe, LIMIT)?.1);
+    // On a busy machine every start can be. Where it is close, more tell.
+    for _ in 0..8 {
+        if best < SHORT || best > 10 * SHORT {
+            break;
+        }
+        best = best.min(run(exe, LIMIT)?.1);
+    }
+    Ok(best >= SHORT)
 }
 
 /// How the error begins that says so.
