@@ -80,19 +80,21 @@ Measure: a generated test calls each prelude primitive once; 100% pass. A second
 
 **R3. Edit-to-result beats Rust.** For each benchmark program, time from a source edit to printed result under `ruchy run` is lower than incremental `cargo build --release` plus run of the reference Rust.
 Measure: `ruchy run` uses the JIT. The time includes execution. Inputs are sized so the reference Rust runs in under 100 ms, because the claim is about the edit loop and not about long computations; R4 covers run speed. The edit changes one numeric literal in the main function; cargo has a warm target directory and the reference is a single crate with no dependencies outside the track rules. Median of 10 per program; ruchy wins on every program. `ruchy run` never starts Lean; a test fails if a Lean process is spawned during `run`.
-Result (`tests/r3.rs`, 2026-12-22): met on arm64, 1.7 to 27 times as fast as cargo (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host.
+Result (`tests/r3.rs`, 2026-12-24): met on arm64, 1.8 to 30.7 times as fast as cargo (`bench/r5/README.md`), with the code of 2926bc7f0; 5.21.0 itself was not measured again. Not yet measured on a quiet x86-64 host.
 
 **R4. Emitted Rust beats hand-written safe Rust.** Two tracks:
 - Track 1: reference is plain safe Rust using only `std`. The ruchy side may use the prelude, so a win on this track includes the gain from aprender kernels and is reported as such.
 - Track 2: reference is safe Rust that may call the same aprender primitives.
 Measure: `ruchy transpile` output and reference, both built with `rustc -O`, median of 10. On each track ruchy is no slower than 0.97x on any program (measurement noise) and must exceed the geometric-mean target over the whole benchmark set. The geometric-mean targets were set once from the Phase 0 spike, as decision 17 provides and under the owner's ruling of 2026-12-18 that the implementer sets them from its results: 0.996x on track 1 (owner ruling of 2026-12-19; it was 1.05x) and 1.02x on track 2. The spike, its figures and the reasons are in `ruchy-5.0-diet-phase0.md`. Each numeric kernel is measured at two sizes, one that fits in the L2 cache and one that does not, and the reference is the fastest safe version the reviewers can write.
 
+Result (`tests/r4.rs`, 2026-12-24, `bench/r4/results/2026-12-24-arm64.tsv`): track 1 is met on arm64, 1.008 against 0.996, the slowest program at 0.998. Track 2 is not met, 1.008 against 1.02; the owner waived it for 5.21.0 only (#433). Not yet measured on a quiet x86-64 host.
+
 **R5. Fast JIT.** One pass from typed IR to machine code.
 Measure, on x86-64 and arm64:
 - code generation at least 1,000,000 IR operations per second per core, with parsing and inference timed and reported separately;
 - process start to first result under 10 ms for a hello program, with the prelude bound lazily;
 - steady-state speed at least 3x the interpreter on the geometric mean of the benchmark set, and no slower than an absolute time per benchmark that Phase 0 freezes from a prototype of three stencils. The interpreter is a register bytecode VM. Neither figure changes after Phase 0. An IR operation is one line of the canonical dump (section 6.2).
-Result (`tests/r5.rs`, 2026-12-22): met on arm64 (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host. The absolute times were not frozen in Phase 0, so this departs from the text above: they are in `bench/r5/absolute.tsv`, taken on a quiet host from the JIT that came with that file, a tenth more than each program took, and are frozen with the set (`bench/r5/FROZEN.sha256`).
+Result (`tests/r5.rs`, 2026-12-25): met on arm64, 5.5 million operations a second, 0.59 ms to the first result and 7.33 times the interpreter (`bench/r5/README.md`). Not yet measured on a quiet x86-64 host. The absolute times were not frozen in Phase 0, so this departs from the text above: they are in `bench/r5/absolute.tsv`, taken on a quiet host from the JIT that came with that file, a tenth more than each program took, and are frozen with the set (`bench/r5/FROZEN.sha256`).
 
 **R6. Terse grammar.**
 Measure: the core grammar file has at most 60 productions. Corpus programs have at least 30% fewer tokens than the same programs in the old grammar (the grammar at tag `v5.0.0-beta.3`), counting lexical tokens only (no indent, dedent or newline tokens on either side).
