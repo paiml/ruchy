@@ -128,13 +128,12 @@ dependency_cleanup_analysis.md
 # Until codegen is reproducible from inputs inside this repo, the file is
 # source, not an artifact, and is tracked. See PMAT-131.
 
-# PMAT-092: scratch directories with ':' in the name break Windows checkouts
-# and `cargo install` tarball extraction. Keep them local/untracked instead
-# of renaming, so existing pmat tooling that creates them is unaffected.
-# The glob `*` matches any character including unicode (e.g. the U+2192
-# RIGHTWARDS ARROW used in some Apex Hunt directory names), so one pattern
-# covers every observed variant — all of them start with "Apex Hunt: ...".
-.pmat-work/*:*
+# State that pmat writes for one host: a contract per ticket with a manifest of
+# the whole tree (15,000 lines each), baselines and caches. Nothing here reads it.
+.pmat-work/
+.pmat-baseline.json
+.pmat/dead-code-cache.json
+.pmat/metrics/
 
 # PMAT-136: dogfood receipts (written by the ruchy-dogfood skill)
 .dogfood/

@@ -5,6 +5,7 @@ Local checkout was 4 commits behind (`e6503890`) and was fast-forwarded after st
 pre-existing dirty tree (see `dirty-tree-at-start.diff`, stash `stash@{0}`).
 
 Every file here is raw command output. Nothing is summarised from memory.
+The `.log` files named here were taken out of the tree on 25 December 2026. `git show 72c91d775:docs/archive/v4/specifications/evidence/2026-09-05-release-gather/<name>.log` prints one.
 
 ## Seed facts — re-verified
 

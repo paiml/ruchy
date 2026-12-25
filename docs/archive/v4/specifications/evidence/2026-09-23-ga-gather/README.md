@@ -2,6 +2,7 @@
 
 Ticket: RHLGA-1. HEAD measured: `270a065c54af50a835652fc5dd19781adf3fc821` (branch
 `RHLGA-ruchy-5-0-0`), version string `5.0.0-beta.2` (`Cargo.toml:170`).
+The `.log` files named here were taken out of the tree on 25 December 2026. `git show 72c91d775:docs/archive/v4/specifications/evidence/2026-09-23-ga-gather/<name>.log` prints one.
 
 This gather measures the current state of the 13 GA success criteria in
 `docs/specifications/ruchy-5.0-sovereign-platform.md` §10 at this HEAD. It reuses the

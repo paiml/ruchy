@@ -1,6 +1,8 @@
 # Ruchy 5.0.0-beta.2 — release plan
 
 > **Status (as-built, 2026-09-06): DONE — `ruchy` and `ruchy-wasm` 5.0.0-beta.2 are on crates.io, published by the operator from the tag checkout after the org clean-room (10/10) and the dogfood gate (go) at 83294baa; fresh-container install verified; receipts attached; policy gates green (B44, §5 as run).** Previous line: STOPPED(publish-token) 2026-09-05. Every zero and ratchet ticket is merged (Z0–Z9, R1, Z5a–Z5c, PMAT-119); the dogfood gate says `go` (8/8 stages, `evidence/2026-09-05-dogfood/receipt.json`); the tag `v5.0.0-beta.2` and its GitHub prerelease exist on 59c7453b; `cargo publish` was refused with 403 Forbidden (invalid `CARGO_REGISTRY_TOKEN`). Resume path: §6 B43. Plan history: v1 (P1) → v2 (after the P2 quorum) → v3 (this document, §7e as-built).
+>
+> The `.log` files named here were taken out of the tree on 25 December 2026. `git log --all -- "*/<name>.log"` finds them.
 
 | Field | Value |
 |---|---|
