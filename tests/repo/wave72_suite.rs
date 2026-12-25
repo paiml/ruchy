@@ -4,7 +4,7 @@
 //! 3. Prover Power 57.0 (`src/vc.rs`): `(-k) + (x + k) == x` and `(-x) * (-c) == x * c`
 //!    normalization in `vc::arith`, composing with Prover Power 52.0 so `((-x) * (-3)) / 3 -> x`.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave72_direct_wasm_unrolled_fill_2_fast_path() {
@@ -24,7 +24,8 @@ def main : Int := mk 2
 
 #[test]
 fn wave72_prover_power_57_neg_mul_neg_const_and_left_neg_add() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_double_sign (x : Int) (k : Int) : Int
   requires x > 0 && x < 1000 && k > 0 && k < 1000 :=
   let a := (-x) * (-3)
@@ -33,15 +34,8 @@ def safe_double_sign (x : Int) (k : Int) : Int
   1000 / c
 
 def main : Int := safe_double_sign 10 7
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "100");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not (v0 = (0 : Int)))"),
-        "expected ((-x)*(-3))/3 + (-k) + k to collapse to v0 in final div goal, got:\n{last_states}"
+"#,
+        "100",
+        &["(Not (v0 = (0 : Int)))"],
     );
-    proven(src);
 }

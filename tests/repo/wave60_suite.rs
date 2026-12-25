@@ -4,7 +4,7 @@
 //! 3. Prover Power 45.0 (`src/vc.rs`): canonical `0 - (-y)` double-negation cancellation and
 //!    paren-balanced `(a + b) - b == a` / `(a - b) + b == a` cancellation in `vc::arith`.
 
-use crate::four::{direct, in_wasmtime, lowered, proven};
+use crate::four::{direct, in_wasmtime, lowered, simplified};
 
 #[test]
 fn wave60_direct_wasm_scalar_field_and_payload_folding() {
@@ -56,7 +56,8 @@ def main : Int :=
 
 #[test]
 fn wave60_prover_power_45_add_sub_cancellation_and_double_neg() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_cancel (x : Int) (k : Int) : Int
   requires x > 0 && x < 1000 && k > 0 && k < 1000 :=
   let a := (x + k) - k
@@ -66,15 +67,8 @@ def safe_cancel (x : Int) (k : Int) : Int
   10000 / d
 
 def main : Int := safe_cancel 10 7
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "333");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(v0 * (3 : Int))") || last_states.contains("((v0 + v0) + v0)"),
-        "expected (x+k)-k, (x-k)+k, and 0-(0-x) all to simplify to v0 in final div goal, got:\n{last_states}"
+"#,
+        "333",
+        &["(v0 * (3 : Int))", "((v0 + v0) + v0)"],
     );
-    proven(src);
 }

@@ -4,7 +4,7 @@
 //! 3. Prover Power 53.0 (`src/vc.rs`): `strip_neg` + `x + (-y) -> x - y` / `x - (-y) -> x + y`
 //!    normalization & inverse cancellation `(x + k) + (-k) == x` and `(x - k) - (-k) == x`.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave68_direct_wasm_redundant_const_elision() {
@@ -27,7 +27,8 @@ def main : Int :=
 
 #[test]
 fn wave68_prover_power_53_add_sub_neg_normalization() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_neg_cancel (x : Int) (k : Int) : Int
   requires x > 0 && x < 1000 && k > 0 && k < 1000 :=
   let nk := -k
@@ -36,15 +37,8 @@ def safe_neg_cancel (x : Int) (k : Int) : Int
   1000 / (a + b)
 
 def main : Int := safe_neg_cancel 10 7
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "50");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(v0 * (2 : Int))") || last_states.contains("(v0 + v0)"),
-        "expected (x+k)+(-k) and (x-k)-(-k) to both cancel to v0, got:\n{last_states}"
+"#,
+        "50",
+        &["(v0 * (2 : Int))", "(v0 + v0)"],
     );
-    proven(src);
 }

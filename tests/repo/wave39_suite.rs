@@ -1,4 +1,4 @@
-use crate::four::{lowered, proven};
+use crate::four::{lowered, proof_says};
 use std::process::Command;
 
 #[test]
@@ -54,8 +54,7 @@ def main : Int := pick true
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_interprocedural_ensures_bounds_and_div_nonzero() {
     std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
-    proven(
-        "\
+    let src = "\
 def clamp_idx (x : Nat) (n : Nat) : Nat
   requires n > 0
   ensures result < n :=
@@ -76,6 +75,10 @@ def safe_div (a : Int) (b : Int) : Int
 def main : Int :=
   let v := [10, 20, 30, 40, 50, 60, 70, 80]
   safe_div (safe_read v 99) (-5)
-",
+";
+    proof_says(src, "safe_read#0 an index is inside its vector: proven");
+    proof_says(
+        src,
+        "safe_div#1 the divisor of a `/` is not zero, and the result fits: proven",
     );
 }

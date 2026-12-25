@@ -6,7 +6,7 @@
 //!    `vc::compared`, folding `n < 0 -> False` and `n >= 0 -> True` on `Nat` directly so
 //!    `vc::join_val` preserves exact symbolic state across dead branches.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave75_direct_wasm_symmetric_int_boundary_cmp_folding() {
@@ -30,7 +30,8 @@ def main : Int := calc 17 9223372036854775807
 
 #[test]
 fn wave75_prover_power_60_tautological_range_cmp_preserves_exact_state() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_nat_taut (n : Nat) : Int :=
   let mut d := 5
   if n < 0 then
@@ -38,15 +39,8 @@ def safe_nat_taut (n : Nat) : Int :=
   100 / d
 
 def main : Int := safe_nat_taut 7
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "20");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not ((5 : Int) = (0 : Int)))"),
-        "Prover Power 60.0 should preserve exact d == 5 across dead Nat < 0 branch, got:\n{last_states}"
+"#,
+        "20",
+        &["(Not ((5 : Int) = (0 : Int)))"],
     );
-    proven(src);
 }

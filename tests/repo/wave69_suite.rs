@@ -5,7 +5,7 @@
 //! 3. Prover Power 54.0 (`src/vc.rs`): chained constant-offset combining `(x +/- c1) +/- c2`
 //!    in `vc::arith`, collapsing multi-step index shifts `(i + 1) + 1 - 2 -> i`.
 
-use crate::four::{lowered, proven, smaller};
+use crate::four::{simplified, smaller};
 
 #[test]
 fn wave69_direct_wasm_zero_len_zeros_fill_fast_path() {
@@ -27,7 +27,8 @@ def main : Nat := mk 0
 
 #[test]
 fn wave69_prover_power_54_chained_const_offset_combining() {
-    let src = r#"
+    simplified(
+        r#"
 def safe_chain (x : Int) : Int
   requires x > 0 && x < 1000 :=
   let a := x + 3
@@ -36,15 +37,8 @@ def safe_chain (x : Int) : Int
   1000 / c
 
 def main : Int := safe_chain 10
-"#;
-    let module = lowered(src);
-    assert_eq!(ruchy::vm::run(&module).expect("vm").trim(), "100");
-
-    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
-    let last_states = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
-    assert!(
-        last_states.contains("(Not (v0 = (0 : Int)))"),
-        "expected ((x + 3) + 4) - 7 to collapse to v0 in final div goal, got:\n{last_states}"
+"#,
+        "100",
+        &["(Not (v0 = (0 : Int)))"],
     );
-    proven(src);
 }

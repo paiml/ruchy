@@ -108,9 +108,23 @@ pub fn engines(src: &str) -> String {
     let wasm = direct(src);
     assert!(wasm.len() < 4096, "{} bytes of WASM\n{src}", wasm.len());
     if let Some(wasm) = in_wasmtime(&wasm) {
-        assert_eq!(wasm, vm, "WASM, then interpreter\n{src}");
+        // wasmtime writes the float 20.0 as 20.
+        let bits = |text: &str| text.parse::<f64>().map(f64::to_bits).ok();
+        let same = wasm == vm || (vm.contains('.') && bits(&wasm) == bits(&vm));
+        assert!(same, "WASM {wasm}, interpreter {vm}\n{src}");
     }
     vm
+}
+
+/// The interpreter gives `value`, every obligation is proven, and what is known
+/// at the last one of the first function holds one of these.
+pub fn simplified(src: &str, value: &str, known: &[&str]) {
+    let module = lowered(src);
+    assert_eq!(by(Engine::Interpreter, src), value, "{src}");
+    let goals = ruchy::vc::goals_in_module(&module.fns[0], &module);
+    let last = goals.last().and_then(|g| g.states.as_deref()).unwrap_or("");
+    assert!(known.iter().any(|k| last.contains(k)), "{last}\n{src}");
+    proven(src);
 }
 
 /// The engines give this value, and a loop that is never reached costs less

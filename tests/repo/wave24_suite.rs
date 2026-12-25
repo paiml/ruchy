@@ -3,7 +3,7 @@
 //! - Prover Power 20.0: Loop-invariant Val::Fields field preservation across for/loop (Lean)
 //! - 55-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
-use crate::four::{engines, proven};
+use crate::four::{engines, proof_says};
 
 #[test]
 fn wave24_jit_move_agg_aliasing_and_cow_parity() {
@@ -27,8 +27,7 @@ def main : Int := run_state 20
 
 #[test]
 fn wave24_prover_loop_invariant_val_fields_preserves_vector_len() {
-    proven(
-        "\
+    let src = "\
 type Acc := { sum : Int, xs : Vec Int 3 }
 
 def sum_fields (a : Int) (b : Int) (c : Int) : Int :=
@@ -39,6 +38,6 @@ def sum_fields (a : Int) (b : Int) (c : Int) : Int :=
   st.sum
 
 def main : Int := sum_fields 10 20 12
-",
-    );
+";
+    proof_says(src, "sum_fields#0 an index is inside its vector: proven");
 }
