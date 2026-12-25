@@ -1,6 +1,7 @@
 //! x86-64 machine-code emitter for the Ruchy 5.0 JIT (System V AMD64 ABI).
 //!
-//! Mirrors `src/jit/a64.rs` (ARM64).
+//! It has the steps the templates in `src/jit/both.rs` are made of, as
+//! `src/jit/a64.rs` has them for ARM64.
 
 use super::both::Place;
 use super::{exe, Asm, Kind, To, SLOT};
