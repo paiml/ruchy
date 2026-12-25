@@ -24,6 +24,9 @@ fn the_arguments_are_read() {
     assert_eq!((a.by, a.record), (None, None));
     assert!(a.time && !a.lean && !a.search);
     assert!(args("--search p.ruchy r.recipe").is_ok_and(|a| a.search));
+    let s = args("--search --beam 6 --depth 5 --max-tries 64 p.ruchy r.recipe")
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!((s.beam, s.depth, s.max_tries), (Some(6), Some(5), Some(64)));
     for (words, wanted) in [
         ("p.ruchy", "HELP"),
         ("p.ruchy r.recipe more", "HELP"),
@@ -31,6 +34,14 @@ fn the_arguments_are_read() {
         (
             "--search --no-timing p.ruchy r.recipe",
             "`--search` proves and times every version",
+        ),
+        (
+            "--beam 4 p.ruchy r.recipe",
+            "`--beam`, `--depth` and `--max-tries` require `--search`",
+        ),
+        (
+            "--search --beam 0 p.ruchy r.recipe",
+            "`--beam` needs a positive integer",
         ),
         ("p.ruchy r.recipe --by", "`--by` takes a value"),
         ("p.ruchy r.recipe --record", "`--record` takes a value"),

@@ -18,7 +18,7 @@ use std::time::Instant;
 /// What a proof leaves out where functions call themselves.
 const PILE: &str = "not part of the proof: how many calls can be in progress";
 /// A difference this small is none.
-const MARGIN: f64 = 0.02;
+pub(crate) const MARGIN: f64 = 0.02;
 
 struct Args {
     file: String,
@@ -29,6 +29,9 @@ struct Args {
     code: bool,
     time: bool,
     search: bool,
+    beam: Option<usize>,
+    depth: Option<usize>,
+    max_tries: Option<usize>,
 }
 
 /// Why it stopped, and the status to stop with.
@@ -55,6 +58,9 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
         code: false,
         time: true,
         search: false,
+        beam: None,
+        depth: None,
+        max_tries: None,
     };
     let mut files = Vec::new();
     let mut rest = args.iter();
@@ -64,10 +70,28 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
                 .cloned()
                 .ok_or_else(|| (format!("`{arg}` takes a value"), 2))
         };
+        let pos_usize = |flag: &str, raw: String| -> Result<usize, Stop> {
+            raw.parse::<usize>()
+                .ok()
+                .filter(|&n| n >= 1)
+                .ok_or_else(|| (format!("`{flag}` needs a positive integer"), 2))
+        };
         match arg.as_str() {
             "--record" => out.record = Some(value()?),
             "--by" => out.by = Some(value()?),
             "--search" => out.search = true,
+            "--beam" => {
+                let raw = value()?;
+                out.beam = Some(pos_usize("--beam", raw)?);
+            }
+            "--depth" => {
+                let raw = value()?;
+                out.depth = Some(pos_usize("--depth", raw)?);
+            }
+            "--max-tries" => {
+                let raw = value()?;
+                out.max_tries = Some(pos_usize("--max-tries", raw)?);
+            }
             "--lean" => out.lean = true,
             "--code" => out.code = true,
             "--no-timing" => out.time = false,
@@ -82,6 +106,12 @@ fn parse(args: &[String], help: &str) -> Result<Args, Stop> {
     };
     if out.search && (out.lean || out.code || !out.time) {
         return Err(("`--search` proves and times every version".to_string(), 2));
+    }
+    if !out.search && (out.beam.is_some() || out.depth.is_some() || out.max_tries.is_some()) {
+        return Err((
+            "`--beam`, `--depth` and `--max-tries` require `--search`".to_string(),
+            2,
+        ));
     }
     (out.file, out.recipe) = (file, recipe);
     Ok(out)
@@ -205,7 +235,17 @@ fn search(args: &Args, plain: &Program) -> Result<(String, bool), String> {
     if Path::new(&args.recipe).exists() {
         return Err(format!("{}: there is such a file", args.recipe));
     }
-    let (steps, verdict) = crate::search::search(plain, &args.file, &mut |steps, v| {
+    let mut cfg = crate::search::SearchConfig::default();
+    if let Some(beam) = args.beam {
+        cfg.beam = beam;
+    }
+    if let Some(depth) = args.depth {
+        cfg.max_depth = depth;
+    }
+    if let Some(max_tries) = args.max_tries {
+        cfg.max_tries = max_tries;
+    }
+    let (steps, verdict) = crate::search::search_with(plain, &args.file, cfg, &mut |steps, v| {
         let text = recipe::text(steps);
         let speed = v
             .timing

@@ -742,12 +742,76 @@ fn loops_in(ops: &[Op]) -> bool {
 }
 
 /// The loops that have a loop directly inside.
+#[cfg(test)]
 pub fn nests(module: &Module) -> Vec<(String, usize)> {
     let mut out = Vec::new();
     for func in busy(module) {
         let mut all = Vec::new();
         loops(&func.body, &mut Vec::new(), &mut all);
         for (which, path) in all.iter().enumerate() {
+            if let Some(Op::For(_, _, _, body)) = at(&func.body, path) {
+                if body.iter().any(|op| matches!(op, Op::For(..))) {
+                    out.push((func.name.clone(), which));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `ops` is the `then`-branch emitted by `rounds()` (jammed main loop
+/// at index 2, scalar tail loop at index 5). Alpha-renaming invariant.
+fn is_jam_pair_branch(ops: &[Op]) -> bool {
+    use crate::ast::BinOp::{Add, Div, Mul, Sub};
+    let [Op::Bin(d, Sub, hi, lo), Op::Bin(q, Div, d2, t), Op::For(_, _, q2, _), Op::Bin(m, Mul, q3, t2), Op::Bin(rem_lo, Add, lo2, m2), Op::For(_, rem_lo2, hi2, _)] =
+        ops
+    else {
+        return false;
+    };
+    d2 == d
+        && q2 == q
+        && q3 == q
+        && t2 == t
+        && lo2 == lo
+        && m2 == m
+        && rem_lo2 == rem_lo
+        && hi2 == hi
+}
+
+/// Whether the loop at `path` is itself an already-jammed outer loop (index 2
+/// of a `rounds()` branch) or sits at/inside a generated scalar tail loop
+/// (index 5 of a `rounds()` branch). Inner loops inside index 2 remain
+/// eligible for 2D unroll-and-jam on 3-deep loop nests.
+fn is_jammed_or_in_tail(mut ops: &[Op], path: &[(usize, bool)]) -> bool {
+    for (depth, &(k, first)) in path.iter().enumerate() {
+        if is_jam_pair_branch(ops) && (k == 5 || (k == 2 && depth + 1 == path.len())) {
+            return true;
+        }
+        let Some(op) = ops.get(k) else {
+            return false;
+        };
+        let mut kids = inner(op).into_iter();
+        ops = if first {
+            kids.next().unwrap_or(&[])
+        } else {
+            kids.nth(1).unwrap_or(&[])
+        };
+    }
+    false
+}
+
+/// Like [`nests`], but skips already-jammed outer loops and scalar tail loops
+/// (and nests inside scalar tail loops) emitted by `rounds()`, while preserving
+/// independent sibling nests and inner nests for 2D unroll-and-jam.
+pub(crate) fn unjammed_nests(module: &Module) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for func in busy(module) {
+        let mut all = Vec::new();
+        loops(&func.body, &mut Vec::new(), &mut all);
+        for (which, path) in all.iter().enumerate() {
+            if is_jammed_or_in_tail(&func.body, path) {
+                continue;
+            }
             if let Some(Op::For(_, _, _, body)) = at(&func.body, path) {
                 if body.iter().any(|op| matches!(op, Op::For(..))) {
                     out.push((func.name.clone(), which));

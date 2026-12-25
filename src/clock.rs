@@ -22,7 +22,8 @@ pub(crate) const LONG: Look = Look {
     most: 25,
     fewest: 7,
 };
-/// To choose between versions.
+/// To choose between versions (used in tests).
+#[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) const QUICK: Look = Look {
     time: Duration::from_secs(1),
     most: 9,
@@ -162,31 +163,97 @@ pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, 
     let pairs = look.time.as_secs_f64() / (first + second).as_secs_f64().max(1e-6);
     let pairs = (pairs as usize).clamp(look.fewest, look.most);
     let (mut ratios, mut times) = (Vec::new(), Vec::new());
-    for n in 0..pairs {
+    collect_pairs(a, b, pairs, &mut ratios, &mut times)?;
+    Ok(summarize(&ratios, &times, first.as_secs_f64()))
+}
+
+/// Progressive paired-run stages for adaptive head-to-head comparison:
+/// 6 pairs (fast screen) -> 13 pairs (`outside=2`) -> 25 pairs (`outside=7`).
+pub(crate) const ADAPTIVE_STAGES: [usize; 3] = [6, 13, 25];
+
+/// Times `a` against `b` using progressive paired runs (6 -> 13 -> 25 pairs),
+/// escalating only when the point estimate beats `1.0 + margin` while the
+/// 95% CI still straddles `1.0 + margin`, capped at `LONG.time`.
+pub(crate) fn compare_adaptive(a: &Path, b: &Path, margin: f64) -> Result<Option<Timing>, String> {
+    let ((said, first), (other, _)) = (run(a, LIMIT)?, run(b, LIMIT)?);
+    if said != other {
+        return Err(format!(
+            "{DIFFER}, which the proof excludes: this is a bug of ruchy\n{}{}",
+            said.start, other.start
+        ));
+    }
+    let started = Instant::now();
+    let (mut ratios, mut times) = (Vec::new(), Vec::new());
+    let mut last = None;
+    for &target in &ADAPTIVE_STAGES {
+        let add = target.saturating_sub(ratios.len());
+        if add > 0 {
+            collect_pairs(a, b, add, &mut ratios, &mut times)?;
+        }
+        let Some(timing) = summarize(&ratios, &times, first.as_secs_f64()) else {
+            return Ok(None);
+        };
+        last = Some(timing);
+        if !needs_more_pairs(&timing, margin) || started.elapsed() >= LONG.time {
+            break;
+        }
+    }
+    Ok(last)
+}
+
+/// Runs `count` interleaved pairs `(a, b)` / `(b, a)` and appends ratios `t(a)/t(b)`.
+fn collect_pairs(
+    a: &Path,
+    b: &Path,
+    count: usize,
+    ratios: &mut Vec<f64>,
+    times: &mut Vec<f64>,
+) -> Result<(), String> {
+    let base = ratios.len();
+    for offset in 0..count {
+        let n = base + offset;
         // The first of a pair is `a` every other time.
-        let (x, y) = if n % 2 == 0 { (a, b) } else { (b, a) };
+        let (x, y) = if n.is_multiple_of(2) { (a, b) } else { (b, a) };
         let (x, y) = (
             run(x, LIMIT)?.1.as_secs_f64(),
             run(y, LIMIT)?.1.as_secs_f64(),
         );
-        let (x, y) = if n % 2 == 0 { (x, y) } else { (y, x) };
-        ratios.push(x / y);
+        let (x, y) = if n.is_multiple_of(2) { (x, y) } else { (y, x) };
+        ratios.push(if y == 0.0 { f64::INFINITY } else { x / y });
         times.push(x);
     }
+    Ok(())
+}
+
+/// Computes median ratio and exact 95% sign-test confidence interval from paired runs.
+pub(crate) fn summarize(ratios: &[f64], times: &[f64], first: f64) -> Option<Timing> {
+    if ratios.is_empty() || times.len() != ratios.len() || ratios.iter().any(|r| !r.is_finite()) {
+        return None;
+    }
+    let mut ratios = ratios.to_vec();
+    let mut times = times.to_vec();
     ratios.sort_by(f64::total_cmp);
     times.sort_by(f64::total_cmp);
     // By the fastest run: on a busy machine any other can be long.
-    if times[0].min(first.as_secs_f64()) < SHORT.as_secs_f64() {
-        return Ok(None);
+    if times[0].min(first) < SHORT.as_secs_f64() {
+        return None;
     }
+    let pairs = ratios.len();
     let out = outside(pairs);
-    Ok(Some(Timing {
+    Some(Timing {
         ratio: ratios[pairs / 2],
         low: ratios[out],
         high: ratios[pairs - 1 - out],
         pairs,
         before: times[pairs / 2],
-    }))
+    })
+}
+
+/// True when `timing` looks promising (`ratio > 1 + margin`) yet its 95% CI
+/// lower bound has not cleared `1 + margin` (straddling noise band).
+pub(crate) fn needs_more_pairs(t: &Timing, margin: f64) -> bool {
+    let gate = 1.0 + margin;
+    t.ratio > gate && t.low <= gate
 }
 
 /// How many of `n` sorted values can be left out at each end, so that
