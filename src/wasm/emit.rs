@@ -84,6 +84,42 @@ fn sleb(out: &mut Vec<u8>, mut n: i64) {
     }
 }
 
+/// An instruction and its operand. It is written in a thousand places, so
+/// the code for it is not in each of them.
+#[inline(never)]
+fn numbered(c: &mut Vec<u8>, op: u8, n: u64) {
+    c.push(op);
+    uleb(c, n);
+}
+
+/// The same for an operand with a sign.
+#[inline(never)]
+fn signed(c: &mut Vec<u8>, op: u8, n: i64) {
+    c.push(op);
+    sleb(c, n);
+}
+
+fn lget(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x20, l.into());
+}
+fn lset(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x21, l.into());
+}
+fn ltee(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x22, l.into());
+}
+fn i32c(c: &mut Vec<u8>, v: i32) {
+    signed(c, 0x41, v.into());
+}
+fn i64c(c: &mut Vec<u8>, v: i64) {
+    signed(c, 0x42, v);
+}
+#[inline(never)]
+fn f64c(c: &mut Vec<u8>, v: f64) {
+    c.push(0x44);
+    c.extend_from_slice(&v.to_le_bytes());
+}
+
 fn push_section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
     out.push(id);
     uleb(out, body.len() as u64);
@@ -632,40 +668,32 @@ impl FnEmit<'_> {
         self.emit_prim_unary_op(pname)
     }
     fn local_get(&mut self, l: u32) {
-        self.code.push(0x20);
-        uleb(&mut self.code, u64::from(l));
+        lget(&mut self.code, l);
     }
     fn local_set(&mut self, l: u32) {
-        self.code.push(0x21);
-        uleb(&mut self.code, u64::from(l));
+        lset(&mut self.code, l);
     }
     fn local_tee(&mut self, l: u32) {
-        self.code.push(0x22);
-        uleb(&mut self.code, u64::from(l));
+        ltee(&mut self.code, l);
     }
     fn global_get(&mut self, g: u32) {
-        self.code.push(0x23);
-        uleb(&mut self.code, u64::from(g));
+        numbered(&mut self.code, 0x23, g.into());
     }
     fn global_set(&mut self, g: u32) {
-        self.code.push(0x24);
-        uleb(&mut self.code, u64::from(g));
+        numbered(&mut self.code, 0x24, g.into());
     }
     fn i32_const(&mut self, v: i32) {
-        self.code.push(0x41);
-        sleb(&mut self.code, i64::from(v));
+        i32c(&mut self.code, v);
     }
     fn i64_const(&mut self, v: i64) {
-        self.code.push(0x42);
-        sleb(&mut self.code, v);
+        i64c(&mut self.code, v);
     }
     fn f32_const(&mut self, v: f32) {
         self.code.push(0x43);
         self.code.extend_from_slice(&v.to_le_bytes());
     }
     fn f64_const(&mut self, v: f64) {
-        self.code.push(0x44);
-        self.code.extend_from_slice(&v.to_le_bytes());
+        f64c(&mut self.code, v);
     }
 
     fn emit_default_ret(&mut self) -> Result<(), String> {

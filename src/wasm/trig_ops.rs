@@ -1,29 +1,7 @@
 //! On-demand Direct-WASM 1.0 deterministic zero-FMA `sin_f64` and `cos_f64` helpers.
 //! Bit-identical to `src/det_math.rs::{sin_f64, cos_f64}` on every IEEE-754 input.
 
-use super::{sleb, uleb, F64, I32, I64};
-
-fn i64c(c: &mut Vec<u8>, v: i64) {
-    c.push(0x42);
-    sleb(c, v);
-}
-fn f64c(c: &mut Vec<u8>, v: f64) {
-    c.push(0x44);
-    c.extend_from_slice(&v.to_le_bytes());
-}
-
-fn lget(c: &mut Vec<u8>, l: u32) {
-    c.push(0x20);
-    uleb(c, u64::from(l));
-}
-fn lset(c: &mut Vec<u8>, l: u32) {
-    c.push(0x21);
-    uleb(c, u64::from(l));
-}
-fn ltee(c: &mut Vec<u8>, l: u32) {
-    c.push(0x22);
-    uleb(c, u64::from(l));
-}
+use super::{f64c, i64c, lget, lset, ltee, uleb, F64, I32, I64};
 
 /// Pure WASM 1.0 no-FMA `trig_core_f64(x: f64) -> f64` (`q_off = 0` for sin, `1` for cos).
 pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {

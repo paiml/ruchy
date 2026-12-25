@@ -1,32 +1,10 @@
 //! On-demand Direct-WASM 1.0 helper functions for deterministic PRNG (`threefry`)
 //! and zero-`libm`, zero-FMA IEEE-754 math (`exp_f64`, `ln_f64`).
 
-use super::{sleb, uleb, F64, FAULT_MEMORY, G_FAULT, G_HEAP, I32, I64, MAX_MEM_BYTES};
-
-fn lget(c: &mut Vec<u8>, idx: u32) {
-    c.push(0x20);
-    uleb(c, u64::from(idx));
-}
-fn lset(c: &mut Vec<u8>, idx: u32) {
-    c.push(0x21);
-    uleb(c, u64::from(idx));
-}
-fn ltee(c: &mut Vec<u8>, idx: u32) {
-    c.push(0x22);
-    uleb(c, u64::from(idx));
-}
-fn i32c(c: &mut Vec<u8>, v: i32) {
-    c.push(0x41);
-    sleb(c, i64::from(v));
-}
-fn i64c(c: &mut Vec<u8>, v: i64) {
-    c.push(0x42);
-    sleb(c, v);
-}
-fn f64c(c: &mut Vec<u8>, v: f64) {
-    c.push(0x44);
-    c.extend_from_slice(&v.to_le_bytes());
-}
+use super::{
+    f64c, i32c, i64c, lget, lset, ltee, uleb, F64, FAULT_MEMORY, G_FAULT, G_HEAP, I32, I64,
+    MAX_MEM_BYTES,
+};
 
 /// Pure WASM 1.0 Threefry-4x64-20 helper: `(key_ptr: i32, ctr_ptr: i32) -> out_ptr: i32`.
 /// Bit-identical to `aprender-rand 0.81.0` (`Threefry4x64`) and Salmon et al. SC'11 KATs.
