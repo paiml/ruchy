@@ -2,7 +2,7 @@
 //! `lean/asm/*/check.sh`; what is tested here is all that stands around
 //! the bytes: the Rust that calls them, the safe versions and the marks.
 
-use super::trial::{already, fastest, for_the_rest, from_length, price};
+use super::trial::{already, fastest, for_the_rest, from_length, longer, price};
 use super::*;
 
 const COUNT: &str = "def count (xs : Vec Nat n) (c : Nat) : Nat :=
@@ -423,6 +423,13 @@ fn the_machine_code_is_called_where_it_was_faster() {
         fastest(&[judged(&[0.9, 1.1], Verdict::Slower)]),
         [None, None, Some(0), Some(0)]
     );
+
+    // Where it lost in the last round, the next length is tried.
+    let longer = |from, each: &[f64]| longer(&lengths, from, &judged(each, Verdict::Same));
+    assert_eq!(longer(32, &[2.0, 0.8, 1.3]), Some(256));
+    assert_eq!(longer(32, &[2.0, 1.2, 0.9]), Some(1024));
+    assert_eq!(longer(256, &[2.0, 0.8, 1.0]), None);
+    assert_eq!(longer(32, &[0.9, 0.8, 1.3]), None);
 
     assert_eq!(for_the_rest(&lengths, 256, &safe), Some(0));
     assert_eq!(for_the_rest(&lengths, 1024, &safe), Some(0));

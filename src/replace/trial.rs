@@ -155,21 +155,33 @@ impl Bench<'_> {
         };
         let win = machine::WIN;
         let best = fastest(judged);
-        let Some(from) = from_length(&self.args.lengths, trial, judged) else {
+        let Some(mut from) = from_length(&self.args.lengths, trial, judged) else {
             return Ok(not(&format!(
                 "for no length {win} times as fast as every safe body"
             )));
         };
-        let Some(first) = for_the_rest(&self.args.lengths, from, judged) else {
+        let Some(mut first) = for_the_rest(&self.args.lengths, from, judged) else {
             return Ok(not("every safe body is slower than the function as it is, and other processors would run one"));
         };
-        let way = (fast.with)(&ways[first], from)?;
-        let last = self.last_round(way, ways, &best, first, from)?;
-        let paid = price(&self.args.lengths, from, &last.other);
-        let slower = last.judged.verdict == Verdict::Slower || paid.is_none();
-        // Where the fast one runs it must win, and lose nowhere.
-        let won = last.there.verdict == Verdict::Faster;
-        let kept = won && !slower;
+        let mut again = true;
+        let (last, paid, won, kept) = loop {
+            let way = (fast.with)(&ways[first], from)?;
+            let last = self.last_round(way, ways, &best, first, from)?;
+            let paid = price(&self.args.lengths, from, &last.other);
+            let slower = last.judged.verdict == Verdict::Slower || paid.is_none();
+            // Where the fast one runs it must win, and lose nowhere.
+            let won = last.there.verdict == Verdict::Faster;
+            let kept = won && !slower;
+            // A length the first round let through may have lost here. Once,
+            // the longer ones are timed without it, with the same demands.
+            let longer = longer(&self.args.lengths, from, &last.each).filter(|_| !kept && again);
+            let next = longer.and_then(|n| Some((n, for_the_rest(&self.args.lengths, n, judged)?)));
+            let Some(next) = next else {
+                break (last, paid, won, kept);
+            };
+            (from, first) = next;
+            again = false;
+        };
         let mut said = format!(
             "  the body with {} against the fastest without, for each length:\n",
             fast.what
@@ -308,6 +320,17 @@ pub(super) fn from_length(lengths: &[usize], code: &Judged, safe: &[Judged]) -> 
     let won = |k: &usize| (2 * k..2 * k + 2).any(|shape| over(shape) >= machine::WIN);
     let shortest = from.iter().map(|k| lengths[*k]).min();
     shortest.filter(|_| from.iter().any(won))
+}
+
+/// The shortest length above all those, from `from` on, for which the fast
+/// body was slower than another one; `None` if it was for none of them, or
+/// for the longest.
+pub(super) fn longer(lengths: &[usize], from: usize, each: &Judged) -> Option<usize> {
+    let lost = |shape: usize| each.speeds[shape].ratio < 1.0 / each.band[shape];
+    let all = (0..lengths.len()).filter(|k| lengths[*k] >= from);
+    let last = all.filter(|k| (2 * k..2 * k + 2).any(lost));
+    let last = last.map(|k| lengths[k]).max()?;
+    lengths.iter().copied().filter(|n| *n > last).min()
 }
 
 /// The most nanoseconds a slice shorter than `from` pays for the test of
