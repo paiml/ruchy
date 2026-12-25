@@ -22,16 +22,16 @@ That holds on one image. The limits come from `ubuntu-26.04` and `ubuntu-24.04-a
 
 ## The limits
 
-- 1% over the highest count for `transpile`, `rustc`, `run` and `jit`: four times the widest spread.
-- 10% over for `binary-bytes`, because 5.21.0 is still getting new code; 1% over for `build-ruchy`.
+- At most 1% over the highest count or size of five CI runs. For `transpile`, `rustc`, `run` and `jit` that is about six times the widest spread between those runs (0.17%).
 - 240 seconds for the longest CI job; it was 174. Jobs on our own machines are not counted.
 
-Each release sets the limits to what it measured plus 1%. A limit is loosened only by a ruling of the owner.
+Each release sets the limits to what it measured plus 1%, and never above the old limit: a limit is loosened only by a ruling of the owner. For 5.21.0 that made 39 of them tighter, by up to 33%, and one looser, by the last ruling below.
 
 Loosened so far:
 
 - On 2026-12-24 the owner had four limits set again, on both machines: `run-dot-large`, `rustc-dot-large`, `rustc-parse-large` and `jit-parse-large`. They had been measured on the programs of `bench/r4` before those got their fastest form on both sides (#705) and were frozen. The new ones are 1% over the counts of run 51433550261, with the frozen programs. `dot-large` runs about 70% more instructions than before; in R4 on a loaded arm64 host it had 0.99 times the speed of the Rust it is compared with.
 - On 2026-12-24 the owner ruled that `build-ruchy` gets a new limit at the release of 5.21.0, "set to the measured value plus 1%", and that later releases have to stay under it. The code had grown by about 19% since the limit was set, most of it `ruchy replace` and the writer of Rust. The new ones are 1% over the counts of run 51545980577. They hold from the pull request that set them: the owner wants no gate to wait for a number of green nights, but small steps all the time.
+- On 2026-12-25 the owner had `rustc-stencil-large` on aarch64 raised by 0.9%, to 1% over the highest count of six CI runs, 759,308,536. That was 99.94% of the old limit, so a small variation could have stopped an unrelated pull request.
 
 ```sh
 scripts/measure-caps.sh caps.tsv          # needs valgrind and Rust 1.95.0; a few minutes
