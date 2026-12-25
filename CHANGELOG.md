@@ -2,7 +2,7 @@
 
 ## [5.21.0] - 2026-12-25
 
-**Wrong proofs in 5.0.0 to 5.20.0 (#740).** `ruchy prove` could call a read outside a vector "proven". The Rust of `ruchy build --prove`, and of `ruchy transpile` with `RUCHY_LEAN` set, then read there without a check. `ruchy lm --self-play` with Lean wrote Rust for the programs it tried in the same way. If you use one of these, update, and write Rust you kept again. `ruchy run`, `ruchy build` without `--prove`, and `ruchy transpile` without `RUCHY_LEAN` checked every index.
+**Wrong proofs in 5.0.0 to 5.20.0 (#740).** Where a vector can be empty, `ruchy prove` could call a check "proven" that fails: an index inside the vector, for a read or a write, a sum that fits, or a divisor that is not zero. The Rust of `ruchy build --prove`, and of `ruchy transpile` with `RUCHY_LEAN` set, then went without that check. It could read or write outside the vector, which can corrupt memory, or give a wrong number. `ruchy lm --self-play` and `ruchy policy --train-rust` with Lean wrote Rust in the same way. If you use one of these, update, write any Rust, contract or Lean file you kept again, and build again what you built with `--prove`. `ruchy run`, `ruchy build` without `--prove`, and `ruchy transpile` without `RUCHY_LEAN` are not affected.
 
 **Waiver.** Track 2 of R4 of `docs/specifications/ruchy-5.0-diet.md` is not met: on a quiet arm64 host emitted Rust is 1.008 times as fast as the best safe Rust that the rules of `bench/r4` allow and that may also use `aprender`, and the target is 1.02. On 2026-12-24 the owner chose the option that reads: "You waive track 2 for v5.21.0 only. README and release notes state 1.008 against 1.02, not met, and claim nothing more. The target stays for later releases." (#433)
 
