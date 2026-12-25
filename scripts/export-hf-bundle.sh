@@ -228,6 +228,7 @@ export_bundle() {
       rel_path="$rel_dir/$(basename "$f")"
       if is_excluded_path "$rel_path"; then
         echo "export-hf-bundle: REFUSED excluded source file $rel_path (FALSIFY-RUCHY-08)" >&2
+        if [ -n "$every" ]; then rm -rf "$every"; fi
         return 1
       fi
       sha=$(sha256sum "$f" | awk '{print $1}')

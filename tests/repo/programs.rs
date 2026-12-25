@@ -326,16 +326,35 @@ fn a_wrong_table_of_variants_is_an_error() {
         script.arg("scripts/examples.sh").arg(&dir);
         script.output().expect("bash starts")
     };
+    // The second kind has fewer numbers than the first.
+    std::fs::write(dir.join("two.ruchy"), "def main : Int := 1 + 2\n").expect("write");
+    let left = by_table("= two.ruchy 1 2\na.ruchy 7 8\n= k.ruchy 2\nb.ruchy 9\n");
+    assert!(!left.status.success(), "{left:?}");
     let right = by_table("= k.ruchy 1\na.ruchy 7\n");
     assert!(right.status.success(), "{right:?}");
     let text = String::from_utf8(right.stdout).expect("UTF-8");
     assert!(text.contains("def main : Int := 7"), "{text}");
     for wrong in [
+        "",
         "= gone.ruchy 1\na.ruchy 7\n",
         "= k.ruchy 5\na.ruchy 7\n",
         "= k.ruchy 1\na.ruchy 7 8\n",
+        "= k.ruchy 1\na.ruchy 7\na.ruchy 8\n",
+        "= k.ruchy 1\nk.ruchy 7\n",
     ] {
         assert!(!by_table(wrong).status.success(), "{wrong}");
     }
+    // As on a full disk: files can be made, and nothing written to them.
+    std::fs::write(dir.join("variants.txt"), "= k.ruchy 1\na.ruchy 7\n").expect("write");
+    let into = |before: &str, out: &str| {
+        let mut script = Command::new("bash");
+        script.arg("-c").arg(format!(
+            "{before} exec bash scripts/examples.sh \"$1\" \"$2\""
+        ));
+        script.arg("_").arg(&dir).arg(dir.join(out));
+        script.output().expect("bash starts").status.success()
+    };
+    assert!(into("", "room"));
+    assert!(!into("trap '' XFSZ; ulimit -f 0;", "full"));
     std::fs::remove_dir_all(&dir).expect("remove");
 }

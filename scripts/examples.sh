@@ -21,6 +21,7 @@ for i in "${!files[@]}"; do
 done
 LC_ALL=C awk -v out="$out" '
   function stop(what) {
+    stopped = 1
     print "examples.sh: " what "\n" > "/dev/stderr"
     exit 1
   }
@@ -30,10 +31,14 @@ LC_ALL=C awk -v out="$out" '
     close(file)
     return text
   }
+  # Read again: not every awk says that a disk is full.
   function put(name, text) {
+    if (name in written) stop("two programs are called " name)
+    written[name] = 1
     if (out == "") { print "\001" name "\n" text; return }
     print text > (out "/" name)
     close(out "/" name)
+    if (load(out "/" name) != text) stop("cannot write " out "/" name)
   }
   BEGIN {
     ORS = ""
@@ -57,4 +62,5 @@ LC_ALL=C awk -v out="$out" '
     for (i = 1; i <= count; i++) text = text before[i] number[i]
     put($1, text rest)
   }
+  END { if (NR == 0 && !stopped) stop("variants.txt is empty") }
 ' variants.txt "${files[@]}"
