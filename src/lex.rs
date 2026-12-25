@@ -130,7 +130,10 @@ impl Layout {
         if self.out.is_empty() && indent != 0 {
             return Err(Error::at(pos, "the first line must not be indented"));
         }
-        let continues = CONTINUES.iter().any(|op| body.starts_with(op)) && !body.starts_with("..");
+        // Most lines differ from each of them in the first byte.
+        let first = body.as_bytes()[0];
+        let starts = |op: &&str| op.as_bytes()[0] == first && body.starts_with(*op);
+        let continues = CONTINUES.iter().any(starts) && !body.starts_with("..");
         if self.open.is_empty() && !continues && !self.out.is_empty() {
             self.layout(indent, pos)?;
         }
@@ -164,7 +167,8 @@ impl Layout {
 
     /// The tokens of one line, without layout.
     fn tokens(&mut self, body: &str, line: u32, indent: u32) -> Result<(), Error> {
-        let chars: Vec<char> = body.chars().collect();
+        let mut chars = Vec::with_capacity(body.len());
+        chars.extend(body.chars());
         let mut i = 0usize;
         while i < chars.len() {
             let c = chars[i];
@@ -197,8 +201,7 @@ impl Layout {
     }
 
     fn symbol(&mut self, chars: &[char], i: usize, pos: Pos) -> Result<usize, Error> {
-        let rest: String = chars[i..chars.len().min(i + 2)].iter().collect();
-        let Some(sym) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) else {
+        let Some(sym) = SYMBOLS.iter().find(|s| begins(&chars[i..], s)) else {
             return Err(Error::at(
                 pos,
                 format!("unexpected character `{}`", chars[i]),
@@ -229,6 +232,12 @@ impl Layout {
         self.out.push((Tok::Sym(sym), pos));
         Ok(i + sym.trim_start_matches('#').chars().count())
     }
+}
+
+/// Whether `chars` start with those of `s`.
+fn begins(chars: &[char], s: &str) -> bool {
+    let mut chars = chars.iter();
+    s.chars().all(|c| chars.next() == Some(&c))
 }
 
 fn starts_word(chars: &[char], i: usize) -> bool {

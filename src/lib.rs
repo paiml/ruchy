@@ -4,6 +4,23 @@
 // `unsafe` is allowed in `jit::exe` alone, which says why.
 #![deny(unsafe_code)]
 
+/// `format!`, for all modules below. That of the standard library puts the
+/// case of a text without arguments, with an allocation and a copy, into each
+/// of the 1,500 places that use it; this one is a call. Clippy knows only the
+/// other, so it sees that one.
+#[cfg(not(clippy))]
+macro_rules! format {
+    ($($all:tt)*) => {
+        $crate::formatted(::std::format_args!($($all)*))
+    };
+}
+
+#[cfg(not(clippy))]
+#[inline(never)]
+fn formatted(all: std::fmt::Arguments) -> String {
+    std::fmt::format(all)
+}
+
 mod agg;
 mod aprender;
 pub mod ast;
@@ -45,12 +62,14 @@ mod mcp_client;
 #[cfg(not(target_family = "wasm"))]
 pub mod mcp_http;
 pub mod oblige;
+mod ordered;
 pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
 pub mod rattle;
 pub mod recipe;
+mod regs;
 #[cfg(not(target_family = "wasm"))]
 mod replace;
 mod rewrite;

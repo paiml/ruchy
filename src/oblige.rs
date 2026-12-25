@@ -13,6 +13,7 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Func, Module, Op, Reg};
+use crate::ordered::Set;
 use crate::types::Ty;
 use std::fmt;
 
@@ -273,7 +274,7 @@ pub fn report(found: &[Obligation]) -> String {
 }
 
 /// The built-ins `ops` use, added to `names`.
-fn builtins(ops: &[Op], names: &mut std::collections::BTreeSet<String>) {
+fn builtins(ops: &[Op], names: &mut Set<String>) {
     for op in ops {
         match op {
             Op::Prim(_, name, _) | Op::PrimRef(_, name) => {
@@ -293,7 +294,7 @@ fn builtins(ops: &[Op], names: &mut std::collections::BTreeSet<String>) {
 /// line, after the report. A built-in is taken to do what its contract
 /// says, so each one the program uses is named.
 pub fn assumptions(module: &Module) -> String {
-    let mut names = std::collections::BTreeSet::new();
+    let mut names = Set::new();
     for f in &module.fns {
         builtins(&f.body, &mut names);
         for cond in f.requires.iter().chain(&f.ensures) {

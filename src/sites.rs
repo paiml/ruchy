@@ -15,6 +15,7 @@
 //! the printer: an operation `ruchy ir` did not print is not counted.
 
 use crate::oblige::{Kind, Obligation};
+use crate::ordered::Map;
 use std::collections::BTreeMap;
 
 /// The kinds of place, as this count tells them apart.
@@ -63,7 +64,7 @@ pub type Count = BTreeMap<(String, Class), usize>;
 /// and in the header, and not again. Kept are the types in the header,
 /// of a `for` and on lines that write with `=`. That of an `ensures` is
 /// not: its register is taken to be one that can fault.
-type Types<'a> = BTreeMap<&'a str, &'a str>;
+type Types<'a> = Map<&'a str, &'a str>;
 
 /// The name of the function a line of the printed IR starts, if it
 /// starts one, and whether it is `total`. The types of its parameters

@@ -4,7 +4,7 @@
 //! Zero third-party crates: uses `crate::lean::sha256` and a pure-std deterministic
 //! POSIX ustar `.tar` writer/reader (`mtime=0`, `uid/gid=0`, sorted entries).
 
-use std::collections::BTreeMap;
+use crate::ordered::Map;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -57,8 +57,8 @@ fn write_ustar(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn read_ustar(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let mut map = BTreeMap::new();
+fn read_ustar(bytes: &[u8]) -> Result<Map<String, Vec<u8>>, String> {
+    let mut map = Map::new();
     let mut off = 0usize;
     while off + 512 <= bytes.len() {
         let hdr = &bytes[off..off + 512];
@@ -228,11 +228,11 @@ pub fn bake(
 
 /// Verifies a baked directory or deterministic `.tar` archive against its `<stem>.bake.yaml`.
 pub fn verify(target: &Path) -> Result<String, String> {
-    let files: BTreeMap<String, Vec<u8>> = if target.is_file() {
+    let files: Map<String, Vec<u8>> = if target.is_file() {
         let raw = std::fs::read(target).map_err(|e| format!("{}: {e}", target.display()))?;
         read_ustar(&raw)?
     } else if target.is_dir() {
-        let mut map = BTreeMap::new();
+        let mut map = Map::new();
         for entry in std::fs::read_dir(target).map_err(|e| e.to_string())? {
             let entry = entry.map_err(|e| e.to_string())?;
             let path = entry.path();
@@ -257,7 +257,7 @@ pub fn verify(target: &Path) -> Result<String, String> {
     let bake_text = std::str::from_utf8(bake_bytes)
         .map_err(|_| format!("verify refused: `{bake_name}` is not UTF-8"))?;
 
-    let mut kv: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut kv: Map<&str, &str> = Map::new();
     for line in bake_text.lines() {
         if let Some((k, v)) = line.split_once(':') {
             kv.insert(k.trim(), v.trim());

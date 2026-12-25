@@ -1,29 +1,8 @@
 //! On-demand Direct-WASM 1.0 deterministic zero-FMA `sin_f64` and `cos_f64` helpers.
 //! Bit-identical to `src/det_math.rs::{sin_f64, cos_f64}` on every IEEE-754 input.
 
-use super::{sleb, uleb, F64, I32, I64};
-
-fn i64c(c: &mut Vec<u8>, v: i64) {
-    c.push(0x42);
-    sleb(c, v);
-}
-fn f64c(c: &mut Vec<u8>, v: f64) {
-    c.push(0x44);
-    c.extend_from_slice(&v.to_le_bytes());
-}
-
-fn lget(c: &mut Vec<u8>, l: u32) {
-    c.push(0x20);
-    uleb(c, u64::from(l));
-}
-fn lset(c: &mut Vec<u8>, l: u32) {
-    c.push(0x21);
-    uleb(c, u64::from(l));
-}
-fn ltee(c: &mut Vec<u8>, l: u32) {
-    c.push(0x22);
-    uleb(c, u64::from(l));
-}
+use super::steps::{below_zero, body, horner, minus_if, reduced, return_if};
+use super::{f64c, i64c, lget, lset, ltee, F64, I32, I64};
 
 /// Pure WASM 1.0 no-FMA `trig_core_f64(x: f64) -> f64` (`q_off = 0` for sin, `1` for cos).
 pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
@@ -45,29 +24,15 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
     f64c(&mut c, f64::NEG_INFINITY);
     c.push(0x61); // f64.eq
     c.push(0x72); // i32.or
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::NAN);
-    c.push(0x0f); // return
-    c.push(0x0b);
+    return_if(&mut c, f64::NAN);
 
     // ax = if x < 0.0 { 0.0 - x } else { x }
-    lget(&mut c, x);
-    f64c(&mut c, 0.0);
-    c.push(0x63); // f64.lt
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, 0.0);
-    lget(&mut c, x);
-    c.push(0xa1); // f64.sub
-    c.push(0x05);
-    lget(&mut c, x);
-    c.push(0x0b);
+    below_zero(&mut c, x);
+    minus_if(&mut c, 0.0, x);
     ltee(&mut c, ax);
     f64c(&mut c, 1.0e15);
     c.push(0x66); // f64.ge
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, 0.0);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, 0.0);
 
     // scaled = x * INV_HALF_PI
     lget(&mut c, x);
@@ -91,15 +56,13 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
     lset(&mut c, scaled);
 
     // r = (x - kf * HALF_PI_HI) - kf * HALF_PI_LO
-    lget(&mut c, x);
-    lget(&mut c, scaled);
-    f64c(&mut c, 1.570_796_326_734_125_6);
-    c.push(0xa2);
-    c.push(0xa1);
-    lget(&mut c, scaled);
-    f64c(&mut c, 6.077_100_506_506_192e-11);
-    c.push(0xa2);
-    c.push(0xa1);
+    reduced(
+        &mut c,
+        x,
+        scaled,
+        1.570_796_326_734_125_6,
+        6.077_100_506_506_192e-11,
+    );
     ltee(&mut c, r);
     lget(&mut c, r);
     c.push(0xa2);
@@ -118,9 +81,7 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
     c.extend_from_slice(&[0x04, F64]);
 
     // (q & 1) == 0 -> sin poly
-    f64c(&mut c, -1.0 / 1_307_674_368_000.0);
-    lset(&mut c, p);
-    for coeff in [
+    let others = [
         1.0 / 6_227_020_800.0,
         -1.0 / 39_916_800.0,
         1.0 / 362_880.0,
@@ -128,36 +89,22 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
         1.0 / 120.0,
         -1.0 / 6.0,
         1.0,
-    ] {
-        lget(&mut c, p);
-        lget(&mut c, r2);
-        c.push(0xa2);
-        f64c(&mut c, coeff);
-        c.push(0xa0);
-        lset(&mut c, p);
-    }
+    ];
+    horner(&mut c, p, r2, -1.0 / 1_307_674_368_000.0, &others);
     lget(&mut c, r);
     lget(&mut c, p);
     c.push(0xa2);
 
     c.push(0x05); // else -> cos poly
-    f64c(&mut c, -1.0 / 87_178_291_200.0);
-    lset(&mut c, p);
-    for coeff in [
+    let others = [
         1.0 / 479_001_600.0,
         -1.0 / 3_628_800.0,
         1.0 / 40_320.0,
         -1.0 / 720.0,
         1.0 / 24.0,
         -0.5,
-    ] {
-        lget(&mut c, p);
-        lget(&mut c, r2);
-        c.push(0xa2);
-        f64c(&mut c, coeff);
-        c.push(0xa0);
-        lset(&mut c, p);
-    }
+    ];
+    horner(&mut c, p, r2, -1.0 / 87_178_291_200.0, &others);
     lget(&mut c, p);
     lget(&mut c, r2);
     c.push(0xa2);
@@ -170,23 +117,10 @@ pub(super) fn build_trig_helper_body(q_off: i64) -> Vec<u8> {
     lget(&mut c, q);
     i64c(&mut c, 2);
     c.push(0x59); // i64.ge_s
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, 0.0);
-    lget(&mut c, mag);
-    c.push(0xa1);
-    c.push(0x05);
-    lget(&mut c, mag);
-    c.push(0x0b);
+    minus_if(&mut c, 0.0, mag);
     c.push(0x0b); // end func
 
-    let mut out = Vec::new();
-    uleb(&mut out, 2);
-    uleb(&mut out, 6);
-    out.push(F64);
-    uleb(&mut out, 2);
-    out.push(I64);
-    out.extend_from_slice(&c);
-    out
+    body(&[(6, F64), (2, I64)], &c)
 }
 
 /// Pure WASM 1.0 no-FMA `atan2_f64(y: f64, x: f64) -> f64` bit-identical to `src/det_math.rs::atan2_f64`.
@@ -205,10 +139,7 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
     lget(&mut c, x);
     c.push(0x62);
     c.push(0x72);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, f64::NAN);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, f64::NAN);
 
     // if x == 0.0 && y == 0.0 { return 0.0; }
     lget(&mut c, x);
@@ -218,35 +149,16 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
     f64c(&mut c, 0.0);
     c.push(0x61);
     c.push(0x71);
-    c.extend_from_slice(&[0x04, 0x40]);
-    f64c(&mut c, 0.0);
-    c.push(0x0f);
-    c.push(0x0b);
+    return_if(&mut c, 0.0);
 
     // ax = if x < 0.0 { 0.0 - x } else { x }
-    lget(&mut c, x);
-    f64c(&mut c, 0.0);
-    c.push(0x63);
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, 0.0);
-    lget(&mut c, x);
-    c.push(0xa1);
-    c.push(0x05);
-    lget(&mut c, x);
-    c.push(0x0b);
+    below_zero(&mut c, x);
+    minus_if(&mut c, 0.0, x);
     lset(&mut c, ax);
 
     // ay = if y < 0.0 { 0.0 - y } else { y }
-    lget(&mut c, y);
-    f64c(&mut c, 0.0);
-    c.push(0x63);
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, 0.0);
-    lget(&mut c, y);
-    c.push(0xa1);
-    c.push(0x05);
-    lget(&mut c, y);
-    c.push(0x0b);
+    below_zero(&mut c, y);
+    minus_if(&mut c, 0.0, y);
     lset(&mut c, ay);
 
     // swap = ay > ax
@@ -288,9 +200,7 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
     lset(&mut c, u2);
 
     // Degree-21 Horner polynomial
-    f64c(&mut c, 1.0 / 21.0);
-    lset(&mut c, p);
-    for coeff in [
+    let others = [
         -1.0 / 19.0,
         1.0 / 17.0,
         -1.0 / 15.0,
@@ -301,14 +211,8 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
         1.0 / 5.0,
         -1.0 / 3.0,
         1.0,
-    ] {
-        lget(&mut c, p);
-        lget(&mut c, u2);
-        c.push(0xa2);
-        f64c(&mut c, coeff);
-        c.push(0xa0);
-        lset(&mut c, p);
-    }
+    ];
+    horner(&mut c, p, u2, 1.0 / 21.0, &others);
     lget(&mut c, u);
     lget(&mut c, p);
     c.push(0xa2);
@@ -333,39 +237,16 @@ pub(super) fn build_atan2_f64_helper_body() -> Vec<u8> {
     c.push(0x0b);
 
     // a = if x < 0.0 { PI - base } else { base }
-    lget(&mut c, x);
-    f64c(&mut c, 0.0);
-    c.push(0x63);
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, std::f64::consts::PI);
-    lget(&mut c, base);
-    c.push(0xa1);
-    c.push(0x05);
-    lget(&mut c, base);
-    c.push(0x0b);
+    below_zero(&mut c, x);
+    minus_if(&mut c, std::f64::consts::PI, base);
     lset(&mut c, base);
 
     // if y < 0.0 { 0.0 - a } else { a }
-    lget(&mut c, y);
-    f64c(&mut c, 0.0);
-    c.push(0x63);
-    c.extend_from_slice(&[0x04, F64]);
-    f64c(&mut c, 0.0);
-    lget(&mut c, base);
-    c.push(0xa1);
-    c.push(0x05);
-    lget(&mut c, base);
-    c.push(0x0b);
+    below_zero(&mut c, y);
+    minus_if(&mut c, 0.0, base);
     c.push(0x0b);
 
-    let mut out = Vec::new();
-    uleb(&mut out, 2);
-    uleb(&mut out, 7);
-    out.push(F64);
-    uleb(&mut out, 2);
-    out.push(I32);
-    out.extend_from_slice(&c);
-    out
+    body(&[(7, F64), (2, I32)], &c)
 }
 
 /// Pure WASM 1.0 no-FMA `erf_f64(x: f64, exp_neg_x2: f64) -> f64` (A&S 7.1.26)

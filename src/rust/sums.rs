@@ -14,10 +14,12 @@
 use super::inner;
 use crate::ast::BinOp;
 use crate::ir::{Const, Func, Op, Reg};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use crate::ordered::Map;
+use crate::regs::{RegMap, RegSet};
+use std::collections::HashMap;
 
 /// How often each product is in a number. The empty product is 1.
-type Sum = BTreeMap<Vec<Reg>, i128>;
+type Sum = Map<Vec<Reg>, i128>;
 
 /// The most products of a sum, and the most factors of one: a longer number
 /// stands for itself.
@@ -25,20 +27,26 @@ const MOST: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Sums {
-    of: HashMap<Reg, Sum>,
+    of: RegMap<Sum>,
     /// The registers with one value in a call, or in a turn of the loop
     /// that writes them, as far as they are written.
-    steady: HashSet<Reg>,
+    steady: RegSet,
     /// The products that are the one in a register and another register.
     after: HashMap<*const Op, [Reg; 2]>,
     /// The numbers of the program, by the register that holds nothing else.
-    literal: HashMap<Reg, i128>,
+    literal: RegMap<i128>,
 }
 
+/// One product, this many times.
+fn one(product: Vec<Reg>, times: i128) -> Sum {
+    Map::from_iter([(product, times)])
+}
+
+/// `a + sign * b`.
 fn plus(a: &Sum, b: &Sum, sign: i128) -> Option<Sum> {
     let mut sum = a.clone();
-    for (product, n) in b {
-        let all = sum.entry(product.clone()).or_default();
+    for (product, n) in b.iter() {
+        let all = sum.or_insert(product.clone(), 0);
         *all = all.checked_add(n.checked_mul(sign)?)?;
     }
     sum.retain(|_, n| *n != 0);
@@ -47,11 +55,11 @@ fn plus(a: &Sum, b: &Sum, sign: i128) -> Option<Sum> {
 
 fn times(a: &Sum, b: &Sum) -> Option<Sum> {
     let mut all = Sum::new();
-    for (p, n) in a {
-        for (q, m) in b {
+    for (p, n) in a.iter() {
+        for (q, m) in b.iter() {
             let mut product = [p.as_slice(), q].concat();
-            product.sort_unstable();
-            all = plus(&all, &Sum::from([(product, n.checked_mul(*m)?)]), 1)?;
+            product.sort();
+            all = plus(&all, &one(product, n.checked_mul(*m)?), 1)?;
         }
     }
     Some(all)
@@ -60,7 +68,7 @@ fn times(a: &Sum, b: &Sum) -> Option<Sum> {
 impl Sums {
     /// Of the function `f`.
     pub(super) fn of(f: &Func) -> Sums {
-        let mut wrote: HashMap<Reg, u32> = f.params.iter().map(|p| (*p, 1)).collect();
+        let mut wrote: RegMap<u32> = f.params.iter().map(|p| (*p, 1)).collect();
         let mut sums = Sums::default();
         super::recursion::runs(f).for_each(|ops| super::window::writes(ops, &mut wrote));
         let whole = f.params.iter().filter(|p| wrote.get(p) == Some(&1));
@@ -69,7 +77,7 @@ impl Sums {
         sums
     }
 
-    fn walk(&mut self, ops: &[Op], wrote: &HashMap<Reg, u32>) {
+    fn walk(&mut self, ops: &[Op], wrote: &RegMap<u32>) {
         let mut products = Vec::new();
         for op in ops {
             let once = |d: &Reg| wrote.get(d) == Some(&1);
@@ -77,7 +85,7 @@ impl Sums {
                 self.literal.extend(once(d).then_some((*d, (*n).into())));
             }
             let made = match op {
-                Op::Const(d, Const::Nat(n)) => Some((*d, Sum::from([(Vec::new(), (*n).into())]))),
+                Op::Const(d, Const::Nat(n)) => Some((*d, one(Vec::new(), (*n).into()))),
                 Op::Move(d, a) => Some((*d, self.sum(*a))),
                 Op::Bin(d, kind, a, b) => self.made(*kind, *a, *b).map(|sum| (*d, sum)),
                 _ => None,
@@ -106,7 +114,7 @@ impl Sums {
         let steady = |s: &Sum| s.keys().flatten().all(|r| self.steady.contains(r));
         products.iter().rev().find_map(|p| {
             let one = plus(sum, &self.sum(*p), -1)?;
-            let (product, n) = one.first_key_value().filter(|_| one.len() == 1)?;
+            let (product, n) = one.iter().next().filter(|_| one.len() == 1)?;
             let [more] = product.as_slice() else {
                 return None;
             };
@@ -131,7 +139,7 @@ impl Sums {
     }
 
     fn sum(&self, r: Reg) -> Sum {
-        let itself = || Sum::from([(vec![r], 1)]);
+        let itself = || one(vec![r], 1);
         self.of.get(&r).cloned().unwrap_or_else(itself)
     }
 
@@ -165,7 +173,7 @@ mod tests {
     /// Does the whole numbers of `ops` from the values in `at`, and compares
     /// each product that `sums` has as an earlier one and a register. The
     /// products seen, and those of them.
-    fn run(ops: &[Op], sums: &Sums, at: &mut HashMap<Reg, u64>, seen: &mut [Vec<*const Op>; 2]) {
+    fn run(ops: &[Op], sums: &Sums, at: &mut RegMap<u64>, seen: &mut [Vec<*const Op>; 2]) {
         for op in ops {
             match op {
                 Op::Const(d, Const::Nat(n)) => {
@@ -210,7 +218,7 @@ mod tests {
             "def f (h : Nat) (d : Nat) : Nat :=\n{body}\ndef main : Nat := f 5 7\n"
         ));
         let f = module.fns.iter().find(|f| f.name == "f").unwrap();
-        let mut at: HashMap<Reg, u64> = f.params.iter().copied().zip([5, 7]).collect();
+        let mut at: RegMap<u64> = f.params.iter().copied().zip([5, 7]).collect();
         let mut seen = [Vec::new(), Vec::new()];
         run(&f.body, &Sums::of(f), &mut at, &mut seen);
         seen.map(|ops| ops.len())
@@ -251,9 +259,9 @@ mod tests {
         let product: Vec<String> = (0..10).map(|k| format!("a{k}")).collect();
         let long = format!("{}  {}", long.concat(), product[..9].join(" * "));
         assert_eq!(tied(&long)[1], 0);
-        let most = Sum::from([(vec![0], i128::MAX)]);
+        let most = one(vec![0], i128::MAX);
         assert_eq!(plus(&most, &most, 1), None);
-        assert_eq!(times(&most, &Sum::from([(Vec::new(), 2)])), None);
+        assert_eq!(times(&most, &one(Vec::new(), 2)), None);
     }
 
     /// The turns of the loops of `body` that are always as many.

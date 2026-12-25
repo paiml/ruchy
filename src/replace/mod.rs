@@ -19,6 +19,7 @@ mod source;
 mod trial;
 
 use crate::ir::{Func, Module};
+use crate::ordered::Map;
 use crate::rust::plain::{self, Lanes, Style};
 use crate::types::{Size, Ty};
 use crate::value::Value;
@@ -218,7 +219,7 @@ const KEYWORDS: [&str; 34] = [
 
 /// `exp_f64,ln_f64=my_ln`: the built-ins the Rust file has.
 /// Names only: a mark that anyone may have edited is one place they are from.
-fn have(text: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+fn have(text: &str) -> Result<Map<String, String>, String> {
     let name = |t: &str| {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         t.chars().all(word) && !t.starts_with(|c: char| c.is_ascii_digit()) && !t.is_empty()
@@ -308,7 +309,7 @@ fn same_types(f: &Func, found: &Found) -> Result<(), String> {
 
 /// The styles, with the types the function has in Rust.
 fn fitted(
-    have: &std::collections::BTreeMap<String, String>,
+    have: &Map<String, String>,
     found: &Found,
     attributes: &str,
 ) -> [(&'static str, Style); 6] {
@@ -324,10 +325,7 @@ fn fitted(
 }
 
 /// The styles tried, by the name written in the mark.
-fn styles(
-    have: &std::collections::BTreeMap<String, String>,
-    attributes: &str,
-) -> [(&'static str, Style); 6] {
+fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style); 6] {
     [
         ("as-written", false, Lanes::Plain),
         ("fixed-bounds", true, Lanes::Plain),
@@ -439,7 +437,7 @@ fn kernel_body(func: &Func, found: &Found) -> Result<String, String> {
 }
 
 /// ` use=…` with the built-ins of the file that a body calls.
-fn used(have: &std::collections::BTreeMap<String, String>, body: &str) -> String {
+fn used(have: &Map<String, String>, body: &str) -> String {
     let calls = |theirs: &str| body.contains(&format!("{theirs}("));
     let all = have.iter().filter(|(_, theirs)| calls(theirs));
     let all: Vec<String> = all

@@ -64,14 +64,17 @@ use crate::vm::UNSET;
 
 #[cfg(target_arch = "aarch64")]
 mod a64;
+mod both;
 mod exe;
 #[cfg(target_arch = "x86_64")]
 mod x64;
 
 #[cfg(target_arch = "aarch64")]
-use a64::{link, start, Asm};
+use a64 as arch;
+use arch::{link, start};
+use both::Asm;
 #[cfg(target_arch = "x86_64")]
-use x64::{link, start, Asm};
+use x64 as arch;
 
 pub(crate) use exe::Rec;
 

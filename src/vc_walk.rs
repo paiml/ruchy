@@ -1,5 +1,6 @@
 use super::mul::made;
 use super::*;
+use crate::ordered::Set;
 
 impl Walk<'_> {
     /// `x / y` or `x % y` into `dst`: the divisor is not zero, and for an
@@ -335,8 +336,8 @@ impl Walk<'_> {
 
     /// Gives every register `ops` write any value of its type, if it was
     /// written at all.
-    fn forget(&mut self, regs: &BTreeMap<Reg, WriteKind>) {
-        for (reg, kind) in regs {
+    fn forget(&mut self, regs: &Map<Reg, WriteKind>) {
+        for (reg, kind) in regs.iter() {
             match (kind, self.get(*reg)) {
                 (WriteKind::KeepLen, Val::Vector(_)) => continue,
                 (WriteKind::KeepFields(mutated), Val::Fields(fields)) => {
@@ -507,7 +508,7 @@ impl Walk<'_> {
     }
 
     fn counted(&mut self, var: Reg, lo: Reg, hi: Reg, body: &[Op]) {
-        let mut regs = BTreeMap::new();
+        let mut regs = Map::new();
         written(body, &mut regs);
         let (low, high) = (self.whole(lo), self.whole(hi));
         if let (Some(l), Some(h)) = (&low, &high) {
@@ -648,7 +649,7 @@ impl Walk<'_> {
         };
         let left = made(&exact, "%", &lit(NAT_MAX + 1));
         self.facts.push(Prop {
-            order: BTreeSet::new(),
+            order: Set::new(),
             ..both(&rel(&name, "=", &left), r"/\", &bound)
         });
     }
@@ -664,7 +665,7 @@ impl Walk<'_> {
     /// A `loop`, which runs `body` again and again, or a `block` that a
     /// `break` leaves.
     fn left(&mut self, body: &[Op], again: bool) {
-        let mut regs = BTreeMap::new();
+        let mut regs = Map::new();
         written(body, &mut regs);
         let base = self.known();
         if again {
@@ -802,12 +803,12 @@ impl Walk<'_> {
                 if let Some(&callee) = self.fns.get(callee_name.as_str()) {
                     if !callee.ensures.is_empty() && callee.params.len() == args.len() {
                         if let Some(res_reg) = callee.result {
-                            let mut body_writes = BTreeMap::new();
+                            let mut body_writes = Map::new();
                             written(&callee.body, &mut body_writes);
                             let params_immutable =
                                 callee.params.iter().all(|p| !body_writes.contains_key(p));
                             if params_immutable {
-                                let empty_fns = BTreeMap::new();
+                                let empty_fns = HashMap::new();
                                 let mut sub = Walk {
                                     next: self.next,
                                     ..Walk::new(callee, self.types, &empty_fns)

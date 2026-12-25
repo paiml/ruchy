@@ -285,6 +285,10 @@ impl Parser {
     }
 
     fn err<T>(&self, want: &str) -> PResult<T> {
+        Err(self.expected(want))
+    }
+
+    fn expected(&self, want: &str) -> Error {
         let found = match self.peek() {
             Tok::Int(n) => format!("`{n}`"),
             Tok::Float(x) => format!("`{x}`"),
@@ -296,10 +300,7 @@ impl Parser {
             Tok::Dedent => "end of block".to_string(),
             Tok::Eof => "end of file".to_string(),
         };
-        Err(Error::at(
-            self.pos(),
-            format!("expected {want}, found {found}"),
-        ))
+        Error::at(self.pos(), format!("expected {want}, found {found}"))
     }
 
     fn expect(&mut self, s: &str) -> PResult<()> {

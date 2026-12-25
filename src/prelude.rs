@@ -13,11 +13,12 @@ use crate::ast::TyExpr;
 use crate::check::{Names, Resolver};
 use crate::effect::Effects;
 use crate::lex::Pos;
+use crate::ordered::Map;
 use crate::parse::parse_type;
 use crate::types::Scheme;
 use crate::Error;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Declared before the program's own types.
 pub(crate) const TYPES: &str = "type Option a := | None | Some a\n\
@@ -534,7 +535,7 @@ impl Prims {
     pub(crate) fn get(
         &self,
         name: &str,
-        arity: &BTreeMap<String, usize>,
+        arity: &Map<String, usize>,
     ) -> Result<Option<&Scheme>, Error> {
         let Some((text, read)) = self.all.get(name) else {
             return Ok(None);
@@ -554,7 +555,7 @@ impl Prims {
 }
 
 /// Reads the type of a built-in function.
-pub(crate) fn scheme_of(text: &str, arity: &BTreeMap<String, usize>) -> Result<Scheme, Error> {
+pub(crate) fn scheme_of(text: &str, arity: &Map<String, usize>) -> Result<Scheme, Error> {
     let (params, ret) = match parse_type(text)? {
         TyExpr::Fn(params, ret) => (params, *ret),
         other => (Vec::new(), other),
@@ -589,8 +590,8 @@ pub(crate) fn scheme_of(text: &str, arity: &BTreeMap<String, usize>) -> Result<S
 mod tests {
     use super::*;
 
-    fn arity() -> BTreeMap<String, usize> {
-        BTreeMap::from([
+    fn arity() -> Map<String, usize> {
+        Map::from_iter([
             ("Option".to_string(), 1),
             ("Result".to_string(), 2),
             ("SolveError".to_string(), 0),

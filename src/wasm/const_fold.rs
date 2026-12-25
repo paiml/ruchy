@@ -1,12 +1,11 @@
 //! Sound compile-time constant-folding environment for Direct WASM emission.
 
-use std::collections::BTreeMap;
-
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Op, Reg};
+use crate::ordered::Map;
 use crate::types::Ty;
 
-pub(super) type VecElemMap = BTreeMap<i64, Option<ScalarConst>>;
+pub(super) type VecElemMap = Map<i64, Option<ScalarConst>>;
 
 #[derive(Clone, Copy)]
 pub(super) enum ScalarConst {
@@ -18,15 +17,15 @@ pub(super) enum ScalarConst {
 
 #[derive(Clone, Default)]
 pub(super) struct ConstEnv {
-    pub(super) bools: BTreeMap<Reg, bool>,
-    pub(super) ints: BTreeMap<Reg, i64>,
-    pub(super) f64s: BTreeMap<Reg, f64>,
-    pub(super) f32s: BTreeMap<Reg, f32>,
-    pub(super) vec_lens: BTreeMap<Reg, i64>,
-    pub(super) variants: BTreeMap<Reg, u32>,
-    pub(super) fields: BTreeMap<Reg, BTreeMap<u32, ScalarConst>>,
-    pub(super) vec_fill: BTreeMap<Reg, ScalarConst>,
-    pub(super) vec_elems: BTreeMap<Reg, VecElemMap>,
+    pub(super) bools: Map<Reg, bool>,
+    pub(super) ints: Map<Reg, i64>,
+    pub(super) f64s: Map<Reg, f64>,
+    pub(super) f32s: Map<Reg, f32>,
+    pub(super) vec_lens: Map<Reg, i64>,
+    pub(super) variants: Map<Reg, u32>,
+    pub(super) fields: Map<Reg, Map<u32, ScalarConst>>,
+    pub(super) vec_fill: Map<Reg, ScalarConst>,
+    pub(super) vec_elems: Map<Reg, VecElemMap>,
 }
 
 #[derive(Default)]
@@ -37,7 +36,7 @@ pub(super) struct PendingConst {
     f32: Option<(Reg, Option<f32>)>,
     vlen: Option<(Reg, Option<i64>)>,
     vtag: Option<(Reg, Option<u32>)>,
-    fvals: Option<(Reg, Option<BTreeMap<u32, ScalarConst>>)>,
+    fvals: Option<(Reg, Option<Map<u32, ScalarConst>>)>,
     vfill: Option<(Reg, Option<ScalarConst>)>,
     velems: Option<(Reg, Option<VecElemMap>)>,
 }
@@ -62,7 +61,7 @@ fn cmp_ord<T: PartialOrd>(bop: BinOp, x: T, y: T) -> Option<bool> {
     }
 }
 
-fn apply_map<T>(map: &mut BTreeMap<Reg, T>, pending: Option<(Reg, Option<T>)>) {
+fn apply_map<T>(map: &mut Map<Reg, T>, pending: Option<(Reg, Option<T>)>) {
     if let Some((d, val)) = pending {
         if let Some(v) = val {
             map.insert(d, v);
@@ -491,7 +490,7 @@ impl ConstEnv {
         };
         let fvals = match op {
             Op::Tuple(d, args) | Op::Record(d, args) | Op::Variant(d, _, args) => {
-                let m: BTreeMap<u32, ScalarConst> = args
+                let m: Map<u32, ScalarConst> = args
                     .iter()
                     .enumerate()
                     .filter_map(|(idx, &arg)| {

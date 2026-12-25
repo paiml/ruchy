@@ -11,27 +11,27 @@
 
 use super::prims;
 use crate::ir::{Func, Op, Reg};
+use crate::regs::{RegMap, RegSet};
 use crate::verify::parts;
-use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct Lent {
     /// The registers that hold what a kernel gave.
-    pub results: HashSet<Reg>,
+    pub results: RegSet,
     /// The registers that hold a reference to the vector in one of these.
-    pub vectors: HashSet<Reg>,
+    pub vectors: RegSet,
 }
 
 #[derive(Default)]
 struct Seen {
     /// How many places write each register.
-    wrote: HashMap<Reg, u32>,
+    wrote: RegMap<u32>,
     /// The registers that such a built-in writes.
-    given: HashSet<Reg>,
+    given: RegSet,
     /// Each vector that is taken out of a result, and that result.
     out: Vec<(Reg, Reg)>,
     /// The registers with a use a result, or a vector in one, cannot have.
-    other: HashSet<Reg>,
+    other: RegSet,
 }
 
 impl Seen {
@@ -76,7 +76,7 @@ pub(super) fn find(f: &Func) -> Lent {
     };
     let of = |result: Reg| seen.out.iter().filter(move |(_, a)| *a == result);
     let results = seen.given.iter().copied();
-    let results: HashSet<Reg> = results
+    let results: RegSet = results
         .filter(|r| fits(r) && of(*r).all(|(v, _)| fits(v)))
         .collect();
     let vectors = seen.out.iter().filter(|(_, a)| results.contains(a));

@@ -57,9 +57,10 @@
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
+use crate::ordered::{Map, Set};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The Lean release the statements are written for and checked with.
 pub const LEAN_VERSION: &str = "4.37.1";
@@ -82,17 +83,17 @@ struct Term {
     text: String,
     /// Its value, when it is a literal.
     lit: Option<i128>,
-    vars: BTreeSet<u32>,
+    vars: Set<u32>,
 }
 
 /// A statement: Lean text over the unknowns `vars`.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Prop {
     text: String,
-    vars: BTreeSet<u32>,
+    vars: Set<u32>,
     /// `(a, b)` where it may say that `a` is no more than `b`. Only which
     /// products are compared goes by it (`vc_mul.rs`), never what is stated.
-    order: BTreeSet<(u32, u32)>,
+    order: Set<(u32, u32)>,
 }
 
 /// What is known of the value in a register.
@@ -128,12 +129,12 @@ fn lit(n: i128) -> Term {
     Term {
         text: format!("({n} : Int)"),
         lit: Some(n),
-        vars: BTreeSet::new(),
+        vars: Set::new(),
     }
 }
 
-fn join(a: &BTreeSet<u32>, b: &BTreeSet<u32>) -> BTreeSet<u32> {
-    a.union(b).copied().collect()
+fn join(a: &Set<u32>, b: &Set<u32>) -> Set<u32> {
+    a.union(b)
 }
 
 fn fixed(text: &str) -> Prop {
@@ -194,7 +195,7 @@ fn both(p: &Prop, word: &str, q: &Prop) -> Prop {
     Prop {
         text: format!("({} {word} {})", p.text, q.text),
         vars: join(&p.vars, &q.vars),
-        order: p.order.union(&q.order).copied().collect(),
+        order: p.order.union(&q.order),
     }
 }
 
@@ -289,14 +290,14 @@ enum WriteKind {
     /// Every write is `SetIndex(d, d, ..)` (preserves vector length).
     KeepLen,
     /// Every write is `SetField(d, d, field, _)` (preserves untouched fields).
-    KeepFields(BTreeSet<u32>),
+    KeepFields(Set<u32>),
     /// Arbitrary overwrite.
     Clobber,
 }
 
 /// The registers `ops` write, tracking vector-length and untouched-field
 /// preservation across loops.
-fn written(ops: &[Op], into: &mut BTreeMap<Reg, WriteKind>) {
+fn written(ops: &[Op], into: &mut Map<Reg, WriteKind>) {
     for op in ops {
         match op {
             Op::If(_, then, other) => {
@@ -309,27 +310,18 @@ fn written(ops: &[Op], into: &mut BTreeMap<Reg, WriteKind>) {
                 written(body, into);
             }
             Op::SetIndex(d, a, ..) if d == a => {
-                into.entry(*d)
-                    .and_modify(|k| {
-                        if !matches!(k, WriteKind::KeepLen) {
-                            *k = WriteKind::Clobber;
-                        }
-                    })
-                    .or_insert(WriteKind::KeepLen);
+                let kind = into.or_insert(*d, WriteKind::KeepLen);
+                if !matches!(kind, WriteKind::KeepLen) {
+                    *kind = WriteKind::Clobber;
+                }
             }
             Op::SetField(d, a, field, _) if d == a => {
-                into.entry(*d)
-                    .and_modify(|k| match k {
-                        WriteKind::KeepFields(fields) => {
-                            fields.insert(*field);
-                        }
-                        _ => *k = WriteKind::Clobber,
-                    })
-                    .or_insert_with(|| {
-                        let mut s = BTreeSet::new();
-                        s.insert(*field);
-                        WriteKind::KeepFields(s)
-                    });
+                match into.or_insert(*d, WriteKind::KeepFields(Set::new())) {
+                    WriteKind::KeepFields(fields) => {
+                        fields.insert(*field);
+                    }
+                    kind => *kind = WriteKind::Clobber,
+                }
             }
             other => {
                 if let (Some(d), _) = crate::verify::parts(other) {
@@ -352,7 +344,7 @@ fn breaks(ops: &[Op]) -> bool {
 struct Walk<'a> {
     func: &'a Func,
     types: &'a BTreeMap<String, TypeDef>,
-    fns: &'a BTreeMap<String, &'a Func>,
+    fns: &'a HashMap<&'a str, &'a Func>,
     state: Vec<Val>,
     /// What holds where the walk is.
     facts: Vec<Prop>,
@@ -363,13 +355,13 @@ struct Walk<'a> {
     /// Whether the values made now are for registers that may hold none.
     perhaps: bool,
     /// The unknown that stands for each size name of the function.
-    sizes: BTreeMap<String, Term>,
+    sizes: Map<String, Term>,
     /// The products of two unknowns found on the way to where the walk is.
     products: Vec<mul::Product>,
     /// How many places in the function name each register.
     named: OnceCell<Vec<u32>>,
     /// What the theorems so far state.
-    stated: BTreeSet<String>,
+    stated: Set<String>,
     /// Per-`ensures` Lean proof statements collected at every `Op::Ret`.
     ensures_checks: Vec<Option<Vec<contract::SiteGoal>>>,
     /// Per-`Op::Call` `requires` Lean proof statements collected in body.
@@ -383,7 +375,7 @@ impl Walk<'_> {
         Term {
             text: format!("v{n}"),
             lit: None,
-            vars: BTreeSet::from([n]),
+            vars: Set::from_iter([n]),
         }
     }
 
@@ -735,12 +727,12 @@ pub fn goals(func: &Func) -> Vec<Goal> {
 }
 
 pub fn goals_in(func: &Func, types: &BTreeMap<String, TypeDef>) -> Vec<Goal> {
-    let empty_fns = BTreeMap::new();
+    let empty_fns = HashMap::new();
     goals_with(func, types, &empty_fns)
 }
 
 pub fn goals_in_module(func: &Func, module: &Module) -> Vec<Goal> {
-    let fns: BTreeMap<String, &Func> = module.fns.iter().map(|f| (f.name.clone(), f)).collect();
+    let fns: HashMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     goals_with(func, &module.types, &fns)
 }
 
@@ -749,7 +741,7 @@ impl<'a> Walk<'a> {
     fn new(
         func: &'a Func,
         types: &'a BTreeMap<String, TypeDef>,
-        fns: &'a BTreeMap<String, &'a Func>,
+        fns: &'a HashMap<&'a str, &'a Func>,
     ) -> Walk<'a> {
         Walk {
             func,
@@ -761,10 +753,10 @@ impl<'a> Walk<'a> {
             goals: Vec::new(),
             quiet: true,
             perhaps: false,
-            sizes: BTreeMap::new(),
+            sizes: Map::new(),
             products: Vec::new(),
             named: OnceCell::new(),
-            stated: BTreeSet::new(),
+            stated: Set::new(),
             ensures_checks: Vec::new(),
             req_checks: Vec::new(),
         }
@@ -774,7 +766,7 @@ impl<'a> Walk<'a> {
 fn walk_body<'a>(
     func: &'a Func,
     types: &'a BTreeMap<String, TypeDef>,
-    fns: &'a BTreeMap<String, &'a Func>,
+    fns: &'a HashMap<&'a str, &'a Func>,
 ) -> Walk<'a> {
     let mut walk = Walk {
         ensures_checks: vec![Some(Vec::new()); func.ensures.len()],
@@ -796,7 +788,7 @@ fn walk_body<'a>(
 fn goals_with(
     func: &Func,
     types: &BTreeMap<String, TypeDef>,
-    fns: &BTreeMap<String, &Func>,
+    fns: &HashMap<&str, &Func>,
 ) -> Vec<Goal> {
     let mut walk = walk_body(func, types, fns);
     let enter = |walk: &mut Walk| {
@@ -829,7 +821,7 @@ fn goals_with(
 }
 
 /// The theorem IDs (`ob_{f}_n{number}`) emitted for `requires`/`ensures` contracts.
-pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTreeSet<String> {
+pub(crate) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> Set<String> {
     contract::contract_theorem_ids(module, found)
 }
 

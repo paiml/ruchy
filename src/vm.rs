@@ -384,7 +384,11 @@ macro_rules! whole {
             BinOp::Rem => x.checked_rem(y),
             _ => return Err(bad("not an arithmetic operation")),
         };
-        result.ok_or(Fault::Overflow)
+        // `ok_or` would make the fault and drop it in every operation.
+        match result {
+            Some(n) => Ok(n),
+            None => Err(Fault::Overflow),
+        }
     }};
 }
 
@@ -417,6 +421,7 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
     Ok(Value::agg(items?))
 }
 
+#[inline]
 fn ordered(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
     let order = match (a, b) {
         (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
@@ -678,6 +683,7 @@ fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
 /// value of `v`. When the result goes back to `a` and nothing else
 /// refers to the value, it is changed in place. Every check comes
 /// before the value is taken out of its register.
+#[inline]
 fn replaced(frame: &mut [Value], d: Reg, a: Reg, at: usize, v: Reg) -> Result<Value, Fault> {
     let new = frame[v as usize].clone();
     let Value::Agg(held) = &frame[a as usize] else {
@@ -702,8 +708,9 @@ impl Vm<'_> {
         &self.stack[base + r as usize]
     }
 
+    #[inline]
     fn set(&mut self, base: usize, r: Reg, v: Value) {
-        self.stack[base + r as usize] = v;
+        self.stack[base + r as usize].put(v);
     }
 
     /// Room on the stack for a call of a function with `nregs`
