@@ -38,7 +38,7 @@ measure() {
   local src="bench/r4/$p.ruchy"
   case $kind in
     build) count build-ruchy "$RUSTC" --edition 2021 --crate-type lib --crate-name ruchy \
-      --emit=metadata -o "$WORK/libruchy.rmeta" "${EXTERNS[@]}" src/lib.rs ;;
+      --emit=metadata -o "$WORK/libruchy.rmeta" src/lib.rs ;;
     transpile) count "transpile-$p" "$RUCHY" transpile "$src" ;;
     jit) count "jit-$p" "$RUCHY" run --engine jit "$WORK/$p.ruchy" ;;
     rustc) count "rustc-$p" "$RUSTC" --edition 2021 -O -C codegen-units=1 \
@@ -48,7 +48,6 @@ measure() {
 }
 
 if [ "${1:-}" = --one ]; then
-  read -r -a EXTERNS <<<"$EXTERN_ARGS"
   # 255 tells xargs to start no more.
   measure "$2" || exit 255
   exit
@@ -65,17 +64,9 @@ MACHINE=$(uname -m)
 SYSROOT=$(rustc +"$TOOLCHAIN" --print sysroot)
 RUSTC="$SYSROOT/bin/rustc"
 TARGET=${CARGO_TARGET_DIR:-target}/caps
-# Cargo says where it put each library; the folder depends on its version.
-LIBS=$(cargo +"$TOOLCHAIN" build --locked --release --quiet --target-dir "$TARGET" \
-  --message-format=json | grep -o '[^"]*\.rlib' | grep -v '/libruchy[^/]*$')
+cargo +"$TOOLCHAIN" build --locked --release --quiet --target-dir "$TARGET"
 RUCHY="$TARGET/release/ruchy"
-EXTERN_ARGS=
-for lib in $LIBS; do
-  name=$(basename "$lib" .rlib)
-  name=${name#lib}
-  EXTERN_ARGS+=" -L dependency=$(dirname "$lib") --extern ${name%-*}=$lib"
-done
-export MACHINE SYSROOT RUSTC RUCHY EXTERN_ARGS
+export MACHINE SYSROOT RUSTC RUCHY
 
 JOBS=${RUCHY_CAPS_JOBS:-$(nproc)}
 TASKS=(build:ruchy)
