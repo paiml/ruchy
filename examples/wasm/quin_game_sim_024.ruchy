@@ -1,9 +1,0 @@
-def step (x : f64) (v : f64) (dt : f64) : f64 :=
-  let drag := exp_f64 (0.0 - (0.400 * dt))
-  let vn := v * drag - 9.81 * dt
-  clamp_f64 (x + vn * dt) 0.0 500.0
-
-def main : f64 :=
-  let p1 := step 10.0 11.00 0.0240
-  let p2 := step p1 (11.00 * 0.9) 0.0240
-  p2 + expm1_f64 0.25

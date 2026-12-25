@@ -1,1 +1,0 @@
-def main : f32 := nearest_f32 2.500

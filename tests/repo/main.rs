@@ -27,7 +27,6 @@ mod rustc_cache;
 mod vs_rust_gate;
 mod wasm_direct;
 mod wave1000_grand_millennial_sovereign_gate;
-mod wave1100_exhaustive_7010_sims_gate;
 mod wave11_suite;
 mod wave1300_dogfood_scripts_self_test_gate;
 mod wave13_suite;

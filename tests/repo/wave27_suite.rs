@@ -2,26 +2,7 @@
 //! - Native x86-64 & ARM64 JIT zero-deopt Prim::Fin and Prim::Sum (Vec f64)
 //! - 70-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
-use std::path::Path;
-use std::process::Command;
-
-fn ruchy_bin() -> String {
-    env!("CARGO_BIN_EXE_ruchy").to_string()
-}
-
-fn run_engine(path: &Path, engine: &str) -> String {
-    let out = Command::new(ruchy_bin())
-        .args(["run", "--engine", engine, path.to_str().unwrap()])
-        .output()
-        .expect("run ruchy");
-    assert!(
-        out.status.success(),
-        "{engine} failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::four::engines;
 
 #[test]
 fn wave27_jit_prim_fin_and_prim_sum_parity() {
@@ -35,34 +16,5 @@ def score (v : Vec f64 5) : f64 :=
 
 def main : f64 := score [1.25, 2.5, -0.75, 4.0, 3.0]
 ";
-    let dir = std::env::temp_dir().join("ruchy_wave27_fin_sum");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("fin_sum.ruchy");
-    std::fs::write(&path, src).unwrap();
-
-    let vm = run_engine(&path, "vm");
-    let jit = run_engine(&path, "jit");
-    assert_eq!(vm, jit, "VM vs JIT mismatch on Prim::Fin + Prim::Sum");
-    assert_eq!(vm, "20.0");
-
-    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
-        let parsed = ruchy::parse::parse(src).expect("parse");
-        let checked = ruchy::check::check(&parsed).expect("check");
-        let module = ruchy::lower::lower(&checked);
-        let bytes = ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct");
-        let wasm_path = dir.join("fin_sum.wasm");
-        std::fs::write(&wasm_path, &bytes).unwrap();
-        let run = Command::new(wasmtime)
-            .args(["--invoke", "main", wasm_path.to_str().unwrap()])
-            .output()
-            .expect("wasmtime");
-        assert!(run.status.success());
-        let got: f64 = String::from_utf8(run.stdout)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        let vm_f: f64 = vm.parse().unwrap();
-        assert_eq!(got.to_bits(), vm_f.to_bits());
-    }
+    assert_eq!(engines(src), "20.0");
 }

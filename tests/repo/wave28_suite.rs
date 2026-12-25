@@ -3,26 +3,7 @@
 //! - Prover Power 22.0: Recursive `join_val` across nested `Val::Fields` and `Val::Variant` (Lean `--strict`)
 //! - 75-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
-use std::path::Path;
-use std::process::Command;
-
-fn ruchy_bin() -> String {
-    env!("CARGO_BIN_EXE_ruchy").to_string()
-}
-
-fn run_engine(path: &Path, engine: &str) -> String {
-    let out = Command::new(ruchy_bin())
-        .args(["run", "--engine", engine, path.to_str().unwrap()])
-        .output()
-        .expect("run ruchy");
-    assert!(
-        out.status.success(),
-        "{engine} failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::four::{engines, proven};
 
 #[test]
 fn wave28_direct_wasm_fill_nested_vec_cow_isolation() {
@@ -36,39 +17,13 @@ def main : Int :=
   -- mat[1][1] and proto[1] MUST remain 2 (COW isolation), while mat[0][1] == 99!
   mat[0][1] * 100 + mat[1][1] * 10 + proto[1]
 ";
-    let dir = std::env::temp_dir().join("ruchy_wave28_fill_cow");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("fill_cow.ruchy");
-    std::fs::write(&path, src).unwrap();
-
-    let vm = run_engine(&path, "vm");
-    let jit = run_engine(&path, "jit");
-    assert_eq!(vm, "9922");
-    assert_eq!(jit, "9922");
-
-    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
-        let parsed = ruchy::parse::parse(src).expect("parse");
-        let checked = ruchy::check::check(&parsed).expect("check");
-        let module = ruchy::lower::lower(&checked);
-        let bytes = ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct");
-        let wasm_path = dir.join("fill_cow.wasm");
-        std::fs::write(&wasm_path, &bytes).unwrap();
-        let run = Command::new(wasmtime)
-            .args(["--invoke", "main", wasm_path.to_str().unwrap()])
-            .output()
-            .expect("wasmtime");
-        assert!(run.status.success());
-        let got = String::from_utf8(run.stdout).unwrap().trim().to_string();
-        assert_eq!(
-            got, "9922",
-            "Direct WASM fill(n, vec) COW isolation failed!"
-        );
-    }
+    assert_eq!(engines(src), "9922");
 }
 
 #[test]
 fn wave28_prover_recursive_nested_fields_in_variant_branch_join() {
-    let src = "\
+    proven(
+        "\
 type Inner := { idx : Nat, xs : Vec Int 3 }
 type Wrap := | Boxed Inner | EmptyWrap
 
@@ -82,41 +37,6 @@ def read_joined (flag : Bool) : Int :=
   | EmptyWrap => 0
 
 def main : Int := read_joined true
-";
-    let parsed = ruchy::parse::parse(src).expect("parse");
-    let checked = ruchy::check::check(&parsed).expect("check");
-    let module = ruchy::lower::lower(&checked);
-    let f = module
-        .fns
-        .iter()
-        .find(|f| f.name == "read_joined")
-        .expect("read_joined");
-    let goals = ruchy::vc::goals(f);
-    let idx_goals: Vec<_> = goals
-        .iter()
-        .filter(|g| matches!(g.kind, ruchy::oblige::Kind::Index))
-        .collect();
-    assert_eq!(idx_goals.len(), 1);
-    assert!(
-        idx_goals[0].lean.is_some(),
-        "Prover Power 22.0 recursive join_val failed to preserve nested Fields inside Variant!"
+",
     );
-
-    if let Ok(lean) = std::env::var("RUCHY_LEAN") {
-        let dir = std::env::temp_dir().join("ruchy_wave28_vc");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("nested_join.ruchy");
-        std::fs::write(&path, src).unwrap();
-        let out = Command::new(ruchy_bin())
-            .env("RUCHY_LEAN", lean)
-            .args(["prove", "--strict", path.to_str().unwrap()])
-            .output()
-            .expect("ruchy prove --strict");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "Prover Power 22.0 --strict failed on nested Variant(Fields) branch join!\nstdout: {stdout}\nstderr: {stderr}"
-        );
-    }
 }

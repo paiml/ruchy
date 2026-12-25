@@ -1,3 +1,0 @@
-def main : f64 :=
-  let v := sinh_f64 0.450 + cosh_f64 0.450 + tanh_f64 0.450
-  clamp_f64 v (0.0 - 1000.0) 1000.0

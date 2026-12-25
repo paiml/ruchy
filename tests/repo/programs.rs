@@ -1,6 +1,7 @@
-//! Every program of `examples/wasm` and every module of `examples/yaml`.
+//! Every program of `examples/wasm` and every module of `examples/yaml`, those
+//! in their tables of variants too.
 
-use crate::four::{direct, fresh, lowered, ruchy_says, wasmtime};
+use crate::four::{direct, fresh, lowered, ruchy, ruchy_says, rust_agrees, wasmtime};
 use ruchy::vm::{run, run_with, Engine};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,35 +15,66 @@ fn files(dir: &str, ending: &str) -> Vec<PathBuf> {
     all
 }
 
+/// Name and text of every program of a folder, sorted. `scripts/examples.sh`
+/// writes the variants.
+fn every(dir: &str) -> Vec<(String, String)> {
+    let out = Command::new("bash")
+        .args(["scripts/examples.sh", dir])
+        .output();
+    let out = out.expect("bash starts");
+    assert!(out.status.success(), "{out:?}");
+    let all = String::from_utf8(out.stdout).expect("UTF-8");
+    let named = all.split('\u{1}').skip(1);
+    let mut all: Vec<(String, String)> = named
+        .map(|one| one.split_once('\n').expect("a name, then the program"))
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect();
+    all.sort();
+    assert!(
+        all.windows(2).all(|two| two[0].0 != two[1].0),
+        "a name twice"
+    );
+    all
+}
+
 /// One of ten parts of the programs, so that they run side by side. The
 /// interpreter, machine code and direct WASM agree on each, to the last bit of
 /// a float, and Rust can be written for it. Its WASM is less than 4 KiB and
 /// asks the host for nothing.
 fn tenth(part: usize) {
-    let all = files("examples/wasm", "ruchy");
+    let all = every("examples/wasm");
     assert!(all.len() >= 7000, "{} programs", all.len());
+    let dir = fresh("programs");
     let mut script = String::new();
-    for (i, path) in all.iter().skip(part).step_by(10).enumerate() {
-        let file = path.to_str().expect("UTF-8");
-        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{file}: {e}"));
-        let module = lowered(&src);
+    for (i, (name, src)) in all.iter().skip(part).step_by(10).enumerate() {
+        let file = name.as_str();
+        let module = lowered(src);
         let vm = run(&module).unwrap_or_else(|e| panic!("{file}: {e}"));
         let jit = run_with(&module, &mut Vec::new(), Engine::Jit);
         let jit = jit.unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(vm, jit, "{file}: interpreter, then machine code");
         if i % 10 == 0 {
-            for engine in ["vm", "jit"] {
-                let said = ruchy_says(&["run", "--engine", engine, file]);
+            let path = dir.join(name);
+            std::fs::write(&path, src).expect("write");
+            let path = path.to_str().expect("UTF-8");
+            let json = ["vm", "jit"].map(|engine| {
+                let said = ruchy_says(&["run", "--engine", engine, path]);
                 assert_eq!(said.trim(), vm.trim(), "{file}: {engine}");
-            }
+                let said = ruchy_says(&["run", "--engine", engine, "--format", "json", path]);
+                let name = format!("\"engine\":\"{engine}\"");
+                assert!(said.contains(&name), "{file}: {said}");
+                said.replace(&name, "")
+            });
+            assert_eq!(json[0], json[1], "{file}: as JSON");
         }
         let rust = ruchy::rust::emit(&module, file).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert!(!rust.is_empty(), "{file}: no Rust");
-        let wasm = direct(&src);
+        let wasm = direct(src);
         assert!(wasm.len() < 4096, "{file}: {} bytes of WASM", wasm.len());
         assert!(!wasm.windows(4).any(|w| w == b"wasi"), "{file}: WASI");
-        script += &gives(file, &src, &wasm, vm.trim());
+        script += &gives(file, src, &wasm, vm.trim());
     }
+    std::fs::remove_dir_all(&dir).expect("remove");
     in_one_wasmtime(&script);
 }
 
@@ -106,6 +138,60 @@ macro_rules! tenths {
 tenths!(programs_0 0, programs_1 1, programs_2 2, programs_3 3, programs_4 4);
 tenths!(programs_5 5, programs_6 6, programs_7 7, programs_8 8, programs_9 9);
 
+/// The two largest milestones, compiled by `rustc -O`, give the same.
+#[test]
+fn two_programs_agree_with_their_rust() {
+    for name in ["quinquemillennial_5000", "septemmillennial_7000"] {
+        let file = format!("examples/wasm/{name}_sovereign_apex.ruchy");
+        rust_agrees(&std::fs::read_to_string(file).expect("the program"));
+    }
+}
+
+/// Programs and functions of theirs that their WASM exports next to `main`.
+const EXPORTED: [(&str, &[&str]); 20] = [
+    ("boids_1d", &["step"]),
+    ("complex_oscillator", &[]),
+    ("epidemic_sir", &["ds"]),
+    ("game_of_life", &[]),
+    ("gray_scott_rd", &["react_u", "react_v"]),
+    ("heat_diffusion_2d", &[]),
+    ("ising_2d", &["local_field"]),
+    ("kalman_1d", &["kalman_gain"]),
+    ("lattice_boltzmann_1d", &["collide"]),
+    ("lorenz_attractor", &["dx", "dy", "dz"]),
+    ("lotka_volterra", &[]),
+    ("markov_chain", &["blend"]),
+    ("nbody_gravity", &["inv_sqrt"]),
+    ("option_binomial", &["call_payoff"]),
+    ("pendulum_rk4", &["sin_approx"]),
+    ("pid_controller", &["pid_step"]),
+    ("rule110_ca", &[]),
+    ("signal_fir_filter", &["gain"]),
+    ("verlet_spring", &[]),
+    ("wave_2d_fdtd", &["stencil"]),
+];
+
+/// Their WASM stays small with the exports and gives the same, and the Rust
+/// that `ruchy bench` builds does too.
+#[test]
+fn programs_with_exports_agree_with_their_rust() {
+    let mut script = String::new();
+    for (name, exports) in EXPORTED {
+        let file = format!("examples/wasm/{name}.ruchy");
+        let said = ruchy_says(&["bench", "--runs", "1", "--rust", "--format", "json", &file]);
+        assert!(said.contains("\"parity\":true"), "{file}: {said}");
+        assert!(said.contains("\"rust_median_ms\":"), "{file}: {said}");
+        let src = std::fs::read_to_string(&file).expect("the program");
+        let wasm = ruchy::wasm::emit::emit_direct(&lowered(&src), exports);
+        let wasm = wasm.unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(wasm.len() < 4096, "{file}: {} bytes of WASM", wasm.len());
+        assert!(!wasm.windows(4).any(|w| w == b"wasi"), "{file}: WASI");
+        let value = ruchy_says(&["run", "--engine", "vm", &file]);
+        script += &gives(&file, &src, &wasm, value.trim());
+    }
+    in_one_wasmtime(&script);
+}
+
 /// Modules that are larger than 4 KiB as WASM.
 const LARGE: [&str; 1] = ["kernel_lora_forward.wasm"];
 
@@ -113,12 +199,17 @@ const LARGE: [&str; 1] = ["kernel_lora_forward.wasm"];
 /// are baked by themselves too, which has to give the same bundle.
 #[test]
 fn yaml_modules_are_baked_and_verified() {
-    let modules = files("examples/yaml", "yaml");
+    let all = fresh("modules");
+    let from = all.to_str().expect("UTF-8");
+    let mut script = Command::new("bash");
+    let script = script.args(["scripts/examples.sh", "examples/yaml", from]);
+    assert!(script.status().expect("bash starts").success());
+    let modules = files(from, "yaml");
     let count = modules.len();
     assert!(count >= 1021, "{count} modules");
     let out = fresh("yaml");
     let dir = out.to_str().expect("UTF-8");
-    let said = ruchy_says(&["bake", "--dir", "examples/yaml", "--out", dir]);
+    let said = ruchy_says(&["bake", "--dir", from, "--out", dir]);
     assert!(said.contains(&format!("baked {count} bundles")), "{said}");
     let said = ruchy_says(&["bake", "--verify-dir", dir]);
     assert!(
@@ -153,5 +244,13 @@ fn yaml_modules_are_baked_and_verified() {
         }
     }
     assert_eq!(large, LARGE);
-    std::fs::remove_dir_all(&out).expect("remove");
+    let index = out.join("INDEX.txt");
+    let mut bytes = std::fs::read(&index).expect("the index");
+    bytes[0] ^= 1;
+    std::fs::write(&index, bytes).expect("write");
+    let bad = ruchy(&["bake", "--verify-dir", dir]);
+    assert!(!bad.status.success(), "a changed index is found");
+    for dir in [all, out] {
+        std::fs::remove_dir_all(dir).expect("remove");
+    }
 }

@@ -114,7 +114,7 @@ jobs:
           cargo test "${programs[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
           of_files=$!
           # Tests that ask Lean only where there is one. Elsewhere they run without it.
-          cargo test --test repo -- prover_power >/tmp/lean-power.txt 2>&1 &
+          cargo test --test repo -- prover >/tmp/lean-power.txt 2>&1 &
           of_power=$!
           # What the IR means in Lean, and the rewrites proven to keep it. What the two other tests
           # of the judge expect depends on measured time: they are for a quiet host.

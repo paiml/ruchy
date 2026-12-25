@@ -1,1 +1,0 @@
-def main : f64 := atan_f64 1.380 + sigmoid_f64 1.380 + ln1p_f64 1.380

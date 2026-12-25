@@ -1,5 +1,4 @@
-use crate::four::bin;
-use std::process::Command;
+use crate::four::proven;
 
 #[test]
 fn direct_wasm_tree_shaking_eliminates_dead_functions_byte_for_byte() {
@@ -33,8 +32,9 @@ def main : Int := live_helper 13
 #[test]
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_tuple_param_and_call_return_bounds() {
-    let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
-    let src = "\
+    std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
+    proven(
+        "\
 def make_pair : (Vec Int 8, Fin 8) :=
   let v := [10, 20, 30, 40, 50, 60, 70, 80]
   (v, fin v 3)
@@ -47,18 +47,6 @@ def read_call : Int :=
   p.0[nat p.1]
 
 def main : Int := read_call
-";
-    let tmp = std::env::temp_dir().join("ruchy_wave37_tuple_vc.ruchy");
-    std::fs::write(&tmp, src).expect("write");
-    let out = Command::new(bin())
-        .env("RUCHY_LEAN", &lean)
-        .args(["prove", "--strict", tmp.to_str().unwrap()])
-        .output()
-        .expect("prove");
-    assert!(
-        out.status.success(),
-        "Lean prove --strict failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+",
     );
 }

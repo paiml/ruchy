@@ -3,11 +3,12 @@
 //! 2. Direct WASM `f64`/`f32` comparison constant folding & symbolic integer self-identity peepholes.
 //! 3. Prover Power 31.0: symbolic additive & multiplicative identities (`x + 0`, `x - 0`, `x * 1`, `x * 0`).
 
-use crate::four::{direct, in_wasmtime, proven};
+use crate::four::{proven, pruned};
 
 #[test]
 fn wave46_direct_wasm_float_cmp_and_self_identity_folding() {
-    let folded_big_dead = r#"def main : Int :=
+    pruned(
+        r#"def main : Int :=
   let a := 1.5 + 2.25
   let b := 3.0 + 0.5
   let x := if a > b then 100 else
@@ -18,27 +19,17 @@ fn wave46_direct_wasm_float_cmp_and_self_identity_folding() {
   let y := x - x
   let z := if y == y then x + y * 0 else 123456
   z
-"#;
-    let folded_small_dead = r#"def main : Int :=
+"#,
+        r#"def main : Int :=
   let a := 1.5 + 2.25
   let b := 3.0 + 0.5
   let x := if a > b then 100 else 0
   let y := x - x
   let z := if y == y then x + y * 0 else 0
   z
-"#;
-    let b_fold = direct(folded_big_dead);
-    let b_small = direct(folded_small_dead);
-    assert!(
-        b_fold.len() < b_small.len() + 32,
-        "expected float-cmp dead loop branch to be pruned: big={} vs small={}",
-        b_fold.len(),
-        b_small.len()
+"#,
+        "100",
     );
-
-    if let Some(out) = in_wasmtime(&b_fold) {
-        assert_eq!(out, "100");
-    }
 }
 
 #[test]

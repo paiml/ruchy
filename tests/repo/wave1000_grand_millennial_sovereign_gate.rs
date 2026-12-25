@@ -6,29 +6,6 @@ use std::path::Path;
 use std::process::Command;
 
 #[test]
-fn wave1000_all_1001_pure_yaml_modules_parse_and_typecheck_cleanly() {
-    let mut files: Vec<_> = std::fs::read_dir("examples/yaml")
-        .expect("read examples/yaml")
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("yaml"))
-        .collect();
-    files.sort();
-    assert!(
-        files.len() >= 1000,
-        "expected >= 1000 YAML modules, got {}",
-        files.len()
-    );
-    for path in &files {
-        let src = std::fs::read_to_string(path).expect("read yaml");
-        let ast = ruchy::yaml::parse(&src)
-            .unwrap_or_else(|e| panic!("{}: yaml parse failed: {e}", path.display()));
-        ruchy::check::check(&ast)
-            .unwrap_or_else(|e| panic!("{}: type check failed: {e}", path.display()));
-    }
-}
-
-#[test]
 fn wave1000_ci_rl_seed_pipeline_train_promote_and_bake_stats() {
     let bin = env!("CARGO_BIN_EXE_ruchy");
     let root = std::env::temp_dir().join(format!("ruchy-w1000-ci-{}", std::process::id()));

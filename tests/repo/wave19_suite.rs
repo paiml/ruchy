@@ -4,8 +4,7 @@
 //! - Prover Power 17.0: Lean `Op::IsVariant` static tag resolution (proves unreachable `match` arms!)
 //! - 32nd–35th flagship < 4 KiB zero-WASI sims (VM == JIT == WASM == rustc -O)
 
-use crate::four::{by, by_rust, direct, engines, in_wasmtime};
-use ruchy::cli;
+use crate::four::{by, by_rust, direct, engines, in_wasmtime, proven};
 
 #[test]
 fn wave19_direct_wasm_primref_in_map_and_callreg() {
@@ -70,7 +69,8 @@ fn wave19_four_new_flagship_sims_four_way_bit_exact() {
 
 #[test]
 fn wave19_prover_isvariant_eliminates_dead_match_arm() {
-    let src = r#"
+    proven(
+        r#"
 type Choice := | Dead | Live Int
 def safe_div (x : Int) : Int requires x > 0 :=
   let c := Live x
@@ -79,34 +79,6 @@ def safe_div (x : Int) : Int requires x > 0 :=
     | Live d => 100 / d
 
 def main : Int := safe_div 5
-"#;
-    let dir = std::env::temp_dir().join(format!("ruchy-wave19-vc-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join("isvariant_vc.ruchy");
-    std::fs::write(&file, src).expect("write");
-
-    if std::env::var("RUCHY_LEAN").is_ok_and(|s| !s.is_empty()) {
-        let mut pout = Vec::new();
-        let mut perr = Vec::new();
-        let pcode = cli::run(
-            &[
-                "prove".to_string(),
-                "--only".to_string(),
-                "safe_div".to_string(),
-                "--format".to_string(),
-                "json".to_string(),
-                file.to_str().unwrap().to_string(),
-            ],
-            &mut pout,
-            &mut perr,
-        );
-        assert_eq!(pcode, 0, "prove stderr: {}", String::from_utf8_lossy(&perr));
-        let txt = String::from_utf8_lossy(&pout);
-        // Both the dead `1 / 0` arm (under False) AND the live `100 / d` arm (under d > 0) are proven!
-        assert!(
-            txt.contains(r#""proven_count":2"#),
-            "expected both dead and live div obligations proven by Lean, got:\n{txt}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
+"#,
+    );
 }

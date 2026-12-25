@@ -3,26 +3,7 @@
 //! - Prover Power 20.0: Loop-invariant Val::Fields field preservation across for/loop (Lean)
 //! - 55-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
-use std::path::Path;
-use std::process::Command;
-
-fn ruchy_bin() -> String {
-    env!("CARGO_BIN_EXE_ruchy").to_string()
-}
-
-fn run_engine(path: &Path, engine: &str) -> String {
-    let out = Command::new(ruchy_bin())
-        .args(["run", "--engine", engine, path.to_str().unwrap()])
-        .output()
-        .expect("run ruchy");
-    assert!(
-        out.status.success(),
-        "{engine} failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::four::{engines, proven};
 
 #[test]
 fn wave24_jit_move_agg_aliasing_and_cow_parity() {
@@ -41,37 +22,13 @@ def run_state (n : Nat) : Int :=
 
 def main : Int := run_state 20
 ";
-    let dir = std::env::temp_dir().join("ruchy_wave24_move_agg");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("move_agg.ruchy");
-    std::fs::write(&path, src).unwrap();
-
-    let vm = run_engine(&path, "vm");
-    let jit = run_engine(&path, "jit");
-    assert_eq!(vm, jit, "VM vs JIT mismatch on Move(Agg) + SetField");
-    assert_eq!(vm, "1000");
-
-    // Also verify Direct WASM parity when wasmtime is available.
-    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
-        let wasm_path = dir.join("move_agg.wasm");
-        let parsed = ruchy::parse::parse(src).expect("parse");
-        let checked = ruchy::check::check(&parsed).expect("check");
-        let module = ruchy::lower::lower(&checked);
-        let bytes = ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct");
-        std::fs::write(&wasm_path, &bytes).unwrap();
-        let run = Command::new(wasmtime)
-            .args(["--invoke", "main", wasm_path.to_str().unwrap()])
-            .output()
-            .expect("wasmtime");
-        assert!(run.status.success());
-        let got = String::from_utf8(run.stdout).unwrap().trim().to_string();
-        assert_eq!(got, vm, "Direct WASM vs VM mismatch");
-    }
+    assert_eq!(engines(src), "1000");
 }
 
 #[test]
 fn wave24_prover_loop_invariant_val_fields_preserves_vector_len() {
-    let src = "\
+    proven(
+        "\
 type Acc := { sum : Int, xs : Vec Int 3 }
 
 def sum_fields (a : Int) (b : Int) (c : Int) : Int :=
@@ -82,48 +39,6 @@ def sum_fields (a : Int) (b : Int) (c : Int) : Int :=
   st.sum
 
 def main : Int := sum_fields 10 20 12
-";
-    let parsed = ruchy::parse::parse(src).expect("parse");
-    let checked = ruchy::check::check(&parsed).expect("check");
-    let module = ruchy::lower::lower(&checked);
-    let f = module
-        .fns
-        .iter()
-        .find(|f| f.name == "sum_fields")
-        .expect("sum_fields");
-    let goals = ruchy::vc::goals(f);
-    // Find the Index bounds goal for `st.xs[i]` — it must have a concrete Lean formula (Some(_))!
-    let index_goals: Vec<_> = goals
-        .iter()
-        .filter(|g| matches!(g.kind, ruchy::oblige::Kind::Index))
-        .collect();
-    assert_eq!(index_goals.len(), 1, "expected 1 index goal");
-    assert!(
-        index_goals[0].lean.is_some(),
-        "Prover Power 20.0 failed to preserve st.xs Vec length across SetField loop!"
+",
     );
-
-    // If RUCHY_LEAN is set, discharge the index bounds VC with real Lean!
-    if let Ok(lean) = std::env::var("RUCHY_LEAN") {
-        let dir = std::env::temp_dir().join("ruchy_wave24_vc");
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("loop_fields.ruchy");
-        std::fs::write(&path, src).unwrap();
-        let out = Command::new(ruchy_bin())
-            .env("RUCHY_LEAN", lean)
-            .args(["prove", path.to_str().unwrap()])
-            .output()
-            .expect("ruchy prove");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success(),
-            "ruchy prove failed:\nstdout: {stdout}\nstderr: {stderr}"
-        );
-        // The index check (0 <= i < 3) must be proven by Lean omega!
-        assert!(
-            stdout.contains("proven") && !stdout.contains("0 proven"),
-            "expected Lean to prove loop-invariant record Vec index check:\n{stdout}"
-        );
-    }
 }

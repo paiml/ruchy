@@ -1,4 +1,0 @@
-def main : f64 :=
-  let a := f64_to_f32 6.100
-  let b := f64_to_f32 4.850
-  f32_to_f64 (hypot_f32 a b + relu_f32 (a - b))

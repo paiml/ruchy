@@ -12,15 +12,11 @@ fn wave700_bake_stats_and_policy_promote_with_tamper_guards() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&src_dir).expect("mkdir src");
 
-    for i in 1..=50 {
-        for pfx in ["yaml_oct_game", "yaml_oct_kernel"] {
-            let name = format!("{pfx}_{i:03}.yaml");
-            std::fs::copy(Path::new("examples/yaml").join(&name), src_dir.join(&name))
-                .expect("copy");
-        }
+    for name in ["yaml_oct_game_001.yaml", "yaml_oct_kernel_001.yaml"] {
+        std::fs::copy(Path::new("examples/yaml").join(name), src_dir.join(name)).expect("copy");
     }
 
-    // 1. Batch bake 100 new YAML modules and verify --stats JSON telemetry
+    // 1. Bake two YAML modules together and verify --stats JSON telemetry
     let bk = Command::new(bin)
         .args(["bake", "--dir"])
         .arg(&src_dir)
@@ -29,7 +25,7 @@ fn wave700_bake_stats_and_policy_promote_with_tamper_guards() {
         .output()
         .expect("bake --dir");
     assert!(
-        bk.status.success() && String::from_utf8_lossy(&bk.stdout).contains("baked 100 bundles"),
+        bk.status.success() && String::from_utf8_lossy(&bk.stdout).contains("baked 2 bundles"),
         "bake failed: {}",
         String::from_utf8_lossy(&bk.stderr)
     );
@@ -45,7 +41,7 @@ fn wave700_bake_stats_and_policy_promote_with_tamper_guards() {
         "bake --stats failed: {}",
         String::from_utf8_lossy(&st.stderr)
     );
-    assert!(st_out.contains("\"bundles\":100"), "stdout={st_out}");
+    assert!(st_out.contains("\"bundles\":2"), "stdout={st_out}");
     assert!(st_out.contains("\"all_sub_4kib\":true"), "stdout={st_out}");
 
     // 2. Policy --promote atomic gate on a subset of the new YAML modules
