@@ -1,3 +1,0 @@
-def main : f64 :=
-  let v := gelu_f64 2.500 + silu_f64 2.250
-  clamp_f64 v (0.0 - 1000.0) 1000.0

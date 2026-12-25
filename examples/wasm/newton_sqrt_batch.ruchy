@@ -1,6 +1,6 @@
 -- Batch Newton-Raphson inverse square root 1/sqrt(x) on 8 inputs + residual check
 def inv_sqrt (x : f64) : f64 :=
-  let mut y := 0.5
+  let mut y := 0.1
   for _iter in 0..18 do
     y := 0.5 * y * (3.0 - x * y * y)
   y

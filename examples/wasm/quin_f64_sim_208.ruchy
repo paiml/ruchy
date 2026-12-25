@@ -1,3 +1,0 @@
-def main : f64 :=
-  let v := lerp_f64 5.000 1.950 (smoothstep_f64 0.0 1.0 0.180)
-  clamp_f64 v (0.0 - 1000.0) 1000.0

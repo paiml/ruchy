@@ -13,6 +13,7 @@ use super::sums::Sums;
 use super::{alias, copied, inner, reg_ty, Emit};
 use crate::ast::BinOp;
 use crate::ir::{Const, Func, Op, Reg};
+use crate::regs::RegSet;
 use crate::types::Ty;
 use std::collections::HashSet;
 
@@ -20,8 +21,8 @@ use std::collections::HashSet;
 const MOST: usize = 4;
 
 /// The registers of `f` whose value comes from an element of a vector.
-pub(super) fn data(f: &Func) -> HashSet<Reg> {
-    let mut data = HashSet::new();
+pub(super) fn data(f: &Func) -> RegSet {
+    let mut data = HashSet::default();
     loop {
         let before = data.len();
         read(&f.body, &mut data);
@@ -31,7 +32,7 @@ pub(super) fn data(f: &Func) -> HashSet<Reg> {
     }
 }
 
-fn read(ops: &[Op], data: &mut HashSet<Reg>) {
+fn read(ops: &[Op], data: &mut RegSet) {
     for op in ops {
         let (dst, from) = crate::verify::parts(op);
         let numbers = matches!(
@@ -51,7 +52,7 @@ fn read(ops: &[Op], data: &mut HashSet<Reg>) {
 fn own(side: &[Op], d: Reg, named: &[u32]) -> bool {
     let mut here = vec![0; named.len()];
     alias::count(side, &mut here);
-    let mut made = HashSet::new();
+    let mut made = HashSet::default();
     let before = side.split_last().map_or(side, |(_, before)| before);
     alias::writes(before, &mut made);
     (made.into_iter()).all(|r| r != d && here.get(r as usize) == named.get(r as usize))

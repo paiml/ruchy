@@ -1,0 +1,52 @@
+//! Wave 18+19+20 (v5.18.0) 30x consolidated mega-release test suite:
+//! - Direct WASM 19.0: Core WASM 1.0 MVP `SEC_TABLE` + `SEC_ELEM` + `call_indirect` for dynamic `Ty::Fn` parameters
+//! - Direct WASM 19.1: Native capturing closures (`Op::Closure`) in `Op::CallReg`, `map`, and `fold`
+//! - Prover Power 16.0: Lean `Val::Variant` propagation through `Op::Variant` + `match` / `Op::Payload`
+//! - 28th–31st flagship < 4 KiB zero-WASI sims (30 `.ruchy` flagship Direct-WASM sims milestone!)
+
+use crate::four::{engines, proven};
+
+#[test]
+fn wave18_direct_wasm_call_indirect_and_dynamic_map_fold() {
+    let src = r#"
+def apply_twice (f : Int -> Int) (x : Int) : Int := f (f x)
+def run_map_fold (f : Int -> Int) (g : Int -> Int -> Int) (xs : Vec Int 4) : Int :=
+  fold g 0 (map f xs)
+def inc (x : Int) : Int := x + 3
+def dbl (x : Int) : Int := x * 2
+def add (a : Int) (b : Int) : Int := a + b
+def main : Int :=
+  apply_twice inc 10 + apply_twice dbl 5 + run_map_fold dbl add [1, 2, 3, 4]
+"#;
+    assert_eq!(engines(src), "56");
+}
+
+#[test]
+fn wave18_direct_wasm_capturing_closures_in_callreg_map_fold() {
+    let src = r#"
+def main : Int :=
+  let scale := 5
+  let bias := 2
+  let f := fun x => x * scale + bias
+  let ys := map (fun x => x * scale - bias) [1, 2, 3, 4]
+  let total_y := fold (fun acc x => acc + x + bias) 0 ys
+  f 10 + total_y
+"#;
+    assert_eq!(engines(src), "102");
+}
+
+#[test]
+fn wave18_prover_val_variant_through_match_payload() {
+    proven(
+        r#"
+type MaybeBuf := | Empty | Ready (Vec f64 ?) Nat
+def read_wrapped (i : Nat) : f64 requires i < 4 :=
+  let wrapped := Ready (zeros 4) i
+  match wrapped
+    | Empty => 0.0
+    | Ready buf idx => buf[idx]
+
+def main : f64 := read_wrapped 2
+"#,
+    );
+}

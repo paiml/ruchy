@@ -4,7 +4,7 @@
 //! `parse::MAX_DEPTH`), and the passes after it walk the tree
 //! recursively. A tree of that height needs more stack than a thread
 //! gets by default, so each pass runs on a thread of its own with
-//! `STACK` bytes. `tests/check.rs` checks the tallest trees the parser
+//! `STACK` bytes. `tests/suite/check.rs` checks the tallest trees the parser
 //! gives.
 //!
 //! Without threads (WebAssembly) the pass runs on the caller's stack and
@@ -26,14 +26,28 @@ pub(crate) fn deep<T: Send>(f: impl Fn() -> T + Sync) -> T {
 /// cannot be started, `f` runs on the caller's stack.
 #[cfg(not(target_family = "wasm"))]
 fn with_stack<T: Send>(bytes: usize, f: impl Fn() -> T + Sync) -> T {
+    let gave = std::sync::Mutex::new(None);
+    on_thread(bytes, &|| {
+        let value = f();
+        *gave.lock().expect("no other thread holds it") = Some(value);
+    });
+    let gave = gave.into_inner().expect("a panic went to the caller");
+    gave.expect("`on_thread` runs it")
+}
+
+/// `with_stack` for a function that gives nothing: with the type of the
+/// result as a parameter, the code around a thread is in the binary again
+/// for each type.
+#[cfg(not(target_family = "wasm"))]
+fn on_thread(bytes: usize, f: &(dyn Fn() + Sync)) {
     let joined = std::thread::scope(|s| {
         let started = std::thread::Builder::new()
             .stack_size(bytes)
-            .spawn_scoped(s, &f);
+            .spawn_scoped(s, f);
         started.ok().map(|handle| handle.join())
     });
     match joined {
-        Some(Ok(value)) => value,
+        Some(Ok(())) => (),
         Some(Err(panic)) => std::panic::resume_unwind(panic),
         None => f(),
     }

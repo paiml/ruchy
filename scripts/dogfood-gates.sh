@@ -69,7 +69,7 @@ run_gate() {
 self_test() {
     local tmp empty_m bad_m ok_m
     tmp=$(mktemp -d)
-    trap 'rm -rf "$tmp"' RETURN
+    trap 'rm -rf "${tmp:?}"' RETURN
     empty_m="$tmp/empty.toml"
     printf '[package]\nname = "demo"\n' > "$empty_m"
     if bash "$0" --list --manifest "$empty_m" >/dev/null 2>&1; then

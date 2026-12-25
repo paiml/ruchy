@@ -13,7 +13,7 @@ use std::fmt::Write;
 const SCHEMA: &str = "ruchy.replace.report/1";
 
 /// What became of the Rust file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Outcome {
     Written,
     /// With `--dry-run`: it would have been.

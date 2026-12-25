@@ -14,6 +14,7 @@ pub const SET: [&str; 12] = [
 ];
 
 /// A file of the set: from `corpus/` if it is there, else `bench/r5/`.
+#[allow(dead_code)]
 pub fn text(name: &str, extension: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let file = format!("{name}.{extension}");
@@ -44,6 +45,7 @@ pub fn names(extension: &str) -> Vec<String> {
     names
 }
 
+#[allow(dead_code)]
 pub fn median(mut times: Vec<f64>) -> f64 {
     times.sort_by(f64::total_cmp);
     (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0
@@ -65,6 +67,7 @@ pub struct Host {
 
 /// Waits up to two minutes for the load of the build to leave the host,
 /// and prints what the figures were taken on.
+#[allow(dead_code)]
 pub fn host() -> Host {
     let load = || {
         let all = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();

@@ -201,7 +201,7 @@ export_bundle() {
   : > "$jsonl"
 
   local count=0
-  local rel_dir full_dir f rel_path sha bytes
+  local rel_dir full_dir every f rel_path sha bytes
   for rel_dir in "$@"; do
     if is_excluded_path "$rel_dir"; then
       echo "export-hf-bundle: REFUSED excluded source directory $rel_dir (FALSIFY-RUCHY-08)" >&2
@@ -212,11 +212,23 @@ export_bundle() {
       echo "export-hf-bundle: missing source directory $full_dir" >&2
       return 1
     fi
+    # Such a folder holds one file of each kind. The others are written from its table.
+    every=""
+    if [ -f "$full_dir/variants.txt" ]; then
+      every=$(mktemp -d) || return 1
+      if ! bash "$src_root/scripts/examples.sh" "$full_dir" "$every"; then
+        rm -rf "${every:?}"
+        echo "export-hf-bundle: cannot write the variants of $rel_dir" >&2
+        return 1
+      fi
+      full_dir="$every"
+    fi
     for f in "$full_dir"/*.ruchy "$full_dir"/*.yaml; do
       [ -f "$f" ] || continue
       rel_path="$rel_dir/$(basename "$f")"
       if is_excluded_path "$rel_path"; then
         echo "export-hf-bundle: REFUSED excluded source file $rel_path (FALSIFY-RUCHY-08)" >&2
+        if [ -n "$every" ]; then rm -rf "$every"; fi
         return 1
       fi
       sha=$(sha256sum "$f" | awk '{print $1}')
@@ -231,6 +243,7 @@ export_bundle() {
       ' "$f" >> "$jsonl"
       count=$((count + 1))
     done
+    if [ -n "$every" ]; then rm -rf "$every"; fi
   done
 
   if [ "$count" -eq 0 ]; then

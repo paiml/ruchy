@@ -39,7 +39,8 @@ enum Slot {
 }
 
 /// The two types did not unify.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Mismatch;
 
 #[derive(Default)]

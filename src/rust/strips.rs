@@ -23,6 +23,7 @@ use super::window::writes;
 use super::{bare, held, inner, reg_ty, Emit, R};
 use crate::ast::BinOp;
 use crate::ir::{Const, Func, Op, Reg};
+use crate::regs::RegMap;
 use crate::types::Ty;
 use std::collections::HashMap;
 
@@ -52,7 +53,7 @@ enum Number {
 struct Seen<'a> {
     f: &'a Func,
     /// How many places in the loop write each register.
-    wrote: HashMap<Reg, u32>,
+    wrote: RegMap<u32>,
     /// The vectors that may have strips.
     read: Vec<Reg>,
     /// Each read of an element in a strip of a vector: the vector, the size of
@@ -75,7 +76,7 @@ struct Strips<'a> {
 
 impl Seen<'_> {
     /// The number `op` makes from `known` ones.
-    fn number(&self, known: &HashMap<Reg, Number>, op: &Op) -> Option<(Reg, Number)> {
+    fn number(&self, known: &RegMap<Number>, op: &Op) -> Option<(Reg, Number)> {
         use Number::{Fixed, Place, Turn};
         let (d, number) = match op {
             Op::Const(d, Const::Nat(n)) => (*d, Fixed(*n)),
@@ -105,7 +106,7 @@ impl Seen<'_> {
     }
 
     /// Goes through `ops` in order. What a branch finds out holds only in it.
-    fn walk(&mut self, ops: &[Op], known: &mut HashMap<Reg, Number>) {
+    fn walk(&mut self, ops: &[Op], known: &mut RegMap<Number>) {
         for op in ops {
             let id = std::ptr::from_ref(op);
             if let Op::Index(_, a, i) = op {
@@ -157,7 +158,7 @@ fn counted(ops: &[Op]) -> Option<Turns<'_>> {
     let [test @ Op::Bin(c, BinOp::Lt, var, hi), rest @ ..] = ops else {
         return None;
     };
-    let mut wrote = HashMap::new();
+    let mut wrote = HashMap::default();
     writes(ops, &mut wrote);
     let once = |r: &Reg| wrote.get(r) == Some(&1);
     // From the last of the three steps to the first.
@@ -212,7 +213,7 @@ fn turns(op: &Op) -> Option<Turns<'_>> {
 /// it only reads, those of which it reads two places or more.
 fn find<'a>(f: &Func, slices: &[Reg], op: &'a Op) -> Option<Strips<'a>> {
     let turns = turns(op)?;
-    let mut wrote = HashMap::new();
+    let mut wrote = HashMap::default();
     writes(turns.ops, &mut wrote);
     if turns.test.is_none() && wrote.contains_key(&turns.var) {
         return None;
@@ -226,7 +227,10 @@ fn find<'a>(f: &Func, slices: &[Reg], op: &'a Op) -> Option<Strips<'a>> {
         reads: Vec::new(),
         made: Vec::new(),
     };
-    seen.walk(turns.ops, &mut HashMap::from([(turns.var, Number::Turn)]));
+    seen.walk(
+        turns.ops,
+        &mut RegMap::from_iter([(turns.var, Number::Turn)]),
+    );
     let Seen { reads, made, .. } = seen;
     let mut list = Vec::new();
     for (_, of, size, at) in &reads {

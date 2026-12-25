@@ -14,7 +14,7 @@ const PRODUCT: u8 = 7;
 pub(super) const UNARY: u8 = 8;
 const POSTFIX: u8 = 9;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct Expr {
     pub text: String,
     binds: u8,
@@ -43,7 +43,7 @@ pub(super) struct Expr {
 impl Expr {
     fn new(text: String, binds: u8, from: &[&Expr]) -> Expr {
         let mut vars: Vec<Reg> = from.iter().flat_map(|e| e.vars.clone()).collect();
-        vars.sort_unstable();
+        vars.sort();
         vars.dedup();
         Expr {
             text,

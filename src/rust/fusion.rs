@@ -11,6 +11,7 @@
 //! first finish all elements (`maps`): their fault would have come first.
 
 use crate::ir::{Func, Module, Op, Reg};
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
 use std::collections::{HashMap, HashSet};
 
@@ -19,16 +20,16 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct FusionPlan {
     /// Registers defined as a direct `Op::FnRef(reg, name)` (never overwritten).
-    pub fn_refs: HashMap<Reg, String>,
+    pub fn_refs: RegMap<String>,
     /// Maps a consumed `map` destination register `r` to `(chain_of_fn_names, root_xs_reg)`.
-    pub fused_maps: HashMap<Reg, (Vec<String>, Reg)>,
+    pub fused_maps: RegMap<(Vec<String>, Reg)>,
     /// Intermediate `map` destination registers skipped because their consumer
     /// fuses the entire chain.
-    pub skip_map_dsts: HashSet<Reg>,
+    pub skip_map_dsts: RegSet,
     /// `FnRef` registers whose every use is specialized to a direct call
     /// (`map` or `fold`), so neither their `let mut rN` declaration nor their
     /// `Rc<dyn Fn>` closure wrapper needs to be emitted.
-    pub dead_fn_refs: HashSet<Reg>,
+    pub dead_fn_refs: RegSet,
 }
 
 /// The functions that do nothing but compute, whatever they are given, and
@@ -55,7 +56,7 @@ pub(crate) fn pure(module: &Module) -> HashSet<&str> {
     }
     let plain = |f: &&Func| f.effects.is_pure() && !f.regs.iter().any(holds);
     let mut left: Vec<&Func> = module.fns.iter().filter(plain).collect();
-    let mut known = HashSet::new();
+    let mut known = HashSet::default();
     // Those that call none, those that call only these, and so on: one that
     // calls itself, or is called by what it calls, never gets in.
     loop {
@@ -90,8 +91,8 @@ pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
         pure.contains(next) && chain.iter().all(|one| pure.contains(one.as_str()))
     };
     let mut plan = FusionPlan::default();
-    let mut def_count: HashMap<Reg, usize> = HashMap::new();
-    let mut use_count: HashMap<Reg, usize> = HashMap::new();
+    let mut def_count: RegMap<usize> = HashMap::default();
+    let mut use_count: RegMap<usize> = HashMap::default();
     count_defs_uses(&f.body, &mut def_count, &mut use_count);
 
     for op in &f.body {
@@ -102,7 +103,7 @@ pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
         }
     }
 
-    let finalize_pending = |pending: &mut HashMap<Reg, PendingMap>, plan: &mut FusionPlan| {
+    let finalize_pending = |pending: &mut RegMap<PendingMap>, plan: &mut FusionPlan| {
         // If a pending chain had >= 2 stages (`map(g, map(f, xs))`) and was NOT
         // consumed by an outer `sum`/`fold`/`map`, fuse its inner stages into the
         // outermost `map` (which still executes and allocates 1 Vec).
@@ -119,7 +120,7 @@ pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
         }
     };
 
-    let mut pending_maps: HashMap<Reg, PendingMap> = HashMap::new();
+    let mut pending_maps: RegMap<PendingMap> = HashMap::default();
     for op in &f.body {
         match op {
             Op::Prim(d, name, args) if name == "map" && args.len() == 2 => {
@@ -220,13 +221,13 @@ pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
 
     // Mark FnRef registers whose every use is a specialized `map`/`fold` callback
     // (and never referenced in contracts) so `Rc<dyn Fn>` boxing is elided completely.
-    let mut contract_uses: HashMap<Reg, usize> = HashMap::new();
-    let mut contract_defs: HashMap<Reg, usize> = HashMap::new();
+    let mut contract_uses: RegMap<usize> = HashMap::default();
+    let mut contract_defs: RegMap<usize> = HashMap::default();
     for c in f.requires.iter().chain(&f.ensures) {
         count_defs_uses(&c.ops, &mut contract_defs, &mut contract_uses);
         *contract_uses.entry(c.holds).or_insert(0) += 1;
     }
-    let mut specialized_uses: HashMap<Reg, usize> = HashMap::new();
+    let mut specialized_uses: RegMap<usize> = HashMap::default();
     count_specialized_fn_uses(&f.body, &plan.fn_refs, &mut specialized_uses);
     for &r in plan.fn_refs.keys() {
         let total = use_count.get(&r).copied().unwrap_or(0);
@@ -240,11 +241,7 @@ pub(crate) fn analyze(f: &Func, pure: &HashSet<&str>) -> FusionPlan {
     plan
 }
 
-fn count_specialized_fn_uses(
-    ops: &[Op],
-    fn_refs: &HashMap<Reg, String>,
-    out: &mut HashMap<Reg, usize>,
-) {
+fn count_specialized_fn_uses(ops: &[Op], fn_refs: &RegMap<String>, out: &mut RegMap<usize>) {
     for op in ops {
         if let Op::Prim(_, name, args) = op {
             if ((name == "map" && args.len() == 2) || (name == "fold" && args.len() == 3))
@@ -259,7 +256,7 @@ fn count_specialized_fn_uses(
     }
 }
 
-fn count_defs_uses(ops: &[Op], defs: &mut HashMap<Reg, usize>, uses: &mut HashMap<Reg, usize>) {
+fn count_defs_uses(ops: &[Op], defs: &mut RegMap<usize>, uses: &mut RegMap<usize>) {
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         if let Some(d) = dst {

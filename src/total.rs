@@ -25,9 +25,10 @@
 //! on calls in progress. To end is not to succeed.
 
 use crate::lex::Pos;
+use crate::ordered::{Map, Set};
 use crate::typed::{Fallback, TExpr, TFn, TKind, TPat, TStmt};
 use crate::types::{Ty, TypeDef, TypeDefBody};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 type Types = BTreeMap<String, TypeDef>;
 type Why = (Pos, String);
@@ -58,8 +59,8 @@ pub(crate) fn fallbacks(types: &Types, fns: &[TFn]) -> Vec<Fallback> {
 
 /// The functions proven: the set grows from those that rely on no other
 /// until nothing more can be added.
-fn proven<'a>(marked: &[&'a TFn], local: &[Result<Callees, Why>]) -> BTreeSet<&'a str> {
-    let mut proven = BTreeSet::new();
+fn proven<'a>(marked: &[&'a TFn], local: &[Result<Callees, Why>]) -> Set<&'a str> {
+    let mut proven = Set::new();
     loop {
         let before = proven.len();
         for (f, facts) in marked.iter().zip(local) {
@@ -76,7 +77,7 @@ fn proven<'a>(marked: &[&'a TFn], local: &[Result<Callees, Why>]) -> BTreeSet<&'
 
 /// A function relied on that is not proven, as a reason: of several,
 /// the first by name.
-fn unproven_callee(callees: &Callees, proven: &BTreeSet<&str>, marked: &[&TFn]) -> Option<Why> {
+fn unproven_callee(callees: &Callees, proven: &Set<&str>, marked: &[&TFn]) -> Option<Why> {
     let (name, pos) = callees.iter().find(|(c, _)| !proven.contains(c.as_str()))?;
     let kind = if marked.iter().any(|f| &f.name == name) {
         "not proven to end"
@@ -88,7 +89,7 @@ fn unproven_callee(callees: &Callees, proven: &BTreeSet<&str>, marked: &[&TFn]) 
 
 /// The other declared functions a function uses, each with the first
 /// place it is used.
-type Callees = BTreeMap<String, Pos>;
+type Callees = Map<String, Pos>;
 
 /// What one function shows on its own: the functions it relies on, or
 /// why it is outside the rules whatever they turn out to be.
@@ -127,7 +128,7 @@ fn alone(types: &Types, f: &TFn) -> Result<Callees, Why> {
 /// Whether a function is written anywhere in the type, the declared
 /// types it names included.
 fn has_fn(ty: &Ty, types: &Types) -> bool {
-    fn go(ty: &Ty, types: &Types, seen: &mut BTreeSet<String>) -> bool {
+    fn go(ty: &Ty, types: &Types, seen: &mut Set<String>) -> bool {
         match ty {
             Ty::Fn(..) => true,
             Ty::Int
@@ -160,7 +161,7 @@ fn has_fn(ty: &Ty, types: &Types) -> bool {
             }
         }
     }
-    go(ty, types, &mut BTreeSet::new())
+    go(ty, types, &mut Set::new())
 }
 
 /// How a name stands to a parameter, by the parameter's index.
@@ -290,7 +291,7 @@ impl<'a> Walk<'a> {
     /// A declared function named other than as the head of a call.
     fn global(&mut self, name: &str, pos: Pos) -> Result<(), Why> {
         if name != self.me {
-            self.callees.entry(name.to_string()).or_insert(pos);
+            self.callees.or_insert(name.to_string(), pos);
             return Ok(());
         }
         let why = if self.nparams == 0 {

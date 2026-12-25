@@ -1,8 +1,25 @@
 //! ruchy 5.0 core. So far: the lexer, the syntax tree and the parser of
 //! the terse skin, the type checker, and the typed IR with the lowering to
-//! it, and the interpreter that runs it. Its only dependencies are aprender crates.
+//! it, and the interpreter that runs it. It has no dependencies; its tests use aprender crates.
 // `unsafe` is allowed in `jit::exe` alone, which says why.
 #![deny(unsafe_code)]
+
+/// `format!`, for all modules below. That of the standard library puts the
+/// case of a text without arguments, with an allocation and a copy, into each
+/// of the 1,500 places that use it; this one is a call. Clippy knows only the
+/// other, so it sees that one.
+#[cfg(not(clippy))]
+macro_rules! format {
+    ($($all:tt)*) => {
+        $crate::formatted(::std::format_args!($($all)*))
+    };
+}
+
+#[cfg(not(clippy))]
+#[inline(never)]
+fn formatted(all: std::fmt::Arguments) -> String {
+    std::fmt::format(all)
+}
 
 mod agg;
 mod aprender;
@@ -20,7 +37,6 @@ pub mod contract;
 pub mod det_math;
 pub mod effect;
 pub mod english;
-mod fft;
 mod floats;
 mod io;
 pub mod ir;
@@ -46,13 +62,14 @@ mod mcp_client;
 #[cfg(not(target_family = "wasm"))]
 pub mod mcp_http;
 pub mod oblige;
+mod ordered;
 pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
-mod rand;
 pub mod rattle;
 pub mod recipe;
+mod regs;
 #[cfg(not(target_family = "wasm"))]
 mod replace;
 mod rewrite;
@@ -60,10 +77,8 @@ pub mod rust;
 #[cfg(not(target_family = "wasm"))]
 mod search;
 pub mod sites;
-mod sparse;
 mod stack;
 mod temp;
-mod tensor;
 mod total;
 pub mod typed;
 pub mod types;

@@ -43,6 +43,10 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
           components: clippy, rustfmt
+      # The 60 crates that the site is built from. The site itself builds in a second.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: site
       - name: Test, lint, and build Brick-tier WASM dashboard
         run: |
           cargo fmt --manifest-path site/Cargo.toml --check

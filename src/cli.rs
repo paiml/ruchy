@@ -149,7 +149,7 @@ fn parse_engine(name: &str) -> Result<vm::Engine, String> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 struct CliOpts {
     engine: Option<vm::Engine>,
     format_json: bool,
@@ -1090,7 +1090,7 @@ fn bench_transpiled_rust(
         last = String::from_utf8_lossy(&out.stdout).trim().to_string();
     }
     let _ = std::fs::remove_dir_all(&dir);
-    times.sort_by(|a, b| a.total_cmp(b));
+    times.sort_by(f64::total_cmp);
     Ok((times[times.len() / 2], last))
 }
 
@@ -1110,7 +1110,7 @@ fn bench_engine(
         last = res.map_err(|f| format!("{file}: fault: {f}\n"))?;
         times.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
-    times.sort_by(|a, b| a.total_cmp(b));
+    times.sort_by(f64::total_cmp);
     Ok((times[times.len() / 2], last))
 }
 

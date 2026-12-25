@@ -985,7 +985,7 @@ pub(crate) struct Remote {
 
 /// Why a call of a tool on another server gave no value: a variant of
 /// `McpError` each, in the order the prelude declares them.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) enum Refused {
     /// No connection, or it ended or went quiet before a reply.
     Unreachable,

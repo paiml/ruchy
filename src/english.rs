@@ -538,7 +538,7 @@ enum Todo {
 
 type Toks = Vec<(Tok, Pos)>;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Lexeme {
     Word(String),
     Num(Tok),

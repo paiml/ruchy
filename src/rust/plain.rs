@@ -18,11 +18,13 @@ use super::plain_prims::PrimCx;
 use super::{inner, R};
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Func, Op, Reg};
+use crate::ordered::{Map, Set};
+use crate::regs::RegSet;
 use crate::types::Ty;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 
 /// How a loop over parts of slices is to be written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Lanes {
     /// As any other loop.
     #[default]
@@ -34,7 +36,7 @@ pub(crate) enum Lanes {
 }
 
 /// How a body is to be written.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Style {
     /// `min`, `max` and `clamp` by constants as plain comparisons.
     pub fixed_bounds: bool,
@@ -42,10 +44,10 @@ pub(crate) struct Style {
     /// Attributes a function of the body needs, whole lines.
     pub attributes: String,
     /// Built-ins the Rust file already has: the name here, the name there.
-    pub have: BTreeMap<String, String>,
+    pub have: Map<String, String>,
     /// The parameters that are, or hold, a smaller whole number than the
     /// `u64` of a `Nat`: the name, and the type in Rust.
-    pub small: BTreeMap<String, &'static str>,
+    pub small: Map<String, &'static str>,
     /// Whether the function returns a `usize` for a `Nat`.
     pub to_usize: bool,
 }
@@ -139,30 +141,30 @@ struct Writer<'a> {
     writes: Vec<u32>,
     reads: Vec<u32>,
     /// The registers written where they are read, and only there.
-    inline: HashSet<Reg>,
-    names: BTreeMap<Reg, Expr>,
+    inline: RegSet,
+    names: Map<Reg, Expr>,
     /// Expressions not written yet, in the order they were computed.
     pending: Vec<(Reg, Expr)>,
-    declared: HashSet<Reg>,
-    taken: BTreeSet<String>,
+    declared: RegSet,
+    taken: Set<String>,
     count: u32,
     /// The register the next operation passes on as it is.
     passed: Option<Reg>,
     /// The blocks and loops around: the label, and whether it is a loop.
     around: Vec<(String, bool)>,
     /// The registers only one `if` writes, as its value.
-    single: HashSet<Reg>,
+    single: RegSet,
     /// The registers written once, as this number.
-    numbers: BTreeMap<Reg, u64>,
+    numbers: Map<Reg, u64>,
     /// The registers that are arrays, and their lengths.
-    arrays: BTreeMap<Reg, u64>,
+    arrays: Map<Reg, u64>,
     /// The registers that are a `usize` and only the place of an element.
-    places: HashSet<Reg>,
+    places: RegSet,
     window: Option<lanes::Window>,
     /// The places in a slice that no operation left in the body moves on.
     still: Vec<String>,
     /// What is read after each of the lists around, or on their next turn.
-    live: Vec<BTreeSet<Reg>>,
+    live: Vec<Set<Reg>>,
     /// Functions for loops, and how many.
     helpers: String,
     helpers_made: u32,
@@ -178,18 +180,18 @@ impl<'a> Writer<'a> {
             f,
             writes: vec![0; f.regs.len()],
             reads: vec![0; f.regs.len()],
-            inline: HashSet::new(),
-            names: BTreeMap::new(),
+            inline: HashSet::default(),
+            names: Map::new(),
             pending: Vec::new(),
-            declared: HashSet::new(),
+            declared: HashSet::default(),
             taken: params.iter().chain(style.have.values()).cloned().collect(),
             count: 0,
             passed: None,
             around: Vec::new(),
-            single: HashSet::new(),
-            numbers: BTreeMap::new(),
-            arrays: BTreeMap::new(),
-            places: HashSet::new(),
+            single: HashSet::default(),
+            numbers: Map::new(),
+            arrays: Map::new(),
+            places: HashSet::default(),
             window: None,
             still: Vec::new(),
             live: Vec::new(),
@@ -233,7 +235,7 @@ impl<'a> Writer<'a> {
 
     /// Finds the registers written once and read once, in the same list.
     fn pick(&mut self, ops: &[Op], last: Option<Reg>) {
-        let mut here = HashSet::new();
+        let mut here = RegSet::default();
         for op in ops {
             let (dst, read) = crate::verify::parts(op);
             self.inline
@@ -598,7 +600,7 @@ impl<'a> Writer<'a> {
 
     /// Declares the registers first written inside `op` and used after it.
     fn declare(&mut self, op: &Op, rest: &[Op], value: Option<Reg>) {
-        let (mut inside, mut after) = (BTreeSet::new(), BTreeSet::new());
+        let (mut inside, mut after) = (Set::new(), Set::new());
         for ops in inner(op) {
             written(ops, &mut inside);
         }
@@ -628,11 +630,11 @@ impl<'a> Writer<'a> {
         let cond = self.take(cond);
         self.flush(|e| e.panics);
         // What a branch writes, an expression computed before it must not see.
-        let mut changed = BTreeSet::new();
+        let mut changed = Set::new();
         written(then, &mut changed);
         written(other, &mut changed);
         self.flush(|e| e.vars.iter().any(|r| changed.contains(r)));
-        let mut read = BTreeSet::new();
+        let mut read = Set::new();
         used(then, &mut read);
         used(other, &mut read);
         let then = self.inside(then, tail)?;
@@ -678,7 +680,7 @@ impl<'a> Writer<'a> {
 
     /// Writes what a loop would compute again, or see changed.
     fn settle(&mut self, ops: &[Op]) {
-        let mut changed = BTreeSet::new();
+        let mut changed = Set::new();
         written(ops, &mut changed);
         self.flush(|e| e.panics || e.vars.iter().any(|r| changed.contains(r)));
     }
@@ -768,11 +770,11 @@ impl<'a> Writer<'a> {
 }
 
 /// What `ops` reads that has its value from before them.
-fn read_first(ops: &[Op]) -> BTreeSet<Reg> {
-    let (mut out, mut given) = (BTreeSet::new(), BTreeSet::new());
+fn read_first(ops: &[Op]) -> Set<Reg> {
+    let (mut out, mut given) = (Set::new(), Set::new());
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
-        let mut read: BTreeSet<Reg> = read.into_iter().collect();
+        let mut read: Set<Reg> = read.into_iter().collect();
         for ops in inner(op) {
             read.extend(read_first(ops));
         }
@@ -804,7 +806,7 @@ fn most_writes(ops: &[Op], reg: Reg) -> u32 {
     ops.iter().map(one).sum()
 }
 
-fn written(ops: &[Op], out: &mut BTreeSet<Reg>) {
+fn written(ops: &[Op], out: &mut Set<Reg>) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         for ops in inner(op) {
@@ -813,7 +815,7 @@ fn written(ops: &[Op], out: &mut BTreeSet<Reg>) {
     }
 }
 
-fn used(ops: &[Op], out: &mut BTreeSet<Reg>) {
+fn used(ops: &[Op], out: &mut Set<Reg>) {
     for op in ops {
         let (dst, read) = crate::verify::parts(op);
         out.extend(dst);

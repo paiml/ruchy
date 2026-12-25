@@ -6,14 +6,15 @@
 //! first, or with no function that calls itself, nothing is written.
 
 use crate::ir::{Func, Op, Reg};
+use crate::ordered::Set;
 use crate::types::Ty;
 use crate::vm::{MAX_CALL_DEPTH, MAX_STACK_REGISTERS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashMap;
 
 /// Whether the calls in progress of these functions can hold more registers
 /// than the interpreter allows.
 pub(super) fn counted(fns: &[&Func]) -> bool {
-    let by_name: BTreeMap<&str, &Func> = fns.iter().map(|f| (f.name.as_str(), *f)).collect();
+    let by_name: HashMap<&str, &Func> = fns.iter().map(|f| (f.name.as_str(), *f)).collect();
     let unknown = fns.iter().any(|f| takes_functions(f));
     // Each function that does not call itself is in progress once at most.
     let once: usize = fns.iter().map(|f| f.regs.len()).sum();
@@ -48,7 +49,7 @@ pub(super) const OWN: [&str; 4] = ["memory", "__ruchy_fault", "__ruchy_depth", "
 
 /// Refuses to export a function under a name the module has for itself: no
 /// host takes a module with two exports of one name.
-pub(super) fn exportable(names: &BTreeSet<&str>) -> Result<(), String> {
+pub(super) fn exportable(names: &Set<&str>) -> Result<(), String> {
     match OWN.iter().find(|own| names.contains(*own)) {
         Some(name) => Err(format!(
             "direct WASM exports `{name}` of its own; give the function another name to export it"

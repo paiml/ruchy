@@ -1,5 +1,0 @@
-def main : f64 :=
-  let a := f64_to_f32 2.250
-  let b := f64_to_f32 5.250
-  let z := f64_to_f32 0.0
-  f32_to_f64 (min_f32 a b + max_f32 a b + copysign_f32 a (z - b))

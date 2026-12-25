@@ -420,7 +420,7 @@ impl Prim {
 /// how many.
 pub(crate) type Args = (u32, u32);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(crate) enum Ins {
     /// A constant of the function, by index.
     Const(Reg, u32),

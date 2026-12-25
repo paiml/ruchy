@@ -1,1 +1,0 @@
-def main : f32 := ceil_f32 7.250

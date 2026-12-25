@@ -3,10 +3,12 @@
 //! trusted: Lean does each again and compares.
 
 use crate::ir::{Const, Func, Module, Op, Reg};
+use crate::ordered::Set;
 use crate::recipe::{Step, What};
+use crate::regs::RegSet;
 use crate::rust::inner;
 use crate::types::{Size, Ty};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// Where an operation is: its place in a list, and which list of it to go
 /// on in, `true` for the first.
@@ -27,14 +29,16 @@ fn loops(ops: &[Op], at: &mut Path, out: &mut Vec<Path>) {
 }
 
 /// What a step came to: what Lean needs to do it again.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Done {
     func: String,
     path: Path,
     how: How,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum How {
     /// The turns, the first new register, and those that are the loop's
     /// alone.
@@ -123,11 +127,11 @@ fn jam(func: &mut Func, which: usize, many: u32) -> Result<(Path, How), String> 
     let one = std::slice::from_ref(&ops[k]);
     let mut here = vec![0; regs.len()];
     crate::rust::count_named(one, &mut here);
-    let mut written = HashSet::new();
+    let mut written = HashSet::default();
     writes(one, &mut written);
     let mut dead: Vec<Reg> = written.into_iter().collect();
     dead.retain(|r| here[*r as usize] == named[*r as usize]);
-    dead.sort_unstable();
+    dead.sort();
     if !matches!(ops[k], Op::For(i, ..) if matches!(regs[i as usize], Ty::Nat)) {
         return Err("the loop does not count `Nat`s".to_string());
     }
@@ -339,8 +343,8 @@ fn bind<T: Clone + PartialEq>(names: &mut HashMap<String, T>, name: &str, to: &T
 /// The names in types.
 #[derive(Default)]
 struct Used {
-    types: BTreeSet<String>,
-    sizes: BTreeSet<String>,
+    types: Set<String>,
+    sizes: Set<String>,
 }
 
 impl Used {
@@ -362,7 +366,7 @@ impl Used {
 }
 
 /// Adds the registers `ops` writes to `out`.
-pub(crate) fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
+pub(crate) fn writes(ops: &[Op], out: &mut RegSet) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         if let Op::For(var, ..) = op {
@@ -623,12 +627,12 @@ fn apart(a: &[Op], b: &[Op]) -> bool {
     if leaves(a, 0) || leaves(b, 0) {
         return false;
     }
-    let names = |ops: &[Op], other: &HashSet<Reg>| {
+    let names = |ops: &[Op], other: &RegSet| {
         let mut found = false;
         names(ops, &mut |r| found |= other.contains(&r));
         found
     };
-    let (mut wa, mut wb) = (HashSet::new(), HashSet::new());
+    let (mut wa, mut wb) = (HashSet::default(), HashSet::default());
     writes(a, &mut wa);
     writes(b, &mut wb);
     !names(b, &wa) && !names(a, &wb)
@@ -692,7 +696,7 @@ impl Src {
             Src::Get(a, i) => Src::Get(Box::new(a.over(op)?), i),
             Src::Bin(o, a, b) => Src::Bin(o, Box::new(a.over(op)?), Box::new(b.over(op)?)),
             Src::Reg(r) => {
-                let mut wrote = HashSet::new();
+                let mut wrote = HashSet::default();
                 writes(std::slice::from_ref(op), &mut wrote);
                 match op {
                     _ if !wrote.contains(&r) => Src::Reg(r),

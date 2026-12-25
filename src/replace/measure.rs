@@ -3,6 +3,7 @@
 
 use super::source::{Found, RustTy};
 use crate::ir::Func;
+use crate::ordered::Set;
 use crate::types::{Size, Ty};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
@@ -48,7 +49,7 @@ pub(super) struct Job<'a> {
 }
 
 /// The time of the original over that of a way: more than 1 is faster.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Speed {
     pub ratio: f64,
     pub before: f64,
@@ -347,9 +348,7 @@ fn lengths(func: &Func) -> Vec<Option<String>> {
 /// `let n_x = LENGTH;` for each length with a name, and the parameters.
 fn generator(job: &Job, length: &str, item: &str) -> String {
     let lengths = lengths(job.func);
-    let mut names: Vec<&String> = lengths.iter().flatten().collect();
-    names.sort();
-    names.dedup();
+    let mut names: Set<&str> = lengths.iter().flatten().map(String::as_str).collect();
     names.retain(|n| !n.starts_with(|c: char| c.is_ascii_digit()));
     let lets: String = names
         .iter()
@@ -468,26 +467,26 @@ fn program(job: &Job, mods: &[String]) -> String {
 pub(super) const MANY: usize = 100;
 pub(super) const FEW: usize = 12;
 
+/// Each of these once, the least first.
+pub(super) fn in_order<T: Ord>(all: impl IntoIterator<Item = T>) -> Vec<T> {
+    Set::from_iter(all).into_iter().collect()
+}
+
 /// The lengths around the whole numbers of the source, where a loop over
 /// a part of a slice ends.
 pub(super) fn turning(numbers: &[f64]) -> Vec<usize> {
     let whole = numbers
         .iter()
         .filter(|n| n.fract() == 0.0 && (4.0..=5000.0).contains(*n));
-    let mut out: Vec<usize> = whole
-        .take(FEW)
-        .flat_map(|n| {
-            [
-                *n as usize - 1,
-                *n as usize,
-                *n as usize + 1,
-                2 * *n as usize + 3,
-            ]
-        })
-        .collect();
-    out.sort_unstable();
-    out.dedup();
-    out
+    let near = whole.take(FEW).flat_map(|n| {
+        [
+            *n as usize - 1,
+            *n as usize,
+            *n as usize + 1,
+            2 * *n as usize + 3,
+        ]
+    });
+    in_order(near)
 }
 
 /// The lengths that are timed, and those around greater whole numbers of
@@ -499,10 +498,7 @@ fn far(numbers: &[f64], timed: &[usize]) -> Vec<usize> {
     let near = whole
         .take(FEW)
         .flat_map(|n| [*n as usize - 1, *n as usize, *n as usize + 1]);
-    let mut out: Vec<usize> = near.chain(timed.iter().copied()).collect();
-    out.sort_unstable();
-    out.dedup();
-    out
+    in_order(near.chain(timed.iter().copied()))
 }
 
 /// Whether the machine has the features of the function.
@@ -602,8 +598,7 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
         narrow.extend([n.next_up(), n.next_down(), -n.next_up(), -n.next_down()].map(f32::to_bits));
     }
     narrow.extend([f32::MAX, f32::MIN, f32::MIN_POSITIVE, f32::EPSILON].map(f32::to_bits));
-    narrow.sort_unstable();
-    narrow.dedup();
+    let narrow = in_order(narrow);
     let near = |n: i128| job.near(n);
     let mut whole: Vec<i128> = vec![-2, -1, 0, 1, 2, 3, 7, 64, 1 << 32, 1 << 53];
     whole.extend([i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX].map(i128::from));
@@ -616,8 +611,7 @@ fn numbers(name: &str, most: usize, job: &Job) -> String {
     let low = range.map_or(0.0, |(lo, _)| lo.ceil());
     whole.push(low as i128);
     whole.retain(|n| near(*n));
-    whole.sort_unstable();
-    whole.dedup();
+    let whole = in_order(whole);
     // Of a range without a number of the type, the nearest.
     let of = |fits: fn(i128) -> bool, nearest: String| {
         let all = whole.iter().filter(|n| fits(**n)).map(i128::to_string);
@@ -655,8 +649,7 @@ fn small(name: &str, most: usize, job: &Job) -> String {
     let list = |(ty, most): (&str, u64)| {
         let mut all = vec![0, 1, 2, 47, 48, most / 2, most / 2 + 1, most - 1, most];
         all.extend(around.iter().filter(|n| **n <= most));
-        all.sort_unstable();
-        all.dedup();
+        let all = in_order(all);
         format!("const {name}_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
     };
     let types = [

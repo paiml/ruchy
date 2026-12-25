@@ -1,5 +1,6 @@
-# The packages the build of ruchy may resolve: paiml crates only (R1).
-# tests/deps.rs fails if Cargo.lock names any other.
+# The packages Cargo.lock may name: paiml crates only (R1).
+# tests/suite/deps.rs fails if it names any other, and if ruchy needs one of them
+# for more than its tests: a build of ruchy has no dependency.
 aprender-fft
 aprender-rand
 aprender-solve

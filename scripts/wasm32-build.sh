@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # PMAT-136 -- the wasm32 build gate, as a standalone declared gate.
 #
-# This is the exact command scripts/pre-release-gate.sh stage 2 runs (and the one
-# the release workflow's Build WASM job runs): getrandom 0.3 needs its wasm_js
+# getrandom 0.3 needs its wasm_js
 # backend selected both as a dependency feature and as a cfg flag, so RUSTFLAGS
 # carries the cfg here the same way release.yml sets it (PMAT-129/130).
 #

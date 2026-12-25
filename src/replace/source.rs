@@ -5,7 +5,7 @@ use crate::types::Ty;
 use std::collections::HashSet;
 use std::ops::Range;
 
-#[derive(Debug)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct Found {
     /// From `pub`, `const` or `fn` to the `{`.
     pub head: Range<usize>,
@@ -57,7 +57,8 @@ impl Found {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(super) struct RustTy {
     pub item: &'static str,
     pub slice: bool,
@@ -133,7 +134,7 @@ impl RustTy {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Piece {
     Comment,
     /// A string or a character.

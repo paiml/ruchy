@@ -12,6 +12,7 @@
 
 use super::inner;
 use crate::ir::{Func, Op, Reg};
+use crate::regs::RegSet;
 use std::collections::HashSet;
 
 /// Adds to `all` how many places in `ops` name each register, read or
@@ -51,7 +52,7 @@ pub(crate) fn named(f: &Func) -> Vec<u32> {
 }
 
 /// Adds the registers `ops` writes to `out`.
-pub(super) fn writes(ops: &[Op], out: &mut HashSet<Reg>) {
+pub(super) fn writes(ops: &[Op], out: &mut RegSet) {
     for op in ops {
         out.extend(crate::verify::parts(op).0);
         if let Op::For(var, ..) = op {
@@ -100,7 +101,7 @@ pub(super) fn locals(
     op: &Op,
     named: &[u32],
     known: &[Reg],
-    taken: &HashSet<Reg>,
+    taken: &RegSet,
     held: &[Reg],
 ) -> Option<Vec<Reg>> {
     let op = std::slice::from_ref(op);
@@ -111,7 +112,7 @@ pub(super) fn locals(
     count(op, &mut here);
     let mut reads = vec![0; named.len()];
     super::count(op, &mut reads);
-    let mut wrote = HashSet::new();
+    let mut wrote = HashSet::default();
     writes(op, &mut wrote);
     let mut own = Vec::new();
     for r in wrote.into_iter().filter(|r| !held.contains(r)) {
@@ -121,18 +122,18 @@ pub(super) fn locals(
             return None;
         }
     }
-    own.sort_unstable();
+    own.sort();
     Some(own)
 }
 
 /// Leaves out of `taken` what a loop writes and does not read. The one read
 /// is before the loop or after it, and before it the value must stay: the
 /// loop may be a closure, which cannot hold a register that is given away.
-pub(super) fn outside(ops: &[Op], taken: &mut HashSet<Reg>) {
+pub(super) fn outside(ops: &[Op], taken: &mut RegSet) {
     for op in ops {
         if matches!(op, Op::Loop(_) | Op::For(..)) {
             let op = std::slice::from_ref(op);
-            let mut wrote = HashSet::new();
+            let mut wrote = HashSet::default();
             writes(op, &mut wrote);
             let most = wrote.iter().max().map_or(0, |r| *r as usize + 1);
             let mut reads = vec![0; most];
@@ -148,7 +149,7 @@ pub(super) fn outside(ops: &[Op], taken: &mut HashSet<Reg>) {
 mod tests {
     use super::locals;
     use crate::ir::{Op, Reg};
-    use std::collections::HashSet;
+    use crate::regs::RegSet;
 
     /// The locals of `for r0 in r1..r2` around `body`, in a function of
     /// eight registers that names each in `outside` once more.
@@ -159,7 +160,7 @@ mod tests {
         for r in outside {
             named[*r as usize] += 1;
         }
-        locals(&op, &named, known, &HashSet::from([4]), &[7])
+        locals(&op, &named, known, &RegSet::from_iter([4]), &[7])
     }
 
     #[test]

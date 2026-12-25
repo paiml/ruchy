@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- **An installed `ruchy` has no dependency:** the interpreter runs the same kernels as emitted Rust (`src/rust/kernels/`). The five `aprender` crates are used by the tests only, which compare every kernel with them bit by bit.
+- **`matmul` in the interpreter takes far fewer instructions:** 6.4 million for two matrices of 128 by 128, and 4,978 million before. The solvers and FFTs take 1 to 58% fewer, `threefry` 1 to 2% more.
+- **Examples of one kind are one file and a table:** `examples/wasm` has 1,115 programs and `examples/yaml` 235; the other 6,671 differ from one of them only in numbers, which stand in `variants.txt`. `scripts/examples.sh FOLDER OUT` writes all 8,021. The tests run every one, as before. Two programs that ended in inf and NaN without anyone noticing, `newton_sqrt_batch` and `secant_root_cubic`, now end in a number.
+- **Files that nothing used are gone:** state and logs of tools, dead scripts, the built notebook book, and the archives of documents of earlier versions. All of it is in the history up to v5.21.0.
+
 ## [5.21.0] - 2026-12-25
 
 **Wrong proofs in 5.0.0 to 5.20.0 (#740).** Where a vector can be empty, `ruchy prove` could call a check "proven" that fails: an index inside the vector, for a read or a write, a sum that fits, or a divisor that is not zero. The Rust of `ruchy build --prove`, and of `ruchy transpile` with `RUCHY_LEAN` set, then went without that check. It could read or write outside the vector, which can corrupt memory, or give a wrong number. `ruchy lm --self-play` and `ruchy policy --train-rust` with Lean wrote Rust in the same way. If you use one of these, update, write any Rust, contract or Lean file you kept again, and build again what you built with `--prove`. `ruchy run`, `ruchy build` without `--prove`, and `ruchy transpile` without `RUCHY_LEAN` are not affected.

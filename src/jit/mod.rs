@@ -1,5 +1,6 @@
 //! The JIT: machine code for the bytecode, on x86-64 and arm64 Linux.
-//! `x64` and `a64` have the same templates, one for each.
+//! `both` has the templates; `x64` and `a64` write each step of them in
+//! machine code.
 //!
 //! One pass, one template per instruction, no register allocation: the
 //! values stay in the interpreter's frame, and machine code and the
@@ -64,14 +65,17 @@ use crate::vm::UNSET;
 
 #[cfg(target_arch = "aarch64")]
 mod a64;
+mod both;
 mod exe;
 #[cfg(target_arch = "x86_64")]
 mod x64;
 
 #[cfg(target_arch = "aarch64")]
-use a64::{link, start, Asm};
+use a64 as arch;
+use arch::{link, start};
+use both::Asm;
 #[cfg(target_arch = "x86_64")]
-use x64::{link, start, Asm};
+use x64 as arch;
 
 pub(crate) use exe::Rec;
 

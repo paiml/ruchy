@@ -1,0 +1,51 @@
+//! Wave 77 (v5.77.0): 470-Flagship-Sim Milestone — Biophysics, Chem & Epidemiology
+//! + Direct WASM `sum` f32 Constant Folding & Loop-Free `sum(1..=4)` Unrolling
+//! + Prover Power 62.0 (`combine_like_terms` linear combination folding).
+
+use crate::four::{direct, simplified};
+use std::process::Command;
+
+#[test]
+fn direct_wasm_sum_unrolled_small_vec_parity() {
+    let src = r#"
+def tri_sum (a : f64) (b : f64) (c : f64) : f64 :=
+  let xs : Vec f64 3 := [a, b, c]
+  sum xs
+
+def main : f64 := tri_sum 1.25 2.5 3.75
+"#;
+    let bytes = direct(src);
+    assert!(
+        bytes.len() < 700,
+        "expected loop-free unrolled sum(3) wasm, got {}",
+        bytes.len()
+    );
+    if let Ok(wt) = std::env::var("RUCHY_WASMTIME") {
+        let tmp = std::env::temp_dir().join(format!("ruchy_w77_sum3_{}.wasm", std::process::id()));
+        std::fs::write(&tmp, &bytes).unwrap();
+        let out = Command::new(&wt)
+            .args(["run", "--invoke", "main", tmp.to_str().unwrap()])
+            .output()
+            .expect("wasmtime");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(out.status.success(), "wasmtime failed: {:?}", out);
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7.5");
+    }
+}
+
+#[test]
+fn prover_power_62_combine_like_terms_linear_folding() {
+    simplified(
+        r#"
+def safe_linear (x : Int) : Int requires x >= 1 && x <= 100 :=
+  let a : Int := x * 3
+  let b : Int := x * 2
+  let d : Int := a - b
+  1000 / d
+
+def main : Int := safe_linear 25
+"#,
+        "40",
+        &["(Not (v0 = (0 : Int)))"],
+    );
+}

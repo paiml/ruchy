@@ -7,7 +7,7 @@
 #   scripts/measure-ci-time.sh OUT.tsv [RUNS]
 set -euo pipefail
 
-OUT=${1:?usage: scripts/measure-ci-time.sh OUT.tsv [RUNS]}
+OUT=$(realpath -m -- "${1:?usage: scripts/measure-ci-time.sh OUT.tsv [RUNS]}")
 RUNS=${2:-10}
 REPO=${GITHUB_REPOSITORY:-paiml/ruchy}
 

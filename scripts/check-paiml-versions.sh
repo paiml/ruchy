@@ -36,6 +36,12 @@ check_cargo_toml() {
     echo "FAIL: mismatched aprender-* versions in $cargo_file: $unique" >&2
     return 1
   fi
+  local built
+  built=$(awk '/^\[/{dev = ($0 ~ /dev-dependencies/)} !dev && /^(\[.*dependencies\.)?aprender-/' "$cargo_file")
+  if [[ -n "$built" ]]; then
+    echo "FAIL: aprender-* crates are for the tests of ruchy ([dev-dependencies]), not for its build: $built" >&2
+    return 1
+  fi
   case "$unique" in
     0.8[0-9].*|0.9[0-9].*|[1-9].*) ;;
     *)
@@ -70,6 +76,7 @@ self_test() {
   fi
 
   cat > "$tmp/mismatch.toml" <<'EOF'
+[dev-dependencies]
 aprender-fft = "=0.81.0"
 aprender-rand = "=0.81.0"
 aprender-solve = "=0.80.0"
@@ -83,6 +90,7 @@ EOF
   fi
 
   cat > "$tmp/stale.toml" <<'EOF'
+[dev-dependencies]
 aprender-fft = "=0.77.0"
 aprender-rand = "=0.77.0"
 aprender-solve = "=0.77.0"
@@ -96,6 +104,7 @@ EOF
   fi
 
   cat > "$tmp/good.toml" <<'EOF'
+[dev-dependencies]
 aprender-fft = "=0.81.0"
 aprender-rand = "=0.81.0"
 aprender-solve = "=0.81.0"
@@ -103,8 +112,15 @@ aprender-sparse = "=0.81.0"
 aprender-tensor = "=0.81.0"
 EOF
   check_cargo_toml "$tmp/good.toml" 0 >/dev/null
+
+  sed 's/^\[dev-dependencies\]/[dependencies]/' "$tmp/good.toml" > "$tmp/built.toml"
+  if check_cargo_toml "$tmp/built.toml" 0 >/dev/null 2>&1; then
+    cleanup_dir "$tmp"
+    echo "SELF-TEST FAIL: aprender crates in [dependencies] were accepted" >&2
+    return 1
+  fi
   cleanup_dir "$tmp"
-  echo "SELF-TEST OK: all 4 assertions passed"
+  echo "SELF-TEST OK: all 5 assertions passed"
 }
 
 if [[ "${1:-}" == "--self-test" ]]; then

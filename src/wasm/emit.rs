@@ -11,10 +11,11 @@
 
 use crate::ast::UnOp;
 use crate::ir::{Const, Func, Module, Op, Reg};
+use crate::ordered::{Map, Set};
 use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use crate::vm::MAX_STACK_REGISTERS;
 use shared::Shared;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 const HEADER: [u8; 8] = [0, b'a', b's', b'm', 1, 0, 0, 0];
 const SEC_TYPE: u8 = 1;
@@ -81,6 +82,42 @@ fn sleb(out: &mut Vec<u8>, mut n: i64) {
             break;
         }
     }
+}
+
+/// An instruction and its operand. It is written in a thousand places, so
+/// the code for it is not in each of them.
+#[inline(never)]
+fn numbered(c: &mut Vec<u8>, op: u8, n: u64) {
+    c.push(op);
+    uleb(c, n);
+}
+
+/// The same for an operand with a sign.
+#[inline(never)]
+fn signed(c: &mut Vec<u8>, op: u8, n: i64) {
+    c.push(op);
+    sleb(c, n);
+}
+
+fn lget(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x20, l.into());
+}
+fn lset(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x21, l.into());
+}
+fn ltee(c: &mut Vec<u8>, l: u32) {
+    numbered(c, 0x22, l.into());
+}
+fn i32c(c: &mut Vec<u8>, v: i32) {
+    signed(c, 0x41, v.into());
+}
+fn i64c(c: &mut Vec<u8>, v: i64) {
+    signed(c, 0x42, v);
+}
+#[inline(never)]
+fn f64c(c: &mut Vec<u8>, v: f64) {
+    c.push(0x44);
+    c.extend_from_slice(&v.to_le_bytes());
 }
 
 fn push_section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
@@ -162,7 +199,7 @@ fn elem_size(ty: &Ty) -> Result<i32, String> {
 /// The functions the module exports: `main`, those marked `export`, and the ones asked for.
 fn root_exports<'a>(
     module: &'a Module,
-    by_name: &BTreeMap<&str, &'a Func>,
+    by_name: &HashMap<&str, &'a Func>,
     extra_exports: &[&'a str],
 ) -> Result<Vec<&'a str>, String> {
     let mut root_exports: Vec<&str> = Vec::new();
@@ -187,11 +224,8 @@ fn root_exports<'a>(
     Ok(root_exports)
 }
 
-fn reachable<'a>(
-    by_name: &BTreeMap<&str, &'a Func>,
-    roots: &[&'a str],
-) -> std::collections::BTreeSet<&'a str> {
-    let mut reachable: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+fn reachable<'a>(by_name: &HashMap<&str, &'a Func>, roots: &[&'a str]) -> Set<&'a str> {
+    let mut reachable: Set<&str> = Set::new();
     let mut worklist: Vec<&str> = roots.to_vec();
     while let Some(name) = worklist.pop() {
         if !reachable.insert(name) {
@@ -269,7 +303,7 @@ fn helper_def(kind: HelperKind) -> (Sig, Vec<u8>) {
 pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, String> {
     module.verify()?;
     // Reachability-based dead-function elimination (tree-shaking) from `main` + `export: true` + `extra_exports`.
-    let by_name: BTreeMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+    let by_name: HashMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     let root_exports = root_exports(module, &by_name, extra_exports)?;
     let reachable = reachable(&by_name, &root_exports);
     let live_fns: Vec<&Func> = module
@@ -279,7 +313,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         .collect();
 
     // Deterministic function index table over live reachable functions only.
-    let mut fn_index: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut fn_index: Map<&str, u32> = Map::new();
     for (i, f) in live_fns.iter().enumerate() {
         if !f.effects.is_pure() {
             return Err(format!(
@@ -342,7 +376,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         (depth, 0x03, G_DEPTH),
         (heap, 0x03, G_HEAP),
     ];
-    let mut exported_fns: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut exported_fns: Map<&str, u32> = Map::new();
     for &name in &root_exports {
         exported_fns.insert(name, fn_index[name]);
     }
@@ -438,7 +472,7 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
     Ok(out)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HelperKind {
     FaultLeave,
     Cow,
@@ -455,7 +489,7 @@ pub(super) enum HelperKind {
 
 struct FnEmit<'a> {
     f: &'a Func,
-    fn_index: &'a BTreeMap<&'a str, u32>,
+    fn_index: &'a Map<&'a str, u32>,
     types: &'a BTreeMap<String, TypeDef>,
     /// Map IR Reg -> WASM local index
     reg_local: Vec<u32>,
@@ -469,25 +503,23 @@ struct FnEmit<'a> {
     /// Stack of breakable depth offsets (how many WASM blocks each IR breakable occupies)
     block_depths: Vec<u32>,
     block_broken: Vec<bool>,
-    fn_refs: BTreeMap<Reg, String>,
+    fn_refs: Map<Reg, String>,
     /// A `fun` that uses variables around it: its function, and the locals
     /// with their values.
-    closures: BTreeMap<Reg, (String, Vec<u32>)>,
+    closures: Map<Reg, (String, Vec<u32>)>,
     /// The local for a variable that a `fun` uses and that is written again
     /// somewhere: it keeps the value of when the `fun` was made.
-    kept: BTreeMap<(Reg, Reg), u32>,
-    prim_refs: BTreeMap<Reg, String>,
+    kept: Map<(Reg, Reg), u32>,
+    prim_refs: Map<Reg, String>,
     /// Registers that more than one operation writes, or an operation and a
     /// call: which function such a one holds is known only at run time.
-    rewritten: BTreeSet<Reg>,
+    rewritten: Set<Reg>,
     type_sigs: &'a mut Vec<(Vec<u8>, u8)>,
     used_table: &'a mut bool,
     helpers: &'a mut Vec<HelperKind>,
     base_helper_idx: u32,
-    #[allow(dead_code)]
-    cow_fn_idx: u32,
     shared: Shared,
-    results: &'a BTreeSet<&'a str>,
+    results: &'a Set<&'a str>,
     /// Whether the registers in use are counted: see `frames`.
     counted: bool,
     consts: super::const_fold::ConstEnv,
@@ -496,13 +528,13 @@ struct FnEmit<'a> {
 #[allow(clippy::too_many_arguments)]
 fn emit_func(
     f: &Func,
-    fn_index: &BTreeMap<&str, u32>,
+    fn_index: &Map<&str, u32>,
     types: &BTreeMap<String, TypeDef>,
     type_sigs: &mut Vec<(Vec<u8>, u8)>,
     used_table: &mut bool,
     helpers: &mut Vec<HelperKind>,
     base_helper_idx: u32,
-    results: &BTreeSet<&str>,
+    results: &Set<&str>,
     counted: bool,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
@@ -534,7 +566,7 @@ fn emit_func(
     extra_locals.push(F32);
 
     let rewritten = rewritten(f);
-    let mut kept = BTreeMap::new();
+    let mut kept = Map::new();
     for ops in crate::rust::runs(f) {
         keep(ops, &rewritten, &mut |of, r| {
             extra_locals.push(wasm_ty_in(&f.regs[r as usize], types, &mut Vec::new())?);
@@ -557,16 +589,15 @@ fn emit_func(
         code: Vec::new(),
         block_depths: Vec::new(),
         block_broken: Vec::new(),
-        fn_refs: BTreeMap::new(),
-        closures: BTreeMap::new(),
+        fn_refs: Map::new(),
+        closures: Map::new(),
         kept,
-        prim_refs: BTreeMap::new(),
+        prim_refs: Map::new(),
         rewritten,
         type_sigs,
         used_table,
         helpers,
         base_helper_idx,
-        cow_fn_idx: base_helper_idx,
         shared: Shared::of(f, results),
         results,
         counted,
@@ -634,40 +665,32 @@ impl FnEmit<'_> {
         self.emit_prim_unary_op(pname)
     }
     fn local_get(&mut self, l: u32) {
-        self.code.push(0x20);
-        uleb(&mut self.code, u64::from(l));
+        lget(&mut self.code, l);
     }
     fn local_set(&mut self, l: u32) {
-        self.code.push(0x21);
-        uleb(&mut self.code, u64::from(l));
+        lset(&mut self.code, l);
     }
     fn local_tee(&mut self, l: u32) {
-        self.code.push(0x22);
-        uleb(&mut self.code, u64::from(l));
+        ltee(&mut self.code, l);
     }
     fn global_get(&mut self, g: u32) {
-        self.code.push(0x23);
-        uleb(&mut self.code, u64::from(g));
+        numbered(&mut self.code, 0x23, g.into());
     }
     fn global_set(&mut self, g: u32) {
-        self.code.push(0x24);
-        uleb(&mut self.code, u64::from(g));
+        numbered(&mut self.code, 0x24, g.into());
     }
     fn i32_const(&mut self, v: i32) {
-        self.code.push(0x41);
-        sleb(&mut self.code, i64::from(v));
+        i32c(&mut self.code, v);
     }
     fn i64_const(&mut self, v: i64) {
-        self.code.push(0x42);
-        sleb(&mut self.code, v);
+        i64c(&mut self.code, v);
     }
     fn f32_const(&mut self, v: f32) {
         self.code.push(0x43);
         self.code.extend_from_slice(&v.to_le_bytes());
     }
     fn f64_const(&mut self, v: f64) {
-        self.code.push(0x44);
-        self.code.extend_from_slice(&v.to_le_bytes());
+        f64c(&mut self.code, v);
     }
 
     fn emit_default_ret(&mut self) -> Result<(), String> {
@@ -1545,6 +1568,8 @@ mod prim_ops;
 mod rand_ops;
 #[path = "shared.rs"]
 mod shared;
+#[path = "steps.rs"]
+mod steps;
 #[path = "trig_ops.rs"]
 mod trig_ops;
 #[path = "vec_ops.rs"]
@@ -1564,8 +1589,8 @@ const NO_CLOSURE: &str = "direct WASM does not yet support a `fun` that uses var
 
 /// The registers of `f` that are written in more than one place, its contracts
 /// included.
-fn rewritten(f: &Func) -> BTreeSet<Reg> {
-    fn writes(ops: &[Op], once: &mut BTreeSet<Reg>, again: &mut BTreeSet<Reg>) {
+fn rewritten(f: &Func) -> Set<Reg> {
+    fn writes(ops: &[Op], once: &mut Set<Reg>, again: &mut Set<Reg>) {
         for op in ops {
             let var = match op {
                 Op::For(var, ..) => Some(*var),
@@ -1581,8 +1606,8 @@ fn rewritten(f: &Func) -> BTreeSet<Reg> {
             }
         }
     }
-    let mut once: BTreeSet<Reg> = f.params.iter().copied().collect();
-    let mut again = BTreeSet::new();
+    let mut once: Set<Reg> = f.params.iter().copied().collect();
+    let mut again = Set::new();
     for ops in crate::rust::runs(f) {
         writes(ops, &mut once, &mut again);
     }
@@ -1592,12 +1617,12 @@ fn rewritten(f: &Func) -> BTreeSet<Reg> {
 /// Calls `each` for a `fun` and a variable that it uses, of those in `again`.
 fn keep(
     ops: &[Op],
-    again: &BTreeSet<Reg>,
+    again: &Set<Reg>,
     each: &mut dyn FnMut(Reg, Reg) -> Result<(), String>,
 ) -> Result<(), String> {
     for op in ops {
         if let Op::Closure(d, _, used) = op {
-            let used: BTreeSet<Reg> = used.iter().copied().collect();
+            let used: Set<Reg> = used.iter().copied().collect();
             for r in used.intersection(again) {
                 each(*d, *r)?;
             }

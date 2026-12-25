@@ -12,12 +12,13 @@
 
 use super::{bare, inner, reg_ty};
 use crate::ir::{Func, Op, Reg};
+use crate::regs::RegSet;
 use crate::types::Ty;
 use std::collections::HashSet;
 
 /// The register that the first two operations of `ops` give a new vector,
 /// the built-in that makes it, and what that is given.
-pub(super) fn made<'a>(ops: &'a [Op], taken: &HashSet<Reg>) -> Option<(Reg, &'a str, &'a [Reg])> {
+pub(super) fn made<'a>(ops: &'a [Op], taken: &RegSet) -> Option<(Reg, &'a str, &'a [Reg])> {
     match ops {
         [Op::Prim(new, name, args), Op::Move(v, a), ..]
             if new == a && taken.contains(a) && matches!(name.as_str(), "zeros" | "fill") =>
@@ -30,15 +31,15 @@ pub(super) fn made<'a>(ops: &'a [Op], taken: &HashSet<Reg>) -> Option<(Reg, &'a 
 
 /// The registers of `f` that have their vectors filled again. `taken` are
 /// those whose one read takes the value: such a one has nothing to fill.
-pub(super) fn again(f: &Func, taken: &HashSet<Reg>) -> HashSet<Reg> {
-    let mut found = HashSet::new();
+pub(super) fn again(f: &Func, taken: &RegSet) -> RegSet {
+    let mut found = HashSet::default();
     looped(&f.body, false, taken, &mut found);
     let vector = |r: &Reg| matches!(reg_ty(f, *r).map(bare), Ok(Ty::Vec(..)));
     found.retain(|r| vector(r) && !taken.contains(r) && !f.params.contains(r));
     found
 }
 
-fn looped(ops: &[Op], inside: bool, taken: &HashSet<Reg>, found: &mut HashSet<Reg>) {
+fn looped(ops: &[Op], inside: bool, taken: &RegSet, found: &mut RegSet) {
     for (at, op) in ops.iter().enumerate() {
         if inside {
             found.extend(made(&ops[at..], taken).map(|(v, ..)| v));

@@ -384,7 +384,11 @@ macro_rules! whole {
             BinOp::Rem => x.checked_rem(y),
             _ => return Err(bad("not an arithmetic operation")),
         };
-        result.ok_or(Fault::Overflow)
+        // `ok_or` would make the fault and drop it in every operation.
+        match result {
+            Some(n) => Ok(n),
+            None => Err(Fault::Overflow),
+        }
     }};
 }
 
@@ -417,6 +421,7 @@ fn arith(op: BinOp, a: &Value, b: &Value) -> Result<Value, Fault> {
     Ok(Value::agg(items?))
 }
 
+#[inline]
 fn ordered(op: BinOp, a: &Value, b: &Value) -> Result<bool, Fault> {
     let order = match (a, b) {
         (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
@@ -554,11 +559,26 @@ fn held(code: &Code, frame: &[Value], args: Args) -> AggRc {
     AggRc::of(regs, |r| frame[*r as usize].clone())
 }
 
-/// Puts a tuple, a record or a vector of some registers into a register.
+/// Puts a tuple, a record or a vector of some registers into a register. A
+/// loop that carries more than one value makes one each time round: where the
+/// last one is held by nothing else, its block is written over.
 #[inline]
 pub(crate) fn agg(code: &Code, frame: &mut [Value], d: Reg, parts: Args) {
-    let parts = held(code, frame, parts);
-    frame[d as usize].put(Value::Agg(parts));
+    let regs = &code.args[parts.0 as usize..(parts.0 + parts.1) as usize];
+    if let Value::Agg(last) = &frame[d as usize] {
+        if last.strong_count() == 1 && last.len() == regs.len() && !regs.contains(&d) {
+            let mut kept = std::mem::replace(&mut frame[d as usize], UNSET);
+            if let Value::Agg(last) = &mut kept {
+                let parts = last.make_mut_slice();
+                for (k, r) in regs.iter().enumerate() {
+                    parts[k].put(frame[*r as usize].clone());
+                }
+            }
+            frame[d as usize].put(kept);
+            return;
+        }
+    }
+    frame[d as usize].put(Value::Agg(held(code, frame, parts)));
 }
 
 /// Runs an instruction that reads and writes only the registers of its
@@ -678,6 +698,7 @@ fn access(frame: &mut [Value], ins: Ins) -> Result<(), Fault> {
 /// value of `v`. When the result goes back to `a` and nothing else
 /// refers to the value, it is changed in place. Every check comes
 /// before the value is taken out of its register.
+#[inline]
 fn replaced(frame: &mut [Value], d: Reg, a: Reg, at: usize, v: Reg) -> Result<Value, Fault> {
     let new = frame[v as usize].clone();
     let Value::Agg(held) = &frame[a as usize] else {
@@ -702,8 +723,9 @@ impl Vm<'_> {
         &self.stack[base + r as usize]
     }
 
+    #[inline]
     fn set(&mut self, base: usize, r: Reg, v: Value) {
-        self.stack[base + r as usize] = v;
+        self.stack[base + r as usize].put(v);
     }
 
     /// Room on the stack for a call of a function with `nregs`

@@ -28,10 +28,6 @@ fmt:
 fmt-fix:
     cargo fmt --all
 
-# Run benchmarks
-bench:
-    cargo bench
-
 # Check compilation
 check:
     cargo check --all-features
@@ -49,7 +45,3 @@ tier2: fmt lint test
 
 # Pre-push gate
 tier3: fmt lint test doc audit
-
-# Run property tests
-test-prop:
-    PROPTEST_CASES=256 cargo test --test property_tests

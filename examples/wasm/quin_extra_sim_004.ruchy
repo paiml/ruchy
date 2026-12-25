@@ -1,4 +1,0 @@
-def main : f64 :=
-  let a := gelu_f64 1.500 + silu_f64 0.850
-  let b := f32_to_f64 (hypot_f32 (f64_to_f32 1.500) (f64_to_f32 0.850))
-  lerp_f64 a b 0.5

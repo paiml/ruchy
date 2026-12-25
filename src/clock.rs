@@ -37,7 +37,8 @@ const LIMIT: Duration = Duration::from_secs(60);
 
 /// The middle ratio of the first program's time to the second's, and the
 /// bounds that hold it 19 times in 20.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Timing {
     pub ratio: f64,
     pub low: f64,
@@ -77,7 +78,8 @@ pub(crate) fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, Strin
 
 /// What a program said: how much, the start of it, and a number that tells
 /// one text from another.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 struct Said {
     size: usize,
     hash: u64,

@@ -1,4 +1,0 @@
-def main : f64 :=
-  let a := f64_to_f32 0.850
-  let b := f64_to_f32 5.250
-  f32_to_f64 (clamp_f32 (a * b) (f64_to_f32 0.0) (f64_to_f32 50.0))

@@ -33,7 +33,7 @@ the work depends on the processor.
 Two reviewers who wrote neither side have read every file of the set, so it is
 frozen (decision 17 of the specification). `FROZEN.sha256` has the digest of
 every Ruchy program and of every reference of both tracks, and
-`tests/frozen.rs` fails if one of them changes, goes or is added. A change
+`tests/suite/frozen.rs` fails if one of them changes, goes or is added. A change
 needs two such reviews again. `faster/` holds no references and may grow.
 
 ## What a reference may do

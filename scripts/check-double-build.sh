@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/ruchy-twice.XXXXXX")
-trap 'rm -rf "$DIR"' EXIT
+trap 'rm -rf "${DIR:?}"' EXIT
 build() {
   CARGO_TARGET_DIR=$DIR/$1 cargo build --release --locked --bin ruchy -j "$2" >"$DIR/$1.log" 2>&1 ||
     { tail -n 20 "$DIR/$1.log" >&2; return 1; }

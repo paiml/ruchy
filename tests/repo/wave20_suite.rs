@@ -1,0 +1,51 @@
+//! Wave 24+25+26 (v5.20.0) 30x consolidated mega-milestone test suite:
+//! - Native x86-64 & ARM64 JIT `Ins::IsVariant` & `Ins::Payload` on `#[repr(C, u64)] Value::Variant(u32, AggRc)` (Miri-verified!)
+//! - Prover Power 18.0: Lean `Val::Fields` field-by-field join across `Op::If` branches
+//! - 35th–40th flagship < 4 KiB zero-WASI sims (40 `.ruchy` flagship Direct-WASM sims milestone!)
+
+use crate::four::{by, direct, in_wasmtime, proven};
+
+#[test]
+fn wave20_native_jit_isvariant_and_payload_parity_on_heavy_match() {
+    let src = r#"
+type Expr := | Num Int | Add Int Int | Mul Int Int
+def eval_one (e : Expr) : Int :=
+  match e
+    | Num x => x
+    | Add a b => a + b
+    | Mul a b => a * b
+
+def main : Int :=
+  let mut acc := 0
+  for i in 0..500 do
+    let e := if i % 3 == 0 then Num i else if i % 3 == 1 then Add i 7 else Mul i 2
+    acc := acc + eval_one e
+  acc
+"#;
+    let vm_out = by(ruchy::vm::Engine::Interpreter, src);
+    let jit_out = by(ruchy::vm::Engine::Jit, src);
+    assert_eq!(jit_out, vm_out);
+    let bytes = direct(src);
+    assert!(bytes.len() < 4096);
+    if let Some(w) = in_wasmtime(&bytes) {
+        assert_eq!(w, vm_out);
+    }
+}
+
+#[test]
+fn wave20_prover_val_fields_join_across_if_branches() {
+    proven(
+        r#"
+type State := { idx : Nat, data : Vec f64 ? }
+def read_after_branch (flag : Bool) : f64 :=
+  let mut st := { idx := 0, data := zeros 4 }
+  if flag then
+    st.idx := 1
+  else
+    st.idx := 3
+  st.data[st.idx]
+
+def main : f64 := read_after_branch true + read_after_branch false
+"#,
+    );
+}

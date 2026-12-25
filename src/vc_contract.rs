@@ -7,7 +7,8 @@
 use super::{walk_body, Walk};
 use crate::ir::{Func, Module, Op, Reg};
 use crate::oblige::{Kind, Obligation, Status};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::ordered::{Map, Set};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// One proof site: `(theorem_sig_for_single_site, forall_prop_for_multi_site)`.
@@ -22,8 +23,8 @@ pub(super) struct ContractGoals {
 /// is not settled by the calls that are: `main`, a tool and an exported
 /// function are called from outside, a function that is a value may be called
 /// anywhere, and a call in a contract is left out by the walk of a body.
-fn escaped_fns(module: &Module) -> BTreeSet<&str> {
-    fn scan<'a>(ops: &'a [Op], contract: bool, out: &mut BTreeSet<&'a str>) {
+fn escaped_fns(module: &Module) -> Set<&str> {
+    fn scan<'a>(ops: &'a [Op], contract: bool, out: &mut Set<&'a str>) {
         for op in ops {
             match op {
                 Op::FnRef(_, name) | Op::Closure(_, name, _) => {
@@ -41,7 +42,7 @@ fn escaped_fns(module: &Module) -> BTreeSet<&str> {
             }
         }
     }
-    let mut out = BTreeSet::new();
+    let mut out = Set::new();
     for f in &module.fns {
         // `ruchy test` calls each `test_` function itself.
         if f.name == "main" || f.name.starts_with("test_") || f.tool || f.export {
@@ -56,7 +57,7 @@ fn escaped_fns(module: &Module) -> BTreeSet<&str> {
 }
 
 pub(super) fn module_contract_goals(module: &Module) -> Vec<ContractGoals> {
-    let fns: BTreeMap<String, &Func> = module.fns.iter().map(|f| (f.name.clone(), f)).collect();
+    let fns: HashMap<&str, &Func> = module.fns.iter().map(|f| (f.name.as_str(), f)).collect();
     module
         .fns
         .iter()
@@ -73,14 +74,13 @@ pub(super) fn module_contract_goals(module: &Module) -> Vec<ContractGoals> {
 fn group_req_calls<'a>(
     module: &'a Module,
     all: &[ContractGoals],
-) -> BTreeMap<&'a str, Vec<Vec<Option<SiteGoal>>>> {
-    let mut by_callee: BTreeMap<&str, Vec<Vec<Option<SiteGoal>>>> = BTreeMap::new();
+) -> Map<&'a str, Vec<Vec<Option<SiteGoal>>>> {
+    let mut by_callee: Map<&str, Vec<Vec<Option<SiteGoal>>>> = Map::new();
     for cg in all {
         for (callee, stmts) in &cg.req_calls {
             if let Some(f) = module.fns.iter().find(|f| f.name == *callee) {
                 by_callee
-                    .entry(f.name.as_str())
-                    .or_default()
+                    .or_insert(f.name.as_str(), Vec::new())
                     .push(stmts.clone());
             }
         }
@@ -109,11 +109,11 @@ fn emit_combined_theorem(text: &mut String, label: &str, thm: &str, sites: &[Sit
 }
 
 /// Returns the exact theorem IDs (`ob_{f}_n{number}`) that `vc::file` emits for contracts.
-pub(super) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> BTreeSet<String> {
+pub(super) fn contract_theorem_ids(module: &Module, found: &[Obligation]) -> Set<String> {
     let all = module_contract_goals(module);
     let by_callee = group_req_calls(module, &all);
     let escaped = escaped_fns(module);
-    let mut ids = BTreeSet::new();
+    let mut ids = Set::new();
     let mut at = 0;
     for (f, (func, cg)) in module.fns.iter().zip(&all).enumerate() {
         let own = found[at..]
@@ -161,8 +161,8 @@ pub(super) fn emit_fn_contract_theorems(
     func: &Func,
     cg: &ContractGoals,
     mine: &[Obligation],
-    by_callee: &BTreeMap<&str, Vec<Vec<Option<SiteGoal>>>>,
-    escaped: &BTreeSet<&str>,
+    by_callee: &Map<&str, Vec<Vec<Option<SiteGoal>>>>,
+    escaped: &Set<&str>,
     text: &mut String,
 ) {
     let mut ens_idx = 0usize;
@@ -204,8 +204,8 @@ pub(super) fn emit_fn_contract_theorems(
 
 pub(super) struct ContractCtx<'a> {
     pub(super) all: Vec<ContractGoals>,
-    pub(super) by_callee: BTreeMap<&'a str, Vec<Vec<Option<SiteGoal>>>>,
-    pub(super) escaped: BTreeSet<&'a str>,
+    pub(super) by_callee: Map<&'a str, Vec<Vec<Option<SiteGoal>>>>,
+    pub(super) escaped: Set<&'a str>,
 }
 
 pub(super) fn contract_ctx(module: &Module) -> ContractCtx<'_> {
@@ -219,7 +219,7 @@ pub(super) fn contract_ctx(module: &Module) -> ContractCtx<'_> {
     }
 }
 
-pub(super) fn mark_contracts(module: &Module, found: &mut [Obligation], proved: &BTreeSet<String>) {
+pub(super) fn mark_contracts(module: &Module, found: &mut [Obligation], proved: &Set<String>) {
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
         let own = found[at..]
@@ -290,7 +290,7 @@ impl Walk<'_> {
         if self.quiet || callee.requires.is_empty() || callee.params.len() != args.len() {
             return;
         }
-        let empty_fns = BTreeMap::new();
+        let empty_fns = HashMap::new();
         let mut sub = Walk {
             facts: self.facts.clone(),
             next: self.next,

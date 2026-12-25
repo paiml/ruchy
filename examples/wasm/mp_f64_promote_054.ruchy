@@ -1,1 +1,0 @@
-def main : f64 := silu_f64 (f32_to_f64 (relu_f32 1.080))

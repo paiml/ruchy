@@ -1,3 +1,0 @@
-def main : f64 :=
-  let v := log10_f64 410.0 + expm1_f64 0.350 + ln1p_f64 0.750
-  clamp_f64 v (0.0 - 1000.0) 1000.0

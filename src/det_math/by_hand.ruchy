@@ -1,0 +1,21 @@
+-- Functions of `by_hand.rs`, which `ruchy replace` writes from these.
+-- `cargo test` fails if the two differ (`tests/suite/replace.rs`).
+
+def tanh (x : f64) : f64 :=
+  if x != x then 0.0 / 0.0
+  else if x >= 20.0 then 1.0
+  else if x <= -20.0 then -1.0
+  else
+    let ax := if x < 0.0 then 0.0 - x else x
+    if ax < 0.0001 then x * (1.0 - x * x * (1.0 / 3.0))
+    else
+      let e := exp_f64 (2.0 * x)
+      (e - 1.0) / (e + 1.0)
+
+def sigmoid (x : f64) : f64 := 1.0 / (1.0 + exp_f64 (0.0 - x))
+
+def lerp (a b t : f64) : f64 := a + (b - a) * t
+
+def smoothstep (e0 e1 x : f64) : f64 :=
+  let t := clamp_f64 ((x - e0) / (e1 - e0)) 0.0 1.0
+  t * t * (3.0 - 2.0 * t)

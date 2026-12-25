@@ -7,26 +7,28 @@
 //! and the write copies if it is set. The copy has no mark.
 
 use crate::ir::{Func, Op, Reg};
+use crate::ordered::Set;
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::HashSet;
 
 #[derive(Default)]
 pub(super) struct Shared {
     /// Can be held in a second place.
-    pub(super) held: HashSet<Reg>,
+    pub(super) held: RegSet,
     /// Read more than once, or in a loop.
-    again: HashSet<Reg>,
+    again: RegSet,
     /// The last read is the only move from it, and in no loop: the value goes
     /// on under another name and gets no second owner.
-    moved: HashSet<Reg>,
+    moved: RegSet,
     /// Written in place if they may be.
-    written: HashSet<Reg>,
+    written: RegSet,
     /// Tuples and records that are written and get their value in no loop. Each
     /// gets a copy for itself with a value that is held elsewhere.
-    own: HashSet<Reg>,
+    own: RegSet,
     /// Their value comes from a place that keeps it, and has no mark for that.
-    parts: HashSet<Reg>,
-    params: HashSet<Reg>,
+    parts: RegSet,
+    params: RegSet,
 }
 
 /// The value that a built-in holds on to, or can give back as it is.
@@ -57,7 +59,7 @@ fn stored(op: &Op) -> &[Reg] {
 
 /// The register that gets a value which another place can still hold.
 /// `results`: the functions that can return one.
-fn taken(op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
+fn taken(op: &Op, results: &Set<&str>) -> Option<Reg> {
     match op {
         Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) | Op::CallReg(d, ..) => Some(*d),
         Op::Call(d, name, _) if results.contains(name.as_str()) => Some(*d),
@@ -70,19 +72,19 @@ fn taken(op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
 #[derive(Default)]
 struct Reads {
     /// How often a register is read. A read in a loop counts twice.
-    count: HashMap<Reg, u32>,
-    moves: HashMap<Reg, u32>,
+    count: RegMap<u32>,
+    moves: RegMap<u32>,
     /// Whether the last read is a move in no loop.
-    ends: HashMap<Reg, bool>,
+    ends: RegMap<bool>,
     /// Used by a `fun`, which reads the register where it is called.
-    captured: HashSet<Reg>,
-    written: HashSet<Reg>,
+    captured: RegSet,
+    written: RegSet,
     /// Get a value in a loop that another place can hold.
-    looped: HashSet<Reg>,
+    looped: RegSet,
 }
 
 impl Reads {
-    fn walk(&mut self, ops: &[Op], looped: bool, results: &BTreeSet<&str>) {
+    fn walk(&mut self, ops: &[Op], looped: bool, results: &Set<&str>) {
         for op in ops {
             let own = matches!(op, Op::Move(d, a) if d == a);
             for r in crate::verify::parts(op).1.into_iter().filter(|_| !own) {
@@ -123,7 +125,7 @@ impl Shared {
         self.held.contains(&a) || (self.again.contains(&a) && !self.moved.contains(&a))
     }
 
-    fn walk(&mut self, ops: &[Op], results: &BTreeSet<&str>, points: &dyn Fn(Reg) -> bool) {
+    fn walk(&mut self, ops: &[Op], results: &Set<&str>, points: &dyn Fn(Reg) -> bool) {
         for op in ops {
             if let Op::Move(d, a) = op {
                 if d != a && points(*a) && self.twice(*a) && !self.own.contains(d) {
@@ -143,7 +145,7 @@ impl Shared {
         }
     }
 
-    pub(super) fn of(f: &Func, results: &BTreeSet<&str>) -> Shared {
+    pub(super) fn of(f: &Func, results: &Set<&str>) -> Shared {
         let points = |r: Reg| {
             let t = f.regs.get(r as usize);
             matches!(t, Some(Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..)))
@@ -164,7 +166,7 @@ impl Shared {
             .params
             .iter()
             .chain(f.result.iter().filter(|_| !f.ensures.is_empty()));
-        let params: HashSet<Reg> = given.copied().filter(|p| points(*p)).collect();
+        let params: RegSet = given.copied().filter(|p| points(*p)).collect();
         let own = reads.written.iter().copied();
         let own = own.filter(|r| !vector(*r) && !params.contains(r) && !reads.looped.contains(r));
         let mut shared = Shared {
@@ -174,7 +176,7 @@ impl Shared {
             held: params.clone(),
             params,
             written: reads.written,
-            parts: HashSet::new(),
+            parts: HashSet::default(),
         };
         parts().for_each(|ops| shared.walk(ops, results, &points));
         shared
@@ -221,21 +223,21 @@ impl Shared {
 
     /// The register that `op` gives a value which another place can hold, if it
     /// is then written: to mark, or to copy.
-    pub(super) fn after(&self, op: &Op, results: &BTreeSet<&str>) -> Option<Reg> {
+    pub(super) fn after(&self, op: &Op, results: &Set<&str>) -> Option<Reg> {
         taken(op, results).filter(|d| self.written.contains(d))
     }
 }
 
 /// The functions that can return a value which another place still holds, such
 /// as a parameter or a part of one.
-pub(super) fn results<'a>(fns: &[&'a Func]) -> BTreeSet<&'a str> {
-    fn returns(ops: &[Op], held: &HashSet<Reg>) -> bool {
+pub(super) fn results<'a>(fns: &[&'a Func]) -> Set<&'a str> {
+    fn returns(ops: &[Op], held: &RegSet) -> bool {
         ops.iter().any(|op| {
             matches!(op, Op::Ret(a) if held.contains(a))
                 || (crate::rust::inner(op).into_iter()).any(|list| returns(list, held))
         })
     }
-    let mut found = BTreeSet::new();
+    let mut found = Set::new();
     loop {
         let before = found.len();
         for f in fns {

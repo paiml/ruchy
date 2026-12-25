@@ -115,7 +115,7 @@ fn same(given: &[u8], token: &[u8]) -> bool {
 }
 
 /// What is sent back for one request.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 struct Answer {
     status: u16,
     reason: &'static str,
@@ -155,7 +155,6 @@ impl Answer {
 }
 
 /// A request line and its headers.
-#[derive(Debug)]
 struct Head {
     method: String,
     target: String,

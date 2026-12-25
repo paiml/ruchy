@@ -9,8 +9,10 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Func, Op, Reg};
+use crate::ordered::Map;
+use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 /// The style in the mark.
 pub(super) const STYLE: &str = "ptx";
@@ -84,16 +86,16 @@ struct Writer<'a> {
     f: &'a Func,
     writes: Vec<u32>,
     /// The registers that always hold this number.
-    known: BTreeMap<Reg, Const>,
+    known: Map<Reg, Const>,
     /// The registers that are another name for a slice of the parameters.
-    slices: HashMap<Reg, String>,
-    names: HashMap<Reg, String>,
+    slices: RegMap<String>,
+    names: RegMap<String>,
     /// The names of parameters that the kernel reads.
     used: HashSet<String>,
     /// A slice and a register that is less than its length.
     inside: Vec<(String, Reg)>,
     /// The sums that fit.
-    fits: HashSet<Reg>,
+    fits: RegSet,
     /// Where a `Break` goes, for each block and loop around.
     ends: Vec<String>,
     count: u32,
@@ -116,12 +118,12 @@ impl<'a> Writer<'a> {
         let mut w = Writer {
             f,
             writes: vec![0; f.regs.len()],
-            known: BTreeMap::new(),
-            slices: HashMap::new(),
-            names: HashMap::new(),
-            used: HashSet::new(),
+            known: Map::new(),
+            slices: HashMap::default(),
+            names: HashMap::default(),
+            used: HashSet::default(),
             inside: Vec::new(),
-            fits: HashSet::new(),
+            fits: HashSet::default(),
             ends: Vec::new(),
             count: 0,
             labels: 0,

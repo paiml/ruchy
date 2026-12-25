@@ -34,7 +34,7 @@ need() {
   for c in "$@"; do command -v "$c" >/dev/null || die "$c is needed but not installed"; done
 }
 
-tests= work=
+tests='' work=''
 while [ $# -gt 0 ]; do
   case $1 in
     --conformance) tests=${2:?--conformance needs a number}; shift 2 ;;
@@ -44,8 +44,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -n "$work" ]; then
+  work=$(realpath -m -- "$work")
   mkdir -p "$work"
-  work=$(cd "$work" && pwd)
 else
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
@@ -64,6 +64,7 @@ else
   version=$(awk '$1 == "version" { print $2 }' "$pin")
   sum=$(awk -v t="$target" '$1 == t { print $2 }' "$pin")
   archive=$(awk -v t="$target" '$1 == t { print $3 }' "$pin")
+  case $archive in */* | *..* | "") die "lean.pin names no archive: $target" ;; esac
   lean=$work/${archive%.tar.zst}/bin/lean
   if [ ! -x "$lean" ]; then
     need curl sha256sum tar zstd

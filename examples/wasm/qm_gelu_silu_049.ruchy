@@ -1,1 +1,0 @@
-def main : f64 := gelu_f64 1.960 + silu_f64 1.960

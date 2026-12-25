@@ -38,7 +38,7 @@ measure() {
   local src="bench/r4/$p.ruchy"
   case $kind in
     build) count build-ruchy "$RUSTC" --edition 2021 --crate-type lib --crate-name ruchy \
-      --emit=metadata -o "$WORK/libruchy.rmeta" "${EXTERNS[@]}" src/lib.rs ;;
+      --emit=metadata -o "$WORK/libruchy.rmeta" src/lib.rs ;;
     transpile) count "transpile-$p" "$RUCHY" transpile "$src" ;;
     jit) count "jit-$p" "$RUCHY" run --engine jit "$WORK/$p.ruchy" ;;
     rustc) count "rustc-$p" "$RUSTC" --edition 2021 -O -C codegen-units=1 \
@@ -48,7 +48,6 @@ measure() {
 }
 
 if [ "${1:-}" = --one ]; then
-  read -r -a EXTERNS <<<"$EXTERN_ARGS"
   # 255 tells xargs to start no more.
   measure "$2" || exit 255
   exit
@@ -65,17 +64,9 @@ MACHINE=$(uname -m)
 SYSROOT=$(rustc +"$TOOLCHAIN" --print sysroot)
 RUSTC="$SYSROOT/bin/rustc"
 TARGET=${CARGO_TARGET_DIR:-target}/caps
-# Cargo says where it put each library; the folder depends on its version.
-LIBS=$(cargo +"$TOOLCHAIN" build --locked --release --quiet --target-dir "$TARGET" \
-  --message-format=json | grep -o '[^"]*\.rlib' | grep -v '/libruchy[^/]*$')
+cargo +"$TOOLCHAIN" build --locked --release --quiet --target-dir "$TARGET"
 RUCHY="$TARGET/release/ruchy"
-EXTERN_ARGS=
-for lib in $LIBS; do
-  name=$(basename "$lib" .rlib)
-  name=${name#lib}
-  EXTERN_ARGS+=" -L dependency=$(dirname "$lib") --extern ${name%-*}=$lib"
-done
-export MACHINE SYSROOT RUSTC RUCHY EXTERN_ARGS
+export MACHINE SYSROOT RUSTC RUCHY
 
 JOBS=${RUCHY_CAPS_JOBS:-$(nproc)}
 TASKS=(build:ruchy)
@@ -85,7 +76,11 @@ for p in $PROGRAMS; do
   # its rounds, or this count alone would take ten minutes.
   awk '/for round in 0\.\.[0-9]+ do/ { split($0, a, /\.\.| do/); sub(/\.\.[0-9]+/, ".." int(a[2] / 20)); n++ }
     { print } END { exit n != 1 }' "bench/r4/${p%-large}-small.ruchy" >"$WORK/$p.ruchy"
-  TASKS+=("rustc:$p" "run:$p" "jit:$p" "transpile:$p")
+done
+# The longest first, so that none is still running alone at the end: under valgrind `rustc` takes
+# about a minute, `transpile` a second.
+for kind in rustc jit run transpile; do
+  for p in $PROGRAMS; do TASKS+=("$kind:$p"); done
 done
 printf '%s\n' $PROGRAMS | xargs -P "$JOBS" -I{} \
   "$RUSTC" --edition 2021 -O -C codegen-units=1 -o "$WORK/{}" "$WORK/{}.rs"

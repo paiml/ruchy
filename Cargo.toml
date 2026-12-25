@@ -1,9 +1,10 @@
-# The ruchy 5.0 core. It has no third-party dependencies outside paiml.
+# The ruchy 5.0 core. It builds with no dependency; its tests use paiml crates.
 # See docs/specifications/ruchy-5.0-diet.md.
 [package]
 name = "ruchy"
 version = "5.21.0"
 edition = "2021"
+autotests = false
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/paiml/ruchy"
@@ -12,38 +13,10 @@ description = "A terse, provable scripting language with aprender built in"
 include = [
   "src/**",
   "tests/**",
-  # It needs examples/replace, a crate of its own, which no package can hold.
-  "!tests/replace_example.rs",
-  # And this one examples/judge, which is not in the package either.
-  "!tests/judge.rs",
-  # And this one a script of CI.
-  "!tests/rustc_cache.rs",
-  "!tests/asm.rs",
   # These need examples, documents, contracts or scripts of the repository.
-  "!tests/wave*_suite.rs",
-  "/tests/wave23_suite.rs",
-  "!tests/wave1[013]00_*.rs",
-  "!tests/wave[789]00_*.rs",
-  "!tests/wave5_p6_*.rs",
-  "!tests/wave6_cli_json_matrix.rs",
-  "!tests/wave7_p7_p9.rs",
-  "!tests/phase0_*.rs",
-  "!tests/phase1a_*.rs",
-  "!tests/phase3_rust_*.rs",
-  "!tests/phase4[b-r]_*.rs",
-  "!tests/phase4_anti_*.rs",
-  "!tests/phase4_yaml_*.rs",
-  "!tests/phase5b_*.rs",
-  "!tests/phase5_sealed_*.rs",
-  "!tests/phase6_*.rs",
-  "!tests/phase6[ef]_*.rs",
-  "!tests/fable52_pre_release_audit_gate.rs",
-  "!tests/m4_yaml_game_and_kernels_gate.rs",
-  "!tests/m6_aprender_fusion_llm.rs",
-  "!tests/p3_rl_policy_gate.rs",
+  "!tests/repo/**",
+  "!tests/judge.rs",
   "!tests/readme_contract.rs",
-  "!tests/vs_rust_gate.rs",
-  "!tests/wasm_direct.rs",
   "grammar/**",
   "prelude/**",
   "lean/**",
@@ -75,8 +48,66 @@ path = "src/lib.rs"
 name = "ruchy"
 path = "src/main.rs"
 
+# Two programs hold most tests (see their first lines). The others are called by name in CI,
+# or need a quiet host.
+[[test]]
+name = "suite"
+path = "tests/suite/main.rs"
+
+[[test]]
+name = "repo"
+path = "tests/repo/main.rs"
+
+[[test]]
+name = "r3"
+path = "tests/r3.rs"
+
+[[test]]
+name = "r4"
+path = "tests/r4.rs"
+
+[[test]]
+name = "r5"
+path = "tests/r5.rs"
+
+[[test]]
+name = "fuzz"
+path = "tests/fuzz.rs"
+
+[[test]]
+name = "wasm"
+path = "tests/wasm.rs"
+
+[[test]]
+name = "judge"
+path = "tests/judge.rs"
+
+[[test]]
+name = "cli"
+path = "tests/cli.rs"
+
+[[test]]
+name = "readme_contract"
+path = "tests/readme_contract.rs"
+
+[[test]]
+name = "vc"
+path = "tests/vc.rs"
+
+[[test]]
+name = "m2_proof_core_gate"
+path = "tests/m2_proof_core_gate.rs"
+
+[[test]]
+name = "prelude_proofs"
+path = "tests/prelude_proofs.rs"
+
 [dependencies]
-# paiml crates only (allowlist.txt), each with no third-party dependency.
+# None. The algorithms of the crates below are in src/rust/kernels.
+
+[dev-dependencies]
+# paiml crates only (allowlist.txt), each with no third-party dependency. The
+# tests hold src/rust/kernels against them, bit by bit.
 aprender-fft = "=0.82.0"
 aprender-rand = "=0.82.0"
 aprender-solve = "=0.82.0"
@@ -88,13 +119,20 @@ aprender-tensor = "=0.82.0"
 [profile.release]
 # The names of functions are a fifth of the binary. A panic names its file and line without them.
 strip = true
-# With 16, the default, the same code is in the binary more often: the binary is 5% larger and takes 6% more CPU time to build.
-codegen-units = 4
+# With 16, the default, the same code is in the binary more often, which makes it larger and slower to build. With 4 the binary
+# is 3% larger than with 2. With 1 it is 6% smaller and commands take 2 to 9% fewer instructions, but the build takes 18% more
+# CPU time, all of it on one thread.
+codegen-units = 2
+# The default optimizes each unit a second time, with code of the others at hand. That takes a quarter of the CPU time of a build
+# and saves commands 2 to 8% of their instructions.
+lto = "off"
 
 [profile.dev]
 debug = "line-tables-only"
 # The suite runs long loops: level 1 takes 59% off its CPU time. Overflow checks and debug assertions stay on.
 opt-level = 1
+# As for a release: a quarter of the CPU time of building the tests.
+lto = "off"
 
 [profile.dev.package."*"]
 debug = 0

@@ -15,6 +15,7 @@ mod store;
 
 use crate::ast::{Decl, Expr, ExprKind, FnDecl, Program, TyExpr, TypeBody, TypeDecl};
 use crate::lex::Pos;
+use crate::ordered::Map;
 use crate::parse::parse;
 use crate::prelude;
 use crate::typed::{Checked, TExpr, TFn, TKind};
@@ -58,7 +59,7 @@ pub(crate) struct CtorInfo {
 
 /// Everything declared at the top level.
 pub(crate) struct Env {
-    pub arity: BTreeMap<String, usize>,
+    pub arity: Map<String, usize>,
     pub types: BTreeMap<String, TypeDef>,
     pub ctors: HashMap<String, CtorInfo>,
     pub fns: HashMap<String, Scheme>,
@@ -78,7 +79,7 @@ impl Env {
                 Decl::Fn(f) => fn_decls.push(f),
             }
         }
-        let mut arity = BTreeMap::new();
+        let mut arity = Map::new();
         for t in &type_decls {
             if BUILTIN_TYPE_NAMES.contains(&t.name.as_str()) {
                 return Err(Error::at(t.pos, format!("`{}` is a built-in type", t.name)));
@@ -279,7 +280,7 @@ impl Names<'_> {
 
 /// Turns a written type into a type.
 pub(crate) struct Resolver<'a> {
-    pub arity: &'a BTreeMap<String, usize>,
+    pub arity: &'a Map<String, usize>,
     pub ty_params: Names<'a>,
     pub sizes: Names<'a>,
     /// Where errors are reported: written types carry no position.
