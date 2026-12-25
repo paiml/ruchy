@@ -164,7 +164,8 @@ impl Layout {
 
     /// The tokens of one line, without layout.
     fn tokens(&mut self, body: &str, line: u32, indent: u32) -> Result<(), Error> {
-        let chars: Vec<char> = body.chars().collect();
+        let mut chars = Vec::with_capacity(body.len());
+        chars.extend(body.chars());
         let mut i = 0usize;
         while i < chars.len() {
             let c = chars[i];

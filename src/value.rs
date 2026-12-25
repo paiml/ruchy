@@ -79,7 +79,7 @@ impl Value {
     /// Writes over this value. Most registers hold a number when they
     /// are written, and those have nothing to free: the test for it is
     /// here and not behind a call.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn put(&mut self, new: Value) {
         if self.counts_nothing() {
             std::mem::forget(std::mem::replace(self, new));
