@@ -41,6 +41,15 @@ pub(super) struct Window {
 }
 
 impl Window {
+    /// The one element of each slice that a turn at `at` sees.
+    pub fn of_one(at: Reg, parts: BTreeMap<String, String>) -> Window {
+        Window {
+            at,
+            width: 1,
+            parts,
+        }
+    }
+
     pub fn index(&self, slice: &Expr, i: &Expr) -> Option<Expr> {
         let part = self.parts.get(&slice.text)?;
         if self.width == 1 {

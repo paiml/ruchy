@@ -248,6 +248,33 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
   refine And.intro rfl ?_
   exact Int.eq_of_mul_eq_mul_left (a := cj) (by omega) (by omega)
 
+-- `for i in 0..a.len do s := s + a[i] * b[i]` over bytes is added up by
+-- blocks in a small type (`src/rust/plain/blocks.rs`). With no term above
+-- `most`, no sum of a block of at most `long` terms is above `long * most`,
+-- which the small type holds, so the additions in it need no check.
+theorem block_sum_fits (xs : List Nat) (most long : Nat)
+    (hx : forall x, x ∈ xs -> x <= most) (hl : xs.length <= long) :
+    xs.sum <= long * most := by
+  have h : xs.sum <= xs.length * most := by
+    clear hl
+    induction xs with
+    | nil => simp
+    | cons x xs ih =>
+      have h1 := hx x (List.mem_cons_self ..)
+      have h2 := ih (fun y hy => hx y (List.mem_cons_of_mem _ hy))
+      simp only [List.sum_cons, List.length_cons, Nat.succ_mul]
+      omega
+  exact Nat.le_trans h (Nat.mul_le_mul_right most hl)
+
+-- The sum `s` before a block and every sum in it are at most the sum after
+-- it. So the check after each block fails exactly when one of the checks at
+-- every term would have.
+theorem block_sum_grows (s : Nat) (xs ys : List Nat) :
+    s + xs.sum <= s + (xs ++ ys).sum := by
+  induction xs with
+  | nil => simp
+  | cons x xs ih => simp only [List.cons_append, List.sum_cons]; omega
+
 #print axioms zeros_len_nonneg
 #print axioms fill_len_nonneg
 #print axioms fin_index_in_bounds
@@ -280,3 +307,5 @@ theorem fold_places_differ (c ci cj lo w i j i2 j2 : Int)
 #print axioms window_difference_no_underflow
 #print axioms window_row_in_bounds
 #print axioms fold_places_differ
+#print axioms block_sum_fits
+#print axioms block_sum_grows

@@ -313,7 +313,7 @@ fn fitted(
     have: &Map<String, String>,
     found: &Found,
     attributes: &str,
-) -> [(&'static str, Style); 8] {
+) -> [(&'static str, Style); 9] {
     let small = |(name, ty): &(String, source::RustTy)| {
         (ty.most().is_some() || ty.item == "usize").then(|| (name.clone(), ty.item))
     };
@@ -326,7 +326,7 @@ fn fitted(
 }
 
 /// The styles tried, by the name written in the mark.
-fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style); 8] {
+fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style); 9] {
     [
         ("as-written", false, Lanes::Plain),
         ("fixed-bounds", true, Lanes::Plain),
@@ -336,6 +336,7 @@ fn styles(have: &Map<String, String>, attributes: &str) -> [(&'static str, Style
         ("lanes-fixed-bounds", true, Lanes::Apart),
         ("held", false, Lanes::Held),
         ("held-fixed-bounds", true, Lanes::Held),
+        ("blocks", false, Lanes::Blocks),
     ]
     .map(|(name, fixed_bounds, lanes)| {
         let style = Style {
