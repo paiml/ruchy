@@ -731,6 +731,25 @@ const CASES: &[(&str, &str)] = &[
          def main : Int :=\n  let e : Vec Int 0 := []\n  f e\n",
         "PPC",
     ),
+    // Nor does it help a write, a sum or a division: 5.20.0 called all proven (#740).
+    (
+        "def f (v : Vec Int n) : Int :=\n  let mut w := v\n  for i in 0..v.len do\n    \
+           let k := fin v i\n    w[k] := 0\n  if v.len == 0 then\n    w[999] := 7\n    w[999]\n  else\n    0\n\
+         def main : Int :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "PPCP",
+    ),
+    (
+        "def f (v : Vec Int n) : Nat :=\n  let mut w := v\n  for i in 0..v.len do\n    \
+           let k := fin v i\n    w[k] := 0\n  if v.len == 0 then\n    v.len + 1 + 18446744073709551615\n  else\n    0\n\
+         def main : Nat :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "PPPC",
+    ),
+    (
+        "def f (v : Vec Int n) : Nat :=\n  let mut w := v\n  for i in 0..v.len do\n    \
+           let k := fin v i\n    w[k] := 0\n  if v.len == 0 then\n    100 / v.len\n  else\n    0\n\
+         def main : Nat :=\n  let e : Vec Int 0 := []\n  f e\n",
+        "PPC",
+    ),
 ];
 
 /// The corpus programs, which the walk must also number as `prove` does.
@@ -1352,7 +1371,7 @@ fn lean_proves_what_cannot_fault_and_nothing_that_can() {
             assert!(got.contains('C'), "{src}: {ran:?}");
         }
     }
-    assert_eq!((CASES.len(), faulted.len()), (96, 45), "{faulted:?}");
+    assert_eq!((CASES.len(), faulted.len()), (99, 48), "{faulted:?}");
 }
 
 #[test]
