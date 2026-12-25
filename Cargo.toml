@@ -90,6 +90,9 @@ aprender-tensor = "=0.82.0"
 strip = true
 # With 16, the default, the same code is in the binary more often: the binary is 5% larger and takes 6% more CPU time to build.
 codegen-units = 4
+# The default optimizes each unit a second time, with code of the others at hand. That takes a quarter of the CPU time of a build,
+# and the binary is not smaller or faster for it.
+lto = "off"
 
 [profile.dev]
 debug = "line-tables-only"
