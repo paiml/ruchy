@@ -2,9 +2,10 @@
 //!
 //! Mirrors `src/jit/a64.rs` (ARM64).
 
-use super::{exe, Asm, Kind, Pass, To, LAST_PLAIN, SLOT};
-use crate::ast::{BinOp, UnOp};
-use crate::code::{Args, Ins, Prim};
+use super::both::Place;
+use super::{exe, Asm, Kind, To, SLOT};
+use crate::ast::BinOp;
+use crate::code::Prim;
 use crate::ir::Reg;
 use crate::value::Value;
 
@@ -27,6 +28,11 @@ pub(super) fn start() -> Vec<u8> {
     START.to_vec()
 }
 
+/// The prefix of an instruction on 64 bits with these registers.
+fn wide(reg: Temp, base: Temp) -> u8 {
+    0x48 | (reg >> 3) << 2 | base >> 3
+}
+
 /// Sets the distance of the call at `place` to the code at `target`.
 pub(super) fn link(bytes: &mut [u8], place: usize, target: usize) -> Option<()> {
     let distance = (target as i64 - (place as i64 + 4)) as i32;
@@ -37,44 +43,152 @@ pub(super) fn link(bytes: &mut [u8], place: usize, target: usize) -> Option<()> 
 }
 
 // Conditions, as the low four bits of `jcc` and `setcc`.
+pub(super) type Cond = u8;
 const O: u8 = 0x0;
-const B: u8 = 0x2;
-const AE: u8 = 0x3;
-const E: u8 = 0x4;
-const NE: u8 = 0x5;
-const BE: u8 = 0x6;
-const A: u8 = 0x7;
+const LO: u8 = 0x2;
+pub(super) const HS: u8 = 0x3;
+pub(super) const EQ: u8 = 0x4;
+pub(super) const NE: u8 = 0x5;
+pub(super) const LS: u8 = 0x6;
+pub(super) const HI: u8 = 0x7;
 const P: u8 = 0xA;
 const L: u8 = 0xC;
-const GE: u8 = 0xD;
+pub(super) const GE: u8 = 0xD;
 const LE: u8 = 0xE;
 const G: u8 = 0xF;
 
+/// A register for work, by its number.
+pub(super) type Temp = u8;
+/// `rax`, with a number, a `Bool` or the bits of a float, and the tag of a
+/// value that is copied.
+pub(super) const NUMBER: Temp = 0;
+pub(super) const TAGS: Temp = NUMBER;
+/// `rcx`, with a second number, a count of references, or a number on its
+/// way into a part.
+pub(super) const OTHER: Temp = 1;
+pub(super) const COUNT: Temp = OTHER;
+pub(super) const INTO: Temp = OTHER;
+/// `rdx`, with where the parts of a value are.
+pub(super) const PART: Temp = 2;
+/// `r10`, with the same over code that changes `rdx`.
+const KEPT: Temp = 10;
+/// `rdi`, with where the frame is.
+const FRAME: Temp = 7;
+
 impl Asm<'_> {
-    /// `code`, then the place of register `r` plus `plus`.
-    fn mem(&mut self, code: &[u8], r: Reg, plus: usize) {
-        self.slot(code, r as usize, plus);
+    /// `op` with `reg` and the word `plus` bytes into the value at `place`.
+    fn quad(&mut self, op: u8, reg: Temp, place: Place, plus: usize) {
+        let base = match place {
+            Place::Frame(_) => FRAME,
+            Place::Part => PART,
+            Place::Kept => KEPT,
+        };
+        let registers = (reg & 7) << 3 | base & 7;
+        self.bytes.extend_from_slice(&[wide(reg, base), op]);
+        if let Place::Frame(r) = place {
+            self.bytes.push(0x80 | registers);
+            self.far(r, plus);
+        } else if plus > 0 {
+            self.bytes
+                .extend_from_slice(&[0x40 | registers, plus as u8]);
+        } else {
+            self.bytes.push(registers);
+        }
     }
 
-    /// `code`, then the place `plus` bytes into the register `slot`
-    /// registers from the start of the frame. It can be a register of
-    /// the frame after this one.
-    fn slot(&mut self, code: &[u8], slot: usize, plus: usize) {
-        // A frame is below 2^31 bytes: `compile` checks it, and `call`
-        // checks two frames.
-        let disp = (slot * SLOT + plus) as u32;
-        self.bytes.extend_from_slice(code);
-        self.bytes.extend_from_slice(&disp.to_le_bytes());
+    /// `mov reg, [place + plus]`
+    pub(super) fn read(&mut self, reg: Temp, place: Place, plus: usize) {
+        self.quad(0x8B, reg, place, plus);
     }
 
-    /// The tag of `r`.
-    fn tag(&mut self, code: &[u8], r: Reg) {
-        self.mem(code, r, 0);
+    /// `mov [place + plus], reg`
+    pub(super) fn write(&mut self, reg: Temp, place: Place, plus: usize) {
+        self.quad(0x89, reg, place, plus);
     }
 
-    /// The value of `r`.
-    fn val(&mut self, code: &[u8], r: Reg) {
-        self.mem(code, r, 8);
+    /// `mov qword [place], tag`
+    pub(super) fn write_tag(&mut self, tag: u8, place: Place) {
+        self.quad(0xC7, 0, place, 0);
+        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
+    }
+
+    /// `mov reg, [base + at]`: a word of the header at `base`.
+    pub(super) fn read_header(&mut self, reg: Temp, base: Temp, at: u8) {
+        let registers = 0x40 | (reg & 7) << 3 | base & 7;
+        self.bytes
+            .extend_from_slice(&[wide(reg, base), 0x8B, registers, at]);
+    }
+
+    /// `mov [base + at], reg`
+    pub(super) fn write_header(&mut self, reg: Temp, base: Temp, at: u8) {
+        let registers = 0x40 | (reg & 7) << 3 | base & 7;
+        self.bytes
+            .extend_from_slice(&[wide(reg, base), 0x89, registers, at]);
+    }
+
+    /// `cmp qword [rdx + at], 1`
+    pub(super) fn test_header_one(&mut self, at: u8) {
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0x7A, at, 0x01]);
+    }
+
+    /// `cmp reg, with`
+    pub(super) fn test(&mut self, reg: Temp, with: u8) {
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xF8 | reg, with]);
+    }
+
+    /// `cmp qword [r], tag`
+    pub(super) fn test_tag(&mut self, r: Reg, tag: u8) {
+        self.tag(&[0x48, 0x83, 0xBF], r);
+        self.bytes.push(tag);
+    }
+
+    /// `add reg, 1`. The result is 0 for a count with no number after it.
+    pub(super) fn one_more(&mut self, reg: Temp) {
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xC0 | reg, 0x01]);
+    }
+
+    /// As `one_more`: here both set the conditions.
+    pub(super) fn one_more_or_zero(&mut self, reg: Temp) {
+        self.one_more(reg);
+    }
+
+    /// `sub reg, 1`
+    pub(super) fn one_less(&mut self, reg: Temp) {
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xE8 | reg, 0x01]);
+    }
+
+    /// `add qword [base + at], 1`
+    pub(super) fn count_in_place(&mut self, base: Temp, at: u8) {
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0x40 | base, at, 0x01]);
+    }
+
+    /// The registers with the tag and the header of a value that is let go.
+    /// For one that is written to `Part` they are not those of the value
+    /// that comes there.
+    pub(super) fn letting_go(of: Place) -> (Temp, Temp) {
+        match of {
+            Place::Frame(_) => (NUMBER, PART),
+            _ => (OTHER, KEPT),
+        }
+    }
+
+    /// `mov r10, rdx`
+    pub(super) fn keep_part(&mut self) {
+        self.bytes.extend_from_slice(&[0x49, 0x89, 0xD2]);
+    }
+
+    /// A jump, always, whose distance is set later.
+    pub(super) fn go(&mut self, to: To) {
+        self.jump(&[0xE9], to);
+    }
+
+    /// A jump when the condition holds.
+    pub(super) fn go_if(&mut self, cond: Cond, to: To) {
+        self.jump(&[0x0F, 0x80 | cond], to);
     }
 
     fn jump(&mut self, code: &[u8], to: To) {
@@ -83,54 +197,59 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&[0; 4]);
     }
 
-    /// Leaves for the interpreter when the condition holds.
-    fn exit_if(&mut self, cond: u8) {
-        self.jump(&[0x0F, 0x80 | cond], To::Exit(self.pc));
+    /// A jump, always, to where `goes_here` is told. Gives its place.
+    pub(super) fn skip(&mut self) -> usize {
+        self.bytes.extend_from_slice(&[0xE9, 0, 0, 0, 0]);
+        self.bytes.len() - 4
     }
 
-    /// Leaves unless `r` holds a value with this tag.
-    pub(super) fn guard(&mut self, r: Reg, tag: u8) {
-        if self.seen.contains(&(r, Some(tag))) {
-            return;
-        }
-        // cmp qword [r], tag
-        self.tag(&[0x48, 0x83, 0xBF], r);
-        self.bytes.push(tag);
-        self.exit_if(NE);
-        self.seen.push((r, Some(tag)));
+    /// `skip` when the condition holds.
+    pub(super) fn skip_if(&mut self, cond: Cond) -> usize {
+        self.bytes
+            .extend_from_slice(&[0x0F, 0x80 | cond, 0, 0, 0, 0]);
+        self.bytes.len() - 4
     }
 
-    /// Leaves unless `r` holds a value without a reference count, which
-    /// can be written over without a drop.
-    pub(super) fn guard_plain(&mut self, r: Reg) {
-        // Of a register seen before: with no tag it was seen here, and a tag
-        // tells whether what it holds is counted.
-        let plain = |tag: &Option<u8>| tag.is_none_or(|tag| tag <= LAST_PLAIN);
-        if self.seen.iter().any(|(seen, tag)| *seen == r && plain(tag)) {
-            return;
-        }
-        self.tag(&[0x48, 0x83, 0xBF], r);
-        self.bytes.push(LAST_PLAIN);
-        self.exit_if(A);
-        self.seen.push((r, None));
+    /// `skip` over a few instructions, with a distance of one byte.
+    pub(super) fn skip_near(&mut self) -> usize {
+        self.bytes.extend_from_slice(&[0xEB, 0]);
+        self.bytes.len() - 1
     }
 
-    /// Stores `rax` as the value of `d` with this tag. `d` was guarded.
-    pub(super) fn store(&mut self, d: Reg, tag: u8) {
-        // mov [d + 8], rax
-        self.val(&[0x48, 0x89, 0x87], d);
-        self.set_tag(d, tag);
+    /// `skip_near` when the condition holds.
+    pub(super) fn skip_near_if(&mut self, cond: Cond) -> usize {
+        self.bytes.extend_from_slice(&[0x70 | cond, 0]);
+        self.bytes.len() - 1
     }
 
-    pub(super) fn set_tag(&mut self, d: Reg, tag: u8) {
-        if self.seen.contains(&(d, Some(tag))) {
-            return;
-        }
-        // mov qword [d], tag
-        self.tag(&[0x48, 0xC7, 0x87], d);
-        self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
-        self.seen.retain(|(r, _)| *r != d);
-        self.seen.push((d, Some(tag)));
+    /// `goes_here` for `skip_near`.
+    pub(super) fn near_goes_here(&mut self, at: usize) {
+        self.bytes[at] = (self.bytes.len() - at - 1) as u8;
+    }
+
+    /// `code`, then the place `plus` bytes into the value of `r`.
+    fn word_of(&mut self, code: &[u8], r: Reg, plus: usize) {
+        self.bytes.extend_from_slice(code);
+        self.far(r, plus);
+    }
+
+    /// How far the word `plus` bytes into the value of `r` is from the start
+    /// of the frame. `r` can be a register of the frame after this one.
+    fn far(&mut self, r: Reg, plus: usize) {
+        // A frame is below 2^31 bytes: `compile` checks it, and `call`
+        // checks two frames.
+        let far = (r as usize * SLOT + plus) as u32;
+        self.bytes.extend_from_slice(&far.to_le_bytes());
+    }
+
+    /// `code`, then the place of the tag of `r`.
+    fn tag(&mut self, code: &[u8], r: Reg) {
+        self.word_of(code, r, 0);
+    }
+
+    /// `code`, then the place of the value of `r`.
+    fn val(&mut self, code: &[u8], r: Reg) {
+        self.word_of(code, r, 8);
     }
 
     /// Stores the condition as the `Bool` in `d`.
@@ -152,7 +271,7 @@ impl Asm<'_> {
     ) -> bool {
         let rax_a: &[u8] = &[0x48, 0x8B, 0x87];
         let rcx_b: &[u8] = &[0x48, 0x8B, 0x8F];
-        let carry = if signed { O } else { B };
+        let carry = if signed { O } else { LO };
         match op {
             BinOp::Add | BinOp::Sub => {
                 self.val(rax_a, a);
@@ -260,11 +379,11 @@ impl Asm<'_> {
         self.val(rcx_b, b);
         // test rcx, rcx
         self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
-        self.exit_if(E);
+        self.exit_if(EQ);
         if signed {
             // cmp rcx, -1
             self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0xFF]);
-            self.exit_if(E);
+            self.exit_if(EQ);
         }
         self.val(rax_a, a);
         // cqo; idiv rcx, or xor edx, edx; div rcx
@@ -333,12 +452,12 @@ impl Asm<'_> {
             self.val(&[0x48, 0x8B, 0x87], a);
             self.val(&[0x48, 0x3B, 0x87], b);
             return match op {
-                BinOp::Eq => E,
+                BinOp::Eq => EQ,
                 BinOp::Ne => NE,
-                BinOp::Lt => whole(L, B),
-                BinOp::Le => whole(LE, BE),
-                BinOp::Gt => whole(G, A),
-                _ => whole(GE, AE),
+                BinOp::Lt => whole(L, LO),
+                BinOp::Le => whole(LE, LS),
+                BinOp::Gt => whole(G, HI),
+                _ => whole(GE, HS),
             };
         }
         // After a float compare, "above" is false when either is a NaN.
@@ -353,391 +472,14 @@ impl Asm<'_> {
                 // With a NaN the interpreter answers.
                 self.exit_if(P);
                 if op == BinOp::Eq {
-                    E
+                    EQ
                 } else {
                     NE
                 }
             }
-            BinOp::Lt | BinOp::Gt => A,
-            _ => AE,
+            BinOp::Lt | BinOp::Gt => HI,
+            _ => HS,
         }
-    }
-
-    pub(super) fn un(&mut self, d: Reg, op: UnOp, a: Reg) -> bool {
-        match (op, self.kind(a)) {
-            (UnOp::Neg, Kind::Int) => {
-                self.guard(a, Value::TAG_INT);
-                self.guard_plain(d);
-                // mov rax, [a]; neg rax
-                self.val(&[0x48, 0x8B, 0x87], a);
-                self.bytes.extend_from_slice(&[0x48, 0xF7, 0xD8]);
-                self.exit_if(O);
-                self.store(d, Value::TAG_INT);
-                true
-            }
-            (UnOp::Neg, Kind::F64) => {
-                self.guard(a, Value::TAG_F64);
-                self.guard_plain(d);
-                self.load_float(Kind::F64, a);
-                self.compare_float(Kind::F64, None);
-                self.exit_if(P);
-                // mov rax, [a + 8]; mov rcx, 0x8000_0000_0000_0000; xor rax, rcx
-                self.val(&[0x48, 0x8B, 0x87], a);
-                self.bytes.extend_from_slice(&[0x48, 0xB9]);
-                self.bytes
-                    .extend_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
-                self.bytes.extend_from_slice(&[0x48, 0x31, 0xC8]);
-                self.store(d, Value::TAG_F64);
-                true
-            }
-            (UnOp::Neg, Kind::F32) => {
-                self.guard(a, Value::TAG_F32);
-                self.guard_plain(d);
-                self.load_float(Kind::F32, a);
-                self.compare_float(Kind::F32, None);
-                self.exit_if(P);
-                // mov eax, [a + 8]; xor eax, 0x8000_0000
-                self.val(&[0x8B, 0x87], a);
-                self.bytes.push(0x35);
-                self.bytes.extend_from_slice(&0x8000_0000u32.to_le_bytes());
-                self.store(d, Value::TAG_F32);
-                true
-            }
-            (UnOp::Not, Kind::Bool) => {
-                self.guard(a, Value::TAG_BOOL);
-                self.guard_plain(d);
-                // movzx eax, byte [a]; xor eax, 1
-                self.val(&[0x0F, 0xB6, 0x87], a);
-                self.bytes.extend_from_slice(&[0x83, 0xF0, 0x01]);
-                self.store(d, Value::TAG_BOOL);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// `wrapping_add`, `wrapping_sub` or `wrapping_mul`: arithmetic on two
-    /// `Nat`s without the check that the result fits.
-    fn wrapping(&mut self, d: Reg, p: Prim, a: Reg, b: Reg) -> bool {
-        // add, sub or imul rax, [b]
-        let code: &[u8] = match p {
-            Prim::WrappingAdd => &[0x48, 0x03, 0x87],
-            Prim::WrappingSub => &[0x48, 0x2B, 0x87],
-            Prim::WrappingMul => &[0x48, 0x0F, 0xAF, 0x87],
-            _ => return false,
-        };
-        self.guard(a, Value::TAG_NAT);
-        self.guard(b, Value::TAG_NAT);
-        self.guard_plain(d);
-        self.val(&[0x48, 0x8B, 0x87], a);
-        self.val(code, b);
-        self.store(d, Value::TAG_NAT);
-        true
-    }
-
-    /// Built-ins with a template: `int_to_f64`, `f64_to_f32`, `f32_to_f64`,
-    /// `nat`, `fin`, the `sum` of `f64`s and the wrapping arithmetic.
-    pub(super) fn prim(&mut self, d: Reg, p: Prim, args: Args) -> bool {
-        let Some(slice) = self
-            .code
-            .args
-            .get(args.0 as usize..(args.0 as usize + args.1 as usize))
-        else {
-            return false;
-        };
-        if let (Prim::Fin, &[a, i]) = (p, slice) {
-            let Some(shape) = self.shape else {
-                return false;
-            };
-            self.guard(a, Value::TAG_AGG);
-            self.guard(i, Value::TAG_NAT);
-            self.guard_plain(d);
-            // mov rdx, [a + 8]; mov rax, [i + 8]; cmp rax, [rdx + shape.len]; jae exit
-            self.val(&[0x48, 0x8B, 0x97], a);
-            self.val(&[0x48, 0x8B, 0x87], i);
-            self.bytes.extend_from_slice(&[0x48, 0x3B, 0x42, shape.len]);
-            self.exit_if(AE);
-            self.store(d, Value::TAG_NAT);
-            return true;
-        }
-        if let &[a, b] = slice {
-            return self.wrapping(d, p, a, b);
-        }
-        let &[a] = slice else {
-            return false;
-        };
-        match p {
-            Prim::Sum if self.kind(d) == Kind::F64 => {
-                let Some(shape) = self.shape else {
-                    return false;
-                };
-                self.guard(a, Value::TAG_AGG);
-                self.guard_plain(d);
-                // mov rdx, [a + 8]; mov rcx, [rdx + shape.len]; mov rdx, [rdx + shape.ptr]
-                self.val(&[0x48, 0x8B, 0x97], a);
-                self.bytes.extend_from_slice(&[0x48, 0x8B, 0x4A, shape.len]);
-                self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-                // xorpd xmm0, xmm0; test rcx, rcx; jz done
-                self.bytes.extend_from_slice(&[0x66, 0x0F, 0x57, 0xC0]);
-                self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
-                self.bytes.extend_from_slice(&[0x74, 0x00]);
-                let jz_done_patch = self.bytes.len() - 1;
-                let loop_top = self.bytes.len();
-                // cmp qword [rdx], TAG_F64; jne exit
-                self.bytes
-                    .extend_from_slice(&[0x48, 0x83, 0x3A, Value::TAG_F64]);
-                self.exit_if(NE);
-                // addsd xmm0, [rdx + 8]; add rdx, SLOT; sub rcx, 1; jnz loop_top
-                self.bytes
-                    .extend_from_slice(&[0xF2, 0x0F, 0x58, 0x42, 0x08]);
-                self.bytes
-                    .extend_from_slice(&[0x48, 0x83, 0xC2, SLOT as u8]);
-                self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
-                let back = (loop_top as isize) - ((self.bytes.len() + 2) as isize);
-                self.bytes.extend_from_slice(&[0x75, back as i8 as u8]);
-                let done_disp = self.bytes.len() - (jz_done_patch + 1);
-                self.bytes[jz_done_patch] = done_disp as u8;
-                // Canonical NaN guard + store f64
-                self.compare_float(Kind::F64, None);
-                self.exit_if(P);
-                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
-                self.set_tag(d, Value::TAG_F64);
-                true
-            }
-            Prim::IntToF64 => {
-                self.guard(a, Value::TAG_INT);
-                self.guard_plain(d);
-                // cvtsi2sd xmm0, qword [rdi + a*24 + 8]
-                self.val(&[0xF2, 0x48, 0x0F, 0x2A, 0x87], a);
-                // movsd [rdi + d*24 + 8], xmm0
-                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
-                self.set_tag(d, Value::TAG_F64);
-                true
-            }
-            Prim::F64ToF32 => {
-                self.guard(a, Value::TAG_F64);
-                self.guard_plain(d);
-                self.load_float(Kind::F64, a);
-                self.compare_float(Kind::F64, None);
-                self.exit_if(P);
-                // cvtsd2ss xmm0, xmm0
-                self.bytes.extend_from_slice(&[0xF2, 0x0F, 0x5A, 0xC0]);
-                // movss [rdi + d*24 + 8], xmm0
-                self.val(&[0xF3, 0x0F, 0x11, 0x87], d);
-                self.set_tag(d, Value::TAG_F32);
-                true
-            }
-            Prim::F32ToF64 => {
-                self.guard(a, Value::TAG_F32);
-                self.guard_plain(d);
-                self.load_float(Kind::F32, a);
-                self.compare_float(Kind::F32, None);
-                self.exit_if(P);
-                // cvtss2sd xmm0, xmm0
-                self.bytes.extend_from_slice(&[0xF3, 0x0F, 0x5A, 0xC0]);
-                // movsd [rdi + d*24 + 8], xmm0
-                self.val(&[0xF2, 0x0F, 0x11, 0x87], d);
-                self.set_tag(d, Value::TAG_F64);
-                true
-            }
-            Prim::Nat => {
-                self.guard(a, Value::TAG_NAT);
-                self.guard_plain(d);
-                self.val(&[0x48, 0x8B, 0x87], a);
-                self.store(d, Value::TAG_NAT);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub(super) fn constant(&mut self, d: Reg, k: u32) -> bool {
-        let (bits, tag) = match self.code.consts.get(k as usize) {
-            Some(Value::Int(x)) => (*x as u64, Value::TAG_INT),
-            Some(Value::Nat(x)) => (*x, Value::TAG_NAT),
-            Some(Value::F64(x)) => (x.to_bits(), Value::TAG_F64),
-            Some(Value::F32(x)) => (u64::from(x.to_bits()), Value::TAG_F32),
-            Some(Value::Bool(x)) => (u64::from(*x), Value::TAG_BOOL),
-            _ => return false,
-        };
-        self.guard_plain(d);
-        // mov rax, bits
-        self.bytes.extend_from_slice(&[0x48, 0xB8]);
-        self.bytes.extend_from_slice(&bits.to_le_bytes());
-        self.store(d, tag);
-        true
-    }
-
-    pub(super) fn moved(&mut self, d: Reg, a: Reg) -> bool {
-        if d == a {
-            return true;
-        }
-        let Some(tag) = self.kind(a).tag() else {
-            let Some(shape) = self.shape else {
-                return false;
-            };
-            self.seen.clear();
-            // mov rax, [a + 0]
-            self.tag(&[0x48, 0x8B, 0x87], a);
-            // cmp rax, TAG_AGG; je rel32 agg_path
-            self.bytes
-                .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-            self.bytes
-                .extend_from_slice(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]);
-            let je_agg_patch = self.bytes.len() - 4;
-            // cmp rax, TAG_VARIANT; jne exit
-            self.bytes
-                .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
-            self.exit_if(NE);
-            // Variant path: check a's strong != usize::MAX before touching d
-            self.mem(&[0x48, 0x8B, 0x97], a, 16);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-            self.exit_if(E);
-            // Release d (either plain or shared TAG_AGG with strong > 1); deopts cleanly before mutating a
-            self.release_shared_agg_or_plain(d, shape);
-            // Commit a.strong += 1
-            self.mem(&[0x48, 0x8B, 0x97], a, 16);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
-            // Copy vtag ([a + 8] -> [d + 8]), AggRc ptr (rdx -> [d + 16]), tag = TAG_VARIANT
-            self.val(&[0x48, 0x8B, 0x87], a);
-            self.val(&[0x48, 0x89, 0x87], d);
-            self.mem(&[0x48, 0x89, 0x97], d, 16);
-            self.tag(&[0x48, 0xC7, 0x87], d);
-            self.bytes
-                .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
-            // jmp rel32 done
-            self.bytes
-                .extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
-            let jmp_done_patch = self.bytes.len() - 4;
-            // agg_path:
-            let agg_disp = (self.bytes.len() - (je_agg_patch + 4)) as i32;
-            self.bytes[je_agg_patch..je_agg_patch + 4].copy_from_slice(&agg_disp.to_le_bytes());
-            // Check a's strong != usize::MAX before touching d
-            self.val(&[0x48, 0x8B, 0x87], a);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-            self.exit_if(E);
-            // Release d (either plain or shared TAG_AGG with strong > 1); deopts cleanly before mutating a
-            self.release_shared_agg_or_plain(d, shape);
-            // Commit a.strong += 1
-            self.val(&[0x48, 0x8B, 0x87], a);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-            self.bytes
-                .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
-            self.val(&[0x48, 0x89, 0x87], d);
-            self.tag(&[0x48, 0xC7, 0x87], d);
-            self.bytes
-                .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
-            // done:
-            let done_disp = (self.bytes.len() - (jmp_done_patch + 4)) as i32;
-            self.bytes[jmp_done_patch..jmp_done_patch + 4]
-                .copy_from_slice(&done_disp.to_le_bytes());
-            self.seen.clear();
-            return true;
-        };
-        self.guard(a, tag);
-        if let Some(shape) = self.shape {
-            self.release_shared_agg_or_plain(d, shape);
-        } else {
-            self.guard_plain(d);
-        }
-        self.val(&[0x48, 0x8B, 0x87], a);
-        self.store(d, tag);
-        true
-    }
-
-    /// Ensures register `d` can be overwritten without calling Rust `Drop`:
-    /// either `[d] <= LAST_PLAIN`, or `[d] == TAG_AGG` with `strong > 1` (decremented inline).
-    fn release_shared_agg_or_plain(&mut self, d: Reg, shape: exe::Shape) {
-        if self
-            .seen
-            .iter()
-            .any(|(r, t)| *r == d && t.is_some_and(|t| t <= LAST_PLAIN))
-        {
-            return;
-        }
-        self.seen.clear();
-        // mov rax, [d + 0]; cmp rax, LAST_PLAIN; jbe rel32 done
-        self.tag(&[0x48, 0x8B, 0x87], d);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, LAST_PLAIN]);
-        self.bytes
-            .extend_from_slice(&[0x0F, 0x86, 0x00, 0x00, 0x00, 0x00]);
-        let jbe_done = self.bytes.len() - 4;
-        // cmp rax, TAG_AGG; je agg_ptr
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-        self.bytes.extend_from_slice(&[0x74, 0x00]);
-        let je_agg = self.bytes.len() - 1;
-        // cmp rax, TAG_VARIANT; jne exit
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
-        self.exit_if(NE);
-        // Variant: mov rdx, [d + 16]; jmp dec_strong
-        self.mem(&[0x48, 0x8B, 0x97], d, 16);
-        self.bytes.extend_from_slice(&[0xEB, 0x00]);
-        let jmp_dec = self.bytes.len() - 1;
-        // agg_ptr: mov rdx, [d + 8]
-        let agg_disp = self.bytes.len() - (je_agg + 1);
-        self.bytes[je_agg] = agg_disp as u8;
-        self.val(&[0x48, 0x8B, 0x97], d);
-        // dec_strong: mov rcx, [rdx + shape.strong]; cmp rcx, 1; jbe exit; sub rcx, 1; mov [rdx + shape.strong], rcx
-        let dec_disp = self.bytes.len() - (jmp_dec + 1);
-        self.bytes[jmp_dec] = dec_disp as u8;
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x4A, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0x01]);
-        self.exit_if(BE);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x89, 0x4A, shape.strong]);
-        // done:
-        let done_disp = (self.bytes.len() - (jbe_done + 4)) as i32;
-        self.bytes[jbe_done..jbe_done + 4].copy_from_slice(&done_disp.to_le_bytes());
-    }
-
-    pub(super) fn branch(&mut self, ins: Ins) -> bool {
-        match ins {
-            Ins::Jump(to) => self.jump(&[0xE9], To::Pc(to)),
-            Ins::JumpIf(c, want, to) if self.kind(c) == Kind::Bool => {
-                self.guard(c, Value::TAG_BOOL);
-                // cmp byte [c + 8], want
-                self.val(&[0x80, 0xBF], c);
-                self.bytes.push(u8::from(want));
-                self.jump(&[0x0F, 0x80 | E], To::Pc(to));
-            }
-            Ins::ForTest(i, hi, to) if self.kind(i) == self.kind(hi) => {
-                let Some((tag, signed)) = self.counter(i) else {
-                    return false;
-                };
-                self.guard(i, tag);
-                self.guard(hi, tag);
-                self.val(&[0x48, 0x8B, 0x87], i);
-                self.val(&[0x48, 0x3B, 0x87], hi);
-                let done = if signed { GE } else { AE };
-                self.jump(&[0x0F, 0x80 | done], To::Pc(to));
-            }
-            Ins::ForNext(i, to) => {
-                let Some((tag, _)) = self.counter(i) else {
-                    return false;
-                };
-                self.guard(i, tag);
-                // inc qword [i + 8]: the counter is below the bound.
-                self.val(&[0x48, 0xFF, 0x87], i);
-                self.jump(&[0xE9], To::Pc(to));
-            }
-            _ => return false,
-        }
-        true
     }
 
     /// Leaves for the interpreter when the `Bool` in `c` is `false`.
@@ -754,7 +496,7 @@ impl Asm<'_> {
         // movzx eax, byte [a + 8]; cmp al, [b + 8]
         self.val(&[0x0F, 0xB6, 0x87], a);
         self.val(&[0x3A, 0x87], b);
-        self.store_cond(d, if same { E } else { NE });
+        self.store_cond(d, if same { EQ } else { NE });
     }
 
     /// The number in `r` as the result of the function.
@@ -767,7 +509,7 @@ impl Asm<'_> {
     /// frame, the function, the instruction and the `Ctx`. `rdi` and
     /// `r8` are kept on the stack, which is set to a multiple of 16
     /// bytes for the call. Ends with `test eax, eax`.
-    fn helper(&mut self, at: u64) {
+    pub(super) fn helper(&mut self, at: u64) {
         // push rdi; push r8; mov esi, func; mov edx, pc; mov rcx, r8
         self.bytes.extend_from_slice(&[0x57, 0x41, 0x50, 0xBE]);
         self.bytes.extend_from_slice(&self.func.to_le_bytes());
@@ -796,56 +538,190 @@ impl Asm<'_> {
         true
     }
 
-    /// A call of a function of the program: its frame goes right after
-    /// this one. The arguments are put there by this code when each is a
-    /// number, a `Bool`, or a value whose parts are in a list; otherwise
-    /// by the helper.
-    pub(super) fn call(&mut self, d: Reg, callee: u32, args: Args) -> bool {
-        let prog = self.prog;
-        let (Some(code), Some(kinds), Some(ret)) = (
-            prog.fns.get(callee as usize),
-            self.kinds.get(callee as usize),
-            self.rets.get(callee as usize).copied(),
-        ) else {
-            return false;
-        };
-        let (from, count) = (args.0 as usize, args.1 as usize);
-        let Some(regs) = self.code.args.get(from..from + count) else {
-            return false;
-        };
-        if self.kind(d) != ret || regs.len() != code.params.len() {
-            return false;
+    /// Takes where the header of the value in `r` is to `rdx`. Jumps,
+    /// from the places it adds to `held`, when that is not a value with
+    /// parts in a list.
+    pub(super) fn counted(&mut self, r: Reg, held: &mut Vec<usize>) {
+        const { assert!(Value::TAG_VARIANT == Value::TAG_AGG + 1) };
+        // mov rax, [r]; sub rax, 6; cmp rax, 1; ja held
+        self.tag(&[0x48, 0x8B, 0x87], r);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xE8, Value::TAG_AGG, 0x48, 0x83, 0xF8, 0x01]);
+        held.push(self.skip_if(HI));
+        // The header of a variant is a word further than that of a
+        // tuple: mov rdx, [r + rax * 8 + 8]
+        self.val(&[0x48, 0x8B, 0x94, 0xC7], r);
+    }
+
+    /// Has the jump whose distance is at `at` go to the next instruction
+    /// written.
+    pub(super) fn goes_here(&mut self, at: usize) {
+        let distance = (self.bytes.len() - at - 4) as u32;
+        self.bytes[at..at + 4].copy_from_slice(&distance.to_le_bytes());
+    }
+
+    /// `mov edx, 1; ret`
+    pub(super) fn returned(&mut self) {
+        self.bytes
+            .extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0xC3]);
+    }
+
+    /// `rax = -[a]`. Leaves for the interpreter when that does not fit.
+    pub(super) fn negated(&mut self, a: Reg) {
+        // mov rax, [a]; neg rax
+        self.result_from(a);
+        self.bytes.extend_from_slice(&[0x48, 0xF7, 0xD8]);
+        self.exit_if(O);
+    }
+
+    /// The float in `a` with the other sign becomes the value of `d`.
+    pub(super) fn negated_float(&mut self, kind: Kind, d: Reg, a: Reg, tag: u8) {
+        if kind == Kind::F64 {
+            // mov rax, [a + 8]; mov rcx, 0x8000_0000_0000_0000; xor rax, rcx
+            self.result_from(a);
+            self.bytes.extend_from_slice(&[0x48, 0xB9]);
+            self.bytes
+                .extend_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
+            self.bytes.extend_from_slice(&[0x48, 0x31, 0xC8]);
+        } else {
+            // mov eax, [a + 8]; xor eax, 0x8000_0000
+            self.val(&[0x8B, 0x87], a);
+            self.bytes.push(0x35);
+            self.bytes.extend_from_slice(&0x8000_0000u32.to_le_bytes());
         }
-        let passed = self.passes(regs, &code.params, kinds);
-        let mine = self.code.nregs as usize;
-        let both = mine + code.nregs as usize;
-        let (Ok(shift), Ok(reach)) = (i32::try_from(mine * SLOT), i32::try_from(both * SLOT))
-        else {
-            return false;
+        self.store(d, tag);
+    }
+
+    /// `eax` is 1 when the `Bool` in `a` is `false`, else 0.
+    pub(super) fn inverted(&mut self, a: Reg) {
+        // movzx eax, byte [a]; xor eax, 1
+        self.val(&[0x0F, 0xB6, 0x87], a);
+        self.bytes.extend_from_slice(&[0x83, 0xF0, 0x01]);
+    }
+
+    /// The float in `a` goes to `xmm0`.
+    pub(super) fn float_from(&mut self, kind: Kind, a: Reg) {
+        self.load_float(kind, a);
+    }
+
+    /// Leaves for the interpreter when the float in `xmm0` is a NaN.
+    pub(super) fn exit_if_nan(&mut self, kind: Kind) {
+        self.compare_float(kind, None);
+        self.exit_if(P);
+    }
+
+    /// `movsd` or `movss [d + 8], xmm0`, and the tag.
+    pub(super) fn store_float(&mut self, kind: Kind, d: Reg, tag: u8) {
+        self.val(&[Self::float_prefix(kind), 0x0F, 0x11, 0x87], d);
+        self.set_tag(d, tag);
+    }
+
+    /// `cvtsi2sd xmm0, qword [a + 8]`
+    pub(super) fn whole_as_float(&mut self, a: Reg) {
+        self.val(&[0xF2, 0x48, 0x0F, 0x2A, 0x87], a);
+    }
+
+    /// `cvtsd2ss xmm0, xmm0` or, from an `f32`, `cvtss2sd xmm0, xmm0`.
+    pub(super) fn other_float(&mut self, from: Kind) {
+        self.bytes
+            .extend_from_slice(&[Self::float_prefix(from), 0x0F, 0x5A, 0xC0]);
+    }
+
+    /// `rax` takes the number in `i`. Leaves for the interpreter when it is
+    /// not below the length of the vector in `a`.
+    pub(super) fn below_length(&mut self, shape: exe::Shape, a: Reg, i: Reg) {
+        // mov rdx, [a + 8]; mov rax, [i + 8]; cmp rax, [rdx + shape.len]; jae exit
+        self.read(PART, Place::Frame(a), 8);
+        self.result_from(i);
+        self.bytes.extend_from_slice(&[0x48, 0x3B, 0x42, shape.len]);
+        self.exit_if(HS);
+    }
+
+    /// `xmm0` takes the sum of the `f64`s in the vector in `a`.
+    pub(super) fn sum(&mut self, shape: exe::Shape, a: Reg) {
+        // mov rdx, [a + 8]; mov rcx, [rdx + shape.len]; mov rdx, [rdx + shape.ptr]
+        self.read(PART, Place::Frame(a), 8);
+        self.read_header(OTHER, PART, shape.len);
+        self.read_header(PART, PART, shape.ptr);
+        // xorpd xmm0, xmm0; test rcx, rcx; jz done
+        self.bytes.extend_from_slice(&[0x66, 0x0F, 0x57, 0xC0]);
+        self.bytes.extend_from_slice(&[0x48, 0x85, 0xC9]);
+        let done = self.skip_near_if(EQ);
+        let loop_top = self.bytes.len();
+        // cmp qword [rdx], TAG_F64; jne exit
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0x3A, Value::TAG_F64]);
+        self.exit_if(NE);
+        // addsd xmm0, [rdx + 8]; add rdx, SLOT; sub rcx, 1; jnz loop_top
+        self.bytes
+            .extend_from_slice(&[0xF2, 0x0F, 0x58, 0x42, 0x08]);
+        self.bytes
+            .extend_from_slice(&[0x48, 0x83, 0xC2, SLOT as u8]);
+        self.one_less(OTHER);
+        let back = (loop_top as isize) - ((self.bytes.len() + 2) as isize);
+        self.bytes.extend_from_slice(&[0x75, back as i8 as u8]);
+        self.near_goes_here(done);
+    }
+
+    /// `rax` takes the sum, difference or product of two `Nat`s, without a
+    /// check that it fits.
+    pub(super) fn wrapped(&mut self, p: Prim, a: Reg, b: Reg) {
+        // add, sub or imul rax, [b]
+        let code: &[u8] = match p {
+            Prim::WrappingAdd => &[0x48, 0x03, 0x87],
+            Prim::WrappingSub => &[0x48, 0x2B, 0x87],
+            _ => &[0x48, 0x0F, 0xAF, 0x87],
         };
-        // Every check comes before the first write.
-        for (arg, _, tag) in passed.iter().flatten() {
-            if let Some(tag) = tag {
-                self.guard(*arg, *tag);
-            }
-        }
-        if ret != Kind::Other {
-            self.guard_plain(d);
-        }
-        // cmp qword [r8 + 8], 0: no call is left to make here.
+        self.result_from(a);
+        self.val(code, b);
+    }
+
+    /// `mov rax, bits`
+    pub(super) fn fixed(&mut self, bits: u64) {
+        self.bytes.extend_from_slice(&[0x48, 0xB8]);
+        self.bytes.extend_from_slice(&bits.to_le_bytes());
+    }
+
+    /// The number, float or `Bool` in `a` becomes the value of `d`.
+    pub(super) fn moved_plain(&mut self, d: Reg, a: Reg, _: Kind, tag: u8) {
+        self.result_from(a);
+        self.store(d, tag);
+    }
+
+    /// `cmp byte [c + 8], want`
+    pub(super) fn test_bool(&mut self, c: Reg, want: bool) {
+        self.val(&[0x80, 0xBF], c);
+        self.bytes.push(u8::from(want));
+    }
+
+    /// `mov rax, [i + 8]; cmp rax, [hi + 8]`
+    pub(super) fn test_counter(&mut self, i: Reg, hi: Reg) {
+        self.result_from(i);
+        self.val(&[0x48, 0x3B, 0x87], hi);
+    }
+
+    /// `inc qword [i + 8]`: the counter is below the bound.
+    pub(super) fn next(&mut self, i: Reg) {
+        self.val(&[0x48, 0xFF, 0x87], i);
+    }
+
+    /// Leaves for the interpreter when no call is left to make here, or the
+    /// new frame, which ends `reach` bytes from the start of this one, does
+    /// not end inside the room.
+    pub(super) fn room_or_exit(&mut self, reach: i32) {
+        // cmp qword [r8 + 8], 0
         self.bytes
             .extend_from_slice(&[0x49, 0x83, 0x78, 0x08, 0x00]);
-        self.exit_if(E);
-        // lea rax, [rdi + reach]; cmp rax, [r8]: the new frame has to
-        // end inside the room.
+        self.exit_if(EQ);
+        // lea rax, [rdi + reach]; cmp rax, [r8]
         self.bytes.extend_from_slice(&[0x48, 0x8D, 0x87]);
         self.bytes.extend_from_slice(&reach.to_le_bytes());
         self.bytes.extend_from_slice(&[0x49, 0x3B, 0x00]);
-        self.exit_if(A);
-        match passed {
-            Some(passed) => self.pass(&passed, d, mine),
-            None => _ = self.helped(),
-        }
+        self.exit_if(HI);
+    }
+
+    /// Calls the code of `callee` with the frame `shift` bytes further.
+    pub(super) fn call_code(&mut self, shift: i32, callee: u32, d: Reg) {
         // dec qword [r8 + 8]; add rdi, shift; call
         self.bytes
             .extend_from_slice(&[0x49, 0xFF, 0x48, 0x08, 0x48, 0x81, 0xC7]);
@@ -857,571 +733,103 @@ impl Asm<'_> {
         self.bytes.extend_from_slice(&[0x48, 0x81, 0xEF]);
         self.bytes.extend_from_slice(&shift.to_le_bytes());
         self.bytes.extend_from_slice(&[0x83, 0xFA, 0x01]);
-        self.jump(&[0x0F, 0x80 | NE], To::Unwind(self.pc, callee, d));
+        self.go_if(NE, To::Unwind(self.pc, callee, d));
         // inc qword [r8 + 8]
         self.bytes.extend_from_slice(&[0x49, 0xFF, 0x40, 0x08]);
-        match ret.tag() {
-            Some(result) => self.store(d, result),
-            None => self.land(d, mine),
-        }
-        true
     }
 
-    /// Puts the arguments of a call in the frame past this one, whose
-    /// registers hold no reference.
-    fn pass(&mut self, passed: &[Pass], d: Reg, mine: usize) {
-        let mut held = Vec::new();
-        for (arg, _, _) in passed.iter().filter(|(_, _, tag)| tag.is_none()) {
-            self.counted(*arg, &mut held);
-            // cmp qword [rdx + strong], -1: a count that has no number
-            // after it.
-            self.strong(&[0x48, 0x83, 0x7A]);
-            self.bytes.push(0xFF);
-            self.held_if(E, &mut held);
-        }
-        for (arg, param, tag) in passed {
-            let (arg, to) = (*arg, mine + param);
-            if let Some(tag) = tag {
-                // mov rax, [arg + 8]; mov [param + 8], rax; mov qword
-                // [param], tag
-                self.val(&[0x48, 0x8B, 0x87], arg);
-                self.slot(&[0x48, 0x89, 0x87], to, 8);
-                self.slot(&[0x48, 0xC7, 0x87], to, 0);
-                self.bytes.extend_from_slice(&u32::from(*tag).to_le_bytes());
-                continue;
-            }
-            if arg != d {
-                self.counted(arg, &mut held);
-                // inc qword [rdx + strong]
-                self.strong(&[0x48, 0xFF, 0x42]);
-            }
-            self.copied(arg as usize, to);
-            if arg == d {
-                // `d` is written over with the result: its value is
-                // given away and not counted twice.
-                self.unwritten(arg);
-            }
-        }
-        self.or_helped(&held);
-    }
-
-    /// Takes where the header of the value in `r` is to `rdx`. Jumps,
-    /// from the places it adds to `held`, when that is not a value with
-    /// parts in a list.
-    fn counted(&mut self, r: Reg, held: &mut Vec<usize>) {
-        const { assert!(Value::TAG_VARIANT == Value::TAG_AGG + 1) };
-        // mov rax, [r]; sub rax, 6; cmp rax, 1; ja held
-        self.tag(&[0x48, 0x8B, 0x87], r);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xE8, Value::TAG_AGG, 0x48, 0x83, 0xF8, 0x01]);
-        self.held_if(A, held);
-        // The header of a variant is a word further than that of a
-        // tuple: mov rdx, [r + rax * 8 + 8]
-        self.val(&[0x48, 0x8B, 0x94, 0xC7], r);
-    }
-
-    /// The instruction `code` on the count of the header `rdx` is at.
-    fn strong(&mut self, code: &[u8]) {
+    /// `cmp qword [rdx + strong], with`, for the header `counted` found.
+    fn test_count(&mut self, with: u8) {
         if let Some(shape) = self.shape {
-            self.bytes.extend_from_slice(code);
-            self.bytes.push(shape.strong);
+            self.bytes
+                .extend_from_slice(&[0x48, 0x83, 0x7A, shape.strong, with]);
         }
     }
 
-    /// A jump `or_helped` or `ret` has go to what the helper does.
-    fn held_if(&mut self, cond: u8, held: &mut Vec<usize>) {
-        self.bytes.extend_from_slice(&[0x0F, 0x80 | cond]);
-        held.push(self.bytes.len());
-        self.bytes.extend_from_slice(&[0; 4]);
+    /// Whether nothing else refers to the value `counted` found: then `LS`.
+    pub(super) fn test_last(&mut self) {
+        self.test_count(0x01);
     }
 
-    /// Copies a value from a register to another. Neither counts it.
-    pub(super) fn copied(&mut self, from: usize, to: usize) {
-        for word in [0, 8, 16] {
-            // mov rax, [from + word]; mov [to + word], rax
-            self.slot(&[0x48, 0x8B, 0x87], from, word);
-            self.slot(&[0x48, 0x89, 0x87], to, word);
+    /// Whether the count `counted` found has no number after it: then `EQ`.
+    pub(super) fn test_full(&mut self) {
+        self.test_count(0xFF);
+    }
+
+    /// `inc` or `dec qword [rdx + strong]`
+    pub(super) fn count(&mut self, more: bool) {
+        if let Some(shape) = self.shape {
+            let which = if more { 0x42 } else { 0x4A };
+            self.bytes
+                .extend_from_slice(&[0x48, 0xFF, which, shape.strong]);
         }
     }
 
-    /// Has the helper do this instruction for the jumps at `held`, and
-    /// not for the code before.
-    fn or_helped(&mut self, held: &[usize]) {
-        if held.is_empty() {
-            return;
-        }
-        // jmp done
-        self.bytes.push(0xE9);
-        let done = self.bytes.len();
-        self.bytes.extend_from_slice(&[0; 4]);
-        for at in held {
-            self.goes_here(*at);
-        }
-        self.helped();
-        self.goes_here(done);
-    }
-
-    /// Takes the value of `r` from the count of its references. Jumps,
-    /// from the places it adds to `held`, when it is the last or not one
-    /// this code counts.
-    pub(super) fn uncounted(&mut self, r: Reg, held: &mut Vec<usize>) {
-        // cmp qword [r], LAST_PLAIN; jbe plain
-        self.tag(&[0x48, 0x83, 0xBF], r);
-        self.bytes.extend_from_slice(&[LAST_PLAIN, 0x0F, 0x80 | BE]);
-        let plain = self.bytes.len();
-        self.bytes.extend_from_slice(&[0; 4]);
-        self.counted(r, held);
-        // cmp qword [rdx + strong], 1; jbe held
-        self.strong(&[0x48, 0x83, 0x7A]);
-        self.bytes.push(0x01);
-        self.held_if(BE, held);
-        // dec qword [rdx + strong]
-        self.strong(&[0x48, 0xFF, 0x4A]);
-        self.goes_here(plain);
-    }
-
-    /// Takes the value a call left in the first register past the frame,
-    /// `mine`, to `d`. The helper does it when `d` holds a value that
-    /// has to be let go.
-    fn land(&mut self, d: Reg, mine: usize) {
-        // cmp qword [d], LAST_PLAIN; ja held
-        self.tag(&[0x48, 0x83, 0xBF], d);
-        self.bytes.extend_from_slice(&[LAST_PLAIN, 0x0F, 0x80 | A]);
-        let held = self.bytes.len();
-        self.bytes.extend_from_slice(&[0; 4]);
-        self.copied(mine, d as usize);
-        self.unwritten(mine as Reg);
-        // jmp done
-        self.bytes.push(0xE9);
-        let done = self.bytes.len();
-        self.bytes.extend_from_slice(&[0; 4]);
-        self.goes_here(held);
-        self.helper(self.helpers.landed);
-        self.goes_here(done);
-    }
-
-    /// Has the jump whose distance is at `at` go to the next instruction
-    /// written.
-    pub(super) fn goes_here(&mut self, at: usize) {
-        let distance = (self.bytes.len() - at - 4) as u32;
-        self.bytes[at..at + 4].copy_from_slice(&distance.to_le_bytes());
-    }
-
-    /// Has the helper clear the frame. It leaves the value in the first
-    /// register, and from there a number or a `Bool` goes to `rax`.
-    pub(super) fn cleared_by_helper(&mut self, kind: Kind) {
-        self.helped();
-        if kind != Kind::Other {
-            // mov rax, [first register + 8]
-            self.val(&[0x48, 0x8B, 0x87], 0);
-            self.unwritten(0);
-        }
-    }
-
-    /// `mov edx, 1; ret`
-    pub(super) fn returned(&mut self) {
-        self.bytes
-            .extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0xC3]);
-    }
-
-    /// `mov qword [r], tag of Bool; mov qword [r + 8], 0`: `r` held no
-    /// reference.
-    pub(super) fn unwritten(&mut self, r: Reg) {
-        self.tag(&[0x48, 0xC7, 0x87], r);
-        self.bytes
-            .extend_from_slice(&u32::from(Value::TAG_BOOL).to_le_bytes());
+    /// `mov qword [r + 8], 0`
+    pub(super) fn zero(&mut self, r: Reg) {
         self.val(&[0x48, 0xC7, 0x87], r);
         self.bytes.extend_from_slice(&[0; 4]);
     }
 
-    /// The start of a template on the element of the vector in `a` at
-    /// the index in `i`: the element is then at `[rdx + rax * 8]`.
-    /// Leaves for the interpreter when `a` holds no vector or the index
-    /// is outside it, and with `unshared`, when anything else refers to
-    /// the vector.
-    fn element(&mut self, shape: exe::Shape, a: Reg, i: Reg, unshared: bool) -> bool {
-        let Some((tag, _)) = self.counter(i) else {
-            return false;
-        };
-        self.guard(i, tag);
-        self.guard(a, Value::TAG_AGG);
-        // mov rdx, [a + 8]
-        self.val(&[0x48, 0x8B, 0x97], a);
-        if unshared {
-            for count in [shape.strong, shape.weak] {
-                // cmp qword [rdx + count], 1
-                self.bytes
-                    .extend_from_slice(&[0x48, 0x83, 0x7A, count, 0x01]);
-                self.exit_if(NE);
-            }
-        }
+    /// The element at the index in `i` is then at `[rdx + rax * 8]`, for
+    /// `rdx` with the header of a vector. Leaves for the interpreter when
+    /// the index is outside it.
+    pub(super) fn element_at(&mut self, shape: exe::Shape, i: Reg) {
         // mov rax, [i + 8]; cmp rax, [rdx + len]: as unsigned numbers,
         // so an index below zero is outside too.
-        self.val(&[0x48, 0x8B, 0x87], i);
+        self.result_from(i);
         self.bytes.extend_from_slice(&[0x48, 0x3B, 0x42, shape.len]);
-        self.exit_if(AE);
+        self.exit_if(HS);
         // mov rdx, [rdx + ptr]; lea rax, [rax + rax * 2]: an element is
         // three words.
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr, 0x48, 0x8D, 0x04, 0x40]);
-        true
+        self.read_header(PART, PART, shape.ptr);
+        self.bytes.extend_from_slice(&[0x48, 0x8D, 0x04, 0x40]);
     }
 
-    /// Reads a `Value::TAG_AGG` or `Value::TAG_VARIANT` from `[rdx]` into register `d`
-    /// (which may be plain or hold a shared `Value::TAG_AGG` with `strong > 1`),
-    /// atomically checking source overflow and releasing `d` before committing.
-    fn read_other_from_rdx(&mut self, shape: exe::Shape, d: Reg) {
-        self.seen.clear();
-        // Save source slot pointer in r10 (mov r10, rdx)
-        self.bytes.extend_from_slice(&[0x49, 0x89, 0xD2]);
-        // mov rax, [r10]
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x02]);
-        // cmp rax, TAG_AGG; je rel32 agg_path
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-        self.bytes
-            .extend_from_slice(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]);
-        let je_agg = self.bytes.len() - 4;
-        // cmp rax, TAG_VARIANT; jne exit
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
+    /// `lea rdx, [rdx + rax * 8]`
+    pub(super) fn point_at_element(&mut self) {
+        self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
+    }
+
+    /// `rax` takes the number in the element. Leaves for the interpreter
+    /// when it does not have the tag.
+    pub(super) fn take_element(&mut self, tag: u8) {
+        // cmp qword [rdx + rax * 8], tag
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
         self.exit_if(NE);
-        // Variant: check source strong != usize::MAX before touching d
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x10]);
+        // mov rax, [rdx + rax * 8 + 8]
         self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.exit_if(E);
-        // Release d (plain or shared TAG_AGG); deopts cleanly before mutating source
-        self.release_shared_agg_or_plain(d, shape);
-        // Commit source strong += 1 and store Variant into d
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x10]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x4A, 0x08]);
-        self.val(&[0x48, 0x89, 0x8F], d);
-        self.mem(&[0x48, 0x89, 0x87], d, 16);
-        self.tag(&[0x48, 0xC7, 0x87], d);
-        self.bytes
-            .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
-        self.bytes
-            .extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
-        let jmp_done = self.bytes.len() - 4;
-        // agg_path:
-        let agg_disp = (self.bytes.len() - (je_agg + 4)) as i32;
-        self.bytes[je_agg..je_agg + 4].copy_from_slice(&agg_disp.to_le_bytes());
-        // Check source strong != usize::MAX before touching d
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x08]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.exit_if(E);
-        // Release d (plain or shared TAG_AGG); deopts cleanly before mutating source
-        self.release_shared_agg_or_plain(d, shape);
-        // Commit source strong += 1 and store Agg into d
-        self.bytes.extend_from_slice(&[0x49, 0x8B, 0x42, 0x08]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x89, 0x48, shape.strong]);
-        self.val(&[0x48, 0x89, 0x87], d);
-        self.tag(&[0x48, 0xC7, 0x87], d);
-        self.bytes
-            .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
-        // done:
-        let done_disp = (self.bytes.len() - (jmp_done + 4)) as i32;
-        self.bytes[jmp_done..jmp_done + 4].copy_from_slice(&done_disp.to_le_bytes());
-        self.seen.clear();
+            .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
     }
 
-    pub(super) fn index(&mut self, d: Reg, a: Reg, i: Reg) -> bool {
-        let (Some(shape), true) = (self.shape, d != a) else {
-            return false;
-        };
-        if !self.element(shape, a, i, false) {
-            return false;
-        }
-        if let Some(tag) = self.kind(d).tag() {
-            self.guard_plain(d);
-            // cmp qword [rdx + rax * 8], tag
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0x3C, 0xC2, tag]);
-            self.exit_if(NE);
-            // mov rax, [rdx + rax * 8 + 8]
-            self.bytes
-                .extend_from_slice(&[0x48, 0x8B, 0x44, 0xC2, 0x08]);
-            self.store(d, tag);
-        } else {
-            // lea rdx, [rdx + rax * 8]
-            self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
-            self.read_other_from_rdx(shape, d);
-        }
-        true
-    }
-
-    /// The element at the index in `i` of the vector in `a` becomes the
-    /// value of `v`, in place: only when the vector goes back to the
-    /// register it came from.
-    /// Writes a `Value::TAG_AGG` or `Value::TAG_VARIANT` from register `v` into the
-    /// plain destination slot at `[rdx]`, incrementing `v`'s `AggRc` strong count inline.
-    /// Releases a plain or shared (`strong > 1`) `Value::TAG_AGG` / `Value::TAG_VARIANT`
-    /// in the destination slot at `[rdx]` without clobbering `rax` or `rdx`.
-    fn release_shared_at_rdx(&mut self, shape: exe::Shape) {
-        self.seen.clear();
-        // mov rcx, [rdx]; cmp rcx, LAST_PLAIN; jbe rel32 done
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x0A]);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF9, LAST_PLAIN]);
-        self.bytes
-            .extend_from_slice(&[0x0F, 0x86, 0x00, 0x00, 0x00, 0x00]);
-        let jbe_done = self.bytes.len() - 4;
-        // cmp rcx, TAG_AGG; je agg_ptr
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF9, Value::TAG_AGG]);
-        self.bytes.extend_from_slice(&[0x74, 0x00]);
-        let je_agg = self.bytes.len() - 1;
-        // cmp rcx, TAG_VARIANT; jne exit
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF9, Value::TAG_VARIANT]);
+    /// `take_element` for the part `part` bytes after the one at `rdx`.
+    pub(super) fn take_number(&mut self, part: u32, tag: u8) {
+        self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
+        self.bytes.push(tag);
         self.exit_if(NE);
-        // Variant: mov r10, [rdx + 16]; jmp dec_strong
-        self.bytes.extend_from_slice(&[0x4C, 0x8B, 0x52, 0x10]);
-        self.bytes.extend_from_slice(&[0xEB, 0x00]);
-        let jmp_dec = self.bytes.len() - 1;
-        // agg_ptr: mov r10, [rdx + 8]
-        let agg_disp = self.bytes.len() - (je_agg + 1);
-        self.bytes[je_agg] = agg_disp as u8;
-        self.bytes.extend_from_slice(&[0x4C, 0x8B, 0x52, 0x08]);
-        // dec_strong: mov rcx, [r10 + strong]; cmp rcx, 1; jbe exit; sub rcx, 1; mov [r10 + strong], rcx
-        let dec_disp = self.bytes.len() - (jmp_dec + 1);
-        self.bytes[jmp_dec] = dec_disp as u8;
-        self.bytes
-            .extend_from_slice(&[0x49, 0x8B, 0x4A, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xF9, 0x01]);
-        self.exit_if(BE);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xE9, 0x01]);
-        self.bytes
-            .extend_from_slice(&[0x49, 0x89, 0x4A, shape.strong]);
-        // done:
-        let done_disp = (self.bytes.len() - (jbe_done + 4)) as i32;
-        self.bytes[jbe_done..jbe_done + 4].copy_from_slice(&done_disp.to_le_bytes());
+        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
+        self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
     }
 
-    fn write_other_to_rdx(&mut self, shape: exe::Shape, v: Reg) {
-        self.seen.clear();
-        // mov rax, [v + 0]
-        self.tag(&[0x48, 0x8B, 0x87], v);
-        // cmp rax, TAG_AGG; je rel32 agg_path
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_AGG]);
-        self.bytes
-            .extend_from_slice(&[0x0F, 0x84, 0x00, 0x00, 0x00, 0x00]);
-        let je_agg = self.bytes.len() - 4;
-        // cmp rax, TAG_VARIANT; jne exit
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0xF8, Value::TAG_VARIANT]);
-        self.exit_if(NE);
-        // Variant: load ptr -> rax; check strong != usize::MAX before mutating [rdx]
-        self.mem(&[0x48, 0x8B, 0x87], v, 16);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.exit_if(E);
-        self.release_shared_at_rdx(shape);
-        // Commit atomically (no exits remain): inc strong, copy vtag + ptr + tag
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0x40, shape.strong, 0x01]);
-        self.val(&[0x48, 0x8B, 0x8F], v);
-        self.bytes.extend_from_slice(&[0x48, 0x89, 0x4A, 0x08]);
-        self.bytes.extend_from_slice(&[0x48, 0x89, 0x42, 0x10]);
-        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
-        self.bytes
-            .extend_from_slice(&u32::from(Value::TAG_VARIANT).to_le_bytes());
-        self.bytes
-            .extend_from_slice(&[0xE9, 0x00, 0x00, 0x00, 0x00]);
-        let jmp_done = self.bytes.len() - 4;
-        // agg_path:
-        let agg_disp = (self.bytes.len() - (je_agg + 4)) as i32;
-        self.bytes[je_agg..je_agg + 4].copy_from_slice(&agg_disp.to_le_bytes());
-        // Agg: load ptr -> rax; check strong != usize::MAX before mutating [rdx]
-        self.val(&[0x48, 0x8B, 0x87], v);
-        self.bytes
-            .extend_from_slice(&[0x48, 0x8B, 0x48, shape.strong]);
-        self.bytes.extend_from_slice(&[0x48, 0x83, 0xC1, 0x01]);
-        self.exit_if(E);
-        self.release_shared_at_rdx(shape);
-        // Commit atomically: inc strong, store ptr + tag
-        self.bytes
-            .extend_from_slice(&[0x48, 0x83, 0x40, shape.strong, 0x01]);
-        self.bytes.extend_from_slice(&[0x48, 0x89, 0x42, 0x08]);
-        self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
-        self.bytes
-            .extend_from_slice(&u32::from(Value::TAG_AGG).to_le_bytes());
-        // done:
-        let done_disp = (self.bytes.len() - (jmp_done + 4)) as i32;
-        self.bytes[jmp_done..jmp_done + 4].copy_from_slice(&done_disp.to_le_bytes());
-        self.seen.clear();
-    }
-
-    pub(super) fn set_index(&mut self, d: Reg, a: Reg, i: Reg, v: Reg) -> bool {
-        let (Some(shape), true) = (self.shape, d == a) else {
-            return false;
-        };
-        if let Some(tag) = self.kind(v).tag() {
-            self.guard(v, tag);
-            if !self.element(shape, a, i, true) {
-                return false;
-            }
-            // lea rdx, [rdx + rax * 8]
-            self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
-            self.release_shared_at_rdx(shape);
-            // mov rcx, [v + 8]; mov [rdx + 8], rcx; mov qword [rdx], tag
-            self.val(&[0x48, 0x8B, 0x8F], v);
-            self.bytes.extend_from_slice(&[0x48, 0x89, 0x4A, 0x08]);
-            self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
-            self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
-        } else {
-            if !self.element(shape, a, i, true) {
-                return false;
-            }
-            // lea rdx, [rdx + rax * 8]
-            self.bytes.extend_from_slice(&[0x48, 0x8D, 0x14, 0xC2]);
-            self.write_other_to_rdx(shape, v);
-        }
-        true
-    }
-
-    /// Native in-place COW `Ins::SetField(d, a, k, v)` when uniquely owned (`strong == 1 && weak == 1`).
-    pub(super) fn set_field(&mut self, d: Reg, a: Reg, k: u32, v: Reg) -> bool {
-        let (Some(shape), true) = (self.shape, d == a) else {
-            return false;
-        };
-        let Some(part) = k.checked_mul(SLOT as u32).filter(|p| *p < 1 << 30) else {
-            return false;
-        };
-        let v_tag = self.kind(v).tag();
-        if let Some(tag) = v_tag {
-            self.guard(v, tag);
-        }
-        self.guard(a, Value::TAG_AGG);
-        // mov rdx, [a + 8]
-        self.val(&[0x48, 0x8B, 0x97], a);
-        for count in [shape.strong, shape.weak] {
-            // cmp qword [rdx + count], 1; jne exit
-            self.bytes
-                .extend_from_slice(&[0x48, 0x83, 0x7A, count, 0x01]);
-            self.exit_if(NE);
-        }
-        // cmp qword [rdx + len], k; jbe exit
+    /// `cmp qword [rdx + len], k`
+    pub(super) fn test_length(&mut self, shape: exe::Shape, k: u32) {
         self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
         self.bytes.extend_from_slice(&k.to_le_bytes());
-        self.exit_if(BE);
-        // mov rdx, [rdx + ptr]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        if part > 0 {
-            self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
-            self.bytes.extend_from_slice(&part.to_le_bytes());
-        }
-        if let Some(tag) = v_tag {
-            self.release_shared_at_rdx(shape);
-            // mov rcx, [v + 8]; mov [rdx + 8], rcx; mov qword [rdx], tag
-            self.val(&[0x48, 0x8B, 0x8F], v);
-            self.bytes.extend_from_slice(&[0x48, 0x89, 0x4A, 0x08]);
-            self.bytes.extend_from_slice(&[0x48, 0xC7, 0x02]);
-            self.bytes.extend_from_slice(&u32::from(tag).to_le_bytes());
-        } else {
-            self.write_other_to_rdx(shape, v);
-        }
-        true
     }
 
-    /// `d` takes the length of the vector in `a`.
-    pub(super) fn len(&mut self, d: Reg, a: Reg) -> bool {
-        let (Some(shape), true) = (self.shape, d != a && self.kind(d) == Kind::Nat) else {
-            return false;
-        };
-        self.guard(a, Value::TAG_AGG);
-        self.guard_plain(d);
-        // mov rdx, [a + 8]; mov rax, [rdx + len]
-        self.val(&[0x48, 0x8B, 0x97], a);
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x42, shape.len]);
-        self.store(d, Value::TAG_NAT);
-        true
+    /// `add rdx, part`
+    pub(super) fn forward(&mut self, part: u32) {
+        self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
+        self.bytes.extend_from_slice(&part.to_le_bytes());
     }
 
-    /// The address of a record or tuple in `a` goes to rdx, or that of the
-    /// parts of a variant, which has to be variant `want`.
-    pub(super) fn parts_of(&mut self, a: Reg, want: Option<u32>) {
-        let Some(want) = want else {
-            // mov rdx, [a + 8]
-            self.val(&[0x48, 0x8B, 0x97], a);
-            return;
-        };
-        // mov eax, [rdi + a*24 + 8]; cmp eax, want; jne exit
+    /// Whether the variant in `a` is variant `want`. Uses `eax`.
+    pub(super) fn test_variant(&mut self, _: Temp, a: Reg, want: u32) {
+        // mov eax, [a + 8]; cmp eax, want
         self.val(&[0x8B, 0x87], a);
         self.bytes.push(0x3D);
         self.bytes.extend_from_slice(&want.to_le_bytes());
-        self.exit_if(NE);
-        // mov rdx, [rdi + a*24 + 16] (AggRc -> *const AggInner)
-        let off16 = (a as usize * SLOT + 16) as u32;
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x97]);
-        self.bytes.extend_from_slice(&off16.to_le_bytes());
-    }
-
-    /// `d` takes part `k` of what rdx points to, which starts `part` bytes
-    /// after the first. A plain `d` has a `tag`.
-    pub(super) fn take_part(
-        &mut self,
-        shape: exe::Shape,
-        d: Reg,
-        k: u32,
-        part: u32,
-        tag: Option<u8>,
-    ) {
-        // cmp qword [rdx + len], k: leaves when the value has `k` parts
-        // or fewer.
-        self.bytes.extend_from_slice(&[0x48, 0x81, 0x7A, shape.len]);
-        self.bytes.extend_from_slice(&k.to_le_bytes());
-        self.exit_if(BE);
-        // mov rdx, [rdx + ptr]
-        self.bytes.extend_from_slice(&[0x48, 0x8B, 0x52, shape.ptr]);
-        if let Some(tag) = tag {
-            self.bytes.extend_from_slice(&[0x48, 0x83, 0xBA]);
-            self.bytes.extend_from_slice(&part.to_le_bytes());
-            self.bytes.push(tag);
-            self.exit_if(NE);
-            self.bytes.extend_from_slice(&[0x48, 0x8B, 0x82]);
-            self.bytes.extend_from_slice(&(part + 8).to_le_bytes());
-            self.store(d, tag);
-        } else {
-            if part > 0 {
-                // add rdx, part
-                self.bytes.extend_from_slice(&[0x48, 0x81, 0xC2]);
-                self.bytes.extend_from_slice(&part.to_le_bytes());
-            }
-            self.read_other_from_rdx(shape, d);
-        }
-    }
-
-    /// Native `Ins::IsVariant(d, a, want)` on `#[repr(C, u64)] Value::Variant`.
-    pub(super) fn is_variant(&mut self, d: Reg, a: Reg, want: u32) -> bool {
-        if self.kind(d) != Kind::Bool || d == a {
-            return false;
-        }
-        self.guard(a, Value::TAG_VARIANT);
-        self.guard_plain(d);
-        // mov eax, [rdi + a*24 + 8] (u32 variant index zero-extended to rax)
-        self.val(&[0x8B, 0x87], a);
-        // cmp eax, want; sete al; movzx eax, al
-        self.bytes.push(0x3D);
-        self.bytes.extend_from_slice(&want.to_le_bytes());
-        self.bytes
-            .extend_from_slice(&[0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0]);
-        self.store(d, Value::TAG_BOOL);
-        true
     }
 
     /// `mov eax, pc; xor edx, edx; ret`.
