@@ -260,11 +260,16 @@ jobs:
         os: [ubuntu-26.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - name: Install the pinned compiler and valgrind
+      # Side by side. The library is most of the build that `measure-caps.sh` needs, and it finds it
+      # there. Nothing is linked yet: with valgrind come new files of the C library.
+      - name: Install the pinned compiler and valgrind, and build the library
         run: |
           set -euo pipefail
+          { sudo apt-get update -q && sudo apt-get install -yq valgrind; } >/tmp/apt.txt 2>&1 &
+          apt=$!
           rustup toolchain install 1.95.0 --profile minimal
-          sudo apt-get update -q && sudo apt-get install -yq valgrind
+          cargo +1.95.0 build --locked --release --lib --target-dir target/caps
+          wait "$apt" || { cat /tmp/apt.txt; exit 1; }
           valgrind --version
       - name: Measure
         run: scripts/measure-caps.sh caps.tsv
