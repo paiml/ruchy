@@ -101,18 +101,21 @@ jobs:
           LEAN_BIN=$(which lean)
           "$LEAN_BIN" --version
           export RUCHY_LEAN="$LEAN_BIN"
-          # The files in tests/ with a test whose `ignore` says that it needs Lean. The one that
-          # needs pv too is run below.
-          files=()
-          for file in $(grep -lE 'ignore = "[^"]*RUCHY_LEAN' tests/*.rs); do
-            [ "$file" = tests/judge.rs ] || files+=(--test "$(basename "$file" .rs)")
-          done
-          # Two words each. A file that drops out of the list is noticed here.
-          test "${#files[@]}" -ge 52
+          # The programs of tests/ that hold a test whose `ignore` says that it needs Lean. The
+          # one test that needs pv too is run below.
+          programs=(--test suite --test repo --test cli --test vc --test prelude_proofs)
+          if grep -rlE 'ignore = "[^"]*RUCHY_LEAN' tests |
+            grep -vE '^tests/((suite|repo)/[a-z0-9_]+|judge|cli|vc|prelude_proofs|readme_contract)\.rs$'; then
+            echo "these files have Lean tests that nothing here runs"
+            exit 1
+          fi
           # Built together, then run side by side. Each has to end well.
-          cargo test --lib --test judge "${files[@]}" --no-run
-          cargo test "${files[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
+          cargo test --lib --test judge "${programs[@]}" --no-run
+          cargo test "${programs[@]}" -- --ignored --skip pv_and_lean_take_what_transpile_out_writes >/tmp/lean-files.txt 2>&1 &
           of_files=$!
+          # Tests that ask Lean only where there is one. Elsewhere they run without it.
+          cargo test --test repo -- prover_power >/tmp/lean-power.txt 2>&1 &
+          of_power=$!
           # What the IR means in Lean, and the rewrites proven to keep it. What the two other tests
           # of the judge expect depends on measured time: they are for a quiet host.
           cargo test --lib -- --ignored lean_ir:: recipe >/tmp/lean-lib.txt 2>&1 &
@@ -121,7 +124,8 @@ jobs:
           cargo test --test judge -- --ignored lean_ir:: recipe || failed=1
           wait "$of_lib" || failed=1
           wait "$of_files" || failed=1
-          cat /tmp/lean-lib.txt /tmp/lean-files.txt
+          wait "$of_power" || failed=1
+          cat /tmp/lean-lib.txt /tmp/lean-files.txt /tmp/lean-power.txt
           exit "$failed"
       - name: Verify transpile --out and transpile --check on corpus
         run: |

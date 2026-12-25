@@ -1,5 +1,5 @@
 -- Functions of `det_math.rs`, which `ruchy replace` writes from these.
--- `cargo test` fails if the two differ (`tests/replace.rs`).
+-- `cargo test` fails if the two differ (`tests/suite/replace.rs`).
 
 def tanh (x : f64) : f64 :=
   if x != x then 0.0 / 0.0

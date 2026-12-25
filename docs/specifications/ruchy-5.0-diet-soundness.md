@@ -9,7 +9,7 @@ epic: 432
 
 Status: an argument on paper, written by the author of the code it describes. It is not a machine-checked proof, and no test turns it into one. It covers the rules as built in `diet/` at the time of writing; section 6 lists what it leaves out. Requirement R11 of `ruchy-5.0-diet.md` asks for it and for a review by someone who did not write it.
 
-Each rule names the code that enforces it and a test that fails if the code stops doing so. "The suite" is `diet/tests/secret_flows.rs`.
+Each rule names the code that enforces it and a test that fails if the code stops doing so. "The suite" is `diet/tests/suite/secret_flows.rs`.
 
 ## 1. What is claimed
 
@@ -90,15 +90,15 @@ So the runs are the same to the observer of section 2.
 ## 5. Where tests stand behind the rules
 
 - T1 to T5, B1, B2, B4, F1: one or more rejected programs for each in the suite, by kind: output, branch, error message, tool argument, prelude call, declassify, fall-back check, public place. Where it leaves a program, the same text without `secret` compiles.
-- B3: `declassify` to fourteen other names is rejected (the suite); the token goes to the `Authorization` header only, an unfit token is refused, and nothing is sent to a peer that is not loopback (`diet/tests/mcp_client.rs`).
-- M2, M3: `diet/tests/sharing.rs`.
+- B3: `declassify` to fourteen other names is rejected (the suite); the token goes to the `Authorization` header only, an unfit token is refused, and nothing is sent to a peer that is not loopback (`diet/tests/suite/mcp_client.rs`).
+- M2, M3: `diet/tests/suite/sharing.rs`.
 - Nothing tests S1, S2 or S3 as stated. A test of S3 would run pairs of programs that differ in a secret and compare what is seen; none exists.
 
 ## 6. What this does not cover
 
 - **Time.** `==` on two `Str` stops at the first difference; on a `secret Str` its result is `secret`, and its time is not. `secret.matches` reads every byte of the public text, and its loop also depends on the length of the secret. Nothing measures either.
 - **Memory.** The size of a `secret Str` decides how much is allocated. A token kept by `declassify` is not wiped.
-- **The other engines.** The argument is about the checker and the interpreter. The JIT, WebAssembly and emitted Rust are held to the interpreter's answers by R15 and by fuzzing, not by this text. A program with an effect does not go to WebAssembly, and one that sends a secret with `declassify` is not written as Rust. The Rust reads a secret and asks whether it matches with its own copy of the interpreter's code, and prints a `secret` as `<secret>`; `tests/run.rs` runs the same programs both ways. A WebAssembly export hands a `secret` result to its host as plain bytes; the host is outside the language.
+- **The other engines.** The argument is about the checker and the interpreter. The JIT, WebAssembly and emitted Rust are held to the interpreter's answers by R15 and by fuzzing, not by this text. A program with an effect does not go to WebAssembly, and one that sends a secret with `declassify` is not written as Rust. The Rust reads a secret and asks whether it matches with its own copy of the interpreter's code, and prints a `secret` as `<secret>`; `tests/suite/run.rs` runs the same programs both ways. A WebAssembly export hands a `secret` result to its host as plain bytes; the host is outside the language.
 - **The prover.** Under `prove` and `transpile`, F1 rests on Lean and on the correspondence between each theorem and the check it stands for (R9).
 - **The server's own token.** `ruchy serve --http` checks its token outside the language, in constant time; it is not a `secret Str`.
 - **`declassify` over TLS.** Not built.

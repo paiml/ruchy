@@ -1,4 +1,4 @@
-//! Tests of the pieces; `tests/replace.rs` runs the command.
+//! Tests of the pieces; `tests/suite/replace.rs` runs the command.
 
 use super::measure::Speed;
 use super::*;

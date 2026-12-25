@@ -1,5 +1,5 @@
 -- What the built-ins of the solver give, used where they give it, kept, and
--- in a loop. `tests/rust_aprender.rs` compares the Rust with the interpreter.
+-- in a loop. `tests/suite/rust_aprender.rs` compares the Rust with the interpreter.
 
 def kind (e : SolveError) : f64 := match e
   | NotSquare => 1.0

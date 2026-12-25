@@ -1,5 +1,5 @@
 //! Each kernel against the built-in of the interpreter, which calls the
-//! aprender crate. Nothing here needs `rustc`; `tests/rust_aprender.rs`
+//! aprender crate. Nothing here needs `rustc`; `tests/suite/rust_aprender.rs`
 //! builds programs that call them.
 
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
