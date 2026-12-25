@@ -14,27 +14,26 @@ use crate::vm::Fault;
 pub(super) fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, Fault> {
     // `NotPowerOfTwo` comes with the size.
     const NOTED: &[u32] = &[1];
-    let v = |k: usize| floats(&args[k]);
-    let n = |k: usize| size(&args[k]);
+    let a = Args::new(args);
     let given = match prim {
-        Prim::Fft => fft_f32(&v(0)?, &v(1)?, false),
-        Prim::Ifft => fft_f32(&v(0)?, &v(1)?, true),
-        Prim::Rfft => rfft_f32(&v(0)?),
+        Prim::Fft => fft_f32(&a.v(0), &a.v(1), false),
+        Prim::Ifft => fft_f32(&a.v(0), &a.v(1), true),
+        Prim::Rfft => rfft_f32(&a.v(0)),
         Prim::Irfft => {
-            let given = irfft_f32(&v(0)?, &v(1)?, n(2)?);
-            return answer(given, NOTED).map(Some);
+            let given = irfft_f32(&a.v(0), &a.v(1), a.n(2));
+            return a.answer(given, NOTED);
         }
-        Prim::Fft2 => fft2_f32(&v(0)?, &v(1)?, n(2)?, n(3)?),
-        Prim::Fft3 => fft3_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, n(4)?, false),
-        Prim::Ifft3 => fft3_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, n(4)?, true),
-        Prim::FftBatched => fft_batched_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, flag(&args[4])?),
-        Prim::Dft => dft_f32(&v(0)?, &v(1)?, flag(&args[2])?),
+        Prim::Fft2 => fft2_f32(&a.v(0), &a.v(1), a.n(2), a.n(3)),
+        Prim::Fft3 => fft3_f32(&a.v(0), &a.v(1), a.n(2), a.n(3), a.n(4), false),
+        Prim::Ifft3 => fft3_f32(&a.v(0), &a.v(1), a.n(2), a.n(3), a.n(4), true),
+        Prim::FftBatched => fft_batched_f32(&a.v(0), &a.v(1), a.n(2), a.n(3), a.flag(4)),
+        Prim::Dft => dft_f32(&a.v(0), &a.v(1), a.flag(2)),
         _ => return rand::run(prim, args),
     };
-    answer(given, NOTED).map(Some)
+    a.answer(given, NOTED)
 }
 
-fn flag(v: &Value) -> Result<bool, Fault> {
+pub(super) fn flag(v: &Value) -> Result<bool, Fault> {
     match v {
         Value::Bool(b) => Ok(*b),
         _ => Err(bad("a transform given a direction that is not a Bool")),

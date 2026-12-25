@@ -149,7 +149,7 @@ fn parse_engine(name: &str) -> Result<vm::Engine, String> {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 struct CliOpts {
     engine: Option<vm::Engine>,
     format_json: bool,

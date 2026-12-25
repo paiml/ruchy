@@ -9,7 +9,7 @@ use crate::types::{Size, Ty, TypeDefBody};
 use crate::Error;
 
 /// What an operator asks of its operand type.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Need {
     /// `+ - * / %`: a number, or a vector of numbers whose length is not
     /// hidden, since the two operands must have one length.

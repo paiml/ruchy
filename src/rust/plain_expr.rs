@@ -14,7 +14,7 @@ const PRODUCT: u8 = 7;
 pub(super) const UNARY: u8 = 8;
 const POSTFIX: u8 = 9;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(super) struct Expr {
     pub text: String,
     binds: u8,

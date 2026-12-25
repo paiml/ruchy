@@ -559,11 +559,26 @@ fn held(code: &Code, frame: &[Value], args: Args) -> AggRc {
     AggRc::of(regs, |r| frame[*r as usize].clone())
 }
 
-/// Puts a tuple, a record or a vector of some registers into a register.
+/// Puts a tuple, a record or a vector of some registers into a register. A
+/// loop that carries more than one value makes one each time round: where the
+/// last one is held by nothing else, its block is written over.
 #[inline]
 pub(crate) fn agg(code: &Code, frame: &mut [Value], d: Reg, parts: Args) {
-    let parts = held(code, frame, parts);
-    frame[d as usize].put(Value::Agg(parts));
+    let regs = &code.args[parts.0 as usize..(parts.0 + parts.1) as usize];
+    if let Value::Agg(last) = &frame[d as usize] {
+        if last.strong_count() == 1 && last.len() == regs.len() && !regs.contains(&d) {
+            let mut kept = std::mem::replace(&mut frame[d as usize], UNSET);
+            if let Value::Agg(last) = &mut kept {
+                let parts = last.make_mut_slice();
+                for (k, r) in regs.iter().enumerate() {
+                    parts[k].put(frame[*r as usize].clone());
+                }
+            }
+            frame[d as usize].put(kept);
+            return;
+        }
+    }
+    frame[d as usize].put(Value::Agg(held(code, frame, parts)));
 }
 
 /// Runs an instruction that reads and writes only the registers of its

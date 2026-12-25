@@ -78,7 +78,7 @@ const NAT_MAX: i128 = u64::MAX as i128;
 const LONG: usize = 160;
 
 /// A whole number: Lean text over the unknowns `vars`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Term {
     text: String,
     /// Its value, when it is a literal.
@@ -87,7 +87,7 @@ struct Term {
 }
 
 /// A statement: Lean text over the unknowns `vars`.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct Prop {
     text: String,
     vars: Set<u32>,
@@ -97,7 +97,7 @@ struct Prop {
 }
 
 /// What is known of the value in a register.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Val {
     Whole(Term),
     Bool(Prop),

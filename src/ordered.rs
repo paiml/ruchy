@@ -11,7 +11,8 @@ use std::borrow::Borrow;
 use std::ops::Index;
 
 /// Like `BTreeMap`, which has the documentation of each function.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Map<K, V>(Vec<(K, V)>);
 
 impl<K, V> Default for Map<K, V> {
@@ -137,7 +138,7 @@ impl<K: Ord + Borrow<Q>, V, Q: Ord + ?Sized> Index<&Q> for Map<K, V> {
 }
 
 /// Like `BTreeSet`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Set<T>(Map<T, ()>);
 
 impl<T> Default for Set<T> {

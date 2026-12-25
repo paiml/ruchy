@@ -41,7 +41,8 @@ const SPEC_LONG: usize = 200_000;
 /// How long the slices of the timings are.
 const LENGTHS: [usize; 3] = [32, 1024, 16_384];
 
-#[derive(Debug, Default)]
+#[derive(Default)]
+#[cfg_attr(test, derive(Debug))]
 struct Args {
     def: String,
     target: String,
@@ -992,14 +993,15 @@ fn bits(v: &Value) -> Option<String> {
 }
 
 /// What the timings of one body say.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum Verdict {
     Faster,
     Same,
     Slower,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Judged {
     verdict: Verdict,
     /// The median start, for each shape.

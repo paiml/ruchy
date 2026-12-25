@@ -14,7 +14,7 @@ use crate::Error;
 use std::collections::HashMap;
 
 /// One way to build a value.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Con {
     /// A variant of the named type, by its index.
     Variant(String, u32),
@@ -27,7 +27,7 @@ enum Con {
     OtherStr,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum P {
     Any,
     Con(Con, Vec<P>),

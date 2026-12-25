@@ -29,14 +29,16 @@ fn loops(ops: &[Op], at: &mut Path, out: &mut Vec<Path>) {
 }
 
 /// What a step came to: what Lean needs to do it again.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Done {
     func: String,
     path: Path,
     how: How,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum How {
     /// The turns, the first new register, and those that are the loop's
     /// alone.

@@ -67,13 +67,13 @@ pub fn parse(src: &str) -> Res<Program> {
 }
 
 /// Text and where it starts in the file.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Text {
     text: String,
     pos: Pos,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Node {
     Text(Text),
     Map(Vec<(Text, Node)>),

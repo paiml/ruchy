@@ -69,7 +69,7 @@ const MAP_ANONYMOUS: i32 = 0x20;
 /// Where machine code finds the parts of a vector, in bytes from the
 /// pointer its register holds: the two counts of the references to it,
 /// the pointer to its elements, and its length.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub(super) struct Shape {
     pub strong: u8,
     pub weak: u8,

@@ -19,32 +19,31 @@ use crate::vm::Fault;
 /// Runs the built-in `prim` if it is one of the tensor functions.
 /// `args` has as many values as the built-in takes.
 pub(super) fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, Fault> {
-    let v = |k: usize| floats(&args[k]);
-    let s = |k: usize| {
-        let none = "a tensor built-in given a shape that is not a vector";
-        list(&args[k], none, NO_SIZE)
-    };
+    let a = Args::new(args);
     let product = match prim {
-        Prim::Tensor => return numbers(tensor_f32(&s(0)?, &v(1)?)),
-        Prim::Reshape => return numbers(reshape_f32(&s(0)?, &v(1)?, &s(2)?)),
-        Prim::Trace => return numbers(trace_f32(&s(0)?, &v(1)?)),
+        Prim::Tensor => return numbers(&a, tensor_f32(&a.s(0), &a.v(1))),
+        Prim::Reshape => return numbers(&a, reshape_f32(&a.s(0), &a.v(1), &a.s(2))),
+        Prim::Trace => return numbers(&a, trace_f32(&a.s(0), &a.v(1))),
         Prim::Einsum => {
             let Value::Str(subscripts) = &args[0] else {
                 return Err(bad("einsum given subscripts that are not a Str"));
             };
-            einsum_f32(subscripts, &s(1)?, &v(2)?, &s(3)?, &v(4)?)
+            einsum_f32(subscripts, &a.s(1), &a.v(2), &a.s(3), &a.v(4))
         }
-        Prim::Matmul => matmul_f32(&s(0)?, &v(1)?, &s(2)?, &v(3)?),
-        Prim::BatchMatmul => batch_matmul_f32(&s(0)?, &v(1)?, &s(2)?, &v(3)?),
-        Prim::Outer => outer_f32(&s(0)?, &v(1)?, &s(2)?, &v(3)?),
+        Prim::Matmul => matmul_f32(&a.s(0), &a.v(1), &a.s(2), &a.v(3)),
+        Prim::BatchMatmul => batch_matmul_f32(&a.s(0), &a.v(1), &a.s(2), &a.v(3)),
+        Prim::Outer => outer_f32(&a.s(0), &a.v(1), &a.s(2), &a.v(3)),
         _ => return sparse::run(prim, args),
     };
-    numbers(product)
+    numbers(&a, product)
 }
 
 /// What a built-in gives for what its kernel gave. No error has a field.
-fn numbers<T: Held>(given: Result<Result<T, u32>, super::Fault>) -> Result<Option<Value>, Fault> {
-    answer(given.map(|x| x.map_err(|which| (which, 0))), &[]).map(Some)
+fn numbers<T: Held>(
+    a: &Args,
+    given: Result<Result<T, u32>, super::Fault>,
+) -> Result<Option<Value>, Fault> {
+    a.answer(given.map(|x| x.map_err(|which| (which, 0))), &[])
 }
 
 #[cfg(test)]

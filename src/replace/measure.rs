@@ -49,7 +49,7 @@ pub(super) struct Job<'a> {
 }
 
 /// The time of the original over that of a way: more than 1 is faster.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Speed {
     pub ratio: f64,
     pub before: f64,

@@ -82,3 +82,23 @@ def main : Int := grid_avg 100 4 5
         "grid_avg#1 the divisor of a `/` is not zero, and the result fits: proven",
     );
 }
+
+/// A pair that a loop makes each time round is written over in its place, but not one that something else still holds:
+/// all four of `kept` would then hold the last.
+#[test]
+fn a_pair_that_is_still_held_is_not_written_over() {
+    let src = "\
+def main : Nat :=
+  let mut kept := fill 4 (0, 0)
+  let mut last := (0, 0)
+  for i in 0..4 do
+    last := (last.1 + 1, i * 10)
+    kept[i] := last
+  let mut sum := 0
+  for i in 0..4 do
+    sum := sum * 100 + kept[i].0 + kept[i].1
+  sum
+";
+    // (1, 0), (1, 10), (11, 20), (21, 30)
+    assert_eq!(engines(src), "1113151");
+}

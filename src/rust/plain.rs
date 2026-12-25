@@ -24,7 +24,7 @@ use crate::types::Ty;
 use std::collections::HashSet;
 
 /// How a loop over parts of slices is to be written.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Lanes {
     /// As any other loop.
     #[default]
@@ -36,7 +36,7 @@ pub(crate) enum Lanes {
 }
 
 /// How a body is to be written.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Style {
     /// `min`, `max` and `clamp` by constants as plain comparisons.
     pub fixed_bounds: bool,

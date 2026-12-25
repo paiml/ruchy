@@ -19,36 +19,29 @@ use crate::vm::Fault;
 /// Runs the built-in `prim` if it is one of the sparse functions.
 /// `args` has as many values as the built-in takes.
 pub(super) fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, Fault> {
-    let v = |k: usize| floats(&args[k]);
-    let n = |k: usize| size(&args[k]);
-    // Offsets or columns.
-    let at = |k: usize| {
-        let none = "a sparse built-in given indices that are not a vector";
-        list(&args[k], none, NO_SIZE)
-    };
+    let a = Args::new(args);
     // The kernel with the matrix the arguments start with, and with more.
     // `ColumnMissing` comes with the column.
     macro_rules! of_matrix {
         ($kernel:ident $(, $more:expr)*) => {
-            answer($kernel(n(0)?, n(1)?, &at(2)?, &at(3)?, &v(4)? $(, $more)*), &[6])
+            a.answer($kernel(a.n(0), a.n(1), &a.s(2), &a.s(3), &a.v(4) $(, $more)*), &[6])
         };
     }
     match prim {
         Prim::Csr => of_matrix!(csr_f32),
         // `NotFinite` and `DistanceOverflow` come with an index.
-        Prim::KnnGraph => answer(knn_graph_f32(&v(0)?, n(1)?, n(2)?, n(3)?), &[4, 5]),
-        Prim::SparseIdentity => answer(sparse_identity_f32(n(0)?), &[]),
+        Prim::KnnGraph => a.answer(knn_graph_f32(&a.v(0), a.n(1), a.n(2), a.n(3)), &[4, 5]),
+        Prim::SparseIdentity => a.answer(sparse_identity_f32(a.n(0)), &[]),
         Prim::SparseDense => of_matrix!(sparse_dense_f32),
         Prim::SparseColumnMeans => of_matrix!(sparse_column_means_f32),
-        Prim::Spmm => of_matrix!(spmm_f32, &v(5)?, n(6)?),
-        Prim::Spgemm => of_matrix!(spgemm_f32, n(5)?, n(6)?, &at(7)?, &at(8)?, &v(9)?),
-        Prim::Masked => of_matrix!(masked_f32, &at(5)?, &at(6)?),
-        Prim::ObservedCounts => of_matrix!(observed_counts_f32, &at(5)?, &at(6)?),
-        Prim::ColumnMeans => of_matrix!(column_means_f32, &at(5)?, &at(6)?),
-        Prim::FilterColumns => of_matrix!(filter_columns_f32, &at(5)?, &at(6)?, n(7)?),
-        _ => return Ok(None),
+        Prim::Spmm => of_matrix!(spmm_f32, &a.v(5), a.n(6)),
+        Prim::Spgemm => of_matrix!(spgemm_f32, a.n(5), a.n(6), &a.s(7), &a.s(8), &a.v(9)),
+        Prim::Masked => of_matrix!(masked_f32, &a.s(5), &a.s(6)),
+        Prim::ObservedCounts => of_matrix!(observed_counts_f32, &a.s(5), &a.s(6)),
+        Prim::ColumnMeans => of_matrix!(column_means_f32, &a.s(5), &a.s(6)),
+        Prim::FilterColumns => of_matrix!(filter_columns_f32, &a.s(5), &a.s(6), a.n(7)),
+        _ => Ok(None),
     }
-    .map(Some)
 }
 
 #[cfg(test)]

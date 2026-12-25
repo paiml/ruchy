@@ -37,7 +37,8 @@ mod compare;
 
 /// How a kernel can end without a result. A program has more of these; the
 /// kernels name only these two.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 enum Fault {
     Memory,
     Internal(&'static str),
@@ -66,6 +67,10 @@ type Answer = Result<Value, vm::Fault>;
 
 /// Runs the built-in `prim` if it is one of aprender's. `args` has as
 /// many values as the built-in takes.
+///
+/// Never inlined: the interpreter asks here last, and with the kernels in its own dispatch each
+/// step of a program that has nothing to do with them would cost more.
+#[inline(never)]
 pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
     run(prim, args).transpose()
 }
@@ -73,39 +78,37 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Answer> {
 /// The dense solvers, in the order of `SolveError`: a pivot that is not
 /// positive and one that is 0 come with their number.
 fn run(prim: Prim, args: &[Value]) -> Result<Option<Value>, vm::Fault> {
-    let v = |k: usize| floats::<f32>(&args[k]);
-    let n = |k: usize| size(&args[k]);
-    let x = |k: usize| float(&args[k]);
+    let a = Args::new(args);
     let given = match prim {
         Prim::Cholesky => {
-            let factor = cholesky_f64(&floats(&args[0])?, n(1)?);
-            return answer(factor, &[1]).map(Some);
+            let factor = cholesky_f64(&a.v(0), a.n(1));
+            return a.answer(factor, &[1]);
         }
         Prim::CholeskySolve => {
-            let solved = cholesky_solve_f64(&floats(&args[0])?, &floats(&args[2])?, n(1)?);
-            return answer(solved, &[]).map(Some);
+            let solved = cholesky_solve_f64(&a.v(0), &a.v(2), a.n(1));
+            return a.answer(solved, &[]);
         }
-        Prim::CholeskyF32 => cholesky_f32(&v(0)?, n(1)?),
-        Prim::CholeskySolveF32 => cholesky_solve_f32(&v(0)?, &v(2)?, n(1)?),
-        Prim::LuSolve => lu_solve_f32(&v(0)?, &v(2)?, n(1)?),
-        Prim::LuL => lu_l_f32(&v(0)?, n(1)?),
-        Prim::LuU => lu_u_f32(&v(0)?, n(1)?),
-        Prim::LuP => lu_p_f32(&v(0)?, n(1)?),
-        Prim::Syrk => syrk_f32(&v(0)?, n(1)?, n(2)?, x(3)?, x(4)?, &v(5)?),
-        Prim::Syr2k => syr2k_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, x(4)?, x(5)?, &v(6)?),
-        Prim::Trmm => trmm_f32(&v(0)?, n(1)?, n(2)?, x(3)?, &v(4)?),
-        Prim::Symm => symm_f32(&v(0)?, &v(1)?, n(2)?, n(3)?, x(4)?, x(5)?, &v(6)?),
-        Prim::QrR => qr_r_f32(&v(0)?, n(1)?, n(2)?),
-        Prim::QrQ => qr_q_f32(&v(0)?, n(1)?, n(2)?),
-        Prim::QrSolve => qr_solve_f32(&v(0)?, n(1)?, n(2)?, &v(3)?),
+        Prim::CholeskyF32 => cholesky_f32(&a.v(0), a.n(1)),
+        Prim::CholeskySolveF32 => cholesky_solve_f32(&a.v(0), &a.v(2), a.n(1)),
+        Prim::LuSolve => lu_solve_f32(&a.v(0), &a.v(2), a.n(1)),
+        Prim::LuL => lu_l_f32(&a.v(0), a.n(1)),
+        Prim::LuU => lu_u_f32(&a.v(0), a.n(1)),
+        Prim::LuP => lu_p_f32(&a.v(0), a.n(1)),
+        Prim::Syrk => syrk_f32(&a.v(0), a.n(1), a.n(2), a.x(3), a.x(4), &a.v(5)),
+        Prim::Syr2k => syr2k_f32(&a.v(0), &a.v(1), a.n(2), a.n(3), a.x(4), a.x(5), &a.v(6)),
+        Prim::Trmm => trmm_f32(&a.v(0), a.n(1), a.n(2), a.x(3), &a.v(4)),
+        Prim::Symm => symm_f32(&a.v(0), &a.v(1), a.n(2), a.n(3), a.x(4), a.x(5), &a.v(6)),
+        Prim::QrR => qr_r_f32(&a.v(0), a.n(1), a.n(2)),
+        Prim::QrQ => qr_q_f32(&a.v(0), a.n(1), a.n(2)),
+        Prim::QrSolve => qr_solve_f32(&a.v(0), a.n(1), a.n(2), &a.v(3)),
         Prim::Trsm => {
             // `Lower` and `Ones` are the first of their types.
-            let (upper, ones) = (choice(&args[3])? != 0, choice(&args[4])? == 0);
-            trsm_f32(&v(0)?, n(1)?, n(2)?, upper, ones, &v(5)?)
+            let (upper, ones) = (a.choice(3) != 0, a.choice(4) == 0);
+            trsm_f32(&a.v(0), a.n(1), a.n(2), upper, ones, &a.v(5))
         }
         _ => return fft::run(prim, args),
     };
-    answer(given, &[1, 3]).map(Some)
+    a.answer(given, &[1, 3])
 }
 
 /// The `x` with `a * x = b`, for an `n` by `n` matrix `a` that is positive
@@ -282,6 +285,61 @@ fn choice(v: &Value) -> Result<u32, vm::Fault> {
         _ => Err(bad(
             "an aprender primitive given a choice that is not a variant",
         )),
+    }
+}
+
+/// The arguments of a call. `ruchy check` gives each its type, so one of another type is a fault of the machine: the
+/// first is kept, the kernel runs with nothing in its place, and `answer` gives the fault and not what the kernel said.
+struct Args<'a> {
+    args: &'a [Value],
+    fault: std::cell::Cell<Option<vm::Fault>>,
+}
+
+impl<'a> Args<'a> {
+    fn new(args: &'a [Value]) -> Args<'a> {
+        let fault = std::cell::Cell::new(None);
+        Args { args, fault }
+    }
+
+    fn or_nothing<T: Default>(&self, read: Result<T, vm::Fault>) -> T {
+        read.unwrap_or_else(|fault| {
+            self.fault.set(self.fault.take().or(Some(fault)));
+            T::default()
+        })
+    }
+
+    fn v<T: Number>(&self, k: usize) -> Vec<T> {
+        self.or_nothing(floats(&self.args[k]))
+    }
+
+    /// A shape, offsets or columns.
+    fn s(&self, k: usize) -> Vec<u64> {
+        let none = "an aprender primitive given sizes that are not a vector";
+        self.or_nothing(list(&self.args[k], none, NO_SIZE))
+    }
+
+    fn n(&self, k: usize) -> u64 {
+        self.or_nothing(size(&self.args[k]))
+    }
+
+    fn x(&self, k: usize) -> f32 {
+        self.or_nothing(float(&self.args[k]))
+    }
+
+    fn choice(&self, k: usize) -> u32 {
+        self.or_nothing(choice(&self.args[k]))
+    }
+
+    fn flag(&self, k: usize) -> bool {
+        self.or_nothing(fft::flag(&self.args[k]))
+    }
+
+    /// `answer` of what the kernel gave, if each argument had its type.
+    fn answer<T: Held>(&self, given: Given<T>, noted: &[u32]) -> Result<Option<Value>, vm::Fault> {
+        match self.fault.take() {
+            Some(fault) => Err(fault),
+            None => answer(given, noted).map(Some),
+        }
     }
 }
 
