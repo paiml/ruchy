@@ -1,9 +1,0 @@
-# Rustfmt configuration
-# `ignore` requires nightly — CI must use `cargo +nightly fmt`
-ignore = [
-    "tests/it/issue_119_property_tests.rs",
-    "tests/it/issue_128_property_tests.rs",
-    "tests/it/issue_131_property_tests.rs",
-    "tests/it/property_enum_cast.rs",
-    "tests/it/wasm_memory_property_tests.rs",
-]

@@ -1,4 +1,4 @@
-use crate::four::{bin, lowered};
+use crate::four::{bin, lowered, proven};
 use std::process::Command;
 
 #[test]
@@ -38,8 +38,9 @@ def main : Nat := compute 1000 + compute 255 + compute 0
 #[test]
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_constant_folded_div_rem_bounds_and_divisor() {
-    let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
-    let src = "\
+    std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
+    proven(
+        "\
 def split_and_div (xs : Vec Int 16) : Int :=
   let half : Nat := 16 / 2
   let rem : Nat := 19 % 16
@@ -51,18 +52,6 @@ def split_and_div (xs : Vec Int 16) : Int :=
 def main : Int :=
   let v := [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
   split_and_div v
-";
-    let tmp = std::env::temp_dir().join("ruchy_wave40_div_const_vc.ruchy");
-    std::fs::write(&tmp, src).expect("write");
-    let out = Command::new(bin())
-        .env("RUCHY_LEAN", &lean)
-        .args(["prove", "--strict", tmp.to_str().unwrap()])
-        .output()
-        .expect("prove");
-    assert!(
-        out.status.success(),
-        "Lean prove --strict failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
+",
     );
 }

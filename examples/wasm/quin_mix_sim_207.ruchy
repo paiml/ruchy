@@ -1,6 +1,0 @@
-def main : f64 :=
-  let xf := f64_to_f32 2.650
-  let wf := f64_to_f32 1.650
-  let prod := f32_to_f64 (xf * wf)
-  let act := gelu_f64 prod + silu_f64 (prod * 0.5)
-  f32_to_f64 (f64_to_f32 act)

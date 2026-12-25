@@ -1,3 +1,0 @@
-def main : f64 :=
-  let v := sign_f64 (0.0 - 3.250) + relu_f64 5.250 + expm1_f64 0.25
-  clamp_f64 v (0.0 - 1000.0) 1000.0

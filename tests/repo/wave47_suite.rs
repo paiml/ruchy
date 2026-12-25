@@ -3,11 +3,12 @@
 //! 2. Direct WASM constant-folded scalar conversions (`int_to_f64`, `f64_to_f32`, `f32_to_f64`, `nat`).
 //! 3. Prover Power 32.0: dead-branch exact state preservation in `vc::join_val`.
 
-use crate::four::{direct, in_wasmtime, proven};
+use crate::four::{proven, pruned};
 
 #[test]
 fn wave47_direct_wasm_folded_scalar_conversions_prune_dead_branch() {
-    let big_dead = r#"def main : Int :=
+    pruned(
+        r#"def main : Int :=
   let a := int_to_f64 7
   let b := f64_to_f32 (a + 0.5)
   let c := f32_to_f64 b
@@ -16,24 +17,15 @@ fn wave47_direct_wasm_folded_scalar_conversions_prune_dead_branch() {
     for i in 0..40 do
       s := s + i * 3 + 1
     s
-"#;
-    let small_dead = r#"def main : Int :=
+"#,
+        r#"def main : Int :=
   let a := int_to_f64 7
   let b := f64_to_f32 (a + 0.5)
   let c := f32_to_f64 b
   if c == 7.5 then 42 else 0
-"#;
-    let b_big = direct(big_dead);
-    let b_small = direct(small_dead);
-    assert!(
-        b_big.len() < b_small.len() + 32,
-        "expected folded int_to_f64/f64_to_f32/f32_to_f64 to prune dead loop: big={} vs small={}",
-        b_big.len(),
-        b_small.len()
+"#,
+        "42",
     );
-    if let Some(out) = in_wasmtime(&b_big) {
-        assert_eq!(out, "42");
-    }
 }
 
 #[test]

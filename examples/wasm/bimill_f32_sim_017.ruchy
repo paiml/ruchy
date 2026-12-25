@@ -1,1 +1,0 @@
-def main : f32 := clamp_f32 (hypot_f32 1.70 3.0) 0.0 100.0

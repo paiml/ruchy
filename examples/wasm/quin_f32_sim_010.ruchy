@@ -1,4 +1,0 @@
-def main : f64 :=
-  let a := f64_to_f32 4.000
-  let b := f64_to_f32 5.250
-  f32_to_f64 (ceil_f32 a + floor_f32 b + trunc_f32 a + nearest_f32 b)

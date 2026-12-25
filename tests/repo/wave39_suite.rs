@@ -1,4 +1,4 @@
-use crate::four::{bin, lowered};
+use crate::four::{lowered, proven};
 use std::process::Command;
 
 #[test]
@@ -53,8 +53,9 @@ def main : Int := pick true
 #[test]
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_interprocedural_ensures_bounds_and_div_nonzero() {
-    let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
-    let src = "\
+    std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
+    proven(
+        "\
 def clamp_idx (x : Nat) (n : Nat) : Nat
   requires n > 0
   ensures result < n :=
@@ -75,26 +76,6 @@ def safe_div (a : Int) (b : Int) : Int
 def main : Int :=
   let v := [10, 20, 30, 40, 50, 60, 70, 80]
   safe_div (safe_read v 99) (-5)
-";
-    let tmp = std::env::temp_dir().join("ruchy_wave39_ensures_vc.ruchy");
-    std::fs::write(&tmp, src).expect("write");
-    let out = Command::new(bin())
-        .env("RUCHY_LEAN", &lean)
-        .args(["prove", tmp.to_str().unwrap()])
-        .output()
-        .expect("prove");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "Lean prove failed:\nstdout: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("safe_read#0 an index is inside its vector: proven"),
-        "expected safe_read#0 proven via callee ensures:\n{stdout}"
-    );
-    assert!(
-        stdout.contains("safe_div#1 the divisor of a `/` is not zero, and the result fits: proven"),
-        "expected safe_div#1 proven via callee ensures:\n{stdout}"
+",
     );
 }

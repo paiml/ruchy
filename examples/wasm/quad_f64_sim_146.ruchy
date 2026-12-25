@@ -1,1 +1,0 @@
-def main : f64 := silu_f64 0.420 + tanh_f64 0.420 + sign_f64 0.420

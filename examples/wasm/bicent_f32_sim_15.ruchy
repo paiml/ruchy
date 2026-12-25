@@ -1,1 +1,0 @@
-def main : f32 := hypot_f32 3.750 (clamp_f32 3.750 1.0 8.0)

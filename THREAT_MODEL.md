@@ -240,7 +240,7 @@ Where a count is given, it is of the tests in this folder at the commit that las
 
 - **v5.1000.0 Grand Millennial Sovereign Gate**: Exhaustive parse + type-check gate over all 1,001+ pure-YAML modules (`tests/repo/wave1000_grand_millennial_sovereign_gate.rs`), PR-gated `.github/workflows/self-improve-policy.yml` (running `--train-dir`, `--verify`, `--inspect`, `--eval`, `--diff`, `--promote`, and `bake --dir`/`--stats` on every PR and `main` commit).
 
-- **v5.1100.0 Exhaustive 7,010-Sim Gate & Verified Tutorials 7–8**: Added `tests/repo/wave1100_exhaustive_7010_sims_gate.rs` parsing and type-checking all 7,010+ flagship sims in `examples/wasm/` plus `examples/llm/tiny_transformer.ruchy`, `examples/prove/isqrt.yaml`, and all 8 tutorials in `docs/tutorials/examples/` (`scripts/verify-tutorials.sh` updated for `5.x` and verified clean).
+- **v5.1100.0 Exhaustive 7,010-Sim Gate & Verified Tutorials 7–8**: `tests/repo/programs.rs` runs all 7,000 programs of `examples/wasm/` (1,113 kinds; `scripts/examples.sh` writes the others of a kind from `variants.txt`) plus `examples/llm/tiny_transformer.ruchy`, `examples/prove/isqrt.yaml`, and all 8 tutorials in `docs/tutorials/examples/` (`scripts/verify-tutorials.sh` updated for `5.x` and verified clean).
 
 - **v5.1200.0 Live Adaptive EXP3 Differential Fuzzer (`ruchy policy --fuzz <rounds>`)**: Exposes `DedupedExp3` directly on the CLI (and in `.github/workflows/self-improve-policy.yml`) to run deterministic stratified differential fuzzing across VM, JIT, and `< 4 KiB` Direct WASM, failing loudly on any 0-ULP divergence.
 

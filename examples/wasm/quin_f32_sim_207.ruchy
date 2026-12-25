@@ -1,6 +1,0 @@
-def main : f64 :=
-  let a := f64_to_f32 0.500
-  let b := f64_to_f32 8.050
-  let z := f64_to_f32 0.0
-  let o := f64_to_f32 1.0
-  f32_to_f64 (abs_f32 (z - a) + sqrt_f32 (abs_f32 b + o))

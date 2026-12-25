@@ -1,1 +1,0 @@
-def main : f64 := sign_f64 0.750 + relu_f64 0.750

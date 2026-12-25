@@ -2,26 +2,7 @@
 //! - Native x86-64 & ARM64 JIT zero-deopt Index(Agg), Get(Agg), and Payload(Agg)
 //! - 65-Flagship-Sim Milestone: 5 new < 4 KiB zero-WASI Direct-WASM sims (4-way bit-exact)
 
-use std::path::Path;
-use std::process::Command;
-
-fn ruchy_bin() -> String {
-    env!("CARGO_BIN_EXE_ruchy").to_string()
-}
-
-fn run_engine(path: &Path, engine: &str) -> String {
-    let out = Command::new(ruchy_bin())
-        .args(["run", "--engine", engine, path.to_str().unwrap()])
-        .output()
-        .expect("run ruchy");
-    assert!(
-        out.status.success(),
-        "{engine} failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().to_string()
-}
+use crate::four::engines;
 
 #[test]
 fn wave26_jit_nested_matrix_and_record_vec_end_to_end_parity() {
@@ -44,32 +25,5 @@ def main : Int :=
   let g : Grid := { rows := [[1, 2, 3], [4, 5, 6], [7, 8, 9]] }
   sum_grid (GridPkt g)
 ";
-    let dir = std::env::temp_dir().join("ruchy_wave26_nested_agg");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("nested_agg.ruchy");
-    std::fs::write(&path, src).unwrap();
-
-    let vm = run_engine(&path, "vm");
-    let jit = run_engine(&path, "jit");
-    assert_eq!(
-        vm, jit,
-        "VM vs JIT mismatch on nested Index/Get/Payload(Agg)"
-    );
-    assert_eq!(vm, "45");
-
-    if let Ok(wasmtime) = std::env::var("RUCHY_WASMTIME") {
-        let parsed = ruchy::parse::parse(src).expect("parse");
-        let checked = ruchy::check::check(&parsed).expect("check");
-        let module = ruchy::lower::lower(&checked);
-        let bytes = ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct");
-        let wasm_path = dir.join("nested_agg.wasm");
-        std::fs::write(&wasm_path, &bytes).unwrap();
-        let run = Command::new(wasmtime)
-            .args(["--invoke", "main", wasm_path.to_str().unwrap()])
-            .output()
-            .expect("wasmtime");
-        assert!(run.status.success());
-        let got = String::from_utf8(run.stdout).unwrap().trim().to_string();
-        assert_eq!(got, vm, "Direct WASM vs VM mismatch on nested Agg");
-    }
+    assert_eq!(engines(src), "45");
 }

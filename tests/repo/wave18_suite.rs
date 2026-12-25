@@ -4,8 +4,7 @@
 //! - Prover Power 16.0: Lean `Val::Variant` propagation through `Op::Variant` + `match` / `Op::Payload`
 //! - 28th–31st flagship < 4 KiB zero-WASI sims (30 `.ruchy` flagship Direct-WASM sims milestone!)
 
-use crate::four::{by, by_rust, direct, engines, in_wasmtime};
-use ruchy::cli;
+use crate::four::{by, by_rust, direct, engines, in_wasmtime, proven};
 
 #[test]
 fn wave18_direct_wasm_call_indirect_and_dynamic_map_fold() {
@@ -65,7 +64,8 @@ fn wave18_four_new_flagship_sims_four_way_bit_exact() {
 
 #[test]
 fn wave18_prover_val_variant_through_match_payload() {
-    let src = r#"
+    proven(
+        r#"
 type MaybeBuf := | Empty | Ready (Vec f64 ?) Nat
 def read_wrapped (i : Nat) : f64 requires i < 4 :=
   let wrapped := Ready (zeros 4) i
@@ -74,52 +74,6 @@ def read_wrapped (i : Nat) : f64 requires i < 4 :=
     | Ready buf idx => buf[idx]
 
 def main : f64 := read_wrapped 2
-"#;
-    let dir = std::env::temp_dir().join(format!("ruchy-wave18-vc-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join("variant_vc.ruchy");
-    std::fs::write(&file, src).expect("write");
-
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let code = cli::run(
-        &[
-            "lean".to_string(),
-            "--only".to_string(),
-            "read_wrapped".to_string(),
-            file.to_str().unwrap().to_string(),
-        ],
-        &mut out,
-        &mut err,
+"#,
     );
-    assert_eq!(code, 0, "lean stderr: {}", String::from_utf8_lossy(&err));
-    let lean_out = String::from_utf8_lossy(&out);
-    assert!(
-        lean_out.contains("read_wrapped"),
-        "expected Lean theorem for variant payload bounds:\n{lean_out}"
-    );
-
-    if std::env::var("RUCHY_LEAN").is_ok_and(|s| !s.is_empty()) {
-        let mut pout = Vec::new();
-        let mut perr = Vec::new();
-        let pcode = cli::run(
-            &[
-                "prove".to_string(),
-                "--only".to_string(),
-                "read_wrapped".to_string(),
-                "--format".to_string(),
-                "json".to_string(),
-                file.to_str().unwrap().to_string(),
-            ],
-            &mut pout,
-            &mut perr,
-        );
-        assert_eq!(pcode, 0, "prove stderr: {}", String::from_utf8_lossy(&perr));
-        let txt = String::from_utf8_lossy(&pout);
-        assert!(
-            txt.contains(r#""id":"read_wrapped#1","func":"read_wrapped","status":"proven""#),
-            "expected variant payload bounds proven by Lean, got:\n{txt}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -5,8 +5,7 @@
 //! - Prover Power 15.0: Lean `Val::Fields` propagation through Tuples, Records, and `SetField`
 //! - 23rd–26th flagship < 4 KiB zero-WASI sims (VM == JIT == WASM == rustc -O)
 
-use crate::four::{by, by_rust, direct, engines, in_wasmtime};
-use ruchy::cli;
+use crate::four::{by, by_rust, direct, engines, in_wasmtime, proven};
 
 #[test]
 fn wave15_direct_wasm_records_and_setfield_immutability() {
@@ -96,7 +95,8 @@ fn wave15_four_flagship_sims_four_way_bit_exact() {
 
 #[test]
 fn wave15_prover_val_fields_through_tuple_record_setfield() {
-    let src = r#"
+    proven(
+        r#"
 type State := { idx : Nat, data : Vec f64 ? }
 def read_via_record (i : Nat) : f64 requires i < 4 :=
   let v := zeros 4
@@ -109,58 +109,6 @@ def read_via_tuple (i : Nat) : f64 requires i < 4 :=
   p.0[p.1]
 
 def main : f64 := read_via_record 2 + read_via_tuple 3
-"#;
-    let dir = std::env::temp_dir().join(format!("ruchy-wave15-vc-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let file = dir.join("fields_vc.ruchy");
-    std::fs::write(&file, src).expect("write");
-
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let code = cli::run(
-        &[
-            "lean".to_string(),
-            "--only".to_string(),
-            "read_via_".to_string(),
-            file.to_str().unwrap().to_string(),
-        ],
-        &mut out,
-        &mut err,
+"#,
     );
-    assert_eq!(code, 0, "lean stderr: {}", String::from_utf8_lossy(&err));
-    let lean_out = String::from_utf8_lossy(&out);
-    assert!(
-        lean_out.contains("read_via_record") && lean_out.contains("read_via_tuple"),
-        "expected Lean theorems for tuple/record bounds:\n{lean_out}"
-    );
-
-    if std::env::var("RUCHY_LEAN").is_ok_and(|s| !s.is_empty()) {
-        let mut pout = Vec::new();
-        let mut perr = Vec::new();
-        let pcode = cli::run(
-            &[
-                "prove".to_string(),
-                "--only".to_string(),
-                "read_via_".to_string(),
-                "--format".to_string(),
-                "json".to_string(),
-                file.to_str().unwrap().to_string(),
-            ],
-            &mut pout,
-            &mut perr,
-        );
-        assert_eq!(pcode, 0, "prove stderr: {}", String::from_utf8_lossy(&perr));
-        let txt = String::from_utf8_lossy(&pout);
-        assert!(
-            txt.contains(r#""proven_count":2"#)
-                && txt.contains(
-                    r#""id":"read_via_record#1","func":"read_via_record","status":"proven""#
-                )
-                && txt.contains(
-                    r#""id":"read_via_tuple#1","func":"read_via_tuple","status":"proven""#
-                ),
-            "expected all tuple/record bounds proven by Lean, got:\n{txt}"
-        );
-    }
-    let _ = std::fs::remove_dir_all(&dir);
 }

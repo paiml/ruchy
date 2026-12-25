@@ -113,6 +113,14 @@ pub fn engines(src: &str) -> String {
     vm
 }
 
+/// The engines give this value, and a loop that is never reached costs less
+/// than 32 bytes: the second program is the first without it.
+pub fn pruned(src: &str, without: &str, value: &str) {
+    assert_eq!(engines(src), value, "{src}");
+    let (with, without) = (direct(src).len(), direct(without).len());
+    assert!(with < without + 32, "{with} bytes, and {without}\n{src}");
+}
+
 /// Every engine gives `value`, and the WASM is smaller than that of a program
 /// that hides from the compiler what `src` shows.
 pub fn smaller(src: &str, hidden: &str, value: &str) {
@@ -125,6 +133,9 @@ pub fn smaller(src: &str, hidden: &str, value: &str) {
 pub fn proven(src: &str) {
     if let Some(said) = proof(src) {
         assert!(said.status.success(), "not all proven:\n{said:?}\n{src}");
+        let text = String::from_utf8_lossy(&said.stdout);
+        let some = text.lines().any(|l| l.ends_with(": proven"));
+        assert!(some, "nothing to prove:\n{text}\n{src}");
     }
 }
 

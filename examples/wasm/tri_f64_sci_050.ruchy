@@ -1,1 +1,0 @@
-def main : f64 := atan_f64 1.500 + sinh_f64 1.500 + erf_f64 1.500

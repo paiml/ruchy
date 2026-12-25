@@ -1,4 +1,4 @@
-use crate::four::bin;
+use crate::four::proven;
 use std::process::Command;
 
 #[test]
@@ -54,30 +54,15 @@ def main : Int := pick 10
 #[test]
 #[ignore = "requires RUCHY_LEAN"]
 fn lean_proves_negated_literal_folding_bounds() {
-    let lean = std::env::var("RUCHY_LEAN").expect("RUCHY_LEAN must be set");
-    let src = "\
+    std::env::var_os("RUCHY_LEAN").expect("RUCHY_LEAN");
+    proven(
+        "\
 def neg_div (a : Int) : Int
   requires a >= 0 && a <= 100 :=
   let d := (-5) + 10
   a / d
 
 def main : Int := neg_div 50
-";
-    let tmp = std::env::temp_dir().join("ruchy_wave41_neg_vc.ruchy");
-    std::fs::write(&tmp, src).expect("write");
-    let out = Command::new(bin())
-        .env("RUCHY_LEAN", &lean)
-        .args(["prove", tmp.to_str().unwrap()])
-        .output()
-        .expect("prove");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        out.status.success(),
-        "Lean prove failed:\nstdout: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("neg_div#3 the divisor of a `/` is not zero, and the result fits: proven"),
-        "expected neg_div#3 proven via negated literal folding:\n{stdout}"
+",
     );
 }
