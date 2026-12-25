@@ -1,18 +1,7 @@
 //! Wave 4 Pillar 6: Cross-skin parity (`.ruchy`, `.yaml`, `.en`) verifying
 //! identical VM, JIT, obligation counts, and CLI JSON output across skins.
 
-use ruchy::cli::run;
-
-fn run_cli(args: &[&str]) -> (u8, String, String) {
-    let args: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-    let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = run(&args, &mut out, &mut err);
-    (
-        code,
-        String::from_utf8_lossy(&out).into_owned(),
-        String::from_utf8_lossy(&err).into_owned(),
-    )
-}
+use crate::four::run_cli;
 
 #[test]
 fn terse_yaml_and_english_skins_produce_identical_execution_and_obligations() {

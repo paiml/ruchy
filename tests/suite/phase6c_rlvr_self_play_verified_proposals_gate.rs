@@ -1,14 +1,10 @@
 //! Phase 6C — Anti-hack RLVR reward oracle + Best-of-4 GRPO two-binary self-play
 //! proving `verified_proposals > 0` when a trained teacher teaches a student over stdio JSON-RPC.
 
+use crate::four::bin;
 use ruchy::lm::model::{encode, TinyLm, CTX};
 use ruchy::lm::self_play::rlvr_reward;
-use std::path::PathBuf;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase6c_rlvr_oracle_scores_correctness_and_efficiency_strictly() {
@@ -59,7 +55,7 @@ fn phase6c_trained_teacher_achieves_verified_proposals_gt_zero_in_two_binary_sel
     std::fs::write(&teacher_path, teacher.to_apr_text()).expect("write teacher");
     std::fs::write(&student_path, TinyLm::new(7).to_apr_text()).expect("write student");
 
-    let out = Command::new(ruchy_bin())
+    let out = Command::new(bin())
         .args([
             "lm",
             "--self-play",

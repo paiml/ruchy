@@ -8,6 +8,8 @@
 //! The 2,048 programs of `programs_give_what_rust_computes` have no part in
 //! that: they say only that the interpreter counts right.
 
+use crate::four::lowered;
+
 struct Rng(u64);
 impl Rng {
     fn next(&mut self) -> u64 {
@@ -243,12 +245,6 @@ fn probed(name: &str, seed: u64) -> String {
     )
 }
 
-fn module(src: &str) -> ruchy::ir::Module {
-    let ast = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("{e}"));
-    let checked = ruchy::check::check(&ast).unwrap_or_else(|e| panic!("{e}"));
-    ruchy::lower::lower(&checked)
-}
-
 /// The index each read of a vector in `f` has, if it is written there, in the
 /// order in which `oblige` lists them.
 fn indexes(f: &ruchy::ir::Func) -> Vec<Option<u64>> {
@@ -290,7 +286,7 @@ fn no_probe_that_lean_proved_is_ever_hit() {
     let first = var("RUCHY_PROBE_FIRST", 0);
     let seeds = first..first + var("RUCHY_PROBE_SEEDS", 120);
     let texts: Vec<String> = seeds.map(|n| probed(&format!("f{n}"), n)).collect();
-    let program = module(&(HELPERS.to_string() + &texts.concat()));
+    let program = lowered(&(HELPERS.to_string() + &texts.concat()));
     let mut found = ruchy::oblige::all(&program, &[]);
     let file = ruchy::vc::file(&program, &found);
     let printed = ruchy::lean::check(&lean, &file, 5 * ruchy::lean::BUDGET).expect("Lean runs");
@@ -317,7 +313,7 @@ fn no_probe_that_lean_proved_is_ever_hit() {
             "[1, 2, 3] [4, 5, 6, 7] 1 1",
         ] {
             let src = format!("{HELPERS}{text}def main : Int := {} {given}\n", f.name);
-            let ran = run_with(&module(&src), &mut Vec::new(), Engine::Interpreter);
+            let ran = run_with(&lowered(&src), &mut Vec::new(), Engine::Interpreter);
             let Err(fault) = ran else { continue };
             let site = match fault {
                 Fault::Index { index, .. } if index >= 900 => of(index),

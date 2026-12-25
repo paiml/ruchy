@@ -1,12 +1,8 @@
 //! Phase 4 — Interactive pure-YAML games (`ruchy bake --html`) & multi-stage
 //! `det_math` LoRA block 4-way 0-ULP bit-exact gate.
 
-use std::path::PathBuf;
+use crate::four::bin;
 use std::process::Command;
-
-fn ruchy_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_ruchy"))
-}
 
 #[test]
 fn phase4_three_handcrafted_yaml_showcases_four_way_bit_exact_and_sub_4kib_wasm() {
@@ -52,7 +48,7 @@ fn phase4_bake_html_emits_zero_framework_canvas_replay_host_with_sha256() {
         ("lander.html", "examples/yaml/sovereign_lander_game.yaml"),
     ] {
         let out_html = tmp.join(name);
-        let out = Command::new(ruchy_bin())
+        let out = Command::new(bin())
             .args([
                 "bake",
                 "--strict",

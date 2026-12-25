@@ -9,18 +9,8 @@
 //!    - Tamper falsification: flipping 1 byte in `.wasm` MUST fail `--verify`!
 //!    - `--strict` gate: succeeds with live Lean on a 100%-proven YAML program.
 
+use crate::four::{bin, direct};
 use std::process::Command;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_ruchy")
-}
-
-fn emit_direct_src(src: &str) -> Vec<u8> {
-    let ast = ruchy::parse::parse(src).expect("parse");
-    let typed = ruchy::check::check(&ast).expect("check");
-    let module = ruchy::lower::lower(&typed);
-    ruchy::wasm::emit::emit_direct(&module, &[]).expect("emit_direct")
-}
 
 #[test]
 fn m3_det_math_bit_exact_vm_jit_direct_wasm_parity() {
@@ -46,7 +36,7 @@ def main : f64 :=
         .to_string();
     assert_eq!(vm_out, jit_out, "VM != JIT on det_math");
 
-    let wasm = emit_direct_src(src);
+    let wasm = direct(src);
     assert!(wasm.len() < 4096, "det_math wasm {}B >= 4096", wasm.len());
     assert!(!wasm.windows(4).any(|w| w == b"wasi"), "zero WASI");
 
@@ -92,7 +82,7 @@ def main : Nat :=
         "Threefry-4x64-20 KAT mismatch"
     );
 
-    let wasm0 = emit_direct_src(src_seed0);
+    let wasm0 = direct(src_seed0);
     assert!(wasm0.len() < 4096, "threefry wasm {}B >= 4096", wasm0.len());
     if let Ok(wt) = std::env::var("RUCHY_WASMTIME") {
         let wp = std::env::temp_dir().join(format!("ruchy_m3_tf_{}.wasm", std::process::id()));

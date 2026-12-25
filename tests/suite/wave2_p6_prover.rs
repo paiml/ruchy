@@ -1,19 +1,9 @@
 //! Wave 2 Pillar 6: Lean length preservation for `map(f, xs)` and
 //! elementwise vector arithmetic after existential unpack (`let ⟨n, v⟩ := xs`).
 
-use crate::four::marked;
-use ruchy::check::check;
-use ruchy::ir::Module;
-use ruchy::lower::lower;
+use crate::four::{lowered, marked};
 use ruchy::oblige::Status;
-use ruchy::parse::parse;
 use ruchy::vc::goals;
-
-fn module(src: &str) -> Module {
-    let prog = parse(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    let checked = check(&prog).unwrap_or_else(|e| panic!("check: {e}\n{src}"));
-    lower(&checked)
-}
 
 #[test]
 fn map_and_elementwise_vec_emit_proveable_index_goals() {
@@ -31,7 +21,7 @@ def map_and_add_indexed (xs : Vec f64 ?) : f64 :=
 
 def main : f64 := map_and_add_indexed [1.0, 2.0, 3.0]
 "#;
-    let m = module(src);
+    let m = lowered(src);
     let f = m
         .fns
         .iter()
@@ -62,7 +52,7 @@ def map_and_add_indexed (xs : Vec f64 ?) : f64 :=
 
 def main : f64 := map_and_add_indexed [1.0, 2.0, 3.0]
 "#;
-    let m = module(safe_src);
+    let m = lowered(safe_src);
     let obs = marked(&m, &lean);
     let proven = obs.iter().filter(|o| o.status == Status::Proven).count();
     assert_eq!(
@@ -82,7 +72,7 @@ def bad (xs : Vec f64 ?) : f64 :=
   ys[v.len]
 def main : f64 := bad [1.0]
 "#;
-    let m_oob = module(oob_src);
+    let m_oob = lowered(oob_src);
     let obs_oob = marked(&m_oob, &lean);
     let oob_proven = obs_oob
         .iter()

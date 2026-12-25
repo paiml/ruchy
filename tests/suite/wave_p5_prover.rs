@@ -1,18 +1,8 @@
 //! Wave v5.7.0 Pillar 5: Str length and byte-range [0..=255] Lean proofs.
 
-use crate::four::marked;
-use ruchy::check::check;
-use ruchy::ir::Module;
-use ruchy::lower::lower;
+use crate::four::{lowered, marked};
 use ruchy::oblige::Status;
-use ruchy::parse::parse;
 use ruchy::vc::goals;
-
-fn module(src: &str) -> Module {
-    let prog = parse(src).unwrap_or_else(|e| panic!("parse: {e}\n{src}"));
-    let checked = check(&prog).unwrap_or_else(|e| panic!("check: {e}\n{src}"));
-    lower(&checked)
-}
 
 #[test]
 fn str_literal_and_loop_index_emit_proveable_goals() {
@@ -26,7 +16,7 @@ def literal_byte : Nat :=
 
 def main : Nat := first_byte_plus_one "ok" + literal_byte
 "#;
-    let m = module(src);
+    let m = lowered(src);
     let mut count = 0;
     for func in &m.fns {
         for g in goals(func) {
@@ -68,7 +58,7 @@ def scan_str (s : Str) : Nat :=
 
 def main : Nat := first_byte_plus_one "ok"
 "#;
-    let m = module(safe_src);
+    let m = lowered(safe_src);
     let obs = marked(&m, &lean);
     let proven = obs.iter().filter(|o| o.status == Status::Proven).count();
     assert_eq!(
@@ -84,7 +74,7 @@ def main : Nat := first_byte_plus_one "ok"
 def bad : Nat := "abc"[3]
 def main : Nat := bad
 "#;
-    let m_oob = module(oob_src);
+    let m_oob = lowered(oob_src);
     let obs_oob = marked(&m_oob, &lean);
     let oob_proven = obs_oob
         .iter()
