@@ -4,7 +4,7 @@
 //! `parse::MAX_DEPTH`), and the passes after it walk the tree
 //! recursively. A tree of that height needs more stack than a thread
 //! gets by default, so each pass runs on a thread of its own with
-//! `STACK` bytes. `tests/check.rs` checks the tallest trees the parser
+//! `STACK` bytes. `tests/suite/check.rs` checks the tallest trees the parser
 //! gives.
 //!
 //! Without threads (WebAssembly) the pass runs on the caller's stack and

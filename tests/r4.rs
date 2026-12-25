@@ -1,6 +1,6 @@
 //! The R4 benchmark set of `bench/r4/`: the Rust `ruchy transpile`
 //! writes against hand-written safe Rust. The set is frozen: see
-//! `tests/frozen.rs`. The measurement is run by hand:
+//! `tests/suite/frozen.rs`. The measurement is run by hand:
 //! `cargo test --release --test r4 -- --ignored --nocapture`, with
 //! `RUCHY_LEAN` set for the Rust without the proven checks.
 

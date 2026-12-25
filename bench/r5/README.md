@@ -14,7 +14,7 @@ Rust that uses only `std` and prints the same value. The one for
 
 One author wrote both sides, and two reviewers who wrote neither side have
 reviewed them. `FROZEN.sha256` has the digest of every file of the set and
-of `absolute.tsv`, and `tests/frozen.rs` fails if one of them changes, goes
+of `absolute.tsv`, and `tests/suite/frozen.rs` fails if one of them changes, goes
 or is added. A change needs two such reviews again.
 
 ## How to measure

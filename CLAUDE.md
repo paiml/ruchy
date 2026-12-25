@@ -8,7 +8,7 @@ must preserve `pv` contracts and `THREAT_MODEL.md` claims.
 
 ## Rules
 
-1. **Zero third-party crates** (`allowlist.txt`, verified by `tests/deps.rs`):
+1. **Zero third-party crates** (`allowlist.txt`, verified by `tests/suite/deps.rs`):
    only `ruchy` and the five dependency-free `paiml/aprender` leaf crates
    (`aprender-fft`, `aprender-rand`, `aprender-solve`, `aprender-sparse`,
    `aprender-tensor`). This covers all targets and `dev-dependencies`.

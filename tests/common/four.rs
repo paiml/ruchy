@@ -1,5 +1,7 @@
 //! One program through every engine: what most tests of the repository ask.
+#![allow(dead_code)]
 
+use ruchy::vm::{run_with, Engine};
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -65,4 +67,98 @@ pub fn fresh(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a new directory");
     dir
+}
+
+/// What an engine gives for a program.
+pub fn by(engine: Engine, src: &str) -> String {
+    let out = run_with(&lowered(src), &mut Vec::new(), engine);
+    out.unwrap_or_else(|e| panic!("{engine:?}: {e}\n{src}"))
+        .trim()
+        .to_string()
+}
+
+/// What the Rust written for a program gives.
+pub fn by_rust(src: &str) -> String {
+    let dir = fresh("rust");
+    let (text, program) = (dir.join("main.rs"), dir.join("main"));
+    let rust = ruchy::rust::emit(&lowered(src), "main.ruchy").expect("Rust");
+    std::fs::write(&text, &rust).expect("write");
+    let mut rustc = Command::new("rustc");
+    let made = rustc
+        .args(["-O", "--edition=2021", "-o"])
+        .args([&program, &text]);
+    let made = made.output().expect("rustc starts");
+    let err = String::from_utf8_lossy(&made.stderr);
+    assert!(made.status.success(), "rustc: {err}\n{rust}");
+    let out = Command::new(&program).output().expect("the program starts");
+    std::fs::remove_dir_all(&dir).expect("remove");
+    assert!(out.status.success(), "the program: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Interpreter, machine code and direct WASM of less than 4 KiB give the same:
+/// that.
+pub fn engines(src: &str) -> String {
+    let vm = by(Engine::Interpreter, src);
+    assert_eq!(
+        by(Engine::Jit, src),
+        vm,
+        "machine code, then interpreter\n{src}"
+    );
+    let wasm = direct(src);
+    assert!(wasm.len() < 4096, "{} bytes of WASM\n{src}", wasm.len());
+    if let Some(wasm) = in_wasmtime(&wasm) {
+        assert_eq!(wasm, vm, "WASM, then interpreter\n{src}");
+    }
+    vm
+}
+
+/// Every engine gives `value`, and the WASM is smaller than that of a program
+/// that hides from the compiler what `src` shows.
+pub fn smaller(src: &str, hidden: &str, value: &str) {
+    assert_eq!(engines(src), value, "{src}");
+    let (small, large) = (direct(src).len(), direct(hidden).len());
+    assert!(small < large, "{small} bytes, not less than {large}\n{src}");
+}
+
+/// Where there is a Lean, it proves every obligation of the program.
+pub fn proven(src: &str) {
+    if let Some(said) = proof(src) {
+        assert!(said.status.success(), "not all proven:\n{said:?}\n{src}");
+    }
+}
+
+/// Where there is a Lean, this is a line of what `ruchy prove` says.
+pub fn proof_says(src: &str, line: &str) {
+    if let Some(said) = proof(src) {
+        let text = String::from_utf8_lossy(&said.stdout);
+        assert!(text.lines().any(|l| l == line), "{text}\n{src}");
+    }
+}
+
+/// What `ruchy prove --strict` says, where there is a Lean.
+fn proof(src: &str) -> Option<Output> {
+    std::env::var_os("RUCHY_LEAN")?;
+    let dir = fresh("proof");
+    let file = dir.join("main.ruchy");
+    std::fs::write(&file, src).expect("write");
+    let said = ruchy(&["prove", "--strict", file.to_str().expect("UTF-8")]);
+    std::fs::remove_dir_all(&dir).expect("remove");
+    Some(said)
+}
+
+/// The Rust written for a program gives what the interpreter gives.
+pub fn rust_agrees(src: &str) {
+    assert_eq!(by_rust(src), by(Engine::Interpreter, src), "{src}");
+}
+
+/// The obligations of a module, each marked with what this Lean says of it.
+pub fn marked(module: &ruchy::ir::Module, lean: &str) -> Vec<ruchy::oblige::Obligation> {
+    let mut all = ruchy::oblige::all(module, &[]);
+    let file = fresh("lean").join("main.lean");
+    std::fs::write(&file, ruchy::vc::file(module, &all)).expect("write");
+    let out = Command::new(lean).arg(&file).output().expect("Lean starts");
+    std::fs::remove_dir_all(file.parent().expect("its directory")).expect("remove");
+    ruchy::vc::mark(module, &mut all, &String::from_utf8_lossy(&out.stdout)).expect("mark");
+    all
 }

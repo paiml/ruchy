@@ -654,7 +654,7 @@ mod tests {
             // secret-safe, and its type is open. No secret reaches it:
             // only the parser writes a call of it, on the parameters of
             // a function marked `tool`, and those hold no secret
-            // (`tests/mcp_client.rs` plants one, plain and inside a type).
+            // (`tests/suite/mcp_client.rs` plants one, plain and inside a type).
             if *name == "tool" {
                 assert!(!*secret_safe);
                 continue;
