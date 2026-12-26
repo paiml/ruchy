@@ -12,6 +12,7 @@ use crate::json::Json;
 use crate::lean::{BUDGET, LEAN_VAR};
 use crate::recipe::{self, Step};
 use crate::types::Ty;
+use crate::why::why;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -95,7 +96,7 @@ pub(crate) struct Program {
 }
 
 fn load(path: &str) -> Result<Program, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let src = std::fs::read_to_string(path).map_err(why(path))?;
     let at = |e: &dyn std::fmt::Display| format!("{path}:{e}");
     let ast = crate::parse::parse(&src).map_err(|e| at(&e))?;
     let typed = crate::check::check(&ast).map_err(|e| at(&e))?;
@@ -255,7 +256,7 @@ fn made(plain: &Program, steps: &[Step]) -> Result<(Program, String), String> {
     // The types are no part of the theorem.
     module
         .verify_types()
-        .map_err(|e| format!("the version is no program: {e}"))?;
+        .map_err(why("the version is no program"))?;
     let proof = recipe::proof(&plain.module, &module, &done, "main")?;
     let fast = Program {
         module,
@@ -362,6 +363,39 @@ fn said(v: &Verdict) -> String {
     out
 }
 
+/// The processor by its name: a speedup is about one, not about all of its
+/// architecture. Empty where the system does not tell.
+fn cpu() -> String {
+    let all = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
+    let value = |key: &str| {
+        let line = all.lines().find(|l| l.starts_with(key))?;
+        Some(line.split_once(':')?.1.trim().to_string())
+    };
+    // On arm64 there are only numbers.
+    let part = || {
+        Some(format!(
+            "{} {}",
+            value("CPU implementer")?,
+            value("CPU part")?
+        ))
+    };
+    value("model name").or_else(part).unwrap_or_default()
+}
+
+/// How wide the vectors are that `rustc` may use with `target-cpu=native`.
+fn vector_bits() -> i64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx512f") {
+            return 512;
+        }
+        if std::arch::is_x86_feature_detected!("avx2") {
+            return 256;
+        }
+    }
+    128
+}
+
 /// Adds the try to the file that is asked for, one line of JSON each.
 fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
     let Some(path) = &args.record else {
@@ -377,6 +411,8 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
         ("try", Json::Str(recipe.to_string())),
         ("by", Json::Str(by.to_string())),
         ("arch", Json::Str(std::env::consts::ARCH.into())),
+        ("cpu", Json::Str(cpu())),
+        ("vector_bits", Json::Int(vector_bits())),
         ("lean", Json::Str(crate::vc::LEAN_VERSION.into())),
         ("ruchy", Json::Str(env!("CARGO_PKG_VERSION").into())),
         ("verdict", Json::Str(v.word().into())),
@@ -401,9 +437,9 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
         .create(true)
         .append(true)
         .open(path);
-    let mut file = file.map_err(|e| format!("{path}: {e}"))?;
+    let mut file = file.map_err(why(path))?;
     file.write_all(format!("{}\n", line.write()).as_bytes())
-        .map_err(|e| format!("{path}: {e}"))
+        .map_err(why(path))
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

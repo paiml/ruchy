@@ -134,6 +134,156 @@ fn main() {
     both("avx2-dot", &program(head, &bodies, ty, main));
 }
 
+/// Fused steps need FMA, which is asked for with AVX2: without it each is a
+/// call. The sums of the loop go through `black_box` in one of the bodies.
+#[test]
+fn fused_steps_are_compiled_for_fma() {
+    let fused = DOT.replace(
+        "s[k] + a[at + k] * b[at + k]",
+        "fma_f32 a[at + k] b[at + k] s[k]",
+    );
+    let head = "fn count(a: &[f32], b: &[f32]) -> f32";
+    let bodies = bodies(&fused, "dot", head);
+    for body in &bodies {
+        assert!(body.contains(avx2::ENABLE_FMA), "{body}");
+        assert!(!body.contains(avx2::ENABLE), "{body}");
+        let asks =
+            "is_x86_feature_detected!(\"avx2\") && std::arch::is_x86_feature_detected!(\"fma\")";
+        assert!(body.contains(asks), "{body}");
+    }
+    assert!(bodies
+        .iter()
+        .any(|b| b.contains("= core::hint::black_box(")));
+    let main = "
+fn main() {
+    let mut x = 1u32;
+    let mut next = || {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        ((x >> 16) as f32 - 16_000.0) * 1.0e-3 * [1.0, 1.0e-6, 1.0e6][(x >> 8) as usize % 3]
+    };
+    let a: Vec<f32> = (0..3000).map(|_| next()).collect();
+    let b: Vec<f32> = (0..3000).map(|_| next()).collect();
+    for len in (0..100).chain([1023, 1024, 1025, 2900]) {
+        let (a, b) = (&a[len % 8..][..len], &b[len % 5..][..len]);
+        let mut lanes = [0.0f32; 16];
+        for i in 0..len / 16 * 16 { lanes[i % 16] = a[i].mul_add(b[i], lanes[i % 16]); }
+        let mut want = 0.0f32;
+        for lane in lanes { want += lane; }
+        for i in len / 16 * 16..len { want += a[i] * b[i]; }
+        for (k, way) in WAYS.iter().enumerate() {
+            let got = way(a, b);
+            if got.to_bits() != want.to_bits() { println!(\"way {k}, {len} long: {got}, not {want}\"); }
+        }
+    }
+}
+";
+    let ty = "fn(&[f32], &[f32]) -> f32";
+    both("avx2-fused", &program(head, &bodies, ty, main));
+}
+
+/// A sum by blocks gives what the loop gives, and panics where it does: at
+/// the first sum that does not fit, and for a slice that is too short.
+#[test]
+fn a_sum_by_blocks_is_the_sum() {
+    let def = "def added (a b : Vec Nat ?) (from : Nat) : Nat :=
+  let mut s := from
+  for i in 0..a.len do
+    s := b[i] + s
+    if a[i] > 3 then
+      s := s + (a[i] + 2) * b[i]
+  s
+";
+    let head = "fn count(a: &[u8], b: &[u8], from: u64) -> u64";
+    let bodies = bodies(def, "added", head);
+    // Of 257 * 255 + 255 for each turn.
+    let blocks = "for (v2, v4) in b[..a.len()].chunks(65282).zip(a.chunks(65282))";
+    assert!(bodies.iter().any(|b| b.contains(blocks)), "{bodies:?}");
+    let main = "
+fn main() {
+    std::panic::set_hook(Box::new(|_| ()));
+    let mut x = 1u32;
+    let mut next = || {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (x >> 16) as u8
+    };
+    let any: Vec<u8> = (0..140_000).map(|_| next()).collect();
+    let most = vec![255u8; 140_000];
+    for (a, b) in [(&any[1..], &any[..]), (&most[1..], &most[..])] {
+        for len in (0..70).chain([65281, 65282, 65283, 130564, 130565]) {
+            let (a, b) = (&a[..len], &b[..len]);
+            let sum = |a: &[u8], b: &[u8]| -> u64 {
+                a.iter().zip(b).map(|(a, b)| {
+                    let (a, b) = (u64::from(*a), u64::from(*b));
+                    b + if a > 3 { (a + 2) * b } else { 0 }
+                }).sum()
+            };
+            let all = sum(a, b);
+            for from in [0, u64::MAX - all, u64::MAX - all / 2, u64::MAX] {
+                let want = from.checked_add(all);
+                for (k, way) in WAYS.iter().enumerate() {
+                    let got = std::panic::catch_unwind(|| way(a, b, from)).ok();
+                    if got != want { println!(\"way {k}, {len} long: {got:?}, not {want:?}\"); }
+                }
+            }
+            if len > 0 {
+                for (k, way) in WAYS.iter().enumerate() {
+                    let got = std::panic::catch_unwind(|| way(a, &b[1..], 0));
+                    if got.is_ok() { println!(\"way {k}, {len} long: no error\"); }
+                }
+            }
+        }
+    }
+}
+";
+    let ty = "fn(&[u8], &[u8], u64) -> u64";
+    both("avx2-blocks", &program(head, &bodies, ty, main));
+}
+
+/// Only a sum of small terms that nothing else reads goes by blocks.
+#[test]
+fn a_loop_that_is_no_small_sum_is_not_by_blocks() {
+    let by_blocks = |lines: &str, item: &str| {
+        let def = format!(
+            "def f (a b : Vec Nat ?) : Nat :=\n  let mut s := 1\n  let mut t := 0\n  \
+             for i in 0..a.len do\n    {lines}\n  s + t\n"
+        );
+        let (_, found) = found(&format!("fn count(a: &[{item}], b: &[{item}]) -> u64"));
+        let module = module(&def, "a.ruchy").expect("a program");
+        let func = definition(&module, "f").expect("the definition");
+        let body = styled(func, &found, "blocks", "", "").expect("a body");
+        body.contains(".chunks(")
+    };
+    for (lines, item) in [
+        ("s := s + a[i] * b[i]", "u8"),
+        ("s := a[i] + s", "u16"),
+        ("if a[i] < b[i] then\n      s := s + 1", "u64"),
+        ("s := s + a[i]\n    s := s + 7", "u8"),
+    ] {
+        assert!(by_blocks(lines, item), "{item}: {lines}");
+    }
+    for (lines, item) in [
+        // Too large for blocks, or of no known size.
+        ("s := s + a[i] * b[i]", "u16"),
+        ("s := s + a[i]", "u32"),
+        ("s := s + a[i]", "u64"),
+        // Something reads the sum, or the place.
+        ("s := s + a[i]\n    t := s", "u8"),
+        ("s := s + s", "u8"),
+        ("s := s + a[i] * i", "u8"),
+        ("if s > 9 then\n      s := s + a[i]", "u8"),
+        // It is not a sum alone.
+        ("s := s * 2 + a[i]", "u8"),
+        ("s := s + (a[i] - b[i])", "u8"),
+        ("s := s + a[i]\n    t := t + b[i]", "u8"),
+        ("s := a[i]", "u8"),
+        // An element that not every turn reads, or another one.
+        ("if a[i] > 3 then\n      s := s + b[i]", "u8"),
+        ("s := s + a[i] + b[0]", "u8"),
+    ] {
+        assert!(!by_blocks(lines, item), "{item}: {lines}");
+    }
+}
+
 /// The versions written by hand have functions of their own.
 #[test]
 fn the_numbers_of_a_text_are_added_as_a_loop_adds_them() {

@@ -37,6 +37,10 @@ Above 1 the generated ones are faster.
 
 - RTX 4090, driver 580.119.02, 2026-12-22. **Another program used the GPU too
   (10% of it just before this run)**, so this is no verdict from a quiet host.
+- **These are the times of the kernels of 5.21.0.** The writer has changed
+  since: shifts for divisions by powers of two, one address for each slice in
+  a loop, and no second read of an element. The kernels of now have not run
+  on a GPU.
 - From 16 million elements on, both are as fast as the GPU's memory.
 - The same run compared the bits: 72 dot products with `dot.rs`, and 122,880
   results of the small kernels with the simulator. None differed. NaNs count
@@ -60,9 +64,13 @@ It is faster on NEON, where aprender has one sum of four lanes. On x86-64
 it is not, so the command changes nothing there.
 
 With AVX-512, LLVM cuts the 32 sums into pieces that suit the additions
-after the loop, and moves numbers between them at every turn. With the loop
-in a function of its own the ratio is 0.9 to 1.0 from 1,024 elements on: a
-tie at best, so the writer does not do it yet.
+after the loop, and moves numbers between them at every turn. The style
+`lanes` stops that with a function of its own for the loop, and `held` by
+passing the sums through `core::hint::black_box` after it. With `held` the
+ratio to aprender's AVX-512 function is 0.58 at 64 elements, 0.76 at 256,
+0.89 at 1,024 and 0.98 at 4,096 on a busy Intel Xeon at 2.80 GHz, 2026-12-25;
+with `lanes` it is 0.46, 0.65, 0.92 and 0.98. So it is a tie at best, and
+`dot.rs` has not been written again. `docs/guides/faster-kernels.md` has more.
 
 - NEON: Cortex-X925. AVX2 and AVX-512: Threadripper 7960X. 2026-12-22.
 - **Both hosts were busy.** Old and new run in turns, so the ratios hold

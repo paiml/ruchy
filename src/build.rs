@@ -5,6 +5,17 @@ use std::process::Command;
 fn rej(msg: String) -> (String, u8) {
     (msg, 1)
 }
+/// `build: <step> <file>: <the error>`, with the exit code of a rejection.
+fn cannot<'a, E: std::fmt::Display>(
+    step: &'a str,
+    file: &'a str,
+) -> impl FnOnce(E) -> (String, u8) + 'a {
+    move |e| match file {
+        "" => rej(format!("build: {step}: {e}\n")),
+        _ => rej(format!("build: {step} {file}: {e}\n")),
+    }
+}
+
 fn rustc_flags(size: bool, native: bool) -> Vec<&'static str> {
     let mut f = if size {
         vec![
@@ -110,8 +121,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         return Err(("build: --strict requires --prove\n".into(), 2));
     }
     let file = file.ok_or_else(|| (help.to_string(), 2))?;
-    let src =
-        std::fs::read_to_string(&file).map_err(|e| rej(format!("build: read {file}: {e}\n")))?;
+    let src = std::fs::read_to_string(&file).map_err(cannot("read", &file))?;
     let parsed = if crate::yaml::names(&file) {
         crate::yaml::parse(&src)
     } else if crate::english::names(&file) {
@@ -119,24 +129,19 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     } else {
         crate::parse::parse(&src)
     };
-    let ast = parsed.map_err(|e| rej(format!("build: parse {file}: {e}\n")))?;
-    let typed =
-        crate::check::check(&ast).map_err(|e| rej(format!("build: check {file}: {e}\n")))?;
+    let ast = parsed.map_err(cannot("parse", &file))?;
+    let typed = crate::check::check(&ast).map_err(cannot("check", &file))?;
     let module = crate::lower::lower(&typed);
-    module
-        .verify()
-        .map_err(|e| rej(format!("build: verify {file}: {e}\n")))?;
+    module.verify().map_err(cannot("verify", &file))?;
     let fell = crate::total::fallback_names(&typed);
     let mut found = crate::oblige::all(&module, &fell);
-    crate::sites::check(&module.dump(), &found)
-        .map_err(|e| rej(format!("build: sites {file}: {e}\n")))?;
+    crate::sites::check(&module.dump(), &found).map_err(cannot("sites", &file))?;
     let chosen_schedule = if let Some(s) = schedule {
         s
     } else if let Some(ref ppath) = policy_path {
-        let txt = std::fs::read_to_string(ppath)
-            .map_err(|e| rej(format!("build: read policy {ppath}: {e}\n")))?;
-        let (pol, _) = crate::policy::AprPolicy::from_apr_text(&txt)
-            .map_err(|e| rej(format!("build: parse policy {ppath}: {e}\n")))?;
+        let txt = std::fs::read_to_string(ppath).map_err(cannot("read policy", ppath))?;
+        let (pol, _) =
+            crate::policy::AprPolicy::from_apr_text(&txt).map_err(cannot("parse policy", ppath))?;
         crate::policy::select_rust_schedule(&pol, &module)
     } else if prove {
         crate::rust::RustSchedule::SliceWrapping
@@ -156,7 +161,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
             &crate::vc::file(&module, &found),
             crate::lean::BUDGET,
         )
-        .map_err(|e| rej(format!("build: lean check failed: {e}\n")))?;
+        .map_err(cannot("lean check failed", ""))?;
         crate::vc::mark(&module, &mut found, &printed)
             .map_err(|f| rej(format!("build: `{f}` theorem mismatch; nothing proven\n")))?;
         let pn = found
@@ -172,7 +177,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
         (
             crate::rust::emit_proven_with_schedule(&module, &file, &found, chosen_schedule)
-                .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
+                .map_err(cannot("transpile", &file))?,
             pn,
             found.len(),
         )
@@ -180,7 +185,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         crate::oblige::secret(&module, &found).map_err(|e| rej(format!("build: {file}:{e}\n")))?;
         (
             crate::rust::emit_with_schedule(&module, &file, chosen_schedule)
-                .map_err(|e| rej(format!("build: transpile {file}: {e}\n")))?,
+                .map_err(cannot("transpile", &file))?,
             0,
             found.len(),
         )
@@ -188,7 +193,7 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
     let rv = Command::new("rustc")
         .arg("-V")
         .output()
-        .map_err(|e| rej(format!("build: cannot run `rustc -V`: {e}\n")))?;
+        .map_err(cannot("cannot run `rustc -V`", ""))?;
     if !rv.status.success() {
         return Err(rej("build: `rustc -V` failed\n".into()));
     }

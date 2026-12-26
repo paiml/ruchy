@@ -1,5 +1,6 @@
 //! Folders for files that are needed for a moment.
 
+use crate::why::why_at;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +12,7 @@ pub(crate) fn folder(kind: &str) -> Result<PathBuf, String> {
         .map_or(0, |d| d.as_nanos());
     let dir = std::env::temp_dir().join(name(kind, nanos));
     // A folder that is already there is not ours.
-    std::fs::create_dir(&dir).map_err(|e| format!("make {}: {e}", dir.display()))?;
+    std::fs::create_dir(&dir).map_err(why_at("make", &dir))?;
     Ok(dir)
 }
 

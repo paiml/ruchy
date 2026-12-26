@@ -1,6 +1,6 @@
 //! The bounds of a time, and programs that do not end well.
 
-use super::{outside, run};
+use super::{middle, outside, run};
 use crate::judge::Folder;
 use std::time::Duration;
 
@@ -29,6 +29,15 @@ fn the_bounds_are_those_of_the_sign_test() {
         assert!(2.0 * below <= 0.05, "{n} pairs");
         assert!(2.0 * (below + term) > 0.05, "{n} pairs could be nearer");
     }
+}
+
+/// Which of the two is called the first may not change the answer.
+#[test]
+fn the_median_is_the_same_from_both_sides() {
+    assert_eq!(middle(&[1.0, 2.0, 4.0]), 2.0);
+    assert_eq!(middle(&[1.0, 2.0, 4.0, 9.0]), 3.0);
+    let ratios = [0.8, 0.9, 0.95, 1.05, 1.1, 1.2];
+    assert!((middle(&ratios) - 1.0).abs() < 1e-12);
 }
 
 #[cfg(unix)]

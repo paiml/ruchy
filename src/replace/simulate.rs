@@ -5,7 +5,7 @@
 //! division by zero, a register that was not set, and `add`, `sub` and
 //! `mul` of floats, which may be fused.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) enum Arg<'a> {
     Floats(&'a [f32]),
@@ -77,7 +77,29 @@ fn base(n: usize) -> u64 {
 const OUT: u64 = 1 << 60;
 const FLAG: u64 = 1 << 61;
 
+/// What some threads that start together did: counts of instructions of the
+/// PTX text, which is not what a GPU runs, but what the writer decides.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Cost {
+    /// Everything but `mov`, which NVIDIA's compiler takes out.
+    pub(super) all: u64,
+    /// Divisions and remainders of whole numbers: about 14 instructions each.
+    pub(super) divisions: u64,
+    /// What works out an address with a product.
+    pub(super) products: u64,
+    pub(super) branches: u64,
+    pub(super) reads: u64,
+    /// Reads of an address that the thread has read before.
+    pub(super) again: u64,
+    /// Pieces of 128 bytes that the threads read together, one read after
+    /// another: `reads / lines` is how many threads share one.
+    pub(super) lines: u64,
+}
+
 struct Thread<'a> {
+    /// The places read, in order, and the instructions that ran.
+    read: Vec<u64>,
+    cost: Cost,
     id: u32,
     slices: &'a [&'a [f32]],
     params: &'a [u64],
@@ -126,6 +148,39 @@ impl Kernel {
 
     /// What each thread stores, or `None` when it sets the flag.
     pub(super) fn run(&self, args: &[Arg], ids: impl Iterator<Item = u32>) -> Vec<Option<f32>> {
+        self.threads(args, ids).into_iter().map(|t| t.0).collect()
+    }
+
+    /// What the 32 threads from `first` on cost. A GPU runs them together.
+    // `bench/gpu` has this file too and asks for no cost.
+    #[allow(dead_code)]
+    pub(super) fn cost(&self, args: &[Arg], first: u32) -> Cost {
+        let all = self.threads(args, first..first + 32);
+        let mut sum = Cost::default();
+        for (_, cost, read) in &all {
+            sum.all += cost.all;
+            sum.divisions += cost.divisions;
+            sum.products += cost.products;
+            sum.branches += cost.branches;
+            sum.reads += read.len() as u64;
+            sum.again += (read.len() - read.iter().collect::<HashSet<_>>().len()) as u64;
+        }
+        let nth = |n| {
+            all.iter()
+                .filter_map(move |t| t.2.get(n).map(|at| at / 128))
+        };
+        let most = all.iter().map(|t| t.2.len()).max().unwrap_or(0);
+        sum.lines = (0..most)
+            .map(|n| nth(n).collect::<HashSet<_>>().len() as u64)
+            .sum();
+        sum
+    }
+
+    fn threads(
+        &self,
+        args: &[Arg],
+        ids: impl Iterator<Item = u32>,
+    ) -> Vec<(Option<f32>, Cost, Vec<u64>)> {
         let (mut slices, mut values) = (Vec::new(), Vec::new());
         for arg in args {
             match arg {
@@ -140,12 +195,16 @@ impl Kernel {
         values.extend([OUT, u64::from(u32::MAX), FLAG]);
         assert_eq!(values.len(), self.params.len());
         let one = |id| {
-            self.thread(&mut Thread {
+            let mut thread = Thread {
+                read: Vec::new(),
+                cost: Cost::default(),
                 id,
                 slices: &slices,
                 params: &values,
                 regs: vec![None; self.regs],
-            })
+            };
+            let stored = self.thread(&mut thread);
+            (stored, thread.cost, thread.read)
         };
         ids.map(one).collect()
     }
@@ -155,6 +214,7 @@ impl Kernel {
         loop {
             let line = &self.lines[at];
             at += 1;
+            t.cost.count(&line.op);
             if line
                 .on
                 .is_some_and(|(reg, want)| t.regs[reg].expect("a predicate that was set") != want)
@@ -173,10 +233,24 @@ impl Kernel {
                     assert_eq!(stored, None, "a fault after a result was stored");
                     stored = Some(None);
                 }
+                ("ld.global.f32", [Word::Reg(dst), from]) => {
+                    let place = t.get(from);
+                    t.read.push(place);
+                    t.regs[*dst] = Some(t.load(place));
+                }
                 (op, [Word::Reg(dst), from @ ..]) => t.regs[*dst] = Some(t.value(op, from)),
                 (op, _) => panic!("{op}"),
             }
         }
+    }
+}
+
+impl Cost {
+    fn count(&mut self, op: &str) {
+        self.all += u64::from(!op.starts_with("mov."));
+        self.divisions += u64::from(op.starts_with("div.u") || op.starts_with("rem.u"));
+        self.products += u64::from(op == "mul.wide.u32");
+        self.branches += u64::from(op == "bra");
     }
 }
 
@@ -214,8 +288,9 @@ impl Thread<'_> {
         let float = |x: f32| u64::from(x.to_bits());
         match op {
             "ld.param.u64" | "ld.param.u32" | "ld.param.f32" => v[0],
-            "ld.global.f32" => self.load(v[0]),
-            "mov.u32" | "mov.f32" => v[0],
+            "mov.u32" | "mov.f32" | "mov.u64" => v[0],
+            "shr.b32" => u64::from(n[0].checked_shr(n[1]).unwrap_or(0)),
+            "and.b32" => u64::from(n[0] & n[1]),
             "add.u64" => v[0] + v[1],
             "mul.wide.u32" => v[0] * v[1],
             "mad.lo.u32" => u64::from(n[0].wrapping_mul(n[1]).wrapping_add(n[2])),

@@ -65,7 +65,9 @@ fn a_kernel_gives_what_the_interpreter_gives_or_sets_the_flag() {
         for turn in 0..3000 {
             // Every third turn has numbers near the end of 32 bits.
             let wide = turn % 3 == 0;
-            let len = next(&mut state) as usize % 12;
+            // Every fifth has enough elements for eight turns of a loop at once.
+            let long = turn % 5 == 0;
+            let len = next(&mut state) as usize % if long { 60 } else { 12 };
             let lists: Vec<Vec<f32>> = (0..func.params.len())
                 .map(|_| {
                     let short = usize::from(next(&mut state).is_multiple_of(4));
@@ -76,6 +78,7 @@ fn a_kernel_gives_what_the_interpreter_gives_or_sets_the_flag() {
             let mut whole = || match (next(&mut state) % 3, wide) {
                 (0, true) => u32::MAX - next(&mut state) as u32 % 4,
                 (1, true) => 1 << (next(&mut state) % 32),
+                _ if long => next(&mut state) as u32 % 60,
                 _ => next(&mut state) as u32 % 13,
             };
             let mut numbers: Vec<u32> = func.params.iter().map(|_| whole()).collect();
@@ -220,10 +223,49 @@ fn one_check_stands_before_the_loop_of_the_dot_product() {
         let text = &DOT[DOT.find(from).expect(from)..];
         &text[..text.find(to).expect(to)]
     };
-    // The way out and the way back, and eight turns of two reads.
+    // The way out and the way back, and eight turns of two reads, from one
+    // address for each slice.
     let wide = part("wide2:", "loop2:");
+    assert_eq!(wide.matches("mul.wide").count(), 2, "{wide}");
     assert_eq!(wide.matches("bra").count(), 2, "{wide}");
     assert_eq!(wide.matches("ld.global").count(), 16, "{wide}");
     let rest = part("loop2:", "end2:");
     assert_eq!(rest.matches("bra").count(), 2, "{rest}");
+}
+
+/// What a kernel costs can be told without a GPU, as counts. They fall when
+/// the writer gets better; a change that makes one rise must say why.
+#[test]
+fn what_the_kernels_cost() {
+    let ones = vec![1.0; 8192];
+    let list = Arg::Floats(&ones[..4096]);
+    let lane =
+        kernel(DOT, "dot_lane").cost(&[list, Arg::Floats(&ones[..4096]), Arg::Whole(4096)], 0);
+    let group = kernel(DOT, "dot_group").cost(&[Arg::Floats(&ones), Arg::Whole(256)], 32);
+    let one = |name, args: &[Arg]| kernel(CASES, name).cost(args, 0);
+    let list = || Arg::Floats(&ones[..4096]);
+    let largest = one("largest", &[list(), Arg::Float(0.5)]);
+    let summed = one("summed", &[list(), Arg::Float(0.5)]);
+    let mut wrong = String::new();
+    let mut most = |name: &str, what: &str, got: u64, limit: u64| {
+        if got > limit {
+            wrong += &format!("{name}: {got} {what}, over {limit}\n");
+        }
+    };
+    for (name, cost, all, products) in [
+        ("dot_lane", &lane, 898, 33),
+        ("dot_group", &group, 348, 9),
+        ("largest", &largest, 38_805, 515),
+        ("summed", &summed, 18_403, 515),
+    ] {
+        most(name, "divisions", cost.divisions, 0);
+        most(name, "second reads", cost.again, 0);
+        most(name, "instructions a thread", cost.all / 32, all);
+        most(name, "products a thread", cost.products / 32, products);
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    // 32 threads side by side read 32 numbers side by side.
+    for cost in [&lane, &group] {
+        assert_eq!(cost.reads, 32 * cost.lines, "{cost:?}");
+    }
 }

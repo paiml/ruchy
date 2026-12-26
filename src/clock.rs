@@ -1,6 +1,7 @@
 //! How much faster one program is than another, by runs of the two in
 //! turns, so that a slow moment of the machine falls on both.
 
+use crate::why::why;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ pub(crate) fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, Strin
         .args([&exe, &source])
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("rustc: {e}"))?;
+        .map_err(why("rustc"))?;
     if !out.status.success() {
         return Err(format!(
             "rustc refuses {name}:\n{}",
@@ -115,7 +116,7 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
-    let mut child = child.map_err(|e| format!("{}: {e}", exe.display()))?;
+    let mut child = child.map_err(why(&exe.to_string_lossy()))?;
     // A pipe that nobody reads would stop a program that says much.
     let pipe = child.stdout.take().ok_or("the program has no output")?;
     let said = std::thread::spawn(move || listen(pipe));
@@ -142,8 +143,15 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
 /// Whether a program runs long enough to be timed; an error if it fails.
 pub(crate) fn lasts(exe: &Path) -> Result<bool, String> {
     // Twice: the first start of a file can be slow.
-    let (first, second) = (run(exe, LIMIT)?.1, run(exe, LIMIT)?.1);
-    Ok(first.min(second) >= SHORT)
+    let mut best = run(exe, LIMIT)?.1.min(run(exe, LIMIT)?.1);
+    // On a busy machine every start can be. Where it is close, more tell.
+    for _ in 0..8 {
+        if best < SHORT || best > 10 * SHORT {
+            break;
+        }
+        best = best.min(run(exe, LIMIT)?.1);
+    }
+    Ok(best >= SHORT)
 }
 
 /// How the error begins that says so.
@@ -183,12 +191,19 @@ pub(crate) fn compare(a: &Path, b: &Path, look: Look) -> Result<Option<Timing>, 
     }
     let out = outside(pairs);
     Ok(Some(Timing {
-        ratio: ratios[pairs / 2],
+        ratio: middle(&ratios),
         low: ratios[out],
         high: ratios[pairs - 1 - out],
         pairs,
-        before: times[pairs / 2],
+        before: middle(&times),
     }))
+}
+
+/// The median of sorted values. Of an even number it is between the middle
+/// two: the upper one alone makes every ratio look too good.
+fn middle(sorted: &[f64]) -> f64 {
+    let n = sorted.len();
+    (sorted[(n - 1) / 2] + sorted[n / 2]) / 2.0
 }
 
 /// How many of `n` sorted values can be left out at each end, so that

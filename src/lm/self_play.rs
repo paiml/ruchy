@@ -2,6 +2,7 @@
 //! Every verified round synthesizes a 5-artifact bundle: `.ruchy`, `.rs`, `.lean`, `.rt`, `.contract.yaml`.
 
 use crate::lm::model::{encode, TinyLm, CTX};
+use crate::why::{why, why_at};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -281,11 +282,11 @@ pub fn rlvr_reward_multi(candidate_src: &str, fn_name: &str, cases: &[(String, S
 pub fn serve_teacher(model: &TinyLm, sha: &str) -> Result<(), String> {
     let mut stdout = std::io::stdout().lock();
     for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| format!("serve-teacher stdin: {e}"))?;
+        let line = line.map_err(why("serve-teacher stdin"))?;
         if line.trim().is_empty() {
             continue;
         }
-        let req = crate::json::read(&line).map_err(|e| format!("serve-teacher json: {e}"))?;
+        let req = crate::json::read(&line).map_err(why("serve-teacher json"))?;
         let id = match req.get("id") {
             Some(crate::json::Json::Int(n)) => *n,
             _ => 0,
@@ -301,10 +302,8 @@ pub fn serve_teacher(model: &TinyLm, sha: &str) -> Result<(), String> {
             ("logprob".into(), crate::json::Json::Float(lp)),
             ("sha256".into(), crate::json::Json::Str(sha.to_string())),
         ]);
-        writeln!(stdout, "{}", resp.write()).map_err(|e| format!("serve-teacher stdout: {e}"))?;
-        stdout
-            .flush()
-            .map_err(|e| format!("serve-teacher flush: {e}"))?;
+        writeln!(stdout, "{}", resp.write()).map_err(why("serve-teacher stdout"))?;
+        stdout.flush().map_err(why("serve-teacher flush"))?;
     }
     Ok(())
 }
@@ -314,11 +313,10 @@ pub fn run_self_play(s: &Path, t: &Path, rounds: usize, out: &Path) -> Result<St
 }
 
 fn write_hash(p: &Path, body: &str) -> Result<String, String> {
-    std::fs::write(p, body.as_bytes())
-        .map_err(|e| format!("self-play write {}: {e}", p.display()))?;
-    Ok(crate::bake::hex_sha256(&std::fs::read(p).map_err(|e| {
-        format!("self-play read {}: {e}", p.display())
-    })?))
+    std::fs::write(p, body.as_bytes()).map_err(why_at("self-play write", p))?;
+    Ok(crate::bake::hex_sha256(
+        &std::fs::read(p).map_err(why_at("self-play read", p))?,
+    ))
 }
 
 fn ok_cmd(bin: &str, args: &[&str]) -> bool {
@@ -401,8 +399,7 @@ pub fn run_self_play_emit(
     emit_dir: Option<&Path>,
     strict: bool,
 ) -> Result<String, String> {
-    let s_txt = std::fs::read_to_string(student_path)
-        .map_err(|e| format!("self-play read student: {e}"))?;
+    let s_txt = std::fs::read_to_string(student_path).map_err(why("self-play read student"))?;
     let (mut student, _) = TinyLm::from_apr_text(&s_txt)?;
     if let Some(dir) = emit_dir {
         if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
@@ -411,16 +408,15 @@ pub fn run_self_play_emit(
                 dir.display()
             ));
         }
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("self-play mkdir {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir).map_err(why_at("self-play mkdir", dir))?;
     }
-    let exe = std::env::current_exe().map_err(|e| format!("self-play current_exe: {e}"))?;
+    let exe = std::env::current_exe().map_err(why("self-play current_exe"))?;
     let mut child = Command::new(&exe)
         .args(["lm", "--serve-teacher", teacher_path.to_str().unwrap_or("")])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("self-play spawn teacher: {e}"))?;
+        .map_err(why("self-play spawn teacher"))?;
     let (mut c_in, mut c_out) = (
         child.stdin.take().ok_or("self-play: no child stdin")?,
         BufReader::new(child.stdout.take().ok_or("self-play: no child stdout")?),
@@ -444,14 +440,12 @@ pub fn run_self_play_emit(
             ("method".into(), crate::json::Json::Str("propose".into())),
             ("prompt".into(), crate::json::Json::Str(prompt.into())),
         ]);
-        writeln!(c_in, "{}", req.write()).map_err(|e| format!("self-play write: {e}"))?;
-        c_in.flush().map_err(|e| format!("self-play flush: {e}"))?;
+        writeln!(c_in, "{}", req.write()).map_err(why("self-play write"))?;
+        c_in.flush().map_err(why("self-play flush"))?;
         let mut line = String::new();
-        c_out
-            .read_line(&mut line)
-            .map_err(|e| format!("self-play read: {e}"))?;
+        c_out.read_line(&mut line).map_err(why("self-play read"))?;
         let comp = crate::json::read(&line)
-            .map_err(|e| format!("self-play resp json: {e}"))?
+            .map_err(why("self-play resp json"))?
             .get("completion")
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -483,7 +477,7 @@ pub fn run_self_play_emit(
     let _ = child.wait();
     if let Some(dir) = emit_dir {
         std::fs::write(dir.join("triples.jsonl"), manifest.as_bytes())
-            .map_err(|e| format!("self-play write triples.jsonl: {e}"))?;
+            .map_err(why("self-play write triples.jsonl"))?;
     }
     let loss_after = candidate
         .forward_loss_and_grad(&held_out[..held_out.len().min(CTX + 1)])
@@ -493,7 +487,7 @@ pub fn run_self_play_emit(
         student = candidate;
     }
     let out_txt = student.to_apr_text();
-    std::fs::write(out_path, out_txt.as_bytes()).map_err(|e| format!("self-play write: {e}"))?;
+    std::fs::write(out_path, out_txt.as_bytes()).map_err(why("self-play write"))?;
     let (_, sha) = TinyLm::from_apr_text(&out_txt)?;
     Ok(format!("{{\"ok\":true,\"rounds\":{},\"verified_proposals\":{verified_proposals},\"emitted_bundles\":{emitted_bundles},\"proved_obligations\":{proved_total},\"loss_before\":{loss_before:.6},\"loss_after\":{loss_after:.6},\"promoted\":{promoted},\"sha256\":\"{sha}\"}}\n", rounds.max(1)))
 }
@@ -618,10 +612,10 @@ pub fn eval_sealed_scorecard(
     );
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("eval-scorecard mkdir: {e}"))?;
+            std::fs::create_dir_all(parent).map_err(why("eval-scorecard mkdir"))?;
         }
     }
-    std::fs::write(out_path, json.as_bytes()).map_err(|e| format!("eval-scorecard write: {e}"))?;
+    std::fs::write(out_path, json.as_bytes()).map_err(why("eval-scorecard write"))?;
     Ok(format!(
         "{{\"ok\":true,\"n_tasks\":{n},\"control_p1\":{s0},\"trained_p1\":{s1},\"control_p5\":{s0_5},\"trained_p5\":{s1_5},\"m1_apr_v2_sha256\":\"{m1_sha}\"}}\n"
     ))

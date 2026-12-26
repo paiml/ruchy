@@ -6,6 +6,15 @@
 - **`matmul` in the interpreter takes far fewer instructions:** 6.4 million for two matrices of 128 by 128, and 4,978 million before. The solvers and FFTs take 1 to 58% fewer, `threefry` 1 to 2% more.
 - **Examples of one kind are one file and a table:** `examples/wasm` has 1,115 programs and `examples/yaml` 235; the other 6,671 differ from one of them only in numbers, which stand in `variants.txt`. `scripts/examples.sh FOLDER OUT` writes all 8,021. The tests run every one, as before. Two programs that ended in inf and NaN without anyone noticing, `newton_sqrt_batch` and `secant_root_cubic`, now end in a number.
 - **Files that nothing used are gone:** state and logs of tools, dead scripts, the built notebook book, and the archives of documents of earlier versions. All of it is in the history up to v5.21.0.
+- **`ruchy replace --avx2` compiles fused steps for FMA:** a body with `fma_f32` or `fma_f64` was compiled for AVX2 alone, where each fused step is a call. Now both features are enabled for it and asked for before it runs. The dot product of `bench/kernels/dot.ruchy` takes 28 ns for 64 elements where it took 201 ns, on a busy x86-64 host.
+- **Two new styles for sums:** `blocks` adds up small whole numbers in a small type and asks once for each block whether the sum fits: products of bytes are 3.8 to 4.5 times as fast as a plain Rust loop from 1,000 bytes on with `--avx2`. `held` keeps LLVM from cutting 32 sums into short vectors.
+- **`--avx2` and `--asm` try again from the next length** when the fast body loses at one length of the last round.
+- **PTX kernels do less work:** shifts for divisions by powers of two, one address for each slice in an unrolled loop, and no second read of an element after a branch. NVIDIA's `ptxas` 12.9 makes 98 instructions of `dot_lane` where it made 139. The new kernels have not run on a GPU.
+- **`ruchy judge --search` tries an outer loop also without the steps it kept for the inner one,** says which steps no rewrite can make, and records the processor and its vector width.
+- **Fixed: the median of an even number of timings** was the upper of the middle two, so a ratio looked better than it was.
+- **Fixed: `ruchy judge` on a busy machine** took a program that is too short to time for one that is long enough, if two starts of it were slow. Where it is close it now starts it up to eight times more.
+- **Fixed: a policy file forgot how much it had seen.** After it was read back, one new observation weighed as much as all before it. Older files are still read.
+- **A guide to faster kernels:** `docs/guides/faster-kernels.md`.
 
 ## [5.21.0] - 2026-12-25
 

@@ -23,6 +23,7 @@
 
 use crate::ir::Module;
 use crate::mcp::{Session, Tool, MAX_MESSAGE};
+use crate::why::why;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,7 +77,7 @@ pub fn bind(addr: &str) -> Result<TcpListener, String> {
             "`{addr}` is not a loopback address, and this build serves no other"
         ));
     }
-    TcpListener::bind(at).map_err(|e| format!("{addr}: {e}"))
+    TcpListener::bind(at).map_err(why(addr))
 }
 
 /// The token to ask for: the one given, if it is fit to be one, or a

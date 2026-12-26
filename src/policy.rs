@@ -125,6 +125,26 @@ impl BanditArm {
         false
     }
 
+    /// Takes `A` and `b` from a `stat:` line, if the weights follow from them.
+    #[cfg(not(target_family = "wasm"))]
+    fn restore(&mut self, line: &str) -> Result<(), String> {
+        let refused = |why: &str| format!("policy refused: stat of arm {}: {why}", self.name);
+        let (a, b) = line.split_once(' ').ok_or_else(|| refused("malformed"))?;
+        let (a, b) = (floats(a)?, floats(b)?);
+        let d = self.theta.len();
+        if a.len() != d * d || b.len() != d || a.iter().chain(&b).any(|x| !x.is_finite()) {
+            return Err(refused("wrong size, or a number that is not finite"));
+        }
+        let solved = crate::aprender::solve_definite(&a, d, &b)
+            .ok_or_else(|| refused("not positive definite"))?;
+        let near = |(x, y): (&f64, &f64)| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+        if !solved.iter().zip(&self.theta).all(near) {
+            return Err(refused("the weights are not its solution"));
+        }
+        (self.a_mat, self.b_vec) = (a, b);
+        Ok(())
+    }
+
     /// Deterministic no-FMA dot product `x · theta`.
     pub fn score(&self, ctx: &[f64]) -> f64 {
         let mut acc = 0.0f64;
@@ -133,6 +153,28 @@ impl BanditArm {
         }
         acc
     }
+}
+
+/// The bits of the numbers in hex, with commas.
+#[cfg(not(target_family = "wasm"))]
+fn hexes(all: &[f64]) -> String {
+    let all: Vec<String> = all
+        .iter()
+        .map(|x| format!("{:016x}", x.to_bits()))
+        .collect();
+    all.join(",")
+}
+
+/// The numbers that `hexes` wrote.
+#[cfg(not(target_family = "wasm"))]
+fn floats(text: &str) -> Result<Vec<f64>, String> {
+    text.split(',')
+        .map(|h| {
+            u64::from_str_radix(h, 16)
+                .map(f64::from_bits)
+                .map_err(|_| format!("policy refused: invalid f64 hex `{h}`"))
+        })
+        .collect()
 }
 
 /// Deterministic Ridge Linear Contextual Bandit (`policy/aprender-tuner.apr`).
@@ -177,18 +219,18 @@ impl AprPolicy {
         let _ = writeln!(body, "dim: {}", self.dim);
         let _ = writeln!(body, "arms: {}", self.arms.len());
         for arm in &self.arms {
-            let weights: Vec<String> = arm
-                .theta
-                .iter()
-                .map(|w| format!("{:016x}", w.to_bits()))
-                .collect();
             let _ = writeln!(
                 body,
                 "arm: {} {} {}",
                 arm.name,
                 arm.updates,
-                weights.join(",")
+                hexes(&arm.theta)
             );
+            // What the weights follow from. Without it, a policy that is read
+            // back gives one new observation as much say as all before it.
+            if arm.updates > 0 {
+                let _ = writeln!(body, "stat: {} {}", hexes(&arm.a_mat), hexes(&arm.b_vec));
+            }
         }
         let hex = crate::bake::hex_sha256(body.as_bytes());
         format!("{body}sha256: {hex}\n")
@@ -233,15 +275,7 @@ impl AprPolicy {
                 let updates: u64 = parts[1]
                     .parse()
                     .map_err(|_| "policy refused: invalid updates".to_string())?;
-                let theta: Result<Vec<f64>, String> = parts[2]
-                    .split(',')
-                    .map(|h| {
-                        u64::from_str_radix(h, 16)
-                            .map(f64::from_bits)
-                            .map_err(|_| format!("policy refused: invalid f64 hex `{h}`"))
-                    })
-                    .collect();
-                let theta = theta?;
+                let theta = floats(parts[2])?;
                 if theta.len() != dim {
                     return Err("policy refused: arm weight dim mismatch".to_string());
                 }
@@ -253,6 +287,11 @@ impl AprPolicy {
                 arm.theta = theta;
                 arm.updates = updates;
                 arms.push(arm);
+            } else if let Some(v) = line.strip_prefix("stat: ") {
+                let arm = arms
+                    .last_mut()
+                    .ok_or_else(|| "policy refused: stat before its arm".to_string())?;
+                arm.restore(v)?;
             }
         }
         if schema != "aprender-rl-policy-v1"
@@ -375,13 +414,21 @@ impl DedupedExp3 {
     }
 }
 
+/// `policy <cmd>: <what>: <the error>`, with exit code 1.
+#[cfg(not(target_family = "wasm"))]
+fn failed<'a, E: std::fmt::Display>(
+    cmd: &'a str,
+    what: &'a str,
+) -> impl FnOnce(E) -> (Result<String, String>, u8) + 'a {
+    move |e| (Err(format!("policy {cmd}: {what}: {e}\n")), 1)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn collect_policy_sources(
     src_dir: &str,
     cmd: &str,
 ) -> Result<Vec<std::path::PathBuf>, (Result<String, String>, u8)> {
-    let entries = std::fs::read_dir(src_dir)
-        .map_err(|e| (Err(format!("policy {cmd}: {src_dir}: {e}\n")), 1))?;
+    let entries = std::fs::read_dir(src_dir).map_err(failed(cmd, src_dir))?;
     let mut files: Vec<std::path::PathBuf> = entries
         .flatten()
         .map(|ent| ent.path())
@@ -410,23 +457,21 @@ fn load_policy_module(
     path_str: &str,
     cmd: &str,
 ) -> Result<crate::ir::Module, (Result<String, String>, u8)> {
-    let src = std::fs::read_to_string(path_str)
-        .map_err(|e| (Err(format!("policy {cmd}: read {path_str}: {e}\n")), 1))?;
+    let src =
+        std::fs::read_to_string(path_str).map_err(failed(cmd, &format!("read {path_str}")))?;
     let prog = if crate::yaml::names(path_str) {
         crate::yaml::parse(&src)
     } else {
         crate::parse::parse(&src)
     }
-    .map_err(|e| (Err(format!("policy {cmd}: parse {path_str}: {e}\n")), 1))?;
-    let typed = crate::check::check(&prog)
-        .map_err(|e| (Err(format!("policy {cmd}: check {path_str}: {e}\n")), 1))?;
+    .map_err(failed(cmd, &format!("parse {path_str}")))?;
+    let typed = crate::check::check(&prog).map_err(failed(cmd, &format!("check {path_str}")))?;
     Ok(crate::lower::lower(&typed))
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn read_apr(path: &str, cmd: &str) -> Result<(AprPolicy, String), (Result<String, String>, u8)> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| (Err(format!("policy {cmd}: {path}: {e}\n")), 1))?;
+    let text = std::fs::read_to_string(path).map_err(failed(cmd, path))?;
     AprPolicy::from_apr_text(&text).map_err(|e| (Err(format!("policy {cmd} failed: {e}\n")), 1))
 }
 
@@ -439,11 +484,11 @@ fn bench_vm_jit(
     let (mut vm_sink, mut jit_sink) = (Vec::new(), Vec::new());
     let t0 = std::time::Instant::now();
     let vm_out = crate::vm::run_with(module, &mut vm_sink, crate::vm::Engine::Interpreter)
-        .map_err(|e| (Err(format!("policy {cmd}: vm fault on {label}: {e}\n")), 1))?;
+        .map_err(failed(cmd, &format!("vm fault on {label}")))?;
     let vm_us = t0.elapsed().as_micros().max(1);
     let t1 = std::time::Instant::now();
     let jit_out = crate::vm::run_with(module, &mut jit_sink, crate::vm::Engine::Jit)
-        .map_err(|e| (Err(format!("policy {cmd}: jit fault on {label}: {e}\n")), 1))?;
+        .map_err(failed(cmd, &format!("jit fault on {label}")))?;
     let jit_us = t1.elapsed().as_micros().max(1);
     if vm_out != jit_out || vm_sink != jit_sink {
         return Err((
@@ -821,6 +866,7 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                 }
                 if rows.len() == 4 {
                     let (base_us, base_kib, base_loc, ref base_out, _) = rows[0];
+                    let mut learned = false;
                     for (k, (med_us, kib, loc, out_b, ok)) in rows.iter().enumerate() {
                         let out_s = String::from_utf8_lossy(out_b);
                         let vm_ok = vm_expected
@@ -835,15 +881,22 @@ pub fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
                         };
                         let speedup = (base_us as f64) / (*med_us as f64);
                         let reward = pareto_reward(speedup, *kib, base_kib, *loc, base_loc);
-                        pol.arms[k].observe(&ctx, reward, gate);
+                        learned |= pol.arms[k].observe(&ctx, reward, gate);
                     }
-                    trained += 1;
+                    // A kernel whose every observation the gate rejects taught nothing.
+                    trained += usize::from(learned);
                 }
             }
             let _ = std::fs::remove_dir_all(&tmp);
             if trained == 0 {
+                let why = match use_prove {
+                    true => "",
+                    false => ": without RUCHY_LEAN the gate rejects every observation",
+                };
                 return (
-                    Err("policy train-rust: 0 kernels trained (anti-vacuity)\n".into()),
+                    Err(format!(
+                        "policy train-rust: 0 kernels trained (anti-vacuity){why}\n"
+                    )),
                     1,
                 );
             }

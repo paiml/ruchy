@@ -11,6 +11,8 @@
 use crate::ast::{BinOp, UnOp};
 use crate::ir::{Const, Module, Op, Reg};
 use crate::types::Ty;
+#[cfg(not(target_family = "wasm"))]
+use crate::why::{why, why_at};
 use std::fmt::Write as _;
 
 /// Environment variable pointing to a prebuilt, digest-pinned x86-64 Linux Rattle binary.
@@ -217,10 +219,8 @@ pub fn emit(module: &Module) -> Result<String, String> {
 
 #[cfg(not(target_family = "wasm"))]
 pub fn verify_binary_digest(bin: &std::path::Path, allowlist: &[&str]) -> Result<String, String> {
-    let real = std::fs::canonicalize(bin)
-        .map_err(|e| format!("rattle: cannot resolve {}: {e}", bin.display()))?;
-    let bytes =
-        std::fs::read(&real).map_err(|e| format!("rattle: cannot read {}: {e}", real.display()))?;
+    let real = std::fs::canonicalize(bin).map_err(why_at("rattle: cannot resolve", bin))?;
+    let bytes = std::fs::read(&real).map_err(why_at("rattle: cannot read", &real))?;
     let actual = crate::bake::hex_sha256(&bytes);
     if !allowlist.iter().any(|&a| a == actual) {
         return Err(format!(
@@ -243,17 +243,15 @@ pub fn check_in_fresh_tempdir(
     }
     // Pre-exec SHA-256 verification BEFORE spawning; execute the canonicalized path
     // to prevent symlink races between hashing and exec (FALSIFY-RUCHY-05, Fable52 P1 #10).
-    let real_bin = std::fs::canonicalize(bin)
-        .map_err(|e| format!("rattle: cannot resolve {}: {e}", bin.display()))?;
+    let real_bin = std::fs::canonicalize(bin).map_err(why_at("rattle: cannot resolve", bin))?;
     let _digest = verify_binary_digest(&real_bin, allowlist)?;
 
     // A new folder, so that no old .verdict file can be in it.
-    let dir = crate::temp::folder("rattle").map_err(|e| format!("rattle: {e}"))?;
-    std::fs::create_dir(dir.join("src"))
-        .map_err(|e| format!("rattle: fresh tempdir src {}: {e}", dir.display()))?;
+    let dir = crate::temp::folder("rattle").map_err(why("rattle"))?;
+    std::fs::create_dir(dir.join("src")).map_err(why_at("rattle: fresh tempdir src", &dir))?;
     let res = (|| -> Result<RattleStatus, String> {
         std::fs::write(dir.join("src/main.rt"), rt_src.as_bytes())
-            .map_err(|e| format!("rattle: write main.rt: {e}"))?;
+            .map_err(why("rattle: write main.rt"))?;
         let mut cmd = std::process::Command::new(&real_bin);
         cmd.current_dir(&dir)
             .stdout(std::process::Stdio::null())
@@ -263,9 +261,7 @@ pub fn check_in_fresh_tempdir(
         } else {
             cmd.args(["build", "--unproved", "src/main.rt"]);
         }
-        let status = cmd
-            .status()
-            .map_err(|e| format!("rattle: spawn failed: {e}"))?;
+        let status = cmd.status().map_err(why("rattle: spawn failed"))?;
         if !status.success() {
             return Err(format!("rattle exited with {status}"));
         }

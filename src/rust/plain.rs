@@ -11,6 +11,7 @@
 //! function values, calls of other functions, `ensures`, and vectors that
 //! are returned or whose length is not known here.
 
+mod blocks;
 mod lanes;
 
 use super::plain_expr::{Expr, UNARY};
@@ -33,6 +34,10 @@ pub(crate) enum Lanes {
     Chunks,
     /// Over `chunks_exact`, in a function of its own.
     Apart,
+    /// Over `chunks_exact`, and the sums go through `black_box` after it.
+    Held,
+    /// A sum of small whole numbers, by blocks that a small type can add.
+    Blocks,
 }
 
 /// How a body is to be written.
@@ -161,6 +166,8 @@ struct Writer<'a> {
     /// The registers that are a `usize` and only the place of an element.
     places: RegSet,
     window: Option<lanes::Window>,
+    /// The sum of a block, in a loop over blocks.
+    block: Option<blocks::Sum>,
     /// The places in a slice that no operation left in the body moves on.
     still: Vec<String>,
     /// What is read after each of the lists around, or on their next turn.
@@ -193,6 +200,7 @@ impl<'a> Writer<'a> {
             arrays: Map::new(),
             places: HashSet::default(),
             window: None,
+            block: None,
             still: Vec::new(),
             live: Vec::new(),
             helpers: String::new(),
@@ -400,11 +408,13 @@ impl<'a> Writer<'a> {
                 let e = Expr::constant(c).ok_or("a string cannot be written as plain Rust yet")?;
                 self.set(*d, e);
             }
+            Op::Move(d, _) if self.block.as_ref().is_some_and(|b| b.sum == *d) => {}
             Op::Move(d, a) => {
                 let e = self.take(*a);
                 self.set(*d, e);
             }
             Op::Tuple(d, parts) if parts.is_empty() => self.set(*d, Expr::name("()")),
+            Op::Bin(_, BinOp::Add, a, b) if self.block_step(*a, *b) => {}
             Op::Bin(d, BinOp::Add, a, b) if self.place_sum(*d, *a, *b) => {}
             Op::Bin(d, op, a, b) => {
                 let ty = self.ty(*a);
@@ -740,7 +750,14 @@ impl<'a> Writer<'a> {
     }
 
     fn count_up(&mut self, var: Reg, lo: Reg, hi: Reg, ops: &'a [Op]) -> R<()> {
+        let block = match self.prims.style().lanes {
+            Lanes::Blocks => self.block(var, lo, ops),
+            _ => None,
+        };
         let (lo, hi) = (self.take(lo), self.take(hi));
+        if let (Some(block), Some(end), false) = (block, &hi.place, hi.far) {
+            return self.blocks(&block, var, end, ops);
+        }
         let name = self.fresh();
         let range = match (&lo.place, &hi.place) {
             // A slice ends long before a sum of its places could wrap.

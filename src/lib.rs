@@ -87,6 +87,7 @@ pub mod vc;
 pub mod verify;
 pub mod vm;
 pub mod wasm;
+mod why;
 pub mod yaml;
 
 use lex::Pos;

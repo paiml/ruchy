@@ -11,6 +11,14 @@ use crate::types::{Size, Ty};
 pub(super) const STYLE: &str = "avx2";
 /// What stands before a function that is compiled for AVX2.
 pub(super) const ENABLE: &str = "#[target_feature(enable = \"avx2\")]\n";
+/// The same for a body with fused steps. `rustc` fuses none that the body
+/// does not ask for, so no result has another rounding.
+pub(super) const ENABLE_FMA: &str = "#[target_feature(enable = \"avx2,fma\")]\n";
+
+/// Whether a body has a multiplication and addition in one step.
+pub(super) fn fuses(body: &str) -> bool {
+    body.contains("mul_add(")
+}
 
 /// A body as it is compiled for AVX2, and its style.
 pub(super) struct Wide {
@@ -51,13 +59,22 @@ pub(super) fn refused(func: &Func, found: &Found) -> Result<(), String> {
 }
 
 /// The body that is `wide` for slices from `from` long on where the
-/// processor has AVX2, and `safe` otherwise.
+/// processor has AVX2 (and FMA, for a body with fused steps), and `safe`
+/// otherwise.
 pub(super) fn body(safe: &str, wide: &str, from: usize, func: &Func, found: &Found) -> String {
     let (takes, names) = found.takes_and_names();
     let ret = found.ret.text();
     let [short, long] = ["safe", "wide"].map(|name| free(name, found, &[safe, wide]));
     let slice = slice(func, found).unwrap_or_default();
     let again = format!("{short}({names})\n");
+    let (enable, fma, has) = match fuses(wide) {
+        true => (
+            ENABLE_FMA,
+            " && std::arch::is_x86_feature_detected!(\"fma\")",
+            "AVX2 and FMA",
+        ),
+        false => (ENABLE, "", "AVX2"),
+    };
     let wide = if wide == safe { &again } else { wide };
     format!(
         "#[inline(always)]
@@ -65,10 +82,10 @@ fn {short}({takes}) -> {ret} {{
 {safe}}}
 #[cfg(target_arch = \"x86_64\")]
 {{
-{ENABLE}fn {long}({takes}) -> {ret} {{
+{enable}fn {long}({takes}) -> {ret} {{
 {wide}}}
-if {slice}.len() >= {from} && std::arch::is_x86_feature_detected!(\"avx2\") {{
-// SAFETY: this processor has AVX2.
+if {slice}.len() >= {from} && std::arch::is_x86_feature_detected!(\"avx2\"){fma} {{
+// SAFETY: this processor has {has}.
 return unsafe {{ {long}({names}) }};
 }}
 }}

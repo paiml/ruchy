@@ -172,6 +172,40 @@ fn p3_apr_policy_serialization_determinism_and_1byte_tamper_detection() {
     );
 }
 
+/// Training goes through the file after every observation, so what is learned
+/// may not depend on that.
+#[test]
+fn p3_a_policy_read_back_learns_as_one_that_stayed_in_memory() {
+    let mut stayed = AprPolicy::new(2, 1.0, &["a"]);
+    let mut read = stayed.clone();
+    let mut old = stayed.clone();
+    for i in 0..200 {
+        let ctx = [1.0, f64::from(i % 7) * 0.1];
+        // The mean is 1.0 + 2.0 * ctx[1]; the noise has no trend.
+        let reward = 1.0 + 2.0 * ctx[1] + if i % 2 == 0 { 0.5 } else { -0.5 };
+        assert!(stayed.arms[0].observe(&ctx, reward, PASS));
+        assert!(read.arms[0].observe(&ctx, reward, PASS));
+        assert!(old.arms[0].observe(&ctx, reward, PASS));
+        read = AprPolicy::from_apr_text(&read.to_apr_text())
+            .expect("valid")
+            .0;
+        // Up to 5.21.0 a file held the weights alone.
+        let theta = old.arms[0].theta.clone();
+        old = AprPolicy::new(2, 1.0, &["a"]);
+        old.arms[0].b_vec = theta.clone();
+        old.arms[0].theta = theta;
+    }
+    assert_eq!(read.arms[0].theta, stayed.arms[0].theta);
+    let off = |p: &AprPolicy| (p.arms[0].score(&[1.0, 0.3]) - 1.6).abs();
+    assert!(off(&read) < 0.02, "{}", off(&read));
+    println!(
+        "off by {} and, with weights alone, {}",
+        off(&read),
+        off(&old)
+    );
+    assert!(off(&old) > 5.0 * off(&read), "{}", off(&old));
+}
+
 #[test]
 fn p3_ruchy_policy_cli_self_test_emit_verify_and_tamper() {
     let bin = env!("CARGO_BIN_EXE_ruchy");

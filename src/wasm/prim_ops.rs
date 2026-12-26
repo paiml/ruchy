@@ -416,313 +416,26 @@ impl FnEmit<'_> {
         true
     }
 
-    /// The built-ins made of `exp`.
+    /// A built-in of floats that is a list of instructions.
     /// Gives whether `name` is one of them.
-    fn emit_exp_family(&mut self, name: &str, dst: u32, args: &[Reg]) -> bool {
-        match name {
-            "silu_f64" | "sigmoid_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                if name == "silu_f64" {
-                    self.local_get(x);
-                } else {
-                    self.f64_const(1.0);
-                }
-                self.f64_const(1.0);
-                self.f64_const(0.0);
-                self.local_get(x);
-                self.code.push(0xa1);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.code.extend_from_slice(&[0xa0, 0xa3]);
-                self.local_set(dst);
+    fn emit_steps(&mut self, name: &str, dst: u32, args: &[Reg]) -> bool {
+        let Some(steps) = steps(name) else {
+            return false;
+        };
+        let arg = |n: usize| self.reg_local[args[n] as usize];
+        let (x, y) = (arg(0), arg(args.len() - 1));
+        for step in steps {
+            match step {
+                Step::X => self.local_get(x),
+                Step::Y => self.local_get(y),
+                Step::D => self.local_get(dst),
+                Step::Tee => self.local_tee(dst),
+                Step::Num(v) => self.f64_const(*v),
+                Step::Ops(ops) => self.code.extend_from_slice(ops),
+                Step::Call(kind) => self.emit_call_helper(*kind),
             }
-            "sign_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.f64_const(0.0);
-                self.code.push(0x61);
-                self.local_get(x);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0x62, 0x72, 0x04, super::F64]);
-                self.local_get(x);
-                self.code.push(0x05);
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0xa6, 0x0b]);
-                self.local_set(dst);
-            }
-            "exp2_f64" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.f64_const(std::f64::consts::LN_2);
-                self.code.push(0xa2);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.local_set(dst);
-            }
-            "cbrt_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x61, 0x04, super::F64]);
-                self.local_get(x);
-                self.code.push(0x05);
-                self.local_get(x);
-                self.code.push(0x99);
-                self.emit_call_helper(HelperKind::LnF64);
-                self.f64_const(1.0 / 3.0);
-                self.code.push(0xa2);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0xa6, 0x0b]);
-                self.local_set(dst);
-            }
-            "erf_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.f64_const(0.0);
-                self.local_get(x);
-                self.code.push(0x99);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0x99, 0xa2, 0xa1]);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.emit_call_helper(HelperKind::ErfF64);
-                self.local_set(dst);
-            }
-            "gelu_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                let c = std::f64::consts::FRAC_1_SQRT_2;
-                self.f64_const(0.5);
-                self.local_get(x);
-                self.code.push(0xa2);
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.f64_const(c);
-                self.code.push(0xa2);
-                self.f64_const(0.0);
-                self.local_get(x);
-                self.f64_const(c);
-                self.code.extend_from_slice(&[0xa2, 0x99]);
-                self.local_get(x);
-                self.f64_const(c);
-                self.code.extend_from_slice(&[0xa2, 0x99, 0xa2, 0xa1]);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.emit_call_helper(HelperKind::ErfF64);
-                self.code.extend_from_slice(&[0xa0, 0xa2]);
-                self.local_set(dst);
-            }
-            "sinh_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x61, 0x04, super::F64]);
-                self.local_get(x);
-                self.code.push(0x05);
-                self.f64_const(0.5);
-                self.local_get(x);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.local_get(x);
-                self.code.push(0x9a);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.code.extend_from_slice(&[0xa1, 0xa2, 0x0b]);
-                self.local_set(dst);
-            }
-            "cosh_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.f64_const(0.5);
-                self.local_get(x);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.local_get(x);
-                self.code.push(0x9a);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.code.extend_from_slice(&[0xa0, 0xa2]);
-                self.local_set(dst);
-            }
-            "softplus_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.f64_const(20.0);
-                self.code.extend_from_slice(&[0x64, 0x04, super::F64]);
-                self.local_get(x);
-                self.code.push(0x05);
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.code.push(0xa0);
-                self.emit_call_helper(HelperKind::LnF64);
-                self.code.push(0x0b);
-                self.local_set(dst);
-            }
-            "tanh_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0x62, 0x04, super::F64]);
-                self.f64_const(f64::NAN);
-                self.code.push(0x05);
-                self.local_get(x);
-                self.f64_const(20.0);
-                self.code.extend_from_slice(&[0x66, 0x04, super::F64]);
-                self.f64_const(1.0);
-                self.code.push(0x05);
-                self.local_get(x);
-                self.f64_const(-20.0);
-                self.code.extend_from_slice(&[0x65, 0x04, super::F64]);
-                self.f64_const(-1.0);
-                self.code.push(0x05);
-                self.local_get(x);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x63, 0x04, super::F64]);
-                self.f64_const(0.0);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0xa1, 0x05]);
-                self.local_get(x);
-                self.code.push(0x0b);
-                self.f64_const(1.0e-4);
-                self.code.extend_from_slice(&[0x63, 0x04, super::F64]);
-                self.local_get(x);
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.local_get(x);
-                self.code.push(0xa2);
-                self.f64_const(1.0 / 3.0);
-                self.code.extend_from_slice(&[0xa2, 0xa1, 0xa2, 0x05]);
-                self.f64_const(2.0);
-                self.local_get(x);
-                self.code.push(0xa2);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.local_tee(dst);
-                self.f64_const(1.0);
-                self.code.push(0xa1);
-                self.local_get(dst);
-                self.f64_const(1.0);
-                self.code
-                    .extend_from_slice(&[0xa0, 0xa3, 0x0b, 0x0b, 0x0b, 0x0b]);
-                self.local_set(dst);
-            }
-            _ => return false,
         }
-        true
-    }
-
-    /// The built-ins made of `ln`, `atan2`, `sin` and `cos`.
-    /// Gives whether `name` is one of them.
-    fn emit_log_trig_pow(&mut self, name: &str, dst: u32, args: &[Reg]) -> bool {
-        match name {
-            "atan_f64" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.f64_const(1.0);
-                self.emit_call_helper(HelperKind::Atan2F64);
-                self.local_set(dst);
-            }
-            "asin_f64" | "acos_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                if name == "asin_f64" {
-                    self.local_get(x);
-                }
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.local_get(x);
-                self.code.extend_from_slice(&[0xa2, 0xa1, 0x9f]);
-                if name == "acos_f64" {
-                    self.local_get(x);
-                }
-                self.emit_call_helper(HelperKind::Atan2F64);
-                self.local_set(dst);
-            }
-            "log2_f64" | "log10_f64" => {
-                self.local_get(self.reg_local[args[0] as usize]);
-                self.emit_call_helper(HelperKind::LnF64);
-                self.f64_const(if name == "log2_f64" {
-                    std::f64::consts::LOG2_E
-                } else {
-                    std::f64::consts::LOG10_E
-                });
-                self.code.push(0xa2);
-                self.local_set(dst);
-            }
-            "tan_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                self.local_get(x);
-                self.emit_call_helper(HelperKind::SinF64);
-                self.local_get(x);
-                self.emit_call_helper(HelperKind::CosF64);
-                self.code.push(0xa3);
-                self.local_set(dst);
-            }
-            "expm1_f64" | "ln1p_f64" => {
-                let x = self.reg_local[args[0] as usize];
-                let is_exp = name == "expm1_f64";
-                self.local_get(x);
-                self.code.push(0x99);
-                self.f64_const(1.0e-4);
-                self.code.extend_from_slice(&[0x63, 0x04, super::F64]);
-                self.local_get(x);
-                self.f64_const(1.0);
-                self.local_get(x);
-                self.f64_const(0.5);
-                self.local_get(x);
-                self.f64_const(if is_exp { 1.0 / 6.0 } else { 1.0 / 3.0 });
-                let op = if is_exp { 0xa0 } else { 0xa1 };
-                self.code
-                    .extend_from_slice(&[0xa2, op, 0xa2, op, 0xa2, 0x05]);
-                if is_exp {
-                    self.local_get(x);
-                    self.emit_call_helper(HelperKind::ExpF64);
-                    self.f64_const(1.0);
-                    self.code.push(0xa1);
-                } else {
-                    self.f64_const(1.0);
-                    self.local_get(x);
-                    self.code.push(0xa0);
-                    self.emit_call_helper(HelperKind::LnF64);
-                }
-                self.code.push(0x0b);
-                self.local_set(dst);
-            }
-            "pow_f64" => {
-                let (b, e) = (
-                    self.reg_local[args[0] as usize],
-                    self.reg_local[args[1] as usize],
-                );
-                self.local_get(e);
-                self.f64_const(0.0);
-                self.code.push(0x61);
-                self.local_get(b);
-                self.f64_const(1.0);
-                self.code.extend_from_slice(&[0x61, 0x72, 0x04, super::F64]);
-                self.f64_const(1.0);
-                self.code.push(0x05);
-                self.local_get(b);
-                self.local_get(b);
-                self.code.push(0x62);
-                self.local_get(e);
-                self.local_get(e);
-                self.code.extend_from_slice(&[0x62, 0x72, 0x04, super::F64]);
-                self.f64_const(f64::NAN);
-                self.code.push(0x05);
-                self.local_get(b);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x61, 0x04, super::F64]);
-                self.local_get(e);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x64, 0x04, super::F64]);
-                self.f64_const(0.0);
-                self.code.push(0x05);
-                self.f64_const(f64::INFINITY);
-                self.code.extend_from_slice(&[0x0b, 0x05]);
-                self.local_get(b);
-                self.f64_const(0.0);
-                self.code.extend_from_slice(&[0x63, 0x04, super::F64]);
-                self.f64_const(f64::NAN);
-                self.code.push(0x05);
-                self.local_get(e);
-                self.local_get(b);
-                self.emit_call_helper(HelperKind::LnF64);
-                self.code.push(0xa2);
-                self.emit_call_helper(HelperKind::ExpF64);
-                self.code.extend_from_slice(&[0x0b, 0x0b, 0x0b, 0x0b]);
-                self.local_set(dst);
-            }
-            _ => return false,
-        }
+        self.local_set(dst);
         true
     }
 
@@ -781,8 +494,7 @@ impl FnEmit<'_> {
         }
         if self.emit_float_clamp_lerp_smooth_hypot(name, d, args, name.ends_with("_f64"))
             || self.emit_conversion(name, dst, args)
-            || self.emit_exp_family(name, dst, args)
-            || self.emit_log_trig_pow(name, dst, args)
+            || self.emit_steps(name, dst, args)
         {
             return Ok(());
         }
@@ -847,6 +559,266 @@ fn two_arg_opcode(name: &str) -> Option<u8> {
         "wrapping_add" => 0x7c,
         "wrapping_sub" => 0x7d,
         "wrapping_mul" => 0x7e,
+        _ => return None,
+    })
+}
+
+/// A piece of the code of a built-in.
+enum Step {
+    /// The first argument, the last one, and the result so far.
+    X,
+    Y,
+    D,
+    /// Keeps what is on the stack as the result so far.
+    Tee,
+    Num(f64),
+    Ops(&'static [u8]),
+    Call(HelperKind),
+}
+
+/// The built-ins made of `exp`, `ln`, `atan2`, `sin` and `cos`.
+fn steps(name: &str) -> Option<&'static [Step]> {
+    use super::F64;
+    use std::f64::consts::{FRAC_1_SQRT_2, LN_2, LOG10_E, LOG2_E};
+    use HelperKind::{Atan2F64, CosF64, ErfF64, ExpF64, LnF64, SinF64};
+    use Step::{Call, Num, Ops, Tee, D, X, Y};
+    Some(match name {
+        "silu_f64" => &[
+            X,
+            Num(1.0),
+            Num(0.0),
+            X,
+            Ops(&[0xa1]),
+            Call(ExpF64),
+            Ops(&[0xa0, 0xa3]),
+        ],
+        "sigmoid_f64" => &[
+            Num(1.0),
+            Num(1.0),
+            Num(0.0),
+            X,
+            Ops(&[0xa1]),
+            Call(ExpF64),
+            Ops(&[0xa0, 0xa3]),
+        ],
+        "sign_f64" => &[
+            X,
+            Num(0.0),
+            Ops(&[0x61]),
+            X,
+            X,
+            Ops(&[0x62, 0x72, 0x04, F64]),
+            X,
+            Ops(&[0x05]),
+            Num(1.0),
+            X,
+            Ops(&[0xa6, 0x0b]),
+        ],
+        "exp2_f64" => &[X, Num(LN_2), Ops(&[0xa2]), Call(ExpF64)],
+        "cbrt_f64" => &[
+            X,
+            Num(0.0),
+            Ops(&[0x61, 0x04, F64]),
+            X,
+            Ops(&[0x05]),
+            X,
+            Ops(&[0x99]),
+            Call(LnF64),
+            Num(1.0 / 3.0),
+            Ops(&[0xa2]),
+            Call(ExpF64),
+            X,
+            Ops(&[0xa6, 0x0b]),
+        ],
+        "erf_f64" => &[
+            X,
+            Num(0.0),
+            X,
+            Ops(&[0x99]),
+            X,
+            Ops(&[0x99, 0xa2, 0xa1]),
+            Call(ExpF64),
+            Call(ErfF64),
+        ],
+        "gelu_f64" => &[
+            Num(0.5),
+            X,
+            Ops(&[0xa2]),
+            Num(1.0),
+            X,
+            Num(FRAC_1_SQRT_2),
+            Ops(&[0xa2]),
+            Num(0.0),
+            X,
+            Num(FRAC_1_SQRT_2),
+            Ops(&[0xa2, 0x99]),
+            X,
+            Num(FRAC_1_SQRT_2),
+            Ops(&[0xa2, 0x99, 0xa2, 0xa1]),
+            Call(ExpF64),
+            Call(ErfF64),
+            Ops(&[0xa0, 0xa2]),
+        ],
+        "sinh_f64" => &[
+            X,
+            Num(0.0),
+            Ops(&[0x61, 0x04, F64]),
+            X,
+            Ops(&[0x05]),
+            Num(0.5),
+            X,
+            Call(ExpF64),
+            X,
+            Ops(&[0x9a]),
+            Call(ExpF64),
+            Ops(&[0xa1, 0xa2, 0x0b]),
+        ],
+        "cosh_f64" => &[
+            Num(0.5),
+            X,
+            Call(ExpF64),
+            X,
+            Ops(&[0x9a]),
+            Call(ExpF64),
+            Ops(&[0xa0, 0xa2]),
+        ],
+        "softplus_f64" => &[
+            X,
+            Num(20.0),
+            Ops(&[0x64, 0x04, F64]),
+            X,
+            Ops(&[0x05]),
+            Num(1.0),
+            X,
+            Call(ExpF64),
+            Ops(&[0xa0]),
+            Call(LnF64),
+            Ops(&[0x0b]),
+        ],
+        "tanh_f64" => &[
+            X,
+            X,
+            Ops(&[0x62, 0x04, F64]),
+            Num(f64::NAN),
+            Ops(&[0x05]),
+            X,
+            Num(20.0),
+            Ops(&[0x66, 0x04, F64]),
+            Num(1.0),
+            Ops(&[0x05]),
+            X,
+            Num(-20.0),
+            Ops(&[0x65, 0x04, F64]),
+            Num(-1.0),
+            Ops(&[0x05]),
+            X,
+            Num(0.0),
+            Ops(&[0x63, 0x04, F64]),
+            Num(0.0),
+            X,
+            Ops(&[0xa1, 0x05]),
+            X,
+            Ops(&[0x0b]),
+            Num(1.0e-4),
+            Ops(&[0x63, 0x04, F64]),
+            X,
+            Num(1.0),
+            X,
+            X,
+            Ops(&[0xa2]),
+            Num(1.0 / 3.0),
+            Ops(&[0xa2, 0xa1, 0xa2, 0x05]),
+            Num(2.0),
+            X,
+            Ops(&[0xa2]),
+            Call(ExpF64),
+            Tee,
+            Num(1.0),
+            Ops(&[0xa1]),
+            D,
+            Num(1.0),
+            Ops(&[0xa0, 0xa3, 0x0b, 0x0b, 0x0b, 0x0b]),
+        ],
+        "atan_f64" => &[X, Num(1.0), Call(Atan2F64)],
+        "asin_f64" => &[X, Num(1.0), X, X, Ops(&[0xa2, 0xa1, 0x9f]), Call(Atan2F64)],
+        "acos_f64" => &[Num(1.0), X, X, Ops(&[0xa2, 0xa1, 0x9f]), X, Call(Atan2F64)],
+        "log2_f64" => &[X, Call(LnF64), Num(LOG2_E), Ops(&[0xa2])],
+        "log10_f64" => &[X, Call(LnF64), Num(LOG10_E), Ops(&[0xa2])],
+        "tan_f64" => &[X, Call(SinF64), X, Call(CosF64), Ops(&[0xa3])],
+        "expm1_f64" => &[
+            X,
+            Ops(&[0x99]),
+            Num(1.0e-4),
+            Ops(&[0x63, 0x04, F64]),
+            X,
+            Num(1.0),
+            X,
+            Num(0.5),
+            X,
+            Num(1.0 / 6.0),
+            Ops(&[0xa2, 0xa0, 0xa2, 0xa0, 0xa2, 0x05]),
+            X,
+            Call(ExpF64),
+            Num(1.0),
+            Ops(&[0xa1, 0x0b]),
+        ],
+        "ln1p_f64" => &[
+            X,
+            Ops(&[0x99]),
+            Num(1.0e-4),
+            Ops(&[0x63, 0x04, F64]),
+            X,
+            Num(1.0),
+            X,
+            Num(0.5),
+            X,
+            Num(1.0 / 3.0),
+            Ops(&[0xa2, 0xa1, 0xa2, 0xa1, 0xa2, 0x05]),
+            Num(1.0),
+            X,
+            Ops(&[0xa0]),
+            Call(LnF64),
+            Ops(&[0x0b]),
+        ],
+        "pow_f64" => &[
+            Y,
+            Num(0.0),
+            Ops(&[0x61]),
+            X,
+            Num(1.0),
+            Ops(&[0x61, 0x72, 0x04, F64]),
+            Num(1.0),
+            Ops(&[0x05]),
+            X,
+            X,
+            Ops(&[0x62]),
+            Y,
+            Y,
+            Ops(&[0x62, 0x72, 0x04, F64]),
+            Num(f64::NAN),
+            Ops(&[0x05]),
+            X,
+            Num(0.0),
+            Ops(&[0x61, 0x04, F64]),
+            Y,
+            Num(0.0),
+            Ops(&[0x64, 0x04, F64]),
+            Num(0.0),
+            Ops(&[0x05]),
+            Num(f64::INFINITY),
+            Ops(&[0x0b, 0x05]),
+            X,
+            Num(0.0),
+            Ops(&[0x63, 0x04, F64]),
+            Num(f64::NAN),
+            Ops(&[0x05]),
+            Y,
+            X,
+            Call(LnF64),
+            Ops(&[0xa2]),
+            Call(ExpF64),
+            Ops(&[0x0b, 0x0b, 0x0b, 0x0b]),
+        ],
         _ => return None,
     })
 }

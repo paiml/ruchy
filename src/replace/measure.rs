@@ -5,6 +5,7 @@ use super::source::{Found, RustTy};
 use crate::ir::Func;
 use crate::ordered::Set;
 use crate::types::{Size, Ty};
+use crate::why::{why, why_at};
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -108,7 +109,7 @@ impl Folder {
 
     fn write(&self, name: &str, text: &str) -> Result<(), String> {
         let path = self.0.join(name);
-        std::fs::write(&path, text).map_err(|e| format!("write {}: {e}", path.display()))
+        std::fs::write(&path, text).map_err(why_at("write", &path))
     }
 }
 
@@ -239,7 +240,7 @@ fn there(job: &Job, dir: &Folder) -> Result<(), String> {
         .arg(dir.0.join("there"))
         .arg(dir.0.join("there.rs"))
         .output()
-        .map_err(|e| format!("start rustc: {e}"))?;
+        .map_err(why("start rustc"))?;
     match String::from_utf8_lossy(&done.stderr).contains(SEEN) {
         true => Ok(()),
         false => Err(format!(
@@ -270,7 +271,7 @@ fn build(dir: &Path, edition: &str, name: &str, overflow: &str) -> Result<PathBu
         .arg(&exe)
         .arg(dir.join("main.rs"))
         .output()
-        .map_err(|e| format!("start rustc: {e}"))?;
+        .map_err(why("start rustc"))?;
     if done.status.success() {
         return Ok(exe);
     }
