@@ -39,7 +39,10 @@ jobs:
       - name: Lint every shell script with bashrs (0 errors)
         run: |
           scripts/fetch-bashrs.sh "$RUNNER_TEMP/bashrs"
-          git ls-files -z '*.sh' | xargs -0 "$RUNNER_TEMP/bashrs/bashrs" lint --level error
+          # One at a time: of several files bashrs passes over one it cannot read.
+          # `bash -n` finds syntax errors that it misses, but not all inside `...` or $(...).
+          git ls-files -z '*.sh' | xargs -0 -n 1 -P 4 "$RUNNER_TEMP/bashrs/bashrs" lint --level error
+          git ls-files -z '*.sh' | xargs -0 -n 1 bash -n
       - name: Run examples/prove/prove-ruchy-5.sh (QUIET=1)
         run: |
           export PATH="${HOME}/.cargo/bin:${PATH}"

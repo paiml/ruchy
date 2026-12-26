@@ -345,6 +345,7 @@ fn a_wrong_table_of_variants_is_an_error() {
         "= k.ruchy 1\na.ruchy 7\n./a.ruchy 8\n",
         "= k.ruchy 1\n../a.ruchy 7\n",
         "= k.ruchy 1\na.txt 7\n",
+        "= k.ruchy 1\na\\b.ruchy 7\n",
         "= variants.txt 1\na.ruchy 7\n",
         "= k.ruchy 1 1\na.ruchy 7 8\n",
         "= k.ruchy 1\n",
@@ -368,6 +369,9 @@ fn a_wrong_table_of_variants_is_an_error() {
     std::fs::create_dir(dir.join("folder.yaml")).expect("folder");
     let other = by_table("= k.ruchy 1\na.ruchy 7\n");
     assert!(other.status.success(), "{other:?}");
+    std::os::unix::fs::symlink("gone", dir.join("dead.ruchy")).expect("link");
+    assert!(!by_table("= k.ruchy 1\na.ruchy 7\n").status.success());
+    std::fs::remove_file(dir.join("dead.ruchy")).expect("remove");
     // As on a full disk: files can be made, and nothing written to them.
     std::fs::write(dir.join("variants.txt"), "= k.ruchy 1\na.ruchy 7\n").expect("write");
     let into = |before: &str, out: &str| {
