@@ -414,13 +414,21 @@ impl DedupedExp3 {
     }
 }
 
+/// `policy <cmd>: <what>: <the error>`, with exit code 1.
+#[cfg(not(target_family = "wasm"))]
+fn failed<'a, E: std::fmt::Display>(
+    cmd: &'a str,
+    what: &'a str,
+) -> impl FnOnce(E) -> (Result<String, String>, u8) + 'a {
+    move |e| (Err(format!("policy {cmd}: {what}: {e}\n")), 1)
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn collect_policy_sources(
     src_dir: &str,
     cmd: &str,
 ) -> Result<Vec<std::path::PathBuf>, (Result<String, String>, u8)> {
-    let entries = std::fs::read_dir(src_dir)
-        .map_err(|e| (Err(format!("policy {cmd}: {src_dir}: {e}\n")), 1))?;
+    let entries = std::fs::read_dir(src_dir).map_err(failed(cmd, src_dir))?;
     let mut files: Vec<std::path::PathBuf> = entries
         .flatten()
         .map(|ent| ent.path())
@@ -449,23 +457,21 @@ fn load_policy_module(
     path_str: &str,
     cmd: &str,
 ) -> Result<crate::ir::Module, (Result<String, String>, u8)> {
-    let src = std::fs::read_to_string(path_str)
-        .map_err(|e| (Err(format!("policy {cmd}: read {path_str}: {e}\n")), 1))?;
+    let src =
+        std::fs::read_to_string(path_str).map_err(failed(cmd, &format!("read {path_str}")))?;
     let prog = if crate::yaml::names(path_str) {
         crate::yaml::parse(&src)
     } else {
         crate::parse::parse(&src)
     }
-    .map_err(|e| (Err(format!("policy {cmd}: parse {path_str}: {e}\n")), 1))?;
-    let typed = crate::check::check(&prog)
-        .map_err(|e| (Err(format!("policy {cmd}: check {path_str}: {e}\n")), 1))?;
+    .map_err(failed(cmd, &format!("parse {path_str}")))?;
+    let typed = crate::check::check(&prog).map_err(failed(cmd, &format!("check {path_str}")))?;
     Ok(crate::lower::lower(&typed))
 }
 
 #[cfg(not(target_family = "wasm"))]
 fn read_apr(path: &str, cmd: &str) -> Result<(AprPolicy, String), (Result<String, String>, u8)> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| (Err(format!("policy {cmd}: {path}: {e}\n")), 1))?;
+    let text = std::fs::read_to_string(path).map_err(failed(cmd, path))?;
     AprPolicy::from_apr_text(&text).map_err(|e| (Err(format!("policy {cmd} failed: {e}\n")), 1))
 }
 
@@ -478,11 +484,11 @@ fn bench_vm_jit(
     let (mut vm_sink, mut jit_sink) = (Vec::new(), Vec::new());
     let t0 = std::time::Instant::now();
     let vm_out = crate::vm::run_with(module, &mut vm_sink, crate::vm::Engine::Interpreter)
-        .map_err(|e| (Err(format!("policy {cmd}: vm fault on {label}: {e}\n")), 1))?;
+        .map_err(failed(cmd, &format!("vm fault on {label}")))?;
     let vm_us = t0.elapsed().as_micros().max(1);
     let t1 = std::time::Instant::now();
     let jit_out = crate::vm::run_with(module, &mut jit_sink, crate::vm::Engine::Jit)
-        .map_err(|e| (Err(format!("policy {cmd}: jit fault on {label}: {e}\n")), 1))?;
+        .map_err(failed(cmd, &format!("jit fault on {label}")))?;
     let jit_us = t1.elapsed().as_micros().max(1);
     if vm_out != jit_out || vm_sink != jit_sink {
         return Err((

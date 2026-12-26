@@ -13,6 +13,7 @@ use crate::ordered::Map;
 use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
 use std::collections::{HashMap, HashSet};
+use std::fmt::{Arguments, Display, Write as _};
 
 /// The style in the mark.
 pub(super) const STYLE: &str = "ptx";
@@ -40,7 +41,7 @@ pub(super) fn body(f: &Func) -> Result<String, String> {
     for cond in &f.requires {
         w.list(&cond.ops)?;
         let holds = w.name(cond.holds)?;
-        w.line(&format!("k.branch_if_not({holds}, \"fault\");"));
+        w.line(format_args!("k.branch_if_not({holds}, \"fault\");"));
     }
     w.list(&f.body)?;
     let mut out = format!("PtxKernel::new({:?})\n{declared}", f.name);
@@ -183,9 +184,8 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn line(&mut self, text: &str) {
-        self.out += text;
-        self.out.push('\n');
+    fn line(&mut self, text: Arguments) {
+        let _ = writeln!(self.out, "{text}");
     }
 
     fn label(&mut self) -> u32 {
@@ -194,16 +194,26 @@ impl<'a> Writer<'a> {
     }
 
     /// `let vN = k.…;`, and its name.
-    fn set(&mut self, call: &str) -> String {
+    fn bind(&mut self, call: &str) -> String {
         self.count += 1;
         let name = format!("v{}", self.count);
-        self.line(&format!("let {name} = k.{call};"));
+        self.line(format_args!("let {name} = k.{call};"));
         name
     }
 
-    fn fault_if(&mut self, call: &str) {
-        let p = self.set(call);
-        self.line(&format!("k.branch_if({p}, \"fault\");"));
+    /// `let vN = k.op(args);`, and its name.
+    fn set(&mut self, op: &str, args: &[&dyn Display]) -> String {
+        let mut call = format!("{op}(");
+        for (n, arg) in args.iter().enumerate() {
+            let _ = write!(call, "{}{arg}", if n == 0 { "" } else { ", " });
+        }
+        call.push(')');
+        self.bind(&call)
+    }
+
+    fn fault_if(&mut self, op: &str, args: &[&dyn Display]) {
+        let p = self.set(op, args);
+        self.line(format_args!("k.branch_if({p}, \"fault\");"));
     }
 
     fn nat(&self, reg: Reg) -> Result<Option<u32>, String> {
@@ -220,12 +230,12 @@ impl<'a> Writer<'a> {
             Const::F32(x) if x.is_finite() => format!("mov_f32_imm({x:?})"),
             Const::F32(x) => format!("mov_f32_imm(f32::from_bits({:#x}))", x.to_bits()),
             Const::Bool(b) => {
-                let number = self.set(&format!("mov_u32_imm({})", u32::from(*b)));
+                let number = self.set("mov_u32_imm", &[&u32::from(*b)]);
                 format!("setp_ge_u32_imm({number}, 1)")
             }
             _ => return Err(cannot("a constant of this type")),
         };
-        Ok(self.set(&call))
+        Ok(self.bind(&call))
     }
 
     /// The Rust name of the kernel register for a register that is read.
@@ -238,7 +248,7 @@ impl<'a> Writer<'a> {
         let name = name.ok_or_else(|| cannot(&format!("a value of type `{ty}` used like this")))?;
         self.used.insert(name.clone());
         if *ty == Ty::Bool && self.writes[reg as usize] > 1 {
-            return Ok(self.set(&format!("setp_ge_u32_imm({name}, 1)")));
+            return Ok(self.set("setp_ge_u32_imm", &[&name, &"1"]));
         }
         Ok(name)
     }
@@ -266,16 +276,16 @@ impl<'a> Writer<'a> {
             Ty::F32 => "f32",
             Ty::Bool => {
                 // A changing truth value is a whole number, 1 or 0.
-                let (one, zero) = (self.set("mov_u32_imm(1)"), self.set("mov_u32_imm(0)"));
-                from = self.set(&format!("selp_u32({from}, {one}, {zero})"));
+                let (one, zero) = (self.bind("mov_u32_imm(1)"), self.bind("mov_u32_imm(0)"));
+                from = self.set("selp_u32", &[&from, &one, &zero]);
                 "u32"
             }
             ty => return Err(cannot(&format!("a changing value of type `{ty}`"))),
         };
         if let Some(name) = self.names.get(&dst).cloned() {
-            self.line(&format!("k.mov_{ty}_reg({name}, {from});"));
+            self.line(format_args!("k.mov_{ty}_reg({name}, {from});"));
         } else {
-            let name = self.set(&format!("mov_reg({from}, PtxType::{})", ty.to_uppercase()));
+            let name = self.bind(&format!("mov_reg({from}, PtxType::{})", ty.to_uppercase()));
             self.names.insert(dst, name);
         }
         Ok(())
@@ -322,9 +332,9 @@ impl<'a> Writer<'a> {
             Op::Move(dst, from) => self.copy(*dst, *from),
             Op::Un(dst, UnOp::Not, a) => {
                 let a = self.name(*a)?;
-                let (one, zero) = (self.set("mov_u32_imm(1)"), self.set("mov_u32_imm(0)"));
-                let number = self.set(&format!("selp_u32({a}, {zero}, {one})"));
-                let value = self.set(&format!("setp_ge_u32_imm({number}, 1)"));
+                let (one, zero) = (self.bind("mov_u32_imm(1)"), self.bind("mov_u32_imm(0)"));
+                let number = self.set("selp_u32", &[&a, &zero, &one]);
+                let value = self.set("setp_ge_u32_imm", &[&number, &"1"]);
                 self.give(*dst, &value)
             }
             Op::Bin(dst, op, a, b) => {
@@ -337,7 +347,7 @@ impl<'a> Writer<'a> {
             }
             Op::Un(dst, UnOp::Neg, a) if self.f.regs[*a as usize] == Ty::F32 => {
                 let a = self.name(*a)?;
-                let value = self.set(&format!("neg_f32({a})"));
+                let value = self.set("neg_f32", &[&a]);
                 self.give(*dst, &value)
             }
             Op::Prim(dst, name, args) => {
@@ -346,7 +356,7 @@ impl<'a> Writer<'a> {
                 }
                 let args: Result<Vec<String>, String> =
                     args.iter().map(|a| self.name(*a)).collect();
-                let value = self.set(&format!("{name}({})", args?.join(", ")));
+                let value = self.bind(&format!("{name}({})", args?.join(", ")));
                 self.give(*dst, &value)
             }
             Op::Len(dst, slice) => {
@@ -362,7 +372,7 @@ impl<'a> Writer<'a> {
                 self.ends.push(end.clone());
                 self.part(ops)?;
                 self.ends.pop();
-                self.line(&format!("k.label({end:?});"));
+                self.line(format_args!("k.label({end:?});"));
                 Ok(())
             }
             Op::Loop(ops) => {
@@ -372,15 +382,15 @@ impl<'a> Writer<'a> {
             Op::For(k, from, to, ops) => self.count(*k, *from, *to, ops),
             Op::Break(n) => {
                 let end = self.end(*n);
-                self.line(&format!("k.branch({end:?});"));
+                self.line(format_args!("k.branch({end:?});"));
                 Ok(())
             }
             Op::Ret(reg) => {
                 let value = self.name(*reg)?;
-                let out = self.set("load_param_u64(\"out\")");
+                let out = self.bind("load_param_u64(\"out\")");
                 let place = self.place(&out, "i");
-                self.line(&format!("k.st_global_f32({place}, {value});"));
-                self.line("k.branch(\"done\");");
+                self.line(format_args!("k.st_global_f32({place}, {value});"));
+                self.line(format_args!("k.branch(\"done\");"));
                 Ok(())
             }
             other => Err(cannot(&format!("`{}`", kind(other)))),
@@ -393,8 +403,8 @@ impl<'a> Writer<'a> {
 
     /// The address of an element.
     fn place(&mut self, base: &str, at: &str) -> String {
-        let bytes = self.set(&format!("mul_wide_u32({at}, 4)"));
-        self.set(&format!("add_u64({base}, {bytes})"))
+        let bytes = self.set("mul_wide_u32", &[&at, &"4"]);
+        self.set("add_u64", &[&base, &bytes])
     }
 
     fn copy(&mut self, dst: Reg, from: Reg) -> Result<(), String> {
@@ -418,7 +428,7 @@ impl<'a> Writer<'a> {
                 Ty::Bool => return self.give(dst, &name),
                 ref ty => return Err(cannot(&format!("a changing value of type `{ty}`"))),
             };
-            let name = self.set(&format!("mov_reg({name}, PtxType::{ty})"));
+            let name = self.bind(&format!("mov_reg({name}, PtxType::{ty})"));
             return self.give(dst, &name);
         }
         self.give(dst, &name)
@@ -433,56 +443,56 @@ impl<'a> Writer<'a> {
             // NVIDIA's compiler of PTX makes no shift of a division: that is
             // left to the compiler before it, which is this one.
             (BinOp::Div, Some(n)) if n.is_power_of_two() => {
-                return Ok(self.set(&format!("shr_u32_imm({x}, {})", n.trailing_zeros())));
+                return Ok(self.set("shr_u32_imm", &[&x, &n.trailing_zeros()]));
             }
             (BinOp::Rem, Some(n)) if n.is_power_of_two() => {
-                return Ok(self.set(&format!("and_u32_imm({x}, {})", n - 1)));
+                return Ok(self.set("and_u32_imm", &[&x, &(n - 1)]));
             }
-            (BinOp::Div, Some(n)) if n > 0 => return Ok(self.set(&format!("div_u32({x}, {n})"))),
-            (BinOp::Rem, Some(n)) if n > 0 => return Ok(self.set(&format!("rem_u32({x}, {n})"))),
+            (BinOp::Div, Some(n)) if n > 0 => return Ok(self.set("div_u32", &[&x, &n])),
+            (BinOp::Rem, Some(n)) if n > 0 => return Ok(self.set("rem_u32", &[&x, &n])),
             (BinOp::Mul, Some(n)) if n > 0 => {
-                let most = self.set(&format!("mov_u32_imm({})", u32::MAX / n));
-                self.fault_if(&format!("setp_gt_u32({x}, {most})"));
-                return Ok(self.set(&format!("mul_u32({x}, {n})")));
+                let most = self.set("mov_u32_imm", &[&(u32::MAX / n)]);
+                self.fault_if("setp_gt_u32", &[&x, &most]);
+                return Ok(self.set("mul_u32", &[&x, &n]));
             }
             _ => {}
         }
         let y = self.name(b)?;
         Ok(match op {
             BinOp::Add => {
-                let sum = self.set(&format!("add_u32_reg({x}, {y})"));
+                let sum = self.set("add_u32_reg", &[&x, &y]);
                 if !self.fits.contains(&dst) {
-                    self.fault_if(&format!("setp_lt_u32({sum}, {x})"));
+                    self.fault_if("setp_lt_u32", &[&sum, &x]);
                 }
                 sum
             }
             BinOp::Sub => {
-                self.fault_if(&format!("setp_lt_u32({x}, {y})"));
-                self.set(&format!("sub_u32_reg({x}, {y})"))
+                self.fault_if("setp_lt_u32", &[&x, &y]);
+                self.set("sub_u32_reg", &[&x, &y])
             }
             BinOp::Mul => {
                 // `x` is over the most that fits, or `y` is 0.
-                let zero = self.set("mov_u32_imm(0)");
-                let one = self.set("mov_u32_imm(1)");
-                let none = self.set(&format!("setp_eq_u32({y}, {zero})"));
-                let by = self.set(&format!("selp_u32({none}, {one}, {y})"));
-                let all = self.set(&format!("mov_u32_imm({})", u32::MAX));
-                let most = self.set(&format!("div_u32_reg({all}, {by})"));
-                self.fault_if(&format!("setp_gt_u32({x}, {most})"));
-                self.set(&format!("mul_u32_reg({x}, {y})"))
+                let zero = self.bind("mov_u32_imm(0)");
+                let one = self.bind("mov_u32_imm(1)");
+                let none = self.set("setp_eq_u32", &[&y, &zero]);
+                let by = self.set("selp_u32", &[&none, &one, &y]);
+                let all = self.set("mov_u32_imm", &[&u32::MAX]);
+                let most = self.set("div_u32_reg", &[&all, &by]);
+                self.fault_if("setp_gt_u32", &[&x, &most]);
+                self.set("mul_u32_reg", &[&x, &y])
             }
             BinOp::Div | BinOp::Rem => {
-                let zero = self.set("mov_u32_imm(0)");
-                self.fault_if(&format!("setp_eq_u32({y}, {zero})"));
+                let zero = self.bind("mov_u32_imm(0)");
+                self.fault_if("setp_eq_u32", &[&y, &zero]);
                 let name = if op == BinOp::Div { "div" } else { "rem" };
-                self.set(&format!("{name}_u32_reg({x}, {y})"))
+                self.bind(&format!("{name}_u32_reg({x}, {y})"))
             }
-            BinOp::Lt => self.set(&format!("setp_lt_u32({x}, {y})")),
-            BinOp::Le => self.set(&format!("setp_le_u32({x}, {y})")),
-            BinOp::Gt => self.set(&format!("setp_gt_u32({x}, {y})")),
-            BinOp::Ge => self.set(&format!("setp_ge_u32({x}, {y})")),
-            BinOp::Eq => self.set(&format!("setp_eq_u32({x}, {y})")),
-            BinOp::Ne => self.set(&format!("setp_ne_u32({x}, {y})")),
+            BinOp::Lt => self.set("setp_lt_u32", &[&x, &y]),
+            BinOp::Le => self.set("setp_le_u32", &[&x, &y]),
+            BinOp::Gt => self.set("setp_gt_u32", &[&x, &y]),
+            BinOp::Ge => self.set("setp_ge_u32", &[&x, &y]),
+            BinOp::Eq => self.set("setp_eq_u32", &[&x, &y]),
+            BinOp::Ne => self.set("setp_ne_u32", &[&x, &y]),
             _ => return Err(cannot(&format!("`{op:?}` on `Nat`"))),
         })
     }
@@ -500,15 +510,15 @@ impl<'a> Writer<'a> {
             _ => "",
         };
         if !number.is_empty() {
-            let n = self.set(&format!("mov_f32_imm({number})"));
+            let n = self.set("mov_f32_imm", &[&number]);
             let (x, y, z) = match op {
                 BinOp::Add => (x, n, y),
                 BinOp::Sub => (y, n, x),
                 _ => (x, y, n),
             };
-            return Ok(self.set(&format!("fma_f32({x}, {y}, {z})")));
+            return Ok(self.set("fma_f32", &[&x, &y, &z]));
         }
-        let mut call = |name: &str| self.set(&format!("{name}_f32({x}, {y})"));
+        let mut call = |name: &str| self.bind(&format!("{name}_f32({x}, {y})"));
         Ok(match op {
             BinOp::Div => call("div"),
             BinOp::Lt => call("setp_lt"),
@@ -521,7 +531,7 @@ impl<'a> Writer<'a> {
                 } else {
                     "setp_gt"
                 });
-                self.set(&format!("or_pred({equal}, {other})"))
+                self.set("or_pred", &[&equal, &other])
             }
             _ => return Err(cannot(&format!("`{op:?}` on `f32`"))),
         })
@@ -535,12 +545,12 @@ impl<'a> Writer<'a> {
         let index = self.name(at)?;
         if !self.inside.contains(&(slice.clone(), at)) {
             let length = self.length(&slice);
-            self.fault_if(&format!("setp_ge_u32({index}, {length})"));
+            self.fault_if("setp_ge_u32", &[&index, &length]);
         }
         let base = format!("p_{slice}");
         self.used.insert(base.clone());
         let place = self.place(&base, &index);
-        let value = self.set(&format!("ld_global_f32({place})"));
+        let value = self.set("ld_global_f32", &[&place]);
         self.read.insert((slice, at), value.clone());
         self.give(dst, &value)
     }
@@ -549,19 +559,19 @@ impl<'a> Writer<'a> {
         let on = self.name(on)?;
         if let ([], [Op::Break(n)]) = (then, other) {
             let end = self.end(*n);
-            self.line(&format!("k.branch_if_not({on}, {end:?});"));
+            self.line(format_args!("k.branch_if_not({on}, {end:?});"));
             return Ok(());
         }
         let n = self.label();
-        self.line(&format!("k.branch_if_not({on}, \"else{n}\");"));
+        self.line(format_args!("k.branch_if_not({on}, \"else{n}\");"));
         self.part(then)?;
         if !other.is_empty() {
-            self.line(&format!("k.branch(\"end{n}\");"));
+            self.line(format_args!("k.branch(\"end{n}\");"));
         }
-        self.line(&format!("k.label(\"else{n}\");"));
+        self.line(format_args!("k.label(\"else{n}\");"));
         self.part(other)?;
         if !other.is_empty() {
-            self.line(&format!("k.label(\"end{n}\");"));
+            self.line(format_args!("k.label(\"end{n}\");"));
         }
         Ok(())
     }
@@ -570,9 +580,9 @@ impl<'a> Writer<'a> {
         let from = self.name(from)?;
         let mut stop = self.name(to)?;
         if self.writes[to as usize] > 1 {
-            stop = self.set(&format!("mov_reg({stop}, PtxType::U32)"));
+            stop = self.set("mov_reg", &[&stop, &"PtxType::U32"]);
         }
-        let at = self.set(&format!("mov_reg({from}, PtxType::U32)"));
+        let at = self.set("mov_reg", &[&from, &"PtxType::U32"]);
         self.names.insert(k, at);
         let slices = self.read_at(ops, k);
         let stride = (!leaves(ops)).then_some(Stride {
@@ -612,12 +622,12 @@ impl<'a> Writer<'a> {
             self.check_once(n, &stride)?;
             self.wide(n, ops, &stride)?;
         }
-        self.line(&format!("k.label(\"loop{n}\");"));
+        self.line(format_args!("k.label(\"loop{n}\");"));
         let end = format!("end{n}");
         if let Some((k, stop)) = &counter {
             let at = self.name(*k)?;
-            let more = self.set(&format!("setp_lt_u32({at}, {stop})"));
-            self.line(&format!("k.branch_if_not({more}, {end:?});"));
+            let more = self.set("setp_lt_u32", &[&at, &stop]);
+            self.line(format_args!("k.branch_if_not({more}, {end:?});"));
         }
         self.ends.push(end.clone());
         self.part(ops)?;
@@ -625,10 +635,10 @@ impl<'a> Writer<'a> {
         self.inside.truncate(known);
         if let Some((k, _)) = &counter {
             let at = self.name(*k)?;
-            self.line(&format!("k.add_u32_inplace({at}, 1);"));
+            self.line(format_args!("k.add_u32_inplace({at}, 1);"));
         }
-        self.line(&format!("k.branch(\"loop{n}\");"));
-        self.line(&format!("k.label({end:?});"));
+        self.line(format_args!("k.branch(\"loop{n}\");"));
+        self.line(format_args!("k.label({end:?});"));
         Ok(())
     }
 
@@ -636,33 +646,33 @@ impl<'a> Writer<'a> {
     /// before that one. A loop of no turns reads none.
     fn check_once(&mut self, n: u32, s: &Stride) -> Result<(), String> {
         let (at, stop) = (self.name(s.at)?, self.name(s.stop)?);
-        let any = self.set(&format!("setp_lt_u32({at}, {stop})"));
-        self.line(&format!("k.branch_if_not({any}, \"checked{n}\");"));
-        let one = self.set("mov_u32_imm(1)");
-        let far = self.set(&format!("sub_u32_reg({stop}, {at})"));
-        let mut far = self.set(&format!("sub_u32_reg({far}, {one})"));
+        let any = self.set("setp_lt_u32", &[&at, &stop]);
+        self.line(format_args!("k.branch_if_not({any}, \"checked{n}\");"));
+        let one = self.bind("mov_u32_imm(1)");
+        let far = self.set("sub_u32_reg", &[&stop, &at]);
+        let mut far = self.set("sub_u32_reg", &[&far, &one]);
         if s.step > 1 && s.step.is_power_of_two() {
             // `far - far % step`
-            far = self.set(&format!("and_u32_imm({far}, {})", !(s.step - 1)));
+            far = self.set("and_u32_imm", &[&far, &!(s.step - 1)]);
         } else if s.step > 1 {
-            far = self.set(&format!("div_u32({far}, {})", s.step));
-            far = self.set(&format!("mul_u32({far}, {})", s.step));
+            far = self.set("div_u32", &[&far, &s.step]);
+            far = self.set("mul_u32", &[&far, &s.step]);
         }
-        let last = self.set(&format!("add_u32_reg({at}, {far})"));
+        let last = self.set("add_u32_reg", &[&at, &far]);
         for slice in &s.slices {
             let slice = self.slice(*slice)?;
             if !self.inside.contains(&(slice.clone(), s.at)) {
                 let length = self.length(&slice);
-                self.fault_if(&format!("setp_ge_u32({last}, {length})"));
+                self.fault_if("setp_ge_u32", &[&last, &length]);
                 self.inside.push((slice, s.at));
             }
         }
         if let Some(next) = s.next {
-            let most = self.set(&format!("mov_u32_imm({})", u32::MAX - s.step));
-            self.fault_if(&format!("setp_gt_u32({last}, {most})"));
+            let most = self.set("mov_u32_imm", &[&(u32::MAX - s.step)]);
+            self.fault_if("setp_gt_u32", &[&last, &most]);
             self.fits.insert(next);
         }
-        self.line(&format!("k.label(\"checked{n}\");"));
+        self.line(format_args!("k.label(\"checked{n}\");"));
         Ok(())
     }
 
@@ -696,13 +706,13 @@ impl<'a> Writer<'a> {
         let before = self.read.clone();
         // `at + more < stop`, with no sum that may not fit.
         let (at, stop) = (self.name(s.at)?, self.name(s.stop)?);
-        let more = self.set(&format!("mov_u32_imm({more})"));
-        let few = self.set(&format!("setp_le_u32({stop}, {more})"));
-        self.line(&format!("k.branch_if({few}, \"loop{n}\");"));
-        let last = self.set(&format!("sub_u32_reg({stop}, {more})"));
-        self.line(&format!("k.label(\"wide{n}\");"));
-        let all = self.set(&format!("setp_lt_u32({at}, {last})"));
-        self.line(&format!("k.branch_if_not({all}, \"loop{n}\");"));
+        let more = self.set("mov_u32_imm", &[&more]);
+        let few = self.set("setp_le_u32", &[&stop, &more]);
+        self.line(format_args!("k.branch_if({few}, \"loop{n}\");"));
+        let last = self.set("sub_u32_reg", &[&stop, &more]);
+        self.line(format_args!("k.label(\"wide{n}\");"));
+        let all = self.set("setp_lt_u32", &[&at, &last]);
+        self.line(format_args!("k.branch_if_not({all}, \"loop{n}\");"));
         let mut reads: Vec<(String, Vec<String>)> = Vec::new();
         for slice in &s.slices {
             let slice = self.slice(*slice)?;
@@ -718,10 +728,10 @@ impl<'a> Writer<'a> {
                 let mut place = all[0].clone();
                 if turn > 0 {
                     let far = u64::from(turn) * u64::from(s.step) * 4;
-                    let far = self.set(&format!("mov_u64_imm({far})"));
-                    place = self.set(&format!("add_u64({place}, {far})"));
+                    let far = self.set("mov_u64_imm", &[&far]);
+                    place = self.set("add_u64", &[&place, &far]);
                 }
-                all.push(self.set(&format!("ld_global_f32({place})")));
+                all.push(self.set("ld_global_f32", &[&place]));
             }
         }
         for turn in 1..=WIDE as usize {
@@ -732,10 +742,10 @@ impl<'a> Writer<'a> {
                 self.op(op)?;
             }
             if s.test.is_none() {
-                self.line(&format!("k.add_u32_inplace({at}, 1);"));
+                self.line(format_args!("k.add_u32_inplace({at}, 1);"));
             }
         }
-        self.line(&format!("k.branch(\"wide{n}\");"));
+        self.line(format_args!("k.branch(\"wide{n}\");"));
         self.read = before;
         Ok(())
     }

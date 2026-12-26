@@ -12,6 +12,7 @@ use crate::json::Json;
 use crate::lean::{BUDGET, LEAN_VAR};
 use crate::recipe::{self, Step};
 use crate::types::Ty;
+use crate::why::why;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -95,7 +96,7 @@ pub(crate) struct Program {
 }
 
 fn load(path: &str) -> Result<Program, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let src = std::fs::read_to_string(path).map_err(why(path))?;
     let at = |e: &dyn std::fmt::Display| format!("{path}:{e}");
     let ast = crate::parse::parse(&src).map_err(|e| at(&e))?;
     let typed = crate::check::check(&ast).map_err(|e| at(&e))?;
@@ -255,7 +256,7 @@ fn made(plain: &Program, steps: &[Step]) -> Result<(Program, String), String> {
     // The types are no part of the theorem.
     module
         .verify_types()
-        .map_err(|e| format!("the version is no program: {e}"))?;
+        .map_err(why("the version is no program"))?;
     let proof = recipe::proof(&plain.module, &module, &done, "main")?;
     let fast = Program {
         module,
@@ -436,9 +437,9 @@ fn record(args: &Args, recipe: &str, v: &Verdict) -> Result<(), String> {
         .create(true)
         .append(true)
         .open(path);
-    let mut file = file.map_err(|e| format!("{path}: {e}"))?;
+    let mut file = file.map_err(why(path))?;
     file.write_all(format!("{}\n", line.write()).as_bytes())
-        .map_err(|e| format!("{path}: {e}"))
+        .map_err(why(path))
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]

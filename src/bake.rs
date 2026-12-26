@@ -5,6 +5,7 @@
 //! POSIX ustar `.tar` writer/reader (`mtime=0`, `uid/gid=0`, sorted entries).
 
 use crate::ordered::Map;
+use crate::why::{why, why_at};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -97,7 +98,7 @@ pub fn bake(
     archive: Option<&Path>,
     strict: bool,
 ) -> Result<String, String> {
-    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let src = std::fs::read_to_string(file).map_err(why(file))?;
     let prog = if crate::yaml::names(file) {
         crate::yaml::parse(&src).map_err(|e| format!("{file}:{e}"))?
     } else if crate::english::names(file) {
@@ -148,10 +149,9 @@ pub fn bake(
     {
         use crate::vm::{run_with, Engine};
         let (mut vm_said, mut jit_said) = (Vec::new(), Vec::new());
-        let vm_out = run_with(&module, &mut vm_said, Engine::Interpreter)
-            .map_err(|e| format!("vm fault: {e}"))?;
-        let jit_out =
-            run_with(&module, &mut jit_said, Engine::Jit).map_err(|e| format!("jit fault: {e}"))?;
+        let vm_out =
+            run_with(&module, &mut vm_said, Engine::Interpreter).map_err(why("vm fault"))?;
+        let jit_out = run_with(&module, &mut jit_said, Engine::Jit).map_err(why("jit fault"))?;
         if (&vm_out, &vm_said) != (&jit_out, &jit_said) {
             return Err(format!(
                 "bake parity failure: VM `{}` != JIT `{}`",
@@ -192,7 +192,7 @@ pub fn bake(
         env!("CARGO_PKG_VERSION"),
     );
 
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).map_err(why(&out_dir.to_string_lossy()))?;
     let f_wasm = format!("{stem}.wasm");
     let f_lean = format!("{stem}.lean");
     let f_contract = format!("{stem}.contract.yaml");
@@ -229,7 +229,7 @@ pub fn bake(
 /// Verifies a baked directory or deterministic `.tar` archive against its `<stem>.bake.yaml`.
 pub fn verify(target: &Path) -> Result<String, String> {
     let files: Map<String, Vec<u8>> = if target.is_file() {
-        let raw = std::fs::read(target).map_err(|e| format!("{}: {e}", target.display()))?;
+        let raw = std::fs::read(target).map_err(why(&target.to_string_lossy()))?;
         read_ustar(&raw)?
     } else if target.is_dir() {
         let mut map = Map::new();
@@ -310,11 +310,10 @@ pub fn verify(target: &Path) -> Result<String, String> {
 /// Batch-bakes every `.yaml` / `.ruchy` file in `src_dir` into `out_dir/<stem>/`
 /// and writes a SHA-256-sealed `INDEX.txt` manifest (refusing empty directories).
 pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, String> {
-    let entries = std::fs::read_dir(src_dir)
-        .map_err(|e| format!("bake --dir: cannot read {}: {e}", src_dir.display()))?;
+    let entries = std::fs::read_dir(src_dir).map_err(why_at("bake --dir: cannot read", src_dir))?;
     let mut files = Vec::new();
     for ent in entries {
-        let ent = ent.map_err(|e| format!("bake --dir: {e}"))?;
+        let ent = ent.map_err(why("bake --dir"))?;
         let path = ent.path();
         if path.is_file()
             && matches!(
@@ -332,8 +331,7 @@ pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, 
             src_dir.display()
         ));
     }
-    std::fs::create_dir_all(out_dir)
-        .map_err(|e| format!("bake --dir: cannot create {}: {e}", out_dir.display()))?;
+    std::fs::create_dir_all(out_dir).map_err(why_at("bake --dir: cannot create", out_dir))?;
 
     let mut index_body = String::new();
     for path in &files {
@@ -344,20 +342,15 @@ pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, 
         let bundle_dir = out_dir.join(stem);
         let path_s = path.to_string_lossy();
         bake(&path_s, &bundle_dir, None, strict)?;
-        let manifest_bytes =
-            std::fs::read(bundle_dir.join(format!("{stem}.bake.yaml"))).map_err(|e| {
-                format!(
-                    "bake --dir: missing .bake.yaml in {}: {e}",
-                    bundle_dir.display()
-                )
-            })?;
+        let manifest_bytes = std::fs::read(bundle_dir.join(format!("{stem}.bake.yaml")))
+            .map_err(why_at("bake --dir: missing .bake.yaml in", &bundle_dir))?;
         let m_sha = hex_sha256(&manifest_bytes);
         index_body.push_str(&format!("{stem} {m_sha}\n"));
     }
     let idx_sha = hex_sha256(index_body.as_bytes());
     let index_text = format!("{index_body}index_sha256: {idx_sha}\n");
     std::fs::write(out_dir.join("INDEX.txt"), index_text.as_bytes())
-        .map_err(|e| format!("bake --dir: cannot write INDEX.txt: {e}"))?;
+        .map_err(why("bake --dir: cannot write INDEX.txt"))?;
     Ok(format!(
         "baked {} bundles into {} (index_sha256={idx_sha})",
         files.len(),
@@ -369,7 +362,7 @@ pub fn bake_dir(src_dir: &Path, out_dir: &Path, strict: bool) -> Result<String, 
 pub fn verify_dir(out_dir: &Path) -> Result<String, String> {
     let idx_path = out_dir.join("INDEX.txt");
     let text = std::fs::read_to_string(&idx_path)
-        .map_err(|e| format!("bake --verify-dir: cannot read {}: {e}", idx_path.display()))?;
+        .map_err(why_at("bake --verify-dir: cannot read", &idx_path))?;
     let (body, footer) = text
         .rsplit_once("index_sha256: ")
         .ok_or_else(|| "bake --verify-dir: missing index_sha256 footer".to_string())?;
@@ -413,7 +406,7 @@ pub fn stats_dir(out_dir: &Path) -> Result<String, String> {
     verify_dir(out_dir)?;
     let idx_path = out_dir.join("INDEX.txt");
     let text = std::fs::read_to_string(&idx_path)
-        .map_err(|e| format!("bake --stats: cannot read {}: {e}", idx_path.display()))?;
+        .map_err(why_at("bake --stats: cannot read", &idx_path))?;
     let (body, footer) = text
         .rsplit_once("index_sha256: ")
         .ok_or_else(|| "bake --stats: missing index_sha256 footer".to_string())?;
@@ -425,7 +418,7 @@ pub fn stats_dir(out_dir: &Path) -> Result<String, String> {
         };
         let wasm_path = out_dir.join(stem).join(format!("{stem}.wasm"));
         let sz = std::fs::metadata(&wasm_path)
-            .map_err(|e| format!("bake --stats: missing {}: {e}", wasm_path.display()))?
+            .map_err(why_at("bake --stats: missing", &wasm_path))?
             .len() as usize;
         bundles += 1;
         total_bytes += sz;
@@ -463,7 +456,7 @@ fn base64_encode(bytes: &[u8]) -> String {
 }
 
 pub fn bake_html(file: &str, html_out: &Path, strict: bool) -> Result<String, String> {
-    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let src = std::fs::read_to_string(file).map_err(why(file))?;
     let prog = if crate::yaml::names(file) {
         crate::yaml::parse(&src)
     } else if crate::english::names(file) {
@@ -497,9 +490,8 @@ pub fn bake_html(file: &str, html_out: &Path, strict: bool) -> Result<String, St
 "##
         .replace("__T__", &title).replace("__B__", &wasm.len().to_string()).replace("__S__", &sha).replace("__64__", &b64);
     if let Some(p) = html_out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        std::fs::create_dir_all(p).map_err(why(&p.to_string_lossy()))?;
     }
-    std::fs::write(html_out, html.as_bytes())
-        .map_err(|e| format!("{}: {e}", html_out.display()))?;
+    std::fs::write(html_out, html.as_bytes()).map_err(why(&html_out.to_string_lossy()))?;
     Ok(format!("{{\"ok\":true,\"file\":\"{file}\",\"html\":\"{}\",\"wasm_bytes\":{},\"wasm_sha256\":\"{sha}\",\"exports\":[{}]}}\n", html_out.display(), wasm.len(), exports.join(",")))
 }

@@ -9,6 +9,7 @@
 //! With `--asm` the body may call machine code that Lean has proven, and
 //! with `--avx2` the same safe Rust compiled for that.
 
+use crate::why::{why, why_at};
 mod avx2;
 mod host;
 mod machine;
@@ -208,7 +209,7 @@ fn split(text: &str) -> Result<(&str, &str), String> {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
+    std::fs::read_to_string(path).map_err(why_at("read", path))
 }
 
 /// The words that are no name in Rust. `self` and `super` begin a path.
@@ -258,9 +259,9 @@ fn module(src: &str, name: &str) -> Result<Module, String> {
     let ast = parsed.map_err(|e| format!("{name}:{e}"))?;
     let typed = crate::check::check(&ast).map_err(|e| format!("{name}:{e}"))?;
     let module = crate::lower::lower(&typed);
-    module.verify().map_err(|e| format!("{name}: {e}"))?;
+    module.verify().map_err(why(name))?;
     let found = crate::oblige::all(&module, &crate::total::fallback_names(&typed));
-    crate::oblige::secret(&module, &found).map_err(|e| format!("{name}: {e}"))?;
+    crate::oblige::secret(&module, &found).map_err(why(name))?;
     Ok(module)
 }
 
@@ -466,10 +467,7 @@ fn folder(file: &str) -> &Path {
 /// `def` with its file named from the folder of `target`.
 fn from_folder_of(target: &str, def: &str) -> Result<String, String> {
     let (file, name) = split(def)?;
-    let full = |p: &Path| {
-        p.canonicalize()
-            .map_err(|e| format!("{}: {e}", p.display()))
-    };
+    let full = |p: &Path| p.canonicalize().map_err(why(&p.to_string_lossy()));
     let (to, dir) = (full(Path::new(file))?, full(folder(target))?);
     let shared = to
         .components()
@@ -641,9 +639,7 @@ fn replace(args: &Args) -> Result<String, String> {
         let at = src.len() - src[found.body.start..].trim_start().len();
         let line = src[at..].lines().next().and_then(mark);
         let as_written = line.map(|m| again(args, &src, at, &m));
-        as_written
-            .unwrap_or(Ok(()))
-            .map_err(|e| format!("{CHANGED}: {e}"))?;
+        as_written.unwrap_or(Ok(())).map_err(why(CHANGED))?;
     }
     let decided = match known {
         Some(known) if args.asm => bench.asm(known, had.map(|(on, _)| on), &mut ways),

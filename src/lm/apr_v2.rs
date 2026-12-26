@@ -12,6 +12,7 @@
 //! - `TensorDType::F64 = 3`, 64-byte aligned `f64` LE payloads, materialized `lm_head.weight`
 //!   (`nbytes > 0`, `#3903`), strict file-extent bounds (`#2612`), and trailing 4-byte IEEE CRC32.
 
+use crate::why::why;
 pub const MAGIC_V2: [u8; 4] = *b"APR\0";
 pub const HEADER_SIZE_V2: usize = 64;
 pub const FLAGS_ROW_MAJOR: u16 = 0x0400;
@@ -216,7 +217,7 @@ pub fn read_v2(bytes: &[u8]) -> Result<(crate::json::Json, Vec<AprV2Tensor>), St
     }
     let meta_str = std::str::from_utf8(&bytes[meta_off..meta_off + meta_size])
         .map_err(|_| "apr-v2: invalid UTF-8 metadata".to_string())?;
-    let meta_json = crate::json::read(meta_str).map_err(|e| format!("apr-v2: bad JSON: {e}"))?;
+    let meta_json = crate::json::read(meta_str).map_err(why("apr-v2: bad JSON"))?;
 
     let mut pos = index_off;
     let mut tensors = Vec::with_capacity(tensor_count);

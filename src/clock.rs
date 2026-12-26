@@ -1,6 +1,7 @@
 //! How much faster one program is than another, by runs of the two in
 //! turns, so that a slow moment of the machine falls on both.
 
+use crate::why::why;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ pub(crate) fn build(dir: &Path, name: &str, text: &str) -> Result<PathBuf, Strin
         .args([&exe, &source])
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("rustc: {e}"))?;
+        .map_err(why("rustc"))?;
     if !out.status.success() {
         return Err(format!(
             "rustc refuses {name}:\n{}",
@@ -115,7 +116,7 @@ fn run(exe: &Path, limit: Duration) -> Result<(Said, Duration), String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn();
-    let mut child = child.map_err(|e| format!("{}: {e}", exe.display()))?;
+    let mut child = child.map_err(why(&exe.to_string_lossy()))?;
     // A pipe that nobody reads would stop a program that says much.
     let pipe = child.stdout.take().ok_or("the program has no output")?;
     let said = std::thread::spawn(move || listen(pipe));
