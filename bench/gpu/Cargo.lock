@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "aprender-common"
-version = "0.82.0"
+version = "0.83.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac2f2b76f7d96c3793007fbd9530d1433df1039d6720cbb6d156656d220e8edd"
+checksum = "063f4120765c47396db0f4a722289c19a43224adaf305958e13f4391eb9461d1"
 dependencies = [
  "lz4_flex",
  "zstd",
@@ -14,9 +14,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-gpu"
-version = "0.82.0"
+version = "0.83.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe510d55ce88482187b8ffb4d4c6b99cf6f7b61419a3916bb1811e682f13036"
+checksum = "b564302ad04fcbadff752876f237a01c77a7d29db2defa114a43a257c259a93d"
 dependencies = [
  "aprender-common",
  "libloading",

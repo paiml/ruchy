@@ -10,6 +10,6 @@ publish = false
 
 [dependencies]
 # `cuda` opens the driver when a kernel is run; to build needs no GPU.
-aprender-gpu = { version = "=0.82.0", features = ["cuda"] }
+aprender-gpu = { version = "=0.83.0", features = ["cuda"] }
 # `time` opens cuBLAS with it; `aprender-gpu` has it already.
 libloading = "0.8.9"
