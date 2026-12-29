@@ -262,6 +262,10 @@ fn on_host(
         ("build", _) => crate::build::cli(tail, &help),
         ("replace", _) => crate::replace::cli(tail, &help),
         ("judge", _) => crate::judge::cli(tail, &help),
+        ("corpus", _) => crate::corpus::cli(
+            tail,
+            "ruchy corpus export --format aprtok-jsonl --out <dir> [--src <dir>] [--include-dir <label>=<dir> ...]\n",
+        ),
         ("check", [flag, schema, file]) if flag == "--schema" && schema == "pretrain" => {
             match crate::pretrain::cli_check(file) {
                 Ok(s) => (Ok(s), OK),
