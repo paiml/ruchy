@@ -67,6 +67,8 @@ pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
+#[cfg(not(target_family = "wasm"))]
+pub mod pretrain;
 pub mod rattle;
 pub mod recipe;
 mod regs;
