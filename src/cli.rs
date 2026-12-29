@@ -232,6 +232,18 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
+    #[cfg(not(target_family = "wasm"))]
+    if args.first().map(String::as_str) == Some("corpus") {
+        let (text, status) = crate::corpus::cli(
+            &args[1..],
+            "ruchy corpus export --format aprtok-jsonl --out <dir> [--src <dir>] [--include-dir <label>=<dir> ...]\n",
+        );
+        let _ = match text {
+            Ok(text) => out.write_all(text.as_bytes()),
+            Err(text) => err.write_all(text.as_bytes()),
+        };
+        return status;
+    }
     let (text, status) = match strip_opts(args) {
         Ok((engine, opts, rest)) => dispatch(&rest, engine, &opts, input, out, err),
         Err(problem) => usage(&problem),
