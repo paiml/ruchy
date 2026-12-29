@@ -59,6 +59,10 @@ name = "repo"
 path = "tests/repo/main.rs"
 
 [[test]]
+name = "deps"
+path = "tests/deps.rs"
+
+[[test]]
 name = "r3"
 path = "tests/r3.rs"
 

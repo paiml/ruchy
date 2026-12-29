@@ -1,0 +1,6 @@
+name = "ruchy-ml"
+version = "0.1.0"
+defaultTargets = ["RuchyML"]
+
+[[lean_lib]]
+name = "RuchyML"
