@@ -115,7 +115,7 @@ impl PretrainIr {
                 self.vocab_size_aligned, self.base_vocab_size
             ));
         }
-        if self.vocab_size_aligned % 128 != 0 {
+        if !self.vocab_size_aligned.is_multiple_of(128) {
             return Err(format!(
                 "pretrain: vocab_size_aligned ({}) is not a multiple of 128",
                 self.vocab_size_aligned
@@ -138,7 +138,7 @@ impl PretrainIr {
             .checked_mul(b.micro_batch_size)
             .and_then(|v| v.checked_mul(b.dp_world_size))
             .ok_or_else(|| "pretrain: batch geometry multiplication overflow".to_string())?;
-        if b.global_batch_tokens % step_unit != 0 {
+        if !b.global_batch_tokens.is_multiple_of(step_unit) {
             return Err(format!(
                 "pretrain: global_batch_tokens ({}) not divisible by seq_len*micro_batch*dp ({step_unit})",
                 b.global_batch_tokens
