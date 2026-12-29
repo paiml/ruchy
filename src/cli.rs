@@ -262,6 +262,26 @@ fn on_host(
         ("build", _) => crate::build::cli(tail, &help),
         ("replace", _) => crate::replace::cli(tail, &help),
         ("judge", _) => crate::judge::cli(tail, &help),
+        ("check", [flag, schema, file]) if flag == "--schema" && schema == "pretrain" => {
+            match crate::pretrain::cli_check(file) {
+                Ok(s) => (Ok(s), OK),
+                Err((e, c)) => (Err(e), c as u8),
+            }
+        }
+        ("transpile", [flag, schema, file]) if flag == "--schema" && schema == "pretrain" => {
+            match crate::pretrain::cli_transpile(file, None) {
+                Ok(s) => (Ok(s), OK),
+                Err((e, c)) => (Err(e), c as u8),
+            }
+        }
+        ("transpile", [flag, schema, out_flag, dir, file])
+            if flag == "--schema" && schema == "pretrain" && out_flag == "--out" =>
+        {
+            match crate::pretrain::cli_transpile(file, Some(dir)) {
+                Ok(s) => (Ok(s), OK),
+                Err((e, c)) => (Err(e), c as u8),
+            }
+        }
         ("run", [flag, apr, file]) if flag == "--policy" && !file.starts_with("--") => {
             run_with_policy(apr, file, &[], format_json, out)
         }
