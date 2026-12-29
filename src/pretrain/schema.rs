@@ -276,9 +276,12 @@ impl Builder {
         Ok(())
     }
 
-    fn finish(self) -> Result<PretrainIr, String> {
+    fn finish(mut self) -> Result<PretrainIr, String> {
         let req =
             |opt: Option<u64>, name: &str| opt.ok_or_else(|| format!("pretrain: missing '{name}'"));
+        for stage in &mut self.stages {
+            stage.weights.sort_by(|a, b| a.domain.cmp(&b.domain));
+        }
         Ok(PretrainIr {
             model_name: self
                 .model_name
