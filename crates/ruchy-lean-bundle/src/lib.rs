@@ -808,6 +808,12 @@ mod tests {
             "\u{FEFF}|\n  theorem: AprenderLeanCore.vec_add_bounds\n",
             "theorem: AprenderLeanCore.vec_add_bounds\n  Evil.fake\n",
             "theorem: AprenderLeanCore.vec_add_bounds\n  theorem:Evil.fake\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n  - Evil.fake\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n  -\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n\n  - Evil.fake\n",
+            "obligations:\n  - theorem: AprenderLeanCore.vec_add_bounds\n      - Evil.fake\n",
+            "items:\n  - \"unterminated\ntheorem: AprenderLeanCore.vec_add_bounds\n",
+            "items:\n  - [flow]\ntheorem: AprenderLeanCore.vec_add_bounds\n",
             "---\n---\ntheorem: AprenderLeanCore.vec_add_bounds\n",
         ] {
             let mut b = valid_bundle();

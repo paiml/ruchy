@@ -593,11 +593,13 @@ struct StrictYamlDoc {
     saw_content: bool,
     saw_doc_start: bool,
     saw_doc_end: bool,
+    leaf_indent: Option<usize>,
 }
 
 impl StrictYamlDoc {
     fn step(&mut self, line: &str, theorem_name: &str) -> bool {
-        let trimmed = line.trim_start_matches(' ');
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        let trimmed = &line[indent..];
         if trimmed.is_empty() || trimmed.starts_with('#') {
             return true;
         }
@@ -609,11 +611,18 @@ impl StrictYamlDoc {
         {
             return self.apply_doc_marker(status);
         }
+        if self.leaf_indent.is_some_and(|anchor| indent > anchor) {
+            return false;
+        }
         self.saw_content = true;
-        match check_strict_yaml_content_line(trimmed, theorem_name) {
-            StrictYamlLine::Ok => true,
-            StrictYamlLine::Matched => {
+        match check_strict_yaml_content_line(trimmed, indent, theorem_name) {
+            StrictYamlLine::Ok(next_leaf) => {
+                self.leaf_indent = next_leaf;
+                true
+            }
+            StrictYamlLine::Matched(next_leaf) => {
                 self.matched = true;
+                self.leaf_indent = next_leaf;
                 true
             }
             StrictYamlLine::Reject => false,
@@ -621,6 +630,7 @@ impl StrictYamlDoc {
     }
 
     fn apply_doc_marker(&mut self, status: YamlDocMarker) -> bool {
+        self.leaf_indent = None;
         match status {
             YamlDocMarker::StartOk => {
                 self.saw_doc_start = true;
@@ -657,8 +667,8 @@ enum YamlDocMarker {
 }
 
 enum StrictYamlLine {
-    Ok,
-    Matched,
+    Ok(Option<usize>),
+    Matched(Option<usize>),
     Reject,
 }
 
@@ -685,10 +695,14 @@ fn check_yaml_col0_doc_marker(line: &str, saw_content: bool) -> Option<YamlDocMa
     None
 }
 
-fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYamlLine {
-    let (body, had_seq_prefix) = strip_yaml_seq_prefixes(trimmed);
+fn check_strict_yaml_content_line(
+    trimmed: &str,
+    indent: usize,
+    theorem_name: &str,
+) -> StrictYamlLine {
+    let (body, had_seq_prefix, body_offset) = strip_yaml_seq_prefixes(trimmed);
     if body.is_empty() {
-        return StrictYamlLine::Ok;
+        return StrictYamlLine::Ok(None);
     }
     if starts_with_forbidden_yaml_body(body) {
         return StrictYamlLine::Reject;
@@ -697,7 +711,7 @@ fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYa
         if !had_seq_prefix || parse_strict_yaml_scalar(body).is_none() {
             return StrictYamlLine::Reject;
         }
-        return StrictYamlLine::Ok;
+        return StrictYamlLine::Ok(Some(indent));
     };
     let key_trimmed = key.trim_matches(' ');
     if !is_strict_yaml_key(key_trimmed) {
@@ -706,14 +720,16 @@ fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYa
     let Some(val) = parse_strict_yaml_scalar(raw_val.trim_start_matches(' ')) else {
         return StrictYamlLine::Reject;
     };
+    let key_col = indent + body_offset + key.bytes().take_while(|&b| b == b' ').count();
+    let next_leaf = (!val.is_empty()).then_some(key_col);
     if key_trimmed == "theorem" || key_trimmed == "theorem_name" {
         if val == theorem_name && contains_ident_path(&val, theorem_name) {
-            StrictYamlLine::Matched
+            StrictYamlLine::Matched(next_leaf)
         } else {
             StrictYamlLine::Reject
         }
     } else {
-        StrictYamlLine::Ok
+        StrictYamlLine::Ok(next_leaf)
     }
 }
 
@@ -808,11 +824,12 @@ fn parse_strict_plain_scalar(v: &str) -> Option<String> {
     Some(val.to_owned())
 }
 
-fn strip_yaml_seq_prefixes(mut s: &str) -> (&str, bool) {
+fn strip_yaml_seq_prefixes(mut s: &str) -> (&str, bool, usize) {
+    let orig_len = s.len();
     let mut had_prefix = false;
     loop {
         if s == "-" {
-            return ("", true);
+            return ("", true, orig_len);
         }
         if let Some(rest) = s.strip_prefix("- ") {
             had_prefix = true;
@@ -821,7 +838,7 @@ fn strip_yaml_seq_prefixes(mut s: &str) -> (&str, bool) {
         }
         break;
     }
-    (s, had_prefix)
+    (s, had_prefix, orig_len - s.len())
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
