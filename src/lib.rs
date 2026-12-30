@@ -85,6 +85,7 @@ pub mod typed;
 pub mod types;
 mod value;
 pub mod vc;
+pub mod vc_user;
 pub mod verify;
 pub mod vm;
 pub mod wasm;

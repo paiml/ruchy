@@ -154,6 +154,7 @@ struct CliOpts {
     engine: Option<vm::Engine>,
     format_json: bool,
     only: Option<String>,
+    proofs: Option<String>,
     runs: Option<usize>,
     bench_rust: bool,
 }
@@ -166,10 +167,11 @@ fn parse_runs(val: &str) -> Result<usize, String> {
 }
 
 /// The options that take a value, and what the value is.
-const VALUED: [(&str, &str); 4] = [
+const VALUED: [(&str, &str); 5] = [
     ("--engine", "a value (`vm` or `jit`)"),
     ("--format", "a value (`text` or `json`)"),
     ("--only", "a function prefix"),
+    ("--proofs", "a Lean 4 proof file"),
     ("--runs", "a count (1..=1001)"),
 ];
 
@@ -185,6 +187,7 @@ impl CliOpts {
                 ))
             }
             ("--only", _) => self.only = Some(value.to_string()),
+            ("--proofs", _) => self.proofs = Some(value.to_string()),
             _ => self.runs = Some(parse_runs(value)?),
         }
         Ok(())
@@ -349,10 +352,10 @@ fn on_file(
             run_cmd(command, file, true, script_args)
         }
         [command, flag, dir, file] if command == "transpile" && flag == "--out" => {
-            transpiled_to(dir, file)
+            transpiled_to(dir, file, opts.proofs.as_deref())
         }
         [command, flag, dir, file] if command == "transpile" && flag == "--check" => {
-            transpile_checked(dir, file)
+            transpile_checked(dir, file, opts.proofs.as_deref())
         }
         [command, flag, file] if command == "wasm" && flag == "--direct" => {
             wasm_direct(file, &[], format_json)
@@ -403,7 +406,7 @@ fn subcommand_help(command: &str) -> String {
         "serve" => "usage: ruchy serve <file>\n       ruchy serve --http <loopback:port> <file>\n\nServe `tool` functions over MCP (stdio or loopback HTTP with Bearer token).\n",
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the typed IR of the program.\n",
-        "prove" => "usage: ruchy prove [--strict] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.37.1) or checked at run time.\n",
+        "prove" => "usage: ruchy prove [--strict] [--proofs <file.lean>] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.37.1) or checked at run time.\n",
         "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.37.1 theorems for each place that could fault.\n",
         "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n       ruchy wasm --direct [--export <name,...>] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\nWith --direct the module needs no host functions. A function that faults returns 0 and\nsets the global `__ruchy_fault`, which stays set until the host sets it to 0.\n",
@@ -460,7 +463,12 @@ fn theorems(file: &str, module: &Module, fell: &[String], opts: &CliOpts) -> Out
         found.retain(|o| o.func.starts_with(prefix));
         only_fns(module, prefix)
     });
-    let text = crate::vc::file(filtered.as_ref().unwrap_or(module), &found);
+    let target = filtered.as_ref().unwrap_or(module);
+    let text = match load_user_proofs(opts.proofs.as_deref()) {
+        Ok(Some(user)) => crate::vc_user::file_with_proofs(target, &found, &user),
+        Ok(None) => crate::vc::file(target, &found),
+        Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
+    };
     if opts.format_json {
         let fields = vec![
             ("obligations".into(), Json::Int(found.len() as i64)),
@@ -550,24 +558,39 @@ fn command_on(
             Ok(written) => (Ok(format!("{written}\n")), OK),
             Err(problem) => (Err(format!("{file}: {problem}\n")), REJECTED),
         },
-        "transpile" => transpiled(file, &module, &fell, format_json),
+        "transpile" => transpiled(file, &module, &fell, format_json, opts.proofs.as_deref()),
         "check" => checked(file, &module, notes, &fell, format_json),
         "lean" => theorems(file, &module, &fell, opts),
-        "prove" => proved(file, &module, &fell, strict, format_json, only),
+        "prove" => proved(
+            file,
+            &module,
+            &fell,
+            strict,
+            format_json,
+            only,
+            opts.proofs.as_deref(),
+        ),
         _ => dumped(file, &module, opts),
     }
 }
 
 /// `ruchy transpile`: the Rust, without the checks Lean proves never to
 /// fail when `RUCHY_LEAN` names the Lean binary.
-fn transpiled(file: &str, module: &Module, fell: &[String], format_json: bool) -> Outcome {
+fn transpiled(
+    file: &str,
+    module: &Module,
+    fell: &[String],
+    format_json: bool,
+    proofs: Option<&str>,
+) -> Outcome {
     let mut found = crate::oblige::all(module, fell);
-    let text = module
-        .verify()
-        .and_then(|()| crate::sites::check(&module.dump(), &found))
-        .and_then(|()| with_lean(module, &mut found))
-        .and_then(|_| crate::oblige::secret(module, &found))
-        .and_then(|()| crate::rust::emit_proven(module, file, &found));
+    let text = load_user_proofs(proofs).and_then(|user| {
+        module.verify()?;
+        crate::sites::check(&module.dump(), &found)?;
+        with_lean_proofs(module, &mut found, user.as_ref())?;
+        crate::oblige::secret(module, &found)?;
+        crate::rust::emit_proven(module, file, &found)
+    });
     match text {
         Ok(text) if format_json => {
             let doc = Json::Object(vec![
@@ -599,6 +622,83 @@ fn no_secret_fault(compiled: Compiled) -> Result<Compiled, String> {
     Ok(compiled)
 }
 
+fn format_proved_json(
+    file: &str,
+    found: &[Obligation],
+    every: usize,
+    proven: bool,
+    status: u8,
+) -> String {
+    let items: Vec<crate::json::Json> = found
+        .iter()
+        .map(|o| {
+            let st = if o.status == Status::Proven {
+                "proven"
+            } else {
+                "checked"
+            };
+            Json::Object(vec![
+                ("id".into(), Json::Str(format!("{}#{}", o.func, o.number))),
+                ("func".into(), Json::Str(o.func.clone())),
+                ("status".into(), Json::Str(st.into())),
+                ("description".into(), Json::Str(format!("{:?}", o.kind))),
+            ])
+        })
+        .collect();
+    let proven_count = found.iter().filter(|o| o.status == Status::Proven).count();
+    let checked_count = found.len() - proven_count;
+    let doc = Json::Object(vec![
+        ("file".into(), Json::Str(file.to_string())),
+        ("proven_count".into(), Json::Int(proven_count as i64)),
+        ("checked_count".into(), Json::Int(checked_count as i64)),
+        ("total".into(), Json::Int(found.len() as i64)),
+        (
+            "not_asked_for".into(),
+            Json::Int((every - found.len()) as i64),
+        ),
+        ("ok".into(), Json::Bool(status == OK)),
+        ("all_proven".into(), Json::Bool(proven)),
+        ("obligations".into(), Json::Array(items)),
+    ]);
+    format!("{}\n", doc.write())
+}
+
+fn prove_load_error(file: &str, problem: String, format_json: bool) -> Outcome {
+    if format_json {
+        let fields = vec![
+            ("ok".into(), Json::Bool(false)),
+            ("error".into(), Json::Str(problem)),
+        ];
+        return (Ok(document(file, fields)), REJECTED);
+    }
+    (Err(format!("{file}: {problem}\n")), REJECTED)
+}
+
+fn format_proved_text(
+    module: &Module,
+    found: &[Obligation],
+    every: usize,
+    only: Option<&str>,
+    checked: &str,
+    proven: bool,
+) -> String {
+    let given = crate::oblige::assumptions(module);
+    let hint = if checked.is_empty() && !proven {
+        "hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.37.1\n"
+    } else {
+        ""
+    };
+    let others = match (every - found.len(), only) {
+        (n @ 1.., Some(prefix)) => {
+            format!(
+                "not asked for: {n} obligations of functions that do not start with `{prefix}`\n"
+            )
+        }
+        _ => String::new(),
+    };
+    crate::oblige::report(found) + &others + &given + checked + hint
+}
+
 /// `ruchy prove`: the obligation report.
 fn proved(
     file: &str,
@@ -607,7 +707,12 @@ fn proved(
     strict: bool,
     format_json: bool,
     only: Option<&str>,
+    proofs: Option<&str>,
 ) -> Outcome {
+    let user = match load_user_proofs(proofs) {
+        Ok(u) => u,
+        Err(problem) => return prove_load_error(file, problem, format_json),
+    };
     let mut found = crate::oblige::all(module, fell);
     if let Err(problem) = crate::sites::check(&module.dump(), &found) {
         return (Err(format!("{file}: {problem}\n")), REJECTED);
@@ -636,7 +741,7 @@ fn proved(
     let checked = if found.is_empty() {
         String::new()
     } else {
-        match with_lean(target_mod, &mut found) {
+        match with_lean_proofs(target_mod, &mut found, user.as_ref()) {
             Ok(line) => line,
             Err(problem) => return (Err(format!("{file}: {problem}\n")), REJECTED),
         }
@@ -657,54 +762,12 @@ fn proved(
     let proven = found.iter().all(|o| o.status == Status::Proven);
     let status = if strict && !proven { REJECTED } else { OK };
     if format_json {
-        let items: Vec<crate::json::Json> = found
-            .iter()
-            .map(|o| {
-                let st = if o.status == Status::Proven {
-                    "proven"
-                } else {
-                    "checked"
-                };
-                Json::Object(vec![
-                    ("id".into(), Json::Str(format!("{}#{}", o.func, o.number))),
-                    ("func".into(), Json::Str(o.func.clone())),
-                    ("status".into(), Json::Str(st.into())),
-                    ("description".into(), Json::Str(format!("{:?}", o.kind))),
-                ])
-            })
-            .collect();
-        let proven_count = found.iter().filter(|o| o.status == Status::Proven).count();
-        let checked_count = found.len() - proven_count;
-        let doc = Json::Object(vec![
-            ("file".into(), Json::Str(file.to_string())),
-            ("proven_count".into(), Json::Int(proven_count as i64)),
-            ("checked_count".into(), Json::Int(checked_count as i64)),
-            ("total".into(), Json::Int(found.len() as i64)),
-            (
-                "not_asked_for".into(),
-                Json::Int((every - found.len()) as i64),
-            ),
-            ("ok".into(), Json::Bool(status == OK)),
-            ("all_proven".into(), Json::Bool(proven)),
-            ("obligations".into(), Json::Array(items)),
-        ]);
-        return (Ok(format!("{}\n", doc.write())), status);
+        return (
+            Ok(format_proved_json(file, &found, every, proven, status)),
+            status,
+        );
     }
-    let given = crate::oblige::assumptions(module);
-    let hint = if checked.is_empty() && !proven {
-        "hint: set RUCHY_LEAN=/path/to/lean-4.37.1 to discharge obligations with Lean 4.37.1\n"
-    } else {
-        ""
-    };
-    let others = match (every - found.len(), only) {
-        (n @ 1.., Some(prefix)) => {
-            format!(
-                "not asked for: {n} obligations of functions that do not start with `{prefix}`\n"
-            )
-        }
-        _ => String::new(),
-    };
-    let report = crate::oblige::report(&found) + &others + &given + &checked + hint;
+    let report = format_proved_text(module, &found, every, only, &checked, proven);
     (Ok(report), status)
 }
 
@@ -714,8 +777,9 @@ type Three = (String, [(&'static str, String); 3]);
 /// The three texts of `transpile --out` for the program `file`, each
 /// with the extension of its file, after the name the files share; or
 /// what the command gives when the program is rejected.
-fn three(file: &str) -> Result<Three, Outcome> {
+fn three(file: &str, proofs: Option<&str>) -> Result<Three, Outcome> {
     let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
+    let user = load_user_proofs(proofs).map_err(rejected)?;
     let src = std::fs::read_to_string(file).map_err(|e| rejected(e.to_string()))?;
     let (module, _, fell, _) = compile(&src, file, false)
         .map_err(|problem| (Err(format!("{file}:{problem}\n")), REJECTED))?;
@@ -728,16 +792,16 @@ fn three(file: &str) -> Result<Three, Outcome> {
     let rust = module
         .verify()
         .and_then(|()| crate::sites::check(&module.dump(), &found))
-        .and_then(|()| with_lean(&module, &mut found))
+        .and_then(|()| with_lean_proofs(&module, &mut found, user.as_ref()))
         .and_then(|_| crate::oblige::secret(&module, &found))
         .and_then(|()| crate::rust::emit_proven(&module, file, &found))
         .map_err(rejected)?;
     let contract = crate::contract::file(&module, &found, file, stem).map_err(rejected)?;
-    let texts = [
-        ("rs", rust),
-        ("lean", crate::vc::file(&module, &found)),
-        ("contract.yaml", contract),
-    ];
+    let lean = match user.as_ref() {
+        Some(u) => crate::vc_user::file_with_proofs(&module, &found, u),
+        None => crate::vc::file(&module, &found),
+    };
+    let texts = [("rs", rust), ("lean", lean), ("contract.yaml", contract)];
     Ok((stem.to_string(), texts))
 }
 
@@ -747,9 +811,9 @@ fn three(file: &str) -> Result<Three, Outcome> {
 /// written one after another: when one cannot be, those before it stay
 /// and the command fails. A file that is the program under another
 /// name is not written over, but a hard link to it is not seen.
-fn transpiled_to(dir: &str, file: &str) -> Outcome {
+fn transpiled_to(dir: &str, file: &str, proofs: Option<&str>) -> Outcome {
     let rejected = |problem: String| (Err(format!("{file}: {problem}\n")), REJECTED);
-    let (stem, texts) = match three(file) {
+    let (stem, texts) = match three(file, proofs) {
         Ok(three) => three,
         Err(outcome) => return outcome,
     };
@@ -797,8 +861,8 @@ fn differs<'a>(has: &'a str, wants: &'a str) -> Option<(usize, &'a str, &'a str)
 /// contract that says `proven` of what is not, Rust with a check taken
 /// out, and files of another program are all reported: every file that
 /// differs is named with its first line that does.
-fn transpile_checked(dir: &str, file: &str) -> Outcome {
-    let (stem, texts) = match three(file) {
+fn transpile_checked(dir: &str, file: &str, proofs: Option<&str>) -> Outcome {
+    let (stem, texts) = match three(file, proofs) {
         Ok(three) => three,
         Err(outcome) => return outcome,
     };
@@ -840,16 +904,33 @@ fn transpile_checked(dir: &str, file: &str) -> Outcome {
     }
 }
 
+fn load_user_proofs(path: Option<&str>) -> Result<Option<crate::vc_user::UserProofs>, String> {
+    path.map(crate::vc_user::UserProofs::from_file).transpose()
+}
+
 /// Has Lean check the theorems of `module` when `RUCHY_LEAN` names the
 /// Lean binary, and marks in `found` what it proved. Gives the line
 /// that says so, or nothing when the variable is not set.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<String, String> {
+    with_lean_proofs(module, found, None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn with_lean_proofs(
+    module: &Module,
+    found: &mut [Obligation],
+    user: Option<&crate::vc_user::UserProofs>,
+) -> Result<String, String> {
     use crate::lean::{check, BUDGET, LEAN_VAR};
     let Some(lean) = std::env::var_os(LEAN_VAR) else {
         return Ok(String::new());
     };
-    let printed = check(&lean, &crate::vc::file(module, found), BUDGET)?;
+    let text = match user {
+        Some(u) => crate::vc_user::file_with_proofs(module, found, u),
+        None => crate::vc::file(module, found),
+    };
+    let printed = check(&lean, &text, BUDGET)?;
     crate::vc::mark(module, found, &printed).map_err(|func| {
         format!("`{func}`: the theorems are not those of its obligations; nothing is proven")
     })?;
@@ -858,7 +939,11 @@ pub(crate) fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<Str
 }
 
 #[cfg(target_family = "wasm")]
-fn with_lean(_: &Module, _: &mut [Obligation]) -> Result<String, String> {
+fn with_lean_proofs(
+    _: &Module,
+    _: &mut [Obligation],
+    _: Option<&crate::vc_user::UserProofs>,
+) -> Result<String, String> {
     Ok(String::new())
 }
 

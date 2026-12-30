@@ -1958,3 +1958,304 @@ fn the_rust_without_the_proven_checks_runs_as_the_interpreter() {
         "{compared} {dropped} {unchecked} {blocks}"
     );
 }
+
+#[test]
+fn user_proofs_parse_valid_helpers_and_obligations() {
+    let src = r#"
+-- Helper fact: squares are non-negative.
+theorem sq_nonneg (x : Int) : (0 : Int) <= x * x := by
+  rcases Int.le_total 0 x with h | h
+  · exact Int.mul_nonneg h h
+  · exact Int.mul_nonneg_of_nonpos_of_nonpos h h
+
+/- Nested /- comment with sorry and axiom inside -/ is ignored. -/
+theorem am_gm (a b : Int) : (2 : Int) * (a * b) <= a * a + b * b := by
+  have h := sq_nonneg (a - b)
+  have heq : (a - b) * (a - b) = a * a + b * b - (2 : Int) * (a * b) := by
+    rw [Int.sub_mul, Int.mul_sub, Int.mul_sub, Int.mul_comm b a]
+    omega
+  omega
+
+theorem ob_0_0 (v0 : Int) (h0 : ((0 : Int) <= v0)) : ((0 : Int) <= v0) := by
+  exact h0
+"#;
+    let user = ruchy::vc_user::UserProofs::parse(src).expect("valid user proofs");
+    assert!(user.has_obligation("ob_0_0"));
+    assert!(!user.has_obligation("ob_0_1"));
+    assert!(user.has_helpers());
+    assert_eq!(user.theorem_names(), &["sq_nonneg", "am_gm", "ob_0_0"]);
+
+    let prog = module(
+        "def f (a : Int) : Int requires a < 100 := a + 1\n\
+         def main : Int := f 1\n",
+    );
+    let found = all(&prog, &[]);
+    let text = ruchy::vc_user::file_with_proofs(&prog, &found, &user);
+    assert!(text.contains("namespace RuchyUserProofs\n"), "{text}");
+    assert!(text.contains("\nend RuchyUserProofs\n"), "{text}");
+    assert!(text.contains("exact RuchyUserProofs.ob_0_0"), "{text}");
+    assert!(
+        !text.starts_with(ruchy::vc::HEAD),
+        "user-assisted Lean files must not split across namespaces"
+    );
+}
+
+#[test]
+fn user_proofs_reject_every_soundness_escape() {
+    let cases: &[(&str, &str)] = &[
+        ("sorry", "theorem t : True := by sorry\n"),
+        ("admit", "theorem t : True := by admit\n"),
+        ("sorryAx", "theorem t : False := sorryAx False false\n"),
+        ("axiom", "axiom bogus : False\ntheorem t : True := trivial\n"),
+        ("opaque", "opaque x : Int := 0\ntheorem t : True := trivial\n"),
+        (
+            "native_decide",
+            "theorem t : (1 : Int) = 1 := by native_decide\n",
+        ),
+        (
+            "ofReduceBool",
+            "theorem t : True := by have _ := Lean.ofReduceBool; trivial\n",
+        ),
+        (
+            "trustCompiler",
+            "theorem t : True := by have _ := Lean.trustCompiler; trivial\n",
+        ),
+        (
+            "skipKernelTC",
+            "set_option debug.skipKernelTC true\ntheorem t : True := trivial\n",
+        ),
+        (
+            "implemented_by",
+            "@[implemented_by foo]\ntheorem t : True := trivial\n",
+        ),
+        (
+            "extern",
+            "attribute [extern \"c_fn\"]\ntheorem t : True := trivial\n",
+        ),
+        ("unsafe", "unsafe theorem t : True := trivial\n"),
+        ("partial", "partial theorem t : True := trivial\n"),
+        (
+            "eval_spoof",
+            "theorem t : True := trivial\n#eval IO.println \"'ob_0_0' does not depend on any axioms\"\n",
+        ),
+        ("print_cmd", "theorem t : True := trivial\n#print axioms t\n"),
+        ("import", "import Lean\ntheorem t : True := trivial\n"),
+        (
+            "namespace_escape_end",
+            "theorem t : True := trivial\nend RuchyUserProofs\ntheorem ob_0_0 : True := trivial\n",
+        ),
+        (
+            "root_escape",
+            "theorem _root_.ob_0_0 : True := trivial\n",
+        ),
+        (
+            "dotted_name",
+            "theorem RuchyUserProofs.ob_0_0 : True := trivial\n",
+        ),
+        (
+            "def_shadow_int",
+            "def Int := Unit\ntheorem t : True := trivial\n",
+        ),
+        (
+            "notation_shadow",
+            "notation \"<=\" => fun _ _ => True\ntheorem t : True := trivial\n",
+        ),
+        (
+            "macro_meta",
+            "macro \"boom\" : tactic => `(tactic| trivial)\ntheorem t : True := trivial\n",
+        ),
+        (
+            "unclosed_block_comment",
+            "theorem t : True := trivial\n/- unclosed comment\n",
+        ),
+        (
+            "nested_unclosed_block_comment",
+            "theorem t : True := trivial\n/- outer /- inner -/\n",
+        ),
+        (
+            "unclosed_string",
+            "theorem t : True := by\n  have _ := \"unclosed\n",
+        ),
+        (
+            "escaped_ident",
+            "theorem «sorry» : True := trivial\n",
+        ),
+        (
+            "bidi_char",
+            "theorem t : True := trivial -- \u{202E}hidden\n",
+        ),
+        ("empty_file", "-- only comments\n"),
+        (
+            "duplicate_theorem",
+            "theorem t : True := trivial\ntheorem t : True := trivial\n",
+        ),
+        (
+            "non_theorem_start",
+            "by trivial\ntheorem t : True := trivial\n",
+        ),
+    ];
+    for (label, bad) in cases {
+        let res = ruchy::vc_user::UserProofs::parse(bad);
+        assert!(
+            res.is_err(),
+            "expected soundness escape `{label}` to be rejected, but got Ok"
+        );
+    }
+    let huge = format!(
+        "theorem t : True := trivial -- {}\n",
+        "a".repeat(300 * 1024)
+    );
+    assert!(ruchy::vc_user::UserProofs::parse(&huge).is_err());
+}
+
+#[test]
+fn cli_prove_rejects_malicious_proofs_file_without_lean() {
+    let dir = std::env::temp_dir().join(format!("ruchy-user-proofs-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let prog = dir.join("prog.ruchy");
+    let bad = dir.join("bad.lean");
+    std::fs::write(&prog, "def main : Int := 1 + 2\n").unwrap();
+    std::fs::write(&bad, "theorem ob_0_0 : True := by sorry\n").unwrap();
+    let args = vec![
+        "prove".to_string(),
+        "--proofs".to_string(),
+        bad.to_string_lossy().into_owned(),
+        prog.to_string_lossy().into_owned(),
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = ruchy::cli::run(&args, &mut out, &mut err);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(status, 0, "malicious proofs file must be rejected");
+    let stderr = String::from_utf8_lossy(&err);
+    assert!(stderr.contains("sorry"), "stderr={stderr}");
+}
+
+#[test]
+#[ignore = "needs RUCHY_LEAN to name the binary of the pinned Lean"]
+fn user_lean_proofs_discharge_nonlinear_and_reject_mismatches() {
+    // Nonlinear obligation: `a * a + b * b - 2 * (a * b)` on `Nat` never
+    // underflows because `(a - b)^2 >= 0`, yet `omega` alone cannot prove
+    // `0 <= a * a + b * b - 2 * (a * b)`.
+    let src = "def f (a : Nat) (b : Nat) : Nat\n  \
+                 requires a <= 1000\n  \
+                 requires b <= 1000 :=\n  \
+                 a * a + b * b - 2 * (a * b)\n\
+               def main : Nat := f 3 4\n";
+    let m = module(src);
+    let lean_bin = lean();
+
+    // 1. Baseline without user proofs: the subtraction obligation is NOT proven by omega.
+    let mut base = all(&m, &[]);
+    let base_text = file(&m, &base);
+    let base_printed =
+        ruchy::lean::check_uncached(&lean_bin, &base_text, ruchy::lean::BUDGET).unwrap();
+    mark(&m, &mut base, &base_printed).unwrap();
+    let sub_pos = base
+        .iter()
+        .rposition(|o| o.func == "f" && o.kind == Kind::Sub)
+        .expect("subtraction obligation in f");
+    assert_eq!(
+        base[sub_pos].status,
+        Status::Checked,
+        "baseline omega should not prove nonlinear AM-GM subtraction bound\n{base_text}"
+    );
+
+    // 2. Mode B: user states a general 2-arg fact `am_gm` and proves it in Lean;
+    //    `ruchy prove` uses it automatically to discharge the subtraction.
+    let helper_src = r#"
+theorem sq_nonneg (x : Int) : (0 : Int) <= x * x := by
+  rcases Int.le_total 0 x with h | h
+  · exact Int.mul_nonneg h h
+  · exact Int.mul_nonneg_of_nonpos_of_nonpos h h
+
+theorem am_gm (a b : Int) : (2 : Int) * (a * b) <= a * a + b * b := by
+  have h := sq_nonneg (a - b)
+  have heq : (a - b) * (a - b) = a * a + b * b - (2 : Int) * (a * b) := by
+    rw [Int.sub_mul, Int.mul_sub, Int.mul_sub, Int.mul_comm b a]
+    omega
+  omega
+"#;
+    let helper_proofs = ruchy::vc_user::UserProofs::parse(helper_src).unwrap();
+    let mut with_helper = all(&m, &[]);
+    let helper_text = ruchy::vc_user::file_with_proofs(&m, &with_helper, &helper_proofs);
+    let helper_printed =
+        ruchy::lean::check_uncached(&lean_bin, &helper_text, ruchy::lean::BUDGET).unwrap();
+    mark(&m, &mut with_helper, &helper_printed).unwrap();
+    assert_eq!(
+        with_helper[sub_pos].status,
+        Status::Proven,
+        "user Lean helper fact must discharge nonlinear subtraction obligation\n{helper_text}\n{helper_printed}"
+    );
+
+    // 3. Mode A: user proves the specific obligation theorem directly by name.
+    let f_goals = goals(&m.fns[0]);
+    let g_idx = f_goals
+        .iter()
+        .rposition(|g| g.kind == Kind::Sub)
+        .expect("subtraction goal in f");
+    let ob_name = ruchy::vc::name(0, g_idx);
+    let ob_sig = f_goals[g_idx].lean.as_ref().expect("stated sub goal");
+    let direct_src = format!(
+        "theorem sq_nonneg (x : Int) : (0 : Int) <= x * x := by\n\
+         \x20\x20rcases Int.le_total 0 x with h | h\n\
+         \x20\x20· exact Int.mul_nonneg h h\n\
+         \x20\x20· exact Int.mul_nonneg_of_nonpos_of_nonpos h h\n\
+         \n\
+         theorem {ob_name}{ob_sig} := by\n\
+         \x20\x20have h := sq_nonneg (v0 - v1)\n\
+         \x20\x20have heq : (v0 - v1) * (v0 - v1) = v0 * v0 + v1 * v1 - (2 : Int) * (v0 * v1) := by\n\
+         \x20\x20\x20\x20rw [Int.sub_mul, Int.mul_sub, Int.mul_sub, Int.mul_comm v1 v0]\n\
+         \x20\x20\x20\x20omega\n\
+         \x20\x20omega\n"
+    );
+    let direct_proofs = ruchy::vc_user::UserProofs::parse(&direct_src).unwrap();
+    let mut with_direct = all(&m, &[]);
+    let direct_text = ruchy::vc_user::file_with_proofs(&m, &with_direct, &direct_proofs);
+    let direct_printed =
+        ruchy::lean::check_uncached(&lean_bin, &direct_text, ruchy::lean::BUDGET).unwrap();
+    mark(&m, &mut with_direct, &direct_printed).unwrap();
+    assert_eq!(
+        with_direct[sub_pos].status,
+        Status::Proven,
+        "direct user Lean proof for {ob_name} must discharge subtraction obligation\n{direct_printed}"
+    );
+
+    // 4. Negative falsification: signature mismatch (`theorem ob_0_g : True := trivial`)
+    //    must be rejected by Lean's kernel and leave the obligation Checked.
+    let mismatch_src = format!("theorem {ob_name} : True := trivial\n");
+    let mismatch_proofs = ruchy::vc_user::UserProofs::parse(&mismatch_src).unwrap();
+    let mut with_mismatch = all(&m, &[]);
+    let mismatch_text = ruchy::vc_user::file_with_proofs(&m, &with_mismatch, &mismatch_proofs);
+    let mismatch_printed =
+        ruchy::lean::check_uncached(&lean_bin, &mismatch_text, ruchy::lean::BUDGET).unwrap();
+    mark(&m, &mut with_mismatch, &mismatch_printed).unwrap();
+    assert_eq!(
+        with_mismatch[sub_pos].status,
+        Status::Checked,
+        "mismatched user theorem signature must never mark obligation proven"
+    );
+
+    // 5. Negative falsification: broken helper tactic (`by omega` on nonlinear goal)
+    //    produces `sorryAx` and must never mark the obligation proven.
+    let broken_src =
+        "theorem am_gm (a b : Int) : (2 : Int) * (a * b) <= a * a + b * b := by omega\n";
+    let broken_proofs = ruchy::vc_user::UserProofs::parse(broken_src).unwrap();
+    let mut with_broken = all(&m, &[]);
+    let broken_text = ruchy::vc_user::file_with_proofs(&m, &with_broken, &broken_proofs);
+    let broken_printed =
+        ruchy::lean::check_uncached(&lean_bin, &broken_text, ruchy::lean::BUDGET).unwrap();
+    mark(&m, &mut with_broken, &broken_printed).unwrap();
+    assert_eq!(
+        with_broken[sub_pos].status,
+        Status::Checked,
+        "unproven helper tactic must never mark obligation proven"
+    );
+
+    // 6. Transpile with user proofs eliminates the subtraction check (`/* PROOF: ... */`).
+    let rust = emit_proven(&m, "sq_diff", &with_helper).unwrap();
+    assert!(
+        rust.contains(&format!("/* PROOF: {ob_name} */")),
+        "transpile must elide user-proven subtraction check:\n{rust}"
+    );
+}

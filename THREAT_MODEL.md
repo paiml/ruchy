@@ -286,6 +286,17 @@ Machine code for x86-64 and arm64 that counts the bytes of a slice that equal a 
 
 - **Rule 1 scoping**: `bench/learn` is a crate of its own with its own `Cargo.lock` (`ruchy`, which has no dependency, and nothing else). It writes small Ruchy programs for `ruchy judge --search` to make faster. Nothing in the root package depends on it, `cargo package` leaves it out, and it is not published. Its programs carry no claim: each version of them is judged as any other.
 
+## User-Supplied Lean 4 Proofs (`--proofs <file.lean>`, `#744`)
+
+`ruchy prove`, `ruchy lean`, `ruchy transpile`, and `ruchy build --prove` accept `--proofs <file.lean>` so a user can state helper facts or direct obligation proofs in Lean 4.37.1 when `omega` alone cannot discharge an obligation (`src/vc_user.rs`).
+
+- **Claimed:** a user-supplied proof marks an obligation `proven` (and enables check elision in `transpile`/`build --prove`) **only** when Lean 4.37.1's kernel accepts the proof against Ruchy's canonical obligation signature and `#print axioms` reports only `{propext, Classical.choice, Quot.sound}`.
+- **Soundness isolation:**
+  1. Static validation (`UserProofs::parse`) rejects files larger than 256 KiB, empty/non-theorem files, unclosed `/- ... -/` block comments or string literals, escaped identifier delimiters (`«`/`»`), invisible/bidi/control characters, all `#`-commands (`#eval`, `#print`, etc., blocking stdout spoofing), attributes (`@[...]`, `attribute`), options/imports/metaprogramming (`set_option`, `import`, `macro`, `elab`, `syntax`, `run_cmd`, `initialize`), non-theorem declarations (`def`, `abbrev`, `structure`, `inductive`, `class`, `instance`, `notation`, `open`, `namespace`, `end`, `section`), root-namespace escapes (`_root_`), and all proof escapes (`sorry`, `admit`, `sorryAx`, `axiom`, `opaque`, `constant`, `unsafe`, `partial`, `native_decide`, `ofReduceBool`, `trustCompiler`, `implemented_by`, `extern`, `skipKernelTC`).
+  2. Validated user theorems are wrapped inside `namespace RuchyUserProofs ... end RuchyUserProofs` before Ruchy's generated theorems in the clean root namespace.
+  3. Direct proofs (`theorem ob_F_G` / `ob_F_nN`) are bridged via `exact RuchyUserProofs.ob_F_G ...` inside Ruchy's canonical theorem signature, so any signature mismatch or weaker statement is rejected by Lean's kernel. General helper facts (`0`–`2` `Int` parameters) are instantiated via `have _ := RuchyUserProofs.<name> ...` only after `omega` fails, and every obligation is still gated by `#print axioms`.
+- **Not claimed:** without `RUCHY_LEAN`, `--proofs` validates the file statically and marks nothing `proven`.
+
 ## Isolated GitHub Pages Dashboard (`site/`, `https://paiml.github.io/ruchy/`)
 
 - **Rule 1 Scoping**: Root `ruchy` (`Cargo.lock == 6`: itself and the five `aprender` crates of its tests; a build has no dependency) remains strictly zero third-party crates (`tests/suite/deps.rs`, `cargo package --list` excludes `site/`). The isolated `site/` workspace (`site/Cargo.toml` pinned to `aprender-present-core = "=0.82.0"`, built `--locked`) is scoped strictly to the static GitHub Pages WASM visualization and enforced by `scripts/build-pages.sh` (`<= 64 KiB` `.wasm.gz` Brick budget, zero `wgpu`/`naga`, crates.io/paiml lockfile source check).
