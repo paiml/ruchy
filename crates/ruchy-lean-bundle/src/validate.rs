@@ -591,6 +591,7 @@ fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
 struct StrictYamlDoc {
     matched: bool,
     saw_content: bool,
+    saw_doc_start: bool,
     saw_doc_end: bool,
 }
 
@@ -603,7 +604,9 @@ impl StrictYamlDoc {
         if self.saw_doc_end {
             return false;
         }
-        if let Some(status) = check_yaml_col0_doc_marker(line, self.saw_content) {
+        if let Some(status) =
+            check_yaml_col0_doc_marker(line, self.saw_content || self.saw_doc_start)
+        {
             return self.apply_doc_marker(status);
         }
         self.saw_content = true;
@@ -619,7 +622,10 @@ impl StrictYamlDoc {
 
     fn apply_doc_marker(&mut self, status: YamlDocMarker) -> bool {
         match status {
-            YamlDocMarker::StartOk => true,
+            YamlDocMarker::StartOk => {
+                self.saw_doc_start = true;
+                true
+            }
             YamlDocMarker::EndOk => {
                 self.saw_doc_end = true;
                 true
@@ -629,7 +635,7 @@ impl StrictYamlDoc {
     }
 }
 
-/// Reject bare `\r`, all control chars except `\n`/`\r\n`, and all non-ASCII whitespace.
+/// Restrict canonical contract YAML to printable ASCII (`' '..='~'`) plus `\n` / `\r\n`.
 fn is_strict_yaml_chars(src: &str) -> bool {
     let bytes = src.as_bytes();
     src.char_indices()
@@ -639,8 +645,8 @@ fn is_strict_yaml_chars(src: &str) -> bool {
 fn is_allowed_yaml_char(bytes: &[u8], idx: usize, ch: char) -> bool {
     match ch {
         '\r' => bytes.get(idx + 1) == Some(&b'\n'),
-        '\n' | ' ' => true,
-        _ => !(ch.is_control() || ch.is_whitespace()),
+        '\n' | ' '..='~' => true,
+        _ => false,
     }
 }
 
@@ -680,7 +686,7 @@ fn check_yaml_col0_doc_marker(line: &str, saw_content: bool) -> Option<YamlDocMa
 }
 
 fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYamlLine {
-    let body = strip_yaml_seq_prefixes(trimmed);
+    let (body, had_seq_prefix) = strip_yaml_seq_prefixes(trimmed);
     if body.is_empty() {
         return StrictYamlLine::Ok;
     }
@@ -688,6 +694,9 @@ fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYa
         return StrictYamlLine::Reject;
     }
     let Some((key, raw_val)) = split_yaml_mapping(body) else {
+        if !had_seq_prefix || parse_strict_yaml_scalar(body).is_none() {
+            return StrictYamlLine::Reject;
+        }
         return StrictYamlLine::Ok;
     };
     let key_trimmed = key.trim_matches(' ');
@@ -799,18 +808,20 @@ fn parse_strict_plain_scalar(v: &str) -> Option<String> {
     Some(val.to_owned())
 }
 
-fn strip_yaml_seq_prefixes(mut s: &str) -> &str {
+fn strip_yaml_seq_prefixes(mut s: &str) -> (&str, bool) {
+    let mut had_prefix = false;
     loop {
         if s == "-" {
-            return "";
+            return ("", true);
         }
         if let Some(rest) = s.strip_prefix("- ") {
+            had_prefix = true;
             s = rest.trim_start_matches(' ');
             continue;
         }
         break;
     }
-    s
+    (s, had_prefix)
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

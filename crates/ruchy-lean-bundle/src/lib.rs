@@ -805,6 +805,10 @@ mod tests {
             "note: real\n...\ntheorem: AprenderLeanCore.vec_add_bounds\n",
             "note: real\n---\ntheorem: AprenderLeanCore.vec_add_bounds\n",
             "theorem: \"AprenderLeanCore.vec_add_bounds\"#comment\n",
+            "\u{FEFF}|\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n  Evil.fake\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n  theorem:Evil.fake\n",
+            "---\n---\ntheorem: AprenderLeanCore.vec_add_bounds\n",
         ] {
             let mut b = valid_bundle();
             b.contract_yaml = bad_yaml.to_owned();
