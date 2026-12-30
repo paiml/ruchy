@@ -1,0 +1,10 @@
+def main : f64 :=
+  let spd := [
+    16.0, 4.0, 4.0, -4.0,
+    4.0, 10.0, 4.0, 2.0,
+    4.0, 4.0, 6.0, -2.0,
+    -4.0, 2.0, -2.0, 4.0
+  ]
+  match cholesky spd 4
+  | Ok factor => nearest_f64 (sum factor * 1000.0)
+  | Err _ => -1.0

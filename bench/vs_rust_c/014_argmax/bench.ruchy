@@ -1,0 +1,14 @@
+def main : Nat :=
+  let count := 2048
+  let mut scores : Vec Nat ? := fill count 0
+  for i in 0..count do
+    scores[i] := (i * 199 + 47) % 1009 + (i % 7) * 13
+  let mut best_idx := 0
+  let mut best_val := scores[0]
+  for i in 1..count do
+    if scores[i] > best_val then
+      best_val := scores[i]
+      best_idx := i
+    else
+      best_idx := best_idx
+  best_idx * 10000 + best_val

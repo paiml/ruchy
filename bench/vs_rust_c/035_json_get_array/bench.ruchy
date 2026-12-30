@@ -1,0 +1,3 @@
+def main : Result Str IoError :=
+  let manifest := "{\"jobs\":[{\"id\":\"build\",\"ms\":120},{\"id\":\"verify\",\"ms\":85},{\"id\":\"pack\",\"ms\":40}]}"
+  json_get manifest "jobs.1.id"

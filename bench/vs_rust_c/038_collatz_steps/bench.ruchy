@@ -1,0 +1,19 @@
+def collatz_len (n : Nat) : Nat :=
+  let mut cur := n
+  let mut steps := 0
+  for guard in 0..500 do
+    if cur <= 1 then
+      cur := cur
+    else
+      if cur % 2 == 0 then
+        cur := cur / 2
+      else
+        cur := 3 * cur + 1
+      steps := steps + 1
+  steps
+
+def main : Nat :=
+  let mut total_steps := 0
+  for seed in 1..400 do
+    total_steps := total_steps + collatz_len seed
+  total_steps

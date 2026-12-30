@@ -9,3 +9,4 @@ aprender-tensor
 ruchy
 ruchy-embed
 ruchy-lean-bundle
+ruchy-lower

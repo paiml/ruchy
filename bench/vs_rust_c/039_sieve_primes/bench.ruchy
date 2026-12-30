@@ -1,0 +1,23 @@
+def main : Nat :=
+  let limit := 1000
+  let mut is_prime : Vec Nat ? := fill limit 1
+  is_prime[0] := 0
+  is_prime[1] := 0
+  for p in 2..32 do
+    if is_prime[p] == 1 then
+      let mut m := p * p
+      for step in 0..limit do
+        if m < limit then
+          is_prime[m] := 0
+          m := m + p
+        else
+          m := m
+    else
+      is_prime[0] := 0
+  let mut prime_sum := 0
+  for k in 2..limit do
+    if is_prime[k] == 1 then
+      prime_sum := prime_sum + k
+    else
+      prime_sum := prime_sum
+  prime_sum

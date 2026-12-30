@@ -1,0 +1,14 @@
+def main : Nat :=
+  let side := 32
+  let mut grid : Vec Nat ? := fill (side * side) 0
+  let mut trans : Vec Nat ? := fill (side * side) 0
+  for r in 0..side do
+    for c in 0..side do
+      grid[r * side + c] := (r * 17 + c * 5 + 3) % 101
+  for r in 0..side do
+    for c in 0..side do
+      trans[c * side + r] := grid[r * side + c]
+  let mut digest := 0
+  for idx in 0..(side * side) do
+    digest := digest + trans[idx] * ((idx % 13) + 1)
+  digest

@@ -1,0 +1,21 @@
+def main : f64 :=
+  let n := 64
+  let mut sub := zeros n
+  let mut diag := zeros n
+  let mut sup := zeros n
+  let mut rhs := zeros n
+  for i in 0..n do
+    sub[i] := -1.0
+    diag[i] := 4.0
+    sup[i] := -1.0
+    rhs[i] := nat_to_f64 ((i % 7) + 1)
+  for i in 1..n do
+    let factor := sub[i] / diag[i - 1]
+    diag[i] := diag[i] - factor * sup[i - 1]
+    rhs[i] := rhs[i] - factor * rhs[i - 1]
+  let mut sol := zeros n
+  sol[n - 1] := rhs[n - 1] / diag[n - 1]
+  for rev in 1..n do
+    let idx := n - 1 - rev
+    sol[idx] := (rhs[idx] - sup[idx] * sol[idx + 1]) / diag[idx]
+  nearest_f64 (sum sol * 1000.0)
