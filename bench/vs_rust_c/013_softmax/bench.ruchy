@@ -1,0 +1,18 @@
+def main : f64 :=
+  let vocab := 64
+  let mut logits := zeros vocab
+  for j in 0..vocab do
+    logits[j] := nat_to_f64 ((j * 5 + 2) % 19) * 0.25 - 2.0
+  let mut peak := logits[0]
+  for j in 1..vocab do
+    peak := max_f64 peak logits[j]
+  let mut weights := zeros vocab
+  let mut denom := 0.0
+  for j in 0..vocab do
+    let e := exp_f64 (logits[j] - peak)
+    weights[j] := e
+    denom := denom + e
+  let mut expected := 0.0
+  for j in 0..vocab do
+    expected := expected + (weights[j] / denom) * nat_to_f64 (j + 1)
+  nearest_f64 (expected * 1000.0)

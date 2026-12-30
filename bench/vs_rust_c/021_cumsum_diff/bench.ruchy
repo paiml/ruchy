@@ -1,0 +1,9 @@
+def main : f64 :=
+  let samples := 512
+  let mut wave := zeros samples
+  for t in 0..samples do
+    wave[t] := sin_f64 (nat_to_f64 t * 0.125) + cos_f64 (nat_to_f64 t * 0.0625)
+  let mut variation := 0.0
+  for t in 1..samples do
+    variation := variation + abs_f64 (wave[t] - wave[t - 1])
+  nearest_f64 (variation * 1000.0)

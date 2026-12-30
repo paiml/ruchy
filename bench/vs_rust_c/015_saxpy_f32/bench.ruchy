@@ -1,0 +1,11 @@
+def main : f64 :=
+  let n := 1024
+  let mut xs : Vec f32 ? := fill n 0.0
+  let mut ys : Vec f32 ? := fill n 0.0
+  for i in 0..n do
+    xs[i] := nat_to_f32 ((i % 8) + 1) * 0.25
+    ys[i] := nat_to_f32 ((i * 3) % 12) * 0.5
+  let gain : f32 := 1.5
+  for i in 0..n do
+    ys[i] := gain * xs[i] + ys[i]
+  nearest_f64 (f32_to_f64 (sum_f32 ys) * 16.0)

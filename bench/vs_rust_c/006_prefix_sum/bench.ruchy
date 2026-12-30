@@ -1,0 +1,14 @@
+def inclusive_scan (items : Vec Nat ?) (sz : Nat) : Nat :=
+  let mut running := 0
+  let mut grand := 0
+  for i in 0..sz do
+    running := running + items[i]
+    grand := grand + running
+  grand
+
+def main : Nat :=
+  let sz := 1024
+  let mut seq : Vec Nat ? := fill sz 0
+  for i in 0..sz do
+    seq[i] := ((i * 13 + 7) % 19) + 1
+  inclusive_scan seq sz

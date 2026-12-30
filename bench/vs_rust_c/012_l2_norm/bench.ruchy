@@ -1,0 +1,13 @@
+def euclidean_norm (coords : Vec f64 ?) (dim : Nat) : f64 :=
+  let mut sq_sum := 0.0
+  for d in 0..dim do
+    let v := coords[d]
+    sq_sum := sq_sum + v * v
+  sqrt_f64 sq_sum
+
+def main : f64 :=
+  let dim := 1024
+  let mut coords := zeros dim
+  for d in 0..dim do
+    coords[d] := nat_to_f64 ((d * 9 + 4) % 25) * 0.125 - 1.25
+  nearest_f64 (euclidean_norm coords dim * 1000.0)
