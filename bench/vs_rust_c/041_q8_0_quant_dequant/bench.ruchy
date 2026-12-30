@@ -1,0 +1,28 @@
+def q8_block_err (signal : Vec f64 ?) (offset : Nat) (blk_sz : Nat) : f64 :=
+  let mut peak_abs := 0.0
+  for lane in 0..blk_sz do
+    let mag := abs_f64 signal[offset + lane]
+    peak_abs := max_f64 peak_abs mag
+  let inv_scale := if peak_abs > 0.0 then 127.0 / peak_abs else 0.0
+  let fwd_scale := peak_abs / 127.0
+  let mut sq_err := 0.0
+  for lane in 0..blk_sz do
+    let orig := signal[offset + lane]
+    let quant := clamp_f64 (nearest_f64 (orig * inv_scale)) (-127.0) 127.0
+    let recon := quant * fwd_scale
+    let diff := orig - recon
+    sq_err := sq_err + diff * diff
+  sq_err
+
+def main : f64 :=
+  let blocks := 32
+  let blk_sz := 32
+  let total_elems := blocks * blk_sz
+  let mut weights := zeros total_elems
+  for pos in 0..total_elems do
+    let centered := nat_to_f64 ((pos * 19 + 7) % 97) - 48.13
+    weights[pos] := centered * 0.03125
+  let mut err_accum := 0.0
+  for blk in 0..blocks do
+    err_accum := err_accum + q8_block_err weights (blk * blk_sz) blk_sz
+  nearest_f64 (err_accum * 100000.0)

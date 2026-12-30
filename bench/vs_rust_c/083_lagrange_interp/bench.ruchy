@@ -1,0 +1,27 @@
+def main : f64 :=
+  let nodes := 10
+  let mut xs := zeros nodes
+  let mut ys := zeros nodes
+  for i in 0..nodes do
+    let t := nat_to_f64 i / nat_to_f64 (nodes - 1)
+    let x := (0.0 - 1.0) + 2.0 * t
+    xs[i] := x
+    ys[i] := 1.0 / (1.0 + 4.0 * x * x) + 0.2 * x
+  let mut eval_total := 0.0
+  for q in 0..64 do
+    let xq := (0.0 - 0.95) + 1.9 * nat_to_f64 q / 63.0
+    let mut interp := 0.0
+    for i in 0..nodes do
+      let mut basis := 1.0
+      for j in 0..nodes do
+        if i != j then
+          let denom := xs[i] - xs[j]
+          if abs_f64 denom > 1e-12 then
+            basis := basis * ((xq - xs[j]) / denom)
+          else
+            basis := basis
+        else
+          basis := basis
+      interp := interp + ys[i] * basis
+    eval_total := eval_total + interp
+  nearest_f64 (eval_total * 10000.0)

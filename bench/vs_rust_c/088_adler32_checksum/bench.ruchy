@@ -1,0 +1,9 @@
+def main : Nat :=
+  let mod_adler := 65521
+  let mut s1 := 1
+  let mut s2 := 0
+  for idx in 0..4096 do
+    let octet := (idx * 131 + (idx / 16) * 29 + 17) % 256
+    s1 := (s1 + octet) % mod_adler
+    s2 := (s2 + s1) % mod_adler
+  s2 * 65536 + s1

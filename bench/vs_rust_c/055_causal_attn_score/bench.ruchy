@@ -1,0 +1,34 @@
+def main : f64 :=
+  let seq := 16
+  let d_head := 16
+  let inv_sqrt_d := 1.0 / sqrt_f64 (nat_to_f64 d_head)
+  let mut q_mat := zeros (seq * d_head)
+  let mut k_mat := zeros (seq * d_head)
+  let mut v_mat := zeros (seq * d_head)
+  for t in 0..seq do
+    for d in 0..d_head do
+      q_mat[t * d_head + d] := nat_to_f64 ((t * 11 + d * 5 + 1) % 23) * 0.1 - 1.1
+      k_mat[t * d_head + d] := nat_to_f64 ((t * 7 + d * 13 + 3) % 19) * 0.1 - 0.9
+      v_mat[t * d_head + d] := nat_to_f64 ((t * 17 + d * 3 + 5) % 29) * 0.1 - 1.4
+  let mut attn_checksum := 0.0
+  let mut row_scores := zeros seq
+  for qi in 0..seq do
+    let mut row_max := -1000000.0
+    for ki in 0..(qi + 1) do
+      let mut dot_qk := 0.0
+      for d in 0..d_head do
+        dot_qk := dot_qk + q_mat[qi * d_head + d] * k_mat[ki * d_head + d]
+      let sc := dot_qk * inv_sqrt_d
+      row_scores[ki] := sc
+      row_max := max_f64 row_max sc
+    let mut z_sum := 0.0
+    for ki in 0..(qi + 1) do
+      let w := exp_f64 (row_scores[ki] - row_max)
+      row_scores[ki] := w
+      z_sum := z_sum + w
+    for d in 0..d_head do
+      let mut ctx := 0.0
+      for ki in 0..(qi + 1) do
+        ctx := ctx + (row_scores[ki] / z_sum) * v_mat[ki * d_head + d]
+      attn_checksum := attn_checksum + ctx * nat_to_f64 ((qi + d) % 5 + 1)
+  nearest_f64 (attn_checksum * 1000.0)

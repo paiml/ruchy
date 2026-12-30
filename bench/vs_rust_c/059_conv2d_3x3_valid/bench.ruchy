@@ -1,0 +1,22 @@
+def main : f64 :=
+  let side := 16
+  let out_side := side - 2
+  let mut img := zeros (side * side)
+  for y in 0..side do
+    for x in 0..side do
+      img[y * side + x] := nat_to_f64 ((y * 19 + x * 13 + 7) % 37) * 0.25 - 4.0
+  let kern := [
+    -1.0, 0.0, 1.0,
+    -2.0, 0.0, 2.0,
+    -1.0, 0.0, 1.0
+  ]
+  let mut feat_sum := 0.0
+  for oy in 0..out_side do
+    for ox in 0..out_side do
+      let mut conv_acc := 0.0
+      for ky in 0..3 do
+        for kx in 0..3 do
+          let px := img[(oy + ky) * side + (ox + kx)]
+          conv_acc := conv_acc + px * kern[ky * 3 + kx]
+      feat_sum := feat_sum + relu_f64 conv_acc
+  nearest_f64 (feat_sum * 16.0)

@@ -1,0 +1,26 @@
+def group_rms_quant_fidelity (vec : Vec f64 ?) (base : Nat) (gsz : Nat) : f64 :=
+  let mut ms := 0.0
+  for i in 0..gsz do
+    let x := vec[base + i]
+    ms := ms + x * x
+  let rms := sqrt_f64 (ms / nat_to_f64 gsz + 0.00001)
+  let mut dot_prod := 0.0
+  for i in 0..gsz do
+    let norm_x := vec[base + i] / rms
+    let q4 := clamp_f64 (nearest_f64 (norm_x * 3.5)) (-7.0) 7.0
+    let recon := (q4 / 3.5) * rms
+    dot_prod := dot_prod + vec[base + i] * recon
+  dot_prod
+
+def main : f64 :=
+  let groups := 64
+  let gsz := 16
+  let mut acts := zeros (groups * gsz)
+  for g in 0..groups do
+    for i in 0..gsz do
+      let idx := g * gsz + i
+      acts[idx] := nat_to_f64 ((g * 37 + i * 13 + 5) % 61) * 0.0625 - 1.875
+  let mut fidelity := 0.0
+  for g in 0..groups do
+    fidelity := fidelity + group_rms_quant_fidelity acts (g * gsz) gsz
+  nearest_f64 (fidelity * 100.0)

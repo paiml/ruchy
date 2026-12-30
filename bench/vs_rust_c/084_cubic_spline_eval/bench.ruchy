@@ -1,0 +1,39 @@
+def main : f64 :=
+  let knots := 12
+  let mut ky := zeros knots
+  let mut alpha := zeros knots
+  let mut ell := zeros knots
+  let mut mu := zeros knots
+  let mut z_vec := zeros knots
+  let mut c_coef := zeros knots
+  let mut b_coef := zeros knots
+  let mut d_coef := zeros knots
+  for i in 0..knots do
+    let u := nat_to_f64 i * 0.45
+    ky[i] := (u * u) / (1.0 + u) + 0.3 * nat_to_f64 ((i * 5 + 1) % 7)
+  for i in 1..(knots - 1) do
+    alpha[i] := 3.0 * (ky[i + 1] - ky[i]) - 3.0 * (ky[i] - ky[i - 1])
+  ell[0] := 1.0
+  for i in 1..(knots - 1) do
+    let diag := 4.0 - mu[i - 1]
+    ell[i] := if abs_f64 diag > 1e-12 then diag else 1.0
+    mu[i] := 1.0 / ell[i]
+    z_vec[i] := (alpha[i] - z_vec[i - 1]) / ell[i]
+  for rev in 1..knots do
+    let j := (knots - 1) - rev
+    c_coef[j] := z_vec[j] - mu[j] * c_coef[j + 1]
+    b_coef[j] := (ky[j + 1] - ky[j]) - (c_coef[j + 1] + 2.0 * c_coef[j]) / 3.0
+    d_coef[j] := (c_coef[j + 1] - c_coef[j]) / 3.0
+  let mut spline_sum := 0.0
+  for q in 0..60 do
+    let xq := 0.1 + nat_to_f64 q * 0.18
+    let mut seg := 0
+    for s in 0..(knots - 1) do
+      if xq >= nat_to_f64 s then
+        seg := s
+      else
+        seg := seg
+    let dx := xq - nat_to_f64 seg
+    let yq := ky[seg] + dx * (b_coef[seg] + dx * (c_coef[seg] + dx * d_coef[seg]))
+    spline_sum := spline_sum + yq
+  nearest_f64 (spline_sum * 1000.0)

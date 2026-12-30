@@ -1,0 +1,30 @@
+def min3_nat (a : Nat) (b : Nat) (c : Nat) : Nat :=
+  let m := if a < b then a else b
+  if m < c then m else c
+
+def edit_distance (lhs : Vec Nat ?) (rhs : Vec Nat ?) (len : Nat) : Nat :=
+  let stride := len + 1
+  let mut tbl : Vec Nat ? := fill (stride * stride) 0
+  for i in 0..stride do
+    tbl[i * stride] := i
+    tbl[i] := i
+  for i in 1..stride do
+    for j in 1..stride do
+      let cost := if lhs[i - 1] == rhs[j - 1] then 0 else 1
+      let del_c := tbl[(i - 1) * stride + j] + 1
+      let ins_c := tbl[i * stride + (j - 1)] + 1
+      let sub_c := tbl[(i - 1) * stride + (j - 1)] + cost
+      tbl[i * stride + j] := min3_nat del_c ins_c sub_c
+  tbl[len * stride + len]
+
+def main : Nat :=
+  let seq_len := 32
+  let mut total_dist := 0
+  for pair in 0..16 do
+    let mut seq_a : Vec Nat ? := fill seq_len 0
+    let mut seq_b : Vec Nat ? := fill seq_len 0
+    for k in 0..seq_len do
+      seq_a[k] := (pair * 11 + k * 7 + 3) % 6
+      seq_b[k] := (pair * 13 + k * 5 + 1) % 6
+    total_dist := total_dist + edit_distance seq_a seq_b seq_len
+  total_dist

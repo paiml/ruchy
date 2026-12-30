@@ -1,0 +1,27 @@
+def main : f64 :=
+  let deg := 16
+  let mut coef := zeros deg
+  for k in 0..deg do
+    let sign := if (k % 2) == 0 then 1.0 else (0.0 - 1.0)
+    let denom := nat_to_f64 ((k + 1) * (k + 2))
+    coef[k] := sign * (1.25 / denom)
+  let mut eval_acc := 0.0
+  for q in 0..128 do
+    let x := (0.0 - 0.96) + 1.92 * nat_to_f64 q / 127.0
+    let two_x := 2.0 * x
+    let mut b1 := 0.0
+    let mut b2 := 0.0
+    let mut d1 := 0.0
+    let mut d2 := 0.0
+    for rev in 1..deg do
+      let idx := deg - rev
+      let b0 := coef[idx] + two_x * b1 - b2
+      let d0 := 2.0 * b1 + two_x * d1 - d2
+      b2 := b1
+      b1 := b0
+      d2 := d1
+      d1 := d0
+    let val := coef[0] + x * b1 - b2
+    let deriv := b1 + x * d1 - d2
+    eval_acc := eval_acc + val * val + 0.1 * abs_f64 deriv
+  nearest_f64 (eval_acc * 10000.0)
