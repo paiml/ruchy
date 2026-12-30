@@ -17,19 +17,20 @@ RUCHY_BUILD_PROVE="${RUCHY_BUILD_PROVE:-0}"
 CLEANUP_DIRS=()
 cleanup() {
     local d
-    for d in "${CLEANUP_DIRS[@]}"; do
+    for d in "${CLEANUP_DIRS[@]+"${CLEANUP_DIRS[@]}"}"; do
         if [ -n "${d}" ] && [ -d "${d}" ]; then
             rm -rf -- "${d}"
         fi
     done
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 make_temp_dir() {
-    local d
-    d="$(mktemp -d)"
-    CLEANUP_DIRS+=("${d}")
-    printf '%s' "${d}"
+    REPLY="$(mktemp -d)"
+    CLEANUP_DIRS+=("${REPLY}")
 }
 
 die() {
@@ -306,7 +307,8 @@ verify_suite() {
     fi
 
     local tmp_dir
-    tmp_dir="$(make_temp_dir)"
+    make_temp_dir
+    tmp_dir="${REPLY}"
 
     for dir in "${suite_dir}"/[0-9][0-9][0-9]_*; do
         [ -d "${dir}" ] || continue
@@ -333,7 +335,8 @@ expect_fail_with() {
 
 run_self_test() {
     local st_dir
-    st_dir="$(make_temp_dir)"
+    make_temp_dir
+    st_dir="${REPLY}"
     local err_file="${st_dir}/stderr.log"
 
     # Build a tiny fake ruchy shim for deterministic positive & negative parity tests
