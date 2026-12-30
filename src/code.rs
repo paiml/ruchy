@@ -144,8 +144,8 @@ pub(crate) enum Prim {
     SecretMatches,
     /// `secret_env`: a variable of the environment, as a secret.
     SecretEnv,
-    /// `env`: a public variable of the environment (secret names refused).
-    Env,
+    /// `env_var`: a public variable of the environment (secret names refused).
+    EnvVar,
     /// `args`: the command-line arguments given to the program.
     Args,
     /// `declassify authorization`: the token the calls of tools send.
@@ -284,7 +284,7 @@ impl Prim {
             "secret_file" => Prim::SecretFile,
             "secret.matches" => Prim::SecretMatches,
             "secret_env" => Prim::SecretEnv,
-            "env" => Prim::Env,
+            "env_var" => Prim::EnvVar,
             "args" => Prim::Args,
             "declassify.authorization" => Prim::Declassify,
             "write_file" => Prim::WriteFile,
@@ -352,7 +352,7 @@ impl Prim {
             | Prim::ReadFile
             | Prim::SecretFile
             | Prim::SecretEnv
-            | Prim::Env
+            | Prim::EnvVar
             | Prim::Args
             | Prim::Declassify
             | Prim::RemoveFile

@@ -102,7 +102,7 @@ const FLOWS: &[Flow] = &[
     (
         "output",
         "the name of an environment variable read",
-        "def f (k : secret Str) : Result Str IoError := env k\n",
+        "def f (k : secret Str) : Result Str IoError := env_var k\n",
         TYPE,
         true,
     ),
@@ -811,7 +811,7 @@ fn paired_run_s3_noninterference_across_20_secret_pairs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Public `env` refuses secret-looking variable names before reading the
+/// Public `env_var` refuses secret-looking variable names before reading the
 /// environment, while allowing public names; `secret_env` remains strictly
 /// taint-tracked as `secret Str`. Verified across `vm`, `jit`, and compiled
 /// Rust (`ruchy build -o`).
@@ -844,12 +844,12 @@ fn public_env_refuses_secret_names_and_allows_public_ones() {
     ];
     let mut body = String::from(
         "def check_denied (name : Str) : Result Bool IoError :=\n\
-         \x20 match env name\n\
+         \x20 match env_var name\n\
          \x20 | Err Denied => Ok true\n\
          \x20 | _ => Ok false\n\
          def main : Result (Result Str IoError, Result Str IoError, Bool) IoError :=\n\
-         \x20 let pub_v := env \"PUBLIC_CONFIG\"\n\
-         \x20 let miss_v := env \"RUCHY_DEFINITELY_UNSET_PUBLIC_VAR\"\n\
+         \x20 let pub_v := env_var \"PUBLIC_CONFIG\"\n\
+         \x20 let miss_v := env_var \"RUCHY_DEFINITELY_UNSET_PUBLIC_VAR\"\n\
          \x20 let mut all_denied := true\n",
     );
     for name in denied_names {

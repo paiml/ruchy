@@ -243,7 +243,7 @@ pub const PRIMS: [&str; 129] = [
     "exit",
     "secret_file",
     "secret_env",
-    "env",
+    "env_var",
     "args",
     "secret.matches",
     "cholesky",

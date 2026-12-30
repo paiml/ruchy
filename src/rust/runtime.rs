@@ -134,7 +134,7 @@ fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
 }
 
 /// Whether an environment variable name looks like a secret and must be
-/// refused by public `env` (use `secret_env` instead).
+/// refused by public `env_var` (use `secret_env` instead).
 fn is_secret_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     [
@@ -160,7 +160,7 @@ fn is_secret_env_name(name: &str) -> bool {
     .any(|word| upper.contains(word))
 }
 
-/// `env`: a public variable of the environment; secret-looking names are
+/// `env_var`: a public variable of the environment; secret-looking names are
 /// refused with `Denied` before reading the environment.
 fn public_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
     if is_secret_env_name(name) {

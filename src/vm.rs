@@ -1116,7 +1116,7 @@ impl Vm<'_> {
             Prim::ReadFile
             | Prim::SecretFile
             | Prim::SecretEnv
-            | Prim::Env
+            | Prim::EnvVar
             | Prim::Args
             | Prim::SecretMatches
             | Prim::WriteFile

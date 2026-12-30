@@ -32,7 +32,7 @@ pub(crate) fn call(
         Prim::ReadFile | Prim::SecretFile => read_file(&args[0]),
         Prim::SecretMatches => matches(&args[0], &args[1]),
         Prim::SecretEnv => secret_env(&args[0]),
-        Prim::Env => public_env(&args[0]),
+        Prim::EnvVar => public_env(&args[0]),
         Prim::Args => cli_args_val(&args[0], cli_args),
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::AppendFile => append_file(&args[0], &args[1]),
@@ -79,7 +79,7 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
 }
 
 /// Substrings that mark an environment variable name as secret.
-/// Public `env` refuses any name whose uppercase form contains one of these
+/// Public `env_var` refuses any name whose uppercase form contains one of these
 /// before reading the environment; callers must use `secret_env` instead.
 const SECRET_ENV_TOKENS: [&str; 17] = [
     "TOKEN",
@@ -107,7 +107,7 @@ pub(crate) fn is_secret_env_name(name: &str) -> bool {
     SECRET_ENV_TOKENS.iter().any(|word| upper.contains(word))
 }
 
-/// `env name`: a public variable of the environment. Refuses secret-looking
+/// `env_var name`: a public variable of the environment. Refuses secret-looking
 /// names with `Denied` before consulting `std::env::var_os`.
 fn public_env(name: &Value) -> Result<Value, Fault> {
     let name = text(name)?;
@@ -400,9 +400,12 @@ mod tests {
     #[test]
     fn public_env_refuses_secret_names_and_reads_public_ones() {
         let path = std::env::var("PATH").expect("PATH is set and is text");
-        is(&run(Prim::Env, &[s("PATH")]), &variant(OK, vec![s(&path)]));
+        is(
+            &run(Prim::EnvVar, &[s("PATH")]),
+            &variant(OK, vec![s(&path)]),
+        );
         for name in ["RUCHY_TEST_NO_SUCH_VARIABLE", "", "A=B", "A\0B"] {
-            is(&run(Prim::Env, &[s(name)]), &no(NOT_FOUND));
+            is(&run(Prim::EnvVar, &[s(name)]), &no(NOT_FOUND));
         }
         for secret in [
             "GITHUB_TOKEN",
@@ -426,7 +429,7 @@ mod tests {
             "TLS_PRIVATE_PEM",
             "my_Jwt_Val",
         ] {
-            is(&run(Prim::Env, &[s(secret)]), &no(DENIED));
+            is(&run(Prim::EnvVar, &[s(secret)]), &no(DENIED));
         }
     }
 
@@ -487,7 +490,7 @@ mod tests {
         internal(Prim::SecretMatches, &[n.clone(), s("x")]);
         internal(Prim::SecretMatches, &[s("x"), n.clone()]);
         internal(Prim::SecretEnv, std::slice::from_ref(&n));
-        internal(Prim::Env, std::slice::from_ref(&n));
+        internal(Prim::EnvVar, std::slice::from_ref(&n));
         internal(Prim::Args, std::slice::from_ref(&n));
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
