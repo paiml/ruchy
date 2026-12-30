@@ -879,11 +879,14 @@ mod tests {
         let release = format!("version = \"{APRENDER_VERSION}\"\n");
         let ours = |p: &&&str| p.starts_with("name = \"aprender-");
         let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
+        let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let embed_count = packages.iter().filter(is_embed).count();
+        let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         assert!(embed_count <= 1);
-        assert_eq!(packages.len(), 6 + embed_count);
-        for p in packages.iter().filter(is_embed) {
+        assert!(lean_bundle_count <= 1);
+        assert_eq!(packages.len(), 6 + embed_count + lean_bundle_count);
+        for p in packages.iter().filter(|p| is_embed(p) || is_lean_bundle(p)) {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
                 "{p}"
