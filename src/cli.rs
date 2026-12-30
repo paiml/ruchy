@@ -896,51 +896,45 @@ fn ran(
     };
     if format_json {
         let mut cap = Vec::new();
+        let reply = |ok, mut extra: Object, status| {
+            let mut fields = vec![
+                ("engine".into(), Json::Str(eng_name.into())),
+                ("ok".into(), Json::Bool(ok)),
+            ];
+            fields.append(&mut extra);
+            (Ok(document(file, fields)), status)
+        };
         return match vm::run_with(module, &mut cap, engine) {
-            Ok(value) => {
-                let doc = Json::Object(vec![
-                    ("file".into(), Json::Str(file.to_string())),
-                    ("engine".into(), Json::Str(eng_name.into())),
-                    ("ok".into(), Json::Bool(true)),
+            Ok(value) => reply(
+                true,
+                vec![
                     ("value".into(), Json::Str(value)),
                     (
                         "stdout".into(),
                         Json::Str(String::from_utf8_lossy(&cap).into_owned()),
                     ),
-                ]);
-                (Ok(format!("{}\n", doc.write())), OK)
-            }
-            Err(vm::Fault::Exit(code)) => {
-                let doc = Json::Object(vec![
-                    ("file".into(), Json::Str(file.to_string())),
-                    ("engine".into(), Json::Str(eng_name.into())),
-                    ("ok".into(), Json::Bool(code == 0)),
+                ],
+                OK,
+            ),
+            Err(vm::Fault::Exit(code)) => reply(
+                code == 0,
+                vec![
                     ("exit_code".into(), Json::Int(i64::from(code))),
                     (
                         "stdout".into(),
                         Json::Str(String::from_utf8_lossy(&cap).into_owned()),
                     ),
-                ]);
-                (Ok(format!("{}\n", doc.write())), code)
-            }
+                ],
+                code,
+            ),
             Err(vm::Fault::Entry(problem)) => {
-                let doc = Json::Object(vec![
-                    ("file".into(), Json::Str(file.to_string())),
-                    ("engine".into(), Json::Str(eng_name.into())),
-                    ("ok".into(), Json::Bool(false)),
-                    ("error".into(), Json::Str(problem)),
-                ]);
-                (Ok(format!("{}\n", doc.write())), REJECTED)
+                reply(false, vec![("error".into(), Json::Str(problem))], REJECTED)
             }
-            Err(fault) => {
-                let doc = Json::Object(vec![
-                    ("file".into(), Json::Str(file.to_string())),
-                    ("engine".into(), Json::Str(eng_name.into())),
-                    ("ok".into(), Json::Bool(false)),
-                    ("fault".into(), Json::Str(fault.to_string())),
-                ]);
-                (Ok(format!("{}\n", doc.write())), FAULTED)
-            }
+            Err(fault) => reply(
+                false,
+                vec![("fault".into(), Json::Str(fault.to_string()))],
+                FAULTED,
+            ),
         };
     }
     match vm::run_with(module, out, engine) {

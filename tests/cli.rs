@@ -1091,7 +1091,7 @@ fn build_and_run(ruchy_file: &str, bin_name: &str) -> (u8, String, String) {
 
 #[test]
 fn io_exit_append_remove_cli_and_transpiled_parity() {
-    // 1. exit 3 flushes stdout, prints no stderr, and returns status 3 in CLI, JSON, and compiled Rust.
+    // 1. exit clamps status to 0..=255, flushes stdout, and prints no stderr.
     let exit_prog = file(
         "io-exit3.ruchy",
         "def main : Result () IoError :=\n  let _ := (print \"before\")?\n  exit 3\n",
@@ -1109,8 +1109,15 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         build_and_run(&exit_prog, "io-exit3-bin"),
         (3, "before\n".to_string(), String::new())
     );
+    for (idx, (input, want)) in [(0, 0), (-5, 0), (999, 255)].iter().enumerate() {
+        let p = file(
+            &format!("io-exit-clamp-{idx}.ruchy"),
+            &format!("def main : Result () IoError := exit ({input})\n"),
+        );
+        assert_eq!(ruchy(&["run", &p]), (*want, String::new(), String::new()));
+    }
 
-    // 2. write_file + append_file + read_file parity.
+    // 2. write_file + append_file + read_file parity (and missing dir error).
     let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("io-append-data.txt");
     let data_str = data.to_string_lossy().into_owned();
     let append_prog = file(
@@ -1131,9 +1138,40 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         build_and_run(&append_prog, "io-append-bin"),
         (OK, "Ok \"hello world\"\n".to_string(), String::new())
     );
+    let missing_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-dir/log.txt");
+    let append_missing = file(
+        "io-append-missing.ruchy",
+        &format!(
+            "def main : Result Nat IoError := append_file \"{}\" \"x\"\n",
+            missing_dir.to_string_lossy()
+        ),
+    );
+    assert_eq!(
+        ruchy(&["run", &append_missing]),
+        (OK, "Err NotFound\n".to_string(), String::new())
+    );
 
     // 3. remove_file refuses unsafe paths and removes a regular temp file in both modes.
-    for (idx, lit) in ["", "/", "a/", "a/.", "a\\0b", "../x"].iter().enumerate() {
+    for (idx, &lit) in [
+        "",
+        "/",
+        "///",
+        ".",
+        "./.",
+        "/.",
+        "..",
+        "../x",
+        "a/../b",
+        "/tmp/../x",
+        "a/",
+        "a\\\\",
+        "a/.",
+        "a\\\\.",
+        "a\\0b",
+    ]
+    .iter()
+    .enumerate()
+    {
         let bad = file(
             &format!("io-rm-bad-{idx}.ruchy"),
             &format!("def main : Result () IoError := remove_file \"{lit}\"\n"),
@@ -1143,11 +1181,13 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
             (OK, "Err Denied\n".to_string(), String::new()),
             "run unsafe remove_file {lit}"
         );
-        assert_eq!(
-            build_and_run(&bad, &format!("io-rm-bad-{idx}-bin")),
-            (OK, "Err Denied\n".to_string(), String::new()),
-            "build unsafe remove_file {lit}"
-        );
+        if idx < 6 || lit == "a/" || lit == "a/." || lit == "a\\0b" || lit == "../x" {
+            assert_eq!(
+                build_and_run(&bad, &format!("io-rm-bad-{idx}-bin")),
+                (OK, "Err Denied\n".to_string(), String::new()),
+                "build unsafe remove_file {lit}"
+            );
+        }
     }
 
     let victim = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("io-rm-victim.txt");
@@ -1162,6 +1202,10 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         (OK, "Ok ()\n".to_string(), String::new())
     );
     assert!(!victim.exists());
+    assert_eq!(
+        ruchy(&["run", &rm_ok]),
+        (OK, "Err NotFound\n".to_string(), String::new())
+    );
 
     std::fs::write(&victim, "bye").unwrap();
     assert_eq!(
