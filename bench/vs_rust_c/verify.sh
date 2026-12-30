@@ -5,12 +5,12 @@
 #   2. Zero baseline flag/source tampering across all .rs/.c/.h files
 #   3. Anti-clone pairwise Jaccard token-set similarity < 0.85 (pure awk, comments stripped)
 #   4. 4-way byte-for-byte non-empty output parity:
-#      ruchy run == ruchy build [--prove] == rustc -C opt-level=3 == cc -O3 -std=c11 -lm
+#      ruchy run == ruchy build [--prove] == rustc -C opt-level=3 == cc -O3 -std=c11 -ffp-contract=off -Wall -Wextra -Werror -lm
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-MIN_TRIPLETS="${MIN_TRIPLETS:-40}"
+MIN_TRIPLETS="${MIN_TRIPLETS:-75}"
 MAX_JACCARD="${MAX_JACCARD:-0.85}"
 RUCHY_BUILD_PROVE="${RUCHY_BUILD_PROVE:-0}"
 
@@ -237,7 +237,7 @@ check_triplet_parity() {
         return 1
     }
 
-    cc -O3 -std=c11 "${c_src}" -lm -o "${c_exe}" || {
+    cc -O3 -std=c11 -ffp-contract=off -Wall -Wextra -Werror "${c_src}" -lm -o "${c_exe}" || {
         printf 'BUILD FAIL [%s]: cc failed\n' "${name}" >&2
         return 1
     }
