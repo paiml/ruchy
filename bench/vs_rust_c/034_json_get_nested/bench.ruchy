@@ -1,0 +1,3 @@
+def main : Result Str IoError :=
+  let payload := "{\"service\":{\"region\":\"us-east-1\",\"replicas\":4,\"owner\":{\"team\":\"core\"}}}"
+  json_get payload "service.owner.team"

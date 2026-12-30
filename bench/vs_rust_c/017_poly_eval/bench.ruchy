@@ -1,0 +1,16 @@
+def horner_deg6 (x : f64) : f64 :=
+  let c6 := 0.0625
+  let c5 := -0.125
+  let c4 := 0.25
+  let c3 := -0.5
+  let c2 := 0.75
+  let c1 := -0.25
+  let c0 := 1.0
+  (((((c6 * x + c5) * x + c4) * x + c3) * x + c2) * x + c1) * x + c0
+
+def main : f64 :=
+  let mut integral := 0.0
+  for k in 0..512 do
+    let pt := nat_to_f64 k * 0.00390625 - 1.0
+    integral := integral + horner_deg6 pt
+  nearest_f64 (integral * 1000.0)

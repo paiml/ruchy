@@ -1,0 +1,14 @@
+def main : f64 :=
+  let width := 256
+  let mut curr := zeros width
+  let mut next := zeros width
+  for pos in 0..width do
+    curr[pos] := nat_to_f64 ((pos * 11) % 23) * 0.5
+  for step in 0..16 do
+    next[0] := curr[0]
+    next[width - 1] := curr[width - 1]
+    for pos in 1..(width - 1) do
+      next[pos] := 0.25 * curr[pos - 1] + 0.5 * curr[pos] + 0.25 * curr[pos + 1]
+    for pos in 0..width do
+      curr[pos] := next[pos]
+  nearest_f64 (sum curr * 100.0)

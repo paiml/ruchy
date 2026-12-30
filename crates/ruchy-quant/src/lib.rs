@@ -76,17 +76,28 @@ mod tests {
     fn f16_infinities_and_nans() {
         let pos_inf = f16_to_f32(0x7c00);
         assert!(pos_inf.is_infinite() && pos_inf.is_sign_positive());
+        assert_eq!(pos_inf.to_bits(), 0x7f80_0000);
 
         let neg_inf = f16_to_f32(0xfc00);
         assert!(neg_inf.is_infinite() && neg_inf.is_sign_negative());
+        assert_eq!(neg_inf.to_bits(), 0xff80_0000);
 
-        // Canonical quiet NaN, signaling NaN, and negative NaN.
+        // Canonical qNaN, quietened sNaN with payload, negative qNaN, negative sNaN.
         let qnan = f16_to_f32(0x7e00);
         assert!(qnan.is_nan());
+        assert_eq!(qnan.to_bits(), 0x7fc0_0000);
+
         let snan = f16_to_f32(0x7c01);
         assert!(snan.is_nan());
-        let neg_nan = f16_to_f32(0xfe00);
-        assert!(neg_nan.is_nan());
+        assert_eq!(snan.to_bits(), 0x7fc0_2000);
+
+        let neg_qnan = f16_to_f32(0xfe00);
+        assert!(neg_qnan.is_nan());
+        assert_eq!(neg_qnan.to_bits(), 0xffc0_0000);
+
+        let neg_snan = f16_to_f32(0xfdff);
+        assert!(neg_snan.is_nan());
+        assert_eq!(neg_snan.to_bits(), 0xffff_e000);
     }
 
     // ---- Layout & offset bounds ----
@@ -193,7 +204,7 @@ mod tests {
                 verify_subblock_index_bounds(fmt, usize::MAX, usize::MAX),
                 Err(QuantError::ArithmeticOverflow)
             );
-            // Near-boundary addition overflow in checked_elem_offset:
+            // Exact max valid block index and next block overflow.
             let max_blocks = usize::MAX / fmt.block_elems();
             assert_eq!(
                 fmt.checked_elem_offset(max_blocks, fmt.block_elems() - 1),
@@ -201,6 +212,19 @@ mod tests {
             );
             assert_eq!(
                 fmt.checked_elem_offset(max_blocks + 1, 0),
+                Err(QuantError::ArithmeticOverflow)
+            );
+
+            // Sub-block end-offset addition overflow (start + sub_elems == usize::MAX + 1).
+            assert_eq!(
+                fmt.checked_subblock_elem_range(max_blocks, fmt.subblock_count() - 1),
+                Err(QuantError::ArithmeticOverflow)
+            );
+
+            // total_elems overflow in verify_subblock_index_bounds even when
+            // required_bytes does not overflow (Q4_0, Q4K, Q6K have block_elems > block_bytes).
+            assert_eq!(
+                verify_subblock_index_bounds(fmt, max_blocks + 1, usize::MAX),
                 Err(QuantError::ArithmeticOverflow)
             );
         }
@@ -238,6 +262,11 @@ mod tests {
                 })
             );
 
+            // Aligned prefix buffer (byte_len > required_bytes, multiple of block_bytes) accepted.
+            let prefix = verify_subblock_index_bounds(fmt, 2, 3 * bb).expect("aligned prefix");
+            assert_eq!(prefix.num_blocks, 2);
+            assert_eq!(prefix.required_bytes, 2 * bb);
+
             // Trailing unaligned byte beyond required_bytes.
             assert_eq!(
                 verify_subblock_index_bounds(fmt, 3, 3 * bb + 1),
@@ -264,8 +293,19 @@ mod tests {
             })
         );
 
-        // Q4K with NaN dmin
+        // Q4K with NaN d (bytes 0..2)
         let mut q4k = vec![0u8; Q4K_BLOCK_BYTES];
+        q4k[0..2].copy_from_slice(&0x7c01_u16.to_le_bytes()); // signaling NaN
+        q4k[2..4].copy_from_slice(&0x3c00_u16.to_le_bytes());
+        assert_eq!(
+            verify_buffer_scales(QuantFormat::Q4K, &q4k),
+            Err(QuantError::NonFiniteScale {
+                block_idx: 0,
+                bits: 0x7c01,
+            })
+        );
+
+        // Q4K with NaN dmin (bytes 2..4)
         q4k[0..2].copy_from_slice(&0x3c00_u16.to_le_bytes());
         q4k[2..4].copy_from_slice(&0x7e00_u16.to_le_bytes());
         assert_eq!(
@@ -325,9 +365,58 @@ mod tests {
     }
 
     #[test]
+    fn q4_0_raw_asymmetric_ggml_byte_fixture() {
+        // Raw GGML block_q4_0: scale = 1.0 (0x3c00 LE), strictly asymmetric nibble pairs.
+        let mut raw = [0u8; Q4_0_BLOCK_BYTES];
+        raw[0] = 0x00;
+        raw[1] = 0x3c;
+        raw[2] = 0xf0; // low=0 -> -8.0 at idx 0; high=15 -> 7.0 at idx 16
+        raw[3] = 0x1e; // low=14 -> 6.0 at idx 1; high=1 -> -7.0 at idx 17
+        for byte in &mut raw[4..Q4_0_BLOCK_BYTES] {
+            *byte = 0x98; // low=8 -> 0.0; high=9 -> 1.0
+        }
+
+        let mut dec = [0.0_f32; 32];
+        dequant_q4_0_block(&raw, &mut dec).expect("dequant raw fixture");
+        assert_eq!(dec[0], -8.0_f32);
+        assert_eq!(dec[16], 7.0_f32);
+        assert_eq!(dec[1], 6.0_f32);
+        assert_eq!(dec[17], -7.0_f32);
+        assert_eq!(dec[2], 0.0_f32);
+        assert_eq!(dec[18], 1.0_f32);
+
+        // One-hot dot checks fail immediately if low/high nibbles are swapped.
+        let mut rhs_lo = [0.0_f32; 32];
+        rhs_lo[0] = 1.0;
+        assert_eq!(dot_q4_0_f32(&raw, &rhs_lo), Ok(-8.0_f32));
+
+        let mut rhs_hi = [0.0_f32; 32];
+        rhs_hi[16] = 1.0;
+        assert_eq!(dot_q4_0_f32(&raw, &rhs_hi), Ok(7.0_f32));
+    }
+
+    #[test]
     fn q4_0_dequant_and_dot_exact_agreement() {
-        let nib0: [u8; 32] = std::array::from_fn(|i| (i % 16) as u8);
-        let nib1: [u8; 32] = std::array::from_fn(|i| ((15 - (i % 16)) ^ 3) as u8);
+        // Strictly asymmetric nibbles: lo != hi on every lane 0..16.
+        let nib0: [u8; 32] = std::array::from_fn(|i| {
+            if i < 16 {
+                i as u8
+            } else {
+                (((i - 16) + 5) & 0x0f) as u8
+            }
+        });
+        let nib1: [u8; 32] = std::array::from_fn(|i| {
+            if i < 16 {
+                (15 - i) as u8
+            } else {
+                (((i - 16) ^ 0x0a) & 0x0f) as u8
+            }
+        });
+        for j in 0..16 {
+            assert_ne!(nib0[j], nib0[j + 16]);
+            assert_ne!(nib1[j], nib1[j + 16]);
+        }
+
         // Scale 0.5 (0x3800) and -0.25 (0xb400)
         let b0 = make_q4_0_block(0x3800, &nib0);
         let b1 = make_q4_0_block(0xb400, &nib1);
@@ -337,12 +426,12 @@ mod tests {
         dequant_q4_0_block(&b0, &mut dec0).expect("dequant b0");
         dequant_q4_0_block(&b1, &mut dec1).expect("dequant b1");
 
-        // Spot-check GGML split-half mapping:
-        // nibble 0 -> -8 * 0.5 = -4.0; nibble 8 -> 0.0; nibble 15 -> 7 * 0.5 = 3.5.
+        // Spot-check GGML split-half mapping with asymmetric low/high values:
+        // idx 0: nibble 0 -> -8 * 0.5 = -4.0; idx 16: nibble 5 -> -3 * 0.5 = -1.5.
         assert_eq!(dec0[0], -4.0_f32);
         assert_eq!(dec0[8], 0.0_f32);
         assert_eq!(dec0[15], 3.5_f32);
-        assert_eq!(dec0[16], -4.0_f32);
+        assert_eq!(dec0[16], -1.5_f32);
 
         let mut blocks = Vec::with_capacity(Q4_0_BLOCK_BYTES * 2);
         blocks.extend_from_slice(&b0);
@@ -360,7 +449,8 @@ mod tests {
 
     #[test]
     fn q8_0_dequant_and_dot_exact_agreement() {
-        let qs0: [i8; 32] = std::array::from_fn(|i| ((i as i16) * 4 - 64) as i8);
+        let mut qs0: [i8; 32] = std::array::from_fn(|i| ((i as i16) * 4 - 64) as i8);
+        qs0[31] = i8::MIN; // 0x80 (-128) edge case
         let qs1: [i8; 32] = std::array::from_fn(|i| (127_i16 - (i as i16) * 8) as i8);
         // Scale 0.0625 (0x2c00) and 1.5 (0x3e00)
         let b0 = make_q8_0_block(0x2c00, &qs0);
@@ -372,6 +462,7 @@ mod tests {
         dequant_q8_0_block(&b1, &mut dec1).expect("dequant b1");
 
         assert_eq!(dec0[0], -64.0_f32 * 0.0625_f32);
+        assert_eq!(dec0[31], -128.0_f32 * 0.0625_f32);
         assert_eq!(dec1[0], 127.0_f32 * 1.5_f32);
 
         let mut blocks = Vec::with_capacity(Q8_0_BLOCK_BYTES * 2);
@@ -392,13 +483,21 @@ mod tests {
     fn kernels_fail_closed_on_truncation_mismatch_and_non_finite_scale() {
         let mut out = [0.0_f32; 32];
 
-        // Truncated block slices.
+        // Truncated and over-long single block slices.
         assert_eq!(
             dequant_q4_0_block(&[0u8; 17], &mut out),
             Err(QuantError::InvalidBlockLength {
                 format: QuantFormat::Q4_0,
                 expected: Q4_0_BLOCK_BYTES,
                 actual: 17,
+            })
+        );
+        assert_eq!(
+            dequant_q4_0_block(&[0u8; 19], &mut out),
+            Err(QuantError::InvalidBlockLength {
+                format: QuantFormat::Q4_0,
+                expected: Q4_0_BLOCK_BYTES,
+                actual: 19,
             })
         );
         assert_eq!(
@@ -409,9 +508,17 @@ mod tests {
                 actual: 33,
             })
         );
+        assert_eq!(
+            dequant_q8_0_block(&[0u8; 35], &mut out),
+            Err(QuantError::InvalidBlockLength {
+                format: QuantFormat::Q8_0,
+                expected: Q8_0_BLOCK_BYTES,
+                actual: 35,
+            })
+        );
 
-        // Non-finite scales (+Inf, -Inf, NaN).
-        for bad_bits in [0x7c00_u16, 0xfc00_u16, 0x7e00_u16] {
+        // Non-finite scales (+Inf, -Inf, qNaN, +sNaN, -sNaN).
+        for bad_bits in [0x7c00_u16, 0xfc00_u16, 0x7e00_u16, 0x7c01_u16, 0xfc01_u16] {
             let b4 = make_q4_0_block(bad_bits, &[0; 32]);
             assert_eq!(
                 dequant_q4_0_block(&b4, &mut out),
@@ -428,6 +535,18 @@ mod tests {
                 })
             );
 
+            // Non-finite scale at block_idx > 0 in dot_q4_0_f32.
+            let mut two_q4 = Vec::with_capacity(Q4_0_BLOCK_BYTES * 2);
+            two_q4.extend_from_slice(&make_q4_0_block(0x3c00, &[8; 32]));
+            two_q4.extend_from_slice(&b4);
+            assert_eq!(
+                dot_q4_0_f32(&two_q4, &[1.0_f32; 64]),
+                Err(QuantError::NonFiniteScale {
+                    block_idx: 1,
+                    bits: bad_bits,
+                })
+            );
+
             let b8 = make_q8_0_block(bad_bits, &[0; 32]);
             assert_eq!(
                 dequant_q8_0_block(&b8, &mut out),
@@ -440,6 +559,18 @@ mod tests {
                 dot_q8_0_f32(&b8, &[1.0_f32; 32]),
                 Err(QuantError::NonFiniteScale {
                     block_idx: 0,
+                    bits: bad_bits,
+                })
+            );
+
+            // Non-finite scale at block_idx > 0 in dot_q8_0_f32.
+            let mut two_q8 = Vec::with_capacity(Q8_0_BLOCK_BYTES * 2);
+            two_q8.extend_from_slice(&make_q8_0_block(0x3c00, &[0; 32]));
+            two_q8.extend_from_slice(&b8);
+            assert_eq!(
+                dot_q8_0_f32(&two_q8, &[1.0_f32; 64]),
+                Err(QuantError::NonFiniteScale {
+                    block_idx: 1,
                     bits: bad_bits,
                 })
             );
@@ -500,5 +631,37 @@ mod tests {
         // Empty slices succeed with 0.0.
         assert_eq!(dot_q4_0_f32(&[], &[]), Ok(0.0_f32));
         assert_eq!(dot_q8_0_f32(&[], &[]), Ok(0.0_f32));
+    }
+
+    #[test]
+    fn dot_kernels_fail_closed_on_non_finite_activations_and_overflow() {
+        let zero_q4 = make_q4_0_block(0x3c00, &[8; 32]); // all weights == 0.0
+        let zero_q8 = make_q8_0_block(0x3c00, &[0; 32]); // all weights == 0.0
+
+        for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut rhs = [1.0_f32; 32];
+            rhs[17] = bad_val;
+            assert_eq!(
+                dot_q4_0_f32(&zero_q4, &rhs),
+                Err(QuantError::NonFiniteActivation { elem_index: 17 })
+            );
+            assert_eq!(
+                dot_q8_0_f32(&zero_q8, &rhs),
+                Err(QuantError::NonFiniteActivation { elem_index: 17 })
+            );
+        }
+
+        // Finite inputs that overflow f32 accumulation: d = 2.0 (0x4000), weight = +1, rhs = f32::MAX.
+        let pos_q4 = make_q4_0_block(0x4000, &[9; 32]); // (9 - 8) * 2.0 = +2.0
+        let pos_q8 = make_q8_0_block(0x4000, &[1; 32]); // 1 * 2.0 = +2.0
+        let huge_rhs = [f32::MAX; 32];
+        assert_eq!(
+            dot_q4_0_f32(&pos_q4, &huge_rhs),
+            Err(QuantError::NonFiniteOutput)
+        );
+        assert_eq!(
+            dot_q8_0_f32(&pos_q8, &huge_rhs),
+            Err(QuantError::NonFiniteOutput)
+        );
     }
 }

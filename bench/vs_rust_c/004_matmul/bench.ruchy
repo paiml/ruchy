@@ -1,0 +1,15 @@
+def main : f64 :=
+  let dim := 32
+  let cells := dim * dim
+  let mut left_m := zeros cells
+  let mut right_m := zeros cells
+  let mut prod_m := zeros cells
+  for i in 0..cells do
+    left_m[i] := nat_to_f64 ((i % 7) + 1) * 0.25
+    right_m[i] := nat_to_f64 (((i * 3) % 5) + 1) * 0.25
+  for r in 0..dim do
+    for k in 0..dim do
+      let pivot := left_m[r * dim + k]
+      for c in 0..dim do
+        prod_m[r * dim + c] := prod_m[r * dim + c] + pivot * right_m[k * dim + c]
+  nearest_f64 (sum prod_m * 16.0)

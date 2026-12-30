@@ -1,0 +1,21 @@
+def dense_gemv (mat : Vec f64 ?) (vec : Vec f64 ?) (rows : Nat) (cols : Nat) : f64 :=
+  let mut checksum := 0.0
+  for r in 0..rows do
+    let base := r * cols
+    let mut row_acc := 0.0
+    for c in 0..cols do
+      row_acc := row_acc + mat[base + c] * vec[c]
+    checksum := checksum + row_acc
+  checksum
+
+def main : f64 :=
+  let rows := 64
+  let cols := 48
+  let mut mat := zeros (rows * cols)
+  let mut vec := zeros cols
+  for r in 0..rows do
+    for c in 0..cols do
+      mat[r * cols + c] := nat_to_f64 ((r * 3 + c * 5) % 17) * 0.25
+  for c in 0..cols do
+    vec[c] := nat_to_f64 ((c * 2 + 1) % 9) * 0.5
+  nearest_f64 (dense_gemv mat vec rows cols * 8.0)

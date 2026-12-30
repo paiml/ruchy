@@ -64,10 +64,20 @@ pub fn dequant_q8_0_block(
     Ok(())
 }
 
+fn validate_finite_activations(rhs: &[f32]) -> Result<(), QuantError> {
+    for (elem_index, &x) in rhs.iter().enumerate() {
+        if !x.is_finite() {
+            return Err(QuantError::NonFiniteActivation { elem_index });
+        }
+    }
+    Ok(())
+}
+
 /// Computes the dot product of a `Q4_0`-quantized vector against an `f32` slice.
 ///
 /// Accumulates in exact scalar index order `0..rhs.len()`, matching sequential
-/// `dequant_q4_0_block` followed by an `f32` dot product bit-for-bit.
+/// `dequant_q4_0_block` followed by an `f32` dot product bit-for-bit. Fails
+/// closed on non-finite `rhs` activations or non-finite accumulator overflow.
 pub fn dot_q4_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
     let expected_bytes = QuantFormat::Q4_0.checked_byte_len(rhs.len())?;
     if blocks.len() < expected_bytes {
@@ -84,6 +94,7 @@ pub fn dot_q4_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
             actual_bytes: blocks.len(),
         });
     }
+    validate_finite_activations(rhs)?;
 
     let (block_chunks, _) = blocks.as_chunks::<Q4_0_BLOCK_BYTES>();
     let (rhs_chunks, _) = rhs.as_chunks::<Q4_0_BLOCK_ELEMS>();
@@ -104,13 +115,17 @@ pub fn dot_q4_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
             acc += ((hi as f32) * d) * x_chunk[j + 16];
         }
     }
+    if !acc.is_finite() {
+        return Err(QuantError::NonFiniteOutput);
+    }
     Ok(acc)
 }
 
 /// Computes the dot product of a `Q8_0`-quantized vector against an `f32` slice.
 ///
 /// Accumulates in exact scalar index order `0..rhs.len()`, matching sequential
-/// `dequant_q8_0_block` followed by an `f32` dot product bit-for-bit.
+/// `dequant_q8_0_block` followed by an `f32` dot product bit-for-bit. Fails
+/// closed on non-finite `rhs` activations or non-finite accumulator overflow.
 pub fn dot_q8_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
     let expected_bytes = QuantFormat::Q8_0.checked_byte_len(rhs.len())?;
     if blocks.len() < expected_bytes {
@@ -127,6 +142,7 @@ pub fn dot_q8_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
             actual_bytes: blocks.len(),
         });
     }
+    validate_finite_activations(rhs)?;
 
     let (block_chunks, _) = blocks.as_chunks::<Q8_0_BLOCK_BYTES>();
     let (rhs_chunks, _) = rhs.as_chunks::<Q8_0_BLOCK_ELEMS>();
@@ -141,6 +157,9 @@ pub fn dot_q8_0_f32(blocks: &[u8], rhs: &[f32]) -> Result<f32, QuantError> {
             let q = byte as i8;
             acc += (f32::from(q) * d) * x_chunk[j];
         }
+    }
+    if !acc.is_finite() {
+        return Err(QuantError::NonFiniteOutput);
     }
     Ok(acc)
 }

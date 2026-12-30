@@ -1,0 +1,10 @@
+def main : Nat :=
+  let key := [12345, 67890]
+  let mut acc := 0
+  for step in 0..32 do
+    let delta :=
+      match philox key [step, 0, 0, 1]
+      | None => 0
+      | Some lane => wrapping_add lane[0] lane[3]
+    acc := wrapping_add acc delta
+  acc

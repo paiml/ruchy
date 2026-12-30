@@ -8,4 +8,5 @@ aprender-sparse
 aprender-tensor
 ruchy
 ruchy-embed
+ruchy-lower
 ruchy-quant

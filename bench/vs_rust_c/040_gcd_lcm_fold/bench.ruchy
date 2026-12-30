@@ -1,0 +1,21 @@
+def euclid_gcd (a : Nat) (b : Nat) : Nat :=
+  let mut x := a
+  let mut y := b
+  for round in 0..64 do
+    if y == 0 then
+      x := x
+    else
+      let rem := x % y
+      x := y
+      y := rem
+  x
+
+def main : Nat :=
+  let mut acc_fold := 0
+  for i in 1..120 do
+    let p := i * 17 + 13
+    let q := i * 11 + 7
+    let g := euclid_gcd p q
+    let lcm := (p / g) * q
+    acc_fold := acc_fold + g + (lcm % 10007)
+  acc_fold

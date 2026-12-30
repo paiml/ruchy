@@ -1,0 +1,7 @@
+def main : f64 :=
+  let pts : Vec f32 ? := [0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 3.0, 4.0, 6.0, 0.0]
+  match knn_graph pts 5 2 2
+  | Err _ => -1.0
+  | Ok graph =>
+    let dists := graph.2
+    nearest_f64 (f32_to_f64 (sum_f32 dists) * 100.0)

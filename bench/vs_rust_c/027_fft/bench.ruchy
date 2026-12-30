@@ -1,0 +1,14 @@
+def main : f64 :=
+  let re_in : Vec f32 ? := [1.0, 2.0, 3.0, 4.0, 2.0, 1.0, 0.0, -1.0]
+  let im_in : Vec f32 ? := [0.0, 0.5, -0.5, 1.0, 0.0, -1.0, 0.5, 0.0]
+  match fft re_in im_in
+  | Err _ => -1.0
+  | Ok pair =>
+    let re_out := pair.0
+    let im_out := pair.1
+    let mut mag_sum := 0.0
+    for k in 0..8 do
+      let rx := f32_to_f64 re_out[k]
+      let ix := f32_to_f64 im_out[k]
+      mag_sum := mag_sum + sqrt_f64 (rx * rx + ix * ix)
+    nearest_f64 (mag_sum * 100.0)

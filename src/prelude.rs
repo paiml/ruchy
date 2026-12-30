@@ -879,14 +879,20 @@ mod tests {
         let release = format!("version = \"{APRENDER_VERSION}\"\n");
         let ours = |p: &&&str| p.starts_with("name = \"aprender-");
         let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
+        let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let embed_count = packages.iter().filter(is_embed).count();
+        let lower_count = packages.iter().filter(is_lower).count();
         let quant_count = packages.iter().filter(is_quant).count();
         assert!(embed_count <= 1);
+        assert!(lower_count <= 1);
         assert!(quant_count <= 1);
-        assert_eq!(packages.len(), 6 + embed_count + quant_count);
-        for p in packages.iter().filter(|p| is_embed(p) || is_quant(p)) {
+        assert_eq!(packages.len(), 6 + embed_count + lower_count + quant_count);
+        for p in packages
+            .iter()
+            .filter(|p| is_embed(p) || is_lower(p) || is_quant(p))
+        {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
                 "{p}"

@@ -1,0 +1,13 @@
+def main : f64 :=
+  let wave : Vec f32 ? := [1.0, 3.0, 2.0, 0.0, -1.0, -2.0, 1.0, 4.0]
+  match rfft wave
+  | Err _ => -1.0
+  | Ok spec =>
+    let re := spec.0
+    let im := spec.1
+    let mut power := 0.0
+    for k in 0..5 do
+      let rx := f32_to_f64 re[k]
+      let ix := f32_to_f64 im[k]
+      power := power + rx * rx + ix * ix
+    nearest_f64 (power * 100.0)

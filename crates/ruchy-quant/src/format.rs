@@ -94,6 +94,10 @@ pub enum QuantError {
     ArithmeticOverflow,
     /// Block header contains an Inf or NaN binary16 scale.
     NonFiniteScale { block_idx: usize, bits: u16 },
+    /// Input activation slice contains a NaN or infinite `f32` element.
+    NonFiniteActivation { elem_index: usize },
+    /// Accumulated dot-product output overflowed to a non-finite `f32`.
+    NonFiniteOutput,
 }
 
 impl fmt::Display for QuantError {
@@ -160,6 +164,10 @@ impl fmt::Display for QuantError {
                 f,
                 "block {block_idx}: non-finite f16 scale header (0x{bits:04x})"
             ),
+            Self::NonFiniteActivation { elem_index } => {
+                write!(f, "activation element {elem_index}: non-finite f32 value")
+            }
+            Self::NonFiniteOutput => write!(f, "quantized dot product overflowed to non-finite f32"),
         }
     }
 }
@@ -288,6 +296,12 @@ impl QuantFormat {
 
 /// Verifies that `num_blocks` of `format` fit safely inside a buffer of
 /// `byte_len` bytes without overflow, truncation, or unaligned trailing bytes.
+///
+/// Accepts aligned prefix buffers (`byte_len >= required_bytes` and
+/// `byte_len.is_multiple_of(format.block_bytes())`), allowing callers to
+/// validate a prefix of `num_blocks` blocks inside a larger block-aligned
+/// tensor allocation. Callers requiring an exact buffer length should check
+/// `bounds.required_bytes == byte_len`.
 pub fn verify_subblock_index_bounds(
     format: QuantFormat,
     num_blocks: usize,
