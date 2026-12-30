@@ -1,6 +1,7 @@
 //! Typed `apr-pretrain/v1` IR and multi-skin parsers (`.yaml`, `.ruchy`, `.en`).
 //! Zero third-party crates, zero `unsafe`, deterministic canonical IR bytes + SHA-256.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Input skin supported by `RUCHY-PRETRAIN-001`.
@@ -64,9 +65,16 @@ fn validate_stage(stage: &StageSpec) -> Result<(), String> {
         ));
     }
     let mut sum = 0u64;
+    let mut seen_domains = BTreeSet::new();
     for w in &stage.weights {
         if w.domain.trim().is_empty() {
             return Err(format!("pretrain: empty domain in stage '{}'", stage.name));
+        }
+        if !seen_domains.insert(w.domain.as_str()) {
+            return Err(format!(
+                "pretrain: duplicate domain '{}' in stage '{}'",
+                w.domain, stage.name
+            ));
         }
         if w.bps == 0 {
             return Err(format!(
@@ -99,7 +107,11 @@ impl PretrainIr {
         if self.stages.is_empty() {
             return Err("pretrain: at least one stage is required".to_string());
         }
+        let mut seen_stages = BTreeSet::new();
         for stage in &self.stages {
+            if !seen_stages.insert(stage.name.as_str()) {
+                return Err(format!("pretrain: duplicate stage name '{}'", stage.name));
+            }
             validate_stage(stage)?;
         }
         Ok(())
@@ -165,36 +177,47 @@ impl PretrainIr {
         Ok(())
     }
 
-    /// Deterministic canonical IR byte representation (independent of input skin).
+    /// Deterministic, length-prefixed canonical IR byte representation (independent of input skin).
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut s = String::new();
-        let _ = writeln!(s, "apr-pretrain/v1");
-        let _ = writeln!(s, "model={}", self.model_name);
-        let _ = writeln!(s, "base_vocab={}", self.base_vocab_size);
-        let _ = writeln!(s, "aligned_vocab={}", self.vocab_size_aligned);
-        let _ = writeln!(
-            s,
-            "batch={}:{}:{}:{}",
-            self.batch.seq_len,
-            self.batch.micro_batch_size,
-            self.batch.dp_world_size,
-            self.batch.global_batch_tokens
-        );
-        let _ = writeln!(
-            s,
-            "wsd={}:{}:{}",
-            self.wsd.warmup_steps, self.wsd.decay_steps, self.wsd.total_steps
+        fn push_lp(out: &mut Vec<u8>, tag: &str, val: &str) {
+            out.extend_from_slice(tag.as_bytes());
+            out.push(b':');
+            out.extend_from_slice(val.len().to_string().as_bytes());
+            out.push(b':');
+            out.extend_from_slice(val.as_bytes());
+            out.push(b'\n');
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"apr-pretrain/v1\n");
+        push_lp(&mut out, "model", &self.model_name);
+        let _ = std::io::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "base_vocab={}\naligned_vocab={}\nbatch={}:{}:{}:{}\nwsd={}:{}:{}\nstages={}\n",
+                self.base_vocab_size,
+                self.vocab_size_aligned,
+                self.batch.seq_len,
+                self.batch.micro_batch_size,
+                self.batch.dp_world_size,
+                self.batch.global_batch_tokens,
+                self.wsd.warmup_steps,
+                self.wsd.decay_steps,
+                self.wsd.total_steps,
+                self.stages.len()
+            ),
         );
         for st in &self.stages {
             let mut weights = st.weights.clone();
-            weights.sort_by(|a, b| a.domain.cmp(&b.domain));
-            let _ = write!(s, "stage={}", st.name);
+            weights.sort_by(|a, b| a.domain.cmp(&b.domain).then_with(|| a.bps.cmp(&b.bps)));
+            push_lp(&mut out, "stage", &st.name);
+            let _ =
+                std::io::Write::write_fmt(&mut out, format_args!("weights={}\n", weights.len()));
             for w in &weights {
-                let _ = write!(s, "|{}={}", w.domain, w.bps);
+                push_lp(&mut out, "domain", &w.domain);
+                let _ = std::io::Write::write_fmt(&mut out, format_args!("bps={}\n", w.bps));
             }
-            let _ = writeln!(s);
         }
-        s.into_bytes()
+        out
     }
 
     /// FIPS SHA-256 hex digest of the canonical typed IR (`PV-RUCHY-ML-002`).
@@ -249,6 +272,14 @@ struct Builder {
     stages: Vec<StageSpec>,
 }
 
+fn set_once<T>(slot: &mut Option<T>, key: &str, val: T) -> Result<(), String> {
+    if slot.is_some() {
+        return Err(format!("pretrain: duplicate key '{key}'"));
+    }
+    *slot = Some(val);
+    Ok(())
+}
+
 impl Builder {
     fn set_kv(&mut self, key: &str, val: &str) -> Result<(), String> {
         let v = val.trim().trim_matches('"').trim_matches('\'');
@@ -258,18 +289,18 @@ impl Builder {
                 .map_err(|_| format!("pretrain: invalid integer for {k}: '{v}'"))
         };
         match key {
-            "model" | "model_name" => self.model_name = Some(v.to_string()),
-            "base_vocab_size" => self.base_vocab_size = Some(parse_u64(key)?),
-            "vocab_size_aligned" => self.vocab_size_aligned = Some(parse_u64(key)?),
-            "seq_len" => self.seq_len = Some(parse_u64(key)?),
-            "micro_batch_size" => self.micro_batch_size = Some(parse_u64(key)?),
+            "model" | "model_name" => set_once(&mut self.model_name, "model_name", v.to_string())?,
+            "base_vocab_size" => set_once(&mut self.base_vocab_size, key, parse_u64(key)?)?,
+            "vocab_size_aligned" => set_once(&mut self.vocab_size_aligned, key, parse_u64(key)?)?,
+            "seq_len" => set_once(&mut self.seq_len, key, parse_u64(key)?)?,
+            "micro_batch_size" => set_once(&mut self.micro_batch_size, key, parse_u64(key)?)?,
             "dp_world_size" | "data_parallel_world_size" => {
-                self.dp_world_size = Some(parse_u64(key)?)
+                set_once(&mut self.dp_world_size, "dp_world_size", parse_u64(key)?)?
             }
-            "global_batch_tokens" => self.global_batch_tokens = Some(parse_u64(key)?),
-            "warmup_steps" => self.warmup_steps = Some(parse_u64(key)?),
-            "decay_steps" => self.decay_steps = Some(parse_u64(key)?),
-            "total_steps" => self.total_steps = Some(parse_u64(key)?),
+            "global_batch_tokens" => set_once(&mut self.global_batch_tokens, key, parse_u64(key)?)?,
+            "warmup_steps" => set_once(&mut self.warmup_steps, key, parse_u64(key)?)?,
+            "decay_steps" => set_once(&mut self.decay_steps, key, parse_u64(key)?)?,
+            "total_steps" => set_once(&mut self.total_steps, key, parse_u64(key)?)?,
             "schema" | "version" => {}
             other => return Err(format!("pretrain: unknown key '{other}'")),
         }
@@ -304,6 +335,30 @@ impl Builder {
     }
 }
 
+fn strip_comment<'a>(raw: &'a str, marker: &str) -> &'a str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = raw.as_bytes();
+    let m = marker.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' && in_double {
+            i += 2;
+            continue;
+        }
+        if b == b'"' && !in_single {
+            in_double = !in_double;
+        } else if b == b'\'' && !in_double {
+            in_single = !in_single;
+        } else if !in_single && !in_double && bytes[i..].starts_with(m) {
+            return &raw[..i];
+        }
+        i += 1;
+    }
+    raw
+}
+
 fn push_weight(b: &mut Builder, dom: &str, val: &str, skin: &str) -> Result<(), String> {
     let bps = val
         .trim()
@@ -316,7 +371,7 @@ fn push_weight(b: &mut Builder, dom: &str, val: &str, skin: &str) -> Result<(), 
         .last_mut()
         .ok_or_else(|| format!("pretrain {skin}: weight outside stage"))?;
     cur.weights.push(MixtureWeight {
-        domain: dom.trim().to_string(),
+        domain: dom.trim().trim_matches('"').trim_matches('\'').to_string(),
         bps,
     });
     Ok(())
@@ -346,7 +401,9 @@ fn parse_yaml_stage_line(
             .ok_or_else(|| format!("pretrain yaml: bad weight entry '{trimmed}'"))?;
         return push_weight(b, dom, val, "yaml");
     }
-    Ok(())
+    Err(format!(
+        "pretrain yaml: unexpected line in stages block: '{trimmed}'"
+    ))
 }
 
 fn parse_yaml(text: &str) -> Result<PretrainIr, String> {
@@ -355,7 +412,7 @@ fn parse_yaml(text: &str) -> Result<PretrainIr, String> {
     let mut in_weights = false;
 
     for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim_end();
+        let line = strip_comment(raw, "#").trim_end();
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -371,6 +428,10 @@ fn parse_yaml(text: &str) -> Result<PretrainIr, String> {
             }
         } else if in_stages {
             parse_yaml_stage_line(&mut b, trimmed, &mut in_weights)?;
+        } else {
+            return Err(format!(
+                "pretrain yaml: unexpected indented line outside stages: '{trimmed}'"
+            ));
         }
     }
     b.finish()
@@ -381,7 +442,7 @@ fn parse_ruchy(text: &str) -> Result<PretrainIr, String> {
     let mut in_stage = false;
 
     for raw in text.lines() {
-        let line = raw.split("--").next().unwrap_or("").trim();
+        let line = strip_comment(raw, "--").trim();
         if line.is_empty() || line == "pretrain {" {
             continue;
         }
@@ -429,12 +490,12 @@ fn parse_english_stage(b: &mut Builder, rest: &str) -> Result<(), String> {
             .parse::<u64>()
             .map_err(|_| format!("pretrain en: bad bps '{}'", parts[1]))?;
         weights.push(MixtureWeight {
-            domain: parts[0].to_string(),
+            domain: parts[0].trim_matches('"').trim_matches('\'').to_string(),
             bps,
         });
     }
     b.stages.push(StageSpec {
-        name: name.trim().to_string(),
+        name: name.trim().trim_matches('"').trim_matches('\'').to_string(),
         weights,
     });
     Ok(())
@@ -493,12 +554,7 @@ fn parse_english_sentence(b: &mut Builder, line: &str) -> Result<(), String> {
 fn parse_english(text: &str) -> Result<PretrainIr, String> {
     let mut b = Builder::default();
     for raw in text.lines() {
-        let line = raw
-            .split('#')
-            .next()
-            .unwrap_or("")
-            .trim()
-            .trim_end_matches('.');
+        let line = strip_comment(raw, "#").trim().trim_end_matches('.');
         if !line.is_empty() {
             parse_english_sentence(&mut b, line)?;
         }
@@ -601,5 +657,51 @@ Stage foundation: math 2500, code 5500, docs 500, web 1500.
         let bad = SAMPLE_YAML.replace("decay_steps: 2000", "decay_steps: 9000");
         let ir = parse_skin(PretrainSkin::Yaml, &bad).expect("parse");
         assert!(ir.validate().is_err());
+    }
+
+    #[test]
+    fn falsify_duplicate_domain_and_stage_rejected() {
+        let dup_domain = SAMPLE_YAML.replace("docs: 500", "code: 500");
+        let ir = parse_skin(PretrainSkin::Yaml, &dup_domain).expect("parse");
+        assert!(ir.validate().is_err());
+
+        let dup_stage =
+            format!("{SAMPLE_YAML}  - name: foundation\n    weights:\n      code: 10000\n");
+        let ir2 = parse_skin(PretrainSkin::Yaml, &dup_stage).expect("parse");
+        assert!(ir2.validate().is_err());
+    }
+
+    #[test]
+    fn falsify_malformed_yaml_and_duplicate_key_rejected() {
+        let bad_indent = format!("  stray_key: 1\n{SAMPLE_YAML}");
+        assert!(parse_skin(PretrainSkin::Yaml, &bad_indent).is_err());
+
+        let bad_stage_key = SAMPLE_YAML.replace("weights:", "weight:");
+        assert!(parse_skin(PretrainSkin::Yaml, &bad_stage_key).is_err());
+
+        let dup_key = format!("{SAMPLE_YAML}seq_len: 2048\n");
+        assert!(parse_skin(PretrainSkin::Yaml, &dup_key).is_err());
+    }
+
+    #[test]
+    fn canonical_bytes_prevent_delimiter_collisions() {
+        let mut a = parse_skin(PretrainSkin::Yaml, SAMPLE_YAML).expect("parse");
+        let mut b = a.clone();
+        a.stages = vec![StageSpec {
+            name: "x|a=5000".to_string(),
+            weights: vec![MixtureWeight {
+                domain: "b".to_string(),
+                bps: 10_000,
+            }],
+        }];
+        b.stages = vec![StageSpec {
+            name: "x".to_string(),
+            weights: vec![MixtureWeight {
+                domain: "a=5000|b".to_string(),
+                bps: 10_000,
+            }],
+        }];
+        assert_ne!(a.canonical_bytes(), b.canonical_bytes());
+        assert_ne!(a.ir_sha256_hex(), b.ir_sha256_hex());
     }
 }

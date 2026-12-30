@@ -86,25 +86,47 @@ pub fn emit_rust_config(ir: &PretrainIr) -> String {
     out
 }
 
+fn yaml_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Emit a `pv` `.contract.yaml` manifest binding this config to `PV-RUCHY-ML-002`.
+/// Status is emitted as `pending` until Lean 4.37.1 discharges the generated obligations.
 pub fn emit_pv_contract(ir: &PretrainIr) -> String {
     let hash = ir.ir_sha256_hex();
     let mut out = String::new();
     let _ = writeln!(out, "schema: pv-contract/v1");
     let _ = writeln!(out, "contract_id: PV-RUCHY-ML-002");
-    let _ = writeln!(out, "model_name: {:?}", ir.model_name);
+    let _ = writeln!(out, "model_name: {}", yaml_double_quoted(&ir.model_name));
     let _ = writeln!(out, "ir_sha256: \"{hash}\"");
     let _ = writeln!(out, "invariants:");
     let _ = writeln!(out, "  - id: mixture_conservation_10000_bps");
-    let _ = writeln!(out, "    status: proved");
+    let _ = writeln!(out, "    status: pending");
     let _ = writeln!(out, "    lean: Ruchy.ML.PV002.ValidStage");
     let _ = writeln!(out, "  - id: vocab_128_alignment");
-    let _ = writeln!(out, "    status: proved");
+    let _ = writeln!(out, "    status: pending");
     let _ = writeln!(out, "    lean: Ruchy.ML.PV002.alignVocab128_multiple");
     let _ = writeln!(out, "  - id: deterministic_batch_geometry");
-    let _ = writeln!(out, "    status: proved");
+    let _ = writeln!(out, "    status: pending");
+    let _ = writeln!(out, "    lean: Ruchy.ML.PV002.ValidBatchGeometry");
     let _ = writeln!(out, "  - id: wsd_schedule_soundness");
-    let _ = writeln!(out, "    status: proved");
+    let _ = writeln!(out, "    status: pending");
     let _ = writeln!(out, "    lean: Ruchy.ML.PV002.wsd_plateau_exact");
     out
 }
@@ -122,11 +144,20 @@ pub fn emit_lean_obligations(ir: &PretrainIr) -> String {
         "theorem vocab_aligned : {} % 128 = 0 ∧ {} ≤ {} := by decide",
         ir.vocab_size_aligned, ir.base_vocab_size, ir.vocab_size_aligned
     );
-    let unit = ir.batch.seq_len * ir.batch.micro_batch_size * ir.batch.dp_world_size;
+    let unit_expr = match u128::from(ir.batch.seq_len)
+        .checked_mul(u128::from(ir.batch.micro_batch_size))
+        .and_then(|v| v.checked_mul(u128::from(ir.batch.dp_world_size)))
+    {
+        Some(unit) => unit.to_string(),
+        None => format!(
+            "({} * {} * {})",
+            ir.batch.seq_len, ir.batch.micro_batch_size, ir.batch.dp_world_size
+        ),
+    };
     let _ = writeln!(
         out,
-        "theorem batch_exact : {} % {} = 0 ∧ 0 < {} := by decide",
-        ir.batch.global_batch_tokens, unit, ir.batch.global_batch_tokens
+        "theorem batch_exact : {} % {} = 0 ∧ 0 < {} ∧ 0 < {} := by decide",
+        ir.batch.global_batch_tokens, unit_expr, ir.batch.global_batch_tokens, unit_expr
     );
     let _ = writeln!(
         out,
@@ -134,11 +165,20 @@ pub fn emit_lean_obligations(ir: &PretrainIr) -> String {
         ir.wsd.warmup_steps, ir.wsd.decay_steps, ir.wsd.total_steps
     );
     for (idx, stage) in ir.stages.iter().enumerate() {
-        let sum_expr: Vec<String> = stage.weights.iter().map(|w| w.bps.to_string()).collect();
+        let mut weights = stage.weights.clone();
+        weights.sort_by(|a, b| a.domain.cmp(&b.domain).then_with(|| a.bps.cmp(&b.bps)));
+        let sum_expr = if weights.is_empty() {
+            "0".to_string()
+        } else {
+            weights
+                .iter()
+                .map(|w| w.bps.to_string())
+                .collect::<Vec<String>>()
+                .join(" + ")
+        };
         let _ = writeln!(
             out,
-            "theorem stage_{idx}_bps : {} = 10000 := by decide",
-            sum_expr.join(" + ")
+            "theorem stage_{idx}_bps : {sum_expr} = 10000 := by decide"
         );
     }
     let _ = writeln!(out, "end PretrainConfigCheck");
@@ -181,6 +221,19 @@ stages:
         assert!(rs.contains(&h));
         assert!(pv.contains(&h));
         assert!(pv.contains("PV-RUCHY-ML-002"));
+        assert!(pv.contains("status: pending"));
+        assert!(!pv.contains("status: proved"));
+        assert!(pv.contains("Ruchy.ML.PV002.ValidBatchGeometry"));
         assert!(lean.contains("theorem stage_0_bps"));
+    }
+
+    #[test]
+    fn emit_lean_obligations_does_not_overflow_u64() {
+        let mut ir = parse_skin(PretrainSkin::Yaml, YAML).expect("parse");
+        ir.batch.seq_len = u64::MAX;
+        ir.batch.micro_batch_size = u64::MAX;
+        ir.batch.dp_world_size = u64::MAX;
+        let lean = emit_lean_obligations(&ir);
+        assert!(lean.contains("theorem batch_exact"));
     }
 }

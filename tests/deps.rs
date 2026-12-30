@@ -60,13 +60,21 @@ fn problems(lock: &str, allowed: &str) -> Vec<String> {
     out
 }
 
-fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let entries = fs::read_dir(dir).expect("read src dir");
+fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBuf>) {
+    let entries = fs::read_dir(dir).expect("read dir");
     for entry in entries {
         let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            collect_rs_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+        let meta = fs::symlink_metadata(&path).expect("symlink_metadata");
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.') {
+                continue;
+            }
+            collect_files_with_ext(&path, ext, out);
+        } else if meta.is_file() && path.extension().and_then(|e| e.to_str()) == Some(ext) {
             out.push(path);
         }
     }
@@ -81,12 +89,19 @@ fn cargo_lock_has_only_allowlisted_packages() {
 #[test]
 fn cargo_lock_has_exact_six_packages() {
     let pkgs = resolved_packages(LOCK);
+    let unique: BTreeSet<&str> = pkgs.iter().map(String::as_str).collect();
     println!("Cargo.lock packages ({}): {pkgs:?}", pkgs.len());
     assert_eq!(
         pkgs.len(),
         EXPECTED_LOCK_PACKAGES,
         "PV-RUCHY-ML-001 VIOLATION: Cargo.lock must have exactly {EXPECTED_LOCK_PACKAGES} packages, found {}: {pkgs:?}",
         pkgs.len()
+    );
+    assert_eq!(
+        unique.len(),
+        EXPECTED_LOCK_PACKAGES,
+        "PV-RUCHY-ML-001 VIOLATION: Cargo.lock must have {EXPECTED_LOCK_PACKAGES} unique package names, found {}: {unique:?}",
+        unique.len()
     );
 }
 
@@ -103,7 +118,7 @@ fn falsify_extra_third_party_crate_is_rejected() {
 fn src_loc_budget_enforced() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
-    collect_rs_files(&src_dir, &mut files);
+    collect_files_with_ext(&src_dir, "rs", &mut files);
     files.sort();
     assert!(!files.is_empty(), "anti-vacuity: 0 .rs files under src/");
 
@@ -140,4 +155,77 @@ fn src_loc_budget_enforced() {
         total_loc < MAX_TOTAL_SRC_LOC,
         "PV-RUCHY-ML-001 VIOLATION: total src/ LOC {total_loc} >= {MAX_TOTAL_SRC_LOC}"
     );
+}
+
+fn strip_lean_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        let pair = bytes.get(i..i + 2);
+        if pair == Some(b"/-") {
+            depth += 1;
+            i += 2;
+        } else if depth > 0 && pair == Some(b"-/") {
+            depth -= 1;
+            i += 2;
+        } else if depth == 0 && pair == Some(b"--") {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else {
+            if depth == 0 || bytes[i] == b'\n' {
+                out.push(bytes[i]);
+            }
+            i += 1;
+        }
+    }
+    String::from_utf8(out).expect("valid utf-8 after comment strip")
+}
+
+fn assert_clean_lean_file(path: &Path) {
+    let raw_text = fs::read_to_string(path).expect("read .lean file");
+    let stripped = strip_lean_comments(&raw_text);
+    for (idx, line) in stripped.lines().enumerate() {
+        let tokens: Vec<&str> = line
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert!(
+            !tokens.contains(&"sorry") && !tokens.contains(&"admit"),
+            "incomplete proof token in {}:{}",
+            path.display(),
+            idx + 1
+        );
+        assert!(
+            !tokens.contains(&"Mathlib"),
+            "forbidden Mathlib reference in {}:{}",
+            path.display(),
+            idx + 1
+        );
+    }
+}
+
+#[test]
+fn ruchy_ml_lean_contracts_have_zero_sorry_and_zero_mathlib() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/lean/RuchyML");
+    let lakefile = fs::read_to_string(root.join("lakefile.toml")).expect("read lakefile.toml");
+    assert!(
+        !lakefile.contains("[[require]]") && !lakefile.to_ascii_lowercase().contains("mathlib"),
+        "contracts/lean/RuchyML/lakefile.toml must have zero dependencies and zero Mathlib"
+    );
+
+    let mut lean_files = Vec::new();
+    collect_files_with_ext(&root, "lean", &mut lean_files);
+    lean_files.sort();
+    assert!(
+        lean_files.len() >= 4,
+        "anti-vacuity: expected >= 4 .lean files under contracts/lean/RuchyML/, found {}",
+        lean_files.len()
+    );
+
+    for path in &lean_files {
+        assert_clean_lean_file(path);
+    }
 }

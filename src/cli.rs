@@ -197,7 +197,7 @@ fn strip_opts(args: &[String]) -> Result<(vm::Engine, CliOpts, Vec<String>), Str
     let mut rest = Vec::with_capacity(args.len());
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if arg == "--" {
+        if arg == "--" || (rest.is_empty() && arg == "corpus") {
             rest.push(arg.clone());
             rest.extend(args.cloned());
             break;
@@ -232,18 +232,6 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> u8 {
-    #[cfg(not(target_family = "wasm"))]
-    if args.first().map(String::as_str) == Some("corpus") {
-        let (text, status) = crate::corpus::cli(
-            &args[1..],
-            "ruchy corpus export --format aprtok-jsonl --out <dir> [--src <dir>] [--include-dir <label>=<dir> ...]\n",
-        );
-        let _ = match text {
-            Ok(text) => out.write_all(text.as_bytes()),
-            Err(text) => err.write_all(text.as_bytes()),
-        };
-        return status;
-    }
     let (text, status) = match strip_opts(args) {
         Ok((engine, opts, rest)) => dispatch(&rest, engine, &opts, input, out, err),
         Err(problem) => usage(&problem),
@@ -257,6 +245,57 @@ pub fn run_with(
     status
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
+    let ok_or_err = |res: Result<String, (String, i32)>| match res {
+        Ok(s) => (Ok(s), OK),
+        Err((e, c)) => (Err(e), c as u8),
+    };
+    match (command, tail) {
+        ("check", [flag, schema, file])
+            if flag == "--schema" && schema == "pretrain" && !file.starts_with("--") =>
+        {
+            Some(ok_or_err(crate::pretrain::cli_check(file)))
+        }
+        ("check", [flag, schema, ..]) if flag == "--schema" => Some((
+            Err(format!(
+                "unknown --schema `{schema}` (expected `pretrain`)\n"
+            )),
+            USAGE,
+        )),
+        ("transpile", [flag, schema, file])
+            if flag == "--schema" && schema == "pretrain" && !file.starts_with("--") =>
+        {
+            Some(ok_or_err(crate::pretrain::cli_transpile(file, None)))
+        }
+        ("transpile", [flag, schema, out_flag, dir, file])
+            if flag == "--schema"
+                && schema == "pretrain"
+                && out_flag == "--out"
+                && !dir.starts_with("--")
+                && !file.starts_with("--") =>
+        {
+            Some(ok_or_err(crate::pretrain::cli_transpile(file, Some(dir))))
+        }
+        ("transpile", [flag, schema, file, out_flag, dir])
+            if flag == "--schema"
+                && schema == "pretrain"
+                && out_flag == "--out"
+                && !file.starts_with("--")
+                && !dir.starts_with("--") =>
+        {
+            Some(ok_or_err(crate::pretrain::cli_transpile(file, Some(dir))))
+        }
+        ("transpile", [flag, schema, ..]) if flag == "--schema" => Some((
+            Err(format!(
+                "unknown or malformed --schema `{schema}` (expected `pretrain`)\n"
+            )),
+            USAGE,
+        )),
+        _ => None,
+    }
+}
+
 /// The commands that need more of the system than WebAssembly has.
 #[cfg(not(target_family = "wasm"))]
 fn on_host(
@@ -266,6 +305,9 @@ fn on_host(
     err: &mut dyn Write,
 ) -> Option<Outcome> {
     let (command, tail) = rest.split_first()?;
+    if let Some(done) = pretrain_cli(command, tail) {
+        return Some(done);
+    }
     let help = subcommand_help(command);
     Some(match (command.as_str(), tail) {
         ("bake", _) => bake_cli(tail),
@@ -278,26 +320,6 @@ fn on_host(
             tail,
             "ruchy corpus export --format aprtok-jsonl --out <dir> [--src <dir>] [--include-dir <label>=<dir> ...]\n",
         ),
-        ("check", [flag, schema, file]) if flag == "--schema" && schema == "pretrain" => {
-            match crate::pretrain::cli_check(file) {
-                Ok(s) => (Ok(s), OK),
-                Err((e, c)) => (Err(e), c as u8),
-            }
-        }
-        ("transpile", [flag, schema, file]) if flag == "--schema" && schema == "pretrain" => {
-            match crate::pretrain::cli_transpile(file, None) {
-                Ok(s) => (Ok(s), OK),
-                Err((e, c)) => (Err(e), c as u8),
-            }
-        }
-        ("transpile", [flag, schema, out_flag, dir, file])
-            if flag == "--schema" && schema == "pretrain" && out_flag == "--out" =>
-        {
-            match crate::pretrain::cli_transpile(file, Some(dir)) {
-                Ok(s) => (Ok(s), OK),
-                Err((e, c)) => (Err(e), c as u8),
-            }
-        }
         ("run", [flag, apr, file]) if flag == "--policy" && !file.starts_with("--") => {
             run_with_policy(apr, file, &[], format_json, out)
         }

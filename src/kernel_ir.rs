@@ -48,6 +48,21 @@ pub struct TileSpec {
     pub shared_mem_bytes: u32,
 }
 
+impl TileSpec {
+    /// Enforce non-zero tile dimensions and warp count.
+    pub fn validate(&self) -> Result<(), EmitError> {
+        if self.block_m == 0 || self.block_n == 0 || self.block_k == 0 || self.num_warps == 0 {
+            return Err(EmitError::InvalidTileSpec {
+                detail: format!(
+                    "tile dimensions and num_warps must be > 0 (got {}x{}x{}, warps={})",
+                    self.block_m, self.block_n, self.block_k, self.num_warps
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Shared fusion primitives extending `GH-458` across inference & training kernels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FusionOp {
@@ -60,6 +75,48 @@ pub enum FusionOp {
     NewtonSchulzStep { poly_step: u8 },
     TreeReduceSum,
     TreeReduceMax,
+}
+
+impl FusionOp {
+    fn write_canonical(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::RmsNorm { eps_bits } => {
+                let _ = std::io::Write::write_fmt(out, format_args!("op:rms_norm:{eps_bits}\n"));
+            }
+            Self::RotaryEmbed { head_dim } => {
+                let _ =
+                    std::io::Write::write_fmt(out, format_args!("op:rotary_embed:{head_dim}\n"));
+            }
+            Self::QkNorm { eps_bits } => {
+                let _ = std::io::Write::write_fmt(out, format_args!("op:qk_norm:{eps_bits}\n"));
+            }
+            Self::SwiGlu => out.extend_from_slice(b"op:swiglu\n"),
+            Self::CausalGdnStep { chunk_size } => {
+                let _ = std::io::Write::write_fmt(
+                    out,
+                    format_args!("op:causal_gdn_step:{chunk_size}\n"),
+                );
+            }
+            Self::OnlineSoftmaxTile { causal, doc_masked } => {
+                let _ = std::io::Write::write_fmt(
+                    out,
+                    format_args!(
+                        "op:online_softmax_tile:{}:{}\n",
+                        u8::from(*causal),
+                        u8::from(*doc_masked)
+                    ),
+                );
+            }
+            Self::NewtonSchulzStep { poly_step } => {
+                let _ = std::io::Write::write_fmt(
+                    out,
+                    format_args!("op:newton_schulz_step:{poly_step}\n"),
+                );
+            }
+            Self::TreeReduceSum => out.extend_from_slice(b"op:tree_reduce_sum\n"),
+            Self::TreeReduceMax => out.extend_from_slice(b"op:tree_reduce_max\n"),
+        }
+    }
 }
 
 /// Proof obligation attached to a kernel IR (e.g., `PV-RUCHY-ML-004` tile bounds).
@@ -92,14 +149,84 @@ pub enum GpuTarget {
     WgslCompute,
 }
 
-/// Cryptographic receipt emitted exclusively by `ruchy prove` after Lean 4.37.1 exit 0.
+/// Check strict 64-character lowercase hex SHA-256 format.
+pub fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Cryptographic receipt emitted after Lean 4.37.1 exits 0 with zero `sorry` and zero Mathlib.
+/// Fields are private so receipts can only be constructed through the validated constructor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofReceipt {
-    pub obligation_id: String,
-    pub ir_sha256_hex: String,
-    pub lean_source_sha256_hex: String,
-    pub zero_sorry_verified: bool,
-    pub zero_mathlib_verified: bool,
+    obligation_id: String,
+    lean_theorem: String,
+    ir_sha256_hex: String,
+    lean_source_sha256_hex: String,
+    lean_exit_zero: bool,
+    zero_sorry_verified: bool,
+    zero_mathlib_verified: bool,
+}
+
+impl ProofReceipt {
+    /// Construct a validated `ProofReceipt` matching `Ruchy.ML.PV004.ProofReceipt`.
+    /// Rejects any unverified flag, empty identifier/theorem, or malformed SHA-256 hex digest.
+    pub fn from_lean_verification(
+        obligation_id: String,
+        lean_theorem: String,
+        ir_sha256_hex: String,
+        lean_source_sha256_hex: String,
+        lean_exit_zero: bool,
+        zero_sorry_verified: bool,
+        zero_mathlib_verified: bool,
+    ) -> Result<Self, EmitError> {
+        if obligation_id.trim().is_empty()
+            || lean_theorem.trim().is_empty()
+            || !lean_exit_zero
+            || !zero_sorry_verified
+            || !zero_mathlib_verified
+            || !is_sha256_hex(&ir_sha256_hex)
+            || !is_sha256_hex(&lean_source_sha256_hex)
+        {
+            return Err(EmitError::UnprovedBoundsElision { obligation_id });
+        }
+        Ok(Self {
+            obligation_id,
+            lean_theorem,
+            ir_sha256_hex,
+            lean_source_sha256_hex,
+            lean_exit_zero,
+            zero_sorry_verified,
+            zero_mathlib_verified,
+        })
+    }
+
+    pub fn obligation_id(&self) -> &str {
+        &self.obligation_id
+    }
+
+    pub fn lean_theorem(&self) -> &str {
+        &self.lean_theorem
+    }
+
+    pub fn ir_sha256_hex(&self) -> &str {
+        &self.ir_sha256_hex
+    }
+
+    pub fn lean_source_sha256_hex(&self) -> &str {
+        &self.lean_source_sha256_hex
+    }
+
+    pub fn lean_exit_zero(&self) -> bool {
+        self.lean_exit_zero
+    }
+
+    pub fn zero_sorry_verified(&self) -> bool {
+        self.zero_sorry_verified
+    }
+
+    pub fn zero_mathlib_verified(&self) -> bool {
+        self.zero_mathlib_verified
+    }
 }
 
 /// Emitted PTX or WGSL kernel text with provenance flags.
@@ -117,6 +244,7 @@ pub struct EmittedKernel {
 pub enum EmitError {
     UnprovedBoundsElision { obligation_id: String },
     SharedMemoryBudgetExceeded { requested: u32, limit: u32 },
+    InvalidTileSpec { detail: String },
     UnsupportedOpForTarget { target: GpuTarget, detail: String },
 }
 
@@ -156,35 +284,58 @@ pub trait ParityOracle {
 }
 
 impl KernelIr {
-    /// Deterministic canonical serialization for cryptographic `ProofReceipt` binding.
+    /// Deterministic, length-prefixed canonical serialization for cryptographic `ProofReceipt` binding.
     pub fn canonical_bytes(&self) -> Vec<u8> {
-        let mut s = String::new();
-        let _ = writeln!(s, "ruchy-kernel-ir/v1");
-        let _ = writeln!(s, "name={}", self.name);
-        let _ = writeln!(s, "dtype={}", self.dtype.as_str());
-        let _ = writeln!(
-            s,
-            "tile={}x{}x{}:warps={}:smem={}",
-            self.tile.block_m,
-            self.tile.block_n,
-            self.tile.block_k,
-            self.tile.num_warps,
-            self.tile.shared_mem_bytes
+        fn push_lp(out: &mut Vec<u8>, tag: &str, val: &str) {
+            out.extend_from_slice(tag.as_bytes());
+            out.push(b':');
+            out.extend_from_slice(val.len().to_string().as_bytes());
+            out.push(b':');
+            out.extend_from_slice(val.as_bytes());
+            out.push(b'\n');
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"ruchy-kernel-ir/v1\n");
+        push_lp(&mut out, "name", &self.name);
+        push_lp(&mut out, "dtype", self.dtype.as_str());
+        let _ = std::io::Write::write_fmt(
+            &mut out,
+            format_args!(
+                "tile={}x{}x{}:warps={}:smem={}\nops={}\n",
+                self.tile.block_m,
+                self.tile.block_n,
+                self.tile.block_k,
+                self.tile.num_warps,
+                self.tile.shared_mem_bytes,
+                self.ops.len()
+            ),
         );
         for op in &self.ops {
-            let _ = writeln!(s, "op={op:?}");
+            op.write_canonical(&mut out);
         }
-        for ob in &self.obligations {
-            let _ = writeln!(
-                s,
-                "ob={}:{}:{}",
-                ob.obligation_id, ob.lean_theorem, ob.enables_bounds_elision
+        let mut obs: Vec<&ProofObligationNode> = self.obligations.iter().collect();
+        obs.sort_by(|a, b| {
+            a.obligation_id
+                .cmp(&b.obligation_id)
+                .then_with(|| a.lean_theorem.cmp(&b.lean_theorem))
+                .then_with(|| a.enables_bounds_elision.cmp(&b.enables_bounds_elision))
+        });
+        let _ = std::io::Write::write_fmt(&mut out, format_args!("obligations={}\n", obs.len()));
+        for ob in obs {
+            push_lp(&mut out, "ob_id", &ob.obligation_id);
+            push_lp(&mut out, "ob_thm", &ob.lean_theorem);
+            let _ = std::io::Write::write_fmt(
+                &mut out,
+                format_args!("ob_elide={}\n", u8::from(ob.enables_bounds_elision)),
             );
         }
+        let _ =
+            std::io::Write::write_fmt(&mut out, format_args!("attrs={}\n", self.attributes.len()));
         for (k, v) in &self.attributes {
-            let _ = writeln!(s, "attr={k}={v}");
+            push_lp(&mut out, "attr_k", k);
+            push_lp(&mut out, "attr_v", v);
         }
-        s.into_bytes()
+        out
     }
 
     /// FIPS SHA-256 hex digest of this `KernelIr`.
@@ -228,8 +379,10 @@ pub fn verify_elision_receipts(ir: &KernelIr, receipts: &[ProofReceipt]) -> Resu
     for ob in elision_obs {
         let matched = receipts.iter().any(|r| {
             r.obligation_id == ob.obligation_id
+                && r.lean_theorem == ob.lean_theorem
                 && r.ir_sha256_hex == expected_hash
-                && !r.lean_source_sha256_hex.is_empty()
+                && is_sha256_hex(&r.lean_source_sha256_hex)
+                && r.lean_exit_zero
                 && r.zero_sorry_verified
                 && r.zero_mathlib_verified
         });
@@ -289,6 +442,9 @@ mod tests {
     #[test]
     fn pv004_unproved_bounds_elision_fails_closed() {
         let ir = sample_kernel();
+        let valid_lean_sha = "a".repeat(64);
+        let ir_sha = ir.canonical_sha256_hex();
+
         assert_eq!(
             verify_elision_receipts(&ir, &[]),
             Err(EmitError::UnprovedBoundsElision {
@@ -296,35 +452,97 @@ mod tests {
             })
         );
 
-        // Receipt with wrong IR hash must fail
-        let bad_hash = ProofReceipt {
-            obligation_id: "PV-RUCHY-ML-004".to_string(),
-            ir_sha256_hex: "0000".to_string(),
-            lean_source_sha256_hex: "abcd".to_string(),
-            zero_sorry_verified: true,
-            zero_mathlib_verified: true,
-        };
-        assert!(verify_elision_receipts(&ir, &[bad_hash]).is_err());
+        // Non-hex / short SHA-256 rejected by constructor
+        assert!(ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.thread_index_in_bounds".to_string(),
+            ir_sha.clone(),
+            "abcd".to_string(),
+            true,
+            true,
+            true,
+        )
+        .is_err());
 
-        // Receipt with zero_sorry_verified=false must fail
-        let bad_sorry = ProofReceipt {
-            obligation_id: "PV-RUCHY-ML-004".to_string(),
-            ir_sha256_hex: ir.canonical_sha256_hex(),
-            lean_source_sha256_hex: "abcd".to_string(),
-            zero_sorry_verified: false,
-            zero_mathlib_verified: true,
-        };
-        assert!(verify_elision_receipts(&ir, &[bad_sorry]).is_err());
+        // lean_exit_zero=false or zero_sorry_verified=false rejected by constructor
+        assert!(ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.thread_index_in_bounds".to_string(),
+            ir_sha.clone(),
+            valid_lean_sha.clone(),
+            false,
+            true,
+            true,
+        )
+        .is_err());
+        assert!(ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.thread_index_in_bounds".to_string(),
+            ir_sha.clone(),
+            valid_lean_sha.clone(),
+            true,
+            false,
+            true,
+        )
+        .is_err());
+
+        // Wrong IR hash rejected by verify_elision_receipts
+        let wrong_ir = ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.thread_index_in_bounds".to_string(),
+            "0".repeat(64),
+            valid_lean_sha.clone(),
+            true,
+            true,
+            true,
+        )
+        .expect("syntactically valid receipt");
+        assert!(verify_elision_receipts(&ir, &[wrong_ir]).is_err());
+
+        // Wrong lean_theorem rejected by verify_elision_receipts
+        let wrong_thm = ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.other_theorem".to_string(),
+            ir_sha.clone(),
+            valid_lean_sha.clone(),
+            true,
+            true,
+            true,
+        )
+        .expect("syntactically valid receipt");
+        assert!(verify_elision_receipts(&ir, &[wrong_thm]).is_err());
 
         // Verified receipt succeeds
-        let good = ProofReceipt {
-            obligation_id: "PV-RUCHY-ML-004".to_string(),
-            ir_sha256_hex: ir.canonical_sha256_hex(),
-            lean_source_sha256_hex: "abcd".to_string(),
-            zero_sorry_verified: true,
-            zero_mathlib_verified: true,
-        };
+        let good = ProofReceipt::from_lean_verification(
+            "PV-RUCHY-ML-004".to_string(),
+            "Ruchy.ML.PV004.thread_index_in_bounds".to_string(),
+            ir_sha,
+            valid_lean_sha,
+            true,
+            true,
+            true,
+        )
+        .expect("verified receipt");
         assert_eq!(verify_elision_receipts(&ir, &[good]), Ok(()));
+    }
+
+    #[test]
+    fn canonical_bytes_and_tile_spec_validation() {
+        let mut a = sample_kernel();
+        let mut b = sample_kernel();
+        a.attributes.clear();
+        b.attributes.clear();
+        a.attributes.insert("a=b".to_string(), "c".to_string());
+        b.attributes.insert("a".to_string(), "b=c".to_string());
+        assert_ne!(a.canonical_bytes(), b.canonical_bytes());
+        assert_ne!(a.canonical_sha256_hex(), b.canonical_sha256_hex());
+
+        assert!(a.tile.validate().is_ok());
+        a.tile.block_k = 0;
+        assert!(matches!(
+            a.tile.validate(),
+            Err(EmitError::InvalidTileSpec { .. })
+        ));
     }
 
     #[test]
