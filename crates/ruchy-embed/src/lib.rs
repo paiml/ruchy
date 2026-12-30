@@ -1,0 +1,260 @@
+//! Zero-dependency embedded Ruchy evaluator and typed host ABI.
+//!
+//! Designed for embedding total, effect-checked, fuel-bounded Ruchy scripts
+//! directly inside Rust host tools without shelling out or depending on
+//! external crates.
+
+#![forbid(unsafe_code)]
+
+mod effect;
+mod eval;
+mod syntax;
+mod validate;
+mod value;
+
+pub use effect::EffectSet;
+pub use eval::{Engine, FuelLimits};
+pub use value::{FromRuchyValue, IntoRuchyValue, UnmeasuredReason, Value, Verdict};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn typed_roundtrip_via_host_abi() {
+        let mut map = BTreeMap::new();
+        map.insert("cpu".to_owned(), 8i64);
+        map.insert("mem_gb".to_owned(), 64i64);
+
+        let v_map = map.clone().into_ruchy_value();
+        assert_eq!(BTreeMap::<String, i64>::from_ruchy_value(v_map), Ok(map));
+
+        assert_eq!(i64::from_ruchy_value(42i64.into_ruchy_value()), Ok(42i64));
+        assert_eq!(u64::from_ruchy_value(99u64.into_ruchy_value()), Ok(99u64));
+        assert_eq!(f64::from_ruchy_value(3.5f64.into_ruchy_value()), Ok(3.5f64));
+        assert_eq!(bool::from_ruchy_value(true.into_ruchy_value()), Ok(true));
+        assert_eq!(
+            String::from_ruchy_value("ok".into_ruchy_value()),
+            Ok("ok".to_owned())
+        );
+        assert_eq!(
+            Vec::<i64>::from_ruchy_value(vec![1i64, 2, 3].into_ruchy_value()),
+            Ok(vec![1i64, 2, 3])
+        );
+        assert_eq!(
+            Option::<String>::from_ruchy_value(Some("yes".to_owned()).into_ruchy_value()),
+            Ok(Some("yes".to_owned()))
+        );
+        assert_eq!(
+            Option::<String>::from_ruchy_value(None::<String>.into_ruchy_value()),
+            Ok(None)
+        );
+        assert_eq!(
+            Verdict::from_ruchy_value(Verdict::Pass.into_ruchy_value()),
+            Ok(Verdict::Pass)
+        );
+        assert_eq!(
+            Verdict::from_ruchy_value(Verdict::Fail("drift".to_owned()).into_ruchy_value()),
+            Ok(Verdict::Fail("drift".to_owned()))
+        );
+        assert_eq!(<()>::from_ruchy_value(().into_ruchy_value()), Ok(()));
+    }
+
+    #[test]
+    fn total_def_bounded_for_loop_and_verdict_pass() {
+        let src = "\
+total def sum_to (n : Int) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    acc := acc + i
+  acc
+
+total def decide_budget (n : Int) : Verdict :=
+  let total := sum_to(n)
+  if total >= 10 then Pass else Fail(\"below threshold\")
+";
+        let engine = Engine::decide();
+        let sum: i64 = engine
+            .call_total(src, "sum_to", &[5i64.into_ruchy_value()])
+            .expect("sum_to succeeds");
+        assert_eq!(sum, 10);
+
+        assert_eq!(
+            engine.eval_verdict(src, "decide_budget", &[5i64.into_ruchy_value()]),
+            Verdict::Pass
+        );
+        assert_eq!(
+            engine.eval_verdict(src, "decide_budget", &[3i64.into_ruchy_value()]),
+            Verdict::Fail("below threshold".to_owned())
+        );
+    }
+
+    #[test]
+    fn falsify_planted_while_loop_rejected_as_non_total() {
+        let src = "\
+total def spin (n : Int) : Int :=
+  let mut i := 0
+  while i < n do
+    i := i + 1
+  i
+";
+        let engine = Engine::decide();
+        let err = engine
+            .call_total::<i64>(src, "spin", &[10i64.into_ruchy_value()])
+            .unwrap_err();
+        assert!(
+            matches!(err, UnmeasuredReason::NonTotalCall(_)),
+            "expected NonTotalCall, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn falsify_planted_direct_and_mutual_recursion_rejected_as_non_total() {
+        let direct = "\
+total def loop_rec (n : Int) : Int :=
+  if n <= 0 then 0 else loop_rec(n - 1)
+";
+        let mutual = "\
+total def a (n : Int) : Int :=
+  if n <= 0 then 0 else b(n - 1)
+
+total def b (n : Int) : Int :=
+  if n <= 0 then 0 else a(n - 1)
+";
+        let engine = Engine::decide();
+        assert!(matches!(
+            engine.call_total::<i64>(direct, "loop_rec", &[5i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::NonTotalCall(_))
+        ));
+        assert!(matches!(
+            engine.call_total::<i64>(mutual, "a", &[5i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::NonTotalCall(_))
+        ));
+    }
+
+    #[test]
+    fn falsify_non_total_entry_or_callee_rejected() {
+        let src = "\
+def helper (x : Int) : Int := x + 1
+
+total def entry (x : Int) : Int := helper(x)
+";
+        let engine = Engine::decide();
+        assert!(matches!(
+            engine.call_total::<i64>(src, "helper", &[1i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::NonTotalCall(_))
+        ));
+        assert!(matches!(
+            engine.call_total::<i64>(src, "entry", &[1i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::NonTotalCall(_))
+        ));
+    }
+
+    #[test]
+    fn falsify_huge_bounded_loop_hits_fuel_exhausted() {
+        let src = "\
+total def heavy (n : Int) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    acc := acc + 1
+  acc
+";
+        let engine = Engine::decide().with_limits(FuelLimits {
+            max_steps: 200,
+            ..FuelLimits::default()
+        });
+        assert_eq!(
+            engine.call_total::<i64>(src, "heavy", &[1_000_000i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::FuelExhausted)
+        );
+    }
+
+    #[test]
+    fn falsify_memory_cap_hits_memory_limit_exceeded() {
+        let src = "\
+total def blow_mem (n : Int) : Str :=
+  str_repeat(\"abcdefgh\", n)
+";
+        let engine = Engine::decide().with_limits(FuelLimits {
+            max_memory_bytes: 1024,
+            ..FuelLimits::default()
+        });
+        assert_eq!(
+            engine.call_total::<String>(src, "blow_mem", &[10_000i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+    }
+
+    #[test]
+    fn falsify_output_cap_hits_output_limit_exceeded() {
+        let src = "\
+total def noisy (s : Str) : Unit :=
+  print(s)
+";
+        let engine = Engine::new()
+            .with_allowed_effects(EffectSet::IO)
+            .with_limits(FuelLimits {
+                max_output_bytes: 8,
+                ..FuelLimits::default()
+            });
+        assert_eq!(
+            engine.call_total::<()>(src, "noisy", &["0123456789abcdef".into_ruchy_value()]),
+            Err(UnmeasuredReason::OutputLimitExceeded)
+        );
+    }
+
+    #[test]
+    fn falsify_effect_violation_rejected_per_slot() {
+        let mut decide_engine = Engine::decide();
+        decide_engine.register_host("file_exists", EffectSet::READ, |_| Ok(Value::Bool(true)));
+
+        let read_script = "\
+total def probe (p : Str) : Verdict :=
+  if file_exists(p) then Pass else Fail(\"missing\")
+";
+        // `decide` slot is pure -> calling `read` host function fails closed with EffectViolation.
+        assert!(matches!(
+            decide_engine.call_total::<Verdict>(
+                read_script,
+                "probe",
+                &["/etc/hosts".into_ruchy_value()]
+            ),
+            Err(UnmeasuredReason::EffectViolation(_))
+        ));
+
+        // `check` slot allows `read` -> succeeds, while `change` host function is still rejected.
+        let mut check_engine = Engine::check();
+        check_engine.register_host("file_exists", EffectSet::READ, |_| Ok(Value::Bool(true)));
+        check_engine.register_host("remove_file_host", EffectSet::CHANGE, |_| Ok(Value::Unit));
+
+        assert_eq!(
+            check_engine.eval_verdict(read_script, "probe", &["/etc/hosts".into_ruchy_value()]),
+            Verdict::Pass
+        );
+
+        let mutate_script = "\
+total def bad_check (p : Str) : Verdict :=
+  remove_file_host(p)
+  Pass
+";
+        assert!(matches!(
+            check_engine.eval_verdict(mutate_script, "bad_check", &["/tmp/x".into_ruchy_value()]),
+            Verdict::Unmeasured(UnmeasuredReason::EffectViolation(_))
+        ));
+    }
+
+    #[test]
+    fn effect_set_u16_matches_nine_effects() {
+        assert_eq!(std::mem::size_of::<EffectSet>(), std::mem::size_of::<u16>());
+        assert!(!EffectSet::PURE.requires_result());
+        assert!(!EffectSet::SHACL.requires_result());
+        assert!(!EffectSet::COMPUTE.requires_result());
+        assert!(EffectSet::READ.requires_result());
+        assert!(EffectSet::CHANGE.requires_result());
+        assert!(EffectSet::IO.requires_result());
+        assert!(EffectSet::EXEC.requires_result());
+        assert!(EffectSet::MCP.requires_result());
+        assert!(EffectSet::LM.requires_result());
+    }
+}

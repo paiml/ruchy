@@ -1,12 +1,16 @@
-//! R1: a build of ruchy needs no package but ruchy. Every package its tests
-//! resolve is on the allowlist of paiml crates, and comes from crates.io or
-//! from a paiml repository.
+//! Zero-dependency policy: a build of `ruchy` needs no package but `ruchy`,
+//! `ruchy-embed` has zero dependencies total (neither normal, build, nor dev),
+//! and every package resolved by the workspace tests is on `allowlist.txt` and
+//! comes from crates.io or a paiml repository.
 
 use ruchy::json::{self, Json};
 use std::collections::HashMap;
+use std::path::Path;
 
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
+
+const WORKSPACE_CRATES: [&str; 2] = ["ruchy", "ruchy-embed"];
 
 /// What a lock file holds that the allowlist does not let in.
 fn problems(lock: &str, allowed: &str) -> Vec<String> {
@@ -73,38 +77,64 @@ fn metadata_problems(text: &str, allowed: &str) -> (usize, Vec<String>) {
     (nodes.len(), out)
 }
 
-/// What is wrong with the dependencies `ruchy` declares in the JSON of
-/// `cargo metadata`, for any target: a build must need none, and the tests
-/// must need the packages of the allowlist and no other.
+/// What is wrong with the dependencies `ruchy` and `ruchy-embed` declare in
+/// the JSON of `cargo metadata`, for any target:
+/// - `ruchy`: a build must need none, and the tests must need the paiml
+///   packages of the allowlist and no other.
+/// - `ruchy-embed` (when present in workspace metadata): must declare zero
+///   dependencies total (normal, dev, or build).
 fn declared_problems(text: &str, allowed: &str) -> Vec<String> {
     let doc = json::read(text).expect("valid cargo metadata json");
     let Some(Json::Array(packages)) = doc.get("packages") else {
         panic!("missing packages array in cargo metadata");
     };
     let named = |p: &Json, name: &str| p.get("name").and_then(Json::as_str) == Some(name);
-    let ruchy = packages.iter().find(|p| named(p, "ruchy"));
-    let Some(Json::Array(declared)) = ruchy.expect("ruchy").get("dependencies") else {
-        panic!("missing dependencies of ruchy in cargo metadata");
-    };
-    let mut wanted: Vec<&str> = (allowed.lines())
-        .filter(|l| !l.starts_with('#') && *l != "ruchy")
-        .collect();
     let mut out = Vec::new();
-    for dependency in declared {
-        let name = dependency.get("name").and_then(Json::as_str).expect("name");
-        // A normal dependency has the kind `null`.
-        match dependency.get("kind").and_then(Json::as_str) {
-            Some("dev") => match wanted.iter().position(|w| *w == name) {
-                Some(at) => drop(wanted.remove(at)),
-                None => out.push(format!("a test needs {name}, and must not")),
-            },
-            kind => out.push(format!(
-                "a build needs {name} ({})",
-                kind.unwrap_or("normal")
-            )),
+
+    match packages.iter().find(|p| named(p, "ruchy")) {
+        None => out.push("missing package `ruchy` in cargo metadata".to_string()),
+        Some(ruchy) => {
+            let Some(Json::Array(declared)) = ruchy.get("dependencies") else {
+                panic!("missing dependencies of ruchy in cargo metadata");
+            };
+            let mut wanted: Vec<&str> = allowed
+                .lines()
+                .filter(|l| !l.starts_with('#') && !WORKSPACE_CRATES.contains(l))
+                .collect();
+            for dependency in declared {
+                let name = dependency.get("name").and_then(Json::as_str).expect("name");
+                // A normal dependency has the kind `null`.
+                match dependency.get("kind").and_then(Json::as_str) {
+                    Some("dev") => match wanted.iter().position(|w| *w == name) {
+                        Some(at) => drop(wanted.remove(at)),
+                        None => out.push(format!("a test needs {name}, and must not")),
+                    },
+                    kind => out.push(format!(
+                        "a build needs {name} ({})",
+                        kind.unwrap_or("normal")
+                    )),
+                }
+            }
+            out.extend(wanted.iter().map(|w| format!("no test needs {w}")));
         }
     }
-    out.extend(wanted.iter().map(|w| format!("no test needs {w}")));
+
+    if let Some(embed) = packages.iter().find(|p| named(p, "ruchy-embed")) {
+        let Some(Json::Array(declared)) = embed.get("dependencies") else {
+            panic!("missing dependencies of ruchy-embed in cargo metadata");
+        };
+        for dependency in declared {
+            let name = dependency.get("name").and_then(Json::as_str).expect("name");
+            let kind = dependency
+                .get("kind")
+                .and_then(Json::as_str)
+                .unwrap_or("normal");
+            out.push(format!(
+                "ruchy-embed must have 0 deps, found {name} ({kind})"
+            ));
+        }
+    }
+
     out
 }
 
@@ -128,22 +158,25 @@ fn a_package_that_is_not_allowed_is_reported() {
         ["from somewhere else: git+https://example.com/x/aprender?rev=1#1"]
     );
     assert!(problems("[[package]]\nname = \"ruchy\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
 }
 
 #[test]
 fn metadata_parser_handles_dir_named_after_package() {
     let ok = r#"{
         "packages": [
-            {"id": "path+file:///tmp/ruchy#5.0.0", "name": "ruchy"}
+            {"id": "path+file:///tmp/ruchy#5.0.0", "name": "ruchy"},
+            {"id": "path+file:///tmp/ruchy/crates/ruchy-embed#0.1.0", "name": "ruchy-embed"}
         ],
         "resolve": {
             "nodes": [
-                {"id": "path+file:///tmp/ruchy#5.0.0"}
+                {"id": "path+file:///tmp/ruchy#5.0.0"},
+                {"id": "path+file:///tmp/ruchy/crates/ruchy-embed#0.1.0"}
             ]
         }
     }"#;
     let (seen, found) = metadata_problems(ok, ALLOWED);
-    assert_eq!(seen, 1);
+    assert_eq!(seen, 2);
     assert!(found.is_empty(), "{found:#?}");
 
     let bad = r#"{
@@ -161,12 +194,14 @@ fn metadata_parser_handles_dir_named_after_package() {
     assert!(found[0].contains("`serde`"));
 }
 
-/// R1: walks `cargo metadata --locked --format-version 1` for the
-/// default build (all targets and dev-dependencies) and verifies every
-/// resolved package is on the paiml allowlist.
+/// Walks `cargo metadata --locked --format-version 1` for the workspace
+/// (all targets and dev-dependencies) and verifies every resolved package is
+/// on the allowlist, `ruchy` has zero build dependencies, and `ruchy-embed`
+/// has zero dependencies total.
 #[test]
 fn cargo_metadata_locked_resolves_only_allowed_packages() {
-    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = root.join("Cargo.toml");
     let out = std::process::Command::new(env!("CARGO"))
         .args([
             "metadata",
@@ -186,7 +221,18 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let text = String::from_utf8(out.stdout).expect("utf8 metadata");
     let (seen, found) = metadata_problems(&text, ALLOWED);
     assert!(found.is_empty(), "{found:#?}");
-    assert!(seen >= 6, "expected >= 6 resolved packages, got {seen}");
+    let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
+    let min_pkgs = if has_embed { 7 } else { 6 };
+    assert!(
+        seen >= min_pkgs,
+        "expected >= {min_pkgs} resolved packages, got {seen}"
+    );
+    if has_embed {
+        assert!(
+            text.contains("\"name\":\"ruchy-embed\"") || text.contains("\"name\": \"ruchy-embed\""),
+            "workspace metadata must include ruchy-embed"
+        );
+    }
     let found = declared_problems(&text, ALLOWED);
     assert!(found.is_empty(), "{found:#?}");
 }
@@ -196,10 +242,11 @@ fn a_dependency_of_the_build_is_reported() {
     let declares = |dependencies: &str| {
         let text =
             format!(r#"{{"packages": [{{"name": "ruchy", "dependencies": [{dependencies}]}}]}}"#);
-        declared_problems(&text, "# paiml\naprender-fft\nruchy\n")
+        declared_problems(&text, "# paiml\naprender-fft\nruchy\nruchy-embed\n")
     };
     let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
     assert!(declares(dev).is_empty());
+    // Missing-crate negative test: allowlisted dev-dep not declared.
     assert_eq!(declares(""), ["no test needs aprender-fft"]);
     for (kind, said) in [("null", "normal"), (r#""build""#, "build")] {
         for target in ["null", r#""cfg(windows)""#] {
@@ -211,6 +258,49 @@ fn a_dependency_of_the_build_is_reported() {
             );
         }
     }
+    // Planted-crate negative test: non-allowlisted dev-dep declared.
     let other = format!(r#"{dev}, {{"name": "serde", "kind": "dev", "target": null}}"#);
     assert_eq!(declares(&other), ["a test needs serde, and must not"]);
+}
+
+#[test]
+fn ruchy_embed_dependency_and_missing_package_negative_tests() {
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-embed\n";
+    let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
+
+    // Clean workspace: ruchy has only allowed dev-dep, ruchy-embed has 0 deps.
+    let clean = format!(
+        r#"{{"packages": [
+            {{"name": "ruchy", "dependencies": [{dev}]}},
+            {{"name": "ruchy-embed", "dependencies": []}}
+        ]}}"#
+    );
+    assert!(declared_problems(&clean, allowed).is_empty());
+
+    // Planted-crate negative tests on ruchy-embed (normal, dev, build).
+    for (kind, label) in [
+        ("null", "normal"),
+        (r#""dev""#, "dev"),
+        (r#""build""#, "build"),
+    ] {
+        let planted = format!(
+            r#"{{"packages": [
+                {{"name": "ruchy", "dependencies": [{dev}]}},
+                {{"name": "ruchy-embed", "dependencies": [{{"name": "serde", "kind": {kind}}}]}}
+            ]}}"#
+        );
+        assert_eq!(
+            declared_problems(&planted, allowed),
+            [format!(
+                "ruchy-embed must have 0 deps, found serde ({label})"
+            )]
+        );
+    }
+
+    // Missing-package negative test: ruchy absent from metadata.
+    let missing = r#"{"packages": [{"name": "ruchy-embed", "dependencies": []}]}"#;
+    assert_eq!(
+        declared_problems(missing, allowed),
+        ["missing package `ruchy` in cargo metadata"]
+    );
 }

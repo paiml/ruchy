@@ -42,3 +42,7 @@ dependencies = [
  "aprender-sparse",
  "aprender-tensor",
 ]
+
+[[package]]
+name = "ruchy-embed"
+version = "0.1.0"

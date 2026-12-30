@@ -1,0 +1,969 @@
+//! Fuel-bounded evaluator and host-facing `Engine` for `ruchy-embed`.
+
+use crate::effect::EffectSet;
+use crate::syntax::{parse_program, BinOp, Expr, FnDecl, MatchArm, Pattern, Stmt, UnOp};
+use crate::validate::{builtin_effect, validate_total};
+use crate::value::{FromRuchyValue, UnmeasuredReason, Value, Verdict};
+use std::collections::BTreeMap;
+
+const MAX_CALL_DEPTH: usize = 64;
+
+/// Deterministic resource budgets enforced on every embedded evaluation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuelLimits {
+    pub max_steps: u64,
+    pub max_memory_bytes: usize,
+    pub max_output_bytes: usize,
+}
+
+impl Default for FuelLimits {
+    fn default() -> Self {
+        Self {
+            max_steps: 100_000,
+            max_memory_bytes: 16 * 1024 * 1024,
+            max_output_bytes: 64 * 1024,
+        }
+    }
+}
+
+type HostCallback = Box<dyn Fn(&[Value]) -> Result<Value, UnmeasuredReason> + Send + Sync>;
+
+struct HostEntry {
+    effect: EffectSet,
+    handler: HostCallback,
+}
+
+/// Embedded Ruchy evaluator with strict `total def` validation, effect
+/// slot enforcement, and step/memory/output fuel accounting.
+pub struct Engine {
+    limits: FuelLimits,
+    allowed_effects: EffectSet,
+    hosts: BTreeMap<String, HostEntry>,
+}
+
+impl Default for Engine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Engine {
+    /// Creates a pure (`EffectSet::PURE`) engine with default fuel limits.
+    pub fn new() -> Self {
+        Self {
+            limits: FuelLimits::default(),
+            allowed_effects: EffectSet::PURE,
+            hosts: BTreeMap::new(),
+        }
+    }
+
+    /// Slot preset for `decide`: pure computation only.
+    pub fn decide() -> Self {
+        Self::new().with_allowed_effects(EffectSet::PURE)
+    }
+
+    /// Slot preset for `check`: read-only host probes (`EffectSet::READ`).
+    pub fn check() -> Self {
+        Self::new().with_allowed_effects(EffectSet::READ)
+    }
+
+    /// Slot preset for `act`: read + change host operations.
+    pub fn act() -> Self {
+        Self::new().with_allowed_effects(EffectSet::READ.with(EffectSet::CHANGE))
+    }
+
+    #[must_use]
+    pub fn with_limits(mut self, limits: FuelLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    #[must_use]
+    pub fn with_allowed_effects(mut self, allowed_effects: EffectSet) -> Self {
+        self.allowed_effects = allowed_effects;
+        self
+    }
+
+    pub fn limits(&self) -> FuelLimits {
+        self.limits
+    }
+
+    pub fn allowed_effects(&self) -> EffectSet {
+        self.allowed_effects
+    }
+
+    /// Register a typed host function tagged with its required `EffectSet`.
+    pub fn register_host<F>(&mut self, name: impl Into<String>, effect: EffectSet, handler: F)
+    where
+        F: Fn(&[Value]) -> Result<Value, UnmeasuredReason> + Send + Sync + 'static,
+    {
+        self.hosts.insert(
+            name.into(),
+            HostEntry {
+                effect,
+                handler: Box::new(handler),
+            },
+        );
+    }
+
+    /// Parse, statically validate totality + effects, and evaluate a `total def`
+    /// function under fuel limits, converting the return value via `FromRuchyValue`.
+    pub fn call_total<T: FromRuchyValue>(
+        &self,
+        src: &str,
+        fn_name: &str,
+        args: &[Value],
+    ) -> Result<T, UnmeasuredReason> {
+        let program = parse_program(src)?;
+        let host_effects: BTreeMap<String, EffectSet> = self
+            .hosts
+            .iter()
+            .map(|(k, v)| (k.clone(), v.effect))
+            .collect();
+        validate_total(&program, fn_name, self.allowed_effects, &host_effects)?;
+
+        let fns: BTreeMap<&str, &FnDecl> =
+            program.fns.iter().map(|f| (f.name.as_str(), f)).collect();
+
+        let mut rt = Runtime {
+            engine: self,
+            fns,
+            steps: 0,
+            memory_bytes: 0,
+            output_bytes: 0,
+            depth: 0,
+        };
+        for arg in args {
+            rt.charge_memory(arg.approx_bytes())?;
+        }
+        let val = rt.call_fn(fn_name, args)?;
+        T::from_ruchy_value(val)
+    }
+
+    /// Convenience fail-closed wrapper returning `Verdict::Unmeasured(reason)`
+    /// whenever validation, fuel, effect, or runtime evaluation fails.
+    pub fn eval_verdict(&self, src: &str, fn_name: &str, args: &[Value]) -> Verdict {
+        match self.call_total::<Verdict>(src, fn_name, args) {
+            Ok(v) => v,
+            Err(reason) => Verdict::Unmeasured(reason),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Binding {
+    mutable: bool,
+    value: Value,
+}
+
+struct Env {
+    scopes: Vec<BTreeMap<String, Binding>>,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self {
+            scopes: vec![BTreeMap::new()],
+        }
+    }
+
+    fn push(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn define(&mut self, name: String, mutable: bool, value: Value) {
+        if let Some(top) = self.scopes.last_mut() {
+            top.insert(name, Binding { mutable, value });
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&Value> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) {
+                return Some(&b.value);
+            }
+        }
+        None
+    }
+
+    fn assign(&mut self, name: &str, value: Value) -> Result<(), UnmeasuredReason> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(b) = scope.get_mut(name) {
+                if !b.mutable {
+                    return Err(UnmeasuredReason::RuntimeError(format!(
+                        "cannot assign to immutable variable `{name}`"
+                    )));
+                }
+                b.value = value;
+                return Ok(());
+            }
+        }
+        Err(UnmeasuredReason::RuntimeError(format!(
+            "undefined variable `{name}`"
+        )))
+    }
+}
+
+struct Runtime<'a> {
+    engine: &'a Engine,
+    fns: BTreeMap<&'a str, &'a FnDecl>,
+    steps: u64,
+    memory_bytes: usize,
+    output_bytes: usize,
+    depth: usize,
+}
+
+impl<'a> Runtime<'a> {
+    fn tick(&mut self) -> Result<(), UnmeasuredReason> {
+        self.steps = self.steps.saturating_add(1);
+        if self.steps > self.engine.limits.max_steps {
+            return Err(UnmeasuredReason::FuelExhausted);
+        }
+        Ok(())
+    }
+
+    fn charge_memory(&mut self, bytes: usize) -> Result<(), UnmeasuredReason> {
+        self.memory_bytes = self.memory_bytes.saturating_add(bytes);
+        if self.memory_bytes > self.engine.limits.max_memory_bytes {
+            return Err(UnmeasuredReason::MemoryLimitExceeded);
+        }
+        Ok(())
+    }
+
+    fn charge_output(&mut self, bytes: usize) -> Result<(), UnmeasuredReason> {
+        self.output_bytes = self.output_bytes.saturating_add(bytes);
+        if self.output_bytes > self.engine.limits.max_output_bytes {
+            return Err(UnmeasuredReason::OutputLimitExceeded);
+        }
+        Ok(())
+    }
+
+    fn call_fn(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+        self.tick()?;
+        if let Some(decl) = self.fns.get(name).copied() {
+            return self.call_declared(decl, args);
+        }
+        if let Some(host) = self.engine.hosts.get(name) {
+            if !host.effect.within(self.engine.allowed_effects) {
+                return Err(UnmeasuredReason::EffectViolation(format!(
+                    "`{name}` requires effect `{}`, allowed `{}`",
+                    host.effect, self.engine.allowed_effects
+                )));
+            }
+            let val = (host.handler)(args)?;
+            self.charge_memory(val.approx_bytes())?;
+            return Ok(val);
+        }
+        self.call_builtin(name, args)
+    }
+
+    fn call_declared(&mut self, decl: &FnDecl, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+        if decl.params.len() != args.len() {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "`{}` expects {} argument(s), got {}",
+                decl.name,
+                decl.params.len(),
+                args.len()
+            )));
+        }
+        if self.depth >= MAX_CALL_DEPTH {
+            return Err(UnmeasuredReason::RuntimeError(
+                "maximum call depth exceeded".to_owned(),
+            ));
+        }
+        self.depth += 1;
+        let mut env = Env::new();
+        for (param, val) in decl.params.iter().zip(args) {
+            env.define(param.clone(), false, val.clone());
+        }
+        let res = self.eval_expr(&decl.body, &mut env);
+        self.depth -= 1;
+        res
+    }
+
+    fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+        if let Some(fx) = builtin_effect(name) {
+            if !fx.within(self.engine.allowed_effects) {
+                return Err(UnmeasuredReason::EffectViolation(format!(
+                    "`{name}` requires effect `{fx}`, allowed `{}`",
+                    self.engine.allowed_effects
+                )));
+            }
+        }
+        match name {
+            "len" | "vec_len" | "str_len" => builtin_len(name, args),
+            "str_contains" | "str_starts_with" | "str_ends_with" | "str_concat" | "str_repeat" => {
+                self.builtin_str(name, args)
+            }
+            "vec_push" | "vec_get" | "map_get" | "map_has" => self.builtin_collection(name, args),
+            "abs" | "min" | "max" => builtin_math(name, args),
+            "to_str" | "print" => self.builtin_format_io(name, args),
+            other => Err(UnmeasuredReason::RuntimeError(format!(
+                "unknown function `{other}`"
+            ))),
+        }
+    }
+
+    fn builtin_str(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+        match name {
+            "str_contains" => {
+                let [Value::Str(hay), Value::Str(needle)] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`str_contains` expects (Str, Str)".to_owned(),
+                    ));
+                };
+                Ok(Value::Bool(hay.contains(needle.as_str())))
+            }
+            "str_starts_with" => {
+                let [Value::Str(hay), Value::Str(prefix)] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`str_starts_with` expects (Str, Str)".to_owned(),
+                    ));
+                };
+                Ok(Value::Bool(hay.starts_with(prefix.as_str())))
+            }
+            "str_ends_with" => {
+                let [Value::Str(hay), Value::Str(suffix)] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`str_ends_with` expects (Str, Str)".to_owned(),
+                    ));
+                };
+                Ok(Value::Bool(hay.ends_with(suffix.as_str())))
+            }
+            "str_concat" => {
+                let [Value::Str(a), Value::Str(b)] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`str_concat` expects (Str, Str)".to_owned(),
+                    ));
+                };
+                let out_len = a.len().saturating_add(b.len());
+                self.charge_memory(out_len)?;
+                let mut out = String::with_capacity(out_len);
+                out.push_str(a);
+                out.push_str(b);
+                Ok(Value::Str(out))
+            }
+            _ => {
+                let [Value::Str(s), count] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`str_repeat` expects (Str, Int)".to_owned(),
+                    ));
+                };
+                let n = as_nonneg_usize(count, "str_repeat")?;
+                let out_len = s.len().saturating_mul(n);
+                self.charge_memory(out_len)?;
+                Ok(Value::Str(s.repeat(n)))
+            }
+        }
+    }
+
+    fn builtin_collection(
+        &mut self,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Value, UnmeasuredReason> {
+        match name {
+            "vec_push" => {
+                let [Value::Vec(items), elem] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`vec_push` expects (Vec, Value)".to_owned(),
+                    ));
+                };
+                self.charge_memory(elem.approx_bytes())?;
+                let mut next = items.clone();
+                next.push(elem.clone());
+                self.charge_memory(next.len().saturating_mul(std::mem::size_of::<Value>()))?;
+                Ok(Value::Vec(next))
+            }
+            "vec_get" => {
+                let [Value::Vec(items), idx] = args else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "`vec_get` expects (Vec, Int)".to_owned(),
+                    ));
+                };
+                let i = as_nonneg_usize(idx, "vec_get")?;
+                items.get(i).cloned().ok_or_else(|| {
+                    UnmeasuredReason::RuntimeError(format!(
+                        "index {i} out of bounds for len {}",
+                        items.len()
+                    ))
+                })
+            }
+            "map_get" => {
+                let (entries, key) = as_map_and_key(args, "map_get")?;
+                match entries.get(key) {
+                    Some(v) => Ok(Value::Variant("Some".to_owned(), vec![v.clone()])),
+                    None => Ok(Value::Variant("None".to_owned(), Vec::new())),
+                }
+            }
+            _ => {
+                let (entries, key) = as_map_and_key(args, "map_has")?;
+                Ok(Value::Bool(entries.contains_key(key)))
+            }
+        }
+    }
+
+    fn builtin_format_io(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+        let [v] = args else {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "`{name}` expects 1 argument"
+            )));
+        };
+        let s = value_to_string(v);
+        if name == "print" {
+            self.charge_output(s.len().saturating_add(1))?;
+            Ok(Value::Unit)
+        } else {
+            self.charge_memory(s.len())?;
+            Ok(Value::Str(s))
+        }
+    }
+
+    fn eval_block(&mut self, stmts: &[Stmt], env: &mut Env) -> Result<Value, UnmeasuredReason> {
+        env.push();
+        let mut last = Value::Unit;
+        for stmt in stmts {
+            last = self.eval_stmt(stmt, env)?;
+        }
+        env.pop();
+        Ok(last)
+    }
+
+    fn eval_stmt(&mut self, stmt: &Stmt, env: &mut Env) -> Result<Value, UnmeasuredReason> {
+        self.tick()?;
+        match stmt {
+            Stmt::Let {
+                mutable,
+                name,
+                value,
+            } => {
+                let val = self.eval_expr(value, env)?;
+                self.charge_memory(val.approx_bytes())?;
+                env.define(name.clone(), *mutable, val);
+                Ok(Value::Unit)
+            }
+            Stmt::Assign { name, value } => {
+                let val = self.eval_expr(value, env)?;
+                self.charge_memory(val.approx_bytes())?;
+                env.assign(name, val)?;
+                Ok(Value::Unit)
+            }
+            Stmt::For { var, lo, hi, body } => self.eval_for(var, lo, hi, body, env),
+            Stmt::While { .. } => Err(UnmeasuredReason::NonTotalCall(
+                "`while` loop is forbidden in `total def`".to_owned(),
+            )),
+            Stmt::Expr(expr) => self.eval_expr(expr, env),
+        }
+    }
+
+    fn eval_for(
+        &mut self,
+        var: &str,
+        lo: &Expr,
+        hi: &Expr,
+        body: &[Stmt],
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let lo_val = as_i64(&self.eval_expr(lo, env)?, "for range start")?;
+        let hi_val = as_i64(&self.eval_expr(hi, env)?, "for range end")?;
+        let mut i = lo_val;
+        while i < hi_val {
+            self.tick()?;
+            env.push();
+            env.define(var.to_owned(), false, Value::Int(i));
+            for s in body {
+                self.eval_stmt(s, env)?;
+            }
+            env.pop();
+            i = i.checked_add(1).ok_or_else(|| {
+                UnmeasuredReason::RuntimeError("loop counter overflow".to_owned())
+            })?;
+        }
+        Ok(Value::Unit)
+    }
+
+    fn eval_expr(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, UnmeasuredReason> {
+        self.tick()?;
+        match expr {
+            Expr::Unit => Ok(Value::Unit),
+            Expr::Bool(b) => Ok(Value::Bool(*b)),
+            Expr::Int(n) => Ok(Value::Int(*n)),
+            Expr::F64(x) => Ok(Value::F64(*x)),
+            Expr::Str(s) => {
+                self.charge_memory(s.len())?;
+                Ok(Value::Str(s.clone()))
+            }
+            Expr::Var(name) => self.eval_var(name, env),
+            Expr::Ctor(tag, args) => self.eval_ctor(tag, args, env),
+            Expr::List(items) => self.eval_list(items, env),
+            Expr::Record(fields) => self.eval_record(fields, env),
+            Expr::Call(name, args) => self.eval_call(name, args, env),
+            Expr::Field(base, field) => self.eval_field(base, field, env),
+            Expr::Index(base, idx) => self.eval_index(base, idx, env),
+            Expr::Unary(op, inner) => self.eval_unary(*op, inner, env),
+            Expr::Binary(op, a, b) => self.eval_bin_expr(*op, a, b, env),
+            Expr::If {
+                cond,
+                then_branch,
+                else_branch,
+            } => self.eval_if(cond, then_branch, else_branch.as_deref(), env),
+            Expr::Match { scrutinee, arms } => self.eval_match(scrutinee, arms, env),
+            Expr::Block(stmts) => self.eval_block(stmts, env),
+        }
+    }
+
+    fn eval_var(&mut self, name: &str, env: &Env) -> Result<Value, UnmeasuredReason> {
+        if let Some(val) = env.get(name) {
+            Ok(val.clone())
+        } else if self.fns.contains_key(name) || self.engine.hosts.contains_key(name) {
+            self.call_fn(name, &[])
+        } else {
+            Err(UnmeasuredReason::RuntimeError(format!(
+                "undefined variable `{name}`"
+            )))
+        }
+    }
+
+    fn eval_ctor(
+        &mut self,
+        tag: &str,
+        args: &[Expr],
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval_expr(a, env)?);
+        }
+        let val = match (tag, vals.as_slice()) {
+            ("Pass", []) => Value::Verdict(Verdict::Pass),
+            ("Fail", [Value::Str(msg)]) => Value::Verdict(Verdict::Fail(msg.clone())),
+            ("Unmeasured", [Value::Str(msg)]) => Value::Verdict(Verdict::Unmeasured(
+                UnmeasuredReason::RuntimeError(msg.clone()),
+            )),
+            _ => Value::Variant(tag.to_owned(), vals),
+        };
+        self.charge_memory(val.approx_bytes())?;
+        Ok(val)
+    }
+
+    fn eval_list(&mut self, items: &[Expr], env: &mut Env) -> Result<Value, UnmeasuredReason> {
+        let mut vals = Vec::with_capacity(items.len());
+        for item in items {
+            vals.push(self.eval_expr(item, env)?);
+        }
+        let v = Value::Vec(vals);
+        self.charge_memory(v.approx_bytes())?;
+        Ok(v)
+    }
+
+    fn eval_record(
+        &mut self,
+        fields: &[(String, Expr)],
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let mut map = BTreeMap::new();
+        for (k, e) in fields {
+            map.insert(k.clone(), self.eval_expr(e, env)?);
+        }
+        let v = Value::Map(map);
+        self.charge_memory(v.approx_bytes())?;
+        Ok(v)
+    }
+
+    fn eval_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let mut vals = Vec::with_capacity(args.len());
+        for a in args {
+            vals.push(self.eval_expr(a, env)?);
+        }
+        self.call_fn(name, &vals)
+    }
+
+    fn eval_field(
+        &mut self,
+        base: &Expr,
+        field: &str,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let v = self.eval_expr(base, env)?;
+        match v {
+            Value::Map(m) | Value::Record(_, m) => m
+                .get(field)
+                .cloned()
+                .ok_or_else(|| UnmeasuredReason::RuntimeError(format!("missing field `{field}`"))),
+            Value::Vec(items) if field == "len" => Ok(Value::Int(items.len() as i64)),
+            Value::Str(s) if field == "len" => Ok(Value::Int(s.len() as i64)),
+            other => Err(UnmeasuredReason::TypeError(format!(
+                "cannot access field `{field}` on {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn eval_index(
+        &mut self,
+        base: &Expr,
+        idx: &Expr,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let v = self.eval_expr(base, env)?;
+        let i = self.eval_expr(idx, env)?;
+        match v {
+            Value::Vec(items) => {
+                let k = as_nonneg_usize(&i, "index")?;
+                items.get(k).cloned().ok_or_else(|| {
+                    UnmeasuredReason::RuntimeError(format!(
+                        "index {k} out of bounds for len {}",
+                        items.len()
+                    ))
+                })
+            }
+            Value::Map(m) | Value::Record(_, m) => {
+                let Value::Str(key) = i else {
+                    return Err(UnmeasuredReason::TypeError(
+                        "map index must be Str".to_owned(),
+                    ));
+                };
+                m.get(&key)
+                    .cloned()
+                    .ok_or_else(|| UnmeasuredReason::RuntimeError(format!("missing key `{key}`")))
+            }
+            other => Err(UnmeasuredReason::TypeError(format!(
+                "cannot index {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn eval_unary(
+        &mut self,
+        op: UnOp,
+        inner: &Expr,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let v = self.eval_expr(inner, env)?;
+        match (op, v) {
+            (UnOp::Neg, Value::Int(n)) => n
+                .checked_neg()
+                .map(Value::Int)
+                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+            (UnOp::Neg, Value::F64(x)) => Ok(Value::F64(-x)),
+            (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+            (op, other) => Err(UnmeasuredReason::TypeError(format!(
+                "invalid unary op {op:?} on {}",
+                other.type_name()
+            ))),
+        }
+    }
+
+    fn eval_bin_expr(
+        &mut self,
+        op: BinOp,
+        a: &Expr,
+        b: &Expr,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        if matches!(op, BinOp::And | BinOp::Or) {
+            return self.eval_logical(op, a, b, env);
+        }
+        let lv = self.eval_expr(a, env)?;
+        let rv = self.eval_expr(b, env)?;
+        self.eval_binary(op, lv, rv)
+    }
+
+    fn eval_logical(
+        &mut self,
+        op: BinOp,
+        a: &Expr,
+        b: &Expr,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let label = if op == BinOp::And { "&&" } else { "||" };
+        let Value::Bool(lb) = self.eval_expr(a, env)? else {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "`{label}` expects Bool"
+            )));
+        };
+        if (op == BinOp::And && !lb) || (op == BinOp::Or && lb) {
+            return Ok(Value::Bool(lb));
+        }
+        let Value::Bool(rb) = self.eval_expr(b, env)? else {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "`{label}` expects Bool"
+            )));
+        };
+        Ok(Value::Bool(rb))
+    }
+
+    fn eval_if(
+        &mut self,
+        cond: &Expr,
+        then_branch: &Expr,
+        else_branch: Option<&Expr>,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let Value::Bool(c) = self.eval_expr(cond, env)? else {
+            return Err(UnmeasuredReason::TypeError(
+                "`if` condition must be Bool".to_owned(),
+            ));
+        };
+        if c {
+            self.eval_expr(then_branch, env)
+        } else if let Some(eb) = else_branch {
+            self.eval_expr(eb, env)
+        } else {
+            Ok(Value::Unit)
+        }
+    }
+
+    fn eval_match(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        let val = self.eval_expr(scrutinee, env)?;
+        for arm in arms {
+            let mut bindings = Vec::new();
+            if match_pattern(&arm.pat, &val, &mut bindings) {
+                env.push();
+                for (k, v) in bindings {
+                    env.define(k, false, v);
+                }
+                let res = self.eval_expr(&arm.body, env);
+                env.pop();
+                return res;
+            }
+        }
+        Err(UnmeasuredReason::RuntimeError(
+            "non-exhaustive `match` expression".to_owned(),
+        ))
+    }
+
+    fn eval_binary(&mut self, op: BinOp, lv: Value, rv: Value) -> Result<Value, UnmeasuredReason> {
+        match (op, lv, rv) {
+            (BinOp::Eq, a, b) => Ok(Value::Bool(a == b)),
+            (BinOp::Ne, a, b) => Ok(Value::Bool(a != b)),
+            (BinOp::Add, Value::Str(a), Value::Str(b)) => {
+                let len = a.len().saturating_add(b.len());
+                self.charge_memory(len)?;
+                let mut out = String::with_capacity(len);
+                out.push_str(&a);
+                out.push_str(&b);
+                Ok(Value::Str(out))
+            }
+            (op, Value::Int(a), Value::Int(b)) => eval_int_bin(op, a, b),
+            (op, Value::F64(a), Value::F64(b)) => eval_f64_bin(op, a, b),
+            (op, a, b) => Err(UnmeasuredReason::TypeError(format!(
+                "invalid binary op {op:?} on {} and {}",
+                a.type_name(),
+                b.type_name()
+            ))),
+        }
+    }
+}
+
+fn builtin_len(name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+    let [v] = args else {
+        return Err(UnmeasuredReason::TypeError(format!(
+            "`{name}` expects 1 argument"
+        )));
+    };
+    let n = match v {
+        Value::Str(s) => s.len(),
+        Value::Vec(items) => items.len(),
+        Value::Map(m) | Value::Record(_, m) => m.len(),
+        other => {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "`{name}` unsupported on {}",
+                other.type_name()
+            )))
+        }
+    };
+    Ok(Value::Int(n as i64))
+}
+
+fn builtin_math(name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
+    match name {
+        "abs" => {
+            let [Value::Int(n)] = args else {
+                return Err(UnmeasuredReason::TypeError("`abs` expects Int".to_owned()));
+            };
+            n.checked_abs()
+                .map(Value::Int)
+                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
+        }
+        "min" => {
+            let [Value::Int(a), Value::Int(b)] = args else {
+                return Err(UnmeasuredReason::TypeError(
+                    "`min` expects (Int, Int)".to_owned(),
+                ));
+            };
+            Ok(Value::Int((*a).min(*b)))
+        }
+        _ => {
+            let [Value::Int(a), Value::Int(b)] = args else {
+                return Err(UnmeasuredReason::TypeError(
+                    "`max` expects (Int, Int)".to_owned(),
+                ));
+            };
+            Ok(Value::Int((*a).max(*b)))
+        }
+    }
+}
+
+fn as_map_and_key<'a>(
+    args: &'a [Value],
+    name: &str,
+) -> Result<(&'a BTreeMap<String, Value>, &'a str), UnmeasuredReason> {
+    let [map, Value::Str(key)] = args else {
+        return Err(UnmeasuredReason::TypeError(format!(
+            "`{name}` expects (Map, Str)"
+        )));
+    };
+    match map {
+        Value::Map(m) | Value::Record(_, m) => Ok((m, key.as_str())),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "`{name}` expects Map or Record, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn eval_int_bin(op: BinOp, a: i64, b: i64) -> Result<Value, UnmeasuredReason> {
+    match op {
+        BinOp::Add => a
+            .checked_add(b)
+            .map(Value::Int)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+        BinOp::Sub => a
+            .checked_sub(b)
+            .map(Value::Int)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+        BinOp::Mul => a
+            .checked_mul(b)
+            .map(Value::Int)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+        BinOp::Div => {
+            if b == 0 {
+                return Err(UnmeasuredReason::RuntimeError(
+                    "division by zero".to_owned(),
+                ));
+            }
+            a.checked_div(b)
+                .map(Value::Int)
+                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
+        }
+        BinOp::Rem => {
+            if b == 0 {
+                return Err(UnmeasuredReason::RuntimeError(
+                    "division by zero".to_owned(),
+                ));
+            }
+            a.checked_rem(b)
+                .map(Value::Int)
+                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
+        }
+        BinOp::Lt => Ok(Value::Bool(a < b)),
+        BinOp::Le => Ok(Value::Bool(a <= b)),
+        BinOp::Gt => Ok(Value::Bool(a > b)),
+        BinOp::Ge => Ok(Value::Bool(a >= b)),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "invalid binary op {other:?} on Int and Int"
+        ))),
+    }
+}
+
+fn eval_f64_bin(op: BinOp, a: f64, b: f64) -> Result<Value, UnmeasuredReason> {
+    match op {
+        BinOp::Add => Ok(Value::F64(a + b)),
+        BinOp::Sub => Ok(Value::F64(a - b)),
+        BinOp::Mul => Ok(Value::F64(a * b)),
+        BinOp::Div => Ok(Value::F64(a / b)),
+        BinOp::Lt => Ok(Value::Bool(a < b)),
+        BinOp::Le => Ok(Value::Bool(a <= b)),
+        BinOp::Gt => Ok(Value::Bool(a > b)),
+        BinOp::Ge => Ok(Value::Bool(a >= b)),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "invalid binary op {other:?} on F64 and F64"
+        ))),
+    }
+}
+
+fn as_i64(val: &Value, ctx: &str) -> Result<i64, UnmeasuredReason> {
+    match val {
+        Value::Int(n) => Ok(*n),
+        Value::Nat(n) => i64::try_from(*n)
+            .map_err(|_| UnmeasuredReason::TypeError(format!("{ctx}: Nat overflows i64"))),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "{ctx}: expected Int, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn as_nonneg_usize(val: &Value, ctx: &str) -> Result<usize, UnmeasuredReason> {
+    match val {
+        Value::Int(n) if *n >= 0 => Ok(*n as usize),
+        Value::Nat(n) => usize::try_from(*n)
+            .map_err(|_| UnmeasuredReason::TypeError(format!("{ctx}: Nat overflows usize"))),
+        Value::Int(n) => Err(UnmeasuredReason::RuntimeError(format!(
+            "{ctx}: negative index/count {n}"
+        ))),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "{ctx}: expected Int/Nat, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn value_to_string(v: &Value) -> String {
+    match v {
+        Value::Unit => "()".to_owned(),
+        Value::Bool(b) => b.to_string(),
+        Value::Int(n) => n.to_string(),
+        Value::Nat(n) => n.to_string(),
+        Value::F64(x) => x.to_string(),
+        Value::Str(s) => s.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn match_pattern(pat: &Pattern, val: &Value, bindings: &mut Vec<(String, Value)>) -> bool {
+    match (pat, val) {
+        (Pattern::Wild, _) => true,
+        (Pattern::Var(name), v) => {
+            bindings.push((name.clone(), v.clone()));
+            true
+        }
+        (Pattern::Bool(a), Value::Bool(b)) => a == b,
+        (Pattern::Int(a), Value::Int(b)) => a == b,
+        (Pattern::Str(a), Value::Str(b)) => a == b,
+        (Pattern::Variant(tag, pats), Value::Variant(vtag, vargs))
+            if tag == vtag && pats.len() == vargs.len() =>
+        {
+            pats.iter()
+                .zip(vargs)
+                .all(|(p, v)| match_pattern(p, v, bindings))
+        }
+        (Pattern::Variant(tag, pats), Value::Verdict(Verdict::Pass))
+            if tag == "Pass" && pats.is_empty() =>
+        {
+            true
+        }
+        (Pattern::Variant(tag, pats), Value::Verdict(Verdict::Fail(msg)))
+            if tag == "Fail" && pats.len() == 1 =>
+        {
+            match_pattern(&pats[0], &Value::Str(msg.clone()), bindings)
+        }
+        _ => false,
+    }
+}

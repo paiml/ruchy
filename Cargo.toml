@@ -115,6 +115,7 @@ aprender-sparse = "=0.82.0"
 aprender-tensor = "=0.82.0"
 
 [workspace]
+members = [".", "crates/ruchy-embed"]
 
 [profile.release]
 # The names of functions are a fifth of the binary. A panic names its file and line without them.
