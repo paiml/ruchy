@@ -10,14 +10,11 @@ use crate::ir::{Func, Op, Reg};
 use crate::ordered::Set;
 use crate::regs::{RegMap, RegSet};
 use crate::types::Ty;
-use std::collections::{HashMap, HashSet};
 
 /// Which functions can return a value that another place may still hold.
 #[derive(Default)]
 pub(super) struct Results<'a> {
-    /// Can return one of their parameters directly (not a sub-part).
     direct: Set<&'a str>,
-    /// Can return a sub-part of a parameter, a `CallReg`, or another indirect result.
     indirect: Set<&'a str>,
 }
 
@@ -25,22 +22,14 @@ pub(super) struct Results<'a> {
 pub(super) struct Shared {
     /// Can be held in a second place.
     pub(super) held: RegSet,
-    /// Written in place if they may be.
     written: RegSet,
-    /// Tuples and records that are written and whose assignments are no deeper
-    /// in loops than their writes. Each gets a copy for itself with a shared value.
     own: RegSet,
-    /// Their value comes from a place that keeps it, and has no mark for that.
     parts: RegSet,
     params: RegSet,
-    /// Captured by a `fun`, which reads the register where it is called.
     captured: RegSet,
-    /// Registers that may hold a closure capturing a heap value, or an unknown function.
     impure_fn: RegSet,
-    /// Registers live immediately after each straight-line operation (keyed by op address).
-    live: HashMap<usize, RegSet>,
-    /// Operations whose result may still be held in another place (keyed by op address).
-    taken_ops: HashSet<usize>,
+    live: Vec<(usize, RegSet)>,
+    taken_ops: Vec<usize>,
 }
 
 fn op_id(op: &Op) -> usize {
@@ -49,6 +38,10 @@ fn op_id(op: &Op) -> usize {
 
 fn is_heap(ty: &Ty) -> bool {
     matches!(ty, Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..))
+}
+
+fn points(f: &Func, r: Reg) -> bool {
+    f.regs.get(r as usize).is_some_and(is_heap)
 }
 
 fn is_scalar(ty: &Ty) -> bool {
@@ -66,25 +59,25 @@ fn is_pure_capture(f: &Func, r: Reg) -> bool {
 }
 
 fn has_dup(args: &[Reg], r: Reg) -> bool {
-    args.iter().filter(|&&x| x == r).count() > 1
+    let mut n = 0usize;
+    for &x in args {
+        if x == r {
+            n += 1;
+            if n > 1 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn max_depth(map: &mut RegMap<u32>, r: Reg, depth: u32) {
     let slot = map.entry(r).or_insert(0);
-    *slot = (*slot).max(depth);
-}
-
-/// The value that a built-in holds on to, or can give back as it is.
-fn kept_by<'a>(name: &str, args: &'a [Reg]) -> &'a [Reg] {
-    match name {
-        // A function, the first value and a vector.
-        "fold" => args.get(1..2).unwrap_or_default(),
-        "fill" => args.get(1..).unwrap_or_default(),
-        _ => &[],
+    if depth > *slot {
+        *slot = depth;
     }
 }
 
-/// The registers whose values `op` puts in a second place, but for a move.
 fn stored(op: &Op) -> &[Reg] {
     match op {
         Op::Call(_, _, args)
@@ -95,24 +88,34 @@ fn stored(op: &Op) -> &[Reg] {
         | Op::Variant(_, _, args)
         | Op::List(_, args) => args,
         Op::SetField(_, _, _, v) | Op::SetIndex(_, _, _, v) => std::slice::from_ref(v),
-        Op::Prim(_, name, args) => kept_by(name, args),
+        Op::Prim(_, name, args) if name == "fold" => args.get(1..2).unwrap_or_default(),
+        Op::Prim(_, name, args) if name == "fill" => args.get(1..).unwrap_or_default(),
         _ => &[],
     }
 }
 
-/// Fixed-point backward liveness for a loop body (`Loop` or `For`).
+fn set_live(out: &mut Vec<(usize, RegSet)>, id: usize, set: RegSet) {
+    for (k, slot) in out.iter_mut() {
+        if *k == id {
+            *slot = set;
+            return;
+        }
+    }
+    out.push((id, set));
+}
+
 fn live_loop(
     inner: &[Op],
     after: RegSet,
     mut head: RegSet,
     breaks: &mut Vec<RegSet>,
     ret_live: &RegSet,
-    out: &mut HashMap<usize, RegSet>,
+    out: &mut Vec<(usize, RegSet)>,
 ) -> RegSet {
     breaks.push(after);
     loop {
         let mut next = live_ops(inner, head.clone(), breaks, ret_live, out);
-        next.extend(head.iter().copied());
+        next.extend(&head);
         if next.len() == head.len() {
             breaks.pop();
             return head;
@@ -121,13 +124,12 @@ fn live_loop(
     }
 }
 
-/// Backward liveness over structured IR, recording `live_after` for each straight-line op.
 fn live_ops(
     ops: &[Op],
     mut live: RegSet,
     breaks: &mut Vec<RegSet>,
     ret_live: &RegSet,
-    out: &mut HashMap<usize, RegSet>,
+    out: &mut Vec<(usize, RegSet)>,
 ) -> RegSet {
     for op in ops.iter().rev() {
         match op {
@@ -166,7 +168,7 @@ fn live_ops(
             }
             _ => {
                 debug_assert!(crate::rust::inner(op).is_empty());
-                out.insert(op_id(op), live.clone());
+                set_live(out, op_id(op), live.clone());
                 let (dst, reads) = crate::verify::parts(op);
                 if let Some(d) = dst {
                     live.remove(&d);
@@ -178,7 +180,41 @@ fn live_ops(
     live
 }
 
-/// What `Shared` needs to know of all operations before it looks at one.
+fn compute_live(f: &Func) -> Vec<(usize, RegSet)> {
+    let mut live = Vec::new();
+    let mut ret_live = RegSet::default();
+    let mut breaks = Vec::new();
+    if !f.ensures.is_empty() {
+        ret_live.extend(f.result);
+        for cond in f.ensures.iter().rev() {
+            ret_live.insert(cond.holds);
+            ret_live = live_ops(
+                &cond.ops,
+                ret_live,
+                &mut breaks,
+                &RegSet::default(),
+                &mut live,
+            );
+        }
+        if let Some(res) = f.result {
+            ret_live.remove(&res);
+        }
+    }
+    let mut body_in = live_ops(
+        &f.body,
+        RegSet::default(),
+        &mut breaks,
+        &ret_live,
+        &mut live,
+    );
+    for cond in f.requires.iter().rev() {
+        body_in.insert(cond.holds);
+        body_in = live_ops(&cond.ops, body_in, &mut breaks, &ret_live, &mut live);
+    }
+    live.sort_unstable_by_key(|&(k, _)| k);
+    live
+}
+
 #[derive(Default)]
 struct Reads {
     captured: RegSet,
@@ -228,13 +264,12 @@ impl Reads {
 }
 
 impl Shared {
-    /// Whether `r` may be read after `op` (or by a closure).
     fn live_after(&self, op: &Op, r: Reg) -> bool {
-        debug_assert!(self.live.contains_key(&op_id(op)));
-        self.captured.contains(&r) || self.live.get(&op_id(op)).is_none_or(|s| s.contains(&r))
+        let idx = self.live.binary_search_by_key(&op_id(op), |&(k, _)| k).ok();
+        debug_assert!(idx.is_some());
+        self.captured.contains(&r) || idx.is_none_or(|i| self.live[i].1.contains(&r))
     }
 
-    /// Whether a move from `a` at `op` leaves the value with two owners.
     fn twice(&self, op: &Op, a: Reg) -> bool {
         self.held.contains(&a) || self.live_after(op, a)
     }
@@ -245,15 +280,23 @@ impl Shared {
         d: Reg,
         name: &str,
         args: &[Reg],
+        f: &Func,
         results: &Results,
-        points: &dyn Fn(Reg) -> bool,
     ) -> Option<(Reg, bool)> {
-        for &r in args.iter().filter(|&&r| points(r)) {
-            if self.live_after(op, r) || has_dup(args, r) {
+        let mut any_part = false;
+        let mut any_shared = false;
+        for &r in args {
+            if !points(f, r) {
+                continue;
+            }
+            let live_or_dup = self.live_after(op, r) || has_dup(args, r);
+            if live_or_dup {
                 self.held.insert(r);
             }
+            any_part |= self.parts.contains(&r);
+            any_shared |= live_or_dup || self.held.contains(&r);
         }
-        if !points(d) {
+        if !points(f, d) {
             return None;
         }
         if results.indirect.contains(name) {
@@ -262,41 +305,32 @@ impl Shared {
         if !results.direct.contains(name) {
             return None;
         }
-        if args.iter().any(|&r| points(r) && self.parts.contains(&r)) {
-            return Some((d, true));
+        if any_part {
+            Some((d, true))
+        } else {
+            any_shared.then_some((d, false))
         }
-        let shared_arg = args.iter().any(|&r| {
-            points(r) && (self.held.contains(&r) || self.live_after(op, r) || has_dup(args, r))
-        });
-        shared_arg.then_some((d, false))
     }
 
-    fn fold_taken(
-        &mut self,
-        op: &Op,
-        d: Reg,
-        args: &[Reg],
-        f: &Func,
-        points: &dyn Fn(Reg) -> bool,
-    ) -> Option<(Reg, bool)> {
+    fn fold_taken(&mut self, op: &Op, d: Reg, args: &[Reg], f: &Func) -> Option<(Reg, bool)> {
         let (fn_reg, init, xs) = (args[0], args[1], args[2]);
-        if points(init) && self.live_after(op, init) {
+        if points(f, init) && self.live_after(op, init) {
             self.held.insert(init);
         }
         let xs_non_scalar = !matches!(f.regs.get(xs as usize), Some(Ty::Vec(e, _)) if is_scalar(e));
-        let aliased_init = points(init)
+        let aliased_init = points(f, init)
             && (self.held.contains(&init)
                 || self.parts.contains(&init)
                 || self.live_after(op, init));
-        (points(d) && (xs_non_scalar || self.impure_fn.contains(&fn_reg) || aliased_init))
+        (points(f, d) && (xs_non_scalar || self.impure_fn.contains(&fn_reg) || aliased_init))
             .then_some((d, true))
     }
 
-    fn walk_move(&mut self, op: &Op, d: Reg, a: Reg, points: &dyn Fn(Reg) -> bool) {
+    fn walk_move(&mut self, op: &Op, d: Reg, a: Reg, f: &Func) {
         if self.impure_fn.contains(&a) {
             self.impure_fn.insert(d);
         }
-        if d == a || !points(a) || self.own.contains(&d) {
+        if d == a || !points(f, a) || self.own.contains(&d) {
             return;
         }
         if self.parts.contains(&a) {
@@ -307,9 +341,9 @@ impl Shared {
         }
     }
 
-    fn walk_op(&mut self, op: &Op, f: &Func, results: &Results, points: &dyn Fn(Reg) -> bool) {
+    fn walk_op(&mut self, op: &Op, f: &Func, results: &Results) {
         match op {
-            Op::Move(d, a) => self.walk_move(op, *d, *a, points),
+            Op::Move(d, a) => self.walk_move(op, *d, *a, f),
             Op::Closure(d, _, caps)
                 if caps
                     .iter()
@@ -321,18 +355,21 @@ impl Shared {
         }
         let taken = match op {
             Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) | Op::CallReg(d, ..)
-                if points(*d) =>
+                if points(f, *d) =>
             {
                 Some((*d, true))
             }
-            Op::Call(d, name, args) => self.call_taken(op, *d, name, args, results, points),
+            Op::Call(d, name, args) => self.call_taken(op, *d, name, args, f, results),
             Op::Prim(d, name, args) if name == "fold" && args.len() >= 3 => {
-                self.fold_taken(op, *d, args, f, points)
+                self.fold_taken(op, *d, args, f)
             }
             _ => None,
         };
         if let Some((d, is_part)) = taken {
-            self.taken_ops.insert(op_id(op));
+            let id = op_id(op);
+            if !self.taken_ops.contains(&id) {
+                self.taken_ops.push(id);
+            }
             if !self.own.contains(&d) {
                 if is_part {
                     self.parts.insert(d);
@@ -341,85 +378,76 @@ impl Shared {
             }
         }
         if !matches!(op, Op::Call(..)) && !matches!(op, Op::Prim(_, n, _) if n == "fold") {
-            self.held
-                .extend(stored(op).iter().copied().filter(|r| points(*r)));
+            for &r in stored(op) {
+                if points(f, r) {
+                    self.held.insert(r);
+                }
+            }
         }
         for list in crate::rust::inner(op) {
-            self.walk(list, f, results, points);
+            self.walk(list, f, results);
         }
     }
 
-    fn walk(&mut self, ops: &[Op], f: &Func, results: &Results, points: &dyn Fn(Reg) -> bool) {
+    fn walk(&mut self, ops: &[Op], f: &Func, results: &Results) {
         for op in ops {
-            self.walk_op(op, f, results, points);
+            self.walk_op(op, f, results);
+        }
+    }
+
+    fn walk_func(&mut self, f: &Func, results: &Results) {
+        for cond in &f.requires {
+            self.walk(&cond.ops, f, results);
+        }
+        self.walk(&f.body, f, results);
+        for cond in &f.ensures {
+            self.walk(&cond.ops, f, results);
         }
     }
 
     pub(super) fn of(f: &Func, results: &Results) -> Shared {
-        let points = |r: Reg| f.regs.get(r as usize).is_some_and(is_heap);
-        let vector = |r: Reg| matches!(f.regs.get(r as usize), Some(Ty::Vec(..)));
-        let parts = || {
-            let requires = f.requires.iter().map(|c| &c.ops);
-            requires
-                .chain([&f.body])
-                .chain(f.ensures.iter().map(|c| &c.ops))
-        };
-        let mut live = HashMap::new();
-        let mut ret_live = RegSet::default();
-        if !f.ensures.is_empty() {
-            ret_live.extend(f.result);
-            for cond in f.ensures.iter().rev() {
-                ret_live.insert(cond.holds);
-                ret_live = live_ops(
-                    &cond.ops,
-                    ret_live,
-                    &mut Vec::new(),
-                    &RegSet::default(),
-                    &mut live,
-                );
-            }
-            if let Some(res) = f.result {
-                ret_live.remove(&res);
-            }
-        }
-        let mut body_in = live_ops(
-            &f.body,
-            RegSet::default(),
-            &mut Vec::new(),
-            &ret_live,
-            &mut live,
-        );
-        for cond in f.requires.iter().rev() {
-            body_in.insert(cond.holds);
-            body_in = live_ops(&cond.ops, body_in, &mut Vec::new(), &ret_live, &mut live);
-        }
-
+        let live = compute_live(f);
         let mut reads = Reads {
             impure_fn: f.params.iter().copied().collect(),
             ..Reads::default()
         };
-        parts().for_each(|ops| reads.walk(ops, 0, f, results));
-        let given = f
-            .params
-            .iter()
-            .chain(f.result.iter().filter(|_| !f.ensures.is_empty()));
-        let params: RegSet = given.copied().filter(|p| points(*p)).collect();
-        let own = reads.written.iter().copied().filter(|r| {
-            !vector(*r)
-                && !params.contains(r)
-                && reads.assign_depth.get(r).copied().unwrap_or(0)
-                    <= reads.write_depth.get(r).copied().unwrap_or(0)
-        });
+        for cond in &f.requires {
+            reads.walk(&cond.ops, 0, f, results);
+        }
+        reads.walk(&f.body, 0, f, results);
+        for cond in &f.ensures {
+            reads.walk(&cond.ops, 0, f, results);
+        }
+        let mut params = RegSet::default();
+        for &p in &f.params {
+            if points(f, p) {
+                params.insert(p);
+            }
+        }
+        if !f.ensures.is_empty() {
+            if let Some(res) = f.result.filter(|&r| points(f, r)) {
+                params.insert(res);
+            }
+        }
+        let mut own = RegSet::default();
+        for &r in &reads.written {
+            let is_vec = matches!(f.regs.get(r as usize), Some(Ty::Vec(..)));
+            let ad = reads.assign_depth.get(&r).copied().unwrap_or(0);
+            let wd = reads.write_depth.get(&r).copied().unwrap_or(0);
+            if !is_vec && !params.contains(&r) && ad <= wd {
+                own.insert(r);
+            }
+        }
         let mut shared = Shared {
-            own: own.collect(),
+            own,
             held: params.clone(),
             params,
             written: reads.written,
-            parts: HashSet::default(),
+            parts: RegSet::default(),
             captured: reads.captured,
             impure_fn: reads.impure_fn,
             live,
-            taken_ops: HashSet::default(),
+            taken_ops: Vec::new(),
         };
         loop {
             let before = (
@@ -428,7 +456,7 @@ impl Shared {
                 shared.impure_fn.len(),
                 shared.taken_ops.len(),
             );
-            parts().for_each(|ops| shared.walk(ops, f, results, &points));
+            shared.walk_func(f, results);
             if (
                 shared.held.len(),
                 shared.parts.len(),
@@ -442,63 +470,50 @@ impl Shared {
         shared
     }
 
-    /// Whether one of them can be written in place.
     pub(super) fn written(&self, regs: &[Reg]) -> bool {
         regs.iter().any(|r| self.written.contains(r))
     }
 
-    /// Whether `d` gets a copy for itself with a value that is held elsewhere.
     pub(super) fn owns(&self, d: Reg) -> bool {
         self.own.contains(&d)
     }
 
-    /// Whether `d` gets a copy of the tuple or record in `a`, not the same one.
     pub(super) fn copies(&self, op: &Op, d: Reg, a: Reg) -> bool {
         self.own.contains(&d) && self.twice(op, a)
     }
 
-    /// Whether a move from `a` at `op` marks the vector.
     pub(super) fn marks(&self, op: &Op, a: Reg) -> bool {
         self.live_after(op, a) || self.parts.contains(&a) || self.params.contains(&a)
     }
 
-    /// Whether to mark `a` before the function returns it. A parameter has its
-    /// mark from the call.
     pub(super) fn returned(&self, a: Reg) -> bool {
         self.parts.contains(&a)
     }
 
-    /// The registers to mark before `op`.
     pub(super) fn before(&self, op: &Op) -> Vec<Reg> {
-        match op {
-            Op::Call(_, _, args) => args
-                .iter()
-                .copied()
-                .filter(|&r| self.held.contains(&r) || self.live_after(op, r) || has_dup(args, r))
-                .collect(),
-            Op::CallReg(_, _, args) => args.to_vec(),
-            Op::Prim(_, name, args) if name == "fold" => args
-                .get(1)
-                .copied()
-                .filter(|&r| self.held.contains(&r) || self.live_after(op, r))
-                .into_iter()
-                .collect(),
-            Op::Closure(..) => Vec::new(),
-            _ => stored(op)
-                .iter()
-                .copied()
-                .filter(|&r| {
-                    self.held.contains(&r)
-                        || self.parts.contains(&r)
-                        || self.live_after(op, r)
-                        || has_dup(stored(op), r)
-                })
-                .collect(),
+        let (regs, all, parts) = match op {
+            Op::Call(_, _, args) => (args.as_slice(), false, false),
+            Op::CallReg(_, _, args) => (args.as_slice(), true, false),
+            Op::Prim(_, name, args) if name == "fold" => {
+                (args.get(1..2).unwrap_or_default(), false, false)
+            }
+            Op::Closure(..) => (&[][..], false, false),
+            _ => (stored(op), false, true),
+        };
+        let mut out = Vec::new();
+        for &r in regs {
+            if all
+                || self.held.contains(&r)
+                || (parts && self.parts.contains(&r))
+                || self.live_after(op, r)
+                || has_dup(regs, r)
+            {
+                out.push(r);
+            }
         }
+        out
     }
 
-    /// The register that `op` gives a value which another place can hold, if it
-    /// is then written: to mark, or to copy.
     pub(super) fn after(&self, op: &Op) -> Option<Reg> {
         if !self.taken_ops.contains(&op_id(op)) {
             return None;
