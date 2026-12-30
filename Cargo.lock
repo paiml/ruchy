@@ -50,3 +50,7 @@ version = "0.1.0"
 [[package]]
 name = "ruchy-embed"
 version = "0.1.0"
+
+[[package]]
+name = "ruchy-lower"
+version = "0.1.0"

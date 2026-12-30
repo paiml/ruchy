@@ -1,0 +1,14 @@
+def dot_kernel (lhs : Vec f64 ?) (rhs : Vec f64 ?) (len : Nat) : f64 :=
+  let mut acc_dot := 0.0
+  for idx in 0..len do
+    acc_dot := acc_dot + lhs[idx] * rhs[idx]
+  acc_dot
+
+def main : f64 :=
+  let count := 2048
+  let mut lhs := zeros count
+  let mut rhs := zeros count
+  for idx in 0..count do
+    lhs[idx] := nat_to_f64 ((idx * 3 + 1) % 11) * 0.5
+    rhs[idx] := nat_to_f64 ((idx * 5 + 2) % 13) * 0.25
+  nearest_f64 (dot_kernel lhs rhs count * 16.0)

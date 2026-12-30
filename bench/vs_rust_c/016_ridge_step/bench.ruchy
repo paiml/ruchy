@@ -1,0 +1,24 @@
+def main : f64 :=
+  let feats := 32
+  let rows := 64
+  let mut w := zeros feats
+  let mut xmat := zeros (rows * feats)
+  let mut targets := zeros rows
+  for r in 0..rows do
+    targets[r] := nat_to_f64 ((r * 5 + 1) % 11) * 0.25
+    for f in 0..feats do
+      xmat[r * feats + f] := nat_to_f64 ((r + f * 3) % 9) * 0.125
+  let lr := 0.01
+  let lambda := 0.05
+  for epoch in 0..4 do
+    let mut grad := zeros feats
+    for r in 0..rows do
+      let mut pred := 0.0
+      for f in 0..feats do
+        pred := pred + xmat[r * feats + f] * w[f]
+      let err := pred - targets[r]
+      for f in 0..feats do
+        grad[f] := grad[f] + err * xmat[r * feats + f]
+    for f in 0..feats do
+      w[f] := w[f] - lr * (grad[f] / nat_to_f64 rows + lambda * w[f])
+  nearest_f64 (sum w * 10000.0)

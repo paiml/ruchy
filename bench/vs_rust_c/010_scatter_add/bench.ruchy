@@ -1,0 +1,12 @@
+def main : Nat :=
+  let slots := 64
+  let events := 1024
+  let mut ledger : Vec Nat ? := fill slots 0
+  for ev in 0..events do
+    let target := (ev * 29 + 13) % slots
+    let payload := (ev % 31) + 2
+    ledger[target] := ledger[target] + payload
+  let mut hash := 0
+  for slot in 0..slots do
+    hash := hash + ledger[slot] * (slot + 3)
+  hash

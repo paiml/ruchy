@@ -1,0 +1,22 @@
+def interp_cell (q00 : f64) (q10 : f64) (q01 : f64) (q11 : f64) (u : f64) (v : f64) : f64 :=
+  let top := lerp_f64 q00 q10 u
+  let bot := lerp_f64 q01 q11 u
+  lerp_f64 top bot v
+
+def main : f64 :=
+  let dim := 16
+  let mut field := zeros (dim * dim)
+  for y in 0..dim do
+    for x in 0..dim do
+      field[y * dim + x] := nat_to_f64 ((y * 7 + x * 11) % 37) * 0.25
+  let mut acc_interp := 0.0
+  for qy in 0..(dim - 1) do
+    for qx in 0..(dim - 1) do
+      let u := nat_to_f64 ((qx + 1) % 4) * 0.25
+      let v := nat_to_f64 ((qy + 2) % 4) * 0.25
+      let q00 := field[qy * dim + qx]
+      let q10 := field[qy * dim + qx + 1]
+      let q01 := field[(qy + 1) * dim + qx]
+      let q11 := field[(qy + 1) * dim + qx + 1]
+      acc_interp := acc_interp + interp_cell q00 q10 q01 q11 u v
+  nearest_f64 (acc_interp * 100.0)

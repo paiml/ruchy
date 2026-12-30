@@ -1,0 +1,14 @@
+def axpy_update (alpha : f64) (src : Vec f64 ?) (dst : Vec f64 ?) (n : Nat) : f64 :=
+  let mut out := dst
+  for k in 0..n do
+    out[k] := alpha * src[k] + out[k]
+  sum out
+
+def main : f64 :=
+  let n := 1536
+  let mut xvec := zeros n
+  let mut yvec := zeros n
+  for k in 0..n do
+    xvec[k] := nat_to_f64 ((k % 9) + 1) * 0.25
+    yvec[k] := nat_to_f64 ((k * 7) % 15) * 0.125
+  nearest_f64 (axpy_update 2.5 xvec yvec n * 16.0)

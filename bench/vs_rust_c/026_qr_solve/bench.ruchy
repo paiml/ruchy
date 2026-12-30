@@ -1,0 +1,11 @@
+def main : f64 :=
+  let design : Vec f32 ? := [
+    1.0, 0.0,
+    1.0, 1.0,
+    1.0, 2.0,
+    1.0, 3.0
+  ]
+  let obs : Vec f32 ? := [1.0, 3.0, 5.0, 7.0]
+  match qr_solve design 4 2 obs
+  | Ok beta => nearest_f64 (f32_to_f64 (sum_f32 beta) * 1000.0)
+  | Err _ => -1.0

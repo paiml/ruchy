@@ -880,13 +880,19 @@ mod tests {
         let ours = |p: &&&str| p.starts_with("name = \"aprender-");
         let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
         let is_cot = |p: &&&str| p.starts_with("name = \"ruchy-cot\"\n");
+        let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let embed_count = packages.iter().filter(is_embed).count();
         let cot_count = packages.iter().filter(is_cot).count();
+        let lower_count = packages.iter().filter(is_lower).count();
         assert!(embed_count <= 1);
         assert!(cot_count <= 1);
-        assert_eq!(packages.len(), 6 + embed_count + cot_count);
-        for p in packages.iter().filter(|p| is_embed(p) || is_cot(p)) {
+        assert!(lower_count <= 1);
+        assert_eq!(packages.len(), 6 + embed_count + cot_count + lower_count);
+        for p in packages
+            .iter()
+            .filter(|p| is_embed(p) || is_cot(p) || is_lower(p))
+        {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
                 "{p}"

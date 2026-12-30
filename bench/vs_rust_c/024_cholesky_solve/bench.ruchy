@@ -1,0 +1,13 @@
+def main : f64 :=
+  let mat := [
+    9.0, 3.0, 0.0,
+    3.0, 5.0, 2.0,
+    0.0, 2.0, 5.0
+  ]
+  let rhs := [15.0, 19.0, 19.0]
+  match cholesky mat 3
+  | Err _ => -1.0
+  | Ok lmat =>
+    match cholesky_solve lmat 3 rhs
+    | Err _ => -2.0
+    | Ok xsol => nearest_f64 (sum xsol * 1000.0)

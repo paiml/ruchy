@@ -1,0 +1,16 @@
+def main : f64 :=
+  let sig_len := 512
+  let mut signal := zeros sig_len
+  let taps := [0.1, 0.2, 0.4, 0.2, 0.1]
+  for t in 0..sig_len do
+    signal[t] := nat_to_f64 ((t * 7 + 3) % 29) * 0.25
+  let mut energy := 0.0
+  for center in 2..(sig_len - 2) do
+    let val :=
+      signal[center - 2] * taps[0]
+        + signal[center - 1] * taps[1]
+        + signal[center] * taps[2]
+        + signal[center + 1] * taps[3]
+        + signal[center + 2] * taps[4]
+    energy := energy + val
+  nearest_f64 (energy * 100.0)
