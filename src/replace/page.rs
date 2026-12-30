@@ -122,7 +122,14 @@ fn times(ratio: f64) -> String {
 impl Report<'_> {
     fn verdict(&self) -> String {
         let best = &self.judged[self.shown];
+        let any_faster = self.judged.iter().any(|j| j.verdict == Verdict::Faster);
         match (self.outcome, best.verdict) {
+            (Outcome::Unchanged, Verdict::Faster) => {
+                "Faster, not kept: the function was not changed".to_string()
+            }
+            (Outcome::Unchanged, _) if any_faster => {
+                "Faster, not kept: the function was not changed".to_string()
+            }
             (Outcome::Unchanged, Verdict::Slower) => {
                 "Slower: the function was not changed".to_string()
             }

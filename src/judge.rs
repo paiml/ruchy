@@ -352,7 +352,7 @@ pub(crate) fn program(dir: &Path, name: &str, p: &Program, file: &str) -> Result
 }
 
 /// What Lean has against the proof, if anything.
-fn prove(proof: &str) -> Result<Option<String>, String> {
+pub(crate) fn prove(proof: &str) -> Result<Option<String>, String> {
     let lean = std::env::var_os(LEAN_VAR).ok_or_else(|| {
         let version = crate::vc::LEAN_VERSION;
         format!(

@@ -333,3 +333,31 @@ fn every_definition_of_this_repository_is_shown_whole() {
     }
     assert!(seen > 0);
 }
+
+#[test]
+fn unchanged_headline_never_contradicts_a_faster_row() {
+    let (copy, shapes) = ([speed(1.0), speed(1.0)], shapes());
+    // Case 1: shown style itself is Faster (e.g., unsafe body faster than original, not kept).
+    let j1 = [
+        judged(Verdict::Same, [1.0, 1.0]),
+        judged(Verdict::Faster, [1.5, 1.0]),
+    ];
+    let mut r1 = report(&j1, &copy, &shapes);
+    r1.outcome = Outcome::Unchanged;
+    r1.shown = 1;
+    assert_eq!(
+        r1.verdict(),
+        "Faster, not kept: the function was not changed"
+    );
+    assert!(!r1.page().contains("No faster beyond the noise"));
+
+    // Case 2: shown style is Same, another row is Faster.
+    let mut r2 = report(&j1, &copy, &shapes);
+    r2.outcome = Outcome::Unchanged;
+    r2.shown = 0;
+    assert_eq!(
+        r2.verdict(),
+        "Faster, not kept: the function was not changed"
+    );
+    assert!(!r2.page().contains("No faster beyond the noise"));
+}

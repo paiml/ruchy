@@ -7,7 +7,10 @@
 //! of the same code differ. A mark in the first line of the body says
 //! which definition it came from; `--check` writes it again and compares.
 //! With `--asm` the body may call machine code that Lean has proven, and
-//! with `--avx2` the same safe Rust compiled for that.
+//! with `--avx2` the same safe Rust compiled for that. With `--recipes` it
+//! also tries Lean-proven rewrite recipes (`inline`, `fuse`, `jam`) on the
+//! definition. Compiler-flag schedules are intentionally omitted: flags belong
+//! to the crate that takes the code.
 
 use crate::why::{why, why_at};
 mod avx2;
@@ -57,6 +60,7 @@ struct Args {
     ptx: bool,
     asm: bool,
     avx2: bool,
+    recipes: bool,
     lengths: Vec<usize>,
     /// Where to write a page with what was measured.
     page: Option<String>,
@@ -122,6 +126,7 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             "--ptx" => out.ptx = true,
             "--asm" => out.asm = true,
             "--avx2" => out.avx2 = true,
+            "--recipes" => out.recipes = true,
             "--lengths" => {
                 let text = value()?;
                 out.lengths = lengths(&text).ok_or((
@@ -152,32 +157,58 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
             file => files.push(file.to_string()),
         }
     }
-    if out.check && out.page.is_some() {
-        return Err(("`--check` measures nothing to report".into(), 2));
+    validate_args(&mut out, &files)?;
+    Ok(out)
+}
+
+fn check_flag_conflicts(out: &Args) -> Result<(), Stop> {
+    let any = |flags: &[bool]| flags.iter().any(|&b| b);
+    let tuned = any(&[
+        out.page.is_some(),
+        out.new_order,
+        out.allow_tie,
+        out.range.is_some(),
+    ]);
+    let checks = [
+        (
+            out.check && out.page.is_some(),
+            "`--check` measures nothing to report",
+        ),
+        (
+            out.ptx
+                && any(&[
+                    tuned,
+                    out.check,
+                    !out.have.is_empty(),
+                    !out.lengths.is_empty(),
+                ]),
+            "`--ptx` goes only with `--dry-run` and `--edition`",
+        ),
+        (
+            out.asm && any(&[out.ptx, out.check, out.new_order, out.allow_tie]),
+            "`--asm` goes without `--ptx`, `--check`, `--new-order` and `--allow-tie`",
+        ),
+        (
+            out.avx2 && any(&[out.ptx, out.check, out.asm, out.allow_tie]),
+            "`--avx2` goes without `--ptx`, `--check`, `--asm` and `--allow-tie`",
+        ),
+        (
+            out.recipes && any(&[out.ptx, out.check, out.asm, out.avx2]),
+            "`--recipes` goes without `--ptx`, `--check`, `--asm` and `--avx2`",
+        ),
+    ];
+    if let Some((_, msg)) = checks.into_iter().find(|(bad, _)| *bad) {
+        return Err((msg.into(), 2));
     }
-    let tuned = out.page.is_some() || out.new_order || out.allow_tie || out.range.is_some();
-    if out.ptx && (tuned || out.check || !out.have.is_empty() || !out.lengths.is_empty()) {
-        return Err((
-            "`--ptx` goes only with `--dry-run` and `--edition`".into(),
-            2,
-        ));
-    }
-    if out.asm && (out.ptx || out.check || out.new_order || out.allow_tie) {
-        return Err((
-            "`--asm` goes without `--ptx`, `--check`, `--new-order` and `--allow-tie`".into(),
-            2,
-        ));
-    }
-    if out.avx2 && (out.ptx || out.check || out.asm || out.allow_tie) {
-        return Err((
-            "`--avx2` goes without `--ptx`, `--check`, `--asm` and `--allow-tie`".into(),
-            2,
-        ));
-    }
+    Ok(())
+}
+
+fn validate_args(out: &mut Args, files: &[String]) -> Result<(), Stop> {
+    check_flag_conflicts(out)?;
     if out.lengths.is_empty() {
         out.lengths = out.usual().to_vec();
     }
-    match (out.check, &files[..]) {
+    match (out.check, files) {
         (true, [file]) => out.target.clone_from(file),
         (false, [def, target]) => {
             out.def.clone_from(def);
@@ -186,7 +217,7 @@ fn parse(args: &[String]) -> Result<Args, Stop> {
         (true, _) => return Err(("`--check` takes one Rust file".into(), 2)),
         _ => return Err(("give `FILE.ruchy:DEF` and `FILE.rs:FN`".into(), 2)),
     }
-    Ok(out)
+    Ok(())
 }
 
 fn range(text: &str) -> Option<(f64, f64)> {
@@ -385,27 +416,153 @@ impl Way {
 }
 
 fn ways(f: &Func, found: &Found, src: &str, args: &Args) -> Result<Vec<Way>, String> {
+    let mut out = Vec::new();
+    push_ways(f, found, src, args, "", true, &mut out)?;
+    Ok(out)
+}
+
+fn push_ways(
+    f: &Func,
+    found: &Found,
+    src: &str,
+    args: &Args,
+    extra: &str,
+    strict: bool,
+    out: &mut Vec<Way>,
+) -> Result<(), String> {
     let names: Vec<String> = found.params.iter().map(|(n, _)| n.clone()).collect();
-    let mut out: Vec<Way> = Vec::new();
-    let mut bodies: Vec<String> = Vec::new();
     let have = have(&args.have)?;
     for (style, how) in fitted(&have, found, &found.attributes()) {
-        let body = plain::body(f, &names, &how)?;
-        if bodies.contains(&body) {
+        let body = match plain::body(f, &names, &how) {
+            Ok(b) => b,
+            Err(e) if strict => return Err(e),
+            Err(_) => continue,
+        };
+        if out.iter().any(|w| w.body == body) {
             continue;
         }
-        let words = used(&have, &body) + args.order();
-        bodies.push(body.clone());
+        let words = used(&have, &body) + args.order() + extra;
         out.push(Way::new(style, words, body, found, src, args)?);
     }
-    Ok(out)
+    Ok(())
+}
+
+/// Compact ` recipe=...` word for a mark (whitespace-free).
+fn recipe_word(steps: &[crate::recipe::Step]) -> String {
+    if steps.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = steps
+        .iter()
+        .map(|s| s.to_string().replace(' ', ":"))
+        .collect();
+    format!(" recipe={}", items.join(","))
+}
+
+/// Parses the value after `recipe=` back into recipe steps.
+fn parse_recipe_word(raw: &str) -> Result<Vec<crate::recipe::Step>, String> {
+    let text: String = raw
+        .split(',')
+        .map(|s| format!("{}\n", s.replace(':', " ")))
+        .collect();
+    let steps = crate::recipe::parse(&text)?;
+    if steps.is_empty() {
+        return Err("empty `recipe=` in mark".into());
+    }
+    Ok(steps)
+}
+
+/// Single-step rewrite recipes that target `def`.
+fn recipe_candidates(module: &Module, def: &str) -> Vec<Vec<crate::recipe::Step>> {
+    use crate::recipe::{Step, What};
+    let mut out: Vec<Vec<Step>> = crate::rewrite::calls(module)
+        .into_iter()
+        .chain(crate::rewrite::pairs(module))
+        .filter(|s| s.func == def)
+        .map(|s| vec![s])
+        .collect();
+    for (func, which) in crate::rewrite::unjammed_nests(module) {
+        if func == def {
+            for turns in [2, 4, 8, 16] {
+                out.push(vec![Step {
+                    func: func.clone(),
+                    what: What::Jam(which, turns),
+                }]);
+            }
+        }
+    }
+    out
+}
+
+/// Rewrites of `def` that Lean proves give the same result as `module`.
+fn add_recipe_ways(
+    module: &Module,
+    def: &str,
+    found: &Found,
+    src: &str,
+    args: &Args,
+    out: &mut Vec<Way>,
+) -> Result<(), String> {
+    for steps in recipe_candidates(module, def) {
+        let Ok((fast, done)) = crate::recipe::apply(module, &steps) else {
+            continue;
+        };
+        if fast.verify_types().is_err() {
+            continue;
+        }
+        let Ok(proof) = crate::recipe::proof(module, &fast, &done, def) else {
+            continue;
+        };
+        let proof = format!("-- lean/Ruchy {}\n{proof}", crate::lean_lib::key());
+        if crate::judge::prove(&proof)?.is_none() {
+            if let Ok(fast_fn) = definition(&fast, def) {
+                push_ways(fast_fn, found, src, args, &recipe_word(&steps), false, out)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether a generated body contains an index-based `for i in lo..hi` loop.
+fn has_range_loop(body: &str) -> bool {
+    body.lines().any(|line| {
+        let s = line.trim();
+        let rest = s
+            .strip_prefix("for ")
+            .or_else(|| s.split_once(": for ").map(|(_, r)| r));
+        rest.is_some_and(|r| {
+            !r.starts_with("_ ")
+                && !r.starts_with('(')
+                && !r.starts_with('&')
+                && !r.contains(".iter()")
+                && r.contains("..")
+        })
+    })
+}
+
+/// Whether the attributes directly above a function already allow `needless_range_loop`.
+fn has_range_loop_allow(before: &str) -> bool {
+    before
+        .lines()
+        .rev()
+        .take_while(|l| {
+            let t = l.trim();
+            t.is_empty() || t.starts_with("#[") || t.starts_with("//")
+        })
+        .any(|l| l.contains("needless_range_loop"))
 }
 
 /// The file with another body in one function.
 fn with_body(src: &str, found: &Found, body: &str, dir: &Path, edition: &str) -> String {
-    let function = format!("{} {{\n{body}}}", found.head(src));
+    let before = &src[..found.head.start];
+    let allow = if body.starts_with(MARK) && has_range_loop(body) && !has_range_loop_allow(before) {
+        "#[allow(clippy::needless_range_loop)]\n"
+    } else {
+        ""
+    };
+    let function = format!("{allow}{} {{\n{body}}}", found.head(src));
     let function = pretty(&function, dir, edition);
-    let (before, after) = (&src[..found.head.start], &src[found.body.end + 1..]);
+    let after = &src[found.body.end + 1..];
     format!("{before}{function}{after}")
 }
 
@@ -587,6 +744,9 @@ fn replace(args: &Args) -> Result<String, String> {
         return Err("`--new-order` is for a function that returns a float".into());
     }
     let mut ways = ways(func, &found, &src, args)?;
+    if args.recipes {
+        add_recipe_ways(&module, def, &found, &src, args, &mut ways)?;
+    }
     let mut code = source::code(&src)[found.body.clone()].to_vec();
     code.extend(source::constants(&src, found.body.clone()));
     let (mut numbers, mut whole) = (source::numbers(&code), source::wholes(&code));
@@ -606,20 +766,15 @@ fn replace(args: &Args) -> Result<String, String> {
         false if args.avx2 => machine::find(func, &found).ok(),
         false => None,
     };
-    let mut had = None;
-    if let Some(known) = known {
-        if args.asm {
-            had = trial::already(known, &found, &src)?;
-        }
-        for (style, body) in known.safe(&found) {
-            ways.push(Way::new(style, String::new(), body, &found, &src, args)?);
-        }
-        if let Some((_, safe)) = &had {
-            ways.retain(|w| w.style == *safe);
-        }
-        numbers.splice(0..0, known.turns.iter().copied());
-        whole.splice(0..0, known.turns.iter().map(|n| *n as i128));
-    }
+    let had = apply_known(
+        known,
+        &found,
+        &src,
+        args,
+        &mut ways,
+        &mut numbers,
+        &mut whole,
+    )?;
     let turning = turning(&numbers, args);
     let ask = || asked(&module, func, &found, &numbers, &turning, args.range);
     let spec = crate::stack::deep(ask)?;
@@ -646,13 +801,59 @@ fn replace(args: &Args) -> Result<String, String> {
         _ if args.avx2 => bench.avx2(wides(func, &found, &ways, args)?, &mut ways),
         _ => bench.safe(&ways),
     };
+    finish_replace(
+        args, &def_src, def, rust_file, name, func, &found, &src, &ways, decided?,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_known<'a>(
+    known: Option<&machine::Known>,
+    found: &Found,
+    src: &'a str,
+    args: &Args,
+    ways: &mut Vec<Way>,
+    numbers: &mut Vec<f64>,
+    whole: &mut Vec<i128>,
+) -> Result<Option<(Vec<machine::On<'a>>, &'a str)>, String> {
+    let Some(known) = known else {
+        return Ok(None);
+    };
+    let had = match args.asm {
+        true => trial::already(known, found, src)?,
+        false => None,
+    };
+    for (style, body) in known.safe(found) {
+        ways.push(Way::new(style, String::new(), body, found, src, args)?);
+    }
+    if let Some((_, safe)) = &had {
+        ways.retain(|w| w.style == *safe);
+    }
+    numbers.splice(0..0, known.turns.iter().copied());
+    whole.splice(0..0, known.turns.iter().map(|n| *n as i128));
+    Ok(had)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_replace(
+    args: &Args,
+    def_src: &str,
+    def: &str,
+    rust_file: &str,
+    name: &str,
+    func: &Func,
+    found: &Found,
+    src: &str,
+    ways: &[Way],
+    decided: trial::Decided,
+) -> Result<String, String> {
     let trial::Decided {
         measured,
         judged,
         best,
         said,
-    } = decided?;
-    let mut out = report(name, &ways, &judged, &measured, args, &found) + &said;
+    } = decided;
+    let mut out = report(name, ways, &judged, &measured, args, found) + &said;
     if measure::alike(func) {
         out += "  slices of one size were given one length; other lengths were not tried\n";
     }
@@ -666,6 +867,9 @@ fn replace(args: &Args) -> Result<String, String> {
     let new = source::find(&way.file, name)?;
     let after = &way.file[new.head.start..=new.body.end];
     match outcome {
+        Outcome::Unchanged if judged.iter().any(|j| j.verdict == Verdict::Faster) => {
+            out += "No body was kept, so nothing was changed.\n";
+        }
         Outcome::Unchanged => {
             out += "No body is faster beyond the noise, so nothing was changed.\n";
         }
@@ -693,14 +897,14 @@ fn replace(args: &Args) -> Result<String, String> {
         name,
         command: command(args)?,
         outcome,
-        definition: &page::definition(&def_src, def),
+        definition: &page::definition(def_src, def),
         before: &no_folders(&src[found.head.start..=found.body.end]),
         after: &no_folders(after),
         shown,
         styles: ways.iter().map(|w| w.style).collect(),
         judged: &judged,
         copy: &judge(&[], &measured.noise).speeds,
-        shapes: &measure::shapes(&found, &args.lengths),
+        shapes: &measure::shapes(found, &args.lengths),
         inputs: measured.inputs,
         wraps: measured.wraps,
         new_order: args.new_order,
@@ -711,7 +915,7 @@ fn replace(args: &Args) -> Result<String, String> {
         host: host::here(),
         version: env!("CARGO_PKG_VERSION"),
         features: &found.features,
-        sources: [&def_src, &src].map(|s| crate::bake::hex_sha256(s.as_bytes())),
+        sources: [def_src, src].map(|s| crate::bake::hex_sha256(s.as_bytes())),
     };
     std::fs::write(path, report.page())
         .map_err(|e| format!("{out}The report was not written: {path}: {e}"))?;
@@ -804,6 +1008,7 @@ fn command(args: &Args) -> Result<String, String> {
         (args.new_order, "--new-order"),
         (args.asm, "--asm"),
         (args.avx2, "--avx2"),
+        (args.recipes, "--recipes"),
     ] {
         if given {
             out += &format!(" {option}");
@@ -1133,6 +1338,11 @@ impl Mark<'_> {
         let used = self.words.iter().find_map(|w| w.strip_prefix("use="));
         used.unwrap_or("")
     }
+
+    /// The recipe applied to the definition, if any.
+    fn recipe(&self) -> Option<&str> {
+        self.words.iter().find_map(|w| w.strip_prefix("recipe="))
+    }
 }
 
 fn mark(line: &str) -> Option<Mark<'_>> {
@@ -1186,7 +1396,14 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
             "`{file}`: a mark names a file from the folder it is in"
         ));
     }
-    let module = compile(&folder(&args.target).join(file))?;
+    let mut module = compile(&folder(&args.target).join(file))?;
+    if let Some(raw) = mark.recipe() {
+        let steps = parse_recipe_word(raw)?;
+        let (fast, _) = crate::recipe::apply(&module, &steps)?;
+        fast.verify_types()
+            .map_err(why("the recipe version is no program"))?;
+        module = fast;
+    }
     let func = definition(&module, def)?;
     if !src[found.body.start..at].trim().is_empty() {
         return Err("there is code above the mark; run `ruchy replace` again".to_string());
@@ -1307,6 +1524,8 @@ mod avx2_tests;
 mod machine_tests;
 #[cfg(test)]
 mod ptx_tests;
+#[cfg(test)]
+mod recipe_tests;
 #[cfg(test)]
 mod simulate;
 #[cfg(test)]

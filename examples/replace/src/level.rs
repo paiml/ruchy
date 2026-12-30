@@ -1,10 +1,8 @@
 //! The two functions that take the time, in a file that uses nothing else
 //! of the crate: `ruchy replace` compiles it by itself to time it.
 
-// The loops it writes go over the numbers of the parallel sums.
-#![allow(clippy::needless_range_loop)]
-
 /// The largest distance from zero.
+#[allow(clippy::needless_range_loop)]
 pub fn peak(x: &[f32]) -> f32 {
     // ruchy replace ../meter.ruchy:peak chunks
     let v1 = x.len() as u64;
@@ -41,6 +39,7 @@ pub fn peak(x: &[f32]) -> f32 {
 }
 
 /// The sum of the squares.
+#[allow(clippy::needless_range_loop)]
 pub fn energy(x: &[f32]) -> f32 {
     // ruchy replace ../meter.ruchy:energy chunks new-order
     let v1 = x.len() as u64;
