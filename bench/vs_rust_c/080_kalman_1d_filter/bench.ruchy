@@ -1,0 +1,20 @@
+def main : f64 :=
+  let steps := 192
+  let proc_q := 0.025
+  let meas_r := 0.64
+  let drift := 0.08
+  let mut est_x := 0.5
+  let mut cov_p := 1.5
+  let mut trace_acc := 0.0
+  for tick in 0..steps do
+    let pred_x := est_x * 0.985 + drift
+    let pred_p := cov_p * 0.985 * 0.985 + proc_q
+    let noise := (nat_to_f64 ((tick * 53 + 17) % 41) - 20.0) * 0.045
+    let obs_z := 4.0 + 0.02 * nat_to_f64 tick + noise
+    let innov := obs_z - pred_x
+    let s_var := pred_p + meas_r
+    let gain := if s_var > 1e-12 then pred_p / s_var else 0.0
+    est_x := pred_x + gain * innov
+    cov_p := (1.0 - gain) * pred_p
+    trace_acc := trace_acc + est_x * 0.25 + cov_p * 4.0
+  nearest_f64 (trace_acc * 1000.0)

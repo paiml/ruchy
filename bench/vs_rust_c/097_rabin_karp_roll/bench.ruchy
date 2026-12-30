@@ -1,0 +1,50 @@
+def main : Nat :=
+  let hay_len := 512
+  let ndl_len := 8
+  let base := 31
+  let prime := 1000000007
+  let mut needle : Vec Nat ? := fill ndl_len 0
+  for k in 0..ndl_len do
+    needle[k] := ((k * 3 + 2) % 7) + 1
+  let mut haystack : Vec Nat ? := fill hay_len 0
+  for i in 0..hay_len do
+    let slot := i % 29
+    if slot < ndl_len then
+      haystack[i] := needle[slot]
+    else
+      haystack[i] := ((i * 11 + 4) % 7) + 1
+  let mut high_pow := 1
+  for k in 1..ndl_len do
+    high_pow := (high_pow * base) % prime
+  let mut ndl_hash := 0
+  let mut win_hash := 0
+  for k in 0..ndl_len do
+    ndl_hash := (ndl_hash * base + needle[k]) % prime
+    win_hash := (win_hash * base + haystack[k]) % prime
+  let mut verified_hits := 0
+  let mut idx_sum := 0
+  let windows := hay_len - ndl_len + 1
+  for start in 0..windows do
+    if win_hash == ndl_hash then
+      let mut ok := 1
+      let mut k := 0
+      while k < ndl_len && ok == 1 do
+        if haystack[start + k] != needle[k] then
+          ok := 0
+        else
+          ok := ok
+        k := k + 1
+      if ok == 1 then
+        verified_hits := verified_hits + 1
+        idx_sum := idx_sum + start
+      else
+        verified_hits := verified_hits
+    else
+      verified_hits := verified_hits
+    if start + ndl_len < hay_len then
+      let lead := (haystack[start] * high_pow) % prime
+      let sub := (win_hash + prime - lead) % prime
+      win_hash := (sub * base + haystack[start + ndl_len]) % prime
+    else
+      win_hash := win_hash
+  verified_hits * 100000 + idx_sum + (win_hash % 997)

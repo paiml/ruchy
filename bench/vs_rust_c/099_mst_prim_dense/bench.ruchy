@@ -1,0 +1,37 @@
+def main : Nat :=
+  let n_verts := 24
+  let big_w := 1000000
+  let mut weight : Vec Nat ? := fill (n_verts * n_verts) 0
+  for a in 0..n_verts do
+    for b in (a + 1)..n_verts do
+      let w := ((a * 19 + b * 23 + a * b * 7 + 11) % 89) + 3
+      weight[a * n_verts + b] := w
+      weight[b * n_verts + a] := w
+  let mut in_tree : Vec Nat ? := fill n_verts 0
+  let mut min_edge : Vec Nat ? := fill n_verts big_w
+  min_edge[0] := 0
+  let mut mst_cost := 0
+  for step in 0..n_verts do
+    let mut best_v := 0
+    let mut best_w := big_w + 1
+    for v in 0..n_verts do
+      if in_tree[v] == 0 then
+        if min_edge[v] < best_w then
+          best_w := min_edge[v]
+          best_v := v
+        else
+          best_v := best_v
+      else
+        best_v := best_v
+    in_tree[best_v] := 1
+    mst_cost := mst_cost + best_w
+    for nb in 0..n_verts do
+      if in_tree[nb] == 0 then
+        let e_w := weight[best_v * n_verts + nb]
+        if e_w < min_edge[nb] then
+          min_edge[nb] := e_w
+        else
+          min_edge[nb] := min_edge[nb]
+      else
+        min_edge[nb] := min_edge[nb]
+  mst_cost

@@ -1,0 +1,21 @@
+def sample_nll (logits : Vec f64 ?) (offset : Nat) (classes : Nat) (target : Nat) : f64 :=
+  let mut hi := logits[offset]
+  for c in 1..classes do
+    hi := max_f64 hi logits[offset + c]
+  let mut sum_exp := 0.0
+  for c in 0..classes do
+    sum_exp := sum_exp + exp_f64 (logits[offset + c] - hi)
+  let lse := hi + ln_f64 sum_exp
+  lse - logits[offset + target]
+
+def main : f64 :=
+  let batch := 32
+  let classes := 32
+  let mut logits := zeros (batch * classes)
+  let mut total_loss := 0.0
+  for b in 0..batch do
+    for c in 0..classes do
+      logits[b * classes + c] := nat_to_f64 ((b * 37 + c * 17 + 5) % 47) * 0.15 - 3.5
+    let target := (b * 7 + 3) % classes
+    total_loss := total_loss + sample_nll logits (b * classes) classes target
+  nearest_f64 ((total_loss / nat_to_f64 batch) * 10000.0)
