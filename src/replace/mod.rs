@@ -394,6 +394,17 @@ struct Way {
 }
 
 impl Way {
+    fn label(&self) -> String {
+        let recipe = self
+            .words
+            .split_whitespace()
+            .find_map(|w| w.strip_prefix("recipe="));
+        match recipe {
+            Some(r) => format!("{} ({r})", self.style),
+            None => self.style.to_string(),
+        }
+    }
+
     fn new(
         style: &'static str,
         words: String,
@@ -447,27 +458,40 @@ fn push_ways(
     Ok(())
 }
 
-/// Compact ` recipe=...` word for a mark (whitespace-free).
-fn recipe_word(steps: &[crate::recipe::Step]) -> String {
+/// Compact ` recipe=...` word for a mark (whitespace-free, injective).
+fn recipe_word(steps: &[crate::recipe::Step]) -> Result<String, String> {
     if steps.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
-    let items: Vec<String> = steps
-        .iter()
-        .map(|s| s.to_string().replace(' ', ":"))
-        .collect();
-    format!(" recipe={}", items.join(","))
+    let valid = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    let mut items = Vec::with_capacity(steps.len());
+    for s in steps {
+        let ok = valid(&s.func)
+            && match &s.what {
+                crate::recipe::What::Inline(c) => valid(c),
+                _ => true,
+            };
+        if !ok {
+            return Err(format!("`{s}` cannot be written in a mark"));
+        }
+        items.push(s.to_string().replace(' ', ":"));
+    }
+    Ok(format!(" recipe={}", items.join(",")))
 }
 
-/// Parses the value after `recipe=` back into recipe steps.
+/// Parses the value after `recipe=` back into recipe steps, requiring exact
+/// canonical form (injective round-trip with `recipe_word`).
 fn parse_recipe_word(raw: &str) -> Result<Vec<crate::recipe::Step>, String> {
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return Err("invalid `recipe=` in mark".into());
+    }
     let text: String = raw
         .split(',')
         .map(|s| format!("{}\n", s.replace(':', " ")))
         .collect();
     let steps = crate::recipe::parse(&text)?;
-    if steps.is_empty() {
-        return Err("empty `recipe=` in mark".into());
+    if steps.is_empty() || recipe_word(&steps)? != format!(" recipe={raw}") {
+        return Err(format!("non-canonical `recipe={raw}` in mark"));
     }
     Ok(steps)
 }
@@ -494,6 +518,27 @@ fn recipe_candidates(module: &Module, def: &str) -> Vec<Vec<crate::recipe::Step>
     out
 }
 
+/// Applies `steps` to `module` (all targeting `def`) and requires Lean to
+/// prove equivalence.
+fn prove_recipe(
+    module: &Module,
+    def: &str,
+    steps: &[crate::recipe::Step],
+) -> Result<Module, String> {
+    if !steps.iter().all(|s| s.func == def) {
+        return Err(format!("recipe steps must all target `{def}`"));
+    }
+    let (fast, done) = crate::recipe::apply(module, steps)?;
+    fast.verify_types()
+        .map_err(why("the recipe version is no program"))?;
+    let proof = crate::recipe::proof(module, &fast, &done, def)?;
+    let proof = format!("-- lean/Ruchy {}\n{proof}", crate::lean_lib::key());
+    if let Some(refused) = crate::judge::prove(&proof)? {
+        return Err(format!("Lean refused recipe: {}", refused.trim_end()));
+    }
+    Ok(fast)
+}
+
 /// Rewrites of `def` that Lean proves give the same result as `module`.
 fn add_recipe_ways(
     module: &Module,
@@ -503,6 +548,13 @@ fn add_recipe_ways(
     args: &Args,
     out: &mut Vec<Way>,
 ) -> Result<(), String> {
+    if std::env::var_os(crate::lean::LEAN_VAR).is_none() {
+        let version = crate::vc::LEAN_VERSION;
+        return Err(format!(
+            "`--recipes` needs Lean: {} is to name the binary of Lean {version}",
+            crate::lean::LEAN_VAR
+        ));
+    }
     for steps in recipe_candidates(module, def) {
         let Ok((fast, done)) = crate::recipe::apply(module, &steps) else {
             continue;
@@ -515,41 +567,92 @@ fn add_recipe_ways(
         };
         let proof = format!("-- lean/Ruchy {}\n{proof}", crate::lean_lib::key());
         if crate::judge::prove(&proof)?.is_none() {
-            if let Ok(fast_fn) = definition(&fast, def) {
-                push_ways(fast_fn, found, src, args, &recipe_word(&steps), false, out)?;
+            if let (Ok(fast_fn), Ok(word)) = (definition(&fast, def), recipe_word(&steps)) {
+                push_ways(fast_fn, found, src, args, &word, false, out)?;
             }
         }
     }
     Ok(())
 }
 
-/// Whether a generated body contains an index-based `for i in lo..hi` loop.
-fn has_range_loop(body: &str) -> bool {
-    body.lines().any(|line| {
-        let s = line.trim();
-        let rest = s
-            .strip_prefix("for ")
-            .or_else(|| s.split_once(": for ").map(|(_, r)| r));
-        rest.is_some_and(|r| {
-            !r.starts_with("_ ")
-                && !r.starts_with('(')
-                && !r.starts_with('&')
-                && !r.contains(".iter()")
-                && r.contains("..")
-        })
-    })
+/// Non-comment Rust tokens of `text`.
+fn code_tokens(text: &str) -> Vec<(source::Piece, &str)> {
+    source::pieces(text)
+        .into_iter()
+        .filter(|(p, _)| *p != source::Piece::Comment)
+        .map(|(p, r)| (p, &text[r]))
+        .collect()
 }
 
-/// Whether the attributes directly above a function already allow `needless_range_loop`.
+/// Whether `toks[i..]` begins an index-based `for var in lo..hi {` loop header.
+fn is_range_for_at(toks: &[(source::Piece, &str)], i: usize) -> bool {
+    let Some((source::Piece::Word, name)) = toks.get(i + 1) else {
+        return false;
+    };
+    if *name == "_" || !matches!(toks.get(i + 2), Some((source::Piece::Word, "in"))) {
+        return false;
+    }
+    if matches!(toks.get(i + 3), Some((source::Piece::Sign, "&"))) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for &(piece, tok) in &toks[i + 3..] {
+        match (piece, tok) {
+            (source::Piece::Sign, "(" | "[") => depth += 1,
+            (source::Piece::Sign, ")" | "]") => depth = depth.saturating_sub(1),
+            (source::Piece::Sign, "{") if depth == 0 => return false,
+            (source::Piece::Sign, ".." | "..=") if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a generated body contains an index-based `for i in lo..hi` loop.
+fn has_range_loop(body: &str) -> bool {
+    let toks = code_tokens(body);
+    (0..toks.len()).any(|i| toks[i] == (source::Piece::Word, "for") && is_range_for_at(&toks, i))
+}
+
+/// Finds the matching `[` for the closing `]` at `close`.
+fn matching_bracket(toks: &[(source::Piece, &str)], close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for i in (0..=close).rev() {
+        match toks[i] {
+            (source::Piece::Sign, "]") => depth += 1,
+            (source::Piece::Sign, "[") => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether outer attributes directly above a function already `allow(…needless_range_loop…)`.
 fn has_range_loop_allow(before: &str) -> bool {
-    before
-        .lines()
-        .rev()
-        .take_while(|l| {
-            let t = l.trim();
-            t.is_empty() || t.starts_with("#[") || t.starts_with("//")
-        })
-        .any(|l| l.contains("needless_range_loop"))
+    let toks = code_tokens(before);
+    let mut end = toks.len();
+    while end >= 3 && toks[end - 1] == (source::Piece::Sign, "]") {
+        let Some(open) = matching_bracket(&toks, end - 1) else {
+            break;
+        };
+        if open == 0 || toks[open - 1] != (source::Piece::Sign, "#") {
+            break;
+        }
+        let inner = &toks[open + 1..end - 1];
+        let is_allow = inner.len() >= 3
+            && inner[0] == (source::Piece::Word, "allow")
+            && inner[1] == (source::Piece::Sign, "(");
+        if is_allow && inner.contains(&(source::Piece::Word, "needless_range_loop")) {
+            return true;
+        }
+        end = open - 1;
+    }
+    false
 }
 
 /// The file with another body in one function.
@@ -893,6 +996,7 @@ fn finish_replace(
     } else {
         avx2::STYLE
     };
+    let labels: Vec<String> = ways.iter().map(Way::label).collect();
     let report = Report {
         name,
         command: command(args)?,
@@ -901,7 +1005,7 @@ fn finish_replace(
         before: &no_folders(&src[found.head.start..=found.body.end]),
         after: &no_folders(after),
         shown,
-        styles: ways.iter().map(|w| w.style).collect(),
+        styles: labels.iter().map(String::as_str).collect(),
         judged: &judged,
         copy: &judge(&[], &measured.noise).speeds,
         shapes: &measure::shapes(found, &args.lengths),
@@ -1309,10 +1413,11 @@ fn report(
         );
     }
     for (way, j) in ways.iter().zip(judged) {
+        let label = way.label();
         for (s, shape) in j.speeds.iter().zip(&shapes) {
             out += &format!(
-                "  {:<19} {shape:<wide$} {:.3}x ({:.2} ns, was {:.2} ns)\n",
-                way.style, s.ratio, s.after, s.before
+                "  {label:<19} {shape:<wide$} {:.3}x ({:.2} ns, was {:.2} ns)\n",
+                s.ratio, s.after, s.before
             );
         }
         let word = match j.verdict {
@@ -1320,7 +1425,7 @@ fn report(
             Verdict::Same => "no difference beyond the noise",
             Verdict::Slower => "slower",
         };
-        out += &format!("  {:<19} {word}\n", way.style);
+        out += &format!("  {label:<19} {word}\n");
     }
     out
 }
@@ -1339,9 +1444,14 @@ impl Mark<'_> {
         used.unwrap_or("")
     }
 
-    /// The recipe applied to the definition, if any.
-    fn recipe(&self) -> Option<&str> {
-        self.words.iter().find_map(|w| w.strip_prefix("recipe="))
+    /// The recipe applied to the definition, if any (rejects duplicates).
+    fn recipe(&self) -> Result<Option<&str>, String> {
+        let mut all = self.words.iter().filter_map(|w| w.strip_prefix("recipe="));
+        let first = all.next();
+        if all.next().is_some() {
+            return Err("more than one `recipe=` in mark".into());
+        }
+        Ok(first)
     }
 }
 
@@ -1397,12 +1507,9 @@ fn again(args: &Args, src: &str, at: usize, mark: &Mark) -> Result<(), String> {
         ));
     }
     let mut module = compile(&folder(&args.target).join(file))?;
-    if let Some(raw) = mark.recipe() {
+    if let Some(raw) = mark.recipe()? {
         let steps = parse_recipe_word(raw)?;
-        let (fast, _) = crate::recipe::apply(&module, &steps)?;
-        fast.verify_types()
-            .map_err(why("the recipe version is no program"))?;
-        module = fast;
+        module = prove_recipe(&module, def, &steps)?;
     }
     let func = definition(&module, def)?;
     if !src[found.body.start..at].trim().is_empty() {
