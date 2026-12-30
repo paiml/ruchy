@@ -1,12 +1,17 @@
 //! Strict validation gates for kernel bundles.
+//!
+//! Static lexical checks act as fail-closed defense-in-depth; full soundness
+//! requires compiling staged Rust with `#![forbid(unsafe_code)]` and verifying
+//! Lean proofs with `#print axioms`.
 
 use crate::error::BundleError;
 
 const MAX_KERNEL_ID_LEN: usize = 128;
 const MAX_THEOREM_NAME_LEN: usize = 256;
 
-/// Raw Lean soundness and metaprogramming escape tokens forbidden anywhere in `lean_proof`.
-const FORBIDDEN_LEAN_TOKENS: [&str; 19] = [
+/// Raw Lean soundness, metaprogramming, and elaboration escape tokens forbidden
+/// unconditionally anywhere in `lean_proof`.
+const FORBIDDEN_LEAN_TOKENS: [&str; 33] = [
     "sorry",
     "sorryAx",
     "admit",
@@ -24,18 +29,43 @@ const FORBIDDEN_LEAN_TOKENS: [&str; 19] = [
     "mkSorry",
     "axiomDecl",
     "elab",
+    "elab_rules",
+    "term_elab",
+    "command_elab",
+    "builtin_elab",
+    "builtin_term_elab",
+    "builtin_command_elab",
+    "builtin_tactic",
     "run_cmd",
     "initialize",
+    "builtin_initialize",
+    "macro_rules",
+    "macro",
+    "syntax",
+    "declare_syntax_cat",
+    "set_option",
+    "addDecl",
 ];
 
 /// Permitted Lean top-level import roots for standalone kernel proofs.
 const ALLOWED_LEAN_IMPORT_ROOTS: [&str; 2] = ["Init", "AprenderLeanCore"];
 
-/// Forbidden compile-time inclusion macros in `rust_src`.
-const FORBIDDEN_RUST_MACROS: [&str; 3] = ["include", "include_str", "include_bytes"];
+/// Security-critical Rust keywords forbidden unconditionally in raw source words
+/// (no comment/string skipping can ever hide them).
+const FORBIDDEN_RUST_WORDS: [&str; 9] = [
+    "include",
+    "include_str",
+    "include_bytes",
+    "global_asm",
+    "naked_asm",
+    "no_mangle",
+    "export_name",
+    "link_section",
+    "link_name",
+];
 
-/// Forbidden attribute identifiers in `rust_src`.
-const FORBIDDEN_RUST_ATTRS: [&str; 4] = ["path", "no_mangle", "export_name", "link_section"];
+/// Attribute-scoped Rust identifiers forbidden inside `#[...]` / `#![...]`.
+const FORBIDDEN_RUST_ATTRS: [&str; 2] = ["path", "link"];
 
 /// Validate `kernel_id` as a strict safe slug (`[a-z0-9_-]+`, non-empty, no `..`, no `/`).
 pub fn validate_kernel_id(kernel_id: &str) -> Result<(), BundleError> {
@@ -127,8 +157,8 @@ pub fn validate_sha256_hex(hex: &str, field: &'static str) -> Result<(), BundleE
     Ok(())
 }
 
-/// Validate `lean_proof` against the raw-token Lean soundness gate, import allowlist,
-/// and non-comment `theorem`/`lemma` declaration check.
+/// Validate `lean_proof` against the raw-token Lean soundness gate, token-stream import
+/// allowlist, and non-comment `theorem` declaration check.
 pub fn validate_lean_proof(lean_proof: &str, theorem_name: &str) -> Result<(), BundleError> {
     validate_theorem_name(theorem_name)?;
     if lean_proof.trim().is_empty() {
@@ -159,8 +189,8 @@ pub fn validate_lean_proof(lean_proof: &str, theorem_name: &str) -> Result<(), B
     Ok(())
 }
 
-/// Validate `contract_yaml` is non-empty and declares a non-comment `theorem:` (or
-/// `theorem_name:`) field referencing `theorem_name`.
+/// Validate `contract_yaml` is non-empty and declares a non-comment, non-block-scalar
+/// `theorem:` (or `theorem_name:`) field referencing `theorem_name` without conflicting keys.
 pub fn validate_contract_yaml(contract_yaml: &str, theorem_name: &str) -> Result<(), BundleError> {
     validate_theorem_name(theorem_name)?;
     if contract_yaml.trim().is_empty() {
@@ -177,22 +207,30 @@ pub fn validate_contract_yaml(contract_yaml: &str, theorem_name: &str) -> Result
     Ok(())
 }
 
-/// Validate `rust_src` against the Rust safety gate:
-/// - Rejects any raw `unsafe` token unconditionally (without gluing `'` to identifiers).
-/// - Rejects `include!`, `include_str!`, `include_bytes!`, `#[path]`, `#[no_mangle]`,
-///   `#[export_name]`, and `#[link_section]`.
-/// - Rejects any `arch` / `r#arch` identifier unless `allow_arch_intrinsics` is `true`.
+/// Validate `rust_src` against the fail-closed Rust safety gate:
+/// - Unconditionally rejects `unsafe`, `include`, `include_str`, `include_bytes`, `global_asm`,
+///   `naked_asm`, `no_mangle`, `export_name`, `link_section`, `link_name`, and (when
+///   `!allow_arch_intrinsics`) `arch` in raw source words (no comment/string bypass possible).
+/// - Rejects `#[path]` / `#![path]` and `#[link]` / `#![link]` via string- and comment-aware
+///   attribute scanning.
 pub fn validate_rust_src(rust_src: &str, allow_arch_intrinsics: bool) -> Result<(), BundleError> {
     if rust_src.trim().is_empty() {
         return Err(BundleError::EmptyContent { field: "rust_src" });
     }
-    // Fail-closed raw word scan (splitting on `'`, punctuation, and whitespace).
     for token in raw_ascii_words(rust_src) {
         if token == "unsafe" {
             return Err(BundleError::ForbiddenRustUnsafe);
         }
+        if FORBIDDEN_RUST_WORDS.contains(&token) {
+            return Err(BundleError::ForbiddenRustConstruct {
+                construct: token.to_owned(),
+            });
+        }
+        if !allow_arch_intrinsics && token == "arch" {
+            return Err(BundleError::UndeclaredArchIntrinsics { module: "arch" });
+        }
     }
-    scan_rust_tokens(rust_src, allow_arch_intrinsics)
+    scan_rust_attrs(rust_src)
 }
 
 /// Yield contiguous raw ASCII word tokens (`[A-Za-z0-9_]+`), intentionally excluding `'` so
@@ -279,8 +317,8 @@ fn contains_lean_hash_eval(src: &str) -> bool {
     false
 }
 
-/// Strip Lean `-- ...` line comments, nested `/- ... -/` block comments, and `"..."` string
-/// literals, replacing them with spaces so token boundaries are preserved.
+/// Strip Lean `-- ...` line comments, nested `/- ... -/` block comments, `"..."` strings,
+/// and `'...'` char literals (when `'` is not preceded by an identifier char).
 fn strip_lean_comments_and_strings(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
@@ -295,6 +333,14 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
         } else if bytes[i] == b'"' {
             i = skip_quoted_string(bytes, i + 1);
             out.push(' ');
+        } else if bytes[i] == b'\'' && !prev_is_ident_byte(bytes, i) {
+            if let Some(next_i) = try_skip_char_literal(src, i) {
+                i = next_i;
+                out.push(' ');
+                continue;
+            }
+            out.push('\'');
+            i += 1;
         } else {
             let ch = src[i..].chars().next().unwrap_or(' ');
             out.push(ch);
@@ -302,6 +348,31 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
         }
     }
     out
+}
+
+fn prev_is_ident_byte(bytes: &[u8], i: usize) -> bool {
+    i > 0 && is_ascii_word_byte(bytes[i - 1])
+}
+
+/// If `src[i..]` starts a char literal (`'c'`, `'\''`, `'\"'`, `'\\'`, `'\x..'`, `'\u....'`),
+/// return the byte index immediately after the closing `'`.
+fn try_skip_char_literal(src: &str, i: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let next = *bytes.get(i + 1)?;
+    if next == b'\\' {
+        let mut j = i + 2;
+        if j >= bytes.len() {
+            return None;
+        }
+        j += 1; // skip escaped char
+        while j < bytes.len() && j < i + 12 && bytes[j] != b'\'' && bytes[j] != b'\n' {
+            j += 1;
+        }
+        return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
+    }
+    let ch = src[i + 1..].chars().next()?;
+    let after = i + 1 + ch.len_utf8();
+    (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
 }
 
 fn skip_to_newline(bytes: &[u8], mut i: usize) -> usize {
@@ -340,19 +411,23 @@ fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-/// Reject any Lean `import <Module>` whose root segment is not in `ALLOWED_LEAN_IMPORT_ROOTS`.
+/// Token-stream Lean import check: whenever `"import"` appears anywhere in `stripped`
+/// (including multi-line `import\nLean`, multiple same-line imports, or after `public`/`meta`/
+/// `private`/`prelude`), skip optional `"all"` and validate the module token against
+/// `ALLOWED_LEAN_IMPORT_ROOTS` (forbidding guillemets `«`/`»`).
 fn check_lean_imports(stripped: &str) -> Result<(), BundleError> {
-    for line in stripped.lines() {
-        let trimmed = line.trim_start();
-        let Some(rest) = trimmed.strip_prefix("import") else {
-            continue;
-        };
-        if !rest.starts_with(char::is_whitespace) {
+    let mut tokens = stripped.split_whitespace();
+    while let Some(tok) = tokens.next() {
+        if tok != "import" {
             continue;
         }
-        let module = rest.split_whitespace().next().unwrap_or("");
+        let mut module = tokens.next().unwrap_or("");
+        if module == "all" {
+            module = tokens.next().unwrap_or("");
+        }
         let root = module.split('.').next().unwrap_or("");
-        if module.is_empty() || !ALLOWED_LEAN_IMPORT_ROOTS.contains(&root) {
+        let has_guillemet = module.contains('«') || module.contains('»');
+        if module.is_empty() || has_guillemet || !ALLOWED_LEAN_IMPORT_ROOTS.contains(&root) {
             return Err(BundleError::ForbiddenLeanImport {
                 module: module.to_owned(),
             });
@@ -361,13 +436,17 @@ fn check_lean_imports(stripped: &str) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// Verify `stripped` contains a `theorem <theorem_name>` or `lemma <theorem_name>` declaration
-/// with exact Unicode identifier-path boundaries.
+/// Verify `stripped` contains no `namespace` scoping override and declares an actual
+/// `theorem <theorem_name>` with exact Unicode identifier-path boundaries.
 fn has_lean_theorem_decl(stripped: &str, theorem_name: &str) -> bool {
-    let mut tokens = stripped.split_whitespace();
-    while let Some(tok) = tokens.next() {
-        if tok == "theorem" || tok == "lemma" {
-            if let Some(next) = tokens.next() {
+    let tokens: Vec<&str> = stripped.split_whitespace().collect();
+    if tokens.contains(&"namespace") {
+        return false;
+    }
+    let mut iter = tokens.into_iter();
+    while let Some(tok) = iter.next() {
+        if tok == "theorem" {
+            if let Some(next) = iter.next() {
                 if starts_with_exact_ident_path(next, theorem_name) {
                     return true;
                 }
@@ -386,24 +465,63 @@ fn starts_with_exact_ident_path(token: &str, ident_path: &str) -> bool {
         .is_none_or(|c| !is_unicode_ident_path_char(c))
 }
 
-/// Verify `contract_yaml` contains a non-comment `theorem:` or `theorem_name:` key whose value
-/// matches `theorem_name`.
+enum YamlLineOutcome {
+    Ignore,
+    BlockScalar(usize),
+    Matched,
+    Conflict,
+}
+
+/// Verify `contract_yaml` contains a non-comment, non-block-scalar `theorem:` or
+/// `theorem_name:` key whose value matches `theorem_name`, and no conflicting theorem key.
 fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
+    let mut found = false;
+    let mut block_indent: Option<usize> = None;
+
     for line in contract_yaml.lines() {
-        let uncommented = strip_yaml_line_comment(line);
-        let Some((key, raw_val)) = uncommented.split_once(':') else {
-            continue;
-        };
-        let key_trimmed = key.trim().trim_start_matches('-').trim();
-        if key_trimmed != "theorem" && key_trimmed != "theorem_name" {
+        if line.trim().is_empty() {
             continue;
         }
-        let val = raw_val.trim().trim_matches('"').trim_matches('\'').trim();
-        if val == theorem_name && contains_ident_path(val, theorem_name) {
-            return true;
+        let indent = line.bytes().take_while(|&b| b == b' ').count();
+        if let Some(base) = block_indent {
+            if indent > base {
+                continue;
+            }
+            block_indent = None;
+        }
+        match inspect_yaml_theorem_line(line, indent, theorem_name) {
+            YamlLineOutcome::Ignore => {}
+            YamlLineOutcome::BlockScalar(base) => block_indent = Some(base),
+            YamlLineOutcome::Matched => found = true,
+            YamlLineOutcome::Conflict => return false,
         }
     }
-    false
+    found
+}
+
+fn inspect_yaml_theorem_line(line: &str, indent: usize, theorem_name: &str) -> YamlLineOutcome {
+    let uncommented = strip_yaml_line_comment(line);
+    let Some((key, raw_val)) = uncommented.split_once(':') else {
+        return YamlLineOutcome::Ignore;
+    };
+    let val_trimmed = raw_val.trim();
+    if is_yaml_block_scalar_header(val_trimmed) {
+        return YamlLineOutcome::BlockScalar(indent);
+    }
+    let key_trimmed = key.trim().trim_start_matches('-').trim();
+    if key_trimmed != "theorem" && key_trimmed != "theorem_name" {
+        return YamlLineOutcome::Ignore;
+    }
+    let val = val_trimmed.trim_matches('"').trim_matches('\'').trim();
+    if val == theorem_name && contains_ident_path(val, theorem_name) {
+        YamlLineOutcome::Matched
+    } else {
+        YamlLineOutcome::Conflict
+    }
+}
+
+fn is_yaml_block_scalar_header(val: &str) -> bool {
+    matches!(val.as_bytes().first(), Some(b'|' | b'>'))
 }
 
 fn strip_yaml_line_comment(line: &str) -> &str {
@@ -435,50 +553,33 @@ enum RustTok<'a> {
     Other,
 }
 
-fn scan_rust_tokens(src: &str, allow_arch_intrinsics: bool) -> Result<(), BundleError> {
+/// String-, char-, and comment-aware Rust attribute scanner rejecting `#[path]`, `#![path]`,
+/// `#[link]`, and `#![link]`.
+fn scan_rust_attrs(src: &str) -> Result<(), BundleError> {
     let mut i = 0usize;
+    let mut prev2 = RustTok::Other;
     let mut prev = RustTok::Other;
     let mut in_attr = false;
-    let mut attr_bracket_depth = 0usize;
+    let mut depth = 0usize;
 
     while let Some(tok) = next_rust_tok(src, &mut i) {
-        check_rust_token(prev, tok, allow_arch_intrinsics)?;
-        update_attr_state(prev, tok, &mut in_attr, &mut attr_bracket_depth)?;
+        update_attr_state(prev2, prev, tok, &mut in_attr, &mut depth)?;
+        prev2 = prev;
         prev = tok;
     }
     Ok(())
 }
 
-fn check_rust_token(
-    prev: RustTok<'_>,
-    tok: RustTok<'_>,
-    allow_arch_intrinsics: bool,
-) -> Result<(), BundleError> {
-    if tok == RustTok::Ident("unsafe") {
-        return Err(BundleError::ForbiddenRustUnsafe);
-    }
-    if !allow_arch_intrinsics && tok == RustTok::Ident("arch") {
-        return Err(BundleError::UndeclaredArchIntrinsics { module: "arch" });
-    }
-    if tok == RustTok::Bang {
-        if let RustTok::Ident(mac) = prev {
-            if FORBIDDEN_RUST_MACROS.contains(&mac) {
-                return Err(BundleError::ForbiddenRustConstruct {
-                    construct: format!("{mac}!"),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
 fn update_attr_state(
+    prev2: RustTok<'_>,
     prev: RustTok<'_>,
     tok: RustTok<'_>,
     in_attr: &mut bool,
     depth: &mut usize,
 ) -> Result<(), BundleError> {
-    if tok == RustTok::LBracket && (prev == RustTok::Hash || prev == RustTok::Bang) && !*in_attr {
+    let is_attr_open = tok == RustTok::LBracket
+        && (prev == RustTok::Hash || (prev2 == RustTok::Hash && prev == RustTok::Bang));
+    if is_attr_open && !*in_attr {
         *in_attr = true;
         *depth = 1;
         return Ok(());
@@ -507,13 +608,14 @@ fn update_attr_state(
 fn next_rust_tok<'a>(src: &'a str, i: &mut usize) -> Option<RustTok<'a>> {
     skip_rust_ws_and_comments(src, i);
     let ch = src[*i..].chars().next()?;
-    let b = src.as_bytes()[*i];
-
-    // Raw identifier `r#ident`.
+    if try_skip_rust_literal(src, i) {
+        return Some(RustTok::Other);
+    }
+    let bytes = src.as_bytes();
+    let b = bytes[*i];
     if b == b'r'
-        && src.as_bytes().get(*i + 1) == Some(&b'#')
-        && src
-            .as_bytes()
+        && bytes.get(*i + 1) == Some(&b'#')
+        && bytes
             .get(*i + 2)
             .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
     {
@@ -531,6 +633,76 @@ fn next_rust_tok<'a>(src: &'a str, i: &mut usize) -> Option<RustTok<'a>> {
         ']' => Some(RustTok::RBracket),
         _ => Some(RustTok::Other),
     }
+}
+
+/// Skip Rust string (`"..."`, `b"..."`, `c"..."`), raw string (`r#*"..."#*`, `br#*"..."#*`,
+/// `cr#*"..."#*`), and char/byte-char (`'c'`, `'\''`, `b'c'`) literals.
+fn try_skip_rust_literal(src: &str, i: &mut usize) -> bool {
+    let bytes = src.as_bytes();
+    let b = bytes[*i];
+    if b == b'"' {
+        *i = skip_quoted_string(bytes, *i + 1);
+        return true;
+    }
+    if b == b'\'' {
+        if let Some(next_i) = try_skip_char_literal(src, *i) {
+            *i = next_i;
+            return true;
+        }
+        return false;
+    }
+    if b == b'r' {
+        return try_skip_raw_string(bytes, i, *i + 1);
+    }
+    if b == b'b' || b == b'c' {
+        return try_skip_prefixed_literal(src, i);
+    }
+    false
+}
+
+fn try_skip_prefixed_literal(src: &str, i: &mut usize) -> bool {
+    let bytes = src.as_bytes();
+    let next = bytes.get(*i + 1).copied();
+    if next == Some(b'"') {
+        *i = skip_quoted_string(bytes, *i + 2);
+        return true;
+    }
+    if bytes[*i] == b'b' && next == Some(b'\'') {
+        if let Some(next_i) = try_skip_char_literal(src, *i + 1) {
+            *i = next_i;
+            return true;
+        }
+    }
+    if next == Some(b'r') {
+        return try_skip_raw_string(bytes, i, *i + 2);
+    }
+    false
+}
+
+fn try_skip_raw_string(bytes: &[u8], i: &mut usize, start_after_r: usize) -> bool {
+    let mut j = start_after_r;
+    let mut hashes = 0usize;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return false;
+    }
+    j += 1; // consume opening '"'
+    while j < bytes.len() {
+        if bytes[j] == b'"' && has_n_hashes(bytes, j + 1, hashes) {
+            *i = j + 1 + hashes;
+            return true;
+        }
+        j += 1;
+    }
+    *i = bytes.len();
+    true
+}
+
+fn has_n_hashes(bytes: &[u8], start: usize, n: usize) -> bool {
+    start + n <= bytes.len() && bytes[start..start + n].iter().all(|&b| b == b'#')
 }
 
 fn take_rust_ident<'a>(src: &'a str, i: &mut usize) -> &'a str {

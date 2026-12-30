@@ -68,6 +68,14 @@ pub fn stage_bundle_atomic(dir: &Path, bundle: &KernelBundle) -> Result<StagedBu
     let contract_bytes = bundle.contract_yaml.as_bytes();
     let lean_bytes = bundle.lean_proof.as_bytes();
 
+    check_artifact_size(&rust_path, rust_bytes.len() as u64, MAX_ARTIFACT_BYTES)?;
+    check_artifact_size(
+        &contract_path,
+        contract_bytes.len() as u64,
+        MAX_ARTIFACT_BYTES,
+    )?;
+    check_artifact_size(&lean_path, lean_bytes.len() as u64, MAX_ARTIFACT_BYTES)?;
+
     let rust_sha256 = sha256_hex(rust_bytes);
     let contract_sha256 = sha256_hex(contract_bytes);
     let lean_sha256 = sha256_hex(lean_bytes);
@@ -98,6 +106,11 @@ pub fn stage_bundle_atomic(dir: &Path, bundle: &KernelBundle) -> Result<StagedBu
     };
     let manifest_json = manifest.to_json_string();
     let manifest_bytes = manifest_json.as_bytes();
+    check_artifact_size(
+        &manifest_path,
+        manifest_bytes.len() as u64,
+        MAX_MANIFEST_BYTES as u64,
+    )?;
     let manifest_sha256 = sha256_hex(manifest_bytes);
 
     let specs: [(&Path, &str, &[u8]); 4] = [
@@ -360,38 +373,26 @@ fn ensure_safe_dir(dir: &Path, must_exist: bool) -> Result<(), BundleError> {
     Ok(())
 }
 
+fn check_artifact_size(path: &Path, actual_bytes: u64, max_bytes: u64) -> Result<(), BundleError> {
+    if actual_bytes > max_bytes {
+        return Err(BundleError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+            actual_bytes,
+        });
+    }
+    Ok(())
+}
+
 fn ensure_dir_component(
     prefix: &Path,
     must_exist: bool,
     is_final: bool,
 ) -> Result<(), BundleError> {
     match fs::symlink_metadata(prefix) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                if !is_final && is_os_standard_root_symlink(prefix) {
-                    return Ok(());
-                }
-                return Err(BundleError::SymlinkPath {
-                    path: prefix.to_path_buf(),
-                });
-            }
-            if !meta.file_type().is_dir() {
-                return Err(BundleError::NotADirectory {
-                    path: prefix.to_path_buf(),
-                });
-            }
-            Ok(())
-        }
+        Ok(meta) => check_existing_dir_component(prefix, &meta, is_final),
         Err(e) if e.kind() == io::ErrorKind::NotFound && !must_exist => {
-            fs::create_dir(prefix).map_err(|err| BundleError::Io {
-                path: prefix.to_path_buf(),
-                message: err.to_string(),
-            })?;
-            let meta = fs::symlink_metadata(prefix).map_err(|err| BundleError::Io {
-                path: prefix.to_path_buf(),
-                message: err.to_string(),
-            })?;
-            verify_dir_metadata(prefix, &meta)
+            create_and_verify_dir(prefix)
         }
         Err(e) => Err(BundleError::Io {
             path: prefix.to_path_buf(),
@@ -400,10 +401,63 @@ fn ensure_dir_component(
     }
 }
 
-/// Permit OS-standard top-level root symlinks (e.g., `/var -> /private/var` or `/tmp` on macOS)
-/// only when they appear as strict ancestors of the target directory, never as the target itself.
+fn check_existing_dir_component(
+    prefix: &Path,
+    meta: &fs::Metadata,
+    is_final: bool,
+) -> Result<(), BundleError> {
+    if meta.file_type().is_symlink() {
+        if !is_final && is_os_standard_root_symlink(prefix) {
+            return Ok(());
+        }
+        return Err(BundleError::SymlinkPath {
+            path: prefix.to_path_buf(),
+        });
+    }
+    if !meta.file_type().is_dir() {
+        return Err(BundleError::NotADirectory {
+            path: prefix.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+fn create_and_verify_dir(prefix: &Path) -> Result<(), BundleError> {
+    if let Err(err) = fs::create_dir(prefix) {
+        if err.kind() != io::ErrorKind::AlreadyExists {
+            return Err(BundleError::Io {
+                path: prefix.to_path_buf(),
+                message: err.to_string(),
+            });
+        }
+    }
+    let meta = fs::symlink_metadata(prefix).map_err(|err| BundleError::Io {
+        path: prefix.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    verify_dir_metadata(prefix, &meta)
+}
+
+/// On macOS, permit OS-standard top-level root symlinks (`/var -> private/var`,
+/// `/tmp -> private/tmp`, `/etc -> private/etc`) only as strict ancestors whose target matches
+/// the exact OS-standard path and resolves to a directory.
+#[cfg(target_os = "macos")]
 fn is_os_standard_root_symlink(prefix: &Path) -> bool {
-    matches!(prefix.to_str(), Some("/var" | "/tmp" | "/etc"))
+    let expected = match prefix.to_str() {
+        Some("/var") => "private/var",
+        Some("/tmp") => "private/tmp",
+        Some("/etc") => "private/etc",
+        _ => return false,
+    };
+    let target_ok = fs::read_link(prefix)
+        .ok()
+        .is_some_and(|t| t == Path::new(expected));
+    target_ok && fs::metadata(prefix).map(|m| m.is_dir()).unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_os_standard_root_symlink(_prefix: &Path) -> bool {
+    false
 }
 
 fn verify_dir_metadata(path: &Path, meta: &fs::Metadata) -> Result<(), BundleError> {
@@ -484,6 +538,7 @@ fn write_unique_temp(
 }
 
 fn open_regular_nofollow(path: &Path) -> Result<File, BundleError> {
+    check_symlink_fallback(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     apply_nofollow_nonblock_flags(&mut opts);
@@ -508,6 +563,36 @@ fn open_regular_nofollow(path: &Path) -> Result<File, BundleError> {
                 message: e.to_string(),
             })
         }
+    }
+}
+
+#[cfg(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64"),
+    target_os = "macos"
+))]
+fn check_symlink_fallback(_path: &Path) -> Result<(), BundleError> {
+    Ok(())
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64"),
+    target_os = "macos"
+)))]
+fn check_symlink_fallback(path: &Path) -> Result<(), BundleError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(BundleError::SymlinkPath {
+            path: path.to_path_buf(),
+        }),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(BundleError::MissingFile {
+            path: path.to_path_buf(),
+        }),
+        Err(e) => Err(BundleError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        }),
     }
 }
 

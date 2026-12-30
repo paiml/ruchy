@@ -94,7 +94,7 @@ impl fmt::Display for BundleError {
             }
             Self::UndeclaredArchIntrinsics { module } => write!(
                 f,
-                "undeclared `{module}` arch usage in rust_src (set allow_arch_intrinsics = true)"
+                "undeclared `{module}` intrinsics usage in rust_src (set allow_arch_intrinsics = true)"
             ),
             Self::SymlinkPath { path } => {
                 write!(f, "refusing symlink path: {}", path.display())

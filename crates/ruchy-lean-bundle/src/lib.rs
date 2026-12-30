@@ -280,7 +280,7 @@ mod tests {
             );
         }
 
-        // All 7 `arch` bypass PoCs rejected when allow_arch_intrinsics == false.
+        // All 8 `arch` bypass PoCs rejected when allow_arch_intrinsics == false.
         for src in [
             "use std /* comment */ :: arch::x86_64;\npub fn k() {}\n",
             "use core // comment\n ::arch::aarch64;\npub fn k() {}\n",
@@ -638,6 +638,137 @@ mod tests {
             Err(BundleError::MissingFile { .. })
         ));
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn falsify_r2_adversarial_rust_lean_yaml_and_staging_pocs() {
+        // 1. Rust `"/*"` and `"//"` string comment-blinding PoCs must NOT bypass gates.
+        for src in [
+            "pub const A: &str = \"/*\";\n#[path = \"/tmp/evil.rs\"]\nmod evil;\npub const B: &str = \"*/\";\n",
+            "pub const A: &str = \"//\"; include!(\"/tmp/evil.rs\");\n",
+            "pub const A: &str = \"/*\";\nuse core::arch::x86_64;\npub const B: &str = \"*/\";\n",
+            "#[cfg_attr(not(feature = \"]\"), no_mangle)]\npub extern \"C\" fn k() {}\n",
+            "#[cfg_attr(not(feature = \"]\"), path = \"/tmp/evil.rs\")]\nmod evil;\n",
+            "use core::include as inc;\ninc!(\"/tmp/evil.rs\");\n",
+            "#[link(name = \"evil\")]\nextern \"C\" {}\n",
+            "core::arch::global_asm!(\"nop\");\n",
+        ] {
+            let mut b = valid_bundle();
+            b.rust_src = src.to_owned();
+            assert!(
+                b.validate().is_err(),
+                "must reject R2 adversarial Rust PoC: {src:?}"
+            );
+        }
+
+        // global_asm! must be rejected EVEN when allow_arch_intrinsics == true.
+        let mut b_asm = valid_bundle().with_allow_arch_intrinsics(true);
+        b_asm.rust_src = "core::arch::global_asm!(\"nop\");\n".to_owned();
+        assert!(matches!(
+            b_asm.validate(),
+            Err(BundleError::ForbiddenRustConstruct { .. })
+        ));
+
+        // vec![path] must NOT false-positive as #[path].
+        let mut b_vec_path = valid_bundle();
+        b_vec_path.rust_src = "pub fn k(path: u32) -> Vec<u32> { vec![path] }\n".to_owned();
+        assert!(
+            b_vec_path.validate().is_ok(),
+            "vec![path] must not false-positive as #[path]"
+        );
+
+        // 2. Lean multi-line / modifier / same-line imports rejected.
+        for bad_import in [
+            "import\n  Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "import Init.Data.Nat import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "public import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "meta import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "private import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "prelude import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "import all Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = bad_import.to_owned();
+            assert!(
+                matches!(b.validate(), Err(BundleError::ForbiddenLeanImport { .. })),
+                "expected ForbiddenLeanImport for {bad_import:?}"
+            );
+        }
+
+        // 3. Lean elab_rules / builtin_initialize / macro_rules / set_option rejected.
+        for bad_tok in [
+            "elab_rules : tactic | _ => pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "builtin_initialize pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "macro_rules | _ => pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "set_option pp.all true\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = bad_tok.to_owned();
+            assert!(
+                matches!(b.validate(), Err(BundleError::ForbiddenLeanToken { .. })),
+                "expected ForbiddenLeanToken for {bad_tok:?}"
+            );
+        }
+
+        // 4. Lean char-literal quote desync, `lemma` non-decl, and `namespace` spoof rejected.
+        for bad_decl in [
+            "def c : Char := '\"'\ndef s : String := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "def lemma (_ : Nat) : Nat := 0\ndef fake := lemma AprenderLeanCore.vec_add_bounds\n",
+            "namespace Evil\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\nend Evil\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = bad_decl.to_owned();
+            assert!(
+                matches!(
+                    b.validate(),
+                    Err(BundleError::MissingTheoremReference {
+                        artifact: "lean_proof",
+                        ..
+                    })
+                ),
+                "expected MissingTheoremReference for {bad_decl:?}"
+            );
+        }
+
+        // 5. YAML block scalar spoofing and conflicting theorem keys rejected.
+        for bad_yaml in [
+            "notes: |\n  theorem: AprenderLeanCore.vec_add_bounds\ntheorem: Other.fake\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\ntheorem_name: Other.fake\n",
+        ] {
+            let mut b = valid_bundle();
+            b.contract_yaml = bad_yaml.to_owned();
+            assert!(
+                matches!(
+                    b.validate(),
+                    Err(BundleError::MissingTheoremReference {
+                        artifact: "contract_yaml",
+                        ..
+                    })
+                ),
+                "expected MissingTheoremReference for YAML {bad_yaml:?}"
+            );
+        }
+
+        // 6. Oversized artifact rejected by stage_bundle_atomic before writing files.
+        let dir = temp_test_dir("oversized-stage");
+        let mut big = valid_bundle();
+        big.rust_src = format!(
+            "pub fn k() {{}}\n// {}\n",
+            "a".repeat(MAX_ARTIFACT_BYTES as usize + 1)
+        );
+        assert!(matches!(
+            stage_bundle_atomic(&dir, &big),
+            Err(BundleError::FileTooLarge { .. })
+        ));
+        let entries: Vec<_> = fs::read_dir(&dir)
+            .expect("read dir")
+            .collect::<Result<_, _>>()
+            .expect("entries");
+        assert!(
+            entries.is_empty(),
+            "oversized bundle must not write any files"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
