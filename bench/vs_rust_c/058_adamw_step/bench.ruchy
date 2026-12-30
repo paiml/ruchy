@@ -1,0 +1,34 @@
+def main : f64 :=
+  let n_params := 128
+  let steps := 10
+  let lr := 0.01
+  let beta1 := 0.9
+  let beta2 := 0.999
+  let wd := 0.01
+  let eps := 0.00000001
+  let mut theta := zeros n_params
+  let mut mom1 := zeros n_params
+  let mut mom2 := zeros n_params
+  for p in 0..n_params do
+    theta[p] := nat_to_f64 ((p * 11 + 3) % 41) * 0.05 - 1.0
+  let mut b1_pow := 1.0
+  let mut b2_pow := 1.0
+  for step in 1..(steps + 1) do
+    b1_pow := b1_pow * beta1
+    b2_pow := b2_pow * beta2
+    let corr1 := 1.0 - b1_pow
+    let corr2 := 1.0 - b2_pow
+    for p in 0..n_params do
+      let grad := 0.25 * theta[p] + sin_f64 (nat_to_f64 (step * 7 + p) * 0.1) * 0.1
+      let m_next := beta1 * mom1[p] + (1.0 - beta1) * grad
+      let v_next := beta2 * mom2[p] + (1.0 - beta2) * grad * grad
+      mom1[p] := m_next
+      mom2[p] := v_next
+      let m_hat := m_next / corr1
+      let v_hat := v_next / corr2
+      let decayed := theta[p] * (1.0 - lr * wd)
+      theta[p] := decayed - lr * m_hat / (sqrt_f64 v_hat + eps)
+  let mut norm_sq := 0.0
+  for p in 0..n_params do
+    norm_sq := norm_sq + theta[p] * theta[p]
+  nearest_f64 (norm_sq * 10000.0)

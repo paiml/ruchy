@@ -1,0 +1,15 @@
+def integrand_fn (x : f64) : f64 :=
+  exp_f64 (0.0 - 0.25 * x) * cos_f64 (2.0 * x) + 1.0 / (1.0 + x * x)
+
+def main : f64 :=
+  let panels := 512
+  let a := 0.0
+  let b := 6.0
+  let h := (b - a) / nat_to_f64 panels
+  let mut acc := integrand_fn a + integrand_fn b
+  for k in 1..panels do
+    let x := a + nat_to_f64 k * h
+    let wt := if k % 2 == 1 then 4.0 else 2.0
+    acc := acc + wt * integrand_fn x
+  let integral := acc * h / 3.0
+  nearest_f64 (integral * 100000.0)

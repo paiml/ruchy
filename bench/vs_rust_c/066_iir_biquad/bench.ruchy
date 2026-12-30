@@ -1,0 +1,16 @@
+def main : f64 :=
+  let b0 := 0.0674552738890719
+  let b1 := 0.1349105477781438
+  let b2 := 0.0674552738890719
+  let a1 := -1.1429805025399011
+  let a2 := 0.4128015980961888
+  let mut z1 := 0.0
+  let mut z2 := 0.0
+  let mut out_energy := 0.0
+  for n in 0..512 do
+    let xn := sin_f64 (nat_to_f64 n * 0.18) + 0.4 * sin_f64 (nat_to_f64 n * 1.15)
+    let yn := b0 * xn + z1
+    z1 := b1 * xn - a1 * yn + z2
+    z2 := b2 * xn - a2 * yn
+    out_energy := out_energy + yn * yn
+  nearest_f64 (out_energy * 1000.0)

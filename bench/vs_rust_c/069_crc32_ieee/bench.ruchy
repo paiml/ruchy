@@ -1,0 +1,30 @@
+def xor_bits (a : Nat) (b : Nat) (width : Nat) : Nat :=
+  let mut xa := a
+  let mut xb := b
+  let mut out := 0
+  let mut p2 := 1
+  for bit in 0..width do
+    if (xa % 2) != (xb % 2) then
+      out := out + p2
+    else
+      out := out
+    xa := xa / 2
+    xb := xb / 2
+    p2 := p2 * 2
+  out
+
+def main : Nat :=
+  let poly := 3988292384
+  let mut crc := 4294967295
+  for idx in 0..128 do
+    let msg_byte := (idx * 73 + 41) % 256
+    let low_x := xor_bits (crc % 256) msg_byte 8
+    crc := (crc / 256) * 256 + low_x
+    for bit in 0..8 do
+      let lsb := crc % 2
+      let shifted := crc / 2
+      if lsb == 1 then
+        crc := xor_bits shifted poly 32
+      else
+        crc := shifted
+  4294967295 - crc

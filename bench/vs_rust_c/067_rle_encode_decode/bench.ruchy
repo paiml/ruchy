@@ -1,0 +1,37 @@
+def main : Nat :=
+  let raw_len := 256
+  let mut src : Vec Nat ? := fill raw_len 0
+  for i in 0..raw_len do
+    src[i] := ((i / 5) * 3 + (i / 17)) % 7
+  let mut rle_vals : Vec Nat ? := fill raw_len 0
+  let mut rle_runs : Vec Nat ? := fill raw_len 0
+  let mut n_runs := 0
+  let mut cur_val := src[0]
+  let mut cur_cnt := 1
+  for i in 1..raw_len do
+    if src[i] == cur_val then
+      cur_cnt := cur_cnt + 1
+    else
+      rle_vals[n_runs] := cur_val
+      rle_runs[n_runs] := cur_cnt
+      n_runs := n_runs + 1
+      cur_val := src[i]
+      cur_cnt := 1
+  rle_vals[n_runs] := cur_val
+  rle_runs[n_runs] := cur_cnt
+  n_runs := n_runs + 1
+  let mut decoded : Vec Nat ? := fill raw_len 0
+  let mut write_pos := 0
+  for r in 0..n_runs do
+    let sym := rle_vals[r]
+    let rep := rle_runs[r]
+    for step in 0..rep do
+      decoded[write_pos] := sym
+      write_pos := write_pos + 1
+  let mut matches := 0
+  for i in 0..raw_len do
+    if decoded[i] == src[i] then
+      matches := matches + 1
+    else
+      matches := matches
+  matches * 1000 + n_runs

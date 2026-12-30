@@ -1,0 +1,31 @@
+def superblock_q4k_dot (qs : Vec Nat ?) (scales : Vec Nat ?) (mins : Vec Nat ?) (xs : Vec f64 ?) (d : f64) (dmin : f64) : f64 :=
+  let mut super_acc := 0.0
+  for sub in 0..8 do
+    let sc := d * nat_to_f64 scales[sub]
+    let mn := dmin * nat_to_f64 mins[sub]
+    let base := sub * 32
+    let mut sub_sum := 0.0
+    for elem in 0..32 do
+      let q_val := nat_to_f64 qs[base + elem]
+      let deq := sc * q_val - mn
+      sub_sum := sub_sum + deq * xs[base + elem]
+    super_acc := super_acc + sub_sum
+  super_acc
+
+def main : f64 :=
+  let mut grand := 0.0
+  for sb in 0..4 do
+    let mut qs : Vec Nat ? := fill 256 0
+    let mut scales : Vec Nat ? := fill 8 0
+    let mut mins : Vec Nat ? := fill 8 0
+    let mut xs := zeros 256
+    for sub in 0..8 do
+      scales[sub] := (sb * 13 + sub * 5 + 3) % 64
+      mins[sub] := (sb * 7 + sub * 3 + 1) % 32
+    for idx in 0..256 do
+      qs[idx] := (sb * 31 + idx * 11 + 5) % 16
+      xs[idx] := nat_to_f64 ((sb * 17 + idx * 7 + 2) % 41) * 0.0625 - 1.25
+    let d := 0.015625 * nat_to_f64 (sb + 2)
+    let dmin := 0.0078125 * nat_to_f64 (sb + 1)
+    grand := grand + superblock_q4k_dot qs scales mins xs d dmin
+  nearest_f64 (grand * 256.0)
