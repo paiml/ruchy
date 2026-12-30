@@ -159,7 +159,7 @@ fn src_loc_budget_enforced() {
     );
 }
 
-fn skip_delimited(bytes: &[u8], start: usize, delim: u8, out: &mut Vec<u8>) -> usize {
+fn skip_string_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
     out.push(bytes[start]);
     let mut i = start + 1;
     while i < bytes.len() {
@@ -169,11 +169,33 @@ fn skip_delimited(bytes: &[u8], start: usize, delim: u8, out: &mut Vec<u8>) -> u
         if b == b'\\' && i < bytes.len() {
             out.push(bytes[i]);
             i += 1;
-        } else if b == delim {
+        } else if b == b'"' {
             break;
         }
     }
     i
+}
+
+fn try_skip_char_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> Option<usize> {
+    let mut i = start + 1;
+    if i >= bytes.len() || bytes[i] == b'\n' || bytes[i] == b'\'' {
+        return None;
+    }
+    if bytes[i] == b'\\' {
+        i += 2;
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\'' && i - start <= 10 {
+            i += 1;
+        }
+    } else {
+        let ch = std::str::from_utf8(&bytes[i..]).ok()?.chars().next()?;
+        i += ch.len_utf8();
+    }
+    if bytes.get(i) == Some(&b'\'') {
+        out.extend_from_slice(&bytes[start..=i]);
+        Some(i + 1)
+    } else {
+        None
+    }
 }
 
 fn skip_guillemet(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
@@ -198,7 +220,19 @@ fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn is_lean_char_start(bytes: &[u8], i: usize) -> bool {
-    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
+    if i == 0 {
+        return true;
+    }
+    let prev = bytes[i - 1];
+    prev.is_ascii() && !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'\'' | b'!' | b'?'))
+}
+
+fn assert_no_raw_or_interp_string(bytes: &[u8], i: usize) {
+    let tail = &bytes[i..];
+    assert!(
+        !(tail.starts_with(b"r#\"") || tail.starts_with(b"s!\"") || tail.starts_with(b"m!\"")),
+        "forbidden raw/interpolated Lean string literal in RuchyML contracts"
+    );
 }
 
 fn strip_lean_comments(text: &str) -> String {
@@ -207,10 +241,18 @@ fn strip_lean_comments(text: &str) -> String {
     let mut i = 0;
     let mut depth = 0usize;
     while i < bytes.len() {
+        if depth == 0 {
+            assert_no_raw_or_interp_string(bytes, i);
+        }
         match (depth, bytes[i], bytes.get(i..i + 2)) {
-            (0, b'"', _) => i = skip_delimited(bytes, i, b'"', &mut out),
+            (0, b'"', _) => i = skip_string_literal(bytes, i, &mut out),
             (0, b'\'', _) if is_lean_char_start(bytes, i) => {
-                i = skip_delimited(bytes, i, b'\'', &mut out);
+                if let Some(next) = try_skip_char_literal(bytes, i, &mut out) {
+                    i = next;
+                } else {
+                    out.push(b'\'');
+                    i += 1;
+                }
             }
             (0, _, Some(pair)) if pair == "«".as_bytes() => i = skip_guillemet(bytes, i, &mut out),
             (_, _, Some(b"/-")) => {
@@ -258,21 +300,40 @@ fn assert_clean_lean_file(path: &Path) {
     }
 }
 
+fn check_lakefile_toml_zero_dep(lakefile: &str) -> Result<(), String> {
+    for (idx, raw) in lakefile.lines().enumerate() {
+        let trimmed = raw.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        let inspected = match raw.find('#') {
+            Some(hash_pos) if !raw[..hash_pos].contains(['"', '\'']) => &raw[..hash_pos],
+            _ => raw,
+        };
+        if inspected.contains('\\') {
+            return Err(format!(
+                "forbidden backslash escape in lakefile.toml:{}",
+                idx + 1
+            ));
+        }
+        let lower = inspected.to_ascii_lowercase();
+        if lower.contains("require") || lower.contains("mathlib") {
+            return Err(format!(
+                "forbidden dependency/Mathlib entry in lakefile.toml:{}",
+                idx + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn assert_zero_dep_lakefile(root: &Path) {
     assert!(
         !root.join("lakefile.lean").exists(),
         "contracts/lean/RuchyML/lakefile.lean is forbidden; use zero-dep lakefile.toml"
     );
     let lakefile = fs::read_to_string(root.join("lakefile.toml")).expect("read lakefile.toml");
-    for (idx, raw) in lakefile.lines().enumerate() {
-        let line = raw.split('#').next().unwrap_or("");
-        let lower = line.to_ascii_lowercase();
-        assert!(
-            !lower.contains("require") && !lower.contains("mathlib"),
-            "forbidden dependency/Mathlib entry in lakefile.toml:{}",
-            idx + 1
-        );
-    }
+    check_lakefile_toml_zero_dep(&lakefile).expect("lakefile.toml zero-dep check");
 }
 
 #[test]
@@ -280,14 +341,18 @@ fn ruchy_ml_lean_contracts_have_zero_sorry_and_zero_mathlib() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/lean/RuchyML");
     assert_zero_dep_lakefile(&root);
 
-    // Self-tests: string literal, char literal quote-flip, and guillemet ident must not hide sorry
+    // Self-tests: string literal, char literal quote-flip, guillemet, and identifier primes
     for trick in [
         "def s := \"/-\"\ntheorem bad : False := by sorry\n",
         "def q : Char := '\"'\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
         "def «/-» : Nat := 0\ntheorem bad : False := by sorry\n",
+        "def x'' := 1\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
+        "def α' := 1\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
     ] {
         assert!(strip_lean_comments(trick).contains("sorry"));
     }
+    assert!(check_lakefile_toml_zero_dep("[[\"\\u0072equire\"]]\n").is_err());
+    assert!(check_lakefile_toml_zero_dep("name = \"#\" # require\n").is_err());
 
     let mut lean_files = Vec::new();
     collect_files_with_ext(&root, "lean", &mut lean_files);
