@@ -1,8 +1,8 @@
 //! The effects of each function: what it can do besides compute.
 //!
 //! A function is `io` if it can read or write outside the program (a
-//! file, the standard streams) and `mcp` if it can call an MCP tool. One
-//! that is neither is `pure`. The effects are found, never written:
+//! file, the standard streams), `exec` if it can spawn OS processes, and
+//! `mcp` if it can call an MCP tool. One that is none of these is `pure`. The effects are found, never written:
 //!
 //! - a built-in has the effects the prelude gives it;
 //! - a function has the effects of every built-in and every declared
@@ -30,20 +30,29 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     pub io: bool,
+    pub exec: bool,
     pub mcp: bool,
 }
 
 impl Effects {
     pub const PURE: Effects = Effects {
         io: false,
+        exec: false,
         mcp: false,
     };
     pub const IO: Effects = Effects {
         io: true,
+        exec: false,
+        mcp: false,
+    };
+    pub const EXEC: Effects = Effects {
+        io: false,
+        exec: true,
         mcp: false,
     };
     pub const MCP: Effects = Effects {
         io: false,
+        exec: false,
         mcp: true,
     };
 
@@ -56,6 +65,7 @@ impl Effects {
     pub fn with(self, other: Effects) -> Effects {
         Effects {
             io: self.io || other.io,
+            exec: self.exec || other.exec,
             mcp: self.mcp || other.mcp,
         }
     }
@@ -68,11 +78,15 @@ impl Effects {
 
 impl fmt::Display for Effects {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match (self.io, self.mcp) {
-            (false, false) => "pure",
-            (true, false) => "io",
-            (false, true) => "mcp",
-            (true, true) => "io mcp",
+        f.write_str(match (self.io, self.exec, self.mcp) {
+            (false, false, false) => "pure",
+            (true, false, false) => "io",
+            (false, true, false) => "exec",
+            (false, false, true) => "mcp",
+            (true, true, false) => "io exec",
+            (true, false, true) => "io mcp",
+            (false, true, true) => "exec mcp",
+            (true, true, true) => "io exec mcp",
         })
     }
 }
@@ -204,7 +218,7 @@ pub(crate) fn infer(fns: &mut [TFn], types: &BTreeMap<String, TypeDef>) -> Resul
             .iter()
             .map(|f| (f.name.clone(), Effects::PURE))
             .collect();
-        // An effect is only ever added, and there are two for each
+        // An effect is only ever added, and there are three for each
         // function, so this ends.
         loop {
             let mut changed = false;
@@ -268,18 +282,34 @@ mod tests {
 
     #[test]
     fn effects_join_and_print() {
-        let both = Effects::IO.with(Effects::MCP);
+        let io_exec = Effects::IO.with(Effects::EXEC);
+        let io_mcp = Effects::IO.with(Effects::MCP);
+        let exec_mcp = Effects::EXEC.with(Effects::MCP);
+        let all = io_exec.with(Effects::MCP);
         assert_eq!(Effects::PURE.to_string(), "pure");
         assert_eq!(Effects::IO.to_string(), "io");
+        assert_eq!(Effects::EXEC.to_string(), "exec");
         assert_eq!(Effects::MCP.to_string(), "mcp");
-        assert_eq!(both.to_string(), "io mcp");
-        assert!(Effects::PURE.is_pure() && !Effects::IO.is_pure() && !Effects::MCP.is_pure());
+        assert_eq!(io_exec.to_string(), "io exec");
+        assert_eq!(io_mcp.to_string(), "io mcp");
+        assert_eq!(exec_mcp.to_string(), "exec mcp");
+        assert_eq!(all.to_string(), "io exec mcp");
+        assert!(
+            Effects::PURE.is_pure()
+                && !Effects::IO.is_pure()
+                && !Effects::EXEC.is_pure()
+                && !Effects::MCP.is_pure()
+        );
         assert_eq!(Effects::default(), Effects::PURE);
         assert_eq!(Effects::PURE.with(Effects::IO), Effects::IO);
+        assert_eq!(Effects::PURE.with(Effects::EXEC), Effects::EXEC);
         assert!(Effects::PURE.within(Effects::PURE) && Effects::PURE.within(Effects::IO));
-        assert!(Effects::IO.within(both) && Effects::MCP.within(both));
+        assert!(Effects::IO.within(io_mcp) && Effects::MCP.within(io_mcp));
+        assert!(Effects::IO.within(io_exec) && Effects::EXEC.within(io_exec));
+        assert!(Effects::EXEC.within(all) && io_exec.within(all));
         assert!(!Effects::IO.within(Effects::PURE) && !Effects::IO.within(Effects::MCP));
-        assert!(!both.within(Effects::IO) && !Effects::MCP.within(Effects::IO));
+        assert!(!Effects::EXEC.within(Effects::IO) && !Effects::IO.within(Effects::EXEC));
+        assert!(!io_mcp.within(Effects::IO) && !Effects::MCP.within(Effects::IO));
     }
 
     #[test]

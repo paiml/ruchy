@@ -67,6 +67,7 @@ pub mod parse;
 mod place;
 pub mod policy;
 pub mod prelude;
+mod proc;
 pub mod rattle;
 pub mod recipe;
 mod regs;

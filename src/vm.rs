@@ -1123,7 +1123,11 @@ impl Vm<'_> {
             | Prim::AppendFile
             | Prim::RemoveFile
             | Prim::Exit
-            | Prim::Print => {
+            | Prim::Print
+            | Prim::Exec
+            | Prim::ExecOk
+            | Prim::Pipe
+            | Prim::ExecTimeout => {
                 let value = crate::io::call(prim, &args, self.cli_args, self.out)
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))

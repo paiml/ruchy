@@ -36,6 +36,7 @@ mod phase6b_lm_beats_baseline_and_hf_ci_gate;
 mod phase6c_rlvr_self_play_verified_proposals_gate;
 mod phase6d_lm_eval_and_complete_cli_gate;
 mod planted;
+mod proc_parity;
 mod r6;
 mod replace;
 mod run;

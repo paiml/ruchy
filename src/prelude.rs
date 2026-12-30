@@ -484,6 +484,22 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("remove_file", "Str -> Result () IoError", false),
     ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
+    (
+        "exec",
+        "Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
+    ("exec_ok", "Str -> Vec Str ? -> Result Str IoError", false),
+    (
+        "pipe",
+        "Str -> Vec Str ? -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
+    (
+        "exec_timeout",
+        "Nat -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the
@@ -512,12 +528,17 @@ const IO: [&str; 10] = [
     "print",
 ];
 
+/// The built-ins that are `exec`.
+const EXEC: [&str; 4] = ["exec", "exec_ok", "pipe", "exec_timeout"];
+
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
     if name == "tool" || name == "declassify.authorization" {
         Effects::MCP
     } else if IO.contains(&name) {
         Effects::IO
+    } else if EXEC.contains(&name) {
+        Effects::EXEC
     } else {
         Effects::PURE
     }
