@@ -4,140 +4,219 @@
 
 use super::{bare, listed, plain, read, reg_ty, Emit, R};
 use crate::ir::{Func, Module, Reg};
-use crate::types::{Ty, TypeDefBody};
+use crate::types::{Size, Ty, TypeDef, TypeDefBody};
 use std::fmt::Write as _;
-use std::slice::from_ref;
 
 pub(super) const MAX_MONO_TYPES: usize = 1024;
-const MAX_TYPE_DEPTH: usize = 64;
+const MAX_TYPE_NODES: usize = 4096;
+const MAX_REGULAR_STATES: usize = 2048;
 
-fn ty_metrics(ts: &[Ty]) -> (usize, bool) {
-    let (mut n, mut param) = (0usize, false);
+fn charge_all(ts: &[Ty], budget: &mut usize) -> bool {
     for t in ts {
-        let (s, p) = match t {
-            Ty::Param(_) => (0, true),
-            Ty::Vec(e, _) | Ty::Secret(e) => ty_metrics(from_ref(e)),
-            Ty::Tuple(xs) | Ty::Named(_, xs) => ty_metrics(xs),
-            Ty::Fn(ps, r) => {
-                let ((s1, p1), (s2, p2)) = (ty_metrics(ps), ty_metrics(from_ref(r)));
-                (s1.saturating_add(s2), p1 || p2)
-            }
-            _ => (0, false),
-        };
-        n = n.saturating_add(s).saturating_add(1);
-        param |= p;
+        if !charge_nodes(t, budget) {
+            return false;
+        }
     }
-    (n, param)
+    true
 }
 
-fn subst_ty(t: &Ty, params: &[String], args: &[Ty]) -> Ty {
+fn charge_nodes(t: &Ty, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
     match t {
-        Ty::Param(name) => {
-            for (i, p) in params.iter().enumerate() {
-                if p == name && i < args.len() {
-                    return args[i].clone();
-                }
-            }
-            t.clone()
+        Ty::Vec(e, _) | Ty::Secret(e) => charge_nodes(e, budget),
+        Ty::Tuple(xs) | Ty::Named(_, xs) => charge_all(xs, budget),
+        Ty::Fn(ps, r) => charge_all(ps, budget) && charge_nodes(r, budget),
+        _ => true,
+    }
+}
+
+fn any_contains_param(ts: &[Ty], name: &str) -> bool {
+    for t in ts {
+        if contains_param(t, name) {
+            return true;
         }
-        Ty::Vec(e, s) => Ty::Vec(Box::new(subst_ty(e, params, args)), s.clone()),
-        Ty::Secret(e) => Ty::Secret(Box::new(subst_ty(e, params, args))),
-        Ty::Tuple(ts) => Ty::Tuple(subst_tys(ts, params, args)),
-        Ty::Named(n, ts) => Ty::Named(n.clone(), subst_tys(ts, params, args)),
+    }
+    false
+}
+
+fn contains_param(t: &Ty, name: &str) -> bool {
+    match t {
+        Ty::Param(p) => p == name,
+        Ty::Vec(e, _) | Ty::Secret(e) => contains_param(e, name),
+        Ty::Tuple(xs) | Ty::Named(_, xs) => any_contains_param(xs, name),
+        Ty::Fn(ps, r) => any_contains_param(ps, name) || contains_param(r, name),
+        _ => false,
+    }
+}
+
+fn args_grow(args: &[Ty], params: &[String]) -> bool {
+    for (i, arg) in args.iter().enumerate() {
+        if let Some(p) = params.get(i) {
+            if !matches!(bare(arg), Ty::Param(_)) && contains_param(arg, p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn subst_param(
+    t: &Ty,
+    name: &str,
+    params: &[String],
+    args: &[Ty],
+    budget: &mut usize,
+) -> Option<Ty> {
+    for (i, p) in params.iter().enumerate() {
+        if p == name && i < args.len() {
+            if charge_nodes(&args[i], budget) {
+                return Some(args[i].clone());
+            }
+            return None;
+        }
+    }
+    Some(t.clone())
+}
+
+fn subst_ty(t: &Ty, params: &[String], args: &[Ty], budget: &mut usize) -> Option<Ty> {
+    if *budget == 0 {
+        return None;
+    }
+    *budget -= 1;
+    Some(match t {
+        Ty::Param(name) => subst_param(t, name, params, args, budget)?,
+        Ty::Vec(e, _) => Ty::Vec(Box::new(subst_ty(e, params, args, budget)?), Size::Unknown),
+        Ty::Secret(e) => Ty::secret(subst_ty(e, params, args, budget)?),
+        Ty::Tuple(ts) => Ty::Tuple(subst_tys(ts, params, args, budget)?),
+        Ty::Named(n, ts) => Ty::Named(n.clone(), subst_tys(ts, params, args, budget)?),
         Ty::Fn(ps, r) => Ty::Fn(
-            subst_tys(ps, params, args),
-            Box::new(subst_ty(r, params, args)),
+            subst_tys(ps, params, args, budget)?,
+            Box::new(subst_ty(r, params, args, budget)?),
         ),
         _ => t.clone(),
-    }
+    })
 }
 
-fn subst_tys(ts: &[Ty], params: &[String], args: &[Ty]) -> Vec<Ty> {
+fn subst_tys(ts: &[Ty], params: &[String], args: &[Ty], budget: &mut usize) -> Option<Vec<Ty>> {
     let mut out = Vec::with_capacity(ts.len());
     for t in ts {
-        out.push(subst_ty(t, params, args));
+        out.push(subst_ty(t, params, args, budget)?);
     }
-    out
+    Some(out)
 }
 
-fn check_cycle(key: &str, args: &[Ty], stack: &[(&str, Vec<Ty>)]) -> R<bool> {
-    let (cur_size, cur_param) = ty_metrics(args);
-    let mut prior = 0usize;
-    for (pn, pa) in stack {
-        if *pn != key {
-            continue;
-        }
-        if pa == args {
-            return Ok(true);
-        }
-        if cur_size > ty_metrics(pa).0 {
-            if cur_param || prior > 0 {
-                return Err(format!(
-                    "non-regular recursive type `{key}` grows its type arguments and cannot be monomorphized"
-                ));
-            }
-            prior += 1;
-        }
-    }
-    Ok(false)
-}
-
-fn walk_named<'a>(
+fn push_named_all<'a>(
     module: &'a Module,
-    name: &str,
-    args: &[Ty],
-    stack: &mut Vec<(&'a str, Vec<Ty>)>,
+    root: &str,
+    root_params: &[String],
+    ts: &[Ty],
+    seen: &mut Vec<(&'a str, Vec<Ty>)>,
 ) -> R<()> {
-    walk_tys(module, args, stack)?;
-    let Some((key, def)) = module.types.get_key_value(name) else {
-        return Ok(());
-    };
-    if check_cycle(key.as_str(), args, stack)? {
-        return Ok(());
-    }
-    if stack.len() >= MAX_TYPE_DEPTH {
-        return Err(format!(
-            "recursive type `{key}` exceeds maximum nesting depth ({MAX_TYPE_DEPTH})"
-        ));
-    }
-    stack.push((key.as_str(), args.to_vec()));
-    let res = walk_body(module, def, args, stack);
-    stack.pop();
-    res
-}
-
-fn walk_body<'a>(
-    module: &'a Module,
-    def: &crate::types::TypeDef,
-    args: &[Ty],
-    stack: &mut Vec<(&'a str, Vec<Ty>)>,
-) -> R<()> {
-    match &def.body {
-        TypeDefBody::Record(fs) => {
-            for (_, ft) in fs {
-                walk_tys(module, &[subst_ty(ft, &def.params, args)], stack)?;
-            }
-        }
-        TypeDefBody::Variants(vs) => {
-            for (_, vts) in vs {
-                walk_tys(module, &subst_tys(vts, &def.params, args), stack)?;
-            }
-        }
+    for t in ts {
+        push_named(module, root, root_params, t, seen)?;
     }
     Ok(())
 }
 
-fn walk_tys<'a>(module: &'a Module, ts: &[Ty], stack: &mut Vec<(&'a str, Vec<Ty>)>) -> R<()> {
-    for t in ts {
-        match t {
-            Ty::Vec(e, _) | Ty::Secret(e) => walk_tys(module, from_ref(e), stack)?,
-            Ty::Tuple(xs) => walk_tys(module, xs, stack)?,
-            Ty::Fn(ps, r) => {
-                walk_tys(module, ps, stack)?;
-                walk_tys(module, from_ref(r), stack)?;
+fn record_named<'a>(
+    module: &'a Module,
+    root: &str,
+    root_params: &[String],
+    name: &str,
+    args: &[Ty],
+    seen: &mut Vec<(&'a str, Vec<Ty>)>,
+) -> R<()> {
+    push_named_all(module, root, root_params, args, seen)?;
+    let Some((key, _)) = module.types.get_key_value(name) else {
+        return Ok(());
+    };
+    let k = key.as_str();
+    if k == root && args_grow(args, root_params) {
+        return Err(format!(
+            "non-regular recursive type `{root}` grows its type arguments and cannot be monomorphized"
+        ));
+    }
+    for (sn, sa) in seen.iter() {
+        if *sn == k && sa == args {
+            return Ok(());
+        }
+    }
+    if seen.len() >= MAX_REGULAR_STATES {
+        return Err(format!(
+            "non-regular recursive type `{root}` exceeds monomorphization state limit ({MAX_REGULAR_STATES})"
+        ));
+    }
+    seen.push((k, args.to_vec()));
+    Ok(())
+}
+
+fn push_named<'a>(
+    module: &'a Module,
+    root: &str,
+    root_params: &[String],
+    t: &Ty,
+    seen: &mut Vec<(&'a str, Vec<Ty>)>,
+) -> R<()> {
+    match t {
+        Ty::Vec(e, _) | Ty::Secret(e) => push_named(module, root, root_params, e, seen),
+        Ty::Tuple(xs) => push_named_all(module, root, root_params, xs, seen),
+        Ty::Fn(ps, r) => {
+            push_named_all(module, root, root_params, ps, seen)?;
+            push_named(module, root, root_params, r, seen)
+        }
+        Ty::Named(name, args) => record_named(module, root, root_params, name, args, seen),
+        _ => Ok(()),
+    }
+}
+
+fn expand_field<'a>(
+    module: &'a Module,
+    root: &str,
+    root_params: &[String],
+    cur_def: &TypeDef,
+    cur_args: &[Ty],
+    ft: &Ty,
+    seen: &mut Vec<(&'a str, Vec<Ty>)>,
+) -> R<()> {
+    let mut budget = MAX_TYPE_NODES;
+    let Some(inst) = subst_ty(ft, &cur_def.params, cur_args, &mut budget) else {
+        return Err(format!(
+            "non-regular recursive type `{root}` grows its type arguments and cannot be monomorphized"
+        ));
+    };
+    push_named(module, root, root_params, &inst, seen)
+}
+
+fn check_root(module: &Module, root: &str, def: &TypeDef) -> R<()> {
+    let mut init = Vec::with_capacity(def.params.len());
+    for p in &def.params {
+        init.push(Ty::Param(p.clone()));
+    }
+    let mut seen: Vec<(&str, Vec<Ty>)> = vec![(root, init)];
+    let mut idx = 0;
+    while idx < seen.len() {
+        let cur_name = seen[idx].0;
+        let cur_args = seen[idx].1.clone();
+        idx += 1;
+        let Some(cur_def) = module.types.get(cur_name) else {
+            continue;
+        };
+        match &cur_def.body {
+            TypeDefBody::Record(fs) => {
+                for (_, ft) in fs {
+                    expand_field(module, root, &def.params, cur_def, &cur_args, ft, &mut seen)?;
+                }
             }
-            Ty::Named(name, args) => walk_named(module, name, args, stack)?,
-            _ => {}
+            TypeDefBody::Variants(vs) => {
+                for (_, vts) in vs {
+                    for ft in vts {
+                        expand_field(module, root, &def.params, cur_def, &cur_args, ft, &mut seen)?;
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -146,15 +225,12 @@ fn walk_tys<'a>(module: &'a Module, ts: &[Ty], stack: &mut Vec<(&'a str, Vec<Ty>
 /// Refuses non-regular (polymorphically recursive) declared types whose type
 /// arguments grow along a recursion cycle.
 pub(super) fn check_regular(module: &Module) -> R<()> {
-    let mut stack = Vec::new();
-    for (name, def) in &module.types {
-        let mut params = Vec::with_capacity(def.params.len());
-        for p in &def.params {
-            params.push(Ty::Param(p.clone()));
+    crate::stack::deep(|| {
+        for (name, def) in &module.types {
+            check_root(module, name.as_str(), def)?;
         }
-        walk_tys(module, &[Ty::Named(name.clone(), params)], &mut stack)?;
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 /// The `Held` of the emitted program.

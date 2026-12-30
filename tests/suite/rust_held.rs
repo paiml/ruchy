@@ -304,3 +304,52 @@ def main : Rose Int := Rose 1 (Cons (Rose 2 Nil) Nil)
     let (_, out) = both("regular-rose", rose_src, false);
     assert_eq!(out.trim(), "Rose 1 (Cons (Rose 2 Nil) Nil)");
 }
+
+#[test]
+fn finite_instantiation_types_are_accepted() {
+    let cases = [
+        "type Tree a b := | Leaf a b | Sub (Tree (Option Int) b)\ndef main : Tree Int Bool := Sub (Leaf (Some 1) true)\n",
+        "type Stage a b := | Done a | Next (Stage (Option b) Int)\ndef main : Stage Int Bool := Next (Done (Some true))\n",
+        "type Tree a := | Leaf a | One (Tree (Option Int)) | Two (Tree (Option (Option Int)))\ndef main : Tree Int := One (Two (Leaf (Some (Some 1))))\n",
+        "type N a := | E | M (N (N Int))\ndef main : N Int := M (M E)\n",
+        "type S a := | SE | SM (S (secret a))\ndef main : S Int := SM SE\n",
+        "type Stmt a := | Do (Option (Expr a))\ntype Expr a := | Val a | Pair (Option (Int, Stmt a))\ndef main : Stmt Int := Do (Some (Val 1))\n",
+        "type List a := | Nil | Cons a (List a)\ntype Rose a := | Node a (List (Edge a))\ntype Edge a := | Edge Str (List (Int, Rose a))\ndef main : Rose Int := Node 1 Nil\n",
+        "type A := | A (Option B)\ntype B := | B (Option (Int, C))\ntype C := | C (Option (Int, (Int, A)))\ndef main : A := A None\n",
+    ];
+    for src in cases {
+        emit_result(src)
+            .unwrap_or_else(|e| panic!("finite type must be accepted:\n{src}\nerr: {e}"));
+    }
+}
+
+#[test]
+fn diamond_dag_and_permutations_finish_quickly() {
+    let mut dag = String::from("type T0 := { a : Int }\n");
+    for i in 1..=35 {
+        let prev = i - 1;
+        dag.push_str(&format!("type T{i} := {{ a : T{prev}, b : T{prev} }}\n"));
+    }
+    dag.push_str("def main : T0 := { a := 1 }\n");
+    emit_result(&dag).expect("36-level diamond DAG must be accepted without hanging");
+
+    let perm4 = "type Perm a b c d := | PEnd | P1 (Perm b a c d) | P2 (Perm b c d a)\ndef main : Perm Int Bool Str Nat := P1 (P2 PEnd)\n";
+    emit_result(perm4).expect("4-param permutation type must be accepted without hanging");
+
+    let perm5 = "type P5 a b c d e := | PEnd | Rot (P5 b c d e a) | Swap (P5 b a c d e)\ndef main : P5 Int Bool Str Nat f64 := Rot (Swap PEnd)\n";
+    emit_result(perm5).expect("5-param permutation type must be accepted without hanging");
+}
+
+#[test]
+fn exponential_cycle_is_refused_without_oom() {
+    let mut src = String::new();
+    for i in 0..10 {
+        let next = (i + 1) % 10;
+        src.push_str(&format!(
+            "type C{i} a := | E{i} | M{i} (C{next} (a, a, a, a, a, a, a, a))\n"
+        ));
+    }
+    src.push_str("def main : C0 Int := E0\n");
+    let err = emit_result(&src).expect_err("10-cycle exponential type must be refused");
+    assert!(err.contains("`C0`"), "diagnostic must name `C0`: {err}");
+}
