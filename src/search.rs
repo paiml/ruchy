@@ -290,6 +290,25 @@ where
     }
 }
 
+/// Whether a structural step unlocks or preserves follow-up optimization moves.
+fn unlocks_followup(
+    step: &Step,
+    parent: &Node,
+    child_mod: &Module,
+    nests_count: usize,
+    pairs_count: usize,
+) -> bool {
+    match step.what {
+        What::Inline(_) => {
+            nests_count > parent.nests_count
+                || pairs_count > parent.pairs_count
+                || !calls(child_mod).is_empty()
+        }
+        What::Fuse(_, _) => pairs_count > 0 || nests_count > 0,
+        What::Jam(_, _) => false,
+    }
+}
+
 /// Time one proved candidate directly against `before` (`plain`), report to
 /// `tell`, and classify it as `Some((node, true))` for a CI winner,
 /// `Some((node, false))` for a structural enabler, or `None` if pruned.
@@ -335,9 +354,7 @@ where
     };
     let nests_count = unjammed_nests(child_mod).len();
     let pairs_count = pairs(child_mod).len();
-    let unlocked = nests_count > parent.nests_count
-        || pairs_count > parent.pairs_count
-        || (matches!(step.what, What::Inline(_)) && !calls(child_mod).is_empty());
+    let unlocked = unlocks_followup(step, parent, child_mod, nests_count, pairs_count);
 
     let is_winner = t.low > gate;
     let is_enabler =

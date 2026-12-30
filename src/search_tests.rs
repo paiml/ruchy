@@ -836,3 +836,137 @@ def main : Nat := f 4
         unjammed_nests(&mc)
     );
 }
+
+const THREE_LOOP_FUSE_SRC: &str = "\
+def f (n : Nat) : Nat :=
+  let mut a : Nat := 0
+  let mut b : Nat := 0
+  let mut c : Nat := 0
+  for i in 0..n do
+    a := a + i
+  for j in 0..n do
+    b := b + j
+  for k in 0..n do
+    c := c + k
+  a + b + c
+def main : Nat := f 4
+";
+
+const TWO_NEST_INNER_FUSE_SRC: &str = "\
+def f (n : Nat) (m : Nat) (k : Nat) : Nat :=
+  let mut a : Nat := 0
+  let mut b : Nat := 0
+  for i in 0..n do
+    for j in 0..m do
+      a := a + i + j
+  for p in 0..n do
+    for q in 0..k do
+      b := b + p + q
+  a + b
+def main : Nat := f 4 4 4
+";
+
+const TWO_NEST_FUSE_JAM_SRC: &str = "\
+def f (n : Nat) : Nat :=
+  let mut a : Nat := 0
+  let mut b : Nat := 0
+  for i in 0..n do
+    let mut t : Nat := 0
+    for j in 0..n do
+      t := t + i + j
+    a := a + t
+  for p in 0..n do
+    b := b + p
+  a + b
+def main : Nat := f 4
+";
+
+fn run_fuse_enabler_case(src: &str, win_tag: &str, win_timing: Timing) -> (Vec<Step>, Verdict) {
+    let plain = parse_program(src);
+    let cfg = SearchConfig {
+        beam: 4,
+        max_depth: 2,
+        max_tries: 32,
+        ..SearchConfig::default()
+    };
+    let mut prove = |batch: &[Vec<Step>]| {
+        Ok(batch
+            .iter()
+            .map(|s| {
+                let tag = crate::recipe::text(s).replace('\n', ";");
+                (Verdict::default(), Some(PathBuf::from(tag)))
+            })
+            .collect())
+    };
+    let mut time = |_a: &PathBuf, b: &PathBuf, _m: f64| {
+        let tag = b.to_string_lossy();
+        let t = if tag.trim_end_matches(';') == win_tag {
+            win_timing
+        } else {
+            timing(1.00, 0.97, 1.03)
+        };
+        Ok(Some(t))
+    };
+    let mut confirm = |_steps: &[Step], _p: &PathBuf, _ps: f64, _pile: bool| {
+        Ok(Verdict {
+            timing: Some(win_timing),
+            ..Verdict::default()
+        })
+    };
+    let mut tell = |_s: &[Step], _v: &Verdict| Ok(());
+    search_core(
+        &plain,
+        PathBuf::from("plain"),
+        cfg,
+        &mut prove,
+        &mut time,
+        &mut confirm,
+        &mut tell,
+    )
+    .expect("search")
+}
+
+#[test]
+fn fuse_enabler_retains_chained_three_loop_fusion() {
+    let (steps, verdict) = run_fuse_enabler_case(
+        THREE_LOOP_FUSE_SRC,
+        "fuse f 0 1;fuse f 0 1",
+        timing(1.40, 1.25, 1.55),
+    );
+    assert_eq!(
+        crate::recipe::text(&steps),
+        "fuse f 0 1\nfuse f 0 1\n",
+        "neutral first fuse must survive as enabler for chained second fuse"
+    );
+    assert_eq!(verdict.timing.expect("t").low, 1.25);
+}
+
+#[test]
+fn fuse_enabler_retains_2d_outer_fuse_for_inner_fuse() {
+    let (steps, verdict) = run_fuse_enabler_case(
+        TWO_NEST_INNER_FUSE_SRC,
+        "fuse f 0 2;fuse f 1 2",
+        timing(1.45, 1.30, 1.60),
+    );
+    assert_eq!(
+        crate::recipe::text(&steps),
+        "fuse f 0 2\nfuse f 1 2\n",
+        "neutral outer fuse must survive as enabler for newly adjacent inner fuse"
+    );
+    assert_eq!(verdict.timing.expect("t").low, 1.30);
+}
+
+#[test]
+fn fuse_enabler_retains_outer_fuse_for_followup_jam() {
+    let (steps, verdict) = run_fuse_enabler_case(
+        TWO_NEST_FUSE_JAM_SRC,
+        "fuse f 0 2;jam f 0 4",
+        timing(1.50, 1.35, 1.65),
+    );
+    assert_eq!(
+        crate::recipe::text(&steps),
+        "fuse f 0 2\njam f 0 4\n",
+        "neutral outer fuse must survive as enabler for follow-up jam"
+    );
+    assert_eq!(verdict.timing.expect("t").low, 1.35);
+}
