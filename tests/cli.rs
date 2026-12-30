@@ -1151,6 +1151,38 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
         (OK, "Err NotFound\n".to_string(), String::new())
     );
 
+    // 2b. append_file creates a missing file, appends consecutively, and returns per-call byte counts.
+    let fresh = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("io-append-fresh.txt");
+    let fresh_str = fresh.to_string_lossy().into_owned();
+    let append_fresh = file(
+        "io-append-fresh.ruchy",
+        &format!(
+            "def main : Result (Nat, Nat, Str) IoError :=\n  \
+             let n1 := (append_file \"{fresh_str}\" \"first\\n\")?\n  \
+             let n2 := (append_file \"{fresh_str}\" \"second\\n\")?\n  \
+             let body := (read_file \"{fresh_str}\")?\n  \
+             Ok (n1, n2, body)\n"
+        ),
+    );
+    let _ = std::fs::remove_file(&fresh);
+    assert_eq!(
+        ruchy(&["run", &append_fresh]),
+        (
+            OK,
+            "Ok (6, 7, \"first\\nsecond\\n\")\n".to_string(),
+            String::new()
+        )
+    );
+    let _ = std::fs::remove_file(&fresh);
+    assert_eq!(
+        build_and_run(&append_fresh, "io-append-fresh-bin"),
+        (
+            OK,
+            "Ok (6, 7, \"first\\nsecond\\n\")\n".to_string(),
+            String::new()
+        )
+    );
+
     // 3. remove_file refuses unsafe paths and removes a regular temp file in both modes.
     for (idx, &lit) in [
         "",
