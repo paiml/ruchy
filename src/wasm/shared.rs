@@ -94,14 +94,27 @@ fn stored(op: &Op) -> &[Reg] {
     }
 }
 
-fn set_live(out: &mut Vec<(usize, RegSet)>, id: usize, set: RegSet) {
-    for (k, slot) in out.iter_mut() {
-        if *k == id {
-            *slot = set;
-            return;
+fn collect_live_ops(ops: &[Op], out: &mut Vec<(usize, RegSet)>) {
+    for op in ops {
+        let nested = crate::rust::inner(op);
+        if nested.is_empty() {
+            if !matches!(op, Op::Break(_) | Op::Ret(_)) {
+                out.push((op_id(op), RegSet::default()));
+            }
+        } else {
+            for list in nested {
+                collect_live_ops(list, out);
+            }
         }
     }
-    out.push((id, set));
+}
+
+fn set_live(out: &mut [(usize, RegSet)], id: usize, set: RegSet) {
+    let idx = out.binary_search_by_key(&id, |&(k, _)| k);
+    debug_assert!(idx.is_ok(), "missing op_id in pre-collected live table");
+    if let Ok(i) = idx {
+        out[i].1 = set;
+    }
 }
 
 fn live_loop(
@@ -182,6 +195,14 @@ fn live_ops(
 
 fn compute_live(f: &Func) -> Vec<(usize, RegSet)> {
     let mut live = Vec::new();
+    for cond in &f.requires {
+        collect_live_ops(&cond.ops, &mut live);
+    }
+    collect_live_ops(&f.body, &mut live);
+    for cond in &f.ensures {
+        collect_live_ops(&cond.ops, &mut live);
+    }
+    live.sort_unstable_by_key(|&(k, _)| k);
     let mut ret_live = RegSet::default();
     let mut breaks = Vec::new();
     if !f.ensures.is_empty() {
@@ -211,7 +232,6 @@ fn compute_live(f: &Func) -> Vec<(usize, RegSet)> {
         body_in.insert(cond.holds);
         body_in = live_ops(&cond.ops, body_in, &mut breaks, &ret_live, &mut live);
     }
-    live.sort_unstable_by_key(|&(k, _)| k);
     live
 }
 
@@ -366,10 +386,7 @@ impl Shared {
             _ => None,
         };
         if let Some((d, is_part)) = taken {
-            let id = op_id(op);
-            if !self.taken_ops.contains(&id) {
-                self.taken_ops.push(id);
-            }
+            self.taken_ops.push(op_id(op));
             if !self.own.contains(&d) {
                 if is_part {
                     self.parts.insert(d);
@@ -457,6 +474,8 @@ impl Shared {
                 shared.taken_ops.len(),
             );
             shared.walk_func(f, results);
+            shared.taken_ops.sort_unstable();
+            shared.taken_ops.dedup();
             if (
                 shared.held.len(),
                 shared.parts.len(),
@@ -515,7 +534,7 @@ impl Shared {
     }
 
     pub(super) fn after(&self, op: &Op) -> Option<Reg> {
-        if !self.taken_ops.contains(&op_id(op)) {
+        if self.taken_ops.binary_search(&op_id(op)).is_err() {
             return None;
         }
         crate::verify::parts(op)
