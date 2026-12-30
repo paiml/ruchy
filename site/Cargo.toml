@@ -12,7 +12,7 @@ repository = "https://github.com/paiml/ruchy"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-presentar-core = { package = "aprender-present-core", version = "=0.82.0" }
+presentar-core = { package = "aprender-present-core", version = "=0.83.1", default-features = false }
 
 [profile.release]
 opt-level = "z"
