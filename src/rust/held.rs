@@ -10,6 +10,141 @@ use std::fmt::Write as _;
 pub(super) const MAX_MONO_TYPES: usize = 1024;
 const MAX_TYPE_NODES: usize = 4096;
 const MAX_REGULAR_STATES: usize = 2048;
+const MAX_TOTAL_NODES: usize = 65_536;
+
+fn mix(h: &mut u64, v: u64) {
+    *h = (*h ^ v).wrapping_mul(0x100000001b3);
+}
+
+fn hash_str(s: &str, h: &mut u64) {
+    for &b in s.as_bytes() {
+        mix(h, b as u64);
+    }
+    mix(h, 0xff);
+}
+
+fn hash_tys(ts: &[Ty], h: &mut u64) {
+    mix(h, ts.len() as u64);
+    for t in ts {
+        hash_ty(t, h);
+    }
+}
+
+fn hash_ty(t: &Ty, h: &mut u64) {
+    match t {
+        Ty::Int => mix(h, 1),
+        Ty::Nat => mix(h, 2),
+        Ty::F64 => mix(h, 3),
+        Ty::F32 => mix(h, 4),
+        Ty::Bool => mix(h, 5),
+        Ty::Str => mix(h, 6),
+        Ty::Fin(_) => mix(h, 7),
+        Ty::Var(v) => {
+            mix(h, 8);
+            mix(h, *v as u64);
+        }
+        Ty::Param(s) => {
+            mix(h, 9);
+            hash_str(s, h);
+        }
+        Ty::Vec(e, _) => {
+            mix(h, 10);
+            hash_ty(e, h);
+        }
+        Ty::Secret(e) => {
+            mix(h, 11);
+            hash_ty(e, h);
+        }
+        Ty::Tuple(xs) => {
+            mix(h, 12);
+            hash_tys(xs, h);
+        }
+        Ty::Named(n, xs) => {
+            mix(h, 13);
+            hash_str(n, h);
+            hash_tys(xs, h);
+        }
+        Ty::Fn(ps, r) => {
+            mix(h, 14);
+            hash_tys(ps, h);
+            hash_ty(r, h);
+        }
+    }
+}
+
+fn hash_state(name: &str, args: &[Ty]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    hash_str(name, &mut h);
+    hash_tys(args, &mut h);
+    h
+}
+
+fn ty_mentions_all(ts: &[Ty], target: &str) -> bool {
+    for t in ts {
+        if ty_mentions(t, target) {
+            return true;
+        }
+    }
+    false
+}
+
+fn ty_mentions(t: &Ty, target: &str) -> bool {
+    match t {
+        Ty::Vec(e, _) | Ty::Secret(e) => ty_mentions(e, target),
+        Ty::Tuple(xs) => ty_mentions_all(xs, target),
+        Ty::Fn(ps, r) => ty_mentions_all(ps, target) || ty_mentions(r, target),
+        Ty::Named(n, xs) => n == target || ty_mentions_all(xs, target),
+        _ => false,
+    }
+}
+
+fn body_mentions(body: &TypeDefBody, target: &str) -> bool {
+    match body {
+        TypeDefBody::Record(fs) => {
+            for (_, ft) in fs {
+                if ty_mentions(ft, target) {
+                    return true;
+                }
+            }
+            false
+        }
+        TypeDefBody::Variants(vs) => {
+            for (_, vts) in vs {
+                if ty_mentions_all(vts, target) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+fn can_reach_root<'a>(module: &'a Module, root: &'a str) -> Vec<&'a str> {
+    let mut reach = vec![root];
+    let mut idx = 0;
+    while idx < reach.len() {
+        let target = reach[idx];
+        idx += 1;
+        for (cand, def) in &module.types {
+            let c = cand.as_str();
+            if !reach.contains(&c) && body_mentions(&def.body, target) {
+                reach.push(c);
+            }
+        }
+    }
+    reach
+}
+
+fn is_recursive_root(module: &Module, root: &str, reach: &[&str]) -> bool {
+    for &u in reach {
+        if let Some(def) = module.types.get(u) {
+            if body_mentions(&def.body, root) {
+                return true;
+            }
+        }
+    }
+    false
+}
 
 fn charge_all(ts: &[Ty], budget: &mut usize) -> bool {
     for t in ts {
@@ -108,98 +243,108 @@ fn subst_tys(ts: &[Ty], params: &[String], args: &[Ty], budget: &mut usize) -> O
     Some(out)
 }
 
-fn push_named_all<'a>(
+/// Bounded type-parameter substitution for `Emit::fields`.
+pub(super) fn subst_bounded(t: &Ty, params: &[String], args: &[Ty], name: &str) -> R<Ty> {
+    let mut budget = MAX_TYPE_NODES;
+    subst_ty(t, params, args, &mut budget).ok_or_else(|| {
+        format!("type `{name}` exceeds maximum expanded type size ({MAX_TYPE_NODES})")
+    })
+}
+
+struct CheckState<'a> {
     module: &'a Module,
-    root: &str,
-    root_params: &[String],
-    ts: &[Ty],
-    seen: &mut Vec<(&'a str, Vec<Ty>)>,
-) -> R<()> {
+    root: &'a str,
+    root_params: &'a [String],
+    reach: Vec<&'a str>,
+    seen: Vec<(&'a str, u64, Vec<Ty>)>,
+    total_nodes: usize,
+}
+
+fn push_named_all(st: &mut CheckState<'_>, ts: &[Ty]) -> R<()> {
     for t in ts {
-        push_named(module, root, root_params, t, seen)?;
+        push_named(st, t)?;
     }
     Ok(())
 }
 
-fn record_named<'a>(
-    module: &'a Module,
-    root: &str,
-    root_params: &[String],
-    name: &str,
-    args: &[Ty],
-    seen: &mut Vec<(&'a str, Vec<Ty>)>,
-) -> R<()> {
-    push_named_all(module, root, root_params, args, seen)?;
-    let Some((key, _)) = module.types.get_key_value(name) else {
-        return Ok(());
+fn record_named(st: &mut CheckState<'_>, name: &str, args: &[Ty]) -> R<()> {
+    let Some((key, _)) = st.module.types.get_key_value(name) else {
+        return push_named_all(st, args);
     };
     let k = key.as_str();
-    if k == root && args_grow(args, root_params) {
+    if !st.reach.contains(&k) {
+        return push_named_all(st, args);
+    }
+    if k == st.root && args_grow(args, st.root_params) {
         return Err(format!(
-            "non-regular recursive type `{root}` grows its type arguments and cannot be monomorphized"
+            "non-regular recursive type `{}` grows its type arguments and cannot be monomorphized",
+            st.root
         ));
     }
-    for (sn, sa) in seen.iter() {
-        if *sn == k && sa == args {
+    let h = hash_state(k, args);
+    for (sn, sh, sa) in &st.seen {
+        if *sh == h && *sn == k && sa == args {
             return Ok(());
         }
     }
-    if seen.len() >= MAX_REGULAR_STATES {
+    let mut rem = MAX_TOTAL_NODES.saturating_sub(st.total_nodes);
+    if st.seen.len() >= MAX_REGULAR_STATES || !charge_all(args, &mut rem) {
         return Err(format!(
-            "non-regular recursive type `{root}` exceeds monomorphization state limit ({MAX_REGULAR_STATES})"
+            "non-regular recursive type `{}` exceeds monomorphization state limit ({MAX_REGULAR_STATES})",
+            st.root
         ));
     }
-    seen.push((k, args.to_vec()));
-    Ok(())
+    st.total_nodes = MAX_TOTAL_NODES - rem;
+    st.seen.push((k, h, args.to_vec()));
+    push_named_all(st, args)
 }
 
-fn push_named<'a>(
-    module: &'a Module,
-    root: &str,
-    root_params: &[String],
-    t: &Ty,
-    seen: &mut Vec<(&'a str, Vec<Ty>)>,
-) -> R<()> {
+fn push_named(st: &mut CheckState<'_>, t: &Ty) -> R<()> {
     match t {
-        Ty::Vec(e, _) | Ty::Secret(e) => push_named(module, root, root_params, e, seen),
-        Ty::Tuple(xs) => push_named_all(module, root, root_params, xs, seen),
+        Ty::Vec(e, _) | Ty::Secret(e) => push_named(st, e),
+        Ty::Tuple(xs) => push_named_all(st, xs),
         Ty::Fn(ps, r) => {
-            push_named_all(module, root, root_params, ps, seen)?;
-            push_named(module, root, root_params, r, seen)
+            push_named_all(st, ps)?;
+            push_named(st, r)
         }
-        Ty::Named(name, args) => record_named(module, root, root_params, name, args, seen),
+        Ty::Named(name, args) => record_named(st, name, args),
         _ => Ok(()),
     }
 }
 
-fn expand_field<'a>(
-    module: &'a Module,
-    root: &str,
-    root_params: &[String],
-    cur_def: &TypeDef,
-    cur_args: &[Ty],
-    ft: &Ty,
-    seen: &mut Vec<(&'a str, Vec<Ty>)>,
-) -> R<()> {
+fn expand_field(st: &mut CheckState<'_>, cur_def: &TypeDef, cur_args: &[Ty], ft: &Ty) -> R<()> {
     let mut budget = MAX_TYPE_NODES;
     let Some(inst) = subst_ty(ft, &cur_def.params, cur_args, &mut budget) else {
         return Err(format!(
-            "non-regular recursive type `{root}` grows its type arguments and cannot be monomorphized"
+            "non-regular recursive type `{}` grows its type arguments and cannot be monomorphized",
+            st.root
         ));
     };
-    push_named(module, root, root_params, &inst, seen)
+    push_named(st, &inst)
 }
 
 fn check_root(module: &Module, root: &str, def: &TypeDef) -> R<()> {
+    let reach = can_reach_root(module, root);
+    if !is_recursive_root(module, root, &reach) {
+        return Ok(());
+    }
     let mut init = Vec::with_capacity(def.params.len());
     for p in &def.params {
         init.push(Ty::Param(p.clone()));
     }
-    let mut seen: Vec<(&str, Vec<Ty>)> = vec![(root, init)];
+    let h = hash_state(root, &init);
+    let mut st = CheckState {
+        module,
+        root,
+        root_params: &def.params,
+        reach,
+        seen: vec![(root, h, init)],
+        total_nodes: def.params.len(),
+    };
     let mut idx = 0;
-    while idx < seen.len() {
-        let cur_name = seen[idx].0;
-        let cur_args = seen[idx].1.clone();
+    while idx < st.seen.len() {
+        let cur_name = st.seen[idx].0;
+        let cur_args = st.seen[idx].2.clone();
         idx += 1;
         let Some(cur_def) = module.types.get(cur_name) else {
             continue;
@@ -207,13 +352,13 @@ fn check_root(module: &Module, root: &str, def: &TypeDef) -> R<()> {
         match &cur_def.body {
             TypeDefBody::Record(fs) => {
                 for (_, ft) in fs {
-                    expand_field(module, root, &def.params, cur_def, &cur_args, ft, &mut seen)?;
+                    expand_field(&mut st, cur_def, &cur_args, ft)?;
                 }
             }
             TypeDefBody::Variants(vs) => {
                 for (_, vts) in vs {
                     for ft in vts {
-                        expand_field(module, root, &def.params, cur_def, &cur_args, ft, &mut seen)?;
+                        expand_field(&mut st, cur_def, &cur_args, ft)?;
                     }
                 }
             }
@@ -294,6 +439,19 @@ impl<T> std::ops::Deref for Held<T> {
 impl Emit<'_> {
     /// Whether a value of type `from` can hold one of type `to`.
     fn leads(&self, from: &Ty, to: &Ty, seen: &mut Vec<Ty>) -> R<bool> {
+        let key = plain(from, false);
+        if key == *to {
+            return Ok(true);
+        }
+        if seen.contains(&key) {
+            return Ok(false);
+        }
+        if seen.len() >= MAX_MONO_TYPES {
+            return Err(format!(
+                "type nesting limit ({MAX_MONO_TYPES}) exceeded at `{key}`"
+            ));
+        }
+        seen.push(key);
         let parts = match bare(from) {
             Ty::Vec(item, _) => return self.leads(item, to, seen),
             Ty::Tuple(ts) => ts.clone(),
@@ -303,19 +461,6 @@ impl Emit<'_> {
             }
             _ => return Ok(false),
         };
-        let from = plain(from, false);
-        if from == *to {
-            return Ok(true);
-        }
-        if seen.contains(&from) {
-            return Ok(false);
-        }
-        if seen.len() >= MAX_MONO_TYPES {
-            return Err(format!(
-                "type nesting limit ({MAX_MONO_TYPES}) exceeded at `{from}`"
-            ));
-        }
-        seen.push(from);
         for t in &parts {
             if self.leads(t, to, seen)? {
                 return Ok(true);

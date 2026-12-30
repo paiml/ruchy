@@ -813,18 +813,29 @@ impl<'m> Emit<'m> {
         let Some(def) = self.module.types.get(name) else {
             return Err(format!("the type `{name}` is not declared"));
         };
-        let by_name: HashMap<String, Ty> = def.params.iter().cloned().zip(args.to_vec()).collect();
-        let of = |t: &Ty| t.subst(&by_name, &HashMap::default());
-        Ok(match &def.body {
-            TypeDefBody::Record(fields) => fields
-                .iter()
-                .map(|(field, t)| (field.clone(), vec![of(t)]))
-                .collect(),
-            TypeDefBody::Variants(variants) => variants
-                .iter()
-                .map(|(variant, ts)| (variant.clone(), ts.iter().map(of).collect()))
-                .collect(),
-        })
+        match &def.body {
+            TypeDefBody::Record(fields) => {
+                let mut out = Vec::with_capacity(fields.len());
+                for (field, t) in fields {
+                    out.push((
+                        field.clone(),
+                        vec![held::subst_bounded(t, &def.params, args, name)?],
+                    ));
+                }
+                Ok(out)
+            }
+            TypeDefBody::Variants(variants) => {
+                let mut out = Vec::with_capacity(variants.len());
+                for (variant, ts) in variants {
+                    let mut sub = Vec::with_capacity(ts.len());
+                    for t in ts {
+                        sub.push(held::subst_bounded(t, &def.params, args, name)?);
+                    }
+                    out.push((variant.clone(), sub));
+                }
+                Ok(out)
+            }
+        }
     }
 
     /// Writes the functions that write values, those they call too.

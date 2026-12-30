@@ -353,3 +353,28 @@ fn exponential_cycle_is_refused_without_oom() {
     let err = emit_result(&src).expect_err("10-cycle exponential type must be refused");
     assert!(err.contains("`C0`"), "diagnostic must name `C0`: {err}");
 }
+
+#[test]
+fn wrapper_before_nonregular_type_names_offending_type_and_finishes_fast() {
+    let opt_grow = "type A := | MkA (B Int)\ntype B a := | End | More (B (Option a))\ndef main : A := MkA End\n";
+    let err = emit_result(opt_grow).expect_err("wrapped Option-growing type must be refused");
+    assert!(
+        err.contains("`B`") && !err.contains("`A`"),
+        "diagnostic must name `B`, not wrapper `A`: {err}"
+    );
+
+    let pair_grow =
+        "type A := | MkA (B Int)\ntype B a := | End | More (B (a, a))\ndef main : A := MkA End\n";
+    let err = emit_result(pair_grow).expect_err("wrapped pair-growing type must be refused");
+    assert!(
+        err.contains("`B`") && !err.contains("`A`"),
+        "diagnostic must name `B`, not wrapper `A`: {err}"
+    );
+
+    let asym_scc = "type A a := | AEnd | AGo (B a)\ntype B a := | BEnd | BGo (A Int) | BGrow (B (Option a))\ndef main : A Int := AEnd\n";
+    let err = emit_result(asym_scc).expect_err("asymmetric non-regular SCC must be refused");
+    assert!(
+        err.contains("`A`") || err.contains("`B`"),
+        "diagnostic must name the offending SCC type: {err}"
+    );
+}
