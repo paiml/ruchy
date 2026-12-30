@@ -59,6 +59,12 @@ fn is_scalar(ty: &Ty) -> bool {
     }
 }
 
+fn is_pure_capture(f: &Func, r: Reg) -> bool {
+    f.regs
+        .get(r as usize)
+        .is_some_and(|ty| is_scalar(ty) || matches!(ty, Ty::Fn(..)))
+}
+
 fn has_dup(args: &[Reg], r: Reg) -> bool {
     args.iter().filter(|&&x| x == r).count() > 1
 }
@@ -183,7 +189,7 @@ struct Reads {
 }
 
 impl Reads {
-    fn walk(&mut self, ops: &[Op], depth: u32, results: &Results, points: &dyn Fn(Reg) -> bool) {
+    fn walk(&mut self, ops: &[Op], depth: u32, f: &Func, results: &Results) {
         for op in ops {
             match op {
                 Op::Move(d, a) if d != a => max_depth(&mut self.assign_depth, *d, depth),
@@ -208,14 +214,14 @@ impl Reads {
             }
             if let Some(d) = crate::verify::parts(op).0 {
                 let pure = matches!(op, Op::FnRef(..) | Op::Move(..))
-                    || matches!(op, Op::Closure(_, _, caps) if caps.iter().all(|c| !points(*c)));
+                    || matches!(op, Op::Closure(_, _, caps) if caps.iter().all(|c| is_pure_capture(f, *c)));
                 if !pure {
                     self.impure_fn.insert(d);
                 }
             }
             let next = depth + u32::from(matches!(op, Op::Loop(_) | Op::For(..)));
             for list in crate::rust::inner(op) {
-                self.walk(list, next, results, points);
+                self.walk(list, next, f, results);
             }
         }
     }
@@ -307,7 +313,7 @@ impl Shared {
             Op::Closure(d, _, caps)
                 if caps
                     .iter()
-                    .any(|c| points(*c) || self.impure_fn.contains(c)) =>
+                    .any(|c| self.impure_fn.contains(c) || !is_pure_capture(f, *c)) =>
             {
                 self.impure_fn.insert(*d);
             }
@@ -392,7 +398,7 @@ impl Shared {
             impure_fn: f.params.iter().copied().collect(),
             ..Reads::default()
         };
-        parts().for_each(|ops| reads.walk(ops, 0, results, &points));
+        parts().for_each(|ops| reads.walk(ops, 0, f, results));
         let given = f
             .params
             .iter()
@@ -482,7 +488,10 @@ impl Shared {
                 .iter()
                 .copied()
                 .filter(|&r| {
-                    self.held.contains(&r) || self.live_after(op, r) || has_dup(stored(op), r)
+                    self.held.contains(&r)
+                        || self.parts.contains(&r)
+                        || self.live_after(op, r)
+                        || has_dup(stored(op), r)
                 })
                 .collect(),
         }
@@ -597,6 +606,69 @@ def main : Int := f 7\n",
                 .any(|op| matches!(op, Op::Prim(_, n, _) if n == "fold")
                     && s.taken_ops.contains(&op_id(op))),
             "fold over Vec of closures must be marked taken"
+        );
+    }
+
+    fn has_taken_fold(ops: &[Op], s: &Shared) -> bool {
+        ops.iter().any(|op| {
+            (matches!(op, Op::Prim(_, n, _) if n == "fold") && s.taken_ops.contains(&op_id(op)))
+                || crate::rust::inner(op)
+                    .into_iter()
+                    .any(|sub| has_taken_fold(sub, s))
+        })
+    }
+
+    #[test]
+    fn before_protects_dead_part_and_loop_reassigned_closure_converges() {
+        let wrap = lower(
+            "type Box := { xs : Vec Int 2 }
+def wrap_part (b : Box) : Vec (Vec Int 2) 1 :=
+  let v := b.xs
+  [v]
+def main : Int := 0\n",
+        );
+        let fns: Vec<&Func> = wrap.fns.iter().collect();
+        let res = results(&fns);
+        let wp = wrap.fns.iter().find(|f| f.name == "wrap_part").expect("wp");
+        let s = Shared::of(wp, &res);
+        let list_op = wp
+            .body
+            .iter()
+            .find(|op| matches!(op, Op::List(..)))
+            .expect("list");
+        let Op::List(_, args) = list_op else {
+            unreachable!();
+        };
+        assert!(
+            s.parts.contains(&args[0]),
+            "extracted field must be in parts"
+        );
+        assert!(
+            s.before(list_op).contains(&args[0]),
+            "before(List) must protect dead non-duplicated part"
+        );
+
+        let looped = lower(
+            "type P := { x : Int, k : Int }
+def mk_zero (x : Int) : P := { x := 0, k := 0 }
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let mut g : Int -> P := mk_zero
+  let mut w : P := { x := 0, k := 0 }
+  for i in 0..2 do
+    w := fold (fun acc x => g x) { x := 0, k := 0 } [1, 2]
+    g := fun x => p
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+        );
+        let fns: Vec<&Func> = looped.fns.iter().collect();
+        let res = results(&fns);
+        let f = looped.fns.iter().find(|f| f.name == "f").expect("f");
+        let s = Shared::of(f, &res);
+        assert!(
+            has_taken_fold(&f.body, &s),
+            "fold using loop-reassigned closure must converge to taken"
         );
     }
 }
