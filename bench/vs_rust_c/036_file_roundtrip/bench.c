@@ -1,7 +1,18 @@
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(void) {
-    const char *path = "/tmp/ruchy_vrc_036_roundtrip.txt";
+    char fallback[256];
+    const char *path = getenv("RUCHY_VRC_WORKFILE");
+    if (!path || path[0] == '\0') {
+        const char *dir = getenv("TMPDIR");
+        if (!dir || dir[0] == '\0') {
+            dir = ".";
+        }
+        snprintf(fallback, sizeof(fallback), "%s/ruchy_vrc_036.tmp", dir);
+        path = fallback;
+    }
+
     FILE *wf = fopen(path, "wb");
     if (!wf) return 1;
     fputs("alpha:10,beta:20,gamma:30", wf);

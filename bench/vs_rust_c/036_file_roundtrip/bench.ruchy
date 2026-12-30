@@ -1,5 +1,8 @@
 def main : Result Str IoError :=
-  let path := "/tmp/ruchy_vrc_036_roundtrip.txt"
+  let path :=
+    match env_var "RUCHY_VRC_WORKFILE"
+    | Ok p => p
+    | Err _ => "ruchy_vrc_036_roundtrip.tmp"
   let _ := (write_file path "alpha:10,beta:20,gamma:30")?
   let content := (read_file path)?
   let _ := (remove_file path)?

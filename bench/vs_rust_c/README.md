@@ -16,12 +16,12 @@ Every `< 1.0x` speedup against Rust or C is published honestly as a frontier opt
 
 1. **Safe Idiomatic Rust (`bench.rs`)**:
    - Compiled with `rustc -C opt-level=3` (portable baseline) and `rustc -C opt-level=3 -C target-cpu=native` (native-CPU baseline).
-   - Zero `unsafe` blocks, zero `std::arch` intrinsics, and zero third-party crates.
+   - Zero `unsafe` blocks, zero `std::arch` / `core::arch` intrinsics, zero `asm!`, zero `include!` / `#[path]` smuggling, and zero third-party crates.
 2. **Portable C11 (`bench.c`)**:
    - Compiled with `cc -O3 -std=c11 -lm` (portable baseline) and `cc -O3 -std=c11 -march=native -lm` (native-CPU baseline).
-   - Zero architecture-specific SIMD intrinsics headers (`<immintrin.h>`, `<arm_neon.h>`, `<x86intrin.h>`, `<xmmintrin.h>`).
+   - Zero architecture-specific SIMD intrinsics headers (`<immintrin.h>`, `<arm_neon.h>`, `<arm_sve.h>`, `<avx512*intrin.h>`, etc.), zero `vector_size` / `__builtin_*` / inline `asm` / `#pragma GCC target`.
 3. **Dual Ruchy Execution Mode Reporting (`bench.ruchy`)**:
-   - **AOT**: `ruchy build --prove` (and `ruchy build --prove --native` for native-CPU comparisons).
+   - **AOT**: `ruchy build` (and `ruchy build --prove` / `ruchy build --prove --native` when `RUCHY_LEAN` points to Lean 4.37.1).
    - **JIT / Interpreter**: `ruchy run`.
    - Both portable defaults and native-CPU configurations are reported side-by-side.
 
@@ -34,12 +34,14 @@ bench/vs_rust_c/verify.sh --self-test
 bench/vs_rust_c/verify.sh ./target/release/ruchy
 ```
 
+Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ruchy build --prove` during AOT verification; otherwise `verify.sh` runs `ruchy build` for Wave 1 parity checks.
+
 `bench/vs_rust_c/verify.sh` enforces all `FALSIFY-ZDEP-009` invariants:
 
-1. **Anti-Vacuity**: Requires at least 40 triplet directories (`001_*` .. `040_*`), each containing `bench.ruchy`, `bench.rs`, and `bench.c`.
-2. **Zero Baseline Tampering**: Rejects any `bench.rs` containing `unsafe` or `std::arch`, and any `bench.c` including SIMD intrinsic headers (`<immintrin.h>`, `<arm_neon.h>`, `<x86intrin.h>`, `<xmmintrin.h>`).
-3. **Anti-Clone Gate**: Computes pairwise Jaccard token-set similarity across all `bench.ruchy` files in pure `awk` and fails if any pair reaches `>= 0.85`.
-4. **4-Way Output Parity**: Compiles and executes every triplet via `ruchy run`, `ruchy build`, `rustc -C opt-level=3`, and `cc -O3 -std=c11 -lm`, asserting byte-for-byte identical stdout across all four.
+1. **Anti-Vacuity**: Requires at least 40 unique-prefix triplet directories (`001_*` .. `040_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
+2. **Zero Baseline Tampering**: Scans all `.rs`, `.c`, and `.h` files in every triplet directory, rejecting `unsafe`, `std::arch` / `core::arch`, `asm!`, `include!` / `#[path]`, SIMD intrinsic headers (quoted or angle-bracketed), macro-indirected `#include`, `vector_size`, `__builtin_*`, inline `asm`, and `#pragma GCC|clang target`.
+3. **Anti-Clone Gate**: Strips comments and computes pairwise Jaccard token-set similarity across all `bench.ruchy` files in pure `awk`, failing if any pair reaches `>= 0.85` or if any file is empty.
+4. **4-Way Byte-for-Byte Output Parity**: Compiles and executes every triplet via `ruchy run`, `ruchy build` (or `ruchy build --prove`), `rustc -C opt-level=3`, and `cc -O3 -std=c11 -lm`, asserting non-empty, byte-for-byte identical stdout (`cmp -s`) across all four.
 
 ## Wave 1 Catalog (`001`–`040`)
 

@@ -1,5 +1,8 @@
 def main : Result Str IoError :=
-  let logfile := "/tmp/ruchy_vrc_037_append.log"
+  let logfile :=
+    match env_var "RUCHY_VRC_WORKFILE"
+    | Ok p => p
+    | Err _ => "ruchy_vrc_037_append.tmp"
   let _ := (write_file logfile "boot;")?
   let _ := (append_file logfile "ready;")?
   let _ := (append_file logfile "done")?

@@ -1,7 +1,18 @@
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(void) {
-    const char *logfile = "/tmp/ruchy_vrc_037_append.log";
+    char fallback[256];
+    const char *logfile = getenv("RUCHY_VRC_WORKFILE");
+    if (!logfile || logfile[0] == '\0') {
+        const char *dir = getenv("TMPDIR");
+        if (!dir || dir[0] == '\0') {
+            dir = ".";
+        }
+        snprintf(fallback, sizeof(fallback), "%s/ruchy_vrc_037.tmp", dir);
+        logfile = fallback;
+    }
+
     FILE *f = fopen(logfile, "wb");
     if (!f) return 1;
     fputs("boot;", f);
