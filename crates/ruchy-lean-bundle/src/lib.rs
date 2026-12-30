@@ -348,7 +348,6 @@ mod tests {
         for spoof_lean in [
             "-- theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "/- theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
-            "/--/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
             "theorem AprenderLeanCore.vec_add_bounds₁ : True := trivial\n",
         ] {
             let mut b = valid_bundle();
@@ -725,6 +724,9 @@ mod tests {
             "def c : Char := '\"'\ndef s : String := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
             "def α' (_ : String) : Nat := 0\ndef x := α'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
             "def f?' (_ : String) : Nat := 0\ndef x := f?'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "/--/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
+            "/-!/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
+            "/- /--/ -/\nimport Lean\n-- -/\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
         ] {
             let mut b = valid_bundle();
             b.lean_proof = bad_tok.to_owned();
@@ -750,11 +752,11 @@ mod tests {
             );
         }
 
-        // 4. Lean doc-comment `/--/`, `lemma` non-decl, and `namespace` spoof rejected.
+        // 4. Lean `lemma` non-decl, `namespace` spoof, and nested block-comment desync rejected.
         for bad_decl in [
-            "/--/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
             "def lemma (_ : Nat) : Nat := 0\ndef fake := lemma AprenderLeanCore.vec_add_bounds\n",
             "namespace Evil\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\nend Evil\n",
+            "/- /- -/ -/\nnamespace Evil\n-- -/\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
         ] {
             let mut b = valid_bundle();
             b.lean_proof = bad_decl.to_owned();
@@ -794,6 +796,15 @@ mod tests {
             "- notes: |\n  hello\n  theorem: Evil.fake\ntheorem: AprenderLeanCore.vec_add_bounds\n",
             "theorem: AprenderLeanCore.vec_add_bounds\nnote: don't panic\ntheorem: Evil.fake\n",
             "theorem: AprenderLeanCore.vec_add_bounds\nnotes: \"ok\n  done\" # don't\ntheorem: Evil.fake\n",
+            "# x\rtheorem: Evil.fake\rnotes: |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "a:b: |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "theorem:AprenderLeanCore.vec_add_bounds\n",
+            "theorem: \"Apre\\nderLeanCore.vec_add_bounds\"\n",
+            "theorem: \"AprenderLeanCore.vec\\_add\\_bounds\"\n",
+            "\u{00A0}theorem: AprenderLeanCore.vec_add_bounds\n",
+            "note: real\n...\ntheorem: AprenderLeanCore.vec_add_bounds\n",
+            "note: real\n---\ntheorem: AprenderLeanCore.vec_add_bounds\n",
+            "theorem: \"AprenderLeanCore.vec_add_bounds\"#comment\n",
         ] {
             let mut b = valid_bundle();
             b.contract_yaml = bad_yaml.to_owned();

@@ -207,9 +207,14 @@ fn check_lean_raw_tokens(lean_proof: &str) -> Result<(), BundleError> {
             token: "«»".to_owned(),
         });
     }
-    if let Some(prefix) = find_forbidden_lean_literal_prefix(lean_proof) {
+    if lean_proof.contains("/--/") {
         return Err(BundleError::ForbiddenLeanToken {
-            token: prefix.to_owned(),
+            token: "/--/".to_owned(),
+        });
+    }
+    if lean_proof.contains("/-!/") {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: "/-!/".to_owned(),
         });
     }
     if contains_lean_hash_eval(lean_proof) {
@@ -373,28 +378,7 @@ fn strip_lean_comments(src: &str) -> String {
     out
 }
 
-/// Detect Lean interpolated strings (`s!"`, `m!"`, `f!"`) or raw strings (`r#"`, `r##"`).
-fn find_forbidden_lean_literal_prefix(src: &str) -> Option<&'static str> {
-    let bytes = src.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'!'
-            && bytes.get(i + 1) == Some(&b'"')
-            && i > 0
-            && bytes[i - 1].is_ascii_alphabetic()
-        {
-            return Some("!\"");
-        }
-        if bytes[i] == b'r'
-            && bytes.get(i + 1) == Some(&b'#')
-            && matches!(bytes.get(i + 2), Some(b'"' | b'#'))
-        {
-            return Some("r#");
-        }
-    }
-    None
-}
-
-/// Detect `@[... init ...]` attributes in comment/string-stripped Lean source.
+/// Detect `@[... init ...]` attributes in Lean source.
 fn contains_lean_at_init_attr(stripped: &str) -> bool {
     let bytes = stripped.as_bytes();
     let mut i = 0usize;
@@ -506,9 +490,6 @@ fn skip_lean_block_comment(bytes: &[u8], mut i: usize) -> usize {
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'-') {
             depth += 1;
             i += 2;
-            if matches!(bytes.get(i), Some(b'-' | b'!')) {
-                i += 1;
-            }
         } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'/') {
             depth -= 1;
             i += 2;
@@ -590,21 +571,83 @@ fn starts_with_exact_ident_path(token: &str, ident_path: &str) -> bool {
         .is_none_or(|c| !is_unicode_ident_path_char(c))
 }
 
-/// Verify `contract_yaml` conforms to the strict single-line canonical contract YAML subset
-/// and declares a matching `theorem:` or `theorem_name:` field with no conflicting keys.
+/// Verify `contract_yaml` conforms to the strict single-line, single-document canonical
+/// contract YAML subset and declares a matching `theorem:` or `theorem_name:` field with no
+/// conflicting keys.
 fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
-    if contract_yaml.contains('\t') {
+    if !is_strict_yaml_chars(contract_yaml) {
         return false;
     }
-    let mut matched = false;
+    let mut state = StrictYamlDoc::default();
     for line in contract_yaml.lines() {
-        match check_strict_yaml_line(line, theorem_name) {
-            StrictYamlLine::Ok => {}
-            StrictYamlLine::Matched => matched = true,
-            StrictYamlLine::Reject => return false,
+        if !state.step(line, theorem_name) {
+            return false;
         }
     }
-    matched
+    state.matched
+}
+
+#[derive(Default)]
+struct StrictYamlDoc {
+    matched: bool,
+    saw_content: bool,
+    saw_doc_end: bool,
+}
+
+impl StrictYamlDoc {
+    fn step(&mut self, line: &str, theorem_name: &str) -> bool {
+        let trimmed = line.trim_start_matches(' ');
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            return true;
+        }
+        if self.saw_doc_end {
+            return false;
+        }
+        if let Some(status) = check_yaml_col0_doc_marker(line, self.saw_content) {
+            return self.apply_doc_marker(status);
+        }
+        self.saw_content = true;
+        match check_strict_yaml_content_line(trimmed, theorem_name) {
+            StrictYamlLine::Ok => true,
+            StrictYamlLine::Matched => {
+                self.matched = true;
+                true
+            }
+            StrictYamlLine::Reject => false,
+        }
+    }
+
+    fn apply_doc_marker(&mut self, status: YamlDocMarker) -> bool {
+        match status {
+            YamlDocMarker::StartOk => true,
+            YamlDocMarker::EndOk => {
+                self.saw_doc_end = true;
+                true
+            }
+            YamlDocMarker::Reject => false,
+        }
+    }
+}
+
+/// Reject bare `\r`, all control chars except `\n`/`\r\n`, and all non-ASCII whitespace.
+fn is_strict_yaml_chars(src: &str) -> bool {
+    let bytes = src.as_bytes();
+    src.char_indices()
+        .all(|(idx, ch)| is_allowed_yaml_char(bytes, idx, ch))
+}
+
+fn is_allowed_yaml_char(bytes: &[u8], idx: usize, ch: char) -> bool {
+    match ch {
+        '\r' => bytes.get(idx + 1) == Some(&b'\n'),
+        '\n' | ' ' => true,
+        _ => !(ch.is_control() || ch.is_whitespace()),
+    }
+}
+
+enum YamlDocMarker {
+    StartOk,
+    EndOk,
+    Reject,
 }
 
 enum StrictYamlLine {
@@ -613,14 +656,30 @@ enum StrictYamlLine {
     Reject,
 }
 
-fn check_strict_yaml_line(line: &str, theorem_name: &str) -> StrictYamlLine {
-    let trimmed = line.trim_start_matches(' ');
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return StrictYamlLine::Ok;
+fn check_yaml_col0_doc_marker(line: &str, saw_content: bool) -> Option<YamlDocMarker> {
+    if let Some(rest) = line.strip_prefix("---") {
+        if rest.is_empty() || rest.starts_with(' ') {
+            let tail_ok = is_valid_yaml_quoted_tail(rest);
+            return Some(if !saw_content && tail_ok {
+                YamlDocMarker::StartOk
+            } else {
+                YamlDocMarker::Reject
+            });
+        }
     }
-    if let Some(status) = check_yaml_doc_marker(trimmed) {
-        return status;
+    if let Some(rest) = line.strip_prefix("...") {
+        if rest.is_empty() || rest.starts_with(' ') {
+            return Some(if is_valid_yaml_quoted_tail(rest) {
+                YamlDocMarker::EndOk
+            } else {
+                YamlDocMarker::Reject
+            });
+        }
     }
+    None
+}
+
+fn check_strict_yaml_content_line(trimmed: &str, theorem_name: &str) -> StrictYamlLine {
     let body = strip_yaml_seq_prefixes(trimmed);
     if body.is_empty() {
         return StrictYamlLine::Ok;
@@ -628,11 +687,11 @@ fn check_strict_yaml_line(line: &str, theorem_name: &str) -> StrictYamlLine {
     if starts_with_forbidden_yaml_body(body) {
         return StrictYamlLine::Reject;
     }
-    let Some((key, raw_val)) = body.split_once(':') else {
+    let Some((key, raw_val)) = split_yaml_mapping(body) else {
         return StrictYamlLine::Ok;
     };
-    let key_trimmed = key.trim();
-    if key_trimmed.is_empty() || key_trimmed.contains(['\'', '"', '&', '!', '{', '[', '?']) {
+    let key_trimmed = key.trim_matches(' ');
+    if !is_strict_yaml_key(key_trimmed) {
         return StrictYamlLine::Reject;
     }
     let Some(val) = parse_strict_yaml_scalar(raw_val.trim_start_matches(' ')) else {
@@ -649,20 +708,18 @@ fn check_strict_yaml_line(line: &str, theorem_name: &str) -> StrictYamlLine {
     }
 }
 
-fn check_yaml_doc_marker(trimmed: &str) -> Option<StrictYamlLine> {
-    for marker in ["---", "..."] {
-        if let Some(rest) = trimmed.strip_prefix(marker) {
-            if rest.is_empty() || rest.starts_with(' ') {
-                let tail = rest.trim_start_matches(' ');
-                return if tail.is_empty() || tail.starts_with('#') {
-                    Some(StrictYamlLine::Ok)
-                } else {
-                    Some(StrictYamlLine::Reject)
-                };
-            }
-        }
+fn split_yaml_mapping(body: &str) -> Option<(&str, &str)> {
+    if let Some((k, v)) = body.split_once(": ") {
+        return Some((k, v));
     }
-    None
+    body.strip_suffix(':').map(|k| (k, ""))
+}
+
+fn is_strict_yaml_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
 }
 
 fn starts_with_forbidden_yaml_body(body: &str) -> bool {
@@ -680,6 +737,13 @@ fn parse_strict_yaml_scalar(v: &str) -> Option<String> {
     }
 }
 
+fn is_valid_yaml_quoted_tail(raw_tail: &str) -> bool {
+    if raw_tail.bytes().all(|b| b == b' ') {
+        return true;
+    }
+    raw_tail.starts_with(' ') && raw_tail.trim_start_matches(' ').starts_with('#')
+}
+
 fn parse_single_line_single_quoted(s: &str) -> Option<String> {
     let mut out = String::new();
     let mut chars = s.char_indices().peekable();
@@ -690,8 +754,7 @@ fn parse_single_line_single_quoted(s: &str) -> Option<String> {
                 out.push('\'');
                 continue;
             }
-            let tail = s[idx + 1..].trim_start_matches(' ');
-            return (tail.is_empty() || tail.starts_with('#')).then_some(out);
+            return is_valid_yaml_quoted_tail(&s[idx + 1..]).then_some(out);
         }
         out.push(ch);
     }
@@ -703,13 +766,14 @@ fn parse_single_line_double_quoted(s: &str) -> Option<String> {
     let mut chars = s.char_indices();
     while let Some((idx, ch)) = chars.next() {
         if ch == '\\' {
-            let (_, esc) = chars.next()?;
-            out.push(esc);
+            match chars.next()? {
+                (_, esc @ ('\\' | '"')) => out.push(esc),
+                _ => return None,
+            }
             continue;
         }
         if ch == '"' {
-            let tail = s[idx + 1..].trim_start_matches(' ');
-            return (tail.is_empty() || tail.starts_with('#')).then_some(out);
+            return is_valid_yaml_quoted_tail(&s[idx + 1..]).then_some(out);
         }
         out.push(ch);
     }
