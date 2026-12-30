@@ -4,7 +4,8 @@
 # Every program of FOLDER (examples/wasm or examples/yaml): its files, and those
 # that differ from one of them only in numbers, which stand in its variants.txt.
 # They are written to OUT, or to stdout, each after a line of byte 1 and its name.
-# A hidden file or a folder is no program. A file with a byte 0 or 1 is refused.
+# A hidden file or a folder is no program. A dead link, a file with a byte 0 or 1
+# and a name with a backslash are refused.
 #
 # variants.txt: "= FILE PLACE ..." names a file and which of its numbers change
 # (1 is the first). Each line below it is a program: its name, then its numbers.
@@ -19,6 +20,10 @@ cd "$folder"
 files=()
 for file in *.ruchy *.yaml; do
   if [ -f "$file" ]; then files+=("$file"); fi
+  if [ -L "$file" ] && [ ! -e "$file" ]; then
+    echo "examples.sh: $file is a dead link" >&2
+    exit 1
+  fi
 done
 all() { cat -- variants.txt "${files[@]}"; }
 if ! all | tr -d '\000\001' | cmp -s - <(all); then
@@ -42,7 +47,7 @@ OUT=$out LC_ALL=C awk '
   }
   # Read again: not every awk says that a disk is full.
   function put(name, text) {
-    if (name !~ /^[^.\/\n][^\/\n]*[.](ruchy|yaml)$/) stop("not a name for a program: " name)
+    if (name !~ /^[^.\/\\\n][^\/\\\n]*[.](ruchy|yaml)$/) stop("not a name for a program: " name)
     if (name in written) stop("two programs are called " name)
     written[name] = 1
     if (out == "") { print "\001" name "\n" text; return }
