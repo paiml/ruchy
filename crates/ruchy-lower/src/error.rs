@@ -20,6 +20,8 @@ pub enum LowerError {
     InvalidLeanTheorem(String),
     /// Stage 1 witness IR SHA-256 digest is not 64 lowercase hex characters.
     InvalidIrSha256(String),
+    /// Stage 1 witness IR SHA-256 does not match the expected candidate IR digest.
+    IrSha256Mismatch { expected: String, actual: String },
     /// Stage 1 Lean verification did not exit with status zero.
     LeanExitNonZero,
     /// Stage 1 Lean proof contains one or more `sorry` placeholders.
@@ -78,6 +80,12 @@ impl fmt::Display for LowerError {
             Self::InvalidLeanTheorem(name) => write!(f, "invalid Lean theorem name: {name:?}"),
             Self::InvalidIrSha256(hash) => {
                 write!(f, "invalid IR SHA-256 (expected 64 lowercase hex): {hash:?}")
+            }
+            Self::IrSha256Mismatch { expected, actual } => {
+                write!(
+                    f,
+                    "witness IR SHA-256 mismatch: expected {expected}, witness proves {actual}"
+                )
             }
             Self::LeanExitNonZero => write!(f, "Lean verification exited with non-zero status"),
             Self::ContainsSorry => write!(f, "Lean proof is incomplete (contains sorry)"),

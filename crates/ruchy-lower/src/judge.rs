@@ -3,10 +3,11 @@
 use crate::action::LowerAction;
 use crate::error::LowerError;
 use crate::numeric::{verify_f32, verify_f64, AxiomBound, NumericSlice, NumericVerdict};
-use crate::witness::AlgebraicWitness;
+use crate::witness::{validate_sha256_hex, AlgebraicWitness};
 
-/// Verifies both Stage 1 (algebraic/index Lean witness) and Stage 2 (runtime
-/// ULP & max-abs-error bounds) before accepting a `lower` rewrite.
+/// Verifies both Stage 1 (algebraic/index Lean witness bound to the target and
+/// candidate IR SHA-256) and Stage 2 (runtime ULP & max-abs-error bounds)
+/// before accepting a `lower` rewrite.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LowerJudge;
 
@@ -23,11 +24,12 @@ impl LowerJudge {
         &self,
         action: &LowerAction,
         witness: &AlgebraicWitness,
+        expected_ir_sha256: &str,
         reference: NumericSlice<'_>,
         candidate: NumericSlice<'_>,
         bound: &AxiomBound,
     ) -> NumericVerdict {
-        if let Err(e) = self.verify_stage1(action, witness) {
+        if let Err(e) = self.verify_stage1(action, witness, expected_ir_sha256) {
             return NumericVerdict::Fail(e);
         }
 
@@ -49,18 +51,27 @@ impl LowerJudge {
         }
     }
 
-    /// Runs Stage 1 (action + algebraic/index Lean witness) validation only.
+    /// Runs Stage 1 (action + algebraic/index Lean witness + target + IR
+    /// SHA-256 binding) validation only.
     pub fn verify_stage1(
         &self,
         action: &LowerAction,
         witness: &AlgebraicWitness,
+        expected_ir_sha256: &str,
     ) -> Result<(), LowerError> {
         action.validate()?;
+        validate_sha256_hex(expected_ir_sha256)?;
         witness.validate()?;
         if witness.target() != action.target {
             return Err(LowerError::TargetMismatch {
                 expected: action.target.as_str(),
                 actual: witness.target().as_str(),
+            });
+        }
+        if witness.ir_sha256() != expected_ir_sha256 {
+            return Err(LowerError::IrSha256Mismatch {
+                expected: expected_ir_sha256.to_owned(),
+                actual: witness.ir_sha256().to_owned(),
             });
         }
         Ok(())
@@ -72,6 +83,7 @@ impl LowerJudge {
         &self,
         action: &LowerAction,
         witness: &AlgebraicWitness,
+        expected_ir_sha256: &str,
         reference: &[f64],
         candidate: &[f64],
         bound: &AxiomBound,
@@ -79,6 +91,7 @@ impl LowerJudge {
         self.verify(
             action,
             witness,
+            expected_ir_sha256,
             NumericSlice::F64(reference),
             NumericSlice::F64(candidate),
             bound,
@@ -91,6 +104,7 @@ impl LowerJudge {
         &self,
         action: &LowerAction,
         witness: &AlgebraicWitness,
+        expected_ir_sha256: &str,
         reference: &[f32],
         candidate: &[f32],
         bound: &AxiomBound,
@@ -98,6 +112,7 @@ impl LowerJudge {
         self.verify(
             action,
             witness,
+            expected_ir_sha256,
             NumericSlice::F32(reference),
             NumericSlice::F32(candidate),
             bound,
@@ -110,10 +125,18 @@ impl LowerJudge {
         &self,
         action: &LowerAction,
         witness: &AlgebraicWitness,
+        expected_ir_sha256: &str,
         reference: NumericSlice<'_>,
         candidate: NumericSlice<'_>,
     ) -> NumericVerdict {
         let bound = action.target.default_axiom_bound();
-        self.verify(action, witness, reference, candidate, &bound)
+        self.verify(
+            action,
+            witness,
+            expected_ir_sha256,
+            reference,
+            candidate,
+            &bound,
+        )
     }
 }

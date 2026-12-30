@@ -27,27 +27,31 @@ pub use numeric::{
     ulp_distance_f32, ulp_distance_f64, verify_f32, verify_f64, AxiomBound, NumericSlice,
     NumericVerdict,
 };
-pub use witness::{AlgebraicWitness, LeanReceipt, MAX_LEAN_THEOREM_LEN, MAX_OBLIGATION_ID_LEN};
+pub use witness::{
+    AlgebraicWitness, LeanReceipt, VerifiedLeanProof, MAX_LEAN_THEOREM_LEN, MAX_OBLIGATION_ID_LEN,
+};
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const VALID_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const OTHER_SHA256: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     fn valid_receipt(target: LowerTarget) -> LeanReceipt {
-        LeanReceipt {
-            obligation_id: format!("ob.{}.0", target.as_str()),
-            lean_theorem: format!("Ruchy.Lower.{}_equiv", target.as_str()),
-            ir_sha256: VALID_SHA256.to_owned(),
-            lean_exit_zero: true,
-            zero_sorry: true,
+        LeanReceipt::new_for_test(
+            format!("ob.{}.0", target.as_str()),
+            format!("Ruchy.Lower.{}_equiv", target.as_str()),
+            VALID_SHA256,
+            true,
+            true,
             target,
-        }
+        )
     }
 
     fn valid_witness(target: LowerTarget) -> AlgebraicWitness {
-        AlgebraicWitness::verify_receipt(&valid_receipt(target)).expect("valid receipt")
+        AlgebraicWitness::verify_receipt(&valid_receipt(target), VerifiedLeanProof::seal_for_test())
+            .expect("valid receipt")
     }
 
     // -------------------------------------------------------------------------
@@ -174,12 +178,12 @@ mod tests {
         let mut r = valid_receipt(LowerTarget::DotF64);
         r.lean_exit_zero = false;
         assert_eq!(
-            AlgebraicWitness::verify_receipt(&r),
+            AlgebraicWitness::verify_receipt(&r, VerifiedLeanProof::seal_for_test()),
             Err(LowerError::LeanExitNonZero)
         );
         let forged = AlgebraicWitness::new_unverified_for_test(r);
         assert_eq!(
-            judge.verify_f64(&action, &forged, &[1.0], &[1.0], &bound),
+            judge.verify_f64(&action, &forged, VALID_SHA256, &[1.0], &[1.0], &bound),
             NumericVerdict::Fail(LowerError::LeanExitNonZero)
         );
 
@@ -187,12 +191,12 @@ mod tests {
         let mut r = valid_receipt(LowerTarget::DotF64);
         r.zero_sorry = false;
         assert_eq!(
-            AlgebraicWitness::verify_receipt(&r),
+            AlgebraicWitness::verify_receipt(&r, VerifiedLeanProof::seal_for_test()),
             Err(LowerError::ContainsSorry)
         );
         let forged = AlgebraicWitness::new_unverified_for_test(r);
         assert_eq!(
-            judge.verify_f64(&action, &forged, &[1.0], &[1.0], &bound),
+            judge.verify_f64(&action, &forged, VALID_SHA256, &[1.0], &[1.0], &bound),
             NumericVerdict::Fail(LowerError::ContainsSorry)
         );
 
@@ -208,53 +212,88 @@ mod tests {
             let mut r = valid_receipt(LowerTarget::DotF64);
             r.ir_sha256 = bad_hash;
             assert!(matches!(
-                AlgebraicWitness::verify_receipt(&r),
+                AlgebraicWitness::verify_receipt(&r, VerifiedLeanProof::seal_for_test()),
                 Err(LowerError::InvalidIrSha256(_))
             ));
             let forged = AlgebraicWitness::new_unverified_for_test(r);
             assert!(matches!(
-                judge.verify_f64(&action, &forged, &[1.0], &[1.0], &bound),
+                judge.verify_f64(&action, &forged, VALID_SHA256, &[1.0], &[1.0], &bound),
                 NumericVerdict::Fail(LowerError::InvalidIrSha256(_))
             ));
         }
 
-        // 4. Invalid obligation_id and lean_theorem
-        for bad_ob in ["", "bad id", "bad\nid"] {
+        // 4. Invalid obligation_id (including path-traversal `..` and `/`) and lean_theorem (including bare `_`)
+        for bad_ob in ["", "bad id", "bad\nid", "../..", "a/b", "ob..1"] {
             let mut r = valid_receipt(LowerTarget::DotF64);
             r.obligation_id = bad_ob.to_owned();
-            assert!(matches!(
-                AlgebraicWitness::verify_receipt(&r),
-                Err(LowerError::InvalidObligationId(_))
-            ));
+            assert!(
+                matches!(
+                    AlgebraicWitness::verify_receipt(&r, VerifiedLeanProof::seal_for_test()),
+                    Err(LowerError::InvalidObligationId(_))
+                ),
+                "expected InvalidObligationId for {bad_ob:?}"
+            );
         }
-        for bad_thm in ["", "Ruchy..thm", "1Bad.thm", ".leading", "trailing."] {
+        for bad_thm in [
+            "",
+            "_",
+            "_._",
+            "Ruchy._",
+            "Ruchy..thm",
+            "1Bad.thm",
+            ".leading",
+            "trailing.",
+        ] {
             let mut r = valid_receipt(LowerTarget::DotF64);
             r.lean_theorem = bad_thm.to_owned();
-            assert!(matches!(
-                AlgebraicWitness::verify_receipt(&r),
-                Err(LowerError::InvalidLeanTheorem(_))
-            ));
+            assert!(
+                matches!(
+                    AlgebraicWitness::verify_receipt(&r, VerifiedLeanProof::seal_for_test()),
+                    Err(LowerError::InvalidLeanTheorem(_))
+                ),
+                "expected InvalidLeanTheorem for {bad_thm:?}"
+            );
         }
 
         // 5. Target replay mismatch: valid AxpyF64 witness used for DotF64 action
         let wrong_target_witness = valid_witness(LowerTarget::AxpyF64);
         assert_eq!(
-            judge.verify_f64(&action, &wrong_target_witness, &[1.0], &[1.0], &bound),
+            judge.verify_f64(
+                &action,
+                &wrong_target_witness,
+                VALID_SHA256,
+                &[1.0],
+                &[1.0],
+                &bound
+            ),
             NumericVerdict::Fail(LowerError::TargetMismatch {
                 expected: "dot_f64",
                 actual: "axpy_f64",
             })
         );
 
-        // 6. Struct-constructed invalid LowerAction rejected by judge
+        // 6. Cross-IR replay mismatch: valid DotF64 witness for IR A replayed against IR B
+        let w = valid_witness(LowerTarget::DotF64);
+        assert_eq!(
+            judge.verify_f64(&action, &w, OTHER_SHA256, &[1.0], &[1.0], &bound),
+            NumericVerdict::Fail(LowerError::IrSha256Mismatch {
+                expected: OTHER_SHA256.to_owned(),
+                actual: VALID_SHA256.to_owned(),
+            })
+        );
+        assert!(matches!(
+            judge.verify_f64(&action, &w, "not-a-sha256", &[1.0], &[1.0], &bound),
+            NumericVerdict::Fail(LowerError::InvalidIrSha256(_))
+        ));
+
+        // 7. Struct-constructed invalid LowerAction rejected by judge
         let bad_action = LowerAction {
             fn_name: "not valid".to_owned(),
             loop_index: 0,
             target: LowerTarget::DotF64,
         };
-        let w = valid_witness(LowerTarget::DotF64);
         assert!(matches!(
-            judge.verify_f64(&bad_action, &w, &[1.0], &[1.0], &bound),
+            judge.verify_f64(&bad_action, &w, VALID_SHA256, &[1.0], &[1.0], &bound),
             NumericVerdict::Fail(LowerError::InvalidIdentifier(_))
         ));
     }
@@ -394,6 +433,7 @@ mod tests {
             judge.verify_default(
                 &action_f64,
                 &w_f64,
+                VALID_SHA256,
                 NumericSlice::F32(&[1.0]),
                 NumericSlice::F32(&[1.0]),
             ),
@@ -410,6 +450,7 @@ mod tests {
             judge.verify_default(
                 &action_f32,
                 &w_f32,
+                VALID_SHA256,
                 NumericSlice::F32(&[0.5, 0.5]),
                 NumericSlice::F64(&[0.5, 0.5]),
             ),
@@ -446,6 +487,7 @@ mod tests {
         let verdict = judge.verify_default(
             &action,
             &witness,
+            VALID_SHA256,
             NumericSlice::F64(&[ref_dot]),
             NumericSlice::F64(&[cand_dot]),
         );
@@ -476,6 +518,7 @@ mod tests {
         let verdict = judge.verify_default(
             &action,
             &witness,
+            VALID_SHA256,
             NumericSlice::F64(&reference),
             NumericSlice::F64(&candidate),
         );
@@ -513,6 +556,7 @@ mod tests {
         let verdict = judge.verify_default(
             &action,
             &witness,
+            VALID_SHA256,
             NumericSlice::F32(&reference),
             NumericSlice::F32(&candidate),
         );
@@ -537,6 +581,7 @@ mod tests {
         let verdict = judge.verify_default(
             &action,
             &witness,
+            VALID_SHA256,
             NumericSlice::F32(&reference),
             NumericSlice::F32(&candidate),
         );
