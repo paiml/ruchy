@@ -257,4 +257,151 @@ total def bad_check (p : Str) : Verdict :=
         assert!(EffectSet::MCP.requires_result());
         assert!(EffectSet::LM.requires_result());
     }
+
+    #[test]
+    fn falsify_unclosed_paren_in_type_annotation_returns_parse_error() {
+        let engine = Engine::decide();
+        for bad in [
+            "total def f : (",
+            "total def f (x : (Int) : Int := x",
+            "total def f : Int :=\n  let x : (Int := 1\n  x\n",
+        ] {
+            let err = engine.call_total::<i64>(bad, "f", &[]).unwrap_err();
+            assert!(
+                matches!(err, UnmeasuredReason::ParseError(_)),
+                "expected ParseError for `{bad}`, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn falsify_deep_unary_pattern_loop_and_chain_rejected_without_overflow() {
+        let engine = Engine::decide();
+
+        let deep_unary = format!("total def f : Int := {}1\n", "-".repeat(200));
+        assert!(matches!(
+            engine.call_total::<i64>(&deep_unary, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+
+        let deep_pat = format!(
+            "total def f (x : Int) : Int :=\n  match x\n    | {}0{} => 1\n    | _ => 0\n",
+            "A(".repeat(200),
+            ")".repeat(200)
+        );
+        assert!(matches!(
+            engine.call_total::<i64>(&deep_pat, "f", &[0i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+
+        let deep_loops = format!(
+            "total def f : Int :=\n  {}0\n",
+            "for i in 0..1 do ".repeat(200)
+        );
+        assert!(matches!(
+            engine.call_total::<i64>(&deep_loops, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+
+        let deep_chain = format!("total def f : Int := 1{}\n", " + 1".repeat(300));
+        assert!(matches!(
+            engine.call_total::<i64>(&deep_chain, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+    }
+
+    #[test]
+    fn falsify_clone_amplification_and_vec_push_caught_by_memory_limit() {
+        let engine = Engine::decide().with_limits(FuelLimits {
+            max_memory_bytes: 2048,
+            ..FuelLimits::default()
+        });
+
+        let clone_amp = "\
+total def amp : Vec :=
+  let s := str_repeat(\"A\", 512)
+  [s, s, s, s, s, s]
+";
+        assert_eq!(
+            engine.call_total::<Value>(clone_amp, "amp", &[]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+
+        let push_amp = "\
+total def grow : Vec :=
+  let s := str_repeat(\"B\", 256)
+  let mut xs := []
+  for i in 0..16 do
+    xs := vec_push(xs, s)
+  xs
+";
+        assert_eq!(
+            engine.call_total::<Value>(push_amp, "grow", &[]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+
+        let huge_src = format!("total def f : Int := 1 -- {}", "x".repeat(3000));
+        assert_eq!(
+            engine.call_total::<i64>(&huge_src, "f", &[]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+    }
+
+    #[test]
+    fn requires_and_ensures_contracts_enforced_and_purity_checked() {
+        let src = "\
+total def inc_pos (x : Int) : Int requires x > 0 ensures result > x :=
+  x + 1
+
+total def broken_ensures (x : Int) : Int ensures result > x :=
+  x
+";
+        let engine = Engine::decide();
+        assert_eq!(
+            engine.call_total::<i64>(src, "inc_pos", &[5i64.into_ruchy_value()]),
+            Ok(6)
+        );
+        assert!(matches!(
+            engine.call_total::<i64>(src, "inc_pos", &[0i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::RuntimeError(_))
+        ));
+        assert!(matches!(
+            engine.call_total::<i64>(src, "broken_ensures", &[5i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::RuntimeError(_))
+        ));
+
+        let mut check_engine = Engine::check();
+        check_engine.register_host("probe_ok", EffectSet::READ, |_| Ok(Value::Bool(true)));
+        let impure_contract = "\
+total def bad (x : Int) : Int requires probe_ok() :=
+  x
+";
+        assert!(matches!(
+            check_engine.call_total::<i64>(impure_contract, "bad", &[1i64.into_ruchy_value()]),
+            Err(UnmeasuredReason::EffectViolation(_))
+        ));
+    }
+
+    #[test]
+    fn nat_and_int_interoperability() {
+        let src = "\
+total def check_nat (n : Nat) : Verdict :=
+  if n == 0 then Pass
+  else if n > 0 && (n + 1) == 6 && min(n, 3) == 3 && (-n) == -5 then
+    match n
+      | 5 => Pass
+      | _ => Fail(\"match mismatch\")
+  else
+    Fail(\"arithmetic mismatch\")
+";
+        let engine = Engine::decide();
+        assert_eq!(
+            engine.eval_verdict(src, "check_nat", &[0usize.into_ruchy_value()]),
+            Verdict::Pass
+        );
+        assert_eq!(
+            engine.eval_verdict(src, "check_nat", &[5u64.into_ruchy_value()]),
+            Verdict::Pass
+        );
+    }
 }

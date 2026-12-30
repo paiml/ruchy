@@ -3,6 +3,7 @@
 use crate::value::UnmeasuredReason;
 
 const MAX_NESTING: usize = 128;
+const MAX_CHAIN_LEN: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Program {
@@ -14,6 +15,8 @@ pub(crate) struct FnDecl {
     pub total: bool,
     pub name: String,
     pub params: Vec<String>,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
     pub body: Expr,
 }
 
@@ -406,6 +409,7 @@ pub(crate) fn parse_program(src: &str) -> Result<Program, UnmeasuredReason> {
         tokens,
         pos: 0,
         depth: 0,
+        chain_depth: 0,
     };
     parser.program()
 }
@@ -414,6 +418,7 @@ struct Parser {
     tokens: Vec<Tok>,
     pos: usize,
     depth: usize,
+    chain_depth: usize,
 }
 
 impl Parser {
@@ -487,6 +492,16 @@ impl Parser {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    fn step_chain(&mut self) -> Result<(), UnmeasuredReason> {
+        self.chain_depth += 1;
+        if self.chain_depth > MAX_CHAIN_LEN {
+            return Err(UnmeasuredReason::ParseError(
+                "expression chain exceeds maximum depth".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn program(&mut self) -> Result<Program, UnmeasuredReason> {
         let mut fns = Vec::new();
         self.skip_newlines();
@@ -509,20 +524,34 @@ impl Parser {
         let params = self.fn_params()?;
         if matches!(self.peek(), Tok::Colon) {
             self.bump();
-            self.skip_type_annotation();
+            self.skip_type_annotation()?;
         }
-        while self.is_kw("requires") || self.is_kw("ensures") {
-            self.bump();
-            let _ = self.expr()?;
-        }
+        let (requires, ensures) = self.fn_contracts()?;
         self.expect(&Tok::ColonEq)?;
         let body = self.body()?;
         Ok(FnDecl {
             total,
             name,
             params,
+            requires,
+            ensures,
             body,
         })
+    }
+
+    fn fn_contracts(&mut self) -> Result<(Vec<Expr>, Vec<Expr>), UnmeasuredReason> {
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        loop {
+            if self.eat_kw("requires") {
+                requires.push(self.expr()?);
+            } else if self.eat_kw("ensures") {
+                ensures.push(self.expr()?);
+            } else {
+                break;
+            }
+        }
+        Ok((requires, ensures))
     }
 
     fn fn_params(&mut self) -> Result<Vec<String>, UnmeasuredReason> {
@@ -540,14 +569,14 @@ impl Parser {
             }
             if matches!(self.peek(), Tok::Colon) {
                 self.bump();
-                self.skip_type_annotation();
+                self.skip_type_annotation()?;
             }
             self.expect(&Tok::RParen)?;
         }
         Ok(params)
     }
 
-    fn skip_type_annotation(&mut self) {
+    fn skip_type_annotation(&mut self) -> Result<(), UnmeasuredReason> {
         let mut parens: usize = 0;
         loop {
             match self.peek() {
@@ -559,8 +588,17 @@ impl Parser {
                     parens -= 1;
                     self.bump();
                 }
-                Tok::RParen | Tok::ColonEq | Tok::Newline | Tok::Eof if parens == 0 => break,
-                Tok::Ident(s) if parens == 0 && (s == "requires" || s == "ensures") => break,
+                Tok::Eof if parens > 0 => {
+                    return Err(UnmeasuredReason::ParseError(
+                        "unclosed `(` in type annotation".to_owned(),
+                    ));
+                }
+                Tok::RParen | Tok::ColonEq | Tok::Newline | Tok::Eof if parens == 0 => {
+                    return Ok(());
+                }
+                Tok::Ident(s) if parens == 0 && (s == "requires" || s == "ensures") => {
+                    return Ok(());
+                }
                 _ => {
                     self.bump();
                 }
@@ -595,6 +633,13 @@ impl Parser {
     }
 
     fn stmt(&mut self) -> Result<Stmt, UnmeasuredReason> {
+        self.enter()?;
+        let res = self.stmt_inner();
+        self.leave();
+        res
+    }
+
+    fn stmt_inner(&mut self) -> Result<Stmt, UnmeasuredReason> {
         if self.eat_kw("let") {
             return self.stmt_let();
         }
@@ -620,7 +665,7 @@ impl Parser {
         let name = self.expect_ident()?;
         if matches!(self.peek(), Tok::Colon) {
             self.bump();
-            self.skip_type_annotation();
+            self.skip_type_annotation()?;
         }
         self.expect(&Tok::ColonEq)?;
         Ok(Stmt::Let {
@@ -752,6 +797,13 @@ impl Parser {
     }
 
     fn pattern(&mut self) -> Result<Pattern, UnmeasuredReason> {
+        self.enter()?;
+        let res = self.pattern_inner();
+        self.leave();
+        res
+    }
+
+    fn pattern_inner(&mut self) -> Result<Pattern, UnmeasuredReason> {
         match self.bump() {
             Tok::Ident(s) if s == "_" => Ok(Pattern::Wild),
             Tok::Ident(s) if s == "true" => Ok(Pattern::Bool(true)),
@@ -792,32 +844,41 @@ impl Parser {
     }
 
     fn pipe(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut expr = self.or_expr()?;
         while matches!(self.peek(), Tok::PipeGt) {
+            self.step_chain()?;
             self.bump();
             let target = self.expect_ident()?;
             expr = Expr::Call(target, vec![expr]);
         }
+        self.chain_depth = saved;
         Ok(expr)
     }
 
     fn or_expr(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut left = self.and_expr()?;
         while matches!(self.peek(), Tok::OrOr) {
+            self.step_chain()?;
             self.bump();
             let right = self.and_expr()?;
             left = Expr::Binary(BinOp::Or, Box::new(left), Box::new(right));
         }
+        self.chain_depth = saved;
         Ok(left)
     }
 
     fn and_expr(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut left = self.compare()?;
         while matches!(self.peek(), Tok::AndAnd) {
+            self.step_chain()?;
             self.bump();
             let right = self.compare()?;
             left = Expr::Binary(BinOp::And, Box::new(left), Box::new(right));
         }
+        self.chain_depth = saved;
         Ok(left)
     }
 
@@ -842,6 +903,7 @@ impl Parser {
     }
 
     fn additive(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut left = self.term()?;
         loop {
             let op = match self.peek() {
@@ -849,14 +911,17 @@ impl Parser {
                 Tok::Minus => BinOp::Sub,
                 _ => break,
             };
+            self.step_chain()?;
             self.bump();
             let right = self.term()?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
+        self.chain_depth = saved;
         Ok(left)
     }
 
     fn term(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut left = self.unary()?;
         loop {
             let op = match self.peek() {
@@ -865,22 +930,30 @@ impl Parser {
                 Tok::Percent => BinOp::Rem,
                 _ => break,
             };
+            self.step_chain()?;
             self.bump();
             let right = self.unary()?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
+        self.chain_depth = saved;
         Ok(left)
     }
 
     fn unary(&mut self) -> Result<Expr, UnmeasuredReason> {
         match self.peek() {
             Tok::Minus => {
+                self.enter()?;
                 self.bump();
-                Ok(Expr::Unary(UnOp::Neg, Box::new(self.unary()?)))
+                let res = self.unary().map(|e| Expr::Unary(UnOp::Neg, Box::new(e)));
+                self.leave();
+                res
             }
             Tok::Bang => {
+                self.enter()?;
                 self.bump();
-                Ok(Expr::Unary(UnOp::Not, Box::new(self.unary()?)))
+                let res = self.unary().map(|e| Expr::Unary(UnOp::Not, Box::new(e)));
+                self.leave();
+                res
             }
             _ => self.app(),
         }
@@ -897,7 +970,18 @@ impl Parser {
             | Tok::LBrace => true,
             Tok::Ident(s) => !matches!(
                 s.as_str(),
-                "then" | "else" | "do" | "in" | "let" | "for" | "while" | "def" | "total"
+                "if" | "then"
+                    | "else"
+                    | "match"
+                    | "do"
+                    | "in"
+                    | "let"
+                    | "for"
+                    | "while"
+                    | "def"
+                    | "total"
+                    | "requires"
+                    | "ensures"
             ),
             _ => false,
         }
@@ -924,15 +1008,18 @@ impl Parser {
     }
 
     fn postfix(&mut self) -> Result<Expr, UnmeasuredReason> {
+        let saved = self.chain_depth;
         let mut expr = self.atom()?;
         loop {
             match self.peek() {
                 Tok::Dot => {
+                    self.step_chain()?;
                     self.bump();
                     let field = self.expect_ident()?;
                     expr = Expr::Field(Box::new(expr), field);
                 }
                 Tok::LBracket => {
+                    self.step_chain()?;
                     self.bump();
                     let idx = self.expr()?;
                     self.expect(&Tok::RBracket)?;
@@ -941,6 +1028,7 @@ impl Parser {
                 _ => break,
             }
         }
+        self.chain_depth = saved;
         Ok(expr)
     }
 

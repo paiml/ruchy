@@ -114,6 +114,9 @@ impl Engine {
         fn_name: &str,
         args: &[Value],
     ) -> Result<T, UnmeasuredReason> {
+        if src.len() > self.limits.max_memory_bytes {
+            return Err(UnmeasuredReason::MemoryLimitExceeded);
+        }
         let program = parse_program(src)?;
         let host_effects: BTreeMap<String, EffectSet> = self
             .hosts
@@ -129,7 +132,7 @@ impl Engine {
             engine: self,
             fns,
             steps: 0,
-            memory_bytes: 0,
+            memory_bytes: src.len(),
             output_bytes: 0,
             depth: 0,
         };
@@ -234,6 +237,11 @@ impl<'a> Runtime<'a> {
         Ok(())
     }
 
+    fn charge_clone(&mut self, val: &Value) -> Result<Value, UnmeasuredReason> {
+        self.charge_memory(val.approx_bytes())?;
+        Ok(val.clone())
+    }
+
     fn charge_output(&mut self, bytes: usize) -> Result<(), UnmeasuredReason> {
         self.output_bytes = self.output_bytes.saturating_add(bytes);
         if self.output_bytes > self.engine.limits.max_output_bytes {
@@ -278,11 +286,57 @@ impl<'a> Runtime<'a> {
         self.depth += 1;
         let mut env = Env::new();
         for (param, val) in decl.params.iter().zip(args) {
-            env.define(param.clone(), false, val.clone());
+            let cloned = self.charge_clone(val)?;
+            env.define(param.clone(), false, cloned);
         }
-        let res = self.eval_expr(&decl.body, &mut env);
+        let res = self.eval_declared_body(decl, &mut env);
         self.depth -= 1;
         res
+    }
+
+    fn eval_declared_body(
+        &mut self,
+        decl: &FnDecl,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        self.check_contracts(&decl.requires, "requires", &decl.name, env)?;
+        let out = self.eval_expr(&decl.body, env)?;
+        if !decl.ensures.is_empty() {
+            let result_copy = self.charge_clone(&out)?;
+            env.push();
+            env.define("result".to_owned(), false, result_copy);
+            let check = self.check_contracts(&decl.ensures, "ensures", &decl.name, env);
+            env.pop();
+            check?;
+        }
+        Ok(out)
+    }
+
+    fn check_contracts(
+        &mut self,
+        clauses: &[Expr],
+        kind: &str,
+        fn_name: &str,
+        env: &mut Env,
+    ) -> Result<(), UnmeasuredReason> {
+        for clause in clauses {
+            let val = self.eval_expr(clause, env)?;
+            match val {
+                Value::Bool(true) => {}
+                Value::Bool(false) => {
+                    return Err(UnmeasuredReason::RuntimeError(format!(
+                        "`{kind}` contract failed in `{fn_name}`"
+                    )));
+                }
+                other => {
+                    return Err(UnmeasuredReason::TypeError(format!(
+                        "`{kind}` contract in `{fn_name}` must be Bool, got {}",
+                        other.type_name()
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
@@ -368,15 +422,16 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, UnmeasuredReason> {
         match name {
             "vec_push" => {
-                let [Value::Vec(items), elem] = args else {
+                let [vec_val @ Value::Vec(items), elem] = args else {
                     return Err(UnmeasuredReason::TypeError(
                         "`vec_push` expects (Vec, Value)".to_owned(),
                     ));
                 };
-                self.charge_memory(elem.approx_bytes())?;
-                let mut next = items.clone();
+                let needed = vec_val.approx_bytes().saturating_add(elem.approx_bytes());
+                self.charge_memory(needed)?;
+                let mut next = Vec::with_capacity(items.len().saturating_add(1));
+                next.extend(items.iter().cloned());
                 next.push(elem.clone());
-                self.charge_memory(next.len().saturating_mul(std::mem::size_of::<Value>()))?;
                 Ok(Value::Vec(next))
             }
             "vec_get" => {
@@ -386,17 +441,21 @@ impl<'a> Runtime<'a> {
                     ));
                 };
                 let i = as_nonneg_usize(idx, "vec_get")?;
-                items.get(i).cloned().ok_or_else(|| {
+                let item = items.get(i).ok_or_else(|| {
                     UnmeasuredReason::RuntimeError(format!(
                         "index {i} out of bounds for len {}",
                         items.len()
                     ))
-                })
+                })?;
+                self.charge_clone(item)
             }
             "map_get" => {
                 let (entries, key) = as_map_and_key(args, "map_get")?;
                 match entries.get(key) {
-                    Some(v) => Ok(Value::Variant("Some".to_owned(), vec![v.clone()])),
+                    Some(v) => {
+                        let cloned = self.charge_clone(v)?;
+                        Ok(Value::Variant("Some".to_owned(), vec![cloned]))
+                    }
                     None => Ok(Value::Variant("None".to_owned(), Vec::new())),
                 }
             }
@@ -413,13 +472,22 @@ impl<'a> Runtime<'a> {
                 "`{name}` expects 1 argument"
             )));
         };
-        let s = value_to_string(v);
+        let est = v.approx_bytes();
         if name == "print" {
+            if self.output_bytes.saturating_add(est) > self.engine.limits.max_output_bytes
+                && matches!(
+                    v,
+                    Value::Vec(_) | Value::Map(_) | Value::Record(_, _) | Value::Variant(_, _)
+                )
+            {
+                return Err(UnmeasuredReason::OutputLimitExceeded);
+            }
+            let s = value_to_string(v);
             self.charge_output(s.len().saturating_add(1))?;
             Ok(Value::Unit)
         } else {
-            self.charge_memory(s.len())?;
-            Ok(Value::Str(s))
+            self.charge_memory(est)?;
+            Ok(Value::Str(value_to_string(v)))
         }
     }
 
@@ -442,13 +510,12 @@ impl<'a> Runtime<'a> {
                 value,
             } => {
                 let val = self.eval_expr(value, env)?;
-                self.charge_memory(val.approx_bytes())?;
+                self.charge_memory(std::mem::size_of::<Value>().saturating_add(name.len()))?;
                 env.define(name.clone(), *mutable, val);
                 Ok(Value::Unit)
             }
             Stmt::Assign { name, value } => {
                 let val = self.eval_expr(value, env)?;
-                self.charge_memory(val.approx_bytes())?;
                 env.assign(name, val)?;
                 Ok(Value::Unit)
             }
@@ -518,7 +585,7 @@ impl<'a> Runtime<'a> {
 
     fn eval_var(&mut self, name: &str, env: &Env) -> Result<Value, UnmeasuredReason> {
         if let Some(val) = env.get(name) {
-            Ok(val.clone())
+            self.charge_clone(val)
         } else if self.fns.contains_key(name) || self.engine.hosts.contains_key(name) {
             self.call_fn(name, &[])
         } else {
@@ -534,6 +601,10 @@ impl<'a> Runtime<'a> {
         args: &[Expr],
         env: &mut Env,
     ) -> Result<Value, UnmeasuredReason> {
+        let header_bytes = tag
+            .len()
+            .saturating_add(args.len().saturating_mul(std::mem::size_of::<Value>()));
+        self.charge_memory(header_bytes)?;
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
             vals.push(self.eval_expr(a, env)?);
@@ -546,18 +617,16 @@ impl<'a> Runtime<'a> {
             )),
             _ => Value::Variant(tag.to_owned(), vals),
         };
-        self.charge_memory(val.approx_bytes())?;
         Ok(val)
     }
 
     fn eval_list(&mut self, items: &[Expr], env: &mut Env) -> Result<Value, UnmeasuredReason> {
+        self.charge_memory(items.len().saturating_mul(std::mem::size_of::<Value>()))?;
         let mut vals = Vec::with_capacity(items.len());
         for item in items {
             vals.push(self.eval_expr(item, env)?);
         }
-        let v = Value::Vec(vals);
-        self.charge_memory(v.approx_bytes())?;
-        Ok(v)
+        Ok(Value::Vec(vals))
     }
 
     fn eval_record(
@@ -565,13 +634,16 @@ impl<'a> Runtime<'a> {
         fields: &[(String, Expr)],
         env: &mut Env,
     ) -> Result<Value, UnmeasuredReason> {
+        let overhead = fields.iter().fold(0usize, |acc, (k, _)| {
+            acc.saturating_add(k.len())
+                .saturating_add(std::mem::size_of::<Value>())
+        });
+        self.charge_memory(overhead)?;
         let mut map = BTreeMap::new();
         for (k, e) in fields {
             map.insert(k.clone(), self.eval_expr(e, env)?);
         }
-        let v = Value::Map(map);
-        self.charge_memory(v.approx_bytes())?;
-        Ok(v)
+        Ok(Value::Map(map))
     }
 
     fn eval_call(
@@ -580,6 +652,7 @@ impl<'a> Runtime<'a> {
         args: &[Expr],
         env: &mut Env,
     ) -> Result<Value, UnmeasuredReason> {
+        self.charge_memory(args.len().saturating_mul(std::mem::size_of::<Value>()))?;
         let mut vals = Vec::with_capacity(args.len());
         for a in args {
             vals.push(self.eval_expr(a, env)?);
@@ -595,10 +668,12 @@ impl<'a> Runtime<'a> {
     ) -> Result<Value, UnmeasuredReason> {
         let v = self.eval_expr(base, env)?;
         match v {
-            Value::Map(m) | Value::Record(_, m) => m
-                .get(field)
-                .cloned()
-                .ok_or_else(|| UnmeasuredReason::RuntimeError(format!("missing field `{field}`"))),
+            Value::Map(m) | Value::Record(_, m) => {
+                let item = m.get(field).ok_or_else(|| {
+                    UnmeasuredReason::RuntimeError(format!("missing field `{field}`"))
+                })?;
+                self.charge_clone(item)
+            }
             Value::Vec(items) if field == "len" => Ok(Value::Int(items.len() as i64)),
             Value::Str(s) if field == "len" => Ok(Value::Int(s.len() as i64)),
             other => Err(UnmeasuredReason::TypeError(format!(
@@ -619,12 +694,13 @@ impl<'a> Runtime<'a> {
         match v {
             Value::Vec(items) => {
                 let k = as_nonneg_usize(&i, "index")?;
-                items.get(k).cloned().ok_or_else(|| {
+                let item = items.get(k).ok_or_else(|| {
                     UnmeasuredReason::RuntimeError(format!(
                         "index {k} out of bounds for len {}",
                         items.len()
                     ))
-                })
+                })?;
+                self.charge_clone(item)
             }
             Value::Map(m) | Value::Record(_, m) => {
                 let Value::Str(key) = i else {
@@ -632,9 +708,10 @@ impl<'a> Runtime<'a> {
                         "map index must be Str".to_owned(),
                     ));
                 };
-                m.get(&key)
-                    .cloned()
-                    .ok_or_else(|| UnmeasuredReason::RuntimeError(format!("missing key `{key}`")))
+                let item = m.get(&key).ok_or_else(|| {
+                    UnmeasuredReason::RuntimeError(format!("missing key `{key}`"))
+                })?;
+                self.charge_clone(item)
             }
             other => Err(UnmeasuredReason::TypeError(format!(
                 "cannot index {}",
@@ -655,6 +732,9 @@ impl<'a> Runtime<'a> {
                 .checked_neg()
                 .map(Value::Int)
                 .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+            (UnOp::Neg, Value::Nat(n)) => i64::try_from(-i128::from(n))
+                .map(Value::Int)
+                .map_err(|_| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
             (UnOp::Neg, Value::F64(x)) => Ok(Value::F64(-x)),
             (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
             (op, other) => Err(UnmeasuredReason::TypeError(format!(
@@ -736,6 +816,7 @@ impl<'a> Runtime<'a> {
             if match_pattern(&arm.pat, &val, &mut bindings) {
                 env.push();
                 for (k, v) in bindings {
+                    self.charge_memory(v.approx_bytes())?;
                     env.define(k, false, v);
                 }
                 let res = self.eval_expr(&arm.body, env);
@@ -750,8 +831,8 @@ impl<'a> Runtime<'a> {
 
     fn eval_binary(&mut self, op: BinOp, lv: Value, rv: Value) -> Result<Value, UnmeasuredReason> {
         match (op, lv, rv) {
-            (BinOp::Eq, a, b) => Ok(Value::Bool(a == b)),
-            (BinOp::Ne, a, b) => Ok(Value::Bool(a != b)),
+            (BinOp::Eq, a, b) => Ok(Value::Bool(values_equal(&a, &b))),
+            (BinOp::Ne, a, b) => Ok(Value::Bool(!values_equal(&a, &b))),
             (BinOp::Add, Value::Str(a), Value::Str(b)) => {
                 let len = a.len().saturating_add(b.len());
                 self.charge_memory(len)?;
@@ -761,6 +842,13 @@ impl<'a> Runtime<'a> {
                 Ok(Value::Str(out))
             }
             (op, Value::Int(a), Value::Int(b)) => eval_int_bin(op, a, b),
+            (op, Value::Nat(a), Value::Nat(b)) => eval_nat_bin(op, a, b),
+            (op, Value::Int(a), Value::Nat(b)) => {
+                eval_mixed_int_bin(op, i128::from(a), i128::from(b))
+            }
+            (op, Value::Nat(a), Value::Int(b)) => {
+                eval_mixed_int_bin(op, i128::from(a), i128::from(b))
+            }
             (op, Value::F64(a), Value::F64(b)) => eval_f64_bin(op, a, b),
             (op, a, b) => Err(UnmeasuredReason::TypeError(format!(
                 "invalid binary op {op:?} on {} and {}",
@@ -768,6 +856,36 @@ impl<'a> Runtime<'a> {
                 b.type_name()
             ))),
         }
+    }
+}
+
+fn values_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Int(x), Value::Nat(y)) | (Value::Nat(y), Value::Int(x)) => {
+            i128::from(*x) == i128::from(*y)
+        }
+        (Value::Vec(xs), Value::Vec(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| values_equal(x, y))
+        }
+        (Value::Map(xs), Value::Map(ys)) => {
+            xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((kx, vx), (ky, vy))| kx == ky && values_equal(vx, vy))
+        }
+        (Value::Record(nx, xs), Value::Record(ny, ys)) => {
+            nx == ny
+                && xs.len() == ys.len()
+                && xs
+                    .iter()
+                    .zip(ys)
+                    .all(|((kx, vx), (ky, vy))| kx == ky && values_equal(vx, vy))
+        }
+        (Value::Variant(tx, xs), Value::Variant(ty, ys)) => {
+            tx == ty && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| values_equal(x, y))
+        }
+        _ => a == b,
     }
 }
 
@@ -791,32 +909,68 @@ fn builtin_len(name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
     Ok(Value::Int(n as i64))
 }
 
+fn as_i128_num(val: &Value, ctx: &str) -> Result<i128, UnmeasuredReason> {
+    match val {
+        Value::Int(n) => Ok(i128::from(*n)),
+        Value::Nat(n) => Ok(i128::from(*n)),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "`{ctx}` expects Int or Nat, got {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn i128_to_value(n: i128, prefer_nat: bool) -> Result<Value, UnmeasuredReason> {
+    if prefer_nat {
+        u64::try_from(n)
+            .map(Value::Nat)
+            .map_err(|_| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
+    } else {
+        i64::try_from(n)
+            .map(Value::Int)
+            .map_err(|_| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
+    }
+}
+
 fn builtin_math(name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
     match name {
         "abs" => {
-            let [Value::Int(n)] = args else {
-                return Err(UnmeasuredReason::TypeError("`abs` expects Int".to_owned()));
-            };
-            n.checked_abs()
-                .map(Value::Int)
-                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
-        }
-        "min" => {
-            let [Value::Int(a), Value::Int(b)] = args else {
+            let [v] = args else {
                 return Err(UnmeasuredReason::TypeError(
-                    "`min` expects (Int, Int)".to_owned(),
+                    "`abs` expects Int or Nat".to_owned(),
                 ));
             };
-            Ok(Value::Int((*a).min(*b)))
+            match v {
+                Value::Int(n) => n
+                    .checked_abs()
+                    .map(Value::Int)
+                    .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+                Value::Nat(n) => Ok(Value::Nat(*n)),
+                other => Err(UnmeasuredReason::TypeError(format!(
+                    "`abs` expects Int or Nat, got {}",
+                    other.type_name()
+                ))),
+            }
         }
-        _ => {
-            let [Value::Int(a), Value::Int(b)] = args else {
-                return Err(UnmeasuredReason::TypeError(
-                    "`max` expects (Int, Int)".to_owned(),
-                ));
+        "min" | "max" => {
+            let [a, b] = args else {
+                return Err(UnmeasuredReason::TypeError(format!(
+                    "`{name}` expects 2 integer arguments"
+                )));
             };
-            Ok(Value::Int((*a).max(*b)))
+            let ai = as_i128_num(a, name)?;
+            let bi = as_i128_num(b, name)?;
+            let chosen = if name == "min" {
+                ai.min(bi)
+            } else {
+                ai.max(bi)
+            };
+            let both_nat = matches!((a, b), (Value::Nat(_), Value::Nat(_)));
+            i128_to_value(chosen, both_nat)
         }
+        _ => Err(UnmeasuredReason::RuntimeError(format!(
+            "unknown math function `{name}`"
+        ))),
     }
 }
 
@@ -839,19 +993,50 @@ fn as_map_and_key<'a>(
 }
 
 fn eval_int_bin(op: BinOp, a: i64, b: i64) -> Result<Value, UnmeasuredReason> {
+    eval_mixed_int_bin(op, i128::from(a), i128::from(b))
+}
+
+fn eval_nat_bin(op: BinOp, a: u64, b: u64) -> Result<Value, UnmeasuredReason> {
     match op {
+        BinOp::Lt => Ok(Value::Bool(a < b)),
+        BinOp::Le => Ok(Value::Bool(a <= b)),
+        BinOp::Gt => Ok(Value::Bool(a > b)),
+        BinOp::Ge => Ok(Value::Bool(a >= b)),
         BinOp::Add => a
             .checked_add(b)
-            .map(Value::Int)
+            .map(Value::Nat)
             .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
         BinOp::Sub => a
             .checked_sub(b)
-            .map(Value::Int)
-            .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+            .map(Value::Nat)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("integer underflow".to_owned())),
         BinOp::Mul => a
             .checked_mul(b)
-            .map(Value::Int)
+            .map(Value::Nat)
             .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned())),
+        BinOp::Div => a
+            .checked_div(b)
+            .map(Value::Nat)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("division by zero".to_owned())),
+        BinOp::Rem => a
+            .checked_rem(b)
+            .map(Value::Nat)
+            .ok_or_else(|| UnmeasuredReason::RuntimeError("division by zero".to_owned())),
+        other => Err(UnmeasuredReason::TypeError(format!(
+            "invalid binary op {other:?} on Nat and Nat"
+        ))),
+    }
+}
+
+fn eval_mixed_int_bin(op: BinOp, a: i128, b: i128) -> Result<Value, UnmeasuredReason> {
+    let out = match op {
+        BinOp::Lt => return Ok(Value::Bool(a < b)),
+        BinOp::Le => return Ok(Value::Bool(a <= b)),
+        BinOp::Gt => return Ok(Value::Bool(a > b)),
+        BinOp::Ge => return Ok(Value::Bool(a >= b)),
+        BinOp::Add => a.checked_add(b),
+        BinOp::Sub => a.checked_sub(b),
+        BinOp::Mul => a.checked_mul(b),
         BinOp::Div => {
             if b == 0 {
                 return Err(UnmeasuredReason::RuntimeError(
@@ -859,8 +1044,6 @@ fn eval_int_bin(op: BinOp, a: i64, b: i64) -> Result<Value, UnmeasuredReason> {
                 ));
             }
             a.checked_div(b)
-                .map(Value::Int)
-                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
         }
         BinOp::Rem => {
             if b == 0 {
@@ -869,17 +1052,15 @@ fn eval_int_bin(op: BinOp, a: i64, b: i64) -> Result<Value, UnmeasuredReason> {
                 ));
             }
             a.checked_rem(b)
-                .map(Value::Int)
-                .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
         }
-        BinOp::Lt => Ok(Value::Bool(a < b)),
-        BinOp::Le => Ok(Value::Bool(a <= b)),
-        BinOp::Gt => Ok(Value::Bool(a > b)),
-        BinOp::Ge => Ok(Value::Bool(a >= b)),
-        other => Err(UnmeasuredReason::TypeError(format!(
-            "invalid binary op {other:?} on Int and Int"
-        ))),
-    }
+        other => {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "invalid binary op {other:?} on integers"
+            )));
+        }
+    };
+    let n = out.ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))?;
+    i128_to_value(n, false)
 }
 
 fn eval_f64_bin(op: BinOp, a: f64, b: f64) -> Result<Value, UnmeasuredReason> {
@@ -912,7 +1093,8 @@ fn as_i64(val: &Value, ctx: &str) -> Result<i64, UnmeasuredReason> {
 
 fn as_nonneg_usize(val: &Value, ctx: &str) -> Result<usize, UnmeasuredReason> {
     match val {
-        Value::Int(n) if *n >= 0 => Ok(*n as usize),
+        Value::Int(n) if *n >= 0 => usize::try_from(*n)
+            .map_err(|_| UnmeasuredReason::TypeError(format!("{ctx}: Int overflows usize"))),
         Value::Nat(n) => usize::try_from(*n)
             .map_err(|_| UnmeasuredReason::TypeError(format!("{ctx}: Nat overflows usize"))),
         Value::Int(n) => Err(UnmeasuredReason::RuntimeError(format!(
@@ -946,6 +1128,7 @@ fn match_pattern(pat: &Pattern, val: &Value, bindings: &mut Vec<(String, Value)>
         }
         (Pattern::Bool(a), Value::Bool(b)) => a == b,
         (Pattern::Int(a), Value::Int(b)) => a == b,
+        (Pattern::Int(a), Value::Nat(b)) => i128::from(*a) == i128::from(*b),
         (Pattern::Str(a), Value::Str(b)) => a == b,
         (Pattern::Variant(tag, pats), Value::Variant(vtag, vargs))
             if tag == vtag && pats.len() == vargs.len() =>
@@ -963,6 +1146,11 @@ fn match_pattern(pat: &Pattern, val: &Value, bindings: &mut Vec<(String, Value)>
             if tag == "Fail" && pats.len() == 1 =>
         {
             match_pattern(&pats[0], &Value::Str(msg.clone()), bindings)
+        }
+        (Pattern::Variant(tag, pats), Value::Verdict(Verdict::Unmeasured(reason)))
+            if tag == "Unmeasured" && pats.len() == 1 =>
+        {
+            match_pattern(&pats[0], &Value::Str(reason.to_string()), bindings)
         }
         _ => false,
     }
