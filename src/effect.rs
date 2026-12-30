@@ -1,9 +1,18 @@
-//! The effects of each function: what it can do besides compute.
+//! The effects of each function: what it can do besides pure computation.
 //!
-//! A function is `io` if it can read or write outside the program (a
-//! file, the standard streams), `exec` if it can spawn OS processes, and
-//! `mcp` if it can call an MCP tool. One that is none of these is `pure`. The effects are found, never written:
+//! Represented as a 9-effect `u16` bitset matching
+//! `ProvableContractsCore.ZeroDep.RuchyEffect`:
+//! - `pure` (0): no side effects
+//! - `read`: read-only target inspection (requires `Result`)
+//! - `change`: mutating target action (requires `Result`)
+//! - `io`: file/stdio/args/env/exit host I/O (requires `Result`)
+//! - `exec`: OS process execution (requires `Result`)
+//! - `mcp`: MCP tool call (requires `Result`)
+//! - `shacl`: SHACL graph validation (allows direct-value return)
+//! - `compute`: accelerated tensor/kernel compute (allows direct-value return)
+//! - `lm`: language model inference (requires `Result`)
 //!
+//! The effects are found, never written:
 //! - a built-in has the effects the prelude gives it;
 //! - a function has the effects of every built-in and every declared
 //!   function its body names, whether it calls them or passes them on.
@@ -13,10 +22,12 @@
 //! be reached from `main`, by a call or as a value, is named on the way,
 //! so `main` is `pure` only if nothing the program can run has an effect.
 //!
-//! Three rules are checked here: a function that is not `pure` returns a
-//! `Result`; a `requires` or an `ensures` is `pure`; and it uses no local
-//! that can hold a function, because what a function handed in does is
-//! not known where the contract is written.
+//! Three rules are checked here: a function with any fallible effect
+//! (`read`, `change`, `io`, `exec`, `mcp`, `lm`) returns a `Result`
+//! (while `shacl` and `compute` allow direct-value returns); a `requires`
+//! or an `ensures` is `pure`; and it uses no local that can hold a
+//! function, because what a function handed in does is not known where
+//! the contract is written.
 
 use crate::ordered::Map;
 use crate::prelude;
@@ -26,68 +37,120 @@ use crate::Error;
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// What a function can do besides compute.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Effects {
-    pub io: bool,
-    pub exec: bool,
-    pub mcp: bool,
-}
+/// What a function can do besides pure computation.
+///
+/// Backed by a `u16` bitset with 9 canonical effects: `pure` (empty set)
+/// plus the 8 atomic effect bits `read`, `change`, `io`, `exec`, `mcp`,
+/// `shacl`, `compute`, and `lm`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Effects(u16);
 
 impl Effects {
-    pub const PURE: Effects = Effects {
-        io: false,
-        exec: false,
-        mcp: false,
-    };
-    pub const IO: Effects = Effects {
-        io: true,
-        exec: false,
-        mcp: false,
-    };
-    pub const EXEC: Effects = Effects {
-        io: false,
-        exec: true,
-        mcp: false,
-    };
-    pub const MCP: Effects = Effects {
-        io: false,
-        exec: false,
-        mcp: true,
-    };
+    pub const PURE: Effects = Effects(0);
+    pub const READ: Effects = Effects(1 << 0);
+    pub const CHANGE: Effects = Effects(1 << 1);
+    pub const IO: Effects = Effects(1 << 2);
+    pub const EXEC: Effects = Effects(1 << 3);
+    pub const MCP: Effects = Effects(1 << 4);
+    pub const SHACL: Effects = Effects(1 << 5);
+    pub const COMPUTE: Effects = Effects(1 << 6);
+    pub const LM: Effects = Effects(1 << 7);
 
-    pub fn is_pure(self) -> bool {
-        self == Effects::PURE
+    /// Fallible/host effects that require a `Result` return type.
+    pub const FALLIBLE: Effects = Effects(
+        Self::READ.0 | Self::CHANGE.0 | Self::IO.0 | Self::EXEC.0 | Self::MCP.0 | Self::LM.0,
+    );
+
+    /// All 8 non-pure effect bits combined.
+    pub const ALL: Effects = Effects(Self::FALLIBLE.0 | Self::SHACL.0 | Self::COMPUTE.0);
+
+    /// Raw `u16` bit representation.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Construct from raw `u16` bits (masking to defined effect bits).
+    pub const fn from_bits(bits: u16) -> Effects {
+        Effects(bits & Self::ALL.0)
+    }
+
+    pub const fn is_pure(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every bit in `other` is set in `self`.
+    pub const fn contains(self, other: Effects) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Whether any bit in `mask` is set in `self`.
+    pub const fn has_any(self, mask: Effects) -> bool {
+        (self.0 & mask.0) != 0
+    }
+
+    /// Whether this effect set requires a `Result` return type.
+    ///
+    /// `{read, change, io, exec, mcp, lm}` require `Result`; `pure`, `shacl`,
+    /// and `compute` allow direct-value returns.
+    pub const fn requires_result(self) -> bool {
+        (self.0 & Self::FALLIBLE.0) != 0
     }
 
     /// Both together.
     #[must_use]
-    pub fn with(self, other: Effects) -> Effects {
-        Effects {
-            io: self.io || other.io,
-            exec: self.exec || other.exec,
-            mcp: self.mcp || other.mcp,
-        }
+    pub const fn with(self, other: Effects) -> Effects {
+        Effects(self.0 | other.0)
     }
 
     /// Whether `other` has every effect this has.
-    pub fn within(self, other: Effects) -> bool {
-        self.with(other) == other
+    pub const fn within(self, other: Effects) -> bool {
+        (self.0 & !other.0) == 0
+    }
+
+    /// Parse a single canonical effect name.
+    pub fn parse_name(name: &str) -> Option<Effects> {
+        match name {
+            "pure" => Some(Self::PURE),
+            "read" => Some(Self::READ),
+            "change" => Some(Self::CHANGE),
+            "io" => Some(Self::IO),
+            "exec" => Some(Self::EXEC),
+            "mcp" => Some(Self::MCP),
+            "shacl" => Some(Self::SHACL),
+            "compute" => Some(Self::COMPUTE),
+            "lm" => Some(Self::LM),
+            _ => None,
+        }
     }
 }
 
+const EFFECT_NAMES: [(Effects, &str); 8] = [
+    (Effects::READ, "read"),
+    (Effects::CHANGE, "change"),
+    (Effects::IO, "io"),
+    (Effects::EXEC, "exec"),
+    (Effects::MCP, "mcp"),
+    (Effects::SHACL, "shacl"),
+    (Effects::COMPUTE, "compute"),
+    (Effects::LM, "lm"),
+];
+
 impl fmt::Display for Effects {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match (self.io, self.exec, self.mcp) {
-            (false, false, false) => "pure",
-            (true, false, false) => "io",
-            (false, true, false) => "exec",
-            (false, false, true) => "mcp",
-            (true, true, false) => "io exec",
-            (true, false, true) => "io mcp",
-            (false, true, true) => "exec mcp",
-            (true, true, true) => "io exec mcp",
-        })
+        if self.is_pure() {
+            return f.write_str("pure");
+        }
+        let mut first = true;
+        for (bit, name) in EFFECT_NAMES {
+            if self.contains(bit) {
+                if !first {
+                    f.write_str(" ")?;
+                }
+                f.write_str(name)?;
+                first = false;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -209,7 +272,7 @@ pub(crate) fn table(fns: &[TFn]) -> Table {
 }
 
 /// Writes on each function its effects, and checks the rules: a
-/// function that is not `pure` returns a `Result`, and a contract is
+/// function with fallible effects returns a `Result`, and a contract is
 /// `pure` and uses no local that can hold a function.
 pub(crate) fn infer(fns: &mut [TFn], types: &BTreeMap<String, TypeDef>) -> Result<(), Error> {
     let found = {
@@ -218,8 +281,8 @@ pub(crate) fn infer(fns: &mut [TFn], types: &BTreeMap<String, TypeDef>) -> Resul
             .iter()
             .map(|f| (f.name.clone(), Effects::PURE))
             .collect();
-        // An effect is only ever added, and there are three for each
-        // function, so this ends.
+        // An effect bit is only ever added, and there are eight for each
+        // function, so this fixed-point loop terminates.
         loop {
             let mut changed = false;
             for (f, uses) in fns.iter().zip(&uses) {
@@ -263,8 +326,8 @@ fn rules(f: &TFn, table: &Table, types: &BTreeMap<String, TypeDef>) -> Result<()
     if f.tool {
         crate::mcp::tool_of(f, types)?;
     }
-    let fallible = matches!(&f.ret, Ty::Named(name, _) if name == "Result");
-    if !f.effects.is_pure() && !fallible {
+    let returns_result = matches!(&f.ret, Ty::Named(name, _) if name == "Result");
+    if f.effects.requires_result() && !returns_result {
         return Err(Error::at(
             f.pos,
             format!(
@@ -279,6 +342,7 @@ fn rules(f: &TFn, table: &Table, types: &BTreeMap<String, TypeDef>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lex::Pos;
 
     #[test]
     fn effects_join_and_print() {
@@ -310,6 +374,103 @@ mod tests {
         assert!(!Effects::IO.within(Effects::PURE) && !Effects::IO.within(Effects::MCP));
         assert!(!Effects::EXEC.within(Effects::IO) && !Effects::IO.within(Effects::EXEC));
         assert!(!io_mcp.within(Effects::IO) && !Effects::MCP.within(Effects::IO));
+    }
+
+    #[test]
+    fn nine_effect_u16_bitset_and_selective_result() {
+        assert_eq!(std::mem::size_of::<Effects>(), std::mem::size_of::<u16>());
+
+        let canonical = [
+            ("pure", Effects::PURE, false),
+            ("read", Effects::READ, true),
+            ("change", Effects::CHANGE, true),
+            ("io", Effects::IO, true),
+            ("exec", Effects::EXEC, true),
+            ("mcp", Effects::MCP, true),
+            ("shacl", Effects::SHACL, false),
+            ("compute", Effects::COMPUTE, false),
+            ("lm", Effects::LM, true),
+        ];
+
+        for (name, fx, needs_result) in canonical {
+            assert_eq!(Effects::parse_name(name), Some(fx));
+            assert_eq!(fx.to_string(), name);
+            assert_eq!(fx.requires_result(), needs_result, "effect {name}");
+            assert_eq!(Effects::from_bits(fx.bits()), fx);
+        }
+        assert_eq!(Effects::parse_name("unknown"), None);
+
+        // Non-fallible composition still allows direct-value return.
+        let shacl_compute = Effects::SHACL.with(Effects::COMPUTE);
+        assert!(!shacl_compute.is_pure());
+        assert!(!shacl_compute.requires_result());
+        assert_eq!(shacl_compute.to_string(), "shacl compute");
+
+        // Adding any fallible effect requires Result.
+        assert!(shacl_compute.with(Effects::LM).requires_result());
+        assert!(Effects::ALL.requires_result());
+        assert_eq!(
+            Effects::ALL.to_string(),
+            "read change io exec mcp shacl compute lm"
+        );
+    }
+
+    #[test]
+    fn selective_result_rule_allows_shacl_and_compute_direct_returns() {
+        let dummy_fn = |effects: Effects, ret: Ty| TFn {
+            name: "f".to_string(),
+            pos: Pos::default(),
+            total: false,
+            tool: false,
+            export: false,
+            params: Vec::new(),
+            ret,
+            requires: Vec::new(),
+            ensures: Vec::new(),
+            effects,
+            body: TExpr {
+                pos: Pos::default(),
+                ty: Ty::Int,
+                kind: TKind::Int(0),
+            },
+        };
+        let types = BTreeMap::new();
+        let table = Table::new();
+
+        // Direct-value returns are allowed for pure, shacl, compute, and shacl|compute.
+        for fx in [
+            Effects::PURE,
+            Effects::SHACL,
+            Effects::COMPUTE,
+            Effects::SHACL.with(Effects::COMPUTE),
+        ] {
+            let f = dummy_fn(fx, Ty::Int);
+            assert!(rules(&f, &table, &types).is_ok(), "direct return for {fx}");
+        }
+
+        // Fallible effects reject direct-value returns and accept Result.
+        let result_ty = Ty::Named("Result".to_string(), vec![Ty::Int, Ty::Str]);
+        for fx in [
+            Effects::READ,
+            Effects::CHANGE,
+            Effects::IO,
+            Effects::EXEC,
+            Effects::MCP,
+            Effects::LM,
+            Effects::SHACL.with(Effects::READ),
+        ] {
+            let direct = dummy_fn(fx, Ty::Int);
+            let err = rules(&direct, &table, &types).unwrap_err();
+            assert!(
+                err.to_string().contains("must return a `Result`"),
+                "unexpected error for {fx}: {err}"
+            );
+            let with_result = dummy_fn(fx, result_ty.clone());
+            assert!(
+                rules(&with_result, &table, &types).is_ok(),
+                "Result return for {fx}"
+            );
+        }
     }
 
     #[test]

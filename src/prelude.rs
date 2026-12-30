@@ -878,8 +878,17 @@ mod tests {
         let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let release = format!("version = \"{APRENDER_VERSION}\"\n");
         let ours = |p: &&&str| p.starts_with("name = \"aprender-");
+        let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
-        assert_eq!(packages.len(), 6);
+        let embed_count = packages.iter().filter(is_embed).count();
+        assert!(embed_count <= 1);
+        assert_eq!(packages.len(), 6 + embed_count);
+        for p in packages.iter().filter(is_embed) {
+            assert!(
+                !p.contains("source = \"") && !p.contains("dependencies = ["),
+                "{p}"
+            );
+        }
         for p in packages.iter().filter(ours) {
             assert!(p.contains(&release) && p.contains(registry), "{p}");
             assert!(

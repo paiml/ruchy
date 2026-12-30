@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-embed"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency embedded total-function evaluator and host ABI for Ruchy"
+
+[dependencies]
+# Zero dependencies by contract.
