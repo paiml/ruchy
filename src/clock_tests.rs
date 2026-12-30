@@ -1,8 +1,45 @@
 //! The bounds of a time, and programs that do not end well.
 
-use super::{middle, outside, run};
+use super::{middle, needs_more_pairs, outside, run, summarize, Timing};
 use crate::judge::Folder;
 use std::time::Duration;
+
+#[test]
+fn adaptive_resampling_only_escalates_when_ci_straddles_gate() {
+    let mk = |ratio, low, high, pairs| Timing {
+        ratio,
+        low,
+        high,
+        pairs,
+        before: 0.05,
+    };
+    // Clearly faster: decisive, stop early.
+    assert!(!needs_more_pairs(&mk(1.20, 1.05, 1.35, 6), 0.02));
+    // Clearly slower: decisive, stop early.
+    assert!(!needs_more_pairs(&mk(0.90, 0.85, 0.95, 6), 0.02));
+    // Neutral / below gate: decisive, stop early.
+    assert!(!needs_more_pairs(&mk(1.01, 0.95, 1.08, 6), 0.02));
+    // Promising point estimate (1.08x) whose CI straddles 1.02x: escalate!
+    assert!(needs_more_pairs(&mk(1.08, 0.96, 1.18, 6), 0.02));
+    // Verify summarize exact sign-test indices for 6, 13, 25 pairs.
+    assert_eq!(outside(6), 0);
+    assert_eq!(outside(13), 2);
+    assert_eq!(outside(25), 7);
+    let ratios = vec![0.95, 1.03, 1.05, 1.06, 1.07, 1.08];
+    let times = vec![0.02; 6];
+    let t = summarize(&ratios, &times, 0.02).expect("timing");
+    assert_eq!((t.pairs, t.low, t.high), (6, 0.95, 1.08));
+    assert!(needs_more_pairs(&t, 0.02));
+}
+
+#[test]
+fn summarize_rejects_empty_mismatched_non_finite_and_too_short() {
+    assert!(summarize(&[], &[], 0.05).is_none());
+    assert!(summarize(&[1.1, 1.2], &[0.05], 0.05).is_none());
+    assert!(summarize(&[1.1, f64::INFINITY], &[0.05, 0.05], 0.05).is_none());
+    assert!(summarize(&[1.1, f64::NAN], &[0.05, 0.05], 0.05).is_none());
+    assert!(summarize(&[1.1, 1.2], &[0.0001, 0.05], 0.05).is_none());
+}
 
 /// The bounds hold the true median 19 times in 20, as the tables of the
 /// sign test have it.

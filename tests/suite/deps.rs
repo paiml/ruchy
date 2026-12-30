@@ -1,8 +1,8 @@
 //! Zero-dependency policy: a build of `ruchy` needs no package but `ruchy`,
-//! workspace leaf crates (`ruchy-embed`, `ruchy-lower`, `ruchy-quant`) have
-//! zero dependencies total (neither normal, build, nor dev), and every package
-//! resolved by the workspace tests is on `allowlist.txt` and comes from
-//! crates.io or a paiml repository.
+//! workspace leaf crates (`ruchy-cot`, `ruchy-embed`, `ruchy-lower`,
+//! `ruchy-quant`) have zero dependencies total (neither normal, build, nor
+//! dev), and every package resolved by the workspace tests is on
+//! `allowlist.txt` and comes from crates.io or a paiml repository.
 
 use ruchy::json::{self, Json};
 use std::collections::HashMap;
@@ -11,8 +11,14 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 4] = ["ruchy", "ruchy-embed", "ruchy-lower", "ruchy-quant"];
-const ZERO_DEP_LEAVES: [&str; 3] = ["ruchy-embed", "ruchy-lower", "ruchy-quant"];
+const WORKSPACE_CRATES: [&str; 5] = [
+    "ruchy",
+    "ruchy-cot",
+    "ruchy-embed",
+    "ruchy-lower",
+    "ruchy-quant",
+];
+const ZERO_DEP_LEAVES: [&str; 4] = ["ruchy-cot", "ruchy-embed", "ruchy-lower", "ruchy-quant"];
 
 /// What a lock file holds that the allowlist does not let in.
 fn problems(lock: &str, allowed: &str) -> Vec<String> {
@@ -80,8 +86,8 @@ fn metadata_problems(text: &str, allowed: &str) -> (usize, Vec<String>) {
 }
 
 /// What is wrong with the dependencies `ruchy` and zero-dep workspace leaves
-/// (`ruchy-embed`, `ruchy-lower`, `ruchy-quant`) declare in the JSON of
-/// `cargo metadata`, for any target:
+/// (`ruchy-cot`, `ruchy-embed`, `ruchy-lower`, `ruchy-quant`) declare in the
+/// JSON of `cargo metadata`, for any target:
 /// - `ruchy`: a build must need none, and the tests must need the paiml
 ///   packages of the allowlist and no other.
 /// - each crate in `ZERO_DEP_LEAVES` (when present in workspace metadata): must
@@ -161,6 +167,7 @@ fn a_package_that_is_not_allowed_is_reported() {
         ["from somewhere else: git+https://example.com/x/aprender?rev=1#1"]
     );
     assert!(problems("[[package]]\nname = \"ruchy\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-cot\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lower\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-quant\"\n", ALLOWED).is_empty());
@@ -228,14 +235,25 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let text = String::from_utf8(out.stdout).expect("utf8 metadata");
     let (seen, found) = metadata_problems(&text, ALLOWED);
     assert!(found.is_empty(), "{found:#?}");
+    let has_cot = root.join("crates/ruchy-cot/Cargo.toml").exists();
     let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
     let has_lower = root.join("crates/ruchy-lower/Cargo.toml").exists();
     let has_quant = root.join("crates/ruchy-quant/Cargo.toml").exists();
-    let min_pkgs = 6 + usize::from(has_embed) + usize::from(has_lower) + usize::from(has_quant);
+    let min_pkgs = 6
+        + usize::from(has_cot)
+        + usize::from(has_embed)
+        + usize::from(has_lower)
+        + usize::from(has_quant);
     assert!(
         seen >= min_pkgs,
         "expected >= {min_pkgs} resolved packages, got {seen}"
     );
+    if has_cot {
+        assert!(
+            text.contains("\"name\":\"ruchy-cot\"") || text.contains("\"name\": \"ruchy-cot\""),
+            "workspace metadata must include ruchy-cot"
+        );
+    }
     if has_embed {
         assert!(
             text.contains("\"name\":\"ruchy-embed\"") || text.contains("\"name\": \"ruchy-embed\""),
@@ -328,8 +346,41 @@ fn workspace_leaf_dependency_and_missing_package_negative_tests() {
 }
 
 #[test]
+fn ruchy_cot_dependency_negative_tests() {
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-lower\n";
+    let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
+
+    // Clean workspace: ruchy has only allowed dev-dep, ruchy-cot has 0 deps.
+    let clean = format!(
+        r#"{{"packages": [
+            {{"name": "ruchy", "dependencies": [{dev}]}},
+            {{"name": "ruchy-cot", "dependencies": []}}
+        ]}}"#
+    );
+    assert!(declared_problems(&clean, allowed).is_empty());
+
+    // Planted-crate negative tests on ruchy-cot (normal, dev, build).
+    for (kind, label) in [
+        ("null", "normal"),
+        (r#""dev""#, "dev"),
+        (r#""build""#, "build"),
+    ] {
+        let planted = format!(
+            r#"{{"packages": [
+                {{"name": "ruchy", "dependencies": [{dev}]}},
+                {{"name": "ruchy-cot", "dependencies": [{{"name": "serde", "kind": {kind}}}]}}
+            ]}}"#
+        );
+        assert_eq!(
+            declared_problems(&planted, allowed),
+            [format!("ruchy-cot must have 0 deps, found serde ({label})")]
+        );
+    }
+}
+
+#[test]
 fn ruchy_lower_zero_dependency_negative_tests() {
-    let allowed = "# paiml\naprender-fft\nruchy\nruchy-embed\nruchy-lower\n";
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-lower\n";
     let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
 
     // Clean workspace: ruchy-lower has 0 deps.
