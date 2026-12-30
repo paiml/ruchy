@@ -18,17 +18,12 @@ def main : Nat :=
   let mut order_checksum := 0
   for step in 0..nv do
     let mut pick := nv
-    for cand in 0..nv do
-      if pick == nv then
-        if emitted[cand] == 0 then
-          if indeg[cand] == 0 then
-            pick := cand
-          else
-            pick := pick
-        else
-          pick := pick
+    let mut cand := 0
+    while cand < nv && pick == nv do
+      if emitted[cand] == 0 && indeg[cand] == 0 then
+        pick := cand
       else
-        pick := pick
+        cand := cand + 1
     if pick < nv then
       emitted[pick] := 1
       order_checksum := order_checksum + (step + 1) * (pick + 1)

@@ -22,7 +22,7 @@ static void simplex_step(double vx[3], double vy[3], double vf[3]) {
     int worst = 0;
     for (int k = 1; k < 3; ++k) {
         if (vf[k] < vf[best]) best = k;
-        if (vf[k] > vf[worst]) worst = k;
+        if (vf[k] >= vf[worst]) worst = k;
     }
     int mid = 3 - best - worst;
     double cx = 0.5 * (vx[best] + vx[mid]);

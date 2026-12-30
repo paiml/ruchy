@@ -23,7 +23,7 @@ def main : f64 :=
         best := k
       else
         best := best
-      if vf[k] > vf[worst] then
+      if vf[k] >= vf[worst] then
         worst := k
       else
         worst := worst

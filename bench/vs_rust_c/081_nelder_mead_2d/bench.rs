@@ -18,7 +18,7 @@ fn main() {
             if vf[k] < vf[best] {
                 best = k;
             }
-            if vf[k] > vf[worst] {
+            if vf[k] >= vf[worst] {
                 worst = k;
             }
         }

@@ -18,14 +18,8 @@ def main : Nat :=
   let mut lps : Vec Nat ? := fill pat_len 0
   let mut pref := 0
   for i in 1..pat_len do
-    for fb in 0..pat_len do
-      if pref > 0 then
-        if pat[i] != pat[pref] then
-          pref := lps[pref - 1]
-        else
-          pref := pref
-      else
-        pref := pref
+    while pref > 0 && pat[i] != pat[pref] do
+      pref := lps[pref - 1]
     if pat[i] == pat[pref] then
       pref := pref + 1
     else
@@ -35,14 +29,8 @@ def main : Nat :=
   let mut hits := 0
   let mut pos_sum := 0
   for i in 0..text_len do
-    for fb in 0..pat_len do
-      if matched > 0 then
-        if text[i] != pat[matched] then
-          matched := lps[matched - 1]
-        else
-          matched := matched
-      else
-        matched := matched
+    while matched > 0 && text[i] != pat[matched] do
+      matched := lps[matched - 1]
     if text[i] == pat[matched] then
       matched := matched + 1
     else

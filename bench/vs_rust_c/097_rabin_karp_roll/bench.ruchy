@@ -27,11 +27,13 @@ def main : Nat :=
   for start in 0..windows do
     if win_hash == ndl_hash then
       let mut ok := 1
-      for k in 0..ndl_len do
+      let mut k := 0
+      while k < ndl_len && ok == 1 do
         if haystack[start + k] != needle[k] then
           ok := 0
         else
           ok := ok
+        k := k + 1
       if ok == 1 then
         verified_hits := verified_hits + 1
         idx_sum := idx_sum + start

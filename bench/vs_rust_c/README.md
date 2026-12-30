@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **Wave 1** | `001`–`040` | Landed | Tight numerical loops (`001`–`022`), `aprender-*` leaf built-ins (`023`–`033`), JSON/file/integer scripting tasks (`034`–`040`) |
 | **Wave 2** | `041`–`075` | Landed | Quantization/low-bit (`041`–`049`), selection/ML/attention/tensor ops (`050`–`060`), linear algebra/signal/numerical/compression/hashing (`061`–`070`), graph/DP/search (`071`–`075`) |
-| **Wave 3** | `076`–`100` | Landed | Optimization/statistics/linear algebra (`076`–`085`), crypto/coding/geometry/simulation (`086`–`095`), string/graph/DP algorithms (`096`–`100`) |
+| **Wave 3** | `076`–`100` | Landed | Optimization/statistics/linear algebra (`076`–`085`), signal/approximation/coding/geometry/simulation (`086`–`095`), string/graph/DP algorithms (`096`–`100`) |
 
 Every `< 1.0x` speedup against Rust or C is published honestly as a frontier optimization target rather than filtered out.
 
@@ -59,5 +59,5 @@ Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ru
 ## Wave 3 Catalog (`076`–`100`)
 
 - **Optimization, Statistics & Linear Algebra (`076`–`085`)**: `076_cg_spd_solve`, `077_jacobi_eigen_3x3`, `078_householder_qr_4x4`, `079_welford_var_skew`, `080_kalman_1d_filter`, `081_nelder_mead_2d`, `082_newton_raphson_poly`, `083_lagrange_interp`, `084_cubic_spline_eval`, `085_svd_2x2_golub`
-- **Crypto, Coding, Geometry & Simulation (`086`–`095`)**: `086_sha256_compress`, `087_chacha20_quarter`, `088_adler32_checksum`, `089_hamming_74_ecc`, `090_convex_hull_area`, `091_point_in_polygon`, `092_ray_sphere_trace`, `093_verlet_nbody_2d`, `094_heat_2d_stencil`, `095_game_of_life_step`
+- **Signal, Approximation, Coding, Geometry & Simulation (`086`–`095`)**: `086_goertzel_dft_bank`, `087_chebyshev_clenshaw`, `088_adler32_checksum`, `089_hamming_74_ecc`, `090_convex_hull_area`, `091_point_in_polygon`, `092_ray_sphere_trace`, `093_verlet_nbody_2d`, `094_heat_2d_stencil`, `095_game_of_life_step`
 - **Strings, Graphs & Dynamic Programming (`096`–`100`)**: `096_kmp_prefix_match`, `097_rabin_karp_roll`, `098_toposort_kahn`, `099_mst_prim_dense`, `100_lcs_length_dp`

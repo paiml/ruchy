@@ -24,30 +24,16 @@ def main : f64 :=
   let mut hy := zeros (n_pts * 2)
   let mut h_len := 0
   for i in 0..n_pts do
-    for pop_step in 0..n_pts do
-      if h_len >= 2 then
-        let cr := cross2d hx[h_len - 2] hy[h_len - 2] hx[h_len - 1] hy[h_len - 1] px[i] py[i]
-        if cr <= 0.0 then
-          h_len := h_len - 1
-        else
-          h_len := h_len
-      else
-        h_len := h_len
+    while h_len >= 2 && cross2d hx[h_len - 2] hy[h_len - 2] hx[h_len - 1] hy[h_len - 1] px[i] py[i] <= 0.0 do
+      h_len := h_len - 1
     hx[h_len] := px[i]
     hy[h_len] := py[i]
     h_len := h_len + 1
   let lower_sz := h_len + 1
   for rev in 1..n_pts do
     let idx := (n_pts - 1) - rev
-    for pop_step in 0..n_pts do
-      if h_len >= lower_sz then
-        let cr := cross2d hx[h_len - 2] hy[h_len - 2] hx[h_len - 1] hy[h_len - 1] px[idx] py[idx]
-        if cr <= 0.0 then
-          h_len := h_len - 1
-        else
-          h_len := h_len
-      else
-        h_len := h_len
+    while h_len >= lower_sz && cross2d hx[h_len - 2] hy[h_len - 2] hx[h_len - 1] hy[h_len - 1] px[idx] py[idx] <= 0.0 do
+      h_len := h_len - 1
     hx[h_len] := px[idx]
     hy[h_len] := py[idx]
     h_len := h_len + 1
