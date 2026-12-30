@@ -132,6 +132,36 @@ fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
         Some(Ok(value)) => Ok(Rc::from(value)),
     })
 }
+
+/// Whether an environment variable name looks like a secret and must be
+/// refused by public `env` (use `secret_env` instead).
+fn is_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    ["TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"]
+        .iter()
+        .any(|word| upper.contains(word))
+}
+
+/// `env`: a public variable of the environment; secret-looking names are
+/// refused with `Denied` before reading the environment.
+fn public_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    if is_secret_env_name(name) {
+        return Ok(Err(1));
+    }
+    secret_env(name)
+}
+
+/// `args`: the command-line arguments given to the program.
+fn cli_args() -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
+    let mut items = Vec::new();
+    for arg in std::env::args_os().skip(1) {
+        match arg.into_string() {
+            Ok(s) => items.push(Rc::from(s)),
+            Err(_) => return Ok(Err(2)),
+        }
+    }
+    Ok(Ok(Rc::new(items)))
+}
 "##;
 
 const RUNTIME_MATCHES: &str = r##"
@@ -308,6 +338,8 @@ const IO: &[&str] = &[
     "remove_file(",
     "exit_process(",
     "secret_env(",
+    "public_env(",
+    "cli_args(",
 ];
 
 /// Names that need the whole-number division part.

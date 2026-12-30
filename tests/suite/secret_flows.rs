@@ -803,3 +803,74 @@ fn paired_run_s3_noninterference_across_20_secret_pairs() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Public `env` refuses secret-looking variable names before reading the
+/// environment, while allowing public names; `secret_env` remains strictly
+/// taint-tracked as `secret Str`.
+#[test]
+fn public_env_refuses_secret_names_and_allows_public_ones() {
+    let dir = std::env::temp_dir().join(format!("ruchy-safe-env-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let prog = dir.join("safe_env.ruchy");
+    std::fs::write(
+        &prog,
+        "def main : Result (Result Str IoError, Result Str IoError, Result Str IoError) IoError :=\n\
+         \x20 let a := env \"PUBLIC_CONFIG\"\n\
+         \x20 let b := env \"GITHUB_TOKEN\"\n\
+         \x20 let c := env \"API_SECRET_KEY\"\n\
+         \x20 Ok (a, b, c)\n",
+    )
+    .expect("write prog");
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    for engine in ["vm", "jit"] {
+        let out = std::process::Command::new(bin)
+            .args(["run", "--engine", engine])
+            .arg(&prog)
+            .env("PUBLIC_CONFIG", "hello")
+            .env("GITHUB_TOKEN", "top-secret-token")
+            .env("API_SECRET_KEY", "top-secret-key")
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(0), "{engine}: {:?}", out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(
+            stdout, "Ok (Ok \"hello\", Err Denied, Err Denied)\n",
+            "{engine}: {stdout}"
+        );
+        assert!(!stdout.contains("top-secret"));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `args ()` returns arguments passed after `--` to `ruchy run` (and empty
+/// when none are passed).
+#[test]
+fn cli_args_passes_script_arguments_to_vm_and_jit() {
+    let dir = std::env::temp_dir().join(format!("ruchy-cli-args-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let prog = dir.join("args.ruchy");
+    std::fs::write(&prog, "def main : Result (Vec Str ?) IoError := args ()\n")
+        .expect("write prog");
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    for engine in ["vm", "jit"] {
+        let with_args = std::process::Command::new(bin)
+            .args(["run", "--engine", engine])
+            .arg(&prog)
+            .args(["--", "alpha", "beta"])
+            .output()
+            .expect("run with args");
+        assert_eq!(with_args.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&with_args.stdout),
+            "Ok [\"alpha\", \"beta\"]\n"
+        );
+        let no_args = std::process::Command::new(bin)
+            .args(["run", "--engine", engine])
+            .arg(&prog)
+            .output()
+            .expect("run without args");
+        assert_eq!(no_args.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&no_args.stdout), "Ok []\n");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
