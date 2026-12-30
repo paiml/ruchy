@@ -39,11 +39,15 @@ pub(crate) fn call(
         Prim::RemoveFile => remove_file(&args[0]),
         Prim::Exit => exit(&args[0]),
         Prim::Print => print(&args[0], out),
+        Prim::Exec => crate::proc::exec(&args[0], &args[1]),
+        Prim::ExecOk => crate::proc::exec_ok(&args[0], &args[1]),
+        Prim::Pipe => crate::proc::pipe(&args[0], &args[1], &args[2], &args[3]),
+        Prim::ExecTimeout => crate::proc::exec_timeout(&args[0], &args[1], &args[2]),
         _ => return None,
     })
 }
 
-fn text(v: &Value) -> Result<&str, Fault> {
+pub(crate) fn text(v: &Value) -> Result<&str, Fault> {
     match v {
         Value::Str(s) => Ok(s),
         _ => Err(bad("an `io` built-in given a value that is not a Str")),
@@ -51,7 +55,7 @@ fn text(v: &Value) -> Result<&str, Fault> {
 }
 
 /// What a built-in gives for an error of the system.
-fn refused(e: &Error) -> Result<Value, Fault> {
+pub(crate) fn refused(e: &Error) -> Result<Value, Fault> {
     let index = match e.kind() {
         ErrorKind::NotFound => NOT_FOUND,
         ErrorKind::PermissionDenied => DENIED,

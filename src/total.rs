@@ -94,6 +94,10 @@ type Callees = Map<String, Pos>;
 /// What one function shows on its own: the functions it relies on, or
 /// why it is outside the rules whatever they turn out to be.
 fn alone(types: &Types, f: &TFn) -> Result<Callees, Why> {
+    if f.effects.exec {
+        let why = "it has the `exec` effect, and an external process is not known to end";
+        return Err((f.pos, why.to_string()));
+    }
     if f.params.iter().any(|(_, ty)| has_fn(ty, types)) {
         let why = "it takes a function, and a function from outside is not known to end";
         return Err((f.pos, why.to_string()));

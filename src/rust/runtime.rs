@@ -182,6 +182,245 @@ fn cli_args() -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
 }
 "##;
 
+/// Demand-driven process helpers (direct OS exec without a shell).
+const RUNTIME_PROC: &str = r##"
+const MAX_PROC_OUTPUT: u64 = 16 * 1024 * 1024;
+
+fn scrub_secret_env(cmd: &mut std::process::Command) {
+    for (k, _) in std::env::vars_os() {
+        if is_secret_env_name(&k.to_string_lossy()) {
+            cmd.env_remove(k);
+        }
+    }
+}
+
+fn proc_drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::io::Result<std::thread::JoinHandle<std::io::Result<Vec<u8>>>> {
+    std::thread::Builder::new().spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(r) = pipe { r.take(MAX_PROC_OUTPUT + 1).read_to_end(&mut buf)?; }
+        Ok(buf)
+    })
+}
+
+fn proc_finish(h: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) -> Result<Result<Vec<u8>, u32>, Fault> {
+    match h.join() {
+        Ok(Ok(bytes)) if bytes.len() > MAX_PROC_OUTPUT as usize => Ok(Err(3)),
+        Ok(Ok(bytes)) => Ok(Ok(bytes)),
+        Ok(Err(e)) => refused(&e),
+        Err(_) => Ok(Err(3)),
+    }
+}
+
+fn proc_join_one(h: std::thread::JoinHandle<std::io::Result<Vec<u8>>>) {
+    let start = std::time::Instant::now();
+    let grace = std::time::Duration::from_millis(50);
+    while !h.is_finished() {
+        let rem = grace.saturating_sub(start.elapsed());
+        if rem.is_zero() { return; }
+        std::thread::sleep(rem.min(std::time::Duration::from_millis(5)));
+    }
+    let _ = h.join();
+}
+
+fn proc_wait_drains_for(
+    a: &std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    b: &std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    grace: std::time::Duration,
+) -> bool {
+    let start = std::time::Instant::now();
+    while !(a.is_finished() && b.is_finished()) {
+        let rem = grace.saturating_sub(start.elapsed());
+        if rem.is_zero() { return false; }
+        std::thread::sleep(rem.min(std::time::Duration::from_millis(5)));
+    }
+    true
+}
+
+fn proc_join_briefly(
+    a: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    b: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    grace: std::time::Duration,
+) {
+    let _ = proc_wait_drains_for(&a, &b, grace);
+    if a.is_finished() { let _ = a.join(); }
+    if b.is_finished() { let _ = b.join(); }
+}
+
+fn proc_capture_child(
+    mut child: std::process::Child,
+) -> Result<Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>), u32>, Fault> {
+    let out_reader = match proc_drain(child.stdout.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); return refused(&e); }
+    };
+    let err_reader = match proc_drain(child.stderr.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); proc_join_one(out_reader); return refused(&e); }
+    };
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = child.kill(); let _ = child.wait();
+            proc_join_briefly(out_reader, err_reader, std::time::Duration::from_millis(50));
+            return refused(&e);
+        }
+    };
+    let stdout = match proc_finish(out_reader)? {
+        Ok(b) => b,
+        Err(code) => { proc_join_one(err_reader); return Ok(Err(code)); }
+    };
+    let stderr = match proc_finish(err_reader)? {
+        Ok(b) => b,
+        Err(code) => return Ok(Err(code)),
+    };
+    Ok(Ok((status, stdout, stderr)))
+}
+
+fn proc_exec(prog: &str, args: &[Rc<str>]) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(prog);
+    scrub_secret_env(&mut cmd);
+    let child = match cmd.args(args.iter().map(|s| &**s)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let (status, out_bytes, err_bytes) = match proc_capture_child(child)? {
+        Ok(r) => r,
+        Err(code) => return Ok(Err(code)),
+    };
+    let (Ok(stdout), Ok(stderr)) = (String::from_utf8(out_bytes), String::from_utf8(err_bytes)) else {
+        return Ok(Err(2));
+    };
+    Ok(Ok((i64::from(status.code().unwrap_or(-1)), Rc::from(stdout), Rc::from(stderr))))
+}
+
+fn proc_exec_ok(prog: &str, args: &[Rc<str>]) -> Result<Result<Rc<str>, u32>, Fault> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(prog);
+    scrub_secret_env(&mut cmd);
+    let mut child = match cmd.args(args.iter().map(|s| &**s)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let mut out_bytes = Vec::new();
+    if let Some(r) = child.stdout.take() {
+        if let Err(e) = r.take(MAX_PROC_OUTPUT + 1).read_to_end(&mut out_bytes) {
+            let _ = child.kill(); let _ = child.wait();
+            return refused(&e);
+        }
+    }
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => return refused(&e),
+    };
+    if !status.success() || out_bytes.len() > MAX_PROC_OUTPUT as usize { return Ok(Err(3)); }
+    Ok(match String::from_utf8(out_bytes) {
+        Ok(stdout) => Ok(Rc::from(stdout)),
+        Err(_) => Err(2),
+    })
+}
+
+fn proc_pipe(p1: &str, a1: &[Rc<str>], p2: &str, a2: &[Rc<str>]) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
+    use std::process::{Command, Stdio};
+    let mut cmd1 = Command::new(p1);
+    scrub_secret_env(&mut cmd1);
+    let mut c1 = match cmd1.args(a1.iter().map(|s| &**s)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let Some(c1_stdout) = c1.stdout.take() else {
+        let _ = c1.kill(); let _ = c1.wait();
+        return Ok(Err(3));
+    };
+    let err1 = match proc_drain(c1.stderr.take()) {
+        Ok(h) => h,
+        Err(e) => { drop(c1_stdout); let _ = c1.kill(); let _ = c1.wait(); return refused(&e); }
+    };
+    let mut cmd2 = Command::new(p2);
+    scrub_secret_env(&mut cmd2);
+    cmd2.args(a2.iter().map(|s| &**s)).stdin(Stdio::from(c1_stdout)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let spawn2 = cmd2.spawn();
+    drop(cmd2);
+    let c2 = match spawn2 {
+        Ok(c) => c,
+        Err(e) => { let _ = c1.kill(); let _ = c1.wait(); proc_join_one(err1); return refused(&e); }
+    };
+    let (status2, out2_bytes, err2_bytes) = match proc_capture_child(c2)? {
+        Ok(r) => r,
+        Err(code) => { let _ = c1.kill(); let _ = c1.wait(); proc_join_one(err1); return Ok(Err(code)); }
+    };
+    let status1 = match c1.wait() {
+        Ok(s) => s,
+        Err(e) => { proc_join_one(err1); return refused(&e); }
+    };
+    let err1_bytes = match proc_finish(err1)? { Ok(b) => b, Err(code) => return Ok(Err(code)) };
+    let (Ok(stdout2), Ok(mut stderr), Ok(err2)) = (
+        String::from_utf8(out2_bytes),
+        String::from_utf8(err1_bytes),
+        String::from_utf8(err2_bytes),
+    ) else {
+        return Ok(Err(2));
+    };
+    stderr.push_str(&err2);
+    let c1_code = i64::from(status1.code().unwrap_or(-1));
+    let c2_code = i64::from(status2.code().unwrap_or(-1));
+    let code = if c2_code != 0 { c2_code } else { c1_code };
+    Ok(Ok((code, Rc::from(stdout2), Rc::from(stderr))))
+}
+
+fn proc_exec_timeout(timeout_ms: u64, prog: &str, args: &[Rc<str>]) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let mut cmd = Command::new(prog);
+    scrub_secret_env(&mut cmd);
+    let mut child = match cmd.args(args.iter().map(|s| &**s)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let out_reader = match proc_drain(child.stdout.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); return refused(&e); }
+    };
+    let err_reader = match proc_drain(child.stderr.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); proc_join_one(out_reader); return refused(&e); }
+    };
+    let start = Instant::now();
+    let limit = Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) => {
+                let rem = limit.saturating_sub(start.elapsed());
+                if rem.is_zero() {
+                    let _ = child.kill(); let _ = child.wait();
+                    proc_join_briefly(out_reader, err_reader, Duration::from_millis(50).min(limit));
+                    return Ok(Err(3));
+                }
+                std::thread::sleep(rem.min(Duration::from_millis(5)));
+            }
+            Err(e) => {
+                let _ = child.kill(); let _ = child.wait();
+                proc_join_briefly(out_reader, err_reader, Duration::from_millis(50).min(limit));
+                return refused(&e);
+            }
+        }
+    };
+    let remaining = limit.saturating_sub(start.elapsed());
+    if !proc_wait_drains_for(&out_reader, &err_reader, remaining.min(Duration::from_millis(250))) {
+        return Ok(Err(3));
+    }
+    let out_bytes = match proc_finish(out_reader)? { Ok(b) => b, Err(code) => return Ok(Err(code)) };
+    let err_bytes = match proc_finish(err_reader)? { Ok(b) => b, Err(code) => return Ok(Err(code)) };
+    let (Ok(stdout), Ok(stderr)) = (String::from_utf8(out_bytes), String::from_utf8(err_bytes)) else {
+        return Ok(Err(2));
+    };
+    Ok(Ok((i64::from(status.code().unwrap_or(-1)), Rc::from(stdout), Rc::from(stderr))))
+}
+"##;
+
 const RUNTIME_MATCHES: &str = r##"
 /// `secret.matches`: whether the two texts are the same. Every byte of
 /// `public` is compared, whatever the earlier ones gave.
@@ -358,7 +597,11 @@ const IO: &[&str] = &[
     "secret_env(",
     "public_env(",
     "cli_args(",
+    "proc_",
 ];
+
+/// Names that need the process part.
+const PROC: &[&str] = &["proc_"];
 
 /// Names that need the whole-number division part.
 const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];
@@ -411,6 +654,7 @@ const DET_MATH: &[&str] = &[
 /// names that need it.
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
+    (PROC, RUNTIME_PROC),
     (&["matches("], RUNTIME_MATCHES),
     (&["Held<"], super::held::RUNTIME_HELD),
     (WHOLE, RUNTIME_WHOLE),
@@ -431,15 +675,19 @@ const PARTS: &[(&[&str], &str)] = &[
 pub(super) fn assemble_runtime(body: &str, kernels: &str) -> String {
     let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
     let aprender = !kernels.is_empty();
+    let need_io = has(IO);
     let mut rt = String::new();
     if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if aprender || has(IO) || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
+    if aprender || need_io || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);
-    for (names, part) in PARTS {
+    if need_io {
+        rt.push_str(RUNTIME_IO);
+    }
+    for (names, part) in &PARTS[1..] {
         if has(names) {
             rt.push_str(part);
         }

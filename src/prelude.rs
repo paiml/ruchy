@@ -484,6 +484,22 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("remove_file", "Str -> Result () IoError", false),
     ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
+    (
+        "exec",
+        "Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
+    ("exec_ok", "Str -> Vec Str ? -> Result Str IoError", false),
+    (
+        "pipe",
+        "Str -> Vec Str ? -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
+    (
+        "exec_timeout",
+        "Nat -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
+        false,
+    ),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the
@@ -498,28 +514,14 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 /// itself goes to the server the program then calls.
 pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
 
-/// The built-ins that are `io`.
-const IO: [&str; 10] = [
-    "read_file",
-    "secret_file",
-    "secret_env",
-    "env_var",
-    "args",
-    "write_file",
-    "append_file",
-    "remove_file",
-    "exit",
-    "print",
-];
-
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
-    if name == "tool" || name == "declassify.authorization" {
-        Effects::MCP
-    } else if IO.contains(&name) {
-        Effects::IO
-    } else {
-        Effects::PURE
+    match name {
+        "tool" | "declassify.authorization" => Effects::MCP,
+        "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "write_file"
+        | "append_file" | "remove_file" | "exit" | "print" => Effects::IO,
+        "exec" | "exec_ok" | "pipe" | "exec_timeout" => Effects::EXEC,
+        _ => Effects::PURE,
     }
 }
 

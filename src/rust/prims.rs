@@ -251,6 +251,10 @@ impl<'m> Emit<'m> {
             "append_file" => self.io(&format!("{{ let path = {}; let text = {}; append_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
             "remove_file" => self.io(&format!("remove_file(&{})", arg(0)?), ret)?,
             "exit" => self.io(&format!("exit_process({})", arg(0)?), ret)?,
+            "exec" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
+            "exec_ok" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec_ok(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
+            "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
+            "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
             "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
                 let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));
@@ -368,11 +372,16 @@ impl<'m> Emit<'m> {
         let (ok_ty, failed) =
             Self::result_args(ret, "an `io` built-in gives a value that is no `Result`")?;
         let (result, error) = (self.made(ret), self.made(failed));
-        let ok_arm = if matches!(bare(ok_ty), Ty::Tuple(ts) if ts.is_empty()) {
-            let unit = self.made(ok_ty);
-            format!("Ok(()) => Rc::new({result}::V0({unit}()))")
-        } else {
-            format!("Ok(n) => Rc::new({result}::V0(n))")
+        let ok_arm = match bare(ok_ty) {
+            Ty::Tuple(ts) if ts.is_empty() => {
+                let unit = self.made(ok_ty);
+                format!("Ok(()) => Rc::new({result}::V0({unit}()))")
+            }
+            Ty::Tuple(ts) if ts.len() == 3 => {
+                let tup = self.made(ok_ty);
+                format!("Ok((a, b, c)) => Rc::new({result}::V0({tup}(a, b, c)))")
+            }
+            _ => format!("Ok(n) => Rc::new({result}::V0(n))"),
         };
         Ok(format!(
             "{{ match {call}? {{ {ok_arm}, Err(0) => Rc::new({result}::V1(Rc::new({error}::V0()))), Err(1) => Rc::new({result}::V1(Rc::new({error}::V1()))), Err(2) => Rc::new({result}::V1(Rc::new({error}::V2()))), Err(_) => Rc::new({result}::V1(Rc::new({error}::V3()))) }} }}"

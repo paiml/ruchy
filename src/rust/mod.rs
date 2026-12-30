@@ -162,7 +162,7 @@ impl RustSchedule {
 }
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 129] = [
+pub const PRIMS: [&str; 133] = [
     "sum",
     "map",
     "fold",
@@ -241,6 +241,10 @@ pub const PRIMS: [&str; 129] = [
     "append_file",
     "remove_file",
     "exit",
+    "exec",
+    "exec_ok",
+    "pipe",
+    "exec_timeout",
     "secret_file",
     "secret_env",
     "env_var",
@@ -566,8 +570,6 @@ fn func_proofs(
     Ok(())
 }
 
-/// what the unchecked access needs. `found` is `oblige::all` of the
-/// module after `vc::mark`.
 fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>> {
     let mut map = HashMap::default();
     let mut at = 0;

@@ -155,6 +155,10 @@ pub(crate) enum Prim {
     RemoveFile,
     Exit,
     Print,
+    Exec,
+    ExecOk,
+    Pipe,
+    ExecTimeout,
     /// The call of a tool on another server.
     McpCall,
 }
@@ -292,6 +296,10 @@ impl Prim {
             "remove_file" => Prim::RemoveFile,
             "exit" => Prim::Exit,
             "print" => Prim::Print,
+            "exec" => Prim::Exec,
+            "exec_ok" => Prim::ExecOk,
+            "pipe" => Prim::Pipe,
+            "exec_timeout" => Prim::ExecTimeout,
             "tool" => Prim::McpCall,
             _ => return None,
         })
@@ -388,7 +396,9 @@ impl Prim {
             | Prim::Trace
             | Prim::SecretMatches
             | Prim::WriteFile
-            | Prim::AppendFile => 2,
+            | Prim::AppendFile
+            | Prim::Exec
+            | Prim::ExecOk => 2,
             Prim::Fold
             | Prim::ClampF64
             | Prim::LerpF64
@@ -404,13 +414,15 @@ impl Prim {
             | Prim::QrQ
             | Prim::Irfft
             | Prim::Dft
-            | Prim::Reshape => 3,
+            | Prim::Reshape
+            | Prim::ExecTimeout => 3,
             Prim::QrSolve
             | Prim::Fft2
             | Prim::Matmul
             | Prim::BatchMatmul
             | Prim::Outer
             | Prim::McpCall
+            | Prim::Pipe
             | Prim::KnnGraph => 4,
             Prim::Trmm
             | Prim::Fft3
