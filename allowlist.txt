@@ -11,3 +11,4 @@ ruchy-cot
 ruchy-embed
 ruchy-grammar-oracle
 ruchy-lower
+ruchy-quant

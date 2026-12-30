@@ -882,22 +882,25 @@ mod tests {
         let is_cot = |p: &&&str| p.starts_with("name = \"ruchy-cot\"\n");
         let is_grammar = |p: &&&str| p.starts_with("name = \"ruchy-grammar-oracle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
+        let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let embed_count = packages.iter().filter(is_embed).count();
         let cot_count = packages.iter().filter(is_cot).count();
         let grammar_count = packages.iter().filter(is_grammar).count();
         let lower_count = packages.iter().filter(is_lower).count();
+        let quant_count = packages.iter().filter(is_quant).count();
         assert!(embed_count <= 1);
         assert!(cot_count <= 1);
         assert!(grammar_count <= 1);
         assert!(lower_count <= 1);
+        assert!(quant_count <= 1);
         assert_eq!(
             packages.len(),
-            6 + embed_count + cot_count + grammar_count + lower_count
+            6 + embed_count + cot_count + grammar_count + lower_count + quant_count
         );
         for p in packages
             .iter()
-            .filter(|p| is_embed(p) || is_cot(p) || is_grammar(p) || is_lower(p))
+            .filter(|p| is_embed(p) || is_cot(p) || is_grammar(p) || is_lower(p) || is_quant(p))
         {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
