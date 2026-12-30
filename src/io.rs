@@ -22,11 +22,18 @@ pub(crate) type Out<'a> = &'a (dyn Fn(&[u8]) -> Result<(), Error> + Sync);
 
 /// Runs the built-in `prim` if it is one of the `io` functions. `args`
 /// has as many values as the built-in takes.
-pub(crate) fn call(prim: Prim, args: &[Value], out: Out) -> Option<Result<Value, Fault>> {
+pub(crate) fn call(
+    prim: Prim,
+    args: &[Value],
+    cli_args: &[String],
+    out: Out,
+) -> Option<Result<Value, Fault>> {
     Some(match prim {
         Prim::ReadFile | Prim::SecretFile => read_file(&args[0]),
         Prim::SecretMatches => matches(&args[0], &args[1]),
         Prim::SecretEnv => secret_env(&args[0]),
+        Prim::EnvVar => public_env(&args[0]),
+        Prim::Args => cli_args_val(&args[0], cli_args),
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::AppendFile => append_file(&args[0], &args[1]),
         Prim::RemoveFile => remove_file(&args[0]),
@@ -68,6 +75,62 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
     match String::from_utf8(bytes) {
         Ok(s) => Ok(variant(OK, vec![Value::Str(Rc::from(s))])),
         Err(_) => Ok(err(NOT_TEXT, Vec::new())),
+    }
+}
+
+/// Substrings that mark an environment variable name as secret.
+/// Public `env_var` refuses any name whose uppercase form contains one of these
+/// before reading the environment; callers must use `secret_env` instead.
+const SECRET_ENV_TOKENS: [&str; 17] = [
+    "TOKEN",
+    "SECRET",
+    "KEY",
+    "PASSWORD",
+    "PASSWD",
+    "PASSPHRASE",
+    "CREDENTIAL",
+    "CREDS",
+    "AUTH",
+    "BEARER",
+    "COOKIE",
+    "JWT",
+    "WEBHOOK",
+    "_PASS",
+    "_PWD",
+    "DATABASE_URL",
+    "PRIVATE",
+];
+
+/// Whether `name` looks like a secret environment variable.
+pub(crate) fn is_secret_env_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SECRET_ENV_TOKENS.iter().any(|word| upper.contains(word))
+}
+
+/// `env_var name`: a public variable of the environment. Refuses secret-looking
+/// names with `Denied` before consulting `std::env::var_os`.
+fn public_env(name: &Value) -> Result<Value, Fault> {
+    let name = text(name)?;
+    if is_secret_env_name(name) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    Ok(match env(name) {
+        Ok(value) => variant(OK, vec![Value::Str(Rc::from(value))]),
+        Err(index) => err(index, Vec::new()),
+    })
+}
+
+/// `args ()`: the command-line arguments passed to the program.
+fn cli_args_val(unit: &Value, cli_args: &[String]) -> Result<Value, Fault> {
+    match unit {
+        Value::Agg(items) if items.is_empty() => {
+            let items = cli_args
+                .iter()
+                .map(|s| Value::Str(Rc::from(s.as_str())))
+                .collect();
+            Ok(variant(OK, vec![Value::agg(items)]))
+        }
+        _ => Err(bad("`args` given a value that is not ()")),
     }
 }
 
@@ -221,7 +284,7 @@ mod tests {
 
     fn run(prim: Prim, args: &[Value]) -> Value {
         assert_eq!(args.len(), prim.arity());
-        match call(prim, args, &quiet) {
+        match call(prim, args, &[], &quiet) {
             Some(Ok(v)) => v,
             _ => panic!("no value"),
         }
@@ -335,17 +398,78 @@ mod tests {
     }
 
     #[test]
+    fn public_env_refuses_secret_names_and_reads_public_ones() {
+        let path = std::env::var("PATH").expect("PATH is set and is text");
+        is(
+            &run(Prim::EnvVar, &[s("PATH")]),
+            &variant(OK, vec![s(&path)]),
+        );
+        for name in ["RUCHY_TEST_NO_SUCH_VARIABLE", "", "A=B", "A\0B"] {
+            is(&run(Prim::EnvVar, &[s(name)]), &no(NOT_FOUND));
+        }
+        for secret in [
+            "GITHUB_TOKEN",
+            "github_token",
+            "API_SECRET_KEY",
+            "MY_SECRET",
+            "SSH_KEY",
+            "DB_PASSWORD",
+            "USER_PASSWD",
+            "GPG_PASSPHRASE",
+            "GCP_CREDENTIAL_FILE",
+            "AWS_CREDS",
+            "OAUTH_CLIENT",
+            "API_BEARER",
+            "SESSION_COOKIE",
+            "APP_JWT",
+            "SLACK_WEBHOOK",
+            "DB_PASS",
+            "ADMIN_PWD",
+            "DATABASE_URL",
+            "TLS_PRIVATE_PEM",
+            "my_Jwt_Val",
+        ] {
+            is(&run(Prim::EnvVar, &[s(secret)]), &no(DENIED));
+        }
+    }
+
+    #[test]
+    fn args_returns_cli_arguments() {
+        let unit = Value::agg(Vec::new());
+        let got = call(
+            Prim::Args,
+            std::slice::from_ref(&unit),
+            &["alpha".to_string(), "beta".to_string()],
+            &quiet,
+        )
+        .unwrap()
+        .ok()
+        .unwrap();
+        is(
+            &got,
+            &variant(OK, vec![Value::agg(vec![s("alpha"), s("beta")])]),
+        );
+        is(
+            &run(Prim::Args, &[unit]),
+            &variant(OK, vec![Value::agg(Vec::new())]),
+        );
+    }
+
+    #[test]
     fn print_writes_the_line_and_counts_it() {
         let seen = Mutex::new(Vec::new());
         let keep = |bytes: &[u8]| {
             seen.lock().unwrap().extend_from_slice(bytes);
             Ok(())
         };
-        let got = call(Prim::Print, &[s("hi")], &keep).unwrap().ok().unwrap();
+        let got = call(Prim::Print, &[s("hi")], &[], &keep)
+            .unwrap()
+            .ok()
+            .unwrap();
         is(&got, &ok_count(3));
         assert_eq!(*seen.lock().unwrap(), b"hi\n");
         let closed = |_: &[u8]| Err(Error::from(ErrorKind::BrokenPipe));
-        let got = call(Prim::Print, &[s("hi")], &closed)
+        let got = call(Prim::Print, &[s("hi")], &[], &closed)
             .unwrap()
             .ok()
             .unwrap();
@@ -357,7 +481,7 @@ mod tests {
         let n = Value::Nat(0);
         let internal = |prim, args: &[Value]| {
             assert!(matches!(
-                call(prim, args, &quiet),
+                call(prim, args, &[], &quiet),
                 Some(Err(Fault::Internal(_)))
             ));
         };
@@ -366,6 +490,8 @@ mod tests {
         internal(Prim::SecretMatches, &[n.clone(), s("x")]);
         internal(Prim::SecretMatches, &[s("x"), n.clone()]);
         internal(Prim::SecretEnv, std::slice::from_ref(&n));
+        internal(Prim::EnvVar, std::slice::from_ref(&n));
+        internal(Prim::Args, std::slice::from_ref(&n));
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
         internal(Prim::AppendFile, &[n.clone(), s("x")]);
@@ -373,6 +499,6 @@ mod tests {
         internal(Prim::RemoveFile, std::slice::from_ref(&n));
         internal(Prim::Exit, std::slice::from_ref(&n));
         internal(Prim::Print, std::slice::from_ref(&n));
-        assert!(call(Prim::Sum, &[n], &quiet).is_none());
+        assert!(call(Prim::Sum, &[n], &[], &quiet).is_none());
     }
 }

@@ -245,6 +245,8 @@ impl<'m> Emit<'m> {
             "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
             "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
+            "env_var" => self.io(&format!("public_env(&{})", arg(0)?), ret)?,
+            "args" => self.io(&format!("{{ let _ = {}; cli_args() }}", arg(0)?), ret)?,
             "write_file" => self.io(&format!("{{ let path = {}; let text = {}; write_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
             "append_file" => self.io(&format!("{{ let path = {}; let text = {}; append_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
             "remove_file" => self.io(&format!("remove_file(&{})", arg(0)?), ret)?,

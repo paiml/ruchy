@@ -467,6 +467,8 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("secret_file", "Str -> Result (secret Str) IoError", false),
     // One bit of a secret, made public on purpose.
     ("secret_env", "Str -> Result (secret Str) IoError", false),
+    ("env_var", "Str -> Result Str IoError", false),
+    ("args", "() -> Result (Vec Str ?) IoError", false),
     ("secret.matches", "secret Str -> Str -> Bool", true),
     // The parser writes it for `declassify authorization`: from here
     // on, this run sends the text as the bearer token of every call of
@@ -497,10 +499,12 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
 
 /// The built-ins that are `io`.
-const IO: [&str; 8] = [
+const IO: [&str; 10] = [
     "read_file",
     "secret_file",
     "secret_env",
+    "env_var",
+    "args",
     "write_file",
     "append_file",
     "remove_file",

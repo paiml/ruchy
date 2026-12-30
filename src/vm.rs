@@ -126,6 +126,16 @@ pub fn run_with(
     out: &mut (dyn Write + Send),
     engine: Engine,
 ) -> Result<String, Fault> {
+    run_with_args(module, &[], out, engine)
+}
+
+/// `run_with` with script command-line arguments returned by `args ()`.
+pub fn run_with_args(
+    module: &Module,
+    cli_args: &[String],
+    out: &mut (dyn Write + Send),
+    engine: Engine,
+) -> Result<String, Fault> {
     let out = Mutex::new(out);
     // A writer that panicked holding the lock left nothing half done
     // that a later write could harm.
@@ -134,7 +144,7 @@ pub fn run_with(
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    let mut ran = stack::deep(|| run_here(module, &write, engine, &["main"]))?;
+    let mut ran = stack::deep(|| run_here(module, cli_args, &write, engine, &["main"]))?;
     ran.pop().unwrap_or_else(|| Err(bad("nothing ran")))
 }
 
@@ -154,18 +164,19 @@ pub fn run_each(
             .unwrap_or_else(PoisonError::into_inner)
             .write_all(bytes)
     };
-    stack::deep(|| run_here(module, &write, engine, names))
+    stack::deep(|| run_here(module, &[], &write, engine, names))
 }
 
 fn run_here(
     module: &Module,
+    cli_args: &[String],
     out: crate::io::Out,
     engine: Engine,
     names: &[&str],
 ) -> Result<Vec<Result<String, Fault>>, Fault> {
     let ready = Ready::new(module, engine)?;
     let run = |name: &&str| {
-        let value = ready.call(name, Vec::new(), out)?;
+        let value = ready.call_with_args(name, Vec::new(), cli_args, out)?;
         let ret = module.fns.iter().find(|f| f.name == **name).map(|f| &f.ret);
         let ret = ret.ok_or_else(|| bad("a function that ran is not there"))?;
         Ok(show(&value, ret, &module.types))
@@ -224,6 +235,16 @@ impl<'m> Ready<'m> {
         args: Vec<Value>,
         out: crate::io::Out,
     ) -> Result<Value, Fault> {
+        self.call_with_args(name, args, &[], out)
+    }
+
+    pub(crate) fn call_with_args(
+        &self,
+        name: &str,
+        args: Vec<Value>,
+        cli_args: &[String],
+        out: crate::io::Out,
+    ) -> Result<Value, Fault> {
         let Some(index) = self.module.fns.iter().position(|f| f.name == name) else {
             return Err(Fault::Entry(format!("the program has no `{name}`")));
         };
@@ -242,6 +263,7 @@ impl<'m> Ready<'m> {
             ))]
             jit,
             prog: &self.prog,
+            cli_args,
             out,
             #[cfg(all(
                 any(target_arch = "x86_64", target_arch = "aarch64"),
@@ -303,6 +325,8 @@ struct Vm<'p> {
     ))]
     jit: Option<&'p crate::jit::Jit>,
     prog: &'p Program,
+    /// Command-line arguments given to the script for `args ()`.
+    cli_args: &'p [String],
     /// Where `print` writes.
     out: crate::io::Out<'p>,
     /// Where machine code records the calls it had in progress.
@@ -1092,13 +1116,15 @@ impl Vm<'_> {
             Prim::ReadFile
             | Prim::SecretFile
             | Prim::SecretEnv
+            | Prim::EnvVar
+            | Prim::Args
             | Prim::SecretMatches
             | Prim::WriteFile
             | Prim::AppendFile
             | Prim::RemoveFile
             | Prim::Exit
             | Prim::Print => {
-                let value = crate::io::call(prim, &args, self.out)
+                let value = crate::io::call(prim, &args, self.cli_args, self.out)
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
                 Ok(Next::Value(value))
             }
