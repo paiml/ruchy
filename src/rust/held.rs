@@ -10,15 +10,18 @@ use std::fmt::Write as _;
 /// The `Held` of the emitted program.
 pub(super) const RUNTIME_HELD: &str = "
 /// A pointer by which a type holds values of itself. What lies more than 500
-/// of them deep is put on a list and freed after the rest, not by one more call.
-struct Held<T: 'static>(Option<Rc<T>>);
+/// of them deep is put on a list and freed or compared after the rest, not by
+/// one more call.
+struct Held<T: ?Sized + 'static>(Option<Rc<T>>);
 
 thread_local! {
     static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LATER: std::cell::RefCell<Vec<Rc<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static LATER: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
+    static EQ_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EQ_LATER: std::cell::RefCell<Vec<Box<dyn FnOnce() -> bool>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-impl<T> Drop for Held<T> {
+impl<T: ?Sized> Drop for Held<T> {
     #[inline]
     fn drop(&mut self) {
         if self.0.as_ref().is_none_or(|rc| Rc::strong_count(rc) > 1) {
@@ -33,7 +36,7 @@ impl<T> Drop for Held<T> {
             }
             DEPTH.set(depth);
         } else if let Some(rc) = self.0.take() {
-            LATER.with_borrow_mut(|later| later.push(rc));
+            LATER.with_borrow_mut(|later| later.push(Box::new(rc)));
         }
     }
 }
@@ -45,19 +48,47 @@ fn free_later() {
     }
 }
 
-impl<T> Clone for Held<T> {
+impl<T: ?Sized> Clone for Held<T> {
     fn clone(&self) -> Self {
         Held(self.0.clone())
     }
 }
 
-impl<T: PartialEq> PartialEq for Held<T> {
+impl<T: ?Sized + PartialEq + 'static> PartialEq for Held<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
+        let (Some(a), Some(b)) = (&self.0, &other.0) else {
+            return self.0.is_none() && other.0.is_none();
+        };
+        let depth = EQ_DEPTH.get();
+        if depth < 500 {
+            EQ_DEPTH.set(depth + 1);
+            let mut ok = a == b;
+            if depth == 0 {
+                ok = eq_later(ok);
+            }
+            EQ_DEPTH.set(depth);
+            ok
+        } else {
+            let (a, b) = (Rc::clone(a), Rc::clone(b));
+            EQ_LATER.with_borrow_mut(|later| later.push(Box::new(move || a == b)));
+            true
+        }
     }
 }
 
-impl<T> std::ops::Deref for Held<T> {
+#[inline(never)]
+fn eq_later(mut ok: bool) -> bool {
+    while ok {
+        let Some(check) = EQ_LATER.with_borrow_mut(Vec::pop) else {
+            break;
+        };
+        ok = check();
+    }
+    EQ_LATER.with_borrow_mut(Vec::clear);
+    ok
+}
+
+impl<T: ?Sized> std::ops::Deref for Held<T> {
     type Target = Rc<T>;
     fn deref(&self) -> &Rc<T> {
         self.0.as_ref().expect(\"it is taken only when it is freed\")
@@ -148,7 +179,7 @@ impl Emit<'_> {
                     let (ps, r) = (self.tys(ps)?, self.ty(r)?);
                     let ps: String = ps.iter().map(|p| format!(", {p}")).collect();
                     format!(
-                        "#[derive(Clone)]\nstruct T{i}(Rc<dyn Fn(&mut Rt{ps}) -> Result<{r}, Box<Fault>>>);\n\n\
+                        "#[derive(Clone)]\nstruct T{i}(Held<dyn Fn(&mut Rt{ps}) -> Result<{r}, Box<Fault>>>);\n\n\
                          impl PartialEq for T{i} {{\n    fn eq(&self, _: &Self) -> bool {{\n        false\n    }}\n}}"
                     )
                 }

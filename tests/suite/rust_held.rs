@@ -155,13 +155,68 @@ fn a_thread_is_made_only_for_values_that_can_nest() {
     }
 }
 
-/// A chain of `fun`s is freed by a call for each: more than the main thread's
-/// stack has room for.
+/// A chain of `fun`s is freed without a call for each, at 5,000,000 levels.
 #[test]
 fn a_long_chain_of_funs_is_freed() {
-    let (types, main) = chain(400_000);
-    let (_, out) = both("held-funs", &format!("{types}def main : {main}\n"), false);
+    let (types, main) = chain(5_000_000);
+    let (_, out) = both(
+        "held-funs-5m",
+        &format!("{types}def main : {main}\n"),
+        false,
+    );
     assert_eq!(out.trim(), "One 1");
+}
+
+/// Comparing two 4-field records nested 5,000,000 levels deep does not
+/// overflow the stack, and checks all the way to the deepest level (including
+/// when equal and when differing only at the bottom).
+#[test]
+fn a_value_of_five_million_levels_is_compared() {
+    let src = "type R := { a : Int, b : Int, c : Int, next : Option R }
+def build (leaf : Int) (n : Int) : R :=
+  let mut t : R := { a := leaf, b := 2, c := 3, next := None }
+  for i in 0..n do
+    t := { a := 1, b := 2, c := 3, next := Some t }
+  t
+def main : (Bool, Bool) :=
+  let x := build 0 5000000
+  let y := build 0 5000000
+  let z := build 1 5000000
+  (x == y, x == z)
+";
+    let (_, out) = both("held-eq-5m", src, false);
+    assert_eq!(out.trim(), "(true, false)");
+}
+
+/// Comparing a deep value with `NaN` at the bottom still returns `false`
+/// (no pointer-equality shortcut).
+#[test]
+fn a_deep_value_with_nan_is_never_equal_to_itself() {
+    let src = "type R := { x : f64, next : Option R }
+def main : Bool :=
+  let mut t : R := { x := 0.0 / 0.0, next := None }
+  for i in 0..1000 do
+    t := { x := 1.0, next := Some t }
+  t == t
+";
+    let (_, out) = both("held-eq-nan", src, false);
+    assert_eq!(out.trim(), "false");
+}
+
+/// Printing a 4-field record nested 5,000,000 levels deep does not overflow
+/// the stack, and matches the interpreter's exact output.
+#[test]
+fn a_value_of_five_million_levels_is_printed() {
+    let src = "type R := { a : Int, b : Int, c : Int, next : Option R }
+def main : R :=
+  let mut t : R := { a := 0, b := 1, c := 2, next := None }
+  for i in 0..5000000 do
+    t := { a := 3, b := 4, c := 5, next := Some t }
+  t
+";
+    let (_, out) = both("held-print-5m", src, false);
+    assert!(out.starts_with("{a := 3, b := 4, c := 5, next := Some {a := 3,"));
+    assert!(out.contains("{a := 0, b := 1, c := 2, next := None}"));
 }
 
 /// 90,000 calls are more than the main thread's stack has room for, and
