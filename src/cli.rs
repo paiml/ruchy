@@ -249,7 +249,7 @@ pub fn run_with(
 fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
     let ok_or_err = |res: Result<String, (String, i32)>| match res {
         Ok(s) => (Ok(s), OK),
-        Err((e, c)) => (Err(e), c as u8),
+        Err((e, c)) => (Err(e), u8::try_from(c).unwrap_or(1)),
     };
     match (command, tail) {
         ("check", [flag, schema, file])
@@ -257,9 +257,13 @@ fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
         {
             Some(ok_or_err(crate::pretrain::cli_check(file)))
         }
+        ("check", [flag, schema]) if flag == "--schema" && schema == "pretrain" => Some((
+            Err("missing file for `check --schema pretrain <file>`\n".to_string()),
+            USAGE,
+        )),
         ("check", [flag, schema, ..]) if flag == "--schema" => Some((
             Err(format!(
-                "unknown --schema `{schema}` (expected `pretrain`)\n"
+                "unknown or malformed --schema `{schema}` (expected `pretrain`)\n"
             )),
             USAGE,
         )),
@@ -286,6 +290,12 @@ fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
         {
             Some(ok_or_err(crate::pretrain::cli_transpile(file, Some(dir))))
         }
+        ("transpile", [flag, schema]) if flag == "--schema" && schema == "pretrain" => Some((
+            Err(
+                "missing file for `transpile --schema pretrain [--out <dir>] <file>`\n".to_string(),
+            ),
+            USAGE,
+        )),
         ("transpile", [flag, schema, ..]) if flag == "--schema" => Some((
             Err(format!(
                 "unknown or malformed --schema `{schema}` (expected `pretrain`)\n"

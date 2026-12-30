@@ -96,7 +96,12 @@ fn yaml_double_quoted(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\x7f' => {
+            c if c.is_control()
+                || matches!(
+                    c,
+                    '\u{2028}' | '\u{2029}' | '\u{FEFF}' | '\u{FFFE}' | '\u{FFFF}'
+                ) =>
+            {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -167,18 +172,24 @@ pub fn emit_lean_obligations(ir: &PretrainIr) -> String {
     for (idx, stage) in ir.stages.iter().enumerate() {
         let mut weights = stage.weights.clone();
         weights.sort_by(|a, b| a.domain.cmp(&b.domain).then_with(|| a.bps.cmp(&b.bps)));
-        let sum_expr = if weights.is_empty() {
-            "0".to_string()
+        let (sum_expr, pos_clause) = if weights.is_empty() {
+            ("0".to_string(), "False".to_string())
         } else {
-            weights
+            let sum = weights
                 .iter()
                 .map(|w| w.bps.to_string())
                 .collect::<Vec<String>>()
-                .join(" + ")
+                .join(" + ");
+            let pos = weights
+                .iter()
+                .map(|w| format!("0 < {}", w.bps))
+                .collect::<Vec<String>>()
+                .join(" ∧ ");
+            (sum, pos)
         };
         let _ = writeln!(
             out,
-            "theorem stage_{idx}_bps : {sum_expr} = 10000 := by decide"
+            "theorem stage_{idx}_bps : {sum_expr} = 10000 ∧ {pos_clause} := by decide"
         );
     }
     let _ = writeln!(out, "end PretrainConfigCheck");

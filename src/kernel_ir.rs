@@ -169,8 +169,9 @@ pub struct ProofReceipt {
 
 impl ProofReceipt {
     /// Construct a validated `ProofReceipt` matching `Ruchy.ML.PV004.ProofReceipt`.
-    /// Rejects any unverified flag, empty identifier/theorem, or malformed SHA-256 hex digest.
-    pub fn from_lean_verification(
+    /// Restricted to `pub(crate)` so external callers cannot forge receipts without Lean 4.37.1.
+    #[allow(dead_code)]
+    pub(crate) fn from_lean_verification(
         obligation_id: String,
         lean_theorem: String,
         ir_sha256_hex: String,
@@ -365,6 +366,7 @@ impl KernelIr {
 /// every `enables_bounds_elision` obligation has a verified receipt bound to this
 /// exact `KernelIr` SHA-256 digest with zero `sorry` and zero Mathlib.
 pub fn verify_elision_receipts(ir: &KernelIr, receipts: &[ProofReceipt]) -> Result<(), EmitError> {
+    ir.tile.validate()?;
     let expected_hash = ir.canonical_sha256_hex();
     let elision_obs: Vec<&ProofObligationNode> = ir
         .obligations
@@ -541,6 +543,10 @@ mod tests {
         a.tile.block_k = 0;
         assert!(matches!(
             a.tile.validate(),
+            Err(EmitError::InvalidTileSpec { .. })
+        ));
+        assert!(matches!(
+            verify_elision_receipts(&a, &[]),
             Err(EmitError::InvalidTileSpec { .. })
         ));
     }

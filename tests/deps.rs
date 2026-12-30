@@ -65,9 +65,11 @@ fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<std::path::PathBu
     for entry in entries {
         let path = entry.expect("dir entry").path();
         let meta = fs::symlink_metadata(&path).expect("symlink_metadata");
-        if meta.file_type().is_symlink() {
-            continue;
-        }
+        assert!(
+            !meta.file_type().is_symlink(),
+            "PV-RUCHY-ML-001 VIOLATION: symlink forbidden in compliance-checked tree: {}",
+            path.display()
+        );
         if meta.is_dir() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if name.starts_with('.') {
@@ -157,28 +159,52 @@ fn src_loc_budget_enforced() {
     );
 }
 
+fn skip_string_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+    out.push(bytes[start]);
+    let mut i = start + 1;
+    while i < bytes.len() {
+        let b = bytes[i];
+        out.push(b);
+        i += 1;
+        if b == b'\\' && i < bytes.len() {
+            out.push(bytes[i]);
+            i += 1;
+        } else if b == b'"' {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
 fn strip_lean_comments(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     let mut depth = 0usize;
     while i < bytes.len() {
-        let pair = bytes.get(i..i + 2);
-        if pair == Some(b"/-") {
-            depth += 1;
-            i += 2;
-        } else if depth > 0 && pair == Some(b"-/") {
-            depth -= 1;
-            i += 2;
-        } else if depth == 0 && pair == Some(b"--") {
-            while i < bytes.len() && bytes[i] != b'\n' {
+        match (depth, bytes[i], bytes.get(i..i + 2)) {
+            (0, b'"', _) => i = skip_string_literal(bytes, i, &mut out),
+            (_, _, Some(b"/-")) => {
+                depth += 1;
+                i += 2;
+            }
+            (d, _, Some(b"-/")) if d > 0 => {
+                depth -= 1;
+                i += 2;
+            }
+            (0, _, Some(b"--")) => i = skip_line_comment(bytes, i),
+            (0, b, _) | (_, b @ b'\n', _) => {
+                out.push(b);
                 i += 1;
             }
-        } else {
-            if depth == 0 || bytes[i] == b'\n' {
-                out.push(bytes[i]);
-            }
-            i += 1;
+            _ => i += 1,
         }
     }
     String::from_utf8(out).expect("valid utf-8 after comment strip")
@@ -192,12 +218,14 @@ fn assert_clean_lean_file(path: &Path) {
             .split(|c: char| !c.is_alphanumeric() && c != '_')
             .filter(|t| !t.is_empty())
             .collect();
-        assert!(
-            !tokens.contains(&"sorry") && !tokens.contains(&"admit"),
-            "incomplete proof token in {}:{}",
-            path.display(),
-            idx + 1
-        );
+        for forbidden in ["sorry", "sorryAx", "admit", "axiom"] {
+            assert!(
+                !tokens.contains(&forbidden),
+                "forbidden proof/axiom token `{forbidden}` in {}:{}",
+                path.display(),
+                idx + 1
+            );
+        }
         assert!(
             !tokens.contains(&"Mathlib"),
             "forbidden Mathlib reference in {}:{}",
@@ -211,10 +239,15 @@ fn assert_clean_lean_file(path: &Path) {
 fn ruchy_ml_lean_contracts_have_zero_sorry_and_zero_mathlib() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/lean/RuchyML");
     let lakefile = fs::read_to_string(root.join("lakefile.toml")).expect("read lakefile.toml");
+    let compact: String = lakefile.chars().filter(|c| !c.is_whitespace()).collect();
     assert!(
-        !lakefile.contains("[[require]]") && !lakefile.to_ascii_lowercase().contains("mathlib"),
+        !compact.contains("[[require]]") && !compact.to_ascii_lowercase().contains("mathlib"),
         "contracts/lean/RuchyML/lakefile.toml must have zero dependencies and zero Mathlib"
     );
+
+    // Self-test: string literal containing "/-" must not hide a trailing sorry
+    let tricked = strip_lean_comments("def s := \"/-\"\ntheorem bad : False := by sorry\n");
+    assert!(tricked.contains("sorry"));
 
     let mut lean_files = Vec::new();
     collect_files_with_ext(&root, "lean", &mut lean_files);

@@ -81,12 +81,49 @@ fn collect_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
-fn license_for_source(label: &str) -> &'static str {
-    if label == "examples-yaml" {
+fn license_for_source(label: &str, root: &Path) -> &'static str {
+    let is_builtin_examples = root == Path::new("examples")
+        || root == Path::new("examples/yaml")
+        || root.starts_with("examples");
+    if label == "examples-yaml" && is_builtin_examples && root.is_relative() {
         "Apache-2.0"
     } else {
         "unknown"
     }
+}
+
+fn validate_non_symlink_dir(label: &str, root: &Path) -> Result<(), String> {
+    let mut prefix = PathBuf::new();
+    for comp in root.components() {
+        match comp {
+            std::path::Component::CurDir => continue,
+            other => prefix.push(other.as_os_str()),
+        }
+        let meta = fs::symlink_metadata(&prefix)
+            .map_err(|_| format!("corpus export: missing directory {}", root.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "corpus export: source '{}' must not traverse symlink: {}",
+                label,
+                prefix.display()
+            ));
+        }
+    }
+    let check_path = if prefix.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        prefix.as_path()
+    };
+    let meta = fs::symlink_metadata(check_path)
+        .map_err(|_| format!("corpus export: missing directory {}", root.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!(
+            "corpus export: source '{}' must be a non-symlink directory: {}",
+            label,
+            root.display()
+        ));
+    }
+    Ok(())
 }
 
 fn validate_sources(sources: &[(String, PathBuf)]) -> Result<(), String> {
@@ -101,15 +138,7 @@ fn validate_sources(sources: &[(String, PathBuf)]) -> Result<(), String> {
         if !seen_labels.insert(label.as_str()) {
             return Err(format!("corpus export: duplicate source label '{label}'"));
         }
-        let meta = fs::symlink_metadata(root)
-            .map_err(|_| format!("corpus export: missing directory {}", root.display()))?;
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err(format!(
-                "corpus export: source '{}' must be a non-symlink directory: {}",
-                label,
-                root.display()
-            ));
-        }
+        validate_non_symlink_dir(label, root)?;
     }
     Ok(())
 }
@@ -214,11 +243,15 @@ pub fn export_aprtok(
     let mut total_bytes = 0u64;
     let mut per_source = Vec::new();
     let mut all_apache = true;
+    let mut all_unknown = true;
 
     for (label, root) in sources {
-        let license = license_for_source(label);
+        let license = license_for_source(label, root);
         if license != "Apache-2.0" {
             all_apache = false;
+        }
+        if license != "unknown" {
+            all_unknown = false;
         }
         let (src_count, src_bytes) = export_source_records(label, root, license, &mut jsonl)?;
         record_count += src_count;
@@ -231,7 +264,13 @@ pub fn export_aprtok(
         .map_err(|e| format!("{}: {e}", corpus_path.display()))?;
     let corpus_sha256 = sha256_hex(jsonl.as_bytes());
 
-    let manifest_license = if all_apache { "Apache-2.0" } else { "mixed" };
+    let manifest_license = if all_apache {
+        "Apache-2.0"
+    } else if all_unknown {
+        "unknown"
+    } else {
+        "mixed"
+    };
     let manifest = build_manifest(
         manifest_license,
         &corpus_sha256,
@@ -358,9 +397,19 @@ mod tests {
         assert_eq!(r1.corpus_sha256, r2.corpus_sha256);
         assert_eq!(r1.manifest_sha256, r2.manifest_sha256);
 
-        // External dirs must not be hardcoded as Apache-2.0
+        // External dirs must not be hardcoded as Apache-2.0 (including in manifest)
         let jsonl = fs::read_to_string(out1.join("corpus.aprtok.jsonl")).expect("read jsonl");
         assert!(jsonl.contains("\"license\":\"unknown\""));
+        let manifest =
+            fs::read_to_string(out1.join("aprtok.manifest.json")).expect("read manifest");
+        assert!(manifest.contains("\"license\": \"unknown\""));
+
+        // External --src with label "examples-yaml" must still get "unknown", not "Apache-2.0"
+        assert_eq!(license_for_source("examples-yaml", &src_dir), "unknown");
+        assert_eq!(
+            license_for_source("examples-yaml", Path::new("examples/yaml")),
+            "Apache-2.0"
+        );
 
         // Duplicate label, empty label, and empty extra include-dir must fail
         assert!(export_aprtok(
