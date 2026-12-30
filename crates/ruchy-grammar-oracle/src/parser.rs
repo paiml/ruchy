@@ -4,7 +4,7 @@ use crate::ast::{
     Arm, BinOp, Binder, Body, Contract, ContractKind, Decl, Expr, FnBody, FnDecl, LoopBody,
     Pattern, PlaceStep, Program, Stmt, TypeBody, TypeDecl, TypeExpr, UnOp, Variant,
 };
-use crate::error::{OracleError, Pos};
+use crate::error::{ErrorKind, OracleError, Pos};
 use crate::lexer::{lex, Keyword, Symbol, Token, TokenKind};
 
 /// Maximum nesting depth permitted by `grammar/core.ebnf`.
@@ -230,12 +230,12 @@ impl Parser {
         let mut fields = Vec::new();
         let first_name = self.expect_lower("for record field")?;
         self.expect_sym(Symbol::Colon, "`:`")?;
-        let first_ty = self.parse_type()?;
+        let (first_ty, _) = self.parse_type()?;
         fields.push((first_name, first_ty));
         while self.eat_sym(Symbol::Comma) {
             let fname = self.expect_lower("for record field after `,`")?;
             self.expect_sym(Symbol::Colon, "`:`")?;
-            let fty = self.parse_type()?;
+            let (fty, _) = self.parse_type()?;
             fields.push((fname, fty));
         }
         self.expect_sym(Symbol::RBrace, "`}`")?;
@@ -278,7 +278,8 @@ impl Parser {
         let name = self.expect_upper("for variant name")?;
         let mut fields = Vec::new();
         while self.can_start_tyatom() {
-            fields.push(self.parse_tyatom()?);
+            let (fty, _) = self.parse_tyatom()?;
+            fields.push(fty);
         }
         Ok(Variant { name, fields })
     }
@@ -304,7 +305,7 @@ impl Parser {
             binders.push(self.parse_binder()?);
         }
         self.expect_sym(Symbol::Colon, "`:`")?;
-        let ret_ty = self.parse_type()?;
+        let (ret_ty, _) = self.parse_type()?;
 
         if matches!(self.peek().kind, TokenKind::Newline)
             && matches!(self.peek_n(1).kind, TokenKind::Indent)
@@ -340,7 +341,7 @@ impl Parser {
                 }
             }
         } else {
-            FnBody::Body(self.parse_body()?)
+            FnBody::Body(self.parse_body()?.0)
         };
 
         Ok(FnDecl {
@@ -380,13 +381,13 @@ impl Parser {
         let body = if matches!(self.peek().kind, TokenKind::Newline) {
             if matches!(self.peek_n(1).kind, TokenKind::Indent) {
                 // body NEWLINE DEDENT
-                let b = self.parse_body()?;
+                let (b, _) = self.parse_body()?;
                 self.expect_newline("after indented header body")?;
                 b
             } else {
                 // NEWLINE block DEDENT
                 self.bump();
-                Body::Block(self.parse_block()?)
+                Body::Block(self.parse_block()?.0)
             }
         } else {
             // expr NEWLINE DEDENT
@@ -407,7 +408,7 @@ impl Parser {
             names.push(self.expect_lower("for parameter name")?);
         }
         self.expect_sym(Symbol::Colon, "`:`")?;
-        let ty = self.parse_type()?;
+        let (ty, _) = self.parse_type()?;
         self.expect_sym(Symbol::RParen, "`)`")?;
         Ok(Binder { names, ty })
     }
@@ -429,7 +430,7 @@ impl Parser {
     }
 
     // type ::= [ "secret" ] tyapp { "->" [ "secret" ] tyapp }
-    fn parse_type(&mut self) -> Result<TypeExpr, OracleError> {
+    fn parse_type(&mut self) -> Result<(TypeExpr, usize), OracleError> {
         self.enter_nest()?;
         let res = (|| {
             let mut parts = vec![self.parse_maybe_secret_tyapp()?];
@@ -440,38 +441,47 @@ impl Parser {
                 parts.push(self.parse_maybe_secret_tyapp()?);
             }
             let mut iter = parts.into_iter().rev();
-            let mut acc = iter.next().expect("non-empty");
-            for lhs in iter {
+            let (mut acc, mut acc_h) = iter.next().expect("non-empty");
+            for (lhs, lhs_h) in iter {
+                acc_h = acc_h.max(lhs_h).saturating_add(1);
+                self.check_chain(acc_h)?;
                 acc = TypeExpr::Fn(Box::new(lhs), Box::new(acc));
             }
-            Ok(acc)
+            Ok((acc, acc_h))
         })();
         self.exit_nest();
         res
     }
 
-    fn parse_maybe_secret_tyapp(&mut self) -> Result<TypeExpr, OracleError> {
+    fn parse_maybe_secret_tyapp(&mut self) -> Result<(TypeExpr, usize), OracleError> {
         if self.eat_kw(Keyword::Secret) {
-            let inner = self.parse_tyapp()?;
-            Ok(TypeExpr::Secret(Box::new(inner)))
+            let (inner, h) = self.parse_tyapp()?;
+            let next_h = h.saturating_add(1);
+            self.check_chain(next_h)?;
+            Ok((TypeExpr::Secret(Box::new(inner)), next_h))
         } else {
             self.parse_tyapp()
         }
     }
 
     // tyapp ::= ( LOWER | UPPER ) { tyatom } | tyatom
-    fn parse_tyapp(&mut self) -> Result<TypeExpr, OracleError> {
+    fn parse_tyapp(&mut self) -> Result<(TypeExpr, usize), OracleError> {
         match self.peek().kind.clone() {
             TokenKind::Lower(name) | TokenKind::Upper(name) => {
                 self.bump();
                 let mut args = Vec::new();
+                let mut max_h = 0usize;
                 while self.can_start_tyatom() {
-                    args.push(self.parse_tyatom()?);
+                    let (arg, h) = self.parse_tyatom()?;
+                    max_h = max_h.max(h);
+                    args.push(arg);
                 }
                 if args.is_empty() {
-                    Ok(TypeExpr::Name(name))
+                    Ok((TypeExpr::Name(name), 0))
                 } else {
-                    Ok(TypeExpr::App(name, args))
+                    let next_h = max_h.saturating_add(1);
+                    self.check_chain(next_h)?;
+                    Ok((TypeExpr::App(name, args), next_h))
                 }
             }
             _ => self.parse_tyatom(),
@@ -489,36 +499,42 @@ impl Parser {
     }
 
     // tyatom ::= LOWER | UPPER | INT | "?" | "(" [ type { "," type } ] ")"
-    fn parse_tyatom(&mut self) -> Result<TypeExpr, OracleError> {
+    fn parse_tyatom(&mut self) -> Result<(TypeExpr, usize), OracleError> {
         match self.peek().kind.clone() {
             TokenKind::Lower(s) | TokenKind::Upper(s) => {
                 self.bump();
-                Ok(TypeExpr::Name(s))
+                Ok((TypeExpr::Name(s), 0))
             }
             TokenKind::Int(n) => {
                 self.bump();
-                Ok(TypeExpr::Int(n))
+                Ok((TypeExpr::Int(n), 0))
             }
             TokenKind::Sym(Symbol::Question) => {
                 self.bump();
-                Ok(TypeExpr::Wildcard)
+                Ok((TypeExpr::Wildcard, 0))
             }
             TokenKind::Sym(Symbol::LParen) => {
                 self.bump();
                 if self.eat_sym(Symbol::RParen) {
-                    Ok(TypeExpr::Tuple(Vec::new()))
+                    Ok((TypeExpr::Tuple(Vec::new()), 0))
                 } else {
-                    let first = self.parse_type()?;
+                    let (first, first_h) = self.parse_type()?;
                     if self.eat_sym(Symbol::Comma) {
-                        let mut elems = vec![first, self.parse_type()?];
+                        let (second, second_h) = self.parse_type()?;
+                        let mut max_h = first_h.max(second_h);
+                        let mut elems = vec![first, second];
                         while self.eat_sym(Symbol::Comma) {
-                            elems.push(self.parse_type()?);
+                            let (next, h) = self.parse_type()?;
+                            max_h = max_h.max(h);
+                            elems.push(next);
                         }
                         self.expect_sym(Symbol::RParen, "`)`")?;
-                        Ok(TypeExpr::Tuple(elems))
+                        let next_h = max_h.saturating_add(1);
+                        self.check_chain(next_h)?;
+                        Ok((TypeExpr::Tuple(elems), next_h))
                     } else {
                         self.expect_sym(Symbol::RParen, "`)`")?;
-                        Ok(first)
+                        Ok((first, first_h))
                     }
                 }
             }
@@ -527,39 +543,44 @@ impl Parser {
     }
 
     // body ::= expr | NEWLINE INDENT block DEDENT
-    fn parse_body(&mut self) -> Result<Body, OracleError> {
+    fn parse_body(&mut self) -> Result<(Body, usize), OracleError> {
         if matches!(self.peek().kind, TokenKind::Newline) {
             self.bump();
             self.expect_indent("for block body")?;
             self.enter_nest()?;
             let res = (|| {
-                let stmts = self.parse_block()?;
+                let (stmts, max_h) = self.parse_block()?;
                 self.expect_dedent("at end of block body")?;
-                Ok(Body::Block(stmts))
+                let height = max_h.saturating_add(1);
+                self.check_chain(height)?;
+                Ok((Body::Block(stmts), height))
             })();
             self.exit_nest();
             res
         } else {
-            let (e, _) = self.parse_expr()?;
-            Ok(Body::Expr(Box::new(e)))
+            let (e, h) = self.parse_expr()?;
+            Ok((Body::Expr(Box::new(e)), h))
         }
     }
 
     // block ::= stmt NEWLINE { stmt NEWLINE }
-    fn parse_block(&mut self) -> Result<Vec<Stmt>, OracleError> {
+    fn parse_block(&mut self) -> Result<(Vec<Stmt>, usize), OracleError> {
         let mut stmts = Vec::new();
+        let mut max_h = 0usize;
         loop {
-            stmts.push(self.parse_stmt()?);
+            let (stmt, h) = self.parse_stmt()?;
+            max_h = max_h.max(h);
+            stmts.push(stmt);
             self.expect_newline("after statement")?;
             if matches!(self.peek().kind, TokenKind::Dedent | TokenKind::Eof) {
                 break;
             }
         }
-        Ok(stmts)
+        Ok((stmts, max_h))
     }
 
     // stmt ::= let | open | for | while | assign | expr
-    fn parse_stmt(&mut self) -> Result<Stmt, OracleError> {
+    fn parse_stmt(&mut self) -> Result<(Stmt, usize), OracleError> {
         if self.is_kw(Keyword::Let) {
             if matches!(self.peek_n(1).kind, TokenKind::Sym(Symbol::LAngle)) {
                 self.parse_open()
@@ -574,37 +595,42 @@ impl Parser {
             if let Some(assign) = self.try_parse_assign()? {
                 Ok(assign)
             } else {
-                let (e, _) = self.parse_expr()?;
-                Ok(Stmt::Expr(e))
+                let (e, h) = self.parse_expr()?;
+                Ok((Stmt::Expr(e), h))
             }
         } else {
-            let (e, _) = self.parse_expr()?;
-            Ok(Stmt::Expr(e))
+            let (e, h) = self.parse_expr()?;
+            Ok((Stmt::Expr(e), h))
         }
     }
 
     // let ::= "let" [ "mut" ] pattern [ ":" type ] ":=" body
-    fn parse_let(&mut self) -> Result<Stmt, OracleError> {
+    fn parse_let(&mut self) -> Result<(Stmt, usize), OracleError> {
         self.expect_kw(Keyword::Let)?;
         let mutable = self.eat_kw(Keyword::Mut);
         let pattern = self.parse_pattern()?;
         let ty = if self.eat_sym(Symbol::Colon) {
-            Some(self.parse_type()?)
+            Some(self.parse_type()?.0)
         } else {
             None
         };
         self.expect_sym(Symbol::ColonEq, "`:=`")?;
-        let value = self.parse_body()?;
-        Ok(Stmt::Let {
-            mutable,
-            pattern,
-            ty,
-            value,
-        })
+        let (value, h) = self.parse_body()?;
+        let height = h.saturating_add(1);
+        self.check_chain(height)?;
+        Ok((
+            Stmt::Let {
+                mutable,
+                pattern,
+                ty,
+                value,
+            },
+            height,
+        ))
     }
 
     // open ::= "let" "⟨" LOWER "," LOWER "⟩" ":=" body
-    fn parse_open(&mut self) -> Result<Stmt, OracleError> {
+    fn parse_open(&mut self) -> Result<(Stmt, usize), OracleError> {
         self.expect_kw(Keyword::Let)?;
         self.expect_sym(Symbol::LAngle, "`⟨`")?;
         let left = self.expect_lower("for first open binding")?;
@@ -612,62 +638,72 @@ impl Parser {
         let right = self.expect_lower("for second open binding")?;
         self.expect_sym(Symbol::RAngle, "`⟩`")?;
         self.expect_sym(Symbol::ColonEq, "`:=`")?;
-        let value = self.parse_body()?;
-        Ok(Stmt::Open { left, right, value })
+        let (value, h) = self.parse_body()?;
+        let height = h.saturating_add(1);
+        self.check_chain(height)?;
+        Ok((Stmt::Open { left, right, value }, height))
     }
 
     // for ::= "for" LOWER "in" additive ".." additive "do" loopbody
-    fn parse_for(&mut self) -> Result<Stmt, OracleError> {
+    fn parse_for(&mut self) -> Result<(Stmt, usize), OracleError> {
         self.enter_nest()?;
         let res = (|| {
             self.expect_kw(Keyword::For)?;
             let var = self.expect_lower("for loop variable")?;
             self.expect_kw(Keyword::In)?;
-            let (start, _) = self.parse_additive()?;
+            let (start, sh) = self.parse_additive()?;
             self.expect_sym(Symbol::DotDot, "`..`")?;
-            let (end, _) = self.parse_additive()?;
+            let (end, eh) = self.parse_additive()?;
             self.expect_kw(Keyword::Do)?;
-            let body = self.parse_loopbody()?;
-            Ok(Stmt::For {
-                var,
-                start,
-                end,
-                body,
-            })
+            let (body, bh) = self.parse_loopbody()?;
+            let height = sh.max(eh).max(bh).saturating_add(1);
+            self.check_chain(height)?;
+            Ok((
+                Stmt::For {
+                    var,
+                    start,
+                    end,
+                    body,
+                },
+                height,
+            ))
         })();
         self.exit_nest();
         res
     }
 
     // while ::= "while" expr "do" loopbody
-    fn parse_while(&mut self) -> Result<Stmt, OracleError> {
+    fn parse_while(&mut self) -> Result<(Stmt, usize), OracleError> {
         self.enter_nest()?;
         let res = (|| {
             self.expect_kw(Keyword::While)?;
-            let (cond, _) = self.parse_expr()?;
+            let (cond, ch) = self.parse_expr()?;
             self.expect_kw(Keyword::Do)?;
-            let body = self.parse_loopbody()?;
-            Ok(Stmt::While { cond, body })
+            let (body, bh) = self.parse_loopbody()?;
+            let height = ch.max(bh).saturating_add(1);
+            self.check_chain(height)?;
+            Ok((Stmt::While { cond, body }, height))
         })();
         self.exit_nest();
         res
     }
 
     // loopbody ::= stmt | NEWLINE INDENT block DEDENT
-    fn parse_loopbody(&mut self) -> Result<LoopBody, OracleError> {
+    fn parse_loopbody(&mut self) -> Result<(LoopBody, usize), OracleError> {
         if matches!(self.peek().kind, TokenKind::Newline) {
             self.bump();
             self.expect_indent("for loop body")?;
-            let stmts = self.parse_block()?;
+            let (stmts, h) = self.parse_block()?;
             self.expect_dedent("at end of loop body")?;
-            Ok(LoopBody::Block(stmts))
+            Ok((LoopBody::Block(stmts), h))
         } else {
-            Ok(LoopBody::Stmt(Box::new(self.parse_stmt()?)))
+            let (stmt, h) = self.parse_stmt()?;
+            Ok((LoopBody::Stmt(Box::new(stmt)), h))
         }
     }
 
     // assign ::= LOWER { "." LOWER | IXOPEN expr "]" } ":=" body
-    fn try_parse_assign(&mut self) -> Result<Option<Stmt>, OracleError> {
+    fn try_parse_assign(&mut self) -> Result<Option<(Stmt, usize)>, OracleError> {
         let saved_at = self.at;
         let saved_depth = self.depth;
 
@@ -683,8 +719,10 @@ impl Parser {
         };
 
         if self.eat_sym(Symbol::ColonEq) {
-            let value = self.parse_body()?;
-            Ok(Some(Stmt::Assign { root, path, value }))
+            let (value, h) = self.parse_body()?;
+            let height = h.saturating_add(1);
+            self.check_chain(height)?;
+            Ok(Some((Stmt::Assign { root, path, value }, height)))
         } else {
             self.at = saved_at;
             self.depth = saved_depth;
@@ -694,39 +732,53 @@ impl Parser {
 
     fn try_parse_place_steps(&mut self) -> Result<Option<Vec<PlaceStep>>, OracleError> {
         let mut path = Vec::new();
-        loop {
-            if self.eat_sym(Symbol::Dot) {
-                let TokenKind::Lower(field) = self.peek().kind.clone() else {
-                    return Ok(None);
-                };
-                self.bump();
-                path.push(PlaceStep::Field(field));
-                self.check_chain(path.len())?;
-            } else if matches!(self.peek().kind, TokenKind::IxOpen) {
-                self.bump();
-                let Ok((ix, _)) = self.parse_expr() else {
-                    return Ok(None);
-                };
-                if !self.eat_sym(Symbol::RBrack) {
-                    return Ok(None);
+        while let Some(step) = self.try_parse_one_place_step()? {
+            match step {
+                Some(s) => {
+                    path.push(s);
+                    self.check_chain(path.len())?;
                 }
-                path.push(PlaceStep::Index(ix));
-                self.check_chain(path.len())?;
-            } else {
-                return Ok(Some(path));
+                None => return Ok(None),
             }
         }
+        Ok(Some(path))
+    }
+
+    /// Returns `Ok(None)` when no further place step starts here,
+    /// `Ok(Some(None))` when a malformed place step triggers backtrack,
+    /// `Ok(Some(Some(step)))` on a valid step, or `Err(LimitExceeded)`.
+    fn try_parse_one_place_step(&mut self) -> Result<Option<Option<PlaceStep>>, OracleError> {
+        if self.eat_sym(Symbol::Dot) {
+            let TokenKind::Lower(field) = self.peek().kind.clone() else {
+                return Ok(Some(None));
+            };
+            self.bump();
+            return Ok(Some(Some(PlaceStep::Field(field))));
+        }
+        if matches!(self.peek().kind, TokenKind::IxOpen) {
+            self.bump();
+            let ix = match self.parse_expr() {
+                Ok((ix, _)) => ix,
+                Err(e) if e.kind == ErrorKind::LimitExceeded => return Err(e),
+                Err(_) => return Ok(Some(None)),
+            };
+            if !self.eat_sym(Symbol::RBrack) {
+                return Ok(Some(None));
+            }
+            return Ok(Some(Some(PlaceStep::Index(ix))));
+        }
+        Ok(None)
     }
 
     // expr ::= if | match | fun | pipe
     fn parse_expr(&mut self) -> Result<(Expr, usize), OracleError> {
         self.enter_nest()?;
         let res = if self.is_kw(Keyword::If) {
-            Ok((self.parse_if()?, 0))
+            self.parse_if()
         } else if self.is_kw(Keyword::Match) {
-            Ok((self.parse_match()?, 0))
+            self.parse_match()
         } else if self.is_kw(Keyword::Fun) {
-            Ok((self.parse_fun()?, 0))
+            self.parse_fun()
         } else {
             self.parse_pipe()
         };
@@ -735,52 +787,64 @@ impl Parser {
     }
 
     // if ::= "if" expr "then" body [ [ NEWLINE ] "else" body ]
-    fn parse_if(&mut self) -> Result<Expr, OracleError> {
+    fn parse_if(&mut self) -> Result<(Expr, usize), OracleError> {
         self.expect_kw(Keyword::If)?;
-        let (cond, _) = self.parse_expr()?;
+        let (cond, ch) = self.parse_expr()?;
         self.expect_kw(Keyword::Then)?;
-        let then_branch = self.parse_body()?;
-        let else_branch = if self.eat_kw(Keyword::Else) {
-            Some(self.parse_body()?)
+        let (then_branch, th) = self.parse_body()?;
+        let (else_branch, eh) = if self.eat_kw(Keyword::Else) {
+            let (b, h) = self.parse_body()?;
+            (Some(b), h)
         } else if matches!(self.peek().kind, TokenKind::Newline)
             && matches!(self.peek_n(1).kind, TokenKind::Kw(Keyword::Else))
         {
             self.bump();
             self.bump();
-            Some(self.parse_body()?)
+            let (b, h) = self.parse_body()?;
+            (Some(b), h)
         } else {
-            None
+            (None, 0)
         };
-        Ok(Expr::If {
-            cond: Box::new(cond),
-            then_branch,
-            else_branch,
-        })
+        let height = ch.max(th).max(eh).saturating_add(1);
+        self.check_chain(height)?;
+        Ok((
+            Expr::If {
+                cond: Box::new(cond),
+                then_branch,
+                else_branch,
+            },
+            height,
+        ))
     }
 
     // match ::= "match" pipe arms
-    fn parse_match(&mut self) -> Result<Expr, OracleError> {
+    fn parse_match(&mut self) -> Result<(Expr, usize), OracleError> {
         self.expect_kw(Keyword::Match)?;
-        let (scrutinee, _) = self.parse_pipe()?;
-        let arms = self.parse_arms()?;
-        Ok(Expr::Match {
-            scrutinee: Box::new(scrutinee),
-            arms,
-        })
+        let (scrutinee, sh) = self.parse_pipe()?;
+        let (arms, ah) = self.parse_arms()?;
+        let height = sh.max(ah).saturating_add(1);
+        self.check_chain(height)?;
+        Ok((
+            Expr::Match {
+                scrutinee: Box::new(scrutinee),
+                arms,
+            },
+            height,
+        ))
     }
 
     // arms ::= [ NEWLINE ] arm { [ NEWLINE ] arm }
     //        | NEWLINE INDENT arm { [ NEWLINE ] arm } NEWLINE DEDENT
-    fn parse_arms(&mut self) -> Result<Vec<Arm>, OracleError> {
+    fn parse_arms(&mut self) -> Result<(Vec<Arm>, usize), OracleError> {
         if matches!(self.peek().kind, TokenKind::Newline)
             && matches!(self.peek_n(1).kind, TokenKind::Indent)
         {
             self.bump();
             self.bump();
-            let arms = self.parse_arm_seq()?;
+            let (arms, h) = self.parse_arm_seq()?;
             self.expect_newline("before dedent in match arms")?;
             self.expect_dedent("at end of match arms")?;
-            Ok(arms)
+            Ok((arms, h))
         } else {
             if matches!(self.peek().kind, TokenKind::Newline)
                 && matches!(self.peek_n(1).kind, TokenKind::Sym(Symbol::Pipe))
@@ -791,12 +855,15 @@ impl Parser {
         }
     }
 
-    fn parse_arm_seq(&mut self) -> Result<Vec<Arm>, OracleError> {
-        let mut arms = vec![self.parse_arm()?];
+    fn parse_arm_seq(&mut self) -> Result<(Vec<Arm>, usize), OracleError> {
+        let (first, mut max_h) = self.parse_arm()?;
+        let mut arms = vec![first];
         while self.eat_arm_separator() {
-            arms.push(self.parse_arm()?);
+            let (arm, h) = self.parse_arm()?;
+            max_h = max_h.max(h);
+            arms.push(arm);
         }
-        Ok(arms)
+        Ok((arms, max_h))
     }
 
     fn eat_arm_separator(&mut self) -> bool {
@@ -813,17 +880,17 @@ impl Parser {
     }
 
     // arm ::= "|" pattern "=>" body
-    fn parse_arm(&mut self) -> Result<Arm, OracleError> {
+    fn parse_arm(&mut self) -> Result<(Arm, usize), OracleError> {
         self.expect_sym(Symbol::Pipe, "`|`")?;
         let pattern = self.parse_pattern()?;
         self.expect_sym(Symbol::FatArrow, "`=>`")?;
-        let body = self.parse_body()?;
-        Ok(Arm { pattern, body })
+        let (body, h) = self.parse_body()?;
+        Ok((Arm { pattern, body }, h))
     }
 
     // fun   ::= "fun" param { param } "=>" body
     // param ::= LOWER | "_"
-    fn parse_fun(&mut self) -> Result<Expr, OracleError> {
+    fn parse_fun(&mut self) -> Result<(Expr, usize), OracleError> {
         self.expect_kw(Keyword::Fun)?;
         let mut params = vec![self.parse_param()?];
         while matches!(
@@ -833,8 +900,10 @@ impl Parser {
             params.push(self.parse_param()?);
         }
         self.expect_sym(Symbol::FatArrow, "`=>`")?;
-        let body = self.parse_body()?;
-        Ok(Expr::Fun { params, body })
+        let (body, h) = self.parse_body()?;
+        let height = h.saturating_add(1);
+        self.check_chain(height)?;
+        Ok((Expr::Fun { params, body }, height))
     }
 
     fn parse_param(&mut self) -> Result<String, OracleError> {
@@ -856,55 +925,55 @@ impl Parser {
 
     // pipe ::= or { "|>" or }
     fn parse_pipe(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut lhs, mut chain) = self.parse_or()?;
+        let (mut lhs, mut height) = self.parse_or()?;
         while self.eat_sym(Symbol::PipeGt) {
-            let (rhs, rchain) = self.parse_or()?;
-            chain = chain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_or()?;
+            height = height.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             lhs = Expr::Bin {
                 op: BinOp::Pipe,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
-        Ok((lhs, chain))
+        Ok((lhs, height))
     }
 
     // or ::= and { "||" and }
     fn parse_or(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut lhs, mut chain) = self.parse_and()?;
+        let (mut lhs, mut height) = self.parse_and()?;
         while self.eat_sym(Symbol::OrOr) {
-            let (rhs, rchain) = self.parse_and()?;
-            chain = chain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_and()?;
+            height = height.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             lhs = Expr::Bin {
                 op: BinOp::Or,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
-        Ok((lhs, chain))
+        Ok((lhs, height))
     }
 
     // and ::= compare { "&&" compare }
     fn parse_and(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut lhs, mut chain) = self.parse_compare()?;
+        let (mut lhs, mut height) = self.parse_compare()?;
         while self.eat_sym(Symbol::AndAnd) {
-            let (rhs, rchain) = self.parse_compare()?;
-            chain = chain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_compare()?;
+            height = height.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             lhs = Expr::Bin {
                 op: BinOp::And,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
-        Ok((lhs, chain))
+        Ok((lhs, height))
     }
 
     // compare ::= additive [ ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) additive ]
     fn parse_compare(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (lhs, lchain) = self.parse_additive()?;
+        let (lhs, lh) = self.parse_additive()?;
         let op = match self.peek().kind {
             TokenKind::Sym(Symbol::EqEq) => Some(BinOp::Eq),
             TokenKind::Sym(Symbol::BangEq) => Some(BinOp::Ne),
@@ -916,25 +985,25 @@ impl Parser {
         };
         if let Some(op) = op {
             self.bump();
-            let (rhs, rchain) = self.parse_additive()?;
-            let chain = lchain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_additive()?;
+            let height = lh.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             Ok((
                 Expr::Bin {
                     op,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                 },
-                chain,
+                height,
             ))
         } else {
-            Ok((lhs, lchain))
+            Ok((lhs, lh))
         }
     }
 
     // additive ::= term { ( "+" | "-" ) term }
     fn parse_additive(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut lhs, mut chain) = self.parse_term()?;
+        let (mut lhs, mut height) = self.parse_term()?;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Sym(Symbol::Plus) => BinOp::Add,
@@ -942,21 +1011,21 @@ impl Parser {
                 _ => break,
             };
             self.bump();
-            let (rhs, rchain) = self.parse_term()?;
-            chain = chain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_term()?;
+            height = height.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             lhs = Expr::Bin {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
-        Ok((lhs, chain))
+        Ok((lhs, height))
     }
 
     // term ::= unary { ( "*" | "/" | "%" ) unary }
     fn parse_term(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut lhs, mut chain) = self.parse_unary()?;
+        let (mut lhs, mut height) = self.parse_unary()?;
         loop {
             let op = match self.peek().kind {
                 TokenKind::Sym(Symbol::Star) => BinOp::Mul,
@@ -965,16 +1034,16 @@ impl Parser {
                 _ => break,
             };
             self.bump();
-            let (rhs, rchain) = self.parse_unary()?;
-            chain = chain.saturating_add(rchain).saturating_add(1);
-            self.check_chain(chain)?;
+            let (rhs, rh) = self.parse_unary()?;
+            height = height.max(rh).saturating_add(1);
+            self.check_chain(height)?;
             lhs = Expr::Bin {
                 op,
                 lhs: Box::new(lhs),
                 rhs: Box::new(rhs),
             };
         }
-        Ok((lhs, chain))
+        Ok((lhs, height))
     }
 
     // unary ::= ( "-" | "!" ) unary | app
@@ -989,13 +1058,15 @@ impl Parser {
             self.enter_nest()?;
             let res = self.parse_unary();
             self.exit_nest();
-            let (operand, chain) = res?;
+            let (operand, h) = res?;
+            let height = h.saturating_add(1);
+            self.check_chain(height)?;
             Ok((
                 Expr::Un {
                     op,
                     operand: Box::new(operand),
                 },
-                chain,
+                height,
             ))
         } else {
             self.parse_app()
@@ -1004,37 +1075,40 @@ impl Parser {
 
     // app ::= postfix { postfix }
     fn parse_app(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (func, mut chain) = self.parse_postfix()?;
+        let (func, func_h) = self.parse_postfix()?;
         let mut args = Vec::new();
+        let mut max_h = func_h;
         while self.can_start_atom() {
-            let (arg, _) = self.parse_postfix()?;
-            chain = chain.saturating_add(1);
-            self.check_chain(chain)?;
+            let (arg, arg_h) = self.parse_postfix()?;
+            max_h = max_h.max(arg_h);
             args.push(arg);
+            self.check_chain(args.len())?;
         }
         if args.is_empty() {
-            Ok((func, chain))
+            Ok((func, func_h))
         } else {
+            let height = max_h.saturating_add(1);
+            self.check_chain(height)?;
             Ok((
                 Expr::App {
                     func: Box::new(func),
                     args,
                 },
-                chain,
+                height,
             ))
         }
     }
 
     // postfix ::= atom { "." LOWER | "." INT | IXOPEN expr "]" | "?" }
     fn parse_postfix(&mut self) -> Result<(Expr, usize), OracleError> {
-        let (mut expr, mut chain) = self.parse_atom()?;
+        let (mut expr, mut height) = self.parse_atom()?;
         loop {
             if self.eat_sym(Symbol::Dot) {
                 match self.peek().kind.clone() {
                     TokenKind::Lower(field) => {
                         self.bump();
-                        chain = chain.saturating_add(1);
-                        self.check_chain(chain)?;
+                        height = height.saturating_add(1);
+                        self.check_chain(height)?;
                         expr = Expr::Field {
                             target: Box::new(expr),
                             field,
@@ -1042,8 +1116,8 @@ impl Parser {
                     }
                     TokenKind::Int(index) => {
                         self.bump();
-                        chain = chain.saturating_add(1);
-                        self.check_chain(chain)?;
+                        height = height.saturating_add(1);
+                        self.check_chain(height)?;
                         expr = Expr::TupleIndex {
                             target: Box::new(expr),
                             index,
@@ -1058,23 +1132,23 @@ impl Parser {
                 }
             } else if matches!(self.peek().kind, TokenKind::IxOpen) {
                 self.bump();
-                let (index, _) = self.parse_expr()?;
+                let (index, ix_h) = self.parse_expr()?;
                 self.expect_sym(Symbol::RBrack, "`]`")?;
-                chain = chain.saturating_add(1);
-                self.check_chain(chain)?;
+                height = height.max(ix_h).saturating_add(1);
+                self.check_chain(height)?;
                 expr = Expr::Index {
                     target: Box::new(expr),
                     index: Box::new(index),
                 };
             } else if self.eat_sym(Symbol::Question) {
-                chain = chain.saturating_add(1);
-                self.check_chain(chain)?;
+                height = height.saturating_add(1);
+                self.check_chain(height)?;
                 expr = Expr::Try(Box::new(expr));
             } else {
                 break;
             }
         }
-        Ok((expr, chain))
+        Ok((expr, height))
     }
 
     fn can_start_atom(&self) -> bool {
@@ -1166,20 +1240,23 @@ impl Parser {
         if self.eat_sym(Symbol::RParen) {
             return Ok((Expr::Tuple(Vec::new()), 0));
         }
-        let (first, _) = self.parse_expr()?;
+        let (first, first_h) = self.parse_expr()?;
         if self.eat_sym(Symbol::Comma) {
-            let mut elems = vec![first];
-            let (second, _) = self.parse_expr()?;
-            elems.push(second);
+            let (second, second_h) = self.parse_expr()?;
+            let mut max_h = first_h.max(second_h);
+            let mut elems = vec![first, second];
             while self.eat_sym(Symbol::Comma) {
-                let (next, _) = self.parse_expr()?;
+                let (next, h) = self.parse_expr()?;
+                max_h = max_h.max(h);
                 elems.push(next);
             }
             self.expect_sym(Symbol::RParen, "`)`")?;
-            Ok((Expr::Tuple(elems), 0))
+            let height = max_h.saturating_add(1);
+            self.check_chain(height)?;
+            Ok((Expr::Tuple(elems), height))
         } else {
             self.expect_sym(Symbol::RParen, "`)`")?;
-            Ok((first, 0))
+            Ok((first, first_h))
         }
     }
 
@@ -1189,14 +1266,17 @@ impl Parser {
         if self.eat_sym(Symbol::RBrack) {
             return Ok((Expr::List(Vec::new()), 0));
         }
-        let (first, _) = self.parse_expr()?;
+        let (first, mut max_h) = self.parse_expr()?;
         let mut elems = vec![first];
         while self.eat_sym(Symbol::Comma) {
-            let (next, _) = self.parse_expr()?;
+            let (next, h) = self.parse_expr()?;
+            max_h = max_h.max(h);
             elems.push(next);
         }
         self.expect_sym(Symbol::RBrack, "`]`")?;
-        Ok((Expr::List(elems), 0))
+        let height = max_h.saturating_add(1);
+        self.check_chain(height)?;
+        Ok((Expr::List(elems), height))
     }
 
     // recordlit ::= "{" LOWER ":=" expr { "," LOWER ":=" expr } "}"
@@ -1205,16 +1285,19 @@ impl Parser {
         let mut fields = Vec::new();
         let name = self.expect_lower("for record field")?;
         self.expect_sym(Symbol::ColonEq, "`:=`")?;
-        let (val, _) = self.parse_expr()?;
+        let (val, mut max_h) = self.parse_expr()?;
         fields.push((name, val));
         while self.eat_sym(Symbol::Comma) {
             let fname = self.expect_lower("for record field after `,`")?;
             self.expect_sym(Symbol::ColonEq, "`:=`")?;
-            let (fval, _) = self.parse_expr()?;
+            let (fval, h) = self.parse_expr()?;
+            max_h = max_h.max(h);
             fields.push((fname, fval));
         }
         self.expect_sym(Symbol::RBrace, "`}`")?;
-        Ok((Expr::RecordLit(fields), 0))
+        let height = max_h.saturating_add(1);
+        self.check_chain(height)?;
+        Ok((Expr::RecordLit(fields), height))
     }
 
     // pattern ::= UPPER { patatom } | LOWER "+" POSINT | patatom

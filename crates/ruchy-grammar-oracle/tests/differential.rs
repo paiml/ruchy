@@ -2,8 +2,9 @@
 
 use ruchy_grammar_oracle::{
     canonical_dump, compare_corpus, compare_program, compare_with_ruchy_binary, lex, parse_ebnf,
-    parse_program, run_oracle, CaseOutcome, DivergenceKind, ErrorKind, OracleReport, ParserOutcome,
-    TokenKind, MAX_CHAIN, MAX_EBNF_DEPTH, MAX_NESTING,
+    parse_program, run_oracle, run_ruchy_check_binary, verify_ruchy_binary_canary, CaseOutcome,
+    DivergenceKind, ErrorKind, OracleReport, ParserOutcome, TokenKind, MAX_CHAIN, MAX_EBNF_DEPTH,
+    MAX_NESTING,
 };
 use std::path::{Path, PathBuf};
 
@@ -680,5 +681,150 @@ fn oracle_anti_vacuity_dump_mismatch_and_broken_binary_rejection() {
         let err = compare_with_ruchy_binary(false_bin, &[("bad", "def main : Int 0\n")])
             .expect_err("/bin/false must fail canary");
         assert_eq!(err.kind, ErrorKind::Io);
+    }
+
+    // /bin/true accepts everything, so the known-bad canary must fail with Io error.
+    let true_bin = Path::new("/bin/true");
+    if true_bin.is_file() {
+        let err =
+            verify_ruchy_binary_canary(true_bin).expect_err("/bin/true must fail known-bad canary");
+        assert_eq!(err.kind, ErrorKind::Io);
+    }
+
+    // Exit code 101 (Rust panic) or 2 (CLI usage error) must return Err(Io), never Reject.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir();
+        let pid = std::process::id();
+        for code in [2u8, 101u8] {
+            let script = dir.join(format!("ruchy_oracle_fake_{pid}_{code}.sh"));
+            std::fs::write(&script, format!("#!/bin/sh\nexit {code}\n")).expect("write fake bin");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod fake bin");
+            let res = run_ruchy_check_binary(&script, "def main : Int := 0\n");
+            let _ = std::fs::remove_file(&script);
+            let err = res.expect_err("exit 2/101 must fail with Io error");
+            assert_eq!(err.kind, ErrorKind::Io);
+        }
+    }
+}
+
+#[test]
+fn multiplicative_nesting_times_chain_is_capped_by_ast_height() {
+    // Nested parenthesized 600-arrow type chains (height > 1000, nesting <= 200):
+    // must be rejected cleanly with LimitExceeded (no stack overflow in dump or Drop).
+    let half_arrows = "Int -> ".repeat(600);
+    let nested_arrows = format!("def f : {half_arrows}({half_arrows}Int) := 0\n");
+    let err = parse_program(&nested_arrows).expect_err("nested arrow chain must fail");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+
+    // Nested parenthesized + chains (10 parens * 120 adds = height 1200 > MAX_CHAIN):
+    let mut nested_adds = String::from("1");
+    for _ in 0..10 {
+        let mut layer = format!("({nested_adds})");
+        for _ in 0..120 {
+            layer.push_str(" + 1");
+        }
+        nested_adds = layer;
+    }
+    let add_prog = format!("def main : Int := {nested_adds}\n");
+    let err = parse_program(&add_prog).expect_err("nested additive chain must fail");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+
+    // Nested parenthesized postfix field chains (10 parens * 120 `.a` = height 1200):
+    let mut nested_dots = String::from("x");
+    for _ in 0..10 {
+        let mut layer = format!("({nested_dots})");
+        for _ in 0..120 {
+            layer.push_str(".a");
+        }
+        nested_dots = layer;
+    }
+    let dot_prog = format!("def main : Int := {nested_dots}\n");
+    let err = parse_program(&dot_prog).expect_err("nested postfix chain must fail");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+}
+
+#[test]
+fn ebnf_escaped_quotes_and_exact_depth_boundary() {
+    // Escaped quotes inside EBNF terminals must not confuse comment stripping.
+    let escaped_1 = "q ::= \"\\\"\" (* comment *)\n";
+    let g1 = parse_ebnf(escaped_1).expect("escaped quote before comment must parse");
+    g1.validate().expect("valid grammar");
+
+    let escaped_2 = "q ::= \"\\\"(*\"\n";
+    let g2 = parse_ebnf(escaped_2).expect("escaped quote before (* inside terminal must parse");
+    g2.validate().expect("valid grammar");
+
+    // Exact MAX_EBNF_DEPTH boundary: 64 passes, 65 fails.
+    let ok_64 = format!(
+        "a ::= {}\"x\"{}\n",
+        "(".repeat(MAX_EBNF_DEPTH),
+        ")".repeat(MAX_EBNF_DEPTH)
+    );
+    parse_ebnf(&ok_64).expect("MAX_EBNF_DEPTH (64) must pass");
+
+    let fail_65 = format!(
+        "a ::= {}\"x\"{}\n",
+        "(".repeat(MAX_EBNF_DEPTH + 1),
+        ")".repeat(MAX_EBNF_DEPTH + 1)
+    );
+    assert_eq!(
+        parse_ebnf(&fail_65).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+}
+
+#[test]
+fn nesting_limit_boundaries_for_types_patterns_loops_and_mixed_dot_syntax() {
+    // MAX_NESTING + 1 on types, patterns, and loops must fail with LimitExceeded.
+    let bad_type = format!(
+        "def f (x : {}Int{}) : Int := x\n",
+        "(".repeat(MAX_NESTING + 1),
+        ")".repeat(MAX_NESTING + 1)
+    );
+    assert_eq!(
+        parse_program(&bad_type).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+
+    let bad_pat = format!(
+        "def main : Int := match 1 | {}_ {} => 0\n",
+        "(".repeat(MAX_NESTING + 1),
+        ")".repeat(MAX_NESTING + 1)
+    );
+    assert_eq!(
+        parse_program(&bad_pat).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+
+    let mut bad_loop = String::from("def main : Int :=\n  ");
+    for _ in 0..=(MAX_NESTING + 1) {
+        bad_loop.push_str("for i in 0..1 do ");
+    }
+    bad_loop.push_str("0\n");
+    assert_eq!(
+        parse_program(&bad_loop).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+
+    // Chained tuple indexing combined with floats and ranges.
+    let mixed = "\
+def main : f64 :=
+  let p := ((0, 1), 2)
+  let mut acc := 0.5
+  for i in p.0.0..10 do
+    acc := acc + 1.0
+  for j in 0..10 do
+    acc := acc + 0.5
+  acc
+";
+    parse_program(mixed).expect("chained tuple index + floats + ranges must parse");
+    if let Some(ruchy_bin) = find_ruchy_binary() {
+        let report = compare_with_ruchy_binary(&ruchy_bin, &[("mixed_dot_float_range", mixed)])
+            .expect("differential check on mixed dot/float/range");
+        assert!(report.is_clean(), "{report}");
+        assert_eq!(report.agreed_accept, 1);
     }
 }

@@ -245,21 +245,25 @@ fn write_unique_temp_file(src: &str) -> Result<TempFileGuard, OracleError> {
 }
 
 fn has_panic_marker(stderr: &str) -> bool {
-    stderr.contains("panicked at")
-        || stderr.contains("fatal runtime error")
-        || stderr.contains("stack overflow")
-        || (stderr.contains("thread '") && stderr.contains("panicked"))
+    stderr.lines().any(|line| {
+        let trimmed = line.trim_start();
+        (trimmed.starts_with("thread '") && trimmed.contains("panicked at"))
+            || trimmed.starts_with("fatal runtime error:")
+            || trimmed.contains("has overflowed its stack")
+    })
 }
 
 /// Runs `ruchy check <file>` as an external reference parser for a single source text.
 ///
-/// Signal deaths (`code() == None`), Rust panics (exit 101 or panic markers on stderr),
-/// and CLI usage errors (exit 2 or any exit code other than 0/1) return `Err(OracleError)`
-/// so crashes and misconfigured binaries can never be silently counted as `AgreedReject`.
+/// Signal deaths (`code() == None`), Rust panics (exit 101 or line-anchored panic
+/// markers on stderr with non-zero exit), and CLI usage errors (exit 2 or any exit
+/// code other than 0/1) return `Err(OracleError)` so crashes and misconfigured
+/// binaries can never be silently counted as `AgreedReject`.
 ///
-/// Note: `ruchy check` exits 1 for both syntax errors and semantic (type/name/contract)
-/// errors, so positive cases passed to this helper should be well-typed Ruchy programs,
-/// and negative cases should be syntactically malformed programs.
+/// Note: `ruchy check` runs the full frontend (lex + parse + type/name/contract
+/// checking) and exits 1 for both syntax and semantic errors. Positive cases passed
+/// to this helper must be well-typed Ruchy programs, and negative cases must be
+/// syntactically malformed programs.
 pub fn run_ruchy_check_binary(ruchy_bin: &Path, src: &str) -> Result<ParserOutcome, OracleError> {
     let guard = write_unique_temp_file(src)?;
 
@@ -272,15 +276,14 @@ pub fn run_ruchy_check_binary(ruchy_bin: &Path, src: &str) -> Result<ParserOutco
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-    if has_panic_marker(&stderr) {
-        return Err(OracleError::io(format!(
-            "reference binary panicked: {stderr}"
-        )));
-    }
-
     match output.status.code() {
         Some(0) => Ok(ParserOutcome::Accept { dump: None }),
         Some(1) => {
+            if has_panic_marker(&stderr) {
+                return Err(OracleError::io(format!(
+                    "reference binary panicked: {stderr}"
+                )));
+            }
             let reason = if !stderr.is_empty() {
                 stderr
             } else if !stdout.is_empty() {

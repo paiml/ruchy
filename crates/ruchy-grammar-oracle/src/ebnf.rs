@@ -275,12 +275,43 @@ struct CommentStripper {
 
 impl CommentStripper {
     fn step(&mut self, c: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-        if self.depth == 0 && c == '"' {
-            self.in_quote = !self.in_quote;
-            self.out.push(c);
+        if self.depth == 0 && self.try_handle_quote(c, chars) {
             return;
         }
-        if !self.in_quote && is_comment_open(c, chars.peek()) {
+        if !self.in_quote && self.try_handle_comment(c, chars) {
+            return;
+        }
+        self.push_plain(c);
+    }
+
+    fn try_handle_quote(
+        &mut self,
+        c: char,
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    ) -> bool {
+        if self.in_quote && c == '\\' {
+            self.out.push(c);
+            if matches!(chars.peek(), Some(&next) if next != '\n') {
+                if let Some(escaped) = chars.next() {
+                    self.out.push(escaped);
+                }
+            }
+            return true;
+        }
+        if c == '"' {
+            self.in_quote = !self.in_quote;
+            self.out.push(c);
+            return true;
+        }
+        false
+    }
+
+    fn try_handle_comment(
+        &mut self,
+        c: char,
+        chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    ) -> bool {
+        if is_comment_open(c, chars.peek()) {
             chars.next();
             self.open_line = if self.depth == 0 {
                 self.line
@@ -288,17 +319,17 @@ impl CommentStripper {
                 self.open_line
             };
             self.depth += 1;
-            return;
+            return true;
         }
-        if !self.in_quote && is_comment_close(c, chars.peek(), self.depth) {
+        if is_comment_close(c, chars.peek(), self.depth) {
             chars.next();
             self.depth -= 1;
             if self.depth == 0 {
                 self.out.push(' ');
             }
-            return;
+            return true;
         }
-        self.push_plain(c);
+        false
     }
 
     fn push_plain(&mut self, c: char) {
@@ -401,7 +432,17 @@ fn lex_ebnf_terminal(
 ) -> Result<EbnfTok, OracleError> {
     chars.next();
     let mut lit = String::new();
-    for ch in chars.by_ref() {
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            if let Some(escaped) = chars.next() {
+                lit.push(escaped);
+                continue;
+            }
+            return Err(OracleError::grammar(
+                Pos { line, col: 1 },
+                "unterminated escape in EBNF terminal",
+            ));
+        }
         if ch == '"' {
             return Ok(EbnfTok::Terminal(lit));
         }
