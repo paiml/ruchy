@@ -1,6 +1,11 @@
 # Changelog
 
-## [Unreleased]
+## [5.22.0] - 2026-12-30
+
+- **Filesystem & process-exit built-ins (#777):** added `exit : Int -> Result () IoError`, `append_file : Str -> Str -> Result Nat IoError`, and `remove_file : Str -> Result () IoError` with full interpreter and compiled-Rust parity.
+- **CLI arguments & safe public environment variables (#778):** added `args : () -> Result (Vec Str ?) IoError` and `env_var : Str -> Result Str IoError` guarded by a 17-pattern secret-name denylist (sensitive variables remain restricted to `secret_env`).
+- **Direct-process execution with `Effects::EXEC` (#779):** split process execution into its own effect (`exec`) and added `exec`, `exec_ok`, `pipe`, and `exec_timeout` with direct argv invocation (no shell interpolation), 17-pattern child environment scrubbing, 16 MiB bounded stdout/stderr capture, and clamped drain grace.
+- **Pure JSON extraction built-in (#780):** added `json_get : Str -> Str -> Result Str IoError` (`Effects::PURE`) with zero third-party dependencies, dot-separated object/array path walking (optional leading `.`), unquoted string output, strict JSON validation, and byte-for-byte interpreter + compiled-Rust parity.
 
 - **An installed `ruchy` has no dependency:** the interpreter runs the same kernels as emitted Rust (`src/rust/kernels/`). The five `aprender` crates are used by the tests only, which compare every kernel with them bit by bit.
 - **`matmul` in the interpreter takes far fewer instructions:** 6.4 million for two matrices of 128 by 128, and 4,978 million before. The solvers and FFTs take 1 to 58% fewer, `threefry` 1 to 2% more.
