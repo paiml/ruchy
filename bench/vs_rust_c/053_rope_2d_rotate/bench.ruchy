@@ -1,0 +1,20 @@
+def main : f64 :=
+  let positions := 16
+  let half_dim := 32
+  let mut inv_freq := zeros half_dim
+  for p in 0..half_dim do
+    let exponent := (0.0 - 2.0 * nat_to_f64 p) / nat_to_f64 (half_dim * 2)
+    inv_freq[p] := pow_f64 10000.0 exponent
+  let mut rotated_sum := 0.0
+  for pos in 0..positions do
+    let pos_f := nat_to_f64 pos
+    for p in 0..half_dim do
+      let angle := pos_f * inv_freq[p]
+      let cs := cos_f64 angle
+      let sn := sin_f64 angle
+      let q_even := nat_to_f64 ((pos * 17 + p * 7 + 1) % 31) * 0.1 - 1.5
+      let q_odd := nat_to_f64 ((pos * 13 + p * 11 + 5) % 29) * 0.1 - 1.4
+      let r_even := q_even * cs - q_odd * sn
+      let r_odd := q_even * sn + q_odd * cs
+      rotated_sum := rotated_sum + r_even * 0.75 + r_odd * 1.25
+  nearest_f64 (rotated_sum * 1000.0)

@@ -1,0 +1,69 @@
+def main : f64 :=
+  let nb := 8
+  let dt := 0.05
+  let soft2 := 0.25
+  let mut bx := zeros nb
+  let mut by := zeros nb
+  let mut bvx := zeros nb
+  let mut bvy := zeros nb
+  let mut ax := zeros nb
+  let mut ay := zeros nb
+  let mut ax_new := zeros nb
+  let mut ay_new := zeros nb
+  let mut mass := zeros nb
+  for i in 0..nb do
+    let f_i := nat_to_f64 i
+    bx[i] := (f_i - 3.5) * 1.15
+    by[i] := nat_to_f64 ((i * 5 + 1) % 7) * 0.65 - 1.8
+    bvx[i] := (0.0 - 0.12) * by[i]
+    bvy[i] := 0.12 * bx[i]
+    mass[i] := 0.8 + 0.15 * nat_to_f64 (i % 4)
+  for i in 0..nb do
+    let mut fx := 0.0
+    let mut fy := 0.0
+    for j in 0..nb do
+      if i != j then
+        let rx := bx[j] - bx[i]
+        let ry := by[j] - by[i]
+        let d2 := rx * rx + ry * ry + soft2
+        let inv_d3 := 1.0 / (d2 * sqrt_f64 d2)
+        fx := fx + mass[j] * rx * inv_d3
+        fy := fy + mass[j] * ry * inv_d3
+      else
+        fx := fx
+    ax[i] := fx
+    ay[i] := fy
+  for step in 0..40 do
+    for i in 0..nb do
+      bx[i] := bx[i] + bvx[i] * dt + 0.5 * ax[i] * dt * dt
+      by[i] := by[i] + bvy[i] * dt + 0.5 * ay[i] * dt * dt
+    for i in 0..nb do
+      let mut fx := 0.0
+      let mut fy := 0.0
+      for j in 0..nb do
+        if i != j then
+          let rx := bx[j] - bx[i]
+          let ry := by[j] - by[i]
+          let d2 := rx * rx + ry * ry + soft2
+          let inv_d3 := 1.0 / (d2 * sqrt_f64 d2)
+          fx := fx + mass[j] * rx * inv_d3
+          fy := fy + mass[j] * ry * inv_d3
+        else
+          fx := fx
+      ax_new[i] := fx
+      ay_new[i] := fy
+    for i in 0..nb do
+      bvx[i] := bvx[i] + 0.5 * (ax[i] + ax_new[i]) * dt
+      bvy[i] := bvy[i] + 0.5 * (ay[i] + ay_new[i]) * dt
+      ax[i] := ax_new[i]
+      ay[i] := ay_new[i]
+  let mut kinetic := 0.0
+  for i in 0..nb do
+    kinetic := kinetic + 0.5 * mass[i] * (bvx[i] * bvx[i] + bvy[i] * bvy[i])
+  let mut potential := 0.0
+  for i in 0..nb do
+    for j in (i + 1)..nb do
+      let rx := bx[j] - bx[i]
+      let ry := by[j] - by[i]
+      potential := potential + (mass[i] * mass[j]) / sqrt_f64 (rx * rx + ry * ry + soft2)
+  nearest_f64 ((kinetic + potential) * 10000.0)

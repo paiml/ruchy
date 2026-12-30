@@ -1,0 +1,26 @@
+def pack_nibbles (lo : Nat) (hi : Nat) : Nat :=
+  (lo % 16) + (hi % 16) * 16
+
+def unpack_lo (byte_val : Nat) : f64 :=
+  nat_to_f64 (byte_val % 16) - 8.0
+
+def unpack_hi (byte_val : Nat) : f64 :=
+  nat_to_f64 ((byte_val / 16) % 16) - 8.0
+
+def main : f64 :=
+  let half_len := 512
+  let mut packed : Vec Nat ? := fill half_len 0
+  let mut acts := zeros (half_len * 2)
+  for pair in 0..half_len do
+    let q_lo := (pair * 7 + 3) % 16
+    let q_hi := (pair * 11 + 5) % 16
+    packed[pair] := pack_nibbles q_lo q_hi
+    acts[pair * 2] := nat_to_f64 ((pair * 13 + 1) % 23) * 0.125 - 1.0
+    acts[pair * 2 + 1] := nat_to_f64 ((pair * 17 + 9) % 29) * 0.125 - 1.25
+  let mut dot_sum := 0.0
+  for pair in 0..half_len do
+    let blk_scale := 0.0625 * nat_to_f64 ((pair / 16) % 7 + 1)
+    let w_lo := unpack_lo packed[pair] * blk_scale
+    let w_hi := unpack_hi packed[pair] * blk_scale
+    dot_sum := dot_sum + w_lo * acts[pair * 2] + w_hi * acts[pair * 2 + 1]
+  nearest_f64 (dot_sum * 1024.0)

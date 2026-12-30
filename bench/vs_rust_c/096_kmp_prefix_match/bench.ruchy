@@ -1,0 +1,44 @@
+def main : Nat :=
+  let text_len := 512
+  let pat_len := 6
+  let mut text : Vec Nat ? := fill text_len 0
+  let mut pat : Vec Nat ? := fill pat_len 0
+  pat[0] := 1
+  pat[1] := 2
+  pat[2] := 1
+  pat[3] := 3
+  pat[4] := 1
+  pat[5] := 2
+  for i in 0..text_len do
+    let blk := i % 19
+    if blk < pat_len then
+      text[i] := pat[blk]
+    else
+      text[i] := (i * 5 + 1) % 4
+  let mut lps : Vec Nat ? := fill pat_len 0
+  let mut pref := 0
+  for i in 1..pat_len do
+    while pref > 0 && pat[i] != pat[pref] do
+      pref := lps[pref - 1]
+    if pat[i] == pat[pref] then
+      pref := pref + 1
+    else
+      pref := pref
+    lps[i] := pref
+  let mut matched := 0
+  let mut hits := 0
+  let mut pos_sum := 0
+  for i in 0..text_len do
+    while matched > 0 && text[i] != pat[matched] do
+      matched := lps[matched - 1]
+    if text[i] == pat[matched] then
+      matched := matched + 1
+    else
+      matched := matched
+    if matched == pat_len then
+      hits := hits + 1
+      pos_sum := pos_sum + (i + 1 - pat_len)
+      matched := lps[matched - 1]
+    else
+      hits := hits
+  hits * 100000 + pos_sum
