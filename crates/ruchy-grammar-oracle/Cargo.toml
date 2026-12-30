@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-grammar-oracle"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency independent second reader of the Ruchy terse grammar and differential parser oracle"
+
+[dependencies]
+# Zero dependencies by contract.
