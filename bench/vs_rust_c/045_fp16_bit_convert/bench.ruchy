@@ -1,0 +1,23 @@
+def decode_fp16 (bits : Nat) : f64 :=
+  let sign_bit := (bits / 32768) % 2
+  let exp_field := (bits / 1024) % 32
+  let mant_field := bits % 1024
+  let mag :=
+    if exp_field == 31 then
+      0.0
+    else if exp_field == 0 then
+      nat_to_f64 mant_field * pow_f64 2.0 (-24.0)
+    else
+      let e_unbiased := nat_to_f64 exp_field - 15.0
+      (1.0 + nat_to_f64 mant_field / 1024.0) * pow_f64 2.0 e_unbiased
+  if sign_bit == 1 then 0.0 - mag else mag
+
+def main : f64 :=
+  let mut total_decoded := 0.0
+  for sample in 0..512 do
+    let s := (sample / 256) % 2
+    let e := (sample * 5 + 3) % 20
+    let m := (sample * 73 + 19) % 1024
+    let half_bits := s * 32768 + e * 1024 + m
+    total_decoded := total_decoded + decode_fp16 half_bits
+  nearest_f64 (total_decoded * 64.0)

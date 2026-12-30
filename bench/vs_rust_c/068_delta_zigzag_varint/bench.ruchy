@@ -1,0 +1,34 @@
+def zigzag_encode (prev : Nat) (curr : Nat) : Nat :=
+  if curr >= prev then
+    (curr - prev) * 2
+  else
+    (prev - curr) * 2 - 1
+
+def varint_len_and_hash (zz : Nat) : Nat :=
+  let mut rem := zz
+  let mut bytes := 1
+  let mut h := 0
+  for step in 0..10 do
+    if rem >= 128 then
+      h := h + (rem % 128) + 128
+      rem := rem / 128
+      bytes := bytes + 1
+    else
+      rem := rem
+  h := h + rem
+  bytes * 10000 + h
+
+def main : Nat :=
+  let n := 256
+  let mut prev := 1000
+  let mut total_bytes := 0
+  let mut total_hash := 0
+  for i in 0..n do
+    let jitter := ((i * 29 + 11) % 37) * 7
+    let curr := 1000 + i * 50 + jitter
+    let zz := zigzag_encode prev curr
+    let packed := varint_len_and_hash zz
+    total_bytes := total_bytes + packed / 10000
+    total_hash := (total_hash + packed % 10000) % 1000003
+    prev := curr
+  total_bytes * 1000000 + total_hash

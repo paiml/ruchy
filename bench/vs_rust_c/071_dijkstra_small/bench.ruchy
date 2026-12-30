@@ -1,0 +1,46 @@
+def main : Nat :=
+  let n_nodes := 32
+  let inf_dist := 1000000000
+  let mut adj : Vec Nat ? := fill (n_nodes * n_nodes) inf_dist
+  for u in 0..n_nodes do
+    adj[u * n_nodes + u] := 0
+    for v in 0..n_nodes do
+      if u != v then
+        if ((u * 7 + v * 11 + 3) % 5) == 0 then
+          adj[u * n_nodes + v] := ((u * 13 + v * 17 + 5) % 29) + 1
+        else
+          adj[u * n_nodes + v] := adj[u * n_nodes + v]
+      else
+        adj[u * n_nodes + v] := 0
+    let nxt := (u + 1) % n_nodes
+    adj[u * n_nodes + nxt] := (u % 7) + 2
+  let mut dist : Vec Nat ? := fill n_nodes inf_dist
+  let mut visited : Vec Nat ? := fill n_nodes 0
+  dist[0] := 0
+  for iter in 0..n_nodes do
+    let mut best_u := 0
+    let mut best_d := inf_dist + 1
+    for u in 0..n_nodes do
+      if visited[u] == 0 then
+        if dist[u] < best_d then
+          best_d := dist[u]
+          best_u := u
+        else
+          best_u := best_u
+      else
+        best_u := best_u
+    visited[best_u] := 1
+    for v in 0..n_nodes do
+      let edge_w := adj[best_u * n_nodes + v]
+      if edge_w < inf_dist then
+        let cand := dist[best_u] + edge_w
+        if cand < dist[v] then
+          dist[v] := cand
+        else
+          dist[v] := dist[v]
+      else
+        dist[v] := dist[v]
+  let mut sum_dist := 0
+  for u in 0..n_nodes do
+    sum_dist := sum_dist + dist[u]
+  sum_dist
