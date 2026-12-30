@@ -633,6 +633,7 @@ fn written(
     if !module.fns[main].params.is_empty() {
         return Err("`main` takes parameters".to_string());
     }
+    held::check_regular(module)?;
     let fns = module.fns.iter().enumerate();
     let mut e = Emit {
         module,
@@ -830,6 +831,12 @@ impl<'m> Emit<'m> {
     fn show_fns(&mut self) -> R<()> {
         let mut i = 0;
         while let Some(t) = self.shows.get(i).cloned() {
+            if i >= held::MAX_MONO_TYPES {
+                return Err(format!(
+                    "type monomorphization limit ({}) exceeded at `{t}`",
+                    held::MAX_MONO_TYPES
+                ));
+            }
             let rust = self.ty(&t)?;
             let body = self.show_body(&t)?;
             let _ = writeln!(

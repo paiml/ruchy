@@ -186,3 +186,121 @@ def h (x : R) : Int :=
     );
     assert_eq!(out.trim(), "7");
 }
+
+fn emit_result(src: &str) -> Result<String, String> {
+    let prog = ruchy::parse::parse(src).expect("parse");
+    let typed = ruchy::check::check(&prog).expect("check");
+    let module = ruchy::lower::lower(&typed);
+    ruchy::rust::emit(&module, "test.ruchy")
+}
+
+#[test]
+fn nonregular_direct_recursive_type_is_refused() {
+    let src =
+        "type N a := | End | More a (N (a, a))\ndef main : N Int := More 1 (More (2, 3) End)\n";
+    let err = emit_result(src).expect_err("non-regular type must be refused");
+    assert!(err.contains("`N`"), "diagnostic must name type `N`: {err}");
+    assert!(
+        err.contains("non-regular"),
+        "diagnostic must explain non-regularity: {err}"
+    );
+
+    let rec =
+        "type Grow a := { kids : Vec (Grow (a, a)) ? }\ndef main : Grow Int := { kids := [] }\n";
+    let err = emit_result(rec).expect_err("non-regular record type must be refused");
+    assert!(
+        err.contains("`Grow`"),
+        "diagnostic must name type `Grow`: {err}"
+    );
+
+    let wrapped =
+        "type Wrap a := | WEnd | WMore (Option (Wrap (a, a)))\ndef main : Wrap Int := WEnd\n";
+    let err = emit_result(wrapped).expect_err("wrapped non-regular type must be refused");
+    assert!(
+        err.contains("`Wrap`"),
+        "diagnostic must name type `Wrap`: {err}"
+    );
+}
+
+#[test]
+fn nonregular_mutual_recursive_type_is_refused() {
+    let src = "type A a := | AEnd | AGo (B (a, a))\ntype B a := | BEnd | BGo (A a)\ndef main : A Int := AGo (BGo AEnd)\n";
+    let err = emit_result(src).expect_err("mutually non-regular type must be refused");
+    assert!(
+        err.contains("`A`") || err.contains("`B`"),
+        "diagnostic must name the recursive type: {err}"
+    );
+    assert!(
+        err.contains("non-regular"),
+        "diagnostic must explain non-regularity: {err}"
+    );
+}
+
+#[test]
+fn nonregular_type_is_refused_by_transpile_and_build_cli() {
+    let dir = crate::common::fresh("nonregular-cli");
+    let file = dir.join("grow.ruchy");
+    std::fs::write(
+        &file,
+        "type N a := | End | More a (N (a, a))\ndef main : N Int := More 1 (More (2, 3) End)\n",
+    )
+    .expect("write");
+    let path = file.to_str().expect("utf8").to_string();
+
+    let (mut out, mut err_buf) = (Vec::new(), Vec::new());
+    let code = ruchy::cli::run(&["transpile".into(), path.clone()], &mut out, &mut err_buf);
+    assert_eq!(code, 1, "transpile must reject non-regular type");
+    let err = String::from_utf8_lossy(&err_buf);
+    assert!(err.contains("`N`"), "transpile err: {err}");
+
+    let out_bin = dir.join("grow-bin");
+    let (mut out, mut err_buf) = (Vec::new(), Vec::new());
+    let code = ruchy::cli::run(
+        &[
+            "build".into(),
+            path,
+            "-o".into(),
+            out_bin.to_str().expect("utf8").to_string(),
+        ],
+        &mut out,
+        &mut err_buf,
+    );
+    assert_eq!(code, 1, "build must reject non-regular type");
+    let err = String::from_utf8_lossy(&err_buf);
+    assert!(err.contains("`N`"), "build err: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn regular_polymorphic_recursive_types_still_work() {
+    let list_src = "type List a := | Nil | Cons a (List a)
+def sum_list (xs : List Int) : Int :=
+  match xs
+    | Nil => 0
+    | Cons x rest => x + sum_list rest
+def main : Int := sum_list (Cons 10 (Cons 20 (Cons 12 Nil)))
+";
+    let (_, out) = both("regular-list", list_src, false);
+    assert_eq!(out.trim(), "42");
+
+    let mutual_src = "type Even a := | ENil | ECons a (Odd a)
+type Odd a := | ONil | OCons a (Even a)
+def main : Even Int := ECons 1 (OCons 2 ENil)
+";
+    let (_, out) = both("regular-mutual", mutual_src, false);
+    assert_eq!(out.trim(), "ECons 1 (OCons 2 ENil)");
+
+    let swap_src = "type Alt a b := | AEnd | ASwap a (Alt b a)
+def main : Alt Int Bool := ASwap 1 (ASwap true AEnd)
+";
+    let (_, out) = both("regular-swap", swap_src, false);
+    assert_eq!(out.trim(), "ASwap 1 (ASwap true AEnd)");
+
+    let rose_src = "type List a := | Nil | Cons a (List a)
+type Rose a := | Rose a (List (Rose a))
+def main : Rose Int := Rose 1 (Cons (Rose 2 Nil) Nil)
+";
+    let (_, out) = both("regular-rose", rose_src, false);
+    assert_eq!(out.trim(), "Rose 1 (Cons (Rose 2 Nil) Nil)");
+}

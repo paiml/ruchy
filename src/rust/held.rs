@@ -3,9 +3,159 @@
 //! level, which overflows the stack for a value of a million levels.
 
 use super::{bare, listed, plain, read, reg_ty, Emit, R};
-use crate::ir::{Func, Reg};
-use crate::types::Ty;
+use crate::ir::{Func, Module, Reg};
+use crate::types::{Ty, TypeDefBody};
 use std::fmt::Write as _;
+use std::slice::from_ref;
+
+pub(super) const MAX_MONO_TYPES: usize = 1024;
+const MAX_TYPE_DEPTH: usize = 64;
+
+fn ty_metrics(ts: &[Ty]) -> (usize, bool) {
+    let (mut n, mut param) = (0usize, false);
+    for t in ts {
+        let (s, p) = match t {
+            Ty::Param(_) => (0, true),
+            Ty::Vec(e, _) | Ty::Secret(e) => ty_metrics(from_ref(e)),
+            Ty::Tuple(xs) | Ty::Named(_, xs) => ty_metrics(xs),
+            Ty::Fn(ps, r) => {
+                let ((s1, p1), (s2, p2)) = (ty_metrics(ps), ty_metrics(from_ref(r)));
+                (s1.saturating_add(s2), p1 || p2)
+            }
+            _ => (0, false),
+        };
+        n = n.saturating_add(s).saturating_add(1);
+        param |= p;
+    }
+    (n, param)
+}
+
+fn subst_ty(t: &Ty, params: &[String], args: &[Ty]) -> Ty {
+    match t {
+        Ty::Param(name) => {
+            for (i, p) in params.iter().enumerate() {
+                if p == name && i < args.len() {
+                    return args[i].clone();
+                }
+            }
+            t.clone()
+        }
+        Ty::Vec(e, s) => Ty::Vec(Box::new(subst_ty(e, params, args)), s.clone()),
+        Ty::Secret(e) => Ty::Secret(Box::new(subst_ty(e, params, args))),
+        Ty::Tuple(ts) => Ty::Tuple(subst_tys(ts, params, args)),
+        Ty::Named(n, ts) => Ty::Named(n.clone(), subst_tys(ts, params, args)),
+        Ty::Fn(ps, r) => Ty::Fn(
+            subst_tys(ps, params, args),
+            Box::new(subst_ty(r, params, args)),
+        ),
+        _ => t.clone(),
+    }
+}
+
+fn subst_tys(ts: &[Ty], params: &[String], args: &[Ty]) -> Vec<Ty> {
+    let mut out = Vec::with_capacity(ts.len());
+    for t in ts {
+        out.push(subst_ty(t, params, args));
+    }
+    out
+}
+
+fn check_cycle(key: &str, args: &[Ty], stack: &[(&str, Vec<Ty>)]) -> R<bool> {
+    let (cur_size, cur_param) = ty_metrics(args);
+    let mut prior = 0usize;
+    for (pn, pa) in stack {
+        if *pn != key {
+            continue;
+        }
+        if pa == args {
+            return Ok(true);
+        }
+        if cur_size > ty_metrics(pa).0 {
+            if cur_param || prior > 0 {
+                return Err(format!(
+                    "non-regular recursive type `{key}` grows its type arguments and cannot be monomorphized"
+                ));
+            }
+            prior += 1;
+        }
+    }
+    Ok(false)
+}
+
+fn walk_named<'a>(
+    module: &'a Module,
+    name: &str,
+    args: &[Ty],
+    stack: &mut Vec<(&'a str, Vec<Ty>)>,
+) -> R<()> {
+    walk_tys(module, args, stack)?;
+    let Some((key, def)) = module.types.get_key_value(name) else {
+        return Ok(());
+    };
+    if check_cycle(key.as_str(), args, stack)? {
+        return Ok(());
+    }
+    if stack.len() >= MAX_TYPE_DEPTH {
+        return Err(format!(
+            "recursive type `{key}` exceeds maximum nesting depth ({MAX_TYPE_DEPTH})"
+        ));
+    }
+    stack.push((key.as_str(), args.to_vec()));
+    let res = walk_body(module, def, args, stack);
+    stack.pop();
+    res
+}
+
+fn walk_body<'a>(
+    module: &'a Module,
+    def: &crate::types::TypeDef,
+    args: &[Ty],
+    stack: &mut Vec<(&'a str, Vec<Ty>)>,
+) -> R<()> {
+    match &def.body {
+        TypeDefBody::Record(fs) => {
+            for (_, ft) in fs {
+                walk_tys(module, &[subst_ty(ft, &def.params, args)], stack)?;
+            }
+        }
+        TypeDefBody::Variants(vs) => {
+            for (_, vts) in vs {
+                walk_tys(module, &subst_tys(vts, &def.params, args), stack)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn walk_tys<'a>(module: &'a Module, ts: &[Ty], stack: &mut Vec<(&'a str, Vec<Ty>)>) -> R<()> {
+    for t in ts {
+        match t {
+            Ty::Vec(e, _) | Ty::Secret(e) => walk_tys(module, from_ref(e), stack)?,
+            Ty::Tuple(xs) => walk_tys(module, xs, stack)?,
+            Ty::Fn(ps, r) => {
+                walk_tys(module, ps, stack)?;
+                walk_tys(module, from_ref(r), stack)?;
+            }
+            Ty::Named(name, args) => walk_named(module, name, args, stack)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Refuses non-regular (polymorphically recursive) declared types whose type
+/// arguments grow along a recursion cycle.
+pub(super) fn check_regular(module: &Module) -> R<()> {
+    let mut stack = Vec::new();
+    for (name, def) in &module.types {
+        let mut params = Vec::with_capacity(def.params.len());
+        for p in &def.params {
+            params.push(Ty::Param(p.clone()));
+        }
+        walk_tys(module, &[Ty::Named(name.clone(), params)], &mut stack)?;
+    }
+    Ok(())
+}
 
 /// The `Held` of the emitted program.
 pub(super) const RUNTIME_HELD: &str = "
@@ -84,6 +234,11 @@ impl Emit<'_> {
         if seen.contains(&from) {
             return Ok(false);
         }
+        if seen.len() >= MAX_MONO_TYPES {
+            return Err(format!(
+                "type nesting limit ({MAX_MONO_TYPES}) exceeded at `{from}`"
+            ));
+        }
         seen.push(from);
         for t in &parts {
             if self.leads(t, to, seen)? {
@@ -143,6 +298,11 @@ impl Emit<'_> {
     pub(super) fn types(&mut self) -> R<()> {
         let mut i = 0;
         while let Some(t) = self.made.get(i).cloned() {
+            if i >= MAX_MONO_TYPES {
+                return Err(format!(
+                    "type monomorphization limit ({MAX_MONO_TYPES}) exceeded at `{t}`"
+                ));
+            }
             let text = match &t {
                 Ty::Fn(ps, r) => {
                     let (ps, r) = (self.tys(ps)?, self.ty(r)?);
