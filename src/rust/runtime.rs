@@ -1,7 +1,7 @@
 //! On-demand Rust runtime snippets assembled for transpiled output.
 
 const RUNTIME_CORE: &str = r##"use std::io::Write;
-enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Exit(u8), Internal(&'static str) }
+enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -13,7 +13,6 @@ impl std::fmt::Display for Fault {
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
-            Fault::Exit(code) => write!(f, "exited with status {code}"),
             Fault::Internal(msg) => write!(f, "internal: {msg}"),
         }
     }
@@ -115,9 +114,10 @@ fn remove_file(path: &str) -> Result<Result<(), u32>, Fault> {
     }
 }
 
-/// `exit`: stops the program with `code` clamped to `0..=255`.
+/// `exit`: flushes standard output and stops the process with `code` clamped to `0..=255`.
 fn exit_process(code: i64) -> Result<Result<(), u32>, Fault> {
-    Err(Fault::Exit(code.clamp(0, 255) as u8))
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(code.clamp(0, 255) as i32);
 }
 
 /// `secret_env`: the variable of the environment with this name.

@@ -666,11 +666,8 @@ fn written(
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
          {show}(&v, false, &mut s);\n            s.push('\\n');\n            \
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
-         Err(fault) => match *fault {{\n            \
-         Fault::Exit(code) => i32::from(code),\n            \
-         other => {{\n                \
-         let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{other}}\");\n                \
-         3\n            }}\n        }}\n    }}\n}}\n\n\
+         Err(fault) => {{\n            \
+         let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
 "
     );
     let recursive = has_recursion(module);
