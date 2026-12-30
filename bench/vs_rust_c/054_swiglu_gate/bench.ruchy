@@ -1,0 +1,17 @@
+def swiglu_elem (gate_v : f64) (up_v : f64) : f64 :=
+  let swish := gate_v / (1.0 + exp_f64 (0.0 - gate_v))
+  swish * up_v
+
+def main : f64 :=
+  let ffn_dim := 1024
+  let mut gate_buf := zeros ffn_dim
+  let mut up_buf := zeros ffn_dim
+  for k in 0..ffn_dim do
+    gate_buf[k] := nat_to_f64 ((k * 19 + 3) % 67) * 0.12 - 4.0
+    up_buf[k] := nat_to_f64 ((k * 23 + 11) % 59) * 0.1 - 2.9
+  let mut ffn_out := 0.0
+  for k in 0..ffn_dim do
+    let act := swiglu_elem gate_buf[k] up_buf[k]
+    let proj_w := nat_to_f64 ((k * 7 + 1) % 13) * 0.05 - 0.3
+    ffn_out := ffn_out + act * proj_w
+  nearest_f64 (ffn_out * 1000.0)

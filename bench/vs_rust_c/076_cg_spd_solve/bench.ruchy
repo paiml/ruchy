@@ -1,0 +1,47 @@
+def main : f64 :=
+  let dim := 16
+  let mut spd := zeros (dim * dim)
+  let mut rhs := zeros dim
+  for row in 0..dim do
+    rhs[row] := nat_to_f64 ((row * 5 + 3) % 11 + 1) * 0.25
+    for col in 0..dim do
+      let gap := if row >= col then row - col else col - row
+      if row == col then
+        spd[row * dim + col] := 6.0 + nat_to_f64 (row % 4) * 0.5
+      else
+        if gap <= 3 then
+          spd[row * dim + col] := 0.35 / nat_to_f64 gap
+        else
+          spd[row * dim + col] := 0.0
+  let mut sol := zeros dim
+  let mut res := zeros dim
+  let mut dir := zeros dim
+  let mut ap := zeros dim
+  let mut rr_old := 0.0
+  for i in 0..dim do
+    res[i] := rhs[i]
+    dir[i] := rhs[i]
+    rr_old := rr_old + rhs[i] * rhs[i]
+  for step in 0..20 do
+    for r in 0..dim do
+      let mut acc := 0.0
+      for c in 0..dim do
+        acc := acc + spd[r * dim + c] * dir[c]
+      ap[r] := acc
+    let mut pap := 0.0
+    for i in 0..dim do
+      pap := pap + dir[i] * ap[i]
+    let alpha := if pap > 1e-12 then rr_old / pap else 0.0
+    let mut rr_new := 0.0
+    for i in 0..dim do
+      sol[i] := sol[i] + alpha * dir[i]
+      res[i] := res[i] - alpha * ap[i]
+      rr_new := rr_new + res[i] * res[i]
+    let beta := if rr_old > 1e-12 then rr_new / rr_old else 0.0
+    for i in 0..dim do
+      dir[i] := res[i] + beta * dir[i]
+    rr_old := rr_new
+  let mut x_sum := 0.0
+  for i in 0..dim do
+    x_sum := x_sum + sol[i] * nat_to_f64 (i + 1)
+  nearest_f64 (x_sum * 10000.0)

@@ -1,0 +1,18 @@
+def main : f64 :=
+  let n_samples := 512
+  let n_taps := 15
+  let mut wav := zeros n_samples
+  for i in 0..n_samples do
+    let t := nat_to_f64 i
+    wav[i] := sin_f64 (t * 0.09) + 0.5 * cos_f64 (t * 0.73)
+  let mut taps := zeros n_taps
+  for k in 0..n_taps do
+    let d := nat_to_f64 k - 7.0
+    taps[k] := exp_f64 (0.0 - 0.12 * d * d) * 0.2
+  let mut rms_acc := 0.0
+  for i in n_taps..n_samples do
+    let mut y := 0.0
+    for k in 0..n_taps do
+      y := y + taps[k] * wav[i - k]
+    rms_acc := rms_acc + y * y
+  nearest_f64 (sqrt_f64 (rms_acc / nat_to_f64 (n_samples - n_taps)) * 10000.0)

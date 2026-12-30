@@ -1,0 +1,25 @@
+def main : Nat :=
+  let len_a := 48
+  let len_b := 48
+  let mut seq_a : Vec Nat ? := fill len_a 0
+  let mut seq_b : Vec Nat ? := fill len_b 0
+  for i in 0..len_a do
+    seq_a[i] := (i * 5 + (i / 3) * 2 + 1) % 6
+    seq_b[i] := (i * 7 + (i / 4) * 3 + 2) % 6
+  let mut prev_row : Vec Nat ? := fill (len_b + 1) 0
+  let mut curr_row : Vec Nat ? := fill (len_b + 1) 0
+  for i in 0..len_a do
+    curr_row[0] := 0
+    for j in 0..len_b do
+      if seq_a[i] == seq_b[j] then
+        curr_row[j + 1] := prev_row[j] + 1
+      else
+        let up := prev_row[j + 1]
+        let left := curr_row[j]
+        curr_row[j + 1] := if up >= left then up else left
+    for j in 0..(len_b + 1) do
+      prev_row[j] := curr_row[j]
+  let mut row_sum := 0
+  for j in 0..(len_b + 1) do
+    row_sum := row_sum + prev_row[j]
+  prev_row[len_b] * 10000 + row_sum

@@ -1,0 +1,25 @@
+def main : f64 :=
+  let n := 256
+  let k_top := 8
+  let mut scores := zeros n
+  let mut picked : Vec Nat ? := fill n 0
+  for i in 0..n do
+    let term := nat_to_f64 ((i * 53 + 17) % 251) * 0.125
+    let wave := sin_f64 (nat_to_f64 i * 0.15) * 4.0
+    scores[i] := term + wave
+  let mut weighted := 0.0
+  for rank in 0..k_top do
+    let mut best_pos := 0
+    let mut best_val := -1000000.0
+    for i in 0..n do
+      if picked[i] == 0 then
+        if scores[i] > best_val then
+          best_val := scores[i]
+          best_pos := i
+        else
+          best_pos := best_pos
+      else
+        best_pos := best_pos
+    picked[best_pos] := 1
+    weighted := weighted + best_val * nat_to_f64 (k_top - rank) + nat_to_f64 best_pos * 0.01
+  nearest_f64 (weighted * 1000.0)

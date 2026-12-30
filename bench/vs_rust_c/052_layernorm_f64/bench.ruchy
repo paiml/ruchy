@@ -1,0 +1,32 @@
+def layernorm_slice (feat : Vec f64 ?) (scale : Vec f64 ?) (shift : Vec f64 ?) (base : Nat) (width : Nat) : f64 :=
+  let mut mu := 0.0
+  for c in 0..width do
+    mu := mu + feat[base + c]
+  mu := mu / nat_to_f64 width
+  let mut var_acc := 0.0
+  for c in 0..width do
+    let centered := feat[base + c] - mu
+    var_acc := var_acc + centered * centered
+  let inv_std := 1.0 / sqrt_f64 (var_acc / nat_to_f64 width + 0.00001)
+  let mut energy := 0.0
+  for c in 0..width do
+    let y := (feat[base + c] - mu) * inv_std * scale[c] + shift[c]
+    energy := energy + y * y
+  energy
+
+def main : f64 :=
+  let batch := 16
+  let width := 64
+  let mut feat := zeros (batch * width)
+  let mut scale := zeros width
+  let mut shift := zeros width
+  for c in 0..width do
+    scale[c] := 0.8 + nat_to_f64 (c % 9) * 0.05
+    shift[c] := nat_to_f64 (c % 5) * 0.1 - 0.2
+  for b in 0..batch do
+    for c in 0..width do
+      feat[b * width + c] := nat_to_f64 ((b * 43 + c * 19 + 3) % 71) * 0.08 - 2.0
+  let mut acc := 0.0
+  for b in 0..batch do
+    acc := acc + layernorm_slice feat scale shift (b * width) width
+  nearest_f64 (acc * 1000.0)

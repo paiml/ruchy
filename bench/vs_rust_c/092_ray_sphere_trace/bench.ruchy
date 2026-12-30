@@ -1,0 +1,70 @@
+def main : f64 :=
+  let ns := 4
+  let mut scx := zeros ns
+  let mut scy := zeros ns
+  let mut scz := zeros ns
+  let mut srad := zeros ns
+  scx[0] := 0.0 - 0.85
+  scy[0] := 0.35
+  scz[0] := 0.4
+  srad[0] := 0.75
+  scx[1] := 0.95
+  scy[1] := 0.0 - 0.25
+  scz[1] := 0.9
+  srad[1] := 0.85
+  scx[2] := 0.05
+  scy[2] := 0.85
+  scz[2] := 1.4
+  srad[2] := 0.65
+  scx[3] := 0.0 - 0.15
+  scy[3] := 0.0 - 0.95
+  scz[3] := 0.7
+  srad[3] := 0.6
+  let lx := 0.5773502691896257
+  let ly := 0.5773502691896257
+  let lz := 0.0 - 0.5773502691896257
+  let mut radiance := 0.0
+  for py in 0..16 do
+    for px in 0..16 do
+      let dx0 := (nat_to_f64 px - 7.5) * 0.22
+      let dy0 := (nat_to_f64 py - 7.5) * 0.22
+      let dz0 := 3.0
+      let rlen := sqrt_f64 (dx0 * dx0 + dy0 * dy0 + dz0 * dz0)
+      let dx := dx0 / rlen
+      let dy := dy0 / rlen
+      let dz := dz0 / rlen
+      let mut best_t := 1000.0
+      let mut hit_id := 99
+      for s in 0..ns do
+        let ocx := 0.0 - scx[s]
+        let ocy := 0.0 - scy[s]
+        let ocz := (0.0 - 4.5) - scz[s]
+        let b_dot := ocx * dx + ocy * dy + ocz * dz
+        let c_val := ocx * ocx + ocy * ocy + ocz * ocz - srad[s] * srad[s]
+        let disc := b_dot * b_dot - c_val
+        if disc > 0.0 then
+          let t_hit := (0.0 - b_dot) - sqrt_f64 disc
+          if t_hit > 0.01 then
+            if t_hit < best_t then
+              best_t := t_hit
+              hit_id := s
+            else
+              best_t := best_t
+          else
+            best_t := best_t
+        else
+          best_t := best_t
+      if hit_id < ns then
+        let hx := dx * best_t
+        let hy := dy * best_t
+        let hz := (0.0 - 4.5) + dz * best_t
+        let inv_r := 1.0 / srad[hit_id]
+        let nx := (hx - scx[hit_id]) * inv_r
+        let ny := (hy - scy[hit_id]) * inv_r
+        let nz := (hz - scz[hit_id]) * inv_r
+        let ndl := nx * lx + ny * ly + nz * lz
+        let shade := if ndl > 0.0 then ndl else 0.0
+        radiance := radiance + 0.15 + shade * 0.85
+      else
+        radiance := radiance + 0.02
+  nearest_f64 (radiance * 1000.0)

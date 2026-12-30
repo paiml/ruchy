@@ -1,0 +1,20 @@
+def main : f64 :=
+  let n_samples := 256
+  let n_bins := 12
+  let mut sig := zeros n_samples
+  for t in 0..n_samples do
+    let u := nat_to_f64 ((t * 17 + 5) % 31) * 0.08 - 1.2
+    let v := nat_to_f64 ((t * 29 + 11) % 23) * 0.05 - 0.55
+    sig[t] := u + v * u * 0.25
+  let mut power_sum := 0.0
+  for bin in 0..n_bins do
+    let coeff := 1.92 - nat_to_f64 bin * 0.145
+    let mut s1 := 0.0
+    let mut s2 := 0.0
+    for t in 0..n_samples do
+      let s0 := sig[t] + coeff * s1 - s2
+      s2 := s1
+      s1 := s0
+    let bin_power := s1 * s1 + s2 * s2 - coeff * s1 * s2
+    power_sum := power_sum + bin_power / nat_to_f64 n_samples
+  nearest_f64 (power_sum * 100.0)

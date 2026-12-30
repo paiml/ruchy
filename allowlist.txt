@@ -10,3 +10,4 @@ ruchy
 ruchy-cot
 ruchy-embed
 ruchy-lower
+ruchy-quant

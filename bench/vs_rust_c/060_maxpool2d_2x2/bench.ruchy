@@ -1,0 +1,21 @@
+def main : f64 :=
+  let dim := 24
+  let pool_dim := dim / 2
+  let mut fmap := zeros (dim * dim)
+  for r in 0..dim do
+    for c in 0..dim do
+      fmap[r * dim + c] := nat_to_f64 ((r * 29 + c * 17 + 11) % 53) * 0.125 - 3.0
+  let mut pooled_sum := 0.0
+  let mut pooled_peak := -1000.0
+  for pr in 0..pool_dim do
+    for pc in 0..pool_dim do
+      let r0 := pr * 2
+      let c0 := pc * 2
+      let a := fmap[r0 * dim + c0]
+      let b := fmap[r0 * dim + c0 + 1]
+      let d := fmap[(r0 + 1) * dim + c0]
+      let e := fmap[(r0 + 1) * dim + c0 + 1]
+      let m := max_f64 (max_f64 a b) (max_f64 d e)
+      pooled_sum := pooled_sum + m
+      pooled_peak := max_f64 pooled_peak m
+  nearest_f64 ((pooled_sum + pooled_peak * 10.0) * 64.0)
