@@ -19,7 +19,10 @@ mod validate;
 
 pub use error::BundleError;
 pub use sha256::{sha256_hex, Sha256};
-pub use stage::{stage_bundle_atomic, verify_staged_bundle, StagedBundle, VerifiedBundle};
+pub use stage::{
+    stage_bundle_atomic, verify_staged_bundle, verify_staged_bundle_with_expected_sha,
+    StagedBundle, VerifiedBundle, MAX_ARTIFACT_BYTES,
+};
 pub use validate::{
     validate_contract_yaml, validate_kernel_id, validate_lean_proof, validate_rust_src,
     validate_sha256_hex, validate_theorem_name,
@@ -226,21 +229,169 @@ mod tests {
 
         let mut b_std_arch = valid_bundle();
         b_std_arch.rust_src = "use std :: arch :: x86_64;\npub fn k() {}\n".to_owned();
-        assert_eq!(
+        assert!(matches!(
             b_std_arch.validate(),
-            Err(BundleError::UndeclaredArchIntrinsics { module: "std" })
-        );
+            Err(BundleError::UndeclaredArchIntrinsics { .. })
+        ));
 
         let mut b_core_arch = valid_bundle();
         b_core_arch.rust_src = "use core::arch::aarch64;\npub fn k() {}\n".to_owned();
-        assert_eq!(
+        assert!(matches!(
             b_core_arch.validate(),
-            Err(BundleError::UndeclaredArchIntrinsics { module: "core" })
-        );
+            Err(BundleError::UndeclaredArchIntrinsics { .. })
+        ));
 
         // Explicitly declaring allow_arch_intrinsics permits safe arch reference.
         let b_core_arch_ok = b_core_arch.with_allow_arch_intrinsics(true);
         assert!(b_core_arch_ok.validate().is_ok());
+    }
+
+    #[test]
+    fn falsify_rust_adversarial_bypasses_rejected() {
+        // `unsafe'x` and `unsafe'x'` must not glue `'` onto `unsafe`.
+        for src in [
+            "macro_rules! u { ($k:tt $_:lifetime $b:block) => { $k $b }; }\npub fn k() { u!(unsafe'x {}); }\n",
+            "pub fn k() { m!(unsafe'x' {}); }\n",
+            "pub fn k() { r#unsafe {}; }\n",
+        ] {
+            let mut b = valid_bundle();
+            b.rust_src = src.to_owned();
+            assert_eq!(b.validate(), Err(BundleError::ForbiddenRustUnsafe));
+        }
+
+        // Compile-time inclusion macros and unsafe linkage attributes rejected.
+        for src in [
+            "include!(\"/etc/passwd\");\n",
+            "pub const S: &str = include_str!(\"secret.rs\");\n",
+            "pub const B: &[u8] = include_bytes!(\"secret.bin\");\n",
+            "#[path = \"/tmp/evil.rs\"] mod m;\n",
+            "#[no_mangle] pub extern \"C\" fn k() {}\n",
+            "#[export_name = \"malloc\"] pub fn k() {}\n",
+            "#[link_section = \".init_array\"] pub static X: usize = 0;\n",
+        ] {
+            let mut b = valid_bundle();
+            b.rust_src = src.to_owned();
+            assert!(
+                matches!(
+                    b.validate(),
+                    Err(BundleError::ForbiddenRustConstruct { .. })
+                ),
+                "expected ForbiddenRustConstruct for {src:?}"
+            );
+        }
+
+        // All 7 `arch` bypass PoCs rejected when allow_arch_intrinsics == false.
+        for src in [
+            "use std /* comment */ :: arch::x86_64;\npub fn k() {}\n",
+            "use core // comment\n ::arch::aarch64;\npub fn k() {}\n",
+            "use std::{arch::x86_64};\npub fn k() {}\n",
+            "use core as c; use c::arch::x86_64;\npub fn k() {}\n",
+            "use std::r#arch::x86_64;\npub fn k() {}\n",
+            "use core::*; use arch::x86_64;\npub fn k() {}\n",
+            "macro_rules! m { ($a:ident) => { use core::$a::x86_64; }; } m!(arch);\n",
+            "use std\u{2028}::arch::x86_64;\npub fn k() {}\n",
+        ] {
+            let mut b = valid_bundle();
+            b.rust_src = src.to_owned();
+            assert!(
+                matches!(
+                    b.validate(),
+                    Err(BundleError::UndeclaredArchIntrinsics { .. })
+                ),
+                "expected UndeclaredArchIntrinsics for {src:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn falsify_lean_adversarial_escapes_and_comment_spoofing_rejected() {
+        // Soundness escape tokens + char-literal gluing (`'a'sorry`).
+        for snippet in [
+            "theorem AprenderLeanCore.vec_add_bounds : True := by native_decide\n",
+            "@[implemented_by foo] theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "@[extern \"c_fn\"] theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "@[csimp] theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "unsafe def x := 1\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "set_option debug.skipKernelTC true\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "theorem AprenderLeanCore.vec_add_bounds : True := ofReduceBool\n",
+            "#eval 1 + 1\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "theorem AprenderLeanCore.vec_add_bounds : True := 'a'sorry\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = snippet.to_owned();
+            assert!(
+                matches!(b.validate(), Err(BundleError::ForbiddenLeanToken { .. })),
+                "expected ForbiddenLeanToken for {snippet:?}"
+            );
+        }
+
+        // Disallowed Lean imports rejected; Init / AprenderLeanCore allowed.
+        for bad_import in [
+            "import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "import Batteries.Data.List\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "import Aesop\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = bad_import.to_owned();
+            assert!(
+                matches!(b.validate(), Err(BundleError::ForbiddenLeanImport { .. })),
+                "expected ForbiddenLeanImport for {bad_import:?}"
+            );
+        }
+        let mut ok_import = valid_bundle();
+        ok_import.lean_proof =
+            "import Init.Data.Nat\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n"
+                .to_owned();
+        assert!(ok_import.validate().is_ok());
+
+        // Comment-only and Unicode-suffix theorem_name spoofing rejected.
+        for spoof_lean in [
+            "-- theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "/- theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
+            "def s := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "theorem AprenderLeanCore.vec_add_bounds₁ : True := trivial\n",
+        ] {
+            let mut b = valid_bundle();
+            b.lean_proof = spoof_lean.to_owned();
+            assert!(
+                matches!(
+                    b.validate(),
+                    Err(BundleError::MissingTheoremReference {
+                        artifact: "lean_proof",
+                        ..
+                    })
+                ),
+                "expected MissingTheoremReference for {spoof_lean:?}"
+            );
+        }
+
+        // YAML comment-only theorem_name spoofing rejected.
+        let mut spoof_yaml = valid_bundle();
+        spoof_yaml.contract_yaml =
+            "# AprenderLeanCore.vec_add_bounds\ntheorem: Other.fake\n".to_owned();
+        assert!(matches!(
+            spoof_yaml.validate(),
+            Err(BundleError::MissingTheoremReference {
+                artifact: "contract_yaml",
+                ..
+            })
+        ));
+
+        // Direct public validator calls with empty/UTF-8 theorem_name must never panic.
+        assert!(matches!(
+            validate_lean_proof("aαa", "α"),
+            Err(BundleError::InvalidTheoremName { .. })
+        ));
+        assert!(matches!(
+            validate_lean_proof("x", ""),
+            Err(BundleError::InvalidTheoremName { .. })
+        ));
+        assert!(matches!(
+            validate_contract_yaml("x", ""),
+            Err(BundleError::InvalidTheoremName { .. })
+        ));
+        assert!(!validate::contains_ident_path("aαa", "α"));
+        assert!(!validate::contains_ident_path("x", ""));
     }
 
     #[test]
@@ -411,7 +562,83 @@ mod tests {
             Err(BundleError::SymlinkPath { .. })
         ));
 
+        // Missing-prefix + `..` traversal into symlink must fail BEFORE creating `missing`.
+        let traversal = base.join("missing").join("..").join("link").join("sub");
+        assert!(matches!(
+            stage_bundle_atomic(&traversal, &bundle),
+            Err(BundleError::ParentDirComponent { .. })
+        ));
+        assert!(
+            !base.join("missing").exists(),
+            "parent-dir traversal must fail before creating any directory"
+        );
+        assert!(
+            !real_dir.join("sub").exists(),
+            "parent-dir traversal must not create directories through symlink"
+        );
+
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn falsify_pinned_sha_and_manifest_json_edge_cases() {
+        let dir = temp_test_dir("pin-and-json");
+        let bundle = valid_bundle();
+        let staged = stage_bundle_atomic(&dir, &bundle).expect("stage");
+
+        // Pinned bundle_sha256 succeeds on exact match and fails on mismatch.
+        verify_staged_bundle_with_expected_sha(
+            &dir,
+            &bundle.kernel_id,
+            Some(&staged.bundle_sha256),
+        )
+        .expect("pinned sha matches");
+        let wrong_sha = sha256_hex(b"different-bundle");
+        assert!(matches!(
+            verify_staged_bundle_with_expected_sha(&dir, &bundle.kernel_id, Some(&wrong_sha)),
+            Err(BundleError::DigestMismatch {
+                artifact: "expected_bundle_sha256",
+                ..
+            })
+        ));
+
+        // JSON parser edge cases rejected fail-closed.
+        let bad_manifests = [
+            // Leading `+` in `\uXXXX`
+            r#"{"schema_version":1,"kernel_id":"\u+041"}"#,
+            // Trailing garbage
+            r#"{"schema_version":1} trailing"#,
+            // u64 overflow
+            r#"{"schema_version":99999999999999999999999999999}"#,
+            // Leading zero integer
+            r#"{"schema_version":01}"#,
+            // Negative number
+            r#"{"schema_version":-1}"#,
+            // Nesting depth > 8
+            r#"{"a":{"b":{"c":{"d":{"e":{"f":{"g":{"h":{"i":{}}}}}}}}}}"#,
+            // Unescaped control byte
+            "{\"schema_version\":1,\"kernel_id\":\"a\x01b\"}",
+            // Unsupported schema_version
+            r#"{"schema_version":2}"#,
+        ];
+        for bad in bad_manifests {
+            assert!(
+                matches!(
+                    manifest::BundleManifest::from_json_str(bad),
+                    Err(BundleError::InvalidManifest { .. })
+                ),
+                "expected InvalidManifest for {bad:?}"
+            );
+        }
+
+        // Missing manifest file caught.
+        fs::remove_file(&staged.manifest_path).expect("remove manifest");
+        assert!(matches!(
+            verify_staged_bundle(&dir, &bundle.kernel_id),
+            Err(BundleError::MissingFile { .. })
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

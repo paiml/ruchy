@@ -1,14 +1,17 @@
 //! Atomic staging and fail-closed verification for 3-file kernel bundles.
 
 use crate::error::BundleError;
-use crate::manifest::{BundleManifest, FileEntry, MANIFEST_SCHEMA_VERSION};
+use crate::manifest::{BundleManifest, FileEntry, MANIFEST_SCHEMA_VERSION, MAX_MANIFEST_BYTES};
 use crate::sha256::sha256_hex;
-use crate::validate::validate_kernel_id;
+use crate::validate::{validate_kernel_id, validate_sha256_hex};
 use crate::KernelBundle;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Maximum permitted byte length for each staged bundle artifact (`.rs`, `.contract.yaml`, `.lean`).
+pub const MAX_ARTIFACT_BYTES: u64 = 4 * 1024 * 1024;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -38,10 +41,11 @@ pub struct VerifiedBundle {
 
 /// Atomically stage a validated 3-file kernel bundle plus its integrity manifest into `dir`.
 ///
-/// Validates `bundle` first, refuses any symlinked component in `dir` or at target file paths,
+/// Validates `bundle` first, refuses `..` components and symlinked target directories or files,
+/// creates missing directory components one step at a time while checking `symlink_metadata`,
 /// writes `<kernel_id>.rs`, `<kernel_id>.contract.yaml`, `<kernel_id>.lean`, and
-/// `<kernel_id>.manifest.json` via unique temp files + `sync_all` + `rename`, cleaning up on
-/// failure.
+/// `<kernel_id>.manifest.json` via unique temp files + `sync_all` + `rename` + parent dir `fsync`,
+/// cleaning up temp files on failure without deleting pre-existing valid files.
 pub fn stage_bundle_atomic(dir: &Path, bundle: &KernelBundle) -> Result<StagedBundle, BundleError> {
     bundle.validate()?;
     ensure_safe_dir(dir, false)?;
@@ -124,10 +128,27 @@ pub fn stage_bundle_atomic(dir: &Path, bundle: &KernelBundle) -> Result<StagedBu
 
 /// Re-read and verify all 3 staged bundle files plus `<kernel_id>.manifest.json` from `dir`.
 ///
-/// Fails closed if `dir` or any artifact is a symlink, if any file is missing, if any byte length
-/// or SHA-256 digest differs from the manifest, or if any bundle validation invariant fails.
+/// Fails closed if `dir` or any artifact is a symlink, if any file is missing or oversized, if
+/// any byte length or SHA-256 digest differs from the manifest, or if any bundle validation
+/// invariant fails.
+///
+/// Note: Callers verifying bundles stored in untrusted or shared directories should pin the
+/// expected `bundle_sha256` externally via [`verify_staged_bundle_with_expected_sha`].
 pub fn verify_staged_bundle(dir: &Path, kernel_id: &str) -> Result<VerifiedBundle, BundleError> {
+    verify_staged_bundle_with_expected_sha(dir, kernel_id, None)
+}
+
+/// Re-read and verify a staged bundle, optionally pinning an externally trusted
+/// `expected_bundle_sha256` digest to prevent manifest substitution or policy downgrade.
+pub fn verify_staged_bundle_with_expected_sha(
+    dir: &Path,
+    kernel_id: &str,
+    expected_bundle_sha256: Option<&str>,
+) -> Result<VerifiedBundle, BundleError> {
     validate_kernel_id(kernel_id)?;
+    if let Some(expected) = expected_bundle_sha256 {
+        validate_sha256_hex(expected, "expected_bundle_sha256")?;
+    }
     ensure_safe_dir(dir, true)?;
 
     let expected_rust_name = format!("{kernel_id}.rs");
@@ -140,7 +161,7 @@ pub fn verify_staged_bundle(dir: &Path, kernel_id: &str) -> Result<VerifiedBundl
     let lean_path = dir.join(&expected_lean_name);
     let manifest_path = dir.join(&manifest_name);
 
-    let manifest_raw = read_regular_utf8_file(&manifest_path)?;
+    let manifest_raw = read_regular_utf8_file(&manifest_path, MAX_MANIFEST_BYTES as u64)?;
     let manifest_sha256 = sha256_hex(manifest_raw.as_bytes());
     let manifest = BundleManifest::from_json_str(&manifest_raw)?;
 
@@ -167,9 +188,9 @@ pub fn verify_staged_bundle(dir: &Path, kernel_id: &str) -> Result<VerifiedBundl
         &manifest.lean_proof.filename,
     )?;
 
-    let rust_src = read_regular_utf8_file(&rust_path)?;
-    let contract_yaml = read_regular_utf8_file(&contract_path)?;
-    let lean_proof = read_regular_utf8_file(&lean_path)?;
+    let rust_src = read_regular_utf8_file(&rust_path, MAX_ARTIFACT_BYTES)?;
+    let contract_yaml = read_regular_utf8_file(&contract_path, MAX_ARTIFACT_BYTES)?;
+    let lean_proof = read_regular_utf8_file(&lean_path, MAX_ARTIFACT_BYTES)?;
 
     let rust_sha256 = verify_file_integrity("rust_src", &rust_src, &manifest.rust)?;
     let contract_sha256 =
@@ -196,6 +217,15 @@ pub fn verify_staged_bundle(dir: &Path, kernel_id: &str) -> Result<VerifiedBundl
             expected: manifest.bundle_sha256,
             actual: computed_bundle_sha256,
         });
+    }
+    if let Some(expected) = expected_bundle_sha256 {
+        if computed_bundle_sha256 != expected {
+            return Err(BundleError::DigestMismatch {
+                artifact: "expected_bundle_sha256",
+                expected: expected.to_owned(),
+                actual: computed_bundle_sha256,
+            });
+        }
     }
 
     let staged = StagedBundle {
@@ -274,21 +304,23 @@ fn commit_staged_temps(dir: &Path, staged_temps: &[(PathBuf, PathBuf)]) -> Resul
         cleanup_temp_pairs(staged_temps);
         return Err(err);
     }
-    let mut renamed = Vec::with_capacity(staged_temps.len());
     for (idx, (tmp_path, final_path)) in staged_temps.iter().enumerate() {
         if let Err(e) = fs::rename(tmp_path, final_path) {
             cleanup_temp_pairs(&staged_temps[idx..]);
-            for placed in &renamed {
-                let _ = fs::remove_file(placed);
-            }
             return Err(BundleError::Io {
                 path: final_path.clone(),
                 message: e.to_string(),
             });
         }
-        renamed.push(final_path.clone());
     }
+    sync_dir_best_effort(dir);
     Ok(())
+}
+
+fn sync_dir_best_effort(dir: &Path) {
+    if let Ok(d) = File::open(dir) {
+        let _ = d.sync_all();
+    }
 }
 
 fn cleanup_temp_pairs(pairs: &[(PathBuf, PathBuf)]) {
@@ -297,46 +329,70 @@ fn cleanup_temp_pairs(pairs: &[(PathBuf, PathBuf)]) {
     }
 }
 
-/// Refuse `..` components and check every existing path prefix via `symlink_metadata`.
+/// First reject `..` across ALL components, then walk component-by-component verifying no
+/// symlinks (creating missing directories one component at a time when `!must_exist`).
 fn ensure_safe_dir(dir: &Path, must_exist: bool) -> Result<(), BundleError> {
     if dir.as_os_str().is_empty() {
         return Err(BundleError::NotADirectory {
             path: dir.to_path_buf(),
         });
     }
-
-    let mut prefix = PathBuf::new();
     for comp in dir.components() {
         if matches!(comp, Component::ParentDir) {
             return Err(BundleError::ParentDirComponent {
                 path: dir.to_path_buf(),
             });
         }
+    }
+
+    let components: Vec<Component<'_>> = dir.components().collect();
+    let last_idx = components.len().saturating_sub(1);
+    let mut prefix = PathBuf::new();
+
+    for (idx, comp) in components.iter().enumerate() {
         prefix.push(comp.as_os_str());
         if matches!(comp, Component::RootDir | Component::Prefix(_)) {
             continue;
         }
-        if !check_dir_prefix(&prefix, must_exist)? {
-            break;
-        }
+        let is_final = idx == last_idx;
+        ensure_dir_component(&prefix, must_exist, is_final)?;
     }
-
-    if !must_exist {
-        ensure_or_create_dir(dir)?;
-    }
-
     Ok(())
 }
 
-/// Returns `Ok(true)` if `prefix` exists as a non-symlink directory, or `Ok(false)` when
-/// `must_exist` is false and `prefix` does not exist yet.
-fn check_dir_prefix(prefix: &Path, must_exist: bool) -> Result<bool, BundleError> {
+fn ensure_dir_component(
+    prefix: &Path,
+    must_exist: bool,
+    is_final: bool,
+) -> Result<(), BundleError> {
     match fs::symlink_metadata(prefix) {
         Ok(meta) => {
-            verify_dir_metadata(prefix, &meta)?;
-            Ok(true)
+            if meta.file_type().is_symlink() {
+                if !is_final && is_os_standard_root_symlink(prefix) {
+                    return Ok(());
+                }
+                return Err(BundleError::SymlinkPath {
+                    path: prefix.to_path_buf(),
+                });
+            }
+            if !meta.file_type().is_dir() {
+                return Err(BundleError::NotADirectory {
+                    path: prefix.to_path_buf(),
+                });
+            }
+            Ok(())
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !must_exist => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !must_exist => {
+            fs::create_dir(prefix).map_err(|err| BundleError::Io {
+                path: prefix.to_path_buf(),
+                message: err.to_string(),
+            })?;
+            let meta = fs::symlink_metadata(prefix).map_err(|err| BundleError::Io {
+                path: prefix.to_path_buf(),
+                message: err.to_string(),
+            })?;
+            verify_dir_metadata(prefix, &meta)
+        }
         Err(e) => Err(BundleError::Io {
             path: prefix.to_path_buf(),
             message: e.to_string(),
@@ -344,25 +400,10 @@ fn check_dir_prefix(prefix: &Path, must_exist: bool) -> Result<bool, BundleError
     }
 }
 
-fn ensure_or_create_dir(dir: &Path) -> Result<(), BundleError> {
-    match fs::symlink_metadata(dir) {
-        Ok(meta) => verify_dir_metadata(dir, &meta),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(dir).map_err(|err| BundleError::Io {
-                path: dir.to_path_buf(),
-                message: err.to_string(),
-            })?;
-            let meta = fs::symlink_metadata(dir).map_err(|err| BundleError::Io {
-                path: dir.to_path_buf(),
-                message: err.to_string(),
-            })?;
-            verify_dir_metadata(dir, &meta)
-        }
-        Err(e) => Err(BundleError::Io {
-            path: dir.to_path_buf(),
-            message: e.to_string(),
-        }),
-    }
+/// Permit OS-standard top-level root symlinks (e.g., `/var -> /private/var` or `/tmp` on macOS)
+/// only when they appear as strict ancestors of the target directory, never as the target itself.
+fn is_os_standard_root_symlink(prefix: &Path) -> bool {
+    matches!(prefix.to_str(), Some("/var" | "/tmp" | "/etc"))
 }
 
 fn verify_dir_metadata(path: &Path, meta: &fs::Metadata) -> Result<(), BundleError> {
@@ -442,36 +483,109 @@ fn write_unique_temp(
     })
 }
 
-fn read_regular_utf8_file(path: &Path) -> Result<String, BundleError> {
-    let meta = match fs::symlink_metadata(path) {
-        Ok(m) => m,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Err(BundleError::MissingFile {
-                path: path.to_path_buf(),
-            });
-        }
+fn open_regular_nofollow(path: &Path) -> Result<File, BundleError> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    apply_nofollow_nonblock_flags(&mut opts);
+
+    match opts.open(path) {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(BundleError::MissingFile {
+            path: path.to_path_buf(),
+        }),
         Err(e) => {
-            return Err(BundleError::Io {
+            if is_eloop(&e)
+                || fs::symlink_metadata(path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false)
+            {
+                return Err(BundleError::SymlinkPath {
+                    path: path.to_path_buf(),
+                });
+            }
+            Err(BundleError::Io {
                 path: path.to_path_buf(),
                 message: e.to_string(),
-            });
+            })
         }
-    };
-    if meta.file_type().is_symlink() {
-        return Err(BundleError::SymlinkPath {
-            path: path.to_path_buf(),
-        });
     }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn apply_nofollow_nonblock_flags(opts: &mut OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    const O_NOFOLLOW: i32 = 0o400_000;
+    opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+fn apply_nofollow_nonblock_flags(opts: &mut OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0o4000;
+    const O_NOFOLLOW: i32 = 0o100_000;
+    opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+}
+
+#[cfg(target_os = "macos")]
+fn apply_nofollow_nonblock_flags(opts: &mut OpenOptions) {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_NONBLOCK: i32 = 0x0004;
+    const O_NOFOLLOW: i32 = 0x0100;
+    opts.custom_flags(O_NOFOLLOW | O_NONBLOCK);
+}
+
+#[cfg(not(any(
+    all(target_os = "linux", target_arch = "x86_64"),
+    all(target_os = "linux", target_arch = "aarch64"),
+    target_os = "macos"
+)))]
+fn apply_nofollow_nonblock_flags(_opts: &mut OpenOptions) {}
+
+fn is_eloop(err: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(target_os = "macos")]
+    const ELOOP: i32 = 62;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    const ELOOP: i32 = -1;
+
+    err.raw_os_error() == Some(ELOOP)
+}
+
+fn read_regular_utf8_file(path: &Path, max_bytes: u64) -> Result<String, BundleError> {
+    let file = open_regular_nofollow(path)?;
+    let meta = file.metadata().map_err(|e| BundleError::Io {
+        path: path.to_path_buf(),
+        message: e.to_string(),
+    })?;
     if !meta.file_type().is_file() {
         return Err(BundleError::NotAFile {
             path: path.to_path_buf(),
         });
     }
-    let bytes = fs::read(path).map_err(|e| BundleError::Io {
-        path: path.to_path_buf(),
-        message: e.to_string(),
-    })?;
-    String::from_utf8(bytes).map_err(|e| BundleError::Io {
+    if meta.len() > max_bytes {
+        return Err(BundleError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+            actual_bytes: meta.len(),
+        });
+    }
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| BundleError::Io {
+            path: path.to_path_buf(),
+            message: e.to_string(),
+        })?;
+    if buf.len() as u64 > max_bytes {
+        return Err(BundleError::FileTooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+            actual_bytes: buf.len() as u64,
+        });
+    }
+    String::from_utf8(buf).map_err(|e| BundleError::Io {
         path: path.to_path_buf(),
         message: format!("invalid UTF-8: {e}"),
     })

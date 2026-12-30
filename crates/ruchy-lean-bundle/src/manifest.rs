@@ -4,6 +4,8 @@ use crate::error::BundleError;
 use std::collections::BTreeMap;
 
 pub const MANIFEST_SCHEMA_VERSION: u64 = 1;
+pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+const MAX_OBJECT_KEYS: usize = 32;
 
 /// Per-file integrity entry stored in `<kernel_id>.manifest.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +61,17 @@ impl BundleManifest {
         out
     }
 
-    /// Strictly parse a manifest JSON document, rejecting unknown/missing/duplicate fields.
+    /// Strictly parse a manifest JSON document, rejecting oversized inputs, unknown/missing/
+    /// duplicate fields, and non-conforming JSON escapes.
     pub fn from_json_str(input: &str) -> Result<Self, BundleError> {
+        if input.len() > MAX_MANIFEST_BYTES {
+            return Err(BundleError::InvalidManifest {
+                reason: format!(
+                    "manifest exceeds maximum size ({} > {MAX_MANIFEST_BYTES} bytes)",
+                    input.len()
+                ),
+            });
+        }
         let value = parse_json(input)?;
         let mut root = expect_object(value, "manifest root")?;
 
@@ -227,12 +238,14 @@ enum JsonVal {
 }
 
 struct Parser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
 }
 
 fn parse_json(input: &str) -> Result<JsonVal, BundleError> {
     let mut p = Parser {
+        input,
         bytes: input.as_bytes(),
         pos: 0,
     };
@@ -290,6 +303,11 @@ impl<'a> Parser<'a> {
             return Ok(JsonVal::Object(map));
         }
         loop {
+            if map.len() >= MAX_OBJECT_KEYS {
+                return Err(BundleError::InvalidManifest {
+                    reason: format!("JSON object exceeds max key count ({MAX_OBJECT_KEYS})"),
+                });
+            }
             let (key, val) = self.parse_object_entry(depth)?;
             if map.insert(key.clone(), val).is_some() {
                 return Err(BundleError::InvalidManifest {
@@ -342,33 +360,8 @@ impl<'a> Parser<'a> {
                     return Ok(out);
                 }
                 b'\\' => {
-                    self.pos += 1;
-                    let esc = self.peek().ok_or_else(|| BundleError::InvalidManifest {
-                        reason: "unterminated escape sequence".to_owned(),
-                    })?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            let ch = char::from_u32(u32::from(code)).ok_or_else(|| {
-                                BundleError::InvalidManifest {
-                                    reason: format!("invalid unicode scalar \\u{code:04x}"),
-                                }
-                            })?;
-                            out.push(ch);
-                        }
-                        other => {
-                            return Err(BundleError::InvalidManifest {
-                                reason: format!("unsupported escape \\x{other:02x}"),
-                            });
-                        }
-                    }
+                    let ch = self.parse_escape()?;
+                    out.push(ch);
                 }
                 c if c < 0x20 => {
                     return Err(BundleError::InvalidManifest {
@@ -376,17 +369,11 @@ impl<'a> Parser<'a> {
                     });
                 }
                 _ => {
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|e| {
+                    let ch = self.input[self.pos..].chars().next().ok_or_else(|| {
                         BundleError::InvalidManifest {
-                            reason: format!("invalid UTF-8 in manifest: {e}"),
+                            reason: "unexpected end of string".to_owned(),
                         }
                     })?;
-                    let ch = rest
-                        .chars()
-                        .next()
-                        .ok_or_else(|| BundleError::InvalidManifest {
-                            reason: "unexpected end of string".to_owned(),
-                        })?;
                     out.push(ch);
                     self.pos += ch.len_utf8();
                 }
@@ -397,17 +384,44 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_escape(&mut self) -> Result<char, BundleError> {
+        self.pos += 1; // consume '\'
+        let esc = self.peek().ok_or_else(|| BundleError::InvalidManifest {
+            reason: "unterminated escape sequence".to_owned(),
+        })?;
+        self.pos += 1;
+        match esc {
+            b'"' => Ok('"'),
+            b'\\' => Ok('\\'),
+            b'/' => Ok('/'),
+            b'n' => Ok('\n'),
+            b'r' => Ok('\r'),
+            b't' => Ok('\t'),
+            b'u' => {
+                let code = self.parse_hex4()?;
+                char::from_u32(u32::from(code)).ok_or_else(|| BundleError::InvalidManifest {
+                    reason: format!("invalid unicode scalar \\u{code:04x}"),
+                })
+            }
+            other => Err(BundleError::InvalidManifest {
+                reason: format!("unsupported escape \\x{other:02x}"),
+            }),
+        }
+    }
+
     fn parse_hex4(&mut self) -> Result<u16, BundleError> {
         if self.pos + 4 > self.bytes.len() {
             return Err(BundleError::InvalidManifest {
                 reason: "truncated \\uXXXX escape".to_owned(),
             });
         }
-        let hex = std::str::from_utf8(&self.bytes[self.pos..self.pos + 4]).map_err(|_| {
-            BundleError::InvalidManifest {
-                reason: "non-ASCII \\uXXXX escape".to_owned(),
-            }
-        })?;
+        let slice = &self.bytes[self.pos..self.pos + 4];
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err(BundleError::InvalidManifest {
+                reason: "invalid hex digit in \\uXXXX escape".to_owned(),
+            });
+        }
+        let hex = &self.input[self.pos..self.pos + 4];
         self.pos += 4;
         u16::from_str_radix(hex, 16).map_err(|_| BundleError::InvalidManifest {
             reason: format!("invalid hex in \\u{hex}"),
@@ -436,9 +450,7 @@ impl<'a> Parser<'a> {
                 reason: "leading zeros are forbidden in JSON numbers".to_owned(),
             });
         }
-        let s = std::str::from_utf8(slice).map_err(|_| BundleError::InvalidManifest {
-            reason: "invalid number".to_owned(),
-        })?;
+        let s = &self.input[start..self.pos];
         s.parse::<u64>().map_err(|_| BundleError::InvalidManifest {
             reason: format!("invalid u64 integer `{s}`"),
         })
