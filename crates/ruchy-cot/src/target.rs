@@ -53,7 +53,7 @@ impl TargetProfile {
     /// and unknown target profiles.
     pub fn parse_header(line: &str) -> Result<Self, CotError> {
         for (idx, ch) in line.char_indices() {
-            if ch.is_control() {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
                 return Err(CotError::ControlChar {
                     byte_offset: idx,
                     code: ch as u32,

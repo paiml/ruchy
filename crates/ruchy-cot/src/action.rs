@@ -218,7 +218,7 @@ impl FromStr for RewriteAction {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         for (idx, ch) in s.char_indices() {
-            if ch.is_control() {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
                 return Err(CotError::ControlChar {
                     byte_offset: idx,
                     code: ch as u32,

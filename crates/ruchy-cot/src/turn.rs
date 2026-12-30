@@ -23,7 +23,17 @@ impl CotTurn {
                 "bottleneck must not be whitespace-only".to_owned(),
             ));
         }
+        if self.bottleneck.contains('<') || self.bottleneck.contains('>') {
+            return Err(CotError::InvalidBottleneck(
+                "bottleneck must not contain angle brackets".to_owned(),
+            ));
+        }
         check_multiline_no_control(&self.thought)?;
+        if has_nested_section_tag(&self.thought) {
+            return Err(CotError::MalformedTag(
+                "nested section tag inside <thought>".to_owned(),
+            ));
+        }
         if self.thought.trim().is_empty() {
             return Err(CotError::EmptyThought);
         }
@@ -186,7 +196,9 @@ fn parse_required_thought(
 }
 
 fn has_nested_section_tag(body: &str) -> bool {
-    body.contains("<thought>")
+    body.contains("<bottleneck>")
+        || body.contains("</bottleneck>")
+        || body.contains("<thought>")
         || body.contains("</thought>")
         || body.contains("<action>")
         || body.contains("</action>")
@@ -217,9 +229,13 @@ fn parse_required_action(rest: &str) -> Result<(RewriteAction, &str), CotError> 
     Ok((action, after_action))
 }
 
+fn is_disallowed_control(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
 fn check_multiline_no_control(s: &str) -> Result<(), CotError> {
     for (idx, ch) in s.char_indices() {
-        if ch.is_control() && ch != '\n' {
+        if is_disallowed_control(ch) && ch != '\n' {
             return Err(CotError::ControlChar {
                 byte_offset: idx,
                 code: ch as u32,
@@ -231,7 +247,7 @@ fn check_multiline_no_control(s: &str) -> Result<(), CotError> {
 
 fn check_single_line_no_control(s: &str) -> Result<(), CotError> {
     for (idx, ch) in s.char_indices() {
-        if ch.is_control() {
+        if is_disallowed_control(ch) {
             return Err(CotError::ControlChar {
                 byte_offset: idx,
                 code: ch as u32,
@@ -278,7 +294,7 @@ pub(crate) fn push_json_str(out: &mut String, s: &str) {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
                 use core::fmt::Write;
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }

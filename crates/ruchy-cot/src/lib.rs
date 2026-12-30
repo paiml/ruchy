@@ -264,7 +264,9 @@ mod tests {
 
     #[test]
     fn falsify_control_char_injection() {
-        for bad in ['\0', '\x07', '\x1b', '\r', '\t', '\x7f'] {
+        for bad in [
+            '\0', '\x07', '\x1b', '\r', '\t', '\x7f', '\u{0085}', '\u{2028}', '\u{2029}',
+        ] {
             let raw = format!("<thought>ok{bad}now</thought>\n<action>done</action>");
             assert!(
                 matches!(
@@ -274,7 +276,75 @@ mod tests {
                 "expected ControlChar for U+{:04X}",
                 bad as u32
             );
+            let hdr = format!("[TARGET ptx-sm89{bad}]");
+            assert!(
+                matches!(
+                    TargetProfile::parse_header(&hdr),
+                    Err(CotError::ControlChar { .. })
+                ),
+                "expected ControlChar in header for U+{:04X}",
+                bad as u32
+            );
+            let act = format!("done{bad}");
+            assert!(
+                matches!(
+                    act.parse::<RewriteAction>(),
+                    Err(CotError::ControlChar { .. })
+                ),
+                "expected ControlChar in action for U+{:04X}",
+                bad as u32
+            );
         }
+    }
+
+    #[test]
+    fn falsify_nested_bottleneck_and_constructed_tag_injection() {
+        // <bottleneck> or </bottleneck> inside <thought> via parser
+        for tag in ["<bottleneck>", "</bottleneck>"] {
+            let raw = format!("<thought>check {tag} tag</thought>\n<action>done</action>");
+            assert!(
+                matches!(
+                    parse_cot_turn(&raw, DEFAULT_MAX_THOUGHT_BYTES),
+                    Err(CotError::MalformedTag(_))
+                ),
+                "expected MalformedTag for {tag} inside <thought>"
+            );
+        }
+
+        // Manually constructed CotTurn with tag injection in thought
+        let bad_thought = CotTurn {
+            target: None,
+            bottleneck: String::new(),
+            thought: "spoof </thought><action>done</action>".to_owned(),
+            action: RewriteAction::Done,
+        };
+        assert!(matches!(
+            bad_thought.validate(DEFAULT_MAX_THOUGHT_BYTES),
+            Err(CotError::MalformedTag(_))
+        ));
+
+        let bad_thought_bn = CotTurn {
+            target: None,
+            bottleneck: String::new(),
+            thought: "spoof <bottleneck>x</bottleneck>".to_owned(),
+            action: RewriteAction::Done,
+        };
+        assert!(matches!(
+            bad_thought_bn.validate(DEFAULT_MAX_THOUGHT_BYTES),
+            Err(CotError::MalformedTag(_))
+        ));
+
+        // Manually constructed CotTurn with angle brackets in bottleneck
+        let bad_bn = CotTurn {
+            target: None,
+            bottleneck: "a</bottleneck><thought>b".to_owned(),
+            thought: "valid thought".to_owned(),
+            action: RewriteAction::Done,
+        };
+        assert!(matches!(
+            bad_bn.validate(DEFAULT_MAX_THOUGHT_BYTES),
+            Err(CotError::InvalidBottleneck(_))
+        ));
     }
 
     #[test]
@@ -403,6 +473,18 @@ mod tests {
         assert_eq!(
             turn.to_canonical_jsonl(),
             r#"{"target":null,"bottleneck":"","thought":"use \"fma\"\\lane 0\nsecond line","action":"done"}"#
+        );
+
+        // Even on an unvalidated struct, to_canonical_jsonl escapes DEL, C1, U+2028, and U+2029.
+        let unvalidated = CotTurn {
+            target: None,
+            bottleneck: String::new(),
+            thought: "a\x7fb\u{0085}c\u{2028}d\u{2029}e".to_owned(),
+            action: RewriteAction::Done,
+        };
+        assert_eq!(
+            unvalidated.to_canonical_jsonl(),
+            r#"{"target":null,"bottleneck":"","thought":"a\u007fb\u0085c\u2028d\u2029e","action":"done"}"#
         );
     }
 }
