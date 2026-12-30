@@ -597,19 +597,11 @@ const IO: &[&str] = &[
     "secret_env(",
     "public_env(",
     "cli_args(",
-    "proc_exec(",
-    "proc_exec_ok(",
-    "proc_pipe(",
-    "proc_exec_timeout(",
+    "proc_",
 ];
 
 /// Names that need the process part.
-const PROC: &[&str] = &[
-    "proc_exec(",
-    "proc_exec_ok(",
-    "proc_pipe(",
-    "proc_exec_timeout(",
-];
+const PROC: &[&str] = &["proc_"];
 
 /// Names that need the whole-number division part.
 const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];
@@ -683,15 +675,19 @@ const PARTS: &[(&[&str], &str)] = &[
 pub(super) fn assemble_runtime(body: &str, kernels: &str) -> String {
     let has = |names: &[&str]| names.iter().any(|name| body.contains(name));
     let aprender = !kernels.is_empty();
+    let need_io = has(IO);
     let mut rt = String::new();
     if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if aprender || has(IO) || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
+    if aprender || need_io || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);
-    for (names, part) in PARTS {
+    if need_io {
+        rt.push_str(RUNTIME_IO);
+    }
+    for (names, part) in &PARTS[1..] {
         if has(names) {
             rt.push_str(part);
         }

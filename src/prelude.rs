@@ -514,33 +514,14 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 /// itself goes to the server the program then calls.
 pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
 
-/// The built-ins that are `io`.
-const IO: [&str; 10] = [
-    "read_file",
-    "secret_file",
-    "secret_env",
-    "env_var",
-    "args",
-    "write_file",
-    "append_file",
-    "remove_file",
-    "exit",
-    "print",
-];
-
-/// The built-ins that are `exec`.
-const EXEC: [&str; 4] = ["exec", "exec_ok", "pipe", "exec_timeout"];
-
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
-    if name == "tool" || name == "declassify.authorization" {
-        Effects::MCP
-    } else if IO.contains(&name) {
-        Effects::IO
-    } else if EXEC.contains(&name) {
-        Effects::EXEC
-    } else {
-        Effects::PURE
+    match name {
+        "tool" | "declassify.authorization" => Effects::MCP,
+        "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "write_file"
+        | "append_file" | "remove_file" | "exit" | "print" => Effects::IO,
+        "exec" | "exec_ok" | "pipe" | "exec_timeout" => Effects::EXEC,
+        _ => Effects::PURE,
     }
 }
 
