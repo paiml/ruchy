@@ -7,6 +7,9 @@
 use crate::error::{OracleError, Pos};
 use std::collections::{BTreeSet, VecDeque};
 
+/// Maximum nesting depth permitted in an EBNF right-hand side (`(...)`, `[...]`, `{...}`).
+pub const MAX_EBNF_DEPTH: usize = 64;
+
 /// A parsed EBNF grammar specification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EbnfGrammar {
@@ -241,6 +244,7 @@ pub fn parse_ebnf(src: &str) -> Result<EbnfGrammar, OracleError> {
             toks: &toks,
             at: 0,
             line: line_no,
+            depth: 0,
         };
         let expr = p.parse_alt()?;
         if p.at < p.toks.len() {
@@ -261,42 +265,75 @@ pub fn parse_ebnf(src: &str) -> Result<EbnfGrammar, OracleError> {
     Ok(EbnfGrammar { productions })
 }
 
-fn strip_ebnf_comments(src: &str) -> Result<String, OracleError> {
-    let mut out = String::with_capacity(src.len());
-    let mut chars = src.chars().peekable();
-    let mut depth: u32 = 0;
-    let mut line: u32 = 1;
-    let mut open_line: u32 = 1;
+struct CommentStripper {
+    out: String,
+    depth: u32,
+    in_quote: bool,
+    line: u32,
+    open_line: u32,
+}
 
-    while let Some(c) = chars.next() {
-        if is_comment_open(c, chars.peek()) {
-            chars.next();
-            open_line = if depth == 0 { line } else { open_line };
-            depth += 1;
-            continue;
+impl CommentStripper {
+    fn step(&mut self, c: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        if self.depth == 0 && c == '"' {
+            self.in_quote = !self.in_quote;
+            self.out.push(c);
+            return;
         }
-        if is_comment_close(c, chars.peek(), depth) {
+        if !self.in_quote && is_comment_open(c, chars.peek()) {
             chars.next();
-            depth -= 1;
-            continue;
+            self.open_line = if self.depth == 0 {
+                self.line
+            } else {
+                self.open_line
+            };
+            self.depth += 1;
+            return;
         }
+        if !self.in_quote && is_comment_close(c, chars.peek(), self.depth) {
+            chars.next();
+            self.depth -= 1;
+            if self.depth == 0 {
+                self.out.push(' ');
+            }
+            return;
+        }
+        self.push_plain(c);
+    }
+
+    fn push_plain(&mut self, c: char) {
         if c == '\n' {
-            line += 1;
-            out.push('\n');
-        } else if depth == 0 {
-            out.push(c);
+            self.line += 1;
+            self.in_quote = false;
+            self.out.push('\n');
+        } else if self.depth == 0 {
+            self.out.push(c);
         }
     }
-    if depth > 0 {
+}
+
+fn strip_ebnf_comments(src: &str) -> Result<String, OracleError> {
+    let mut st = CommentStripper {
+        out: String::with_capacity(src.len()),
+        depth: 0,
+        in_quote: false,
+        line: 1,
+        open_line: 1,
+    };
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        st.step(c, &mut chars);
+    }
+    if st.depth > 0 {
         return Err(OracleError::grammar(
             Pos {
-                line: open_line,
+                line: st.open_line,
                 col: 1,
             },
             "unclosed `(*` comment in EBNF grammar",
         ));
     }
-    Ok(out)
+    Ok(st.out)
 }
 
 fn is_comment_open(c: char, next: Option<&char>) -> bool {
@@ -393,11 +430,43 @@ struct EbnfRhsParser<'a> {
     toks: &'a [EbnfTok],
     at: usize,
     line: u32,
+    depth: usize,
 }
 
 impl EbnfRhsParser<'_> {
     fn peek(&self) -> Option<&EbnfTok> {
         self.toks.get(self.at)
+    }
+
+    fn parse_grouped(
+        &mut self,
+        close: EbnfTok,
+        close_label: &str,
+    ) -> Result<EbnfExpr, OracleError> {
+        self.depth += 1;
+        if self.depth > MAX_EBNF_DEPTH {
+            return Err(OracleError::limit(
+                Pos {
+                    line: self.line,
+                    col: 1,
+                },
+                format!("EBNF nesting exceeds {MAX_EBNF_DEPTH} levels"),
+            ));
+        }
+        let res = self.parse_alt();
+        self.depth -= 1;
+        let inner = res?;
+        if self.peek() != Some(&close) {
+            return Err(OracleError::grammar(
+                Pos {
+                    line: self.line,
+                    col: 1,
+                },
+                format!("expected `{close_label}` in EBNF"),
+            ));
+        }
+        self.at += 1;
+        Ok(inner)
     }
 
     fn parse_alt(&mut self) -> Result<EbnfExpr, OracleError> {
@@ -451,48 +520,15 @@ impl EbnfRhsParser<'_> {
         match tok {
             EbnfTok::Terminal(t) => Ok(EbnfExpr::Terminal(t)),
             EbnfTok::Ident(n) => Ok(EbnfExpr::NonTerminal(n)),
-            EbnfTok::LParen => {
-                let inner = self.parse_alt()?;
-                if self.peek() != Some(&EbnfTok::RParen) {
-                    return Err(OracleError::grammar(
-                        Pos {
-                            line: self.line,
-                            col: 1,
-                        },
-                        "expected `)` in EBNF group",
-                    ));
-                }
-                self.at += 1;
-                Ok(EbnfExpr::Group(Box::new(inner)))
-            }
-            EbnfTok::LBrack => {
-                let inner = self.parse_alt()?;
-                if self.peek() != Some(&EbnfTok::RBrack) {
-                    return Err(OracleError::grammar(
-                        Pos {
-                            line: self.line,
-                            col: 1,
-                        },
-                        "expected `]` in EBNF optional",
-                    ));
-                }
-                self.at += 1;
-                Ok(EbnfExpr::Opt(Box::new(inner)))
-            }
-            EbnfTok::LBrace => {
-                let inner = self.parse_alt()?;
-                if self.peek() != Some(&EbnfTok::RBrace) {
-                    return Err(OracleError::grammar(
-                        Pos {
-                            line: self.line,
-                            col: 1,
-                        },
-                        "expected `}` in EBNF repetition",
-                    ));
-                }
-                self.at += 1;
-                Ok(EbnfExpr::Rep(Box::new(inner)))
-            }
+            EbnfTok::LParen => Ok(EbnfExpr::Group(Box::new(
+                self.parse_grouped(EbnfTok::RParen, ")")?,
+            ))),
+            EbnfTok::LBrack => Ok(EbnfExpr::Opt(Box::new(
+                self.parse_grouped(EbnfTok::RBrack, "]")?,
+            ))),
+            EbnfTok::LBrace => Ok(EbnfExpr::Rep(Box::new(
+                self.parse_grouped(EbnfTok::RBrace, "}")?,
+            ))),
             other => Err(OracleError::grammar(
                 Pos {
                     line: self.line,

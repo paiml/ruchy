@@ -433,7 +433,10 @@ impl Parser {
         self.enter_nest()?;
         let res = (|| {
             let mut parts = vec![self.parse_maybe_secret_tyapp()?];
+            let mut arrows = 0usize;
             while self.eat_sym(Symbol::Arrow) {
+                arrows += 1;
+                self.check_chain(arrows)?;
                 parts.push(self.parse_maybe_secret_tyapp()?);
             }
             let mut iter = parts.into_iter().rev();
@@ -487,8 +490,7 @@ impl Parser {
 
     // tyatom ::= LOWER | UPPER | INT | "?" | "(" [ type { "," type } ] ")"
     fn parse_tyatom(&mut self) -> Result<TypeExpr, OracleError> {
-        self.enter_nest()?;
-        let res = match self.peek().kind.clone() {
+        match self.peek().kind.clone() {
             TokenKind::Lower(s) | TokenKind::Upper(s) => {
                 self.bump();
                 Ok(TypeExpr::Name(s))
@@ -521,26 +523,26 @@ impl Parser {
                 }
             }
             _ => Err(OracleError::syntax(self.pos(), "expected type atom")),
-        };
-        self.exit_nest();
-        res
+        }
     }
 
     // body ::= expr | NEWLINE INDENT block DEDENT
     fn parse_body(&mut self) -> Result<Body, OracleError> {
-        self.enter_nest()?;
-        let res = if matches!(self.peek().kind, TokenKind::Newline) {
+        if matches!(self.peek().kind, TokenKind::Newline) {
             self.bump();
             self.expect_indent("for block body")?;
-            let stmts = self.parse_block()?;
-            self.expect_dedent("at end of block body")?;
-            Ok(Body::Block(stmts))
+            self.enter_nest()?;
+            let res = (|| {
+                let stmts = self.parse_block()?;
+                self.expect_dedent("at end of block body")?;
+                Ok(Body::Block(stmts))
+            })();
+            self.exit_nest();
+            res
         } else {
             let (e, _) = self.parse_expr()?;
             Ok(Body::Expr(Box::new(e)))
-        };
-        self.exit_nest();
-        res
+        }
     }
 
     // block ::= stmt NEWLINE { stmt NEWLINE }
@@ -558,8 +560,7 @@ impl Parser {
 
     // stmt ::= let | open | for | while | assign | expr
     fn parse_stmt(&mut self) -> Result<Stmt, OracleError> {
-        self.enter_nest()?;
-        let res = if self.is_kw(Keyword::Let) {
+        if self.is_kw(Keyword::Let) {
             if matches!(self.peek_n(1).kind, TokenKind::Sym(Symbol::LAngle)) {
                 self.parse_open()
             } else {
@@ -579,9 +580,7 @@ impl Parser {
         } else {
             let (e, _) = self.parse_expr()?;
             Ok(Stmt::Expr(e))
-        };
-        self.exit_nest();
-        res
+        }
     }
 
     // let ::= "let" [ "mut" ] pattern [ ":" type ] ":=" body
@@ -619,29 +618,39 @@ impl Parser {
 
     // for ::= "for" LOWER "in" additive ".." additive "do" loopbody
     fn parse_for(&mut self) -> Result<Stmt, OracleError> {
-        self.expect_kw(Keyword::For)?;
-        let var = self.expect_lower("for loop variable")?;
-        self.expect_kw(Keyword::In)?;
-        let (start, _) = self.parse_additive()?;
-        self.expect_sym(Symbol::DotDot, "`..`")?;
-        let (end, _) = self.parse_additive()?;
-        self.expect_kw(Keyword::Do)?;
-        let body = self.parse_loopbody()?;
-        Ok(Stmt::For {
-            var,
-            start,
-            end,
-            body,
-        })
+        self.enter_nest()?;
+        let res = (|| {
+            self.expect_kw(Keyword::For)?;
+            let var = self.expect_lower("for loop variable")?;
+            self.expect_kw(Keyword::In)?;
+            let (start, _) = self.parse_additive()?;
+            self.expect_sym(Symbol::DotDot, "`..`")?;
+            let (end, _) = self.parse_additive()?;
+            self.expect_kw(Keyword::Do)?;
+            let body = self.parse_loopbody()?;
+            Ok(Stmt::For {
+                var,
+                start,
+                end,
+                body,
+            })
+        })();
+        self.exit_nest();
+        res
     }
 
     // while ::= "while" expr "do" loopbody
     fn parse_while(&mut self) -> Result<Stmt, OracleError> {
-        self.expect_kw(Keyword::While)?;
-        let (cond, _) = self.parse_expr()?;
-        self.expect_kw(Keyword::Do)?;
-        let body = self.parse_loopbody()?;
-        Ok(Stmt::While { cond, body })
+        self.enter_nest()?;
+        let res = (|| {
+            self.expect_kw(Keyword::While)?;
+            let (cond, _) = self.parse_expr()?;
+            self.expect_kw(Keyword::Do)?;
+            let body = self.parse_loopbody()?;
+            Ok(Stmt::While { cond, body })
+        })();
+        self.exit_nest();
+        res
     }
 
     // loopbody ::= stmt | NEWLINE INDENT block DEDENT
@@ -667,7 +676,7 @@ impl Parser {
         };
         self.bump();
 
-        let Some(path) = self.try_parse_place_steps() else {
+        let Some(path) = self.try_parse_place_steps()? else {
             self.at = saved_at;
             self.depth = saved_depth;
             return Ok(None);
@@ -683,24 +692,28 @@ impl Parser {
         }
     }
 
-    fn try_parse_place_steps(&mut self) -> Option<Vec<PlaceStep>> {
+    fn try_parse_place_steps(&mut self) -> Result<Option<Vec<PlaceStep>>, OracleError> {
         let mut path = Vec::new();
         loop {
             if self.eat_sym(Symbol::Dot) {
                 let TokenKind::Lower(field) = self.peek().kind.clone() else {
-                    return None;
+                    return Ok(None);
                 };
                 self.bump();
                 path.push(PlaceStep::Field(field));
+                self.check_chain(path.len())?;
             } else if matches!(self.peek().kind, TokenKind::IxOpen) {
                 self.bump();
-                let (ix, _) = self.parse_expr().ok()?;
+                let Ok((ix, _)) = self.parse_expr() else {
+                    return Ok(None);
+                };
                 if !self.eat_sym(Symbol::RBrack) {
-                    return None;
+                    return Ok(None);
                 }
                 path.push(PlaceStep::Index(ix));
+                self.check_chain(path.len())?;
             } else {
-                return Some(path);
+                return Ok(Some(path));
             }
         }
     }
@@ -994,8 +1007,8 @@ impl Parser {
         let (func, mut chain) = self.parse_postfix()?;
         let mut args = Vec::new();
         while self.can_start_atom() {
-            let (arg, achain) = self.parse_postfix()?;
-            chain = chain.saturating_add(achain);
+            let (arg, _) = self.parse_postfix()?;
+            chain = chain.saturating_add(1);
             self.check_chain(chain)?;
             args.push(arg);
         }
@@ -1045,9 +1058,9 @@ impl Parser {
                 }
             } else if matches!(self.peek().kind, TokenKind::IxOpen) {
                 self.bump();
-                let (index, ichain) = self.parse_expr()?;
+                let (index, _) = self.parse_expr()?;
                 self.expect_sym(Symbol::RBrack, "`]`")?;
-                chain = chain.saturating_add(ichain).saturating_add(1);
+                chain = chain.saturating_add(1);
                 self.check_chain(chain)?;
                 expr = Expr::Index {
                     target: Box::new(expr),
@@ -1081,9 +1094,12 @@ impl Parser {
 
     // atom ::= INT | FLOAT | STRING | "true" | "false" | LOWER | UPPER
     //        | tuple | list | recordlit | "secret" "." LOWER | "declassify" LOWER
+    //
+    // Per `grammar/core.ebnf` header:
+    //   "The LOWER after \"secret\" \".\" is `matches`, and the LOWER after
+    //    \"declassify\" is `authorization`; the parser takes no other."
     fn parse_atom(&mut self) -> Result<(Expr, usize), OracleError> {
-        self.enter_nest()?;
-        let res = match self.peek().kind.clone() {
+        match self.peek().kind.clone() {
             TokenKind::Int(n) => {
                 self.bump();
                 Ok((Expr::Int(n), 0))
@@ -1141,9 +1157,7 @@ impl Parser {
                 Ok((Expr::DeclassifyAuth, 0))
             }
             _ => Err(OracleError::syntax(self.pos(), "expected expression atom")),
-        };
-        self.exit_nest();
-        res
+        }
     }
 
     // tuple ::= "(" [ expr { "," expr } ] ")"
@@ -1152,24 +1166,20 @@ impl Parser {
         if self.eat_sym(Symbol::RParen) {
             return Ok((Expr::Tuple(Vec::new()), 0));
         }
-        let (first, mut chain) = self.parse_expr()?;
+        let (first, _) = self.parse_expr()?;
         if self.eat_sym(Symbol::Comma) {
             let mut elems = vec![first];
-            let (second, c) = self.parse_expr()?;
-            chain = chain.saturating_add(c);
-            self.check_chain(chain)?;
+            let (second, _) = self.parse_expr()?;
             elems.push(second);
             while self.eat_sym(Symbol::Comma) {
-                let (next, c) = self.parse_expr()?;
-                chain = chain.saturating_add(c);
-                self.check_chain(chain)?;
+                let (next, _) = self.parse_expr()?;
                 elems.push(next);
             }
             self.expect_sym(Symbol::RParen, "`)`")?;
-            Ok((Expr::Tuple(elems), chain))
+            Ok((Expr::Tuple(elems), 0))
         } else {
             self.expect_sym(Symbol::RParen, "`)`")?;
-            Ok((first, chain))
+            Ok((first, 0))
         }
     }
 
@@ -1179,16 +1189,14 @@ impl Parser {
         if self.eat_sym(Symbol::RBrack) {
             return Ok((Expr::List(Vec::new()), 0));
         }
-        let (first, mut chain) = self.parse_expr()?;
+        let (first, _) = self.parse_expr()?;
         let mut elems = vec![first];
         while self.eat_sym(Symbol::Comma) {
-            let (next, c) = self.parse_expr()?;
-            chain = chain.saturating_add(c);
-            self.check_chain(chain)?;
+            let (next, _) = self.parse_expr()?;
             elems.push(next);
         }
         self.expect_sym(Symbol::RBrack, "`]`")?;
-        Ok((Expr::List(elems), chain))
+        Ok((Expr::List(elems), 0))
     }
 
     // recordlit ::= "{" LOWER ":=" expr { "," LOWER ":=" expr } "}"
@@ -1197,18 +1205,16 @@ impl Parser {
         let mut fields = Vec::new();
         let name = self.expect_lower("for record field")?;
         self.expect_sym(Symbol::ColonEq, "`:=`")?;
-        let (val, mut chain) = self.parse_expr()?;
+        let (val, _) = self.parse_expr()?;
         fields.push((name, val));
         while self.eat_sym(Symbol::Comma) {
             let fname = self.expect_lower("for record field after `,`")?;
             self.expect_sym(Symbol::ColonEq, "`:=`")?;
-            let (fval, c) = self.parse_expr()?;
-            chain = chain.saturating_add(c);
-            self.check_chain(chain)?;
+            let (fval, _) = self.parse_expr()?;
             fields.push((fname, fval));
         }
         self.expect_sym(Symbol::RBrace, "`}`")?;
-        Ok((Expr::RecordLit(fields), chain))
+        Ok((Expr::RecordLit(fields), 0))
     }
 
     // pattern ::= UPPER { patatom } | LOWER "+" POSINT | patatom
@@ -1269,8 +1275,7 @@ impl Parser {
     // patatom ::= "_" | LOWER | UPPER | INT | STRING | "true" | "false"
     //           | "(" [ pattern { "," pattern } ] ")"
     fn parse_patatom(&mut self) -> Result<Pattern, OracleError> {
-        self.enter_nest()?;
-        let res = match self.peek().kind.clone() {
+        match self.peek().kind.clone() {
             TokenKind::Sym(Symbol::Underscore) => {
                 self.bump();
                 Ok(Pattern::Wildcard)
@@ -1319,8 +1324,6 @@ impl Parser {
                 }
             }
             _ => Err(OracleError::syntax(self.pos(), "expected pattern atom")),
-        };
-        self.exit_nest();
-        res
+        }
     }
 }

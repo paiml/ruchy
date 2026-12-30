@@ -2,8 +2,8 @@
 
 use ruchy_grammar_oracle::{
     canonical_dump, compare_corpus, compare_program, compare_with_ruchy_binary, lex, parse_ebnf,
-    parse_program, run_oracle, CaseOutcome, DivergenceKind, ErrorKind, ParserOutcome, TokenKind,
-    MAX_CHAIN, MAX_NESTING,
+    parse_program, run_oracle, CaseOutcome, DivergenceKind, ErrorKind, OracleReport, ParserOutcome,
+    TokenKind, MAX_CHAIN, MAX_EBNF_DEPTH, MAX_NESTING,
 };
 use std::path::{Path, PathBuf};
 
@@ -542,4 +542,143 @@ fn differential_generated_programs_against_ruchy_binary() {
     assert!(report.is_clean(), "{report}");
     assert_eq!(report.agreed_accept, 30);
     assert_eq!(report.agreed_reject, bad_templates.len());
+}
+
+#[test]
+fn ebnf_depth_bound_prevents_stack_overflow_and_comment_quoting_works() {
+    let deep = format!(
+        "a ::= {}\"x\"{}\n",
+        "(".repeat(MAX_EBNF_DEPTH + 100),
+        ")".repeat(MAX_EBNF_DEPTH + 100)
+    );
+    let err = parse_ebnf(&deep).expect_err("deep EBNF nesting must be refused");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+
+    let quoted_comment = "a ::= \"(*\" \"x\" \"*)\"\n";
+    let g = parse_ebnf(quoted_comment).expect("quoted (* must not start a comment");
+    g.validate().expect("valid grammar");
+
+    let separated = "a ::= b(*comment*)d\nb ::= \"x\"\nd ::= \"y\"\n";
+    let g2 = parse_ebnf(separated).expect("comment must separate adjacent tokens");
+    g2.validate().expect("b and d must remain distinct tokens");
+}
+
+#[test]
+fn type_arrow_chain_bound_prevents_stack_overflow() {
+    let deep_arrows = format!("def f : {}Int := 0\n", "Int -> ".repeat(MAX_CHAIN + 50));
+    let err = parse_program(&deep_arrows).expect_err("unbounded arrow chain must be refused");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+}
+
+#[test]
+fn chained_tuple_indexing_parses_correctly() {
+    let src = "\
+def deep (p : ((Int, Int), Int)) (t : ((Int, Int), (Int, Int))) : Int :=
+  p.0.1 + t.0.0 + t.1.1
+
+def main : Int :=
+  let a := ((1, 2), 3)
+  let b := ((4, 5), (6, 7))
+  deep a b
+";
+    let prog = parse_program(src).expect("chained tuple indexing must parse");
+    let dump = canonical_dump(&prog);
+    assert!(dump.contains("(. (. p 0) 1)"), "unexpected dump: {dump}");
+    assert!(dump.contains("(. (. t 0) 0)"), "unexpected dump: {dump}");
+
+    let triple = "def f (x : (((Int, Int), Int), Int)) : Int := x.0.0.1\n";
+    let prog3 = parse_program(triple).expect("3-level tuple indexing must parse");
+    assert!(canonical_dump(&prog3).contains("(. (. (. x 0) 0) 1)"));
+
+    if let Some(ruchy_bin) = find_ruchy_binary() {
+        let report = compare_with_ruchy_binary(&ruchy_bin, &[("chained_tuple_index", src)])
+            .expect("differential check on chained tuple indexing");
+        assert!(report.is_clean(), "{report}");
+        assert_eq!(report.agreed_accept, 1);
+    }
+}
+
+#[test]
+fn nesting_limit_is_not_overcounted_and_chain_does_not_sum_siblings() {
+    // 150 nested parens must PASS (single-counted, well below MAX_NESTING=200).
+    let ok_expr = format!(
+        "def main : Int := {}1{}\n",
+        "(".repeat(150),
+        ")".repeat(150)
+    );
+    parse_program(&ok_expr).expect("150 nested expression parens must pass");
+
+    let ok_type = format!(
+        "def f (x : {}Int{}) : Int := x\n",
+        "(".repeat(150),
+        ")".repeat(150)
+    );
+    parse_program(&ok_type).expect("150 nested type parens must pass");
+
+    let ok_pat = format!(
+        "def main : Int := match 1 | {}_ {} => 0\n",
+        "(".repeat(150),
+        ")".repeat(150)
+    );
+    parse_program(&ok_pat).expect("150 nested pattern parens must pass");
+
+    // 201 nested parens must FAIL with LimitExceeded.
+    let bad_expr = format!(
+        "def main : Int := {}1{}\n",
+        "(".repeat(MAX_NESTING + 1),
+        ")".repeat(MAX_NESTING + 1)
+    );
+    assert_eq!(
+        parse_program(&bad_expr).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+
+    // 1,001-element list with chain-1 expressions must PASS (no sibling summing).
+    let mut wide_list = String::from("def main : Vec Int ? := [");
+    for i in 0..1001 {
+        if i > 0 {
+            wide_list.push_str(", ");
+        }
+        wide_list.push_str("a + 1");
+    }
+    wide_list.push_str("]\n");
+    parse_program(&wide_list).expect("1001-element list must not hit MAX_CHAIN");
+
+    // >1,000-step assignment place must FAIL with LimitExceeded.
+    let mut long_place = String::from("def main : Int :=\n  x");
+    for _ in 0..=(MAX_CHAIN + 5) {
+        long_place.push_str(".a");
+    }
+    long_place.push_str(" := 1\n  0\n");
+    assert_eq!(
+        parse_program(&long_place).unwrap_err().kind,
+        ErrorKind::LimitExceeded
+    );
+}
+
+#[test]
+fn oracle_anti_vacuity_dump_mismatch_and_broken_binary_rejection() {
+    // Empty report is never clean (anti-vacuity).
+    assert!(!OracleReport::default().is_clean());
+    let empty_report = compare_corpus(&[], run_oracle);
+    assert!(!empty_report.is_clean());
+
+    // Canonical dump mismatch is detected when reference provides a differing dump.
+    let mismatch = compare_program("dump_diff", "def main : Int := 1\n", |_| {
+        ParserOutcome::Accept {
+            dump: Some("(program (different))".to_string()),
+        }
+    });
+    match mismatch {
+        CaseOutcome::Diverged(d) => assert_eq!(d.kind, DivergenceKind::CanonicalDumpMismatch),
+        other => panic!("expected CanonicalDumpMismatch, got {other:?}"),
+    }
+
+    // A non-ruchy binary like /bin/false must fail canary with Io error, never AgreedReject.
+    let false_bin = Path::new("/bin/false");
+    if false_bin.is_file() {
+        let err = compare_with_ruchy_binary(false_bin, &[("bad", "def main : Int 0\n")])
+            .expect_err("/bin/false must fail canary");
+        assert_eq!(err.kind, ErrorKind::Io);
+    }
 }

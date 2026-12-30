@@ -6,6 +6,8 @@ use crate::ast::canonical_dump;
 use crate::error::OracleError;
 use crate::parser::parse_program;
 use std::fmt;
+use std::fs::OpenOptions;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,13 +28,15 @@ impl ParserOutcome {
     }
 }
 
-/// Classification of an accept/reject divergence between the oracle and reference parser.
+/// Classification of an accept/reject or structural divergence between the oracle and reference parser.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DivergenceKind {
     /// The independent oracle accepted the program, but the reference parser rejected it.
     OracleAcceptedReferenceRejected,
     /// The independent oracle rejected the program, but the reference parser accepted it.
     OracleRejectedReferenceAccepted,
+    /// Both parsers accepted the program, but their canonical dumps differed.
+    CanonicalDumpMismatch,
 }
 
 impl fmt::Display for DivergenceKind {
@@ -43,6 +47,9 @@ impl fmt::Display for DivergenceKind {
             }
             Self::OracleRejectedReferenceAccepted => {
                 write!(f, "oracle=REJECT, reference=ACCEPT")
+            }
+            Self::CanonicalDumpMismatch => {
+                write!(f, "oracle=ACCEPT, reference=ACCEPT (dump mismatch)")
             }
         }
     }
@@ -90,10 +97,10 @@ pub struct OracleReport {
 }
 
 impl OracleReport {
-    /// Returns `true` when zero divergences were observed.
+    /// Returns `true` when at least one case ran and zero divergences were observed.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.divergences.is_empty()
+        self.total > 0 && self.divergences.is_empty()
     }
 }
 
@@ -136,9 +143,20 @@ pub fn compare_program(
     let oracle_res = run_oracle(src);
     let ref_res = reference(src);
     match (oracle_res, ref_res) {
-        (ParserOutcome::Accept { dump }, ParserOutcome::Accept { .. }) => {
+        (ParserOutcome::Accept { dump: oracle_dump }, ParserOutcome::Accept { dump: ref_dump }) => {
+            let oracle_text = oracle_dump.unwrap_or_default();
+            if let Some(ref_text) = ref_dump {
+                if ref_text != oracle_text {
+                    return CaseOutcome::Diverged(Divergence {
+                        name: name.to_string(),
+                        kind: DivergenceKind::CanonicalDumpMismatch,
+                        oracle_detail: oracle_text,
+                        reference_detail: ref_text,
+                    });
+                }
+            }
             CaseOutcome::AgreedAccept {
-                oracle_dump: dump.unwrap_or_default(),
+                oracle_dump: oracle_text,
             }
         }
         (
@@ -198,39 +216,105 @@ impl Drop for TempFileGuard {
     }
 }
 
+fn write_unique_temp_file(src: &str) -> Result<TempFileGuard, OracleError> {
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    for _ in 0..64 {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("ruchy_grammar_oracle_{pid}_{id}.ruchy"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(src.as_bytes()).map_err(|e| {
+                    let _ = std::fs::remove_file(&path);
+                    OracleError::io(format!("failed to write {}: {e}", path.display()))
+                })?;
+                return Ok(TempFileGuard(path));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(OracleError::io(format!(
+                    "failed to create {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Err(OracleError::io(
+        "failed to allocate unique temporary file for oracle",
+    ))
+}
+
+fn has_panic_marker(stderr: &str) -> bool {
+    stderr.contains("panicked at")
+        || stderr.contains("fatal runtime error")
+        || stderr.contains("stack overflow")
+        || (stderr.contains("thread '") && stderr.contains("panicked"))
+}
+
 /// Runs `ruchy check <file>` as an external reference parser for a single source text.
 ///
-/// Note: `ruchy check` performs both parsing and type checking, so positive
-/// cases passed to this helper should be well-typed Ruchy programs, and
-/// negative cases should be syntactically malformed programs.
+/// Signal deaths (`code() == None`), Rust panics (exit 101 or panic markers on stderr),
+/// and CLI usage errors (exit 2 or any exit code other than 0/1) return `Err(OracleError)`
+/// so crashes and misconfigured binaries can never be silently counted as `AgreedReject`.
+///
+/// Note: `ruchy check` exits 1 for both syntax errors and semantic (type/name/contract)
+/// errors, so positive cases passed to this helper should be well-typed Ruchy programs,
+/// and negative cases should be syntactically malformed programs.
 pub fn run_ruchy_check_binary(ruchy_bin: &Path, src: &str) -> Result<ParserOutcome, OracleError> {
-    let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let path = std::env::temp_dir().join(format!("ruchy_grammar_oracle_{pid}_{id}.ruchy"));
-    std::fs::write(&path, src)
-        .map_err(|e| OracleError::io(format!("failed to write {}: {e}", path.display())))?;
-    let _guard = TempFileGuard(path.clone());
+    let guard = write_unique_temp_file(src)?;
 
     let output = Command::new(ruchy_bin)
         .arg("check")
-        .arg(&path)
+        .arg(&guard.0)
         .output()
         .map_err(|e| OracleError::io(format!("failed to execute {}: {e}", ruchy_bin.display())))?;
 
-    if output.status.success() {
-        Ok(ParserOutcome::Accept { dump: None })
-    } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        let reason = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
-            format!("exited with status {}", output.status)
-        };
-        Ok(ParserOutcome::Reject { reason })
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
+    if has_panic_marker(&stderr) {
+        return Err(OracleError::io(format!(
+            "reference binary panicked: {stderr}"
+        )));
     }
+
+    match output.status.code() {
+        Some(0) => Ok(ParserOutcome::Accept { dump: None }),
+        Some(1) => {
+            let reason = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                "rejected with exit status 1".to_string()
+            };
+            Ok(ParserOutcome::Reject { reason })
+        }
+        Some(code) => Err(OracleError::io(format!(
+            "reference binary exited with unexpected status {code}: {stderr}"
+        ))),
+        None => Err(OracleError::io(format!(
+            "reference binary terminated by signal: {stderr}"
+        ))),
+    }
+}
+
+/// Verifies that `ruchy_bin` accepts a known-good canary program and rejects a
+/// known-bad syntax canary program before trusting differential verdicts.
+pub fn verify_ruchy_binary_canary(ruchy_bin: &Path) -> Result<(), OracleError> {
+    let good = run_ruchy_check_binary(ruchy_bin, "def main : Int := 0\n")?;
+    if !good.is_accept() {
+        return Err(OracleError::io(format!(
+            "reference binary failed known-good canary: {good:?}"
+        )));
+    }
+    let bad = run_ruchy_check_binary(ruchy_bin, "def main : Int 0\n")?;
+    if bad.is_accept() {
+        return Err(OracleError::io(
+            "reference binary accepted known-bad syntax canary",
+        ));
+    }
+    Ok(())
 }
 
 /// Runs the differential oracle against a real `ruchy` binary over `(name, src)` pairs.
@@ -238,6 +322,7 @@ pub fn compare_with_ruchy_binary(
     ruchy_bin: &Path,
     cases: &[(&str, &str)],
 ) -> Result<OracleReport, OracleError> {
+    verify_ruchy_binary_canary(ruchy_bin)?;
     let mut report = OracleReport::default();
     for &(name, src) in cases {
         let reference = run_ruchy_check_binary(ruchy_bin, src)?;

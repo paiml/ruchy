@@ -288,6 +288,7 @@ fn emit_layout(
         }
         return Ok(());
     }
+    // Continuation lines suppress layout transitions, matching Ruchy's layout rules.
     if continues {
         return Ok(());
     }
@@ -405,7 +406,12 @@ fn lex_line_tokens(line: &str, start: usize, line_no: u32) -> Result<Vec<Token>,
         }
         let adjacent = prev_end == Some(i);
         let prev_ends_postfix = out.last().is_some_and(|t| t.kind.ends_postfix());
-        let (kind, next_i) = lex_one_token(line, i, ch, pos, adjacent && prev_ends_postfix)?;
+        let after_dot = matches!(
+            out.last().map(|t| &t.kind),
+            Some(TokenKind::Sym(Symbol::Dot))
+        );
+        let (kind, next_i) =
+            lex_one_token(line, i, ch, pos, adjacent && prev_ends_postfix, after_dot)?;
         prev_end = Some(next_i);
         i = next_i;
         out.push(Token { kind, pos });
@@ -419,13 +425,14 @@ fn lex_one_token(
     ch: char,
     pos: Pos,
     can_ixopen: bool,
+    after_dot: bool,
 ) -> Result<(TokenKind, usize), OracleError> {
     if ch == '"' {
         let (s, next_i) = lex_string(line, i, pos)?;
         return Ok((TokenKind::Str(s), next_i));
     }
     if ch.is_ascii_digit() {
-        return lex_number(line, i, pos);
+        return lex_number(line, i, pos, after_dot);
     }
     if ch.is_alphabetic() || ch == '_' {
         return Ok(lex_word(line, i, ch));
@@ -540,18 +547,27 @@ fn scan_exponent(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-fn lex_number(line: &str, start: usize, pos: Pos) -> Result<(TokenKind, usize), OracleError> {
+fn lex_number(
+    line: &str,
+    start: usize,
+    pos: Pos,
+    after_dot: bool,
+) -> Result<(TokenKind, usize), OracleError> {
     let bytes = line.as_bytes();
     let mut i = scan_digits(bytes, start);
     let mut is_float = false;
 
-    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
-        is_float = true;
-        i = scan_digits(bytes, i + 1);
-    }
-    if let Some(exp_end) = scan_exponent(bytes, i) {
-        is_float = true;
-        i = exp_end;
+    // Immediately after `.`, lex integer-only so chained tuple projections (`p.0.1`)
+    // produce `Dot, Int(0), Dot, Int(1)` instead of `Dot, Float(0.1)`.
+    if !after_dot {
+        if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+            is_float = true;
+            i = scan_digits(bytes, i + 1);
+        }
+        if let Some(exp_end) = scan_exponent(bytes, i) {
+            is_float = true;
+            i = exp_end;
+        }
     }
 
     let text = &line[start..i];
