@@ -51,6 +51,14 @@ fn is_heap(ty: &Ty) -> bool {
     matches!(ty, Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..))
 }
 
+fn is_scalar(ty: &Ty) -> bool {
+    match ty {
+        Ty::Int | Ty::Nat | Ty::F64 | Ty::F32 | Ty::Bool | Ty::Fin(_) => true,
+        Ty::Secret(inner) => is_scalar(inner),
+        _ => false,
+    }
+}
+
 fn has_dup(args: &[Reg], r: Reg) -> bool {
     args.iter().filter(|&&x| x == r).count() > 1
 }
@@ -151,6 +159,7 @@ fn live_ops(
                 live.insert(*a);
             }
             _ => {
+                debug_assert!(crate::rust::inner(op).is_empty());
                 out.insert(op_id(op), live.clone());
                 let (dst, reads) = crate::verify::parts(op);
                 if let Some(d) = dst {
@@ -215,7 +224,8 @@ impl Reads {
 impl Shared {
     /// Whether `r` may be read after `op` (or by a closure).
     fn live_after(&self, op: &Op, r: Reg) -> bool {
-        self.captured.contains(&r) || self.live.get(&op_id(op)).is_some_and(|s| s.contains(&r))
+        debug_assert!(self.live.contains_key(&op_id(op)));
+        self.captured.contains(&r) || self.live.get(&op_id(op)).is_none_or(|s| s.contains(&r))
     }
 
     /// Whether a move from `a` at `op` leaves the value with two owners.
@@ -267,12 +277,12 @@ impl Shared {
         if points(init) && self.live_after(op, init) {
             self.held.insert(init);
         }
-        let xs_heap = matches!(f.regs.get(xs as usize), Some(Ty::Vec(e, _)) if is_heap(e));
+        let xs_non_scalar = !matches!(f.regs.get(xs as usize), Some(Ty::Vec(e, _)) if is_scalar(e));
         let aliased_init = points(init)
             && (self.held.contains(&init)
                 || self.parts.contains(&init)
                 || self.live_after(op, init));
-        (points(d) && (xs_heap || self.impure_fn.contains(&fn_reg) || aliased_init))
+        (points(d) && (xs_non_scalar || self.impure_fn.contains(&fn_reg) || aliased_init))
             .then_some((d, true))
     }
 
@@ -292,8 +302,16 @@ impl Shared {
     }
 
     fn walk_op(&mut self, op: &Op, f: &Func, results: &Results, points: &dyn Fn(Reg) -> bool) {
-        if let Op::Move(d, a) = op {
-            self.walk_move(op, *d, *a, points);
+        match op {
+            Op::Move(d, a) => self.walk_move(op, *d, *a, points),
+            Op::Closure(d, _, caps)
+                if caps
+                    .iter()
+                    .any(|c| points(*c) || self.impure_fn.contains(c)) =>
+            {
+                self.impure_fn.insert(*d);
+            }
+            _ => {}
         }
         let taken = match op {
             Op::Get(d, ..) | Op::Payload(d, ..) | Op::Index(d, ..) | Op::CallReg(d, ..)
@@ -463,7 +481,9 @@ impl Shared {
             _ => stored(op)
                 .iter()
                 .copied()
-                .filter(|&r| self.live_after(op, r) || has_dup(stored(op), r))
+                .filter(|&r| {
+                    self.held.contains(&r) || self.live_after(op, r) || has_dup(stored(op), r)
+                })
                 .collect(),
         }
     }
@@ -507,5 +527,76 @@ pub(super) fn results<'a>(fns: &[&'a Func]) -> Results<'a> {
         if (found.direct.len(), found.indirect.len()) == before {
             return found;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lower(src: &str) -> crate::ir::Module {
+        let prog = crate::parse::parse(src).expect("parse");
+        let checked = crate::check::check(&prog).expect("check");
+        crate::lower::lower(&checked)
+    }
+
+    #[test]
+    fn nested_and_vec_closures_in_fold_are_tracked_as_shared() {
+        let nested = lower(
+            "type P := { x : Int, k : Int }
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let g := fun x => p
+  let mut w := fold (fun acc x => g x) { x := 0, k := 0 } [1, 2]
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+        );
+        let fns: Vec<&Func> = nested.fns.iter().collect();
+        let res = results(&fns);
+        let f = nested.fns.iter().find(|f| f.name == "f").expect("f");
+        let s = Shared::of(f, &res);
+        assert!(
+            f.body
+                .iter()
+                .any(|op| matches!(op, Op::Prim(_, n, _) if n == "fold")
+                    && s.taken_ops.contains(&op_id(op))),
+            "fold with nested impure closure must be marked taken"
+        );
+
+        let interproc = lower(
+            "type P := { x : Int, k : Int }
+def run_fold (g : Int -> P) : P :=
+  fold (fun acc x => g x) { x := 0, k := 0 } [1, 2]
+def main : Int := 0\n",
+        );
+        let fns: Vec<&Func> = interproc.fns.iter().collect();
+        let res = results(&fns);
+        assert!(
+            res.indirect.contains("run_fold"),
+            "run_fold calling parameter closure inside fold must be in results.indirect"
+        );
+
+        let vec_fn = lower(
+            "type P := { x : Int, k : Int }
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let g := fun x => p
+  let mut w := fold (fun acc h => h 0) { x := 0, k := 0 } [g]
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+        );
+        let fns: Vec<&Func> = vec_fn.fns.iter().collect();
+        let res = results(&fns);
+        let f = vec_fn.fns.iter().find(|f| f.name == "f").expect("f");
+        let s = Shared::of(f, &res);
+        assert!(
+            f.body
+                .iter()
+                .any(|op| matches!(op, Op::Prim(_, n, _) if n == "fold")
+                    && s.taken_ops.contains(&op_id(op))),
+            "fold over Vec of closures must be marked taken"
+        );
     }
 }
