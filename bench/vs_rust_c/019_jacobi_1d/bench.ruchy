@@ -1,0 +1,14 @@
+def main : f64 :=
+  let nodes := 128
+  let mut temp := zeros nodes
+  let mut scratch := zeros nodes
+  temp[0] := 100.0
+  temp[nodes - 1] := 20.0
+  for iter in 0..40 do
+    scratch[0] := 100.0
+    scratch[nodes - 1] := 20.0
+    for k in 1..(nodes - 1) do
+      scratch[k] := 0.5 * (temp[k - 1] + temp[k + 1])
+    for k in 0..nodes do
+      temp[k] := scratch[k]
+  nearest_f64 (sum temp * 100.0)

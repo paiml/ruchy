@@ -1,0 +1,12 @@
+def main : Nat :=
+  let tbl_sz := 256
+  let probes := 2048
+  let mut table : Vec Nat ? := fill tbl_sz 0
+  for i in 0..tbl_sz do
+    table[i] := (i * 37 + 11) % 997
+  let mut cursor := 17
+  let mut accum := 0
+  for step in 0..probes do
+    cursor := (cursor * 73 + 19) % tbl_sz
+    accum := accum + table[cursor]
+  accum

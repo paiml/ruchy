@@ -1,0 +1,10 @@
+def main : Nat :=
+  let samples := 4096
+  let mut bins : Vec Nat ? := fill 16 0
+  for s in 0..samples do
+    let bucket := (s * s + 3 * s + 5) % 16
+    bins[bucket] := bins[bucket] + 1
+  let mut weighted := 0
+  for b in 0..16 do
+    weighted := weighted + bins[b] * (b + 1)
+  weighted

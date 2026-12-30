@@ -1,0 +1,23 @@
+def main : Nat :=
+  let len := 64
+  let mut keys : Vec Nat ? := fill len 0
+  for i in 0..len do
+    keys[i] := (i * 53 + 29) % 251
+  for pass in 0..64 do
+    let parity := pass % 2
+    for pair in 0..32 do
+      let left := pair * 2 + parity
+      if left + 1 < len then
+        let a := keys[left]
+        let b := keys[left + 1]
+        if a > b then
+          keys[left] := b
+          keys[left + 1] := a
+        else
+          keys[left] := a
+      else
+        keys[0] := keys[0]
+  let mut weighted := 0
+  for i in 0..len do
+    weighted := weighted + keys[i] * (i + 1)
+  weighted

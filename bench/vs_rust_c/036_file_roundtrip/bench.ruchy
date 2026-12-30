@@ -1,0 +1,6 @@
+def main : Result Str IoError :=
+  let path := "/tmp/ruchy_vrc_036_roundtrip.txt"
+  let _ := (write_file path "alpha:10,beta:20,gamma:30")?
+  let content := (read_file path)?
+  let _ := (remove_file path)?
+  Ok content

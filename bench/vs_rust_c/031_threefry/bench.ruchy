@@ -1,0 +1,7 @@
+def main : Nat :=
+  let key := [11, 22, 33, 44]
+  let mut fold_sum := 0
+  for idx in 0..24 do
+    let words := threefry key [idx, 7, 13, 19]
+    fold_sum := wrapping_add fold_sum (wrapping_add words[0] words[2])
+  fold_sum

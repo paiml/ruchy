@@ -1,0 +1,8 @@
+def main : Result Str IoError :=
+  let logfile := "/tmp/ruchy_vrc_037_append.log"
+  let _ := (write_file logfile "boot;")?
+  let _ := (append_file logfile "ready;")?
+  let _ := (append_file logfile "done")?
+  let text := (read_file logfile)?
+  let _ := (remove_file logfile)?
+  Ok text
