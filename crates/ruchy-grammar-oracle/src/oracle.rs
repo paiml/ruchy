@@ -247,9 +247,9 @@ fn write_unique_temp_file(src: &str) -> Result<TempFileGuard, OracleError> {
 fn has_panic_marker(stderr: &str) -> bool {
     stderr.lines().any(|line| {
         let trimmed = line.trim_start();
-        (trimmed.starts_with("thread '") && trimmed.contains("panicked at"))
+        (trimmed.starts_with("thread '")
+            && (trimmed.contains("panicked at") || trimmed.contains("has overflowed its stack")))
             || trimmed.starts_with("fatal runtime error:")
-            || trimmed.contains("has overflowed its stack")
     })
 }
 

@@ -691,22 +691,66 @@ fn oracle_anti_vacuity_dump_mismatch_and_broken_binary_rejection() {
         assert_eq!(err.kind, ErrorKind::Io);
     }
 
-    // Exit code 101 (Rust panic) or 2 (CLI usage error) must return Err(Io), never Reject.
+    // Exit code 101 (Rust panic) or 2 (CLI usage error) must return Err(Io) naming the exit code,
+    // exit 1 with an anchored panic marker must return Err(Io), and exit 0 with stderr noise
+    // must still return Ok(Accept).
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir();
-        let pid = std::process::id();
-        for code in [2u8, 101u8] {
-            let script = dir.join(format!("ruchy_oracle_fake_{pid}_{code}.sh"));
-            std::fs::write(&script, format!("#!/bin/sh\nexit {code}\n")).expect("write fake bin");
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        let run_fake = |tag: &str, body: &str| {
+            let dir = std::env::temp_dir();
+            let pid = std::process::id();
+            let tmp = dir.join(format!("ruchy_oracle_fake_{pid}_{tag}.tmp"));
+            let script = dir.join(format!("ruchy_oracle_fake_{pid}_{tag}.sh"));
+            std::fs::write(&tmp, body).expect("write fake bin");
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod fake bin");
-            let res = run_ruchy_check_binary(&script, "def main : Int := 0\n");
+            std::fs::rename(&tmp, &script).expect("rename fake bin");
+            let mut res = run_ruchy_check_binary(&script, "def main : Int := 0\n");
+            for _ in 0..5 {
+                match &res {
+                    Err(e) if e.message.contains("Text file busy") => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        res = run_ruchy_check_binary(&script, "def main : Int := 0\n");
+                    }
+                    _ => break,
+                }
+            }
             let _ = std::fs::remove_file(&script);
-            let err = res.expect_err("exit 2/101 must fail with Io error");
+            res
+        };
+
+        for code in [2u8, 101u8] {
+            let err = run_fake(
+                &format!("exit_{code}"),
+                &format!("#!/bin/sh\nexit {code}\n"),
+            )
+            .expect_err("exit 2/101 must fail with Io error");
             assert_eq!(err.kind, ErrorKind::Io);
+            assert!(
+                err.message.contains(&format!("status {code}")),
+                "expected status {code} in error, got: {}",
+                err.message
+            );
         }
+
+        let err = run_fake(
+            "panic1",
+            "#!/bin/sh\necho \"thread 'main' panicked at src/main.rs:1\" >&2\nexit 1\n",
+        )
+        .expect_err("exit 1 + anchored panic marker must fail with Io error");
+        assert_eq!(err.kind, ErrorKind::Io);
+        assert!(err.message.contains("panicked"), "got: {}", err.message);
+
+        let res = run_fake(
+            "ok0",
+            "#!/bin/sh\necho \"thread 'main' panicked at note\" >&2\nexit 0\n",
+        );
+        assert!(
+            res.expect("exit 0 must not false-positive panic")
+                .is_accept(),
+            "exit 0 must be Accept"
+        );
     }
 }
 
@@ -744,6 +788,28 @@ fn multiplicative_nesting_times_chain_is_capped_by_ast_height() {
     let dot_prog = format!("def main : Int := {nested_dots}\n");
     let err = parse_program(&dot_prog).expect_err("nested postfix chain must fail");
     assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+
+    // Stmt::Assign must propagate PlaceStep::Index(ix) height (no height reset):
+    // 998 adds (height 998 <= 1000) inside `a[...]` + Assign (999) + Block (1000) + If (1001 > 1000).
+    let mut deep_ix = String::from("1");
+    for _ in 0..998 {
+        deep_ix.push_str(" + 1");
+    }
+    let assign_height_prog =
+        format!("def main : Int :=\n  if true then\n    a[{deep_ix}] := 0\n    0\n  else 0\n");
+    let err = parse_program(&assign_height_prog)
+        .expect_err("assign index height must propagate to enclosing expression");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
+
+    // LimitExceeded inside a place index must propagate directly.
+    let mut over_ix = String::from("1");
+    for _ in 0..=(MAX_CHAIN + 5) {
+        over_ix.push_str(" + 1");
+    }
+    let assign_over_ix = format!("def main : Int :=\n  a[{over_ix}] := 0\n  0\n");
+    let err = parse_program(&assign_over_ix)
+        .expect_err("LimitExceeded inside place index must be refused");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded, "got {err}");
 }
 
 #[test]
@@ -756,6 +822,13 @@ fn ebnf_escaped_quotes_and_exact_depth_boundary() {
     let escaped_2 = "q ::= \"\\\"(*\"\n";
     let g2 = parse_ebnf(escaped_2).expect("escaped quote before (* inside terminal must parse");
     g2.validate().expect("valid grammar");
+
+    // Backslash-newline inside an EBNF terminal must be rejected cleanly.
+    let escaped_nl = "a ::= \"\\\n\" (* comment *)\n";
+    assert_eq!(
+        parse_ebnf(escaped_nl).unwrap_err().kind,
+        ErrorKind::GrammarSpec
+    );
 
     // Exact MAX_EBNF_DEPTH boundary: 64 passes, 65 fails.
     let ok_64 = format!(

@@ -434,14 +434,24 @@ fn lex_ebnf_terminal(
     let mut lit = String::new();
     while let Some(ch) = chars.next() {
         if ch == '\\' {
-            if let Some(escaped) = chars.next() {
-                lit.push(escaped);
-                continue;
+            match chars.next() {
+                Some('\n') => {
+                    return Err(OracleError::grammar(
+                        Pos { line, col: 1 },
+                        "unterminated EBNF terminal",
+                    ));
+                }
+                Some(escaped) => {
+                    lit.push(escaped);
+                    continue;
+                }
+                None => {
+                    return Err(OracleError::grammar(
+                        Pos { line, col: 1 },
+                        "unterminated escape in EBNF terminal",
+                    ));
+                }
             }
-            return Err(OracleError::grammar(
-                Pos { line, col: 1 },
-                "unterminated escape in EBNF terminal",
-            ));
         }
         if ch == '"' {
             return Ok(EbnfTok::Terminal(lit));

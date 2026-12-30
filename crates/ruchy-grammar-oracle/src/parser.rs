@@ -712,7 +712,7 @@ impl Parser {
         };
         self.bump();
 
-        let Some(path) = self.try_parse_place_steps()? else {
+        let Some((path, path_h)) = self.try_parse_place_steps()? else {
             self.at = saved_at;
             self.depth = saved_depth;
             return Ok(None);
@@ -720,7 +720,7 @@ impl Parser {
 
         if self.eat_sym(Symbol::ColonEq) {
             let (value, h) = self.parse_body()?;
-            let height = h.saturating_add(1);
+            let height = h.max(path_h).saturating_add(1);
             self.check_chain(height)?;
             Ok(Some((Stmt::Assign { root, path, value }, height)))
         } else {
@@ -730,42 +730,46 @@ impl Parser {
         }
     }
 
-    fn try_parse_place_steps(&mut self) -> Result<Option<Vec<PlaceStep>>, OracleError> {
+    fn try_parse_place_steps(&mut self) -> Result<Option<(Vec<PlaceStep>, usize)>, OracleError> {
         let mut path = Vec::new();
+        let mut max_h = 0usize;
         while let Some(step) = self.try_parse_one_place_step()? {
             match step {
-                Some(s) => {
+                Some((s, h)) => {
+                    max_h = max_h.max(h);
                     path.push(s);
                     self.check_chain(path.len())?;
                 }
                 None => return Ok(None),
             }
         }
-        Ok(Some(path))
+        Ok(Some((path, max_h)))
     }
 
     /// Returns `Ok(None)` when no further place step starts here,
     /// `Ok(Some(None))` when a malformed place step triggers backtrack,
-    /// `Ok(Some(Some(step)))` on a valid step, or `Err(LimitExceeded)`.
-    fn try_parse_one_place_step(&mut self) -> Result<Option<Option<PlaceStep>>, OracleError> {
+    /// `Ok(Some(Some((step, height))))` on a valid step, or `Err(LimitExceeded)`.
+    fn try_parse_one_place_step(
+        &mut self,
+    ) -> Result<Option<Option<(PlaceStep, usize)>>, OracleError> {
         if self.eat_sym(Symbol::Dot) {
             let TokenKind::Lower(field) = self.peek().kind.clone() else {
                 return Ok(Some(None));
             };
             self.bump();
-            return Ok(Some(Some(PlaceStep::Field(field))));
+            return Ok(Some(Some((PlaceStep::Field(field), 0))));
         }
         if matches!(self.peek().kind, TokenKind::IxOpen) {
             self.bump();
-            let ix = match self.parse_expr() {
-                Ok((ix, _)) => ix,
+            let (ix, ix_h) = match self.parse_expr() {
+                Ok(pair) => pair,
                 Err(e) if e.kind == ErrorKind::LimitExceeded => return Err(e),
                 Err(_) => return Ok(Some(None)),
             };
             if !self.eat_sym(Symbol::RBrack) {
                 return Ok(Some(None));
             }
-            return Ok(Some(Some(PlaceStep::Index(ix))));
+            return Ok(Some(Some((PlaceStep::Index(ix), ix_h))));
         }
         Ok(None)
     }
