@@ -1,0 +1,16 @@
+def gelu_tanh_approx (z : f64) : f64 :=
+  let c_sqrt_2_pi := 0.7978845608028654
+  let cubic := z + 0.044715 * z * z * z
+  0.5 * z * (1.0 + tanh_f64 (c_sqrt_2_pi * cubic))
+
+def main : f64 :=
+  let count := 1024
+  let mut approx_sum := 0.0
+  let mut max_gap := 0.0
+  for idx in 0..count do
+    let x := nat_to_f64 idx * 0.01 - 5.12
+    let approx := gelu_tanh_approx x
+    let exact := gelu_f64 x
+    approx_sum := approx_sum + approx
+    max_gap := max_f64 max_gap (abs_f64 (approx - exact))
+  nearest_f64 ((approx_sum + max_gap * 1000.0) * 100.0)

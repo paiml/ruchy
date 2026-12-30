@@ -1,0 +1,26 @@
+def affine_quant_l1 (arr : Vec f64 ?) (len : Nat) : f64 :=
+  let mut lo := arr[0]
+  let mut hi := arr[0]
+  for i in 1..len do
+    lo := min_f64 lo arr[i]
+    hi := max_f64 hi arr[i]
+  let span := hi - lo
+  let delta := if span > 0.0 then span / 255.0 else 1.0
+  let zp := clamp_f64 (nearest_f64 ((0.0 - lo) / delta)) 0.0 255.0
+  let mut l1 := 0.0
+  for i in 0..len do
+    let u8_q := clamp_f64 (nearest_f64 (arr[i] / delta + zp)) 0.0 255.0
+    let deq := (u8_q - zp) * delta
+    l1 := l1 + abs_f64 (arr[i] - deq)
+  l1 + zp * 0.01
+
+def main : f64 :=
+  let n := 128
+  let mut total_l1 := 0.0
+  for trial in 0..12 do
+    let mut buf := zeros n
+    let shift := nat_to_f64 trial * 0.35 - 1.2
+    for i in 0..n do
+      buf[i] := nat_to_f64 ((trial * 29 + i * 17 + 3) % 101) * 0.05 + shift
+    total_l1 := total_l1 + affine_quant_l1 buf n
+  nearest_f64 (total_l1 * 1000.0)

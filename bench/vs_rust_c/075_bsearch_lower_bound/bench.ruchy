@@ -1,0 +1,28 @@
+def lower_bound_nat (haystack : Vec Nat ?) (len : Nat) (needle : Nat) : Nat :=
+  let mut lo := 0
+  let mut hi := len
+  for step in 0..16 do
+    if lo < hi then
+      let mid := lo + (hi - lo) / 2
+      if haystack[mid] < needle then
+        lo := mid + 1
+      else
+        hi := mid
+    else
+      lo := lo
+  lo
+
+def main : Nat :=
+  let arr_len := 2048
+  let mut sorted : Vec Nat ? := fill arr_len 0
+  let mut running := 3
+  for i in 0..arr_len do
+    running := running + ((i * 7 + 5) % 13) + 1
+    sorted[i] := running
+  let max_val := running + 20
+  let mut pos_sum := 0
+  for q in 0..512 do
+    let needle := (q * 197 + 31) % max_val
+    let idx := lower_bound_nat sorted arr_len needle
+    pos_sum := pos_sum + idx * ((q % 7) + 1)
+  pos_sum

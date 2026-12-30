@@ -1,0 +1,27 @@
+def main : f64 :=
+  let dim := 16
+  let mut mat := zeros (dim * dim)
+  for r in 0..dim do
+    for c in 0..dim do
+      let diff := if r >= c then r - c else c - r
+      let v := 1.0 / nat_to_f64 (diff + 1)
+      mat[r * dim + c] := if r == c then v + nat_to_f64 (r % 5 + 2) else v * 0.5
+  let mut eig_vec := fill dim 1.0
+  let mut next_vec := zeros dim
+  let mut rayleigh := 0.0
+  for iter in 0..25 do
+    for r in 0..dim do
+      let mut s := 0.0
+      for c in 0..dim do
+        s := s + mat[r * dim + c] * eig_vec[c]
+      next_vec[r] := s
+    let mut norm_sq := 0.0
+    for r in 0..dim do
+      norm_sq := norm_sq + next_vec[r] * next_vec[r]
+    let inv_norm := 1.0 / sqrt_f64 norm_sq
+    let mut rq := 0.0
+    for r in 0..dim do
+      rq := rq + eig_vec[r] * next_vec[r]
+      eig_vec[r] := next_vec[r] * inv_norm
+    rayleigh := rq
+  nearest_f64 (rayleigh * 10000.0)

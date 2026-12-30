@@ -1,0 +1,24 @@
+def xor_byte (u : Nat) (v : Nat) : Nat :=
+  let mut a := u
+  let mut b := v
+  let mut acc := 0
+  let mut weight := 1
+  for bit in 0..8 do
+    if (a % 2) != (b % 2) then
+      acc := acc + weight
+    else
+      acc := acc
+    a := a / 2
+    b := b / 2
+    weight := weight * 2
+  acc
+
+def main : Nat :=
+  let mut hash := 14695981039346656037
+  let fnv_prime := 1099511628211
+  for pos in 0..256 do
+    let octet := (pos * 47 + 19) % 256
+    let mixed_lo := xor_byte (hash % 256) octet
+    hash := (hash / 256) * 256 + mixed_lo
+    hash := wrapping_mul hash fnv_prime
+  hash

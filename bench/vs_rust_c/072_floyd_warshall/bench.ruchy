@@ -1,0 +1,29 @@
+def main : Nat :=
+  let verts := 20
+  let big := 10000000
+  let mut mat : Vec Nat ? := fill (verts * verts) big
+  for i in 0..verts do
+    mat[i * verts + i] := 0
+    let nxt := (i + 1) % verts
+    mat[i * verts + nxt] := (i % 5) + 3
+    for j in 0..verts do
+      if i != j then
+        if ((i * 5 + j * 9 + 1) % 4) == 0 then
+          mat[i * verts + j] := ((i * 11 + j * 7 + 2) % 23) + 2
+        else
+          mat[i * verts + j] := mat[i * verts + j]
+      else
+        mat[i * verts + j] := 0
+  for k in 0..verts do
+    for i in 0..verts do
+      let dik := mat[i * verts + k]
+      for j in 0..verts do
+        let via := dik + mat[k * verts + j]
+        if via < mat[i * verts + j] then
+          mat[i * verts + j] := via
+        else
+          mat[i * verts + j] := mat[i * verts + j]
+  let mut total_apsp := 0
+  for idx in 0..(verts * verts) do
+    total_apsp := total_apsp + mat[idx]
+  total_apsp

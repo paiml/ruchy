@@ -7,7 +7,7 @@
 | Wave | Range | Status | Focus |
 |---|---|---|---|
 | **Wave 1** | `001`–`040` | Landed | Tight numerical loops (`001`–`022`), `aprender-*` leaf built-ins (`023`–`033`), JSON/file/integer scripting tasks (`034`–`040`) |
-| **Wave 2** | `041`–`075` | Planned | Extended linear algebra, signal processing, sparse graph algorithms, multi-stage pipelines |
+| **Wave 2** | `041`–`075` | Landed | Quantization/low-bit (`041`–`050`), ML/attention/tensor ops (`051`–`060`), linear algebra/signal/numerical/hashing (`061`–`070`), graph/DP/search (`071`–`075`) |
 | **Wave 3** | `076`–`100` | Planned | End-to-end mixed compute + I/O workloads and stress cases |
 
 Every `< 1.0x` speedup against Rust or C is published honestly as a frontier optimization target rather than filtered out.
@@ -38,7 +38,7 @@ Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ru
 
 `bench/vs_rust_c/verify.sh` enforces all `FALSIFY-ZDEP-009` invariants:
 
-1. **Anti-Vacuity**: Requires at least 40 unique-prefix triplet directories (`001_*` .. `040_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
+1. **Anti-Vacuity**: Requires at least 75 unique-prefix triplet directories (`001_*` .. `075_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
 2. **Zero Baseline Tampering**: Scans all `.rs`, `.c`, and `.h` files in every triplet directory, rejecting `unsafe`, `std::arch` / `core::arch`, `asm!`, `include!` / `#[path]`, SIMD intrinsic headers (quoted or angle-bracketed), macro-indirected `#include`, `vector_size`, `__builtin_*`, inline `asm`, and `#pragma GCC|clang target`.
 3. **Anti-Clone Gate**: Strips comments and computes pairwise Jaccard token-set similarity across all `bench.ruchy` files in pure `awk`, failing if any pair reaches `>= 0.85` or if any file is empty.
 4. **4-Way Byte-for-Byte Output Parity**: Compiles and executes every triplet via `ruchy run`, `ruchy build` (or `ruchy build --prove`), `rustc -C opt-level=3`, and `cc -O3 -std=c11 -lm`, asserting non-empty, byte-for-byte identical stdout (`cmp -s`) across all four.
@@ -48,3 +48,10 @@ Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ru
 - **Tight Numerical Loops (`001`–`022`)**: `001_dot`, `002_axpy`, `003_matvec`, `004_matmul`, `005_stencil_1d`, `006_prefix_sum`, `007_histogram`, `008_conv1d`, `009_gather`, `010_scatter_add`, `011_transpose`, `012_l2_norm`, `013_softmax`, `014_argmax`, `015_saxpy_f32`, `016_ridge_step`, `017_poly_eval`, `018_tridiag_thomas`, `019_jacobi_1d`, `020_bitonic_step`, `021_cumsum_diff`, `022_bilinear_interp`
 - **`aprender-*` Leaf Built-ins (`023`–`033`)**: `023_cholesky`, `024_cholesky_solve`, `025_lu_solve`, `026_qr_solve`, `027_fft`, `028_rfft`, `029_spmm`, `030_philox`, `031_threefry`, `032_einsum_matmul`, `033_knn_graph`
 - **Glue, JSON, File & Integer Scripting (`034`–`040`)**: `034_json_get_nested`, `035_json_get_array`, `036_file_roundtrip`, `037_file_append_log`, `038_collatz_steps`, `039_sieve_primes`, `040_gcd_lcm_fold`
+
+## Wave 2 Catalog (`041`–`075`)
+
+- **Quantization & Low-Bit Kernels (`041`–`050`)**: `041_q8_0_quant_dequant`, `042_q4_0_pack_unpack`, `043_q4k_block_dot`, `044_int8_gemv`, `045_fp16_bit_convert`, `046_bf16_round_rne`, `047_symmetric_absmax_scale`, `048_asymmetric_zero_point`, `049_per_group_rms_quant`, `050_topk_select_f64`
+- **ML, Attention & Tensor Ops (`051`–`060`)**: `051_rmsnorm_f64`, `052_layernorm_f64`, `053_rope_2d_rotate`, `054_swiglu_gate`, `055_causal_attn_score`, `056_gelu_tanh_approx`, `057_cross_entropy_loss`, `058_adamw_step`, `059_conv2d_3x3_valid`, `060_maxpool2d_2x2`
+- **Linear Algebra, Signal, Numerical & Compression (`061`–`070`)**: `061_power_iteration`, `062_gram_schmidt_2d`, `063_simpson_integrate`, `064_rk4_oscillator`, `065_fir_filter_1d`, `066_iir_biquad`, `067_rle_encode_decode`, `068_delta_zigzag_varint`, `069_crc32_ieee`, `070_fnv1a_64_hash`
+- **Graph, DP & Search (`071`–`075`)**: `071_dijkstra_small`, `072_floyd_warshall`, `073_knapsack_01_dp`, `074_levenshtein_edit_dist`, `075_bsearch_lower_bound`

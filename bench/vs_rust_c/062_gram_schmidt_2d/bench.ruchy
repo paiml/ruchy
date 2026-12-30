@@ -1,0 +1,25 @@
+def main : f64 :=
+  let n_vecs := 8
+  let vec_len := 16
+  let mut basis := zeros (n_vecs * vec_len)
+  for v in 0..n_vecs do
+    for i in 0..vec_len do
+      let diag := if v == i then 2.5 else 0.0
+      basis[v * vec_len + i] := nat_to_f64 ((v * 13 + i * 7 + 3) % 19) * 0.1 + diag
+  let mut diag_r_sum := 0.0
+  for k in 0..n_vecs do
+    for prev in 0..k do
+      let mut proj := 0.0
+      for i in 0..vec_len do
+        proj := proj + basis[prev * vec_len + i] * basis[k * vec_len + i]
+      for i in 0..vec_len do
+        basis[k * vec_len + i] := basis[k * vec_len + i] - proj * basis[prev * vec_len + i]
+    let mut n2 := 0.0
+    for i in 0..vec_len do
+      let x := basis[k * vec_len + i]
+      n2 := n2 + x * x
+    let r_kk := sqrt_f64 n2
+    diag_r_sum := diag_r_sum + r_kk
+    for i in 0..vec_len do
+      basis[k * vec_len + i] := basis[k * vec_len + i] / r_kk
+  nearest_f64 (diag_r_sum * 10000.0)

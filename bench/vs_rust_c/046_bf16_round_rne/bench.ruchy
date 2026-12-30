@@ -1,0 +1,18 @@
+def round_bf16_rne (bits32 : Nat) : Nat :=
+  let upper16 := bits32 / 65536
+  let lower16 := bits32 % 65536
+  let lsb := upper16 % 2
+  let round_bias := 32767 + lsb
+  let rounded := (bits32 + round_bias) / 65536
+  let _ := lower16
+  rounded % 65536
+
+def main : Nat :=
+  let mut digest := 0
+  for item in 0..1024 do
+    let hi := (item * 131 + 17) % 32000
+    let lo := (item * 4099 + 32768) % 65536
+    let word := hi * 65536 + lo
+    let bf := round_bf16_rne word
+    digest := (digest + bf * (item % 17 + 1)) % 1000000007
+  digest

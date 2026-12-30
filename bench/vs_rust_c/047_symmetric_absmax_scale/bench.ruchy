@@ -1,0 +1,29 @@
+def channel_snr_metric (samples : Vec f64 ?) (start_idx : Nat) (width : Nat) : f64 :=
+  let mut max_mag := 0.0
+  for k in 0..width do
+    let a := abs_f64 samples[start_idx + k]
+    max_mag := max_f64 max_mag a
+  let step := max_mag / 63.0
+  let mut sig_pow := 0.0
+  let mut noise_pow := 0.0
+  for k in 0..width do
+    let v := samples[start_idx + k]
+    let q := clamp_f64 (nearest_f64 (v / step)) (-63.0) 63.0
+    let err := v - q * step
+    sig_pow := sig_pow + v * v
+    noise_pow := noise_pow + err * err
+  sig_pow / (noise_pow + 0.000001)
+
+def main : f64 :=
+  let channels := 16
+  let width := 64
+  let mut tensor := zeros (channels * width)
+  for ch in 0..channels do
+    let gain := nat_to_f64 (ch % 5 + 1) * 0.375
+    for k in 0..width do
+      let raw := nat_to_f64 ((ch * 23 + k * 11 + 7) % 83) - 41.0
+      tensor[ch * width + k] := raw * gain * 0.0625
+  let mut snr_sum := 0.0
+  for ch in 0..channels do
+    snr_sum := snr_sum + channel_snr_metric tensor (ch * width) width
+  nearest_f64 (snr_sum * 10.0)

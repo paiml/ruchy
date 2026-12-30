@@ -1,0 +1,18 @@
+def main : Nat :=
+  let n_items := 48
+  let cap := 200
+  let mut dp : Vec Nat ? := fill (cap + 1) 0
+  for item in 0..n_items do
+    let wt := ((item * 13 + 5) % 23) + 3
+    let val := ((item * 29 + 11) % 47) + 10
+    for rev in 0..(cap + 1) do
+      let c := cap - rev
+      if c >= wt then
+        let take := dp[c - wt] + val
+        if take > dp[c] then
+          dp[c] := take
+        else
+          dp[c] := dp[c]
+      else
+        dp[c] := dp[c]
+  dp[cap]
