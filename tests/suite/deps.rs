@@ -11,8 +11,19 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 4] = ["ruchy", "ruchy-cot", "ruchy-embed", "ruchy-lower"];
-const ZERO_DEP_WORKSPACE_CRATES: [&str; 3] = ["ruchy-cot", "ruchy-embed", "ruchy-lower"];
+const WORKSPACE_CRATES: [&str; 5] = [
+    "ruchy",
+    "ruchy-cot",
+    "ruchy-embed",
+    "ruchy-grammar-oracle",
+    "ruchy-lower",
+];
+const ZERO_DEP_WORKSPACE_CRATES: [&str; 4] = [
+    "ruchy-cot",
+    "ruchy-embed",
+    "ruchy-grammar-oracle",
+    "ruchy-lower",
+];
 
 /// What a lock file holds that the allowlist does not let in.
 fn problems(lock: &str, allowed: &str) -> Vec<String> {
@@ -162,6 +173,7 @@ fn a_package_that_is_not_allowed_is_reported() {
     assert!(problems("[[package]]\nname = \"ruchy\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-cot\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-grammar-oracle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lower\"\n", ALLOWED).is_empty());
 }
 
@@ -227,8 +239,13 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     assert!(found.is_empty(), "{found:#?}");
     let has_cot = root.join("crates/ruchy-cot/Cargo.toml").exists();
     let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
+    let has_grammar = root.join("crates/ruchy-grammar-oracle/Cargo.toml").exists();
     let has_lower = root.join("crates/ruchy-lower/Cargo.toml").exists();
-    let min_pkgs = 6 + usize::from(has_cot) + usize::from(has_embed) + usize::from(has_lower);
+    let min_pkgs = 6
+        + usize::from(has_cot)
+        + usize::from(has_embed)
+        + usize::from(has_grammar)
+        + usize::from(has_lower);
     assert!(
         seen >= min_pkgs,
         "expected >= {min_pkgs} resolved packages, got {seen}"
@@ -243,6 +260,13 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
         assert!(
             text.contains("\"name\":\"ruchy-embed\"") || text.contains("\"name\": \"ruchy-embed\""),
             "workspace metadata must include ruchy-embed"
+        );
+    }
+    if has_grammar {
+        assert!(
+            text.contains("\"name\":\"ruchy-grammar-oracle\"")
+                || text.contains("\"name\": \"ruchy-grammar-oracle\""),
+            "workspace metadata must include ruchy-grammar-oracle"
         );
     }
     if has_lower {
@@ -386,6 +410,40 @@ fn ruchy_lower_zero_dependency_negative_tests() {
             declared_problems(&planted, allowed),
             [format!(
                 "ruchy-lower must have 0 deps, found serde ({label})"
+            )]
+        );
+    }
+}
+
+#[test]
+fn ruchy_grammar_oracle_zero_dependency_negative_tests() {
+    let allowed =
+        "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-grammar-oracle\nruchy-lower\n";
+    let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
+
+    let clean = format!(
+        r#"{{"packages": [
+            {{"name": "ruchy", "dependencies": [{dev}]}},
+            {{"name": "ruchy-grammar-oracle", "dependencies": []}}
+        ]}}"#
+    );
+    assert!(declared_problems(&clean, allowed).is_empty());
+
+    for (kind, label) in [
+        ("null", "normal"),
+        (r#""dev""#, "dev"),
+        (r#""build""#, "build"),
+    ] {
+        let planted = format!(
+            r#"{{"packages": [
+                {{"name": "ruchy", "dependencies": [{dev}]}},
+                {{"name": "ruchy-grammar-oracle", "dependencies": [{{"name": "serde", "kind": {kind}}}]}}
+            ]}}"#
+        );
+        assert_eq!(
+            declared_problems(&planted, allowed),
+            [format!(
+                "ruchy-grammar-oracle must have 0 deps, found serde ({label})"
             )]
         );
     }
