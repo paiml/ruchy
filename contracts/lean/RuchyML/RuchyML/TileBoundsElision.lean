@@ -2,7 +2,7 @@
   PV-RUCHY-ML-004: GPU Tile-Index Safety & Proof-Gated Bounds Elision.
   Bounds checks in PTX/WGSL are elided strictly when Lean discharges exact tile
   coverage and emits a verified ProofReceipt (fail-closed otherwise).
-  Zero Mathlib, pure Lean 4.37.1 core.
+  Pure Lean 4.37.1 core only (no external libraries).
 -/
 
 namespace Ruchy.ML.PV004

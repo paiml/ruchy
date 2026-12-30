@@ -1,6 +1,6 @@
 /-
   PV-RUCHY-ML-002: Pre-Training Mixture Conservation, Tensor-Core Vocab Alignment,
-  and WSD Schedule Soundness. Zero Mathlib, pure Lean 4.37.1 core.
+  and WSD Schedule Soundness. Pure Lean 4.37.1 core only (no external libraries).
 -/
 
 namespace Ruchy.ML.PV002

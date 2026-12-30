@@ -4,7 +4,7 @@
     - Synthesis mode (examples/yaml, rosetta-ruchy): [800..1000] when all gates pass, else 0.
     - Kernel-Optimization mode (Ruchy self-play): [500..1000] when all gates pass AND
       95% CI lower bound exceeds 1.02x (speedupLowBp > 10200), else 0.
-  Zero Mathlib, pure Lean 4.37.1 core.
+  Pure Lean 4.37.1 core only (no external libraries).
 -/
 
 namespace Ruchy.ML.PV005

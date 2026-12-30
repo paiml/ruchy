@@ -1,7 +1,7 @@
 /-
   PV-RUCHY-ML-001: Diet Budget Enforcement (Modernized to live paiml/ruchy v5.21+).
   Matches `tests/deps.rs` (Cargo.lock == 6, third-party crates == 0, per-file <= 2000 LOC,
-  total src/ LOC < 72000). Zero Mathlib, pure Lean 4.37.1 core.
+  total src/ LOC < 72000). Pure Lean 4.37.1 core only (no external libraries).
 -/
 
 namespace Ruchy.ML.PV001

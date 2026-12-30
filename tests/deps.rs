@@ -159,144 +159,23 @@ fn src_loc_budget_enforced() {
     );
 }
 
-fn skip_string_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
-    out.push(bytes[start]);
-    let mut i = start + 1;
-    while i < bytes.len() {
-        let b = bytes[i];
-        out.push(b);
-        i += 1;
-        if b == b'\\' && i < bytes.len() {
-            out.push(bytes[i]);
-            i += 1;
-        } else if b == b'"' {
-            break;
-        }
-    }
-    i
-}
+const FORBIDDEN_LEAN_TOKENS: &[&str] = &["sorry", "sorryAx", "admit", "axiom", "Mathlib"];
 
-fn try_skip_char_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> Option<usize> {
-    let mut i = start + 1;
-    if i >= bytes.len() || bytes[i] == b'\n' || bytes[i] == b'\'' {
-        return None;
-    }
-    if bytes[i] == b'\\' {
-        i += 2;
-        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\'' && i - start <= 10 {
-            i += 1;
-        }
-    } else {
-        let ch = std::str::from_utf8(&bytes[i..]).ok()?.chars().next()?;
-        i += ch.len_utf8();
-    }
-    if bytes.get(i) == Some(&b'\'') {
-        out.extend_from_slice(&bytes[start..=i]);
-        Some(i + 1)
-    } else {
-        None
-    }
-}
-
-fn skip_guillemet(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
-    out.extend_from_slice(&bytes[start..start + 2]);
-    let mut i = start + 2;
-    while i < bytes.len() {
-        if bytes.get(i..i + 2) == Some("»".as_bytes()) {
-            out.extend_from_slice("»".as_bytes());
-            return i + 2;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    i
-}
-
-fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i] != b'\n' {
-        i += 1;
-    }
-    i
-}
-
-fn is_lean_char_start(bytes: &[u8], i: usize) -> bool {
-    if i == 0 {
-        return true;
-    }
-    let prev = bytes[i - 1];
-    prev.is_ascii() && !(prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'\'' | b'!' | b'?'))
-}
-
-fn assert_no_raw_or_interp_string(bytes: &[u8], i: usize) {
-    let tail = &bytes[i..];
-    assert!(
-        !(tail.starts_with(b"r#\"") || tail.starts_with(b"s!\"") || tail.starts_with(b"m!\"")),
-        "forbidden raw/interpolated Lean string literal in RuchyML contracts"
-    );
-}
-
-fn strip_lean_comments(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    let mut depth = 0usize;
-    while i < bytes.len() {
-        if depth == 0 {
-            assert_no_raw_or_interp_string(bytes, i);
-        }
-        match (depth, bytes[i], bytes.get(i..i + 2)) {
-            (0, b'"', _) => i = skip_string_literal(bytes, i, &mut out),
-            (0, b'\'', _) if is_lean_char_start(bytes, i) => {
-                if let Some(next) = try_skip_char_literal(bytes, i, &mut out) {
-                    i = next;
-                } else {
-                    out.push(b'\'');
-                    i += 1;
-                }
+fn check_clean_lean_text(text: &str) -> Result<(), (usize, &'static str)> {
+    for (idx, line) in text.lines().enumerate() {
+        for token in line.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if let Some(&bad) = FORBIDDEN_LEAN_TOKENS.iter().find(|&&f| f == token) {
+                return Err((idx + 1, bad));
             }
-            (0, _, Some(pair)) if pair == "«".as_bytes() => i = skip_guillemet(bytes, i, &mut out),
-            (_, _, Some(b"/-")) => {
-                depth += 1;
-                i += 2;
-            }
-            (d, _, Some(b"-/")) if d > 0 => {
-                depth -= 1;
-                i += 2;
-            }
-            (0, _, Some(b"--")) => i = skip_line_comment(bytes, i),
-            (0, b, _) | (_, b @ b'\n', _) => {
-                out.push(b);
-                i += 1;
-            }
-            _ => i += 1,
         }
     }
-    assert_eq!(depth, 0, "unterminated Lean block comment or lexer desync");
-    String::from_utf8(out).expect("valid utf-8 after comment strip")
+    Ok(())
 }
 
 fn assert_clean_lean_file(path: &Path) {
     let raw_text = fs::read_to_string(path).expect("read .lean file");
-    let stripped = strip_lean_comments(&raw_text);
-    for (idx, line) in stripped.lines().enumerate() {
-        let tokens: Vec<&str> = line
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|t| !t.is_empty())
-            .collect();
-        for forbidden in ["sorry", "sorryAx", "admit", "axiom"] {
-            assert!(
-                !tokens.contains(&forbidden),
-                "forbidden proof/axiom token `{forbidden}` in {}:{}",
-                path.display(),
-                idx + 1
-            );
-        }
-        assert!(
-            !tokens.contains(&"Mathlib"),
-            "forbidden Mathlib reference in {}:{}",
-            path.display(),
-            idx + 1
-        );
+    if let Err((line, tok)) = check_clean_lean_text(&raw_text) {
+        panic!("forbidden Lean token `{tok}` in {}:{line}", path.display());
     }
 }
 
@@ -341,16 +220,19 @@ fn ruchy_ml_lean_contracts_have_zero_sorry_and_zero_mathlib() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/lean/RuchyML");
     assert_zero_dep_lakefile(&root);
 
-    // Self-tests: string literal, char literal quote-flip, guillemet, and identifier primes
-    for trick in [
-        "def s := \"/-\"\ntheorem bad : False := by sorry\n",
-        "def q : Char := '\"'\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
-        "def «/-» : Nat := 0\ntheorem bad : False := by sorry\n",
-        "def x'' := 1\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
-        "def α' := 1\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
+    // Self-tests: raw-text token scan catches every forbidden token regardless of framing
+    for bad in [
+        "theorem bad : False := by sorry\n",
+        "def «sorry» : Nat := 0\n",
+        "def x := sorryAx\n",
+        "theorem bad : False := by admit\n",
+        "axiom bogus : False\n",
+        "import Mathlib.Data.Nat.Basic\n",
+        "def s := r##\"\"##; theorem bad : False := by sorry\n",
     ] {
-        assert!(strip_lean_comments(trick).contains("sorry"));
+        assert!(check_clean_lean_text(bad).is_err(), "must reject: {bad}");
     }
+    assert!(check_clean_lean_text("#print axioms Ruchy.ML.PV001.checkDiet_iff\n").is_ok());
     assert!(check_lakefile_toml_zero_dep("[[\"\\u0072equire\"]]\n").is_err());
     assert!(check_lakefile_toml_zero_dep("name = \"#\" # require\n").is_err());
 
