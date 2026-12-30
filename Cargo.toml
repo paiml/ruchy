@@ -117,6 +117,7 @@ aprender-tensor = "=0.83.1"
 [workspace]
 members = [
   ".",
+  "crates/ruchy-cot",
   "crates/ruchy-embed",
   "crates/ruchy-lean-bundle",
   "crates/ruchy-lower",
