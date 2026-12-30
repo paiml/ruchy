@@ -100,6 +100,7 @@ const FORBIDDEN: &[&str] = &[
     "declare_syntax_cat",
     "run_cmd",
     "run_meta",
+    "run_tac",
     "init",
     "builtin_init",
     "initialize",
@@ -174,6 +175,11 @@ fn check_chars(source: &str) -> Result<(), String> {
             source.len()
         ));
     }
+    if source.contains("/--/") || source.contains("/-!/") {
+        return Err(
+            "ambiguous doc-comment opener `/--/` or `/-!/` is forbidden in user Lean proofs".into(),
+        );
+    }
     for c in source.chars() {
         if matches!(c, '«' | '»') {
             return Err(
@@ -212,10 +218,9 @@ fn skip_block_comment(bytes: &[u8], mut i: usize) -> Result<usize, String> {
     let mut depth = 1usize;
     i += block_comment_open_len(bytes, i);
     while i < bytes.len() && depth > 0 {
-        let open = block_comment_open_len(bytes, i);
-        if open > 0 {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'-') {
             depth += 1;
-            i += open;
+            i += 2;
         } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'/') {
             depth -= 1;
             i += 2;
@@ -246,7 +251,7 @@ fn scan_ident(source: &str, mut i: usize) -> Result<(Tok, usize), String> {
     }
     let ident = &source[start..i];
     for seg in ident.split('.') {
-        if FORBIDDEN.contains(&seg) {
+        if FORBIDDEN.contains(&seg) || seg.starts_with("builtin_") {
             return Err(format!("forbidden token `{seg}` in user Lean proofs"));
         }
     }
@@ -570,6 +575,12 @@ fn rewrite_theorem_body(thm: &str, sig: &str, body: &str, user: &UserProofs) -> 
     };
     if body.starts_with("  first\n") {
         format!("{body}  | {helper}\n")
+    } else if body.trim().contains('\n') {
+        let mut indented = String::new();
+        for line in body.lines() {
+            let _ = writeln!(indented, "    {}", line.trim_start());
+        }
+        format!("  first\n  | (\n{indented}  )\n  | {helper}\n")
     } else {
         let orig = body.trim();
         format!("  first\n  | ({orig})\n  | {helper}\n")
@@ -618,12 +629,17 @@ fn binder_names(sig: &str) -> (Vec<String>, Vec<String>) {
     let mut vars = Vec::new();
     let mut hyps = Vec::new();
     let mut skip_first = false;
-    if let Some(rest) = head.strip_prefix(" (") {
-        if let Some((names, _)) = rest.split_once(" : Int)") {
-            for v in names.split_whitespace() {
-                vars.push(v.to_string());
+    if let Some(first) = head.lines().next() {
+        if let Some((names, _)) = first
+            .strip_prefix(" (")
+            .and_then(|rest| rest.split_once(" : Int)"))
+        {
+            if !names.contains(':') && !names.trim().is_empty() {
+                for v in names.split_whitespace() {
+                    vars.push(v.to_string());
+                }
+                skip_first = true;
             }
-            skip_first = true;
         }
     }
     for line in head.lines().skip(usize::from(skip_first)) {

@@ -2101,6 +2101,19 @@ fn user_proofs_reject_every_soundness_escape() {
             "/-!/ theorem fake : True := trivial\n",
         ),
         (
+            "nested_block_comment_doc_desync",
+            "theorem ok : True := trivial\n/- /--/ -/\nend RuchyUserProofs\n-- -/\n",
+        ),
+        (
+            "outer_doc_comment_nested_desync",
+            "/-- /--/ -/\ntheorem ok : True := trivial\nend RuchyUserProofs\n-- -/\n",
+        ),
+        ("run_tac", "theorem t : True := by run_tac trivial\n"),
+        (
+            "builtin_prefix_unif_hint",
+            "builtin_unif_hint (x : Int) where x =?= x\ntheorem t : True := trivial\n",
+        ),
+        (
             "trace_tactic_spoof",
             "theorem t : True := by\n  trace_state\n  trivial\n",
         ),
