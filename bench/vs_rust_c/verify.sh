@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
-MIN_TRIPLETS="${MIN_TRIPLETS:-75}"
+MIN_TRIPLETS="${MIN_TRIPLETS:-100}"
 MAX_JACCARD="${MAX_JACCARD:-0.85}"
 RUCHY_BUILD_PROVE="${RUCHY_BUILD_PROVE:-0}"
 

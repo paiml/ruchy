@@ -1,0 +1,53 @@
+def main : Nat :=
+  let nv := 10
+  let mut vx := zeros nv
+  let mut vy := zeros nv
+  vx[0] := 50.0
+  vy[0] := 94.0
+  vx[1] := 60.0
+  vy[1] := 62.0
+  vx[2] := 92.0
+  vy[2] := 62.0
+  vx[3] := 66.0
+  vy[3] := 42.0
+  vx[4] := 76.0
+  vy[4] := 10.0
+  vx[5] := 50.0
+  vy[5] := 30.0
+  vx[6] := 24.0
+  vy[6] := 10.0
+  vx[7] := 34.0
+  vy[7] := 42.0
+  vx[8] := 8.0
+  vy[8] := 62.0
+  vx[9] := 40.0
+  vy[9] := 62.0
+  let mut inside_cnt := 0
+  let mut weighted_hits := 0
+  for q in 0..256 do
+    let qx := nat_to_f64 (((q * 19 + 3) % 48) * 2 + 1)
+    let qy := nat_to_f64 (((q * 31 + 7) % 48) * 2 + 1)
+    let mut crossings := 0
+    for edge in 0..nv do
+      let prev := if edge == 0 then nv - 1 else edge - 1
+      let y_a := vy[edge]
+      let y_b := vy[prev]
+      let straddles := if (y_a > qy) != (y_b > qy) then 1 else 0
+      if straddles == 1 then
+        let dy := y_b - y_a
+        if abs_f64 dy > 1e-12 then
+          let x_int := vx[edge] + (qy - y_a) * (vx[prev] - vx[edge]) / dy
+          if qx < x_int then
+            crossings := crossings + 1
+          else
+            crossings := crossings
+        else
+          crossings := crossings
+      else
+        crossings := crossings
+    if (crossings % 2) == 1 then
+      inside_cnt := inside_cnt + 1
+      weighted_hits := weighted_hits + q + 1
+    else
+      inside_cnt := inside_cnt
+  inside_cnt * 100000 + weighted_hits

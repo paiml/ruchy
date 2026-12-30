@@ -8,7 +8,7 @@
 |---|---|---|---|
 | **Wave 1** | `001`–`040` | Landed | Tight numerical loops (`001`–`022`), `aprender-*` leaf built-ins (`023`–`033`), JSON/file/integer scripting tasks (`034`–`040`) |
 | **Wave 2** | `041`–`075` | Landed | Quantization/low-bit (`041`–`049`), selection/ML/attention/tensor ops (`050`–`060`), linear algebra/signal/numerical/compression/hashing (`061`–`070`), graph/DP/search (`071`–`075`) |
-| **Wave 3** | `076`–`100` | Planned | End-to-end mixed compute + I/O workloads and stress cases |
+| **Wave 3** | `076`–`100` | Landed | Optimization/statistics/linear algebra (`076`–`085`), signal/approximation/coding/geometry/simulation (`086`–`095`), string/graph/DP algorithms (`096`–`100`) |
 
 Every `< 1.0x` speedup against Rust or C is published honestly as a frontier optimization target rather than filtered out.
 
@@ -38,7 +38,7 @@ Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ru
 
 `bench/vs_rust_c/verify.sh` enforces all `FALSIFY-ZDEP-009` invariants:
 
-1. **Anti-Vacuity**: Requires at least 75 unique-prefix triplet directories (`001_*` .. `075_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
+1. **Anti-Vacuity**: Requires at least 100 unique-prefix triplet directories (`001_*` .. `100_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
 2. **Zero Baseline Tampering**: Scans all `.rs`, `.c`, and `.h` files in every triplet directory, rejecting `unsafe`, `std::arch` / `core::arch`, `asm!`, `include!` / `#[path]`, SIMD intrinsic headers (quoted or angle-bracketed), macro-indirected `#include`, `vector_size`, `__builtin_*`, inline `asm`, and `#pragma GCC|clang target`.
 3. **Anti-Clone Gate**: Strips comments and computes pairwise Jaccard token-set similarity across all `bench.ruchy` files in pure `awk`, failing if any pair reaches `>= 0.85` or if any file is empty.
 4. **4-Way Byte-for-Byte Output Parity**: Compiles and executes every triplet via `ruchy run`, `ruchy build` (or `ruchy build --prove`), `rustc -C opt-level=3`, and `cc -O3 -std=c11 -ffp-contract=off -Wall -Wextra -Werror -lm`, asserting non-empty, byte-for-byte identical stdout (`cmp -s`) across all four.
@@ -55,3 +55,9 @@ Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ru
 - **Selection, ML, Attention & Tensor Ops (`050`–`060`)**: `050_topk_select_f64`, `051_rmsnorm_f64`, `052_layernorm_f64`, `053_rope_2d_rotate`, `054_swiglu_gate`, `055_causal_attn_score`, `056_gelu_tanh_approx`, `057_cross_entropy_loss`, `058_adamw_step`, `059_conv2d_3x3_valid`, `060_maxpool2d_2x2`
 - **Linear Algebra, Signal, Numerical, Compression & Hashing (`061`–`070`)**: `061_power_iteration`, `062_gram_schmidt_2d` (8×16 Modified Gram-Schmidt), `063_simpson_integrate`, `064_rk4_oscillator`, `065_fir_filter_1d`, `066_iir_biquad`, `067_rle_encode_decode`, `068_delta_zigzag_varint`, `069_crc32_ieee`, `070_fnv1a_64_hash`
 - **Graph, DP & Search (`071`–`075`)**: `071_dijkstra_small`, `072_floyd_warshall`, `073_knapsack_01_dp`, `074_levenshtein_edit_dist`, `075_bsearch_lower_bound`
+
+## Wave 3 Catalog (`076`–`100`)
+
+- **Optimization, Statistics & Linear Algebra (`076`–`085`)**: `076_cg_spd_solve`, `077_jacobi_eigen_3x3`, `078_householder_qr_4x4`, `079_welford_var_skew`, `080_kalman_1d_filter`, `081_nelder_mead_2d`, `082_newton_raphson_poly`, `083_lagrange_interp`, `084_cubic_spline_eval`, `085_svd_2x2_golub`
+- **Signal, Approximation, Coding, Geometry & Simulation (`086`–`095`)**: `086_goertzel_dft_bank`, `087_chebyshev_clenshaw`, `088_adler32_checksum`, `089_hamming_74_ecc`, `090_convex_hull_area`, `091_point_in_polygon`, `092_ray_sphere_trace`, `093_verlet_nbody_2d`, `094_heat_2d_stencil`, `095_game_of_life_step`
+- **Strings, Graphs & Dynamic Programming (`096`–`100`)**: `096_kmp_prefix_match`, `097_rabin_karp_roll`, `098_toposort_kahn`, `099_mst_prim_dense`, `100_lcs_length_dp`
