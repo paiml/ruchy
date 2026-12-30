@@ -219,6 +219,16 @@ def main : R :=
     assert!(out.contains("{a := 0, b := 1, c := 2, next := None}"));
 }
 
+/// A program whose only `Held` comes from an uncalled function-type parameter
+/// still imports `std::rc::Rc` so `RUNTIME_HELD` compiles.
+#[test]
+fn uncalled_fn_type_imports_rc_for_held() {
+    let src = "def apply (f : Int -> Int) (x : Int) : Int := f x\ndef main : Int := 1\n";
+    let (text, out) = both("held-uncalled-fn", src, false);
+    assert!(text.contains("use std::rc::Rc;"), "{text}");
+    assert_eq!(out.trim(), "1");
+}
+
 /// 90,000 calls are more than the main thread's stack has room for, and
 /// 1,000,000 are more than may be in progress.
 #[test]
