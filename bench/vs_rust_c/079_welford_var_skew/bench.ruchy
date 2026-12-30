@@ -1,0 +1,21 @@
+def main : f64 :=
+  let count := 256
+  let mut mean := 0.0
+  let mut m2 := 0.0
+  let mut m3 := 0.0
+  for idx in 0..count do
+    let n1 := nat_to_f64 (idx + 1)
+    let raw := nat_to_f64 ((idx * 37 + 13) % 97) * 0.125
+    let sample := raw + (raw * raw) * 0.04 - 2.2
+    let delta := sample - mean
+    let delta_n := delta / n1
+    let term1 := delta * delta_n * nat_to_f64 idx
+    mean := mean + delta_n
+    m3 := m3 + term1 * delta_n * (n1 - 2.0) - 3.0 * delta_n * m2
+    m2 := m2 + term1
+  let n_f := nat_to_f64 count
+  let variance := m2 / n_f
+  let std_dev := sqrt_f64 variance
+  let denom := variance * std_dev
+  let skewness := if denom > 1e-12 then (m3 / n_f) / denom else 0.0
+  nearest_f64 ((mean + variance + skewness) * 10000.0)

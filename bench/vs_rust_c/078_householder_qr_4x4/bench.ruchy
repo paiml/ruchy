@@ -1,0 +1,47 @@
+def main : f64 :=
+  let n := 4
+  let mut qr_checksum := 0.0
+  let mut rmat := zeros 16
+  let mut vvec := zeros 4
+  for case_id in 0..32 do
+    let offset := nat_to_f64 case_id * 0.07
+    for r in 0..n do
+      for c in 0..n do
+        let base := nat_to_f64 ((r * 3 + c * 5 + case_id) % 7 + 1) * 0.4
+        rmat[r * n + c] := if r == c then base + 2.5 + offset else base - 0.8
+    for col in 0..3 do
+      let mut norm_sq := 0.0
+      for r in col..n do
+        let val := rmat[r * n + col]
+        norm_sq := norm_sq + val * val
+      let col_norm := sqrt_f64 norm_sq
+      if col_norm > 1e-12 then
+        let lead := rmat[col * n + col]
+        let signed_norm := if lead >= 0.0 then 0.0 - col_norm else col_norm
+        let mut v_sq := 0.0
+        for r in 0..n do
+          if r < col then
+            vvec[r] := 0.0
+          else
+            if r == col then
+              vvec[r] := lead - signed_norm
+              v_sq := v_sq + vvec[r] * vvec[r]
+            else
+              vvec[r] := rmat[r * n + col]
+              v_sq := v_sq + vvec[r] * vvec[r]
+        if v_sq > 1e-12 then
+          let scale := 2.0 / v_sq
+          for j in col..n do
+            let mut dot_vj := 0.0
+            for r in col..n do
+              dot_vj := dot_vj + vvec[r] * rmat[r * n + j]
+            let coeff := scale * dot_vj
+            for r in col..n do
+              rmat[r * n + j] := rmat[r * n + j] - coeff * vvec[r]
+        else
+          qr_checksum := qr_checksum
+      else
+        qr_checksum := qr_checksum
+    for d in 0..n do
+      qr_checksum := qr_checksum + abs_f64 rmat[d * n + d]
+  nearest_f64 (qr_checksum * 1000.0)

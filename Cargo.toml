@@ -121,6 +121,7 @@ members = [
   "crates/ruchy-embed",
   "crates/ruchy-lean-bundle",
   "crates/ruchy-lower",
+  "crates/ruchy-quant",
 ]
 
 [profile.release]

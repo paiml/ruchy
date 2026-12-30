@@ -11,3 +11,4 @@ ruchy-cot
 ruchy-embed
 ruchy-lean-bundle
 ruchy-lower
+ruchy-quant

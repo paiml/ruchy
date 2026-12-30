@@ -1,0 +1,32 @@
+def main : Nat :=
+  let dim := 16
+  let mut board : Vec Nat ? := fill (dim * dim) 0
+  let mut next_b : Vec Nat ? := fill (dim * dim) 0
+  for r in 0..dim do
+    for c in 0..dim do
+      let seed := (r * 13 + c * 7 + r * c) % 5
+      board[r * dim + c] := if seed < 2 then 1 else 0
+  for gen in 0..25 do
+    for r in 0..dim do
+      let r_up := if r == 0 then dim - 1 else r - 1
+      let r_dn := if r + 1 == dim then 0 else r + 1
+      for c in 0..dim do
+        let c_lt := if c == 0 then dim - 1 else c - 1
+        let c_rt := if c + 1 == dim then 0 else c + 1
+        let nb := board[r_up * dim + c_lt] + board[r_up * dim + c] + board[r_up * dim + c_rt] + board[r * dim + c_lt] + board[r * dim + c_rt] + board[r_dn * dim + c_lt] + board[r_dn * dim + c] + board[r_dn * dim + c_rt]
+        let alive := board[r * dim + c]
+        if alive == 1 then
+          next_b[r * dim + c] := if nb == 2 then 1 else (if nb == 3 then 1 else 0)
+        else
+          next_b[r * dim + c] := if nb == 3 then 1 else 0
+    for idx in 0..(dim * dim) do
+      board[idx] := next_b[idx]
+  let mut cell_hash := 0
+  let mut live_total := 0
+  for idx in 0..(dim * dim) do
+    if board[idx] == 1 then
+      live_total := live_total + 1
+      cell_hash := cell_hash + (idx + 1) * 17
+    else
+      live_total := live_total
+  live_total * 1000000 + cell_hash
