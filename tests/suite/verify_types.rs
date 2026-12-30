@@ -493,3 +493,323 @@ fn rejects_a_value_under_a_size_it_does_not_have() {
     let same = moved(vec![vector(0), vector(0)], vec![Op::List(0, vec![])]);
     assert_eq!(same.verify_types(), Ok(()));
 }
+
+#[test]
+fn caller_grounded_fin_without_backing_vec_passes_transpile() {
+    let programs = [
+        // Exact reproducer from #738
+        r#"
+def pick (a : Fin n) (b : Fin n) : Nat :=
+  if (nat a) < (nat b) then nat a else nat b
+def main : Nat :=
+  let v := [1, 2, 3]
+  pick (fin v 1) (fin v 2)
+"#,
+        // Returning Fin n and indexing in caller
+        r#"
+def smaller (a : Fin n) (b : Fin n) : Fin n :=
+  if (nat a) < (nat b) then a else b
+def main : Int :=
+  let v := [10, 20, 30]
+  v[smaller (fin v 2) (fin v 1)]
+"#,
+        // Transitive + recursive caller chain
+        r#"
+def step (k : Nat) (a : Fin n) (b : Fin n) : Nat :=
+  if k == 0 then nat a else step (k - 1) b a
+def wrap (x : Fin m) (y : Fin m) : Nat :=
+  step 3 x y
+def main : Nat :=
+  let v := [1, 2, 3]
+  wrap (fin v 1) (fin v 2)
+"#,
+        // Polymorphic Vec caller passing Fin k to Fin n
+        r#"
+def pick (a : Fin n) (b : Fin n) : Nat :=
+  if (nat a) < (nat b) then nat a else nat b
+def use_vec (v : Vec Int k) : Nat :=
+  pick (fin v 0) (fin v 1)
+def main : Nat :=
+  use_vec [10, 20, 30]
+"#,
+    ];
+
+    for (idx, src) in programs.iter().enumerate() {
+        let prog = ruchy::parse::parse(src).unwrap_or_else(|e| panic!("parse #{idx}: {e}"));
+        let checked = ruchy::check::check(&prog).unwrap_or_else(|e| panic!("check #{idx}: {e}"));
+        let module = ruchy::lower::lower(&checked);
+        module
+            .verify_types()
+            .unwrap_or_else(|e| panic!("verify_types #{idx}: {e}"));
+        ruchy::rust::emit(&module, "fin_test.ruchy")
+            .unwrap_or_else(|e| panic!("rust::emit #{idx}: {e}"));
+    }
+}
+
+#[test]
+fn rejects_ungrounded_and_mismatched_caller_fin_params() {
+    let pick_fn = |name: &str, size_param: &str, export: bool| Func {
+        name: name.into(),
+        total: false,
+        tool: false,
+        export,
+        effects: Effects::PURE,
+        params: vec![0, 1],
+        regs: vec![
+            Ty::Fin(Size::Param(size_param.into())),
+            Ty::Fin(Size::Param(size_param.into())),
+            Ty::Nat,
+        ],
+        ret: Ty::Nat,
+        body: vec![Op::Const(2, Const::Nat(0)), Op::Ret(2)],
+        requires: vec![],
+        result: None,
+        ensures: vec![],
+    };
+
+    // 1: Caller passes Nat instead of Fin to Fin n parameters
+    assert_rejected(
+        "caller passes Nat to Fin n",
+        Module {
+            types: BTreeMap::new(),
+            fns: vec![
+                pick_fn("pick", "n", false),
+                Func {
+                    name: "main".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![],
+                    regs: vec![Ty::Nat, Ty::Nat],
+                    ret: Ty::Nat,
+                    body: vec![
+                        Op::Const(0, Const::Nat(999)),
+                        Op::Call(1, "pick".into(), vec![0, 0]),
+                        Op::Ret(1),
+                    ],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+            ],
+        },
+    );
+
+    // 2: Caller passes mismatched Fin 3 and Fin 9 to (Fin n, Fin n)
+    assert_rejected(
+        "caller passes Fin 3 and Fin 9 to same Fin n",
+        Module {
+            types: BTreeMap::new(),
+            fns: vec![
+                pick_fn("pick", "n", false),
+                Func {
+                    name: "main".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![],
+                    regs: vec![
+                        Ty::Vec(Box::new(Ty::Int), Size::Const(1)),
+                        Ty::Vec(Box::new(Ty::Int), Size::Const(2)),
+                        Ty::Int,
+                        Ty::Nat,
+                        Ty::Fin(Size::Const(1)),
+                        Ty::Fin(Size::Const(2)),
+                        Ty::Nat,
+                    ],
+                    ret: Ty::Nat,
+                    body: vec![
+                        Op::Const(2, Const::Int(1)),
+                        Op::List(0, vec![2]),
+                        Op::List(1, vec![2, 2]),
+                        Op::Const(3, Const::Nat(0)),
+                        Op::Prim(4, "fin".into(), vec![0, 3]),
+                        Op::Prim(5, "fin".into(), vec![1, 3]),
+                        Op::Call(6, "pick".into(), vec![4, 5]),
+                        Op::Ret(6),
+                    ],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+            ],
+        },
+    );
+
+    // 3: Uncalled helper function with Fin n and no backing Vec (and helpful hint)
+    let uncalled = Module {
+        types: BTreeMap::new(),
+        fns: vec![
+            pick_fn("pick", "n", false),
+            Func {
+                name: "main".into(),
+                total: false,
+                tool: false,
+                export: false,
+                effects: Effects::PURE,
+                params: vec![],
+                regs: vec![Ty::Nat],
+                ret: Ty::Nat,
+                body: vec![Op::Const(0, Const::Nat(0)), Op::Ret(0)],
+                requires: vec![],
+                result: None,
+                ensures: vec![],
+            },
+        ],
+    };
+    let err = uncalled
+        .verify_types()
+        .expect_err("uncalled Fin n helper must be rejected");
+    assert!(
+        err.contains("pass a Vec of length `n`"),
+        "expected helpful Vec hint, got: {err}"
+    );
+
+    // 4: Ungrounded mutual recursion cycle (bad1 <-> bad2) with no external caller
+    assert_rejected(
+        "ungrounded mutual recursion cycle",
+        Module {
+            types: BTreeMap::new(),
+            fns: vec![
+                Func {
+                    name: "bad1".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![0],
+                    regs: vec![Ty::Fin(Size::Param("n".into())), Ty::Nat],
+                    ret: Ty::Nat,
+                    body: vec![Op::Call(1, "bad2".into(), vec![0]), Op::Ret(1)],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+                Func {
+                    name: "bad2".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![0],
+                    regs: vec![Ty::Fin(Size::Param("m".into())), Ty::Nat],
+                    ret: Ty::Nat,
+                    body: vec![Op::Call(1, "bad1".into(), vec![0]), Op::Ret(1)],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+                Func {
+                    name: "main".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![],
+                    regs: vec![Ty::Nat],
+                    ret: Ty::Nat,
+                    body: vec![Op::Const(0, Const::Nat(0)), Op::Ret(0)],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+            ],
+        },
+    );
+
+    // 5: Escaped function (FnRef) with Fin n and no backing Vec
+    assert_rejected(
+        "FnRef escaped Fin n function",
+        Module {
+            types: BTreeMap::new(),
+            fns: vec![
+                pick_fn("pick", "n", false),
+                Func {
+                    name: "main".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![],
+                    regs: vec![
+                        Ty::Vec(Box::new(Ty::Int), Size::Const(1)),
+                        Ty::Int,
+                        Ty::Nat,
+                        Ty::Fin(Size::Const(1)),
+                        Ty::Fn(
+                            vec![
+                                Ty::Fin(Size::Param("n".into())),
+                                Ty::Fin(Size::Param("n".into())),
+                            ],
+                            Box::new(Ty::Nat),
+                        ),
+                        Ty::Nat,
+                    ],
+                    ret: Ty::Nat,
+                    body: vec![
+                        Op::Const(1, Const::Int(1)),
+                        Op::List(0, vec![1]),
+                        Op::Const(2, Const::Nat(0)),
+                        Op::Prim(3, "fin".into(), vec![0, 2]),
+                        Op::FnRef(4, "pick".into()),
+                        Op::Call(5, "pick".into(), vec![3, 3]),
+                        Op::Ret(5),
+                    ],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+            ],
+        },
+    );
+
+    // 6: Exported function with Fin n and no backing Vec
+    assert_rejected(
+        "exported Fin n function",
+        Module {
+            types: BTreeMap::new(),
+            fns: vec![
+                pick_fn("pick", "n", true),
+                Func {
+                    name: "main".into(),
+                    total: false,
+                    tool: false,
+                    export: false,
+                    effects: Effects::PURE,
+                    params: vec![],
+                    regs: vec![
+                        Ty::Vec(Box::new(Ty::Int), Size::Const(1)),
+                        Ty::Int,
+                        Ty::Nat,
+                        Ty::Fin(Size::Const(1)),
+                        Ty::Nat,
+                    ],
+                    ret: Ty::Nat,
+                    body: vec![
+                        Op::Const(1, Const::Int(1)),
+                        Op::List(0, vec![1]),
+                        Op::Const(2, Const::Nat(0)),
+                        Op::Prim(3, "fin".into(), vec![0, 2]),
+                        Op::Call(4, "pick".into(), vec![3, 3]),
+                        Op::Ret(4),
+                    ],
+                    requires: vec![],
+                    result: None,
+                    ensures: vec![],
+                },
+            ],
+        },
+    );
+
+    // 7: Non-fin Prim cannot forge a Fin register
+    assert_rejected(
+        "non-fin prim into Fin register",
+        one_fn(
+            vec![Ty::Fin(Size::Const(3))],
+            Ty::Fin(Size::Const(3)),
+            vec![Op::Prim(0, "abs".into(), vec![]), Op::Ret(0)],
+        ),
+    );
+}

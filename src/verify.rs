@@ -20,7 +20,7 @@ use crate::effect::Effects;
 use crate::ir::{Cond, Func, Module, Op, Reg};
 use crate::stack;
 use crate::types::{Size, Ty};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The registers written so far, or `None` where control cannot be.
 type Flow = Option<Vec<bool>>;
@@ -667,7 +667,14 @@ fn verify_op_types(
             }
             other => return err(format!("record dst r{d} is {other}, not Named")),
         },
-        Op::Prim(_, _, _) => {}
+        Op::Prim(d, name, _) => {
+            if matches!(unsecret(reg(*d)), Ty::Fin(_)) && name != "fin" {
+                return err(format!(
+                    "prim `{name}` cannot produce Fin register r{d} ({})",
+                    reg(*d)
+                ));
+            }
+        }
         Op::If(c, then, other) => {
             if *unsecret(reg(*c)) != Ty::Bool {
                 return err(format!("if cond r{c} is {}, not Bool", reg(*c)));
@@ -700,6 +707,372 @@ fn verify_op_types(
     Ok(())
 }
 
+fn collect_vec_sizes(t: &Ty, out: &mut HashSet<String>) {
+    match t {
+        Ty::Vec(elem, Size::Param(s)) => {
+            out.insert(s.clone());
+            collect_vec_sizes(elem, out);
+        }
+        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_vec_sizes(elem, out),
+        Ty::Tuple(ts) | Ty::Named(_, ts) => {
+            for item in ts {
+                collect_vec_sizes(item, out);
+            }
+        }
+        Ty::Fn(ps, r) => {
+            for p in ps {
+                collect_vec_sizes(p, out);
+            }
+            collect_vec_sizes(r, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_fin_sizes(t: &Ty, out: &mut HashSet<String>) {
+    match t {
+        Ty::Fin(Size::Param(s)) => {
+            out.insert(s.clone());
+        }
+        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_fin_sizes(elem, out),
+        Ty::Tuple(ts) | Ty::Named(_, ts) => {
+            for item in ts {
+                collect_fin_sizes(item, out);
+            }
+        }
+        Ty::Fn(ps, r) => {
+            for p in ps {
+                collect_fin_sizes(p, out);
+            }
+            collect_fin_sizes(r, out);
+        }
+        _ => {}
+    }
+}
+
+// Any `Op::Prim(d, "fin", _)` producing `Fin s` witnesses size parameter `s`
+// via the runtime `i < v.len()` check (e.g. after `let ⟨n, d⟩ := xs`).
+fn collect_fin_witnesses(ops: &[Op], regs: &[Ty], out: &mut HashSet<String>) {
+    for op in ops {
+        match op {
+            Op::Prim(d, name, _) if name == "fin" => {
+                if let Some(ty) = regs.get(*d as usize) {
+                    if let Ty::Fin(Size::Param(s)) = unsecret(ty) {
+                        out.insert(s.clone());
+                    }
+                }
+            }
+            Op::If(_, t, e) => {
+                collect_fin_witnesses(t, regs, out);
+                collect_fin_witnesses(e, regs, out);
+            }
+            Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
+                collect_fin_witnesses(b, regs, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn written_by_fin(ops: &[Op], target: u32) -> bool {
+    ops.iter().any(|op| match op {
+        Op::Prim(d, name, _) if *d == target && name == "fin" => true,
+        Op::If(_, t, e) => written_by_fin(t, target) || written_by_fin(e, target),
+        Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => written_by_fin(b, target),
+        _ => false,
+    })
+}
+
+fn collect_calls_and_escapes(
+    ops: &[Op],
+    caller_idx: usize,
+    fn_indices: &HashMap<&str, usize>,
+    callers: &mut [Vec<(usize, Vec<Reg>)>],
+    escaped: &mut HashSet<usize>,
+) {
+    for op in ops {
+        match op {
+            Op::Call(_, name, args) => {
+                if let Some(&callee_idx) = fn_indices.get(name.as_str()) {
+                    callers[callee_idx].push((caller_idx, args.clone()));
+                }
+            }
+            Op::FnRef(_, name) | Op::Closure(_, name, _) => {
+                if let Some(&callee_idx) = fn_indices.get(name.as_str()) {
+                    escaped.insert(callee_idx);
+                }
+            }
+            Op::If(_, t, e) => {
+                collect_calls_and_escapes(t, caller_idx, fn_indices, callers, escaped);
+                collect_calls_and_escapes(e, caller_idx, fn_indices, callers, escaped);
+            }
+            Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
+                collect_calls_and_escapes(b, caller_idx, fn_indices, callers, escaped);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Match `param_ty` against `arg_ty` for a `Fin(Size::Param(size_param))`
+/// parameter. Every occurrence of `Fin size_param` in `param_ty` must match a
+/// `Fin` argument of the same concrete or parametric size; occurrences inside
+/// `Fn` types or mismatched shapes are rejected.
+fn bind_fin_size(param_ty: &Ty, arg_ty: &Ty, size_param: &str, bound: &mut Option<Size>) -> bool {
+    match (unsecret(param_ty), unsecret(arg_ty)) {
+        (Ty::Fin(Size::Param(p)), Ty::Fin(actual)) if p == size_param => {
+            if !matches!(actual, Size::Const(_) | Size::Param(_)) {
+                return false;
+            }
+            match bound {
+                None => {
+                    *bound = Some(actual.clone());
+                    true
+                }
+                Some(prev) => prev == actual,
+            }
+        }
+        (Ty::Fin(Size::Param(p)), _) if p == size_param => false,
+        (Ty::Vec(pe, _), Ty::Vec(ae, _)) => bind_fin_size(pe, ae, size_param, bound),
+        (Ty::Tuple(ps), Ty::Tuple(as_)) if ps.len() == as_.len() => ps
+            .iter()
+            .zip(as_)
+            .all(|(p, a)| bind_fin_size(p, a, size_param, bound)),
+        (Ty::Named(pn, ps), Ty::Named(an, as_)) if pn == an && ps.len() == as_.len() => ps
+            .iter()
+            .zip(as_)
+            .all(|(p, a)| bind_fin_size(p, a, size_param, bound)),
+        (Ty::Fn(pps, pr), _) => {
+            let mut nested = HashSet::new();
+            for p in pps {
+                collect_fin_sizes(p, &mut nested);
+            }
+            collect_fin_sizes(pr, &mut nested);
+            !nested.contains(size_param)
+        }
+        (p, _) => {
+            let mut nested = HashSet::new();
+            collect_fin_sizes(p, &mut nested);
+            !nested.contains(size_param)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GroundEdge {
+    Const,
+    Param(usize, String),
+}
+
+fn bind_call_site_fin_size(
+    callee: &Func,
+    caller: &Func,
+    caller_idx: usize,
+    args: &[Reg],
+    size_param: &str,
+) -> Option<GroundEdge> {
+    if args.len() != callee.params.len() {
+        return None;
+    }
+    let mut bound: Option<Size> = None;
+    for (param, arg) in callee.params.iter().zip(args) {
+        if !bind_fin_size(
+            &callee.regs[*param as usize],
+            &caller.regs[*arg as usize],
+            size_param,
+            &mut bound,
+        ) {
+            return None;
+        }
+    }
+    match bound {
+        Some(Size::Const(_)) => Some(GroundEdge::Const),
+        Some(Size::Param(t)) => Some(GroundEdge::Param(caller_idx, t)),
+        _ => None,
+    }
+}
+
+fn collect_caller_fin_edges(
+    module: &Module,
+    callee: &Func,
+    size_param: &str,
+    callers: &[(usize, Vec<Reg>)],
+) -> Option<Vec<GroundEdge>> {
+    let mut edges = Vec::with_capacity(callers.len());
+    for (caller_idx, args) in callers {
+        let edge = bind_call_site_fin_size(
+            callee,
+            &module.fns[*caller_idx],
+            *caller_idx,
+            args,
+            size_param,
+        )?;
+        edges.push(edge);
+    }
+    Some(edges)
+}
+
+fn edge_in_set(edge: &GroundEdge, set: &HashSet<(usize, String)>) -> bool {
+    match edge {
+        GroundEdge::Const => true,
+        GroundEdge::Param(c, t) => set.contains(&(*c, t.clone())),
+    }
+}
+
+fn prune_ungrounded_fin_sizes(
+    local: &[HashSet<String>],
+    candidates: &HashMap<(usize, String), Vec<GroundEdge>>,
+    valid: &mut HashSet<(usize, String)>,
+) {
+    loop {
+        let to_remove: Vec<(usize, String)> = valid
+            .iter()
+            .filter(|(i, s)| {
+                !local[*i].contains(s)
+                    && !candidates[&(*i, s.clone())]
+                        .iter()
+                        .all(|e| edge_in_set(e, valid))
+            })
+            .cloned()
+            .collect();
+        if to_remove.is_empty() {
+            break;
+        }
+        for key in to_remove {
+            valid.remove(&key);
+        }
+    }
+}
+
+fn well_founded_fin_sizes(
+    local: &[HashSet<String>],
+    candidates: &HashMap<(usize, String), Vec<GroundEdge>>,
+    valid: &HashSet<(usize, String)>,
+) -> HashSet<(usize, String)> {
+    let mut reached: HashSet<(usize, String)> = valid
+        .iter()
+        .filter(|(i, s)| {
+            local[*i].contains(s)
+                || candidates[&(*i, s.clone())]
+                    .iter()
+                    .any(|e| matches!(e, GroundEdge::Const))
+        })
+        .cloned()
+        .collect();
+    loop {
+        let newly: Vec<(usize, String)> = valid
+            .iter()
+            .filter(|key| {
+                !reached.contains(*key) && candidates[*key].iter().any(|e| edge_in_set(e, &reached))
+            })
+            .cloned()
+            .collect();
+        if newly.is_empty() {
+            break;
+        }
+        for key in newly {
+            reached.insert(key);
+        }
+    }
+    reached
+}
+
+fn collect_fin_candidates(
+    module: &Module,
+    local: &[HashSet<String>],
+    callers: &[Vec<(usize, Vec<Reg>)>],
+    escaped: &HashSet<usize>,
+) -> HashMap<(usize, String), Vec<GroundEdge>> {
+    let mut candidates = HashMap::new();
+    for (i, f) in module.fns.iter().enumerate() {
+        if f.name == "main" || f.export || f.tool || escaped.contains(&i) || callers[i].is_empty() {
+            continue;
+        }
+        let mut needed = HashSet::new();
+        for ty in &f.regs {
+            collect_fin_sizes(ty, &mut needed);
+        }
+        for s in needed {
+            if !local[i].contains(&s) {
+                if let Some(edges) = collect_caller_fin_edges(module, f, &s, &callers[i]) {
+                    candidates.insert((i, s), edges);
+                }
+            }
+        }
+    }
+    candidates
+}
+
+/// Compute for every function in `module` the set of `Fin(Size::Param(s))`
+/// size parameters that are grounded either locally (by a `Vec(_, Param(s))`
+/// or a `fin` call) or interprocedurally (every direct caller supplies
+/// consistently sized `Fin` arguments, the function is not an entry point or
+/// indirectly referenced, and the caller chain is well-founded).
+fn grounded_fin_sizes(module: &Module) -> Vec<HashSet<String>> {
+    let n = module.fns.len();
+    let fn_indices: HashMap<&str, usize> = module
+        .fns
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+
+    let mut local: Vec<HashSet<String>> = vec![HashSet::new(); n];
+    let mut callers: Vec<Vec<(usize, Vec<Reg>)>> = vec![Vec::new(); n];
+    let mut escaped: HashSet<usize> = HashSet::new();
+
+    for (i, f) in module.fns.iter().enumerate() {
+        for ty in f.regs.iter().chain(std::iter::once(&f.ret)) {
+            collect_vec_sizes(ty, &mut local[i]);
+        }
+        collect_fin_witnesses(&f.body, &f.regs, &mut local[i]);
+        collect_calls_and_escapes(&f.body, i, &fn_indices, &mut callers, &mut escaped);
+        for c in f.requires.iter().chain(&f.ensures) {
+            collect_calls_and_escapes(&c.ops, i, &fn_indices, &mut callers, &mut escaped);
+        }
+    }
+
+    let candidates = collect_fin_candidates(module, &local, &callers, &escaped);
+
+    let mut valid: HashSet<(usize, String)> = local
+        .iter()
+        .enumerate()
+        .flat_map(|(i, set)| set.iter().map(move |s| (i, s.clone())))
+        .chain(candidates.keys().cloned())
+        .collect();
+
+    loop {
+        prune_ungrounded_fin_sizes(&local, &candidates, &mut valid);
+        let reached = well_founded_fin_sizes(&local, &candidates, &valid);
+        if reached.len() == valid.len() {
+            break;
+        }
+        valid = reached;
+    }
+
+    let mut grounded = vec![HashSet::new(); n];
+    for (i, s) in valid {
+        grounded[i].insert(s);
+    }
+    grounded
+}
+
+fn verify_fn_fin_scopes(f: &Func, grounded: &HashSet<String>) -> Result<(), String> {
+    for (idx, ty) in f.regs.iter().enumerate() {
+        let mut fin_sizes = HashSet::new();
+        collect_fin_sizes(ty, &mut fin_sizes);
+        for s in fin_sizes {
+            if !grounded.contains(&s) && !written_by_fin(&f.body, idx as u32) {
+                return Err(format!(
+                    "{}: register r{idx} has forged Fin size parameter `{s}` with no backing Vec (pass a Vec of length `{s}` as a parameter)",
+                    f.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Module {
     /// Strict proof-carrying typed-IR verifier: runs structural `verify()`
     /// plus operand/result type verification across all 26 `Op` variants
@@ -707,104 +1080,9 @@ impl Module {
     pub fn verify_types(&self) -> Result<(), String> {
         self.verify()?;
         let sigs: HashMap<&str, &Func> = self.fns.iter().map(|f| (f.name.as_str(), f)).collect();
-        for f in &self.fns {
-            // Every `Fin(Size::Param(s))` in a function's registers must be backed by a
-            // `Vec(_, Size::Param(s))` in the function (parameters, return, or opened vector).
-            let mut vec_sizes = std::collections::HashSet::new();
-            for ty in f.regs.iter().chain(std::iter::once(&f.ret)) {
-                fn collect_vec_sizes(t: &Ty, out: &mut std::collections::HashSet<String>) {
-                    match t {
-                        Ty::Vec(elem, crate::types::Size::Param(s)) => {
-                            out.insert(s.clone());
-                            collect_vec_sizes(elem, out);
-                        }
-                        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_vec_sizes(elem, out),
-                        Ty::Tuple(ts) | Ty::Named(_, ts) => {
-                            for item in ts {
-                                collect_vec_sizes(item, out);
-                            }
-                        }
-                        Ty::Fn(ps, r) => {
-                            for p in ps {
-                                collect_vec_sizes(p, out);
-                            }
-                            collect_vec_sizes(r, out);
-                        }
-                        _ => {}
-                    }
-                }
-                collect_vec_sizes(ty, &mut vec_sizes);
-            }
-            // Any `Op::Prim(d, "fin", _)` producing `Fin s` witnesses size parameter `s`
-            // via the runtime `i < v.len()` check (e.g. after `let ⟨n, d⟩ := xs`).
-            fn collect_fin_witnesses(
-                ops: &[Op],
-                regs: &[Ty],
-                out: &mut std::collections::HashSet<String>,
-            ) {
-                for op in ops {
-                    match op {
-                        Op::Prim(d, name, _) if name == "fin" => {
-                            if let Some(ty) = regs.get(*d as usize) {
-                                if let Ty::Fin(crate::types::Size::Param(s)) = unsecret(ty) {
-                                    out.insert(s.clone());
-                                }
-                            }
-                        }
-                        Op::If(_, t, e) => {
-                            collect_fin_witnesses(t, regs, out);
-                            collect_fin_witnesses(e, regs, out);
-                        }
-                        Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
-                            collect_fin_witnesses(b, regs, out);
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            collect_fin_witnesses(&f.body, &f.regs, &mut vec_sizes);
-            for (idx, ty) in f.regs.iter().enumerate() {
-                let mut fin_sizes = std::collections::HashSet::new();
-                fn collect_fin_sizes(t: &Ty, out: &mut std::collections::HashSet<String>) {
-                    match t {
-                        Ty::Fin(crate::types::Size::Param(s)) => {
-                            out.insert(s.clone());
-                        }
-                        Ty::Vec(elem, _) | Ty::Secret(elem) => collect_fin_sizes(elem, out),
-                        Ty::Tuple(ts) | Ty::Named(_, ts) => {
-                            for item in ts {
-                                collect_fin_sizes(item, out);
-                            }
-                        }
-                        Ty::Fn(ps, r) => {
-                            for p in ps {
-                                collect_fin_sizes(p, out);
-                            }
-                            collect_fin_sizes(r, out);
-                        }
-                        _ => {}
-                    }
-                }
-                collect_fin_sizes(ty, &mut fin_sizes);
-                fn written_by_fin(ops: &[Op], target: u32) -> bool {
-                    ops.iter().any(|op| match op {
-                        Op::Prim(d, name, _) if *d == target && name == "fin" => true,
-                        Op::If(_, t, e) => written_by_fin(t, target) || written_by_fin(e, target),
-                        Op::Block(b) | Op::Loop(b) | Op::For(_, _, _, b) => {
-                            written_by_fin(b, target)
-                        }
-                        _ => false,
-                    })
-                }
-                for s in fin_sizes {
-                    if !vec_sizes.contains(&s) && !written_by_fin(&f.body, idx as u32) {
-                        return Err(format!(
-                            "{}: register r{idx} has forged Fin size parameter `{s}` with no backing Vec",
-                            f.name
-                        ));
-                    }
-                }
-            }
+        let grounded = grounded_fin_sizes(self);
+        for (fn_idx, f) in self.fns.iter().enumerate() {
+            verify_fn_fin_scopes(f, &grounded[fn_idx])?;
             for c in f.requires.iter().chain(&f.ensures) {
                 for op in &c.ops {
                     verify_op_types(f, op, &sigs, &self.types)?;
