@@ -403,5 +403,85 @@ total def check_nat (n : Nat) : Verdict :=
             engine.eval_verdict(src, "check_nat", &[5u64.into_ruchy_value()]),
             Verdict::Pass
         );
+
+        let nat_loop = "\
+total def sum_nat (n : Nat) : Int :=
+  let mut acc := 0
+  for i in 0..n do
+    acc := acc + i
+  acc
+";
+        assert_eq!(
+            engine.call_total::<i64>(nat_loop, "sum_nat", &[5u64.into_ruchy_value()]),
+            Ok(10)
+        );
+
+        let huge_nat = (i64::MAX as u64 + 1).into_ruchy_value();
+        let add_zero = "total def id (n : Nat) : Int := n + 0\n";
+        assert_eq!(
+            engine.call_total::<i64>(add_zero, "id", &[huge_nat]),
+            Err(UnmeasuredReason::RuntimeError(
+                "integer overflow".to_owned()
+            ))
+        );
+
+        let rem_overflow = "total def f (a : Int) : Int := a % -1\n";
+        assert_eq!(
+            engine.call_total::<i64>(rem_overflow, "f", &[i64::MIN.into_ruchy_value()]),
+            Err(UnmeasuredReason::RuntimeError(
+                "integer overflow".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn falsify_nested_parenthesized_chain_rejected_by_combined_depth() {
+        let engine = Engine::decide();
+        let nested_chains = format!(
+            "total def f : Int := {}1{}\n",
+            "(".repeat(20),
+            format!("{})", " + 1".repeat(20)).repeat(20)
+        );
+        assert!(matches!(
+            engine.call_total::<i64>(&nested_chains, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+    }
+
+    #[test]
+    fn falsify_literal_amplification_and_bounded_format_io() {
+        let engine = Engine::decide().with_limits(FuelLimits {
+            max_memory_bytes: 2048,
+            ..FuelLimits::default()
+        });
+        let lit_amp = format!(
+            "total def lit : Str := \"{}\"\n\ntotal def boom : Vec := [lit(), lit(), lit(), lit(), lit()]\n",
+            "A".repeat(600)
+        );
+        assert_eq!(
+            engine.call_total::<Value>(&lit_amp, "boom", &[]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+
+        // `to_str(1e308)` formats to 309 bytes and must enforce exact memory cap.
+        let float_engine = Engine::decide().with_limits(FuelLimits {
+            max_memory_bytes: 256,
+            ..FuelLimits::default()
+        });
+        let fmt_float = "total def f (x : F64) : Str := to_str(x)\n";
+        assert_eq!(
+            float_engine.call_total::<String>(fmt_float, "f", &[1e308_f64.into_ruchy_value()]),
+            Err(UnmeasuredReason::MemoryLimitExceeded)
+        );
+
+        // `print([0, 0, 0, 0, 0])` formats to 15 bytes + newline (16 bytes) and must NOT false-positive.
+        let io_engine = Engine::new()
+            .with_allowed_effects(EffectSet::IO)
+            .with_limits(FuelLimits {
+                max_output_bytes: 32,
+                ..FuelLimits::default()
+            });
+        let small_print = "total def p : Unit := print([0, 0, 0, 0, 0])\n";
+        assert_eq!(io_engine.call_total::<()>(small_print, "p", &[]), Ok(()));
     }
 }

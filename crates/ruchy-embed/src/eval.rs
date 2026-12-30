@@ -5,6 +5,7 @@ use crate::syntax::{parse_program, BinOp, Expr, FnDecl, MatchArm, Pattern, Stmt,
 use crate::validate::{builtin_effect, validate_total};
 use crate::value::{FromRuchyValue, UnmeasuredReason, Value, Verdict};
 use std::collections::BTreeMap;
+use std::fmt::{self, Write as _};
 
 const MAX_CALL_DEPTH: usize = 64;
 
@@ -131,6 +132,7 @@ impl Engine {
         let mut rt = Runtime {
             engine: self,
             fns,
+            allowed_effects: self.allowed_effects,
             steps: 0,
             memory_bytes: src.len(),
             output_bytes: 0,
@@ -214,6 +216,7 @@ impl Env {
 struct Runtime<'a> {
     engine: &'a Engine,
     fns: BTreeMap<&'a str, &'a FnDecl>,
+    allowed_effects: EffectSet,
     steps: u64,
     memory_bytes: usize,
     output_bytes: usize,
@@ -256,10 +259,10 @@ impl<'a> Runtime<'a> {
             return self.call_declared(decl, args);
         }
         if let Some(host) = self.engine.hosts.get(name) {
-            if !host.effect.within(self.engine.allowed_effects) {
+            if !host.effect.within(self.allowed_effects) {
                 return Err(UnmeasuredReason::EffectViolation(format!(
                     "`{name}` requires effect `{}`, allowed `{}`",
-                    host.effect, self.engine.allowed_effects
+                    host.effect, self.allowed_effects
                 )));
             }
             let val = (host.handler)(args)?;
@@ -319,6 +322,20 @@ impl<'a> Runtime<'a> {
         fn_name: &str,
         env: &mut Env,
     ) -> Result<(), UnmeasuredReason> {
+        let saved = self.allowed_effects;
+        self.allowed_effects = EffectSet::PURE;
+        let res = self.eval_contract_clauses(clauses, kind, fn_name, env);
+        self.allowed_effects = saved;
+        res
+    }
+
+    fn eval_contract_clauses(
+        &mut self,
+        clauses: &[Expr],
+        kind: &str,
+        fn_name: &str,
+        env: &mut Env,
+    ) -> Result<(), UnmeasuredReason> {
         for clause in clauses {
             let val = self.eval_expr(clause, env)?;
             match val {
@@ -341,10 +358,10 @@ impl<'a> Runtime<'a> {
 
     fn call_builtin(&mut self, name: &str, args: &[Value]) -> Result<Value, UnmeasuredReason> {
         if let Some(fx) = builtin_effect(name) {
-            if !fx.within(self.engine.allowed_effects) {
+            if !fx.within(self.allowed_effects) {
                 return Err(UnmeasuredReason::EffectViolation(format!(
                     "`{name}` requires effect `{fx}`, allowed `{}`",
-                    self.engine.allowed_effects
+                    self.allowed_effects
                 )));
             }
         }
@@ -472,22 +489,29 @@ impl<'a> Runtime<'a> {
                 "`{name}` expects 1 argument"
             )));
         };
-        let est = v.approx_bytes();
         if name == "print" {
-            if self.output_bytes.saturating_add(est) > self.engine.limits.max_output_bytes
-                && matches!(
-                    v,
-                    Value::Vec(_) | Value::Map(_) | Value::Record(_, _) | Value::Variant(_, _)
-                )
-            {
+            let remaining = self
+                .engine
+                .limits
+                .max_output_bytes
+                .saturating_sub(self.output_bytes);
+            if remaining == 0 {
                 return Err(UnmeasuredReason::OutputLimitExceeded);
             }
-            let s = value_to_string(v);
-            self.charge_output(s.len().saturating_add(1))?;
+            let mut w = BoundedWriter::new(remaining - 1);
+            write_value(&mut w, v).map_err(|_| UnmeasuredReason::OutputLimitExceeded)?;
+            self.charge_output(w.buf.len().saturating_add(1))?;
             Ok(Value::Unit)
         } else {
-            self.charge_memory(est)?;
-            Ok(Value::Str(value_to_string(v)))
+            let remaining = self
+                .engine
+                .limits
+                .max_memory_bytes
+                .saturating_sub(self.memory_bytes);
+            let mut w = BoundedWriter::new(remaining);
+            write_value(&mut w, v).map_err(|_| UnmeasuredReason::MemoryLimitExceeded)?;
+            self.charge_memory(w.buf.len())?;
+            Ok(Value::Str(w.buf))
         }
     }
 
@@ -561,7 +585,7 @@ impl<'a> Runtime<'a> {
             Expr::Int(n) => Ok(Value::Int(*n)),
             Expr::F64(x) => Ok(Value::F64(*x)),
             Expr::Str(s) => {
-                self.charge_memory(s.len())?;
+                self.charge_memory(std::mem::size_of::<Value>().saturating_add(s.len()))?;
                 Ok(Value::Str(s.clone()))
             }
             Expr::Var(name) => self.eval_var(name, env),
@@ -815,11 +839,7 @@ impl<'a> Runtime<'a> {
             let mut bindings = Vec::new();
             if match_pattern(&arm.pat, &val, &mut bindings) {
                 env.push();
-                for (k, v) in bindings {
-                    self.charge_memory(v.approx_bytes())?;
-                    env.define(k, false, v);
-                }
-                let res = self.eval_expr(&arm.body, env);
+                let res = self.bind_and_eval_arm(&bindings, &arm.body, env);
                 env.pop();
                 return res;
             }
@@ -827,6 +847,36 @@ impl<'a> Runtime<'a> {
         Err(UnmeasuredReason::RuntimeError(
             "non-exhaustive `match` expression".to_owned(),
         ))
+    }
+
+    fn bind_and_eval_arm(
+        &mut self,
+        bindings: &[(String, BoundVal<'_>)],
+        body: &Expr,
+        env: &mut Env,
+    ) -> Result<Value, UnmeasuredReason> {
+        for (k, bv) in bindings {
+            let owned = match bv {
+                BoundVal::Val(v) => self.charge_clone(v)?,
+                BoundVal::Str(s) => {
+                    self.charge_memory(std::mem::size_of::<Value>().saturating_add(s.len()))?;
+                    Value::Str((*s).to_owned())
+                }
+                BoundVal::Unmeasured(reason) => {
+                    let remaining = self
+                        .engine
+                        .limits
+                        .max_memory_bytes
+                        .saturating_sub(self.memory_bytes);
+                    let mut w = BoundedWriter::new(remaining);
+                    write!(w, "{reason}").map_err(|_| UnmeasuredReason::MemoryLimitExceeded)?;
+                    self.charge_memory(std::mem::size_of::<Value>().saturating_add(w.buf.len()))?;
+                    Value::Str(w.buf)
+                }
+            };
+            env.define(k.clone(), false, owned);
+        }
+        self.eval_expr(body, env)
     }
 
     fn eval_binary(&mut self, op: BinOp, lv: Value, rv: Value) -> Result<Value, UnmeasuredReason> {
@@ -993,7 +1043,38 @@ fn as_map_and_key<'a>(
 }
 
 fn eval_int_bin(op: BinOp, a: i64, b: i64) -> Result<Value, UnmeasuredReason> {
-    eval_mixed_int_bin(op, i128::from(a), i128::from(b))
+    let out = match op {
+        BinOp::Lt => return Ok(Value::Bool(a < b)),
+        BinOp::Le => return Ok(Value::Bool(a <= b)),
+        BinOp::Gt => return Ok(Value::Bool(a > b)),
+        BinOp::Ge => return Ok(Value::Bool(a >= b)),
+        BinOp::Add => a.checked_add(b),
+        BinOp::Sub => a.checked_sub(b),
+        BinOp::Mul => a.checked_mul(b),
+        BinOp::Div => {
+            if b == 0 {
+                return Err(UnmeasuredReason::RuntimeError(
+                    "division by zero".to_owned(),
+                ));
+            }
+            a.checked_div(b)
+        }
+        BinOp::Rem => {
+            if b == 0 {
+                return Err(UnmeasuredReason::RuntimeError(
+                    "division by zero".to_owned(),
+                ));
+            }
+            a.checked_rem(b)
+        }
+        other => {
+            return Err(UnmeasuredReason::TypeError(format!(
+                "invalid binary op {other:?} on Int and Int"
+            )));
+        }
+    };
+    out.map(Value::Int)
+        .ok_or_else(|| UnmeasuredReason::RuntimeError("integer overflow".to_owned()))
 }
 
 fn eval_nat_bin(op: BinOp, a: u64, b: u64) -> Result<Value, UnmeasuredReason> {
@@ -1083,7 +1164,7 @@ fn as_i64(val: &Value, ctx: &str) -> Result<i64, UnmeasuredReason> {
     match val {
         Value::Int(n) => Ok(*n),
         Value::Nat(n) => i64::try_from(*n)
-            .map_err(|_| UnmeasuredReason::TypeError(format!("{ctx}: Nat overflows i64"))),
+            .map_err(|_| UnmeasuredReason::RuntimeError(format!("{ctx}: integer overflow"))),
         other => Err(UnmeasuredReason::TypeError(format!(
             "{ctx}: expected Int, got {}",
             other.type_name()
@@ -1107,23 +1188,98 @@ fn as_nonneg_usize(val: &Value, ctx: &str) -> Result<usize, UnmeasuredReason> {
     }
 }
 
-fn value_to_string(v: &Value) -> String {
-    match v {
-        Value::Unit => "()".to_owned(),
-        Value::Bool(b) => b.to_string(),
-        Value::Int(n) => n.to_string(),
-        Value::Nat(n) => n.to_string(),
-        Value::F64(x) => x.to_string(),
-        Value::Str(s) => s.clone(),
-        other => format!("{other:?}"),
+struct BoundedWriter {
+    buf: String,
+    limit: usize,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: String::new(),
+            limit,
+        }
     }
 }
 
-fn match_pattern(pat: &Pattern, val: &Value, bindings: &mut Vec<(String, Value)>) -> bool {
+impl fmt::Write for BoundedWriter {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.buf.len().saturating_add(s.len()) > self.limit {
+            return Err(fmt::Error);
+        }
+        self.buf.push_str(s);
+        Ok(())
+    }
+}
+
+fn write_value(w: &mut BoundedWriter, v: &Value) -> fmt::Result {
+    match v {
+        Value::Unit => w.write_str("()"),
+        Value::Bool(b) => write!(w, "{b}"),
+        Value::Int(n) => write!(w, "{n}"),
+        Value::Nat(n) => write!(w, "{n}"),
+        Value::F64(x) => write!(w, "{x}"),
+        Value::Str(s) => w.write_str(s),
+        Value::Vec(items) => write_seq(w, "[", "]", items),
+        Value::Map(entries) => write_map(w, entries),
+        Value::Record(name, fields) => {
+            w.write_str(name)?;
+            write_map(w, fields)
+        }
+        Value::Variant(tag, args) => {
+            w.write_str(tag)?;
+            if !args.is_empty() {
+                write_seq(w, "(", ")", args)?;
+            }
+            Ok(())
+        }
+        Value::Verdict(verdict) => match verdict {
+            Verdict::Pass => w.write_str("Pass"),
+            Verdict::Fail(msg) => write!(w, "Fail({msg})"),
+            Verdict::Unmeasured(reason) => write!(w, "Unmeasured({reason})"),
+        },
+    }
+}
+
+fn write_seq(w: &mut BoundedWriter, open: &str, close: &str, items: &[Value]) -> fmt::Result {
+    w.write_str(open)?;
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            w.write_str(", ")?;
+        }
+        write_value(w, item)?;
+    }
+    w.write_str(close)
+}
+
+fn write_map(w: &mut BoundedWriter, entries: &BTreeMap<String, Value>) -> fmt::Result {
+    w.write_str("{")?;
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        if idx > 0 {
+            w.write_str(", ")?;
+        }
+        w.write_str(k)?;
+        w.write_str(": ")?;
+        write_value(w, v)?;
+    }
+    w.write_str("}")
+}
+
+enum BoundVal<'v> {
+    Val(&'v Value),
+    Str(&'v str),
+    Unmeasured(&'v UnmeasuredReason),
+}
+
+fn match_pattern<'v>(
+    pat: &Pattern,
+    val: &'v Value,
+    bindings: &mut Vec<(String, BoundVal<'v>)>,
+) -> bool {
     match (pat, val) {
         (Pattern::Wild, _) => true,
         (Pattern::Var(name), v) => {
-            bindings.push((name.clone(), v.clone()));
+            bindings.push((name.clone(), BoundVal::Val(v)));
             true
         }
         (Pattern::Bool(a), Value::Bool(b)) => a == b,
@@ -1145,13 +1301,45 @@ fn match_pattern(pat: &Pattern, val: &Value, bindings: &mut Vec<(String, Value)>
         (Pattern::Variant(tag, pats), Value::Verdict(Verdict::Fail(msg)))
             if tag == "Fail" && pats.len() == 1 =>
         {
-            match_pattern(&pats[0], &Value::Str(msg.clone()), bindings)
+            match_str_pattern(&pats[0], msg, bindings)
         }
         (Pattern::Variant(tag, pats), Value::Verdict(Verdict::Unmeasured(reason)))
             if tag == "Unmeasured" && pats.len() == 1 =>
         {
-            match_pattern(&pats[0], &Value::Str(reason.to_string()), bindings)
+            match_unmeasured_pattern(&pats[0], reason, bindings)
         }
+        _ => false,
+    }
+}
+
+fn match_str_pattern<'v>(
+    pat: &Pattern,
+    s: &'v str,
+    bindings: &mut Vec<(String, BoundVal<'v>)>,
+) -> bool {
+    match pat {
+        Pattern::Wild => true,
+        Pattern::Var(name) => {
+            bindings.push((name.clone(), BoundVal::Str(s)));
+            true
+        }
+        Pattern::Str(expected) => expected == s,
+        _ => false,
+    }
+}
+
+fn match_unmeasured_pattern<'v>(
+    pat: &Pattern,
+    reason: &'v UnmeasuredReason,
+    bindings: &mut Vec<(String, BoundVal<'v>)>,
+) -> bool {
+    match pat {
+        Pattern::Wild => true,
+        Pattern::Var(name) => {
+            bindings.push((name.clone(), BoundVal::Unmeasured(reason)));
+            true
+        }
+        Pattern::Str(expected) => *expected == reason.to_string(),
         _ => false,
     }
 }

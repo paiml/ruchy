@@ -3,7 +3,7 @@
 use crate::value::UnmeasuredReason;
 
 const MAX_NESTING: usize = 128;
-const MAX_CHAIN_LEN: usize = 256;
+const MAX_COMBINED_DEPTH: usize = 256;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Program {
@@ -480,7 +480,7 @@ impl Parser {
 
     fn enter(&mut self) -> Result<(), UnmeasuredReason> {
         self.depth += 1;
-        if self.depth > MAX_NESTING {
+        if self.depth > MAX_NESTING || self.depth + self.chain_depth > MAX_COMBINED_DEPTH {
             return Err(UnmeasuredReason::ParseError(
                 "expression nesting exceeds maximum depth".to_owned(),
             ));
@@ -494,7 +494,7 @@ impl Parser {
 
     fn step_chain(&mut self) -> Result<(), UnmeasuredReason> {
         self.chain_depth += 1;
-        if self.chain_depth > MAX_CHAIN_LEN {
+        if self.depth + self.chain_depth > MAX_COMBINED_DEPTH {
             return Err(UnmeasuredReason::ParseError(
                 "expression chain exceeds maximum depth".to_owned(),
             ));
@@ -513,6 +513,7 @@ impl Parser {
     }
 
     fn fn_decl(&mut self) -> Result<FnDecl, UnmeasuredReason> {
+        self.chain_depth = 0;
         let total = self.eat_kw("total");
         if !self.eat_kw("def") {
             return Err(UnmeasuredReason::ParseError(format!(
@@ -528,6 +529,7 @@ impl Parser {
         }
         let (requires, ensures) = self.fn_contracts()?;
         self.expect(&Tok::ColonEq)?;
+        self.chain_depth = 0;
         let body = self.body()?;
         Ok(FnDecl {
             total,
@@ -544,8 +546,10 @@ impl Parser {
         let mut ensures = Vec::new();
         loop {
             if self.eat_kw("requires") {
+                self.chain_depth = 0;
                 requires.push(self.expr()?);
             } else if self.eat_kw("ensures") {
+                self.chain_depth = 0;
                 ensures.push(self.expr()?);
             } else {
                 break;
@@ -623,7 +627,11 @@ impl Parser {
         let mut stmts = Vec::new();
         self.skip_newlines();
         while !matches!(self.peek(), Tok::Dedent | Tok::Eof) {
-            stmts.push(self.stmt()?);
+            let saved = self.chain_depth;
+            self.chain_depth = 0;
+            let stmt = self.stmt()?;
+            self.chain_depth = saved;
+            stmts.push(stmt);
             self.skip_newlines();
         }
         if matches!(self.peek(), Tok::Dedent) {
@@ -844,7 +852,6 @@ impl Parser {
     }
 
     fn pipe(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut expr = self.or_expr()?;
         while matches!(self.peek(), Tok::PipeGt) {
             self.step_chain()?;
@@ -852,12 +859,10 @@ impl Parser {
             let target = self.expect_ident()?;
             expr = Expr::Call(target, vec![expr]);
         }
-        self.chain_depth = saved;
         Ok(expr)
     }
 
     fn or_expr(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut left = self.and_expr()?;
         while matches!(self.peek(), Tok::OrOr) {
             self.step_chain()?;
@@ -865,12 +870,10 @@ impl Parser {
             let right = self.and_expr()?;
             left = Expr::Binary(BinOp::Or, Box::new(left), Box::new(right));
         }
-        self.chain_depth = saved;
         Ok(left)
     }
 
     fn and_expr(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut left = self.compare()?;
         while matches!(self.peek(), Tok::AndAnd) {
             self.step_chain()?;
@@ -878,7 +881,6 @@ impl Parser {
             let right = self.compare()?;
             left = Expr::Binary(BinOp::And, Box::new(left), Box::new(right));
         }
-        self.chain_depth = saved;
         Ok(left)
     }
 
@@ -903,7 +905,6 @@ impl Parser {
     }
 
     fn additive(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut left = self.term()?;
         loop {
             let op = match self.peek() {
@@ -916,12 +917,10 @@ impl Parser {
             let right = self.term()?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
-        self.chain_depth = saved;
         Ok(left)
     }
 
     fn term(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut left = self.unary()?;
         loop {
             let op = match self.peek() {
@@ -935,7 +934,6 @@ impl Parser {
             let right = self.unary()?;
             left = Expr::Binary(op, Box::new(left), Box::new(right));
         }
-        self.chain_depth = saved;
         Ok(left)
     }
 
@@ -1008,7 +1006,6 @@ impl Parser {
     }
 
     fn postfix(&mut self) -> Result<Expr, UnmeasuredReason> {
-        let saved = self.chain_depth;
         let mut expr = self.atom()?;
         loop {
             match self.peek() {
@@ -1028,7 +1025,6 @@ impl Parser {
                 _ => break,
             }
         }
-        self.chain_depth = saved;
         Ok(expr)
     }
 
