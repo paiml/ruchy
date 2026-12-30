@@ -74,6 +74,52 @@ fn write_file(path: &str, text: &str) -> Result<Result<u64, u32>, Fault> {
     }
 }
 
+/// `append_file`: appends text and gives the number of bytes written.
+fn append_file(path: &str, text: &str) -> Result<Result<u64, u32>, Fault> {
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    match opened.and_then(|mut file| file.write_all(text.as_bytes())) {
+        Ok(()) => Ok(Ok(text.len() as u64)),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `remove_file`: removes a file after refusing unsafe paths.
+fn remove_file(path: &str) -> Result<Result<(), u32>, Fault> {
+    use std::path::{Component, Path};
+    if path.is_empty()
+        || path == "/"
+        || path == "."
+        || path.contains('\0')
+        || path.ends_with('/')
+        || path.ends_with('\\')
+        || path.ends_with("/.")
+        || path.ends_with("\\.")
+    {
+        return Ok(Err(1));
+    }
+    let mut normal = 0usize;
+    for component in Path::new(path).components() {
+        match component {
+            Component::ParentDir => return Ok(Err(1)),
+            Component::Normal(_) => normal += 1,
+            _ => {}
+        }
+    }
+    if normal == 0 {
+        return Ok(Err(1));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(Ok(())),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `exit`: flushes standard output and stops the process with `code` clamped to `0..=255`.
+fn exit_process(code: i64) -> Result<Result<(), u32>, Fault> {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    std::process::exit(code.clamp(0, 255) as i32);
+}
+
 /// `secret_env`: the variable of the environment with this name.
 fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
     // The standard library panics on a name it cannot look up.
@@ -254,7 +300,15 @@ fn quoted(out: &mut String, s: &str) {
 pub(super) const RUNTIME: &str = RUNTIME_IO;
 
 /// Names that need the I/O part.
-const IO: &[&str] = &["rt.print(", "read_file(", "write_file(", "secret_env("];
+const IO: &[&str] = &[
+    "rt.print(",
+    "read_file(",
+    "write_file(",
+    "append_file(",
+    "remove_file(",
+    "exit_process(",
+    "secret_env(",
+];
 
 /// Names that need the whole-number division part.
 const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];

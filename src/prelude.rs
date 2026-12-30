@@ -478,6 +478,9 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         true,
     ),
     ("write_file", "Str -> Str -> Result Nat IoError", false),
+    ("append_file", "Str -> Str -> Result Nat IoError", false),
+    ("remove_file", "Str -> Result () IoError", false),
+    ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
@@ -494,11 +497,14 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
 
 /// The built-ins that are `io`.
-const IO: [&str; 5] = [
+const IO: [&str; 8] = [
     "read_file",
     "secret_file",
     "secret_env",
     "write_file",
+    "append_file",
+    "remove_file",
+    "exit",
     "print",
 ];
 
