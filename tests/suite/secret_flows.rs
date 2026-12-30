@@ -185,6 +185,20 @@ const FLOWS: &[Flow] = &[
     ),
     (
         "output",
+        "the input of json_get",
+        "def f (k : secret Str) : Result Str IoError := json_get k \"a\"\n",
+        TYPE,
+        true,
+    ),
+    (
+        "output",
+        "the path of json_get",
+        "def f (k : secret Str) : Result Str IoError := json_get \"{}\" k\n",
+        TYPE,
+        true,
+    ),
+    (
+        "output",
         "the result of a function that is not secret",
         "def f (n : Str) : Result Str IoError := secret_env n\n",
         "found Result (secret Str) IoError",

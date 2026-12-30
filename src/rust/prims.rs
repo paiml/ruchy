@@ -255,6 +255,7 @@ impl<'m> Emit<'m> {
             "exec_ok" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec_ok(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
+            "json_get" => self.io(&format!("{{ let src = {}; let path = {}; json_get(&src, &path) }}", arg(0)?, arg(1)?), ret)?,
             "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
                 let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));

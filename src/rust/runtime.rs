@@ -421,6 +421,213 @@ fn proc_exec_timeout(timeout_ms: u64, prog: &str, args: &[Rc<str>]) -> Result<Re
 }
 "##;
 
+/// `json_get`: parses JSON and walks a dot-separated path.
+const RUNTIME_JSON: &str = r##"
+fn json_get(src: &str, path: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    use std::collections::HashSet;
+    use std::fmt::Write as _;
+    const MAX_DEPTH: u32 = 64;
+    enum Json { Null, Bool(bool), Int(i64), Big(u64), Float(f64), Str(String), Array(Vec<Json>), Object(Vec<(String, Json)>) }
+    fn write_str(s: &str, out: &mut String) {
+        out.push('"');
+        for c in s.chars() {
+            match c {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if (c as u32) < 0x20 => { let _ = write!(out, "\\u{:04x}", c as u32); }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    fn write_val(v: &Json, out: &mut String) {
+        match v {
+            Json::Null => out.push_str("null"),
+            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Int(n) => { let _ = write!(out, "{n}"); }
+            Json::Big(n) => { let _ = write!(out, "{n}"); }
+            Json::Float(x) if x.is_finite() => { let _ = write!(out, "{x:?}"); }
+            Json::Float(_) => out.push_str("null"),
+            Json::Str(s) => write_str(s, out),
+            Json::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 { out.push(','); }
+                    write_val(item, out);
+                }
+                out.push(']');
+            }
+            Json::Object(members) => {
+                out.push('{');
+                for (i, (k, v)) in members.iter().enumerate() {
+                    if i > 0 { out.push(','); }
+                    write_str(k, out);
+                    out.push(':');
+                    write_val(v, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+    struct Reader<'a> { src: &'a [u8], text: &'a str, at: usize }
+    impl Reader<'_> {
+        fn peek(&self) -> Option<u8> { self.src.get(self.at).copied() }
+        fn space(&mut self) { while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) { self.at += 1; } }
+        fn eat(&mut self, b: u8) -> bool { if self.peek() == Some(b) { self.at += 1; true } else { false } }
+        fn word(&mut self, w: &str, v: Json) -> Result<Json, ()> {
+            if self.text.get(self.at..).is_some_and(|t| t.starts_with(w)) { self.at += w.len(); Ok(v) } else { Err(()) }
+        }
+        fn value(&mut self, d: u32) -> Result<Json, ()> {
+            match self.peek() {
+                Some(b'n') => self.word("null", Json::Null),
+                Some(b't') => self.word("true", Json::Bool(true)),
+                Some(b'f') => self.word("false", Json::Bool(false)),
+                Some(b'"') => self.string().map(Json::Str),
+                Some(b'-' | b'0'..=b'9') => self.number(),
+                Some(b'[' | b'{') if d >= MAX_DEPTH => Err(()),
+                Some(b'[') => self.array(d + 1),
+                Some(b'{') => self.object(d + 1),
+                _ => Err(()),
+            }
+        }
+        fn array(&mut self, d: u32) -> Result<Json, ()> {
+            self.at += 1;
+            let mut items = Vec::new();
+            self.space();
+            if self.eat(b']') { return Ok(Json::Array(items)); }
+            loop {
+                self.space();
+                items.push(self.value(d)?);
+                self.space();
+                if self.eat(b']') { return Ok(Json::Array(items)); }
+                if !self.eat(b',') { return Err(()); }
+            }
+        }
+        fn object(&mut self, d: u32) -> Result<Json, ()> {
+            self.at += 1;
+            let mut members = Vec::new();
+            let mut names = HashSet::new();
+            self.space();
+            if self.eat(b'}') { return Ok(Json::Object(members)); }
+            loop {
+                self.space();
+                if self.peek() != Some(b'"') { return Err(()); }
+                let name = self.string()?;
+                if !names.insert(name.clone()) { return Err(()); }
+                self.space();
+                if !self.eat(b':') { return Err(()); }
+                self.space();
+                members.push((name, self.value(d)?));
+                self.space();
+                if self.eat(b'}') { return Ok(Json::Object(members)); }
+                if !self.eat(b',') { return Err(()); }
+            }
+        }
+        fn digits(&mut self) -> usize {
+            let start = self.at;
+            while matches!(self.peek(), Some(b'0'..=b'9')) { self.at += 1; }
+            self.at - start
+        }
+        fn number(&mut self) -> Result<Json, ()> {
+            let start = self.at;
+            self.eat(b'-');
+            let lead = self.peek();
+            let whole = self.digits();
+            if whole == 0 || (whole > 1 && lead == Some(b'0')) { return Err(()); }
+            let mut exact = true;
+            if self.eat(b'.') { exact = false; if self.digits() == 0 { return Err(()); } }
+            if self.eat(b'e') || self.eat(b'E') {
+                exact = false;
+                let _ = self.eat(b'+') || self.eat(b'-');
+                if self.digits() == 0 { return Err(()); }
+            }
+            let text = self.text.get(start..self.at).unwrap_or("");
+            if text == "-0" { return Ok(Json::Float(-0.0)); }
+            if let (true, Ok(n)) = (exact, text.parse::<i64>()) { return Ok(Json::Int(n)); }
+            if let (true, Ok(n)) = (exact, text.parse::<u64>()) { return Ok(Json::Big(n)); }
+            match text.parse::<f64>() { Ok(x) if x.is_finite() => Ok(Json::Float(x)), _ => Err(()) }
+        }
+        fn hex4(&mut self) -> Result<u32, ()> {
+            let digits = self.text.get(self.at..self.at + 4).ok_or(())?;
+            if !digits.bytes().all(|b| b.is_ascii_hexdigit()) { return Err(()); }
+            let n = u32::from_str_radix(digits, 16).map_err(|_| ())?;
+            self.at += 4;
+            Ok(n)
+        }
+        fn escape(&mut self) -> Result<char, ()> {
+            let c = match self.peek() {
+                Some(b'"') => '"',
+                Some(b'\\') => '\\',
+                Some(b'/') => '/',
+                Some(b'b') => '\u{8}',
+                Some(b'f') => '\u{c}',
+                Some(b'n') => '\n',
+                Some(b'r') => '\r',
+                Some(b't') => '\t',
+                Some(b'u') => {
+                    self.at += 1;
+                    let first = self.hex4()?;
+                    let code = if (0xD800..=0xDBFF).contains(&first) {
+                        if !(self.eat(b'\\') && self.eat(b'u')) { return Err(()); }
+                        let second = self.hex4()?;
+                        if !(0xDC00..=0xDFFF).contains(&second) { return Err(()); }
+                        0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00)
+                    } else { first };
+                    return char::from_u32(code).ok_or(());
+                }
+                _ => return Err(()),
+            };
+            self.at += 1;
+            Ok(c)
+        }
+        fn string(&mut self) -> Result<String, ()> {
+            self.at += 1;
+            let mut out = String::new();
+            loop {
+                let run = self.at;
+                while self.peek().is_some_and(|b| b != b'"' && b != b'\\' && b >= 0x20) { self.at += 1; }
+                out.push_str(self.text.get(run..self.at).unwrap_or(""));
+                match self.peek() {
+                    Some(b'"') => { self.at += 1; return Ok(out); }
+                    Some(b'\\') => { self.at += 1; out.push(self.escape()?); }
+                    _ => return Err(()),
+                }
+            }
+        }
+    }
+    let mut r = Reader { src: src.as_bytes(), text: src, at: 0 };
+    r.space();
+    let Ok(root) = r.value(0) else { return Ok(Err(2)); };
+    r.space();
+    if r.at != r.src.len() { return Ok(Err(2)); }
+    let mut cur = &root;
+    let path = path.strip_prefix('.').unwrap_or(path);
+    if !path.is_empty() {
+        for seg in path.split('.') {
+            let next = match cur {
+                Json::Object(members) => members.iter().find(|(k, _)| k == seg).map(|(_, v)| v),
+                Json::Array(items) => {
+                    if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                        seg.parse::<usize>().ok().and_then(|i| items.get(i))
+                    } else { None }
+                }
+                _ => None,
+            };
+            let Some(v) = next else { return Ok(Err(0)); };
+            cur = v;
+        }
+    }
+    let out = match cur {
+        Json::Str(s) => s.clone(),
+        other => { let mut s = String::new(); write_val(other, &mut s); s }
+    };
+    Ok(Ok(Rc::from(out)))
+}
+"##;
+
 const RUNTIME_MATCHES: &str = r##"
 /// `secret.matches`: whether the two texts are the same. Every byte of
 /// `public` is compared, whatever the earlier ones gave.
@@ -655,6 +862,7 @@ const DET_MATH: &[&str] = &[
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
     (PROC, RUNTIME_PROC),
+    (&["json_get("], RUNTIME_JSON),
     (&["matches("], RUNTIME_MATCHES),
     (&["Held<"], super::held::RUNTIME_HELD),
     (WHOLE, RUNTIME_WHOLE),
