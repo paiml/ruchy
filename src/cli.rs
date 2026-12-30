@@ -262,10 +262,12 @@ fn on_host(
         ("build", _) => crate::build::cli(tail, &help),
         ("replace", _) => crate::replace::cli(tail, &help),
         ("judge", _) => crate::judge::cli(tail, &help),
-        ("run", [flag, apr, file]) if flag == "--policy" => {
+        ("run", [flag, apr, file]) if flag == "--policy" && !file.starts_with("--") => {
             run_with_policy(apr, file, &[], format_json, out)
         }
-        ("run", [flag, apr, file, sep, script_args @ ..]) if flag == "--policy" && sep == "--" => {
+        ("run", [flag, apr, file, sep, script_args @ ..])
+            if flag == "--policy" && !file.starts_with("--") && sep == "--" =>
+        {
             run_with_policy(apr, file, script_args, format_json, out)
         }
         ("serve", [flag, addr, file]) if flag == "--http" => serve_http(addr, file, err),
@@ -332,13 +334,17 @@ fn on_file(
         command_on(&target, engine, opts, input, out)
     };
     match rest {
-        [command, file] => run_cmd(command, file, false, &[]),
-        [command, flag, file] if flag == "--strict" => run_cmd(command, file, true, &[]),
-        [command, file, sep, script_args @ ..] if command == "run" && sep == "--" => {
+        [command, file] if !file.starts_with("--") => run_cmd(command, file, false, &[]),
+        [command, flag, file] if flag == "--strict" && !file.starts_with("--") => {
+            run_cmd(command, file, true, &[])
+        }
+        [command, file, sep, script_args @ ..]
+            if command == "run" && !file.starts_with("--") && sep == "--" =>
+        {
             run_cmd(command, file, false, script_args)
         }
         [command, flag, file, sep, script_args @ ..]
-            if command == "run" && flag == "--strict" && sep == "--" =>
+            if command == "run" && flag == "--strict" && !file.starts_with("--") && sep == "--" =>
         {
             run_cmd(command, file, true, script_args)
         }
@@ -1214,6 +1220,25 @@ fn bench_all(file: &str, module: &Module, opts: &CliOpts) -> Result<String, Stri
 /// text is in (see `crate::wasm`). The program is named `program` in
 /// what is reported.
 pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut dyn Write) -> u8 {
+    let Ok(args) = std::env::args_os()
+        .skip(1)
+        .map(std::ffi::OsString::into_string)
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        let _ = err.write_all(b"ruchy: every argument must be Unicode\n");
+        return USAGE;
+    };
+    run_packed_with_args(src, form, &args, out, err)
+}
+
+/// `run_packed` with explicit script arguments returned by `args ()`.
+pub fn run_packed_with_args(
+    src: &str,
+    form: u8,
+    script_args: &[String],
+    out: &mut (dyn Write + Send),
+    err: &mut dyn Write,
+) -> u8 {
     // The name with an extension tells `compile` the form.
     let named = match form {
         crate::wasm::YAML => "program.yaml",
@@ -1221,7 +1246,14 @@ pub fn run_packed(src: &str, form: u8, out: &mut (dyn Write + Send), err: &mut d
         _ => PACKED,
     };
     let (text, status) = match compile(src, named, false).and_then(no_secret_fault) {
-        Ok((module, ..)) => ran(PACKED, &module, &[], vm::Engine::Interpreter, false, out),
+        Ok((module, ..)) => ran(
+            PACKED,
+            &module,
+            script_args,
+            vm::Engine::Interpreter,
+            false,
+            out,
+        ),
         Err(problem) => (Err(format!("{PACKED}:{problem}\n")), REJECTED),
     };
     let _ = match text {

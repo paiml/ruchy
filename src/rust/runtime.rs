@@ -137,9 +137,27 @@ fn secret_env(name: &str) -> Result<Result<Rc<str>, u32>, Fault> {
 /// refused by public `env` (use `secret_env` instead).
 fn is_secret_env_name(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
-    ["TOKEN", "SECRET", "KEY", "PASSWORD", "PASSWD", "CREDENTIAL", "AUTH"]
-        .iter()
-        .any(|word| upper.contains(word))
+    [
+        "TOKEN",
+        "SECRET",
+        "KEY",
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "CREDENTIAL",
+        "CREDS",
+        "AUTH",
+        "BEARER",
+        "COOKIE",
+        "JWT",
+        "WEBHOOK",
+        "_PASS",
+        "_PWD",
+        "DATABASE_URL",
+        "PRIVATE",
+    ]
+    .iter()
+    .any(|word| upper.contains(word))
 }
 
 /// `env`: a public variable of the environment; secret-looking names are

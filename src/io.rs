@@ -81,14 +81,24 @@ fn read_file(path: &Value) -> Result<Value, Fault> {
 /// Substrings that mark an environment variable name as secret.
 /// Public `env` refuses any name whose uppercase form contains one of these
 /// before reading the environment; callers must use `secret_env` instead.
-const SECRET_ENV_TOKENS: [&str; 7] = [
+const SECRET_ENV_TOKENS: [&str; 17] = [
     "TOKEN",
     "SECRET",
     "KEY",
     "PASSWORD",
     "PASSWD",
+    "PASSPHRASE",
     "CREDENTIAL",
+    "CREDS",
     "AUTH",
+    "BEARER",
+    "COOKIE",
+    "JWT",
+    "WEBHOOK",
+    "_PASS",
+    "_PWD",
+    "DATABASE_URL",
+    "PRIVATE",
 ];
 
 /// Whether `name` looks like a secret environment variable.
@@ -402,8 +412,19 @@ mod tests {
             "SSH_KEY",
             "DB_PASSWORD",
             "USER_PASSWD",
+            "GPG_PASSPHRASE",
             "GCP_CREDENTIAL_FILE",
+            "AWS_CREDS",
             "OAUTH_CLIENT",
+            "API_BEARER",
+            "SESSION_COOKIE",
+            "APP_JWT",
+            "SLACK_WEBHOOK",
+            "DB_PASS",
+            "ADMIN_PWD",
+            "DATABASE_URL",
+            "TLS_PRIVATE_PEM",
+            "my_Jwt_Val",
         ] {
             is(&run(Prim::Env, &[s(secret)]), &no(DENIED));
         }

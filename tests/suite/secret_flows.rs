@@ -101,6 +101,13 @@ const FLOWS: &[Flow] = &[
     ),
     (
         "output",
+        "the name of an environment variable read",
+        "def f (k : secret Str) : Result Str IoError := env k\n",
+        TYPE,
+        true,
+    ),
+    (
+        "output",
         "the result of a function that is not secret",
         "def f (n : Str) : Result Str IoError := secret_env n\n",
         "found Result (secret Str) IoError",
@@ -806,46 +813,117 @@ fn paired_run_s3_noninterference_across_20_secret_pairs() {
 
 /// Public `env` refuses secret-looking variable names before reading the
 /// environment, while allowing public names; `secret_env` remains strictly
-/// taint-tracked as `secret Str`.
+/// taint-tracked as `secret Str`. Verified across `vm`, `jit`, and compiled
+/// Rust (`ruchy build -o`).
 #[test]
 fn public_env_refuses_secret_names_and_allows_public_ones() {
     let dir = std::env::temp_dir().join(format!("ruchy-safe-env-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let prog = dir.join("safe_env.ruchy");
-    std::fs::write(
-        &prog,
-        "def main : Result (Result Str IoError, Result Str IoError, Result Str IoError) IoError :=\n\
-         \x20 let a := env \"PUBLIC_CONFIG\"\n\
-         \x20 let b := env \"GITHUB_TOKEN\"\n\
-         \x20 let c := env \"API_SECRET_KEY\"\n\
-         \x20 Ok (a, b, c)\n",
-    )
-    .expect("write prog");
+    let denied_names = [
+        "GITHUB_TOKEN",
+        "github_token",
+        "API_SECRET_KEY",
+        "MY_SECRET",
+        "SSH_KEY",
+        "DB_PASSWORD",
+        "USER_PASSWD",
+        "GPG_PASSPHRASE",
+        "GCP_CREDENTIAL_FILE",
+        "AWS_CREDS",
+        "OAUTH_CLIENT",
+        "API_BEARER",
+        "SESSION_COOKIE",
+        "APP_JWT",
+        "my_Jwt_Val",
+        "SLACK_WEBHOOK",
+        "DB_PASS",
+        "ADMIN_PWD",
+        "DATABASE_URL",
+        "TLS_PRIVATE_PEM",
+    ];
+    let mut body = String::from(
+        "def check_denied (name : Str) : Result Bool IoError :=\n\
+         \x20 match env name\n\
+         \x20 | Err Denied => Ok true\n\
+         \x20 | _ => Ok false\n\
+         def main : Result (Result Str IoError, Result Str IoError, Bool) IoError :=\n\
+         \x20 let pub_v := env \"PUBLIC_CONFIG\"\n\
+         \x20 let miss_v := env \"RUCHY_DEFINITELY_UNSET_PUBLIC_VAR\"\n\
+         \x20 let mut all_denied := true\n",
+    );
+    for name in denied_names {
+        body.push_str(&format!(
+            "  all_denied := all_denied && (check_denied \"{name}\")?\n"
+        ));
+    }
+    body.push_str("  Ok (pub_v, miss_v, all_denied)\n");
+    std::fs::write(&prog, &body).expect("write prog");
     let bin = env!("CARGO_BIN_EXE_ruchy");
+    let want = "Ok (Ok \"hello\", Err NotFound, true)\n";
+    let add_envs = |cmd: &mut std::process::Command| {
+        cmd.env("PUBLIC_CONFIG", "hello")
+            .env_remove("RUCHY_DEFINITELY_UNSET_PUBLIC_VAR");
+        for name in denied_names {
+            cmd.env(name, "top-secret-value");
+        }
+    };
     for engine in ["vm", "jit"] {
-        let out = std::process::Command::new(bin)
-            .args(["run", "--engine", engine])
-            .arg(&prog)
-            .env("PUBLIC_CONFIG", "hello")
-            .env("GITHUB_TOKEN", "top-secret-token")
-            .env("API_SECRET_KEY", "top-secret-key")
-            .output()
-            .expect("run");
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["run", "--engine", engine]).arg(&prog);
+        add_envs(&mut cmd);
+        let out = cmd.output().expect("run");
         assert_eq!(out.status.code(), Some(0), "{engine}: {:?}", out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(
-            stdout, "Ok (Ok \"hello\", Err Denied, Err Denied)\n",
-            "{engine}: {stdout}"
-        );
+        assert_eq!(stdout, want, "{engine}: {stdout}");
         assert!(!stdout.contains("top-secret"));
     }
+    // Compiled Rust (`ruchy build -o`) parity.
+    let compiled = dir.join("safe_env_bin");
+    let build = std::process::Command::new(bin)
+        .args(["build", "-o"])
+        .arg(&compiled)
+        .arg(&prog)
+        .output()
+        .expect("build");
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let mut cmd = std::process::Command::new(&compiled);
+    add_envs(&mut cmd);
+    let out = cmd.output().expect("run compiled");
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout, want, "compiled: {stdout}");
+    assert!(!stdout.contains("top-secret"));
+
+    // `secret_env "GITHUB_TOKEN"` still succeeds and renders as `<secret>`.
+    let sec_prog = dir.join("secret_token.ruchy");
+    std::fs::write(
+        &sec_prog,
+        "def main : Result (secret Str) IoError := secret_env \"GITHUB_TOKEN\"\n",
+    )
+    .expect("write sec_prog");
+    let sec_out = std::process::Command::new(bin)
+        .arg("run")
+        .arg(&sec_prog)
+        .env("GITHUB_TOKEN", "ghp_super_secret_token")
+        .output()
+        .expect("run secret_env");
+    assert_eq!(sec_out.status.code(), Some(0));
+    let sec_stdout = String::from_utf8_lossy(&sec_out.stdout);
+    assert_eq!(sec_stdout, "Ok <secret>\n");
+    assert!(!sec_stdout.contains("ghp_super_secret_token"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// `args ()` returns arguments passed after `--` to `ruchy run` (and empty
-/// when none are passed).
+/// `args ()` returns arguments passed after `--` to `ruchy run`, matches
+/// compiled Rust (`ruchy build -o`), and rejects malformed `--` invocations.
 #[test]
-fn cli_args_passes_script_arguments_to_vm_and_jit() {
+fn cli_args_passes_script_arguments_to_vm_jit_and_compiled() {
     let dir = std::env::temp_dir().join(format!("ruchy-cli-args-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
     let prog = dir.join("args.ruchy");
@@ -864,6 +942,27 @@ fn cli_args_passes_script_arguments_to_vm_and_jit() {
             String::from_utf8_lossy(&with_args.stdout),
             "Ok [\"alpha\", \"beta\"]\n"
         );
+        // Flags after `--` are passed verbatim to the script, not parsed by ruchy.
+        let with_flags = std::process::Command::new(bin)
+            .args(["run", "--engine", engine])
+            .arg(&prog)
+            .args(["--", "--engine", "vm", "--strict"])
+            .output()
+            .expect("run with flags");
+        assert_eq!(with_flags.status.code(), Some(0));
+        assert_eq!(
+            String::from_utf8_lossy(&with_flags.stdout),
+            "Ok [\"--engine\", \"vm\", \"--strict\"]\n"
+        );
+        // Trailing `--` with no script args gives empty vec.
+        let empty_sep = std::process::Command::new(bin)
+            .args(["run", "--engine", engine])
+            .arg(&prog)
+            .arg("--")
+            .output()
+            .expect("run with empty --");
+        assert_eq!(empty_sep.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&empty_sep.stdout), "Ok []\n");
         let no_args = std::process::Command::new(bin)
             .args(["run", "--engine", engine])
             .arg(&prog)
@@ -872,5 +971,45 @@ fn cli_args_passes_script_arguments_to_vm_and_jit() {
         assert_eq!(no_args.status.code(), Some(0));
         assert_eq!(String::from_utf8_lossy(&no_args.stdout), "Ok []\n");
     }
+    // Malformed `--` without `<file>` must return USAGE (exit 2), never treat `--` as `<file>`.
+    for bad in [
+        &["run", "--"][..],
+        &["run", "--", "alpha"],
+        &["run", "--strict", "--", "alpha"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(bad)
+            .output()
+            .expect("bad cli");
+        assert_eq!(out.status.code(), Some(2), "{bad:?}: {:?}", out.stderr);
+    }
+    // Compiled Rust (`ruchy build -o`) parity.
+    let compiled = dir.join("args_bin");
+    let build = std::process::Command::new(bin)
+        .args(["build", "-o"])
+        .arg(&compiled)
+        .arg(&prog)
+        .output()
+        .expect("build");
+    assert_eq!(
+        build.status.code(),
+        Some(0),
+        "build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let bin_args = std::process::Command::new(&compiled)
+        .args(["alpha", "beta"])
+        .output()
+        .expect("run compiled with args");
+    assert_eq!(bin_args.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&bin_args.stdout),
+        "Ok [\"alpha\", \"beta\"]\n"
+    );
+    let bin_no_args = std::process::Command::new(&compiled)
+        .output()
+        .expect("run compiled without args");
+    assert_eq!(bin_no_args.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&bin_no_args.stdout), "Ok []\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
