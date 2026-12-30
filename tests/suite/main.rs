@@ -17,6 +17,7 @@ mod frozen;
 mod fuzz_frontend;
 mod grammar;
 mod ir;
+mod json_get;
 mod m1_soundness_gate;
 mod m3_determinism_bake_gate;
 mod m4_str_and_rattle_ux;

@@ -1194,6 +1194,7 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         Prim::Nat => args[0].clone(),
         Prim::WrappingAdd | Prim::WrappingSub | Prim::WrappingMul => wrapped(prim, args)?,
         Prim::Sum => summed(&args[0])?,
+        Prim::JsonGet => json_get(&args[0], &args[1])?,
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
         _ => crate::aprender::call(prim, args)
@@ -1223,6 +1224,17 @@ fn wrapped(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         Prim::WrappingSub => a.wrapping_sub(*b),
         _ => a.wrapping_mul(*b),
     }))
+}
+
+/// `json_get src path`: extracts a value from JSON text by dot-separated path.
+fn json_get(src: &Value, path: &Value) -> Result<Value, Fault> {
+    let (Value::Str(src), Value::Str(path)) = (src, path) else {
+        return Err(bad("`json_get` of a value that is not a Str"));
+    };
+    Ok(match crate::json::query(src, path) {
+        Ok(text) => crate::aprender::variant(crate::aprender::OK, vec![Value::Str(Rc::from(text))]),
+        Err(code) => crate::aprender::err(code, Vec::new()),
+    })
 }
 
 /// Adds from the left, starting from 0.0.

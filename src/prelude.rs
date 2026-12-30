@@ -500,6 +500,7 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Nat -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
         false,
     ),
+    ("json_get", "Str -> Str -> Result Str IoError", false),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the

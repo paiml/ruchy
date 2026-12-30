@@ -159,6 +159,7 @@ pub(crate) enum Prim {
     ExecOk,
     Pipe,
     ExecTimeout,
+    JsonGet,
     /// The call of a tool on another server.
     McpCall,
 }
@@ -300,6 +301,7 @@ impl Prim {
             "exec_ok" => Prim::ExecOk,
             "pipe" => Prim::Pipe,
             "exec_timeout" => Prim::ExecTimeout,
+            "json_get" => Prim::JsonGet,
             "tool" => Prim::McpCall,
             _ => return None,
         })
@@ -398,7 +400,8 @@ impl Prim {
             | Prim::WriteFile
             | Prim::AppendFile
             | Prim::Exec
-            | Prim::ExecOk => 2,
+            | Prim::ExecOk
+            | Prim::JsonGet => 2,
             Prim::Fold
             | Prim::ClampF64
             | Prim::LerpF64

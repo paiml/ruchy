@@ -156,6 +156,36 @@ pub fn read(src: &str) -> Result<Json, Error> {
     Ok(value)
 }
 
+/// Parses `src` as JSON and walks dot-separated `path`, stripping any leading `.`.
+/// Returns `Ok(text)` (unquoted for strings, compact JSON otherwise),
+/// `Err(NOT_FOUND)` for missing keys or out-of-bounds indices, or
+/// `Err(NOT_TEXT)` for malformed JSON.
+pub fn query(src: &str, path: &str) -> Result<String, u32> {
+    let root = read(src).map_err(|_| crate::io::NOT_TEXT)?;
+    let mut cur = &root;
+    let path = path.strip_prefix('.').unwrap_or(path);
+    if !path.is_empty() {
+        for seg in path.split('.') {
+            cur = match cur {
+                Json::Object(members) => members.iter().find(|(k, _)| k == seg).map(|(_, v)| v),
+                Json::Array(items) => {
+                    if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                        seg.parse::<usize>().ok().and_then(|i| items.get(i))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+            .ok_or(crate::io::NOT_FOUND)?;
+        }
+    }
+    Ok(match cur {
+        Json::Str(s) => s.clone(),
+        other => other.write(),
+    })
+}
+
 struct Reader<'a> {
     src: &'a [u8],
     text: &'a str,
@@ -633,5 +663,29 @@ mod tests {
                 let _ = read(&changed.iter().collect::<String>());
             }
         }
+    }
+
+    #[test]
+    fn query_walks_paths_and_formats_values() {
+        let doc = r#"{"number":42,"state":"OPEN","author":{"login":"bot"},"labels":[{"name":"p0"}],"ok":true,"empty":null,"pi":3.5}"#;
+        assert_eq!(query(doc, "state"), Ok("OPEN".to_string()));
+        assert_eq!(query(doc, ".state"), Ok("OPEN".to_string()));
+        assert_eq!(query(doc, "number"), Ok("42".to_string()));
+        assert_eq!(query(doc, "author.login"), Ok("bot".to_string()));
+        assert_eq!(query(doc, ".author.login"), Ok("bot".to_string()));
+        assert_eq!(query(doc, "labels.0.name"), Ok("p0".to_string()));
+        assert_eq!(query(doc, "ok"), Ok("true".to_string()));
+        assert_eq!(query(doc, "empty"), Ok("null".to_string()));
+        assert_eq!(query(doc, "pi"), Ok("3.5".to_string()));
+        assert_eq!(query(doc, "author"), Ok(r#"{"login":"bot"}"#.to_string()));
+        assert_eq!(query(doc, "labels"), Ok(r#"[{"name":"p0"}]"#.to_string()));
+        assert_eq!(query(doc, ""), Ok(doc.to_string()));
+        assert_eq!(query(doc, "."), Ok(doc.to_string()));
+        assert_eq!(query(r#"[{"number":7}]"#, ".0.number"), Ok("7".to_string()));
+        assert_eq!(query(doc, "missing"), Err(crate::io::NOT_FOUND));
+        assert_eq!(query(doc, "labels.1.name"), Err(crate::io::NOT_FOUND));
+        assert_eq!(query(doc, "labels.x"), Err(crate::io::NOT_FOUND));
+        assert_eq!(query(doc, "state.sub"), Err(crate::io::NOT_FOUND));
+        assert_eq!(query("{", "state"), Err(crate::io::NOT_TEXT));
     }
 }
