@@ -7,4 +7,5 @@ aprender-solve
 aprender-sparse
 aprender-tensor
 ruchy
+ruchy-cot
 ruchy-embed

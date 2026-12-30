@@ -1,7 +1,7 @@
 //! Zero-dependency policy: a build of `ruchy` needs no package but `ruchy`,
-//! `ruchy-embed` has zero dependencies total (neither normal, build, nor dev),
-//! and every package resolved by the workspace tests is on `allowlist.txt` and
-//! comes from crates.io or a paiml repository.
+//! `ruchy-cot` and `ruchy-embed` have zero dependencies total (neither normal,
+//! build, nor dev), and every package resolved by the workspace tests is on
+//! `allowlist.txt` and comes from crates.io or a paiml repository.
 
 use ruchy::json::{self, Json};
 use std::collections::HashMap;
@@ -10,7 +10,8 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 2] = ["ruchy", "ruchy-embed"];
+const WORKSPACE_CRATES: [&str; 3] = ["ruchy", "ruchy-cot", "ruchy-embed"];
+const ZERO_DEP_WORKSPACE_CRATES: [&str; 2] = ["ruchy-cot", "ruchy-embed"];
 
 /// What a lock file holds that the allowlist does not let in.
 fn problems(lock: &str, allowed: &str) -> Vec<String> {
@@ -77,12 +78,12 @@ fn metadata_problems(text: &str, allowed: &str) -> (usize, Vec<String>) {
     (nodes.len(), out)
 }
 
-/// What is wrong with the dependencies `ruchy` and `ruchy-embed` declare in
-/// the JSON of `cargo metadata`, for any target:
+/// What is wrong with the dependencies `ruchy`, `ruchy-cot`, and `ruchy-embed`
+/// declare in the JSON of `cargo metadata`, for any target:
 /// - `ruchy`: a build must need none, and the tests must need the paiml
 ///   packages of the allowlist and no other.
-/// - `ruchy-embed` (when present in workspace metadata): must declare zero
-///   dependencies total (normal, dev, or build).
+/// - `ruchy-cot` and `ruchy-embed` (when present in workspace metadata): must
+///   declare zero dependencies total (normal, dev, or build).
 fn declared_problems(text: &str, allowed: &str) -> Vec<String> {
     let doc = json::read(text).expect("valid cargo metadata json");
     let Some(Json::Array(packages)) = doc.get("packages") else {
@@ -119,19 +120,19 @@ fn declared_problems(text: &str, allowed: &str) -> Vec<String> {
         }
     }
 
-    if let Some(embed) = packages.iter().find(|p| named(p, "ruchy-embed")) {
-        let Some(Json::Array(declared)) = embed.get("dependencies") else {
-            panic!("missing dependencies of ruchy-embed in cargo metadata");
-        };
-        for dependency in declared {
-            let name = dependency.get("name").and_then(Json::as_str).expect("name");
-            let kind = dependency
-                .get("kind")
-                .and_then(Json::as_str)
-                .unwrap_or("normal");
-            out.push(format!(
-                "ruchy-embed must have 0 deps, found {name} ({kind})"
-            ));
+    for leaf in ZERO_DEP_WORKSPACE_CRATES {
+        if let Some(pkg) = packages.iter().find(|p| named(p, leaf)) {
+            let Some(Json::Array(declared)) = pkg.get("dependencies") else {
+                panic!("missing dependencies of {leaf} in cargo metadata");
+            };
+            for dependency in declared {
+                let name = dependency.get("name").and_then(Json::as_str).expect("name");
+                let kind = dependency
+                    .get("kind")
+                    .and_then(Json::as_str)
+                    .unwrap_or("normal");
+                out.push(format!("{leaf} must have 0 deps, found {name} ({kind})"));
+            }
         }
     }
 
@@ -158,6 +159,7 @@ fn a_package_that_is_not_allowed_is_reported() {
         ["from somewhere else: git+https://example.com/x/aprender?rev=1#1"]
     );
     assert!(problems("[[package]]\nname = \"ruchy\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-cot\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
 }
 
@@ -221,12 +223,19 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let text = String::from_utf8(out.stdout).expect("utf8 metadata");
     let (seen, found) = metadata_problems(&text, ALLOWED);
     assert!(found.is_empty(), "{found:#?}");
+    let has_cot = root.join("crates/ruchy-cot/Cargo.toml").exists();
     let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
-    let min_pkgs = if has_embed { 7 } else { 6 };
+    let min_pkgs = 6 + usize::from(has_cot) + usize::from(has_embed);
     assert!(
         seen >= min_pkgs,
         "expected >= {min_pkgs} resolved packages, got {seen}"
     );
+    if has_cot {
+        assert!(
+            text.contains("\"name\":\"ruchy-cot\"") || text.contains("\"name\": \"ruchy-cot\""),
+            "workspace metadata must include ruchy-cot"
+        );
+    }
     if has_embed {
         assert!(
             text.contains("\"name\":\"ruchy-embed\"") || text.contains("\"name\": \"ruchy-embed\""),
@@ -303,4 +312,37 @@ fn ruchy_embed_dependency_and_missing_package_negative_tests() {
         declared_problems(missing, allowed),
         ["missing package `ruchy` in cargo metadata"]
     );
+}
+
+#[test]
+fn ruchy_cot_dependency_negative_tests() {
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\n";
+    let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
+
+    // Clean workspace: ruchy has only allowed dev-dep, ruchy-cot has 0 deps.
+    let clean = format!(
+        r#"{{"packages": [
+            {{"name": "ruchy", "dependencies": [{dev}]}},
+            {{"name": "ruchy-cot", "dependencies": []}}
+        ]}}"#
+    );
+    assert!(declared_problems(&clean, allowed).is_empty());
+
+    // Planted-crate negative tests on ruchy-cot (normal, dev, build).
+    for (kind, label) in [
+        ("null", "normal"),
+        (r#""dev""#, "dev"),
+        (r#""build""#, "build"),
+    ] {
+        let planted = format!(
+            r#"{{"packages": [
+                {{"name": "ruchy", "dependencies": [{dev}]}},
+                {{"name": "ruchy-cot", "dependencies": [{{"name": "serde", "kind": {kind}}}]}}
+            ]}}"#
+        );
+        assert_eq!(
+            declared_problems(&planted, allowed),
+            [format!("ruchy-cot must have 0 deps, found serde ({label})")]
+        );
+    }
 }

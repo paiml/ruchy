@@ -878,12 +878,14 @@ mod tests {
         let registry = "source = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let release = format!("version = \"{APRENDER_VERSION}\"\n");
         let ours = |p: &&&str| p.starts_with("name = \"aprender-");
-        let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
+        let is_workspace_leaf = |p: &&&str| {
+            p.starts_with("name = \"ruchy-embed\"\n") || p.starts_with("name = \"ruchy-cot\"\n")
+        };
         assert_eq!(packages.iter().filter(ours).count(), 5);
-        let embed_count = packages.iter().filter(is_embed).count();
-        assert!(embed_count <= 1);
-        assert_eq!(packages.len(), 6 + embed_count);
-        for p in packages.iter().filter(is_embed) {
+        let leaf_count = packages.iter().filter(is_workspace_leaf).count();
+        assert!(leaf_count <= 2);
+        assert_eq!(packages.len(), 6 + leaf_count);
+        for p in packages.iter().filter(is_workspace_leaf) {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
                 "{p}"

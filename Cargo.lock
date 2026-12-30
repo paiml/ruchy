@@ -44,5 +44,9 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruchy-cot"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-embed"
 version = "0.1.0"
