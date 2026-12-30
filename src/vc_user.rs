@@ -8,6 +8,7 @@ use crate::ir::Module;
 use crate::oblige::Obligation;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::io::Read;
 
 /// Isolated namespace wrapping user-supplied Lean 4 theorems.
 pub const USER_NS: &str = "RuchyUserProofs";
@@ -15,9 +16,11 @@ pub const USER_NS: &str = "RuchyUserProofs";
 /// Maximum accepted size of a user Lean proof file (256 KiB).
 pub const MAX_USER_BYTES: usize = 256 * 1024;
 
-/// Maximum `Int` variables to instantiate for 1-arg and 2-arg helper lemmas.
+/// Maximum `Int` variables to instantiate for 1-arg and 2-arg helper lemmas,
+/// and maximum total helper instantiations emitted per obligation.
 const MAX_UNARY_VARS: usize = 12;
 const MAX_BINARY_VARS: usize = 6;
+const MAX_HELPER_STEPS: usize = 64;
 
 /// Identifiers forbidden anywhere (including as dot-separated segments) in
 /// user-supplied Lean 4 proofs to prevent soundness escapes, metaprogramming,
@@ -34,11 +37,21 @@ const FORBIDDEN: &[&str] = &[
     "partial",
     "native_decide",
     "ofReduceBool",
+    "ofReduceNat",
     "trustCompiler",
     "implemented_by",
     "extern",
     "skipKernelTC",
     "debug",
+    "lcProof",
+    "lcErased",
+    "lcCast",
+    "lcUnreachable",
+    // Stdout / trace / diagnostic tactics
+    "trace",
+    "trace_state",
+    "dbg_trace",
+    "show_term",
     // Commands / metaprogramming / environment mutation
     "set_option",
     "import",
@@ -50,9 +63,14 @@ const FORBIDDEN: &[&str] = &[
     "section",
     "variable",
     "universe",
+    "universes",
+    "include",
+    "omit",
     "mutual",
     "noncomputable",
     "deriving",
+    "private",
+    "protected",
     "local",
     "scoped",
     "notation",
@@ -66,12 +84,34 @@ const FORBIDDEN: &[&str] = &[
     "macro_rules",
     "elab",
     "elab_rules",
+    "run_elab",
+    "term_elab",
+    "command_elab",
+    "builtin_syntax",
+    "builtin_macro",
+    "builtin_elab",
+    "builtin_tactic",
+    "builtin_notation",
+    "builtin_infix",
+    "builtin_infixl",
+    "builtin_infixr",
+    "builtin_prefix",
+    "builtin_postfix",
     "declare_syntax_cat",
     "run_cmd",
     "run_meta",
+    "init",
+    "builtin_init",
     "initialize",
     "builtin_initialize",
     "register_simp_attr",
+    "simproc",
+    "dsimproc",
+    "simproc_decl",
+    "dsimproc_decl",
+    "builtin_simproc",
+    "builtin_dsimproc",
+    "unif_hint",
     // Non-theorem declarations (prevent shadowing Int, Not, <=, etc.)
     "def",
     "abbrev",
@@ -124,7 +164,7 @@ fn is_plain_theorem_name(name: &str) -> bool {
     };
     is_ident_start(first)
         && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '\''))
-        && !matches!(name, "theorem" | "private" | "by" | "where" | "in" | "let")
+        && !matches!(name, "theorem" | "by" | "where" | "in" | "let")
 }
 
 fn check_chars(source: &str) -> Result<(), String> {
@@ -155,13 +195,27 @@ fn check_chars(source: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Length of a Lean 4 block/doc comment opener at `i`: 3 for `/--` or `/-!`,
+/// 2 for `/-`, or 0 otherwise.
+fn block_comment_open_len(bytes: &[u8], i: usize) -> usize {
+    if bytes.get(i) != Some(&b'/') || bytes.get(i + 1) != Some(&b'-') {
+        return 0;
+    }
+    if matches!(bytes.get(i + 2), Some(b'-' | b'!')) {
+        3
+    } else {
+        2
+    }
+}
+
 fn skip_block_comment(bytes: &[u8], mut i: usize) -> Result<usize, String> {
     let mut depth = 1usize;
-    i += 2;
+    i += block_comment_open_len(bytes, i);
     while i < bytes.len() && depth > 0 {
-        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'-') {
+        let open = block_comment_open_len(bytes, i);
+        if open > 0 {
             depth += 1;
-            i += 2;
+            i += open;
         } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'/') {
             depth -= 1;
             i += 2;
@@ -173,20 +227,6 @@ fn skip_block_comment(bytes: &[u8], mut i: usize) -> Result<usize, String> {
         return Err("unclosed block comment `/-` in user Lean proofs".into());
     }
     Ok(i)
-}
-
-fn skip_string(bytes: &[u8], mut i: usize) -> Result<usize, String> {
-    i += 1;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            i += 2;
-        } else if bytes[i] == b'"' {
-            return Ok(i + 1);
-        } else {
-            i += 1;
-        }
-    }
-    Err("unclosed string literal in user Lean proofs".into())
 }
 
 fn scan_ident(source: &str, mut i: usize) -> Result<(Tok, usize), String> {
@@ -244,7 +284,7 @@ fn skip_trivia(bytes: &[u8], i: usize) -> Result<Option<usize>, String> {
     if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
         return Ok(Some(skip_line_comment(bytes, i)));
     }
-    if b == b'/' && bytes.get(i + 1) == Some(&b'-') {
+    if block_comment_open_len(bytes, i) > 0 {
         return Ok(Some(skip_block_comment(bytes, i)?));
     }
     Ok(None)
@@ -255,7 +295,8 @@ fn next_token(source: &str, bytes: &[u8], i: usize) -> Result<(Option<Tok>, usiz
         return Ok((None, next));
     }
     match bytes[i] {
-        b'"' => Ok((Some(Tok::Other), skip_string(bytes, i)?)),
+        b'"' => Err("string literals (`\"`) are forbidden in user Lean proofs".into()),
+        b'\'' => Err("character literals (`'`) are forbidden in user Lean proofs".into()),
         b'#' => Err("forbidden `#` command in user Lean proofs".into()),
         b'@' if bytes.get(i + 1) == Some(&b'[') => {
             Err("forbidden attribute `@[` in user Lean proofs".into())
@@ -326,14 +367,7 @@ fn check_leading_theorem(tokens: &[Tok]) -> Result<(), String> {
     let Some(first) = tokens.first() else {
         return Err("user Lean proofs file contains no `theorem` declarations".into());
     };
-    let ok = match first {
-        Tok::Ident(s) if s == "theorem" => true,
-        Tok::Ident(s) if s == "private" => {
-            matches!(tokens.get(1), Some(Tok::Ident(t)) if t == "theorem")
-        }
-        _ => false,
-    };
-    if !ok {
+    if !matches!(first, Tok::Ident(s) if s == "theorem") {
         return Err("user Lean proofs must begin with a `theorem` declaration".into());
     }
     Ok(())
@@ -356,6 +390,19 @@ fn validate_theorem_name<'a>(
     Ok(name.as_str())
 }
 
+fn update_depth(tok: &Tok, depth: &mut usize) -> Result<(), String> {
+    match tok {
+        Tok::LParen | Tok::LBrace | Tok::LBracket => *depth += 1,
+        Tok::RParen | Tok::RBrace | Tok::RBracket => {
+            *depth = depth
+                .checked_sub(1)
+                .ok_or_else(|| "unmatched closing delimiter in user Lean proofs".to_string())?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl UserProofs {
     /// Validates and parses a user-supplied Lean 4 proof source string.
     pub fn parse(source: &str) -> Result<Self, String> {
@@ -368,20 +415,19 @@ impl UserProofs {
         let mut all_theorems = Vec::new();
         let mut depth = 0usize;
         for (idx, tok) in tokens.iter().enumerate() {
-            match tok {
-                Tok::LParen | Tok::LBrace | Tok::LBracket => depth += 1,
-                Tok::RParen | Tok::RBrace | Tok::RBracket => depth = depth.saturating_sub(1),
-                Tok::Ident(s) if s == "theorem" && depth == 0 => {
-                    let name = validate_theorem_name(&tokens, idx, &mut seen)?;
-                    if name.starts_with("ob_") {
-                        obligations.insert(name.to_string());
-                    } else if let Some(arity) = parse_int_arity(&tokens, idx + 2) {
-                        helpers.push((name.to_string(), arity));
-                    }
-                    all_theorems.push(name.to_string());
+            update_depth(tok, &mut depth)?;
+            if matches!(tok, Tok::Ident(s) if s == "theorem") && depth == 0 {
+                let name = validate_theorem_name(&tokens, idx, &mut seen)?;
+                if name.starts_with("ob_") {
+                    obligations.insert(name.to_string());
+                } else if let Some(arity) = parse_int_arity(&tokens, idx + 2) {
+                    helpers.push((name.to_string(), arity));
                 }
-                _ => {}
+                all_theorems.push(name.to_string());
             }
+        }
+        if depth != 0 {
+            return Err("unclosed delimiter in user Lean proofs".into());
         }
         if all_theorems.is_empty() {
             return Err("user Lean proofs file contains no `theorem` declarations".into());
@@ -394,9 +440,20 @@ impl UserProofs {
         })
     }
 
-    /// Reads and validates a user-supplied Lean 4 proof file from disk.
+    /// Reads and validates a user-supplied Lean 4 proof file from disk with a
+    /// bounded read (`MAX_USER_BYTES + 1`) before allocating.
     pub fn from_file(path: &str) -> Result<Self, String> {
-        let src = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        let mut buf = Vec::new();
+        file.take((MAX_USER_BYTES + 1) as u64)
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("{path}: {e}"))?;
+        if buf.len() > MAX_USER_BYTES {
+            return Err(format!(
+                "{path}: user Lean proofs exceed {MAX_USER_BYTES} byte limit"
+            ));
+        }
+        let src = String::from_utf8(buf).map_err(|e| format!("{path}: invalid UTF-8: {e}"))?;
         Self::parse(&src).map_err(|e| format!("{path}: {e}"))
     }
 
@@ -416,7 +473,7 @@ impl UserProofs {
     }
 
     /// Emits the isolated `namespace RuchyUserProofs ... end RuchyUserProofs` block.
-    pub(super) fn emit_prelude(&self, out: &mut String) {
+    fn emit_prelude(&self, out: &mut String) {
         let _ = write!(
             out,
             "\nnamespace {USER_NS}\n{}\nend {USER_NS}\n",
@@ -426,7 +483,7 @@ impl UserProofs {
 
     /// Emits the tactic body bridging Ruchy's canonical `thm` signature to
     /// `RuchyUserProofs.{thm}`.
-    pub(super) fn direct_proof(&self, thm: &str, sig: &str) -> String {
+    fn direct_proof(&self, thm: &str, sig: &str) -> String {
         let (vars, hyps) = binder_names(sig);
         let mut all_args = vars.clone();
         all_args.extend(hyps.iter().cloned());
@@ -444,30 +501,18 @@ impl UserProofs {
         }
     }
 
-    /// Emits a tactic block that tries `base_branches` first, then instantiates
-    /// the user's helper facts on the obligation's `Int` variables and runs `omega`.
-    pub(super) fn helper_branch(&self, sig: &str) -> Option<String> {
+    /// Emits a bounded tactic branch instantiating user helper facts on the
+    /// obligation's `Int` variables followed by `omega`.
+    fn helper_branch(&self, sig: &str) -> Option<String> {
         if self.helpers.is_empty() {
             return None;
         }
         let (vars, _) = binder_names(sig);
         let mut steps = Vec::new();
         for (name, arity) in &self.helpers {
-            match *arity {
-                0 => steps.push(format!("have _ := {USER_NS}.{name}")),
-                1 => {
-                    for v in vars.iter().take(MAX_UNARY_VARS) {
-                        steps.push(format!("have _ := {USER_NS}.{name} {v}"));
-                    }
-                }
-                2 if vars.len() <= MAX_BINARY_VARS => {
-                    for u in &vars {
-                        for v in &vars {
-                            steps.push(format!("have _ := {USER_NS}.{name} {u} {v}"));
-                        }
-                    }
-                }
-                _ => {}
+            push_helper_steps(name, *arity, &vars, &mut steps);
+            if steps.len() >= MAX_HELPER_STEPS {
+                break;
             }
         }
         if steps.is_empty() {
@@ -478,8 +523,41 @@ impl UserProofs {
     }
 }
 
+fn push_step(steps: &mut Vec<String>, line: String) -> bool {
+    if steps.len() >= MAX_HELPER_STEPS {
+        return false;
+    }
+    steps.push(line);
+    true
+}
+
+fn push_helper_steps(name: &str, arity: usize, vars: &[String], steps: &mut Vec<String>) {
+    match arity {
+        0 => {
+            push_step(steps, format!("have _ := {USER_NS}.{name}"));
+        }
+        1 => {
+            for v in vars.iter().take(MAX_UNARY_VARS) {
+                if !push_step(steps, format!("have _ := {USER_NS}.{name} {v}")) {
+                    return;
+                }
+            }
+        }
+        2 if vars.len() <= MAX_BINARY_VARS => {
+            for u in vars {
+                for v in vars {
+                    if !push_step(steps, format!("have _ := {USER_NS}.{name} {u} {v}")) {
+                        return;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Rewrites one theorem block emitted by `vc::file` to bridge direct user
-/// proofs or append user helper-lemma instantiation after `omega`.
+/// proofs or append user helper-lemma instantiation after the existing tactic.
 fn rewrite_theorem_body(thm: &str, sig: &str, body: &str, user: &UserProofs) -> String {
     if user.has_obligation(thm) {
         return user.direct_proof(thm, sig);
@@ -493,7 +571,8 @@ fn rewrite_theorem_body(thm: &str, sig: &str, body: &str, user: &UserProofs) -> 
     if body.starts_with("  first\n") {
         format!("{body}  | {helper}\n")
     } else {
-        format!("  first\n  | omega\n  | {helper}\n")
+        let orig = body.trim();
+        format!("  first\n  | ({orig})\n  | {helper}\n")
     }
 }
 
@@ -534,18 +613,20 @@ pub fn file_with_proofs(module: &Module, found: &[Obligation], user: &UserProofs
 }
 
 /// Extracts `(int_vars, hyp_names)` from a signature produced by `Walk::format_lean`.
-pub(super) fn binder_names(sig: &str) -> (Vec<String>, Vec<String>) {
+fn binder_names(sig: &str) -> (Vec<String>, Vec<String>) {
     let head = sig.split_once(" :\n    ").map_or(sig, |(h, _)| h);
     let mut vars = Vec::new();
     let mut hyps = Vec::new();
+    let mut skip_first = false;
     if let Some(rest) = head.strip_prefix(" (") {
         if let Some((names, _)) = rest.split_once(" : Int)") {
             for v in names.split_whitespace() {
                 vars.push(v.to_string());
             }
+            skip_first = true;
         }
     }
-    for line in head.lines().skip(1) {
+    for line in head.lines().skip(usize::from(skip_first)) {
         if let Some(rest) = line.trim_start().strip_prefix('(') {
             if let Some((name, _)) = rest.split_once(" : ") {
                 hyps.push(name.trim().to_string());

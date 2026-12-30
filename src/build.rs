@@ -65,8 +65,12 @@ fn run_rustc(
     Ok(())
 }
 
-pub(crate) fn cli(args: &[String], help: &str) -> (Result<String, String>, u8) {
-    match cli_inner(args, help) {
+pub(crate) fn cli(
+    args: &[String],
+    help: &str,
+    cli_proofs: Option<&str>,
+) -> (Result<String, String>, u8) {
+    match cli_inner(args, help, cli_proofs) {
         Ok(s) => (Ok(s), 0),
         Err((e, c)) => (Err(e), c),
     }
@@ -144,14 +148,38 @@ fn select_schedule(
     })
 }
 
-fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
+fn parse_source(file: &str, src: &str) -> Result<crate::ast::Program, crate::Error> {
+    if crate::yaml::names(file) {
+        crate::yaml::parse(src)
+    } else if crate::english::names(file) {
+        crate::english::parse(src)
+    } else {
+        crate::parse::parse(src)
+    }
+}
+
+fn validate_build_flags(prove: bool, strict: bool, has_proofs: bool) -> Result<(), (String, u8)> {
+    if strict && !prove {
+        return Err(("build: --strict requires --prove\n".into(), 2));
+    }
+    if has_proofs && !prove {
+        return Err(("build: --proofs requires --prove\n".into(), 2));
+    }
+    Ok(())
+}
+
+fn cli_inner(
+    args: &[String],
+    help: &str,
+    cli_proofs: Option<&str>,
+) -> Result<String, (String, u8)> {
     let (mut prove, mut native, mut size, mut emit_asm, mut strict) =
         (false, false, false, false, false);
     let (mut out_path, mut file, mut i) = (None::<PathBuf>, None::<String>, 0usize);
     let (mut schedule, mut policy_path, mut proofs_path) = (
         None::<crate::rust::RustSchedule>,
         None::<String>,
-        None::<String>,
+        cli_proofs.map(str::to_string),
     );
     while i < args.len() {
         match args[i].as_str() {
@@ -201,19 +229,10 @@ fn cli_inner(args: &[String], help: &str) -> Result<String, (String, u8)> {
         }
         i += 1;
     }
-    if strict && !prove {
-        return Err(("build: --strict requires --prove\n".into(), 2));
-    }
+    validate_build_flags(prove, strict, proofs_path.is_some())?;
     let file = file.ok_or_else(|| (help.to_string(), 2))?;
     let src = std::fs::read_to_string(&file).map_err(cannot("read", &file))?;
-    let parsed = if crate::yaml::names(&file) {
-        crate::yaml::parse(&src)
-    } else if crate::english::names(&file) {
-        crate::english::parse(&src)
-    } else {
-        crate::parse::parse(&src)
-    };
-    let ast = parsed.map_err(cannot("parse", &file))?;
+    let ast = parse_source(&file, &src).map_err(cannot("parse", &file))?;
     let typed = crate::check::check(&ast).map_err(cannot("check", &file))?;
     let module = crate::lower::lower(&typed);
     module.verify().map_err(cannot("verify", &file))?;

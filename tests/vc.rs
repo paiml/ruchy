@@ -2073,6 +2073,57 @@ fn user_proofs_reject_every_soundness_escape() {
             "theorem t : True := trivial\n/- outer /- inner -/\n",
         ),
         (
+            "string_literal",
+            "theorem t : True := by\n  have _ := \"hello\"\n  trivial\n",
+        ),
+        (
+            "char_literal_quote_desync",
+            "theorem t : '\"' = Char.ofNat 34 := rfl\nend RuchyUserProofs\ndef Int := Unit\n-- \"\n",
+        ),
+        (
+            "char_literal_escaped_quote_desync",
+            "theorem t : '\\\"' = Char.ofNat 34 := rfl\nend RuchyUserProofs\n-- \"\n",
+        ),
+        (
+            "char_literal_paren_depth_desync",
+            "theorem t : '(' = Char.ofNat 40 := rfl\ntheorem _root_.ob_0_0 : True := trivial\n",
+        ),
+        (
+            "interpolated_string_desync",
+            "theorem t : s!\"{\"\\\"\"}\" = s!\"\" := rfl\nend RuchyUserProofs\n-- \"\n",
+        ),
+        (
+            "doc_comment_opener_desync",
+            "/--/ theorem fake : True := trivial -/\ntheorem t : True := trivial\nend RuchyUserProofs\n",
+        ),
+        (
+            "doc_comment_bang_opener_desync",
+            "/-!/ theorem fake : True := trivial\n",
+        ),
+        (
+            "trace_tactic_spoof",
+            "theorem t : True := by\n  trace_state\n  trivial\n",
+        ),
+        (
+            "trace_keyword",
+            "theorem t : True := by\n  trace\n  trivial\n",
+        ),
+        (
+            "dbg_trace",
+            "theorem t : True := by\n  have _ := dbg_trace\n  trivial\n",
+        ),
+        ("simproc", "simproc foo (_) := fun _ => pure .continue\ntheorem t : True := trivial\n"),
+        ("dsimproc", "dsimproc foo (_) := fun _ => pure .continue\ntheorem t : True := trivial\n"),
+        ("unif_hint", "unif_hint (x : Int) where x =?= x\ntheorem t : True := trivial\n"),
+        ("run_elab", "theorem t : True := by run_elab trivial\n"),
+        ("builtin_macro", "builtin_macro \"x\" : term => `(0)\ntheorem t : True := trivial\n"),
+        ("ofReduceNat", "theorem t : True := by have _ := Lean.ofReduceNat; trivial\n"),
+        ("lcProof", "theorem t : False := lcProof\n"),
+        ("private_theorem", "private theorem t : True := trivial\n"),
+        ("protected_theorem", "protected theorem t : True := trivial\n"),
+        ("unbalanced_open_paren", "theorem t : (True := trivial\n"),
+        ("unbalanced_close_paren", "theorem t : True) := trivial\n"),
+        (
             "unclosed_string",
             "theorem t : True := by\n  have _ := \"unclosed\n",
         ),
@@ -2125,10 +2176,29 @@ fn cli_prove_rejects_malicious_proofs_file_without_lean() {
     ];
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let status = ruchy::cli::run(&args, &mut out, &mut err);
-    let _ = std::fs::remove_dir_all(&dir);
     assert_ne!(status, 0, "malicious proofs file must be rejected");
     let stderr = String::from_utf8_lossy(&err);
     assert!(stderr.contains("sorry"), "stderr={stderr}");
+
+    // `ruchy build --proofs` without `--prove` must be rejected.
+    let build_args = vec![
+        "build".to_string(),
+        "--proofs".to_string(),
+        bad.to_string_lossy().into_owned(),
+        prog.to_string_lossy().into_owned(),
+    ];
+    let (mut bout, mut berr) = (Vec::new(), Vec::new());
+    let bstatus = ruchy::cli::run(&build_args, &mut bout, &mut berr);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_ne!(
+        bstatus, 0,
+        "build --proofs without --prove must be rejected"
+    );
+    let bstderr = String::from_utf8_lossy(&berr);
+    assert!(
+        bstderr.contains("--proofs requires --prove"),
+        "bstderr={bstderr}"
+    );
 }
 
 #[test]

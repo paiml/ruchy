@@ -252,17 +252,18 @@ pub fn run_with(
 #[cfg(not(target_family = "wasm"))]
 fn on_host(
     rest: &[String],
-    format_json: bool,
+    opts: &CliOpts,
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> Option<Outcome> {
+    let format_json = opts.format_json;
     let (command, tail) = rest.split_first()?;
     let help = subcommand_help(command);
     Some(match (command.as_str(), tail) {
         ("bake", _) => bake_cli(tail),
         ("policy", _) => crate::policy::cli(tail, &help),
         ("lm", _) => crate::lm::cli(tail, &help),
-        ("build", _) => crate::build::cli(tail, &help),
+        ("build", _) => crate::build::cli(tail, &help, opts.proofs.as_deref()),
         ("replace", _) => crate::replace::cli(tail, &help),
         ("judge", _) => crate::judge::cli(tail, &help),
         ("run", [flag, apr, file]) if flag == "--policy" && !file.starts_with("--") => {
@@ -281,7 +282,7 @@ fn on_host(
 #[cfg(target_family = "wasm")]
 fn on_host(
     _: &[String],
-    _: bool,
+    _: &CliOpts,
     _: &mut (dyn Write + Send),
     _: &mut dyn Write,
 ) -> Option<Outcome> {
@@ -296,7 +297,6 @@ fn dispatch(
     out: &mut (dyn Write + Send),
     err: &mut dyn Write,
 ) -> Outcome {
-    let format_json = opts.format_json;
     match rest {
         [flag] if flag == "--version" || flag == "-V" => {
             (Ok(format!("ruchy {}\n", env!("CARGO_PKG_VERSION"))), OK)
@@ -305,7 +305,7 @@ fn dispatch(
         [command, flag] if (flag == "--help" || flag == "-h") && is_command(command) => {
             (Ok(subcommand_help(command)), OK)
         }
-        _ => match on_host(rest, format_json, out, err) {
+        _ => match on_host(rest, opts, out, err) {
             Some(done) => done,
             None => on_file(rest, engine, opts, input, out),
         },
@@ -407,10 +407,10 @@ fn subcommand_help(command: &str) -> String {
         "check" => "usage: ruchy check [--strict] <file>\n\nType-check the program and report any `total` function not proven to end.\n",
         "ir" => "usage: ruchy ir [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the typed IR of the program.\n",
         "prove" => "usage: ruchy prove [--strict] [--proofs <file.lean>] <file>\n\nPrint each obligation and whether it is proven (with RUCHY_LEAN=lean-4.37.1) or checked at run time.\n",
-        "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--strict] <file>\n\nPrint the Lean 4.37.1 theorems for each place that could fault.\n",
-        "transpile" => "usage: ruchy transpile [--format text|json] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
+        "lean" => "usage: ruchy lean [--format text|json] [--only <prefix>] [--proofs <file.lean>] [--strict] <file>\n\nPrint the Lean 4.37.1 theorems for each place that could fault.\n",
+        "transpile" => "usage: ruchy transpile [--format text|json] [--proofs <file.lean>] [--out <dir> | --check <dir>] <file>\n\nEmit std-only Rust (plus `.lean` and `.contract.yaml` with `--out`).\n",
         "wasm" => "usage: ruchy wasm [--strict] <file>\n       ruchy wasm --direct [--export <name,...>] <file>\n\nEmit a WebAssembly module (WASI preview 1) beside <file> for a `pure` `main`.\nWith --direct the module needs no host functions. A function that faults returns 0 and\nsets the global `__ruchy_fault`, which stays set until the host sets it to 0.\n",
-        "build" => "usage: ruchy build [-o <out>] [--prove] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.37.1 proven check elimination under --prove).\n",
+        "build" => "usage: ruchy build [-o <out>] [--prove] [--proofs <file.lean>] [--native] [--size] [--asm] [--strict] <file>\n\nTranspile and compile a standalone native binary via rustc (with Lean 4.37.1 proven check elimination under --prove).\n",
         "judge" => "usage: ruchy judge [--record <tries.jsonl>] [--by <name>] [--no-timing] [--lean] [--code] <program> <recipe>\n       ruchy judge --search [--beam <N>] [--depth <N>] [--max-tries <N>] [--record <tries.jsonl>] [--by <name>] <program> <new recipe>\n\nApply a recipe to a program, have Lean prove that the result gives the same for every input, and time the two. With --search, try recipes and write down the fastest. Needs RUCHY_LEAN.\n\nA recipe has one step per line. A `for` loop goes by its number in the function, from 0.\n  inline <function> <called function>  the body of a function in place of the first call of it\n  fuse <function> <loop> <loop>        two loops as one\n  jam <function> <loop> <turns>        several turns of a loop at once, and the loops in them as one\n\n  --record <file>  add the try to a file, one line of JSON each\n  --by <name>      who made the recipe, for the record\n  --no-timing      stop after the proof\n  --search         try functions in place of their calls, loops as one, and 2 to 16 turns at once\n  --beam <N>       beam width for --search (default 4)\n  --depth <N>      maximum recipe depth for --search (default 4)\n  --max-tries <N>  maximum total candidate evaluations for --search (default 48)\n  --lean           print the Lean file and stop\n  --code           print the Rust of the version once it is proven, and stop\n",
         "replace" => "usage: ruchy replace [--dry-run] [--allow-tie] [--new-order] [--lengths N,..] [--range LOW:HIGH] [--use <built-in>[=<fn>],..] [--edition <year>] [--report <page.html>] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --avx2 [any of these but --allow-tie] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --asm [--dry-run] [--lengths N,..] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --ptx [--dry-run] <file.ruchy>:<def> <file.rs>:<fn>\n       ruchy replace --check <file.rs>\n\nPut a faster body, written from the Ruchy definition, into a function of a Rust file. The file is changed only when the new body gives the same result for every input tried and is faster beyond the noise. With --new-order the result it must give is the interpreter's.\n\n  --check      write each marked body again and fail if it differs\n  --dry-run    print the function instead of changing the file\n  --allow-tie  also accept a body that is neither faster nor slower\n  --range      inputs for timings, and for whole numbers in comparisons\n  --new-order  the definition adds floats in another order: hold the bodies to it\n               and the interpreter, and say how far the results move\n  --lengths    how long slices are in timings (32,1024,16384;\n               with --avx2 or --asm 31,64,127,256,1000,16384)\n  --use        built-ins the Rust file has itself, such as exp_f64\n  --edition    the edition of the Rust file (2021)\n  --report     write an HTML page with the code, the timings of every style and\n               what was compared; also when nothing is changed\n  --avx2       the body may also be the same safe Rust compiled a second time, for\n               x86-64 processors with AVX2; whether there is one is asked when it\n               runs. It is kept, with one `unsafe`, only for lengths where it is\n               1.15 times as fast as the best without; shorter slices and other\n               processors get that. Needs `std` and Rust 1.88\n  --asm        the body may also call machine code, if there is code that Lean\n               has proven to give what this definition gives: so far for\n               counting a byte in a slice, as `count` in lean/asm/count.ruchy,\n               and on x86-64 for the sum of the numbers in a text, as `parse`\n               in lean/asm/parse.ruchy.\n               It is kept, with one `unsafe`, only for lengths where it is 1.15\n               times as fast as the best safe Rust; shorter slices and other\n               processors get safe Rust. Needs `std` and Rust 1.88\n  --ptx        the function builds a GPU kernel with `aprender-gpu`: it takes\n               nothing and returns `PtxKernel`. Thread `i` stores the\n               definition's result for `i`, its last parameter. The function\n               is written without a timing\n",
         "bake" => "usage: ruchy bake [--strict] [--out <dir>] [--archive <file.tar>] [--html <out.html>] <file>\n       ruchy bake --dir <src> --out <dir> | --verify <dir|tar> | --verify-dir <dir> | --stats <dir>\n\nBake, verify, or inspect deterministic, content-addressed simulation/kernel bundles.\n",
@@ -911,7 +911,7 @@ fn load_user_proofs(path: Option<&str>) -> Result<Option<crate::vc_user::UserPro
 /// Has Lean check the theorems of `module` when `RUCHY_LEAN` names the
 /// Lean binary, and marks in `found` what it proved. Gives the line
 /// that says so, or nothing when the variable is not set.
-#[cfg(not(target_family = "wasm"))]
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub(crate) fn with_lean(module: &Module, found: &mut [Obligation]) -> Result<String, String> {
     with_lean_proofs(module, found, None)
 }
