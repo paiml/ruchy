@@ -28,6 +28,9 @@ pub(crate) fn call(prim: Prim, args: &[Value], out: Out) -> Option<Result<Value,
         Prim::SecretMatches => matches(&args[0], &args[1]),
         Prim::SecretEnv => secret_env(&args[0]),
         Prim::WriteFile => write_file(&args[0], &args[1]),
+        Prim::AppendFile => append_file(&args[0], &args[1]),
+        Prim::RemoveFile => remove_file(&args[0]),
+        Prim::Exit => exit(&args[0]),
         Prim::Print => print(&args[0], out),
         _ => return None,
     })
@@ -127,6 +130,69 @@ fn write_file(path: &Value, contents: &Value) -> Result<Value, Fault> {
     match std::fs::write(path, contents) {
         Ok(()) => Ok(ok_count(contents.len())),
         Err(e) => refused(&e),
+    }
+}
+
+/// `append_file path text`: appends `text` to the file (creating it if
+/// missing), and gives the number of bytes written.
+fn append_file(path: &Value, contents: &Value) -> Result<Value, Fault> {
+    use std::io::Write;
+    let (path, contents) = (text(path)?, text(contents)?);
+    let opened = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path);
+    match opened.and_then(|mut file| file.write_all(contents.as_bytes())) {
+        Ok(()) => Ok(ok_count(contents.len())),
+        Err(e) => refused(&e),
+    }
+}
+
+/// Whether `path` is safe to pass to `std::fs::remove_file`: non-empty, not
+/// `"/"` or `"."`, no NUL byte, no trailing slash or `.` segment, at least one
+/// normal component, and no `..` traversal component.
+fn safe_remove_path(path: &str) -> bool {
+    use std::path::{Component, Path};
+    if path.is_empty()
+        || path == "/"
+        || path == "."
+        || path.contains('\0')
+        || path.ends_with('/')
+        || path.ends_with('\\')
+        || path.ends_with("/.")
+        || path.ends_with("\\.")
+    {
+        return false;
+    }
+    let mut normal = 0usize;
+    for component in Path::new(path).components() {
+        match component {
+            Component::ParentDir => return false,
+            Component::Normal(_) => normal += 1,
+            _ => {}
+        }
+    }
+    normal > 0
+}
+
+/// `remove_file path`: removes the file at `path`, refusing unsafe paths
+/// with `Err Denied`.
+fn remove_file(path: &Value) -> Result<Value, Fault> {
+    let path = text(path)?;
+    if !safe_remove_path(path) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(variant(OK, vec![Value::agg(Vec::new())])),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `exit code`: stops the program with status `code` clamped to `0..=255`.
+fn exit(code: &Value) -> Result<Value, Fault> {
+    match code {
+        Value::Int(n) => Err(Fault::Exit((*n).clamp(0, 255) as u8)),
+        _ => Err(bad("`exit` given a value that is not an Int")),
     }
 }
 
@@ -303,7 +369,75 @@ mod tests {
         internal(Prim::SecretEnv, std::slice::from_ref(&n));
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
+        internal(Prim::AppendFile, &[n.clone(), s("x")]);
+        internal(Prim::AppendFile, &[s("x"), n.clone()]);
+        internal(Prim::RemoveFile, std::slice::from_ref(&n));
+        internal(Prim::Exit, std::slice::from_ref(&n));
         internal(Prim::Print, std::slice::from_ref(&n));
         assert!(call(Prim::Sum, &[n], &quiet).is_none());
+    }
+
+    #[test]
+    fn append_file_creates_and_concatenates() {
+        let path = scratch("append", "log.txt");
+        let _ = std::fs::remove_file(&path);
+        is(
+            &run(Prim::AppendFile, &[s(&path), s("first\n")]),
+            &ok_count(6),
+        );
+        is(
+            &run(Prim::AppendFile, &[s(&path), s("second\n")]),
+            &ok_count(7),
+        );
+        is(
+            &run(Prim::ReadFile, &[s(&path)]),
+            &variant(OK, vec![s("first\nsecond\n")]),
+        );
+        let inside = scratch("append", "missing/log.txt");
+        is(
+            &run(Prim::AppendFile, &[s(&inside), s("x")]),
+            &no(NOT_FOUND),
+        );
+    }
+
+    #[test]
+    fn remove_file_refuses_unsafe_paths_and_removes_file() {
+        for bad_path in [
+            "",
+            "/",
+            "///",
+            ".",
+            "./.",
+            "/.",
+            "..",
+            "../x",
+            "a/../b",
+            "/tmp/../x",
+            "a/",
+            "a\\",
+            "a/.",
+            "a\\.",
+            "a\0b",
+        ] {
+            is(&run(Prim::RemoveFile, &[s(bad_path)]), &no(DENIED));
+        }
+        let path = scratch("remove", "gone.txt");
+        std::fs::write(&path, "bye").unwrap();
+        is(
+            &run(Prim::RemoveFile, &[s(&path)]),
+            &variant(OK, vec![Value::agg(Vec::new())]),
+        );
+        assert!(!std::path::Path::new(&path).exists());
+        is(&run(Prim::RemoveFile, &[s(&path)]), &no(NOT_FOUND));
+    }
+
+    #[test]
+    fn exit_clamps_status_code() {
+        for (input, want) in [(0, 0), (3, 3), (-5, 0), (999, 255)] {
+            assert!(matches!(
+                call(Prim::Exit, &[Value::Int(input)], &quiet),
+                Some(Err(Fault::Exit(code))) if code == want
+            ));
+        }
     }
 }

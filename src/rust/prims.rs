@@ -246,6 +246,9 @@ impl<'m> Emit<'m> {
             "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
             "write_file" => self.io(&format!("{{ let path = {}; let text = {}; write_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
+            "append_file" => self.io(&format!("{{ let path = {}; let text = {}; append_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
+            "remove_file" => self.io(&format!("remove_file(&{})", arg(0)?), ret)?,
+            "exit" => self.io(&format!("exit_process({})", arg(0)?), ret)?,
             "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
                 let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));
@@ -360,11 +363,17 @@ impl<'m> Emit<'m> {
     }
 
     fn io(&mut self, call: &str, ret: &Ty) -> R<String> {
-        let (_, failed) =
+        let (ok_ty, failed) =
             Self::result_args(ret, "an `io` built-in gives a value that is no `Result`")?;
         let (result, error) = (self.made(ret), self.made(failed));
+        let ok_arm = if matches!(bare(ok_ty), Ty::Tuple(ts) if ts.is_empty()) {
+            let unit = self.made(ok_ty);
+            format!("Ok(()) => Rc::new({result}::V0({unit}()))")
+        } else {
+            format!("Ok(n) => Rc::new({result}::V0(n))")
+        };
         Ok(format!(
-            "{{ match {call}? {{ Ok(n) => Rc::new({result}::V0(n)), Err(0) => Rc::new({result}::V1(Rc::new({error}::V0()))), Err(1) => Rc::new({result}::V1(Rc::new({error}::V1()))), Err(2) => Rc::new({result}::V1(Rc::new({error}::V2()))), Err(_) => Rc::new({result}::V1(Rc::new({error}::V3()))) }} }}"
+            "{{ match {call}? {{ {ok_arm}, Err(0) => Rc::new({result}::V1(Rc::new({error}::V0()))), Err(1) => Rc::new({result}::V1(Rc::new({error}::V1()))), Err(2) => Rc::new({result}::V1(Rc::new({error}::V2()))), Err(_) => Rc::new({result}::V1(Rc::new({error}::V3()))) }} }}"
         ))
     }
 }

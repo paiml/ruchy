@@ -1,7 +1,7 @@
 //! On-demand Rust runtime snippets assembled for transpiled output.
 
 const RUNTIME_CORE: &str = r##"use std::io::Write;
-enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Internal(&'static str) }
+enum Fault { Overflow, DivideByZero, Index { index: i128, len: usize }, Depth, Registers, Requires(&'static str), Ensures(&'static str), Memory, Exit(u8), Internal(&'static str) }
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -13,6 +13,7 @@ impl std::fmt::Display for Fault {
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
+            Fault::Exit(code) => write!(f, "exited with status {code}"),
             Fault::Internal(msg) => write!(f, "internal: {msg}"),
         }
     }
@@ -72,6 +73,51 @@ fn write_file(path: &str, text: &str) -> Result<Result<u64, u32>, Fault> {
         Ok(()) => Ok(Ok(text.len() as u64)),
         Err(e) => refused(&e),
     }
+}
+
+/// `append_file`: appends text and gives the number of bytes written.
+fn append_file(path: &str, text: &str) -> Result<Result<u64, u32>, Fault> {
+    let opened = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    match opened.and_then(|mut file| file.write_all(text.as_bytes())) {
+        Ok(()) => Ok(Ok(text.len() as u64)),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `remove_file`: removes a file after refusing unsafe paths.
+fn remove_file(path: &str) -> Result<Result<(), u32>, Fault> {
+    use std::path::{Component, Path};
+    if path.is_empty()
+        || path == "/"
+        || path == "."
+        || path.contains('\0')
+        || path.ends_with('/')
+        || path.ends_with('\\')
+        || path.ends_with("/.")
+        || path.ends_with("\\.")
+    {
+        return Ok(Err(1));
+    }
+    let mut normal = 0usize;
+    for component in Path::new(path).components() {
+        match component {
+            Component::ParentDir => return Ok(Err(1)),
+            Component::Normal(_) => normal += 1,
+            _ => {}
+        }
+    }
+    if normal == 0 {
+        return Ok(Err(1));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(Ok(())),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `exit`: stops the program with `code` clamped to `0..=255`.
+fn exit_process(code: i64) -> Result<Result<(), u32>, Fault> {
+    Err(Fault::Exit(code.clamp(0, 255) as u8))
 }
 
 /// `secret_env`: the variable of the environment with this name.
@@ -254,7 +300,15 @@ fn quoted(out: &mut String, s: &str) {
 pub(super) const RUNTIME: &str = RUNTIME_IO;
 
 /// Names that need the I/O part.
-const IO: &[&str] = &["rt.print(", "read_file(", "write_file(", "secret_env("];
+const IO: &[&str] = &[
+    "rt.print(",
+    "read_file(",
+    "write_file(",
+    "append_file(",
+    "remove_file(",
+    "exit_process(",
+    "secret_env(",
+];
 
 /// Names that need the whole-number division part.
 const WHOLE: &[&str] = &["div_i64(", "rem_i64(", "div_u64(", "rem_u64("];

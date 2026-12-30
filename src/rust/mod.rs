@@ -162,7 +162,7 @@ impl RustSchedule {
 }
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 124] = [
+pub const PRIMS: [&str; 127] = [
     "sum",
     "map",
     "fold",
@@ -238,6 +238,9 @@ pub const PRIMS: [&str; 124] = [
     "print",
     "read_file",
     "write_file",
+    "append_file",
+    "remove_file",
+    "exit",
     "secret_file",
     "secret_env",
     "secret.matches",
@@ -534,6 +537,33 @@ fn enough(goal: &crate::vc::Goal) -> bool {
 /// The operations of `module` that need no check, each with the name of
 /// its theorem: those `found` marks proven, where the theorem is the one
 /// the walk of `vc` states now, and for an index where it states exactly
+fn func_proofs(
+    f: usize,
+    func: &Func,
+    module: &Module,
+    places: Vec<&Op>,
+    found: &[Obligation],
+    map: &mut HashMap<*const Op, String>,
+) -> R<()> {
+    let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
+    if !found.iter().any(|o| o.status == Status::Proven) {
+        return Ok(());
+    }
+    let goals = crate::vc::goals_in_module(func, module);
+    if places.len() != goals.len() {
+        return Err(differ());
+    }
+    for (g, ((goal, place), o)) in goals.iter().zip(places).zip(found).enumerate() {
+        if o.kind != goal.kind {
+            return Err(differ());
+        }
+        if o.status == Status::Proven && enough(goal) {
+            map.insert(place as *const Op, crate::vc::name(f, g));
+        }
+    }
+    Ok(())
+}
+
 /// what the unchecked access needs. `found` is `oblige::all` of the
 /// module after `vc::mark`.
 fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>> {
@@ -541,28 +571,15 @@ fn proofs(module: &Module, found: &[Obligation]) -> R<HashMap<*const Op, String>
     let mut at = 0;
     for (f, func) in module.fns.iter().enumerate() {
         let places = crate::oblige::places(func);
-        let own = found[at..].iter().take_while(|o| o.func == func.name);
-        let own = own.count();
+        let own = found[at..]
+            .iter()
+            .take_while(|o| o.func == func.name)
+            .count();
         let differ = || format!("`{}`: the proofs are not of its obligations", func.name);
         let first = own.checked_sub(places.len()).ok_or_else(differ)?;
-        let found = &found[at + first..at + own];
+        let slice = &found[at + first..at + own];
         at += own;
-        // Without Lean nothing is proven, and to state the goals takes long.
-        if !found.iter().any(|o| o.status == Status::Proven) {
-            continue;
-        }
-        let goals = crate::vc::goals_in_module(func, module);
-        if places.len() != goals.len() {
-            return Err(differ());
-        }
-        for (g, ((goal, place), o)) in goals.iter().zip(places).zip(found).enumerate() {
-            if o.kind != goal.kind {
-                return Err(differ());
-            }
-            if o.status == Status::Proven && enough(goal) {
-                map.insert(place as *const Op, crate::vc::name(f, g));
-            }
-        }
+        func_proofs(f, func, module, places, slice, &mut map)?;
     }
     Ok(map)
 }
@@ -649,8 +666,11 @@ fn written(
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
          {show}(&v, false, &mut s);\n            s.push('\\n');\n            \
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
-         Err(fault) => {{\n            \
-         let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
+         Err(fault) => match *fault {{\n            \
+         Fault::Exit(code) => i32::from(code),\n            \
+         other => {{\n                \
+         let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{other}}\");\n                \
+         3\n            }}\n        }}\n    }}\n}}\n\n\
 "
     );
     let recursive = has_recursion(module);
@@ -1372,6 +1392,34 @@ impl<'m> Emit<'m> {
         format!("{letter}{a}")
     }
 
+    fn proven_value(&mut self, f: &'m Func, op: &'m Op, id: &str) -> R<(Reg, String)> {
+        if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
+            self.unsafes += 1;
+            return Ok((
+                *d,
+                format!(
+                    "{{ debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ ({element}).clone() }} }}"
+                ),
+            ));
+        }
+        // A nest of blocks has its registers once for each row, and
+        // does not list them as known.
+        let last = self
+            .sums
+            .after(op)
+            .filter(|_| self.schedule.use_wrapping_arith())
+            .filter(|regs| regs.iter().all(|r| self.known.contains(r)));
+        if let (Op::Bin(d, ..), Some([row, more])) = (op, last) {
+            return Ok((
+                *d,
+                format!("/* PROOF: {id} */ r{row}.wrapping_add(r{more})"),
+            ));
+        }
+        let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
+        self.unsafes += unsafes;
+        Ok((d, value))
+    }
+
     /// The register an operation writes and the expression of its value.
     fn value(&mut self, f: &'m Func, op: &'m Op) -> R<(Reg, String)> {
         let taken = Rc::clone(&self.taken);
@@ -1384,29 +1432,8 @@ impl<'m> Emit<'m> {
         if let Some((d, value)) = self.windows.value(op) {
             return Ok((d, element(f, d, value)?));
         }
-        if let Some(id) = self.proofs.get(&(op as *const Op)) {
-            if let (Op::Index(d, _, i), Some([len, element])) = (op, self.windows.row(op)) {
-                self.unsafes += 1;
-                return Ok((*d, format!(
-                    "{{ debug_assert!((r{i} as usize) < {len}, \"PROOF {id}\"); /* PROOF: {id} */ unsafe {{ ({element}).clone() }} }}"
-                )));
-            }
-            // A nest of blocks has its registers once for each row, and
-            // does not list them as known.
-            let last = self
-                .sums
-                .after(op)
-                .filter(|_| self.schedule.use_wrapping_arith())
-                .filter(|regs| regs.iter().all(|r| self.known.contains(r)));
-            if let (Op::Bin(d, ..), Some([row, more])) = (op, last) {
-                return Ok((
-                    *d,
-                    format!("/* PROOF: {id} */ r{row}.wrapping_add(r{more})"),
-                ));
-            }
-            let (d, value, unsafes) = proven(f, op, id, &self.held, self.schedule)?;
-            self.unsafes += unsafes;
-            return Ok((d, value));
+        if let Some(id) = self.proofs.get(&(op as *const Op)).cloned() {
+            return self.proven_value(f, op, &id);
         }
         if let Some(value) = self.direct(f, op)? {
             return Ok(value);

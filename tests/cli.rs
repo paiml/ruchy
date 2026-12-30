@@ -993,6 +993,9 @@ fn transpile_writes_the_io_built_ins() {
     for (n, body) in [
         "Result Str IoError := read_file \"x\"",
         "Result Nat IoError := write_file \"x\" \"y\"",
+        "Result Nat IoError := append_file \"x\" \"y\"",
+        "Result () IoError := remove_file \"x\"",
+        "Result () IoError := exit 0",
         "Result Nat IoError := print \"x\"",
         "Result (secret Str) IoError := secret_file \"x\"",
         "Result (secret Str) IoError := secret_env \"x\"",
@@ -1072,4 +1075,98 @@ fn every_subcommand_accepts_help_flags() {
     let (status, out, err) = ruchy(&["-h"]);
     assert_eq!((status, err.as_str()), (OK, ""));
     assert!(out.contains("usage: ruchy"));
+}
+
+/// Runs a compiled binary produced by `ruchy build -o`.
+fn build_and_run(ruchy_file: &str, bin_name: &str) -> (u8, String, String) {
+    let bin = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(bin_name);
+    let bin_str = bin.to_string_lossy().into_owned();
+    let (status, _, err) = ruchy(&["build", "-o", &bin_str, ruchy_file]);
+    assert_eq!(status, OK, "build failed for {ruchy_file}: {err}");
+    let out = Command::new(&bin).output().expect("compiled binary runs");
+    let code = u8::try_from(out.status.code().expect("exit status")).expect("u8 status");
+    let text = |b: Vec<u8>| String::from_utf8(b).unwrap_or_default();
+    (code, text(out.stdout), text(out.stderr))
+}
+
+#[test]
+fn io_exit_append_remove_cli_and_transpiled_parity() {
+    // 1. exit 3 flushes stdout, prints no stderr, and returns status 3 in CLI, JSON, and compiled Rust.
+    let exit_prog = file(
+        "io-exit3.ruchy",
+        "def main : Result () IoError :=\n  let _ := (print \"before\")?\n  exit 3\n",
+    );
+    assert_eq!(
+        ruchy(&["run", &exit_prog]),
+        (3, "before\n".to_string(), String::new())
+    );
+    let (json_status, json_out, json_err) = ruchy(&["run", "--format", "json", &exit_prog]);
+    assert_eq!((json_status, json_err.as_str()), (3, ""));
+    assert!(json_out.contains("\"ok\":false"), "{json_out}");
+    assert!(json_out.contains("\"exit_code\":3"), "{json_out}");
+    assert!(json_out.contains("\"stdout\":\"before\\n\""), "{json_out}");
+    assert_eq!(
+        build_and_run(&exit_prog, "io-exit3-bin"),
+        (3, "before\n".to_string(), String::new())
+    );
+
+    // 2. write_file + append_file + read_file parity.
+    let data = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("io-append-data.txt");
+    let data_str = data.to_string_lossy().into_owned();
+    let append_prog = file(
+        "io-append.ruchy",
+        &format!(
+            "def main : Result Str IoError :=\n  \
+             let _ := (write_file \"{data_str}\" \"hello \")?\n  \
+             let _ := (append_file \"{data_str}\" \"world\")?\n  \
+             read_file \"{data_str}\"\n"
+        ),
+    );
+    assert_eq!(
+        ruchy(&["run", &append_prog]),
+        (OK, "Ok \"hello world\"\n".to_string(), String::new())
+    );
+    let _ = std::fs::remove_file(&data);
+    assert_eq!(
+        build_and_run(&append_prog, "io-append-bin"),
+        (OK, "Ok \"hello world\"\n".to_string(), String::new())
+    );
+
+    // 3. remove_file refuses unsafe paths and removes a regular temp file in both modes.
+    for (idx, lit) in ["", "/", "a/", "a/.", "a\\0b", "../x"].iter().enumerate() {
+        let bad = file(
+            &format!("io-rm-bad-{idx}.ruchy"),
+            &format!("def main : Result () IoError := remove_file \"{lit}\"\n"),
+        );
+        assert_eq!(
+            ruchy(&["run", &bad]),
+            (OK, "Err Denied\n".to_string(), String::new()),
+            "run unsafe remove_file {lit}"
+        );
+        assert_eq!(
+            build_and_run(&bad, &format!("io-rm-bad-{idx}-bin")),
+            (OK, "Err Denied\n".to_string(), String::new()),
+            "build unsafe remove_file {lit}"
+        );
+    }
+
+    let victim = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("io-rm-victim.txt");
+    let victim_str = victim.to_string_lossy().into_owned();
+    let rm_ok = file(
+        "io-rm-ok.ruchy",
+        &format!("def main : Result () IoError := remove_file \"{victim_str}\"\n"),
+    );
+    std::fs::write(&victim, "bye").unwrap();
+    assert_eq!(
+        ruchy(&["run", &rm_ok]),
+        (OK, "Ok ()\n".to_string(), String::new())
+    );
+    assert!(!victim.exists());
+
+    std::fs::write(&victim, "bye").unwrap();
+    assert_eq!(
+        build_and_run(&rm_ok, "io-rm-ok-bin"),
+        (OK, "Ok ()\n".to_string(), String::new())
+    );
+    assert!(!victim.exists());
 }

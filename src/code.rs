@@ -147,6 +147,9 @@ pub(crate) enum Prim {
     /// `declassify authorization`: the token the calls of tools send.
     Declassify,
     WriteFile,
+    AppendFile,
+    RemoveFile,
+    Exit,
     Print,
     /// The call of a tool on another server.
     McpCall,
@@ -279,6 +282,9 @@ impl Prim {
             "secret_env" => Prim::SecretEnv,
             "declassify.authorization" => Prim::Declassify,
             "write_file" => Prim::WriteFile,
+            "append_file" => Prim::AppendFile,
+            "remove_file" => Prim::RemoveFile,
+            "exit" => Prim::Exit,
             "print" => Prim::Print,
             "tool" => Prim::McpCall,
             _ => return None,
@@ -341,6 +347,8 @@ impl Prim {
             | Prim::SecretFile
             | Prim::SecretEnv
             | Prim::Declassify
+            | Prim::RemoveFile
+            | Prim::Exit
             | Prim::Print => 1,
             Prim::Map
             | Prim::Fill
@@ -371,7 +379,8 @@ impl Prim {
             | Prim::Tensor
             | Prim::Trace
             | Prim::SecretMatches
-            | Prim::WriteFile => 2,
+            | Prim::WriteFile
+            | Prim::AppendFile => 2,
             Prim::Fold
             | Prim::ClampF64
             | Prim::LerpF64

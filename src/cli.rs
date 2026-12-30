@@ -910,6 +910,19 @@ fn ran(
                 ]);
                 (Ok(format!("{}\n", doc.write())), OK)
             }
+            Err(vm::Fault::Exit(code)) => {
+                let doc = Json::Object(vec![
+                    ("file".into(), Json::Str(file.to_string())),
+                    ("engine".into(), Json::Str(eng_name.into())),
+                    ("ok".into(), Json::Bool(code == 0)),
+                    ("exit_code".into(), Json::Int(i64::from(code))),
+                    (
+                        "stdout".into(),
+                        Json::Str(String::from_utf8_lossy(&cap).into_owned()),
+                    ),
+                ]);
+                (Ok(format!("{}\n", doc.write())), code)
+            }
             Err(vm::Fault::Entry(problem)) => {
                 let doc = Json::Object(vec![
                     ("file".into(), Json::Str(file.to_string())),
@@ -932,6 +945,7 @@ fn ran(
     }
     match vm::run_with(module, out, engine) {
         Ok(value) => (Ok(format!("{value}\n")), OK),
+        Err(vm::Fault::Exit(code)) => (Ok(String::new()), code),
         Err(vm::Fault::Entry(problem)) => (Err(format!("{file}: {problem}\n")), REJECTED),
         Err(fault) => (Err(format!("{file}: fault: {fault}\n")), FAULTED),
     }

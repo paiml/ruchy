@@ -60,6 +60,8 @@ pub enum Fault {
     Ensures(String),
     /// A vector too large to allocate was asked for.
     Memory,
+    /// The program asked to exit with this status code.
+    Exit(u8),
     /// The module has no `main` to run, or it takes parameters.
     Entry(String),
     /// The module is not one the checker and the lowering give.
@@ -82,6 +84,7 @@ impl std::fmt::Display for Fault {
             Fault::Requires(name) => write!(f, "a `requires` of `{name}` does not hold"),
             Fault::Ensures(name) => write!(f, "an `ensures` of `{name}` does not hold"),
             Fault::Memory => write!(f, "a vector is too large to allocate"),
+            Fault::Exit(code) => write!(f, "exited with status {code}"),
             Fault::Entry(msg) => write!(f, "{msg}"),
             Fault::Internal(msg) => write!(f, "internal: {msg}"),
         }
@@ -1091,6 +1094,9 @@ impl Vm<'_> {
             | Prim::SecretEnv
             | Prim::SecretMatches
             | Prim::WriteFile
+            | Prim::AppendFile
+            | Prim::RemoveFile
+            | Prim::Exit
             | Prim::Print => {
                 let value = crate::io::call(prim, &args, self.out)
                     .ok_or_else(|| bad("a built-in that is not `io`, run as one that is"))??;
