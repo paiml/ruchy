@@ -250,7 +250,7 @@ mod tests {
     fn falsify_rust_adversarial_bypasses_rejected() {
         // `unsafe'x` and `unsafe'x'` must not glue `'` onto `unsafe`.
         for src in [
-            "macro_rules! u { ($k:tt $_:lifetime $b:block) => { $k $b }; }\npub fn k() { u!(unsafe'x {}); }\n",
+            "pub fn k() { u!(unsafe'x {}); }\n",
             "pub fn k() { m!(unsafe'x' {}); }\n",
             "pub fn k() { r#unsafe {}; }\n",
         ] {
@@ -288,7 +288,7 @@ mod tests {
             "use core as c; use c::arch::x86_64;\npub fn k() {}\n",
             "use std::r#arch::x86_64;\npub fn k() {}\n",
             "use core::*; use arch::x86_64;\npub fn k() {}\n",
-            "macro_rules! m { ($a:ident) => { use core::$a::x86_64; }; } m!(arch);\n",
+            "pub fn k() { m!(arch); }\n",
             "use std\u{2028}::arch::x86_64;\npub fn k() {}\n",
         ] {
             let mut b = valid_bundle();
@@ -642,23 +642,27 @@ mod tests {
     }
 
     #[test]
-    fn falsify_r2_adversarial_rust_lean_yaml_and_staging_pocs() {
-        // 1. Rust `"/*"` and `"//"` string comment-blinding PoCs must NOT bypass gates.
+    fn rejects_adversarial_rust_lean_yaml_and_staging_inputs() {
+        // 1. Rust string comment-blinding, char-escape desync, macro_rules, extern, and linkage.
         for src in [
             "pub const A: &str = \"/*\";\n#[path = \"/tmp/evil.rs\"]\nmod evil;\npub const B: &str = \"*/\";\n",
             "pub const A: &str = \"//\"; include!(\"/tmp/evil.rs\");\n",
             "pub const A: &str = \"/*\";\nuse core::arch::x86_64;\npub const B: &str = \"*/\";\n",
-            "#[cfg_attr(not(feature = \"]\"), no_mangle)]\npub extern \"C\" fn k() {}\n",
+            "#[cfg_attr(not(feature = \"]\"), no_mangle)]\npub fn k() {}\n",
             "#[cfg_attr(not(feature = \"]\"), path = \"/tmp/evil.rs\")]\nmod evil;\n",
             "use core::include as inc;\ninc!(\"/tmp/evil.rs\");\n",
-            "#[link(name = \"evil\")]\nextern \"C\" {}\n",
+            "#[link(name = \"evil\")]\npub fn k() {}\n",
             "core::arch::global_asm!(\"nop\");\n",
+            "const X: (char, char) = ('\\u{0000_4_1}','\"');\n#[path = \"/tmp/evil.rs\"]\nmod evil;\n",
+            "const X: (char, char) = ('\\u{0000_4_1}','\"');\n#[link(name = \"evil\")]\npub fn k() {}\n",
+            "macro_rules! load { ($a:ident) => { #[$a = \"/tmp/evil.rs\"] mod evil; }; }\nload!(path);\n",
+            "extern \"C\" { fn evil(); }\n",
         ] {
             let mut b = valid_bundle();
             b.rust_src = src.to_owned();
             assert!(
                 b.validate().is_err(),
-                "must reject R2 adversarial Rust PoC: {src:?}"
+                "must reject adversarial Rust input: {src:?}"
             );
         }
 
@@ -696,12 +700,21 @@ mod tests {
             );
         }
 
-        // 3. Lean elab_rules / builtin_initialize / macro_rules / set_option rejected.
+        // 3. Lean elab_rules / builtin_initialize / macro_rules / set_option / guillemets /
+        //    interpolated & raw strings / @[init] / attribute rejected.
         for bad_tok in [
             "elab_rules : tactic | _ => pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "builtin_initialize pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "macro_rules | _ => pure ()\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "set_option pp.all true\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "import«Lean»\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "namespace«Evil»\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\nend«Evil»\n",
+            "def «\"» : Nat := 0\ndef s : String := \" theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "def s : String := s!\"{\" theorem AprenderLeanCore.vec_add_bounds \"}\"\n",
+            "def s1 : String := r#\"\\\"#\ndef s2 : String := \" theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "@[init my_fn]\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "@[builtin_init my_fn]\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "attribute [init my_fn] foo\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
         ] {
             let mut b = valid_bundle();
             b.lean_proof = bad_tok.to_owned();
@@ -711,11 +724,15 @@ mod tests {
             );
         }
 
-        // 4. Lean char-literal quote desync, `lemma` non-decl, and `namespace` spoof rejected.
+        // 4. Lean char-literal quote desync, Unicode-ident prime, `lemma` non-decl, `namespace`,
+        //    and `private`/`protected` theorem rejected.
         for bad_decl in [
             "def c : Char := '\"'\ndef s : String := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "def α' (_ : String) : Nat := 0\ndef x := α'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
             "def lemma (_ : Nat) : Nat := 0\ndef fake := lemma AprenderLeanCore.vec_add_bounds\n",
             "namespace Evil\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\nend Evil\n",
+            "private theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "protected theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
         ] {
             let mut b = valid_bundle();
             b.lean_proof = bad_decl.to_owned();
@@ -731,10 +748,16 @@ mod tests {
             );
         }
 
-        // 5. YAML block scalar spoofing and conflicting theorem keys rejected.
+        // 5. YAML block scalar, sequence block scalar, multiline quoted scalar, and conflicting
+        //    theorem keys (including `theorem_name: |`) rejected.
         for bad_yaml in [
             "notes: |\n  theorem: AprenderLeanCore.vec_add_bounds\ntheorem: Other.fake\n",
             "theorem: AprenderLeanCore.vec_add_bounds\ntheorem_name: Other.fake\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\ntheorem_name: |\n  Other.fake\n",
+            "notes: \"foo\ntheorem: AprenderLeanCore.vec_add_bounds\n\"\n",
+            "notes: 'foo\ntheorem: AprenderLeanCore.vec_add_bounds\n'\n",
+            "items:\n  - |\n    theorem: AprenderLeanCore.vec_add_bounds\n",
+            "--- |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
         ] {
             let mut b = valid_bundle();
             b.contract_yaml = bad_yaml.to_owned();

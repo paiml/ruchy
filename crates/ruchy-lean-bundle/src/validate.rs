@@ -11,7 +11,7 @@ const MAX_THEOREM_NAME_LEN: usize = 256;
 
 /// Raw Lean soundness, metaprogramming, and elaboration escape tokens forbidden
 /// unconditionally anywhere in `lean_proof`.
-const FORBIDDEN_LEAN_TOKENS: [&str; 33] = [
+const FORBIDDEN_LEAN_TOKENS: [&str; 35] = [
     "sorry",
     "sorryAx",
     "admit",
@@ -39,6 +39,8 @@ const FORBIDDEN_LEAN_TOKENS: [&str; 33] = [
     "run_cmd",
     "initialize",
     "builtin_initialize",
+    "builtin_init",
+    "attribute",
     "macro_rules",
     "macro",
     "syntax",
@@ -52,7 +54,7 @@ const ALLOWED_LEAN_IMPORT_ROOTS: [&str; 2] = ["Init", "AprenderLeanCore"];
 
 /// Security-critical Rust keywords forbidden unconditionally in raw source words
 /// (no comment/string skipping can ever hide them).
-const FORBIDDEN_RUST_WORDS: [&str; 9] = [
+const FORBIDDEN_RUST_WORDS: [&str; 11] = [
     "include",
     "include_str",
     "include_bytes",
@@ -62,6 +64,8 @@ const FORBIDDEN_RUST_WORDS: [&str; 9] = [
     "export_name",
     "link_section",
     "link_name",
+    "macro_rules",
+    "extern",
 ];
 
 /// Attribute-scoped Rust identifiers forbidden inside `#[...]` / `#![...]`.
@@ -173,12 +177,27 @@ pub fn validate_lean_proof(lean_proof: &str, theorem_name: &str) -> Result<(), B
             });
         }
     }
+    if lean_proof.contains(['«', '»']) {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: "«»".to_owned(),
+        });
+    }
+    if let Some(prefix) = find_forbidden_lean_literal_prefix(lean_proof) {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: prefix.to_owned(),
+        });
+    }
     if contains_lean_hash_eval(lean_proof) {
         return Err(BundleError::ForbiddenLeanToken {
             token: "#eval".to_owned(),
         });
     }
     let stripped = strip_lean_comments_and_strings(lean_proof);
+    if contains_lean_at_init_attr(&stripped) {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: "@[init]".to_owned(),
+        });
+    }
     check_lean_imports(&stripped)?;
     if !has_lean_theorem_decl(&stripped, theorem_name) {
         return Err(BundleError::MissingTheoremReference {
@@ -333,7 +352,7 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
         } else if bytes[i] == b'"' {
             i = skip_quoted_string(bytes, i + 1);
             out.push(' ');
-        } else if bytes[i] == b'\'' && !prev_is_ident_byte(bytes, i) {
+        } else if bytes[i] == b'\'' && !prev_is_ident_char(src, i) {
             if let Some(next_i) = try_skip_char_literal(src, i) {
                 i = next_i;
                 out.push(' ');
@@ -350,29 +369,127 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
     out
 }
 
-fn prev_is_ident_byte(bytes: &[u8], i: usize) -> bool {
-    i > 0 && is_ascii_word_byte(bytes[i - 1])
+fn prev_is_ident_char(src: &str, i: usize) -> bool {
+    src[..i]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'')
 }
 
-/// If `src[i..]` starts a char literal (`'c'`, `'\''`, `'\"'`, `'\\'`, `'\x..'`, `'\u....'`),
-/// return the byte index immediately after the closing `'`.
+/// Detect Lean interpolated strings (`s!"`, `m!"`, `f!"`) or raw strings (`r#"`, `r##"`).
+fn find_forbidden_lean_literal_prefix(src: &str) -> Option<&'static str> {
+    let bytes = src.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'!'
+            && bytes.get(i + 1) == Some(&b'"')
+            && i > 0
+            && bytes[i - 1].is_ascii_alphabetic()
+        {
+            return Some("!\"");
+        }
+        if bytes[i] == b'r'
+            && bytes.get(i + 1) == Some(&b'#')
+            && matches!(bytes.get(i + 2), Some(b'"' | b'#'))
+        {
+            return Some("r#");
+        }
+    }
+    None
+}
+
+/// Detect `@[... init ...]` attributes in comment/string-stripped Lean source.
+fn contains_lean_at_init_attr(stripped: &str) -> bool {
+    let bytes = stripped.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'@' {
+            if let Some(end) = check_lean_at_attr_for_init(stripped, i + 1) {
+                if end {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn check_lean_at_attr_for_init(src: &str, mut i: usize) -> Option<bool> {
+    let bytes = src.as_bytes();
+    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    let start = i + 1;
+    let mut depth = 1usize;
+    i = start;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'[' => depth += 1,
+            b']' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    let body = &src[start..i.saturating_sub(1)];
+    Some(raw_ascii_words(body).any(|w| w == "init"))
+}
+
+/// If `src[i..]` starts a char literal (`'c'`, `'\''`, `'\"'`, `'\\'`, `'\x..'`, `'\uXXXX'`,
+/// or Rust `'\u{[0-9a-fA-F_]+}'`), return the byte index immediately after the closing `'`.
 fn try_skip_char_literal(src: &str, i: usize) -> Option<usize> {
     let bytes = src.as_bytes();
     let next = *bytes.get(i + 1)?;
     if next == b'\\' {
-        let mut j = i + 2;
-        if j >= bytes.len() {
-            return None;
-        }
-        j += 1; // skip escaped char
-        while j < bytes.len() && j < i + 12 && bytes[j] != b'\'' && bytes[j] != b'\n' {
-            j += 1;
-        }
-        return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
+        return try_skip_escaped_char_literal(src, i);
     }
     let ch = src[i + 1..].chars().next()?;
     let after = i + 1 + ch.len_utf8();
     (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
+}
+
+fn try_skip_escaped_char_literal(src: &str, i: usize) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let esc = *bytes.get(i + 2)?;
+    if esc == b'u' && bytes.get(i + 3) == Some(&b'{') {
+        return try_skip_rust_unicode_escape(bytes, i + 4);
+    }
+    if esc == b'x' && is_hex_slice(bytes, i + 3, 2) {
+        return (bytes.get(i + 5) == Some(&b'\'')).then_some(i + 6);
+    }
+    if esc == b'u' && is_hex_slice(bytes, i + 3, 4) {
+        return (bytes.get(i + 7) == Some(&b'\'')).then_some(i + 8);
+    }
+    let ch = src[i + 2..].chars().next()?;
+    let after = i + 2 + ch.len_utf8();
+    (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
+}
+
+fn try_skip_rust_unicode_escape(bytes: &[u8], mut j: usize) -> Option<usize> {
+    let mut saw_hex = false;
+    while let Some(&b) = bytes.get(j) {
+        if b.is_ascii_hexdigit() {
+            saw_hex = true;
+            j += 1;
+        } else if b == b'_' {
+            j += 1;
+        } else {
+            break;
+        }
+    }
+    if saw_hex && bytes.get(j) == Some(&b'}') && bytes.get(j + 1) == Some(&b'\'') {
+        Some(j + 2)
+    } else {
+        None
+    }
+}
+
+fn is_hex_slice(bytes: &[u8], start: usize, len: usize) -> bool {
+    bytes
+        .get(start..start + len)
+        .is_some_and(|s| s.iter().all(u8::is_ascii_hexdigit))
 }
 
 fn skip_to_newline(bytes: &[u8], mut i: usize) -> usize {
@@ -436,20 +553,24 @@ fn check_lean_imports(stripped: &str) -> Result<(), BundleError> {
     Ok(())
 }
 
-/// Verify `stripped` contains no `namespace` scoping override and declares an actual
-/// `theorem <theorem_name>` with exact Unicode identifier-path boundaries.
+/// Verify `stripped` contains no `namespace` scoping override and declares a public
+/// `theorem <theorem_name>` (not `private` or `protected`) with exact Unicode boundaries.
 fn has_lean_theorem_decl(stripped: &str, theorem_name: &str) -> bool {
     let tokens: Vec<&str> = stripped.split_whitespace().collect();
     if tokens.contains(&"namespace") {
         return false;
     }
-    let mut iter = tokens.into_iter();
-    while let Some(tok) = iter.next() {
-        if tok == "theorem" {
-            if let Some(next) = iter.next() {
-                if starts_with_exact_ident_path(next, theorem_name) {
-                    return true;
-                }
+    for idx in 0..tokens.len() {
+        if tokens[idx] != "theorem" {
+            continue;
+        }
+        let prev = idx.checked_sub(1).map(|p| tokens[p]);
+        if matches!(prev, Some("private" | "protected")) {
+            continue;
+        }
+        if let Some(&next) = tokens.get(idx + 1) {
+            if starts_with_exact_ident_path(next, theorem_name) {
+                return true;
             }
         }
     }
@@ -472,13 +593,19 @@ enum YamlLineOutcome {
     Conflict,
 }
 
-/// Verify `contract_yaml` contains a non-comment, non-block-scalar `theorem:` or
-/// `theorem_name:` key whose value matches `theorem_name`, and no conflicting theorem key.
+/// Verify `contract_yaml` contains a non-comment, non-block-scalar, non-multiline-quoted
+/// `theorem:` or `theorem_name:` key whose value matches `theorem_name`, and no conflicting
+/// theorem key.
 fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
     let mut found = false;
     let mut block_indent: Option<usize> = None;
+    let mut in_quote: Option<char> = None;
 
     for line in contract_yaml.lines() {
+        if in_quote.is_some() {
+            advance_yaml_quote_state(line, &mut in_quote);
+            continue;
+        }
         if line.trim().is_empty() {
             continue;
         }
@@ -489,7 +616,7 @@ fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
             }
             block_indent = None;
         }
-        match inspect_yaml_theorem_line(line, indent, theorem_name) {
+        match inspect_yaml_theorem_line(line, indent, theorem_name, &mut in_quote) {
             YamlLineOutcome::Ignore => {}
             YamlLineOutcome::BlockScalar(base) => block_indent = Some(base),
             YamlLineOutcome::Matched => found = true,
@@ -499,24 +626,64 @@ fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
     found
 }
 
-fn inspect_yaml_theorem_line(line: &str, indent: usize, theorem_name: &str) -> YamlLineOutcome {
+fn inspect_yaml_theorem_line(
+    line: &str,
+    indent: usize,
+    theorem_name: &str,
+    in_quote: &mut Option<char>,
+) -> YamlLineOutcome {
     let uncommented = strip_yaml_line_comment(line);
+    let trimmed = uncommented.trim();
+    if is_yaml_seq_or_doc_block_scalar(trimmed) {
+        return YamlLineOutcome::BlockScalar(indent);
+    }
     let Some((key, raw_val)) = uncommented.split_once(':') else {
+        advance_yaml_quote_state(uncommented, in_quote);
         return YamlLineOutcome::Ignore;
     };
     let val_trimmed = raw_val.trim();
+    let key_trimmed = key.trim().trim_start_matches('-').trim();
+    if key_trimmed == "theorem" || key_trimmed == "theorem_name" {
+        if is_yaml_block_scalar_header(val_trimmed) {
+            return YamlLineOutcome::Conflict;
+        }
+        let val = val_trimmed.trim_matches('"').trim_matches('\'').trim();
+        return if val == theorem_name && contains_ident_path(val, theorem_name) {
+            YamlLineOutcome::Matched
+        } else {
+            YamlLineOutcome::Conflict
+        };
+    }
     if is_yaml_block_scalar_header(val_trimmed) {
         return YamlLineOutcome::BlockScalar(indent);
     }
-    let key_trimmed = key.trim().trim_start_matches('-').trim();
-    if key_trimmed != "theorem" && key_trimmed != "theorem_name" {
-        return YamlLineOutcome::Ignore;
+    advance_yaml_quote_state(raw_val, in_quote);
+    YamlLineOutcome::Ignore
+}
+
+fn is_yaml_seq_or_doc_block_scalar(trimmed: &str) -> bool {
+    if let Some(rest) = trimmed.strip_prefix("- ") {
+        return is_yaml_block_scalar_header(rest.trim());
     }
-    let val = val_trimmed.trim_matches('"').trim_matches('\'').trim();
-    if val == theorem_name && contains_ident_path(val, theorem_name) {
-        YamlLineOutcome::Matched
-    } else {
-        YamlLineOutcome::Conflict
+    if let Some(rest) = trimmed.strip_prefix("--- ") {
+        return is_yaml_block_scalar_header(rest.trim());
+    }
+    false
+}
+
+fn advance_yaml_quote_state(text: &str, quote: &mut Option<char>) {
+    let mut escaped = false;
+    for ch in text.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (*quote, ch) {
+            (Some('"'), '\\') => escaped = true,
+            (Some(q), c) if q == c => *quote = None,
+            (None, '\'' | '"') => *quote = Some(ch),
+            _ => {}
+        }
     }
 }
 
