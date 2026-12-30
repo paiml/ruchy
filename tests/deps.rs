@@ -159,7 +159,7 @@ fn src_loc_budget_enforced() {
     );
 }
 
-fn skip_string_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+fn skip_delimited(bytes: &[u8], start: usize, delim: u8, out: &mut Vec<u8>) -> usize {
     out.push(bytes[start]);
     let mut i = start + 1;
     while i < bytes.len() {
@@ -169,9 +169,23 @@ fn skip_string_literal(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
         if b == b'\\' && i < bytes.len() {
             out.push(bytes[i]);
             i += 1;
-        } else if b == b'"' {
+        } else if b == delim {
             break;
         }
+    }
+    i
+}
+
+fn skip_guillemet(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+    out.extend_from_slice(&bytes[start..start + 2]);
+    let mut i = start + 2;
+    while i < bytes.len() {
+        if bytes.get(i..i + 2) == Some("»".as_bytes()) {
+            out.extend_from_slice("»".as_bytes());
+            return i + 2;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
     i
 }
@@ -183,6 +197,10 @@ fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
+fn is_lean_char_start(bytes: &[u8], i: usize) -> bool {
+    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_')
+}
+
 fn strip_lean_comments(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -190,7 +208,11 @@ fn strip_lean_comments(text: &str) -> String {
     let mut depth = 0usize;
     while i < bytes.len() {
         match (depth, bytes[i], bytes.get(i..i + 2)) {
-            (0, b'"', _) => i = skip_string_literal(bytes, i, &mut out),
+            (0, b'"', _) => i = skip_delimited(bytes, i, b'"', &mut out),
+            (0, b'\'', _) if is_lean_char_start(bytes, i) => {
+                i = skip_delimited(bytes, i, b'\'', &mut out);
+            }
+            (0, _, Some(pair)) if pair == "«".as_bytes() => i = skip_guillemet(bytes, i, &mut out),
             (_, _, Some(b"/-")) => {
                 depth += 1;
                 i += 2;
@@ -207,6 +229,7 @@ fn strip_lean_comments(text: &str) -> String {
             _ => i += 1,
         }
     }
+    assert_eq!(depth, 0, "unterminated Lean block comment or lexer desync");
     String::from_utf8(out).expect("valid utf-8 after comment strip")
 }
 
@@ -235,19 +258,36 @@ fn assert_clean_lean_file(path: &Path) {
     }
 }
 
+fn assert_zero_dep_lakefile(root: &Path) {
+    assert!(
+        !root.join("lakefile.lean").exists(),
+        "contracts/lean/RuchyML/lakefile.lean is forbidden; use zero-dep lakefile.toml"
+    );
+    let lakefile = fs::read_to_string(root.join("lakefile.toml")).expect("read lakefile.toml");
+    for (idx, raw) in lakefile.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("");
+        let lower = line.to_ascii_lowercase();
+        assert!(
+            !lower.contains("require") && !lower.contains("mathlib"),
+            "forbidden dependency/Mathlib entry in lakefile.toml:{}",
+            idx + 1
+        );
+    }
+}
+
 #[test]
 fn ruchy_ml_lean_contracts_have_zero_sorry_and_zero_mathlib() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("contracts/lean/RuchyML");
-    let lakefile = fs::read_to_string(root.join("lakefile.toml")).expect("read lakefile.toml");
-    let compact: String = lakefile.chars().filter(|c| !c.is_whitespace()).collect();
-    assert!(
-        !compact.contains("[[require]]") && !compact.to_ascii_lowercase().contains("mathlib"),
-        "contracts/lean/RuchyML/lakefile.toml must have zero dependencies and zero Mathlib"
-    );
+    assert_zero_dep_lakefile(&root);
 
-    // Self-test: string literal containing "/-" must not hide a trailing sorry
-    let tricked = strip_lean_comments("def s := \"/-\"\ntheorem bad : False := by sorry\n");
-    assert!(tricked.contains("sorry"));
+    // Self-tests: string literal, char literal quote-flip, and guillemet ident must not hide sorry
+    for trick in [
+        "def s := \"/-\"\ntheorem bad : False := by sorry\n",
+        "def q : Char := '\"'\ndef s := \" /- \"\ntheorem bad : False := by sorry\n",
+        "def «/-» : Nat := 0\ntheorem bad : False := by sorry\n",
+    ] {
+        assert!(strip_lean_comments(trick).contains("sorry"));
+    }
 
     let mut lean_files = Vec::new();
     collect_files_with_ext(&root, "lean", &mut lean_files);

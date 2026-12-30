@@ -246,64 +246,65 @@ pub fn run_with(
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
-    let ok_or_err = |res: Result<String, (String, i32)>| match res {
+fn pretrain_outcome(res: Result<String, (String, i32)>) -> Outcome {
+    match res {
         Ok(s) => (Ok(s), OK),
-        Err((e, c)) => (Err(e), u8::try_from(c).unwrap_or(1)),
+        Err((e, c)) => (
+            Err(e),
+            u8::try_from(c).ok().filter(|&n| n != 0).unwrap_or(1),
+        ),
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn pretrain_cli(command: &str, tail: &[String]) -> Option<Outcome> {
+    if !matches!(command, "check" | "transpile") {
+        return None;
+    }
+    let [flag, schema, rest @ ..] = tail else {
+        return None;
     };
-    match (command, tail) {
-        ("check", [flag, schema, file])
-            if flag == "--schema" && schema == "pretrain" && !file.starts_with("--") =>
-        {
-            Some(ok_or_err(crate::pretrain::cli_check(file)))
-        }
-        ("check", [flag, schema]) if flag == "--schema" && schema == "pretrain" => Some((
-            Err("missing file for `check --schema pretrain <file>`\n".to_string()),
-            USAGE,
-        )),
-        ("check", [flag, schema, ..]) if flag == "--schema" => Some((
+    if flag != "--schema" {
+        return None;
+    }
+    if schema != "pretrain" {
+        return Some((
             Err(format!(
-                "unknown or malformed --schema `{schema}` (expected `pretrain`)\n"
+                "unknown --schema `{schema}` (expected `pretrain`)\n"
             )),
             USAGE,
-        )),
-        ("transpile", [flag, schema, file])
-            if flag == "--schema" && schema == "pretrain" && !file.starts_with("--") =>
-        {
-            Some(ok_or_err(crate::pretrain::cli_transpile(file, None)))
+        ));
+    }
+    let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+    Some(match (command, refs.as_slice()) {
+        ("check", [file]) if !file.starts_with("--") => {
+            pretrain_outcome(crate::pretrain::cli_check(file))
         }
-        ("transpile", [flag, schema, out_flag, dir, file])
-            if flag == "--schema"
-                && schema == "pretrain"
-                && out_flag == "--out"
-                && !dir.starts_with("--")
-                && !file.starts_with("--") =>
-        {
-            Some(ok_or_err(crate::pretrain::cli_transpile(file, Some(dir))))
+        ("check", []) => (
+            Err("missing file for `check --schema pretrain <file>`\n".to_string()),
+            USAGE,
+        ),
+        ("transpile", [file]) if !file.starts_with("--") => {
+            pretrain_outcome(crate::pretrain::cli_transpile(file, None))
         }
-        ("transpile", [flag, schema, file, out_flag, dir])
-            if flag == "--schema"
-                && schema == "pretrain"
-                && out_flag == "--out"
-                && !file.starts_with("--")
-                && !dir.starts_with("--") =>
+        ("transpile", ["--out", dir, file]) | ("transpile", [file, "--out", dir])
+            if !dir.starts_with("--") && !file.starts_with("--") =>
         {
-            Some(ok_or_err(crate::pretrain::cli_transpile(file, Some(dir))))
+            pretrain_outcome(crate::pretrain::cli_transpile(file, Some(dir)))
         }
-        ("transpile", [flag, schema]) if flag == "--schema" && schema == "pretrain" => Some((
+        ("transpile", []) | ("transpile", ["--out", _]) => (
             Err(
                 "missing file for `transpile --schema pretrain [--out <dir>] <file>`\n".to_string(),
             ),
             USAGE,
-        )),
-        ("transpile", [flag, schema, ..]) if flag == "--schema" => Some((
+        ),
+        _ => (
             Err(format!(
-                "unknown or malformed --schema `{schema}` (expected `pretrain`)\n"
+                "invalid arguments for `{command} --schema pretrain`\n"
             )),
             USAGE,
-        )),
-        _ => None,
-    }
+        ),
+    })
 }
 
 /// The commands that need more of the system than WebAssembly has.

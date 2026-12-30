@@ -82,9 +82,7 @@ fn collect_files(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
 }
 
 fn license_for_source(label: &str, root: &Path) -> &'static str {
-    let is_builtin_examples = root == Path::new("examples")
-        || root == Path::new("examples/yaml")
-        || root.starts_with("examples");
+    let is_builtin_examples = root == Path::new("examples") || root == Path::new("examples/yaml");
     if label == "examples-yaml" && is_builtin_examples && root.is_relative() {
         "Apache-2.0"
     } else {
@@ -93,6 +91,11 @@ fn license_for_source(label: &str, root: &Path) -> &'static str {
 }
 
 fn validate_non_symlink_dir(label: &str, root: &Path) -> Result<(), String> {
+    if root.as_os_str().is_empty() {
+        return Err(format!(
+            "corpus export: source '{label}' path must not be empty"
+        ));
+    }
     let mut prefix = PathBuf::new();
     for comp in root.components() {
         match comp {
@@ -404,8 +407,12 @@ mod tests {
             fs::read_to_string(out1.join("aprtok.manifest.json")).expect("read manifest");
         assert!(manifest.contains("\"license\": \"unknown\""));
 
-        // External --src with label "examples-yaml" must still get "unknown", not "Apache-2.0"
+        // External --src or traversal path must get "unknown", not "Apache-2.0"
         assert_eq!(license_for_source("examples-yaml", &src_dir), "unknown");
+        assert_eq!(
+            license_for_source("examples-yaml", Path::new("examples/../../outside")),
+            "unknown"
+        );
         assert_eq!(
             license_for_source("examples-yaml", Path::new("examples/yaml")),
             "Apache-2.0"
