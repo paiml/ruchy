@@ -1,0 +1,40 @@
+def main : Nat :=
+  let mut bits : Vec Nat ? := fill 8 0
+  let mut recovered_sum := 0
+  let mut fixed_count := 0
+  for msg_id in 0..512 do
+    let nibble := (msg_id * 11 + 5) % 16
+    let d1 := nibble % 2
+    let d2 := (nibble / 2) % 2
+    let d3 := (nibble / 4) % 2
+    let d4 := (nibble / 8) % 2
+    let p1 := (d1 + d2 + d4) % 2
+    let p2 := (d1 + d3 + d4) % 2
+    let p4 := (d2 + d3 + d4) % 2
+    bits[1] := p1
+    bits[2] := p2
+    bits[3] := d1
+    bits[4] := p4
+    bits[5] := d2
+    bits[6] := d3
+    bits[7] := d4
+    let err_pos := (msg_id * 3 + 1) % 8
+    if err_pos >= 1 then
+      bits[err_pos] := 1 - bits[err_pos]
+    else
+      bits[0] := 0
+    let s1 := (bits[1] + bits[3] + bits[5] + bits[7]) % 2
+    let s2 := (bits[2] + bits[3] + bits[6] + bits[7]) % 2
+    let s4 := (bits[4] + bits[5] + bits[6] + bits[7]) % 2
+    let syndrome := s1 + s2 * 2 + s4 * 4
+    if syndrome >= 1 then
+      if syndrome <= 7 then
+        bits[syndrome] := 1 - bits[syndrome]
+        fixed_count := fixed_count + 1
+      else
+        fixed_count := fixed_count
+    else
+      fixed_count := fixed_count
+    let decoded := bits[3] + bits[5] * 2 + bits[6] * 4 + bits[7] * 8
+    recovered_sum := recovered_sum + decoded * ((msg_id % 9) + 1)
+  recovered_sum * 1000 + fixed_count

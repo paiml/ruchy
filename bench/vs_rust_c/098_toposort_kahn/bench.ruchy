@@ -1,0 +1,45 @@
+def main : Nat :=
+  let nv := 24
+  let mut dag : Vec Nat ? := fill (nv * nv) 0
+  let mut indeg : Vec Nat ? := fill nv 0
+  for u in 0..nv do
+    for v in (u + 1)..nv do
+      let u_perm := (u * 7 + 5) % nv
+      let v_perm := (v * 7 + 5) % nv
+      if ((u * 5 + v * 11 + 1) % 4) == 0 then
+        if dag[u_perm * nv + v_perm] == 0 then
+          dag[u_perm * nv + v_perm] := 1
+          indeg[v_perm] := indeg[v_perm] + 1
+        else
+          indeg[v_perm] := indeg[v_perm]
+      else
+        indeg[v_perm] := indeg[v_perm]
+  let mut emitted : Vec Nat ? := fill nv 0
+  let mut order_checksum := 0
+  for step in 0..nv do
+    let mut pick := nv
+    for cand in 0..nv do
+      if pick == nv then
+        if emitted[cand] == 0 then
+          if indeg[cand] == 0 then
+            pick := cand
+          else
+            pick := pick
+        else
+          pick := pick
+      else
+        pick := pick
+    if pick < nv then
+      emitted[pick] := 1
+      order_checksum := order_checksum + (step + 1) * (pick + 1)
+      for dst in 0..nv do
+        if dag[pick * nv + dst] == 1 then
+          if indeg[dst] > 0 then
+            indeg[dst] := indeg[dst] - 1
+          else
+            indeg[dst] := 0
+        else
+          indeg[dst] := indeg[dst]
+    else
+      order_checksum := order_checksum
+  order_checksum

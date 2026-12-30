@@ -1,0 +1,31 @@
+def main : f64 :=
+  let side := 16
+  let alpha := 0.2
+  let mut cur := zeros (side * side)
+  let mut nxt := zeros (side * side)
+  for r in 0..side do
+    for c in 0..side do
+      if r == 0 then
+        cur[r * side + c] := 100.0
+        nxt[r * side + c] := 100.0
+      else
+        if c == 0 then
+          cur[r * side + c] := 50.0
+          nxt[r * side + c] := 50.0
+        else
+          cur[r * side + c] := 0.0
+          nxt[r * side + c] := 0.0
+  for iter in 0..30 do
+    for r in 1..(side - 1) do
+      for c in 1..(side - 1) do
+        let center := cur[r * side + c]
+        let lap := cur[(r - 1) * side + c] + cur[(r + 1) * side + c] + cur[r * side + c - 1] + cur[r * side + c + 1] - 4.0 * center
+        nxt[r * side + c] := center + alpha * lap
+    for r in 1..(side - 1) do
+      for c in 1..(side - 1) do
+        cur[r * side + c] := nxt[r * side + c]
+  let mut heat_sum := 0.0
+  for r in 1..(side - 1) do
+    for c in 1..(side - 1) do
+      heat_sum := heat_sum + cur[r * side + c] * (1.0 + 0.05 * nat_to_f64 r)
+  nearest_f64 (heat_sum * 100.0)

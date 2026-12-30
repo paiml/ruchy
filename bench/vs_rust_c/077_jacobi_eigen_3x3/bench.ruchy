@@ -1,0 +1,50 @@
+def jacobi_rotate (m : Vec f64 ?) (p : Nat) (q : Nat) : Vec f64 ? :=
+  let mut a := m
+  let apq := a[p * 3 + q]
+  if abs_f64 apq > 1e-12 then
+    let app := a[p * 3 + p]
+    let aqq := a[q * 3 + q]
+    let tau := (aqq - app) / (2.0 * apq)
+    let root := sqrt_f64 (1.0 + tau * tau)
+    let t_rot := if tau >= 0.0 then 1.0 / (tau + root) else (0.0 - 1.0) / (root - tau)
+    let cos_t := 1.0 / sqrt_f64 (1.0 + t_rot * t_rot)
+    let sin_t := t_rot * cos_t
+    let r_idx := 3 - p - q
+    let arp := a[r_idx * 3 + p]
+    let arq := a[r_idx * 3 + q]
+    a[p * 3 + p] := app - t_rot * apq
+    a[q * 3 + q] := aqq + t_rot * apq
+    a[p * 3 + q] := 0.0
+    a[q * 3 + p] := 0.0
+    a[r_idx * 3 + p] := cos_t * arp - sin_t * arq
+    a[p * 3 + r_idx] := a[r_idx * 3 + p]
+    a[r_idx * 3 + q] := sin_t * arp + cos_t * arq
+    a[q * 3 + r_idx] := a[r_idx * 3 + q]
+  else
+    a[0] := a[0]
+  a
+
+def main : f64 :=
+  let mut eig_total := 0.0
+  for trial in 0..40 do
+    let shift := nat_to_f64 trial * 0.13
+    let mut sym := zeros 9
+    sym[0] := 4.5 + shift
+    sym[1] := 1.25 - shift * 0.02
+    sym[2] := 0.75 + shift * 0.01
+    sym[3] := sym[1]
+    sym[4] := 3.2 + shift * 0.5
+    sym[5] := 0.9 - shift * 0.015
+    sym[6] := sym[2]
+    sym[7] := sym[5]
+    sym[8] := 2.4 + shift * 0.25
+    for sweep in 0..10 do
+      sym := jacobi_rotate sym 0 1
+      sym := jacobi_rotate sym 0 2
+      sym := jacobi_rotate sym 1 2
+    let e0 := sym[0]
+    let e1 := sym[4]
+    let e2 := sym[8]
+    let hi := if e0 >= e1 then (if e0 >= e2 then e0 else e2) else (if e1 >= e2 then e1 else e2)
+    eig_total := eig_total + e0 * e0 + e1 * e1 + e2 * e2 + hi * 3.0
+  nearest_f64 (eig_total * 100.0)

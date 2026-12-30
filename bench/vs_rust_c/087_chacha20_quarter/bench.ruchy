@@ -1,0 +1,65 @@
+def xor32_cc (u : Nat) (v : Nat) : Nat :=
+  let mut p := u
+  let mut q := v
+  let mut out := 0
+  let mut m := 1
+  for bit in 0..32 do
+    if (p % 2) != (q % 2) then
+      out := out + m
+    else
+      out := out
+    p := p / 2
+    q := q / 2
+    m := m * 2
+  out
+
+def rotl32_cc (val : Nat) (mul_lo : Nat) (div_hi : Nat) : Nat :=
+  ((val % div_hi) * mul_lo) + (val / div_hi)
+
+def qround (st : Vec Nat ?) (ia : Nat) (ib : Nat) (ic : Nat) (id : Nat) : Vec Nat ? :=
+  let mod32 := 4294967296
+  let mut s := st
+  let mut va := s[ia]
+  let mut vb := s[ib]
+  let mut vc := s[ic]
+  let mut vd := s[id]
+  va := (va + vb) % mod32
+  vd := rotl32_cc (xor32_cc vd va) 65536 65536
+  vc := (vc + vd) % mod32
+  vb := rotl32_cc (xor32_cc vb vc) 4096 1048576
+  va := (va + vb) % mod32
+  vd := rotl32_cc (xor32_cc vd va) 256 16777216
+  vc := (vc + vd) % mod32
+  vb := rotl32_cc (xor32_cc vb vc) 128 33554432
+  s[ia] := va
+  s[ib] := vb
+  s[ic] := vc
+  s[id] := vd
+  s
+
+def main : Nat :=
+  let mod32 := 4294967296
+  let mut init : Vec Nat ? := fill 16 0
+  init[0] := 1634760805
+  init[1] := 857760878
+  init[2] := 2036477234
+  init[3] := 1797285236
+  for k in 4..16 do
+    init[k] := ((k * 1664525 + 1013904223) % mod32)
+  let mut state : Vec Nat ? := fill 16 0
+  for k in 0..16 do
+    state[k] := init[k]
+  for dr in 0..10 do
+    state := qround state 0 4 8 12
+    state := qround state 1 5 9 13
+    state := qround state 2 6 10 14
+    state := qround state 3 7 11 15
+    state := qround state 0 5 10 15
+    state := qround state 1 6 11 12
+    state := qround state 2 7 8 13
+    state := qround state 3 4 9 14
+  let mut digest := 0
+  for k in 0..16 do
+    let word := (state[k] + init[k]) % mod32
+    digest := xor32_cc digest word
+  digest

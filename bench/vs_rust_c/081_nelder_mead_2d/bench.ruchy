@@ -1,0 +1,74 @@
+def rosen_obj (px : f64) (py : f64) : f64 :=
+  let t1 := 1.0 - px
+  let t2 := py - px * px
+  t1 * t1 + 10.0 * t2 * t2
+
+def main : f64 :=
+  let mut vx := zeros 3
+  let mut vy := zeros 3
+  let mut vf := zeros 3
+  vx[0] := 0.0 - 1.2
+  vy[0] := 1.0
+  vx[1] := 0.0 - 0.5
+  vy[1] := 1.4
+  vx[2] := 0.0 - 0.9
+  vy[2] := 0.3
+  for k in 0..3 do
+    vf[k] := rosen_obj vx[k] vy[k]
+  for iter in 0..60 do
+    let mut best := 0
+    let mut worst := 0
+    for k in 1..3 do
+      if vf[k] < vf[best] then
+        best := k
+      else
+        best := best
+      if vf[k] > vf[worst] then
+        worst := k
+      else
+        worst := worst
+    let mid := 3 - best - worst
+    let cx := 0.5 * (vx[best] + vx[mid])
+    let cy := 0.5 * (vy[best] + vy[mid])
+    let rx := cx + (cx - vx[worst])
+    let ry := cy + (cy - vy[worst])
+    let rf := rosen_obj rx ry
+    if rf < vf[best] then
+      let ex := cx + 2.0 * (rx - cx)
+      let ey := cy + 2.0 * (ry - cy)
+      let ef := rosen_obj ex ey
+      if ef < rf then
+        vx[worst] := ex
+        vy[worst] := ey
+        vf[worst] := ef
+      else
+        vx[worst] := rx
+        vy[worst] := ry
+        vf[worst] := rf
+    else
+      if rf < vf[mid] then
+        vx[worst] := rx
+        vy[worst] := ry
+        vf[worst] := rf
+      else
+        let kx := cx + 0.5 * (vx[worst] - cx)
+        let ky := cy + 0.5 * (vy[worst] - cy)
+        let kf := rosen_obj kx ky
+        if kf < vf[worst] then
+          vx[worst] := kx
+          vy[worst] := ky
+          vf[worst] := kf
+        else
+          vx[mid] := vx[best] + 0.5 * (vx[mid] - vx[best])
+          vy[mid] := vy[best] + 0.5 * (vy[mid] - vy[best])
+          vf[mid] := rosen_obj vx[mid] vy[mid]
+          vx[worst] := vx[best] + 0.5 * (vx[worst] - vx[best])
+          vy[worst] := vy[best] + 0.5 * (vy[worst] - vy[best])
+          vf[worst] := rosen_obj vx[worst] vy[worst]
+  let mut b_idx := 0
+  for k in 1..3 do
+    if vf[k] < vf[b_idx] then
+      b_idx := k
+    else
+      b_idx := b_idx
+  nearest_f64 ((vx[b_idx] + vy[b_idx] + vf[b_idx]) * 10000.0)
