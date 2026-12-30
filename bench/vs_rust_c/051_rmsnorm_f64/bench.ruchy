@@ -1,0 +1,26 @@
+def rmsnorm_row (hidden : Vec f64 ?) (gamma : Vec f64 ?) (row_off : Nat) (dim : Nat) : f64 :=
+  let mut sq_sum := 0.0
+  for d in 0..dim do
+    let v := hidden[row_off + d]
+    sq_sum := sq_sum + v * v
+  let inv_rms := 1.0 / sqrt_f64 (sq_sum / nat_to_f64 dim + 0.000001)
+  let mut row_out := 0.0
+  for d in 0..dim do
+    let normed := hidden[row_off + d] * inv_rms * gamma[d]
+    row_out := row_out + normed * nat_to_f64 (d % 7 + 1)
+  row_out
+
+def main : f64 :=
+  let seq_len := 16
+  let hidden_dim := 64
+  let mut hidden := zeros (seq_len * hidden_dim)
+  let mut gamma := zeros hidden_dim
+  for d in 0..hidden_dim do
+    gamma[d] := 0.75 + nat_to_f64 ((d * 5 + 1) % 11) * 0.05
+  for t in 0..seq_len do
+    for d in 0..hidden_dim do
+      hidden[t * hidden_dim + d] := nat_to_f64 ((t * 31 + d * 13 + 7) % 53) * 0.1 - 2.5
+  let mut rms_accum := 0.0
+  for t in 0..seq_len do
+    rms_accum := rms_accum + rmsnorm_row hidden gamma (t * hidden_dim) hidden_dim
+  nearest_f64 (rms_accum * 1000.0)
