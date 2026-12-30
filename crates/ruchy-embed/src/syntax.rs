@@ -625,15 +625,17 @@ impl Parser {
 
     fn block_stmts(&mut self) -> Result<Vec<Stmt>, UnmeasuredReason> {
         let mut stmts = Vec::new();
+        let base = self.chain_depth;
+        let mut peak = base;
         self.skip_newlines();
         while !matches!(self.peek(), Tok::Dedent | Tok::Eof) {
-            let saved = self.chain_depth;
-            self.chain_depth = 0;
+            self.chain_depth = base;
             let stmt = self.stmt()?;
-            self.chain_depth = saved;
+            peak = peak.max(self.chain_depth);
             stmts.push(stmt);
             self.skip_newlines();
         }
+        self.chain_depth = peak;
         if matches!(self.peek(), Tok::Dedent) {
             self.bump();
         }

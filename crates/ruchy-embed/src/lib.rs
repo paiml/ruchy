@@ -419,11 +419,15 @@ total def sum_nat (n : Nat) : Int :=
         let huge_nat = (i64::MAX as u64 + 1).into_ruchy_value();
         let add_zero = "total def id (n : Nat) : Int := n + 0\n";
         assert_eq!(
-            engine.call_total::<i64>(add_zero, "id", &[huge_nat]),
+            engine.call_total::<i64>(add_zero, "id", std::slice::from_ref(&huge_nat)),
             Err(UnmeasuredReason::RuntimeError(
                 "integer overflow".to_owned()
             ))
         );
+        assert!(matches!(
+            engine.call_total::<i64>(nat_loop, "sum_nat", &[huge_nat]),
+            Err(UnmeasuredReason::RuntimeError(ref msg)) if msg.contains("integer overflow")
+        ));
 
         let rem_overflow = "total def f (a : Int) : Int := a % -1\n";
         assert_eq!(
@@ -444,6 +448,38 @@ total def sum_nat (n : Nat) : Int :=
         );
         assert!(matches!(
             engine.call_total::<i64>(&nested_chains, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+
+        // Right-spine nested `if`/block chains must preserve caller chain_depth.
+        let mut right_spine = String::from("total def f : Int :=\n");
+        for lvl in 0..10 {
+            let pad = "  ".repeat(lvl + 1);
+            right_spine.push_str(&format!("{pad}1{} + (if true then\n", " + 1".repeat(30)));
+        }
+        right_spine.push_str(&format!("{}0\n", "  ".repeat(11)));
+        for lvl in (0..10).rev() {
+            let pad = "  ".repeat(lvl + 1);
+            right_spine.push_str(&format!("{pad}else 0)\n"));
+        }
+        assert!(matches!(
+            engine.call_total::<i64>(&right_spine, "f", &[]),
+            Err(UnmeasuredReason::ParseError(_))
+        ));
+
+        // Left-spine nested `if`/block chains must propagate peak chain_depth out of blocks.
+        let mut left_spine = String::from("total def f : Int :=\n");
+        for lvl in 0..10 {
+            let pad = "  ".repeat(lvl + 1);
+            left_spine.push_str(&format!("{pad}(if true then\n"));
+        }
+        left_spine.push_str(&format!("{}1{}\n", "  ".repeat(11), " + 1".repeat(30)));
+        for lvl in (0..10).rev() {
+            let pad = "  ".repeat(lvl + 1);
+            left_spine.push_str(&format!("{pad}else 0){}\n", " + 1".repeat(30)));
+        }
+        assert!(matches!(
+            engine.call_total::<i64>(&left_spine, "f", &[]),
             Err(UnmeasuredReason::ParseError(_))
         ));
     }

@@ -503,6 +503,7 @@ impl<'a> Runtime<'a> {
             self.charge_output(w.buf.len().saturating_add(1))?;
             Ok(Value::Unit)
         } else {
+            self.charge_memory(std::mem::size_of::<Value>())?;
             let remaining = self
                 .engine
                 .limits
@@ -1339,7 +1340,10 @@ fn match_unmeasured_pattern<'v>(
             bindings.push((name.clone(), BoundVal::Unmeasured(reason)));
             true
         }
-        Pattern::Str(expected) => *expected == reason.to_string(),
+        Pattern::Str(expected) => {
+            let mut w = BoundedWriter::new(expected.len());
+            write!(w, "{reason}").is_ok() && w.buf == *expected
+        }
         _ => false,
     }
 }
