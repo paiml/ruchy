@@ -298,6 +298,30 @@ fn helper_def(kind: HelperKind) -> (Sig, Vec<u8>) {
     }
 }
 
+fn append_helpers(
+    helpers: &[HelperKind],
+    fn_type_idxs: &[u32],
+    type_sigs: &mut Vec<(Vec<u8>, u8)>,
+    fn_bodies: &mut Vec<Vec<u8>>,
+    sec_func: &mut Vec<u8>,
+) {
+    let mut helper_type_idxs = Vec::with_capacity(helpers.len());
+    for &hk in helpers {
+        let (sig, body) = helper_def(hk);
+        fn_bodies.push(body);
+        // Helpers of one signature share its type entry.
+        helper_type_idxs.push(intern(type_sigs, sig));
+    }
+    sec_func.clear();
+    uleb(sec_func, (fn_type_idxs.len() + helpers.len()) as u64);
+    for &tidx in fn_type_idxs {
+        uleb(sec_func, u64::from(tidx));
+    }
+    for tidx in helper_type_idxs {
+        uleb(sec_func, u64::from(tidx));
+    }
+}
+
 /// Emit a standalone `wasm32-unknown-unknown` binary (0 WASI imports)
 /// directly from a verified pure Ruchy IR `Module`.
 pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, String> {
@@ -422,21 +446,13 @@ pub fn emit_direct(module: &Module, extra_exports: &[&str]) -> Result<Vec<u8>, S
         fn_bodies.push(body);
     }
     if !helpers.is_empty() {
-        let mut helper_type_idxs = Vec::with_capacity(helpers.len());
-        for &hk in &helpers {
-            let (sig, body) = helper_def(hk);
-            fn_bodies.push(body);
-            // Helpers of one signature share its type entry.
-            helper_type_idxs.push(intern(&mut type_sigs, sig));
-        }
-        sec_func.clear();
-        uleb(&mut sec_func, (live_fns.len() + helpers.len()) as u64);
-        for &tidx in &fn_type_idxs {
-            uleb(&mut sec_func, u64::from(tidx));
-        }
-        for tidx in helper_type_idxs {
-            uleb(&mut sec_func, u64::from(tidx));
-        }
+        append_helpers(
+            &helpers,
+            &fn_type_idxs,
+            &mut type_sigs,
+            &mut fn_bodies,
+            &mut sec_func,
+        );
     }
     let mut sec_code = Vec::new();
     uleb(&mut sec_code, fn_bodies.len() as u64);
@@ -519,7 +535,6 @@ struct FnEmit<'a> {
     helpers: &'a mut Vec<HelperKind>,
     base_helper_idx: u32,
     shared: Shared,
-    results: &'a Set<&'a str>,
     /// Whether the registers in use are counted: see `frames`.
     counted: bool,
     consts: super::const_fold::ConstEnv,
@@ -534,7 +549,7 @@ fn emit_func(
     used_table: &mut bool,
     helpers: &mut Vec<HelperKind>,
     base_helper_idx: u32,
-    results: &Set<&str>,
+    results: &shared::Results<'_>,
     counted: bool,
 ) -> Result<Vec<u8>, String> {
     // Parameters occupy locals 0..f.params.len()
@@ -599,7 +614,6 @@ fn emit_func(
         helpers,
         base_helper_idx,
         shared: Shared::of(f, results),
-        results,
         counted,
         consts: super::const_fold::ConstEnv::default(),
     };
@@ -996,11 +1010,11 @@ impl FnEmit<'_> {
 
     /// An op that gives a register its value and falls through.
     fn emit_value_op(&mut self, op: &Op) -> Result<(), String> {
-        for r in self.shared.before(op).collect::<Vec<_>>() {
+        for r in self.shared.before(op) {
             self.emit_mark_vec_shared(r);
         }
         self.emit_value(op)?;
-        if let Some(d) = self.shared.after(op, self.results) {
+        if let Some(d) = self.shared.after(op) {
             if self.shared.owns(d) {
                 self.emit_copy_fields(d, d)?;
             }
@@ -1012,7 +1026,7 @@ impl FnEmit<'_> {
     fn emit_value(&mut self, op: &Op) -> Result<(), String> {
         match op {
             Op::Const(d, c) => self.emit_const(d, c)?,
-            Op::Move(d, a) => self.emit_move(d, a)?,
+            Op::Move(d, a) => self.emit_move(op, d, a)?,
             Op::PrimRef(d, name) => {
                 prim_value(name)?;
                 self.prim_refs.insert(*d, name.clone());
@@ -1091,7 +1105,7 @@ impl FnEmit<'_> {
         Ok(())
     }
 
-    fn emit_move(&mut self, d: &Reg, a: &Reg) -> Result<(), String> {
+    fn emit_move(&mut self, op: &Op, d: &Reg, a: &Reg) -> Result<(), String> {
         let once = !self.rewritten.contains(d);
         if let Some(name) = self.fn_refs.get(a).filter(|_| once).cloned() {
             self.fn_refs.insert(*d, name);
@@ -1110,10 +1124,10 @@ impl FnEmit<'_> {
             self.closures.remove(d);
             self.prim_refs.remove(d);
         }
-        if d != a && self.shared.copies(*d, *a) {
+        if d != a && self.shared.copies(op, *d, *a) {
             return self.emit_copy_fields(*d, *a);
         }
-        if d != a && self.shared.marks(*a) {
+        if d != a && self.shared.marks(op, *a) {
             self.emit_mark_vec_shared(*a);
         }
         self.local_get(self.reg_local[*a as usize]);
