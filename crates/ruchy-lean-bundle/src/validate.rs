@@ -172,12 +172,35 @@ pub fn validate_lean_proof(lean_proof: &str, theorem_name: &str) -> Result<(), B
             field: "lean_proof",
         });
     }
+    check_lean_raw_tokens(lean_proof)?;
+    let stripped = strip_lean_comments(lean_proof);
+    if contains_lean_at_init_attr(lean_proof) || contains_lean_at_init_attr(&stripped) {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: "@[init]".to_owned(),
+        });
+    }
+    check_lean_imports(&stripped)?;
+    if !has_lean_theorem_decl(&stripped, theorem_name) {
+        return Err(BundleError::MissingTheoremReference {
+            artifact: "lean_proof",
+            theorem_name: theorem_name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn check_lean_raw_tokens(lean_proof: &str) -> Result<(), BundleError> {
     for token in raw_ascii_words(lean_proof) {
         if FORBIDDEN_LEAN_TOKENS.contains(&token) {
             return Err(BundleError::ForbiddenLeanToken {
                 token: token.to_owned(),
             });
         }
+    }
+    if lean_proof.contains('"') {
+        return Err(BundleError::ForbiddenLeanToken {
+            token: "\"".to_owned(),
+        });
     }
     if lean_proof.contains(['«', '»']) {
         return Err(BundleError::ForbiddenLeanToken {
@@ -194,24 +217,13 @@ pub fn validate_lean_proof(lean_proof: &str, theorem_name: &str) -> Result<(), B
             token: "#eval".to_owned(),
         });
     }
-    let stripped = strip_lean_comments_and_strings(lean_proof);
-    if contains_lean_at_init_attr(lean_proof) || contains_lean_at_init_attr(&stripped) {
-        return Err(BundleError::ForbiddenLeanToken {
-            token: "@[init]".to_owned(),
-        });
-    }
-    check_lean_imports(&stripped)?;
-    if !has_lean_theorem_decl(&stripped, theorem_name) {
-        return Err(BundleError::MissingTheoremReference {
-            artifact: "lean_proof",
-            theorem_name: theorem_name.to_owned(),
-        });
-    }
     Ok(())
 }
 
-/// Validate `contract_yaml` is non-empty and declares a non-comment, non-block-scalar
-/// `theorem:` (or `theorem_name:`) field referencing `theorem_name` without conflicting keys.
+/// Validate `contract_yaml` against the strict single-line canonical contract YAML subset
+/// (no tabs, no block scalars `|`/`>`, no multiline quoted scalars, no quoted/explicit keys,
+/// no anchors `&` / tags `!` / flow collections `{`/`[`) and verify a matching `theorem:` or
+/// `theorem_name:` field with no conflicting theorem keys.
 pub fn validate_contract_yaml(contract_yaml: &str, theorem_name: &str) -> Result<(), BundleError> {
     validate_theorem_name(theorem_name)?;
     if contract_yaml.trim().is_empty() {
@@ -338,9 +350,10 @@ fn contains_lean_hash_eval(src: &str) -> bool {
     false
 }
 
-/// Strip Lean `-- ...` line comments, nested `/- ... -/` block comments, `"..."` strings,
-/// and `'...'` char literals (when `'` is not preceded by an identifier char).
-fn strip_lean_comments_and_strings(src: &str) -> String {
+/// Strip Lean `-- ...` line comments and nested `/- ... -/` (including `/--` and `/-!`
+/// 3-char doc-comment openers). Double quotes are forbidden before this runs, so no string
+/// or char-literal quote-desync is possible.
+fn strip_lean_comments(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0usize;
@@ -351,17 +364,6 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
         } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'-') {
             i = skip_lean_block_comment(bytes, i + 2);
             out.push(' ');
-        } else if bytes[i] == b'"' {
-            i = skip_quoted_string(bytes, i + 1);
-            out.push(' ');
-        } else if bytes[i] == b'\'' && prev_allows_char_literal(src[..i].chars().next_back()) {
-            if let Some(next_i) = try_skip_char_literal(src, i) {
-                i = next_i;
-                out.push(' ');
-                continue;
-            }
-            out.push('\'');
-            i += 1;
         } else {
             let ch = src[i..].chars().next().unwrap_or(' ');
             out.push(ch);
@@ -369,14 +371,6 @@ fn strip_lean_comments_and_strings(src: &str) -> String {
         }
     }
     out
-}
-
-/// Only treat `'` as a Lean char-literal opener when preceded by BOF, whitespace, or a
-/// syntax delimiter (never after any identifier character, prime, `?`, `!`, or operator).
-fn prev_allows_char_literal(prev: Option<char>) -> bool {
-    prev.is_none_or(|c| {
-        c.is_whitespace() || matches!(c, '(' | '[' | '{' | ',' | ':' | '=' | ';' | '|')
-    })
 }
 
 /// Detect Lean interpolated strings (`s!"`, `m!"`, `f!"`) or raw strings (`r#"`, `r##"`).
@@ -504,11 +498,17 @@ fn skip_to_newline(bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn skip_lean_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    if matches!(bytes.get(i), Some(b'-' | b'!')) {
+        i += 1;
+    }
     let mut depth = 1usize;
     while i < bytes.len() && depth > 0 {
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'-') {
             depth += 1;
             i += 2;
+            if matches!(bytes.get(i), Some(b'-' | b'!')) {
+                i += 1;
+            }
         } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'/') {
             depth -= 1;
             i += 2;
@@ -590,168 +590,149 @@ fn starts_with_exact_ident_path(token: &str, ident_path: &str) -> bool {
         .is_none_or(|c| !is_unicode_ident_path_char(c))
 }
 
-enum YamlLineOutcome {
-    Ignore,
-    BlockScalar(isize),
-    OpenQuote(char),
-    Matched,
-    Conflict,
-}
-
-/// Verify `contract_yaml` contains a non-comment, non-block-scalar, non-multiline-quoted
-/// `theorem:` or `theorem_name:` key whose value matches `theorem_name`, and no conflicting
-/// theorem key.
+/// Verify `contract_yaml` conforms to the strict single-line canonical contract YAML subset
+/// and declares a matching `theorem:` or `theorem_name:` field with no conflicting keys.
 fn has_yaml_theorem_field(contract_yaml: &str, theorem_name: &str) -> bool {
-    let mut state = YamlScanState::default();
+    if contract_yaml.contains('\t') {
+        return false;
+    }
+    let mut matched = false;
     for line in contract_yaml.lines() {
-        if !state.step(line, theorem_name) {
-            return false;
+        match check_strict_yaml_line(line, theorem_name) {
+            StrictYamlLine::Ok => {}
+            StrictYamlLine::Matched => matched = true,
+            StrictYamlLine::Reject => return false,
         }
     }
-    state.found && state.in_quote.is_none()
+    matched
 }
 
-#[derive(Default)]
-struct YamlScanState {
-    found: bool,
-    block_indent: Option<isize>,
-    in_quote: Option<char>,
+enum StrictYamlLine {
+    Ok,
+    Matched,
+    Reject,
 }
 
-impl YamlScanState {
-    fn step(&mut self, line: &str, theorem_name: &str) -> bool {
-        if let Some(q) = self.in_quote {
-            if !advance_quoted_scalar(line, q) {
-                self.in_quote = None;
-            }
-            return true;
-        }
-        if line.trim().is_empty() {
-            return true;
-        }
-        let indent = line.bytes().take_while(|&b| b == b' ').count() as isize;
-        if self.skip_block_scalar_line(line, indent) {
-            return true;
-        }
-        match inspect_yaml_theorem_line(line, indent, theorem_name) {
-            YamlLineOutcome::Ignore => true,
-            YamlLineOutcome::BlockScalar(base) => {
-                self.block_indent = Some(base);
-                true
-            }
-            YamlLineOutcome::OpenQuote(q) => {
-                self.in_quote = Some(q);
-                true
-            }
-            YamlLineOutcome::Matched => {
-                self.found = true;
-                true
-            }
-            YamlLineOutcome::Conflict => false,
-        }
+fn check_strict_yaml_line(line: &str, theorem_name: &str) -> StrictYamlLine {
+    let trimmed = line.trim_start_matches(' ');
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return StrictYamlLine::Ok;
     }
-
-    fn skip_block_scalar_line(&mut self, line: &str, indent: isize) -> bool {
-        let is_doc_marker = indent == 0 && (is_yaml_doc_start(line) || line.trim() == "...");
-        if let Some(base) = self.block_indent {
-            if !is_doc_marker && indent > base {
-                return true;
-            }
-            self.block_indent = None;
-        }
-        false
+    if let Some(status) = check_yaml_doc_marker(trimmed) {
+        return status;
     }
-}
-
-fn is_yaml_doc_start(line: &str) -> bool {
-    line.strip_prefix("---")
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-}
-
-fn inspect_yaml_theorem_line(line: &str, indent: isize, theorem_name: &str) -> YamlLineOutcome {
-    if indent == 0 && line.trim() == "..." {
-        return YamlLineOutcome::Ignore;
+    let body = strip_yaml_seq_prefixes(trimmed);
+    if body.is_empty() {
+        return StrictYamlLine::Ok;
     }
-    if indent == 0 && is_yaml_doc_start(line) {
-        return inspect_yaml_doc_start_line(line);
+    if starts_with_forbidden_yaml_body(body) {
+        return StrictYamlLine::Reject;
     }
-    let after_seq = strip_yaml_seq_prefixes(line.trim());
-    if after_seq.is_empty() {
-        return YamlLineOutcome::Ignore;
-    }
-    if let Some(q) = leading_quote_char(after_seq) {
-        return if advance_quoted_scalar(&after_seq[1..], q) {
-            YamlLineOutcome::OpenQuote(q)
-        } else {
-            YamlLineOutcome::Ignore
-        };
-    }
-    if is_yaml_block_scalar_header(after_seq) {
-        return YamlLineOutcome::BlockScalar(indent);
-    }
-    inspect_yaml_mapping_line(line, indent, theorem_name)
-}
-
-fn inspect_yaml_doc_start_line(line: &str) -> YamlLineOutcome {
-    let rest = line.strip_prefix("---").unwrap_or("").trim();
-    if is_yaml_block_scalar_header(rest) {
-        return YamlLineOutcome::BlockScalar(-1);
-    }
-    if let Some(q) = leading_quote_char(rest) {
-        if advance_quoted_scalar(&rest[1..], q) {
-            return YamlLineOutcome::OpenQuote(q);
-        }
-    }
-    YamlLineOutcome::Ignore
-}
-
-fn inspect_yaml_mapping_line(line: &str, indent: isize, theorem_name: &str) -> YamlLineOutcome {
-    let uncommented = strip_yaml_line_comment(line);
-    let Some((key, raw_val)) = uncommented.split_once(':') else {
-        return YamlLineOutcome::Ignore;
+    let Some((key, raw_val)) = body.split_once(':') else {
+        return StrictYamlLine::Ok;
     };
-    let key_trimmed = strip_yaml_seq_prefixes(key.trim());
-    let val_trimmed = raw_val.trim();
+    let key_trimmed = key.trim();
+    if key_trimmed.is_empty() || key_trimmed.contains(['\'', '"', '&', '!', '{', '[', '?']) {
+        return StrictYamlLine::Reject;
+    }
+    let Some(val) = parse_strict_yaml_scalar(raw_val.trim_start_matches(' ')) else {
+        return StrictYamlLine::Reject;
+    };
     if key_trimmed == "theorem" || key_trimmed == "theorem_name" {
-        return match_yaml_theorem_value(val_trimmed, theorem_name);
-    }
-    if let Some(q) = leading_quote_char(val_trimmed) {
-        return if advance_quoted_scalar(&val_trimmed[1..], q) {
-            YamlLineOutcome::OpenQuote(q)
+        if val == theorem_name && contains_ident_path(&val, theorem_name) {
+            StrictYamlLine::Matched
         } else {
-            YamlLineOutcome::Ignore
-        };
+            StrictYamlLine::Reject
+        }
+    } else {
+        StrictYamlLine::Ok
     }
-    if is_yaml_block_scalar_header(val_trimmed) {
-        return YamlLineOutcome::BlockScalar(indent);
-    }
-    YamlLineOutcome::Ignore
 }
 
-fn match_yaml_theorem_value(val_trimmed: &str, theorem_name: &str) -> YamlLineOutcome {
-    if is_yaml_block_scalar_header(val_trimmed) {
-        return YamlLineOutcome::Conflict;
-    }
-    if let Some(q) = leading_quote_char(val_trimmed) {
-        if advance_quoted_scalar(&val_trimmed[1..], q) {
-            return YamlLineOutcome::Conflict;
+fn check_yaml_doc_marker(trimmed: &str) -> Option<StrictYamlLine> {
+    for marker in ["---", "..."] {
+        if let Some(rest) = trimmed.strip_prefix(marker) {
+            if rest.is_empty() || rest.starts_with(' ') {
+                let tail = rest.trim_start_matches(' ');
+                return if tail.is_empty() || tail.starts_with('#') {
+                    Some(StrictYamlLine::Ok)
+                } else {
+                    Some(StrictYamlLine::Reject)
+                };
+            }
         }
-        let inner = val_trimmed
-            .strip_prefix(q)
-            .and_then(|s| s.strip_suffix(q))
-            .unwrap_or("")
-            .trim();
-        return if inner == theorem_name && contains_ident_path(inner, theorem_name) {
-            YamlLineOutcome::Matched
-        } else {
-            YamlLineOutcome::Conflict
-        };
     }
-    if val_trimmed == theorem_name && contains_ident_path(val_trimmed, theorem_name) {
-        YamlLineOutcome::Matched
-    } else {
-        YamlLineOutcome::Conflict
+    None
+}
+
+fn starts_with_forbidden_yaml_body(body: &str) -> bool {
+    matches!(
+        body.as_bytes().first(),
+        Some(b'\'' | b'"' | b'?' | b'&' | b'!' | b'|' | b'>' | b'{' | b'[')
+    )
+}
+
+fn parse_strict_yaml_scalar(v: &str) -> Option<String> {
+    match v.as_bytes().first() {
+        Some(b'\'') => parse_single_line_single_quoted(&v[1..]),
+        Some(b'"') => parse_single_line_double_quoted(&v[1..]),
+        _ => parse_strict_plain_scalar(v),
     }
+}
+
+fn parse_single_line_single_quoted(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '\'' {
+            if chars.peek().is_some_and(|&(_, next)| next == '\'') {
+                let _ = chars.next();
+                out.push('\'');
+                continue;
+            }
+            let tail = s[idx + 1..].trim_start_matches(' ');
+            return (tail.is_empty() || tail.starts_with('#')).then_some(out);
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn parse_single_line_double_quoted(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '\\' {
+            let (_, esc) = chars.next()?;
+            out.push(esc);
+            continue;
+        }
+        if ch == '"' {
+            let tail = s[idx + 1..].trim_start_matches(' ');
+            return (tail.is_empty() || tail.starts_with('#')).then_some(out);
+        }
+        out.push(ch);
+    }
+    None
+}
+
+fn parse_strict_plain_scalar(v: &str) -> Option<String> {
+    let bytes = v.as_bytes();
+    let mut comment_start = v.len();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'#' && (i == 0 || bytes[i - 1] == b' ') {
+            comment_start = i;
+            break;
+        }
+    }
+    let val = v[..comment_start].trim_end_matches(' ');
+    if matches!(
+        val.as_bytes().first(),
+        Some(b'|' | b'>' | b'&' | b'!' | b'{' | b'[')
+    ) {
+        return None;
+    }
+    Some(val.to_owned())
 }
 
 fn strip_yaml_seq_prefixes(mut s: &str) -> &str {
@@ -760,79 +741,12 @@ fn strip_yaml_seq_prefixes(mut s: &str) -> &str {
             return "";
         }
         if let Some(rest) = s.strip_prefix("- ") {
-            s = rest.trim_start();
+            s = rest.trim_start_matches(' ');
             continue;
         }
         break;
     }
     s
-}
-
-fn leading_quote_char(s: &str) -> Option<char> {
-    match s.as_bytes().first() {
-        Some(b'\'') => Some('\''),
-        Some(b'"') => Some('"'),
-        _ => None,
-    }
-}
-
-/// Scan `slice` inside an already-opened YAML quoted scalar (`'` or `"`).
-/// Returns `true` if the scalar remains open at end of `slice`, or `false` as soon as the
-/// matching closing quote is reached (ignoring any trailing `#` comment).
-fn advance_quoted_scalar(slice: &str, quote: char) -> bool {
-    if quote == '\'' {
-        return advance_single_quoted(slice);
-    }
-    advance_double_quoted(slice)
-}
-
-fn advance_single_quoted(slice: &str) -> bool {
-    let mut chars = slice.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\'' {
-            if chars.peek() == Some(&'\'') {
-                let _ = chars.next();
-            } else {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-fn advance_double_quoted(slice: &str) -> bool {
-    let mut chars = slice.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            let _ = chars.next();
-        } else if ch == '"' {
-            return false;
-        }
-    }
-    true
-}
-
-fn is_yaml_block_scalar_header(val: &str) -> bool {
-    matches!(val.as_bytes().first(), Some(b'|' | b'>'))
-}
-
-fn strip_yaml_line_comment(line: &str) -> &str {
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (idx, ch) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match (quote, ch) {
-            (Some('"'), '\\') => escaped = true,
-            (Some(q), c) if q == c => quote = None,
-            (None, '\'' | '"') => quote = Some(ch),
-            (None, '#') => return &line[..idx],
-            _ => {}
-        }
-    }
-    line
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]

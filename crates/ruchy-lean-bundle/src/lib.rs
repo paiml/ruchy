@@ -348,7 +348,7 @@ mod tests {
         for spoof_lean in [
             "-- theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "/- theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
-            "def s := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "/--/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
             "theorem AprenderLeanCore.vec_add_bounds₁ : True := trivial\n",
         ] {
             let mut b = valid_bundle();
@@ -717,7 +717,14 @@ mod tests {
             "private theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "protected theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "private nonrec theorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "private import Lean\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
             "def f?' (_ : String) : Nat := 0\ndef x := f?'\"' \"\n@[init evil] def bad : IO Unit := pure ()\n-- \"\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "def x := 'a'< '\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "def x := 'a'< '\"'\nnamespace Evil\n-- \"\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\n",
+            "def s := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "def c : Char := '\"'\ndef s : String := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
+            "def α' (_ : String) : Nat := 0\ndef x := α'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "def f?' (_ : String) : Nat := 0\ndef x := f?'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
         ] {
             let mut b = valid_bundle();
             b.lean_proof = bad_tok.to_owned();
@@ -743,12 +750,9 @@ mod tests {
             );
         }
 
-        // 4. Lean char-literal quote desync, Unicode/operator ident primes, `lemma` non-decl,
-        //    and `namespace` spoof rejected.
+        // 4. Lean doc-comment `/--/`, `lemma` non-decl, and `namespace` spoof rejected.
         for bad_decl in [
-            "def c : Char := '\"'\ndef s : String := \"theorem AprenderLeanCore.vec_add_bounds\"\n",
-            "def α' (_ : String) : Nat := 0\ndef x := α'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
-            "def f?' (_ : String) : Nat := 0\ndef x := f?'\"' theorem AprenderLeanCore.vec_add_bounds \"\n",
+            "/--/ theorem AprenderLeanCore.vec_add_bounds : True := trivial -/\n",
             "def lemma (_ : Nat) : Nat := 0\ndef fake := lemma AprenderLeanCore.vec_add_bounds\n",
             "namespace Evil\ntheorem AprenderLeanCore.vec_add_bounds : True := trivial\nend Evil\n",
         ] {
@@ -766,8 +770,8 @@ mod tests {
             );
         }
 
-        // 5. YAML block scalar, root/nested/standalone block scalars, multiline quoted scalars,
-        //    and conflicting theorem keys (including plain-scalar apostrophes) rejected.
+        // 5. Strict canonical YAML subset: block scalars, multiline quotes, quoted/explicit keys,
+        //    anchors/tags, tabs, doc-marker payloads, and conflicting theorem keys rejected.
         for bad_yaml in [
             "notes: |\n  theorem: AprenderLeanCore.vec_add_bounds\ntheorem: Other.fake\n",
             "theorem: AprenderLeanCore.vec_add_bounds\ntheorem_name: Other.fake\n",
@@ -779,7 +783,15 @@ mod tests {
             "items:\n  - - |\n      theorem: AprenderLeanCore.vec_add_bounds\n",
             "items:\n  -\n    |\n      theorem: AprenderLeanCore.vec_add_bounds\n",
             "--- |\ntheorem: AprenderLeanCore.vec_add_bounds\n",
-            "--- |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "--- | # note\ntheorem: AprenderLeanCore.vec_add_bounds\n",
+            "\"notes\": |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "theorem: AprenderLeanCore.vec_add_bounds\n\"theorem\": Evil.fake\n",
+            "\"fake\nkey\": |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "notes: &a |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "notes: !!str |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "? |\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "-\t|\n  theorem: AprenderLeanCore.vec_add_bounds\n",
+            "- notes: |\n  hello\n  theorem: Evil.fake\ntheorem: AprenderLeanCore.vec_add_bounds\n",
             "theorem: AprenderLeanCore.vec_add_bounds\nnote: don't panic\ntheorem: Evil.fake\n",
             "theorem: AprenderLeanCore.vec_add_bounds\nnotes: \"ok\n  done\" # don't\ntheorem: Evil.fake\n",
         ] {
@@ -797,13 +809,14 @@ mod tests {
             );
         }
 
-        // Valid YAML with plain-scalar apostrophe before `theorem:` must PASS.
+        // Valid canonical YAML with plain-scalar apostrophe and `---` / `... # end` must PASS.
         let mut ok_yaml = valid_bundle();
         ok_yaml.contract_yaml =
-            "note: Aprender's core contract\ntheorem: AprenderLeanCore.vec_add_bounds\n".to_owned();
+            "---\nnote: Aprender's core contract\ntheorem: AprenderLeanCore.vec_add_bounds\n... # end\n"
+                .to_owned();
         assert!(
             ok_yaml.validate().is_ok(),
-            "valid YAML with plain-scalar apostrophe must pass"
+            "valid canonical YAML with plain-scalar apostrophe and doc markers must pass"
         );
 
         // 6. Oversized artifact rejected by stage_bundle_atomic before writing files.
