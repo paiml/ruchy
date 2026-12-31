@@ -883,6 +883,7 @@ mod tests {
         let is_grammar = |p: &&&str| p.starts_with("name = \"ruchy-grammar-oracle\"\n");
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
+        let is_prof = |p: &&&str| p.starts_with("name = \"ruchy-prof\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let cot_count = packages.iter().filter(is_cot).count();
@@ -890,12 +891,14 @@ mod tests {
         let grammar_count = packages.iter().filter(is_grammar).count();
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
+        let prof_count = packages.iter().filter(is_prof).count();
         let quant_count = packages.iter().filter(is_quant).count();
         assert!(cot_count <= 1);
         assert!(embed_count <= 1);
         assert!(grammar_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
+        assert!(prof_count <= 1);
         assert!(quant_count <= 1);
         assert_eq!(
             packages.len(),
@@ -904,6 +907,7 @@ mod tests {
                 + grammar_count
                 + lean_bundle_count
                 + lower_count
+                + prof_count
                 + quant_count
         );
         for p in packages.iter().filter(|p| {
@@ -912,6 +916,7 @@ mod tests {
                 || is_grammar(p)
                 || is_lean_bundle(p)
                 || is_lower(p)
+                || is_prof(p)
                 || is_quant(p)
         }) {
             assert!(
