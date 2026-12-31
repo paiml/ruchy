@@ -257,7 +257,7 @@ check_cargo_lock() {
 # raw strings, and char literals.
 readonly RUST_LEXER_AWK='
   function is_ident_char(c) {
-    return (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\000-\177]$/)
+    return (c != "" && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\000-\177]$/))
   }
   function lex_line(s,    out, i, n, ch, nxt, prev, j, hashes, matched, k) {
     out = ""
@@ -649,6 +649,9 @@ check_lib_exports() {
   function at_impl_level() {
     return (in_report_impl && depth == 1 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0)
   }
+  function is_safe_export_attr(s) {
+    return (s ~ /^[[:space:]]*#\[[[:space:]]*(must_use|inline([[:space:]]*\([[:space:]]*(always|never)[[:space:]]*\))?|derive[[:space:]]*\([[:space:]]*[A-Za-z0-9_,[:space:]]+\))[[:space:]]*\][[:space:]]*$/)
+  }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
@@ -720,10 +723,10 @@ check_lib_exports() {
       }
     }
     update_depths(code)
-    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) {
+    if (line_top_attr && !is_safe_export_attr(code)) {
       pending_cfg = 1
     }
-    if (line_impl_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) {
+    if (line_impl_attr && !is_safe_export_attr(code)) {
       pending_impl_cfg = 1
     }
   }
@@ -987,6 +990,12 @@ run_self_test() {
   mv -- "$test_fn_dir/src/lib.rs.tmp" "$test_fn_dir/src/lib.rs"
   expect_fail "#[test] gated pub fn verify_all" "$test_fn_dir"
 
+  local alias_test_dir="$TMPDIR_WORK/alias-test-attr-fn"
+  make_fixture_copy "$src_crate" "$alias_test_dir"
+  awk '{ if (index($0, "pub fn verify_all(") > 0) { print "use core::prelude::v1::test as my_test;"; print "#[my_test]"; } print }' "$(to_safe_path "$alias_test_dir/src/lib.rs")" > "$alias_test_dir/src/lib.rs.tmp"
+  mv -- "$alias_test_dir/src/lib.rs.tmp" "$alias_test_dir/src/lib.rs"
+  expect_fail "aliased #[my_test] gated pub fn verify_all" "$alias_test_dir"
+
   local cfg_meth_dir="$TMPDIR_WORK/cfg-method"
   make_fixture_copy "$src_crate" "$cfg_meth_dir"
   awk '{ if (index($0, "pub fn run_builtin(") > 0) print "    #[cfg(any())]"; print }' "$(to_safe_path "$cfg_meth_dir/src/lib.rs")" > "$cfg_meth_dir/src/lib.rs.tmp"
@@ -1008,6 +1017,16 @@ run_self_test() {
   make_fixture_copy "$src_crate" "$raw_id_dir"
   printf '\nfn f() { m!(r#r"\\""); unsafe {} }\n' >> "$raw_id_dir/src/lib.rs"
   expect_fail "raw identifier r#r before quote desync" "$raw_id_dir"
+
+  local col1_raw_str_dir="$TMPDIR_WORK/col1-raw-str-desync"
+  make_fixture_copy "$src_crate" "$col1_raw_str_dir"
+  printf '\nconst _DESYNC: &str =\nr"\\"\n;\n#[allow(missing_docs)]\npub fn hidden_undoc() -> &'\''static str { include_str!("../Cargo.toml") }\n// "\n' >> "$col1_raw_str_dir/src/lib.rs"
+  expect_fail "column-1 raw string backslash lexer desync" "$col1_raw_str_dir"
+
+  local col1_raw_id_dir="$TMPDIR_WORK/col1-raw-id-desync"
+  make_fixture_copy "$src_crate" "$col1_raw_id_dir"
+  printf '\nfn f() { m!(\nr#r"\\""); unsafe {} }\n' >> "$col1_raw_id_dir/src/lib.rs"
+  expect_fail "column-1 raw identifier r#r lexer desync" "$col1_raw_id_dir"
 
   local suffix_dir="$TMPDIR_WORK/suffix-desync"
   make_fixture_copy "$src_crate" "$suffix_dir"
