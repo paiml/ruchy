@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "fin-bound-witness-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Standalone zero-dependency Fin n bound witness checker demo for Ruchy"
