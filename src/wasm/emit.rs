@@ -295,6 +295,10 @@ fn helper_def(kind: HelperKind) -> (Sig, Vec<u8>) {
             (vec![F32, F32, F32], F32),
             trig_ops::build_fma_f32_helper_body(),
         ),
+        HelperKind::FmaF64 => (
+            (vec![F64, F64, F64], F64),
+            trig_ops::build_fma_f64_helper_body(),
+        ),
     }
 }
 
@@ -485,6 +489,7 @@ pub(super) enum HelperKind {
     Atan2F64,
     ErfF64,
     FmaF32,
+    FmaF64,
 }
 
 struct FnEmit<'a> {

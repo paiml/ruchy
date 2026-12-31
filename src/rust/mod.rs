@@ -162,7 +162,7 @@ impl RustSchedule {
 }
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 134] = [
+pub const PRIMS: [&str; 135] = [
     "sum",
     "map",
     "fold",
@@ -221,6 +221,7 @@ pub const PRIMS: [&str; 134] = [
     "clamp_f32",
     "lerp_f32",
     "fma_f32",
+    "fma_f64",
     "smoothstep_f32",
     "hypot_f32",
     "exp2_f64",

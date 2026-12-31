@@ -227,6 +227,7 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("clamp_f32", "f32 -> f32 -> f32 -> f32", false),
     ("lerp_f32", "f32 -> f32 -> f32 -> f32", false),
     ("fma_f32", "f32 -> f32 -> f32 -> f32", false),
+    ("fma_f64", "f64 -> f64 -> f64 -> f64", false),
     ("smoothstep_f32", "f32 -> f32 -> f32 -> f32", false),
     ("hypot_f32", "f32 -> f32 -> f32", false),
     ("exp2_f64", "f64 -> f64", false),

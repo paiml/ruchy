@@ -338,3 +338,58 @@ pub(super) fn build_fma_f32_helper_body() -> Vec<u8> {
     c.extend_from_slice(&[0x20, sum, 0x20, sum, 0x61, 0x1b, 0x0b]);
     c
 }
+
+/// WASM 1.0 `fma_f64(a, b, c)`: `a * b + c` rounded once (Dekker-Veltkamp
+/// `TwoProd` + Knuth `TwoSum` + Boldo-Melquiond round-to-odd).
+pub(super) fn build_fma_f64_helper_body() -> Vec<u8> {
+    let (p, ah, al, bh, bl, e, s, t, u, w, r) = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
+    let mut c = vec![1, 11, F64];
+    // p = a * b; r = p + c; fast path for non-finite or zero operands.
+    c.extend_from_slice(&[0x20, 0, 0x20, 1, 0xa2, 0x22, p, 0x20, 2, 0xa0, 0x21, r]);
+    for &x in &[p, 2] {
+        c.extend_from_slice(&[0x20, x, 0x20, x, 0xa1]);
+        f64c(&mut c, 0.0);
+        c.push(0x62);
+    }
+    c.push(0x72);
+    for &x in &[0, 1, 2] {
+        c.extend_from_slice(&[0x20, x]);
+        f64c(&mut c, 0.0);
+        c.extend_from_slice(&[0x61, 0x72]);
+    }
+    c.extend_from_slice(&[0x04, 0x40, 0x20, r]);
+    f64c(&mut c, f64::NAN);
+    c.extend_from_slice(&[0x20, r, 0x20, r, 0x61, 0x1b, 0x0f, 0x0b]);
+    // Veltkamp split (2^27 + 1) and Dekker TwoProd: a * b = p + e.
+    for (x, hi, lo) in [(0, ah, al), (1, bh, bl)] {
+        c.extend_from_slice(&[0x20, x]);
+        f64c(&mut c, 134_217_729.0);
+        c.extend_from_slice(&[0xa2, 0x22, r, 0x20, r, 0x20, x, 0xa1, 0xa1, 0x21, hi]);
+        c.extend_from_slice(&[0x20, x, 0x20, hi, 0xa1, 0x21, lo]);
+    }
+    c.extend_from_slice(&[0x20, ah, 0x20, bh, 0xa2, 0x20, p, 0xa1]);
+    c.extend_from_slice(&[0x20, ah, 0x20, bl, 0xa2, 0xa0]);
+    c.extend_from_slice(&[0x20, al, 0x20, bh, 0xa2, 0xa0]);
+    c.extend_from_slice(&[0x20, al, 0x20, bl, 0xa2, 0xa0, 0x21, e]);
+    // TwoSum(p, c) -> (s, t) and TwoSum(e, t) -> (u, w).
+    for (x, y, sum, err) in [(p, 2, s, t), (e, t, u, w)] {
+        c.extend_from_slice(&[0x20, x, 0x20, y, 0xa0, 0x22, sum, 0x20, x, 0xa1, 0x21, r]);
+        c.extend_from_slice(&[0x20, x, 0x20, sum, 0x20, r, 0xa1, 0xa1]);
+        c.extend_from_slice(&[0x20, y, 0x20, r, 0xa1, 0xa0, 0x21, err]);
+    }
+    // Round-to-odd on u using w, then return canon(s + u).
+    c.extend_from_slice(&[0x20, w]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x20, w]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x64, 0x72, 0x20, u, 0xbd, 0xa7, 0x41, 1, 0x71, 0x45, 0x71]);
+    c.extend_from_slice(&[0x04, 0x40, 0x20, u, 0xbd, 0x42, 1, 0x42, 0x7f, 0x20, w]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x20, u]);
+    f64c(&mut c, 0.0);
+    c.extend_from_slice(&[0x63, 0x46, 0x1b, 0x7c, 0xbf, 0x21, u, 0x0b]);
+    c.extend_from_slice(&[0x20, s, 0x20, u, 0xa0, 0x22, r]);
+    f64c(&mut c, f64::NAN);
+    c.extend_from_slice(&[0x20, r, 0x20, r, 0x61, 0x1b, 0x0b]);
+    c
+}

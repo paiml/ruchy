@@ -217,6 +217,7 @@ fn det_max_f32(a: f32, b: f32) -> f32 {
 fn det_clamp_f32(x: f32, lo: f32, hi: f32) -> f32 { det_min_f32(hi, det_max_f32(lo, x)) }
 fn det_lerp_f32(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
 fn det_fma_f32(a: f32, b: f32, c: f32) -> f32 { a.mul_add(b, c) }
+fn det_fma_f64(a: f64, b: f64, c: f64) -> f64 { a.mul_add(b, c) }
 fn det_smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {
     let t = det_clamp_f32((x - e0) / (e1 - e0), 0.0, 1.0);
     t * t * (3.0 - 2.0 * t)

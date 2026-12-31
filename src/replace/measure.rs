@@ -647,10 +647,22 @@ fn small(name: &str, most: usize, job: &Job) -> String {
         .filter_map(|n| u64::try_from(n).ok())
         .filter(|n| job.near((*n).into()))
         .collect();
+    let low = job.range.map_or(0.0, |(lo, _)| lo.ceil().max(0.0));
     let list = |(ty, most): (&str, u64)| {
         let mut all = vec![0, 1, 2, 47, 48, most / 2, most / 2 + 1, most - 1, most];
+        if let Some((_, hi)) = job.range {
+            for bound in [low, hi.floor().max(0.0)] {
+                if bound <= most as f64 {
+                    all.push(bound as u64);
+                }
+            }
+        }
         all.extend(around.iter().filter(|n| **n <= most));
-        let all = in_order(all);
+        all.retain(|n| job.near((*n).into()));
+        let mut all = in_order(all);
+        if all.is_empty() {
+            all.push((low as u64).min(most));
+        }
         format!("const {name}_{}: &[{ty}] = &{all:?};\n", ty.to_uppercase())
     };
     let types = [

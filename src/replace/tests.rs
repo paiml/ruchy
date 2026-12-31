@@ -733,6 +733,61 @@ fn the_dot_product_is_written_with_fused_steps() {
 }
 
 #[test]
+fn fma_f64_is_written_with_mul_add() {
+    let src = "def f (a b : Vec f64 ?) : f64 :=\n  fma_f64 a[0] b[0] 1.5\n";
+    let folder = measure::Folder::new().expect("a folder");
+    let path = folder.0.join("a.ruchy");
+    std::fs::write(&path, src).expect("write");
+    let module = compile(&path).expect("compile");
+    let names = ["a".to_string(), "b".to_string()];
+    let body = plain::body(&module.fns[0], &names, &Style::default()).expect("a body");
+    assert_eq!(body, "a[0].mul_add(b[0], 1.5)\n");
+}
+
+#[test]
+fn range_bounds_u32_edge_cases() {
+    let folder = measure::Folder::new().expect("a folder");
+    let ruchy = folder.0.join("a.ruchy");
+    let rust = folder.0.join("a.rs");
+    std::fs::write(
+        &ruchy,
+        "def rev (i : Nat) (bits : Nat) : Nat :=\n  \
+           let mut v := i\n  \
+           let mut acc := 0\n  \
+           for k in 0..bits do\n    \
+             acc := acc * 2 + v % 2\n    \
+             v := v / 2\n  \
+           acc\n",
+    )
+    .expect("write ruchy");
+    // Asserting `bits <= 16` verifies that `--range 0:16` excludes out-of-range
+    // `u32` edge values (such as 47 or `u32::MAX`) instead of hanging.
+    std::fs::write(
+        &rust,
+        "pub fn rev(mut i: usize, bits: u32) -> usize {\n  \
+           assert!(bits <= 16);\n  \
+           let mut out = 0usize;\n  \
+           for _ in 0..bits {\n    \
+             out = (out << 1) | (i & 1);\n    \
+             i >>= 1;\n  \
+           }\n  \
+           out\n\
+         }\n",
+    )
+    .expect("write rust");
+    let args = [
+        "--dry-run".to_string(),
+        "--allow-tie".to_string(),
+        "--range".to_string(),
+        "0:16".to_string(),
+        format!("{}:rev", ruchy.display()),
+        format!("{}:rev", rust.display()),
+    ];
+    let (res, status) = cli(&args, "");
+    assert_eq!(status, 0, "replace failed: {res:?}");
+}
+
+#[test]
 fn wrapping_arithmetic_is_written_as_the_methods_of_u64() {
     let src = "def f (a b : Nat) : Nat :=\n  \
                wrapping_mul (wrapping_sub a 48) (wrapping_add 7 b)\n";

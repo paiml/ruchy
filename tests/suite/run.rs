@@ -1400,6 +1400,20 @@ fn fma_rounds_once() {
     gives(include_str!("../data/fma_f32.ruchy"), "0.0");
 }
 
+/// `fma_f64` rounds once: `(1 + 2^-27)^2 - (1 + 2^-26) = 2^-54`, whereas
+/// separate multiply and add round the product first and cancel to `0.0`.
+#[test]
+fn fma_f64_rounds_once() {
+    gives(
+        "def main : (f64, f64) :=\n  \
+           let e := 1.0 / 134217728.0\n  \
+           let a := 1.0 + e\n  \
+           let c := 0.0 - (1.0 + 2.0 * e)\n  \
+           (fma_f64 a a c * 18014398509481984.0, fma_f64 2.0 3.0 4.0)\n",
+        "(1.0, 10.0)",
+    );
+}
+
 #[test]
 fn rust_writes_each_use_of_a_type_and_each_kind_of_function_value() {
     // One declared type with two sets of arguments, a built-in and a

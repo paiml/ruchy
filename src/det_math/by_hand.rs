@@ -285,6 +285,11 @@ pub fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
 pub fn fma_f32(a: f32, b: f32, c: f32) -> f32 {
     det_fma_f32(a, b, c)
 }
+/// `a * b + c` in `f64`, rounded once.
+#[inline]
+pub fn fma_f64(a: f64, b: f64, c: f64) -> f64 {
+    det_fma_f64(a, b, c)
+}
 /// Deterministic zero-FMA Hermite `smoothstep_f32(e0, e1, x)`.
 #[inline]
 pub fn smoothstep_f32(e0: f32, e1: f32, x: f32) -> f32 {

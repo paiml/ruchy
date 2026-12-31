@@ -483,6 +483,7 @@ impl FnEmit<'_> {
             "cos_f64" => Some((HelperKind::CosF64, 1)),
             "atan2_f64" => Some((HelperKind::Atan2F64, 2)),
             "fma_f32" => Some((HelperKind::FmaF32, 3)),
+            "fma_f64" => Some((HelperKind::FmaF64, 3)),
             _ => None,
         } {
             for &a in &args[..arity] {
