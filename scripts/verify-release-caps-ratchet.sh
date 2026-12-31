@@ -18,18 +18,10 @@ usage() {
   return 2
 }
 
-safe_awk_path() {
-  local p="$1"
-  case "$p" in
-    /*) printf '%s' "$p" ;;
-    *) printf './%s' "$p" ;;
-  esac
-}
-
 check_loadavg() {
   local val="$1"
   if [[ "$val" == *$'\n'* ]] || [[ ! "$val" =~ ^0(\.[0-9]+)?$ ]]; then
-    printf 'verify-release-caps-ratchet: invalid or non-quiet --loadavg (must be decimal < 1.0): %s\n' "$val" >&2
+    printf 'verify-release-caps-ratchet: invalid or non-quiet --loadavg (must be decimal < 1.0): %q\n' "$val" >&2
     return 1
   fi
 }
@@ -37,7 +29,7 @@ check_loadavg() {
 check_allow_loosen() {
   local ref="$1"
   if [[ "$ref" == *$'\n'* ]] || [[ ! "$ref" =~ ^[A-Za-z0-9][!-~]*$ ]]; then
-    printf 'verify-release-caps-ratchet: invalid --allow-loosen ruling reference: %s\n' "$ref" >&2
+    printf 'verify-release-caps-ratchet: invalid --allow-loosen ruling reference: %q\n' "$ref" >&2
     return 1
   fi
 }
@@ -47,16 +39,19 @@ check_limits_tsv() {
   local require_header="${2:-1}"
 
   if [ ! -f "$file" ]; then
-    printf 'verify-release-caps-ratchet: missing file: %s\n' "$file" >&2
+    printf 'verify-release-caps-ratchet: missing file: %q\n' "$file" >&2
     return 1
   fi
   if [ ! -s "$file" ]; then
-    printf 'verify-release-caps-ratchet: empty file (anti-vacuity): %s\n' "$file" >&2
+    printf 'verify-release-caps-ratchet: empty file (anti-vacuity): %q\n' "$file" >&2
     return 1
   fi
 
   local awk_path
-  awk_path="$(safe_awk_path "$file")"
+  case "$file" in
+    /*) awk_path="$file" ;;
+    *) awk_path="./$file" ;;
+  esac
 
   REQ_HDR="$require_header" EXP_HDR="$EXPECTED_HEADER" FNAME="$file" awk -F '\t' '
   function fail(msg) {
@@ -72,7 +67,7 @@ check_limits_tsv() {
     rows = 0
   }
   {
-    if ($0 ~ /[\x00-\x08\x0b-\x1f\x7f]/) fail("control character not allowed")
+    if ($0 ~ /[\000-\010\013-\037\177]/) fail("control character not allowed")
     if ($0 == "") fail("blank line not allowed")
     if (NR == 1 && substr($0, 1, 1) == "#") {
       if (req_hdr == 1 && $0 != exp_hdr) fail("unexpected header line")
@@ -119,8 +114,14 @@ run_ratchet() {
   check_limits_tsv "$meas_file" 0 >/dev/null || return 1
 
   local old_awk meas_awk
-  old_awk="$(safe_awk_path "$old_file")"
-  meas_awk="$(safe_awk_path "$meas_file")"
+  case "$old_file" in
+    /*) old_awk="$old_file" ;;
+    *) old_awk="./$old_file" ;;
+  esac
+  case "$meas_file" in
+    /*) meas_awk="$meas_file" ;;
+    *) meas_awk="./$meas_file" ;;
+  esac
 
   ALLOW_REF="$allow_loosen" awk -F '\t' '
   function ceil_plus_1pct(m) {
@@ -304,12 +305,22 @@ run_self_test() {
     "$EXPECTED_HEADER" >"$boundary_tight_fail"
   expect_fail "ceil-boundary-101-needs-103" main --ratchet "$boundary_tight_fail" "$boundary_meas" --loadavg "0.0"
 
-  # 26. filename containing '=' (awk operand injection hardening) -> pass
+  # 26-28. relative filenames containing '=' and '-' (awk operand injection hardening)
   local eq_file="${SELF_TEST_TMP_DIR}/var=val.tsv"
-  cp "$base_old" "$eq_file"
-  expect_pass "filename-with-equals" main --check-limits "$eq_file"
+  local dash_file="${SELF_TEST_TMP_DIR}/-"
+  local bad_eq_file="${SELF_TEST_TMP_DIR}/bad=0"
+  cp -- "$base_old" "$eq_file"
+  cp -- "$base_old" "$dash_file"
+  printf '%s\nx86_64\tbinary-bytes\tNOT_A_NUM\n' "$EXPECTED_HEADER" >"$bad_eq_file"
+  run_in_dir_check() {
+    local d="$1" f="$2" inp="$3"
+    (cd -- "$d" && main --check-limits "$f" <"$inp")
+  }
+  expect_pass "relative-filename-with-equals" run_in_dir_check "$SELF_TEST_TMP_DIR" "var=val.tsv" "/dev/null"
+  expect_pass "relative-filename-dash" run_in_dir_check "$SELF_TEST_TMP_DIR" "-" "/dev/null"
+  expect_fail "relative-corrupt-equals-with-valid-stdin" run_in_dir_check "$SELF_TEST_TMP_DIR" "bad=0" "old.tsv"
 
-  # 27-29. approved loosening, clean tightening, valid limits -> pass
+  # 29-31. approved loosening, clean tightening, valid limits -> pass
   expect_pass "approved-loosen" main --ratchet "$base_old" "$loose_meas" --loadavg "0.25" --allow-loosen "owner-ruling-2026-12-31"
   expect_pass "clean-tighten" main --ratchet "$base_old" "$tight_meas" --loadavg "0.42"
   expect_pass "valid-limits" main --check-limits "$base_old"
