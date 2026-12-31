@@ -1154,6 +1154,25 @@ mod tests {
     }
 
     #[test]
+    fn refuses_tuple_nested_vec_length_as_witness() {
+        let sig = FnSignature {
+            name: "tuple_nested_vec".to_owned(),
+            params: vec![
+                param(
+                    "pair",
+                    TypeExpr::Tuple(vec![vec_var(TypeExpr::Int, "n"), TypeExpr::Bool]),
+                ),
+                param("idx", fin_var("n")),
+            ],
+            ret: TypeExpr::Int,
+        };
+        assert!(matches!(
+            verify_signature(&sig),
+            Err(WitnessError::UnwitnessedFinVar { ref var, .. }) if var == "n"
+        ));
+    }
+
+    #[test]
     fn refuses_zero_static_fin_bound() {
         let sig = FnSignature {
             name: "empty_fin".to_owned(),
