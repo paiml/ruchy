@@ -118,8 +118,20 @@ self_test() {
         echo "release-check self-test: tag mismatch unexpectedly passed" >&2
         return 1
     fi
-    if (set +e; TAG="v9.9.9" VERSION="5.22.0" SRC="$WORK/nonexistent-src" package >/dev/null 2>&1); then
-        echo "release-check self-test: package() under set +e accepted mismatched tag" >&2
+    local pkg_err pkg_rc=0
+    mkdir -p "$WORK/fake-src"
+    pkg_err=$(
+        set +e
+        TAG="v9.9.9"
+        VERSION="5.22.0"
+        SRC="$WORK/fake-src"
+        PACKED="$WORK/fake-packed"
+        cargo() { echo "UNEXPECTED_CARGO" >&2; return 0; }
+        tar() { echo "UNEXPECTED_TAR" >&2; return 0; }
+        package 2>&1
+    ) || pkg_rc=$?
+    if [ "$pkg_rc" -eq 0 ] || [[ "$pkg_err" != *"v9.9.9 is of version 5.22.0"* ]] || [[ "$pkg_err" == *"UNEXPECTED_CARGO"* ]] || [ -d "$WORK/fake-packed" ]; then
+        echo "release-check self-test: package() under set +e did not abort cleanly on mismatched tag (rc=$pkg_rc, out=$pkg_err)" >&2
         return 1
     fi
 
