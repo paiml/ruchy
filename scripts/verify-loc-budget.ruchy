@@ -1,0 +1,183 @@
+-- Enforce LOC budget & anti-evasion gate for src/**/*.rs:
+--   - src/**/*.rs total LOC <= --max-total (only when specified)
+--   - Every src/**/*.rs file <= --max-file (default 2000)
+--   - Anti-vacuity: 0 .rs files in --src-dir fails
+--   - Anti-evasion: no include!("../...") pointing outside src/
+--
+-- Usage:
+--   ruchy run scripts/verify-loc-budget.ruchy [-- --src-dir <dir> --max-total <N> --max-file <N>]
+--   ruchy run scripts/verify-loc-budget.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def invalid_path (p : Str) : Result Bool IoError :=
+  -- Fail-closed polarity: exit 0 ONLY on non-empty, non-dash-prefixed path.
+  let (c, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] == \"\" || substr(ARGV[1], 1, 1) == \"-\") exit 1; exit 0 }", p])?
+  Ok (c != 0)
+
+def is_valid_uint (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] ~ /^[0-9]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def check_dir (dir : Str) (max_tot : Str) (max_f : Str) : Result Int IoError :=
+  let bad_p := (invalid_path dir)?
+  if bad_p then
+    let _ := (print "FAIL verify-loc-budget: invalid or dash-prefixed src-dir")?
+    Ok 1
+  else
+    let ok_f := (is_valid_uint max_f)?
+    let ok_t := if max_tot == "" then true else (is_valid_uint max_tot)?
+    if !ok_f then
+      let _ := (print "FAIL verify-loc-budget: --max-file must be a non-negative integer")?
+      Ok 2
+    else if !ok_t then
+      let _ := (print "FAIL verify-loc-budget: --max-total must be a non-negative integer")?
+      Ok 2
+    else
+      let (d_code, _, _) := (exec "test" ["-d", dir])?
+      if d_code != 0 then
+        let _ := (print "FAIL verify-loc-budget: missing src directory")?
+        Ok 1
+      else
+        let awk_prog := "BEGIN { max_tot = ARGV[1]; max_f = ARGV[2] + 0; ARGC = 1; total = 0; count = 0; bad = 0 } $0 == \"\" { next } { f = $0; count++; lines = 0; while ((rc = (getline line < f)) > 0) { lines++; if (line ~ /include![[:space:]]*\\([[:space:]]*\"\\.\\.\\//) { printf \"FAIL verify-loc-budget: anti-evasion: %s uses parent-relative include!()\", f; bad = 1; close(f); exit 1 } } if (rc < 0) { printf \"FAIL verify-loc-budget: cannot read %s\", f; bad = 1; exit 1 } close(f); total += lines; if (lines > max_f) { printf \"FAIL verify-loc-budget: %s has %d LOC (> %d)\", f, lines, max_f; bad = 1; exit 1 } } END { if (bad) exit 1; if (count == 0) { printf \"FAIL verify-loc-budget: anti-vacuity: 0 .rs files found\"; exit 1 } if (max_tot != \"\" && total > (max_tot + 0)) { printf \"FAIL verify-loc-budget: total=%d LOC > max_total=%s (files=%d)\", total, max_tot, count; exit 1 } if (max_tot != \"\") printf \"PASS verify-loc-budget: total=%d <= %s (files=%d, max_file<=%d)\", total, max_tot, count, max_f; else printf \"PASS verify-loc-budget: total=%d (files=%d, max_file<=%d)\", total, count, max_f; exit 0 }"
+        let (code, out, _) := (pipe "find" [dir, "-type", "f", "-name", "*.rs"] "awk" [awk_prog, max_tot, max_f])?
+        let _ := if out != "" then (print out)? else 0
+        if code == 0 then Ok 0 else Ok 1
+
+def exact_rc (res : Result Int IoError) : Int :=
+  match res
+  | Ok code => clamp_exit code
+  | Err _ => 99
+
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  let empty_d := (join_path tmp_dir "empty")?
+  let over_tot_d := (join_path tmp_dir "over_total")?
+  let over_file_d := (join_path tmp_dir "over_file")?
+  let evade_d := (join_path tmp_dir "evade")?
+  let ok_d := (join_path tmp_dir "ok")?
+  let _ := (exec_ok "mkdir" ["-p", empty_d, over_tot_d, over_file_d, evade_d, ok_d])?
+  let f_tot := (join_path over_tot_d "a.rs")?
+  let f_file := (join_path over_file_d "a.rs")?
+  let f_evade := (join_path evade_d "a.rs")?
+  let f_ok := (join_path ok_d "a.rs")?
+  let _ := (write_file f_tot "fn a() {}\nfn b() {}\nfn c() {}\n")?
+  let _ := (write_file f_file "fn a() {}\nfn b() {}\nfn c() {}\n")?
+  let _ := (write_file f_evade "include!(\"../outside.rs\");\n")?
+  let _ := (write_file f_ok "fn ok() {}\n")?
+  let rc_empty := exact_rc (check_dir empty_d "100" "50")
+  let rc_over_tot := exact_rc (check_dir over_tot_d "2" "50")
+  let rc_uncapped := exact_rc (check_dir over_tot_d "" "50")
+  let rc_over_file := exact_rc (check_dir over_file_d "100" "2")
+  let rc_evade := exact_rc (check_dir evade_d "100" "50")
+  let rc_ok := exact_rc (check_dir ok_d "100" "50")
+  if rc_empty != 1 then
+    let _ := (print "SELF-TEST FAIL: empty dir did not return Ok 1")?
+    Ok 1
+  else if rc_over_tot != 1 then
+    let _ := (print "SELF-TEST FAIL: over_total did not return Ok 1")?
+    Ok 1
+  else if rc_uncapped != 0 then
+    let _ := (print "SELF-TEST FAIL: total capped without --max-total")?
+    Ok 1
+  else if rc_over_file != 1 then
+    let _ := (print "SELF-TEST FAIL: over_file did not return Ok 1")?
+    Ok 1
+  else if rc_evade != 1 then
+    let _ := (print "SELF-TEST FAIL: parent include!() evasion did not return Ok 1")?
+    Ok 1
+  else if rc_ok != 0 then
+    let _ := (print "SELF-TEST FAIL: valid dir rejected")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: verify-loc-budget assertions passed (6/6)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (print "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      Ok 1
+    else if tmp_dir == "/" then
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut i := 0
+  let mut src_dir := "src"
+  let mut max_total := ""
+  let mut max_file := "2000"
+  let mut do_self_test := false
+  let mut do_help := false
+  let mut usage_err := false
+  while i < argv.len do
+    let a := argv[i]
+    if a == "--self-test" then
+      do_self_test := true
+      i := i + 1
+    else if a == "--help" then
+      do_help := true
+      i := i + 1
+    else if a == "-h" then
+      do_help := true
+      i := i + 1
+    else if a == "--src-dir" then
+      if i + 1 < argv.len then
+        src_dir := argv[i + 1]
+        i := i + 2
+      else
+        usage_err := true
+        i := argv.len
+    else if a == "--max-total" then
+      if i + 1 < argv.len then
+        max_total := argv[i + 1]
+        i := i + 2
+      else
+        usage_err := true
+        i := argv.len
+    else if a == "--max-file" then
+      if i + 1 < argv.len then
+        max_file := argv[i + 1]
+        i := i + 2
+      else
+        usage_err := true
+        i := argv.len
+    else
+      usage_err := true
+      i := argv.len
+  if usage_err then
+    let _ := (print "usage: ruchy run scripts/verify-loc-budget.ruchy [-- --self-test | --src-dir <dir> --max-total <N> --max-file <N>]")?
+    Ok 2
+  else if do_help then
+    let _ := (print "usage: ruchy run scripts/verify-loc-budget.ruchy [-- --self-test | --src-dir <dir> --max-total <N> --max-file <N>]")?
+    Ok 0
+  else if do_self_test then
+    self_test ()
+  else
+    check_dir src_dir max_total max_file
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := print "FAIL verify-loc-budget: unexpected runtime or I/O error"
+    exit 1
