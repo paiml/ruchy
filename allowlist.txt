@@ -13,4 +13,5 @@ ruchy-grammar-oracle
 ruchy-kernels
 ruchy-lean-bundle
 ruchy-lower
+ruchy-prof
 ruchy-quant
