@@ -105,6 +105,9 @@ impl FnAuditRecord {
         if self.line == 0 {
             return Err(AuditError::InvalidReport("function line must be >= 1"));
         }
+        if self.byte_len == 0 {
+            return Err(AuditError::InvalidReport("function byte_len must be > 0"));
+        }
         if let AuditVerdict::Blocked(list) = &self.verdict {
             if list.is_empty() {
                 return Err(AuditError::InvalidReport(

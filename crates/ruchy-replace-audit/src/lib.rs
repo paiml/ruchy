@@ -346,5 +346,101 @@ pub fn r#match(r#unsafe: f64, r#fn: f64) -> f64 {
         let unclosed = "fn a() { ".repeat(12_000);
         let rep2 = audit_rust_source("unclosed", &unclosed).expect("linear unclosed");
         assert_eq!(rep2.functions.len(), 0);
+
+        let nested_in_outer = format!("fn outer() {{ {} {{}} }}", "fn a() ".repeat(8_000));
+        let rep3 = audit_rust_source("nested-fn", &nested_in_outer).expect("linear nested");
+        assert_eq!(rep3.functions.len(), 1);
+
+        let semi_chain = format!("{} ;", "fn a() ".repeat(8_000));
+        let rep4 = audit_rust_source("semi-chain", &semi_chain).expect("linear semi");
+        assert_eq!(rep4.functions.len(), 0);
+
+        let leading_pad = format!(
+            "{}{}",
+            " ".repeat(900_000),
+            (0..1000)
+                .map(|i| format!("fn f{i}() {{}}\n"))
+                .collect::<String>()
+        );
+        let rep5 = audit_rust_source("padded-fns", &leading_pad).expect("linear lines");
+        assert_eq!(rep5.functions.len(), 1000);
+    }
+
+    #[test]
+    fn const_generic_braces_and_fat_arrows_preserve_body_scanning() {
+        let src = r#"
+pub fn cg_if(x: S<{ if 1 > 0 { 1 } else { 0 } }>) {
+    unsafe { loop {} }
+}
+pub fn cg_match(x: S<{ match 1 { 0 => 1, _ => { 2 } } }>) {
+    unsafe { loop {} }
+}
+"#;
+        let rep = audit_rust_source("const-generic", src).expect("audit ok");
+        assert_eq!(rep.functions.len(), 2);
+        for rec in &rep.functions {
+            assert_eq!(
+                rec.verdict,
+                AuditVerdict::Blocked(vec![BlockerKind::UnsafeBlock]),
+                "failed on {}",
+                rec.name
+            );
+        }
+    }
+
+    #[test]
+    fn enclosing_generic_impl_and_trait_mark_methods_generic() {
+        let src = r#"
+impl<T> S<T> {
+    pub fn id(x: T) -> T { x }
+}
+trait Foo<T> {
+    fn default_id(x: T) -> T { x }
+}
+impl S<f64> {
+    pub fn concrete(x: f64) -> f64 { x + 1.0 }
+}
+"#;
+        let rep = audit_rust_source("enclosing-generics", src).expect("audit ok");
+        assert_eq!(rep.functions.len(), 3);
+        assert_eq!(
+            rep.functions[0].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::GenericTypeParam])
+        );
+        assert_eq!(
+            rep.functions[1].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::GenericTypeParam])
+        );
+        assert_eq!(rep.functions[2].verdict, AuditVerdict::ExpressibleNow);
+    }
+
+    #[test]
+    fn labeled_break_with_unary_not_is_not_a_macro_and_zero_byte_len_is_rejected() {
+        let src = r#"
+pub fn labeled_break(x: bool) -> bool {
+    'a: loop {
+        break 'a !(x);
+    }
+}
+"#;
+        let rep = audit_rust_source("label-break", src).expect("audit ok");
+        assert_eq!(rep.functions.len(), 1);
+        assert_eq!(rep.functions[0].verdict, AuditVerdict::ExpressibleNow);
+
+        let zero_len = CrateAuditReport {
+            crate_name: "ok".to_string(),
+            functions: vec![FnAuditRecord {
+                name: "f".to_string(),
+                line: 1,
+                verdict: AuditVerdict::ExpressibleNow,
+                byte_len: 0,
+            }],
+            expressible_count: 1,
+            blocked_count: 0,
+        };
+        assert!(matches!(
+            zero_len.validate(),
+            Err(AuditError::InvalidReport(_))
+        ));
     }
 }

@@ -308,28 +308,86 @@ fn build_brace_matches(tokens: &[Token<'_>]) -> Vec<Option<usize>> {
     matches
 }
 
+fn advance_line(clean: &str, cursor: &mut (usize, usize), target_byte: usize) -> usize {
+    if target_byte > cursor.0 {
+        cursor.1 += clean[cursor.0..target_byte]
+            .bytes()
+            .filter(|&c| c == b'\n')
+            .count();
+        cursor.0 = target_byte;
+    }
+    cursor.1
+}
+
+fn header_has_generic(header: &[Token<'_>]) -> bool {
+    let angle_pos = if header.first().is_some_and(|t| t.text == "impl") {
+        1
+    } else {
+        2
+    };
+    if header.get(angle_pos).is_some_and(|t| t.text == "<")
+        && has_non_lifetime_generic(header, angle_pos)
+    {
+        return true;
+    }
+    header.iter().any(|t| t.text == "where")
+}
+
+fn try_generic_block_end(
+    tokens: &[Token<'_>],
+    brace_matches: &[Option<usize>],
+    idx: usize,
+) -> Option<usize> {
+    let BodyOpen::Found(open) = find_fn_body_open(tokens, idx + 1) else {
+        return None;
+    };
+    let close = brace_matches[open]?;
+    header_has_generic(&tokens[idx..open]).then_some(close)
+}
+
 fn scan_functions(
     clean: &str,
     tokens: &[Token<'_>],
     brace_matches: &[Option<usize>],
 ) -> Result<Vec<FnAuditRecord>, AuditError> {
     let mut functions = Vec::new();
+    let mut generic_ends: Vec<usize> = Vec::new();
+    let mut line_cursor = (0usize, 1usize);
     let mut idx = 0usize;
+
     while idx < tokens.len() {
-        if tokens[idx].text != "fn" {
-            idx += 1;
-            continue;
+        while generic_ends.last().is_some_and(|&end| idx > end) {
+            generic_ends.pop();
         }
-        match try_audit_fn(clean, tokens, brace_matches, idx) {
-            FnScanOutcome::Audited(record, next_idx) => {
-                if functions.len() >= MAX_FUNCTIONS {
-                    return Err(AuditError::TooManyFunctions { max: MAX_FUNCTIONS });
+        match tokens[idx].text {
+            "impl" | "trait" => {
+                if let Some(end) = try_generic_block_end(tokens, brace_matches, idx) {
+                    generic_ends.push(end);
                 }
-                functions.push(record);
-                idx = next_idx;
+                idx += 1;
             }
-            FnScanOutcome::Eof => break,
-            FnScanOutcome::Skip => idx += 1,
+            "fn" => {
+                let in_generic = !generic_ends.is_empty();
+                match try_audit_fn(
+                    clean,
+                    tokens,
+                    brace_matches,
+                    idx,
+                    in_generic,
+                    &mut line_cursor,
+                ) {
+                    FnScanOutcome::Audited(record, next_idx) => {
+                        if functions.len() >= MAX_FUNCTIONS {
+                            return Err(AuditError::TooManyFunctions { max: MAX_FUNCTIONS });
+                        }
+                        functions.push(record);
+                        idx = next_idx;
+                    }
+                    FnScanOutcome::Advance(next_idx) => idx = next_idx,
+                    FnScanOutcome::Eof => break,
+                }
+            }
+            _ => idx += 1,
         }
     }
     Ok(functions)
@@ -368,18 +426,19 @@ pub fn audit_rust_source(crate_name: &str, src: &str) -> Result<CrateAuditReport
 
 enum FnScanOutcome {
     Audited(FnAuditRecord, usize),
-    Skip,
+    Advance(usize),
     Eof,
 }
 
 enum BodyOpen {
     Found(usize),
-    NoBody,
+    NoBody(usize),
+    NextFn(usize),
     Eof,
 }
 
 fn is_arrow_gt(tokens: &[Token<'_>], idx: usize) -> bool {
-    idx > 0 && tokens[idx - 1].text == "-" && tokens[idx - 1].end == tokens[idx].start
+    idx > 0 && matches!(tokens[idx - 1].text, "-" | "=") && tokens[idx - 1].end == tokens[idx].start
 }
 
 #[derive(Default)]
@@ -387,23 +446,29 @@ struct SigDepth {
     paren: usize,
     angle: usize,
     bracket: usize,
+    brace: usize,
 }
 
 impl SigDepth {
     fn step(&mut self, tokens: &[Token<'_>], abs: usize) -> Option<BodyOpen> {
-        let at_top = self.paren == 0 && self.angle == 0 && self.bracket == 0;
-        let flat = self.paren == 0 && self.bracket == 0;
+        let flat = self.paren == 0 && self.bracket == 0 && self.brace == 0;
+        let at_top = flat && self.angle == 0;
         match tokens[abs].text {
             "(" => self.paren += 1,
             ")" => self.paren = self.paren.saturating_sub(1),
             "[" => self.bracket += 1,
             "]" => self.bracket = self.bracket.saturating_sub(1),
+            "{" if at_top => return Some(BodyOpen::Found(abs)),
+            "{" => self.brace += 1,
+            "}" => self.brace = self.brace.saturating_sub(1),
             "<" if flat => self.angle += 1,
             ">" if flat && !is_arrow_gt(tokens, abs) => {
                 self.angle = self.angle.saturating_sub(1);
             }
-            ";" if at_top => return Some(BodyOpen::NoBody),
-            "{" if at_top => return Some(BodyOpen::Found(abs)),
+            ";" if at_top => return Some(BodyOpen::NoBody(abs)),
+            "fn" if at_top && tokens.get(abs + 1).is_some_and(|t| is_ident_token(t.text)) => {
+                return Some(BodyOpen::NextFn(abs));
+            }
             _ => {}
         }
         None
@@ -425,24 +490,30 @@ fn try_audit_fn(
     tokens: &[Token<'_>],
     brace_matches: &[Option<usize>],
     fn_idx: usize,
+    in_generic_block: bool,
+    line_cursor: &mut (usize, usize),
 ) -> FnScanOutcome {
     let Some(name_tok) = tokens.get(fn_idx + 1) else {
         return FnScanOutcome::Eof;
     };
     if !is_ident_token(name_tok.text) {
-        return FnScanOutcome::Skip;
+        return FnScanOutcome::Advance(fn_idx + 1);
     }
 
     let body_open = match find_fn_body_open(tokens, fn_idx + 2) {
         BodyOpen::Found(pos) => pos,
-        BodyOpen::NoBody => return FnScanOutcome::Skip,
+        BodyOpen::NoBody(stop) => return FnScanOutcome::Advance(stop + 1),
+        BodyOpen::NextFn(next_fn) => return FnScanOutcome::Advance(next_fn),
         BodyOpen::Eof => return FnScanOutcome::Eof,
     };
     let Some(body_close) = brace_matches[body_open] else {
-        return FnScanOutcome::Skip;
+        return FnScanOutcome::Advance(body_open + 1);
     };
 
     let mut blockers = BTreeSet::new();
+    if in_generic_block {
+        blockers.insert(BlockerKind::GenericTypeParam);
+    }
     check_header_qualifiers(tokens, fn_idx, &mut blockers);
     check_signature(&tokens[fn_idx..body_open], &mut blockers);
     check_body(&tokens[body_open..=body_close], &mut blockers);
@@ -453,7 +524,7 @@ fn try_audit_fn(
         AuditVerdict::Blocked(blockers.into_iter().collect())
     };
     let fn_start = tokens[fn_idx].start;
-    let line = clean[..fn_start].bytes().filter(|&c| c == b'\n').count() + 1;
+    let line = advance_line(clean, line_cursor, fn_start);
     let byte_len = tokens[body_close].end.saturating_sub(fn_start);
 
     FnScanOutcome::Audited(
@@ -552,6 +623,9 @@ fn is_mut_ref(tokens: &[Token<'_>], amp_idx: usize) -> bool {
 }
 
 fn is_macro_invocation(tokens: &[Token<'_>], idx: usize) -> bool {
+    if idx > 0 && tokens[idx - 1].text == "'" {
+        return false;
+    }
     let tok = tokens[idx];
     if !is_ident_token(tok.text) || NON_MACRO_KEYWORDS.contains(&tok.text) {
         return false;
@@ -568,7 +642,37 @@ fn is_macro_invocation(tokens: &[Token<'_>], idx: usize) -> bool {
     tok.text == "macro_rules" && is_ident_token(after.text)
 }
 
+fn scan_nested_header(
+    body: &[Token<'_>],
+    i: usize,
+    scanned_until: &mut usize,
+    blockers: &mut BTreeSet<BlockerKind>,
+) {
+    if i < *scanned_until {
+        return;
+    }
+    let is_fn = body[i].text == "fn";
+    if is_fn && body.get(i + 1).is_none_or(|t| !is_ident_token(t.text)) {
+        return;
+    }
+    let start = if is_fn { i + 2 } else { i + 1 };
+    match find_fn_body_open(body, start) {
+        BodyOpen::Found(open) => {
+            if is_fn {
+                check_signature(&body[i..open], blockers);
+            } else if header_has_generic(&body[i..open]) {
+                blockers.insert(BlockerKind::GenericTypeParam);
+            }
+            *scanned_until = open;
+        }
+        BodyOpen::NoBody(stop) => *scanned_until = stop + 1,
+        BodyOpen::NextFn(next_fn) => *scanned_until = next_fn,
+        BodyOpen::Eof => *scanned_until = body.len(),
+    }
+}
+
 fn check_body(body: &[Token<'_>], blockers: &mut BTreeSet<BlockerKind>) {
+    let mut scanned_until = 0usize;
     for (i, tok) in body.iter().enumerate() {
         match tok.text {
             "async" => {
@@ -589,10 +693,8 @@ fn check_body(body: &[Token<'_>], blockers: &mut BTreeSet<BlockerKind>) {
             "&" if is_mut_ref(body, i) => {
                 blockers.insert(BlockerKind::MutSliceParam);
             }
-            "fn" => {
-                if let BodyOpen::Found(open) = find_fn_body_open(body, i + 2) {
-                    check_signature(&body[i..open], blockers);
-                }
+            "fn" | "impl" | "trait" => {
+                scan_nested_header(body, i, &mut scanned_until, blockers);
             }
             t if ALLOC_TYPES.contains(&t) => {
                 blockers.insert(BlockerKind::AllocatingType);
