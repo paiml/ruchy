@@ -956,7 +956,13 @@ check_main_cli() {
       } else if (ch == "}") {
         depth--
         if (depth == 0) {
-          in_cfg_test_body = 0
+          if (in_cfg_test_body) {
+            in_cfg_test_body = 0
+            after_cfg_test = 1
+            if (substr(s, i + 1) !~ /^[[:space:]]*$/) {
+              fail("unexpected trailing code after #[cfg(test)] mod tests closing brace")
+            }
+          }
           in_fn_body = 0
           in_main_body = 0
         }
@@ -1001,10 +1007,12 @@ check_main_cli() {
     attr_at_top = 0
     in_cfg_test_pending = 0
     in_cfg_test_body = 0
+    after_cfg_test = 0
     in_fn_pending = 0
     in_fn_body = 0
     in_main_pending = 0
     in_main_body = 0
+    last_kw = ""
     has_main = 0
     has_crate_import = 0
     has_verify_all = 0
@@ -1020,21 +1028,29 @@ check_main_cli() {
       fail("non-ASCII or control byte not allowed in Rust source")
     }
     code = lex_line(line)
+    if (after_cfg_test && code !~ /^[[:space:]]*$/) {
+      fail("unexpected code after #[cfg(test)] mod tests in src/main.rs")
+    }
     was_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0)
     was_depth = depth
     if (was_top && in_cfg_test_pending) {
-      if (code ~ /^[[:space:]]*mod[[:space:]]+tests([[:space:]]|\{|$)/ || code ~ /^[[:space:]]*\{/) {
+      if (code ~ /^[[:space:]]*mod[[:space:]]+tests[[:space:]]*($|\{)/ || code ~ /^[[:space:]]*\{/) {
         # Allowed: top-level #[cfg(test)] mod tests { ... }
       } else if (code !~ /^[[:space:]]*$/) {
         fail("top-level #[cfg(test)] in src/main.rs may only gate mod tests")
       }
     }
+    is_crate_import_line = 0
     if (was_top && !in_cfg_test_pending && !in_cfg_test_body) {
-      if (code ~ /^[[:space:]]*use[[:space:]]+diet_spec_ledger::/ && code !~ /(^|[^A-Za-z0-9_])as([^A-Za-z0-9_]|$)/ && index(code, "verify_all") > 0 && index(code, "evaluate_golden_scenarios") > 0) {
+      if (code ~ /^[[:space:]]*use[[:space:]]+diet_spec_ledger::\{[[:space:]]*(evaluate_golden_scenarios[[:space:]]*,[[:space:]]*verify_all|verify_all[[:space:]]*,[[:space:]]*evaluate_golden_scenarios)[[:space:]]*\};[[:space:]]*$/) {
         has_crate_import = 1
+        is_crate_import_line = 1
       }
       if (code ~ /^[[:space:]]*fn[[:space:]]+_/) {
         fail("leading-underscore dead-code-suppressed fn not allowed in src/main.rs")
+      }
+      if (last_kw == "fn" && code ~ /^[[:space:]]*_/) {
+        fail("multi-line leading-underscore fn not allowed in src/main.rs")
       }
       if (code ~ /^[[:space:]]*fn[[:space:]]+main[[:space:]]*\(/) {
         has_main = 1
@@ -1057,12 +1073,23 @@ check_main_cli() {
         fail("disallowed attribute outside #[cfg(test)] mod tests in src/main.rs: " line)
       }
     }
-    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !line_in_attr) {
+    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !after_cfg_test && !line_in_attr) {
       if (code ~ /(^|[^A-Za-z0-9_])pub([^A-Za-z0-9_]|$)/) {
         fail("unexpected pub keyword in binary crate src/main.rs")
       }
+      if (code ~ /(^|[^A-Za-z0-9_])as([^A-Za-z0-9_]|$)/) {
+        fail("unexpected as aliasing/cast outside #[cfg(test)] in src/main.rs")
+      }
       if (code ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type)[[:space:]]+(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
         fail("local item shadowing diet_spec_ledger export not allowed in src/main.rs")
+      }
+      if (last_kw ~ /^(fn|struct|enum|const|static|type|let|mut)$/ && code ~ /^[[:space:]]*(mut[[:space:]]+)?(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
+        fail("multi-line item/let shadowing diet_spec_ledger export not allowed in src/main.rs")
+      }
+      if (!is_crate_import_line && code ~ /(^|[^A-Za-z0-9_])(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
+        if (code ~ /(^|[^A-Za-z0-9_])let([^A-Za-z0-9_]|$)/ || code ~ /&/ || code !~ /(^|[^A-Za-z0-9_.:])(verify_all|evaluate_golden_scenarios)[[:space:]]*\(/) {
+          fail("non-call reference or binding of verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
+        }
       }
     }
     body_part = ""
@@ -1071,7 +1098,7 @@ check_main_cli() {
     } else if (index(code, "{") > 0) {
       body_part = substr(code, index(code, "{") + 1)
     }
-    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !line_in_attr && line_in_fn_body) {
+    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !after_cfg_test && !line_in_attr && line_in_fn_body) {
       if (body_part != "" && body_part ~ /(^|[^A-Za-z0-9_])(fn|const|static)([^A-Za-z0-9_]|$)/) {
         fail("nested fn/const/static item not allowed inside active function body in src/main.rs")
       }
@@ -1079,12 +1106,25 @@ check_main_cli() {
       if (index(line_strs, "\034--print-digests\034") > 0) has_print_digests = 1
       if (index(line_strs, "\034--help\034") > 0) has_help = 1
     }
-    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !line_in_attr && line_in_main_body) {
-      if (body_part != "" && (body_part ~ /(^|[^A-Za-z0-9_])let[[:space:]]+_/ || index(body_part, "|") > 0)) {
+    if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !after_cfg_test && !line_in_attr && line_in_main_body) {
+      if ((last_kw == "let" || last_kw == "mut") && code ~ /^[[:space:]]*_/) {
+        fail("multi-line discarded let _ not allowed inside fn main() in src/main.rs")
+      }
+      if (body_part != "" && (body_part ~ /(^|[^A-Za-z0-9_])let([[:space:]]+mut)?[[:space:]]+_/ || index(body_part, "|") > 0)) {
         fail("discarded let _ or closure not allowed inside fn main() in src/main.rs")
       }
       if (body_part ~ /(^|[^A-Za-z0-9_.:])verify_all[[:space:]]*\(/) has_verify_call = 1
       if (body_part ~ /(^|[^A-Za-z0-9_.:])evaluate_golden_scenarios[[:space:]]*\(/) has_eval_call = 1
+    }
+    if (code !~ /^[[:space:]]*$/) {
+      if (code ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type|let|mut)[[:space:]]*$/) {
+        tmp_kw = code
+        sub(/^.*[^A-Za-z0-9_]/, "", tmp_kw)
+        sub(/[[:space:]]*$/, "", tmp_kw)
+        last_kw = tmp_kw
+      } else {
+        last_kw = ""
+      }
     }
   }
   END {
@@ -1613,6 +1653,76 @@ fn main() {
 }
 RUSTEOF
   expect_fail "aliased use + associated-function shadow in src/main.rs" "$impl_shadow_cli_dir"
+
+  local let_shadow_cli_dir="$TMPDIR_WORK/let-shadow-cli"
+  make_fixture_copy "$src_crate" "$let_shadow_cli_dir"
+  cat <<'RUSTEOF' > "$let_shadow_cli_dir/src/main.rs"
+//! Local let-shadowing decoy.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+use diet_spec_ledger::{evaluate_golden_scenarios, verify_all};
+fn nop() {}
+fn flags() -> [&'static str; 3] { ["--verify-all", "--print-digests", "--help"] }
+fn main() {
+    let s = std::mem::size_of_val(&verify_all) + std::mem::size_of_val(&evaluate_golden_scenarios) + flags().len();
+    let verify_all = nop;
+    let evaluate_golden_scenarios = nop;
+    verify_all();
+    evaluate_golden_scenarios();
+    if s == usize::MAX { println!("never"); }
+}
+RUSTEOF
+  expect_fail "local let verify_all shadowing inside fn main()" "$let_shadow_cli_dir"
+
+  local split_fn_cli_dir="$TMPDIR_WORK/split-fn-cli"
+  make_fixture_copy "$src_crate" "$split_fn_cli_dir"
+  awk '{ if (index($0, "fn main()") > 0) print "fn\n_decoy() {}"; print }' "$(to_safe_path "$split_fn_cli_dir/src/main.rs")" > "$split_fn_cli_dir/src/main.rs.tmp"
+  mv -- "$split_fn_cli_dir/src/main.rs.tmp" "$split_fn_cli_dir/src/main.rs"
+  expect_fail "multi-line split fn _decoy() in src/main.rs" "$split_fn_cli_dir"
+
+  local split_use_as_cli_dir="$TMPDIR_WORK/split-use-as-cli"
+  make_fixture_copy "$src_crate" "$split_use_as_cli_dir"
+  awk '{
+    if (index($0, "use diet_spec_ledger::") > 0) {
+      print "use diet_spec_ledger::{evaluate_golden_scenarios, verify_all"
+      print " as real_verify};"
+      next
+    }
+    print
+  }' "$(to_safe_path "$split_use_as_cli_dir/src/main.rs")" > "$split_use_as_cli_dir/src/main.rs.tmp"
+  mv -- "$split_use_as_cli_dir/src/main.rs.tmp" "$split_use_as_cli_dir/src/main.rs"
+  expect_fail "multi-line split use ... as alias in src/main.rs" "$split_use_as_cli_dir"
+
+  local split_fn_shadow_cli_dir="$TMPDIR_WORK/split-fn-shadow-cli"
+  make_fixture_copy "$src_crate" "$split_fn_shadow_cli_dir"
+  awk '{ if (index($0, "fn main()") > 0) print "fn\nverify_all() {}"; print }' "$(to_safe_path "$split_fn_shadow_cli_dir/src/main.rs")" > "$split_fn_shadow_cli_dir/src/main.rs.tmp"
+  mv -- "$split_fn_shadow_cli_dir/src/main.rs.tmp" "$split_fn_shadow_cli_dir/src/main.rs"
+  expect_fail "multi-line split fn verify_all() shadow in src/main.rs" "$split_fn_shadow_cli_dir"
+
+  local split_let_discard_cli_dir="$TMPDIR_WORK/split-let-discard-cli"
+  make_fixture_copy "$src_crate" "$split_let_discard_cli_dir"
+  awk '{
+    print
+    if (index($0, "fn main() -> ExitCode {") > 0) {
+      print "    let"
+      print "    _ = 1usize;"
+    }
+  }' "$(to_safe_path "$split_let_discard_cli_dir/src/main.rs")" > "$split_let_discard_cli_dir/src/main.rs.tmp"
+  mv -- "$split_let_discard_cli_dir/src/main.rs.tmp" "$split_let_discard_cli_dir/src/main.rs"
+  expect_fail "multi-line split let _ discard inside fn main()" "$split_let_discard_cli_dir"
+
+  local trailing_tests_cli_dir="$TMPDIR_WORK/trailing-tests-cli"
+  make_fixture_copy "$src_crate" "$trailing_tests_cli_dir"
+  awk '
+    /^#\[cfg\(test\)\]/ {
+      print "#[cfg(test)]"
+      print "mod tests {} /** doc */ pub fn verify_all() {}"
+      exit
+    }
+    { print }
+  ' "$(to_safe_path "$trailing_tests_cli_dir/src/main.rs")" > "$trailing_tests_cli_dir/src/main.rs.tmp"
+  mv -- "$trailing_tests_cli_dir/src/main.rs.tmp" "$trailing_tests_cli_dir/src/main.rs"
+  expect_fail "trailing pub fn after #[cfg(test)] mod tests {}" "$trailing_tests_cli_dir"
 
   # 5. Forbidden dependency in Cargo.toml and extra package in Cargo.lock must fail
   local bad_toml_dir="$TMPDIR_WORK/bad-toml"
