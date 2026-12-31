@@ -207,9 +207,25 @@ fn eval_tile_k_blocked(
     k_range: (usize, usize),
 ) -> f32 {
     let lanes = spec.lanes as usize;
+    let unroll = spec.unroll as usize;
+    let stride = lanes * unroll;
     let (mut p, k_end) = k_range;
     let mut acc = [0.0f32; 16];
-    while p + lanes <= k_end {
+    while k_end - p >= stride {
+        for u in 0..unroll {
+            let base = p + u * lanes;
+            for lane in 0..lanes {
+                acc[lane] = step(
+                    acc[lane],
+                    a_row[base + lane],
+                    b[(base + lane) * n + col],
+                    spec.fma,
+                );
+            }
+        }
+        p += stride;
+    }
+    while k_end - p >= lanes {
         for lane in 0..lanes {
             acc[lane] = step(
                 acc[lane],
@@ -237,10 +253,27 @@ fn eval_tile_k_pairwise(
     k_range: (usize, usize),
 ) -> f32 {
     let lanes = spec.lanes as usize;
+    let unroll = spec.unroll as usize;
+    let stride = lanes * unroll;
     let (mut p, k_end) = k_range;
     let mut tile_sum = 0.0f32;
     let mut chunk = [0.0f32; 16];
-    while p + lanes <= k_end {
+    while k_end - p >= stride {
+        for u in 0..unroll {
+            let base = p + u * lanes;
+            for lane in 0..lanes {
+                chunk[lane] = step(
+                    0.0f32,
+                    a_row[base + lane],
+                    b[(base + lane) * n + col],
+                    spec.fma,
+                );
+            }
+            tile_sum += reduce_tree(&chunk[..lanes]);
+        }
+        p += stride;
+    }
+    while k_end - p >= lanes {
         for lane in 0..lanes {
             chunk[lane] = step(0.0f32, a_row[p + lane], b[(p + lane) * n + col], spec.fma);
         }
@@ -266,7 +299,7 @@ fn eval_matmul_elem(
     let mut total = 0.0f32;
     let mut k0 = 0usize;
     while k0 < k {
-        let k_end = (k0 + tk).min(k);
+        let k_end = k0.saturating_add(tk).min(k);
         let tile_sum = match spec.sum_order {
             SumOrder::LaneBlocked | SumOrder::Tree => {
                 eval_tile_k_blocked(spec, a_row, b, n, col, (k0, k_end))
@@ -326,14 +359,17 @@ pub fn eval_matmul_tile(
         )));
     }
     let (tm, tn, tk) = (tile_m as usize, tile_n as usize, tile_k as usize);
+    if m == 0 || n == 0 {
+        return Ok(Vec::new());
+    }
     let mut c = vec![0.0f32; expected_c];
 
     let mut r0 = 0usize;
     while r0 < m {
-        let r_end = (r0 + tm).min(m);
+        let r_end = r0.saturating_add(tm).min(m);
         let mut c0 = 0usize;
         while c0 < n {
-            let c_end = (c0 + tn).min(n);
+            let c_end = c0.saturating_add(tn).min(n);
             for row in r0..r_end {
                 let a_row = &a[row * k..(row + 1) * k];
                 for col in c0..c_end {

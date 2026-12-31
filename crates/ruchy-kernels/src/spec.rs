@@ -194,10 +194,11 @@ impl fmt::Display for SpecError {
 impl std::error::Error for SpecError {}
 
 const RUST_KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
-    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
-    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "type",
-    "unsafe", "use", "where", "while",
+    "_", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+    "crate", "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if",
+    "impl", "in", "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub",
+    "ref", "return", "self", "Self", "static", "struct", "super", "trait", "true", "try", "type",
+    "typeof", "unsafe", "unsized", "use", "virtual", "where", "while", "yield",
 ];
 
 fn is_valid_ident(s: &str) -> bool {
@@ -227,8 +228,8 @@ fn validate_tile(tile_m: u32, tile_n: u32, tile_k: u32, lanes: u32) -> Result<()
     if tile_m > 128 || tile_n > 128 || tile_k > 128 {
         return Err(err("tile dimensions must not exceed 128"));
     }
-    if tile_m.saturating_mul(tile_n) > 4096 {
-        return Err(err("tile_m * tile_n must not exceed 4096"));
+    if tile_m.saturating_mul(tile_n) > 1024 {
+        return Err(err("tile_m * tile_n must not exceed 1024"));
     }
     if !tile_k.is_multiple_of(lanes) {
         return Err(err("tile_k must be a multiple of lanes"));
