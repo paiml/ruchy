@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "diet-spec-ledger"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic R1-R13 diet-specification compliance ledger for Ruchy 5.0"
