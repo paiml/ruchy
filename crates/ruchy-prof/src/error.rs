@@ -11,7 +11,7 @@ pub enum ProfError {
     UnsupportedVersion(u32),
     /// Input ended unexpectedly while decoding a field.
     Truncated { context: &'static str },
-    /// Unsigned LEB128 exceeded 5 bytes or overflowed `u32`.
+    /// Unsigned LEB128 exceeded byte limit or overflowed target integer width.
     InvalidLeb128 { context: &'static str },
     /// Declared section payload extends past end of module bytes.
     SectionOutOfBounds {
@@ -21,7 +21,7 @@ pub enum ProfError {
     },
     /// Unconsumed trailing bytes inside a structured section payload.
     TrailingSectionBytes { section_id: u8, remaining: usize },
-    /// Unknown WASM section ID (> 12).
+    /// Unknown WASM section ID (> 13).
     InvalidSectionId(u8),
     /// Duplicate or out-of-order non-custom WASM section.
     OutOfOrderSection { prev: u8, got: u8 },
@@ -56,7 +56,7 @@ impl fmt::Display for ProfError {
                 write!(f, "truncated WASM input while reading {context}")
             }
             Self::InvalidLeb128 { context } => {
-                write!(f, "invalid or overlong u32 LEB128 in {context}")
+                write!(f, "invalid or overlong LEB128 in {context}")
             }
             Self::SectionOutOfBounds {
                 section_id,

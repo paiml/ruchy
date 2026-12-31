@@ -499,6 +499,87 @@ mod tests {
         let md = diff.to_markdown();
         assert!(!md.contains("infx"), "unexpected infx in markdown:\n{md}");
         assert!(md.contains("n/a"));
+
+        // Empty string, single space, C1 controls, and Bidi overrides
+        assert_eq!(sanitize_md_code_cell(""), "<empty>");
+        assert_eq!(sanitize_md_code_cell(" "), "` `");
+        let c1_bidi = sanitize_md_code_cell("a\u{0085}\u{009b}\u{202e}b");
+        assert!(c1_bidi.contains("\\x85"));
+        assert!(c1_bidi.contains("\\x9b"));
+        assert!(c1_bidi.contains("\\u{202e}"));
+    }
+
+    #[test]
+    fn tag_section_13_ordering_empty_export_and_u64_leb_boundaries() {
+        // Tag section (13) between Memory (5) and Global (6) is valid; after Global (6) is rejected.
+        let mut tag_ok = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut tag_ok, 5, &[0x00]);
+        push_section(&mut tag_ok, 13, &[0x00]);
+        push_section(&mut tag_ok, 6, &[0x00]);
+        assert!(WasmModuleIndex::parse(&tag_ok).is_ok());
+
+        let mut tag_bad = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut tag_bad, 6, &[0x00]);
+        push_section(&mut tag_bad, 13, &[0x00]);
+        assert_eq!(
+            WasmModuleIndex::parse(&tag_bad),
+            Err(ProfError::OutOfOrderSection { prev: 6, got: 13 })
+        );
+
+        // Shared limit flag (0x03) on table import (0x01) is rejected.
+        let mut tbl_shared = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        let mut imp = Vec::new();
+        push_leb(&mut imp, 1);
+        push_str(&mut imp, "env");
+        push_str(&mut imp, "t");
+        imp.extend_from_slice(&[0x01, 0x70, 0x03, 0x01, 0x02]);
+        push_section(&mut tbl_shared, 2, &imp);
+        assert_eq!(
+            WasmModuleIndex::parse(&tbl_shared),
+            Err(ProfError::InvalidLimitFlag(0x03))
+        );
+
+        // Empty export name must not shadow later non-empty export or fallback.
+        let mut empty_exp = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut empty_exp, 3, &[0x01, 0x00]);
+        let mut exp = Vec::new();
+        push_leb(&mut exp, 2);
+        push_str(&mut exp, "");
+        exp.extend_from_slice(&[0x00, 0x00]);
+        push_str(&mut exp, "real_name");
+        exp.extend_from_slice(&[0x00, 0x00]);
+        push_section(&mut empty_exp, 7, &exp);
+        push_section(&mut empty_exp, 10, &[0x01, 0x02, 0x00, 0x0b]);
+        let idx = WasmModuleIndex::parse(&empty_exp).expect("valid empty export");
+        assert_eq!(idx.display_name(0), "real_name");
+
+        // u64 LEB128 10-byte boundary via memory64 limit (0x04):
+        // 10th byte 0x01 (u64::MAX) valid, 0x02 overflow, 0x80 11-byte rejected.
+        let make_mem64 = |leb: &[u8]| {
+            let mut wasm = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+            let mut imp = Vec::new();
+            push_leb(&mut imp, 1);
+            push_str(&mut imp, "e");
+            push_str(&mut imp, "m");
+            imp.extend_from_slice(&[0x02, 0x04]);
+            imp.extend_from_slice(leb);
+            push_section(&mut wasm, 2, &imp);
+            wasm
+        };
+        let valid_u64_max = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert!(WasmModuleIndex::parse(&make_mem64(&valid_u64_max)).is_ok());
+        let overflow_u64 = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
+        assert!(matches!(
+            WasmModuleIndex::parse(&make_mem64(&overflow_u64)),
+            Err(ProfError::InvalidLeb128 { .. })
+        ));
+        let overlong_11 = [
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00,
+        ];
+        assert!(matches!(
+            WasmModuleIndex::parse(&make_mem64(&overlong_11)),
+            Err(ProfError::InvalidLeb128 { .. })
+        ));
     }
 
     #[test]

@@ -43,19 +43,30 @@ fn fmt_md_speedup(v: f64) -> String {
 }
 
 /// Format an untrusted identifier as a safe CommonMark/GFM inline code span inside a table cell.
-/// Replaces control characters (`0x00..=0x1f`, `0x7f`) with `\xNN`, escapes `\` before `|`,
-/// and wraps in a backtick fence strictly longer than any contiguous backtick run inside.
+/// Replaces control characters (C0, DEL, C1) and Unicode Bidi overrides with `\u{...}` / `\xNN`,
+/// escapes `\` before `|`, and wraps in a CommonMark backtick fence strictly longer than any
+/// contiguous backtick run inside.
 pub fn sanitize_md_code_cell(s: &str) -> String {
     let mut clean = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
             '\\' => clean.push_str("\\\\"),
             '|' => clean.push_str("\\|"),
-            c if (c as u32) < 0x20 || c == '\x7f' => {
-                let _ = write!(clean, "\\x{:02x}", c as u32);
+            c if c.is_control()
+                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') =>
+            {
+                let code = c as u32;
+                if code <= 0xff {
+                    let _ = write!(clean, "\\x{code:02x}");
+                } else {
+                    let _ = write!(clean, "\\u{{{code:04x}}}");
+                }
             }
             c => clean.push(c),
         }
+    }
+    if clean.is_empty() {
+        return String::from("<empty>");
     }
     let (mut max_run, mut cur_run) = (0usize, 0usize);
     for b in clean.bytes() {
@@ -67,10 +78,10 @@ pub fn sanitize_md_code_cell(s: &str) -> String {
         }
     }
     let fence = "`".repeat(max_run + 1);
+    let all_spaces = clean.bytes().all(|b| b == b' ');
     let pad = clean.starts_with('`')
         || clean.ends_with('`')
-        || clean.starts_with(' ')
-        || clean.ends_with(' ');
+        || (!all_spaces && (clean.starts_with(' ') && clean.ends_with(' ')));
     if pad {
         format!("{fence} {clean} {fence}")
     } else {

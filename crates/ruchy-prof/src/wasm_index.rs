@@ -25,10 +25,14 @@ impl FunctionMeta {
     /// Best human-readable display name for this function.
     pub fn display_name(&self) -> String {
         if let Some(ref name) = self.name {
-            return name.clone();
+            if !name.is_empty() {
+                return name.clone();
+            }
         }
         if let Some(ref exp) = self.exported_name {
-            return exp.clone();
+            if !exp.is_empty() {
+                return exp.clone();
+            }
         }
         format!("func_{}", self.idx)
     }
@@ -218,10 +222,12 @@ fn parse_section(
 
 fn section_rank(section_id: u8) -> Result<u8, ProfError> {
     match section_id {
-        1..=9 => Ok(section_id),
-        12 => Ok(10), // DataCount precedes Code (10)
-        10 => Ok(11),
-        11 => Ok(12),
+        1..=5 => Ok(section_id),
+        13 => Ok(6), // Tag section sits between Memory (5) and Global (6)
+        6..=9 => Ok(section_id + 1),
+        12 => Ok(11), // DataCount precedes Code (10)
+        10 => Ok(12),
+        11 => Ok(13),
         other => Err(ProfError::InvalidSectionId(other)),
     }
 }
@@ -259,9 +265,9 @@ fn parse_import_section(
             }
             0x01 => {
                 let _elem_type = cur.read_u8("import table elem type")?;
-                skip_limits(cur)?;
+                skip_limits(cur, false)?;
             }
-            0x02 => skip_limits(cur)?,
+            0x02 => skip_limits(cur, true)?,
             0x03 => {
                 let _val_type = cur.read_u8("import global val type")?;
                 let _mutability = cur.read_u8("import global mutability")?;
@@ -276,14 +282,19 @@ fn parse_import_section(
     Ok(())
 }
 
-fn skip_limits(cur: &mut Cursor<'_>) -> Result<(), ProfError> {
+fn skip_limits(cur: &mut Cursor<'_>, allow_shared: bool) -> Result<(), ProfError> {
     let flag = cur.read_u8("limits flag")?;
     match flag {
         0x00 => {
             let _min = cur.read_u32_leb("limits min")?;
             Ok(())
         }
-        0x01 | 0x03 => {
+        0x01 => {
+            let _min = cur.read_u32_leb("limits min")?;
+            let _max = cur.read_u32_leb("limits max")?;
+            Ok(())
+        }
+        0x03 if allow_shared => {
             let _min = cur.read_u32_leb("limits min")?;
             let _max = cur.read_u32_leb("limits max")?;
             Ok(())
@@ -292,7 +303,12 @@ fn skip_limits(cur: &mut Cursor<'_>) -> Result<(), ProfError> {
             let _min = cur.read_u64_leb("limits64 min")?;
             Ok(())
         }
-        0x05 | 0x07 => {
+        0x05 => {
+            let _min = cur.read_u64_leb("limits64 min")?;
+            let _max = cur.read_u64_leb("limits64 max")?;
+            Ok(())
+        }
+        0x07 if allow_shared => {
             let _min = cur.read_u64_leb("limits64 min")?;
             let _max = cur.read_u64_leb("limits64 max")?;
             Ok(())
@@ -312,7 +328,9 @@ fn parse_export_section(
         let idx = cur.read_u32_leb("export index")?;
         match kind {
             0x00 => {
-                exports.entry(idx).or_insert(name);
+                if !name.is_empty() {
+                    exports.entry(idx).or_insert(name);
+                }
             }
             0x01..=0x04 => {}
             other => return Err(ProfError::InvalidExportKind(other)),
