@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-sealed-bench"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency fresh unseen 5-target sealed benchmark suite, contamination checker, and pass@k scorecard for Ruchy"
+
+[dependencies]
+# Zero dependencies by contract.
