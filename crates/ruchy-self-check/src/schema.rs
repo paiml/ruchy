@@ -275,6 +275,9 @@ impl SelfCheckReport {
             MAX_TEXT_LEN,
         )?;
 
+        if self.cases.is_empty() {
+            return Err(SelfCheckError::EmptyField { field: "cases" });
+        }
         if self.cases.len() > MAX_CASES {
             return Err(SelfCheckError::LimitExceeded {
                 field: "cases",
@@ -345,8 +348,30 @@ fn validate_id(id: &str) -> Result<(), SelfCheckError> {
     Ok(())
 }
 
+/// Return `true` for ASCII C0 controls (other than `\n`/`\t`), DEL, C1 controls,
+/// and Unicode bidirectional override/isolate controls.
+pub(crate) fn is_stripped_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{0000}'..='\u{0008}'
+            | '\u{000B}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{061C}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn has_visible_content(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| !c.is_whitespace() && !is_stripped_control(c))
+}
+
 fn validate_text(field: &'static str, value: &str, max: usize) -> Result<(), SelfCheckError> {
-    if value.trim().is_empty() {
+    if !has_visible_content(value) {
         return Err(SelfCheckError::EmptyField { field });
     }
     if value.len() > max {
@@ -360,7 +385,7 @@ fn validate_text(field: &'static str, value: &str, max: usize) -> Result<(), Sel
 }
 
 fn validate_source(field: &'static str, value: &str) -> Result<(), SelfCheckError> {
-    if value.is_empty() {
+    if !has_visible_content(value) {
         return Err(SelfCheckError::EmptyField { field });
     }
     if value.len() > MAX_SOURCE_BYTES {

@@ -189,4 +189,128 @@ mod tests {
             Err(SelfCheckError::InvalidInstructionCount { .. })
         ));
     }
+
+    #[test]
+    fn bidi_and_c1_controls_are_stripped_in_html_and_escaped_in_json() {
+        let mut report = default_catalog(sample_provenance());
+        report.cases[0].title = "safe\u{202E}evil\u{0085}quote\"\\ctrl\u{0001}".to_string();
+        report.cases[0].plain_rust = "fn f() { /* \u{2066}\u{061C}\u{009B} */ }".to_string();
+
+        let html = render_html_report(&report).expect("html");
+        assert!(!html.contains('\u{202E}'));
+        assert!(!html.contains('\u{0085}'));
+        assert!(!html.contains('\u{2066}'));
+        assert!(!html.contains('\u{061C}'));
+        assert!(!html.contains('\u{009B}'));
+        assert!(!html.contains('\u{0001}'));
+
+        let json = render_json_summary(&report).expect("json");
+        assert!(json.contains("\\u202e"));
+        assert!(json.contains("\\u0085"));
+        assert!(json.contains("\\u0001"));
+        assert!(json.contains("\\\"\\\\"));
+    }
+
+    #[test]
+    fn control_only_and_whitespace_only_fields_are_rejected() {
+        let base = default_catalog(sample_provenance());
+        for bad in ["\0", "\u{0007}", "\u{202E}", "\u{0085}", "   \n\t  "] {
+            let mut r_title = base.clone();
+            r_title.cases[0].title = bad.to_string();
+            assert!(matches!(
+                r_title.validate(),
+                Err(SelfCheckError::EmptyField {
+                    field: "case.title"
+                })
+            ));
+
+            let mut r_src = base.clone();
+            r_src.cases[0].plain_rust = bad.to_string();
+            assert!(matches!(
+                r_src.validate(),
+                Err(SelfCheckError::EmptyField {
+                    field: "case.plain_rust"
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn empty_grids_and_empty_case_list_are_rejected() {
+        assert!(matches!(
+            verify_f64_grid(&[], |x| x, |x| x),
+            Err(SelfCheckError::EmptyField { field: "inputs" })
+        ));
+        assert!(matches!(
+            verify_f32_grid(&[], |x| x, |x| x),
+            Err(SelfCheckError::EmptyField { field: "inputs" })
+        ));
+        assert!(matches!(
+            verify_i64_grid(&[], |s| s.to_vec(), |s| s.to_vec()),
+            Err(SelfCheckError::EmptyField { field: "inputs" })
+        ));
+
+        let empty_report = SelfCheckReport {
+            provenance: sample_provenance(),
+            cases: Vec::new(),
+        };
+        assert!(matches!(
+            empty_report.validate(),
+            Err(SelfCheckError::EmptyField { field: "cases" })
+        ));
+    }
+
+    #[test]
+    fn max_report_bytes_enforced_in_html_and_json_and_svg_labels_clamped() {
+        let base = default_catalog(sample_provenance());
+
+        // SVG label truncation and extreme ratio formatting
+        let mut svg_rep = base.clone();
+        svg_rep.cases[0].id = "a-very-long-comparison-case-identifier-over-28-chars".to_string();
+        svg_rep.cases[0].explanation.instruction_count_plain = 50_000;
+        svg_rep.cases[0].explanation.instruction_count_ruchy = 1;
+        let html = render_html_report(&svg_rep).expect("svg html");
+        assert!(html.contains("a-very-long-comparison-ca..."));
+        assert!(html.contains(">9999x"));
+
+        // Exceed MAX_REPORT_BYTES (4 MiB) in HTML via 30 cases * 3 * 50 KiB = ~4.5 MiB
+        let big_code = "x".repeat(50 * 1024);
+        let mut big_html = base.clone();
+        big_html.cases = (0..30)
+            .map(|i| {
+                let mut c = base.cases[0].clone();
+                c.id = format!("big-html-{i}");
+                c.plain_rust = big_code.clone();
+                c.ruchy_source = big_code.clone();
+                c.ruchy_emitted_rust = big_code.clone();
+                c
+            })
+            .collect();
+        assert!(matches!(
+            render_html_report(&big_html),
+            Err(SelfCheckError::LimitExceeded {
+                field: "report",
+                ..
+            })
+        ));
+
+        // Exceed MAX_REPORT_BYTES (4 MiB) in JSON via 256 cases * 64 candidates * 300 bytes (~4.9 MiB)
+        let cand = "c".repeat(300);
+        let mut big_json = base.clone();
+        big_json.cases = (0..MAX_CASES)
+            .map(|i| {
+                let mut c = base.cases[0].clone();
+                c.id = format!("big-json-{i}");
+                c.explanation.rejected_candidates = vec![cand.clone(); MAX_CANDIDATES];
+                c
+            })
+            .collect();
+        assert!(matches!(
+            render_json_summary(&big_json),
+            Err(SelfCheckError::LimitExceeded {
+                field: "report",
+                ..
+            })
+        ));
+    }
 }

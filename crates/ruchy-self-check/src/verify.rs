@@ -31,6 +31,9 @@ pub fn verify_f64_grid(
     plain: fn(f64) -> f64,
     ruchy: fn(f64) -> f64,
 ) -> Result<(), SelfCheckError> {
+    if inputs.is_empty() {
+        return Err(SelfCheckError::EmptyField { field: "inputs" });
+    }
     for (index, &x) in inputs.iter().enumerate() {
         let a = plain(x);
         let b = ruchy(x);
@@ -51,6 +54,9 @@ pub fn verify_f32_grid(
     plain: fn(f32) -> f32,
     ruchy: fn(f32) -> f32,
 ) -> Result<(), SelfCheckError> {
+    if inputs.is_empty() {
+        return Err(SelfCheckError::EmptyField { field: "inputs" });
+    }
     for (index, &x) in inputs.iter().enumerate() {
         let a = plain(x);
         let b = ruchy(x);
@@ -71,6 +77,9 @@ pub fn verify_i64_grid(
     plain: fn(&[i64]) -> Vec<i64>,
     ruchy: fn(&[i64]) -> Vec<i64>,
 ) -> Result<(), SelfCheckError> {
+    if inputs.is_empty() {
+        return Err(SelfCheckError::EmptyField { field: "inputs" });
+    }
     for (index, &slice) in inputs.iter().enumerate() {
         let a = plain(slice);
         let b = ruchy(slice);
@@ -157,7 +166,7 @@ pub fn sigmoid_ruchy(x: f64) -> f64 {
     }
 }
 
-/// Plain Rust `lerp` on `[0.0, 10.0]` with `t = x`.
+/// Plain Rust `lerp` on `[1.0, 11.0]` with `t = x`.
 #[must_use]
 pub fn lerp_plain(t: f64) -> f64 {
     1.0 + t * (11.0 - 1.0)
@@ -393,7 +402,7 @@ fn case_smoothstep(grid: &[f64]) -> ComparisonCase {
             .to_string(),
         ruchy_source: "def smoothstep (x : f64) : f64 := smoothstep_f64 0.0 1.0 x".to_string(),
         ruchy_emitted_rust:
-            "fn f0(x: f64) -> f64 { let t = if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }; t * t * (3.0 - 2.0 * t) }"
+            "fn f0(x: f64) -> f64 { if x.is_nan() { return f64::from_bits(0x7ff8_0000_0000_0000); } let t = x.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }"
                 .to_string(),
         bit_exact,
         outcome: Outcome::Win,
