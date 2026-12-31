@@ -53,8 +53,8 @@ pub mod plain_rust {
 
     /// Computes linear interpolation between `a` and `b` at factor `t`.
     ///
-    /// Avoids intermediate `b - a` overflow on extreme opposite-sign finite
-    /// endpoints by falling back to `(1.0 - t) * a + t * b`.
+    /// Avoids intermediate `b - a` and `(b - a) * t` overflow on extreme
+    /// finite endpoints by falling back to `(1.0 - t) * a + t * b`.
     #[must_use]
     pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
         if a.is_finite() && b.is_finite() {
@@ -65,10 +65,11 @@ pub mod plain_rust {
                 return b;
             }
             let delta = b - a;
-            if !delta.is_finite() {
+            let prod = delta * t;
+            if !delta.is_finite() || !prod.is_finite() {
                 return (1.0 - t) * a + t * b;
             }
-            return a + delta * t;
+            return a + prod;
         }
         a + (b - a) * t
     }
@@ -86,12 +87,12 @@ pub mod plain_rust {
 
     /// Computes cubic Hermite smoothstep over `[edge0, edge1]`.
     ///
-    /// Returns `f64::NAN` when any argument is `NaN` or `edge0 == edge1`.
-    /// Pre-clamps at both edges and half-scales when `edge1 - edge0` overflows
-    /// on extreme finite endpoints.
+    /// Returns `f64::NAN` when any argument is `NaN`, either edge is
+    /// non-finite, or `edge0 == edge1`. Pre-clamps at both edges and
+    /// half-scales when `edge1 - edge0` overflows on extreme finite endpoints.
     #[must_use]
     pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
-        if edge0.is_nan() || edge1.is_nan() || x.is_nan() || edge0 == edge1 {
+        if !edge0.is_finite() || !edge1.is_finite() || x.is_nan() || edge0 == edge1 {
             return f64::NAN;
         }
         if let Some(bound) = smoothstep_boundary(edge0, edge1, x) {
@@ -159,7 +160,12 @@ pub mod plain_rust {
         if scale <= unit_scale {
             return v.to_vec();
         }
-        v.iter().map(|&x| (x / scale) * unit_scale).collect()
+        let factor = unit_scale / scale;
+        if factor >= f64::MIN_POSITIVE {
+            v.iter().map(|&x| x * factor).collect()
+        } else {
+            v.iter().map(|&x| (x / scale) * unit_scale).collect()
+        }
     }
 }
 
@@ -207,10 +213,11 @@ pub mod ruchy_emitted {
                 return b;
             }
             let delta: f64 = b - a;
-            if !delta.is_finite() {
+            let prod: f64 = delta * t;
+            if !delta.is_finite() || !prod.is_finite() {
                 return (1.0 - t) * a + t * b;
             }
-            return a + delta * t;
+            return a + prod;
         }
         let delta: f64 = b - a;
         a + delta * t
@@ -230,7 +237,7 @@ pub mod ruchy_emitted {
     /// Ruchy-emitted cubic Hermite smoothstep over `[edge0, edge1]`.
     #[must_use]
     pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
-        if edge0.is_nan() || edge1.is_nan() || x.is_nan() || edge0 == edge1 {
+        if !edge0.is_finite() || !edge1.is_finite() || x.is_nan() || edge0 == edge1 {
             return f64::NAN;
         }
         if let Some(bound) = smoothstep_boundary(edge0, edge1, x) {
@@ -307,10 +314,22 @@ pub mod ruchy_emitted {
         if scale <= unit_scale {
             return v.to_vec();
         }
+        scale_vector(v, scale, unit_scale)
+    }
+
+    fn scale_vector(v: &[f64], scale: f64, unit_scale: f64) -> Vec<f64> {
+        let n: usize = v.len();
+        let factor: f64 = unit_scale / scale;
+        let use_direct: bool = factor >= f64::MIN_POSITIVE;
         let mut out: Vec<f64> = Vec::with_capacity(n);
         let mut idx: usize = 0;
         while idx < n {
-            out.push((v[idx] / scale) * unit_scale);
+            let scaled = if use_direct {
+                v[idx] * factor
+            } else {
+                (v[idx] / scale) * unit_scale
+            };
+            out.push(scaled);
             idx += 1;
         }
         out
@@ -1225,6 +1244,7 @@ fn run_lerp_suite() -> Result<KernelResult, ReportError> {
         (-f64::MAX, f64::MAX, 0.0),
         (-f64::MAX, f64::MAX, 0.5),
         (-f64::MAX, f64::MAX, 1.0),
+        (-1e308, 0.7e308, 1.5),
         (1.0, f64::INFINITY, 0.5),
         (1.0, f64::NEG_INFINITY, 0.5),
         (f64::NAN, 1.0, 0.5),
@@ -1253,6 +1273,8 @@ fn run_smoothstep_suite() -> Result<KernelResult, ReportError> {
         (-f64::MAX, f64::MAX, f64::MAX),
         (-f64::MAX, f64::MAX, 0.0),
         (f64::MAX, -f64::MAX, -f64::MAX),
+        (0.0, f64::INFINITY, 1.0),
+        (f64::NEG_INFINITY, 0.0, -1.0),
         (1.0, 1.0, 1.0),
         (0.0, 1.0, f64::NAN),
     ];
@@ -1302,6 +1324,9 @@ fn run_clamp_norm_suite() -> Result<KernelResult, ReportError> {
         (&[f64::MAX, f64::MAX], 1.0),
         (&[f64::MAX, f64::MAX], f64::MAX),
         (&[1e300, 1e300], 1e-300),
+        (&[1e300, 1e-30], 1e299),
+        (&[f64::MAX, f64::MAX, 1e-20], f64::MAX),
+        (&[1e300, 1e-100], 1e200),
         (&[f64::MAX, 0.0], 1e-16),
         (&[1.0, -1.0], -0.0),
         (&[f64::INFINITY, 1.0], 1.0),
@@ -1347,10 +1372,13 @@ mod tests {
         assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 0.0), -f64::MAX);
         assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 0.5), 0.0);
         assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 1.0), f64::MAX);
+        assert!((plain_rust::lerp(-1e308, 0.7e308, 1.5) - 1.55e308).abs() < 1e294);
         assert_eq!(plain_rust::smoothstep(0.0, 1.0, 0.5), 0.5);
         assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, f64::MAX), 1.0);
         assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, 0.0), 0.5);
         assert_eq!(plain_rust::smoothstep(f64::MAX, -f64::MAX, -f64::MAX), 1.0);
+        assert!(plain_rust::smoothstep(0.0, f64::INFINITY, 1.0).is_nan());
+        assert!(plain_rust::smoothstep(f64::NEG_INFINITY, 0.0, -1.0).is_nan());
         assert_eq!(plain_rust::tanh(0.0).to_bits(), 0.0_f64.to_bits());
         assert_eq!(plain_rust::tanh(-0.0).to_bits(), (-0.0_f64).to_bits());
         let clamped = plain_rust::clamp_norm(&[3.0, 4.0], 2.5);
@@ -1368,6 +1396,12 @@ mod tests {
         assert!((huge_to_tiny[0] - 1e-300 * inv_sqrt2).abs() < 1e-314);
         let max_zero_tiny = plain_rust::clamp_norm(&[f64::MAX, 0.0], 1e-16);
         assert_eq!(max_zero_tiny, vec![1e-16, 0.0]);
+        let mixed_a = plain_rust::clamp_norm(&[1e300, 1e-30], 1e299);
+        assert!((mixed_a[1] - 1e-31).abs() < 1e-45);
+        let mixed_b = plain_rust::clamp_norm(&[f64::MAX, f64::MAX, 1e-20], f64::MAX);
+        assert!((mixed_b[2] - 1e-20 * inv_sqrt2).abs() < 1e-34);
+        let mixed_c = plain_rust::clamp_norm(&[1e300, 1e-100], 1e200);
+        assert!((mixed_c[1] - 1e-200).abs() < 1e-214);
         let neg_zero_bound = plain_rust::clamp_norm(&[1.0, -1.0], -0.0);
         let pos_zero_bound = plain_rust::clamp_norm(&[1.0, -1.0], 0.0);
         assert_eq!(neg_zero_bound[0].to_bits(), pos_zero_bound[0].to_bits());
