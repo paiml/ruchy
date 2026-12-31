@@ -219,7 +219,7 @@ impl Emit<'_> {
         if self.shows.len() == 1 && !body0.contains("work.push(") {
             let _ = writeln!(
                 self.out,
-                "\nfn show(v: &{rust0}, arg: bool, out: &mut String) {{\n    {}\n}}",
+                "\nfn show0(v: &{rust0}, arg: bool, out: &mut String) {{\n    {}\n}}",
                 body0.trim()
             );
             return Ok(());
@@ -238,7 +238,7 @@ impl Emit<'_> {
         self.out.push_str(&variants);
         let _ = writeln!(
             self.out,
-            "fn show(v: &{rust0}, arg: bool, out: &mut String) {{\n    \
+            "fn show0(v: &{rust0}, arg: bool, out: &mut String) {{\n    \
              let mut work = vec![Show::S0(v, arg)];\n    \
              while let Some(item) = work.pop() {{ match item {{\n        \
              Show::Str(s) => out.push_str(s),\n{arms}    }}}}\n}}"
