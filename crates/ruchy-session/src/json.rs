@@ -333,6 +333,7 @@ fn parse_json_root(input: &str) -> Result<JsonValue, SessionError> {
         });
     }
     let mut parser = Parser {
+        input,
         bytes: input.as_bytes(),
         pos: 0,
         depth: 0,
@@ -349,6 +350,7 @@ fn parse_json_root(input: &str) -> Result<JsonValue, SessionError> {
 }
 
 struct Parser<'a> {
+    input: &'a str,
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
@@ -490,52 +492,53 @@ impl<'a> Parser<'a> {
     fn parse_string(&mut self) -> Result<String, SessionError> {
         self.pos += 1; // '"'
         let mut out = String::new();
+        let mut chunk_start = self.pos;
         while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            match b {
+            match self.bytes[self.pos] {
                 b'"' => {
+                    out.push_str(&self.input[chunk_start..self.pos]);
                     self.pos += 1;
                     return Ok(out);
                 }
                 b'\\' => {
-                    self.pos += 1;
-                    let esc = self
-                        .peek()
-                        .ok_or_else(|| self.err("unterminated escape sequence"))?;
-                    self.pos += 1;
-                    match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{08}'),
-                        b'f' => out.push('\u{0C}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let code = self.parse_hex4()?;
-                            let ch = self.decode_unicode_escape(code)?;
-                            out.push(ch);
-                        }
-                        _ => return Err(self.err("invalid JSON escape character")),
-                    }
+                    out.push_str(&self.input[chunk_start..self.pos]);
+                    self.parse_escape(&mut out)?;
+                    chunk_start = self.pos;
                 }
                 0x00..=0x1F => {
                     return Err(self.err("unescaped control character in JSON string"));
                 }
                 _ => {
-                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
-                        .map_err(|_| self.err("invalid UTF-8 in JSON string"))?;
-                    let ch = rest
-                        .chars()
-                        .next()
-                        .ok_or_else(|| self.err("unexpected end of JSON string"))?;
-                    out.push(ch);
-                    self.pos += ch.len_utf8();
+                    self.pos += 1;
                 }
             }
         }
         Err(self.err("unterminated JSON string"))
+    }
+
+    fn parse_escape(&mut self, out: &mut String) -> Result<(), SessionError> {
+        self.pos += 1; // '\\'
+        let esc = self
+            .peek()
+            .ok_or_else(|| self.err("unterminated escape sequence"))?;
+        self.pos += 1;
+        match esc {
+            b'"' => out.push('"'),
+            b'\\' => out.push('\\'),
+            b'/' => out.push('/'),
+            b'b' => out.push('\u{08}'),
+            b'f' => out.push('\u{0C}'),
+            b'n' => out.push('\n'),
+            b'r' => out.push('\r'),
+            b't' => out.push('\t'),
+            b'u' => {
+                let code = self.parse_hex4()?;
+                let ch = self.decode_unicode_escape(code)?;
+                out.push(ch);
+            }
+            _ => return Err(self.err("invalid JSON escape character")),
+        }
+        Ok(())
     }
 
     fn parse_hex4(&mut self) -> Result<u16, SessionError> {

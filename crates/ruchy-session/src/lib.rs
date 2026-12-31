@@ -597,4 +597,78 @@ mod tests {
         assert_eq!(decoded.cells.len(), 500);
         assert_eq!(decoded, large);
     }
+
+    #[test]
+    fn roundtrips_one_mib_cell_in_linear_time() {
+        let mut session = sample_session();
+        let big_source = "a".repeat(validate::MAX_SOURCE_BYTES);
+        session.cells = vec![Cell::code(
+            big_source,
+            Some("2026-12-31T00:01:00Z".to_string()),
+            Vec::new(),
+        )];
+        let encoded = session.to_json().expect("1 MiB encode");
+        let decoded = RuchySession::from_json(&encoded).expect("1 MiB decode");
+        assert_eq!(decoded, session);
+    }
+
+    #[test]
+    fn rejects_unclosed_backtick_and_tilde_fences_in_markdown_cells() {
+        // Parity-inversion breakout attempt via unclosed ```
+        let mut unclosed_bt = sample_session();
+        unclosed_bt.cells[0] = Cell::markdown("Note:\n```ruchy\nlet x = 1");
+        assert!(matches!(
+            unclosed_bt.validate(),
+            Err(SessionError::InvalidCell { index: 0, .. })
+        ));
+
+        // Tilde-fence document swallow attempt via unclosed ~~~
+        let mut unclosed_tilde = sample_session();
+        unclosed_tilde.cells[0] = Cell::markdown("~~~\nforever swallowed");
+        assert!(matches!(
+            unclosed_tilde.validate(),
+            Err(SessionError::InvalidCell { index: 0, .. })
+        ));
+
+        // Properly closed fences in Markdown cells are accepted
+        let mut closed = sample_session();
+        closed.cells[0] = Cell::markdown("```ruchy\nlet x = 1\n```\n\n~~~\nok\n~~~");
+        closed.validate().expect("closed fences valid");
+    }
+
+    #[test]
+    fn rejects_markdown_executed_at_and_total_content_cap() {
+        let mut md_ts = sample_session();
+        md_ts.cells[0].executed_at_utc = Some("2026-12-31T00:01:00Z".to_string());
+        assert!(matches!(
+            md_ts.validate(),
+            Err(SessionError::InvalidCell { index: 0, .. })
+        ));
+
+        let mut too_big = sample_session();
+        too_big.cells = (0..9)
+            .map(|_| Cell::code("x".repeat(validate::MAX_SOURCE_BYTES), None, Vec::new()))
+            .collect();
+        assert!(matches!(
+            too_big.validate(),
+            Err(SessionError::LimitExceeded {
+                field: "session.total_content_bytes",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejects_escaped_duplicate_json_keys() {
+        let base = sample_session().to_json().expect("encode");
+        let escaped_dup = base.replacen(
+            "\"ruchy_version\":\"5.22.0\"",
+            "\"ruchy_version\":\"5.22.0\",\"\\u0072uchy_version\":\"5.22.0\"",
+            1,
+        );
+        assert!(matches!(
+            RuchySession::from_json(&escaped_dup),
+            Err(SessionError::JsonParse { .. })
+        ));
+    }
 }

@@ -11,6 +11,10 @@ pub const MAX_OUTPUTS_PER_CELL: usize = 256;
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;
 /// Maximum text size in bytes for a single cell output (1 MiB).
 pub const MAX_OUTPUT_BYTES: usize = 1_048_576;
+/// Maximum aggregate cell source + output content bytes per session (8 MiB),
+/// ensuring validated sessions and experiment artifacts fit inside
+/// [`crate::json::MAX_JSON_BYTES`].
+pub const MAX_TOTAL_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum length in bytes of `session_id` or `parent_session_id`.
 pub const MAX_ID_LEN: usize = 128;
 /// Maximum length in bytes of `ruchy_version`.
@@ -51,22 +55,7 @@ pub(crate) fn validate_session(session: &RuchySession) -> Result<(), SessionErro
         None => None,
     };
 
-    if session.tags.len() > MAX_TAGS {
-        return Err(SessionError::LimitExceeded {
-            field: "tags",
-            actual: session.tags.len(),
-            max: MAX_TAGS,
-        });
-    }
-    for (idx, tag) in session.tags.iter().enumerate() {
-        validate_tag(tag)?;
-        if session.tags[..idx].iter().any(|prev| prev == tag) {
-            return Err(SessionError::InvalidField {
-                field: "tags",
-                reason: "duplicate tag in session metadata",
-            });
-        }
-    }
+    validate_tags(&session.tags)?;
 
     if session.cells.len() > MAX_CELLS {
         return Err(SessionError::LimitExceeded {
@@ -76,10 +65,39 @@ pub(crate) fn validate_session(session: &RuchySession) -> Result<(), SessionErro
         });
     }
 
+    let mut total_content_bytes = 0usize;
     for (idx, cell) in session.cells.iter().enumerate() {
-        validate_cell(idx, cell, started, finished, session)?;
+        let cell_bytes = validate_cell(idx, cell, started, finished, session)?;
+        total_content_bytes = total_content_bytes.saturating_add(cell_bytes);
+        if total_content_bytes > MAX_TOTAL_CONTENT_BYTES {
+            return Err(SessionError::LimitExceeded {
+                field: "session.total_content_bytes",
+                actual: total_content_bytes,
+                max: MAX_TOTAL_CONTENT_BYTES,
+            });
+        }
     }
 
+    Ok(())
+}
+
+fn validate_tags(tags: &[String]) -> Result<(), SessionError> {
+    if tags.len() > MAX_TAGS {
+        return Err(SessionError::LimitExceeded {
+            field: "tags",
+            actual: tags.len(),
+            max: MAX_TAGS,
+        });
+    }
+    for (idx, tag) in tags.iter().enumerate() {
+        validate_tag(tag)?;
+        if tags[..idx].iter().any(|prev| prev == tag) {
+            return Err(SessionError::InvalidField {
+                field: "tags",
+                reason: "duplicate tag in session metadata",
+            });
+        }
+    }
     Ok(())
 }
 
@@ -89,7 +107,7 @@ fn validate_cell(
     started: crate::time::UtcTimestamp,
     finished: Option<crate::time::UtcTimestamp>,
     session: &RuchySession,
-) -> Result<(), SessionError> {
+) -> Result<usize, SessionError> {
     if cell.source.len() > MAX_SOURCE_BYTES {
         return Err(SessionError::LimitExceeded {
             field: "cell.source",
@@ -104,16 +122,36 @@ fn validate_cell(
             max: MAX_OUTPUTS_PER_CELL,
         });
     }
-    if cell.kind == CellKind::Markdown && !cell.outputs.is_empty() {
+    if cell.kind == CellKind::Markdown {
+        validate_markdown_cell(idx, cell)?;
+    }
+    if let Some(ts) = &cell.executed_at_utc {
+        validate_cell_timestamp(ts, started, finished, session)?;
+    }
+    let output_bytes = validate_cell_outputs(&cell.outputs)?;
+    Ok(cell.source.len().saturating_add(output_bytes))
+}
+
+fn validate_markdown_cell(idx: usize, cell: &Cell) -> Result<(), SessionError> {
+    if !cell.outputs.is_empty() {
         return Err(SessionError::InvalidCell {
             index: idx,
             reason: "markdown cells must not carry execution outputs",
         });
     }
-    if let Some(ts) = &cell.executed_at_utc {
-        validate_cell_timestamp(ts, started, finished, session)?;
+    if cell.executed_at_utc.is_some() {
+        return Err(SessionError::InvalidCell {
+            index: idx,
+            reason: "markdown cells must not carry executed_at_utc",
+        });
     }
-    validate_cell_outputs(&cell.outputs)
+    if crate::markdown::has_unclosed_fence(&cell.source) {
+        return Err(SessionError::InvalidCell {
+            index: idx,
+            reason: "markdown cell contains an unclosed fenced code block",
+        });
+    }
+    Ok(())
 }
 
 fn validate_cell_timestamp(
@@ -144,7 +182,8 @@ fn validate_cell_timestamp(
     Ok(())
 }
 
-fn validate_cell_outputs(outputs: &[CellOutput]) -> Result<(), SessionError> {
+fn validate_cell_outputs(outputs: &[CellOutput]) -> Result<usize, SessionError> {
+    let mut total = 0usize;
     for output in outputs {
         let text = match output {
             CellOutput::Value(s) | CellOutput::Stdout(s) | CellOutput::Error(s) => s,
@@ -156,8 +195,9 @@ fn validate_cell_outputs(outputs: &[CellOutput]) -> Result<(), SessionError> {
                 max: MAX_OUTPUT_BYTES,
             });
         }
+        total = total.saturating_add(text.len());
     }
-    Ok(())
+    Ok(total)
 }
 
 fn validate_id(field: &'static str, value: &str) -> Result<(), SessionError> {

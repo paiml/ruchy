@@ -23,6 +23,47 @@ pub(crate) fn safe_fence(body: &str) -> String {
     "`".repeat(width)
 }
 
+/// Return `true` if `markdown` leaves a CommonMark backtick (```` ``` ````) or
+/// tilde (`~~~`) fenced code block unclosed at the end of the cell.
+#[must_use]
+pub(crate) fn has_unclosed_fence(markdown: &str) -> bool {
+    let mut open: Option<(u8, usize)> = None;
+    for raw_line in markdown.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).as_bytes();
+        let leading = line.iter().take_while(|&&b| b == b' ').count();
+        if leading > 3 {
+            continue;
+        }
+        let rest = &line[leading..];
+        open = match open {
+            None => opening_fence(rest),
+            Some((ch, min_len)) if is_closing_fence(rest, ch, min_len) => None,
+            Some(state) => Some(state),
+        };
+    }
+    open.is_some()
+}
+
+fn opening_fence(rest: &[u8]) -> Option<(u8, usize)> {
+    let &ch = rest.first()?;
+    if ch != b'`' && ch != b'~' {
+        return None;
+    }
+    let run = rest.iter().take_while(|&&b| b == ch).count();
+    if run < 3 {
+        return None;
+    }
+    if ch == b'`' && rest[run..].contains(&b'`') {
+        return None;
+    }
+    Some((ch, run))
+}
+
+fn is_closing_fence(rest: &[u8], ch: u8, min_len: usize) -> bool {
+    let run = rest.iter().take_while(|&&b| b == ch).count();
+    run >= min_len && rest[run..].iter().all(|&b| b == b' ' || b == b'\t')
+}
+
 fn push_fenced(out: &mut String, lang: &str, body: &str) {
     let fence = safe_fence(body);
     let _ = writeln!(out, "{fence}{lang}");
