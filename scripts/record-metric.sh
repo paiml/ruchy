@@ -15,11 +15,16 @@ run_self_test() {
 
     mkdir -p "$SELF_TEST_TMP/bin" "$SELF_TEST_TMP/work/.pmat-metrics"
 
-    cat >"$SELF_TEST_TMP/bin/cargo" <<'STUB'
+    cat >"$SELF_TEST_TMP/bin/cargo" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "\$*" != "test --lib --no-run" ]; then
+    echo "stub cargo: unexpected args: \$*" >&2
+    exit 99
+fi
+printf '%s\n' "\$*" >"$SELF_TEST_TMP/cargo.invoked"
 echo "running 42 tests"
-STUB
+EOF
     chmod +x "$SELF_TEST_TMP/bin/cargo"
 
     cat >"$SELF_TEST_TMP/bin/pmat" <<'STUB'
@@ -29,11 +34,11 @@ exit 1
 STUB
     chmod +x "$SELF_TEST_TMP/bin/pmat"
 
-    local now_us start_ms rc err_val
+    local now_us start_ms dur_ms rc err_val
 
-    # (a) Positive control: lint
+    # (a) Positive control: lint (assert real elapsed duration_ms >= 400ms)
     now_us=${EPOCHREALTIME/[.,]/}
-    start_ms=$(( ${now_us%???} - 25 ))
+    start_ms=$(( ${now_us%???} - 500 ))
     printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/lint.start"
     (
         cd "$SELF_TEST_TMP/work"
@@ -47,14 +52,15 @@ STUB
         echo "FAIL: lint.result missing passed: true" >&2
         exit 1
     fi
-    if ! grep -Eq '"duration_ms": "[0-9]+"' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"; then
-        echo "FAIL: lint.result missing integer duration_ms" >&2
+    dur_ms=$(sed -n 's/.*"duration_ms": "\([0-9][0-9]*\)".*/\1/p' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result")
+    if [ -z "$dur_ms" ] || [ "$dur_ms" -lt 400 ] || [ "$dur_ms" -ge 60000 ]; then
+        echo "FAIL: lint.result duration_ms out of expected range [400,60000): [$dur_ms]" >&2
         exit 1
     fi
 
-    # (b) Positive control: test-fast with stub cargo emitting 42 tests
+    # (b) Positive control: test-fast verifies exact cargo args, elapsed duration_ms, and tests=42
     now_us=${EPOCHREALTIME/[.,]/}
-    start_ms=$(( ${now_us%???} - 15 ))
+    start_ms=$(( ${now_us%???} - 500 ))
     printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/test-fast.start"
     (
         cd "$SELF_TEST_TMP/work"
@@ -64,8 +70,17 @@ STUB
         echo "FAIL: test-fast.result not created" >&2
         exit 1
     fi
+    if [ ! -f "$SELF_TEST_TMP/cargo.invoked" ] || [ "$(cat "$SELF_TEST_TMP/cargo.invoked")" != "test --lib --no-run" ]; then
+        echo "FAIL: test-fast did not invoke cargo test --lib --no-run" >&2
+        exit 1
+    fi
     if ! grep -Fq '"tests": "42"' "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result"; then
         echo "FAIL: test-fast.result missing tests: 42" >&2
+        exit 1
+    fi
+    dur_ms=$(sed -n 's/.*"duration_ms": "\([0-9][0-9]*\)".*/\1/p' "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result")
+    if [ -z "$dur_ms" ] || [ "$dur_ms" -lt 400 ] || [ "$dur_ms" -ge 60000 ]; then
+        echo "FAIL: test-fast.result duration_ms out of expected range [400,60000): [$dur_ms]" >&2
         exit 1
     fi
 
@@ -105,6 +120,19 @@ STUB
     err_val=$(cat "$SELF_TEST_TMP/e.err")
     if [ "$rc" -ne 0 ] || [[ "$err_val" != *"Warning: No start time found"* ]] || [ -e "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
         echo "FAIL: missing .start negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    # (f) Negative control: unknown metric name exits non-zero and writes no .result
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/bogus.start"
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work"
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" bogus
+    ) >"$SELF_TEST_TMP/f.out" 2>"$SELF_TEST_TMP/f.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/f.err")
+    if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Unknown metric: bogus"* ]] || [ -e "$SELF_TEST_TMP/work/.pmat-metrics/bogus.result" ]; then
+        echo "FAIL: unknown metric negative control failed: rc=$rc stderr=[$err_val]" >&2
         exit 1
     fi
 

@@ -46,16 +46,16 @@ case "$endpoint" in
     esac
     ;;
   *"/actions/runs/101/jobs"*)
-    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:02:00Z"},{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:45Z"},{"conclusion":"failure","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:08:20Z"},{"conclusion":"success","labels":["macos-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:10:00Z"}]}'
+    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:02:00Z"},{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:10Z"},{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:10Z"},{"conclusion":"failure","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:08:20Z"},{"conclusion":"success","labels":["macos-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:10:00Z"}]}'
     ;;
   *"/actions/runs/102/jobs"*)
-    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-24.04"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:30Z"},{"conclusion":"success","labels":["self-hosted"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:06:40Z"}]}'
+    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-24.04"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:30Z"},{"conclusion":"success","labels":["self-hosted"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:08:20Z"}]}'
     ;;
   *"/actions/runs/103/jobs"*)
-    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:30Z"},{"conclusion":"cancelled","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:05:00Z"}]}'
+    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:30Z"}]}'
     ;;
   *"/actions/runs/104/jobs"*)
-    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-22.04"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z"}]}'
+    json='{"jobs":[{"conclusion":"success","labels":["ubuntu-22.04"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:01:00Z"},{"conclusion":"cancelled","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:08:20Z"}]}'
     ;;
   *"/actions/runs/201/jobs"*)
     json='{"jobs":[{"conclusion":"success","labels":["ubuntu-latest"],"started_at":"2026-01-01T00:00:00Z","completed_at":"2026-01-01T00:00:40Z"}]}'

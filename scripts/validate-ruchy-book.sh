@@ -17,14 +17,15 @@ run_self_test() {
     local ch rc out_val
     for ch in 01 02 03 05; do
         mkdir -p "$SELF_TEST_TMP/book/test/ch${ch}"
-        cat >"$SELF_TEST_TMP/book/test/ch${ch}/test_all_ch${ch}.sh" <<'EOF'
+        cat >"$SELF_TEST_TMP/book/test/ch${ch}/test_all_ch${ch}.sh" <<EOF
 #!/usr/bin/env bash
+touch "$SELF_TEST_TMP/ran_ch${ch}"
 exit 0
 EOF
         chmod +x "$SELF_TEST_TMP/book/test/ch${ch}/test_all_ch${ch}.sh"
     done
 
-    # (a) Positive control: all critical chapters pass -> exits 0
+    # (a) Positive control: all critical chapters execute and pass -> exits 0
     rc=0
     RUCHY_BOOK_DIR="$SELF_TEST_TMP/book" bash "$script_path" >"$SELF_TEST_TMP/a.out" 2>&1 || rc=$?
     out_val=$(cat "$SELF_TEST_TMP/a.out")
@@ -32,6 +33,12 @@ EOF
         echo "FAIL: positive control failed: rc=$rc out=[$out_val]" >&2
         exit 1
     fi
+    for ch in 01 02 03 05; do
+        if [ ! -f "$SELF_TEST_TMP/ran_ch${ch}" ]; then
+            echo "FAIL: positive control did not execute critical chapter ch${ch}" >&2
+            exit 1
+        fi
+    done
 
     # (b) Negative control: failing ch02 -> exits non-zero (fail-fast)
     cat >"$SELF_TEST_TMP/book/test/ch02/test_all_ch02.sh" <<'EOF'
