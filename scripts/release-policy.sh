@@ -360,14 +360,14 @@ self_test_receipts() {
     return "$rc"
 }
 
+SELF_TEST_TMP=""
+
 self_test() {
-    local rc=0 st_tmp=""
-    if [ ! -d "$FIXTURES" ]; then
-        st_tmp=$(mktemp -d) || return 1
-        trap 'if [ -n "${st_tmp:-}" ] && [ "$st_tmp" != "/" ]; then rm -rf "${st_tmp:?}"; fi' EXIT
-        prepare_self_test_fixtures "$st_tmp"
-        FIXTURES="$st_tmp"
-    fi
+    local rc=0
+    SELF_TEST_TMP=$(mktemp -d) || return 1
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+    prepare_self_test_fixtures "$SELF_TEST_TMP"
+    FIXTURES="$SELF_TEST_TMP"
     self_test_publish || rc=1
     self_test_secret || rc=1
     self_test_receipts || rc=1

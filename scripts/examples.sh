@@ -12,11 +12,14 @@
 # (1 is the first). Each line below it is a program: its name, then its numbers.
 set -euo pipefail
 
+SELF_TEST_TMP=""
+
 run_self_test() {
   local self st_tmp d_ok d_out d_dead d_nul d_soh d_miss d_empty d_empty2 d_dup
   self=$(realpath -- "$0")
-  st_tmp=$(mktemp -d) || exit 1
-  trap 'if [ -n "${st_tmp:-}" ] && [ "$st_tmp" != "/" ]; then rm -rf "${st_tmp:?}"; fi' EXIT
+  SELF_TEST_TMP=$(mktemp -d) || exit 1
+  st_tmp="$SELF_TEST_TMP"
+  trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
 
   # (a) Positive control: valid folder expands to stdout and OUT dir.
   d_ok="$st_tmp/ok"

@@ -132,14 +132,21 @@ full_run() {
     done
     files=$((total_pass + total_fail))
     summary "$files" "$total_pass" "$total_fail"
+    if [ "$files" -eq 0 ]; then
+        echo "FAIL book-corpus: zero corpus files found" >&2
+        exit 1
+    fi
     [ "$examples_fail" -eq 0 ] || exit 1
     exit 0
 }
 
+SELF_TEST_TMP=""
+
 self_test() {
-    local st_tmp fake_root fake_bin out empty_root rc=0
-    st_tmp=$(mktemp -d) || exit 1
-    trap 'if [ -n "${st_tmp:-}" ] && [ "$st_tmp" != "/" ]; then rm -rf "${st_tmp:?}"; fi' EXIT
+    local st_tmp fake_root fake_bin out empty_root err_out rc=0
+    SELF_TEST_TMP=$(mktemp -d) || exit 1
+    st_tmp="$SELF_TEST_TMP"
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
 
     fake_root="$st_tmp/repo"
     mkdir -p "$fake_root/examples/wasm" "$st_tmp/ruchy-book" "$st_tmp/bin"
@@ -202,13 +209,23 @@ EOF
     esac
     rm -f "$fake_root/examples/bad.ruchy"
 
-    # (d) Anti-vacuity: missing/empty corpus fails non-zero.
-    empty_root="$st_tmp/empty-repo"
-    mkdir -p "$empty_root"
-    if BOOK_CORPUS_ROOT="$empty_root" RUCHY_BIN="$fake_bin" bash "$SCRIPT_DIR/book-corpus.sh" >/dev/null 2>&1; then
-        echo "SELF-TEST FAIL: missing corpus did not fail" >&2
+    # (d) Anti-vacuity: valid examples/wasm (yaml-only) with zero .ruchy corpus files under
+    # isolated parent must fail via book-corpus.sh's own zero-files guard.
+    empty_root="$st_tmp/isolated/empty-repo"
+    mkdir -p "$empty_root/examples/wasm"
+    printf 'k: 1\n' > "$empty_root/examples/wasm/base.yaml"
+    printf '= base.yaml 1\nv2.yaml 2\n' > "$empty_root/examples/wasm/variants.txt"
+    if err_out=$(BOOK_CORPUS_ROOT="$empty_root" RUCHY_BIN="$fake_bin" bash "$SCRIPT_DIR/book-corpus.sh" 2>&1); then
+        echo "SELF-TEST FAIL: empty corpus did not fail: $err_out" >&2
         exit 1
     fi
+    case "$err_out" in
+        *"FAIL book-corpus: zero corpus files found"*) ;;
+        *)
+            echo "SELF-TEST FAIL: empty corpus failed for wrong reason: $err_out" >&2
+            exit 1
+            ;;
+    esac
 
     # (e) Unknown argument exits 2.
     rc=0
