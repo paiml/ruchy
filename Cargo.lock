@@ -56,6 +56,10 @@ name = "ruchy-grammar-oracle"
 version = "0.1.0"
 
 [[package]]
+name = "ruchy-kernels"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-lean-bundle"
 version = "0.1.0"
 

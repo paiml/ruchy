@@ -881,6 +881,7 @@ mod tests {
         let is_cot = |p: &&&str| p.starts_with("name = \"ruchy-cot\"\n");
         let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
         let is_grammar = |p: &&&str| p.starts_with("name = \"ruchy-grammar-oracle\"\n");
+        let is_kernels = |p: &&&str| p.starts_with("name = \"ruchy-kernels\"\n");
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
@@ -888,12 +889,14 @@ mod tests {
         let cot_count = packages.iter().filter(is_cot).count();
         let embed_count = packages.iter().filter(is_embed).count();
         let grammar_count = packages.iter().filter(is_grammar).count();
+        let kernels_count = packages.iter().filter(is_kernels).count();
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
         let quant_count = packages.iter().filter(is_quant).count();
         assert!(cot_count <= 1);
         assert!(embed_count <= 1);
         assert!(grammar_count <= 1);
+        assert!(kernels_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
         assert!(quant_count <= 1);
@@ -902,6 +905,7 @@ mod tests {
             6 + cot_count
                 + embed_count
                 + grammar_count
+                + kernels_count
                 + lean_bundle_count
                 + lower_count
                 + quant_count
@@ -910,6 +914,7 @@ mod tests {
             is_cot(p)
                 || is_embed(p)
                 || is_grammar(p)
+                || is_kernels(p)
                 || is_lean_bundle(p)
                 || is_lower(p)
                 || is_quant(p)
