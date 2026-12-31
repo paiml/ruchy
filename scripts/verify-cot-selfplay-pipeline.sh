@@ -61,8 +61,44 @@ make_work_dir() {
     *) tmp_base="./${tmp_base}" ;;
   esac
   created="$(mktemp -d -- "${tmp_base}/verify-cot-selfplay.XXXXXX")" || return 1
-  created="$(cd -- "$created" && pwd)" || return 1
+  created="$(cd -- "$created" && pwd -P)" || return 1
   printf -v "$outvar" '%s' "$created"
+}
+
+# Reject any `..` traversal component and walk every prefix component of a
+# target directory path (absolute or relative) to fail if any component is a symlink.
+reject_symlink_path() {
+  local raw="$1"
+  local label="$2"
+  local cur=""
+  local part=""
+  local -a parts=()
+  if [[ "$raw" == /* ]]; then
+    cur=""
+  fi
+  IFS='/' read -r -a parts <<< "$raw"
+  for part in "${parts[@]}"; do
+    if [ -z "$part" ] || [ "$part" = "." ]; then
+      continue
+    fi
+    if [ "$part" = ".." ]; then
+      printf 'verify-cot-selfplay-pipeline: %s: parent traversal (..) not allowed in path: %q\n' "$label" "$raw" >&2
+      return 1
+    fi
+    if [ -z "$cur" ]; then
+      if [[ "$raw" == /* ]]; then
+        cur="/${part}"
+      else
+        cur="$part"
+      fi
+    else
+      cur="${cur}/${part}"
+    fi
+    if [ -L "$cur" ]; then
+      printf 'verify-cot-selfplay-pipeline: %s: symlink not allowed in path: %q\n' "$label" "$raw" >&2
+      return 1
+    fi
+  done
 }
 
 reject_symlink_components() {
@@ -772,6 +808,7 @@ run_check() {
     return 1
   fi
   strip_trailing_slashes "$raw_dir" dir
+  reject_symlink_path "$raw_dir" "target" || return 1
   if [ -L "$dir" ] || [ ! -d "$dir" ]; then
     printf 'verify-cot-selfplay-pipeline: target is not a real directory: %q\n' "$raw_dir" >&2
     return 1
@@ -1023,12 +1060,17 @@ run_self_test() {
   mkdir -p -- "$empty_dir"
   expect_fail "empty directory anti-vacuity" run_check "$empty_dir"
 
-  # 6. Symlink directory rejection (bare, trailing /, trailing /.)
+  # 6. Symlink directory rejection (bare, trailing /, trailing /., .., and symlinked parent)
   local sym_dir="${TMPDIR_WORK}/sym-dir"
   ln -s -- "$good" "$sym_dir"
   expect_fail "symlink directory" run_check "$sym_dir"
   expect_fail "symlink directory with trailing slash" run_check "${sym_dir}/"
   expect_fail "symlink directory with trailing slash-dot" run_check "${sym_dir}/."
+  expect_fail "symlink directory via src/.." run_check "${sym_dir}/src/.."
+
+  local sym_parent="${TMPDIR_WORK}/sym-parent"
+  ln -s -- "$TMPDIR_WORK" "$sym_parent"
+  expect_fail "symlinked parent directory" run_check "${sym_parent}/good"
 
   # 7. Dash-prefixed TMPDIR (exercising make_work_dir) and dash-prefixed target directory
   local dash_tmp="${TMPDIR_WORK}/-dash-tmp"
@@ -1047,7 +1089,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (37/37 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (39/39 cases)\n'
 }
 
 main() {
