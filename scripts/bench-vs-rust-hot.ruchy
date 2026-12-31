@@ -1,0 +1,362 @@
+-- Reproducible median-of-11 benchmark harness for benchmarks/vs_rust_hot/.
+-- Zero Python dependency, zero shell wrappers. Asserts exact stdout parity
+-- across Ruchy, Naive, Idiomatic, and Expert Rust.
+--
+-- Usage:
+--   RUCHY=./target/release/ruchy ruchy run scripts/bench-vs-rust-hot.ruchy [-- --prove]
+--   ruchy run scripts/bench-vs-rust-hot.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def invalid_path (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] == \"\" || substr(ARGV[1], 1, 1) == \"-\") exit 1; exit 0 }", p])?
+  Ok (c != 0)
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  match append_file "/dev/stderr" line
+  | Ok _ => Ok 0
+  | Err _ =>
+    let _ := (print msg)?
+    Ok 0
+
+def resolve_ruchy_bin (u : ()) : Result Str IoError :=
+  match env_var "RUCHY"
+  | Ok v => if v == "" then Ok "ruchy" else Ok v
+  | Err NotFound => Ok "ruchy"
+  | Err e => Err e
+
+def median_of_11_file (samples_file : Str) (out_str : Str) : Result Str IoError :=
+  let (sc, med_ns_raw, _) := (pipe "sort" ["-n", "--", samples_file] "awk" ["/^[0-9]+$/ { n++; if (n == 6) { printf \"%s\", $1; exit 0 } } END { if (n < 6) exit 1 }"])?
+  if sc != 0 then
+    Err IoFailed
+  else
+    let (fc, res, _) := (exec "awk" ["BEGIN { printf \"%.3f|%s\", (ARGV[1] + 0) / 1000000.0, ARGV[2] }", med_ns_raw, out_str])?
+    if fc == 0 then Ok res else Err IoFailed
+
+def med11 (bin : Str) (samples_file : Str) : Result Str IoError :=
+  let _ := (write_file samples_file "")?
+  let mut last_out := ""
+  let mut failed := 0
+  for i in 0 .. 11 do
+    if failed == 0 then
+      let (c0, t0_raw, _) := (exec "date" ["+%s%N"])?
+      let (cr, out_raw, _) := (exec bin [])?
+      let (c1, t1_raw, _) := (exec "date" ["+%s%N"])?
+      if c0 != 0 then
+        failed := 1
+      else if cr != 0 then
+        failed := 1
+      else if c1 != 0 then
+        failed := 1
+      else
+        let t0 := (strip_nl t0_raw)?
+        let t1 := (strip_nl t1_raw)?
+        let (cd, dt_line, _) := (exec "awk" ["BEGIN { d = (ARGV[2] + 0) - (ARGV[1] + 0); if (d < 0) d = 0; printf \"%.0f\\n\", d }", t0, t1])?
+        if cd != 0 then
+          failed := 1
+        else
+          let _ := (append_file samples_file dt_line)?
+          last_out := (strip_nl out_raw)?
+  if failed != 0 then
+    Err IoFailed
+  else
+    median_of_11_file samples_file last_out
+
+def field_part (pair : Str) (idx : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { split(ARGV[1], a, \"|\"); printf \"%s\", a[ARGV[2] + 0] }", pair, idx])?
+  if c == 0 then Ok out else Err IoFailed
+
+def check_stdout_parity (k : Str) (r_out : Str) (n_out : Str) (i_out : Str) (e_out : Str) (quiet : Bool) : Result Int IoError :=
+  let ok := if r_out != n_out then false else if r_out != i_out then false else if r_out != e_out then false else true
+  if ok then
+    Ok 0
+  else
+    if quiet then
+      Ok 1
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL bench-vs-rust-hot: stdout mismatch on %s (%s vs %s vs %s vs %s)\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] }", k, r_out, n_out, i_out, e_out])?
+      let _ := (eprint_line msg)?
+      Ok 1
+
+def check_bench_dir (dir : Str) (quiet : Bool) : Result Int IoError :=
+  let bad := (invalid_path dir)?
+  if bad then
+    let _ := if quiet then 0 else (eprint_line "FAIL bench-vs-rust-hot: invalid benchmark directory")?
+    Ok 1
+  else
+    let (dc, _, _) := (exec "test" ["-d", dir])?
+    if dc != 0 then
+      let _ := if quiet then 0 else (eprint_line "FAIL bench-vs-rust-hot: missing benchmark directory")?
+      Ok 1
+    else
+      let (fc, files_raw, _) := (pipe "find" [dir, "-maxdepth", "1", "-type", "f", "-name", "*.ruchy"] "sort" [])?
+      if fc != 0 then
+        let _ := if quiet then 0 else (eprint_line "FAIL bench-vs-rust-hot: failed to list .ruchy files")?
+        Ok 1
+      else if files_raw == "" then
+        let _ := if quiet then 0 else (eprint_line "FAIL bench-vs-rust-hot: anti-vacuity refused 0 .ruchy benchmarks")?
+        Ok 1
+      else
+        Ok 0
+
+def run_one_benchmark (ruchy_bin : Str) (prove_flag : Str) (tmp_dir : Str) (rfile : Str) (is_first : Bool) : Result Int IoError :=
+  let (kc, k_raw, _) := (exec "basename" [rfile, ".ruchy"])?
+  if kc != 0 then
+    Ok 1
+  else
+    let k := (strip_nl k_raw)?
+    let rbin_name := (exec_ok "awk" ["BEGIN { printf \"%s_ruchy\", ARGV[1] }", k])?
+    let nbin_name := (exec_ok "awk" ["BEGIN { printf \"%s_naive\", ARGV[1] }", k])?
+    let ibin_name := (exec_ok "awk" ["BEGIN { printf \"%s_idiomatic\", ARGV[1] }", k])?
+    let ebin_name := (exec_ok "awk" ["BEGIN { printf \"%s_expert\", ARGV[1] }", k])?
+    let rbin := (join_path tmp_dir rbin_name)?
+    let nbin := (join_path tmp_dir nbin_name)?
+    let ibin := (join_path tmp_dir ibin_name)?
+    let ebin := (join_path tmp_dir ebin_name)?
+    let samples_file := (join_path tmp_dir "samples.txt")?
+    let nsrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_naive.rs\", ARGV[1] }", k])?
+    let isrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_idiomatic.rs\", ARGV[1] }", k])?
+    let esrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_expert.rs\", ARGV[1] }", k])?
+    let bc := if prove_flag != "" then
+      let (c, _, _) := (exec ruchy_bin ["build", "--prove", "--native", rfile, "-o", rbin])?
+      c
+    else
+      let (c, _, _) := (exec ruchy_bin ["build", "--native", rfile, "-o", rbin])?
+      c
+    if bc != 0 then
+      let _ := (eprint_line "FAIL bench-vs-rust-hot: ruchy build failed")?
+      Ok 1
+    else
+      let (nc, _, _) := (exec "rustc" ["-C", "opt-level=3", "-C", "target-cpu=native", nsrc, "-o", nbin])?
+      let (ic, _, _) := (exec "rustc" ["-C", "opt-level=3", "-C", "target-cpu=native", isrc, "-o", ibin])?
+      let (ec, _, _) := (exec "rustc" ["-C", "opt-level=3", "-C", "target-cpu=native", esrc, "-o", ebin])?
+      if nc != 0 then
+        let _ := (eprint_line "FAIL bench-vs-rust-hot: rustc naive build failed")?
+        Ok 1
+      else if ic != 0 then
+        let _ := (eprint_line "FAIL bench-vs-rust-hot: rustc idiomatic build failed")?
+        Ok 1
+      else if ec != 0 then
+        let _ := (eprint_line "FAIL bench-vs-rust-hot: rustc expert build failed")?
+        Ok 1
+      else
+        let rr := (med11 rbin samples_file)?
+        let rn := (med11 nbin samples_file)?
+        let ri := (med11 ibin samples_file)?
+        let re := (med11 ebin samples_file)?
+        let r_ms := (field_part rr "1")?
+        let r_out := (field_part rr "2")?
+        let n_ms := (field_part rn "1")?
+        let n_out := (field_part rn "2")?
+        let i_ms := (field_part ri "1")?
+        let i_out := (field_part ri "2")?
+        let e_ms := (field_part re "1")?
+        let e_out := (field_part re "2")?
+        let prc := (check_stdout_parity k r_out n_out i_out e_out false)?
+        if prc != 0 then
+          Ok 1
+        else
+          let sn := (exec_ok "awk" ["BEGIN { n = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? n / r : 0) }", n_ms, r_ms])?
+          let si := (exec_ok "awk" ["BEGIN { i = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? i / r : 0) }", i_ms, r_ms])?
+          let prefix := if is_first then "" else ","
+          let line := (exec_ok "awk" ["BEGIN { printf \"%s{\\\"id\\\":\\\"%s\\\",\\\"stdout\\\":\\\"%s\\\",\\\"ruchy_ms\\\":%s,\\\"naive_ms\\\":%s,\\\"idiomatic_ms\\\":%s,\\\"expert_ms\\\":%s,\\\"speedup_vs_naive\\\":%s,\\\"speedup_vs_idiomatic\\\":%s}\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9] }", prefix, k, r_out, r_ms, n_ms, i_ms, e_ms, sn, si])?
+          let _ := (print line)?
+          Ok 0
+
+def run_benchmarks_in (ruchy_bin : Str) (prove_flag : Str) (tmp_dir : Str) : Result Int IoError :=
+  let dir := "benchmarks/vs_rust_hot"
+  let drc := (check_bench_dir dir false)?
+  if drc != 0 then
+    Ok 1
+  else
+    let (ac, arch_raw, _) := (exec "uname" ["-m"])?
+    let (rc, rustc_raw, _) := (exec "rustc" ["-V"])?
+    if ac != 0 then
+      let _ := (eprint_line "FAIL bench-vs-rust-hot: uname -m failed")?
+      Ok 1
+    else if rc != 0 then
+      let _ := (eprint_line "FAIL bench-vs-rust-hot: rustc -V failed")?
+      Ok 1
+    else
+      let arch := (strip_nl arch_raw)?
+      let rustc_ver := (strip_nl rustc_raw)?
+      let prove_label := if prove_flag != "" then prove_flag else "none"
+      let hdr := (exec_ok "awk" ["BEGIN { printf \"{\\\"arch\\\":\\\"%s\\\",\\\"rustc\\\":\\\"%s\\\",\\\"prove\\\":\\\"%s\\\",\\\"benchmarks\\\":[\", ARGV[1], ARGV[2], ARGV[3] }", arch, rustc_ver, prove_label])?
+      let _ := (print hdr)?
+      let (fc, files_raw, _) := (pipe "find" [dir, "-maxdepth", "1", "-type", "f", "-name", "*.ruchy"] "sort" [])?
+      if fc != 0 then
+        let _ := (eprint_line "FAIL bench-vs-rust-hot: failed to list .ruchy files")?
+        Ok 1
+      else
+        let mut rest := files_raw
+        let mut first := true
+        let mut failed := 0
+        while rest != "" do
+          let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+          let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+          if hc != 0 then
+            failed := 1
+            rest := ""
+          else if tc != 0 then
+            failed := 1
+            rest := ""
+          else
+            let rfile := (strip_nl head_raw)?
+            if rfile != "" then
+              let brc := (run_one_benchmark ruchy_bin prove_flag tmp_dir rfile first)?
+              if brc != 0 then
+                failed := 1
+                rest := ""
+              else
+                first := false
+                rest := tail_raw
+            else
+              rest := tail_raw
+        if failed != 0 then
+          Ok 1
+        else
+          let _ := (print "]}")?
+          Ok 0
+
+def run_benchmarks (ruchy_bin : Str) (prove_flag : Str) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (eprint_line "FAIL bench-vs-rust-hot: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      let _ := (eprint_line "FAIL bench-vs-rust-hot: invalid temp dir")?
+      Ok 1
+    else if tmp_dir == "/" then
+      let _ := (eprint_line "FAIL bench-vs-rust-hot: invalid temp dir")?
+      Ok 1
+    else
+      let res := run_benchmarks_in ruchy_bin prove_flag tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def exact_rc (res : Result Int IoError) : Int :=
+  match res
+  | Ok code => clamp_exit code
+  | Err _ => 99
+
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  -- 1. Live med11 on executable awk script (zero bash/sh)
+  let echo42 := (join_path tmp_dir "echo42.awk")?
+  let samples_live := (join_path tmp_dir "samples_live.txt")?
+  let _ := (write_file echo42 "#!/usr/bin/awk -f\nBEGIN { print 42 }\n")?
+  let (ch_c, _, _) := (exec "chmod" ["+x", "--", echo42])?
+  if ch_c != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: chmod +x failed")?
+    Ok 1
+  else
+    let res := (med11 echo42 samples_live)?
+    let ms := (field_part res "1")?
+    let out := (field_part res "2")?
+    if out != "42" then
+      let _ := (eprint_line "SELF-TEST FAIL: unexpected med11 stdout")?
+      Ok 1
+    else if ms == "" then
+      let _ := (eprint_line "SELF-TEST FAIL: empty med11 ms")?
+      Ok 1
+    else
+      -- 2. Deterministic median-of-11 calculation check (6th sorted element = 6000000 ns => 6.000 ms)
+      let samples_det := (join_path tmp_dir "samples_det.txt")?
+      let _ := (write_file samples_det "9000000\n1000000\n8000000\n2000000\n7000000\n5000000\n6000000\n3000000\n4000000\n10000000\n11000000\n")?
+      let det_res := (median_of_11_file samples_det "99")?
+      if det_res != "6.000|99" then
+        let _ := (eprint_line "SELF-TEST FAIL: median-of-11 arithmetic mismatch")?
+        Ok 1
+      else
+        -- 3. Stdout parity check: matching passes, mismatch rejected
+        let rc_par_ok := exact_rc (check_stdout_parity "k" "42" "42" "42" "42" true)
+        let rc_par_bad := exact_rc (check_stdout_parity "k" "42" "42" "43" "42" true)
+        if rc_par_ok != 0 then
+          let _ := (eprint_line "SELF-TEST FAIL: matching stdout rejected")?
+          Ok 1
+        else if rc_par_bad != 1 then
+          let _ := (eprint_line "SELF-TEST FAIL: mismatched stdout accepted")?
+          Ok 1
+        else
+          -- 4. Anti-vacuity & failure modes: empty dir and missing dir MUST fail
+          let empty_dir := (join_path tmp_dir "empty")?
+          let missing_dir := (join_path tmp_dir "missing")?
+          let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+          let rc_empty := exact_rc (check_bench_dir empty_dir true)
+          let rc_missing := exact_rc (check_bench_dir missing_dir true)
+          let rc_real := exact_rc (check_bench_dir "benchmarks/vs_rust_hot" true)
+          if rc_empty != 1 then
+            let _ := (eprint_line "SELF-TEST FAIL: empty benchmark dir accepted")?
+            Ok 1
+          else if rc_missing != 1 then
+            let _ := (eprint_line "SELF-TEST FAIL: missing benchmark dir accepted")?
+            Ok 1
+          else if rc_real != 0 then
+            let _ := (eprint_line "SELF-TEST FAIL: missing or empty benchmarks/vs_rust_hot")?
+            Ok 1
+          else
+            let _ := (print "SELF-TEST OK: bench-vs-rust-hot assertions passed (pure ruchy/awk, zero Python)")?
+            Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else if tmp_dir == "/" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let ruchy_bin := (resolve_ruchy_bin ())?
+  let argv := (args ())?
+  if argv.len == 0 then
+    run_benchmarks ruchy_bin ""
+  else if argv.len == 1 then
+    let arg := argv[0]
+    if arg == "--self-test" then
+      self_test ()
+    else if arg == "--prove" then
+      run_benchmarks ruchy_bin "--prove"
+    else if arg == "--help" then
+      let _ := (print "usage: RUCHY=/path/to/ruchy ruchy run scripts/bench-vs-rust-hot.ruchy [-- --prove | --self-test]")?
+      Ok 0
+    else if arg == "-h" then
+      let _ := (print "usage: RUCHY=/path/to/ruchy ruchy run scripts/bench-vs-rust-hot.ruchy [-- --prove | --self-test]")?
+      Ok 0
+    else
+      let _ := (eprint_line "bench-vs-rust-hot: unknown argument")?
+      Ok 2
+  else
+    let _ := (eprint_line "bench-vs-rust-hot: too many arguments")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL bench-vs-rust-hot: unexpected runtime or I/O error"
+    exit 1

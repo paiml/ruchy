@@ -3,7 +3,7 @@
 //!    into `rlvr_reward_multi` and asserts EVERY SINGLE ONE scores `0.0`.
 //! 2. Verifies a genuine general function scores `>= 0.50` across `K = 8` hidden inputs.
 //! 3. Verifies `ast_norm_sha256` alpha-equivalence and `grammar_token_mask` filtering.
-//! 4. Verifies `contracts/sealed-test-commitment-v1.yaml` and `scripts/verify-self-play-scorecard.sh --self-test`.
+//! 4. Verifies `contracts/sealed-test-commitment-v1.yaml` and `scripts/verify-self-play-scorecard.ruchy --self-test`.
 
 use ruchy::lm::self_play::{ast_norm_sha256, grammar_token_mask, rlvr_reward_multi};
 
@@ -114,8 +114,13 @@ fn falsify_ruchy_01_sealed_commitment_and_paired_mcnemar_script_gate() {
     ] {
         assert!(commit.contains(needle), "commitment missing `{needle}`");
     }
-    let st = std::process::Command::new("bash")
-        .args(["scripts/verify-self-play-scorecard.sh", "--self-test"])
+    let st = std::process::Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args([
+            "run",
+            "scripts/verify-self-play-scorecard.ruchy",
+            "--",
+            "--self-test",
+        ])
         .current_dir(root)
         .output()
         .expect("verify-self-play-scorecard --self-test");
