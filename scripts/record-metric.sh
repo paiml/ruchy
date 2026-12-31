@@ -4,6 +4,118 @@
 # Pattern: Hash-based caching (similar to 27fea2ae)
 set -euo pipefail
 
+SELF_TEST_TMP=""
+
+run_self_test() {
+    local script_path
+    script_path=$(realpath -- "$0")
+
+    SELF_TEST_TMP=$(mktemp -d)
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+    mkdir -p "$SELF_TEST_TMP/bin" "$SELF_TEST_TMP/work/.pmat-metrics"
+
+    cat >"$SELF_TEST_TMP/bin/cargo" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "running 42 tests"
+STUB
+    chmod +x "$SELF_TEST_TMP/bin/cargo"
+
+    cat >"$SELF_TEST_TMP/bin/pmat" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 1
+STUB
+    chmod +x "$SELF_TEST_TMP/bin/pmat"
+
+    local now_us start_ms rc err_val
+
+    # (a) Positive control: lint
+    now_us=${EPOCHREALTIME/[.,]/}
+    start_ms=$(( ${now_us%???} - 25 ))
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/lint.start"
+    (
+        cd "$SELF_TEST_TMP/work"
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint >/dev/null
+    )
+    if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
+        echo "FAIL: lint.result not created" >&2
+        exit 1
+    fi
+    if ! grep -Fq '"passed": true' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"; then
+        echo "FAIL: lint.result missing passed: true" >&2
+        exit 1
+    fi
+    if ! grep -Eq '"duration_ms": "[0-9]+"' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"; then
+        echo "FAIL: lint.result missing integer duration_ms" >&2
+        exit 1
+    fi
+
+    # (b) Positive control: test-fast with stub cargo emitting 42 tests
+    now_us=${EPOCHREALTIME/[.,]/}
+    start_ms=$(( ${now_us%???} - 15 ))
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/test-fast.start"
+    (
+        cd "$SELF_TEST_TMP/work"
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" test-fast >/dev/null
+    )
+    if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result" ]; then
+        echo "FAIL: test-fast.result not created" >&2
+        exit 1
+    fi
+    if ! grep -Fq '"tests": "42"' "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result"; then
+        echo "FAIL: test-fast.result missing tests: 42" >&2
+        exit 1
+    fi
+
+    # (c) Negative control: missing metric name
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work"
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path"
+    ) >"$SELF_TEST_TMP/c.out" 2>"$SELF_TEST_TMP/c.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/c.err")
+    if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Usage:"* ]]; then
+        echo "FAIL: missing metric name negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    # (d) Negative control: path traversal ../evil and foo/bar
+    for bad_name in "../evil" "foo/bar"; do
+        rc=0
+        (
+            cd "$SELF_TEST_TMP/work"
+            PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" "$bad_name"
+        ) >"$SELF_TEST_TMP/d.out" 2>"$SELF_TEST_TMP/d.err" || rc=$?
+        err_val=$(cat "$SELF_TEST_TMP/d.err")
+        if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Invalid METRIC_NAME"* ]]; then
+            echo "FAIL: path traversal ($bad_name) negative control failed: rc=$rc stderr=[$err_val]" >&2
+            exit 1
+        fi
+    done
+
+    # (e) Negative control: missing .start file exits 0 with warning and creates no .result
+    rm -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.start" "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work"
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint
+    ) >"$SELF_TEST_TMP/e.out" 2>"$SELF_TEST_TMP/e.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/e.err")
+    if [ "$rc" -ne 0 ] || [[ "$err_val" != *"Warning: No start time found"* ]] || [ -e "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
+        echo "FAIL: missing .start negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    echo "SELF-TEST OK: record-metric.sh self-test passed"
+    exit 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    run_self_test
+fi
+
 METRIC_NAME=${1:-}
 METRICS_DIR=".pmat-metrics"
 
