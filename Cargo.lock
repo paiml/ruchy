@@ -72,5 +72,9 @@ name = "ruchy-quant"
 version = "0.1.0"
 
 [[package]]
+name = "ruchy-sealed-bench"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-session"
 version = "0.1.0"
