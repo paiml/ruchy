@@ -4,33 +4,33 @@ version = 4
 
 [[package]]
 name = "aprender-fft"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d72fde1843a79d5c933317766adc41b889a8eac34c0543189c303d2c2c3a697a"
+checksum = "db546430d426d2351feb549e22baeedd06d1487efffaf19a35dd1f1ce83dac7c"
 
 [[package]]
 name = "aprender-rand"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4c2a2b934946e3822a46f2c02f8f461aaa9ced1d9dc10a617776cd65ccce63c"
+checksum = "5ba9f3734e8dc28a2d4915e5873c6dadc012f3f11f3aeacb18b71c800e3f3811"
 
 [[package]]
 name = "aprender-solve"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e23f4402ba94579120231ae18828ad1c1337a12583baed412caddd8ac60866b9"
+checksum = "afc415790ec7a7dec0de17261997085449434451f89527b867ea1f1502e44cb0"
 
 [[package]]
 name = "aprender-sparse"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dbbcb72a3e864d6538919765a25a8b85e1f579cad78d536d0ba13d04c0a7b577"
+checksum = "74ba189da1df3edaf4847a81efc1d20fce7a02d07c37595dfb5daca918914414"
 
 [[package]]
 name = "aprender-tensor"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d833067320785a4d3e2a28d801c97f47981754f6f9cf1e8c3126fa02ab1f94ee"
+checksum = "03819929a2ef2b88233ad4d4d21663a8942ac179c74d229136b18782a9c86f0c"
 
 [[package]]
 name = "ruchy"

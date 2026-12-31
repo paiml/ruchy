@@ -21,15 +21,15 @@ checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "aprender-build-sha"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c96892dcf1444d31988b1f7b95cfbb3bf78fc7e96a352bfba03fc1d50e7530b"
+checksum = "77e9e78cf754113d57729a1ff82592bb12c64bc1e45167dae8253e8920426b58"
 
 [[package]]
 name = "aprender-contracts-macros"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "031e6187328ff47fe55cffb62a4e3ee1f818ac3f1caca7b699fd3a117715894d"
+checksum = "087448f66fca66b684845b9df5747913047a47b58013ec962c34310d79df295d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -38,9 +38,9 @@ dependencies = [
 
 [[package]]
 name = "aprender-present-core"
-version = "0.83.1"
+version = "0.83.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49d991a73c93ba50badaffd882add73e633fdd0816eea5c1addbfae82a7459cf"
+checksum = "a516b8f9f11268112a5f2c42012b31fa00e1c1ced2ca158c679062c8abf77e6f"
 dependencies = [
  "aprender-build-sha",
  "aprender-contracts-macros",
