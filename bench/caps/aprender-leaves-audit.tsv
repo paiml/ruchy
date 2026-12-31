@@ -1,0 +1,6 @@
+crate	total_fns	expressible_now	blocked_mut_slice	blocked_generics	blocked_other	pilot_status
+aprender-fft	55	3	28	0	24	shipped_pilot
+aprender-rand	29	0	10	0	19	audited_profile_first
+aprender-solve	55	6	17	0	32	audited_profile_first
+aprender-sparse	97	1	21	41	34	audited_profile_first
+aprender-tensor	36	0	2	0	34	audited_profile_first
