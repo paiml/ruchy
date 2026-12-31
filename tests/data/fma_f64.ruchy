@@ -1,0 +1,69 @@
+-- The number of cases below where `fma_f64 a b c` is not `a * b + c` rounded
+-- once. Covers Veltkamp-overflow exponents, intermediate product overflow
+-- cancelled by `c`, `TwoSum` overflow, subnormal sticky rounding, signed zero
+-- underflow, ties-to-even, exact cancellation, and NaN/Inf/zero combinations.
+def wrong (a b c want : f64) : f64 :=
+  let got := fma_f64 a b c
+  if got != got then (if want != want then 0.0 else 1.0)
+  else if got == want && 1.0 / got == 1.0 / want then 0.0
+  else 1.0
+
+def pow2 (n : Int) : f64 :=
+  let mut x := 1.0
+  if n >= 0 then
+    for k in 0..n do
+      x := x * 2.0
+  else
+    for k in 0..(0 - n) do
+      x := x * 0.5
+  x
+
+def main : f64 :=
+  let inf := 1.0 / 0.0
+  let nan := 0.0 / 0.0
+  let fmax := 1.7976931348623157e308
+  let sub1 := pow2 (-1074)
+  let mut n := 0.0
+  -- 1. Veltkamp splitting overflow (|a| >= 2^997) with finite product
+  n := n + wrong (pow2 997) (pow2 (-997)) 1.0 2.0
+  n := n + wrong 1.0e305 1.0e-305 0.5 1.5
+  -- 2. Intermediate product overflow cancelled by c
+  n := n + wrong fmax 2.0 (-fmax) fmax
+  n := n + wrong (-fmax) 2.0 fmax (-fmax)
+  -- 3. Sum overflow (finite p, finite c, p + c overflows to +-inf)
+  n := n + wrong 1.0e200 1.79e108 1.79e308 inf
+  n := n + wrong (-1.0e200) 1.79e108 (-1.79e308) (-inf)
+  -- 4. Near-2^512 product (ah * bh would overflow in Dekker splitting)
+  let p511 := pow2 511
+  let a_hi := p511 * (2.0 - pow2 (-52))
+  let a_mid := p511 * (2.0 - pow2 (-25))
+  n := n + wrong a_hi a_hi 1.0 (a_hi * a_hi)
+  n := n + wrong a_mid a_mid 1.0 (a_mid * a_mid)
+  -- 5. Subnormal product + subnormal addend (sticky bit rounding)
+  n := n + wrong (pow2 (-537)) (pow2 (-538)) sub1 (2.0 * sub1)
+  let s512 := (1.0 + pow2 (-52)) * pow2 (-512)
+  n := n + wrong s512 s512 sub1 (pow2 (-1024) + 2.0 * sub1)
+  -- Exact half of 2^-1074 rounds to even (0.0), > half rounds up to 2^-1074
+  n := n + wrong (pow2 (-537)) (pow2 (-538)) 0.0 0.0
+  n := n + wrong (pow2 (-537)) (pow2 (-538) * (1.0 + pow2 (-52))) 0.0 sub1
+  -- Subnormal rounding up to smallest normal 2^-1022
+  n := n + wrong (pow2 (-1022) - sub1) 1.0 sub1 (pow2 (-1022))
+  -- 6. Signed-zero underflow when a*b < 0 underflows and c = +0.0
+  n := n + wrong 1.0e-300 (-1.0e-300) 0.0 (-0.0)
+  n := n + wrong 1.0e-300 1.0e-300 (-0.0) 0.0
+  -- 7. Large cancellation against f64::MAX (a = -3*2^485, b = 2^485, c = f64::MAX)
+  let p485 := pow2 485
+  n := n + wrong (-3.0 * p485) p485 fmax (fmax - 3.0 * pow2 970)
+  -- 8. Single-rounding precision: (1 + 2^-27)^2 - (1 + 2^-26) = 2^-54
+  let e27 := pow2 (-27)
+  n := n + wrong (1.0 + e27) (1.0 + e27) (-(1.0 + 2.0 * e27)) (pow2 (-54))
+  -- 9. Exact cancellation gives +0.0, signed zeros, NaN, Inf
+  n := n + wrong (-3.0) 2.0 6.0 0.0
+  n := n + wrong (-0.0) 1.0 (-0.0) (-0.0)
+  n := n + wrong 0.0 1.0 (-0.0) 0.0
+  n := n + wrong inf 0.0 1.0 nan
+  n := n + wrong inf 1.0 (-inf) nan
+  n := n + wrong inf (-1.0) (-inf) (-inf)
+  n := n + wrong nan 1.0 2.0 nan
+  n := n + wrong 1.0 2.0 nan nan
+  n

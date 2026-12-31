@@ -1400,18 +1400,11 @@ fn fma_rounds_once() {
     gives(include_str!("../data/fma_f32.ruchy"), "0.0");
 }
 
-/// `fma_f64` rounds once: `(1 + 2^-27)^2 - (1 + 2^-26) = 2^-54`, whereas
-/// separate multiply and add round the product first and cancel to `0.0`.
+/// `fma_f64` rounds once across Veltkamp-overflow exponents, intermediate
+/// overflow cancelled by `c`, subnormal sticky rounding, signed zero, and NaN/Inf.
 #[test]
 fn fma_f64_rounds_once() {
-    gives(
-        "def main : (f64, f64) :=\n  \
-           let e := 1.0 / 134217728.0\n  \
-           let a := 1.0 + e\n  \
-           let c := 0.0 - (1.0 + 2.0 * e)\n  \
-           (fma_f64 a a c * 18014398509481984.0, fma_f64 2.0 3.0 4.0)\n",
-        "(1.0, 10.0)",
-    );
+    gives(include_str!("../data/fma_f64.ruchy"), "0.0");
 }
 
 #[test]

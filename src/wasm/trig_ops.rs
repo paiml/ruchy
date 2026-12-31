@@ -339,57 +339,473 @@ pub(super) fn build_fma_f32_helper_body() -> Vec<u8> {
     c
 }
 
-/// WASM 1.0 `fma_f64(a, b, c)`: `a * b + c` rounded once (Dekker-Veltkamp
-/// `TwoProd` + Knuth `TwoSum` + Boldo-Melquiond round-to-odd).
+/// WASM 1.0 exact IEEE-754 `fma_f64(a, b, c)`: `a * b + c` rounded once
+/// via exact 128-bit integer mantissa arithmetic and round-to-nearest-even.
 pub(super) fn build_fma_f64_helper_body() -> Vec<u8> {
-    let (p, ah, al, bh, bl, e, s, t, u, w, r) = (3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13);
-    let mut c = vec![1, 11, F64];
-    // p = a * b; r = p + c; fast path for non-finite or zero operands.
-    c.extend_from_slice(&[0x20, 0, 0x20, 1, 0xa2, 0x22, p, 0x20, 2, 0xa0, 0x21, r]);
-    for &x in &[p, 2] {
-        c.extend_from_slice(&[0x20, x, 0x20, x, 0xa1]);
-        f64c(&mut c, 0.0);
-        c.push(0x62);
+    // Params: 0=a, 1=b, 2=c (f64).
+    // Locals: 20 x i64 (3..=22), 1 x f64 (23=rf).
+    let (ua, ub, uc, ea, eb, ec, ma, mb, mc) = (3, 4, 5, 6, 7, 8, 9, 10, 11);
+    let (sp, sc, ep, hi, lo, chi, clo) = (12, 13, 14, 15, 16, 17, 18);
+    let (t0, t1, t2, t3, rf) = (19, 20, 21, 22, 23);
+    let mut c = vec![2, 20, I64, 1, F64];
+    // Unpack bits and biased exponents.
+    for (p, u, e) in [(0, ua, ea), (1, ub, eb), (2, uc, ec)] {
+        lget(&mut c, p);
+        c.push(0xbd); // i64.reinterpret_f64
+        ltee(&mut c, u);
+        i64c(&mut c, 52);
+        c.push(0x88); // i64.shr_u
+        i64c(&mut c, 0x7ff);
+        c.push(0x83); // i64.and
+        lset(&mut c, e);
     }
-    c.push(0x72);
-    for &x in &[0, 1, 2] {
-        c.extend_from_slice(&[0x20, x]);
-        f64c(&mut c, 0.0);
-        c.extend_from_slice(&[0x61, 0x72]);
+    // Special path: any NaN or Inf -> canonicalized a * b + c.
+    for &e in &[ea, eb, ec] {
+        lget(&mut c, e);
+        i64c(&mut c, 0x7ff);
+        c.push(0x51); // i64.eq
     }
-    c.extend_from_slice(&[0x04, 0x40, 0x20, r]);
+    c.extend_from_slice(&[0x72, 0x72, 0x04, 0x40]);
+    lget(&mut c, 0);
+    lget(&mut c, 1);
+    c.push(0xa2);
+    lget(&mut c, 2);
+    c.push(0xa0);
+    ltee(&mut c, rf);
     f64c(&mut c, f64::NAN);
-    c.extend_from_slice(&[0x20, r, 0x20, r, 0x61, 0x1b, 0x0f, 0x0b]);
-    // Veltkamp split (2^27 + 1) and Dekker TwoProd: a * b = p + e.
-    for (x, hi, lo) in [(0, ah, al), (1, bh, bl)] {
-        c.extend_from_slice(&[0x20, x]);
-        f64c(&mut c, 134_217_729.0);
-        c.extend_from_slice(&[0xa2, 0x22, r, 0x20, r, 0x20, x, 0xa1, 0xa1, 0x21, hi]);
-        c.extend_from_slice(&[0x20, x, 0x20, hi, 0xa1, 0x21, lo]);
+    lget(&mut c, rf);
+    lget(&mut c, rf);
+    c.extend_from_slice(&[0x61, 0x1b, 0x0f, 0x0b]);
+    // Finite zero fast paths: a==0 || b==0 -> a*b+c; else c==0 -> a*b (keeps sign).
+    for &u in &[ua, ub] {
+        lget(&mut c, u);
+        i64c(&mut c, i64::MAX);
+        c.extend_from_slice(&[0x83, 0x50]); // (u & i64::MAX) == 0
     }
-    c.extend_from_slice(&[0x20, ah, 0x20, bh, 0xa2, 0x20, p, 0xa1]);
-    c.extend_from_slice(&[0x20, ah, 0x20, bl, 0xa2, 0xa0]);
-    c.extend_from_slice(&[0x20, al, 0x20, bh, 0xa2, 0xa0]);
-    c.extend_from_slice(&[0x20, al, 0x20, bl, 0xa2, 0xa0, 0x21, e]);
-    // TwoSum(p, c) -> (s, t) and TwoSum(e, t) -> (u, w).
-    for (x, y, sum, err) in [(p, 2, s, t), (e, t, u, w)] {
-        c.extend_from_slice(&[0x20, x, 0x20, y, 0xa0, 0x22, sum, 0x20, x, 0xa1, 0x21, r]);
-        c.extend_from_slice(&[0x20, x, 0x20, sum, 0x20, r, 0xa1, 0xa1]);
-        c.extend_from_slice(&[0x20, y, 0x20, r, 0xa1, 0xa0, 0x21, err]);
-    }
-    // Round-to-odd on u using w, then return canon(s + u).
-    c.extend_from_slice(&[0x20, w]);
-    f64c(&mut c, 0.0);
-    c.extend_from_slice(&[0x63, 0x20, w]);
-    f64c(&mut c, 0.0);
-    c.extend_from_slice(&[0x64, 0x72, 0x20, u, 0xbd, 0xa7, 0x41, 1, 0x71, 0x45, 0x71]);
-    c.extend_from_slice(&[0x04, 0x40, 0x20, u, 0xbd, 0x42, 1, 0x42, 0x7f, 0x20, w]);
-    f64c(&mut c, 0.0);
-    c.extend_from_slice(&[0x63, 0x20, u]);
-    f64c(&mut c, 0.0);
-    c.extend_from_slice(&[0x63, 0x46, 0x1b, 0x7c, 0xbf, 0x21, u, 0x0b]);
-    c.extend_from_slice(&[0x20, s, 0x20, u, 0xa0, 0x22, r]);
-    f64c(&mut c, f64::NAN);
-    c.extend_from_slice(&[0x20, r, 0x20, r, 0x61, 0x1b, 0x0b]);
+    c.extend_from_slice(&[0x72, 0x04, 0x40]);
+    lget(&mut c, 0);
+    lget(&mut c, 1);
+    c.push(0xa2);
+    lget(&mut c, 2);
+    c.extend_from_slice(&[0xa0, 0x0f, 0x0b]);
+    lget(&mut c, uc);
+    i64c(&mut c, i64::MAX);
+    c.extend_from_slice(&[0x83, 0x50, 0x04, 0x40]);
+    lget(&mut c, 0);
+    lget(&mut c, 1);
+    c.extend_from_slice(&[0xa2, 0x0f, 0x0b]);
+    emit_fma_f64_mul(
+        &mut c,
+        [ua, ub, uc],
+        [ea, eb, ec],
+        [ma, mb, mc],
+        [sp, ep, hi, lo, chi, clo, t0, t1, t2, t3],
+    );
+    emit_fma_f64_align_add(
+        &mut c,
+        [uc, ec, mc, sp, sc, ep, hi, lo, chi, clo, t0, t1, t2],
+    );
+    emit_fma_f64_round(&mut c, [sp, ep, hi, lo, t0, t1, t2, t3]);
+    c.push(0x0b);
     c
+}
+
+/// Normalize finite non-zero `a, b, c` and compute exact 128-bit product `(sp, ep, hi, lo)`.
+fn emit_fma_f64_mul(c: &mut Vec<u8>, u: [u32; 3], e: [u32; 3], m: [u32; 3], r: [u32; 10]) {
+    let [sp, ep, hi, lo, chi, clo, t0, t1, t2, t3] = r;
+    for i in 0..3 {
+        lget(c, u[i]);
+        i64c(c, 0x000f_ffff_ffff_ffff);
+        c.push(0x83);
+        lset(c, m[i]);
+        lget(c, e[i]);
+        c.extend_from_slice(&[0x50, 0x04, 0x40]); // if e == 0 (subnormal)
+        lget(c, m[i]);
+        c.push(0x79); // i64.clz
+        i64c(c, 11);
+        c.push(0x7d);
+        ltee(c, t0);
+        lget(c, m[i]);
+        lget(c, t0);
+        c.push(0x86); // m <<= lz
+        lset(c, m[i]);
+        i64c(c, 1);
+        lget(c, t0);
+        c.push(0x7d);
+        lset(c, e[i]); // e = 1 - lz
+        c.extend_from_slice(&[0x1a, 0x05]); // drop tee, else
+        lget(c, m[i]);
+        i64c(c, 1_i64 << 52);
+        c.push(0x84);
+        lset(c, m[i]);
+        c.push(0x0b);
+    }
+    // sp = (ua ^ ub) & i64::MIN; ep = ea + eb - 1023
+    lget(c, u[0]);
+    lget(c, u[1]);
+    c.push(0x85);
+    i64c(c, i64::MIN);
+    c.push(0x83);
+    lset(c, sp);
+    lget(c, e[0]);
+    lget(c, e[1]);
+    c.push(0x7c);
+    i64c(c, 1023);
+    c.push(0x7d);
+    lset(c, ep);
+    // 53x53 -> 106-bit product via 32-bit halves.
+    for (src, lo32, hi32) in [(m[0], t0, t1), (m[1], t2, t3)] {
+        lget(c, src);
+        i64c(c, 0xffff_ffff);
+        c.push(0x83);
+        lset(c, lo32);
+        lget(c, src);
+        i64c(c, 32);
+        c.push(0x88);
+        lset(c, hi32);
+    }
+    for (x, y, dst) in [(t0, t2, lo), (t1, t3, hi), (t0, t3, chi), (t1, t2, clo)] {
+        lget(c, x);
+        lget(c, y);
+        c.push(0x7e);
+        lset(c, dst);
+    }
+    // mid = (p00 >> 32) + (p01 & mask) + (p10 & mask)
+    lget(c, lo);
+    i64c(c, 32);
+    c.push(0x88);
+    for &p in &[chi, clo] {
+        lget(c, p);
+        i64c(c, 0xffff_ffff);
+        c.extend_from_slice(&[0x83, 0x7c]);
+    }
+    lset(c, t0);
+    lget(c, lo);
+    i64c(c, 0xffff_ffff);
+    c.push(0x83);
+    lget(c, t0);
+    i64c(c, 32);
+    c.extend_from_slice(&[0x86, 0x84]);
+    lset(c, lo);
+    lget(c, hi);
+    for &p in &[chi, clo, t0] {
+        lget(c, p);
+        i64c(c, 32);
+        c.extend_from_slice(&[0x88, 0x7c]);
+    }
+    lset(c, hi);
+    // Normalize (hi, lo) so bit 62 of hi is 1.
+    lget(c, hi);
+    i64c(c, 1_i64 << 41);
+    c.extend_from_slice(&[0x5a, 0x04, 0x40]); // if hi >=u 2^41
+    lget(c, ep);
+    i64c(c, 1);
+    c.push(0x7c);
+    lset(c, ep);
+    emit_shl128(c, hi, lo, 21);
+    c.push(0x05);
+    emit_shl128(c, hi, lo, 22);
+    c.push(0x0b);
+}
+
+fn emit_shl128(c: &mut Vec<u8>, hi: u32, lo: u32, k: i64) {
+    lget(c, hi);
+    i64c(c, k);
+    c.push(0x86);
+    lget(c, lo);
+    i64c(c, 64 - k);
+    c.extend_from_slice(&[0x88, 0x84]);
+    lset(c, hi);
+    lget(c, lo);
+    i64c(c, k);
+    c.push(0x86);
+    lset(c, lo);
+}
+
+/// Align `c` with `(sp, ep, hi, lo)`, add/sub, and renormalize so bit 62 of `hi` is 1.
+fn emit_fma_f64_align_add(c: &mut Vec<u8>, r: [u32; 13]) {
+    let [uc, ec, mc, sp, sc, ep, hi, lo, chi, clo, t0, t1, t2] = r;
+    lget(c, uc);
+    i64c(c, i64::MIN);
+    c.push(0x83);
+    lset(c, sc);
+    lget(c, mc);
+    i64c(c, 10);
+    c.push(0x86);
+    lset(c, chi);
+    i64c(c, 0);
+    lset(c, clo);
+    // Swap if |a*b| < |c|.
+    lget(c, ep);
+    lget(c, ec);
+    c.push(0x53); // ep <s ec
+    lget(c, ep);
+    lget(c, ec);
+    c.push(0x51);
+    lget(c, hi);
+    lget(c, chi);
+    c.push(0x54); // hi <u chi
+    lget(c, hi);
+    lget(c, chi);
+    c.push(0x51);
+    lget(c, lo);
+    lget(c, clo);
+    c.extend_from_slice(&[0x54, 0x71, 0x72, 0x71, 0x72, 0x04, 0x40]);
+    for (x, y) in [(ep, ec), (sp, sc), (hi, chi), (lo, clo)] {
+        lget(c, x);
+        lset(c, t0);
+        lget(c, y);
+        lset(c, x);
+        lget(c, t0);
+        lset(c, y);
+    }
+    c.push(0x0b);
+    // diff = ep - ec >= 0; shift (chi, clo) right by diff with sticky bit.
+    lget(c, ep);
+    lget(c, ec);
+    c.push(0x7d);
+    ltee(c, t0);
+    i64c(c, 128);
+    c.extend_from_slice(&[0x59, 0x04, 0x40]); // diff >= 128
+    i64c(c, 0);
+    lset(c, chi);
+    i64c(c, 1);
+    lset(c, clo);
+    c.push(0x05);
+    lget(c, t0);
+    i64c(c, 64);
+    c.extend_from_slice(&[0x59, 0x04, 0x40]); // 64 <= diff < 128
+    lget(c, t0);
+    i64c(c, 64);
+    c.push(0x7d);
+    lset(c, t1);
+    lget(c, clo);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x52, 0xad]);
+    lset(c, t2);
+    lget(c, t1);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x55, 0x04, 0x40]); // if s > 0
+    lget(c, t2);
+    lget(c, chi);
+    i64c(c, 64);
+    lget(c, t1);
+    c.extend_from_slice(&[0x7d, 0x86]);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x52, 0xad, 0x84]);
+    lset(c, t2);
+    c.push(0x0b);
+    lget(c, chi);
+    lget(c, t1);
+    c.push(0x88);
+    lget(c, t2);
+    c.push(0x84);
+    lset(c, clo);
+    i64c(c, 0);
+    lset(c, chi);
+    c.push(0x05);
+    lget(c, t0);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x55, 0x04, 0x40]); // 1 <= diff < 64
+    i64c(c, 64);
+    lget(c, t0);
+    c.push(0x7d);
+    lset(c, t1);
+    lget(c, clo);
+    lget(c, t1);
+    c.push(0x86);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x52, 0xad]);
+    lset(c, t2);
+    lget(c, chi);
+    lget(c, t1);
+    c.push(0x86);
+    lget(c, clo);
+    lget(c, t0);
+    c.extend_from_slice(&[0x88, 0x84]);
+    lget(c, t2);
+    c.push(0x84);
+    lset(c, clo);
+    lget(c, chi);
+    lget(c, t0);
+    c.push(0x88);
+    lset(c, chi);
+    c.extend_from_slice(&[0x0b, 0x0b, 0x0b]);
+    // Same sign -> add; opposite sign -> subtract & renormalize.
+    lget(c, sp);
+    lget(c, sc);
+    c.extend_from_slice(&[0x51, 0x04, 0x40]);
+    lget(c, lo);
+    lget(c, clo);
+    c.push(0x7c);
+    ltee(c, t0);
+    lget(c, lo);
+    c.extend_from_slice(&[0x54, 0xad]); // carry
+    lget(c, hi);
+    lget(c, chi);
+    c.extend_from_slice(&[0x7c, 0x7c]);
+    lset(c, hi);
+    lget(c, t0);
+    lset(c, lo);
+    lget(c, hi);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x53, 0x04, 0x40]); // bit 63 set
+    lget(c, hi);
+    i64c(c, 63);
+    c.push(0x86);
+    lget(c, lo);
+    i64c(c, 1);
+    c.extend_from_slice(&[0x88, 0x84]);
+    lget(c, lo);
+    i64c(c, 1);
+    c.extend_from_slice(&[0x83, 0x84]);
+    lset(c, lo);
+    lget(c, hi);
+    i64c(c, 1);
+    c.push(0x88);
+    lset(c, hi);
+    lget(c, ep);
+    i64c(c, 1);
+    c.push(0x7c);
+    lset(c, ep);
+    c.extend_from_slice(&[0x0b, 0x05]);
+    lget(c, lo);
+    lget(c, clo);
+    c.extend_from_slice(&[0x54, 0xad]);
+    lset(c, t0);
+    lget(c, lo);
+    lget(c, clo);
+    c.push(0x7d);
+    lset(c, lo);
+    lget(c, hi);
+    lget(c, chi);
+    c.push(0x7d);
+    lget(c, t0);
+    c.push(0x7d);
+    lset(c, hi);
+    lget(c, hi);
+    lget(c, lo);
+    c.extend_from_slice(&[0x84, 0x50, 0x04, 0x40]); // exact zero -> +0.0
+    f64c(c, 0.0);
+    c.extend_from_slice(&[0x0f, 0x0b]);
+    lget(c, hi);
+    c.extend_from_slice(&[0x50, 0x04, 0x40]); // hi == 0
+    lget(c, lo);
+    lset(c, hi);
+    i64c(c, 0);
+    lset(c, lo);
+    lget(c, ep);
+    i64c(c, 64);
+    c.push(0x7d);
+    lset(c, ep);
+    c.push(0x0b);
+    lget(c, hi);
+    c.push(0x79);
+    i64c(c, 1);
+    c.push(0x7d);
+    ltee(c, t0);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x55, 0x04, 0x40]); // lz > 0
+    lget(c, hi);
+    lget(c, t0);
+    c.push(0x86);
+    lget(c, lo);
+    i64c(c, 64);
+    lget(c, t0);
+    c.extend_from_slice(&[0x7d, 0x88, 0x84]);
+    lset(c, hi);
+    lget(c, lo);
+    lget(c, t0);
+    c.push(0x86);
+    lset(c, lo);
+    lget(c, ep);
+    lget(c, t0);
+    c.push(0x7d);
+    lset(c, ep);
+    c.extend_from_slice(&[0x0b, 0x0b]);
+}
+
+/// Round normalized `(sp, ep, hi, lo)` to IEEE-754 `f64` (round-to-nearest-even).
+fn emit_fma_f64_round(c: &mut Vec<u8>, r: [u32; 8]) {
+    let [sp, ep, hi, lo, t0, t1, t2, t3] = r;
+    let round_bit = |c: &mut Vec<u8>| {
+        // t3 = (t2 >u 2^63) || (t2 == 2^63 && (lo != 0 || (t1 & 1) != 0))
+        lget(c, t2);
+        i64c(c, i64::MIN);
+        c.push(0x56); // gt_u
+        lget(c, t2);
+        i64c(c, i64::MIN);
+        c.push(0x51);
+        lget(c, lo);
+        i64c(c, 0);
+        c.push(0x52);
+        lget(c, t1);
+        i64c(c, 1);
+        c.push(0x83);
+        i64c(c, 0);
+        c.extend_from_slice(&[0x52, 0x72, 0x71, 0x72, 0xad]);
+        lset(c, t3);
+    };
+    lget(c, ep);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x57, 0x04, F64]); // if ep <= 0 (subnormal / underflow)
+    i64c(c, 11);
+    lget(c, ep);
+    c.push(0x7d);
+    ltee(c, t0);
+    i64c(c, 64);
+    c.extend_from_slice(&[0x59, 0x04, 0x40]); // sh >= 64 -> ±0.0
+    lget(c, sp);
+    c.extend_from_slice(&[0xbf, 0x0f, 0x0b]);
+    lget(c, hi);
+    lget(c, t0);
+    c.push(0x88);
+    lset(c, t1);
+    lget(c, hi);
+    i64c(c, 64);
+    lget(c, t0);
+    c.extend_from_slice(&[0x7d, 0x86]);
+    lset(c, t2);
+    round_bit(c);
+    lget(c, sp);
+    lget(c, t1);
+    lget(c, t3);
+    c.extend_from_slice(&[0x7c, 0x84, 0xbf, 0x05]); // else normal
+    lget(c, hi);
+    i64c(c, 10);
+    c.push(0x88);
+    lset(c, t1);
+    lget(c, hi);
+    i64c(c, 54);
+    c.push(0x86);
+    lset(c, t2);
+    round_bit(c);
+    lget(c, t1);
+    lget(c, t3);
+    c.push(0x7c);
+    ltee(c, t1);
+    i64c(c, 1_i64 << 53);
+    c.extend_from_slice(&[0x51, 0x04, 0x40]);
+    lget(c, t1);
+    i64c(c, 1);
+    c.push(0x88);
+    lset(c, t1);
+    lget(c, ep);
+    i64c(c, 1);
+    c.push(0x7c);
+    lset(c, ep);
+    c.push(0x0b);
+    lget(c, ep);
+    i64c(c, 0x7ff);
+    c.extend_from_slice(&[0x59, 0x04, 0x40]); // overflow -> ±inf
+    lget(c, sp);
+    i64c(c, 0x7ff_i64 << 52);
+    c.extend_from_slice(&[0x84, 0xbf, 0x0f, 0x0b]);
+    lget(c, sp);
+    lget(c, ep);
+    i64c(c, 52);
+    c.extend_from_slice(&[0x86, 0x84]);
+    lget(c, t1);
+    i64c(c, 0x000f_ffff_ffff_ffff);
+    c.extend_from_slice(&[0x83, 0x84, 0xbf, 0x0b]);
 }

@@ -76,6 +76,7 @@ fn direct_wasm_matches_interpreter_on_corpus_repro_and_100k_tick_simulation() {
             "255",
         ),
         ("fma", include_str!("../data/fma_f32.ruchy"), "0"),
+        ("fma64", include_str!("../data/fma_f64.ruchy"), "0"),
     ] {
         let (_, wasm) = compile_direct(src, &[]);
         let path = tmp.join(format!("{name}.wasm"));
