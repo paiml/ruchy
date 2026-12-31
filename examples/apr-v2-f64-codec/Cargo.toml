@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "apr-v2-f64-codec"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+description = "Standalone zero-dependency APR v2 binary F64 golden fixture codec for Ruchy"
