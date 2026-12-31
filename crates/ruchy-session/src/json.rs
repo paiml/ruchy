@@ -7,29 +7,33 @@ use std::fmt::Write as _;
 
 /// Maximum accepted JSON payload size in bytes (32 MiB).
 pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+/// Maximum number of JSON AST nodes permitted during deserialization.
+pub const MAX_JSON_NODES: usize = 128_000;
 const MAX_JSON_DEPTH: usize = 32;
 
 /// Serialize a validated [`RuchySession`] into deterministic canonical JSON,
-/// enforcing [`MAX_JSON_BYTES`] for exact roundtrip symmetry with [`decode_session`].
+/// enforcing [`MAX_JSON_BYTES`] incrementally for fail-fast roundtrip symmetry
+/// with [`decode_session`].
 pub(crate) fn encode_session(session: &RuchySession) -> Result<String, SessionError> {
     let mut out = String::new();
-    write_session(&mut out, session);
+    write_session(&mut out, session)?;
     check_json_len(&out)?;
     Ok(out)
 }
 
 /// Serialize a validated [`ExperimentArtifact`] into deterministic canonical JSON,
-/// enforcing [`MAX_JSON_BYTES`] for exact roundtrip symmetry with [`decode_artifact`].
+/// enforcing [`MAX_JSON_BYTES`] incrementally for fail-fast roundtrip symmetry
+/// with [`decode_artifact`].
 pub(crate) fn encode_artifact(artifact: &ExperimentArtifact) -> Result<String, SessionError> {
     let mut out = String::new();
     out.push_str("{\"schema_version\":");
-    write_json_str(&mut out, &artifact.schema_version);
+    write_json_str(&mut out, &artifact.schema_version)?;
     out.push_str(",\"integrity_sha256\":");
-    write_json_str(&mut out, &artifact.integrity_sha256);
+    write_json_str(&mut out, &artifact.integrity_sha256)?;
     out.push_str(",\"session\":");
-    write_session(&mut out, &artifact.session);
+    write_session(&mut out, &artifact.session)?;
     out.push_str(",\"literate_markdown\":");
-    write_json_str(&mut out, &artifact.literate_markdown);
+    write_json_str(&mut out, &artifact.literate_markdown)?;
     out.push('}');
     check_json_len(&out)?;
     Ok(out)
@@ -46,77 +50,84 @@ fn check_json_len(out: &str) -> Result<(), SessionError> {
     Ok(())
 }
 
-fn write_session(out: &mut String, session: &RuchySession) {
+fn write_session(out: &mut String, session: &RuchySession) -> Result<(), SessionError> {
     out.push_str("{\"session_id\":");
-    write_json_str(out, &session.session_id);
+    write_json_str(out, &session.session_id)?;
     out.push_str(",\"started_at_utc\":");
-    write_json_str(out, &session.started_at_utc);
+    write_json_str(out, &session.started_at_utc)?;
     out.push_str(",\"finished_at_utc\":");
-    write_opt_str(out, session.finished_at_utc.as_deref());
+    write_opt_str(out, session.finished_at_utc.as_deref())?;
     out.push_str(",\"parent_session_id\":");
-    write_opt_str(out, session.parent_session_id.as_deref());
+    write_opt_str(out, session.parent_session_id.as_deref())?;
     out.push_str(",\"ruchy_version\":");
-    write_json_str(out, &session.ruchy_version);
+    write_json_str(out, &session.ruchy_version)?;
     out.push_str(",\"tags\":[");
     for (i, tag) in session.tags.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        write_json_str(out, tag);
+        write_json_str(out, tag)?;
     }
     out.push_str("],\"cells\":[");
     for (i, cell) in session.cells.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        write_cell(out, cell);
+        write_cell(out, cell)?;
     }
     out.push_str("]}");
+    check_json_len(out)
 }
 
-fn write_cell(out: &mut String, cell: &Cell) {
+fn write_cell(out: &mut String, cell: &Cell) -> Result<(), SessionError> {
     out.push_str("{\"kind\":");
     let kind = match cell.kind {
         CellKind::Code => "code",
         CellKind::Markdown => "markdown",
     };
-    write_json_str(out, kind);
+    write_json_str(out, kind)?;
     out.push_str(",\"source\":");
-    write_json_str(out, &cell.source);
+    write_json_str(out, &cell.source)?;
     out.push_str(",\"executed_at_utc\":");
-    write_opt_str(out, cell.executed_at_utc.as_deref());
+    write_opt_str(out, cell.executed_at_utc.as_deref())?;
     out.push_str(",\"outputs\":[");
     for (i, output) in cell.outputs.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
-        write_output(out, output);
+        write_output(out, output)?;
     }
     out.push_str("]}");
+    check_json_len(out)
 }
 
-fn write_output(out: &mut String, output: &CellOutput) {
+fn write_output(out: &mut String, output: &CellOutput) -> Result<(), SessionError> {
     let (kind, text) = match output {
         CellOutput::Value(s) => ("value", s.as_str()),
         CellOutput::Stdout(s) => ("stdout", s.as_str()),
         CellOutput::Error(s) => ("error", s.as_str()),
     };
     out.push_str("{\"kind\":");
-    write_json_str(out, kind);
+    write_json_str(out, kind)?;
     out.push_str(",\"text\":");
-    write_json_str(out, text);
+    write_json_str(out, text)?;
     out.push('}');
+    check_json_len(out)
 }
 
-fn write_opt_str(out: &mut String, value: Option<&str>) {
+fn write_opt_str(out: &mut String, value: Option<&str>) -> Result<(), SessionError> {
     match value {
         Some(s) => write_json_str(out, s),
-        None => out.push_str("null"),
+        None => {
+            out.push_str("null");
+            check_json_len(out)
+        }
     }
 }
 
-/// Write an RFC 8259 JSON-escaped string literal including surrounding quotes.
-pub(crate) fn write_json_str(out: &mut String, s: &str) {
+/// Write an RFC 8259 JSON-escaped string literal including surrounding quotes,
+/// failing fast if `out` exceeds [`MAX_JSON_BYTES`].
+pub(crate) fn write_json_str(out: &mut String, s: &str) -> Result<(), SessionError> {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -132,8 +143,16 @@ pub(crate) fn write_json_str(out: &mut String, s: &str) {
             }
             c => out.push(c),
         }
+        if out.len() > MAX_JSON_BYTES {
+            return Err(SessionError::LimitExceeded {
+                field: "json",
+                actual: out.len(),
+                max: MAX_JSON_BYTES,
+            });
+        }
     }
     out.push('"');
+    check_json_len(out)
 }
 
 /// Strict RFC 8259 JSON value representation.
@@ -352,6 +371,7 @@ fn parse_json_root(input: &str) -> Result<JsonValue, SessionError> {
         bytes: input.as_bytes(),
         pos: 0,
         depth: 0,
+        nodes: 0,
     };
     let val = parser.parse_value()?;
     parser.skip_ws();
@@ -369,6 +389,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -394,6 +415,14 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_value(&mut self) -> Result<JsonValue, SessionError> {
+        if self.nodes >= MAX_JSON_NODES {
+            return Err(SessionError::LimitExceeded {
+                field: "json_nodes",
+                actual: self.nodes + 1,
+                max: MAX_JSON_NODES,
+            });
+        }
+        self.nodes += 1;
         self.skip_ws();
         let Some(b) = self.peek() else {
             return Err(self.err("unexpected end of JSON input"));

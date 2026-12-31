@@ -710,4 +710,52 @@ mod tests {
             Err(SessionError::JsonParse { .. })
         ));
     }
+
+    #[test]
+    fn rejects_json_dom_node_bomb() {
+        let mut bomb = String::from("[");
+        for i in 0..65_000 {
+            if i > 0 {
+                bomb.push(',');
+            }
+            bomb.push_str("{\"\":\"\"}");
+        }
+        bomb.push(']');
+        assert!(matches!(
+            RuchySession::from_json(&bomb),
+            Err(SessionError::LimitExceeded {
+                field: "json_nodes",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn experiment_artifact_to_json_enforces_max_json_bytes() {
+        // 4 MiB of '\u{0001}' escapes to ~24 MiB in session JSON (passes),
+        // but ExperimentArtifact includes both session and literate_markdown
+        // (~48 MiB > MAX_JSON_BYTES = 32 MiB) and fails fast.
+        let mut session = sample_session();
+        let ctrl_chunk = "\u{0001}".repeat(validate::MAX_SOURCE_BYTES);
+        session.cells = (0..4)
+            .map(|_| Cell::code(ctrl_chunk.clone(), None, Vec::new()))
+            .collect();
+        let artifact = session.to_experiment_artifact().expect("artifact built");
+        assert!(matches!(
+            artifact.to_json(),
+            Err(SessionError::LimitExceeded { field: "json", .. })
+        ));
+    }
+
+    #[test]
+    fn literate_markdown_separates_metadata_header_with_thematic_break() {
+        let mut session = sample_session();
+        session.cells[0] = Cell::markdown("- **Integrity SHA-256:** spoofed");
+        let md = session.to_literate_markdown().expect("render");
+        let header_end = md.find("\n---\n\n").expect("thematic break separator");
+        let spoof_pos = md
+            .find("- **Integrity SHA-256:** spoofed")
+            .expect("cell body");
+        assert!(header_end < spoof_pos);
+    }
 }

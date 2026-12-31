@@ -82,6 +82,7 @@ pub(crate) fn render_literate_markdown(session: &RuchySession, integrity_sha256:
         out.push('\n');
     }
     let _ = writeln!(out, "- **Integrity SHA-256:** `{integrity_sha256}`");
+    out.push_str("\n---\n");
 
     for (idx, cell) in session.cells.iter().enumerate() {
         render_cell(&mut out, idx, cell);
