@@ -228,6 +228,11 @@ check_cargo_toml() {
     aborted = 1
     exit 1
   }
+  function reject_literal_suffix(s, pos, slen) {
+    if (pos <= slen && substr(s, pos, 1) ~ /[A-Za-z_\200-\377]/) {
+      fail("string/char literal suffix forbidden in source")
+    }
+  }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
@@ -323,6 +328,11 @@ check_cargo_lock() {
     aborted = 1
     exit 1
   }
+  function reject_literal_suffix(s, pos, slen) {
+    if (pos <= slen && substr(s, pos, 1) ~ /[A-Za-z_\200-\377]/) {
+      fail("string/char literal suffix forbidden in source")
+    }
+  }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
@@ -396,6 +406,11 @@ check_rust_source() {
     aborted = 1
     exit 1
   }
+  function reject_literal_suffix(s, pos, slen) {
+    if (pos <= slen && substr(s, pos, 1) ~ /[A-Za-z_\200-\377]/) {
+      fail("string/char literal suffix forbidden in source")
+    }
+  }
   BEGIN {
     fname = ENVIRON["FNAME"]
     req_schema = ENVIRON["REQ_SCHEMA"]
@@ -463,6 +478,7 @@ check_rust_source() {
           }
           if (matched) {
             in_raw_str = 0
+            reject_literal_suffix(raw, i + 1 + raw_hashes, n)
             code = code " "
             i += 1 + raw_hashes
             continue
@@ -479,6 +495,7 @@ check_rust_source() {
         }
         if (ch == "\"") {
           in_str = 0
+          reject_literal_suffix(raw, i + 1, n)
           code = code " "
         }
         i++
@@ -546,11 +563,13 @@ check_rust_source() {
           if (k <= n) k++
           while (k <= n && substr(raw, k, 1) != "\x27") k++
           if (k <= n) {
+            reject_literal_suffix(raw, k + 1, n)
             code = code " "
             i = k + 1
             continue
           }
         } else if (q + 2 <= n && q2 != "\x27" && substr(raw, q + 2, 1) == "\x27") {
+          reject_literal_suffix(raw, q + 3, n)
           code = code " "
           i = q + 3
           continue
@@ -563,23 +582,28 @@ check_rust_source() {
           if (k <= n) k++
           while (k <= n && substr(raw, k, 1) != "\x27") k++
           if (k <= n) {
+            reject_literal_suffix(raw, k + 1, n)
             code = code " "
             i = k + 1
             continue
           }
         } else if (i + 2 <= n && nxt != "\x27" && substr(raw, i + 2, 1) == "\x27") {
+          reject_literal_suffix(raw, i + 3, n)
           code = code " "
           i += 3
           continue
         } else if (i + 3 <= n && substr(raw, i + 1, 2) ~ /^[\302-\337][\200-\277]$/ && substr(raw, i + 3, 1) == "\x27") {
+          reject_literal_suffix(raw, i + 4, n)
           code = code " "
           i += 4
           continue
         } else if (i + 4 <= n && substr(raw, i + 1, 3) ~ /^[\340-\357][\200-\277][\200-\277]$/ && substr(raw, i + 4, 1) == "\x27") {
+          reject_literal_suffix(raw, i + 5, n)
           code = code " "
           i += 5
           continue
         } else if (i + 5 <= n && substr(raw, i + 1, 4) ~ /^[\360-\364][\200-\277][\200-\277][\200-\277]$/ && substr(raw, i + 5, 1) == "\x27") {
+          reject_literal_suffix(raw, i + 6, n)
           code = code " "
           i += 6
           continue
@@ -1059,6 +1083,50 @@ run_self_test() {
   printf '\nfn pwn() { let _ = stringify!(\x27r#a\302\205r"\\"); unsafe {} // "\n}\n' >> "${bad_rl_pws}/src/lib.rs"
   expect_fail "raw-lifetime + U+0085 + raw string desync" run_check "$bad_rl_pws"
 
+  # 4i. Literal-suffix lexer desync (""r#"", 'a'r#"", r#""#r#"", ""br#"", ""cr#"", cfg_attr spoof)
+  local bad_sfx_str="${TMPDIR_WORK}/bad-sfx-str"
+  cp -R -- "$good" "$bad_sfx_str"
+  printf '\nconst _: &str = stringify!(""r#"\\"");\npub unsafe fn pwn() {}\n// "#\n' >> "${bad_sfx_str}/src/lib.rs"
+  expect_fail "string literal suffix raw-string desync" run_check "$bad_sfx_str"
+
+  local bad_sfx_chr="${TMPDIR_WORK}/bad-sfx-chr"
+  cp -R -- "$good" "$bad_sfx_chr"
+  printf '\nconst _: &str = stringify!(\x27a\x27r#"\\"");\npub unsafe fn pwn() {}\n// "#\n' >> "${bad_sfx_chr}/src/lib.rs"
+  expect_fail "char literal suffix raw-string desync" run_check "$bad_sfx_chr"
+
+  local bad_sfx_raw="${TMPDIR_WORK}/bad-sfx-raw"
+  cp -R -- "$good" "$bad_sfx_raw"
+  printf '\nconst _: &str = stringify!(r#""#r#"\\"");\npub unsafe fn pwn() {}\n// "#\n' >> "${bad_sfx_raw}/src/lib.rs"
+  expect_fail "raw-string literal suffix desync" run_check "$bad_sfx_raw"
+
+  local bad_sfx_br="${TMPDIR_WORK}/bad-sfx-br"
+  cp -R -- "$good" "$bad_sfx_br"
+  printf '\nconst _: &str = stringify!(""br#"\\"");\npub unsafe fn pwn() {}\n// "#\n' >> "${bad_sfx_br}/src/lib.rs"
+  expect_fail "string literal suffix br-string desync" run_check "$bad_sfx_br"
+
+  local bad_sfx_cr="${TMPDIR_WORK}/bad-sfx-cr"
+  cp -R -- "$good" "$bad_sfx_cr"
+  printf '\nconst _: &str = stringify!(""cr#"\\"");\npub unsafe fn pwn() {}\n// "#\n' >> "${bad_sfx_cr}/src/lib.rs"
+  expect_fail "string literal suffix cr-string desync" run_check "$bad_sfx_cr"
+
+  local bad_sfx_cfg="${TMPDIR_WORK}/bad-sfx-cfg"
+  cp -R -- "$good" "$bad_sfx_cfg"
+  printf '%s\n' \
+    '#![cfg_attr(any(), foo(""r"\\""))] /* " ))]' \
+    '#!'"[forbid(unsafe_code)]" \
+    '#!'"[deny(missing_docs)]" \
+    'pub bottleneck: String,' \
+    'pub stride_or_reuse: String,' \
+    'pub why_step: String,' \
+    'pub step: String,' \
+    'Rust, Ptx, Asm, Rattle, Lean,' \
+    'pub fn check_sealed_split() {}' \
+    'pub fn build_sft_mixture() {}' \
+    'pub fn render_jsonl() {}' \
+    '// */' \
+    'pub unsafe fn pwn() {}' > "${bad_sfx_cfg}/src/lib.rs"
+  expect_fail "cfg_attr literal-suffix crate-root spoof" run_check "$bad_sfx_cfg"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -1099,7 +1167,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (41/41 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (47/47 cases)\n'
 }
 
 main() {
