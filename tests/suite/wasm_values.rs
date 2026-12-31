@@ -511,7 +511,131 @@ def f (n : Int) : Int :=
 def main : Int := f 7\n",
         "750",
     ),
+    (
+        "part_returned_from_dead_tuple",
+        "type P := { x : Int, k : Int }
+def first (t : (P, Int)) : P := t.0
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let t := (p, 2)
+  let mut q := first t
+  q.x := 50
+  p.x * 100 + q.x
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "fold_returns_captured_vec",
+        "def f (n : Int) : Int :=
+  let u := [n, 2]
+  let v := [1, 2]
+  let mut w := fold (fun acc x => u) v [1, 2]
+  w[0] := 50
+  u[0] * 100 + w[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "fold_returns_element_vec",
+        "def f (n : Int) : Int :=
+  let xs := [[1, 2], [n, 4]]
+  let mut w := fold (fun acc x => x) [0, 0] xs
+  w[0] := 50
+  xs[1][0] * 100 + w[0]
+def main : Int := f 7\n",
+        "750",
+    ),
+    (
+        "idp_in_loop_when_arg_still_live",
+        "type P := { x : Int, k : Int }
+def idp (p : P) : P := p
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let mut s := 0
+  for i in 0..3 do
+    let mut q := idp p
+    q.x := 50
+    s := s * 10 + p.x
+  s
+def main : Int := f 7\n",
+        "777",
+    ),
+    (
+        "idp_on_aliased_branch_in_loop",
+        "type P := { x : Int, k : Int }
+def idp (p : P) : P := p
+def f (n : Int) : Int :=
+  let mut q : P := { x := n, k := 1 }
+  let mut saved : P := { x := 0, k := 0 }
+  for i in 0..2 do
+    if i == 1 then
+      let mut r := idp q
+      r.x := 50
+    else
+      saved := q
+  saved.x * 100 + q.x
+def main : Int := f 7\n",
+        "707",
+    ),
+    (
+        "fold_param_fn_interprocedural",
+        "type P := { x : Int, k : Int }
+def mk_p (n : Int) : P := { x := n, k := 1 }
+def run_fold (g : Int -> P) : P :=
+  fold (fun acc x => g x) { x := 0, k := 0 } [7, 7]
+def main : Int :=
+  let mut w := run_fold mk_p
+  w.x := 50
+  w.x * 10 + w.k\n",
+        "501",
+    ),
+    (
+        "fold_over_vec_of_fns",
+        "type P := { x : Int, k : Int }
+def mk_p (n : Int) : P := { x := n, k := 1 }
+def main : Int :=
+  let fs := [mk_p]
+  let mut w := fold (fun acc h => h 7) { x := 0, k := 0 } fs
+  w.x := 50
+  w.x * 10 + w.k\n",
+        "501",
+    ),
 ];
+
+/// Capturing closures nested in `fold`, passed to a helper, or stored in a vector
+/// are refused by Direct WASM rather than silently aliasing captured records.
+#[test]
+fn capturing_closures_in_fold_are_refused() {
+    for src in [
+        "type P := { x : Int, k : Int }
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let g := fun x => p
+  let mut w := fold (fun acc x => g x) { x := 0, k := 0 } [1, 2]
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+        "type P := { x : Int, k : Int }
+def run_fold (g : Int -> P) : P :=
+  fold (fun acc x => g x) { x := 0, k := 0 } [1, 2]
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let mut w := run_fold (fun x => p)
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+        "type P := { x : Int, k : Int }
+def f (n : Int) : Int :=
+  let p : P := { x := n, k := 1 }
+  let g := fun x => p
+  let mut w := fold (fun acc h => h 0) { x := 0, k := 0 } [g]
+  w.x := 50
+  p.x * 100 + w.x
+def main : Int := f 7\n",
+    ] {
+        refused(src, CLOSURE);
+    }
+}
 
 /// The memory is never freed, so a write in a loop must not copy each time.
 #[test]
@@ -587,6 +711,75 @@ def main : Int :=
     q.x := q.x + 1
   q.x * 100 + p.x + q.y\n",
         "27000007",
+    ),
+    (
+        "returned_unchanged",
+        "type P := { x : Int, y : Int }
+def idp (p : P) : P := p
+def main : Int :=
+  let mut s := 0
+  for i in 0..170000 do
+    let p : P := { x := 1, y := 0 }
+    let mut q := idp p
+    q.x := q.x + 1
+    s := s + q.x
+  s\n",
+        "340000",
+    ),
+    (
+        "returned_unchanged_rebound",
+        "type P := { x : Int, y : Int, z : Int }
+def idp (p : P) : P := p
+def main : Int :=
+  let mut q : P := { x := 0, y := 1, z := 2 }
+  for i in 0..180000 do
+    q := idp q
+    q.x := q.x + 1
+  q.x\n",
+        "180000",
+    ),
+    (
+        "long_vector_from_fold",
+        "def mk (n : Nat) : Vec Int ? :=
+  let ⟨k, z⟩ := zeros n
+  let mut v := map (fun x => 0) z
+  for i in 0..n do
+    v[i] := 1
+  v
+def main : Int :=
+  let v := mk 180000
+  let mut w := fold (fun acc x => if x > 5 then [x] else acc) v [1, 2, 3]
+  w[0] := 5
+  w[0] * 10 + w[1]\n",
+        "51",
+    ),
+    (
+        "record_in_loop",
+        "type P := { x : Int, y : Int }
+def mk (n : Int) : P := { x := n, y := 0 }
+def main : Int :=
+  let mut s := 0
+  for i in 0..3 do
+    let mut q := mk 0
+    for j in 0..100000 do
+      q.x := q.x + 1
+    s := s + q.x
+  s\n",
+        "300000",
+    ),
+    (
+        "shared_record_in_loop",
+        "type P := { x : Int, y : Int }
+def main : Int :=
+  let p : P := { x := 0, y := 7 }
+  let mut s := 0
+  for i in 0..3 do
+    let mut q := p
+    for j in 0..100000 do
+      q.x := q.x + 1
+    s := s + q.x
+  s * 100 + p.x + p.y\n",
+        "30000007",
     ),
 ];
 
