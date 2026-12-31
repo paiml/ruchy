@@ -259,6 +259,28 @@ fn emit_1d_loops(out: &mut String, spec: &KernelSpec, a_ptr: &str, b_ptr: &str, 
     let _ = writeln!(out, "        k.branch(\"scalar_tail\");");
 }
 
+/// Overflow-checked 32-bit unsigned multiplication matching `src/replace/ptx.rs`.
+fn emit_checked_mul_u32(out: &mut String, lhs: &str, rhs: &str, tag: &str) -> String {
+    let zero = format!("{tag}_z");
+    let one = format!("{tag}_o");
+    let none = format!("{tag}_none");
+    let by = format!("{tag}_by");
+    let all = format!("{tag}_all");
+    let most = format!("{tag}_most");
+    let ovf = format!("{tag}_ovf");
+    let prod = format!("{tag}_prod");
+    let _ = writeln!(out, "        let {zero} = k.mov_u32_imm(0);");
+    let _ = writeln!(out, "        let {one} = k.mov_u32_imm(1);");
+    let _ = writeln!(out, "        let {none} = k.setp_eq_u32({rhs}, {zero});");
+    let _ = writeln!(out, "        let {by} = k.selp_u32({none}, {one}, {rhs});");
+    let _ = writeln!(out, "        let {all} = k.mov_u32_imm({});", u32::MAX);
+    let _ = writeln!(out, "        let {most} = k.div_u32_reg({all}, {by});");
+    let _ = writeln!(out, "        let {ovf} = k.setp_gt_u32({lhs}, {most});");
+    let _ = writeln!(out, "        k.branch_if({ovf}, \"fault\");");
+    let _ = writeln!(out, "        let {prod} = k.mul_u32_reg({lhs}, {rhs});");
+    prod
+}
+
 fn emit_dot_ptx(out: &mut String, spec: &KernelSpec) {
     let _ = writeln!(out, "        .param(PtxType::U64, \"a\")");
     let _ = writeln!(out, "        .param(PtxType::U32, \"a_len\")");
@@ -269,6 +291,13 @@ fn emit_dot_ptx(out: &mut String, spec: &KernelSpec) {
     let _ = writeln!(out, "        .param(PtxType::U32, \"out_len\")");
     let _ = writeln!(out, "        .param(PtxType::U64, \"flag\")");
     let _ = writeln!(out, "        .build(|k| {{");
+    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
+    let _ = writeln!(out, "        let b_len = k.load_param_u32(\"b_len\");");
+    let _ = writeln!(out, "        let n = k.load_param_u32(\"n\");");
+    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32(n, a_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
+    let _ = writeln!(out, "        let bad_b = k.setp_gt_u32(n, b_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_b, \"fault\");");
     let _ = writeln!(out, "        let tid = k.special_reg(PtxReg::TidX);");
     let _ = writeln!(out, "        let cta = k.special_reg(PtxReg::CtaIdX);");
     let _ = writeln!(out, "        let ntid = k.special_reg(PtxReg::NtidX);");
@@ -277,14 +306,7 @@ fn emit_dot_ptx(out: &mut String, spec: &KernelSpec) {
     let _ = writeln!(out, "        let oob = k.setp_ge_u32(gid, out_len);");
     let _ = writeln!(out, "        k.branch_if(oob, \"done\");");
     let _ = writeln!(out, "        let a_ptr = k.load_param_u64(\"a\");");
-    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
     let _ = writeln!(out, "        let b_ptr = k.load_param_u64(\"b\");");
-    let _ = writeln!(out, "        let b_len = k.load_param_u32(\"b_len\");");
-    let _ = writeln!(out, "        let n = k.load_param_u32(\"n\");");
-    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32(n, a_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
-    let _ = writeln!(out, "        let bad_b = k.setp_gt_u32(n, b_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_b, \"fault\");");
     let _ = writeln!(out, "        let out_ptr = k.load_param_u64(\"out\");");
     emit_1d_loops(out, spec, "a_ptr", "b_ptr", "n");
     let _ = writeln!(out, "        k.label(\"store\");");
@@ -302,26 +324,28 @@ fn emit_matvec_ptx(out: &mut String, spec: &KernelSpec) {
     let _ = writeln!(out, "        .param(PtxType::U32, \"rows\")");
     let _ = writeln!(out, "        .param(PtxType::U32, \"cols\")");
     let _ = writeln!(out, "        .param(PtxType::U64, \"out\")");
+    let _ = writeln!(out, "        .param(PtxType::U32, \"out_len\")");
     let _ = writeln!(out, "        .param(PtxType::U64, \"flag\")");
     let _ = writeln!(out, "        .build(|k| {{");
+    let _ = writeln!(out, "        let rows = k.load_param_u32(\"rows\");");
+    let _ = writeln!(out, "        let cols = k.load_param_u32(\"cols\");");
+    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
+    let _ = writeln!(out, "        let x_len = k.load_param_u32(\"x_len\");");
+    let _ = writeln!(out, "        let out_len = k.load_param_u32(\"out_len\");");
+    let _ = writeln!(out, "        let bad_x = k.setp_gt_u32(cols, x_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_x, \"fault\");");
+    let _ = writeln!(out, "        let bad_out = k.setp_gt_u32(rows, out_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_out, \"fault\");");
+    let rc = emit_checked_mul_u32(out, "rows", "cols", "rc");
+    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32({rc}, a_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
     let _ = writeln!(out, "        let tid = k.special_reg(PtxReg::TidX);");
     let _ = writeln!(out, "        let cta = k.special_reg(PtxReg::CtaIdX);");
     let _ = writeln!(out, "        let ntid = k.special_reg(PtxReg::NtidX);");
     let _ = writeln!(out, "        let row = k.mad_lo_u32(cta, ntid, tid);");
-    let _ = writeln!(out, "        let rows = k.load_param_u32(\"rows\");");
     let _ = writeln!(out, "        let oob = k.setp_ge_u32(row, rows);");
     let _ = writeln!(out, "        k.branch_if(oob, \"done\");");
-    let _ = writeln!(out, "        let cols = k.load_param_u32(\"cols\");");
-    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
-    let _ = writeln!(out, "        let x_len = k.load_param_u32(\"x_len\");");
-    let _ = writeln!(out, "        let bad_x = k.setp_gt_u32(cols, x_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_x, \"fault\");");
     let _ = writeln!(out, "        let row_start = k.mul_u32_reg(row, cols);");
-    let _ = writeln!(out, "        let row_end = k.add_u32_reg(row_start, cols);");
-    let _ = writeln!(out, "        let ovf = k.setp_lt_u32(row_end, row_start);");
-    let _ = writeln!(out, "        k.branch_if(ovf, \"fault\");");
-    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32(row_end, a_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
     let _ = writeln!(out, "        let a_ptr = k.load_param_u64(\"a\");");
     let _ = writeln!(out, "        let x_ptr = k.load_param_u64(\"x\");");
     let _ = writeln!(out, "        let out_ptr = k.load_param_u64(\"out\");");
@@ -393,6 +417,42 @@ fn emit_mm_chunk(out: &mut String, spec: &KernelSpec, base_elem: u32, tag: &str)
     }
 }
 
+fn emit_matmul_guards(out: &mut String, tile_m: u32, tile_n: u32) {
+    let _ = writeln!(out, "        let ntid_y = k.special_reg(PtxReg::NtidY);");
+    let _ = writeln!(out, "        let tm_reg = k.mov_u32_imm({tile_m});");
+    let _ = writeln!(out, "        let bad_ny = k.setp_ne_u32(ntid_y, tm_reg);");
+    let _ = writeln!(out, "        k.branch_if(bad_ny, \"fault\");");
+    let _ = writeln!(out, "        let ntid_x = k.special_reg(PtxReg::NtidX);");
+    let _ = writeln!(out, "        let tn_reg = k.mov_u32_imm({tile_n});");
+    let _ = writeln!(out, "        let bad_nx = k.setp_ne_u32(ntid_x, tn_reg);");
+    let _ = writeln!(out, "        k.branch_if(bad_nx, \"fault\");");
+    let _ = writeln!(out, "        let m = k.load_param_u32(\"m\");");
+    let _ = writeln!(out, "        let n = k.load_param_u32(\"n\");");
+    let _ = writeln!(out, "        let k_dim = k.load_param_u32(\"k_dim\");");
+    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
+    let _ = writeln!(out, "        let b_len = k.load_param_u32(\"b_len\");");
+    let _ = writeln!(out, "        let c_len = k.load_param_u32(\"c_len\");");
+    let mk = emit_checked_mul_u32(out, "m", "k_dim", "mk");
+    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32({mk}, a_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
+    let kn = emit_checked_mul_u32(out, "k_dim", "n", "kn");
+    let _ = writeln!(out, "        let bad_b = k.setp_gt_u32({kn}, b_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_b, \"fault\");");
+    let mn = emit_checked_mul_u32(out, "m", "n", "mn");
+    let _ = writeln!(out, "        let bad_c = k.setp_gt_u32({mn}, c_len);");
+    let _ = writeln!(out, "        k.branch_if(bad_c, \"fault\");");
+    let _ = writeln!(out, "        let cta_y = k.special_reg(PtxReg::CtaIdY);");
+    let _ = writeln!(out, "        let tid_y = k.special_reg(PtxReg::TidY);");
+    let _ = writeln!(out, "        let row = k.mad_lo_u32(cta_y, tm_reg, tid_y);");
+    let _ = writeln!(out, "        let cta_x = k.special_reg(PtxReg::CtaIdX);");
+    let _ = writeln!(out, "        let tid_x = k.special_reg(PtxReg::TidX);");
+    let _ = writeln!(out, "        let col = k.mad_lo_u32(cta_x, tn_reg, tid_x);");
+    let _ = writeln!(out, "        let oob_r = k.setp_ge_u32(row, m);");
+    let _ = writeln!(out, "        k.branch_if(oob_r, \"done\");");
+    let _ = writeln!(out, "        let oob_c = k.setp_ge_u32(col, n);");
+    let _ = writeln!(out, "        k.branch_if(oob_c, \"done\");");
+}
+
 fn emit_matmul_ptx(out: &mut String, spec: &KernelSpec, tile_m: u32, tile_n: u32, tile_k: u32) {
     let lanes = spec.lanes;
     let unroll = spec.unroll;
@@ -410,33 +470,7 @@ fn emit_matmul_ptx(out: &mut String, spec: &KernelSpec, tile_m: u32, tile_n: u32
     let _ = writeln!(out, "        .param(PtxType::U32, \"c_len\")");
     let _ = writeln!(out, "        .param(PtxType::U64, \"flag\")");
     let _ = writeln!(out, "        .build(|k| {{");
-    let _ = writeln!(out, "        let cta_y = k.special_reg(PtxReg::CtaIdY);");
-    let _ = writeln!(out, "        let tm_reg = k.mov_u32_imm({tile_m});");
-    let _ = writeln!(out, "        let tid_y = k.special_reg(PtxReg::TidY);");
-    let _ = writeln!(out, "        let row = k.mad_lo_u32(cta_y, tm_reg, tid_y);");
-    let _ = writeln!(out, "        let cta_x = k.special_reg(PtxReg::CtaIdX);");
-    let _ = writeln!(out, "        let tn_reg = k.mov_u32_imm({tile_n});");
-    let _ = writeln!(out, "        let tid_x = k.special_reg(PtxReg::TidX);");
-    let _ = writeln!(out, "        let col = k.mad_lo_u32(cta_x, tn_reg, tid_x);");
-    let _ = writeln!(out, "        let m = k.load_param_u32(\"m\");");
-    let _ = writeln!(out, "        let n = k.load_param_u32(\"n\");");
-    let _ = writeln!(out, "        let k_dim = k.load_param_u32(\"k_dim\");");
-    let _ = writeln!(out, "        let oob_r = k.setp_ge_u32(row, m);");
-    let _ = writeln!(out, "        k.branch_if(oob_r, \"done\");");
-    let _ = writeln!(out, "        let oob_c = k.setp_ge_u32(col, n);");
-    let _ = writeln!(out, "        k.branch_if(oob_c, \"done\");");
-    let _ = writeln!(out, "        let a_len = k.load_param_u32(\"a_len\");");
-    let _ = writeln!(out, "        let b_len = k.load_param_u32(\"b_len\");");
-    let _ = writeln!(out, "        let c_len = k.load_param_u32(\"c_len\");");
-    let _ = writeln!(out, "        let mk = k.mul_u32_reg(m, k_dim);");
-    let _ = writeln!(out, "        let bad_a = k.setp_gt_u32(mk, a_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_a, \"fault\");");
-    let _ = writeln!(out, "        let kn = k.mul_u32_reg(k_dim, n);");
-    let _ = writeln!(out, "        let bad_b = k.setp_gt_u32(kn, b_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_b, \"fault\");");
-    let _ = writeln!(out, "        let mn = k.mul_u32_reg(m, n);");
-    let _ = writeln!(out, "        let bad_c = k.setp_gt_u32(mn, c_len);");
-    let _ = writeln!(out, "        k.branch_if(bad_c, \"fault\");");
+    emit_matmul_guards(out, tile_m, tile_n);
     let _ = writeln!(out, "        let a_ptr = k.load_param_u64(\"a\");");
     let _ = writeln!(out, "        let b_ptr = k.load_param_u64(\"b\");");
     let _ = writeln!(out, "        let c_ptr = k.load_param_u64(\"c\");");

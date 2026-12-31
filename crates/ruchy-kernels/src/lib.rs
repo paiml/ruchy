@@ -109,7 +109,8 @@ mod tests {
 
         for bad_ident in [
             "123bad", "match", "_", "abstract", "become", "box", "do", "final", "gen", "macro",
-            "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+            "override", "priv", "try", "typeof", "unsized", "virtual", "yield", "add", "mov",
+            "ret", "entry", "f32", "u32",
         ] {
             s.name = bad_ident.to_string();
             assert!(
@@ -218,6 +219,27 @@ mod tests {
             eval_matvec(&mv, &[1.0; 6], &[1.0; 2], 2, 3),
             Err(SpecError::DimensionMismatch(_))
         ));
+        // Huge empty-slice dimensions must return Err instead of panicking on capacity overflow.
+        assert!(matches!(
+            eval_matvec(&mv, &[], &[], usize::MAX, 0),
+            Err(SpecError::DimensionMismatch(_))
+        ));
+        let mm = KernelSpec {
+            name: "mm_cap".to_string(),
+            kind: KernelKind::MatMulTileF32 {
+                tile_m: 4,
+                tile_n: 4,
+                tile_k: 8,
+            },
+            lanes: 4,
+            unroll: 1,
+            sum_order: SumOrder::Tree,
+            fma: FmaPolicy::Fused,
+        };
+        assert!(matches!(
+            eval_matmul_tile(&mm, &[], &[], usize::MAX, 1, 0),
+            Err(SpecError::DimensionMismatch(_))
+        ));
     }
 
     #[test]
@@ -267,7 +289,19 @@ mod tests {
         assert!(ptx_mv.contains("PtxKernel::new(\"mv_avx2\")"));
         assert!(ptx_mv.contains(".param(PtxType::U32, \"rows\")"));
         assert!(ptx_mv.contains(".param(PtxType::U32, \"cols\")"));
+        assert!(ptx_mv.contains(".param(PtxType::U32, \"out_len\")"));
+        assert!(ptx_mv.contains("k.div_u32_reg("));
+        assert!(ptx_mv.contains("k.selp_u32("));
         assert!(ptx_mv.contains("k.fma_f32("));
+        // Global fault checks must appear before per-thread oob early exit.
+        assert!(
+            ptx_mv.find("bad_a").expect("bad_a") < ptx_mv.find("let oob =").expect("oob"),
+            "matvec fault checks must precede oob early-exit"
+        );
+        assert!(
+            ptx_sep.find("bad_b").expect("bad_b") < ptx_sep.find("let oob =").expect("oob"),
+            "dot fault checks must precede oob early-exit"
+        );
 
         let mm = KernelSpec {
             name: "mm_tile".to_string(),
@@ -285,8 +319,16 @@ mod tests {
         assert!(ptx_mm.contains("PtxKernel::new(\"mm_tile\")"));
         assert!(ptx_mm.contains("// tile: 16x16x32"));
         assert!(ptx_mm.contains(".param(PtxType::U32, \"k_dim\")"));
+        assert!(ptx_mm.contains("PtxReg::NtidY"));
+        assert!(ptx_mm.contains("PtxReg::NtidX"));
+        assert!(ptx_mm.contains("k.div_u32_reg("));
+        assert!(ptx_mm.contains("k.selp_u32("));
         assert!(ptx_mm.contains("k.label(\"tile_tail\")"));
         assert!(ptx_mm.contains("k.fma_f32("));
+        assert!(
+            ptx_mm.find("bad_c").expect("bad_c") < ptx_mm.find("let oob_r =").expect("oob_r"),
+            "matmul fault checks must precede oob_r early-exit"
+        );
     }
 
     #[test]
@@ -316,6 +358,7 @@ mod trueno_gpu {
             CtaIdX,
             CtaIdY,
             NtidX,
+            NtidY,
         }
 
         pub struct KernelBuilder {
@@ -334,6 +377,8 @@ mod trueno_gpu {
             pub fn mov_f32_imm(&mut self, _val: f32) -> VirtualReg { self.fresh() }
             pub fn mov_u32_reg(&mut self, _dst: VirtualReg, _src: VirtualReg) {}
             pub fn mov_f32_reg(&mut self, _dst: VirtualReg, _src: VirtualReg) {}
+            pub fn selp_u32(&mut self, _p: VirtualReg, _a: VirtualReg, _b: VirtualReg) -> VirtualReg { self.fresh() }
+            pub fn div_u32_reg(&mut self, _a: VirtualReg, _b: VirtualReg) -> VirtualReg { self.fresh() }
             pub fn ld_global_f32(&mut self, _addr: VirtualReg) -> VirtualReg { self.fresh() }
             pub fn st_global_f32(&mut self, _addr: VirtualReg, _val: VirtualReg) {}
             pub fn st_global_u32(&mut self, _addr: VirtualReg, _val: VirtualReg) {}
@@ -360,12 +405,16 @@ mod trueno_gpu {
         }
 
         pub trait PtxComparison {
+            fn setp_eq_u32(&mut self, a: VirtualReg, b: VirtualReg) -> VirtualReg;
+            fn setp_ne_u32(&mut self, a: VirtualReg, b: VirtualReg) -> VirtualReg;
             fn setp_ge_u32(&mut self, a: VirtualReg, b: VirtualReg) -> VirtualReg;
             fn setp_gt_u32(&mut self, a: VirtualReg, b: VirtualReg) -> VirtualReg;
             fn setp_lt_u32(&mut self, a: VirtualReg, b: VirtualReg) -> VirtualReg;
         }
 
         impl PtxComparison for KernelBuilder {
+            fn setp_eq_u32(&mut self, _: VirtualReg, _: VirtualReg) -> VirtualReg { self.fresh() }
+            fn setp_ne_u32(&mut self, _: VirtualReg, _: VirtualReg) -> VirtualReg { self.fresh() }
             fn setp_ge_u32(&mut self, _: VirtualReg, _: VirtualReg) -> VirtualReg { self.fresh() }
             fn setp_gt_u32(&mut self, _: VirtualReg, _: VirtualReg) -> VirtualReg { self.fresh() }
             fn setp_lt_u32(&mut self, _: VirtualReg, _: VirtualReg) -> VirtualReg { self.fresh() }

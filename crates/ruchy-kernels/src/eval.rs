@@ -183,7 +183,10 @@ pub fn eval_matvec(
             x.len()
         )));
     }
-    let mut out = Vec::with_capacity(rows);
+    let mut out = Vec::new();
+    out.try_reserve_exact(rows).map_err(|_| {
+        SpecError::DimensionMismatch(format!("matvec output length {rows} exceeds capacity"))
+    })?;
     for r in 0..rows {
         let row = &a[r * cols..(r + 1) * cols];
         out.push(dot_schedule(
@@ -362,7 +365,13 @@ pub fn eval_matmul_tile(
     if m == 0 || n == 0 {
         return Ok(Vec::new());
     }
-    let mut c = vec![0.0f32; expected_c];
+    let mut c = Vec::new();
+    c.try_reserve_exact(expected_c).map_err(|_| {
+        SpecError::DimensionMismatch(format!(
+            "matmul output length {expected_c} exceeds capacity"
+        ))
+    })?;
+    c.resize(expected_c, 0.0f32);
 
     let mut r0 = 0usize;
     while r0 < m {
