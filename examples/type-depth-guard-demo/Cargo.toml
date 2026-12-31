@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "type-depth-guard-demo"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+publish = false
+description = "Standalone zero-dependency bounded type-expression parser and structural guard demo for Ruchy"
