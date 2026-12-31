@@ -207,13 +207,15 @@ fn stratify_folds(
     }
     let mut buckets: Vec<Vec<usize>> = vec![Vec::new(); folds];
     let mut rng = Rng::new(seed ^ 0xA5A5_5A5A_1234_5678);
+    let mut cursor = 0usize;
     for class_indices in &mut by_class {
         for i in (1..class_indices.len()).rev() {
             let j = rng.gen_range(i + 1);
             class_indices.swap(i, j);
         }
-        for (pos, &sample_idx) in class_indices.iter().enumerate() {
-            buckets[pos % folds].push(sample_idx);
+        for &sample_idx in class_indices.iter() {
+            buckets[cursor % folds].push(sample_idx);
+            cursor += 1;
         }
     }
     buckets
@@ -264,15 +266,18 @@ pub fn evaluate_kfold(
     folds: usize,
 ) -> Result<CvMetrics, OracleError> {
     config.validate()?;
-    if corpus.is_empty() {
+    let encoded: Vec<([f32; FEATURE_DIM], ErrorCategory)> = corpus
+        .iter()
+        .filter(|s| s.category.index() < NUM_CLASSES)
+        .map(|s| (s.features(), s.category))
+        .collect();
+    if encoded.is_empty() {
         return Err(OracleError::EmptyDataset);
     }
-    if folds < 2 || folds > corpus.len() {
+    if folds < 2 || folds > encoded.len() {
         return Err(OracleError::InvalidFoldCount);
     }
 
-    let encoded: Vec<([f32; FEATURE_DIM], ErrorCategory)> =
-        corpus.iter().map(|s| (s.features(), s.category)).collect();
     let buckets = stratify_folds(&encoded, folds, config.seed);
 
     let mut accum = ConfusionAccum::new();
@@ -291,11 +296,16 @@ pub fn evaluate_kfold(
     #[allow(clippy::cast_precision_loss)]
     let mean_fold: f32 = fold_accuracies.iter().sum::<f32>() / (fold_accuracies.len() as f32);
     #[allow(clippy::cast_precision_loss)]
+    let denom = if fold_accuracies.len() > 1 {
+        (fold_accuracies.len() - 1) as f32
+    } else {
+        1.0
+    };
     let var = fold_accuracies
         .iter()
         .map(|&a| (a - mean_fold) * (a - mean_fold))
         .sum::<f32>()
-        / (fold_accuracies.len() as f32);
+        / denom;
 
     Ok(CvMetrics {
         accuracy,

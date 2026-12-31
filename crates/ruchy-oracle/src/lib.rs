@@ -321,5 +321,153 @@ mod tests {
             Oracle::load_bytes(&oversized),
             Err(OracleError::CorruptModel(_))
         ));
+
+        // 11. Degenerate split with identical children (left == right).
+        let mut same_child = bad_feat.clone();
+        same_child[17..19].copy_from_slice(&0u16.to_le_bytes()); // valid feature 0
+        same_child[27..31].copy_from_slice(&1u32.to_le_bytes()); // right = left = 1
+        assert!(matches!(
+            Oracle::load_bytes(&resign_blob(&same_child)),
+            Err(OracleError::CorruptModel(_))
+        ));
+
+        // 12. Truncated header claiming 256 trees in a 20-byte blob (allocation-bomb guard).
+        let mut bomb = Vec::new();
+        bomb.extend_from_slice(MODEL_MAGIC);
+        bomb.extend_from_slice(&MODEL_VERSION.to_le_bytes());
+        bomb.extend_from_slice(&(FEATURE_DIM as u16).to_le_bytes());
+        bomb.extend_from_slice(&(NUM_CLASSES as u16).to_le_bytes());
+        bomb.extend_from_slice(&256u16.to_le_bytes());
+        assert!(matches!(
+            Oracle::load_bytes(&resign_blob(&bomb)),
+            Err(OracleError::CorruptModel(_))
+        ));
+    }
+
+    #[test]
+    fn deep_tree_respects_node_cap_and_round_trips() {
+        // 5000 unique points with alternating classes force splits up to MAX_NODES_PER_TREE.
+        let mut samples = Vec::with_capacity(5000);
+        for i in 0..5000usize {
+            let mut x = [0.0_f32; FEATURE_DIM];
+            #[allow(clippy::cast_precision_loss)]
+            {
+                x[0] = i as f32;
+                x[1] = ((i * 37) % 997) as f32;
+            }
+            let cat = ErrorCategory::from_index(i % NUM_CLASSES).expect("valid class");
+            samples.push((x, cat));
+        }
+        let cfg = OracleConfig {
+            n_trees: 2,
+            max_depth: MAX_DEPTH,
+            min_samples_split: 2,
+            max_features: 2,
+            seed: 999,
+        };
+        let forest = RandomForest::train(&samples, &cfg).expect("train deep forest");
+        let bytes = forest.save_bytes();
+        assert!(bytes.len() <= MAX_MODEL_BYTES);
+        let loaded = RandomForest::load_bytes(&bytes).expect("deep forest must round-trip");
+        assert_eq!(forest, loaded);
+    }
+
+    #[test]
+    fn stratified_kfold_handles_small_per_category_and_unknowns() {
+        let cfg = OracleConfig {
+            n_trees: 8,
+            max_depth: 8,
+            min_samples_split: 2,
+            max_features: 8,
+            seed: 123,
+        };
+        for per_cat in [1usize, 2usize] {
+            let corpus = generate_synthetic_corpus(per_cat, 55);
+            let metrics = evaluate_kfold(&corpus, &cfg, 5).expect("small per_category CV succeeds");
+            assert_eq!(metrics.fold_accuracies.len(), 5);
+            assert_eq!(metrics.total_samples, per_cat * NUM_CLASSES);
+        }
+
+        // Mostly Unknown samples: only 2 concrete samples cannot satisfy 5 folds.
+        let mut mixed = generate_synthetic_corpus(1, 77);
+        mixed.truncate(2);
+        for i in 0..10 {
+            mixed.push(DiagnosticSample {
+                phase: "unknown".to_string(),
+                error_code: "E9999".to_string(),
+                message: format!("unknown error {i}"),
+                source_line: "let x = 0;".to_string(),
+                line_number: i + 1,
+                category: ErrorCategory::Unknown,
+            });
+        }
+        assert!(matches!(
+            evaluate_kfold(&mixed, &cfg, 5),
+            Err(OracleError::InvalidFoldCount)
+        ));
+
+        // All Unknown samples -> EmptyDataset.
+        let only_unknown = &mixed[2..];
+        assert!(matches!(
+            evaluate_kfold(only_unknown, &cfg, 2),
+            Err(OracleError::EmptyDataset)
+        ));
+    }
+
+    #[test]
+    fn large_finite_and_tiny_distinct_f32_split_cleanly() {
+        let mut x_lo = [0.0_f32; FEATURE_DIM];
+        let mut x_hi = [0.0_f32; FEATURE_DIM];
+        x_lo[0] = 2.0e38_f32;
+        x_hi[0] = 3.0e38_f32;
+        let samples = vec![
+            (x_lo, ErrorCategory::TypeMismatch),
+            (x_lo, ErrorCategory::TypeMismatch),
+            (x_hi, ErrorCategory::RuntimeDivisionByZero),
+            (x_hi, ErrorCategory::RuntimeDivisionByZero),
+        ];
+        let cfg = OracleConfig {
+            n_trees: 8,
+            max_depth: 4,
+            min_samples_split: 2,
+            max_features: FEATURE_DIM,
+            seed: 42,
+        };
+        let forest = RandomForest::train(&samples, &cfg).expect("train large f32");
+        assert_eq!(forest.predict(&x_lo).0, ErrorCategory::TypeMismatch);
+        assert_eq!(
+            forest.predict(&x_hi).0,
+            ErrorCategory::RuntimeDivisionByZero
+        );
+
+        // Tiny distinct values (< f32::EPSILON apart).
+        let mut t_lo = [0.0_f32; FEATURE_DIM];
+        let mut t_hi = [0.0_f32; FEATURE_DIM];
+        t_lo[0] = 1.0e-10_f32;
+        t_hi[0] = 2.0e-10_f32;
+        let tiny_samples = vec![
+            (t_lo, ErrorCategory::EffectUnhandled),
+            (t_lo, ErrorCategory::EffectUnhandled),
+            (t_hi, ErrorCategory::WasmMemoryOutOfBounds),
+            (t_hi, ErrorCategory::WasmMemoryOutOfBounds),
+        ];
+        let tiny_forest = RandomForest::train(&tiny_samples, &cfg).expect("train tiny f32");
+        assert_eq!(tiny_forest.predict(&t_lo).0, ErrorCategory::EffectUnhandled);
+        assert_eq!(
+            tiny_forest.predict(&t_hi).0,
+            ErrorCategory::WasmMemoryOutOfBounds
+        );
+    }
+
+    #[test]
+    fn multibyte_utf8_straddling_max_input_bytes_never_panics() {
+        // Place a 4-byte emoji right across MAX_INPUT_BYTES for all 3 non-zero alignments.
+        for pad in 1..=3usize {
+            let mut s = "x".repeat(MAX_INPUT_BYTES - pad);
+            s.push_str("🦀🦀🦀🦀");
+            let f = ErrorFeatures::extract(&s, &s, &s, &s, 42);
+            assert_eq!(f.len(), FEATURE_DIM);
+            assert!(f.iter().all(|v| v.is_finite()));
+        }
     }
 }

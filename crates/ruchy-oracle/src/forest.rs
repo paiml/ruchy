@@ -24,6 +24,12 @@ pub const MAX_DEPTH: usize = 32;
 /// Hard cap on nodes per tree during deserialization.
 pub const MAX_NODES_PER_TREE: usize = 4096;
 
+/// Minimum encoded bytes for a valid node (1-entry leaf: tag + len + cls + count).
+const MIN_NODE_BYTES: usize = 5;
+
+/// Minimum encoded bytes for a valid tree (node_count + at least 1 leaf node).
+const MIN_TREE_BYTES: usize = 4 + MIN_NODE_BYTES;
+
 /// Errors returned by oracle configuration, training, evaluation, or deserialization.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OracleError {
@@ -164,7 +170,8 @@ impl DecisionTree {
         rng: &mut Rng,
     ) -> Self {
         let mut nodes = Vec::new();
-        build_node(samples, indices, 0, config, rng, &mut nodes);
+        let mut reserved = 1usize;
+        build_node(samples, indices, 0, config, rng, &mut reserved, &mut nodes);
         Self { nodes }
     }
 
@@ -284,7 +291,12 @@ fn best_split_for_feature(
         right_hist[cls] = right_hist[cls].saturating_sub(1);
 
         let next_val = pairs[split_pos + 1].0;
-        if (next_val - val).abs() <= f32::EPSILON {
+        if val == next_val {
+            continue;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let threshold = (0.5 * (f64::from(val) + f64::from(next_val))) as f32;
+        if !threshold.is_finite() || (threshold == val && threshold == next_val) {
             continue;
         }
         #[allow(clippy::cast_possible_truncation)]
@@ -295,9 +307,8 @@ fn best_split_for_feature(
             + f64::from(right_n) * gini_from_hist(&right_hist, right_n))
             / f64::from(n_pairs);
         let gain = parent_gini - weighted_gini;
-        let threshold = 0.5 * (val + next_val);
 
-        if threshold.is_finite() && best.map_or(gain > 1e-12, |(bg, _)| gain > bg) {
+        if best.map_or(gain > 1e-12, |(bg, _)| gain > bg) {
             best = Some((gain, threshold));
         }
     }
@@ -354,6 +365,7 @@ fn build_node(
     depth: usize,
     config: &OracleConfig,
     rng: &mut Rng,
+    reserved: &mut usize,
     nodes: &mut Vec<TreeNode>,
 ) -> u32 {
     #[allow(clippy::cast_possible_truncation)]
@@ -363,7 +375,7 @@ fn build_node(
     if depth >= config.max_depth
         || indices.len() < config.min_samples_split
         || is_pure(&hist)
-        || nodes.len() + 2 >= MAX_NODES_PER_TREE
+        || *reserved + 2 > MAX_NODES_PER_TREE
     {
         nodes.push(make_leaf(&hist));
         return my_idx;
@@ -384,9 +396,26 @@ fn build_node(
         return my_idx;
     }
 
+    *reserved += 2;
     nodes.push(TreeNode::Leaf { counts: Vec::new() });
-    let left_child = build_node(samples, &left_indices, depth + 1, config, rng, nodes);
-    let right_child = build_node(samples, &right_indices, depth + 1, config, rng, nodes);
+    let left_child = build_node(
+        samples,
+        &left_indices,
+        depth + 1,
+        config,
+        rng,
+        reserved,
+        nodes,
+    );
+    let right_child = build_node(
+        samples,
+        &right_indices,
+        depth + 1,
+        config,
+        rng,
+        reserved,
+        nodes,
+    );
 
     #[allow(clippy::cast_possible_truncation)]
     {
@@ -541,6 +570,9 @@ impl RandomForest {
         let payload = verify_envelope(bytes)?;
         let mut reader = ByteReader::new(payload);
         let n_trees = read_header(&mut reader)?;
+        if n_trees.saturating_mul(MIN_TREE_BYTES) > reader.remaining() {
+            return Err(OracleError::CorruptModel("truncated tree table"));
+        }
         let mut trees = Vec::with_capacity(n_trees);
         for _ in 0..n_trees {
             trees.push(read_tree(&mut reader)?);
@@ -626,6 +658,9 @@ fn read_tree(reader: &mut ByteReader<'_>) -> Result<DecisionTree, OracleError> {
     if node_count == 0 || node_count > MAX_NODES_PER_TREE {
         return Err(OracleError::CorruptModel("invalid node count"));
     }
+    if node_count.saturating_mul(MIN_NODE_BYTES) > reader.remaining() {
+        return Err(OracleError::CorruptModel("truncated node table"));
+    }
     let mut nodes = Vec::with_capacity(node_count);
     for node_idx in 0..node_count {
         let node = match reader.read_u8()? {
@@ -687,6 +722,11 @@ fn read_split_node(
             "child index out of range or cyclic",
         ));
     }
+    if left_u == right_u {
+        return Err(OracleError::CorruptModel(
+            "degenerate split with identical children",
+        ));
+    }
     Ok(TreeNode::Split {
         feature,
         threshold,
@@ -720,6 +760,10 @@ impl<'a> ByteReader<'a> {
 
     fn is_empty(&self) -> bool {
         self.pos == self.data.len()
+    }
+
+    fn remaining(&self) -> usize {
+        self.data.len().saturating_sub(self.pos)
     }
 
     fn read_exact(&mut self, n: usize) -> Result<&'a [u8], OracleError> {
