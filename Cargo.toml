@@ -124,6 +124,7 @@ members = [
   "crates/ruchy-lower",
   "crates/ruchy-prof",
   "crates/ruchy-quant",
+  "crates/ruchy-session",
 ]
 
 [profile.release]
