@@ -1,0 +1,194 @@
+-- Fail-closed .sh file count ratchet for shell-to-Ruchy migration.
+--
+-- Reads max_sh_files from scripts/sh-count-ratchet.json (or a custom JSON file)
+-- and counts all *.sh files under the target root (pruning only <root>/.git and
+-- <root>/target).
+-- Fails closed on:
+--   - empty or dash-prefixed target directory path
+--   - missing target directory
+--   - missing/unreadable baseline JSON or missing/invalid max_sh_files
+--   - anti-vacuity: 0 *.sh files found when max_sh_files > 0
+--   - ratchet regression: actual .sh count > max_sh_files
+--
+-- Usage:
+--   ruchy run scripts/verify-sh-count-ratchet.ruchy
+--   ruchy run scripts/verify-sh-count-ratchet.ruchy -- --self-test
+--   ruchy run scripts/verify-sh-count-ratchet.ruchy -- <root_dir> <baseline.json>
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def check_ratchet (root : Str) (baseline_path : Str) : Result Int IoError :=
+  let (path_code, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] == \"\" || substr(ARGV[1], 1, 1) == \"-\") exit 1; exit 0 }", root])?
+  if path_code != 0 then
+    let _ := (print "FAIL sh-count-ratchet: invalid or dash-prefixed target directory")?
+    Ok 1
+  else
+    let (dir_code, _, _) := (exec "test" ["-d", root])?
+    if dir_code != 0 then
+      let _ := (print "FAIL sh-count-ratchet: target directory does not exist")?
+      Ok 1
+    else
+      match read_file baseline_path
+      | Err _ =>
+        let _ := (print "FAIL sh-count-ratchet: missing or unreadable baseline JSON")?
+        Ok 1
+      | Ok doc =>
+        match json_get doc "max_sh_files"
+        | Err _ =>
+          let _ := (print "FAIL sh-count-ratchet: baseline JSON missing max_sh_files")?
+          Ok 1
+        | Ok max_str =>
+          let git_dir := (join_path root ".git")?
+          let target_dir := (join_path root "target")?
+          -- Anchor exclusions strictly to <root>/.git and <root>/target via -prune
+          -- so nested **/target/*.sh cannot evade the ratchet and ancestor paths
+          -- containing /target/ do not cause false anti-vacuity failures.
+          let (cnt_code, actual_raw, _) := (pipe "find" [root, "(", "-path", git_dir, "-o", "-path", target_dir, ")", "-prune", "-o", "-type", "f", "-name", "*.sh", "-print"] "wc" ["-l"])?
+          if cnt_code != 0 then
+            let _ := (print "FAIL sh-count-ratchet: failed to count .sh files")?
+            Ok 1
+          else
+            -- Strip only leading/trailing whitespace (never internal whitespace) so "6 5" is rejected.
+            let awk_prog := "BEGIN { a = ARGV[1]; m = ARGV[2]; sub(/^[[:space:]]+/, \"\", a); sub(/[[:space:]]+$/, \"\", a); sub(/^[[:space:]]+/, \"\", m); sub(/[[:space:]]+$/, \"\", m); if (a !~ /^[0-9]+$/ || m !~ /^[0-9]+$/) { printf \"FAIL sh-count-ratchet: invalid integer count or ceiling\"; exit 2 } an = a + 0; mn = m + 0; if (an == 0 && mn > 0) { printf \"FAIL sh-count-ratchet: anti-vacuity refused 0 .sh files (max=%d)\", mn; exit 3 } if (an > mn) { printf \"FAIL sh-count-ratchet: %d .sh files exceeds ratchet ceiling %d\", an, mn; exit 1 } printf \"PASS sh-count-ratchet: %d <= %d .sh files\", an, mn; exit 0 }"
+            let (cmp_code, cmp_out, _) := (exec "awk" [awk_prog, actual_raw, max_str])?
+            let _ := if cmp_out != "" then (print cmp_out)? else 0
+            if cmp_code == 0 then Ok 0 else Ok 1
+
+def safe_rc (res : Result Int IoError) : Int :=
+  match res
+  | Ok code => clamp_exit code
+  | Err _ => 1
+
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  let empty_dir := (join_path tmp_dir "empty")?
+  let two_dir := (join_path tmp_dir "two")?
+  let nested_dir := (join_path tmp_dir "nested/scripts/target")?
+  let nested_root := (join_path tmp_dir "nested")?
+  let missing_dir := (join_path tmp_dir "missing")?
+  let _ := (exec_ok "mkdir" ["-p", empty_dir, two_dir, nested_dir])?
+  let two_a := (join_path two_dir "a.sh")?
+  let two_b := (join_path two_dir "b.sh")?
+  let nested_sh := (join_path nested_dir "sneaky.sh")?
+  let max1 := (join_path tmp_dir "max1.json")?
+  let max2 := (join_path tmp_dir "max2.json")?
+  let max3 := (join_path tmp_dir "max3.json")?
+  let bad := (join_path tmp_dir "bad.json")?
+  let nonint := (join_path tmp_dir "nonint.json")?
+  let spaced := (join_path tmp_dir "spaced.json")?
+  let _ := (write_file two_a "#!/bin/sh\n")?
+  let _ := (write_file two_b "#!/bin/sh\n")?
+  let _ := (write_file nested_sh "#!/bin/sh\n")?
+  let _ := (write_file max1 "{\"max_sh_files\": 1}\n")?
+  let _ := (write_file max2 "{\"max_sh_files\": 2}\n")?
+  let _ := (write_file max3 "{\"max_sh_files\": 3}\n")?
+  let _ := (write_file bad "{\"other\": 2}\n")?
+  let _ := (write_file nonint "{\"max_sh_files\": \"abc\"}\n")?
+  let _ := (write_file spaced "{\"max_sh_files\": \"6 5\"}\n")?
+  -- Case 1: anti-vacuity (0 .sh files with max=2) MUST fail
+  let rc_empty := safe_rc (check_ratchet empty_dir max2)
+  -- Case 2: overflow (2 .sh files > max=1) MUST fail
+  let rc_over := safe_rc (check_ratchet two_dir max1)
+  -- Case 3: exact ceiling (2 == 2) MUST pass
+  let rc_exact := safe_rc (check_ratchet two_dir max2)
+  -- Case 4: below ceiling (2 <= 3) MUST pass
+  let rc_below := safe_rc (check_ratchet two_dir max3)
+  -- Case 5: missing directory MUST fail
+  let rc_missing := safe_rc (check_ratchet missing_dir max2)
+  -- Case 6: missing max_sh_files key MUST fail
+  let rc_badjson := safe_rc (check_ratchet two_dir bad)
+  -- Case 7: non-integer max_sh_files MUST fail
+  let rc_nonint := safe_rc (check_ratchet two_dir nonint)
+  -- Case 8: internal-whitespace ceiling "6 5" MUST fail
+  let rc_spaced := safe_rc (check_ratchet two_dir spaced)
+  -- Case 9: dash-prefixed root MUST fail
+  let rc_dash := safe_rc (check_ratchet "-bad-root" max2)
+  -- Case 10: nested scripts/target/sneaky.sh MUST be counted (not pruned)
+  let rc_nested := safe_rc (check_ratchet nested_root max1)
+  if rc_empty == 0 then
+    let _ := (print "SELF-TEST FAIL: empty directory accepted (anti-vacuity broken)")?
+    Ok 1
+  else if rc_over == 0 then
+    let _ := (print "SELF-TEST FAIL: overflow count accepted")?
+    Ok 1
+  else if rc_exact != 0 then
+    let _ := (print "SELF-TEST FAIL: exact ceiling rejected")?
+    Ok 1
+  else if rc_below != 0 then
+    let _ := (print "SELF-TEST FAIL: below ceiling rejected")?
+    Ok 1
+  else if rc_missing == 0 then
+    let _ := (print "SELF-TEST FAIL: missing directory accepted")?
+    Ok 1
+  else if rc_badjson == 0 then
+    let _ := (print "SELF-TEST FAIL: malformed baseline JSON accepted")?
+    Ok 1
+  else if rc_nonint == 0 then
+    let _ := (print "SELF-TEST FAIL: non-integer max_sh_files accepted")?
+    Ok 1
+  else if rc_spaced == 0 then
+    let _ := (print "SELF-TEST FAIL: internal-whitespace ceiling accepted")?
+    Ok 1
+  else if rc_dash == 0 then
+    let _ := (print "SELF-TEST FAIL: dash-prefixed root accepted")?
+    Ok 1
+  else if rc_nested != 0 then
+    let _ := (print "SELF-TEST FAIL: nested scripts/target/*.sh was wrongly pruned")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: verify-sh-count-ratchet assertions passed (10/10)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (print "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      Ok 1
+    else if tmp_dir == "/" then
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    check_ratchet "." "scripts/sh-count-ratchet.json"
+  else if argv.len == 1 then
+    let flag := argv[0]
+    if flag == "--self-test" then
+      self_test ()
+    else if flag == "--help" then
+      let _ := (print "usage: ruchy run scripts/verify-sh-count-ratchet.ruchy [-- --self-test | <root_dir> <baseline.json>]")?
+      Ok 0
+    else
+      let _ := (print "verify-sh-count-ratchet: unknown argument")?
+      Ok 2
+  else if argv.len == 2 then
+    check_ratchet argv[0] argv[1]
+  else
+    let _ := (print "verify-sh-count-ratchet: too many arguments")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := print "FAIL sh-count-ratchet: unexpected runtime or I/O error"
+    exit 1
