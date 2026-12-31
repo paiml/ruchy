@@ -11,6 +11,7 @@ ruchy-cot
 ruchy-embed
 ruchy-grammar-oracle
 ruchy-kernels
+ruchy-lambda-abi
 ruchy-lean-bundle
 ruchy-lower
 ruchy-oracle

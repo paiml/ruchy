@@ -11,12 +11,13 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 14] = [
+const WORKSPACE_CRATES: [&str; 15] = [
     "ruchy",
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
     "ruchy-kernels",
+    "ruchy-lambda-abi",
     "ruchy-lean-bundle",
     "ruchy-lower",
     "ruchy-oracle",
@@ -27,11 +28,12 @@ const WORKSPACE_CRATES: [&str; 14] = [
     "ruchy-self-check",
     "ruchy-session",
 ];
-const ZERO_DEP_LEAVES: [&str; 13] = [
+const ZERO_DEP_LEAVES: [&str; 14] = [
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
     "ruchy-kernels",
+    "ruchy-lambda-abi",
     "ruchy-lean-bundle",
     "ruchy-lower",
     "ruchy-oracle",
@@ -194,6 +196,7 @@ fn a_package_that_is_not_allowed_is_reported() {
     assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-grammar-oracle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-kernels\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-lambda-abi\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lean-bundle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lower\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-oracle\"\n", ALLOWED).is_empty());
@@ -273,6 +276,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
     let has_grammar = root.join("crates/ruchy-grammar-oracle/Cargo.toml").exists();
     let has_kernels = root.join("crates/ruchy-kernels/Cargo.toml").exists();
+    let has_lambda_abi = root.join("crates/ruchy-lambda-abi/Cargo.toml").exists();
     let has_lean_bundle = root.join("crates/ruchy-lean-bundle/Cargo.toml").exists();
     let has_lower = root.join("crates/ruchy-lower/Cargo.toml").exists();
     let has_oracle = root.join("crates/ruchy-oracle/Cargo.toml").exists();
@@ -287,6 +291,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
         + usize::from(has_embed)
         + usize::from(has_grammar)
         + usize::from(has_kernels)
+        + usize::from(has_lambda_abi)
         + usize::from(has_lean_bundle)
         + usize::from(has_lower)
         + usize::from(has_oracle)
@@ -324,6 +329,13 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
             text.contains("\"name\":\"ruchy-kernels\"")
                 || text.contains("\"name\": \"ruchy-kernels\""),
             "workspace metadata must include ruchy-kernels"
+        );
+    }
+    if has_lambda_abi {
+        assert!(
+            text.contains("\"name\":\"ruchy-lambda-abi\"")
+                || text.contains("\"name\": \"ruchy-lambda-abi\""),
+            "workspace metadata must include ruchy-lambda-abi"
         );
     }
     if has_lean_bundle {
@@ -421,7 +433,7 @@ fn a_dependency_of_the_build_is_reported() {
 
 #[test]
 fn workspace_leaf_dependency_and_missing_package_negative_tests() {
-    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-kernels\nruchy-lean-bundle\nruchy-lower\nruchy-oracle\nruchy-prof\nruchy-quant\nruchy-replace-audit\nruchy-sealed-bench\nruchy-self-check\nruchy-session\n";
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-kernels\nruchy-lambda-abi\nruchy-lean-bundle\nruchy-lower\nruchy-oracle\nruchy-prof\nruchy-quant\nruchy-replace-audit\nruchy-sealed-bench\nruchy-self-check\nruchy-session\n";
     let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
 
     // Clean workspace: ruchy has only allowed dev-dep, zero-dep leaves have 0 deps.
@@ -431,6 +443,7 @@ fn workspace_leaf_dependency_and_missing_package_negative_tests() {
             {{"name": "ruchy-cot", "dependencies": []}},
             {{"name": "ruchy-embed", "dependencies": []}},
             {{"name": "ruchy-kernels", "dependencies": []}},
+            {{"name": "ruchy-lambda-abi", "dependencies": []}},
             {{"name": "ruchy-lean-bundle", "dependencies": []}},
             {{"name": "ruchy-lower", "dependencies": []}},
             {{"name": "ruchy-oracle", "dependencies": []}},
