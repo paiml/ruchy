@@ -97,9 +97,59 @@ pub struct CrateAuditReport {
     pub blocked_count: usize,
 }
 
+impl FnAuditRecord {
+    fn validate(&self) -> Result<(), AuditError> {
+        if self.name.trim().is_empty() {
+            return Err(AuditError::InvalidReport("function name must not be empty"));
+        }
+        if self.line == 0 {
+            return Err(AuditError::InvalidReport("function line must be >= 1"));
+        }
+        if let AuditVerdict::Blocked(list) = &self.verdict {
+            if list.is_empty() {
+                return Err(AuditError::InvalidReport(
+                    "blocked verdict must list at least one blocker",
+                ));
+            }
+            if !list.windows(2).all(|w| w[0] < w[1]) {
+                return Err(AuditError::InvalidReport(
+                    "blockers must be strictly sorted and deduplicated",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl CrateAuditReport {
+    /// Validate report invariants before rendering or downstream consumption.
+    pub fn validate(&self) -> Result<(), AuditError> {
+        if self.crate_name.trim().is_empty() {
+            return Err(AuditError::EmptyCrateName);
+        }
+        let mut expressible = 0usize;
+        let mut blocked = 0usize;
+        for func in &self.functions {
+            func.validate()?;
+            match func.verdict {
+                AuditVerdict::ExpressibleNow => expressible += 1,
+                AuditVerdict::Blocked(_) => blocked += 1,
+            }
+        }
+        if expressible != self.expressible_count || blocked != self.blocked_count {
+            return Err(AuditError::InvalidReport(
+                "expressible_count/blocked_count do not match functions",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Typed error returned by source auditing or report rendering.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuditError {
+    /// Crate name is empty or whitespace-only.
+    EmptyCrateName,
     /// Input source exceeds `MAX_SOURCE_BYTES`.
     SourceTooLarge {
         /// Actual byte length.
@@ -117,11 +167,14 @@ pub enum AuditError {
         /// Configured cap.
         max: usize,
     },
+    /// Report failed structural validation before rendering.
+    InvalidReport(&'static str),
 }
 
 impl fmt::Display for AuditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::EmptyCrateName => write!(f, "crate name must not be empty"),
             Self::SourceTooLarge { len, max } => {
                 write!(f, "source size {len} bytes exceeds cap {max}")
             }
@@ -131,6 +184,7 @@ impl fmt::Display for AuditError {
             Self::ReportTooLarge { max } => {
                 write!(f, "rendered report exceeds cap {max} bytes")
             }
+            Self::InvalidReport(reason) => write!(f, "invalid audit report: {reason}"),
         }
     }
 }

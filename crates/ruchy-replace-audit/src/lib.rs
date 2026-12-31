@@ -201,4 +201,150 @@ pub fn real_with_lifetime<'a>(xs: &'a [f32]) -> f32 {
             })
         );
     }
+
+    #[test]
+    fn unicode_identifiers_and_bom_never_panic() {
+        let src = "\u{feff}/// § section\npub fn café(π: f64) -> f64 { π * 2.0 }\n";
+        let rep = audit_rust_source("unicode-crate", src).expect("unicode ok");
+        assert_eq!(rep.functions.len(), 1);
+        assert_eq!(rep.functions[0].name, "café");
+        assert_eq!(rep.functions[0].verdict, AuditVerdict::ExpressibleNow);
+    }
+
+    #[test]
+    fn array_return_and_unary_not_are_expressible() {
+        let src = r#"
+pub fn vec4_op(x: f32, flag: bool, mut done: bool) -> [f32; 4] {
+    if !flag {
+        while !done {
+            done = !done;
+        }
+    }
+    let y = if !done { x } else { -x };
+    [y, y, y, y]
+}
+pub fn invert(x: bool) -> bool {
+    return !x;
+}
+"#;
+        let rep = audit_rust_source("arr-unary", src).expect("audit ok");
+        assert_eq!(rep.functions.len(), 2);
+        assert_eq!(rep.expressible_count, 2);
+        assert_eq!(rep.blocked_count, 0);
+    }
+
+    #[test]
+    fn impl_trait_async_blocks_and_nested_fn_blockers_are_caught() {
+        let src = r#"
+pub fn takes_impl(x: impl Copy) -> impl Copy { x }
+pub fn has_async_block(x: f32) -> f32 {
+    let _fut = async move { x };
+    x
+}
+pub fn has_nested_mut(x: f32) -> f32 {
+    fn inner(buf: &mut [f32]) { buf[0] = 0.0; }
+    x
+}
+"#;
+        let rep = audit_rust_source("fn-negatives", src).expect("audit ok");
+        assert_eq!(rep.expressible_count, 0);
+        assert_eq!(rep.blocked_count, 3);
+        assert_eq!(
+            rep.functions[0].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::GenericTypeParam])
+        );
+        assert_eq!(
+            rep.functions[1].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::AsyncFn])
+        );
+        assert_eq!(
+            rep.functions[2].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::MutSliceParam])
+        );
+    }
+
+    #[test]
+    fn raw_identifiers_and_long_unicode_char_escapes_parse_cleanly() {
+        let src = r#"
+pub fn r#match(r#unsafe: f64, r#fn: f64) -> f64 {
+    let ch = '\u{00_00_41}';
+    let _ = ch;
+    r#unsafe + r#fn
+}
+"#;
+        let rep = audit_rust_source("raw-id", src).expect("audit ok");
+        assert_eq!(rep.functions.len(), 1);
+        assert_eq!(rep.functions[0].name, "r#match");
+        assert_eq!(rep.functions[0].verdict, AuditVerdict::ExpressibleNow);
+    }
+
+    #[test]
+    fn empty_crate_name_and_invalid_reports_are_rejected() {
+        assert_eq!(
+            audit_rust_source("   ", "pub fn f() {}"),
+            Err(AuditError::EmptyCrateName)
+        );
+
+        let mismatched = CrateAuditReport {
+            crate_name: "ok".to_string(),
+            functions: vec![FnAuditRecord {
+                name: "f".to_string(),
+                line: 1,
+                verdict: AuditVerdict::ExpressibleNow,
+                byte_len: 10,
+            }],
+            expressible_count: 0,
+            blocked_count: 1,
+        };
+        assert!(matches!(
+            render_json_report(&mismatched),
+            Err(AuditError::InvalidReport(_))
+        ));
+
+        let unsorted = CrateAuditReport {
+            crate_name: "ok".to_string(),
+            functions: vec![FnAuditRecord {
+                name: "f".to_string(),
+                line: 1,
+                verdict: AuditVerdict::Blocked(vec![
+                    BlockerKind::UnsafeBlock,
+                    BlockerKind::MutSliceParam,
+                ]),
+                byte_len: 10,
+            }],
+            expressible_count: 0,
+            blocked_count: 1,
+        };
+        assert!(matches!(
+            render_markdown_report(&unsorted),
+            Err(AuditError::InvalidReport(_))
+        ));
+
+        let empty_blocked = CrateAuditReport {
+            crate_name: "ok".to_string(),
+            functions: vec![FnAuditRecord {
+                name: "f".to_string(),
+                line: 1,
+                verdict: AuditVerdict::Blocked(Vec::new()),
+                byte_len: 10,
+            }],
+            expressible_count: 0,
+            blocked_count: 1,
+        };
+        assert!(matches!(
+            render_json_report(&empty_blocked),
+            Err(AuditError::InvalidReport(_))
+        ));
+    }
+
+    #[test]
+    fn adversarial_unclosed_braces_and_lifetimes_run_in_linear_time() {
+        let lifetimes = "'a ".repeat(35_000);
+        let rep1 = audit_rust_source("lifetimes", &lifetimes).expect("linear lifetimes");
+        assert_eq!(rep1.functions.len(), 0);
+
+        let unclosed = "fn a() { ".repeat(12_000);
+        let rep2 = audit_rust_source("unclosed", &unclosed).expect("linear unclosed");
+        assert_eq!(rep2.functions.len(), 0);
+    }
 }
