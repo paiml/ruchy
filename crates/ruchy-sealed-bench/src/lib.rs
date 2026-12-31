@@ -13,13 +13,15 @@ mod score;
 mod tasks;
 
 pub use contamination::{
-    check_contamination, normalize_tokens, sha256_bytes, sha256_hex, token_ngrams,
-    ContaminationLeak, ContaminationReport, LeakReason, MAX_CORPUS_BYTES, NGRAM_SIZE,
+    check_contamination, normalize_exact_text, normalize_tokens, sha256_bytes, sha256_hex,
+    token_ngrams, ContaminationLeak, ContaminationReport, LeakReason, MAX_CORPUS_BYTES,
+    MAX_CORPUS_DOCS, MAX_LEAKS, MAX_TASKS, NGRAM_SIZE,
 };
 pub use error::BenchError;
 pub use score::{
     escape_json_str, pass_at_k, render_json_scorecard, render_markdown_leaderboard,
-    sanitize_md_cell, score_trials, SuiteScorecard, TargetSummary, TrialOutcome,
+    sanitize_md_cell, score_trials, SuiteScorecard, TargetSummary, TrialOutcome, MAX_RENDER_BYTES,
+    MAX_RENDER_TARGETS,
 };
 pub use tasks::{
     fresh_sealed_suite, validate_suite, SealedTask, TargetKind, TestVector, VectorSpec,
@@ -96,6 +98,146 @@ mod tests {
             sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+        // Streaming SHA-256 block-padding boundary lengths: 55, 56, 63, 64, 65, 120, 128 bytes of 'a'.
+        let expected_boundaries = [
+            (
+                55usize,
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                56usize,
+                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+            ),
+            (
+                63usize,
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
+                64usize,
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                65usize,
+                "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
+            ),
+            (
+                120usize,
+                "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c",
+            ),
+            (
+                128usize,
+                "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e",
+            ),
+        ];
+        for (len, want) in expected_boundaries {
+            let buf = vec![b'a'; len];
+            assert_eq!(sha256_hex(&buf), want, "sha256 mismatch at len={len}");
+        }
+    }
+
+    #[test]
+    fn contamination_catches_dilution_short_prompts_and_zero_width_bypass() {
+        let suite = fresh_sealed_suite();
+
+        // Corpus dilution: concatenating all 25 prompts into one large doc must catch all 25!
+        let all_25: String = suite
+            .iter()
+            .map(|t| t.prompt.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let diluted = check_contamination(&suite, &[all_25.as_str()], 0.20).expect("diluted");
+        assert_eq!(
+            diluted.leaks.len(),
+            25,
+            "expected all 25 tasks caught in concatenated doc, got {}",
+            diluted.leaks.len()
+        );
+
+        // Zero-width space injection inside tokens must still be caught.
+        let zwsp_prompt = suite[0].prompt.replace(' ', "\u{200B} ");
+        let zwsp_rep = check_contamination(&suite, &[zwsp_prompt.as_str()], 0.20).expect("zwsp");
+        assert!(!zwsp_rep.is_clean());
+        assert_eq!(zwsp_rep.leaks[0].task_id, suite[0].id);
+
+        // Exact hash distinguishes operators and handles non-ASCII symbols.
+        assert_ne!(normalize_exact_text("a + b"), normalize_exact_text("a - b"));
+        assert!(!normalize_exact_text("∀ ∧ ∨ ¬").is_empty());
+
+        // Short (<5-token) prompt containment caught via effective_n.
+        let mut short_task = suite[0].clone();
+        short_task.id = "short-task".to_string();
+        short_task.prompt = "prove clamp bounds".to_string();
+        let short_rep = check_contamination(
+            &[short_task],
+            &["This document explains how to prove clamp bounds in Lean 4."],
+            0.20,
+        )
+        .expect("short");
+        assert!(!short_rep.is_clean());
+
+        // CorpusTooLarge enforced.
+        let huge = "a".repeat(MAX_CORPUS_BYTES + 1);
+        assert!(matches!(
+            check_contamination(&suite, &[huge.as_str()], 0.20),
+            Err(BenchError::CorpusTooLarge { .. })
+        ));
+    }
+
+    #[test]
+    fn pass_at_k_extreme_precision_symmetry_and_scorecard_hardening() {
+        // Large n with k=1 retains non-zero precision (2^-54 > 0.0).
+        let tiny = pass_at_k(1usize << 54, 1, 1).expect("k=1");
+        assert!(tiny > 0.0 && tiny < 1e-15);
+
+        // O(min(k, c)) symmetry: c=1, k=usize::MAX-1 finishes in 1 step!
+        let sym = pass_at_k(usize::MAX, 1, usize::MAX - 1).expect("sym");
+        assert!((sym - 1.0).abs() < 1e-12);
+
+        // DuplicateTaskId rejected in score_trials.
+        let mut dup_suite = fresh_sealed_suite();
+        dup_suite[1].id = dup_suite[0].id.clone();
+        assert_eq!(
+            score_trials(&dup_suite, &[], 1),
+            Err(BenchError::DuplicateTaskId(dup_suite[0].id.clone()))
+        );
+
+        // InsufficientTrials rejected in score_trials.
+        let suite = fresh_sealed_suite();
+        assert!(matches!(
+            score_trials(&suite, &[], 1),
+            Err(BenchError::InsufficientTrials { .. })
+        ));
+
+        // Non-finite floats in Markdown render as "n/a" (never "NaN%"/"inf%"),
+        // and JSON escapes DEL, C1, LS/PS, and Bidi controls.
+        let bad_card = SuiteScorecard {
+            k: 1,
+            total_tasks: 1,
+            total_trials: 1,
+            per_target: vec![TargetSummary {
+                target: TargetKind::Rust,
+                tasks: 1,
+                trials: 1,
+                passed_trials: 0,
+                pass_at_1: f64::NAN,
+                pass_at_k: f64::INFINITY,
+                cot_schema_rate: f64::NEG_INFINITY,
+                mean_latency_ms: f64::NAN,
+            }],
+            composite_pass_at_1: f64::NAN,
+            composite_pass_at_k: f64::INFINITY,
+            cot_schema_rate: f64::NAN,
+        };
+        let md = render_markdown_leaderboard(&bad_card);
+        assert!(!md.contains("NaN") && !md.contains("inf"));
+        assert!(md.contains("n/a"));
+
+        let escaped = escape_json_str("a\x7f\u{0085}\u{2028}\u{2029}\u{202e}b");
+        assert!(escaped.contains("\\u007f"));
+        assert!(escaped.contains("\\u0085"));
+        assert!(escaped.contains("\\u2028"));
+        assert!(escaped.contains("\\u2029"));
+        assert!(escaped.contains("\\u202e"));
     }
 
     #[test]

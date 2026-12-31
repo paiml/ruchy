@@ -1,4 +1,4 @@
-//! Pure-Rust FIPS 180-4 SHA-256 and 5-gram contamination detector for sealed tasks.
+//! Pure-Rust streaming FIPS 180-4 SHA-256 and 5-gram contamination detector for sealed tasks.
 
 use crate::error::BenchError;
 use crate::tasks::SealedTask;
@@ -7,6 +7,12 @@ use std::fmt::Write;
 
 /// Maximum cumulative corpus bytes scanned in one contamination check (16 MiB).
 pub const MAX_CORPUS_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum number of sealed tasks accepted by `check_contamination`.
+pub const MAX_TASKS: usize = 4_096;
+/// Maximum number of corpus documents accepted by `check_contamination`.
+pub const MAX_CORPUS_DOCS: usize = 65_536;
+/// Maximum number of leaks recorded in one `ContaminationReport`.
+pub const MAX_LEAKS: usize = 4_096;
 /// Token n-gram width used for overlap detection.
 pub const NGRAM_SIZE: usize = 5;
 
@@ -88,19 +94,23 @@ const SHA256_H0: [u32; 8] = [
     0x5be0_cd19,
 ];
 
-/// Compute FIPS 180-4 SHA-256 digest bytes.
+/// Compute FIPS 180-4 SHA-256 digest bytes in streaming fashion (zero full-input copy).
 pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     let mut h = SHA256_H0;
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0x00);
+    let (blocks, rem) = data.as_chunks::<64>();
+    for block in blocks {
+        compress_block(&mut h, block);
     }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in padded.as_chunks::<64>().0 {
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let total_tail = if rem.len() < 56 { 64 } else { 128 };
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    tail[total_tail - 8..total_tail].copy_from_slice(&bit_len.to_be_bytes());
+
+    let (tail_blocks, _) = tail[..total_tail].as_chunks::<64>();
+    for block in tail_blocks {
         compress_block(&mut h, block);
     }
 
@@ -170,7 +180,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
 pub enum LeakReason {
     /// Exact normalized text SHA-256 digest match.
     ExactHash { sha256: String },
-    /// Token 5-gram Jaccard similarity exceeded `max_ngram_jaccard`.
+    /// Token n-gram similarity (`max(jaccard, task_containment)`) exceeded threshold.
     NgramOverlap { jaccard: f64, threshold: f64 },
 }
 
@@ -205,18 +215,38 @@ impl ContaminationReport {
     }
 }
 
-/// Tokenize text into lowercase ASCII alphanumeric tokens.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
+    )
+}
+
+/// Strip zero-width / soft-hyphen characters, collapse whitespace to `' '`, and lowercase.
+/// Preserves operators and non-ASCII symbols so `"a + b"` != `"a - b"` and `"∀ ∧ ∨ ¬"` is non-empty.
+pub fn normalize_exact_text(text: &str) -> String {
+    let stripped: String = text.chars().filter(|&c| !is_invisible(c)).collect();
+    stripped
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Tokenize text into lowercase ASCII alphanumeric tokens after stripping zero-width chars.
 pub fn normalize_tokens(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
+    let stripped: String = text.chars().filter(|&c| !is_invisible(c)).collect();
+    stripped
+        .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|tok| !tok.is_empty())
         .map(str::to_ascii_lowercase)
         .collect()
 }
 
-/// Extract the set of contiguous `n`-grams from a token sequence.
+/// Extract the set of contiguous `n`-grams from a token sequence (`1 <= n <= 16`).
 pub fn token_ngrams(tokens: &[String], n: usize) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    if n == 0 || tokens.len() < n {
+    if n == 0 || n > 16 || tokens.len() < n {
         return out;
     }
     for win in tokens.windows(n) {
@@ -225,20 +255,48 @@ pub fn token_ngrams(tokens: &[String], n: usize) -> BTreeSet<String> {
     out
 }
 
-fn jaccard(a: &BTreeSet<String>, b: &BTreeSet<String>) -> f64 {
-    if a.is_empty() || b.is_empty() {
+fn fnv1a_ngram(win: &[String]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (i, tok) in win.iter().enumerate() {
+        if i > 0 {
+            h ^= u64::from(b' ');
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        for &b in tok.as_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    h
+}
+
+fn token_ngram_hashes(tokens: &[String], n: usize) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    if n == 0 || n > 16 || tokens.len() < n {
+        return out;
+    }
+    for win in tokens.windows(n) {
+        out.insert(fnv1a_ngram(win));
+    }
+    out
+}
+
+fn overlap_score(task_grams: &BTreeSet<u64>, doc_grams: &BTreeSet<u64>) -> f64 {
+    if task_grams.is_empty() || doc_grams.is_empty() {
         return 0.0;
     }
-    let inter = a.intersection(b).count();
-    let union = a.len() + b.len() - inter;
-    if union == 0 {
+    let inter = task_grams.intersection(doc_grams).count();
+    let union = task_grams.len() + doc_grams.len() - inter;
+    let jaccard = if union == 0 {
         0.0
     } else {
         (inter as f64) / (union as f64)
-    }
+    };
+    let containment = (inter as f64) / (task_grams.len() as f64);
+    jaccard.max(containment)
 }
 
-/// Check `tasks` against `corpus_texts` for exact normalized-text hashes and 5-gram overlap.
+/// Check `tasks` against `corpus_texts` for exact normalized-text hashes and n-gram overlap.
 pub fn check_contamination(
     tasks: &[SealedTask],
     corpus_texts: &[&str],
@@ -247,11 +305,26 @@ pub fn check_contamination(
     if !max_ngram_jaccard.is_finite() || !(0.0..=1.0).contains(&max_ngram_jaccard) {
         return Err(BenchError::InvalidThreshold(max_ngram_jaccard));
     }
+    if tasks.len() > MAX_TASKS {
+        return Err(BenchError::TooManyTasks {
+            count: tasks.len(),
+            max: MAX_TASKS,
+        });
+    }
+    if corpus_texts.len() > MAX_CORPUS_DOCS {
+        return Err(BenchError::TooManyCorpusDocs {
+            count: corpus_texts.len(),
+            max: MAX_CORPUS_DOCS,
+        });
+    }
     let total_corpus_bytes = validate_corpus_bytes(corpus_texts)?;
     let task_sigs = build_task_signatures(tasks);
 
     let mut leaks = Vec::new();
     for (corpus_index, doc) in corpus_texts.iter().enumerate() {
+        if leaks.len() >= MAX_LEAKS {
+            break;
+        }
         scan_corpus_doc(corpus_index, doc, &task_sigs, max_ngram_jaccard, &mut leaks);
     }
 
@@ -282,16 +355,33 @@ fn validate_corpus_bytes(corpus_texts: &[&str]) -> Result<usize, BenchError> {
     Ok(total)
 }
 
-type TaskSig<'a> = (&'a str, String, BTreeSet<String>);
+struct TaskSig<'a> {
+    id: &'a str,
+    prompt_hash: String,
+    full_hash: String,
+    ngram_width: usize,
+    ngrams: BTreeSet<u64>,
+}
 
 fn build_task_signatures(tasks: &[SealedTask]) -> Vec<TaskSig<'_>> {
     let mut out = Vec::with_capacity(tasks.len());
     for t in tasks {
-        let tokens = normalize_tokens(&t.prompt);
-        let norm_joined = tokens.join(" ");
-        let hash = sha256_hex(norm_joined.as_bytes());
-        let ngrams = token_ngrams(&tokens, NGRAM_SIZE);
-        out.push((t.id.as_str(), hash, ngrams));
+        let prompt_norm = normalize_exact_text(&t.prompt);
+        let prompt_hash = sha256_hex(prompt_norm.as_bytes());
+        let full_text = format!("{} {} {}", t.title, t.prompt, t.contract_signature);
+        let full_norm = normalize_exact_text(&full_text);
+        let full_hash = sha256_hex(full_norm.as_bytes());
+
+        let prompt_tokens = normalize_tokens(&t.prompt);
+        let ngram_width = prompt_tokens.len().min(NGRAM_SIZE);
+        let ngrams = token_ngram_hashes(&prompt_tokens, ngram_width);
+        out.push(TaskSig {
+            id: t.id.as_str(),
+            prompt_hash,
+            full_hash,
+            ngram_width,
+            ngrams,
+        });
     }
     out
 }
@@ -303,15 +393,21 @@ fn scan_corpus_doc(
     max_ngram_jaccard: f64,
     leaks: &mut Vec<ContaminationLeak>,
 ) {
-    let tokens = normalize_tokens(doc);
-    let norm_joined = tokens.join(" ");
-    let doc_hash = sha256_hex(norm_joined.as_bytes());
-    let doc_ngrams = token_ngrams(&tokens, NGRAM_SIZE);
+    let doc_norm = normalize_exact_text(doc);
+    if doc_norm.is_empty() {
+        return;
+    }
+    let doc_hash = sha256_hex(doc_norm.as_bytes());
+    let doc_tokens = normalize_tokens(doc);
+    let doc_ngrams_5 = token_ngram_hashes(&doc_tokens, NGRAM_SIZE);
 
-    for (task_id, task_hash, task_ngrams) in task_sigs {
-        if *task_hash == doc_hash && !norm_joined.is_empty() {
+    for sig in task_sigs {
+        if leaks.len() >= MAX_LEAKS {
+            break;
+        }
+        if sig.prompt_hash == doc_hash || sig.full_hash == doc_hash {
             leaks.push(ContaminationLeak {
-                task_id: (*task_id).to_string(),
+                task_id: sig.id.to_string(),
                 corpus_index,
                 reason: LeakReason::ExactHash {
                     sha256: doc_hash.clone(),
@@ -319,10 +415,18 @@ fn scan_corpus_doc(
             });
             continue;
         }
-        let score = jaccard(task_ngrams, &doc_ngrams);
+        if sig.ngram_width == 0 {
+            continue;
+        }
+        let score = if sig.ngram_width == NGRAM_SIZE {
+            overlap_score(&sig.ngrams, &doc_ngrams_5)
+        } else {
+            let short_doc_grams = token_ngram_hashes(&doc_tokens, sig.ngram_width);
+            overlap_score(&sig.ngrams, &short_doc_grams)
+        };
         if score > max_ngram_jaccard {
             leaks.push(ContaminationLeak {
-                task_id: (*task_id).to_string(),
+                task_id: sig.id.to_string(),
                 corpus_index,
                 reason: LeakReason::NgramOverlap {
                     jaccard: score,

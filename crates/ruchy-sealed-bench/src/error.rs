@@ -31,6 +31,10 @@ pub enum BenchError {
     },
     /// Corpus byte total exceeds `MAX_CORPUS_BYTES`.
     CorpusTooLarge { total: usize, max: usize },
+    /// Number of tasks exceeds `MAX_TASKS`.
+    TooManyTasks { count: usize, max: usize },
+    /// Number of corpus documents exceeds `MAX_CORPUS_DOCS`.
+    TooManyCorpusDocs { count: usize, max: usize },
     /// Overlap threshold is outside `[0.0, 1.0]` or non-finite.
     InvalidThreshold(f64),
     /// Invalid `pass@k` domain (`k == 0`, `n < k`, or `c > n`).
@@ -76,6 +80,12 @@ impl fmt::Display for BenchError {
             } => write!(f, "target `{target}` has {got} tasks, expected {expected}"),
             Self::CorpusTooLarge { total, max } => {
                 write!(f, "corpus size {total} bytes exceeds cap {max}")
+            }
+            Self::TooManyTasks { count, max } => {
+                write!(f, "task count {count} exceeds cap {max}")
+            }
+            Self::TooManyCorpusDocs { count, max } => {
+                write!(f, "corpus document count {count} exceeds cap {max}")
             }
             Self::InvalidThreshold(t) => {
                 write!(

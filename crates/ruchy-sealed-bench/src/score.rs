@@ -60,9 +60,15 @@ pub struct SuiteScorecard {
     pub cot_schema_rate: f64,
 }
 
+/// Maximum number of target rows emitted by renderers.
+pub const MAX_RENDER_TARGETS: usize = 256;
+/// Maximum byte length of rendered JSON/Markdown reports (4 MiB).
+pub const MAX_RENDER_BYTES: usize = 4 * 1024 * 1024;
+
 /// Unbiased Chen et al. (2021) `pass@k` estimator: `1 - C(n - c, k) / C(n, k)`.
 ///
-/// Computed via the overflow-safe product `prod_{i=0}^{k-1} (n - c - i) / (n - i)`.
+/// Uses `O(min(k, c))` log-space symmetry via `ln_1p` and `exp_m1` to avoid
+/// catastrophic cancellation and overflow across large `n` and `k`.
 pub fn pass_at_k(n: usize, c: usize, k: usize) -> Result<f64, BenchError> {
     if k == 0 || n < k || c > n {
         return Err(BenchError::InvalidPassAtK { n, c, k });
@@ -73,11 +79,18 @@ pub fn pass_at_k(n: usize, c: usize, k: usize) -> Result<f64, BenchError> {
     if n - c < k {
         return Ok(1.0);
     }
-    let mut fail_prob = 1.0_f64;
-    for i in 0..k {
-        fail_prob *= ((n - c - i) as f64) / ((n - i) as f64);
+    if k == 1 {
+        return Ok((c as f64) / (n as f64));
     }
-    Ok((1.0 - fail_prob).clamp(0.0, 1.0))
+    let (outer, sub) = if k <= c { (k, c) } else { (c, k) };
+    let mut log_fail = 0.0_f64;
+    for i in 0..outer {
+        log_fail += (-(sub as f64) / ((n - i) as f64)).ln_1p();
+        if log_fail.is_infinite() {
+            break;
+        }
+    }
+    Ok((-log_fail.exp_m1()).clamp(0.0, 1.0))
 }
 
 #[derive(Default)]
@@ -103,31 +116,12 @@ pub fn score_trials(
 
     let mut task_targets: BTreeMap<&str, TargetKind> = BTreeMap::new();
     for t in suite {
-        task_targets.insert(t.id.as_str(), t.target);
+        if task_targets.insert(t.id.as_str(), t.target).is_some() {
+            return Err(BenchError::DuplicateTaskId(t.id.clone()));
+        }
     }
 
-    let mut per_task: BTreeMap<&str, TaskAcc> = BTreeMap::new();
-    for tr in trials {
-        let Some(&expected) = task_targets.get(tr.task_id.as_str()) else {
-            return Err(BenchError::UnknownTaskId(tr.task_id.clone()));
-        };
-        if tr.target != expected {
-            return Err(BenchError::TargetMismatch {
-                task_id: tr.task_id.clone(),
-                expected: expected.as_str(),
-                got: tr.target.as_str(),
-            });
-        }
-        let acc = per_task.entry(tr.task_id.as_str()).or_default();
-        acc.n += 1;
-        if tr.passed {
-            acc.c += 1;
-        }
-        if tr.cot_valid {
-            acc.cot_ok += 1;
-        }
-        acc.latency_sum += u128::from(tr.latency_ms);
-    }
+    let per_task = collect_task_stats(&task_targets, trials)?;
 
     let mut per_target = Vec::with_capacity(TargetKind::ALL.len());
     let mut all_p1 = 0.0_f64;
@@ -161,6 +155,31 @@ pub fn score_trials(
         composite_pass_at_k: all_pk / (total_tasks as f64),
         cot_schema_rate,
     })
+}
+
+fn collect_task_stats<'a>(
+    task_targets: &BTreeMap<&'a str, TargetKind>,
+    trials: &'a [TrialOutcome],
+) -> Result<BTreeMap<&'a str, TaskAcc>, BenchError> {
+    let mut per_task: BTreeMap<&'a str, TaskAcc> = BTreeMap::new();
+    for tr in trials {
+        let Some(&expected) = task_targets.get(tr.task_id.as_str()) else {
+            return Err(BenchError::UnknownTaskId(tr.task_id.clone()));
+        };
+        if tr.target != expected {
+            return Err(BenchError::TargetMismatch {
+                task_id: tr.task_id.clone(),
+                expected: expected.as_str(),
+                got: tr.target.as_str(),
+            });
+        }
+        let acc = per_task.entry(tr.task_id.as_str()).or_default();
+        acc.n += 1;
+        acc.c += usize::from(tr.passed);
+        acc.cot_ok += usize::from(tr.cot_valid);
+        acc.latency_sum += u128::from(tr.latency_ms);
+    }
+    Ok(per_task)
 }
 
 fn summarize_target(
@@ -233,7 +252,22 @@ fn summarize_target(
     })
 }
 
-/// Escape a string per RFC 8259 JSON string rules.
+fn is_escaped_unicode(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
+/// Escape a string per RFC 8259 JSON string rules, also escaping DEL, C1 controls,
+/// Unicode line separators, and Bidi controls as `\uXXXX`.
 pub fn escape_json_str(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -246,7 +280,7 @@ pub fn escape_json_str(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
+            c if is_escaped_unicode(c) => {
                 let _ = write!(out, "\\u{:04x}", c as u32);
             }
             c => out.push(c),
@@ -263,18 +297,7 @@ pub fn sanitize_md_cell(s: &str) -> String {
         match ch {
             '\\' => clean.push_str("\\\\"),
             '|' => clean.push_str("\\|"),
-            c if c.is_control()
-                || matches!(
-                    c,
-                    '\u{061C}'
-                        | '\u{200E}'
-                        | '\u{200F}'
-                        | '\u{2028}'
-                        | '\u{2029}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}'
-                ) =>
-            {
+            c if is_escaped_unicode(c) => {
                 let code = c as u32;
                 if code <= 0xff {
                     let _ = write!(clean, "\\x{code:02x}");
@@ -317,7 +340,24 @@ fn fmt_json_f64(v: f64) -> String {
     }
 }
 
-/// Render a canonical RFC 8259 JSON scorecard.
+fn fmt_md_pct(v: f64) -> String {
+    let scaled = v * 100.0;
+    if scaled.is_finite() {
+        format!("{scaled:.2}%")
+    } else {
+        "n/a".to_string()
+    }
+}
+
+fn fmt_md_ms(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.1} ms")
+    } else {
+        "n/a".to_string()
+    }
+}
+
+/// Render a canonical RFC 8259 JSON scorecard (capped at `MAX_RENDER_TARGETS` / `MAX_RENDER_BYTES`).
 pub fn render_json_scorecard(card: &SuiteScorecard) -> String {
     let mut out = String::new();
     let _ = write!(
@@ -330,7 +370,10 @@ pub fn render_json_scorecard(card: &SuiteScorecard) -> String {
         fmt_json_f64(card.composite_pass_at_k),
         fmt_json_f64(card.cot_schema_rate),
     );
-    for (i, t) in card.per_target.iter().enumerate() {
+    for (i, t) in card.per_target.iter().take(MAX_RENDER_TARGETS).enumerate() {
+        if out.len() >= MAX_RENDER_BYTES.saturating_sub(256) {
+            break;
+        }
         if i > 0 {
             out.push(',');
         }
@@ -356,11 +399,11 @@ pub fn render_markdown_leaderboard(card: &SuiteScorecard) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Composite pass@1: {:.2}% | pass@{}: {:.2}% | CoT schema: {:.2}% ({} tasks, {} trials)\n",
-        card.composite_pass_at_1 * 100.0,
+        "Composite pass@1: {} | pass@{}: {} | CoT schema: {} ({} tasks, {} trials)\n",
+        fmt_md_pct(card.composite_pass_at_1),
         card.k,
-        card.composite_pass_at_k * 100.0,
-        card.cot_schema_rate * 100.0,
+        fmt_md_pct(card.composite_pass_at_k),
+        fmt_md_pct(card.cot_schema_rate),
         card.total_tasks,
         card.total_trials
     );
@@ -370,17 +413,20 @@ pub fn render_markdown_leaderboard(card: &SuiteScorecard) -> String {
         card.k
     );
     out.push_str("|---|---:|---:|---:|---:|---:|---:|\n");
-    for t in &card.per_target {
+    for t in card.per_target.iter().take(MAX_RENDER_TARGETS) {
+        if out.len() >= MAX_RENDER_BYTES.saturating_sub(256) {
+            break;
+        }
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {:.2}% | {:.2}% | {:.2}% | {:.1} ms |",
+            "| {} | {} | {} | {} | {} | {} | {} |",
             sanitize_md_cell(t.target.as_str()),
             t.tasks,
             t.trials,
-            t.pass_at_1 * 100.0,
-            t.pass_at_k * 100.0,
-            t.cot_schema_rate * 100.0,
-            t.mean_latency_ms
+            fmt_md_pct(t.pass_at_1),
+            fmt_md_pct(t.pass_at_k),
+            fmt_md_pct(t.cot_schema_rate),
+            fmt_md_ms(t.mean_latency_ms)
         );
     }
     out

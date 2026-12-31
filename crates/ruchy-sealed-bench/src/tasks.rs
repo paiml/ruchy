@@ -138,9 +138,9 @@ fn rust_tasks() -> Vec<SealedTask> {
             "rust-02-clamped-ema",
             TargetKind::Rust,
             "Clamped Exponential Moving Average",
-            "Compute an integer-scaled exponential moving average over a slice, clamping each step to [lo, hi] without overflow.",
+            "Compute an integer EMA initialized at xs[0] with step acc = clamp((acc + x) / 2, lo, hi) over xs[1..].",
             "def clamped_ema (xs : Vec Int n) (lo : Int) (hi : Int) : Int",
-            vec![iv(&[10, 20, 30], 20), iv(&[-50, 50, 0], 0)],
+            vec![iv(&[10, 20, 30], 22), iv(&[-50, 50, 0], 0)],
             "clamped_ema",
         ),
         task(
@@ -290,7 +290,7 @@ fn rattle_tasks() -> Vec<SealedTask> {
             "Three-Point Bounded 1D Stencil",
             "Compute an out-of-place 3-point stencil (left + 2*mid + right) / 4 with clamped boundary indexing.",
             "def stencil_1d_sum (xs : Vec Int n) : Int",
-            vec![iv(&[4, 4, 4, 4], 16), iv(&[0, 8, 0], 6)],
+            vec![iv(&[4, 4, 4, 4], 16), iv(&[0, 8, 0], 8)],
             "stencil_1d_sum",
         ),
         task(
@@ -306,9 +306,9 @@ fn rattle_tasks() -> Vec<SealedTask> {
             "rattle-04-median3-filter",
             TargetKind::Rattle,
             "In-Bounds Median-of-Three Filter",
-            "Apply a 3-element median filter over a fixed-bounds slice and return the checksum of filtered outputs.",
+            "Apply a 3-element median filter over a fixed-bounds slice and return the sum of interior 3-element medians.",
             "def median3_checksum (xs : Vec Int n) : Int",
-            vec![iv(&[1, 100, 2, 3, 50], 6), iv(&[7, 7, 7], 7)],
+            vec![iv(&[1, 100, 2, 3, 50], 8), iv(&[7, 7, 7], 7)],
             "median3_checksum",
         ),
         task(
