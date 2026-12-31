@@ -165,7 +165,7 @@ check_cargo_toml() {
       has_edition = 1
       next
     }
-    if (line ~ /^[[:space:]]*(description|license|repository|rust-version)[[:space:]]*=[[:space:]]*"[^]"[{}]*"[[:space:]]*(#.*)?$/) {
+    if (line ~ /^[[:space:]]*(description|license|repository|rust-version)[[:space:]]*=[[:space:]]*"[^]"[{}\\]*"[[:space:]]*(#.*)?$/) {
       next
     }
     if (line ~ /^[[:space:]]*publish[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*(#.*)?$/) {

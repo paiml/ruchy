@@ -51,10 +51,34 @@ pub mod plain_rust {
         }
     }
 
+    fn lerp_overflow_safe(a: f64, b: f64, t: f64, delta: f64) -> f64 {
+        if (0.0..=1.0).contains(&t) {
+            return (1.0 - t) * a + t * b;
+        }
+        if !t.is_finite() {
+            return if delta.is_finite() {
+                a + delta * t
+            } else {
+                (0.5 * b - 0.5 * a) * t
+            };
+        }
+        if delta.is_finite() {
+            return t * (a / t + delta);
+        }
+        let half_a = 0.5 * a;
+        let half_delta = 0.5 * b - 0.5 * a;
+        if t.abs() >= 1.0 {
+            ((half_a / t + half_delta) * t) * 2.0
+        } else {
+            (half_a + half_delta * t) * 2.0
+        }
+    }
+
     /// Computes linear interpolation between `a` and `b` at factor `t`.
     ///
     /// Avoids intermediate `b - a` and `(b - a) * t` overflow on extreme
-    /// finite endpoints by falling back to `(1.0 - t) * a + t * b`.
+    /// finite endpoints across both interpolation (`0 <= t <= 1`) and
+    /// extrapolation (`t < 0` or `t > 1`).
     #[must_use]
     pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
         if a.is_finite() && b.is_finite() {
@@ -67,7 +91,7 @@ pub mod plain_rust {
             let delta = b - a;
             let prod = delta * t;
             if !delta.is_finite() || !prod.is_finite() {
-                return (1.0 - t) * a + t * b;
+                return lerp_overflow_safe(a, b, t, delta);
             }
             return a + prod;
         }
@@ -202,6 +226,29 @@ pub mod ruchy_emitted {
         }
     }
 
+    fn lerp_overflow_safe(a: f64, b: f64, t: f64, delta: f64) -> f64 {
+        if (0.0..=1.0).contains(&t) {
+            return (1.0 - t) * a + t * b;
+        }
+        if !t.is_finite() {
+            return if delta.is_finite() {
+                a + delta * t
+            } else {
+                (0.5 * b - 0.5 * a) * t
+            };
+        }
+        if delta.is_finite() {
+            return t * (a / t + delta);
+        }
+        let half_a: f64 = 0.5 * a;
+        let half_delta: f64 = 0.5 * b - 0.5 * a;
+        if t.abs() >= 1.0 {
+            ((half_a / t + half_delta) * t) * 2.0
+        } else {
+            (half_a + half_delta * t) * 2.0
+        }
+    }
+
     /// Ruchy-emitted linear interpolation between `a` and `b` at factor `t`.
     #[must_use]
     pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
@@ -215,7 +262,7 @@ pub mod ruchy_emitted {
             let delta: f64 = b - a;
             let prod: f64 = delta * t;
             if !delta.is_finite() || !prod.is_finite() {
-                return (1.0 - t) * a + t * b;
+                return lerp_overflow_safe(a, b, t, delta);
             }
             return a + prod;
         }
@@ -1245,6 +1292,12 @@ fn run_lerp_suite() -> Result<KernelResult, ReportError> {
         (-f64::MAX, f64::MAX, 0.5),
         (-f64::MAX, f64::MAX, 1.0),
         (-1e308, 0.7e308, 1.5),
+        (-1.5e308, -1.0e308, 4.0),
+        (1.5e308, 1.0e308, 4.0),
+        (1.0, 2.0, f64::INFINITY),
+        (1.0, 2.0, f64::NEG_INFINITY),
+        (10.0, 20.0, f64::MAX),
+        (-10.0, -20.0, f64::MAX),
         (1.0, f64::INFINITY, 0.5),
         (1.0, f64::NEG_INFINITY, 0.5),
         (f64::NAN, 1.0, 0.5),
@@ -1373,6 +1426,16 @@ mod tests {
         assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 0.5), 0.0);
         assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 1.0), f64::MAX);
         assert!((plain_rust::lerp(-1e308, 0.7e308, 1.5) - 1.55e308).abs() < 1e294);
+        assert!((plain_rust::lerp(-1.5e308, -1.0e308, 4.0) - 5e307).abs() < 1e294);
+        assert!((plain_rust::lerp(1.5e308, 1.0e308, 4.0) - (-5e307)).abs() < 1e294);
+        assert_eq!(plain_rust::lerp(1.0, 2.0, f64::INFINITY), f64::INFINITY);
+        assert_eq!(plain_rust::lerp(0.0, 1.0, f64::INFINITY), f64::INFINITY);
+        assert_eq!(
+            plain_rust::lerp(1.0, 2.0, f64::NEG_INFINITY),
+            f64::NEG_INFINITY
+        );
+        assert_eq!(plain_rust::lerp(10.0, 20.0, f64::MAX), f64::INFINITY);
+        assert_eq!(plain_rust::lerp(-10.0, -20.0, f64::MAX), f64::NEG_INFINITY);
         assert_eq!(plain_rust::smoothstep(0.0, 1.0, 0.5), 0.5);
         assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, f64::MAX), 1.0);
         assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, 0.0), 0.5);
