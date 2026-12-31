@@ -890,6 +890,33 @@ check_main_cli() {
     aborted = 1
     exit 1
   }
+  function check_all_target_occurrences(s,    rem, pos, mlen, before, after) {
+    rem = s
+    while (match(rem, /(verify_all|evaluate_golden_scenarios)/)) {
+      pos = RSTART
+      mlen = RLENGTH
+      before = substr(rem, 1, pos - 1)
+      after = substr(rem, pos + mlen)
+      if ((before == "" || !is_ident_char(substr(before, length(before), 1))) && (after == "" || !is_ident_char(substr(after, 1, 1)))) {
+        if (!line_in_main_body) {
+          fail("verify_all/evaluate_golden_scenarios may only be called inside fn main() in src/main.rs")
+        }
+        if (before ~ /[.:&][[:space:]]*$/) {
+          fail("method/path/reference form of verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
+        }
+        if (before ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type|let|mut|for|ref|in)[[:space:]]*$/) {
+          fail("binding/item declaration shadowing verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
+        }
+        if (before ~ /^[[:space:]]*$/ && last_kw ~ /^(fn|struct|enum|const|static|type|let|mut|for|ref|in)$/) {
+          fail("multi-line binding/item declaration shadowing verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
+        }
+        if (after !~ /^[[:space:]]*\([[:space:]]*\)/) {
+          fail("non-call reference or binding of verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
+        }
+      }
+      rem = after
+    }
+  }
   function update_depths(s,    i, n, ch) {
     line_in_attr = (attr_depth > 0)
     line_top_attr = (attr_depth > 0 && attr_at_top)
@@ -1083,13 +1110,11 @@ check_main_cli() {
       if (code ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type)[[:space:]]+(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
         fail("local item shadowing diet_spec_ledger export not allowed in src/main.rs")
       }
-      if (last_kw ~ /^(fn|struct|enum|const|static|type|let|mut)$/ && code ~ /^[[:space:]]*(mut[[:space:]]+)?(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
+      if (last_kw ~ /^(fn|struct|enum|const|static|type|let|mut|for|ref|in)$/ && code ~ /^[[:space:]]*(mut[[:space:]]+)?(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
         fail("multi-line item/let shadowing diet_spec_ledger export not allowed in src/main.rs")
       }
-      if (!is_crate_import_line && code ~ /(^|[^A-Za-z0-9_])(verify_all|evaluate_golden_scenarios)([^A-Za-z0-9_]|$)/) {
-        if (code ~ /(^|[^A-Za-z0-9_])let([^A-Za-z0-9_]|$)/ || code ~ /&/ || code !~ /(^|[^A-Za-z0-9_.:])(verify_all|evaluate_golden_scenarios)[[:space:]]*\(/) {
-          fail("non-call reference or binding of verify_all/evaluate_golden_scenarios not allowed in src/main.rs")
-        }
+      if (!is_crate_import_line) {
+        check_all_target_occurrences(code)
       }
     }
     body_part = ""
@@ -1099,25 +1124,25 @@ check_main_cli() {
       body_part = substr(code, index(code, "{") + 1)
     }
     if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !after_cfg_test && !line_in_attr && line_in_fn_body) {
-      if (body_part != "" && body_part ~ /(^|[^A-Za-z0-9_])(fn|const|static)([^A-Za-z0-9_]|$)/) {
-        fail("nested fn/const/static item not allowed inside active function body in src/main.rs")
+      if (body_part != "" && body_part ~ /(^|[^A-Za-z0-9_])(fn|const|static|struct|enum|type|trait|impl|mod|use)([^A-Za-z0-9_]|$)/) {
+        fail("nested item declaration not allowed inside active function body in src/main.rs")
       }
       if (index(line_strs, "\034--verify-all\034") > 0) has_verify_all = 1
       if (index(line_strs, "\034--print-digests\034") > 0) has_print_digests = 1
       if (index(line_strs, "\034--help\034") > 0) has_help = 1
     }
     if (!was_in_cfg_test && !line_entered_cfg_test && !in_cfg_test_pending && !in_cfg_test_body && !after_cfg_test && !line_in_attr && line_in_main_body) {
-      if ((last_kw == "let" || last_kw == "mut") && code ~ /^[[:space:]]*_/) {
+      if ((last_kw == "let" || last_kw == "mut") && code ~ /^[[:space:]]*(mut[[:space:]]+)?(\([[:space:]]*)*_/) {
         fail("multi-line discarded let _ not allowed inside fn main() in src/main.rs")
       }
-      if (body_part != "" && (body_part ~ /(^|[^A-Za-z0-9_])let([[:space:]]+mut)?[[:space:]]+_/ || index(body_part, "|") > 0)) {
-        fail("discarded let _ or closure not allowed inside fn main() in src/main.rs")
+      if (body_part != "" && (body_part ~ /(^|[^A-Za-z0-9_])_[A-Za-z0-9_]*/ || index(body_part, "|") > 0)) {
+        fail("wildcard/leading-underscore binding or closure not allowed inside fn main() in src/main.rs")
       }
-      if (body_part ~ /(^|[^A-Za-z0-9_.:])verify_all[[:space:]]*\(/) has_verify_call = 1
-      if (body_part ~ /(^|[^A-Za-z0-9_.:])evaluate_golden_scenarios[[:space:]]*\(/) has_eval_call = 1
+      if (body_part ~ /(^|[^A-Za-z0-9_.:])verify_all[[:space:]]*\([[:space:]]*\)/) has_verify_call = 1
+      if (body_part ~ /(^|[^A-Za-z0-9_.:])evaluate_golden_scenarios[[:space:]]*\([[:space:]]*\)/) has_eval_call = 1
     }
     if (code !~ /^[[:space:]]*$/) {
-      if (code ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type|let|mut)[[:space:]]*$/) {
+      if (code ~ /(^|[^A-Za-z0-9_])(fn|struct|enum|const|static|type|let|mut|for|ref|in)[[:space:]]*$/) {
         tmp_kw = code
         sub(/^.*[^A-Za-z0-9_]/, "", tmp_kw)
         sub(/[[:space:]]*$/, "", tmp_kw)
@@ -1710,6 +1735,82 @@ RUSTEOF
   }' "$(to_safe_path "$split_let_discard_cli_dir/src/main.rs")" > "$split_let_discard_cli_dir/src/main.rs.tmp"
   mv -- "$split_let_discard_cli_dir/src/main.rs.tmp" "$split_let_discard_cli_dir/src/main.rs"
   expect_fail "multi-line split let _ discard inside fn main()" "$split_let_discard_cli_dir"
+
+  local match_shadow_cli_dir="$TMPDIR_WORK/match-shadow-cli"
+  make_fixture_copy "$src_crate" "$match_shadow_cli_dir"
+  cat <<'RUSTEOF' > "$match_shadow_cli_dir/src/main.rs"
+//! One-line match-arm shadowing decoy.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+use diet_spec_ledger::{evaluate_golden_scenarios, verify_all};
+fn nop() {}
+fn consume<T>(_x: T) {}
+fn flags() -> [&'static str; 3] { ["--verify-all", "--print-digests", "--help"] }
+fn main() {
+    match (nop, nop, consume(verify_all), consume(evaluate_golden_scenarios)) { (verify_all, evaluate_golden_scenarios, (), ()) => { verify_all(); evaluate_golden_scenarios(); } }
+    if flags().len() == usize::MAX { println!("never"); }
+}
+RUSTEOF
+  expect_fail "one-line match-arm shadowing of verify_all in fn main()" "$match_shadow_cli_dir"
+
+  local for_shadow_cli_dir="$TMPDIR_WORK/for-shadow-cli"
+  make_fixture_copy "$src_crate" "$for_shadow_cli_dir"
+  cat <<'RUSTEOF' > "$for_shadow_cli_dir/src/main.rs"
+//! For-loop shadowing decoy.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+use diet_spec_ledger::{evaluate_golden_scenarios, verify_all};
+fn nop() {}
+fn flags() -> [&'static str; 3] { ["--verify-all", "--print-digests", "--help"] }
+fn main() {
+    for verify_all in [nop] { verify_all(); }
+    for evaluate_golden_scenarios in [nop] { evaluate_golden_scenarios(); }
+    if flags().len() == usize::MAX { println!("never"); }
+}
+RUSTEOF
+  expect_fail "for-loop shadowing of verify_all in fn main()" "$for_shadow_cli_dir"
+
+  local tuple_shadow_cli_dir="$TMPDIR_WORK/tuple-shadow-cli"
+  make_fixture_copy "$src_crate" "$tuple_shadow_cli_dir"
+  cat <<'RUSTEOF' > "$tuple_shadow_cli_dir/src/main.rs"
+//! Multi-line tuple let shadowing + same-line call decoy.
+#![forbid(unsafe_code)]
+#![deny(missing_docs)]
+use diet_spec_ledger::{evaluate_golden_scenarios, verify_all};
+fn nop() {}
+fn flags() -> [&'static str; 3] { ["--verify-all", "--print-digests", "--help"] }
+fn main() {
+    let (
+        verify_all,) = (nop,); verify_all();
+    let (
+        evaluate_golden_scenarios,) = (nop,); evaluate_golden_scenarios();
+    if flags().len() == usize::MAX { println!("never"); }
+}
+RUSTEOF
+  expect_fail "multi-line tuple let shadowing with trailing call in fn main()" "$tuple_shadow_cli_dir"
+
+  local split_let_mut_discard_cli_dir="$TMPDIR_WORK/split-let-mut-discard-cli"
+  make_fixture_copy "$src_crate" "$split_let_mut_discard_cli_dir"
+  awk '{
+    print
+    if (index($0, "fn main() -> ExitCode {") > 0) {
+      print "    let"
+      print "    mut _f = 1usize;"
+    }
+  }' "$(to_safe_path "$split_let_mut_discard_cli_dir/src/main.rs")" > "$split_let_mut_discard_cli_dir/src/main.rs.tmp"
+  mv -- "$split_let_mut_discard_cli_dir/src/main.rs.tmp" "$split_let_mut_discard_cli_dir/src/main.rs"
+  expect_fail "multi-line split let mut _f discard inside fn main()" "$split_let_mut_discard_cli_dir"
+
+  local tuple_wildcard_cli_dir="$TMPDIR_WORK/tuple-wildcard-cli"
+  make_fixture_copy "$src_crate" "$tuple_wildcard_cli_dir"
+  awk '{
+    print
+    if (index($0, "fn main() -> ExitCode {") > 0) {
+      print "    let (_,) = (1usize,);"
+    }
+  }' "$(to_safe_path "$tuple_wildcard_cli_dir/src/main.rs")" > "$tuple_wildcard_cli_dir/src/main.rs.tmp"
+  mv -- "$tuple_wildcard_cli_dir/src/main.rs.tmp" "$tuple_wildcard_cli_dir/src/main.rs"
+  expect_fail "tuple wildcard discard let (_,) inside fn main()" "$tuple_wildcard_cli_dir"
 
   local trailing_tests_cli_dir="$TMPDIR_WORK/trailing-tests-cli"
   make_fixture_copy "$src_crate" "$trailing_tests_cli_dir"
