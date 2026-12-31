@@ -9,9 +9,7 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/check-paiml-versions.sh",
         "scripts/deploy-cadence-gate.sh",
         "scripts/export-hf-bundle.sh",
-        "scripts/dogfood-gates.sh",
         "scripts/verify-readme-shacl.sh",
-        "scripts/verify-loc-budget.sh",
         "scripts/check-caps.sh",
         "scripts/verify-self-play-scorecard.sh",
         "scripts/build-pages.sh",
@@ -45,6 +43,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/wasm32-build.ruchy",
         "scripts/verify-vs-rust.ruchy",
         "scripts/probar-wasm-smoke.ruchy",
+        "scripts/verify-loc-budget.ruchy",
+        "scripts/dogfood-gates.ruchy",
         "scripts/verify-sh-count-ratchet.ruchy",
     ] {
         let chk = Command::new(bin)
