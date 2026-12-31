@@ -318,7 +318,11 @@ pub fn check_scalar_equivalence(
 
     let within_ulp = ulp.is_some_and(|d| d <= spec.max_ulp);
     let within_abs = abs_err <= spec.abs_tol;
-    let within_rel = scale > 0.0 && abs_err <= spec.rel_tol * scale;
+    let within_rel = if scale > 0.0 {
+        ((baseline / scale) - (candidate / scale)).abs() <= spec.rel_tol
+    } else {
+        true
+    };
 
     if within_ulp || within_abs || within_rel {
         Ok(ulp)
@@ -453,7 +457,7 @@ pub fn variance_two_pass(values: &[f64]) -> f64 {
 }
 
 /// Computes the population variance using Welford's numerically stable single-pass
-/// recurrence.
+/// recurrence, with overflow-safe mean updates for extreme opposite-sign inputs.
 ///
 /// Returns `0.0` for an empty slice.
 pub fn variance_welford(values: &[f64]) -> f64 {
@@ -463,11 +467,20 @@ pub fn variance_welford(values: &[f64]) -> f64 {
     let mut mean = 0.0_f64;
     let mut m2 = 0.0_f64;
     for (idx, &x) in values.iter().enumerate() {
+        if !x.is_finite() {
+            return f64::NAN;
+        }
         let k = (idx + 1) as f64;
         let delta = x - mean;
-        mean += delta / k;
-        let delta2 = x - mean;
-        m2 += delta * delta2;
+        if delta.is_finite() {
+            mean += delta / k;
+            let delta2 = x - mean;
+            m2 += delta * delta2;
+        } else {
+            let half_delta = (x * 0.5) - (mean * 0.5);
+            mean += half_delta / (k * 0.5);
+            m2 += f64::INFINITY;
+        }
     }
     m2 / (values.len() as f64)
 }
@@ -545,7 +558,7 @@ pub fn exp_taylor_naive(x: f64) -> f64 {
     if x.is_nan() {
         return f64::NAN;
     }
-    if x >= EXP_OVERFLOW_LIMIT {
+    if x > EXP_OVERFLOW_LIMIT {
         return f64::INFINITY;
     }
     if x <= EXP_UNDERFLOW_LIMIT {
@@ -575,7 +588,7 @@ fn scale_pow2(y: f64, k: i32) -> f64 {
     } else if k < -1022 {
         let k1 = -1022;
         let k2 = k - k1;
-        (y * exact_pow2(k1)) * exact_pow2(k2)
+        (y * exact_pow2(k2)) * exact_pow2(k1)
     } else {
         y * exact_pow2(k)
     }
@@ -588,7 +601,7 @@ pub fn exp_pade_reduced(x: f64) -> f64 {
     if x.is_nan() {
         return f64::NAN;
     }
-    if x >= EXP_OVERFLOW_LIMIT {
+    if x > EXP_OVERFLOW_LIMIT {
         return f64::INFINITY;
     }
     if x <= EXP_UNDERFLOW_LIMIT {
@@ -1047,6 +1060,9 @@ mod tests {
             &spec
         )
         .is_ok());
+        // Opposite-sign f64::MAX must not false-accept when rel_tol > 1.0 (true rel_err = 2.0).
+        let wide = EquivalenceSpec::new(0, 1.1, 0.0).unwrap();
+        assert!(check_scalar_equivalence("k", "max_opp", f64::MAX, -f64::MAX, &wide).is_err());
     }
 
     #[test]
@@ -1089,6 +1105,11 @@ mod tests {
         assert!((variance_welford(&small) - 4.0).abs() < 1e-12);
         assert!(variance_welford(&[f64::INFINITY]).is_nan());
         assert!(variance_two_pass(&[f64::INFINITY]).is_nan());
+        // Extreme opposite-sign finite inputs must overflow to +Inf, never -Inf or NaN.
+        assert_eq!(variance_welford(&[1e308, -1e308]), f64::INFINITY);
+        assert_eq!(variance_two_pass(&[1e308, -1e308]), f64::INFINITY);
+        assert_eq!(variance_welford(&[1e308, -1e308, 0.0]), f64::INFINITY);
+        assert_eq!(variance_two_pass(&[1e308, -1e308, 0.0]), f64::INFINITY);
     }
 
     #[test]
@@ -1107,7 +1128,18 @@ mod tests {
     #[test]
     fn exp_pade_reduced_accurate_across_full_range() {
         for x in [
-            -720.0_f64, -50.0, -10.0, -1.0, -0.0, 0.0, 0.5, 1.0, 10.0, 50.0, 700.0,
+            -720.0_f64,
+            -50.0,
+            -10.0,
+            -1.0,
+            -0.0,
+            0.0,
+            0.5,
+            1.0,
+            10.0,
+            50.0,
+            700.0,
+            709.782_712_893_384,
         ] {
             let expected = x.exp();
             let got = exp_pade_reduced(x);

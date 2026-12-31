@@ -484,11 +484,14 @@ check_rust_safety_attrs() {
     if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("forbidden unsafe token outside crate-root #![forbid(unsafe_code)]")
     }
+    if (code ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) {
+      fail("forbidden macro_rules definition (prevents attribute/module synthesis)")
+    }
     if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
       fail("forbidden path attribute (external module loading)")
     }
-    if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])warnings([^A-Za-z0-9_]|$)/) {
-      fail("forbidden warnings lint override in attribute")
+    if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])(warnings|allow|hidden)([^A-Za-z0-9_]|$)/) {
+      fail("forbidden lint or doc-hiding override in attribute")
     }
   }
   END {
@@ -767,7 +770,7 @@ check_lib_exports() {
       }
     }
     update_depths(code)
-    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
+    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) {
       pending_cfg = 1
     }
   }
@@ -1009,11 +1012,27 @@ run_self_test() {
   printf '\nfn f() { m!(""r"\\""); unsafe {} }\n' >> "$suffix_dir/src/lib.rs"
   expect_fail "literal suffix r before quote desync" "$suffix_dir"
 
-  # 9d. Outer #[allow(warnings)] overriding #![deny(missing_docs)] must fail
+  # 9d. Outer #[allow(warnings)], #[doc(hidden)], macro_rules! path synthesis, and #[test] export gating must fail
   local allow_warn_dir="$TMPDIR_WORK/allow-warnings"
   make_fixture_copy "$src_crate" "$allow_warn_dir"
   printf '\n#[allow(warnings)]\npub fn undoc() {}\n' >> "$allow_warn_dir/src/lib.rs"
   expect_fail "outer #[allow(warnings)] override" "$allow_warn_dir"
+
+  local doc_hidden_dir="$TMPDIR_WORK/doc-hidden"
+  make_fixture_copy "$src_crate" "$doc_hidden_dir"
+  printf '\n#[doc(hidden)]\npub fn undoc_hidden() {}\n' >> "$doc_hidden_dir/src/lib.rs"
+  expect_fail "outer #[doc(hidden)] missing_docs bypass" "$doc_hidden_dir"
+
+  local macro_path_dir="$TMPDIR_WORK/macro-path"
+  make_fixture_copy "$src_crate" "$macro_path_dir"
+  printf '\nmacro_rules! load_ext { (\044k:ident) => { #[\044k = "/outside.rs"] pub mod evil; }; }\nload_ext!(path);\n' >> "$macro_path_dir/src/lib.rs"
+  expect_fail "macro_rules! path attribute synthesis" "$macro_path_dir"
+
+  local test_gate_dir="$TMPDIR_WORK/test-gate-fn"
+  make_fixture_copy "$src_crate" "$test_gate_dir"
+  awk '{ if (index($0, "pub fn verify_all_definitions(") > 0) print "#[test]"; print }' "$(to_safe_path "$test_gate_dir/src/lib.rs")" > "$test_gate_dir/src/lib.rs.tmp"
+  mv -- "$test_gate_dir/src/lib.rs.tmp" "$test_gate_dir/src/lib.rs"
+  expect_fail "#[test] gated required pub fn verify_all_definitions" "$test_gate_dir"
 
   # 10. Parenthesized macro invocation wrapping pub fn must fail
   local macro_fn_dir="$TMPDIR_WORK/macro-fn"
