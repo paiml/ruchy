@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "replace-definition-search"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Standalone zero-dependency definition-level algebraic rewrite search and equivalence harness for Ruchy"
