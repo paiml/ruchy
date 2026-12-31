@@ -17,5 +17,6 @@ ruchy-lower
 ruchy-oracle
 ruchy-prof
 ruchy-quant
+ruchy-sealed-bench
 ruchy-self-check
 ruchy-session
