@@ -72,6 +72,12 @@ fn hash_ty(t: &Ty, h: &mut u64) {
     }
 }
 
+pub(super) fn hash_ty_val(t: &Ty) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    hash_ty(t, &mut h);
+    h
+}
+
 fn hash_state(name: &str, args: &[Ty]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     hash_str(name, &mut h);
@@ -79,71 +85,121 @@ fn hash_state(name: &str, args: &[Ty]) -> u64 {
     h
 }
 
-fn ty_mentions_all(ts: &[Ty], target: &str) -> bool {
+fn collect_edges_all(ts: &[Ty], names: &[&str], out: &mut Vec<usize>) {
     for t in ts {
-        if ty_mentions(t, target) {
-            return true;
-        }
+        collect_edges(t, names, out);
     }
-    false
 }
 
-fn ty_mentions(t: &Ty, target: &str) -> bool {
+fn collect_edges(t: &Ty, names: &[&str], out: &mut Vec<usize>) {
     match t {
-        Ty::Vec(e, _) | Ty::Secret(e) => ty_mentions(e, target),
-        Ty::Tuple(xs) => ty_mentions_all(xs, target),
-        Ty::Fn(ps, r) => ty_mentions_all(ps, target) || ty_mentions(r, target),
-        Ty::Named(n, xs) => n == target || ty_mentions_all(xs, target),
-        _ => false,
-    }
-}
-
-fn body_mentions(body: &TypeDefBody, target: &str) -> bool {
-    match body {
-        TypeDefBody::Record(fs) => {
-            for (_, ft) in fs {
-                if ty_mentions(ft, target) {
-                    return true;
+        Ty::Vec(e, _) | Ty::Secret(e) => collect_edges(e, names, out),
+        Ty::Tuple(xs) => collect_edges_all(xs, names, out),
+        Ty::Fn(ps, r) => {
+            collect_edges_all(ps, names, out);
+            collect_edges(r, names, out);
+        }
+        Ty::Named(n, xs) => {
+            if let Ok(j) = names.binary_search(&n.as_str()) {
+                if !out.contains(&j) {
+                    out.push(j);
                 }
             }
-            false
+            collect_edges_all(xs, names, out);
         }
-        TypeDefBody::Variants(vs) => {
-            for (_, vts) in vs {
-                if ty_mentions_all(vts, target) {
-                    return true;
+        _ => {}
+    }
+}
+
+fn build_type_graph(module: &Module) -> (Vec<&str>, Vec<Vec<usize>>) {
+    let mut names = Vec::with_capacity(module.types.len());
+    for k in module.types.keys() {
+        names.push(k.as_str());
+    }
+    let mut adj = Vec::with_capacity(names.len());
+    for def in module.types.values() {
+        let mut edges = Vec::new();
+        match &def.body {
+            TypeDefBody::Record(fs) => {
+                for (_, ft) in fs {
+                    collect_edges(ft, &names, &mut edges);
                 }
             }
-            false
+            TypeDefBody::Variants(vs) => {
+                for (_, vts) in vs {
+                    collect_edges_all(vts, &names, &mut edges);
+                }
+            }
         }
+        adj.push(edges);
+    }
+    (names, adj)
+}
+
+struct Tarjan<'a> {
+    adj: &'a [Vec<usize>],
+    next_idx: usize,
+    index: Vec<usize>,
+    low: Vec<usize>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    scc_id: Vec<usize>,
+    scc_size: Vec<usize>,
+}
+
+fn tarjan_pop(t: &mut Tarjan<'_>, v: usize) {
+    let id = t.scc_size.len();
+    let mut sz = 0usize;
+    while let Some(w) = t.stack.pop() {
+        t.on_stack[w] = false;
+        t.scc_id[w] = id;
+        sz += 1;
+        if w == v {
+            break;
+        }
+    }
+    t.scc_size.push(sz);
+}
+
+fn tarjan_visit(t: &mut Tarjan<'_>, v: usize) {
+    t.index[v] = t.next_idx;
+    t.low[v] = t.next_idx;
+    t.next_idx += 1;
+    t.stack.push(v);
+    t.on_stack[v] = true;
+    for &w in &t.adj[v] {
+        if t.index[w] == usize::MAX {
+            tarjan_visit(t, w);
+            if t.low[w] < t.low[v] {
+                t.low[v] = t.low[w];
+            }
+        } else if t.on_stack[w] && t.index[w] < t.low[v] {
+            t.low[v] = t.index[w];
+        }
+    }
+    if t.low[v] == t.index[v] {
+        tarjan_pop(t, v);
     }
 }
 
-fn can_reach_root<'a>(module: &'a Module, root: &'a str) -> Vec<&'a str> {
-    let mut reach = vec![root];
-    let mut idx = 0;
-    while idx < reach.len() {
-        let target = reach[idx];
-        idx += 1;
-        for (cand, def) in &module.types {
-            let c = cand.as_str();
-            if !reach.contains(&c) && body_mentions(&def.body, target) {
-                reach.push(c);
-            }
+fn compute_sccs(adj: &[Vec<usize>]) -> (Vec<usize>, Vec<usize>) {
+    let n = adj.len();
+    let mut t = Tarjan {
+        adj,
+        next_idx: 0,
+        index: vec![usize::MAX; n],
+        low: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::with_capacity(n),
+        scc_id: vec![0; n],
+        scc_size: Vec::new(),
+    };
+    for v in 0..n {
+        if t.index[v] == usize::MAX {
+            tarjan_visit(&mut t, v);
         }
     }
-    reach
-}
-
-fn is_recursive_root(module: &Module, root: &str, reach: &[&str]) -> bool {
-    for &u in reach {
-        if let Some(def) = module.types.get(u) {
-            if body_mentions(&def.body, root) {
-                return true;
-            }
-        }
-    }
-    false
+    (t.scc_id, t.scc_size)
 }
 
 fn charge_all(ts: &[Ty], budget: &mut usize) -> bool {
@@ -252,10 +308,11 @@ pub(super) fn subst_bounded(t: &Ty, params: &[String], args: &[Ty], name: &str) 
 }
 
 struct CheckState<'a> {
-    module: &'a Module,
+    names: &'a [&'a str],
+    scc_id: &'a [usize],
+    root_scc: usize,
     root: &'a str,
     root_params: &'a [String],
-    reach: Vec<&'a str>,
     seen: Vec<(&'a str, u64, Vec<Ty>)>,
     total_nodes: usize,
 }
@@ -268,13 +325,13 @@ fn push_named_all(st: &mut CheckState<'_>, ts: &[Ty]) -> R<()> {
 }
 
 fn record_named(st: &mut CheckState<'_>, name: &str, args: &[Ty]) -> R<()> {
-    let Some((key, _)) = st.module.types.get_key_value(name) else {
+    let Ok(idx) = st.names.binary_search(&name) else {
         return push_named_all(st, args);
     };
-    let k = key.as_str();
-    if !st.reach.contains(&k) {
+    if st.scc_id[idx] != st.root_scc {
         return push_named_all(st, args);
     }
+    let k = st.names[idx];
     if k == st.root && args_grow(args, st.root_params) {
         return Err(format!(
             "non-regular recursive type `{}` grows its type arguments and cannot be monomorphized",
@@ -287,10 +344,16 @@ fn record_named(st: &mut CheckState<'_>, name: &str, args: &[Ty]) -> R<()> {
             return Ok(());
         }
     }
-    let mut rem = MAX_TOTAL_NODES.saturating_sub(st.total_nodes);
-    if st.seen.len() >= MAX_REGULAR_STATES || !charge_all(args, &mut rem) {
+    if st.seen.len() >= MAX_REGULAR_STATES {
         return Err(format!(
             "non-regular recursive type `{}` exceeds monomorphization state limit ({MAX_REGULAR_STATES})",
+            st.root
+        ));
+    }
+    let mut rem = MAX_TOTAL_NODES.saturating_sub(st.total_nodes);
+    if !charge_all(args, &mut rem) {
+        return Err(format!(
+            "non-regular recursive type `{}` exceeds monomorphization node limit ({MAX_TOTAL_NODES})",
             st.root
         ));
     }
@@ -323,21 +386,25 @@ fn expand_field(st: &mut CheckState<'_>, cur_def: &TypeDef, cur_args: &[Ty], ft:
     push_named(st, &inst)
 }
 
-fn check_root(module: &Module, root: &str, def: &TypeDef) -> R<()> {
-    let reach = can_reach_root(module, root);
-    if !is_recursive_root(module, root, &reach) {
-        return Ok(());
-    }
+fn check_root(
+    module: &Module,
+    names: &[&str],
+    scc_id: &[usize],
+    root_scc: usize,
+    root: &str,
+    def: &TypeDef,
+) -> R<()> {
     let mut init = Vec::with_capacity(def.params.len());
     for p in &def.params {
         init.push(Ty::Param(p.clone()));
     }
     let h = hash_state(root, &init);
     let mut st = CheckState {
-        module,
+        names,
+        scc_id,
+        root_scc,
         root,
         root_params: &def.params,
-        reach,
         seen: vec![(root, h, init)],
         total_nodes: def.params.len(),
     };
@@ -370,12 +437,20 @@ fn check_root(module: &Module, root: &str, def: &TypeDef) -> R<()> {
 /// Refuses non-regular (polymorphically recursive) declared types whose type
 /// arguments grow along a recursion cycle.
 pub(super) fn check_regular(module: &Module) -> R<()> {
-    crate::stack::deep(|| {
-        for (name, def) in &module.types {
-            check_root(module, name.as_str(), def)?;
+    let (names, adj) = build_type_graph(module);
+    let (scc_id, scc_size) = compute_sccs(&adj);
+    for (i, &name) in names.iter().enumerate() {
+        let is_rec = scc_size[scc_id[i]] > 1 || adj[i].contains(&i);
+        if !is_rec {
+            continue;
         }
-        Ok(())
-    })
+        let def = &module.types[name];
+        if def.params.is_empty() {
+            continue;
+        }
+        check_root(module, &names, &scc_id, scc_id[i], name, def)?;
+    }
+    Ok(())
 }
 
 /// The `Held` of the emitted program.
@@ -439,6 +514,9 @@ impl<T> std::ops::Deref for Held<T> {
 impl Emit<'_> {
     /// Whether a value of type `from` can hold one of type `to`.
     fn leads(&self, from: &Ty, to: &Ty, seen: &mut Vec<Ty>) -> R<bool> {
+        if !matches!(bare(from), Ty::Vec(..) | Ty::Tuple(_) | Ty::Named(..)) {
+            return Ok(false);
+        }
         let key = plain(from, false);
         if key == *to {
             return Ok(true);
@@ -518,7 +596,7 @@ impl Emit<'_> {
     /// Writes the structs and enums, those their fields need too.
     pub(super) fn types(&mut self) -> R<()> {
         let mut i = 0;
-        while let Some(t) = self.made.get(i).cloned() {
+        while let Some((_, t)) = self.made.get(i).cloned() {
             if i >= MAX_MONO_TYPES {
                 return Err(format!(
                     "type monomorphization limit ({MAX_MONO_TYPES}) exceeded at `{t}`"

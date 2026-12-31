@@ -378,3 +378,25 @@ fn wrapper_before_nonregular_type_names_offending_type_and_finishes_fast() {
         "diagnostic must name the offending SCC type: {err}"
     );
 }
+
+#[test]
+fn large_acyclic_chain_and_monomorphic_scc_partner_behave_cleanly() {
+    let mut chain = String::from("type T0 := { x : Int }\n");
+    for i in 1..500 {
+        let prev = i - 1;
+        chain.push_str(&format!("type T{i} := {{ x : T{prev} }}\n"));
+    }
+    chain.push_str("def main : T0 := { x := 1 }\n");
+    emit_result(&chain).expect("500-type acyclic chain must finish quickly without false error");
+
+    let referenced_nonrec =
+        "type Z := { a : A }\ntype A := { b : B }\ntype B := { x : Int }\ndef main : Z := { a := { b := { x := 1 } } }\n";
+    emit_result(referenced_nonrec).expect("referenced non-recursive types must be accepted");
+
+    let mono_partner = "type A := | AEnd | AGo (B Int)\ntype B a := | BEnd | BGo A | BGrow (B (a, a))\ndef main : A := AEnd\n";
+    let err = emit_result(mono_partner).expect_err("growing parametric partner must be refused");
+    assert!(
+        err.contains("`B`") && !err.contains("`A`"),
+        "diagnostic must name parametric `B`, not 0-param `A`: {err}"
+    );
+}

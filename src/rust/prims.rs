@@ -258,7 +258,7 @@ impl<'m> Emit<'m> {
             "json_get" => self.io(&format!("{{ let src = {}; let path = {}; json_get(&src, &path) }}", arg(0)?, arg(1)?), ret)?,
             "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
-                let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));
+                let (tri_ty, diag_ty) = (self.made(tys[3])?, self.made(tys[4])?);
                 self.solve_result(
                     &format!(
                         "trsm_f32(&{}, {}, {}, matches!(&*{}, {tri_ty}::V1()), matches!(&*{}, {diag_ty}::V0()), &{})",
@@ -268,7 +268,7 @@ impl<'m> Emit<'m> {
                 )?
             }
             "philox" => {
-                let opt = self.made(ret);
+                let opt = self.made(ret)?;
                 format!(
                     "{{ match philox4x32_10(&{}, &{})? {{ None => Rc::new({opt}::V0()), Some(v) => Rc::new({opt}::V1(v)) }} }}",
                     arg(0)?, arg(1)?
@@ -290,7 +290,7 @@ impl<'m> Emit<'m> {
     fn solve_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (_, failed) =
             Self::result_args(ret, "a solve built-in gives a value that is no `Result`")?;
-        let (result, error) = (self.made(ret), solve_error(&self.made(failed)));
+        let (result, error) = (self.made(ret)?, solve_error(&self.made(failed)?));
         Ok(format!(
             "{{ match {call}? {{ Ok(v) => Rc::new({result}::V0(Rc::new(v))), Err(e) => Rc::new({result}::V1(Rc::new({error}))) }} }}"
         ))
@@ -308,7 +308,7 @@ impl<'m> Emit<'m> {
         Ok(if v == 0 {
             format!("match &r{a} {{ Ok(x) => x, Err(_) => {other} }}")
         } else {
-            let error = solve_error(&self.made(failed));
+            let error = solve_error(&self.made(failed)?);
             format!("match r{a} {{ Err(e) => Rc::new({error}), Ok(_) => {other} }}")
         })
     }
@@ -316,9 +316,9 @@ impl<'m> Emit<'m> {
     fn fft_result(&mut self, call: &str, ret: &Ty, pair: bool) -> R<String> {
         let (ok_ty, failed) =
             Self::result_args(ret, "an FFT built-in gives a value that is no `Result`")?;
-        let (result, error) = (self.made(ret), self.made(failed));
+        let (result, error) = (self.made(ret)?, self.made(failed)?);
         let ok_arm = if pair {
-            let p = self.made(ok_ty);
+            let p = self.made(ok_ty)?;
             format!("Ok((a, b)) => Rc::new({result}::V0({p}(a, b)))")
         } else {
             format!("Ok(v) => Rc::new({result}::V0(v))")
@@ -330,9 +330,9 @@ impl<'m> Emit<'m> {
 
     fn tensor_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (ok_ty, failed) = Self::result_args(ret, "tensor built-in must return Result")?;
-        let (res, err) = (self.made(ret), self.made(failed));
+        let (res, err) = (self.made(ret)?, self.made(failed)?);
         let ok_arm = if matches!(bare(ok_ty), Ty::Tuple(_)) {
-            let tup = self.made(ok_ty);
+            let tup = self.made(ok_ty)?;
             format!("Ok((a, b)) => Rc::new({res}::V0({tup}(a, b)))")
         } else {
             format!("Ok(v) => Rc::new({res}::V0(v))")
@@ -344,7 +344,7 @@ impl<'m> Emit<'m> {
 
     fn knn_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (ok_ty, failed) = Self::result_args(ret, "knn built-in must return Result")?;
-        let (res, tup, err) = (self.made(ret), self.made(ok_ty), self.made(failed));
+        let (res, tup, err) = (self.made(ret)?, self.made(ok_ty)?, self.made(failed)?);
         Ok(format!(
             "{{ match {call}? {{ Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c))), Err((tag, arg)) => {{ let e = match tag {{ 0 => {err}::V0(), 1 => {err}::V1(), 2 => {err}::V2(), 3 => {err}::V3(), 4 => {err}::V4(arg), 5 => {err}::V5(arg), _ => {err}::V6() }}; Rc::new({res}::V1(Rc::new(e))) }} }} }}"
         ))
@@ -352,14 +352,14 @@ impl<'m> Emit<'m> {
 
     fn sparse_result(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (ok_ty, failed) = Self::result_args(ret, "sparse built-in must return Result")?;
-        let (res, err) = (self.made(ret), self.made(failed));
+        let (res, err) = (self.made(ret)?, self.made(failed)?);
         let ok_arm = match bare(ok_ty) {
             Ty::Tuple(ts) if ts.len() == 6 => {
-                let tup = self.made(ok_ty);
+                let tup = self.made(ok_ty)?;
                 format!("Ok((a, b, c, d, e, f)) => Rc::new({res}::V0({tup}(a, b, c, d, e, f)))")
             }
             Ty::Tuple(_) => {
-                let tup = self.made(ok_ty);
+                let tup = self.made(ok_ty)?;
                 format!("Ok((a, b, c)) => Rc::new({res}::V0({tup}(a, b, c)))")
             }
             _ => format!("Ok(v) => Rc::new({res}::V0(v))"),
@@ -372,14 +372,14 @@ impl<'m> Emit<'m> {
     fn io(&mut self, call: &str, ret: &Ty) -> R<String> {
         let (ok_ty, failed) =
             Self::result_args(ret, "an `io` built-in gives a value that is no `Result`")?;
-        let (result, error) = (self.made(ret), self.made(failed));
+        let (result, error) = (self.made(ret)?, self.made(failed)?);
         let ok_arm = match bare(ok_ty) {
             Ty::Tuple(ts) if ts.is_empty() => {
-                let unit = self.made(ok_ty);
+                let unit = self.made(ok_ty)?;
                 format!("Ok(()) => Rc::new({result}::V0({unit}()))")
             }
             Ty::Tuple(ts) if ts.len() == 3 => {
-                let tup = self.made(ok_ty);
+                let tup = self.made(ok_ty)?;
                 format!("Ok((a, b, c)) => Rc::new({result}::V0({tup}(a, b, c)))")
             }
             _ => format!("Ok(n) => Rc::new({result}::V0(n))"),

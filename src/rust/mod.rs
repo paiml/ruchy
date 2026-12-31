@@ -350,9 +350,9 @@ struct Emit<'m> {
     /// The functions that do nothing but compute.
     pure: HashSet<&'m str>,
     /// The types written as a struct or an enum: `T0`, `T1` and so on.
-    made: Vec<Ty>,
+    made: Vec<(u64, Ty)>,
     /// The types with a function that writes their values: `show0`.
-    shows: Vec<Ty>,
+    shows: Vec<(u64, Ty)>,
     /// The labels of what a `break` can leave, innermost last.
     labels: Vec<u32>,
     label: u32,
@@ -606,7 +606,7 @@ pub fn emit_proven_with_schedule(
     schedule: RustSchedule,
 ) -> R<String> {
     module.verify_types()?;
-    written(module, file, proofs(module, found)?, schedule)
+    crate::stack::deep(|| written(module, file, proofs(module, found)?, schedule))
 }
 
 /// The module as a Rust source file. `file` is the name the program has
@@ -618,7 +618,7 @@ pub fn emit(module: &Module, file: &str) -> R<String> {
 /// As [`emit`], parameterized by a provably bit-exact [`RustSchedule`] (`S0..S3`).
 pub fn emit_with_schedule(module: &Module, file: &str, schedule: RustSchedule) -> R<String> {
     module.verify_types()?;
-    written(module, file, HashMap::default(), schedule)
+    crate::stack::deep(|| written(module, file, HashMap::default(), schedule))
 }
 
 fn written(
@@ -665,7 +665,7 @@ fn written(
     for (i, f) in module.fns.iter().enumerate() {
         e.func(i, f)?;
     }
-    let show = e.show(&module.fns[main].ret);
+    let show = e.show(&module.fns[main].ret)?;
     let _ = writeln!(
         e.out,
         "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, regs: 0, out: std::io::stdout() }};\n    \
@@ -731,13 +731,22 @@ impl<'m> Emit<'m> {
     }
 
     /// The struct or the enum of a tuple, function or declared type.
-    fn made(&mut self, t: &Ty) -> String {
+    fn made(&mut self, t: &Ty) -> R<String> {
         let t = plain(t, false);
-        let at = self.made.iter().position(|m| *m == t).unwrap_or_else(|| {
-            self.made.push(t);
-            self.made.len() - 1
-        });
-        format!("T{at}")
+        let h = held::hash_ty_val(&t);
+        for (i, (mh, mt)) in self.made.iter().enumerate() {
+            if *mh == h && *mt == t {
+                return Ok(format!("T{i}"));
+            }
+        }
+        if self.made.len() >= held::MAX_MONO_TYPES {
+            return Err(format!(
+                "type monomorphization limit ({}) exceeded at `{t}`",
+                held::MAX_MONO_TYPES
+            ));
+        }
+        self.made.push((h, t));
+        Ok(format!("T{}", self.made.len() - 1))
     }
 
     /// The Rust type of a value of type `t`.
@@ -751,9 +760,9 @@ impl<'m> Emit<'m> {
             Ty::Str => "Rc<str>".to_string(),
             Ty::Vec(e, _) => format!("Rc<Vec<{}>>", self.ty(e)?),
             Ty::Secret(t) => self.ty(t)?,
-            Ty::Tuple(_) | Ty::Fn(..) => self.made(t),
-            Ty::Named(name, _) if self.sum(name)? => format!("Rc<{}>", self.made(t)),
-            Ty::Named(..) => self.made(t),
+            Ty::Tuple(_) | Ty::Fn(..) => self.made(t)?,
+            Ty::Named(name, _) if self.sum(name)? => format!("Rc<{}>", self.made(t)?),
+            Ty::Named(..) => self.made(t)?,
             Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
         })
     }
@@ -798,13 +807,22 @@ impl<'m> Emit<'m> {
     }
 
     /// The function that writes a value of type `t`.
-    fn show(&mut self, t: &Ty) -> String {
+    fn show(&mut self, t: &Ty) -> R<String> {
         let t = plain(t, true);
-        let at = self.shows.iter().position(|s| *s == t).unwrap_or_else(|| {
-            self.shows.push(t);
-            self.shows.len() - 1
-        });
-        format!("show{at}")
+        let h = held::hash_ty_val(&t);
+        for (i, (sh, st)) in self.shows.iter().enumerate() {
+            if *sh == h && *st == t {
+                return Ok(format!("show{i}"));
+            }
+        }
+        if self.shows.len() >= held::MAX_MONO_TYPES {
+            return Err(format!(
+                "type monomorphization limit ({}) exceeded at `{t}`",
+                held::MAX_MONO_TYPES
+            ));
+        }
+        self.shows.push((h, t));
+        Ok(format!("show{}", self.shows.len() - 1))
     }
 
     /// The fields of a declared type used with these arguments: of a
@@ -841,7 +859,7 @@ impl<'m> Emit<'m> {
     /// Writes the functions that write values, those they call too.
     fn show_fns(&mut self) -> R<()> {
         let mut i = 0;
-        while let Some(t) = self.shows.get(i).cloned() {
+        while let Some((_, t)) = self.shows.get(i).cloned() {
             if i >= held::MAX_MONO_TYPES {
                 return Err(format!(
                     "type monomorphization limit ({}) exceeded at `{t}`",
@@ -860,7 +878,12 @@ impl<'m> Emit<'m> {
     }
 
     /// `open a, b close`, each field after its name if it has one.
-    fn show_fields(&mut self, open: char, close: char, fields: &[(Option<String>, Ty)]) -> String {
+    fn show_fields(
+        &mut self,
+        open: char,
+        close: char,
+        fields: &[(Option<String>, Ty)],
+    ) -> R<String> {
         let mut text = format!("    out.push({open:?});\n");
         for (i, (name, t)) in fields.iter().enumerate() {
             let mut before = if i > 0 { ", " } else { "" }.to_string();
@@ -870,14 +893,14 @@ impl<'m> Emit<'m> {
             if !before.is_empty() {
                 let _ = writeln!(text, "    out.push_str({before:?});");
             }
-            let _ = writeln!(text, "    {}(&v.{i}, false, out);", self.show(t));
+            let _ = writeln!(text, "    {}(&v.{i}, false, out);", self.show(t)?);
         }
         let _ = writeln!(text, "    out.push({close:?});");
-        text
+        Ok(text)
     }
 
-    fn show_variants(&mut self, t: &Ty, variants: &[(String, Vec<Ty>)]) -> String {
-        let made = self.made(t);
+    fn show_variants(&mut self, t: &Ty, variants: &[(String, Vec<Ty>)]) -> R<String> {
+        let made = self.made(t)?;
         let mut text = "    match &**v {\n".to_string();
         for (v, (name, ts)) in variants.iter().enumerate() {
             let binds = listed((0..ts.len()).map(|k| format!("a{k}")));
@@ -888,7 +911,7 @@ impl<'m> Emit<'m> {
             }
             let _ = writeln!(text, "            out.push_str({name:?});");
             for (k, t) in ts.iter().enumerate() {
-                let show = self.show(t);
+                let show = self.show(t)?;
                 let _ = writeln!(
                     text,
                     "            out.push(' ');\n            {show}(a{k}, true, out);"
@@ -899,7 +922,7 @@ impl<'m> Emit<'m> {
             }
             text += "        }\n";
         }
-        text + "    }\n"
+        Ok(text + "    }\n")
     }
 
     fn show_body(&mut self, t: &Ty) -> R<String> {
@@ -917,15 +940,15 @@ impl<'m> Emit<'m> {
                 "    out.push('[');\n    for (i, x) in v.iter().enumerate() {{\n        \
                  if i > 0 {{\n            out.push_str(\", \");\n        }}\n        \
                  {}(x, false, out);\n    }}\n    out.push(']');\n",
-                self.show(e)
+                self.show(e)?
             ),
             Ty::Tuple(ts) => {
                 let fields: Vec<_> = ts.iter().map(|t| (None, t.clone())).collect();
-                self.show_fields('(', ')', &fields)
+                self.show_fields('(', ')', &fields)?
             }
             Ty::Named(name, args) if self.sum(name)? => {
                 let variants = self.fields(name, args)?;
-                self.show_variants(t, &variants)
+                self.show_variants(t, &variants)?
             }
             Ty::Named(name, args) => {
                 let fields = self.fields(name, args)?;
@@ -933,7 +956,7 @@ impl<'m> Emit<'m> {
                     .into_iter()
                     .flat_map(|(name, ts)| ts.into_iter().map(move |t| (Some(name.clone()), t)))
                     .collect();
-                self.show_fields('{', '}', &fields)
+                self.show_fields('{', '}', &fields)?
             }
             Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
         })
@@ -1490,7 +1513,7 @@ impl<'m> Emit<'m> {
                 (*d, format!("{made}({})", self.kept(f, *d, items)?))
             }
             Op::Variant(d, v, items) => {
-                let made = self.made(reg_ty(f, *d)?);
+                let made = self.made(reg_ty(f, *d)?)?;
                 let items = self.kept(f, *d, items)?;
                 (*d, format!("Rc::new({made}::V{v}({items}))"))
             }
@@ -1504,7 +1527,7 @@ impl<'m> Emit<'m> {
                 (*d, self.lent_field(reg_ty(f, *a)?, *a, *v)?)
             }
             Op::IsVariant(d, a, v) => {
-                let made = self.made(reg_ty(f, *a)?);
+                let made = self.made(reg_ty(f, *a)?)?;
                 (*d, format!("matches!(&*r{a}, {made}::V{v}(..))"))
             }
             Op::Payload(d, a, v, k) => (*d, self.payload(reg_ty(f, *a)?, *a, *v, *k)?),
@@ -1544,7 +1567,7 @@ impl<'m> Emit<'m> {
             return Err("a field a variant does not have".to_string());
         };
         let x = self.copied(t, field, "x")?;
-        let made = self.made(t);
+        let made = self.made(t)?;
         let binds = (0..fields.len()).map(|i| if i == k as usize { "x" } else { "_" }.to_string());
         Ok(format!(
             "match &*r{a} {{ {made}::V{v}({}) => {x}, _ => return Err(Box::new(Fault::Internal(\"a field of another variant\"))) }}",
@@ -1559,7 +1582,7 @@ impl<'m> Emit<'m> {
             return Err("a function held as a value that is not one".to_string());
         };
         let at = self.fn_at(name)?;
-        let made = self.made(t);
+        let made = self.made(t)?;
         let ps = self.tys(ps)?;
         let mut lets = String::new();
         let mut args = String::new();
@@ -1582,7 +1605,7 @@ impl<'m> Emit<'m> {
         let Ty::Fn(ps, ret) = bare(t) else {
             return Err("a built-in held as a value that is not a function".to_string());
         };
-        let made = self.made(t);
+        let made = self.made(t)?;
         let rust = self.tys(ps)?;
         let takes: String = (rust.iter().enumerate())
             .map(|(k, p)| format!(", a{k}: {p}"))
