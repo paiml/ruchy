@@ -664,12 +664,12 @@ fn written(
     for (i, f) in module.fns.iter().enumerate() {
         e.func(i, f)?;
     }
-    let show = e.show(&module.fns[main].ret);
+    let _ = e.show(&module.fns[main].ret);
     let _ = writeln!(
         e.out,
         "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, regs: 0, out: std::io::stdout() }};\n    \
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
-         show(Show::{show}(&v, false), &mut s);\n            s.push('\\n');\n            \
+         show(&v, false, &mut s);\n            s.push('\\n');\n            \
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
          Err(fault) => {{\n            \
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
@@ -826,12 +826,25 @@ impl<'m> Emit<'m> {
         })
     }
 
-    /// Writes `enum Show` and `fn show`, without recursion so values of any
-    /// depth can be printed.
+    /// Writes `fn show` (flat for a single leaf type, or iterative with
+    /// `enum Show` so nested values of any depth can be printed).
     fn show_fns(&mut self) -> R<()> {
-        let mut variants = String::from("\nenum Show<'a> { Str(&'static str)");
-        let mut arms = String::new();
-        let mut i = 0;
+        let Some(t0) = self.shows.first().cloned() else {
+            return Ok(());
+        };
+        let rust0 = self.ty(&t0)?;
+        let body0 = self.show_body(&t0)?;
+        if self.shows.len() == 1 && !body0.contains("work.push(") {
+            let _ = writeln!(
+                self.out,
+                "\nfn show(v: &{rust0}, arg: bool, out: &mut String) {{\n    {}\n}}",
+                body0.trim()
+            );
+            return Ok(());
+        }
+        let mut variants = format!("\nenum Show<'a> {{ Str(&'static str), S0(&'a {rust0}, bool)");
+        let mut arms = format!("        Show::S0(v, arg) => {{ {} }}\n", body0.trim());
+        let mut i = 1;
         while let Some(t) = self.shows.get(i).cloned() {
             let rust = self.ty(&t)?;
             let _ = write!(variants, ", S{i}(&'a {rust}, bool)");
@@ -843,8 +856,8 @@ impl<'m> Emit<'m> {
         self.out.push_str(&variants);
         let _ = writeln!(
             self.out,
-            "fn show(first: Show<'_>, out: &mut String) {{\n    \
-             let mut work = vec![first];\n    \
+            "fn show(v: &{rust0}, arg: bool, out: &mut String) {{\n    \
+             let mut work = vec![Show::S0(v, arg)];\n    \
              while let Some(item) = work.pop() {{ match item {{\n        \
              Show::Str(s) => out.push_str(s),\n{arms}    }}}}\n}}"
         );
