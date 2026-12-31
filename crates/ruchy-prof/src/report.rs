@@ -53,7 +53,16 @@ pub fn sanitize_md_code_cell(s: &str) -> String {
             '\\' => clean.push_str("\\\\"),
             '|' => clean.push_str("\\|"),
             c if c.is_control()
-                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') =>
+                || matches!(
+                    c,
+                    '\u{061C}'
+                        | '\u{200E}'
+                        | '\u{200F}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}'
+                ) =>
             {
                 let code = c as u32;
                 if code <= 0xff {
@@ -66,7 +75,7 @@ pub fn sanitize_md_code_cell(s: &str) -> String {
         }
     }
     if clean.is_empty() {
-        return String::from("<empty>");
+        return String::from("(empty)");
     }
     let (mut max_run, mut cur_run) = (0usize, 0usize);
     for b in clean.bytes() {

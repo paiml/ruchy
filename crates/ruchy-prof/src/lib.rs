@@ -500,13 +500,15 @@ mod tests {
         assert!(!md.contains("infx"), "unexpected infx in markdown:\n{md}");
         assert!(md.contains("n/a"));
 
-        // Empty string, single space, C1 controls, and Bidi overrides
-        assert_eq!(sanitize_md_code_cell(""), "<empty>");
+        // Empty string, single space, C1 controls, Bidi overrides, and Unicode line separators
+        assert_eq!(sanitize_md_code_cell(""), "(empty)");
         assert_eq!(sanitize_md_code_cell(" "), "` `");
-        let c1_bidi = sanitize_md_code_cell("a\u{0085}\u{009b}\u{202e}b");
+        let c1_bidi = sanitize_md_code_cell("a\u{0085}\u{009b}\u{202e}\u{2028}\u{200f}b");
         assert!(c1_bidi.contains("\\x85"));
         assert!(c1_bidi.contains("\\x9b"));
         assert!(c1_bidi.contains("\\u{202e}"));
+        assert!(c1_bidi.contains("\\u{2028}"));
+        assert!(c1_bidi.contains("\\u{200f}"));
     }
 
     #[test]
