@@ -359,13 +359,15 @@ pub(super) fn build_fma_f64_helper_body() -> Vec<u8> {
         c.push(0x83); // i64.and
         lset(&mut c, e);
     }
-    // Special path: any NaN or Inf -> canonicalized a * b + c.
-    for &e in &[ea, eb, ec] {
+    // Special path: NaN/Inf in a or b -> canonicalized a * b + c;
+    // finite a and b with NaN/Inf in c -> canonicalized c (avoids finite a*b
+    // overflowing to opposite-sign Inf and cancelling c to NaN).
+    for &e in &[ea, eb] {
         lget(&mut c, e);
         i64c(&mut c, 0x7ff);
         c.push(0x51); // i64.eq
     }
-    c.extend_from_slice(&[0x72, 0x72, 0x04, 0x40]);
+    c.extend_from_slice(&[0x72, 0x04, 0x40]);
     lget(&mut c, 0);
     lget(&mut c, 1);
     c.push(0xa2);
@@ -375,6 +377,14 @@ pub(super) fn build_fma_f64_helper_body() -> Vec<u8> {
     f64c(&mut c, f64::NAN);
     lget(&mut c, rf);
     lget(&mut c, rf);
+    c.extend_from_slice(&[0x61, 0x1b, 0x0f, 0x0b]);
+    lget(&mut c, ec);
+    i64c(&mut c, 0x7ff);
+    c.extend_from_slice(&[0x51, 0x04, 0x40]);
+    lget(&mut c, 2);
+    f64c(&mut c, f64::NAN);
+    lget(&mut c, 2);
+    lget(&mut c, 2);
     c.extend_from_slice(&[0x61, 0x1b, 0x0f, 0x0b]);
     // Finite zero fast paths: a==0 || b==0 -> a*b+c; else c==0 -> a*b (keeps sign).
     for &u in &[ua, ub] {
@@ -698,7 +708,22 @@ fn emit_fma_f64_align_add(c: &mut Vec<u8>, r: [u32; 13]) {
     i64c(c, 64);
     c.push(0x7d);
     lset(c, ep);
-    c.push(0x0b);
+    lget(c, hi);
+    i64c(c, 0);
+    c.extend_from_slice(&[0x53, 0x04, 0x40]); // bit 63 of old lo was set
+    lget(c, hi);
+    i64c(c, 63);
+    c.push(0x86);
+    lset(c, lo);
+    lget(c, hi);
+    i64c(c, 1);
+    c.push(0x88);
+    lset(c, hi);
+    lget(c, ep);
+    i64c(c, 1);
+    c.push(0x7c);
+    lset(c, ep);
+    c.extend_from_slice(&[0x0b, 0x0b]);
     lget(c, hi);
     c.push(0x79);
     i64c(c, 1);

@@ -1,7 +1,8 @@
 -- The number of cases below where `fma_f64 a b c` is not `a * b + c` rounded
 -- once. Covers Veltkamp-overflow exponents, intermediate product overflow
 -- cancelled by `c`, `TwoSum` overflow, subnormal sticky rounding, signed zero
--- underflow, ties-to-even, exact cancellation, and NaN/Inf/zero combinations.
+-- underflow, ties-to-even, exact cancellation, `hi == 0` with bit 63 of `lo`,
+-- finite `a*b` overflow against opposite-sign `Inf`, and NaN/Inf/zero.
 def wrong (a b c want : f64) : f64 :=
   let got := fma_f64 a b c
   if got != got then (if want != want then 0.0 else 1.0)
@@ -66,4 +67,12 @@ def main : f64 :=
   n := n + wrong inf (-1.0) (-inf) (-inf)
   n := n + wrong nan 1.0 2.0 nan
   n := n + wrong 1.0 2.0 nan nan
+  -- 10. hi==0 after cancellation with bit 63 of lo set (normal & subnormal)
+  let e32 := pow2 (-32)
+  n := n + wrong (1.0 + 3.0 * e32) (1.0 + e32) (-(1.0 + 4.0 * e32)) (3.0 * pow2 (-64))
+  let p506 := pow2 (-506)
+  n := n + wrong ((1.0 + 3.0 * e32) * p506) ((1.0 + e32) * p506) (-(1.0 + 4.0 * e32) * pow2 (-1012)) sub1
+  -- 11. Finite a*b overflowing to opposite-sign Inf against +-Inf addend c
+  n := n + wrong fmax fmax (-inf) (-inf)
+  n := n + wrong (-1.0e200) 1.0e200 inf inf
   n
