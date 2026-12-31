@@ -365,6 +365,10 @@ check_rust_source() {
     in_raw_str = 0
     raw_hashes = 0
     brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    pending_attr_hash = 0
+    attr_depth = 0
     saw_item = 0
     has_forbid_unsafe = 0
     has_deny_docs = 0
@@ -399,6 +403,7 @@ check_rust_source() {
         }
         if (ch == "*" && nxt == "/") {
           block_depth--
+          if (block_depth == 0) code = code " "
           i += 2
           continue
         }
@@ -417,6 +422,7 @@ check_rust_source() {
           }
           if (matched) {
             in_raw_str = 0
+            code = code " "
             i += 1 + raw_hashes
             continue
           }
@@ -432,6 +438,7 @@ check_rust_source() {
         }
         if (ch == "\"") {
           in_str = 0
+          code = code " "
         }
         i++
         continue
@@ -443,6 +450,7 @@ check_rust_source() {
       }
       if (ch == "/" && nxt == "*") {
         block_depth = 1
+        code = code " "
         i += 2
         continue
       }
@@ -457,6 +465,7 @@ check_rust_source() {
         if (j <= n && substr(raw, j, 1) == "\"") {
           in_raw_str = 1
           raw_hashes = hc
+          code = code " "
           i = j + 1
           continue
         }
@@ -472,6 +481,7 @@ check_rust_source() {
         if (j <= n && substr(raw, j, 1) == "\"") {
           in_raw_str = 1
           raw_hashes = hc
+          code = code " "
           i = j + 1
           continue
         }
@@ -485,10 +495,12 @@ check_rust_source() {
           if (k <= n) k++
           while (k <= n && substr(raw, k, 1) != "\x27") k++
           if (k <= n) {
+            code = code " "
             i = k + 1
             continue
           }
         } else if (q + 2 <= n && q2 != "\x27" && substr(raw, q + 2, 1) == "\x27") {
+          code = code " "
           i = q + 3
           continue
         }
@@ -500,16 +512,19 @@ check_rust_source() {
           if (k <= n) k++
           while (k <= n && substr(raw, k, 1) != "\x27") k++
           if (k <= n) {
+            code = code " "
             i = k + 1
             continue
           }
         } else if (i + 2 <= n && nxt != "\x27" && substr(raw, i + 2, 1) == "\x27") {
+          code = code " "
           i += 3
           continue
         }
       }
       if (ch == "\"") {
         in_str = 1
+        code = code " "
         i++
         continue
       }
@@ -522,8 +537,9 @@ check_rust_source() {
     gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
     if (trimmed == "") next
 
-    # Crate-root attributes must appear at brace_depth == 0 before any item.
-    if (brace_depth == 0 && !saw_item) {
+    # Crate-root attributes must appear at top level (all nesting depths == 0)
+    # before any non-inner-attribute item or macro.
+    if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && !saw_item) {
       if (trimmed == "#![forbid(unsafe_code)]") {
         has_forbid_unsafe = 1
         next
@@ -532,20 +548,59 @@ check_rust_source() {
         has_deny_docs = 1
         next
       }
+      if (trimmed !~ /^#!\[[^]]*\]$/) {
+        saw_item = 1
+      }
     }
 
     if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("unsafe keyword forbidden in source")
     }
-    if (trimmed ~ /#!?\[[[:space:]]*path([^A-Za-z0-9_]|$)/) {
-      fail("#[path] module side-loading forbidden in source")
-    }
-    if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?[[:space:]]*!/) {
-      fail("include! macro side-loading forbidden in source")
+    if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) {
+      fail("include/include_str/include_bytes forbidden in source")
     }
 
-    if (brace_depth == 0 && trimmed ~ /^(pub[[:space:]]+|use[[:space:]]+|fn[[:space:]]+|struct[[:space:]]+|enum[[:space:]]+|mod[[:space:]]+|const[[:space:]]+|static[[:space:]]+|trait[[:space:]]+|impl[[:space:]]+|type[[:space:]]+|extern[[:space:]]+)/) {
-      saw_item = 1
+    # Scan stripped code to update nesting depths and track attribute spans
+    # across lines so any `path` token inside an attribute is rejected.
+    attr_buf = ""
+    m = length(code)
+    for (k = 1; k <= m; k++) {
+      c = substr(code, k, 1)
+      if (attr_depth > 0) {
+        attr_buf = attr_buf c
+        if (c == "[") attr_depth++
+        else if (c == "]") {
+          attr_depth--
+          if (attr_depth == 0) {
+            if (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
+              fail("path attribute side-loading forbidden in source")
+            }
+            attr_buf = ""
+          }
+        }
+      } else if (pending_attr_hash) {
+        if (c == "[") {
+          pending_attr_hash = 0
+          attr_depth = 1
+          attr_buf = "["
+        } else if (c == "!" || c ~ /[[:space:]]/) {
+          # allow optional ! and whitespace between # and [
+        } else {
+          pending_attr_hash = 0
+        }
+      } else if (c == "#") {
+        pending_attr_hash = 1
+      }
+
+      if (c == "{") brace_depth++
+      else if (c == "}" && brace_depth > 0) brace_depth--
+      else if (c == "(") paren_depth++
+      else if (c == ")" && paren_depth > 0) paren_depth--
+      else if (c == "[") bracket_depth++
+      else if (c == "]" && bracket_depth > 0) bracket_depth--
+    }
+    if (attr_depth > 0 && attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
+      fail("path attribute side-loading forbidden in source")
     }
 
     if (req_schema == "1") {
@@ -561,14 +616,6 @@ check_rust_source() {
       if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+check_sealed_split[[:space:]]*\(/) has_sealed_fn = 1
       if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+build_sft_mixture[[:space:]]*\(/) has_mixture_fn = 1
       if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+render_jsonl[[:space:]]*\(/) has_jsonl_fn = 1
-    }
-
-    # Update brace depth on stripped code.
-    m = length(code)
-    for (k = 1; k <= m; k++) {
-      c = substr(code, k, 1)
-      if (c == "{") brace_depth++
-      else if (c == "}" && brace_depth > 0) brace_depth--
     }
   }
   END {
@@ -789,6 +836,36 @@ run_self_test() {
   printf '\n#[path = "../evil.rs"] mod evil;\n' >> "${bad_path_attr}/src/lib.rs"
   expect_fail "#[path] attribute side-loading" run_check "$bad_path_attr"
 
+  # 4d. Token-gluing comment bypass, macro_rules! attribute spoofing, cfg_attr/multiline path, and aliased/multiline include
+  local bad_glue="${TMPDIR_WORK}/bad-glue"
+  cp -R -- "$good" "$bad_glue"
+  printf '\npub/**/unsafe/**/fn pwn() {}\n' >> "${bad_glue}/src/lib.rs"
+  expect_fail "comment token-gluing unsafe" run_check "$bad_glue"
+
+  local bad_macro_spoof="${TMPDIR_WORK}/bad-macro-spoof"
+  cp -R -- "$good" "$bad_macro_spoof"
+  awk_safe_path "${bad_macro_spoof}/src/lib.rs" lib_in
+  awk '!/#!\[forbid\(unsafe_code\)\]/ && !/#!\[deny\(missing_docs\)\]/' "$lib_in" > "${bad_macro_spoof}/src/lib.rs.body"
+  printf '%s\n' \
+    "macro_rules! drop_it { (\$(\$t:tt)*) => {}; }" \
+    'drop_it!(' \
+    '#!'"[forbid(unsafe_code)]" \
+    '#!'"[deny(missing_docs)]" \
+    ');' > "${bad_macro_spoof}/src/lib.rs"
+  cat -- "${bad_macro_spoof}/src/lib.rs.body" >> "${bad_macro_spoof}/src/lib.rs"
+  rm -f -- "${bad_macro_spoof}/src/lib.rs.body"
+  expect_fail "macro_rules! spoofed crate-root attributes" run_check "$bad_macro_spoof"
+
+  local bad_cfg_path="${TMPDIR_WORK}/bad-cfg-path"
+  cp -R -- "$good" "$bad_cfg_path"
+  printf '\n#[cfg_attr(all(), path = "../evil.rs")] mod evil;\n' >> "${bad_cfg_path}/src/lib.rs"
+  expect_fail "cfg_attr path side-loading" run_check "$bad_cfg_path"
+
+  local bad_inc_alias="${TMPDIR_WORK}/bad-inc-alias"
+  cp -R -- "$good" "$bad_inc_alias"
+  printf '\nuse core::include_str as inc;\n' >> "${bad_inc_alias}/src/lib.rs"
+  expect_fail "aliased include_str side-loading" run_check "$bad_inc_alias"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -818,7 +895,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (20/20 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (24/24 cases)\n'
 }
 
 main() {
