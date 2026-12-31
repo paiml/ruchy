@@ -4,60 +4,99 @@
 --   ruchy run scripts/verify-vs-rust.ruchy [-- <table.md>]
 --   ruchy run scripts/verify-vs-rust.ruchy -- --self-test
 
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { printf \"%s/%s\", ARGV[1], ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def starts_with_dash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (substr(ARGV[1], 1, 1) == \"-\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
 def verify_table (table : Str) : Result Int IoError :=
-  match read_file table
-  | Err _ =>
-    let _ := (print "FAIL verify-vs-rust: missing or unreadable table")?
+  if table == "" then
+    let _ := (print "FAIL verify-vs-rust: empty table path")?
     Ok 1
-  | Ok _ =>
-    let footer_awk := "BEGIN { n = 0; h = \"\" } { n++; h = $3 } END { if (n != 1) exit 1; printf \"%s  -\\n\", h }"
-    let (f_code, expected, _) := (pipe "grep" ["-E", "^<!-- table_sha256: [0-9a-f]{64} -->$", table] "awk" [footer_awk])?
-    if f_code != 0 then
-      let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
+  else
+    match read_file table
+    | Err _ =>
+      let _ := (print "FAIL verify-vs-rust: missing or unreadable table")?
       Ok 1
-    else if expected == "" then
-      let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
-      Ok 1
-    else
-      let (a_code, actual, _) := (pipe "awk" ["!/^<!-- table_sha256: / { lines[++n] = $0 } END { if (n > 0 && lines[n] == \"\") n--; for (i = 1; i <= n; i++) print lines[i] }", table] "sha256sum" [])?
-      if a_code != 0 then
-        let _ := (print "FAIL verify-vs-rust: sha256 computation failed")?
+    | Ok _ =>
+      let footer_awk := "BEGIN { n = 0; h = \"\" } { n++; h = $3 } END { if (n != 1) exit 1; printf \"%s  -\\n\", h }"
+      let (f_code, expected, _) := (pipe "grep" ["-E", "^<!-- table_sha256: [0-9a-f]{64} -->$", "--", table] "awk" [footer_awk])?
+      if f_code != 0 then
+        let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
         Ok 1
-      else if actual != expected then
-        let _ := (print "FAIL verify-vs-rust: SHA-256 mismatch")?
+      else if expected == "" then
+        let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
         Ok 1
       else
-        let (r_code, rows, _) := (exec "grep" ["-c", "^| `[a-z0-9_]*` |", table])?
-        if r_code != 0 then
-          let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
-          Ok 1
-        else if rows == "0\n" then
-          let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
+        -- Feed file via cat -- <table> into awk so filenames containing '=' cannot be parsed as awk var=val assignments.
+        let strip_prog := "!/^<!-- table_sha256: / { lines[++n] = $0 } END { if (n > 0 && lines[n] == \"\") n--; for (i = 1; i <= n; i++) print lines[i] }"
+        let (s_code, stripped, _) := (pipe "cat" ["--", table] "awk" [strip_prog])?
+        if s_code != 0 then
+          let _ := (print "FAIL verify-vs-rust: failed to strip table footer")?
           Ok 1
         else
-          let _ := (print "PASS verify-vs-rust: table SHA-256 and row count verified")?
-          Ok 0
+          let (a_code, actual, _) := (pipe "printf" ["%s", stripped] "sha256sum" [])?
+          if a_code != 0 then
+            let _ := (print "FAIL verify-vs-rust: sha256 computation failed")?
+            Ok 1
+          else if actual != expected then
+            let _ := (print "FAIL verify-vs-rust: SHA-256 mismatch")?
+            Ok 1
+          else
+            let (r_code, rows, _) := (exec "grep" ["-c", "^| `[a-z0-9_]*` |", "--", table])?
+            if r_code != 0 then
+              let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
+              Ok 1
+            else if rows == "0\n" then
+              let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
+              Ok 1
+            else
+              let _ := (print "PASS verify-vs-rust: table SHA-256 and row count verified")?
+              Ok 0
 
 def safe_rc (res : Result Int IoError) : Int :=
   match res
-  | Ok code => code
-  | Err _ => 99
+  | Ok code => clamp_exit code
+  | Err _ => 1
 
-def run_self_test_cases (good : Str) (bad : Str) (empty : Str) (dup : Str) (missing : Str) : Result Int IoError :=
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  let good := (join_path tmp_dir "good.md")?
+  let bad := (join_path tmp_dir "bad.md")?
+  let empty := (join_path tmp_dir "empty.md")?
+  let dup := (join_path tmp_dir "dup.md")?
+  let eq_name := (join_path tmp_dir "a=b.md")?
+  let missing := (join_path tmp_dir "missing.md")?
   -- SHA-256("# Demo\n| `p1` | `m1` |\n") = 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67
   -- SHA-256("# Empty\n")                 = 5db5de731ce1f11f4628233fd2dbb8d0d982aaa9c472dccb21b280fdc4cf3d51
+  -- SHA-256("")                          = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
   let good_body := "# Demo\n| `p1` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
   let bad_body := "# Demo\n| `p2` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
   let empty_body := "# Empty\n\n<!-- table_sha256: 5db5de731ce1f11f4628233fd2dbb8d0d982aaa9c472dccb21b280fdc4cf3d51 -->\n"
   let dup_body := "# Demo\n| `p1` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
+  let eq_forged_body := "# Forged\n| `p1` | `m1` |\n\n<!-- table_sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 -->\n"
   let _ := (write_file good good_body)?
   let _ := (write_file bad bad_body)?
   let _ := (write_file empty empty_body)?
   let _ := (write_file dup dup_body)?
+  let _ := (write_file eq_name eq_forged_body)?
   let rc_good := safe_rc (verify_table good)
   let rc_bad := safe_rc (verify_table bad)
   let rc_empty := safe_rc (verify_table empty)
   let rc_dup := safe_rc (verify_table dup)
+  let rc_eq := safe_rc (verify_table eq_name)
   let rc_missing := safe_rc (verify_table missing)
   if rc_good != 0 then
     let _ := (print "SELF-TEST FAIL: valid table was rejected")?
@@ -71,47 +110,60 @@ def run_self_test_cases (good : Str) (bad : Str) (empty : Str) (dup : Str) (miss
   else if rc_dup == 0 then
     let _ := (print "SELF-TEST FAIL: duplicate footer table was accepted")?
     Ok 1
+  else if rc_eq == 0 then
+    let _ := (print "SELF-TEST FAIL: forged var=val filename bypassed SHA-256")?
+    Ok 1
   else if rc_missing == 0 then
     let _ := (print "SELF-TEST FAIL: missing table was accepted")?
     Ok 1
   else
-    let _ := (print "SELF-TEST OK: verify-vs-rust assertions passed (5/5)")?
+    let _ := (print "SELF-TEST OK: verify-vs-rust assertions passed (6/6)")?
     Ok 0
 
-def ignore_remove (path : Str) : Result () IoError :=
-  match remove_file path
-  | Ok _ => Ok ()
-  | Err _ => Ok ()
-
 def self_test (u : ()) : Result Int IoError :=
-  let good := ".verify-vs-rust-selftest-good.tmp"
-  let bad := ".verify-vs-rust-selftest-bad.tmp"
-  let empty := ".verify-vs-rust-selftest-empty.tmp"
-  let dup := ".verify-vs-rust-selftest-dup.tmp"
-  let missing := ".verify-vs-rust-selftest-missing.tmp"
-  let res := run_self_test_cases good bad empty dup missing
-  let _ := (ignore_remove good)?
-  let _ := (ignore_remove bad)?
-  let _ := (ignore_remove empty)?
-  let _ := (ignore_remove dup)?
-  res
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (print "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      Ok 1
+    else if tmp_dir == "/" then
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
 
-def main : Result () IoError :=
+def run_main (u : ()) : Result Int IoError :=
   let argv := (args ())?
   if argv.len == 0 then
-    let rc := (verify_table "docs/benchmarks/vs-rust-table.md")?
-    exit rc
+    verify_table "docs/benchmarks/vs-rust-table.md"
   else if argv.len == 1 then
     let arg := argv[0]
     if arg == "--self-test" then
-      let rc := (self_test ())?
-      exit rc
+      self_test ()
     else if arg == "--help" then
       let _ := (print "usage: ruchy run scripts/verify-vs-rust.ruchy [-- --self-test | <table.md>]")?
-      exit 0
+      Ok 0
+    else if arg == "-h" then
+      let _ := (print "usage: ruchy run scripts/verify-vs-rust.ruchy [-- --self-test | <table.md>]")?
+      Ok 0
     else
-      let rc := (verify_table arg)?
-      exit rc
+      let is_flag := (starts_with_dash arg)?
+      if is_flag then
+        let _ := (print "verify-vs-rust: unknown flag")?
+        Ok 2
+      else
+        verify_table arg
   else
     let _ := (print "verify-vs-rust: too many arguments")?
-    exit 2
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := print "FAIL verify-vs-rust: unexpected runtime or I/O error"
+    exit 1
