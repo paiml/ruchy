@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "det-math-reference"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Frozen zero-dependency IEEE-754 deterministic math reference suite for Ruchy"
