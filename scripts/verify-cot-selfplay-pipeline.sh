@@ -23,13 +23,20 @@ usage() {
   return 2
 }
 
-# Strip trailing slashes (preserving bare "/") so POSIX lstat(-L) never
-# dereferences a symlink directory due to a trailing "/".
+# Strip trailing "/" and "/." segments (preserving bare "/" and ".") so POSIX
+# lstat(-L) never dereferences a symlink directory due to trailing "/" or "/.".
 strip_trailing_slashes() {
   local raw="$1"
   local outvar="$2"
-  while [ "${#raw}" -gt 1 ] && [ "${raw%/}" != "$raw" ]; do
-    raw="${raw%/}"
+  local prev=""
+  while [ "$raw" != "$prev" ]; do
+    prev="$raw"
+    while [ "${#raw}" -gt 1 ] && [ "${raw%/}" != "$raw" ]; do
+      raw="${raw%/}"
+    done
+    if [ "${#raw}" -gt 2 ] && [ "${raw%/.}" != "$raw" ]; then
+      raw="${raw%/.}"
+    fi
   done
   printf -v "$outvar" '%s' "$raw"
 }
@@ -98,20 +105,49 @@ require_regular_nonempty_file() {
   fi
 }
 
-# Fail-closed directory layout check: forbid build.rs and any unexpected
-# files or subdirectories under src/ outside lib.rs and main.rs.
+# Fail-closed directory layout check: allowlist crate-root entries
+# (Cargo.toml, Cargo.lock, README.md, src/) and allowlist src/ entries
+# (lib.rs, main.rs) to prevent Cargo auto-discovered targets, build.rs,
+# .cargo/config.toml, or side-loaded source files.
 check_crate_layout() {
   local dir="$1"
-  if [ -e "${dir}/build.rs" ] || [ -L "${dir}/build.rs" ]; then
-    printf 'verify-cot-selfplay-pipeline: build.rs is forbidden in %q\n' "$dir" >&2
-    return 1
-  fi
   local entry=""
   local base=""
-  local found=0
+  local root_found=0
+  local src_found=0
   shopt -s dotglob nullglob
+  for entry in "${dir}/"*; do
+    root_found=$((root_found + 1))
+    base="${entry##*/}"
+    if [ -L "$entry" ]; then
+      shopt -u dotglob nullglob
+      printf 'verify-cot-selfplay-pipeline: symlink forbidden in crate root: %q\n' "$base" >&2
+      return 1
+    fi
+    case "$base" in
+      Cargo.toml|Cargo.lock|README.md)
+        if [ ! -f "$entry" ]; then
+          shopt -u dotglob nullglob
+          printf 'verify-cot-selfplay-pipeline: expected regular file in crate root: %q\n' "$base" >&2
+          return 1
+        fi
+        ;;
+      src)
+        if [ ! -d "$entry" ]; then
+          shopt -u dotglob nullglob
+          printf 'verify-cot-selfplay-pipeline: expected directory for src/\n' >&2
+          return 1
+        fi
+        ;;
+      *)
+        shopt -u dotglob nullglob
+        printf 'verify-cot-selfplay-pipeline: unexpected entry in crate root: %q\n' "$base" >&2
+        return 1
+        ;;
+    esac
+  done
   for entry in "${dir}/src/"*; do
-    found=$((found + 1))
+    src_found=$((src_found + 1))
     base="${entry##*/}"
     if [ -L "$entry" ] || [ ! -f "$entry" ]; then
       shopt -u dotglob nullglob
@@ -128,8 +164,12 @@ check_crate_layout() {
     esac
   done
   shopt -u dotglob nullglob
-  if [ "$found" -ne 2 ]; then
-    printf 'verify-cot-selfplay-pipeline: expected exactly 2 files in src/ (found %d)\n' "$found" >&2
+  if [ "$root_found" -ne 4 ]; then
+    printf 'verify-cot-selfplay-pipeline: expected exactly 4 entries in crate root (found %d)\n' "$root_found" >&2
+    return 1
+  fi
+  if [ "$src_found" -ne 2 ]; then
+    printf 'verify-cot-selfplay-pipeline: expected exactly 2 files in src/ (found %d)\n' "$src_found" >&2
     return 1
   fi
 }
@@ -421,8 +461,8 @@ check_rust_source() {
           continue
         }
       }
-      # Byte raw string literal: br"..." or br#"..."#
-      if (ch == "b" && nxt == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+      # Byte or C raw string literal: br"...", br#"..."#, cr"...", cr#"..."#
+      if ((ch == "b" || ch == "c") && nxt == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
         j = i + 2
         hc = 0
         while (j <= n && substr(raw, j, 1) == "#") {
@@ -433,6 +473,38 @@ check_rust_source() {
           in_raw_str = 1
           raw_hashes = hc
           i = j + 1
+          continue
+        }
+      }
+      # Byte char literal (b + single-quoted char)
+      if (ch == "b" && nxt == "\x27" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+        q = i + 1
+        q2 = (q < n) ? substr(raw, q + 1, 1) : ""
+        if (q2 == "\\") {
+          k = q + 2
+          if (k <= n) k++
+          while (k <= n && substr(raw, k, 1) != "\x27") k++
+          if (k <= n) {
+            i = k + 1
+            continue
+          }
+        } else if (q + 2 <= n && q2 != "\x27" && substr(raw, q + 2, 1) == "\x27") {
+          i = q + 3
+          continue
+        }
+      }
+      # Rust char literal (single-quoted char or escape, preserving lifetimes)
+      if (ch == "\x27") {
+        if (nxt == "\\") {
+          k = i + 2
+          if (k <= n) k++
+          while (k <= n && substr(raw, k, 1) != "\x27") k++
+          if (k <= n) {
+            i = k + 1
+            continue
+          }
+        } else if (i + 2 <= n && nxt != "\x27" && substr(raw, i + 2, 1) == "\x27") {
+          i += 3
           continue
         }
       }
@@ -464,6 +536,12 @@ check_rust_source() {
 
     if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("unsafe keyword forbidden in source")
+    }
+    if (trimmed ~ /#!?\[[[:space:]]*path([^A-Za-z0-9_]|$)/) {
+      fail("#[path] module side-loading forbidden in source")
+    }
+    if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?[[:space:]]*!/) {
+      fail("include! macro side-loading forbidden in source")
     }
 
     if (brace_depth == 0 && trimmed ~ /^(pub[[:space:]]+|use[[:space:]]+|fn[[:space:]]+|struct[[:space:]]+|enum[[:space:]]+|mod[[:space:]]+|const[[:space:]]+|static[[:space:]]+|trait[[:space:]]+|impl[[:space:]]+|type[[:space:]]+|extern[[:space:]]+)/) {
@@ -674,16 +752,54 @@ run_self_test() {
     'pub unsafe fn bypass() {}' > "${bad_spoof}/src/lib.rs"
   expect_fail "block-comment spoofed Rust source" run_check "$bad_spoof"
 
+  # 4b. Char-literal ('"') and raw C-string (cr#"..."#) unsafe smuggling + benign standalone '"'
+  local bad_char_smuggle="${TMPDIR_WORK}/bad-char-smuggle"
+  cp -R -- "$good" "$bad_char_smuggle"
+  printf '\nfn smuggle() { let _ = \x27"\x27; unsafe {} let _ = \x27"\x27; }\n' >> "${bad_char_smuggle}/src/lib.rs"
+  expect_fail "char-literal wrapped unsafe" run_check "$bad_char_smuggle"
+
+  local ok_char_lit="${TMPDIR_WORK}/ok-char-lit"
+  cp -R -- "$good" "$ok_char_lit"
+  printf '\n#[allow(dead_code)] fn benign_quote() -> char { \x27"\x27 }\n' >> "${ok_char_lit}/src/lib.rs"
+  run_check "$ok_char_lit" >/dev/null || {
+    printf 'verify-cot-selfplay-pipeline: self-test FAIL: standalone quote char literal rejected\n' >&2
+    return 1
+  }
+
+  local bad_cstr_smuggle="${TMPDIR_WORK}/bad-cstr-smuggle"
+  cp -R -- "$good" "$bad_cstr_smuggle"
+  printf '\nfn cstr_smuggle() { let _ = cr#"\\"#; unsafe {} let _ = "\\""; }\n' >> "${bad_cstr_smuggle}/src/lib.rs"
+  expect_fail "raw C-string wrapped unsafe" run_check "$bad_cstr_smuggle"
+
+  # 4c. Unexpected crate-root entries (.cargo, tests/) and #[path]/include!
+  local bad_tests="${TMPDIR_WORK}/bad-tests"
+  cp -R -- "$good" "$bad_tests"
+  mkdir -p -- "${bad_tests}/tests"
+  printf 'fn evil() {}\n' > "${bad_tests}/tests/evil.rs"
+  expect_fail "unexpected tests/ directory" run_check "$bad_tests"
+
+  local bad_cargo_cfg="${TMPDIR_WORK}/bad-cargo-cfg"
+  cp -R -- "$good" "$bad_cargo_cfg"
+  mkdir -p -- "${bad_cargo_cfg}/.cargo"
+  printf '[build]\nrustflags = []\n' > "${bad_cargo_cfg}/.cargo/config.toml"
+  expect_fail "unexpected .cargo/ directory" run_check "$bad_cargo_cfg"
+
+  local bad_path_attr="${TMPDIR_WORK}/bad-path-attr"
+  cp -R -- "$good" "$bad_path_attr"
+  printf '\n#[path = "../evil.rs"] mod evil;\n' >> "${bad_path_attr}/src/lib.rs"
+  expect_fail "#[path] attribute side-loading" run_check "$bad_path_attr"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
   expect_fail "empty directory anti-vacuity" run_check "$empty_dir"
 
-  # 6. Symlink directory rejection (with and without trailing slash)
+  # 6. Symlink directory rejection (bare, trailing /, trailing /.)
   local sym_dir="${TMPDIR_WORK}/sym-dir"
   ln -s -- "$good" "$sym_dir"
   expect_fail "symlink directory" run_check "$sym_dir"
   expect_fail "symlink directory with trailing slash" run_check "${sym_dir}/"
+  expect_fail "symlink directory with trailing slash-dot" run_check "${sym_dir}/."
 
   # 7. Dash-prefixed TMPDIR (exercising make_work_dir) and dash-prefixed target directory
   local dash_tmp="${TMPDIR_WORK}/-dash-tmp"
@@ -702,7 +818,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (13/13 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (20/20 cases)\n'
 }
 
 main() {

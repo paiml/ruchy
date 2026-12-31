@@ -418,8 +418,7 @@ pub const fn is_forbidden_char(ch: char) -> bool {
         | 0xFFF0..=0xFFFB // interlinear annotation controls
         | 0x1BCA0..=0x1BCA3 // Shorthand format controls
         | 0x1D173..=0x1D17A // Musical symbol format controls
-        | 0xE0000..=0xE007F // Unicode tag characters
-        | 0xE0100..=0xE01EF // Variation Selectors Supplement
+        | 0xE0000..=0xE0FFF // Plane 14 Default_Ignorable_Code_Point (tags, variation selectors, reserved)
     )
 }
 
