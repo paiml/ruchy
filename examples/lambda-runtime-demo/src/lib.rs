@@ -476,20 +476,41 @@ impl HttpResponse {
             .find(|h| h.name.eq_ignore_ascii_case(name))
             .map(|h| h.value.as_str())
     }
+
+    /// Looks up a singleton header matching `name` (ASCII case-insensitive),
+    /// rejecting duplicate occurrences.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::InvalidHeader`] if multiple headers match `name`.
+    pub fn single_header(&self, name: &str) -> Result<Option<&str>, RuntimeError> {
+        let mut found: Option<&str> = None;
+        for h in &self.headers {
+            if h.name.eq_ignore_ascii_case(name) {
+                if found.is_some() {
+                    return Err(RuntimeError::InvalidHeader(format!(
+                        "duplicate singleton header: {name}"
+                    )));
+                }
+                found = Some(h.value.as_str());
+            }
+        }
+        Ok(found)
+    }
 }
 
-/// Validates a host header value (non-empty printable ASCII without whitespace).
+/// Validates a host header value against strict RFC 3986 `host[:port]` characters.
 fn validate_host(host: &str) -> Result<(), RuntimeError> {
     if host.is_empty() {
         return Err(RuntimeError::InvalidRequestMetadata(
             "host must not be empty".into(),
         ));
     }
-    validate_header_value(host)
-        .map_err(|e| RuntimeError::InvalidRequestMetadata(format!("invalid host: {e}")))?;
-    if host.bytes().any(|b| b == b' ') {
+    let valid_host_byte =
+        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
+    if !host.bytes().all(valid_host_byte) {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "host must not contain spaces".into(),
+            "host contains forbidden character (only RFC 3986 host[:port] bytes allowed)".into(),
         ));
     }
     Ok(())
@@ -497,27 +518,85 @@ fn validate_host(host: &str) -> Result<(), RuntimeError> {
 
 /// Validates an origin-form HTTP request target.
 fn validate_request_path(path: &str) -> Result<(), RuntimeError> {
-    if !path.starts_with('/') {
+    if !path.starts_with('/') || path.starts_with("//") {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "request path must start with '/'".into(),
+            "request path must start with a single '/'".into(),
         ));
     }
     for b in path.bytes() {
-        if !b.is_ascii() || b <= 0x20 || b == 0x7F {
+        if !b.is_ascii() || b <= 0x20 || b == 0x7F || matches!(b, b'\\' | b'%' | b'?' | b'#') {
             return Err(RuntimeError::InvalidRequestMetadata(
                 "request path contains forbidden byte".into(),
             ));
         }
     }
-    if path.split('/').any(|seg| seg == "..") {
+    if path.split('/').any(|seg| seg == "." || seg == "..") {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "request path must not contain '..' segments".into(),
+            "request path must not contain '.' or '..' segments".into(),
         ));
     }
     Ok(())
 }
 
+/// Validates custom headers and computes the exact serialized header byte length
+/// (excluding the final `\r\n\r\n`) BEFORE allocating the outbound wire buffer.
+fn validate_and_measure_request_headers(
+    req: &HttpRequest,
+    cl_len: usize,
+) -> Result<usize, RuntimeError> {
+    let mut total: usize = 0;
+    let mut add = |n: usize| -> Result<(), RuntimeError> {
+        total = total.checked_add(n).ok_or_else(|| {
+            RuntimeError::InvalidHttpFraming(format!(
+                "formatted header section exceeds limit {MAX_HEADER_BYTES}"
+            ))
+        })?;
+        if total > MAX_HEADER_BYTES {
+            return Err(RuntimeError::InvalidHttpFraming(format!(
+                "formatted header section exceeds limit {MAX_HEADER_BYTES}"
+            )));
+        }
+        Ok(())
+    };
+
+    // "<METHOD> <PATH> HTTP/1.1\r\n"
+    add(req.method.len())?;
+    add(1)?;
+    add(req.path.len())?;
+    add(11)?;
+    // "Host: <HOST>\r\n"
+    add(6)?;
+    add(req.host.len())?;
+    add(2)?;
+
+    for h in &req.headers {
+        validate_header_name(&h.name)?;
+        validate_header_value(&h.value)?;
+        if h.name.eq_ignore_ascii_case("host")
+            || h.name.eq_ignore_ascii_case("content-length")
+            || h.name.eq_ignore_ascii_case("transfer-encoding")
+        {
+            return Err(RuntimeError::InvalidHeader(format!(
+                "managed or forbidden request header: {}",
+                h.name
+            )));
+        }
+        add(h.name.len())?;
+        add(2)?;
+        add(h.value.len())?;
+        add(2)?;
+    }
+
+    // "Content-Length: <CL>" (terminator "\r\n\r\n" excluded from header limit)
+    add(16)?;
+    add(cl_len)?;
+    Ok(total)
+}
+
 /// Formats a validated [`HttpRequest`] into strict HTTP/1.1 wire bytes.
+///
+/// Enforces [`MAX_BODY_BYTES`] and [`MAX_HEADER_BYTES`] before allocating the
+/// wire buffer.
 ///
 /// # Errors
 ///
@@ -545,7 +624,11 @@ pub fn format_http_request(req: &HttpRequest) -> Result<Vec<u8>, RuntimeError> {
         )));
     }
 
-    let mut wire = Vec::new();
+    let cl = req.body.len().to_string();
+    let header_len = validate_and_measure_request_headers(req, cl.len())?;
+    let total_cap = header_len + 4 + req.body.len();
+
+    let mut wire = Vec::with_capacity(total_cap);
     wire.extend_from_slice(req.method.as_bytes());
     wire.push(b' ');
     wire.extend_from_slice(req.path.as_bytes());
@@ -556,34 +639,15 @@ pub fn format_http_request(req: &HttpRequest) -> Result<Vec<u8>, RuntimeError> {
     wire.extend_from_slice(b"\r\n");
 
     for h in &req.headers {
-        validate_header_name(&h.name)?;
-        validate_header_value(&h.value)?;
-        if h.name.eq_ignore_ascii_case("host")
-            || h.name.eq_ignore_ascii_case("content-length")
-            || h.name.eq_ignore_ascii_case("transfer-encoding")
-        {
-            return Err(RuntimeError::InvalidHeader(format!(
-                "managed or forbidden request header: {}",
-                h.name
-            )));
-        }
         wire.extend_from_slice(h.name.as_bytes());
         wire.extend_from_slice(b": ");
         wire.extend_from_slice(h.value.as_bytes());
         wire.extend_from_slice(b"\r\n");
     }
 
-    let cl = req.body.len().to_string();
     wire.extend_from_slice(b"Content-Length: ");
     wire.extend_from_slice(cl.as_bytes());
     wire.extend_from_slice(b"\r\n\r\n");
-
-    if wire.len() - 4 > MAX_HEADER_BYTES {
-        return Err(RuntimeError::InvalidHttpFraming(format!(
-            "formatted header section exceeds limit {MAX_HEADER_BYTES}"
-        )));
-    }
-
     wire.extend_from_slice(&req.body);
     Ok(wire)
 }
@@ -1103,22 +1167,22 @@ impl LambdaRuntime {
             });
         }
 
-        let raw_id = res.header("Lambda-Runtime-Aws-Request-Id").ok_or(
+        let raw_id = res.single_header("Lambda-Runtime-Aws-Request-Id")?.ok_or(
             RuntimeError::MissingRequiredHeader("Lambda-Runtime-Aws-Request-Id"),
         )?;
         let request_id = RequestId::parse(raw_id)?;
 
-        let raw_deadline =
-            res.header("Lambda-Runtime-Deadline-Ms")
-                .ok_or(RuntimeError::MissingRequiredHeader(
-                    "Lambda-Runtime-Deadline-Ms",
-                ))?;
+        let raw_deadline = res.single_header("Lambda-Runtime-Deadline-Ms")?.ok_or(
+            RuntimeError::MissingRequiredHeader("Lambda-Runtime-Deadline-Ms"),
+        )?;
         let deadline_ms = parse_deadline_ms(raw_deadline)?;
 
         let invoked_function_arn = res
-            .header("Lambda-Runtime-Invoked-Function-Arn")
+            .single_header("Lambda-Runtime-Invoked-Function-Arn")?
             .map(str::to_owned);
-        let trace_id = res.header("Lambda-Runtime-Trace-Id").map(str::to_owned);
+        let trace_id = res
+            .single_header("Lambda-Runtime-Trace-Id")?
+            .map(str::to_owned);
 
         self.set_phase(RuntimePhase::Invoking)?;
         self.active_request_id = Some(request_id.clone());
@@ -1769,11 +1833,83 @@ mod tests {
         }];
         assert!(format_http_request(&bad_managed).is_err());
 
-        let mut bad_body = valid;
+        let mut bad_body = valid.clone();
         bad_body.body = vec![0u8; MAX_BODY_BYTES + 1];
         assert!(matches!(
             format_http_request(&bad_body),
             Err(RuntimeError::BodyTooLarge { .. })
+        ));
+
+        // Additional traversal, authority-confusion, host-delimiter, and pre-alloc header-cap checks
+        for bad_p in [
+            "//evil.example/path",
+            "/2018-06-01/.",
+            "/2018-06-01/..?x=1",
+            "/2018-06-01/..#frag",
+            "/2018-06-01/%2e%2e/secret",
+            "/2018-06-01/..\\secret",
+        ] {
+            let mut r = valid.clone();
+            r.path = bad_p.into();
+            assert!(
+                format_http_request(&r).is_err(),
+                "expected path rejection for {bad_p:?}"
+            );
+        }
+        for bad_h in ["127.0.0.1:9001/injected", "user@evil.example", "a?b", "a#b"] {
+            let mut r = valid.clone();
+            r.host = bad_h.into();
+            assert!(
+                format_http_request(&r).is_err(),
+                "expected host rejection for {bad_h:?}"
+            );
+        }
+        let mut huge_hdr = valid;
+        huge_hdr.headers = vec![HttpHeader {
+            name: "X-Pad".into(),
+            value: "a".repeat(MAX_HEADER_BYTES + 1),
+        }];
+        assert!(format_http_request(&huge_hdr).is_err());
+    }
+
+    #[test]
+    fn next_invocation_rejects_duplicate_singleton_headers() {
+        let mut ep = MockRuntimeEndpoint::new();
+        ep.push_response(
+            200,
+            "OK",
+            &[
+                ("Lambda-Runtime-Aws-Request-Id", "req-1"),
+                ("Lambda-Runtime-Aws-Request-Id", "req-2"),
+                ("Lambda-Runtime-Deadline-Ms", "5000"),
+            ],
+            b"{}",
+        )
+        .unwrap();
+        let mut rt = LambdaRuntime::new("127.0.0.1:9001", ep).unwrap();
+        rt.mark_ready().unwrap();
+        assert!(matches!(
+            rt.next_invocation(),
+            Err(RuntimeError::InvalidHeader(_))
+        ));
+
+        let mut ep2 = MockRuntimeEndpoint::new();
+        ep2.push_response(
+            200,
+            "OK",
+            &[
+                ("Lambda-Runtime-Aws-Request-Id", "req-1"),
+                ("Lambda-Runtime-Deadline-Ms", "5000"),
+                ("Lambda-Runtime-Deadline-Ms", "0"),
+            ],
+            b"{}",
+        )
+        .unwrap();
+        let mut rt2 = LambdaRuntime::new("127.0.0.1:9001", ep2).unwrap();
+        rt2.mark_ready().unwrap();
+        assert!(matches!(
+            rt2.next_invocation(),
+            Err(RuntimeError::InvalidHeader(_))
         ));
     }
 
