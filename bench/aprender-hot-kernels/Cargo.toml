@@ -1,0 +1,14 @@
+[workspace]
+
+[package]
+name = "aprender-hot-kernels"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Zero-dependency parity and AB/BA benchmark harness for prioritized aprender hot-kernel targets"
+
+[dependencies]
+
+[dev-dependencies]
+
+[build-dependencies]
