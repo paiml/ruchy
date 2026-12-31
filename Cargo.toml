@@ -122,6 +122,7 @@ members = [
   "crates/ruchy-grammar-oracle",
   "crates/ruchy-lean-bundle",
   "crates/ruchy-lower",
+  "crates/ruchy-prof",
   "crates/ruchy-quant",
   "crates/ruchy-session",
 ]

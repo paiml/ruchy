@@ -888,7 +888,7 @@ pub(super) fn assemble_runtime(body: &str, kernels: &str) -> String {
     if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if aprender || need_io || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::"]) {
+    if aprender || need_io || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::", "Held<"]) {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);

@@ -11,22 +11,24 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 8] = [
+const WORKSPACE_CRATES: [&str; 9] = [
     "ruchy",
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
     "ruchy-lean-bundle",
     "ruchy-lower",
+    "ruchy-prof",
     "ruchy-quant",
     "ruchy-session",
 ];
-const ZERO_DEP_LEAVES: [&str; 7] = [
+const ZERO_DEP_LEAVES: [&str; 8] = [
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
     "ruchy-lean-bundle",
     "ruchy-lower",
+    "ruchy-prof",
     "ruchy-quant",
     "ruchy-session",
 ];
@@ -183,6 +185,7 @@ fn a_package_that_is_not_allowed_is_reported() {
     assert!(problems("[[package]]\nname = \"ruchy-grammar-oracle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lean-bundle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lower\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-prof\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-quant\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-session\"\n", ALLOWED).is_empty());
 }
@@ -256,6 +259,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let has_grammar = root.join("crates/ruchy-grammar-oracle/Cargo.toml").exists();
     let has_lean_bundle = root.join("crates/ruchy-lean-bundle/Cargo.toml").exists();
     let has_lower = root.join("crates/ruchy-lower/Cargo.toml").exists();
+    let has_prof = root.join("crates/ruchy-prof/Cargo.toml").exists();
     let has_quant = root.join("crates/ruchy-quant/Cargo.toml").exists();
     let has_session = root.join("crates/ruchy-session/Cargo.toml").exists();
     let min_pkgs = 6
@@ -264,6 +268,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
         + usize::from(has_grammar)
         + usize::from(has_lean_bundle)
         + usize::from(has_lower)
+        + usize::from(has_prof)
         + usize::from(has_quant)
         + usize::from(has_session);
     assert!(
@@ -300,6 +305,12 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
         assert!(
             text.contains("\"name\":\"ruchy-lower\"") || text.contains("\"name\": \"ruchy-lower\""),
             "workspace metadata must include ruchy-lower"
+        );
+    }
+    if has_prof {
+        assert!(
+            text.contains("\"name\":\"ruchy-prof\"") || text.contains("\"name\": \"ruchy-prof\""),
+            "workspace metadata must include ruchy-prof"
         );
     }
     if has_quant {
@@ -350,7 +361,7 @@ fn a_dependency_of_the_build_is_reported() {
 
 #[test]
 fn workspace_leaf_dependency_and_missing_package_negative_tests() {
-    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-lean-bundle\nruchy-lower\nruchy-quant\nruchy-session\n";
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-lean-bundle\nruchy-lower\nruchy-prof\nruchy-quant\nruchy-session\n";
     let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
 
     // Clean workspace: ruchy has only allowed dev-dep, zero-dep leaves have 0 deps.
@@ -361,6 +372,7 @@ fn workspace_leaf_dependency_and_missing_package_negative_tests() {
             {{"name": "ruchy-embed", "dependencies": []}},
             {{"name": "ruchy-lean-bundle", "dependencies": []}},
             {{"name": "ruchy-lower", "dependencies": []}},
+            {{"name": "ruchy-prof", "dependencies": []}},
             {{"name": "ruchy-quant", "dependencies": []}},
             {{"name": "ruchy-session", "dependencies": []}}
         ]}}"#

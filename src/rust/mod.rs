@@ -664,12 +664,12 @@ fn written(
     for (i, f) in module.fns.iter().enumerate() {
         e.func(i, f)?;
     }
-    let show = e.show(&module.fns[main].ret);
+    let _ = e.show(&module.fns[main].ret);
     let _ = writeln!(
         e.out,
         "\nfn run() -> i32 {{\n    let mut rt = Rt {{ depth: 0, regs: 0, out: std::io::stdout() }};\n    \
          match f{main}(&mut rt) {{\n        Ok(v) => {{\n            let mut s = String::new();\n            \
-         {show}(&v, false, &mut s);\n            s.push('\\n');\n            \
+         show0(&v, false, &mut s);\n            s.push('\\n');\n            \
          let _ = rt.out.lock().write_all(s.as_bytes());\n            0\n        }}\n        \
          Err(fault) => {{\n            \
          let _ = writeln!(std::io::stderr(), \"{{FILE}}: fault: {{fault}}\");\n            3\n        }}\n    }}\n}}\n\n\
@@ -796,14 +796,14 @@ impl<'m> Emit<'m> {
         read(f, r)
     }
 
-    /// The function that writes a value of type `t`.
+    /// The variant of `Show` that writes a value of type `t`.
     fn show(&mut self, t: &Ty) -> String {
         let t = plain(t, true);
         let at = self.shows.iter().position(|s| *s == t).unwrap_or_else(|| {
             self.shows.push(t);
             self.shows.len() - 1
         });
-        format!("show{at}")
+        format!("S{at}")
     }
 
     /// The fields of a declared type used with these arguments: of a
@@ -823,101 +823,6 @@ impl<'m> Emit<'m> {
                 .iter()
                 .map(|(variant, ts)| (variant.clone(), ts.iter().map(of).collect()))
                 .collect(),
-        })
-    }
-
-    /// Writes the functions that write values, those they call too.
-    fn show_fns(&mut self) -> R<()> {
-        let mut i = 0;
-        while let Some(t) = self.shows.get(i).cloned() {
-            let rust = self.ty(&t)?;
-            let body = self.show_body(&t)?;
-            let _ = writeln!(
-                self.out,
-                "\nfn show{i}(v: &{rust}, arg: bool, out: &mut String) {{\n{body}}}"
-            );
-            i += 1;
-        }
-        Ok(())
-    }
-
-    /// `open a, b close`, each field after its name if it has one.
-    fn show_fields(&mut self, open: char, close: char, fields: &[(Option<String>, Ty)]) -> String {
-        let mut text = format!("    out.push({open:?});\n");
-        for (i, (name, t)) in fields.iter().enumerate() {
-            let mut before = if i > 0 { ", " } else { "" }.to_string();
-            if let Some(name) = name {
-                let _ = write!(before, "{name} := ");
-            }
-            if !before.is_empty() {
-                let _ = writeln!(text, "    out.push_str({before:?});");
-            }
-            let _ = writeln!(text, "    {}(&v.{i}, false, out);", self.show(t));
-        }
-        let _ = writeln!(text, "    out.push({close:?});");
-        text
-    }
-
-    fn show_variants(&mut self, t: &Ty, variants: &[(String, Vec<Ty>)]) -> String {
-        let made = self.made(t);
-        let mut text = "    match &**v {\n".to_string();
-        for (v, (name, ts)) in variants.iter().enumerate() {
-            let binds = listed((0..ts.len()).map(|k| format!("a{k}")));
-            let _ = writeln!(text, "        {made}::V{v}({binds}) => {{");
-            let wrap = !ts.is_empty();
-            if wrap {
-                text += "            if arg {\n                out.push('(');\n            }\n";
-            }
-            let _ = writeln!(text, "            out.push_str({name:?});");
-            for (k, t) in ts.iter().enumerate() {
-                let show = self.show(t);
-                let _ = writeln!(
-                    text,
-                    "            out.push(' ');\n            {show}(a{k}, true, out);"
-                );
-            }
-            if wrap {
-                text += "            if arg {\n                out.push(')');\n            }\n";
-            }
-            text += "        }\n";
-        }
-        text + "    }\n"
-    }
-
-    fn show_body(&mut self, t: &Ty) -> R<String> {
-        Ok(match t {
-            Ty::Secret(_) => "    out.push_str(\"<secret>\");\n".to_string(),
-            Ty::Fn(..) => "    out.push_str(\"<fn>\");\n".to_string(),
-            Ty::Int => "    wrap(out, v.to_string(), arg && *v < 0);\n".to_string(),
-            Ty::Nat | Ty::Fin(_) | Ty::Bool => "    out.push_str(&v.to_string());\n".to_string(),
-            Ty::F64 | Ty::F32 => {
-                "    wrap(out, format!(\"{v:?}\"), arg && v.is_sign_negative() && !v.is_nan());\n"
-                    .to_string()
-            }
-            Ty::Str => "    quoted(out, v);\n".to_string(),
-            Ty::Vec(e, _) => format!(
-                "    out.push('[');\n    for (i, x) in v.iter().enumerate() {{\n        \
-                 if i > 0 {{\n            out.push_str(\", \");\n        }}\n        \
-                 {}(x, false, out);\n    }}\n    out.push(']');\n",
-                self.show(e)
-            ),
-            Ty::Tuple(ts) => {
-                let fields: Vec<_> = ts.iter().map(|t| (None, t.clone())).collect();
-                self.show_fields('(', ')', &fields)
-            }
-            Ty::Named(name, args) if self.sum(name)? => {
-                let variants = self.fields(name, args)?;
-                self.show_variants(t, &variants)
-            }
-            Ty::Named(name, args) => {
-                let fields = self.fields(name, args)?;
-                let fields: Vec<_> = fields
-                    .into_iter()
-                    .flat_map(|(name, ts)| ts.into_iter().map(move |t| (Some(name.clone()), t)))
-                    .collect();
-                self.show_fields('{', '}', &fields)
-            }
-            Ty::Param(_) | Ty::Var(_) => return Err("a type that is not known".to_string()),
         })
     }
 
@@ -1555,7 +1460,7 @@ impl<'m> Emit<'m> {
             let _ = write!(args, ", a{k}");
         }
         Ok(format!(
-            "{{ {lets}{made}(Rc::new(move |rt: &mut Rt{takes}| f{at}(rt{args}))) }}"
+            "{{ {lets}{made}(Held(Some(Rc::new(move |rt: &mut Rt{takes}| f{at}(rt{args}))))) }}"
         ))
     }
 
@@ -1573,7 +1478,7 @@ impl<'m> Emit<'m> {
         let tys: Vec<&Ty> = ps.iter().collect();
         let body = self.prim(name, &args, &tys, ret, false)?;
         Ok(format!(
-            "{made}(Rc::new(move |rt: &mut Rt{takes}| Ok({body})))"
+            "{made}(Held(Some(Rc::new(move |rt: &mut Rt{takes}| Ok({body})))))"
         ))
     }
 }
