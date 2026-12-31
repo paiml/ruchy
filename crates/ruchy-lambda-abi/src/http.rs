@@ -101,7 +101,7 @@ pub fn build_post_response_request(
 ///
 /// Validates `error_type` for `Lambda-Runtime-Function-Error-Type` (no CR/LF or control characters)
 /// and serializes the RFC 8259 JSON body `{"errorMessage":"...","errorType":"..."}` escaping
-/// C0, DEL, C1, LS/PS, and Bidi control characters.
+/// C0, DEL, C1, LS/PS, and Bidi control characters while enforcing `MAX_BODY_BYTES` incrementally.
 pub fn build_post_error_request(
     endpoint: &RuntimeEndpoint,
     request_id: Option<&RequestId>,
@@ -109,21 +109,31 @@ pub fn build_post_error_request(
     error_message: &str,
 ) -> Result<Vec<u8>, AbiError> {
     validate_outgoing_header_value(error_type, "Lambda-Runtime-Function-Error-Type")?;
-    let mut json = String::with_capacity(error_type.len() + error_message.len() + 48);
-    json.push_str("{\"errorMessage\":\"");
-    escape_json_str(error_message, &mut json);
-    json.push_str("\",\"errorType\":\"");
-    escape_json_str(error_type, &mut json);
-    json.push_str("\"}");
-
-    let body = json.as_bytes();
-    if body.len() > MAX_BODY_BYTES {
+    const JSON_OVERHEAD: usize = 34; // {"errorMessage":"","errorType":""}
+    let min_len = error_message
+        .len()
+        .saturating_add(error_type.len())
+        .saturating_add(JSON_OVERHEAD);
+    if min_len > MAX_BODY_BYTES {
         return Err(AbiError::PayloadTooLarge {
-            actual: body.len(),
+            actual: min_len,
             max: MAX_BODY_BYTES,
         });
     }
 
+    let cap = error_type
+        .len()
+        .saturating_add(error_message.len())
+        .saturating_add(48)
+        .min(MAX_BODY_BYTES);
+    let mut json = String::with_capacity(cap);
+    json.push_str("{\"errorMessage\":\"");
+    escape_json_str(error_message, &mut json, MAX_BODY_BYTES)?;
+    push_checked(&mut json, "\",\"errorType\":\"", MAX_BODY_BYTES)?;
+    escape_json_str(error_type, &mut json, MAX_BODY_BYTES)?;
+    push_checked(&mut json, "\"}", MAX_BODY_BYTES)?;
+
+    let body = json.as_bytes();
     let path = match request_id {
         Some(id) => invocation_error_path(id),
         None => init_error_path().to_string(),
@@ -141,12 +151,14 @@ pub fn build_post_error_request(
 
 /// Strictly parses a raw HTTP/1.1 response buffer without performing any I/O.
 ///
-/// Enforces `MAX_HEADER_BYTES`, `MAX_HEADERS`, `MAX_BODY_BYTES`, strict `\r\n` framing
-/// (rejecting bare `\r` or bare `\n`), rejects `Transfer-Encoding` and duplicate `Content-Length`,
-/// and requires exact body length matching `Content-Length`.
+/// Enforces `MAX_HEADER_BYTES`, `MAX_HEADERS`, `MAX_BODY_BYTES`, strict ASCII
+/// and `\r\n` framing (rejecting bare `\r`, bare `\n`, and non-ASCII/control bytes),
+/// rejects `Transfer-Encoding` and duplicate `Content-Length`, and enforces
+/// status-specific body framing (`1xx`/`204`/`304` empty body; all others require
+/// exact `Content-Length`).
 pub fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, AbiError> {
     let (head_bytes, body_bytes) = split_head_and_body(raw)?;
-    validate_strict_crlf(head_bytes)?;
+    validate_strict_ascii_crlf(head_bytes)?;
 
     let head_str = std::str::from_utf8(head_bytes)
         .map_err(|_| AbiError::MalformedHttp("non-UTF-8 header bytes"))?;
@@ -157,7 +169,7 @@ pub fn parse_http_response(raw: &[u8]) -> Result<HttpResponse, AbiError> {
     let (status_code, reason) = parse_status_line(status_line)?;
 
     let (headers, content_length) = parse_headers(lines)?;
-    let body = extract_body(body_bytes, content_length)?;
+    let body = extract_body(status_code, body_bytes, content_length)?;
 
     Ok(HttpResponse {
         status_code,
@@ -174,6 +186,12 @@ pub fn parse_invocation_event(resp: &HttpResponse) -> Result<InvocationEvent, Ab
             "expected HTTP 200 status for /invocation/next",
         ));
     }
+    if resp.body.len() > MAX_BODY_BYTES {
+        return Err(AbiError::PayloadTooLarge {
+            actual: resp.body.len(),
+            max: MAX_BODY_BYTES,
+        });
+    }
 
     let req_id_str = find_unique_header(&resp.headers, "Lambda-Runtime-Aws-Request-Id")?.ok_or(
         AbiError::InvalidInvocation("missing Lambda-Runtime-Aws-Request-Id"),
@@ -183,14 +201,22 @@ pub fn parse_invocation_event(resp: &HttpResponse) -> Result<InvocationEvent, Ab
     let deadline_str = find_unique_header(&resp.headers, "Lambda-Runtime-Deadline-Ms")?.ok_or(
         AbiError::InvalidInvocation("missing Lambda-Runtime-Deadline-Ms"),
     )?;
-    if deadline_str.is_empty() || !deadline_str.bytes().all(|b| b.is_ascii_digit()) {
+    if deadline_str.is_empty()
+        || deadline_str.starts_with('0')
+        || !deadline_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(AbiError::InvalidInvocation(
-            "Lambda-Runtime-Deadline-Ms must be an unsigned integer",
+            "Lambda-Runtime-Deadline-Ms must be a positive unsigned integer without leading zeros",
         ));
     }
     let deadline_ms: u64 = deadline_str
         .parse()
         .map_err(|_| AbiError::InvalidInvocation("Lambda-Runtime-Deadline-Ms overflow"))?;
+    if deadline_ms == 0 {
+        return Err(AbiError::InvalidInvocation(
+            "Lambda-Runtime-Deadline-Ms must be non-zero",
+        ));
+    }
 
     let invoked_function_arn =
         find_unique_header(&resp.headers, "Lambda-Runtime-Invoked-Function-Arn")?
@@ -245,14 +271,24 @@ fn split_head_and_body(raw: &[u8]) -> Result<(&[u8], &[u8]), AbiError> {
     }
 }
 
-fn validate_strict_crlf(head_bytes: &[u8]) -> Result<(), AbiError> {
+fn validate_header_byte(head_bytes: &[u8], i: usize, b: u8) -> Result<(), AbiError> {
+    match b {
+        b'\r' if head_bytes.get(i + 1) != Some(&b'\n') => {
+            Err(AbiError::MalformedHttp("bare CR in HTTP headers"))
+        }
+        b'\n' if i == 0 || head_bytes[i - 1] != b'\r' => {
+            Err(AbiError::MalformedHttp("bare LF in HTTP headers"))
+        }
+        b'\r' | b'\n' | b'\t' | 0x20..=0x7e => Ok(()),
+        _ => Err(AbiError::MalformedHttp(
+            "non-ASCII or control byte in HTTP headers",
+        )),
+    }
+}
+
+fn validate_strict_ascii_crlf(head_bytes: &[u8]) -> Result<(), AbiError> {
     for (i, &b) in head_bytes.iter().enumerate() {
-        if b == b'\r' && head_bytes.get(i + 1) != Some(&b'\n') {
-            return Err(AbiError::MalformedHttp("bare CR in HTTP headers"));
-        }
-        if b == b'\n' && (i == 0 || head_bytes[i - 1] != b'\r') {
-            return Err(AbiError::MalformedHttp("bare LF in HTTP headers"));
-        }
+        validate_header_byte(head_bytes, i, b)?;
     }
     Ok(())
 }
@@ -263,13 +299,14 @@ fn parse_status_line(line: &str) -> Result<(u16, String), AbiError> {
         .ok_or(AbiError::MalformedHttp(
             "status line must start with HTTP/1.1",
         ))?;
-    if rest.len() < 3 {
+    let rest_bytes = rest.as_bytes();
+    if rest_bytes.len() < 3 {
         return Err(AbiError::MalformedHttp("truncated status code"));
     }
-    let code_str = &rest[..3];
-    if !code_str.bytes().all(|b| b.is_ascii_digit()) {
+    if !rest_bytes[..3].iter().all(u8::is_ascii_digit) {
         return Err(AbiError::MalformedHttp("non-numeric HTTP status code"));
     }
+    let code_str = &rest[..3];
     let status_code: u16 = code_str
         .parse()
         .map_err(|_| AbiError::MalformedHttp("invalid HTTP status code"))?;
@@ -280,11 +317,6 @@ fn parse_status_line(line: &str) -> Result<(u16, String), AbiError> {
     let reason = if tail.is_empty() {
         String::new()
     } else if let Some(r) = tail.strip_prefix(' ') {
-        if r.bytes().any(|b| b < 0x20 || b == 0x7f) {
-            return Err(AbiError::MalformedHttp(
-                "control character in reason phrase",
-            ));
-        }
         r.to_string()
     } else {
         return Err(AbiError::MalformedHttp(
@@ -330,14 +362,14 @@ fn parse_single_header(line: &str) -> Result<(&str, &str), AbiError> {
         return Err(AbiError::MalformedHttp("invalid HTTP header name"));
     }
     let val = raw_val.trim_matches(|c| c == ' ' || c == '\t');
-    if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
-        return Err(AbiError::MalformedHttp("control character in header value"));
-    }
     Ok((name, val))
 }
 
 fn parse_content_length(val: &str) -> Result<usize, AbiError> {
-    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+    if val.is_empty()
+        || (val.len() > 1 && val.starts_with('0'))
+        || !val.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(AbiError::MalformedHttp("invalid Content-Length value"));
     }
     let len: usize = val
@@ -352,36 +384,67 @@ fn parse_content_length(val: &str) -> Result<usize, AbiError> {
     Ok(len)
 }
 
-fn extract_body(body_bytes: &[u8], content_length: Option<usize>) -> Result<Vec<u8>, AbiError> {
+fn extract_body(
+    status_code: u16,
+    body_bytes: &[u8],
+    content_length: Option<usize>,
+) -> Result<Vec<u8>, AbiError> {
     if body_bytes.len() > MAX_BODY_BYTES {
         return Err(AbiError::PayloadTooLarge {
             actual: body_bytes.len(),
             max: MAX_BODY_BYTES,
         });
     }
-    match content_length {
-        Some(expected) => {
-            if body_bytes.len() < expected {
-                return Err(AbiError::MalformedHttp(
-                    "truncated HTTP body shorter than Content-Length",
-                ));
-            }
-            if body_bytes.len() > expected {
-                return Err(AbiError::MalformedHttp(
-                    "trailing bytes after HTTP Content-Length body",
-                ));
-            }
-            Ok(body_bytes.to_vec())
-        }
-        None => {
-            if !body_bytes.is_empty() {
-                return Err(AbiError::MalformedHttp(
-                    "non-empty HTTP body without Content-Length",
-                ));
-            }
-            Ok(Vec::new())
-        }
+    if (100..=199).contains(&status_code) || status_code == 204 {
+        return extract_no_content_body(body_bytes, content_length);
     }
+    if status_code == 304 {
+        return if body_bytes.is_empty() {
+            Ok(Vec::new())
+        } else {
+            Err(AbiError::MalformedHttp(
+                "non-empty body is forbidden on 304 responses",
+            ))
+        };
+    }
+    extract_exact_body(body_bytes, content_length)
+}
+
+fn extract_no_content_body(
+    body_bytes: &[u8],
+    content_length: Option<usize>,
+) -> Result<Vec<u8>, AbiError> {
+    if content_length.is_some() {
+        return Err(AbiError::MalformedHttp(
+            "Content-Length is forbidden on 1xx and 204 responses",
+        ));
+    }
+    if !body_bytes.is_empty() {
+        return Err(AbiError::MalformedHttp(
+            "non-empty body is forbidden on 1xx and 204 responses",
+        ));
+    }
+    Ok(Vec::new())
+}
+
+fn extract_exact_body(
+    body_bytes: &[u8],
+    content_length: Option<usize>,
+) -> Result<Vec<u8>, AbiError> {
+    let expected = content_length.ok_or(AbiError::MalformedHttp(
+        "missing Content-Length header on response",
+    ))?;
+    if body_bytes.len() < expected {
+        return Err(AbiError::MalformedHttp(
+            "truncated HTTP body shorter than Content-Length",
+        ));
+    }
+    if body_bytes.len() > expected {
+        return Err(AbiError::MalformedHttp(
+            "trailing bytes after HTTP Content-Length body",
+        ));
+    }
+    Ok(body_bytes.to_vec())
 }
 
 fn is_http_tchar(b: u8) -> bool {
@@ -424,24 +487,66 @@ fn validate_outgoing_header_value(val: &str, _name: &'static str) -> Result<(), 
     Ok(())
 }
 
-/// Escapes a string per RFC 8259 plus C1, LS/PS, and Unicode Bidi controls.
-pub(crate) fn escape_json_str(input: &str, out: &mut String) {
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{08}' => out.push_str("\\b"),
-            '\u{0C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if needs_unicode_escape(c) => {
-                use std::fmt::Write as _;
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
+fn push_checked(out: &mut String, s: &str, budget: usize) -> Result<(), AbiError> {
+    let next = out.len().saturating_add(s.len());
+    if next > budget {
+        return Err(AbiError::PayloadTooLarge {
+            actual: next,
+            max: budget,
+        });
     }
+    out.push_str(s);
+    Ok(())
+}
+
+fn escape_json_char(ch: char, out: &mut String, budget: usize) -> Result<(), AbiError> {
+    let simple = match ch {
+        '"' => Some("\\\""),
+        '\\' => Some("\\\\"),
+        '\u{08}' => Some("\\b"),
+        '\u{0C}' => Some("\\f"),
+        '\n' => Some("\\n"),
+        '\r' => Some("\\r"),
+        '\t' => Some("\\t"),
+        _ => None,
+    };
+    if let Some(esc) = simple {
+        return push_checked(out, esc, budget);
+    }
+    if needs_unicode_escape(ch) {
+        let next = out.len().saturating_add(6);
+        if next > budget {
+            return Err(AbiError::PayloadTooLarge {
+                actual: next,
+                max: budget,
+            });
+        }
+        use std::fmt::Write as _;
+        let _ = write!(out, "\\u{:04x}", ch as u32);
+        return Ok(());
+    }
+    let next = out.len().saturating_add(ch.len_utf8());
+    if next > budget {
+        return Err(AbiError::PayloadTooLarge {
+            actual: next,
+            max: budget,
+        });
+    }
+    out.push(ch);
+    Ok(())
+}
+
+/// Escapes a string per RFC 8259 plus C1, LS/PS, and Unicode Bidi controls,
+/// failing fast if the output exceeds `budget` bytes.
+pub(crate) fn escape_json_str(
+    input: &str,
+    out: &mut String,
+    budget: usize,
+) -> Result<(), AbiError> {
+    for ch in input.chars() {
+        escape_json_char(ch, out, budget)?;
+    }
+    Ok(())
 }
 
 fn needs_unicode_escape(c: char) -> bool {

@@ -39,6 +39,7 @@ impl RuntimeState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeMachine {
     state: RuntimeState,
+    initialized: bool,
 }
 
 impl Default for RuntimeMachine {
@@ -48,11 +49,12 @@ impl Default for RuntimeMachine {
 }
 
 impl RuntimeMachine {
-    /// Creates a new state machine starting in [`RuntimeState::Idle`].
+    /// Creates a new state machine starting in [`RuntimeState::Idle`] prior to initialization.
     #[must_use]
     pub const fn new() -> Self {
         Self {
             state: RuntimeState::Idle,
+            initialized: false,
         }
     }
 
@@ -62,16 +64,37 @@ impl RuntimeMachine {
         &self.state
     }
 
+    /// Returns `true` once the runtime has entered the invocation loop via [`Self::begin_next`].
+    #[must_use]
+    pub const fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+
     /// Transitions `Idle -> WaitingNext` when initiating `GET /invocation/next`.
     pub fn begin_next(&mut self) -> Result<(), AbiError> {
         match self.state {
             RuntimeState::Idle => {
+                self.initialized = true;
                 self.state = RuntimeState::WaitingNext;
                 Ok(())
             }
             _ => Err(AbiError::InvalidTransition {
                 from: self.state.name(),
                 event: "begin_next",
+            }),
+        }
+    }
+
+    /// Transitions `WaitingNext -> Idle` when a `/invocation/next` poll fails or is cancelled.
+    pub fn abort_next(&mut self) -> Result<(), AbiError> {
+        match self.state {
+            RuntimeState::WaitingNext => {
+                self.state = RuntimeState::Idle;
+                Ok(())
+            }
+            _ => Err(AbiError::InvalidTransition {
+                from: self.state.name(),
+                event: "abort_next",
             }),
         }
     }
@@ -126,16 +149,17 @@ impl RuntimeMachine {
     }
 
     /// Transitions `Idle -> InitFailed` upon reporting a fatal `POST /init/error`.
+    ///
+    /// Only permitted before the invocation loop has started (`!is_initialized()`).
     pub fn fail_init(&mut self) -> Result<(), AbiError> {
-        match self.state {
-            RuntimeState::Idle => {
-                self.state = RuntimeState::InitFailed;
-                Ok(())
-            }
-            _ => Err(AbiError::InvalidTransition {
+        if !self.initialized && matches!(self.state, RuntimeState::Idle) {
+            self.state = RuntimeState::InitFailed;
+            Ok(())
+        } else {
+            Err(AbiError::InvalidTransition {
                 from: self.state.name(),
                 event: "fail_init",
-            }),
+            })
         }
     }
 }

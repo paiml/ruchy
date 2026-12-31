@@ -1,5 +1,7 @@
 //! Validated AWS Lambda Runtime API endpoint, request ID, and URI path builders.
 
+use std::net::Ipv6Addr;
+
 use crate::error::AbiError;
 
 /// AWS Lambda Runtime API version prefix.
@@ -82,7 +84,11 @@ impl RuntimeEndpoint {
 }
 
 fn parse_port(port_str: &str) -> Result<u16, AbiError> {
-    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+    if port_str.is_empty()
+        || port_str.len() > 5
+        || port_str.starts_with('0')
+        || !port_str.bytes().all(|b| b.is_ascii_digit())
+    {
         return Err(AbiError::InvalidEndpoint("port must be 1..=65535"));
     }
     let port: u16 = port_str
@@ -101,14 +107,7 @@ fn parse_ipv6_endpoint(raw: &str) -> Result<RuntimeEndpoint, AbiError> {
         ));
     };
     let host = &bracketed[1..];
-    if host.is_empty() || host.len() > MAX_HOST_LEN {
-        return Err(AbiError::InvalidEndpoint("IPv6 host length out of range"));
-    }
-    if !host.contains(':')
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
-    {
+    if host.is_empty() || host.len() > MAX_HOST_LEN || host.parse::<Ipv6Addr>().is_err() {
         return Err(AbiError::InvalidEndpoint("invalid IPv6 literal"));
     }
     let port = parse_port(port_str)?;
@@ -131,14 +130,17 @@ fn parse_host_port_endpoint(raw: &str) -> Result<RuntimeEndpoint, AbiError> {
             "unbracketed IPv6 or stray brackets are not allowed",
         ));
     }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return Err(AbiError::InvalidEndpoint("invalid hostname label dots"));
-    }
-    if !host
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    {
-        return Err(AbiError::InvalidEndpoint("invalid character in host"));
+    for label in host.split('.') {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(AbiError::InvalidEndpoint("invalid hostname label"));
+        }
     }
     let port = parse_port(port_str)?;
     Ok(RuntimeEndpoint {
@@ -160,9 +162,9 @@ impl RequestId {
                 "request id length must be 1..=128",
             ));
         }
-        if raw.contains("..") {
+        if raw == "." || raw.contains("..") {
             return Err(AbiError::InvalidRequestId(
-                "path traversal sequence `..` is not allowed",
+                "path traversal sequence `.` or `..` is not allowed",
             ));
         }
         if !raw

@@ -383,16 +383,140 @@ mod tests {
         sm.complete_error(&id1).expect("complete_error");
         assert_eq!(sm.state(), &RuntimeState::Idle);
 
-        // Terminal InitFailed state blocks all further transitions.
-        sm.fail_init().expect("fail_init");
-        assert_eq!(sm.state(), &RuntimeState::InitFailed);
+        // Terminal InitFailed state blocks all further transitions (only valid before begin_next).
+        let mut sm_init = RuntimeMachine::new();
+        assert!(!sm_init.is_initialized());
+        sm_init.fail_init().expect("fail_init before begin_next");
+        assert_eq!(sm_init.state(), &RuntimeState::InitFailed);
         assert!(matches!(
-            sm.begin_next(),
+            sm_init.begin_next(),
             Err(AbiError::InvalidTransition { .. })
         ));
+        assert!(matches!(
+            sm_init.fail_init(),
+            Err(AbiError::InvalidTransition { .. })
+        ));
+
+        // Once begin_next has run, fail_init is rejected even when back in Idle.
+        assert!(sm.is_initialized());
         assert!(matches!(
             sm.fail_init(),
             Err(AbiError::InvalidTransition { .. })
         ));
+
+        // abort_next recovers from WaitingNext -> Idle, and is rejected from Idle.
+        sm.begin_next().expect("begin_next 3");
+        sm.abort_next().expect("abort_next");
+        assert_eq!(sm.state(), &RuntimeState::Idle);
+        assert!(matches!(
+            sm.abort_next(),
+            Err(AbiError::InvalidTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn regression_utf8_status_framing_ipv6_and_error_budget() {
+        // 1. Multi-byte UTF-8 in status line must never panic.
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 \xf0\x9f\x98\x80\r\n\r\n"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 20\xc3\xa9\r\n\r\n"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+
+        // 2. Non-ASCII / C1 / Bidi in response headers and reason phrase rejected.
+        assert!(matches!(
+            parse_http_response("HTTP/1.1 200 OK\u{202E}\r\nContent-Length: 0\r\n\r\n".as_bytes()),
+            Err(AbiError::MalformedHttp(_))
+        ));
+        assert!(matches!(
+            parse_http_response(
+                "HTTP/1.1 200 OK\r\nX-Hdr: val\u{0085}\r\nContent-Length: 0\r\n\r\n".as_bytes()
+            ),
+            Err(AbiError::MalformedHttp(_))
+        ));
+
+        // 3. Status-code body framing: 204/1xx forbid Content-Length & body; 304 forbids body; 200 requires Content-Length.
+        assert!(parse_http_response(b"HTTP/1.1 204 No Content\r\n\r\n").is_ok());
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 204 No Content\r\n\r\nx"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+        assert!(
+            parse_http_response(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\n").is_ok()
+        );
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n\r\nhello"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+        assert!(matches!(
+            parse_http_response(b"HTTP/1.1 200 OK\r\n\r\n"),
+            Err(AbiError::MalformedHttp(_))
+        ));
+
+        // 4. Content-Length edge cases (+10, -0, leading zero 00) and obs-fold.
+        for bad_hdr in [
+            &b"HTTP/1.1 200 OK\r\nContent-Length: +10\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: -0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nContent-Length: 00\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nX-A: 1\r\n folded\r\nContent-Length: 0\r\n\r\n"[..],
+        ] {
+            assert!(matches!(
+                parse_http_response(bad_hdr),
+                Err(AbiError::MalformedHttp(_))
+            ));
+        }
+
+        // 5. Incremental JSON error escaping fails fast on 6 MiB control-char string.
+        let ep = RuntimeEndpoint::parse("127.0.0.1:9001").expect("ep");
+        let ctrl_msg = "\x00".repeat(MAX_BODY_BYTES / 2); // 3 MiB raw -> 18 MiB escaped
+        assert!(matches!(
+            build_post_error_request(&ep, None, "Err", &ctrl_msg),
+            Err(AbiError::PayloadTooLarge { .. })
+        ));
+
+        // 6. Malformed IPv6, leading-zero ports, bad DNS labels, and RequestId ".".
+        let long_label = format!("{}.example:9001", "a".repeat(64));
+        for bad_ep in [
+            "[:]:9001",
+            "[:::]:9001",
+            "[::1::2]:9001",
+            "host:080",
+            "-bad:9001",
+            "bad-:9001",
+            &long_label,
+        ] {
+            assert!(
+                matches!(
+                    RuntimeEndpoint::parse(bad_ep),
+                    Err(AbiError::InvalidEndpoint(_))
+                ),
+                "expected InvalidEndpoint for {bad_ep:?}"
+            );
+        }
+        assert!(matches!(
+            RequestId::parse("."),
+            Err(AbiError::InvalidRequestId(_))
+        ));
+
+        // 7. parse_invocation_event: deadline_ms == 0, +123, duplicate headers, non-200 status.
+        for bad_inv in [
+            &b"HTTP/1.1 200 OK\r\nLambda-Runtime-Aws-Request-Id: req-1\r\nLambda-Runtime-Deadline-Ms: 0\r\nContent-Length: 0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nLambda-Runtime-Aws-Request-Id: req-1\r\nLambda-Runtime-Deadline-Ms: +123\r\nContent-Length: 0\r\n\r\n"[..],
+            &b"HTTP/1.1 200 OK\r\nLambda-Runtime-Aws-Request-Id: req-1\r\nLambda-Runtime-Aws-Request-Id: req-2\r\nLambda-Runtime-Deadline-Ms: 123\r\nContent-Length: 0\r\n\r\n"[..],
+            &b"HTTP/1.1 500 Internal\r\nLambda-Runtime-Aws-Request-Id: req-1\r\nLambda-Runtime-Deadline-Ms: 123\r\nContent-Length: 0\r\n\r\n"[..],
+        ] {
+            let resp = parse_http_response(bad_inv).expect("valid HTTP");
+            assert!(matches!(
+                parse_invocation_event(&resp),
+                Err(AbiError::InvalidInvocation(_))
+            ));
+        }
     }
 }
