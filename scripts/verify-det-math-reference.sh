@@ -277,6 +277,7 @@ check_rust_safety_attrs() {
           if (matched) {
             in_raw = 0
             i += 1 + raw_hashes
+            while (i <= n && is_ident_char(substr(s, i, 1))) i++
             out = out " "
           } else {
             i++
@@ -291,7 +292,10 @@ check_rust_safety_attrs() {
           str_esc = 1
         } else if (ch == "\"") {
           in_str = 0
+          i++
+          while (i <= n && is_ident_char(substr(s, i, 1))) i++
           out = out " "
+          continue
         }
         i++
       } else {
@@ -316,6 +320,13 @@ check_rust_safety_attrs() {
               out = out " "
               continue
             }
+            if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) {
+              k = j
+              while (k <= n && is_ident_char(substr(s, k, 1))) k++
+              out = out substr(s, i, k - i) " "
+              i = k
+              continue
+            }
           }
           out = out ch
           i++
@@ -331,12 +342,26 @@ check_rust_safety_attrs() {
             while (j <= n && substr(s, j, 1) != "\x27") j++
             if (j <= n) {
               i = j + 1
+              while (i <= n && is_ident_char(substr(s, i, 1))) i++
               out = out " "
               continue
             }
           } else if (i + 2 <= n && substr(s, i + 2, 1) == "\x27") {
             i += 3
+            while (i <= n && is_ident_char(substr(s, i, 1))) i++
             out = out " "
+            continue
+          } else if (i + 3 <= n && nxt == "r" && substr(s, i + 2, 1) == "#" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) {
+            j = i + 3
+            while (j <= n && is_ident_char(substr(s, j, 1))) j++
+            out = out substr(s, i, j - i) " "
+            i = j
+            continue
+          } else if (nxt ~ /^[A-Za-z_]$/) {
+            j = i + 1
+            while (j <= n && is_ident_char(substr(s, j, 1))) j++
+            out = out substr(s, i, j - i) " "
+            i = j
             continue
           }
           out = out ch
@@ -463,6 +488,9 @@ check_rust_safety_attrs() {
     if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
       fail("forbidden path attribute (external module loading)")
     }
+    if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])warnings([^A-Za-z0-9_]|$)/) {
+      fail("forbidden warnings lint override in attribute")
+    }
   }
   END {
     if (aborted) exit 1
@@ -529,6 +557,7 @@ check_lib_exports() {
           if (matched) {
             in_raw = 0
             i += 1 + raw_hashes
+            while (i <= n && is_ident_char(substr(s, i, 1))) i++
             out = out " "
           } else {
             i++
@@ -543,7 +572,10 @@ check_lib_exports() {
           str_esc = 1
         } else if (ch == "\"") {
           in_str = 0
+          i++
+          while (i <= n && is_ident_char(substr(s, i, 1))) i++
           out = out " "
+          continue
         }
         i++
       } else {
@@ -568,6 +600,13 @@ check_lib_exports() {
               out = out " "
               continue
             }
+            if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) {
+              k = j
+              while (k <= n && is_ident_char(substr(s, k, 1))) k++
+              out = out substr(s, i, k - i) " "
+              i = k
+              continue
+            }
           }
           out = out ch
           i++
@@ -583,12 +622,26 @@ check_lib_exports() {
             while (j <= n && substr(s, j, 1) != "\x27") j++
             if (j <= n) {
               i = j + 1
+              while (i <= n && is_ident_char(substr(s, i, 1))) i++
               out = out " "
               continue
             }
           } else if (i + 2 <= n && substr(s, i + 2, 1) == "\x27") {
             i += 3
+            while (i <= n && is_ident_char(substr(s, i, 1))) i++
             out = out " "
+            continue
+          } else if (i + 3 <= n && nxt == "r" && substr(s, i + 2, 1) == "#" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) {
+            j = i + 3
+            while (j <= n && is_ident_char(substr(s, j, 1))) j++
+            out = out substr(s, i, j - i) " "
+            i = j
+            continue
+          } else if (nxt ~ /^[A-Za-z_]$/) {
+            j = i + 1
+            while (j <= n && is_ident_char(substr(s, j, 1))) j++
+            out = out substr(s, i, j - i) " "
+            i = j
             continue
           }
           out = out ch
@@ -810,6 +863,8 @@ make_fixture_copy() {
   cp -- "$src/src/main.rs" "$dst/src/main.rs"
 }
 
+SELF_TEST_CHECKS=0
+
 expect_fail() {
   local label="$1"
   local dir="$2"
@@ -817,6 +872,7 @@ expect_fail() {
     printf 'verify-det-math-reference: self-test FAILED (expected rejection for %s)\n' "$label" >&2
     return 1
   fi
+  SELF_TEST_CHECKS=$((SELF_TEST_CHECKS + 1))
 }
 
 run_self_test() {
@@ -826,11 +882,15 @@ run_self_test() {
 
   TMPDIR_WORK="$(make_work_dir)"
 
+  SELF_TEST_CHECKS=0
+
   # 1. Clean copy (with and without trailing slash) must pass
   local clean_dir="$TMPDIR_WORK/clean"
   make_fixture_copy "$src_crate" "$clean_dir"
   run_check "$clean_dir" >/dev/null
+  SELF_TEST_CHECKS=$((SELF_TEST_CHECKS + 1))
   run_check "$clean_dir/" >/dev/null
+  SELF_TEST_CHECKS=$((SELF_TEST_CHECKS + 1))
 
   # 2. Missing required function must fail
   local missing_fn_dir="$TMPDIR_WORK/missing-fn"
@@ -926,6 +986,28 @@ run_self_test() {
   printf '\nfn non_ascii() { let _ = m!(\xc3\xa9r"\\""); }\n' >> "$utf8_raw_dir/src/lib.rs"
   expect_fail "non-ASCII identifier before raw string" "$utf8_raw_dir"
 
+  # 9c. Lifetime ('r), raw ident (r#r), and literal suffix (""r) before "\"" must not desync lexer
+  local lt_desync_dir="$TMPDIR_WORK/lt-desync"
+  make_fixture_copy "$src_crate" "$lt_desync_dir"
+  printf '\nfn f() { m!('\''r"\\""); unsafe {} }\n' >> "$lt_desync_dir/src/lib.rs"
+  expect_fail "lifetime r before quote desync" "$lt_desync_dir"
+
+  local raw_id_dir="$TMPDIR_WORK/raw-id-desync"
+  make_fixture_copy "$src_crate" "$raw_id_dir"
+  printf '\nfn f() { m!(r#r"\\""); unsafe {} }\n' >> "$raw_id_dir/src/lib.rs"
+  expect_fail "raw identifier r#r before quote desync" "$raw_id_dir"
+
+  local suffix_dir="$TMPDIR_WORK/suffix-desync"
+  make_fixture_copy "$src_crate" "$suffix_dir"
+  printf '\nfn f() { m!(""r"\\""); unsafe {} }\n' >> "$suffix_dir/src/lib.rs"
+  expect_fail "literal suffix r before quote desync" "$suffix_dir"
+
+  # 9d. Outer #[allow(warnings)] overriding #![deny(missing_docs)] must fail
+  local allow_warn_dir="$TMPDIR_WORK/allow-warnings"
+  make_fixture_copy "$src_crate" "$allow_warn_dir"
+  printf '\n#[allow(warnings)]\npub fn undoc() {}\n' >> "$allow_warn_dir/src/lib.rs"
+  expect_fail "outer #[allow(warnings)] override" "$allow_warn_dir"
+
   # 10. Parenthesized macro invocation wrapping pub fn must fail
   local macro_fn_dir="$TMPDIR_WORK/macro-fn"
   make_fixture_copy "$src_crate" "$macro_fn_dir"
@@ -966,8 +1048,9 @@ run_self_test() {
     cd -- "./-dash-tmp" || exit 1
     run_check "-crate" >/dev/null
   )
+  SELF_TEST_CHECKS=$((SELF_TEST_CHECKS + 1))
 
-  printf 'verify-det-math-reference: self-test PASS (15/15 groups, 22 checks)\n'
+  printf 'verify-det-math-reference: self-test PASS (%d checks)\n' "$SELF_TEST_CHECKS"
 }
 
 main() {
