@@ -1,0 +1,71 @@
+-- PMAT-136 -- the wasm32 build gate, as a standalone declared gate.
+--
+-- Checks that the wasm32-unknown-unknown target is installed (attempting
+-- installation if missing), fails closed if unavailable, and runs cargo build
+-- for the wasm32 library target with getrandom wasm_js cfg.
+--
+-- Usage:
+--   ruchy run scripts/wasm32-build.ruchy
+--   ruchy run scripts/wasm32-build.ruchy -- --self-test
+
+def has_target (rustup_bin : Str) (target : Str) : Result Bool IoError :=
+  let (code, _, _) := (pipe rustup_bin ["target", "list", "--installed"] "grep" ["-qx", target])?
+  Ok (code == 0)
+
+def run_gate (rustup_bin : Str) (cargo_bin : Str) (target : Str) : Result Int IoError :=
+  let installed_before := (has_target rustup_bin target)?
+  let installed_after := if installed_before then true else
+    let _ := (print "installing the wasm32-unknown-unknown target ...")?
+    let (add_code, _, _) := (exec rustup_bin ["target", "add", target])?
+    let _ := if add_code == 0 then Ok 0 else print "rustup target add wasm32-unknown-unknown did not succeed"
+    (has_target rustup_bin target)?
+  if installed_after then
+    let (build_code, out, err) := (exec "env" ["RUSTFLAGS=--cfg getrandom_backend=\"wasm_js\"", cargo_bin, "build", "--lib", "--target", target, "--no-default-features", "--features", "wasm-compile"])?
+    let _ := if out != "" then (print out)? else 0
+    let _ := if err != "" then (print err)? else 0
+    Ok build_code
+  else
+    let _ := (print "FAIL wasm32-unknown-unknown unavailable -- the wasm build cannot be measured")?
+    Ok 1
+
+def self_test (u : ()) : Result Int IoError :=
+  -- Case 1: missing target (rustup fails) MUST fail closed with exit 1
+  let rc_missing := (run_gate "/bin/false" "/bin/true" "wasm32-unknown-unknown")?
+  if rc_missing != 1 then
+    let _ := (print "SELF-TEST FAIL: missing target did not return exit 1")?
+    Ok 1
+  else
+    -- Case 2: empty target list MUST return false (portable without rustup)
+    let bogus := (has_target "/bin/true" "wasm32-unknown-unknown")?
+    if bogus then
+      let _ := (print "SELF-TEST FAIL: empty target list reported target installed")?
+      Ok 1
+    else
+      -- Case 3: failing build command propagates non-zero exit code
+      let (rc_cargo, _, _) := (exec "env" ["RUSTFLAGS=--cfg getrandom_backend=\"wasm_js\"", "/bin/false"])?
+      if rc_cargo == 0 then
+        let _ := (print "SELF-TEST FAIL: failing build returned 0")?
+        Ok 1
+      else
+        let _ := (print "SELF-TEST OK: wasm32-build assertions passed (3/3)")?
+        Ok 0
+
+def main : Result () IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    let rc := (run_gate "rustup" "cargo" "wasm32-unknown-unknown")?
+    exit rc
+  else if argv.len == 1 then
+    let flag := argv[0]
+    if flag == "--self-test" then
+      let rc := (self_test ())?
+      exit rc
+    else if flag == "--help" then
+      let _ := (print "usage: ruchy run scripts/wasm32-build.ruchy [-- --self-test]")?
+      exit 0
+    else
+      let _ := (print "wasm32-build: unknown argument")?
+      exit 2
+  else
+    let _ := (print "wasm32-build: too many arguments")?
+    exit 2

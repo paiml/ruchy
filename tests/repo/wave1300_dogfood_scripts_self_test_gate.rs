@@ -17,7 +17,6 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-self-play-scorecard.sh",
         "scripts/build-pages.sh",
         "scripts/verify-tutorials.sh",
-        "scripts/verify-vs-rust.sh",
         "scripts/bench-vs-rust-hot.sh",
         "scripts/verify-vs-rust-speedup.sh",
     ] {
@@ -42,4 +41,42 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
             String::from_utf8_lossy(&st.stderr)
         );
     }
+
+    for rscript in [
+        "scripts/wasm32-build.ruchy",
+        "scripts/verify-vs-rust.ruchy",
+        "scripts/verify-sh-count-ratchet.ruchy",
+    ] {
+        let chk = Command::new(bin)
+            .args(["check", rscript])
+            .output()
+            .expect("ruchy check");
+        assert!(
+            chk.status.success(),
+            "ruchy check {rscript} failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&chk.stdout),
+            String::from_utf8_lossy(&chk.stderr)
+        );
+        let st = Command::new(bin)
+            .args(["run", rscript, "--", "--self-test"])
+            .output()
+            .expect("ruchy run --self-test");
+        assert!(
+            st.status.success(),
+            "ruchy run {rscript} -- --self-test failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&st.stdout),
+            String::from_utf8_lossy(&st.stderr)
+        );
+    }
+
+    let ratchet = Command::new(bin)
+        .args(["run", "scripts/verify-sh-count-ratchet.ruchy"])
+        .output()
+        .expect("verify-sh-count-ratchet.ruchy");
+    assert!(
+        ratchet.status.success(),
+        "verify-sh-count-ratchet.ruchy failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ratchet.stdout),
+        String::from_utf8_lossy(&ratchet.stderr)
+    );
 }

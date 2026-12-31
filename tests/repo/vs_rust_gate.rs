@@ -112,13 +112,14 @@ fn phase1b_vs_rust_manifest_anti_clone_and_direct_wasm_gate() {
     }
 
     // Verify SHA-256-sealed table integrity & distinct-mechanism count
-    let v = Command::new("bash")
-        .args(["scripts/verify-vs-rust.sh"])
+    let v = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", "scripts/verify-vs-rust.ruchy"])
         .output()
-        .expect("verify-vs-rust.sh");
+        .expect("verify-vs-rust.ruchy");
     assert!(
         v.status.success(),
-        "verify-vs-rust.sh failed: {}",
+        "verify-vs-rust.ruchy failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&v.stdout),
         String::from_utf8_lossy(&v.stderr)
     );
     let table = std::fs::read_to_string("docs/benchmarks/vs-rust-table.md").expect("read table");

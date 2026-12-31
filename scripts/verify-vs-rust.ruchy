@@ -1,0 +1,117 @@
+-- Verify docs/benchmarks/vs-rust-table.md SHA-256 seal and anti-vacuity.
+--
+-- Usage:
+--   ruchy run scripts/verify-vs-rust.ruchy [-- <table.md>]
+--   ruchy run scripts/verify-vs-rust.ruchy -- --self-test
+
+def verify_table (table : Str) : Result Int IoError :=
+  match read_file table
+  | Err _ =>
+    let _ := (print "FAIL verify-vs-rust: missing or unreadable table")?
+    Ok 1
+  | Ok _ =>
+    let footer_awk := "BEGIN { n = 0; h = \"\" } { n++; h = $3 } END { if (n != 1) exit 1; printf \"%s  -\\n\", h }"
+    let (f_code, expected, _) := (pipe "grep" ["-E", "^<!-- table_sha256: [0-9a-f]{64} -->$", table] "awk" [footer_awk])?
+    if f_code != 0 then
+      let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
+      Ok 1
+    else if expected == "" then
+      let _ := (print "FAIL verify-vs-rust: missing or duplicate table_sha256 footer")?
+      Ok 1
+    else
+      let (a_code, actual, _) := (pipe "awk" ["!/^<!-- table_sha256: / { lines[++n] = $0 } END { if (n > 0 && lines[n] == \"\") n--; for (i = 1; i <= n; i++) print lines[i] }", table] "sha256sum" [])?
+      if a_code != 0 then
+        let _ := (print "FAIL verify-vs-rust: sha256 computation failed")?
+        Ok 1
+      else if actual != expected then
+        let _ := (print "FAIL verify-vs-rust: SHA-256 mismatch")?
+        Ok 1
+      else
+        let (r_code, rows, _) := (exec "grep" ["-c", "^| `[a-z0-9_]*` |", table])?
+        if r_code != 0 then
+          let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
+          Ok 1
+        else if rows == "0\n" then
+          let _ := (print "FAIL verify-vs-rust: anti-vacuity refused 0 rows")?
+          Ok 1
+        else
+          let _ := (print "PASS verify-vs-rust: table SHA-256 and row count verified")?
+          Ok 0
+
+def safe_rc (res : Result Int IoError) : Int :=
+  match res
+  | Ok code => code
+  | Err _ => 99
+
+def run_self_test_cases (good : Str) (bad : Str) (empty : Str) (dup : Str) (missing : Str) : Result Int IoError :=
+  -- SHA-256("# Demo\n| `p1` | `m1` |\n") = 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67
+  -- SHA-256("# Empty\n")                 = 5db5de731ce1f11f4628233fd2dbb8d0d982aaa9c472dccb21b280fdc4cf3d51
+  let good_body := "# Demo\n| `p1` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
+  let bad_body := "# Demo\n| `p2` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
+  let empty_body := "# Empty\n\n<!-- table_sha256: 5db5de731ce1f11f4628233fd2dbb8d0d982aaa9c472dccb21b280fdc4cf3d51 -->\n"
+  let dup_body := "# Demo\n| `p1` | `m1` |\n\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n<!-- table_sha256: 9dafa1698bb8eb18a9980e85f224ee1df0c1740cd4cd987abc0337fb3eae7c67 -->\n"
+  let _ := (write_file good good_body)?
+  let _ := (write_file bad bad_body)?
+  let _ := (write_file empty empty_body)?
+  let _ := (write_file dup dup_body)?
+  let rc_good := safe_rc (verify_table good)
+  let rc_bad := safe_rc (verify_table bad)
+  let rc_empty := safe_rc (verify_table empty)
+  let rc_dup := safe_rc (verify_table dup)
+  let rc_missing := safe_rc (verify_table missing)
+  if rc_good != 0 then
+    let _ := (print "SELF-TEST FAIL: valid table was rejected")?
+    Ok 1
+  else if rc_bad == 0 then
+    let _ := (print "SELF-TEST FAIL: tampered table was accepted")?
+    Ok 1
+  else if rc_empty == 0 then
+    let _ := (print "SELF-TEST FAIL: 0-row table was accepted")?
+    Ok 1
+  else if rc_dup == 0 then
+    let _ := (print "SELF-TEST FAIL: duplicate footer table was accepted")?
+    Ok 1
+  else if rc_missing == 0 then
+    let _ := (print "SELF-TEST FAIL: missing table was accepted")?
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: verify-vs-rust assertions passed (5/5)")?
+    Ok 0
+
+def ignore_remove (path : Str) : Result () IoError :=
+  match remove_file path
+  | Ok _ => Ok ()
+  | Err _ => Ok ()
+
+def self_test (u : ()) : Result Int IoError :=
+  let good := ".verify-vs-rust-selftest-good.tmp"
+  let bad := ".verify-vs-rust-selftest-bad.tmp"
+  let empty := ".verify-vs-rust-selftest-empty.tmp"
+  let dup := ".verify-vs-rust-selftest-dup.tmp"
+  let missing := ".verify-vs-rust-selftest-missing.tmp"
+  let res := run_self_test_cases good bad empty dup missing
+  let _ := (ignore_remove good)?
+  let _ := (ignore_remove bad)?
+  let _ := (ignore_remove empty)?
+  let _ := (ignore_remove dup)?
+  res
+
+def main : Result () IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    let rc := (verify_table "docs/benchmarks/vs-rust-table.md")?
+    exit rc
+  else if argv.len == 1 then
+    let arg := argv[0]
+    if arg == "--self-test" then
+      let rc := (self_test ())?
+      exit rc
+    else if arg == "--help" then
+      let _ := (print "usage: ruchy run scripts/verify-vs-rust.ruchy [-- --self-test | <table.md>]")?
+      exit 0
+    else
+      let rc := (verify_table arg)?
+      exit rc
+  else
+    let _ := (print "verify-vs-rust: too many arguments")?
+    exit 2
