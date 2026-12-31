@@ -481,7 +481,12 @@ fn normalize_prompt_tokens(
 ) -> Result<Vec<String>, PipelineError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    for ch in prompt.chars().flat_map(char::to_lowercase) {
+    for raw_ch in prompt.chars().flat_map(char::to_lowercase) {
+        let ch = if raw_ch == '\u{03C2}' {
+            '\u{03C3}'
+        } else {
+            raw_ch
+        };
         if ch.is_alphanumeric() {
             current.push(ch);
         } else if !current.is_empty() {
@@ -1509,11 +1514,12 @@ mod tests {
 
     #[test]
     fn normalize_prompt_tokens_is_idempotent_under_unicode_case_folding() {
-        let upper = "İndex stride loop";
-        let lower = upper.to_lowercase();
-        let t_upper = normalize_prompt_tokens("prompt", upper).expect("upper normalizes");
-        let t_lower = normalize_prompt_tokens("prompt", &lower).expect("lower normalizes");
-        assert_eq!(t_upper, t_lower);
+        for upper in ["İndex stride loop", "ΛΟΓΟΣ kernel"] {
+            let lower = upper.to_lowercase();
+            let t_upper = normalize_prompt_tokens("prompt", upper).expect("upper normalizes");
+            let t_lower = normalize_prompt_tokens("prompt", &lower).expect("lower normalizes");
+            assert_eq!(t_upper, t_lower);
+        }
     }
 
     #[test]

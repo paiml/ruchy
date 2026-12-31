@@ -454,8 +454,8 @@ check_rust_source() {
         i += 2
         continue
       }
-      # Raw string literal: r"..." or r#"..."# (not preceded by identifier char)
-      if (ch == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+      # Raw string literal: r"..." or r#"..."# (not preceded by ASCII or UTF-8 identifier byte)
+      if (ch == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
         j = i + 1
         hc = 0
         while (j <= n && substr(raw, j, 1) == "#") {
@@ -471,7 +471,7 @@ check_rust_source() {
         }
       }
       # Byte or C raw string literal: br"...", br#"..."#, cr"...", cr#"..."#
-      if ((ch == "b" || ch == "c") && nxt == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+      if ((ch == "b" || ch == "c") && nxt == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
         j = i + 2
         hc = 0
         while (j <= n && substr(raw, j, 1) == "#") {
@@ -487,7 +487,7 @@ check_rust_source() {
         }
       }
       # Byte char literal (b + single-quoted char)
-      if (ch == "b" && nxt == "\x27" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+      if (ch == "b" && nxt == "\x27" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
         q = i + 1
         q2 = (q < n) ? substr(raw, q + 1, 1) : ""
         if (q2 == "\\") {
@@ -505,7 +505,7 @@ check_rust_source() {
           continue
         }
       }
-      # Rust char literal (single-quoted char or escape, preserving lifetimes)
+      # Rust char literal (1-byte ASCII, 2-4 byte UTF-8, or escape, preserving lifetimes)
       if (ch == "\x27") {
         if (nxt == "\\") {
           k = i + 2
@@ -519,6 +519,18 @@ check_rust_source() {
         } else if (i + 2 <= n && nxt != "\x27" && substr(raw, i + 2, 1) == "\x27") {
           code = code " "
           i += 3
+          continue
+        } else if (i + 3 <= n && substr(raw, i + 1, 2) ~ /^[\302-\337][\200-\277]$/ && substr(raw, i + 3, 1) == "\x27") {
+          code = code " "
+          i += 4
+          continue
+        } else if (i + 4 <= n && substr(raw, i + 1, 3) ~ /^[\340-\357][\200-\277][\200-\277]$/ && substr(raw, i + 4, 1) == "\x27") {
+          code = code " "
+          i += 5
+          continue
+        } else if (i + 5 <= n && substr(raw, i + 1, 4) ~ /^[\360-\364][\200-\277][\200-\277][\200-\277]$/ && substr(raw, i + 5, 1) == "\x27") {
+          code = code " "
+          i += 6
           continue
         }
       }
@@ -583,6 +595,8 @@ check_rust_source() {
           pending_attr_hash = 0
           attr_depth = 1
           attr_buf = "["
+        } else if (c == "#") {
+          pending_attr_hash = 1
         } else if (c == "!" || c ~ /[[:space:]]/) {
           # allow optional ! and whitespace between # and [
         } else {
@@ -866,6 +880,22 @@ run_self_test() {
   printf '\nuse core::include_str as inc;\n' >> "${bad_inc_alias}/src/lib.rs"
   expect_fail "aliased include_str side-loading" run_check "$bad_inc_alias"
 
+  # 4e. Multi-byte UTF-8 char literal desync, non-ASCII ident before r", and consecutive # before #[path]
+  local bad_utf8_char="${TMPDIR_WORK}/bad-utf8-char"
+  cp -R -- "$good" "$bad_utf8_char"
+  printf '\nfn pwn_utf8() { let _ = (\x27\303\251\x27,\x27"\x27); unsafe {} let _ = \x27"\x27; }\n' >> "${bad_utf8_char}/src/lib.rs"
+  expect_fail "multi-byte UTF-8 char literal unsafe smuggling" run_check "$bad_utf8_char"
+
+  local bad_utf8_ident="${TMPDIR_WORK}/bad-utf8-ident"
+  cp -R -- "$good" "$bad_utf8_ident"
+  printf '\nfn pwn_ident() { eat!(\316\261r"\\""); unsafe {} eat!(\316\261r"\\""); }\n' >> "${bad_utf8_ident}/src/lib.rs"
+  expect_fail "non-ASCII identifier before r-quote unsafe smuggling" run_check "$bad_utf8_ident"
+
+  local bad_double_hash="${TMPDIR_WORK}/bad-double-hash"
+  cp -R -- "$good" "$bad_double_hash"
+  printf '\nid!(# #[path = "../evil.rs"] mod evil;);\n' >> "${bad_double_hash}/src/lib.rs"
+  expect_fail "consecutive hash before #[path] attribute" run_check "$bad_double_hash"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -895,7 +925,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (24/24 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (27/27 cases)\n'
 }
 
 main() {
