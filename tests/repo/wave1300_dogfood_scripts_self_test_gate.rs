@@ -9,7 +9,6 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/check-paiml-versions.sh",
         "scripts/deploy-cadence-gate.sh",
         "scripts/export-hf-bundle.sh",
-        "scripts/verify-readme-shacl.sh",
         "scripts/check-caps.sh",
         "scripts/build-pages.sh",
     ] {
@@ -46,6 +45,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-vs-rust-speedup.ruchy",
         "scripts/verify-self-play-scorecard.ruchy",
         "scripts/bench-vs-rust-hot.ruchy",
+        "scripts/verify-readme-shacl.ruchy",
+        "scripts/verify-lang-next-corpus.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])

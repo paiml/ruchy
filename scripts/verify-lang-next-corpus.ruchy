@@ -1,0 +1,328 @@
+-- Zero-Python verifier for the lang-next pre-registered intent corpus
+-- (`corpus/lang-next/intents.jsonl`) and specification (`docs/specifications/lang-next.md`).
+-- Pure Ruchy + awk/grep/sed (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-lang-next-corpus.ruchy -- --self-test
+--   ruchy run scripts/verify-lang-next-corpus.ruchy [-- [CORPUS_JSONL] [SPEC_MD]]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def invalid_path (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] == \"\" || substr(ARGV[1], 1, 1) == \"-\") exit 1; exit 0 }", p])?
+  Ok (c != 0)
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def check_spec_code (spec_file : Str) (code : Str) (quiet : Bool) : Result Bool IoError :=
+  let (gc, _, _) := (exec "grep" ["-Fq", code, "--", spec_file])?
+  if gc == 0 then
+    Ok true
+  else
+    if quiet then
+      Ok false
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: spec %s missing refusal code %s\", ARGV[1], ARGV[2] }", spec_file, code])?
+      let _ := (eprint_line msg)?
+      Ok false
+
+def verify_corpus (corpus_file : Str) (spec_file : Str) (quiet : Bool) : Result Int IoError :=
+  let bad_c := (invalid_path corpus_file)?
+  let bad_s := (invalid_path spec_file)?
+  if bad_c then
+    if quiet then
+      Ok 1
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: missing corpus file: %s\", ARGV[1] }", corpus_file])?
+      let _ := (eprint_line msg)?
+      Ok 1
+  else if bad_s then
+    if quiet then
+      Ok 1
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: missing spec file: %s\", ARGV[1] }", spec_file])?
+      let _ := (eprint_line msg)?
+      Ok 1
+  else
+    let (cf_ok, _, _) := (exec "test" ["-f", corpus_file])?
+    if cf_ok != 0 then
+      if quiet then
+        Ok 1
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: missing corpus file: %s\", ARGV[1] }", corpus_file])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let (cs_ok, _, _) := (exec "test" ["-s", corpus_file])?
+      if cs_ok != 0 then
+        if quiet then
+          Ok 1
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: empty corpus file (anti-vacuity): %s\", ARGV[1] }", corpus_file])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let (sf_ok, _, _) := (exec "test" ["-f", spec_file])?
+        if sf_ok != 0 then
+          if quiet then
+            Ok 1
+          else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lang-next-corpus: missing spec file: %s\", ARGV[1] }", spec_file])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else
+          let c1 := (check_spec_code spec_file "AMBIGUOUS_INTENT" quiet)?
+          let c2 := (check_spec_code spec_file "MISSING_CONTRACT" quiet)?
+          let c3 := (check_spec_code spec_file "UNTRUSTED_SIDE_EFFECT" quiet)?
+          let c4 := (check_spec_code spec_file "UNBOUNDED_RESOURCE" quiet)?
+          let c5 := (check_spec_code spec_file "SCHEMA_VIOLATION" quiet)?
+          if !c1 then Ok 1
+          else if !c2 then Ok 1
+          else if !c3 then Ok 1
+          else if !c4 then Ok 1
+          else if !c5 then Ok 1
+          else
+            let awk_prog := "function fail(msg) { printf(\"verify-lang-next-corpus: line %d: %s\\n\", NR, msg) > \"/dev/stderr\"; bad = 1; exit 1 } function is_blank(s) { return (s ~ /^[ \\t\\r\\n]*$/) } function skip_ws(ch) { while (pos <= slen) { ch = substr(src, pos, 1); if (ch == \" \" || ch == \"\\t\" || ch == \"\\r\" || ch == \"\\n\") { pos++ } else { break } } } function parse_string(ch, esc, val, hex) { if (substr(src, pos, 1) != \"\\\"\") fail(\"expected string opening quote\"); pos++; val = \"\"; while (pos <= slen) { ch = substr(src, pos, 1); pos++; if (ch == \"\\\"\") { return val } if (ch == \"\\\\\") { if (pos > slen) fail(\"unterminated escape sequence\"); esc = substr(src, pos, 1); pos++; if (esc == \"\\\"\" || esc == \"\\\\\" || esc == \"/\" || esc == \"b\" || esc == \"f\" || esc == \"n\" || esc == \"r\" || esc == \"t\") { val = val \"\\\\\" esc } else if (esc == \"u\") { if (pos + 3 > slen) fail(\"truncated \\\\uXXXX escape\"); hex = substr(src, pos, 4); if (hex !~ /^[0-9a-fA-F]{4}$/) fail(\"invalid \\\\uXXXX escape: \" hex); pos += 4; val = val \"\\\\u\" hex } else { fail(\"invalid JSON escape sequence: \\\\\" esc) } } else { if (ch ~ /[\\x00-\\x1f]/) fail(\"unescaped control character in JSON string\"); val = val ch } } fail(\"unterminated JSON string\") } function parse_number(rest, mlen) { rest = substr(src, pos); if (match(rest, /^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?/)) { mlen = RLENGTH; pos += mlen; return } fail(\"invalid JSON number\") } function parse_array(collect_assertions, depth, ch, elem_type, elem_val, count) { if (depth > 32) fail(\"JSON nesting depth exceeded\"); if (substr(src, pos, 1) != \"[\") fail(\"expected [\"); pos++; skip_ws(); count = 0; if (pos <= slen && substr(src, pos, 1) == \"]\") { pos++; if (collect_assertions) { top_assertions_n = 0 } return } while (1) { skip_ws(); if (pos > slen) fail(\"unterminated JSON array\"); elem_type = parse_value(depth + 1); elem_val = last_str; count++; if (collect_assertions) { if (elem_type != \"str\") fail(\"test_assertions elements must be strings\"); if (is_blank(elem_val)) fail(\"test_assertions element must not be empty or whitespace\"); top_assertions_n++ } skip_ws(); if (pos > slen) fail(\"unterminated JSON array\"); ch = substr(src, pos, 1); if (ch == \",\") { pos++; skip_ws(); if (pos <= slen && substr(src, pos, 1) == \"]\") fail(\"trailing comma in JSON array\") } else if (ch == \"]\") { pos++; return } else { fail(\"expected , or ] in JSON array, got: \" ch) } } } function parse_object(is_top, depth, oid, ch, k, vtype, is_assert_key) { if (depth > 32) fail(\"JSON nesting depth exceeded\"); if (substr(src, pos, 1) != \"{\") fail(\"expected {\"); pos++; obj_seq++; oid = obj_seq; skip_ws(); if (pos <= slen && substr(src, pos, 1) == \"}\") { pos++; return } while (1) { skip_ws(); if (pos > slen || substr(src, pos, 1) != \"\\\"\") fail(\"expected object key string\"); k = parse_string(); if ((oid SUBSEP k) in seen_obj_key) fail(\"duplicate JSON key: \" k); seen_obj_key[oid SUBSEP k] = 1; skip_ws(); if (pos > slen || substr(src, pos, 1) != \":\") fail(\"expected : after key \" k); pos++; skip_ws(); is_assert_key = (is_top && k == \"test_assertions\"); if (is_assert_key) { if (pos > slen || substr(src, pos, 1) != \"[\") fail(\"test_assertions must be a JSON array\"); parse_array(1, depth + 1); vtype = \"arr\" } else { vtype = parse_value(depth + 1) } if (is_top) { top_type[k] = vtype; if (vtype == \"str\") { top_str[k] = last_str } } skip_ws(); if (pos > slen) fail(\"unterminated JSON object\"); ch = substr(src, pos, 1); if (ch == \",\") { pos++; skip_ws(); if (pos <= slen && substr(src, pos, 1) == \"}\") fail(\"trailing comma in JSON object\") } else if (ch == \"}\") { pos++; return } else { fail(\"expected , or } in JSON object, got: \" ch) } } } function parse_value(depth, ch) { skip_ws(); if (pos > slen) fail(\"unexpected end of JSON value\"); ch = substr(src, pos, 1); if (ch == \"\\\"\") { last_str = parse_string(); return \"str\" } else if (ch == \"{\") { parse_object(0, depth); last_str = \"\"; return \"obj\" } else if (ch == \"[\") { parse_array(0, depth); last_str = \"\"; return \"arr\" } else if (ch == \"t\" && substr(src, pos, 4) == \"true\") { pos += 4; last_str = \"\"; return \"bool\" } else if (ch == \"f\" && substr(src, pos, 5) == \"false\") { pos += 5; last_str = \"\"; return \"bool\" } else if (ch == \"n\" && substr(src, pos, 4) == \"null\") { pos += 4; last_str = \"\"; return \"null\" } else if (ch == \"-\" || (ch >= \"0\" && ch <= \"9\")) { parse_number(); last_str = \"\"; return \"num\" } else { fail(\"unexpected token in JSON value: \" ch) } } function require_str(key, v) { if (!(key in top_type) || top_type[key] != \"str\") fail(\"missing or non-string field: \" key); v = top_str[key]; if (is_blank(v)) fail(\"field must not be empty or whitespace: \" key); return v } BEGIN { bad = 0; total = 0; accept_n = 0; refuse_n = 0; prev_id = \"\"; obj_seq = 0; valid_surf[\"voice\"] = 1; valid_surf[\"yaml\"] = 1; valid_surf[\"script\"] = 1; valid_code[\"AMBIGUOUS_INTENT\"] = 1; valid_code[\"MISSING_CONTRACT\"] = 1; valid_code[\"UNTRUSTED_SIDE_EFFECT\"] = 1; valid_code[\"UNBOUNDED_RESOURCE\"] = 1; valid_code[\"SCHEMA_VIOLATION\"] = 1 } { if (is_blank($0)) fail(\"blank line is not allowed in JSONL\"); src = $0; slen = length(src); pos = 1; delete top_type; delete top_str; delete seen_obj_key; top_assertions_n = 0; last_str = \"\"; skip_ws(); if (pos > slen || substr(src, pos, 1) != \"{\") fail(\"line must be a top-level JSON object\"); parse_object(1, 0); skip_ws(); if (pos <= slen) fail(\"trailing characters after top-level JSON object\"); total++; row_id = require_str(\"id\"); if (row_id !~ /^LN-[0-9][0-9][0-9]$/) fail(\"invalid id format: \" row_id); if (row_id in seen_id) fail(\"duplicate id: \" row_id); if (prev_id != \"\" && row_id <= prev_id) fail(\"ids must be strictly sorted ascending: \" prev_id \" >= \" row_id); seen_id[row_id] = 1; prev_id = row_id; surface = require_str(\"surface\"); if (!(surface in valid_surf)) fail(\"invalid surface: \" surface); surf_count[surface]++; verdict = require_str(\"verdict\"); require_str(\"intent\"); if (verdict == \"ACCEPT\") { accept_n++; accept_surf[surface]++; if (\"refusal_code\" in top_type) fail(\"ACCEPT intent must not declare refusal_code\"); require_str(\"contract_template\"); require_str(\"expected_rust_behavior\"); if (!(\"test_assertions\" in top_type) || top_type[\"test_assertions\"] != \"arr\" || top_assertions_n < 1) { fail(\"ACCEPT intent missing non-empty test_assertions string array\") } } else if (verdict == \"REFUSE\") { refuse_n++; if (\"contract_template\" in top_type) fail(\"REFUSE intent must not declare contract_template\"); if (\"expected_rust_behavior\" in top_type) fail(\"REFUSE intent must not declare expected_rust_behavior\"); if (\"test_assertions\" in top_type) fail(\"REFUSE intent must not declare test_assertions\"); rc = require_str(\"refusal_code\"); if (!(rc in valid_code)) fail(\"REFUSE intent has invalid refusal_code: \" rc); code_count[rc]++; require_str(\"rationale\") } else { fail(\"invalid verdict (expected ACCEPT or REFUSE): \" verdict) } } END { if (bad) exit 1; if (total == 0) { print \"verify-lang-next-corpus: zero intents (anti-vacuity)\" > \"/dev/stderr\"; exit 1 } if (accept_n < 30) { printf(\"verify-lang-next-corpus: expected >= 30 ACCEPT intents, got %d\\n\", accept_n) > \"/dev/stderr\"; exit 1 } if (refuse_n < 10) { printf(\"verify-lang-next-corpus: expected >= 10 REFUSE intents, got %d\\n\", refuse_n) > \"/dev/stderr\"; exit 1 } for (s in valid_surf) { if (accept_surf[s] < 10) { printf(\"verify-lang-next-corpus: ACCEPT surface %s has %d intents (expected >= 10)\\n\", s, accept_surf[s] + 0) > \"/dev/stderr\"; exit 1 } } for (c in valid_code) { if (code_count[c] < 1) { printf(\"verify-lang-next-corpus: refusal_code %s has 0 planted intents\\n\", c) > \"/dev/stderr\"; exit 1 } } printf(\"verify-lang-next-corpus: OK (%d total: %d ACCEPT [voice=%d yaml=%d script=%d], %d REFUSE)\\n\", total, accept_n, accept_surf[\"voice\"], accept_surf[\"yaml\"], accept_surf[\"script\"], refuse_n) }"
+            let (rc, out, err) := (pipe "cat" ["--", corpus_file] "awk" [awk_prog])?
+            if quiet then
+              Ok (clamp_exit rc)
+            else
+              let _ := if out != "" then
+                let out_s := (strip_nl out)?
+                (print out_s)?
+              else
+                0
+              let _ := (eprint_raw err)?
+              Ok (clamp_exit rc)
+
+def write_valid_fixture (out_file : Str) : Result Int IoError :=
+  let gen_awk := "BEGIN { for (i = 1; i <= 30; i++) { id = sprintf(\"LN-%03d\", i); surf = (i <= 10 ? \"voice\" : (i <= 20 ? \"yaml\" : \"script\")); printf \"{\\\"id\\\": \\\"%s\\\", \\\"surface\\\": \\\"%s\\\", \\\"verdict\\\": \\\"ACCEPT\\\", \\\"intent\\\": \\\"intent %d\\\", \\\"contract_template\\\": \\\"pv.test.t%d\\\", \\\"expected_rust_behavior\\\": \\\"pure\\\", \\\"test_assertions\\\": [\\\"ok(\\\\\\\"a\\\\\\\")\\\"]}\\n\", id, surf, i, i } split(\"AMBIGUOUS_INTENT AMBIGUOUS_INTENT MISSING_CONTRACT MISSING_CONTRACT UNTRUSTED_SIDE_EFFECT UNTRUSTED_SIDE_EFFECT UNBOUNDED_RESOURCE UNBOUNDED_RESOURCE SCHEMA_VIOLATION SCHEMA_VIOLATION\", codes, \" \"); for (i = 0; i < 10; i++) { id = sprintf(\"LN-%03d\", 31 + i); printf \"{\\\"id\\\":\\\"%s\\\",\\\"surface\\\":\\\"voice\\\",\\\"verdict\\\":\\\"REFUSE\\\",\\\"refusal_code\\\":\\\"%s\\\",\\\"intent\\\":\\\"bad %d\\\",\\\"rationale\\\":\\\"planted\\\"}\\n\", id, codes[i + 1], i } }"
+  let body := (exec_ok "awk" [gen_awk])?
+  let _ := (write_file out_file body)?
+  Ok 0
+
+def mutate_sed (src_file : Str) (sed_expr : Str) (dst_file : Str) : Result Int IoError :=
+  let (rc, out, _) := (pipe "cat" ["--", src_file] "sed" [sed_expr])?
+  if rc != 0 then
+    Err IoFailed
+  else
+    let _ := (write_file dst_file out)?
+    Ok 0
+
+def expect_fail (label : Str) (corpus_file : Str) (spec_file : Str) : Result Bool IoError :=
+  let rc := match verify_corpus corpus_file spec_file true
+    | Ok code => clamp_exit code
+    | Err _ => 99
+  if rc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected failure but succeeded\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  let spec_ok := (join_path tmp_dir "spec.md")?
+  let _ := (write_file spec_ok "AMBIGUOUS_INTENT MISSING_CONTRACT UNTRUSTED_SIDE_EFFECT UNBOUNDED_RESOURCE SCHEMA_VIOLATION\n")?
+  let p_missing := (join_path tmp_dir "does-not-exist.jsonl")?
+  let p_empty := (join_path tmp_dir "empty.jsonl")?
+  let _ := (write_file p_empty "")?
+  let valid_f := (join_path tmp_dir "valid.jsonl")?
+  let _ := (write_valid_fixture valid_f)?
+
+  -- 1. missing file -> fail
+  let ok1 := (expect_fail "missing-file" p_missing spec_ok)?
+  -- 2. empty file (anti-vacuity) -> fail
+  let ok2 := (expect_fail "empty-file" p_empty spec_ok)?
+
+  -- 3. duplicate ID -> fail
+  let p_dup := (join_path tmp_dir "dup.jsonl")?
+  let _ := (mutate_sed valid_f "s/\"LN-002\"/\"LN-001\"/" p_dup)?
+  let ok3 := (expect_fail "duplicate-id" p_dup spec_ok)?
+
+  -- 4. unsorted ID -> fail
+  let p_unsorted := (join_path tmp_dir "unsorted.jsonl")?
+  let (urc, ubody, _) := (pipe "cat" ["--", valid_f] "awk" ["NR==1{a=$0;next} NR==2{print $0; print a; next} {print}"])?
+  if urc != 0 then
+    let _ := (eprint_line "self-test FAIL: awk unsorted fixture failed")?
+    Ok 1
+  else
+    let _ := (write_file p_unsorted ubody)?
+    let ok4 := (expect_fail "unsorted-id" p_unsorted spec_ok)?
+
+    -- 5-11. malformed JSON cases -> fail
+    let p_no_comma := (join_path tmp_dir "no-comma.jsonl")?
+    let _ := (mutate_sed valid_f "1s/, \"surface\"/ \"surface\"/" p_no_comma)?
+    let ok5 := (expect_fail "missing-comma" p_no_comma spec_ok)?
+
+    let p_mismatch := (join_path tmp_dir "mismatch-delim.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\\]}/}}/" p_mismatch)?
+    let ok6 := (expect_fail "mismatched-delimiter" p_mismatch spec_ok)?
+
+    let p_tcomma := (join_path tmp_dir "trailing-comma.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\\]}/,]}/" p_tcomma)?
+    let ok7 := (expect_fail "trailing-comma" p_tcomma spec_ok)?
+
+    let p_tgarb := (join_path tmp_dir "trailing-garbage.jsonl")?
+    let _ := (mutate_sed valid_f "1s/$/ GARBAGE {\"x\":1}/" p_tgarb)?
+    let ok8 := (expect_fail "trailing-garbage" p_tgarb spec_ok)?
+
+    let p_badesc := (join_path tmp_dir "bad-escape.jsonl")?
+    let _ := (mutate_sed valid_f "1s/intent 1/intent \\\\q 1/" p_badesc)?
+    let ok9 := (expect_fail "invalid-escape" p_badesc spec_ok)?
+
+    let p_dupkey := (join_path tmp_dir "dup-key.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"verdict\": \"ACCEPT\"/\"verdict\": \"ACCEPT\", \"verdict\": \"REFUSE\"/" p_dupkey)?
+    let ok10 := (expect_fail "duplicate-key" p_dupkey spec_ok)?
+
+    let p_nested := (join_path tmp_dir "nested-spoof.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"contract_template\": \"pv.test.t1\", /\"nested\": {\"contract_template\": \"pv.test.t1\"}, /" p_nested)?
+    let ok11 := (expect_fail "nested-object-spoof" p_nested spec_ok)?
+
+    -- 12-13. invalid surface / verdict -> fail
+    let p_badsurf := (join_path tmp_dir "bad-surf.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"surface\": \"voice\"/\"surface\": \"telepathy\"/" p_badsurf)?
+    let ok12 := (expect_fail "invalid-surface" p_badsurf spec_ok)?
+
+    let p_badverd := (join_path tmp_dir "bad-verd.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"verdict\": \"ACCEPT\"/\"verdict\": \"MAYBE\"/" p_badverd)?
+    let ok13 := (expect_fail "invalid-verdict" p_badverd spec_ok)?
+
+    -- 14. whitespace-only field -> fail
+    let p_ws := (join_path tmp_dir "ws-field.jsonl")?
+    let _ := (mutate_sed valid_f "31s/\"rationale\":\"planted\"/\"rationale\":\"   \"/" p_ws)?
+    let ok14 := (expect_fail "whitespace-only-field" p_ws spec_ok)?
+
+    -- 15. REFUSE invalid refusal_code -> fail
+    let p_badrc := (join_path tmp_dir "bad-rc.jsonl")?
+    let _ := (mutate_sed valid_f "s/\"refusal_code\":\"AMBIGUOUS_INTENT\"/\"refusal_code\":\"UNKNOWN_CODE\"/" p_badrc)?
+    let ok15 := (expect_fail "invalid-refusal-code" p_badrc spec_ok)?
+
+    -- 16-18. ACCEPT missing contract_template / expected_rust_behavior / non-string test_assertions -> fail
+    let p_noct := (join_path tmp_dir "no-ct.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"contract_template\": \"pv.test.t1\", //" p_noct)?
+    let ok16 := (expect_fail "missing-contract-template" p_noct spec_ok)?
+
+    let p_noerb := (join_path tmp_dir "no-erb.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"expected_rust_behavior\": \"pure\", //" p_noerb)?
+    let ok17 := (expect_fail "missing-expected-rust-behavior" p_noerb spec_ok)?
+
+    let p_nonstr := (join_path tmp_dir "non-str-assert.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\\[\"ok(\\\\\"a\\\\\")\"\\]/[\"ok()\", 123]/" p_nonstr)?
+    let ok18 := (expect_fail "non-string-test-assertion" p_nonstr spec_ok)?
+
+    -- 19. cross-verdict field leak -> fail
+    let p_cross := (join_path tmp_dir "cross-verdict.jsonl")?
+    let _ := (mutate_sed valid_f "1s/\"verdict\": \"ACCEPT\"/\"verdict\": \"ACCEPT\", \"refusal_code\": \"AMBIGUOUS_INTENT\"/" p_cross)?
+    let ok19 := (expect_fail "cross-verdict-leak" p_cross spec_ok)?
+
+    -- 20. missing refusal code in spec file -> fail
+    let spec_bad := (join_path tmp_dir "spec-bad.md")?
+    let _ := (write_file spec_bad "AMBIGUOUS_INTENT MISSING_CONTRACT\n")?
+    let ok20 := (expect_fail "spec-missing-refusal-code" valid_f spec_bad)?
+
+    -- 21. valid fixture -> pass
+    let rc21 := match verify_corpus valid_f spec_ok true
+      | Ok code => clamp_exit code
+      | Err _ => 99
+    let ok21 := if rc21 == 0 then
+      true
+    else
+      let _ := (eprint_line "self-test FAIL (valid-fixture): expected pass but failed")?
+      false
+
+    if !ok1 then Ok 1
+    else if !ok2 then Ok 1
+    else if !ok3 then Ok 1
+    else if !ok4 then Ok 1
+    else if !ok5 then Ok 1
+    else if !ok6 then Ok 1
+    else if !ok7 then Ok 1
+    else if !ok8 then Ok 1
+    else if !ok9 then Ok 1
+    else if !ok10 then Ok 1
+    else if !ok11 then Ok 1
+    else if !ok12 then Ok 1
+    else if !ok13 then Ok 1
+    else if !ok14 then Ok 1
+    else if !ok15 then Ok 1
+    else if !ok16 then Ok 1
+    else if !ok17 then Ok 1
+    else if !ok18 then Ok 1
+    else if !ok19 then Ok 1
+    else if !ok20 then Ok 1
+    else if !ok21 then Ok 1
+    else
+      let _ := (print "verify-lang-next-corpus: --self-test PASS (21/21 cases)")?
+      Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else if tmp_dir == "/" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    verify_corpus "corpus/lang-next/intents.jsonl" "docs/specifications/lang-next.md" false
+  else if argv.len == 1 then
+    let a0 := argv[0]
+    if a0 == "--self-test" then
+      self_test ()
+    else if a0 == "--help" then
+      let _ := (print "usage: ruchy run scripts/verify-lang-next-corpus.ruchy [-- --self-test | [CORPUS_JSONL] [SPEC_MD]]")?
+      Ok 0
+    else if a0 == "-h" then
+      let _ := (print "usage: ruchy run scripts/verify-lang-next-corpus.ruchy [-- --self-test | [CORPUS_JSONL] [SPEC_MD]]")?
+      Ok 0
+    else
+      verify_corpus a0 "docs/specifications/lang-next.md" false
+  else if argv.len == 2 then
+    verify_corpus argv[0] argv[1] false
+  else
+    let _ := (eprint_line "verify-lang-next-corpus: too many arguments")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-lang-next-corpus: unexpected runtime or I/O error"
+    exit 1

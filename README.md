@@ -114,6 +114,6 @@ Design principles inspired by [Rattle](https://github.com/anthropics/rattle) and
 
 - Threat model & TCB: [`THREAT_MODEL.md`](THREAT_MODEL.md)
 - Verified tutorials (1–11): [`docs/tutorials/README.md`](docs/tutorials/README.md)
-- SHACL README contract: [`contracts/readme-shape.shacl.ttl`](contracts/readme-shape.shacl.ttl) (`scripts/verify-readme-shacl.sh`)
+- SHACL README contract: [`contracts/readme-shape.shacl.ttl`](contracts/readme-shape.shacl.ttl) (`scripts/verify-readme-shacl.ruchy`)
 - Core books: [`ruchy-book`](https://github.com/paiml/ruchy-book), [`ruchy-cookbook`](https://github.com/paiml/ruchy-cookbook)
 - CLI & Rosetta books: [`ruchy-cli-tools-book`](https://github.com/paiml/ruchy-cli-tools-book), [`rosetta-ruchy`](https://github.com/paiml/rosetta-ruchy)
