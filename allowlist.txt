@@ -13,6 +13,7 @@ ruchy-grammar-oracle
 ruchy-kernels
 ruchy-lean-bundle
 ruchy-lower
+ruchy-oracle
 ruchy-prof
 ruchy-quant
 ruchy-sealed-bench

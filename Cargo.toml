@@ -123,6 +123,7 @@ members = [
   "crates/ruchy-kernels",
   "crates/ruchy-lean-bundle",
   "crates/ruchy-lower",
+  "crates/ruchy-oracle",
   "crates/ruchy-prof",
   "crates/ruchy-quant",
   "crates/ruchy-sealed-bench",
