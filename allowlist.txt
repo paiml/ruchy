@@ -12,4 +12,5 @@ ruchy-embed
 ruchy-grammar-oracle
 ruchy-lean-bundle
 ruchy-lower
+ruchy-prof
 ruchy-quant
