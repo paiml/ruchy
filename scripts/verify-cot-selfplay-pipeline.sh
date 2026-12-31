@@ -369,6 +369,7 @@ check_rust_source() {
     bracket_depth = 0
     pending_attr_hash = 0
     attr_depth = 0
+    mod_state = 0
     saw_item = 0
     has_forbid_unsafe = 0
     has_deny_docs = 0
@@ -564,6 +565,9 @@ check_rust_source() {
         i++
         continue
       }
+      if (ch ~ /[\200-\377]/) {
+        fail("non-ASCII byte forbidden outside comments and string/char literals")
+      }
 
       code = code ch
       i++
@@ -598,15 +602,14 @@ check_rust_source() {
     if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) {
       fail("include/include_str/include_bytes forbidden in source")
     }
-    if (trimmed ~ /(^|[^A-Za-z0-9_])mod[[:space:]]+[A-Za-z_\200-\377][A-Za-z0-9_\200-\377]*[[:space:]]*;/) {
-      fail("external module declaration `mod <name>;` forbidden in source")
-    }
 
-    # Scan stripped code to update nesting depths and track attribute spans
-    # across lines so any `path` token inside an attribute is rejected.
+    # Scan stripped code to update nesting depths, track cross-line attribute
+    # spans (rejecting `path` or `$`), and track cross-line `mod` declarations
+    # (forbidding external `mod <name>;` / `mod r#<name>;` across lines).
     attr_buf = ""
     m = length(code)
-    for (k = 1; k <= m; k++) {
+    k = 1
+    while (k <= m) {
       c = substr(code, k, 1)
       if (attr_depth > 0) {
         attr_buf = attr_buf c
@@ -636,12 +639,48 @@ check_rust_source() {
         pending_attr_hash = 1
       }
 
+      # Cross-line `mod` state machine (outside attributes):
+      if (attr_depth == 0) {
+        if (mod_state == 2) {
+          if (c ~ /[[:space:]]/) {
+            # keep waiting for { or ;
+          } else if (c == "{") {
+            mod_state = 0
+          } else {
+            fail("external module declaration forbidden in source")
+          }
+        } else if (mod_state == 1) {
+          if (c ~ /[[:space:]]/) {
+            # keep waiting for module identifier
+          } else if (substr(code, k, 2) == "r#" && k + 2 <= m && substr(code, k + 2, 1) ~ /[A-Za-z_]/) {
+            t = k + 2
+            while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++
+            mod_state = 2
+            k = t
+            continue
+          } else if (c ~ /[A-Za-z_]/) {
+            t = k
+            while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++
+            mod_state = 2
+            k = t
+            continue
+          } else {
+            fail("malformed or external module declaration forbidden in source")
+          }
+        } else if (c == "m" && substr(code, k, 3) == "mod" && (k == 1 || substr(code, k - 1, 1) !~ /[A-Za-z0-9_#]/) && (k + 3 > m || substr(code, k + 3, 1) !~ /[A-Za-z0-9_]/)) {
+          mod_state = 1
+          k += 3
+          continue
+        }
+      }
+
       if (c == "{") brace_depth++
       else if (c == "}" && brace_depth > 0) brace_depth--
       else if (c == "(") paren_depth++
       else if (c == ")" && paren_depth > 0) paren_depth--
       else if (c == "[") bracket_depth++
       else if (c == "]" && bracket_depth > 0) bracket_depth--
+      k++
     }
     if (attr_depth > 0 && (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\$/)) {
       fail("path/metavariable attribute side-loading forbidden in source")
@@ -942,6 +981,27 @@ run_self_test() {
   printf '%s\n' "macro_rules! load { (\$a:ident) => { #[\$a = \"../evil.rs\"] mod evil; }; }" "load!(path);" >> "${bad_macro_path}/src/lib.rs"
   expect_fail "macro_rules! forwarded #[path] attribute" run_check "$bad_macro_path"
 
+  # 4g. Unicode Pattern_White_Space (U+0085) desync and multiline / raw-ident external mod
+  local bad_pws_raw="${TMPDIR_WORK}/bad-pws-raw"
+  cp -R -- "$good" "$bad_pws_raw"
+  printf '#![doc = \302\205r#""]\npub unsafe fn pwn() {}\n' > "${bad_pws_raw}/src/lib.rs"
+  expect_fail "Unicode Pattern_White_Space before raw string" run_check "$bad_pws_raw"
+
+  local bad_pws_attr="${TMPDIR_WORK}/bad-pws-attr"
+  cp -R -- "$good" "$bad_pws_attr"
+  printf '\n#\302\205[path = "../evil.rs"]\nmod\nevil;\n' >> "${bad_pws_attr}/src/lib.rs"
+  expect_fail "Unicode Pattern_White_Space inside attribute" run_check "$bad_pws_attr"
+
+  local bad_mod_multiline="${TMPDIR_WORK}/bad-mod-multiline"
+  cp -R -- "$good" "$bad_mod_multiline"
+  printf '\nmod\nevil;\n' >> "${bad_mod_multiline}/src/lib.rs"
+  expect_fail "multiline external mod declaration" run_check "$bad_mod_multiline"
+
+  local bad_mod_raw="${TMPDIR_WORK}/bad-mod-raw"
+  cp -R -- "$good" "$bad_mod_raw"
+  printf '\nmod r#evil;\n' >> "${bad_mod_raw}/src/lib.rs"
+  expect_fail "raw-ident external mod declaration" run_check "$bad_mod_raw"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -971,7 +1031,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (30/30 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (34/34 cases)\n'
 }
 
 main() {
