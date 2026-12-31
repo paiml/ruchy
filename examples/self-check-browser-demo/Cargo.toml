@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "self-check-browser-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic zero-CDN offline HTML5+SVG and JSON self-check parity demo comparing plain Rust and Ruchy-emitted Rust kernels"
