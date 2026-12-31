@@ -470,4 +470,99 @@ mod tests {
             assert!(f.iter().all(|v| v.is_finite()));
         }
     }
+
+    #[test]
+    fn adjacent_one_ulp_normals_subnormals_and_line_numbers_split_cleanly() {
+        let cfg = OracleConfig {
+            n_trees: 8,
+            max_depth: 4,
+            min_samples_split: 2,
+            max_features: FEATURE_DIM,
+            seed: 42,
+        };
+
+        // (a) 1-ULP adjacent normals (0x3f80_0001 vs 0x3f80_0002) and subnormals (1 vs 2).
+        for (lo, hi) in [
+            (f32::from_bits(0x3f80_0001), f32::from_bits(0x3f80_0002)),
+            (f32::from_bits(1), f32::from_bits(2)),
+        ] {
+            let mut x_lo = [0.0_f32; FEATURE_DIM];
+            let mut x_hi = [0.0_f32; FEATURE_DIM];
+            x_lo[0] = lo;
+            x_hi[0] = hi;
+            let samples = vec![
+                (x_lo, ErrorCategory::TypeMismatch),
+                (x_lo, ErrorCategory::TypeMismatch),
+                (x_hi, ErrorCategory::RuntimeDivisionByZero),
+                (x_hi, ErrorCategory::RuntimeDivisionByZero),
+            ];
+            let forest = RandomForest::train(&samples, &cfg).expect("train 1-ULP pair");
+            assert_eq!(forest.predict(&x_lo).0, ErrorCategory::TypeMismatch);
+            assert_eq!(
+                forest.predict(&x_hi).0,
+                ErrorCategory::RuntimeDivisionByZero
+            );
+        }
+
+        // (b) 2-feature dataset: feature 0 has 1-ULP pair, feature 1 has (0.0, 1.0) — must not collapse.
+        let mut a = [0.0_f32; FEATURE_DIM];
+        let mut b = [0.0_f32; FEATURE_DIM];
+        a[0] = f32::from_bits(0x3f80_0001);
+        a[1] = 0.0;
+        b[0] = f32::from_bits(0x3f80_0002);
+        b[1] = 1.0;
+        let two_feat = vec![
+            (a, ErrorCategory::EffectUnhandled),
+            (a, ErrorCategory::EffectUnhandled),
+            (b, ErrorCategory::WasmMemoryOutOfBounds),
+            (b, ErrorCategory::WasmMemoryOutOfBounds),
+        ];
+        let forest2 = RandomForest::train(&two_feat, &cfg).expect("train 2-feature 1-ULP");
+        assert_eq!(forest2.predict(&a).0, ErrorCategory::EffectUnhandled);
+        assert_eq!(forest2.predict(&b).0, ErrorCategory::WasmMemoryOutOfBounds);
+
+        // (c) Real ErrorFeatures::extract on line_number = 28990 vs 28991.
+        let s1 = DiagnosticSample {
+            phase: "typecheck".to_string(),
+            error_code: "E0201".to_string(),
+            message: "type mismatch".to_string(),
+            source_line: "let x = 1;".to_string(),
+            line_number: 28_990,
+            category: ErrorCategory::TypeMismatch,
+        };
+        let s2 = DiagnosticSample {
+            phase: "typecheck".to_string(),
+            error_code: "E0201".to_string(),
+            message: "type mismatch".to_string(),
+            source_line: "let x = 1;".to_string(),
+            line_number: 28_991,
+            category: ErrorCategory::FunctionReturnMismatch,
+        };
+        let line_corpus = vec![s1.clone(), s1.clone(), s2.clone(), s2.clone()];
+        let oracle = Oracle::train(&line_corpus, &cfg).expect("train line_number pair");
+        assert_eq!(
+            oracle
+                .classify(
+                    &s1.phase,
+                    &s1.error_code,
+                    &s1.message,
+                    &s1.source_line,
+                    s1.line_number
+                )
+                .0,
+            ErrorCategory::TypeMismatch
+        );
+        assert_eq!(
+            oracle
+                .classify(
+                    &s2.phase,
+                    &s2.error_code,
+                    &s2.message,
+                    &s2.source_line,
+                    s2.line_number
+                )
+                .0,
+            ErrorCategory::FunctionReturnMismatch
+        );
+    }
 }

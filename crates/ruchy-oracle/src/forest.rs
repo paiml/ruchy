@@ -12,7 +12,11 @@ pub const MODEL_MAGIC: &[u8; 4] = b"RORC";
 /// Current binary format version.
 pub const MODEL_VERSION: u16 = 1;
 
-/// Hard cap on serialized model size (1 MiB).
+/// Hard cap on serialized model size accepted by [`RandomForest::load_bytes`] (1 MiB).
+///
+/// Note: [`RandomForest::save_bytes`] is infallible and does not truncate large forests;
+/// very large multi-tree configurations (approaching `MAX_TREES * MAX_NODES_PER_TREE`)
+/// may serialize above 1 MiB and will be rejected by `load_bytes`.
 pub const MAX_MODEL_BYTES: usize = 1024 * 1024;
 
 /// Hard cap on trees in a forest.
@@ -295,9 +299,12 @@ fn best_split_for_feature(
             continue;
         }
         #[allow(clippy::cast_possible_truncation)]
-        let threshold = (0.5 * (f64::from(val) + f64::from(next_val))) as f32;
-        if !threshold.is_finite() || (threshold == val && threshold == next_val) {
+        let mut threshold = (0.5 * (f64::from(val) + f64::from(next_val))) as f32;
+        if !threshold.is_finite() {
             continue;
+        }
+        if threshold >= next_val {
+            threshold = val;
         }
         #[allow(clippy::cast_possible_truncation)]
         let left_n = (split_pos + 1) as u32;
@@ -546,6 +553,9 @@ impl RandomForest {
     }
 
     /// Serializes the forest into a compact, deterministic binary blob with trailing FNV-1a-64 checksum.
+    ///
+    /// Note: this method is infallible; very large multi-tree forests (`n_trees * MAX_NODES_PER_TREE`)
+    /// may exceed [`MAX_MODEL_BYTES`] (1 MiB) and will be rejected by [`Self::load_bytes`].
     #[must_use]
     pub fn save_bytes(&self) -> Vec<u8> {
         let mut buf = Vec::new();
