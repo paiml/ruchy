@@ -73,10 +73,14 @@ reject_symlink_path() {
   local cur=""
   local part=""
   local -a parts=()
+  if [[ "$raw" == *$'\n'* ]] || [[ "$raw" == *$'\r'* ]]; then
+    printf 'verify-cot-selfplay-pipeline: %s: newline/CR not allowed in path: %q\n' "$label" "$raw" >&2
+    return 1
+  fi
   if [[ "$raw" == /* ]]; then
     cur=""
   fi
-  IFS='/' read -r -a parts <<< "$raw"
+  IFS='/' read -r -d '' -a parts < <(printf '%s\0' "$raw") || true
   for part in "${parts[@]}"; do
     if [ -z "$part" ] || [ "$part" = "." ]; then
       continue
@@ -116,7 +120,7 @@ reject_symlink_components() {
   if [ -z "$relpath" ]; then
     return 0
   fi
-  IFS='/' read -r -a parts <<< "$relpath"
+  IFS='/' read -r -d '' -a parts < <(printf '%s\0' "$relpath") || true
   for part in "${parts[@]}"; do
     cur="${cur}/${part}"
     if [ -L "$cur" ]; then
@@ -1072,6 +1076,12 @@ run_self_test() {
   ln -s -- "$TMPDIR_WORK" "$sym_parent"
   expect_fail "symlinked parent directory" run_check "${sym_parent}/good"
 
+  local nl_dir="${TMPDIR_WORK}/dir"$'\n'"x"
+  mkdir -p -- "${nl_dir}/sub"
+  ln -s -- "$TMPDIR_WORK" "${nl_dir}/sym_parent"
+  expect_fail "newline path with symlinked parent" run_check "${nl_dir}/sym_parent/good"
+  expect_fail "newline path with .. traversal" run_check "${nl_dir}/sub/../../good"
+
   # 7. Dash-prefixed TMPDIR (exercising make_work_dir) and dash-prefixed target directory
   local dash_tmp="${TMPDIR_WORK}/-dash-tmp"
   mkdir -p -- "$dash_tmp"
@@ -1089,7 +1099,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (39/39 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (41/41 cases)\n'
 }
 
 main() {
