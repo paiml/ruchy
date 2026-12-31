@@ -11,9 +11,7 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/export-hf-bundle.sh",
         "scripts/verify-readme-shacl.sh",
         "scripts/check-caps.sh",
-        "scripts/verify-self-play-scorecard.sh",
         "scripts/build-pages.sh",
-        "scripts/bench-vs-rust-hot.sh",
     ] {
         let syn = Command::new("bash")
             .args(["-n", script])
@@ -46,6 +44,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-sh-count-ratchet.ruchy",
         "scripts/verify-tutorials.ruchy",
         "scripts/verify-vs-rust-speedup.ruchy",
+        "scripts/verify-self-play-scorecard.ruchy",
+        "scripts/bench-vs-rust-hot.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])

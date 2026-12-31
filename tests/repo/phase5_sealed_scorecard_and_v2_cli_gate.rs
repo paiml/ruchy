@@ -107,13 +107,15 @@ fn phase5_eval_scorecard_is_deterministic_and_honestly_scored_by_mcnemar_verifie
     assert!(s1.contains("\"k_hidden\": 8"));
 
     // Untrained 6.4K model must trigger honest PIVOT_TRIGGERED under FALSIFY-RUCHY-01
-    let verify = Command::new("bash")
+    let verify = Command::new(bin)
         .args([
-            "scripts/verify-self-play-scorecard.sh",
+            "run",
+            "scripts/verify-self-play-scorecard.ruchy",
+            "--",
             sc1.to_str().unwrap(),
         ])
         .output()
-        .expect("verify-self-play-scorecard.sh");
+        .expect("verify-self-play-scorecard.ruchy");
     assert!(
         !verify.status.success(),
         "untrained model must NOT pass FALSIFY-RUCHY-01"
