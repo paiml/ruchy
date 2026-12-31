@@ -7,6 +7,8 @@ use std::fmt::Write;
 
 /// Maximum cumulative corpus bytes scanned in one contamination check (16 MiB).
 pub const MAX_CORPUS_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum cumulative task text bytes scanned in one contamination check (16 MiB).
+pub const MAX_TASK_TEXT_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum number of sealed tasks accepted by `check_contamination`.
 pub const MAX_TASKS: usize = 4_096;
 /// Maximum number of corpus documents accepted by `check_contamination`.
@@ -106,7 +108,9 @@ pub fn sha256_bytes(data: &[u8]) -> [u8; 32] {
     tail[..rem.len()].copy_from_slice(rem);
     tail[rem.len()] = 0x80;
     let total_tail = if rem.len() < 56 { 64 } else { 128 };
-    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let bit_len = (data.len() as u64)
+        .checked_mul(8)
+        .expect("FIPS 180-4 message bit length must fit in u64");
     tail[total_tail - 8..total_tail].copy_from_slice(&bit_len.to_be_bytes());
 
     let (tail_blocks, _) = tail[..total_tail].as_chunks::<64>();
@@ -215,10 +219,17 @@ impl ContaminationReport {
     }
 }
 
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c,
-        '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{00AD}'
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
     )
 }
 
@@ -318,6 +329,7 @@ pub fn check_contamination(
         });
     }
     let total_corpus_bytes = validate_corpus_bytes(corpus_texts)?;
+    validate_task_bytes(tasks)?;
     let task_sigs = build_task_signatures(tasks);
 
     let mut leaks = Vec::new();
@@ -355,12 +367,37 @@ fn validate_corpus_bytes(corpus_texts: &[&str]) -> Result<usize, BenchError> {
     Ok(total)
 }
 
+fn validate_task_bytes(tasks: &[SealedTask]) -> Result<(), BenchError> {
+    let mut total: usize = 0;
+    for t in tasks {
+        let len = t
+            .title
+            .len()
+            .saturating_add(t.prompt.len())
+            .saturating_add(t.contract_signature.len());
+        total = total.checked_add(len).ok_or(BenchError::TaskTextTooLarge {
+            total: usize::MAX,
+            max: MAX_TASK_TEXT_BYTES,
+        })?;
+        if total > MAX_TASK_TEXT_BYTES {
+            return Err(BenchError::TaskTextTooLarge {
+                total,
+                max: MAX_TASK_TEXT_BYTES,
+            });
+        }
+    }
+    Ok(())
+}
+
 struct TaskSig<'a> {
     id: &'a str,
     prompt_hash: String,
+    sig_hash: String,
     full_hash: String,
-    ngram_width: usize,
-    ngrams: BTreeSet<u64>,
+    prompt_width: usize,
+    prompt_ngrams: BTreeSet<u64>,
+    sig_width: usize,
+    sig_ngrams: BTreeSet<u64>,
 }
 
 fn build_task_signatures(tasks: &[SealedTask]) -> Vec<TaskSig<'_>> {
@@ -368,22 +405,41 @@ fn build_task_signatures(tasks: &[SealedTask]) -> Vec<TaskSig<'_>> {
     for t in tasks {
         let prompt_norm = normalize_exact_text(&t.prompt);
         let prompt_hash = sha256_hex(prompt_norm.as_bytes());
+        let sig_norm = normalize_exact_text(&t.contract_signature);
+        let sig_hash = sha256_hex(sig_norm.as_bytes());
         let full_text = format!("{} {} {}", t.title, t.prompt, t.contract_signature);
         let full_norm = normalize_exact_text(&full_text);
         let full_hash = sha256_hex(full_norm.as_bytes());
 
         let prompt_tokens = normalize_tokens(&t.prompt);
-        let ngram_width = prompt_tokens.len().min(NGRAM_SIZE);
-        let ngrams = token_ngram_hashes(&prompt_tokens, ngram_width);
+        let prompt_width = prompt_tokens.len().min(NGRAM_SIZE);
+        let prompt_ngrams = token_ngram_hashes(&prompt_tokens, prompt_width);
+
+        let sig_tokens = normalize_tokens(&t.contract_signature);
+        let sig_width = sig_tokens.len().min(NGRAM_SIZE);
+        let sig_ngrams = token_ngram_hashes(&sig_tokens, sig_width);
+
         out.push(TaskSig {
             id: t.id.as_str(),
             prompt_hash,
+            sig_hash,
             full_hash,
-            ngram_width,
-            ngrams,
+            prompt_width,
+            prompt_ngrams,
+            sig_width,
+            sig_ngrams,
         });
     }
     out
+}
+
+fn cached_doc_ngrams<'a>(
+    cache: &'a mut [Option<BTreeSet<u64>>; NGRAM_SIZE],
+    doc_tokens: &[String],
+    width: usize,
+) -> &'a BTreeSet<u64> {
+    let slot = &mut cache[width - 1];
+    slot.get_or_insert_with(|| token_ngram_hashes(doc_tokens, width))
 }
 
 fn scan_corpus_doc(
@@ -399,13 +455,13 @@ fn scan_corpus_doc(
     }
     let doc_hash = sha256_hex(doc_norm.as_bytes());
     let doc_tokens = normalize_tokens(doc);
-    let doc_ngrams_5 = token_ngram_hashes(&doc_tokens, NGRAM_SIZE);
+    let mut gram_cache: [Option<BTreeSet<u64>>; NGRAM_SIZE] = [None, None, None, None, None];
 
     for sig in task_sigs {
         if leaks.len() >= MAX_LEAKS {
             break;
         }
-        if sig.prompt_hash == doc_hash || sig.full_hash == doc_hash {
+        if sig.prompt_hash == doc_hash || sig.sig_hash == doc_hash || sig.full_hash == doc_hash {
             leaks.push(ContaminationLeak {
                 task_id: sig.id.to_string(),
                 corpus_index,
@@ -415,15 +471,19 @@ fn scan_corpus_doc(
             });
             continue;
         }
-        if sig.ngram_width == 0 {
-            continue;
-        }
-        let score = if sig.ngram_width == NGRAM_SIZE {
-            overlap_score(&sig.ngrams, &doc_ngrams_5)
+        let prompt_score = if sig.prompt_width > 0 {
+            let doc_grams = cached_doc_ngrams(&mut gram_cache, &doc_tokens, sig.prompt_width);
+            overlap_score(&sig.prompt_ngrams, doc_grams)
         } else {
-            let short_doc_grams = token_ngram_hashes(&doc_tokens, sig.ngram_width);
-            overlap_score(&sig.ngrams, &short_doc_grams)
+            0.0
         };
+        let sig_score = if sig.sig_width > 0 {
+            let doc_grams = cached_doc_ngrams(&mut gram_cache, &doc_tokens, sig.sig_width);
+            overlap_score(&sig.sig_ngrams, doc_grams)
+        } else {
+            0.0
+        };
+        let score = prompt_score.max(sig_score);
         if score > max_ngram_jaccard {
             leaks.push(ContaminationLeak {
                 task_id: sig.id.to_string(),

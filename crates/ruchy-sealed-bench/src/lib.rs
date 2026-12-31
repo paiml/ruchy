@@ -15,7 +15,7 @@ mod tasks;
 pub use contamination::{
     check_contamination, normalize_exact_text, normalize_tokens, sha256_bytes, sha256_hex,
     token_ngrams, ContaminationLeak, ContaminationReport, LeakReason, MAX_CORPUS_BYTES,
-    MAX_CORPUS_DOCS, MAX_LEAKS, MAX_TASKS, NGRAM_SIZE,
+    MAX_CORPUS_DOCS, MAX_LEAKS, MAX_TASKS, MAX_TASK_TEXT_BYTES, NGRAM_SIZE,
 };
 pub use error::BenchError;
 pub use score::{
@@ -238,6 +238,66 @@ mod tests {
         assert!(escaped.contains("\\u2028"));
         assert!(escaped.contains("\\u2029"));
         assert!(escaped.contains("\\u202e"));
+    }
+
+    #[test]
+    fn r2_hardening_early_exit_invisible_strip_sig_leaks_and_cached_short_tasks() {
+        // Early-exit pass@k for huge n, c, k returns 1.0 instantaneously.
+        assert_eq!(pass_at_k(100_000_000, 50_000_000, 50_000_000).unwrap(), 1.0);
+        assert_eq!(
+            pass_at_k(usize::MAX, 1usize << 62, 1usize << 62).unwrap(),
+            1.0
+        );
+
+        // Invisible-character bypass prevention (\u{2060}, \u{200E}, \u{202E}, \u{034F}).
+        let suite = fresh_sealed_suite();
+        for inv in ["\u{2060}", "\u{200E}", "\u{202E}", "\u{034F}"] {
+            let obfuscated = suite[0].prompt.replace('e', &format!("e{inv}"));
+            let rep = check_contamination(&suite, &[obfuscated.as_str()], 0.20).expect("inv");
+            assert!(!rep.is_clean(), "invisible {inv:?} bypassed detection");
+            assert_eq!(rep.leaks[0].task_id, suite[0].id);
+        }
+
+        // Invisible-only prompt rejected by validate_suite.
+        let mut inv_suite = fresh_sealed_suite();
+        inv_suite[0].prompt = "\u{200B}\u{2060}\u{FEFF}   ".to_string();
+        assert_eq!(
+            validate_suite(&inv_suite),
+            Err(BenchError::EmptyField {
+                task_id: inv_suite[0].id.clone(),
+                field: "prompt",
+            })
+        );
+
+        // Verbatim contract_signature leak (lean-03-prefix-monotone) caught!
+        let lean3 = suite
+            .iter()
+            .find(|t| t.id == "lean-03-prefix-monotone")
+            .expect("lean-03");
+        let sig_doc = format!(
+            "Some unrelated prose. {} End of proof.",
+            lean3.contract_signature
+        );
+        let sig_rep = check_contamination(&suite, &[sig_doc.as_str()], 0.20).expect("sig");
+        assert!(!sig_rep.is_clean());
+        assert!(sig_rep
+            .leaks
+            .iter()
+            .any(|l| l.task_id == "lean-03-prefix-monotone"));
+
+        // 200 short (<5-token) tasks against a multi-kB doc complete cleanly via per-doc cache.
+        let short_tasks: Vec<SealedTask> = (0..200)
+            .map(|i| {
+                let mut t = suite[0].clone();
+                t.id = format!("short-{i:03}");
+                t.prompt = format!("alpha beta gamma{i}");
+                t.contract_signature = format!("fn f{i}");
+                t
+            })
+            .collect();
+        let big_doc = "delta epsilon zeta eta theta ".repeat(400);
+        let rep = check_contamination(&short_tasks, &[big_doc.as_str()], 0.20).expect("200 short");
+        assert!(rep.is_clean());
     }
 
     #[test]

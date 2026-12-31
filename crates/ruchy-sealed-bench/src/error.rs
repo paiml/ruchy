@@ -31,6 +31,8 @@ pub enum BenchError {
     },
     /// Corpus byte total exceeds `MAX_CORPUS_BYTES`.
     CorpusTooLarge { total: usize, max: usize },
+    /// Cumulative sealed task text bytes exceed `MAX_TASK_TEXT_BYTES`.
+    TaskTextTooLarge { total: usize, max: usize },
     /// Number of tasks exceeds `MAX_TASKS`.
     TooManyTasks { count: usize, max: usize },
     /// Number of corpus documents exceeds `MAX_CORPUS_DOCS`.
@@ -80,6 +82,9 @@ impl fmt::Display for BenchError {
             } => write!(f, "target `{target}` has {got} tasks, expected {expected}"),
             Self::CorpusTooLarge { total, max } => {
                 write!(f, "corpus size {total} bytes exceeds cap {max}")
+            }
+            Self::TaskTextTooLarge { total, max } => {
+                write!(f, "task text size {total} bytes exceeds cap {max}")
             }
             Self::TooManyTasks { count, max } => {
                 write!(f, "task count {count} exceeds cap {max}")

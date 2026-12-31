@@ -86,8 +86,8 @@ pub fn pass_at_k(n: usize, c: usize, k: usize) -> Result<f64, BenchError> {
     let mut log_fail = 0.0_f64;
     for i in 0..outer {
         log_fail += (-(sub as f64) / ((n - i) as f64)).ln_1p();
-        if log_fail.is_infinite() {
-            break;
+        if log_fail <= -50.0 {
+            return Ok(1.0);
         }
     }
     Ok((-log_fail.exp_m1()).clamp(0.0, 1.0))

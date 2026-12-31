@@ -1,5 +1,6 @@
 //! Fresh unseen 5-target sealed benchmark tasks (5 tasks per target = 25 total).
 
+use crate::contamination::is_invisible;
 use crate::error::BenchError;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -421,7 +422,7 @@ fn validate_task(t: &SealedTask, seen_ids: &mut BTreeSet<String>) -> Result<(), 
             t.expected_theorem_or_symbol.as_str(),
         ),
     ] {
-        if val.trim().is_empty() {
+        if !val.chars().any(|c| !c.is_whitespace() && !is_invisible(c)) {
             return Err(BenchError::EmptyField {
                 task_id: t.id.clone(),
                 field,
