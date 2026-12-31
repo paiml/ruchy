@@ -245,7 +245,7 @@ check_rust_safety_attrs() {
     exit 1
   }
   function is_ident_char(c) {
-    return (c ~ /^[A-Za-z0-9_]$/)
+    return (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\000-\177]$/)
   }
   function lex_line(s,    out, i, n, ch, nxt, prev, j, hashes, matched, k) {
     out = ""
@@ -432,6 +432,9 @@ check_rust_safety_attrs() {
   {
     line = $0
     sub(/\r$/, "", line)
+    if (line ~ /[^\011\040-\176]/) {
+      fail("non-ASCII or control byte not allowed in Rust source")
+    }
     code = lex_line(line)
     if (at_top_level() && code ~ /^[[:space:]]*#!\[forbid\(unsafe_code\)\][[:space:]]*$/) {
       has_forbid_unsafe = 1
@@ -494,7 +497,7 @@ check_lib_exports() {
     exit 1
   }
   function is_ident_char(c) {
-    return (c ~ /^[A-Za-z0-9_]$/)
+    return (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\000-\177]$/)
   }
   function lex_line(s,    out, i, n, ch, nxt, prev, j, hashes, matched, k) {
     out = ""
@@ -601,6 +604,7 @@ check_lib_exports() {
   }
   function update_depths(s,    i, n, ch) {
     line_in_attr = (attr_depth > 0)
+    line_top_attr = (attr_depth > 0 && attr_at_top)
     n = length(s)
     for (i = 1; i <= n; i++) {
       ch = substr(s, i, 1)
@@ -612,8 +616,12 @@ check_lib_exports() {
           continue
         } else if (ch == "[") {
           attr_pending = 0
+          if (attr_depth == 0) {
+            attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0)
+          }
           attr_depth++
           line_in_attr = 1
+          if (attr_at_top) line_top_attr = 1
           continue
         } else {
           attr_pending = 0
@@ -623,8 +631,12 @@ check_lib_exports() {
           continue
         } else if (ch == "[") {
           attr_pending = 0
+          if (attr_depth == 0) {
+            attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0)
+          }
           attr_depth++
           line_in_attr = 1
+          if (attr_at_top) line_top_attr = 1
           continue
         } else {
           attr_pending = 0
@@ -650,6 +662,7 @@ check_lib_exports() {
       } else if (ch == "]") {
         if (attr_depth > 0) {
           attr_depth--
+          if (attr_depth == 0) attr_at_top = 0
         } else {
           bracket_depth--
         }
@@ -672,6 +685,7 @@ check_lib_exports() {
     bracket_depth = 0
     attr_depth = 0
     attr_pending = 0
+    attr_at_top = 0
     pending_cfg = 0
     n_req = split(ENVIRON["REQUIRED_FNS"], req, ",")
     for (i = 1; i <= n_req; i++) {
@@ -681,6 +695,9 @@ check_lib_exports() {
   {
     line = $0
     sub(/\r$/, "", line)
+    if (line ~ /[^\011\040-\176]/) {
+      fail("non-ASCII or control byte not allowed in Rust source")
+    }
     code = lex_line(line)
     was_top = at_top_level()
     if (was_top) {
@@ -698,7 +715,7 @@ check_lib_exports() {
       }
     }
     update_depths(code)
-    if (depth == 0 && paren_depth == 0 && bracket_depth == 0 && line_in_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
+    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
       pending_cfg = 1
     }
   }
@@ -892,6 +909,23 @@ run_self_test() {
   mv -- "$cfg_attr_dir/src/lib.rs.tmp" "$cfg_attr_dir/src/lib.rs"
   expect_fail "multi-line spaced #[cfg_attr] gated pub fn sigmoid" "$cfg_attr_dir"
 
+  local ml_cfg_dir="$TMPDIR_WORK/multiline-cfg-fn"
+  make_fixture_copy "$src_crate" "$ml_cfg_dir"
+  awk '{ if (index($0, "pub fn sigmoid(") > 0) print "#[cfg(\n    any()\n)]"; print }' "$(to_safe_path "$ml_cfg_dir/src/lib.rs")" > "$ml_cfg_dir/src/lib.rs.tmp"
+  mv -- "$ml_cfg_dir/src/lib.rs.tmp" "$ml_cfg_dir/src/lib.rs"
+  expect_fail "multi-line #[cfg(\\n any() \\n)] gated pub fn sigmoid" "$ml_cfg_dir"
+
+  # 9b. Multi-byte UTF-8 char literal and non-ASCII identifier before r\" must fail
+  local utf8_char_dir="$TMPDIR_WORK/utf8-char"
+  make_fixture_copy "$src_crate" "$utf8_char_dir"
+  printf '\nconst A: bool = '\''\xc3\xa9'\''<'\''"'\'';\n' >> "$utf8_char_dir/src/lib.rs"
+  expect_fail "multi-byte UTF-8 char literal" "$utf8_char_dir"
+
+  local utf8_raw_dir="$TMPDIR_WORK/utf8-raw"
+  make_fixture_copy "$src_crate" "$utf8_raw_dir"
+  printf '\nfn non_ascii() { let _ = m!(\xc3\xa9r"\\""); }\n' >> "$utf8_raw_dir/src/lib.rs"
+  expect_fail "non-ASCII identifier before raw string" "$utf8_raw_dir"
+
   # 10. Parenthesized macro invocation wrapping pub fn must fail
   local macro_fn_dir="$TMPDIR_WORK/macro-fn"
   make_fixture_copy "$src_crate" "$macro_fn_dir"
@@ -933,7 +967,7 @@ run_self_test() {
     run_check "-crate" >/dev/null
   )
 
-  printf 'verify-det-math-reference: self-test PASS (14/14 groups, 19 checks)\n'
+  printf 'verify-det-math-reference: self-test PASS (15/15 groups, 22 checks)\n'
 }
 
 main() {
