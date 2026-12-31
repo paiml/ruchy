@@ -886,6 +886,7 @@ mod tests {
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         let is_prof = |p: &&&str| p.starts_with("name = \"ruchy-prof\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
+        let is_session = |p: &&&str| p.starts_with("name = \"ruchy-session\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let cot_count = packages.iter().filter(is_cot).count();
         let embed_count = packages.iter().filter(is_embed).count();
@@ -895,6 +896,7 @@ mod tests {
         let lower_count = packages.iter().filter(is_lower).count();
         let prof_count = packages.iter().filter(is_prof).count();
         let quant_count = packages.iter().filter(is_quant).count();
+        let session_count = packages.iter().filter(is_session).count();
         assert!(cot_count <= 1);
         assert!(embed_count <= 1);
         assert!(grammar_count <= 1);
@@ -903,6 +905,7 @@ mod tests {
         assert!(lower_count <= 1);
         assert!(prof_count <= 1);
         assert!(quant_count <= 1);
+        assert!(session_count <= 1);
         assert_eq!(
             packages.len(),
             6 + cot_count
@@ -913,6 +916,7 @@ mod tests {
                 + lower_count
                 + prof_count
                 + quant_count
+                + session_count
         );
         for p in packages.iter().filter(|p| {
             is_cot(p)
@@ -923,6 +927,7 @@ mod tests {
                 || is_lower(p)
                 || is_prof(p)
                 || is_quant(p)
+                || is_session(p)
         }) {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
