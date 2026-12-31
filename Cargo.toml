@@ -123,6 +123,7 @@ members = [
   "crates/ruchy-lean-bundle",
   "crates/ruchy-lower",
   "crates/ruchy-quant",
+  "crates/ruchy-session",
 ]
 
 [profile.release]

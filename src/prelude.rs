@@ -884,6 +884,7 @@ mod tests {
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
+        let is_session = |p: &&&str| p.starts_with("name = \"ruchy-session\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
         let cot_count = packages.iter().filter(is_cot).count();
         let embed_count = packages.iter().filter(is_embed).count();
@@ -891,12 +892,14 @@ mod tests {
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
         let quant_count = packages.iter().filter(is_quant).count();
+        let session_count = packages.iter().filter(is_session).count();
         assert!(cot_count <= 1);
         assert!(embed_count <= 1);
         assert!(grammar_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
         assert!(quant_count <= 1);
+        assert!(session_count <= 1);
         assert_eq!(
             packages.len(),
             6 + cot_count
@@ -905,6 +908,7 @@ mod tests {
                 + lean_bundle_count
                 + lower_count
                 + quant_count
+                + session_count
         );
         for p in packages.iter().filter(|p| {
             is_cot(p)
@@ -913,6 +917,7 @@ mod tests {
                 || is_lean_bundle(p)
                 || is_lower(p)
                 || is_quant(p)
+                || is_session(p)
         }) {
             assert!(
                 !p.contains("source = \"") && !p.contains("dependencies = ["),
