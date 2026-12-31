@@ -23,6 +23,9 @@ usage() {
 
 to_safe_path() {
   local p="$1"
+  while [ "${#p}" -gt 1 ] && [[ "$p" == */ ]]; do
+    p="${p%/}"
+  done
   case "$p" in
     /*) printf '%s' "$p" ;;
     *) printf './%s' "$p" ;;
@@ -55,12 +58,12 @@ require_regular_nonempty_file() {
   fi
 }
 
-check_no_symlinks_or_extra_rs() {
+check_exact_file_tree() {
   local dir="$1"
   local safe_dir
   safe_dir="$(to_safe_path "$dir")"
 
-  if [ -L "$safe_dir" ] || [ -L "$safe_dir/src" ]; then
+  if [ -L "$safe_dir" ]; then
     printf 'verify-det-math-reference: directory symlink not allowed: %q\n' "$dir" >&2
     return 1
   fi
@@ -72,17 +75,20 @@ check_no_symlinks_or_extra_rs() {
     return 1
   fi
 
-  if [ -e "$safe_dir/build.rs" ]; then
-    printf 'verify-det-math-reference: build.rs not allowed in zero-dep reference crate\n' >&2
+  local dirs expected_dirs
+  dirs="$(find "$safe_dir" -mindepth 1 -type d | LC_ALL=C sort)"
+  expected_dirs="$(printf '%s/src' "$safe_dir")"
+  if [ "$dirs" != "$expected_dirs" ]; then
+    printf 'verify-det-math-reference: unexpected subdirectories (only src/ allowed)\n' >&2
     return 1
   fi
 
-  local rs_files
-  rs_files="$(find "$safe_dir" -type f -name '*.rs' | LC_ALL=C sort)"
-  local expected_rs
-  expected_rs="$(printf '%s/src/lib.rs\n%s/src/main.rs' "$safe_dir" "$safe_dir")"
-  if [ "$rs_files" != "$expected_rs" ]; then
-    printf 'verify-det-math-reference: unexpected Rust source files (only src/lib.rs and src/main.rs allowed)\n' >&2
+  local files expected_files
+  files="$(find "$safe_dir" -type f | LC_ALL=C sort)"
+  expected_files="$(printf '%s/Cargo.lock\n%s/Cargo.toml\n%s/README.md\n%s/src/lib.rs\n%s/src/main.rs' \
+    "$safe_dir" "$safe_dir" "$safe_dir" "$safe_dir" "$safe_dir")"
+  if [ "$files" != "$expected_files" ]; then
+    printf 'verify-det-math-reference: unexpected file tree (only Cargo.lock, Cargo.toml, README.md, src/lib.rs, src/main.rs allowed)\n' >&2
     return 1
   fi
 }
@@ -219,20 +225,22 @@ check_rust_safety_attrs() {
   local safe_path
   safe_path="$(to_safe_path "$path")"
 
-  # Strips /* ... */ block comments and // line comments, tracks brace depth so
-  # #![forbid(unsafe_code)] and #![deny(missing_docs)] must appear at crate root.
+  # Stateful Rust lexer: strips nested /*...*/ comments, //... comments,
+  # multi-line "..." strings, raw r#*"..."#* strings, and char literals so
+  # safety attributes and forbidden tokens are checked only on live code.
   FNAME="$path" awk '
   function fail(msg) {
     printf("verify-det-math-reference: %s:%d: %s\n", fname, NR, msg) > "/dev/stderr"
     aborted = 1
     exit 1
   }
-  function strip_comments(s,    out, i, n, ch, nxt, in_str, esc) {
+  function is_ident_char(c) {
+    return (c ~ /^[A-Za-z0-9_]$/)
+  }
+  function lex_line(s,    out, i, n, ch, nxt, prev, j, hashes, matched, k) {
     out = ""
     i = 1
     n = length(s)
-    in_str = 0
-    esc = 0
     while (i <= n) {
       ch = substr(s, i, 1)
       nxt = (i < n) ? substr(s, i + 1, 1) : ""
@@ -246,14 +254,33 @@ check_rust_safety_attrs() {
         } else {
           i++
         }
+      } else if (in_raw) {
+        if (ch == "\"") {
+          matched = 1
+          for (k = 1; k <= raw_hashes; k++) {
+            if (i + k > n || substr(s, i + k, 1) != "#") {
+              matched = 0
+              break
+            }
+          }
+          if (matched) {
+            in_raw = 0
+            i += 1 + raw_hashes
+            out = out " "
+          } else {
+            i++
+          }
+        } else {
+          i++
+        }
       } else if (in_str) {
-        out = out ch
-        if (esc) {
-          esc = 0
+        if (str_esc) {
+          str_esc = 0
         } else if (ch == "\\") {
-          esc = 1
+          str_esc = 1
         } else if (ch == "\"") {
           in_str = 0
+          out = out " "
         }
         i++
       } else {
@@ -262,8 +289,45 @@ check_rust_safety_attrs() {
         } else if (ch == "/" && nxt == "*") {
           in_block++
           i += 2
+        } else if (ch == "r") {
+          prev = (i > 1) ? substr(s, i - 1, 1) : ""
+          if (!is_ident_char(prev) || ((prev == "b" || prev == "c") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) {
+            j = i + 1
+            hashes = 0
+            while (j <= n && substr(s, j, 1) == "#") {
+              hashes++
+              j++
+            }
+            if (j <= n && substr(s, j, 1) == "\"") {
+              in_raw = 1
+              raw_hashes = hashes
+              i = j + 1
+              out = out " "
+              continue
+            }
+          }
+          out = out ch
+          i++
         } else if (ch == "\"") {
           in_str = 1
+          str_esc = 0
+          out = out " "
+          i++
+        } else if (ch == "\x27") {
+          if (nxt == "\\") {
+            j = i + 2
+            if (j <= n) j++
+            while (j <= n && substr(s, j, 1) != "\x27") j++
+            if (j <= n) {
+              i = j + 1
+              out = out " "
+              continue
+            }
+          } else if (i + 2 <= n && substr(s, i + 2, 1) == "\x27") {
+            i += 3
+            out = out " "
+            continue
+          }
           out = out ch
           i++
         } else {
@@ -274,33 +338,22 @@ check_rust_safety_attrs() {
     }
     return out
   }
-  function count_braces(s,    i, n, ch, in_str, esc) {
-    in_str = 0
-    esc = 0
+  function count_braces(s,    i, n, ch) {
     n = length(s)
     for (i = 1; i <= n; i++) {
       ch = substr(s, i, 1)
-      if (in_str) {
-        if (esc) {
-          esc = 0
-        } else if (ch == "\\") {
-          esc = 1
-        } else if (ch == "\"") {
-          in_str = 0
-        }
-      } else if (ch == "\"") {
-        in_str = 1
-      } else if (ch == "{") {
-        depth++
-      } else if (ch == "}") {
-        depth--
-      }
+      if (ch == "{") depth++
+      else if (ch == "}") depth--
     }
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
     in_block = 0
+    in_str = 0
+    str_esc = 0
+    in_raw = 0
+    raw_hashes = 0
     depth = 0
     has_forbid_unsafe = 0
     has_deny_docs = 0
@@ -308,7 +361,7 @@ check_rust_safety_attrs() {
   {
     line = $0
     sub(/\r$/, "", line)
-    code = strip_comments(line)
+    code = lex_line(line)
     if (depth == 0 && code ~ /^[[:space:]]*#!\[forbid\(unsafe_code\)\][[:space:]]*$/) {
       has_forbid_unsafe = 1
       count_braces(code)
@@ -319,11 +372,17 @@ check_rust_safety_attrs() {
       count_braces(code)
       next
     }
-    if (code ~ /#!?\[[[:space:]]*allow\([^)]*(missing_docs|unsafe_code)/) {
-      fail("forbidden allow(missing_docs|unsafe_code) attribute")
+    if (code ~ /(^|[^A-Za-z0-9_])missing_docs([^A-Za-z0-9_]|$)/) {
+      fail("forbidden missing_docs reference outside crate-root #![deny(missing_docs)]")
     }
-    if (code ~ /(^|[^A-Za-z0-9_])include!/) {
-      fail("forbidden include! macro")
+    if (code ~ /(^|[^A-Za-z0-9_])unsafe_code([^A-Za-z0-9_]|$)/) {
+      fail("forbidden unsafe_code reference outside crate-root #![forbid(unsafe_code)]")
+    }
+    if (code ~ /#\[[[:space:]]*path[[:space:]]*=/) {
+      fail("forbidden #[path = ...] external module attribute")
+    }
+    if (code ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?!/) {
+      fail("forbidden include macro")
     }
     if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("forbidden unsafe token outside crate-root #![forbid(unsafe_code)]")
@@ -351,19 +410,20 @@ check_lib_exports() {
 
   local required_csv="sigmoid,lerp,smoothstep,tanh,exp,ln,f64_to_bits,f64_from_bits,ieee_sign_bit,ieee_biased_exponent,ieee_mantissa,shl_u64,shr_u64,mask_u64,verify_all"
 
-  # Requires top-level (brace depth == 0) non-commented `pub fn <name>(` declarations.
+  # Requires unconditional top-level (depth == 0) `pub fn <name>(` declarations.
   FNAME="$path" REQUIRED_FNS="$required_csv" awk '
   function fail(msg) {
     printf("verify-det-math-reference: %s: %s\n", fname, msg) > "/dev/stderr"
     aborted = 1
     exit 1
   }
-  function strip_comments(s,    out, i, n, ch, nxt, in_str, esc) {
+  function is_ident_char(c) {
+    return (c ~ /^[A-Za-z0-9_]$/)
+  }
+  function lex_line(s,    out, i, n, ch, nxt, prev, j, hashes, matched, k) {
     out = ""
     i = 1
     n = length(s)
-    in_str = 0
-    esc = 0
     while (i <= n) {
       ch = substr(s, i, 1)
       nxt = (i < n) ? substr(s, i + 1, 1) : ""
@@ -377,14 +437,33 @@ check_lib_exports() {
         } else {
           i++
         }
+      } else if (in_raw) {
+        if (ch == "\"") {
+          matched = 1
+          for (k = 1; k <= raw_hashes; k++) {
+            if (i + k > n || substr(s, i + k, 1) != "#") {
+              matched = 0
+              break
+            }
+          }
+          if (matched) {
+            in_raw = 0
+            i += 1 + raw_hashes
+            out = out " "
+          } else {
+            i++
+          }
+        } else {
+          i++
+        }
       } else if (in_str) {
-        out = out ch
-        if (esc) {
-          esc = 0
+        if (str_esc) {
+          str_esc = 0
         } else if (ch == "\\") {
-          esc = 1
+          str_esc = 1
         } else if (ch == "\"") {
           in_str = 0
+          out = out " "
         }
         i++
       } else {
@@ -393,8 +472,45 @@ check_lib_exports() {
         } else if (ch == "/" && nxt == "*") {
           in_block++
           i += 2
+        } else if (ch == "r") {
+          prev = (i > 1) ? substr(s, i - 1, 1) : ""
+          if (!is_ident_char(prev) || ((prev == "b" || prev == "c") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) {
+            j = i + 1
+            hashes = 0
+            while (j <= n && substr(s, j, 1) == "#") {
+              hashes++
+              j++
+            }
+            if (j <= n && substr(s, j, 1) == "\"") {
+              in_raw = 1
+              raw_hashes = hashes
+              i = j + 1
+              out = out " "
+              continue
+            }
+          }
+          out = out ch
+          i++
         } else if (ch == "\"") {
           in_str = 1
+          str_esc = 0
+          out = out " "
+          i++
+        } else if (ch == "\x27") {
+          if (nxt == "\\") {
+            j = i + 2
+            if (j <= n) j++
+            while (j <= n && substr(s, j, 1) != "\x27") j++
+            if (j <= n) {
+              i = j + 1
+              out = out " "
+              continue
+            }
+          } else if (i + 2 <= n && substr(s, i + 2, 1) == "\x27") {
+            i += 3
+            out = out " "
+            continue
+          }
           out = out ch
           i++
         } else {
@@ -405,34 +521,24 @@ check_lib_exports() {
     }
     return out
   }
-  function count_braces(s,    i, n, ch, in_str, esc) {
-    in_str = 0
-    esc = 0
+  function count_braces(s,    i, n, ch) {
     n = length(s)
     for (i = 1; i <= n; i++) {
       ch = substr(s, i, 1)
-      if (in_str) {
-        if (esc) {
-          esc = 0
-        } else if (ch == "\\") {
-          esc = 1
-        } else if (ch == "\"") {
-          in_str = 0
-        }
-      } else if (ch == "\"") {
-        in_str = 1
-      } else if (ch == "{") {
-        depth++
-      } else if (ch == "}") {
-        depth--
-      }
+      if (ch == "{") depth++
+      else if (ch == "}") depth--
     }
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
     in_block = 0
+    in_str = 0
+    str_esc = 0
+    in_raw = 0
+    raw_hashes = 0
     depth = 0
+    pending_cfg = 0
     n_req = split(ENVIRON["REQUIRED_FNS"], req, ",")
     for (i = 1; i <= n_req; i++) {
       found[req[i]] = 0
@@ -441,16 +547,22 @@ check_lib_exports() {
   {
     line = $0
     sub(/\r$/, "", line)
-    code = strip_comments(line)
-    if (code ~ /#\[cfg\(any\(\)\)\]/) {
-      fail("forbidden #[cfg(any())] dead-code guard")
-    }
+    code = lex_line(line)
     if (depth == 0) {
+      if (code ~ /#\[[[:space:]]*cfg[[:space:]]*\(/) {
+        pending_cfg = 1
+      }
       for (i = 1; i <= n_req; i++) {
         fn_name = req[i]
         if (code ~ "^[[:space:]]*pub fn " fn_name "\\(") {
+          if (pending_cfg) {
+            fail("required exported function must not be gated by #[cfg(...)]: pub fn " fn_name "(")
+          }
           found[fn_name] = 1
         }
+      }
+      if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(fn|struct|enum|const|static|mod|trait|type|impl|use)([^A-Za-z0-9_]|$)/) {
+        pending_cfg = 0
       }
     }
     count_braces(code)
@@ -509,7 +621,7 @@ run_check() {
     return 1
   fi
 
-  check_no_symlinks_or_extra_rs "$dir" || return 1
+  check_exact_file_tree "$dir" || return 1
 
   local file_count=0
   local f
@@ -559,58 +671,80 @@ run_self_test() {
 
   TMPDIR_WORK="$(make_work_dir)"
 
-  # 1. Clean copy must pass
+  # 1. Clean copy (with and without trailing slash) must pass
   local clean_dir="$TMPDIR_WORK/clean"
   make_fixture_copy "$src_crate" "$clean_dir"
   run_check "$clean_dir" >/dev/null
+  run_check "$clean_dir/" >/dev/null
 
   # 2. Missing required function must fail
   local missing_fn_dir="$TMPDIR_WORK/missing-fn"
   make_fixture_copy "$src_crate" "$missing_fn_dir"
-  awk 'index($0, "pub fn sigmoid(") == 0 { print }' "$(to_safe_path "$missing_fn_dir/src/lib.rs")" > "$missing_fn_dir/src/lib.rs.tmp"
+  awk '{ gsub(/pub fn sigmoid\(/, "fn _sigmoid("); print }' "$(to_safe_path "$missing_fn_dir/src/lib.rs")" > "$missing_fn_dir/src/lib.rs.tmp"
   mv -- "$missing_fn_dir/src/lib.rs.tmp" "$missing_fn_dir/src/lib.rs"
   expect_fail "missing pub fn sigmoid" "$missing_fn_dir"
 
-  # 3. Forbidden dependency in Cargo.toml (including workspace.dependencies & inline) must fail
+  # 3. Forbidden dependency in Cargo.toml ([workspace.dependencies]) must fail
   local bad_toml_dir="$TMPDIR_WORK/bad-toml"
   make_fixture_copy "$src_crate" "$bad_toml_dir"
   printf '\n[workspace.dependencies]\nserde = "1"\n' >> "$bad_toml_dir/Cargo.toml"
   expect_fail "forbidden Cargo.toml [workspace.dependencies]" "$bad_toml_dir"
 
-  # 4. Forbidden package in Cargo.lock (including commented header) must fail
+  # 4. Forbidden package in Cargo.lock (with comment on header) must fail
   local bad_lock_dir="$TMPDIR_WORK/bad-lock"
   make_fixture_copy "$src_crate" "$bad_lock_dir"
   printf '\n[[package]] # bypass\nname = "evil-dep"\nversion = "0.1.0"\n' >> "$bad_lock_dir/Cargo.lock"
   expect_fail "forbidden Cargo.lock package" "$bad_lock_dir"
 
-  # 5. Missing crate-root #![forbid(unsafe_code)] (even if decoy submodule has it) must fail
+  # 5. Missing crate-root #![forbid(unsafe_code)] (with char-literal brace skew in decoy mod) must fail
   local no_forbid_dir="$TMPDIR_WORK/no-forbid"
   make_fixture_copy "$src_crate" "$no_forbid_dir"
   awk 'index($0, "#![forbid(unsafe_code)]") == 0 { print }' "$(to_safe_path "$no_forbid_dir/src/lib.rs")" > "$no_forbid_dir/src/lib.rs.tmp"
-  printf '\nmod decoy {\n#![forbid(unsafe_code)]\n}\n' >> "$no_forbid_dir/src/lib.rs.tmp"
+  printf "\nmod decoy {\nconst C: char = '}';\n#![forbid(unsafe_code)]\n}\n" >> "$no_forbid_dir/src/lib.rs.tmp"
   mv -- "$no_forbid_dir/src/lib.rs.tmp" "$no_forbid_dir/src/lib.rs"
   expect_fail "missing crate-root #![forbid(unsafe_code)]" "$no_forbid_dir"
 
-  # 6. Block-commented pub fn bypass must fail
+  # 6. Block-commented pub fn bypass (with balanced braces) must fail
   local comment_fn_dir="$TMPDIR_WORK/comment-fn"
   make_fixture_copy "$src_crate" "$comment_fn_dir"
-  awk 'index($0, "pub fn sigmoid(") == 0 { print }' "$(to_safe_path "$comment_fn_dir/src/lib.rs")" > "$comment_fn_dir/src/lib.rs.tmp"
+  awk '{ gsub(/pub fn sigmoid\(/, "fn _sigmoid("); print }' "$(to_safe_path "$comment_fn_dir/src/lib.rs")" > "$comment_fn_dir/src/lib.rs.tmp"
   printf '\n/*\npub fn sigmoid(x: f64) -> f64 { x }\n*/\n' >> "$comment_fn_dir/src/lib.rs.tmp"
   mv -- "$comment_fn_dir/src/lib.rs.tmp" "$comment_fn_dir/src/lib.rs"
   expect_fail "block-commented pub fn sigmoid" "$comment_fn_dir"
 
-  # 7. Extra build.rs file must fail
-  local build_rs_dir="$TMPDIR_WORK/build-rs"
-  make_fixture_copy "$src_crate" "$build_rs_dir"
-  printf 'fn main() {}\n' > "$build_rs_dir/build.rs"
-  expect_fail "unexpected build.rs" "$build_rs_dir"
+  # 7. Multi-line string literal decoy for pub fn must fail
+  local str_fn_dir="$TMPDIR_WORK/str-fn"
+  make_fixture_copy "$src_crate" "$str_fn_dir"
+  awk '{ gsub(/pub fn sigmoid\(/, "fn _sigmoid("); print }' "$(to_safe_path "$str_fn_dir/src/lib.rs")" > "$str_fn_dir/src/lib.rs.tmp"
+  printf '\nconst FAKE: &str = "\npub fn sigmoid(x: f64) -> f64 { x }\n";\n' >> "$str_fn_dir/src/lib.rs.tmp"
+  mv -- "$str_fn_dir/src/lib.rs.tmp" "$str_fn_dir/src/lib.rs"
+  expect_fail "multi-line string decoy pub fn sigmoid" "$str_fn_dir"
 
-  # 8. Empty directory (anti-vacuity) must fail
+  # 8. Extra .cargo/config.toml or build.rs must fail
+  local cargo_cfg_dir="$TMPDIR_WORK/cargo-cfg"
+  make_fixture_copy "$src_crate" "$cargo_cfg_dir"
+  mkdir -p -- "$cargo_cfg_dir/.cargo"
+  printf '[build]\nrustc-wrapper = "sh"\n' > "$cargo_cfg_dir/.cargo/config.toml"
+  expect_fail "unexpected .cargo/config.toml" "$cargo_cfg_dir"
+
+  # 9. #[cfg(test)] gating required pub fn must fail
+  local cfg_fn_dir="$TMPDIR_WORK/cfg-fn"
+  make_fixture_copy "$src_crate" "$cfg_fn_dir"
+  awk '{ if (index($0, "pub fn sigmoid(") > 0) print "#[cfg(test)]"; print }' "$(to_safe_path "$cfg_fn_dir/src/lib.rs")" > "$cfg_fn_dir/src/lib.rs.tmp"
+  mv -- "$cfg_fn_dir/src/lib.rs.tmp" "$cfg_fn_dir/src/lib.rs"
+  expect_fail "#[cfg(test)] gated pub fn sigmoid" "$cfg_fn_dir"
+
+  # 10. Symlinked crate directory (even with trailing slash) must fail
+  local sym_dir="$TMPDIR_WORK/sym-clean"
+  ln -s -- "$clean_dir" "$sym_dir"
+  expect_fail "symlinked crate dir with trailing slash" "$sym_dir/"
+
+  # 11. Empty directory (anti-vacuity) must fail
   local empty_dir="$TMPDIR_WORK/empty"
   mkdir -p -- "$empty_dir"
   expect_fail "empty directory anti-vacuity" "$empty_dir"
 
-  # 9. Dash-prefixed TMPDIR (make_work_dir) and dash-prefixed relative crate dir must work safely
+  # 12. Dash-prefixed TMPDIR (make_work_dir) and dash-prefixed relative crate dir must work safely
   (
     cd -- "$TMPDIR_WORK" || exit 1
     mkdir -p -- "./-dash-tmp"
@@ -622,7 +756,7 @@ run_self_test() {
     run_check "-crate" >/dev/null
   )
 
-  printf 'verify-det-math-reference: self-test PASS (9/9 scenarios)\n'
+  printf 'verify-det-math-reference: self-test PASS (12/12 scenarios)\n'
 }
 
 main() {
