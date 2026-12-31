@@ -101,6 +101,7 @@ pub mod plain_rust {
         if max_norm.is_nan() || max_norm < 0.0 {
             return vec![f64::NAN; v.len()];
         }
+        let max_norm = if max_norm == 0.0 { 0.0 } else { max_norm };
         let Some(scale) = max_abs_or_nan(v) else {
             return vec![f64::NAN; v.len()];
         };
@@ -110,13 +111,19 @@ pub mod plain_rust {
         if scale.is_infinite() {
             return vec![f64::NAN; v.len()];
         }
-        let sum_sq: f64 = v.iter().map(|&x| (x / scale).powi(2)).sum();
-        let norm = scale * sum_sq.sqrt();
-        if norm <= max_norm {
+        let sum_sq: f64 = v
+            .iter()
+            .map(|&x| {
+                let s = x / scale;
+                s * s
+            })
+            .sum();
+        let unit_norm = sum_sq.sqrt();
+        let unit_scale = max_norm / unit_norm;
+        if scale <= unit_scale {
             return v.to_vec();
         }
-        let ratio = max_norm / norm;
-        v.iter().map(|&x| x * ratio).collect()
+        v.iter().map(|&x| (x / scale) * unit_scale).collect()
     }
 }
 
@@ -218,6 +225,7 @@ pub mod ruchy_emitted {
         if max_norm.is_nan() || max_norm < 0.0 {
             return vec![f64::NAN; n];
         }
+        let max_norm: f64 = if max_norm == 0.0 { 0.0 } else { max_norm };
         let Some(scale) = max_abs_or_nan(v) else {
             return vec![f64::NAN; n];
         };
@@ -227,15 +235,15 @@ pub mod ruchy_emitted {
         if scale.is_infinite() {
             return vec![f64::NAN; n];
         }
-        let norm: f64 = scale * scaled_sum_sq(v, scale).sqrt();
-        if norm <= max_norm {
+        let unit_norm: f64 = scaled_sum_sq(v, scale).sqrt();
+        let unit_scale: f64 = max_norm / unit_norm;
+        if scale <= unit_scale {
             return v.to_vec();
         }
-        let ratio: f64 = max_norm / norm;
         let mut out: Vec<f64> = Vec::with_capacity(n);
         let mut idx: usize = 0;
         while idx < n {
-            out.push(v[idx] * ratio);
+            out.push((v[idx] / scale) * unit_scale);
             idx += 1;
         }
         out
@@ -286,6 +294,8 @@ pub enum ReportError {
         /// Number of kernels that failed parity.
         failed_kernels: usize,
     },
+    /// Aggregate case count across kernels exceeds `usize::MAX`.
+    CaseCountOverflow,
 }
 
 impl fmt::Display for ReportError {
@@ -318,6 +328,9 @@ impl fmt::Display for ReportError {
             }
             Self::ParityFailure { failed_kernels } => {
                 write!(f, "{failed_kernels} kernel(s) failed IEEE-754 parity")
+            }
+            Self::CaseCountOverflow => {
+                write!(f, "aggregate case count across kernels overflows usize")
             }
         }
     }
@@ -549,7 +562,7 @@ impl KernelResult {
                 total: cases_total,
             });
         }
-        if !max_abs_err.is_finite() || max_abs_err < 0.0 {
+        if !max_abs_err.is_finite() || max_abs_err.is_sign_negative() {
             return Err(ReportError::InvalidMetric {
                 kernel: name,
                 metric: "max_abs_err",
@@ -629,10 +642,14 @@ impl SelfCheckReport {
             return Err(ReportError::EmptySuite);
         }
         let mut seen = BTreeSet::new();
+        let mut total_cases: usize = 0;
         for kernel in &kernels {
             if !seen.insert(kernel.name.as_str()) {
                 return Err(ReportError::DuplicateKernel(kernel.name.clone()));
             }
+            total_cases = total_cases
+                .checked_add(kernel.cases_total)
+                .ok_or(ReportError::CaseCountOverflow)?;
         }
         Ok(Self {
             suite_name,
@@ -675,13 +692,17 @@ impl SelfCheckReport {
     /// Total number of test cases executed across all kernels.
     #[must_use]
     pub fn total_cases(&self) -> usize {
-        self.kernels.iter().map(|k| k.cases_total).sum()
+        self.kernels
+            .iter()
+            .fold(0_usize, |acc, k| acc.saturating_add(k.cases_total))
     }
 
     /// Total number of test cases passed across all kernels.
     #[must_use]
     pub fn total_cases_passed(&self) -> usize {
-        self.kernels.iter().map(|k| k.cases_passed).sum()
+        self.kernels
+            .iter()
+            .fold(0_usize, |acc, k| acc.saturating_add(k.cases_passed))
     }
 
     /// Maximum ULP distance observed across all kernels.
@@ -875,9 +896,11 @@ pub fn escape_json_string(input: &str) -> Result<String, ReportError> {
 }
 
 /// Clamps an SVG geometry value to a finite non-negative range `[min, max]`.
+///
+/// Normalizes `-0.0` to `+0.0` so SVG attributes never emit negative zero.
 #[must_use]
 pub fn clamp_svg_dim(val: f64, min: f64, max: f64) -> f64 {
-    let lo = if min.is_finite() && min >= 0.0 {
+    let lo = if min.is_finite() && min > 0.0 {
         min
     } else {
         0.0
@@ -887,10 +910,15 @@ pub fn clamp_svg_dim(val: f64, min: f64, max: f64) -> f64 {
     } else {
         lo
     };
-    if !val.is_finite() {
+    let clamped = if !val.is_finite() {
         lo
     } else {
         val.clamp(lo, hi)
+    };
+    if clamped == 0.0 {
+        0.0
+    } else {
+        clamped
     }
 }
 
@@ -1198,6 +1226,11 @@ fn run_clamp_norm_suite() -> Result<KernelResult, ReportError> {
         (&[3.0, 4.0], 2.5),
         (&[min_sub, -min_sub], 1.0),
         (&[1e200, 1e200], 1.0),
+        (&[f64::MAX, f64::MAX], 1.0),
+        (&[f64::MAX, f64::MAX], f64::MAX),
+        (&[1e300, 1e300], 1e-300),
+        (&[f64::MAX, 0.0], 1e-16),
+        (&[1.0, -1.0], -0.0),
         (&[f64::INFINITY, 1.0], 1.0),
         (&[f64::INFINITY, 1.0], f64::INFINITY),
         (&[1.0, f64::NAN], 1.0),
@@ -1244,6 +1277,22 @@ mod tests {
         let clamped = plain_rust::clamp_norm(&[3.0, 4.0], 2.5);
         assert!((clamped[0] - 1.5).abs() < 1e-15);
         assert!((clamped[1] - 2.0).abs() < 1e-15);
+
+        // Extreme clamp_norm magnitudes must not overflow or underflow to zero.
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2;
+        let max_to_one = plain_rust::clamp_norm(&[f64::MAX, f64::MAX], 1.0);
+        assert!((max_to_one[0] - inv_sqrt2).abs() < 1e-15);
+        assert!((max_to_one[1] - inv_sqrt2).abs() < 1e-15);
+        let max_to_max = plain_rust::clamp_norm(&[f64::MAX, f64::MAX], f64::MAX);
+        assert!(max_to_max[0].is_finite() && max_to_max[0] > 1e308);
+        let huge_to_tiny = plain_rust::clamp_norm(&[1e300, 1e300], 1e-300);
+        assert!((huge_to_tiny[0] - 1e-300 * inv_sqrt2).abs() < 1e-314);
+        let max_zero_tiny = plain_rust::clamp_norm(&[f64::MAX, 0.0], 1e-16);
+        assert_eq!(max_zero_tiny, vec![1e-16, 0.0]);
+        let neg_zero_bound = plain_rust::clamp_norm(&[1.0, -1.0], -0.0);
+        let pos_zero_bound = plain_rust::clamp_norm(&[1.0, -1.0], 0.0);
+        assert_eq!(neg_zero_bound[0].to_bits(), pos_zero_bound[0].to_bits());
+        assert_eq!(neg_zero_bound[1].to_bits(), pos_zero_bound[1].to_bits());
     }
 
     #[test]
@@ -1317,6 +1366,16 @@ mod tests {
             KernelResult::new("dot", 2, 2, 0, -0.1, true),
             Err(ReportError::InvalidMetric { .. })
         ));
+        assert!(matches!(
+            KernelResult::new("dot", 2, 2, 0, -0.0, true),
+            Err(ReportError::InvalidMetric { .. })
+        ));
+        let k_max = KernelResult::new("a", usize::MAX, usize::MAX, 0, 0.0, true).expect("valid");
+        let k_one = KernelResult::new("b", 1, 1, 0, 0.0, true).expect("valid");
+        assert_eq!(
+            SelfCheckReport::from_results("overflow-suite", vec![k_max, k_one]),
+            Err(ReportError::CaseCountOverflow)
+        );
         assert!(matches!(
             KernelResult::new("bad\u{202E}name", 1, 1, 0, 0.0, true),
             Err(ReportError::InvalidText { .. })
@@ -1406,6 +1465,11 @@ mod tests {
         assert_eq!(clamp_svg_dim(-50.0, 0.0, 420.0), 0.0);
         assert_eq!(clamp_svg_dim(999.0, 0.0, 420.0), 420.0);
         assert_eq!(clamp_svg_dim(210.0, 0.0, 420.0), 210.0);
+        assert_eq!(clamp_svg_dim(-0.0, 0.0, 420.0).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            clamp_svg_dim(f64::NAN, -0.0, 420.0).to_bits(),
+            0.0_f64.to_bits()
+        );
     }
 
     #[test]

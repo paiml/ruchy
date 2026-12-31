@@ -6,6 +6,7 @@
 #   scripts/verify-self-check-browser-demo.sh --check [DIR]
 set -euo pipefail
 export LC_ALL=C
+unset CDPATH
 
 TMPDIR_WORK=""
 
