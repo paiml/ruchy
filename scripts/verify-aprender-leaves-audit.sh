@@ -342,12 +342,20 @@ check_guide_file() {
     s = trim(s)
     return (s ~ /^:?---+:$|^:?---+$/)
   }
+  function count_fence_prefix(s, ch,    k) {
+    k = 0
+    while (k < length(s) && substr(s, k + 1, 1) == ch) {
+      k++
+    }
+    return k
+  }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
     guide_lines = 0
     in_fence = 0
     fence_char = ""
+    fence_len = 0
     in_policy_quote = 0
     policy_text = ""
     has_disclaimer = 0
@@ -384,33 +392,45 @@ check_guide_file() {
     }
     raw_line = $0
 
-    # Track fenced code blocks (``` or ~~~) and ignore lines inside them for policy/table checks.
+    # Track CommonMark fenced code blocks (0-3 leading spaces, exact char & length >= opening).
+    fline = raw_line
+    sub(/^ ? ? ?/, "", fline)
     if (!in_fence) {
-      if (raw_line ~ /^[[:space:]]*```/) {
-        in_fence = 1
-        fence_char = "`"
-        in_policy_quote = 0
-        if (inv_state == 1) fail("inventory Markdown table missing separator row")
-        if (inv_state == 2) inv_state = 3
-        next
-      }
-      if (raw_line ~ /^[[:space:]]*~~~/) {
+      bt_run = count_fence_prefix(fline, "`")
+      tl_run = count_fence_prefix(fline, "~")
+      if (bt_run >= 3) {
+        bt_rest = substr(fline, bt_run + 1)
+        # CommonMark 4.5: backtick fence info string must not contain backticks.
+        if (index(bt_rest, "`") == 0) {
+          in_fence = 1
+          fence_char = "`"
+          fence_len = bt_run
+          in_policy_quote = 0
+          if (inv_state == 1) fail("inventory Markdown table missing separator row")
+          if (inv_state == 2) inv_state = 3
+          next
+        }
+      } else if (tl_run >= 3) {
         in_fence = 1
         fence_char = "~"
+        fence_len = tl_run
         in_policy_quote = 0
         if (inv_state == 1) fail("inventory Markdown table missing separator row")
         if (inv_state == 2) inv_state = 3
         next
       }
     } else {
-      if (fence_char == "`" && raw_line ~ /^[[:space:]]*```[[:space:]]*$/) {
+      close_run = count_fence_prefix(fline, fence_char)
+      if (close_run >= fence_len && substr(fline, close_run + 1) ~ /^[ \t]*$/) {
         in_fence = 0
         fence_char = ""
-      } else if (fence_char == "~" && raw_line ~ /^[[:space:]]*~~~[[:space:]]*$/) {
-        in_fence = 0
-        fence_char = ""
+        fence_len = 0
       }
       next
+    }
+
+    if (index(raw_line, "<!--") > 0) {
+      fail("HTML comments are forbidden in audit guide")
     }
 
     for (i = 1; i <= 5; i++) {
@@ -440,8 +460,11 @@ check_guide_file() {
       }
     }
 
-    # Strict Markdown inventory table parsing (no trailing whitespace, exact header & rows).
-    if (raw_line ~ /^\|/) {
+    # Strict Markdown inventory table parsing (no leading/trailing whitespace, exact header & rows).
+    if (raw_line ~ /^[[:space:]]*\|/) {
+      if (raw_line ~ /^[[:space:]]+\|/) {
+        fail("leading whitespace is forbidden on Markdown table row")
+      }
       if (raw_line ~ /[[:space:]]+$/) {
         fail("trailing whitespace is forbidden on Markdown table row")
       }
@@ -472,6 +495,9 @@ check_guide_file() {
           next
         }
         if (inv_state == 2) {
+          if (seen_total_row) {
+            fail("unexpected row after Total row in Markdown inventory table")
+          }
           c1_raw = trim(cols[1])
           if (c1_raw ~ /^`.*`$/) {
             c1 = unwrap_ticks(c1_raw)
@@ -493,8 +519,10 @@ check_guide_file() {
             next
           }
           if (c1_raw == "**Total**") {
-            if (seen_total_row) {
-              fail("duplicate Markdown inventory Total row")
+            for (i = 1; i <= 5; i++) {
+              if (!(req[i] in table_seen)) {
+                fail("Markdown inventory Total row must appear after all 5 crate rows (missing " req[i] ")")
+              }
             }
             for (j = 2; j <= 6; j++) {
               cell_j = trim(cols[j])
@@ -516,10 +544,11 @@ check_guide_file() {
           }
           fail("unexpected row in Markdown inventory table: " c1_raw)
         }
-        # Outside the canonical inventory table, reject any stray 7-column row for an audited crate.
-        stray_c1 = unwrap_ticks(cols[1])
-        if (stray_c1 in tsv_row) {
-          fail("unexpected 7-column crate row outside canonical inventory table: " stray_c1)
+        # Outside the canonical inventory table, reject any stray 7-column row referencing an audited crate.
+        for (i = 1; i <= 5; i++) {
+          if (index(cols[1], req[i]) > 0) {
+            fail("unexpected 7-column crate row outside canonical inventory table: " req[i])
+          }
         }
       } else if (inv_state == 1 || inv_state == 2) {
         fail("expected 7 columns in Markdown inventory table row")
@@ -537,6 +566,10 @@ check_guide_file() {
     if (aborted) exit 1
     if (guide_lines == 0) {
       printf("verify-aprender-leaves-audit: %s: empty guide file\n", fname) > "/dev/stderr"
+      exit 1
+    }
+    if (in_fence) {
+      printf("verify-aprender-leaves-audit: %s: unclosed fenced code block\n", fname) > "/dev/stderr"
       exit 1
     }
     if (!seen_inv_table) {
@@ -925,27 +958,75 @@ run_self_test() {
     # 36. Policy blockquote inside fenced code block rejected
     local f_fence_disc="$base/fence-disc"
     write_valid_fixture "$f_fence_disc"
-    {
+    (
       printf '# Fixture Audit Guide\n\n```markdown\n'
       printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
       printf '> made for any crate or function listed below.**\n'
       printf '```\n\n'
       "$RESOLVED_AWK_BIN" '/^\|/' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
-    } > "$f_fence_disc/docs/guides/aprender-leaves-replace-audit.md"
+    ) > "$f_fence_disc/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] fenced policy blockquote rejected" check_repo "$f_fence_disc"
 
     # 37. Table inside policy blockquote rejected (no $0 mutation leak)
     local f_quote_tbl="$base/quote-tbl"
     write_valid_fixture "$f_quote_tbl"
-    {
+    (
       printf '# Fixture Audit Guide\n\n'
       printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
       printf '> made for any crate or function listed below.**\n'
       "$RESOLVED_AWK_BIN" '/^\|/ { print "> " $0 }' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
-    } > "$f_quote_tbl/docs/guides/aprender-leaves-replace-audit.md"
+    ) > "$f_quote_tbl/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] table inside policy blockquote rejected" check_repo "$f_quote_tbl"
 
-    # 38. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
+    # 38. 4-backtick outer fence with nested 3-backtick line cannot hide policy/table
+    local f_fence4="$base/fence4"
+    write_valid_fixture "$f_fence4"
+    (
+      printf '# Fixture Audit Guide\n\n\140\140\140\140markdown\n\140\140\140\n'
+      printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
+      printf '> made for any crate or function listed below.**\n\n'
+      "$RESOLVED_AWK_BIN" '/^\|/' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
+      printf '\140\140\140\140\n'
+    ) > "$f_fence4/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] 4-backtick fence bypass rejected" check_repo "$f_fence4"
+
+    # 39. Inline triple-backtick span cannot swallow subsequent tampered table
+    local f_inline_bt="$base/inline-bt"
+    write_valid_fixture "$f_inline_bt"
+    cp -- "$f_ok/docs/guides/aprender-leaves-replace-audit.md" "$f_inline_bt/docs/guides/aprender-leaves-replace-audit.md"
+    printf '\n\140\140\140inline\140\140\140\n| \140aprender-fft\140 | 999 | 999 | 0 | 0 | 0 | \140shipped_pilot\140 |\n' \
+      >> "$f_inline_bt/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] inline triple-backtick span bypass rejected" check_repo "$f_inline_bt"
+
+    # 40. Leading-space Markdown table row rejected
+    local f_lead_sp="$base/lead-sp"
+    write_valid_fixture "$f_lead_sp"
+    cp -- "$f_ok/docs/guides/aprender-leaves-replace-audit.md" "$f_lead_sp/docs/guides/aprender-leaves-replace-audit.md"
+    printf ' | `aprender-fft` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` |\n' \
+      >> "$f_lead_sp/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] leading-space table row rejected" check_repo "$f_lead_sp"
+
+    # 41. HTML comment hiding rejected
+    local f_html_cmt="$base/html-cmt"
+    write_valid_fixture "$f_html_cmt"
+    (
+      printf '# Fixture Audit Guide\n\n<!--\n'
+      "$RESOLVED_AWK_BIN" 'NR > 1' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
+      printf -- '-->\n'
+    ) > "$f_html_cmt/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] HTML comment hiding rejected" check_repo "$f_html_cmt"
+
+    # 42. Total row before crate rows rejected
+    local f_tot_early="$base/tot-early"
+    write_valid_fixture "$f_tot_early"
+    "$RESOLVED_AWK_BIN" '
+      /^\|---/ { print; print "| **Total** | **272** | **10** | **77** | **41** | **144** | — |"; next }
+      index($0, "**Total**") > 0 { next }
+      { print }
+    ' "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_tot_early/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] Total row before crate rows rejected" check_repo "$f_tot_early"
+
+    # 43. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
     if [ -z "${_AUDIT_NESTED_TMPDIR_TEST:-}" ]; then
       local dash_tmp="$base/-dash-tmp"
       mkdir -p -- "$dash_tmp"
