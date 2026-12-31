@@ -75,6 +75,15 @@ check_exact_file_tree() {
     return 1
   fi
 
+  local all_entries expected_all
+  all_entries="$(find "$safe_dir" -mindepth 1 | LC_ALL=C sort)"
+  expected_all="$(printf '%s/Cargo.lock\n%s/Cargo.toml\n%s/README.md\n%s/src\n%s/src/lib.rs\n%s/src/main.rs' \
+    "$safe_dir" "$safe_dir" "$safe_dir" "$safe_dir" "$safe_dir" "$safe_dir")"
+  if [ "$all_entries" != "$expected_all" ]; then
+    printf 'verify-det-math-reference: unexpected entry in crate tree (only src/ and the 5 expected files allowed)\n' >&2
+    return 1
+  fi
+
   local dirs expected_dirs
   dirs="$(find "$safe_dir" -mindepth 1 -type d | LC_ALL=C sort)"
   expected_dirs="$(printf '%s/src' "$safe_dir")"
@@ -226,8 +235,8 @@ check_rust_safety_attrs() {
   safe_path="$(to_safe_path "$path")"
 
   # Stateful Rust lexer: strips nested /*...*/ comments, //... comments,
-  # multi-line "..." strings, raw r#*"..."#* strings, and char literals so
-  # safety attributes and forbidden tokens are checked only on live code.
+  # multi-line "..." strings (clearing backslash-newline continuation at EOL),
+  # raw r#*"..."#* strings, and char literals. Tracks brace and attribute depth.
   FNAME="$path" awk '
   function fail(msg) {
     printf("verify-det-math-reference: %s:%d: %s\n", fname, NR, msg) > "/dev/stderr"
@@ -336,14 +345,30 @@ check_rust_safety_attrs() {
         }
       }
     }
+    # A trailing backslash in a Rust string escapes the newline, never the next line.
+    str_esc = 0
     return out
   }
-  function count_braces(s,    i, n, ch) {
+  function update_depths(s,    i, n, ch, nxt) {
     n = length(s)
     for (i = 1; i <= n; i++) {
       ch = substr(s, i, 1)
-      if (ch == "{") depth++
-      else if (ch == "}") depth--
+      nxt = (i < n) ? substr(s, i + 1, 1) : ""
+      if (ch == "{") {
+        depth++
+      } else if (ch == "}") {
+        depth--
+      } else if (ch == "#" && nxt == "[") {
+        attr_depth++
+        i++
+      } else if (ch == "#" && nxt == "!" && i + 2 <= n && substr(s, i + 2, 1) == "[") {
+        attr_depth++
+        i += 2
+      } else if (attr_depth > 0 && ch == "[") {
+        attr_depth++
+      } else if (attr_depth > 0 && ch == "]") {
+        attr_depth--
+      }
     }
   }
   BEGIN {
@@ -355,6 +380,7 @@ check_rust_safety_attrs() {
     in_raw = 0
     raw_hashes = 0
     depth = 0
+    attr_depth = 0
     has_forbid_unsafe = 0
     has_deny_docs = 0
   }
@@ -362,15 +388,16 @@ check_rust_safety_attrs() {
     line = $0
     sub(/\r$/, "", line)
     code = lex_line(line)
-    if (depth == 0 && code ~ /^[[:space:]]*#!\[forbid\(unsafe_code\)\][[:space:]]*$/) {
+    if (depth == 0 && attr_depth == 0 && code ~ /^[[:space:]]*#!\[forbid\(unsafe_code\)\][[:space:]]*$/) {
       has_forbid_unsafe = 1
-      count_braces(code)
       next
     }
-    if (depth == 0 && code ~ /^[[:space:]]*#!\[deny\(missing_docs\)\][[:space:]]*$/) {
+    if (depth == 0 && attr_depth == 0 && code ~ /^[[:space:]]*#!\[deny\(missing_docs\)\][[:space:]]*$/) {
       has_deny_docs = 1
-      count_braces(code)
       next
+    }
+    if (code ~ /#![[:space:]]*\[/) {
+      fail("disallowed crate/inner attribute (only #![forbid(unsafe_code)] and #![deny(missing_docs)] allowed)")
     }
     if (code ~ /(^|[^A-Za-z0-9_])missing_docs([^A-Za-z0-9_]|$)/) {
       fail("forbidden missing_docs reference outside crate-root #![deny(missing_docs)]")
@@ -378,19 +405,24 @@ check_rust_safety_attrs() {
     if (code ~ /(^|[^A-Za-z0-9_])unsafe_code([^A-Za-z0-9_]|$)/) {
       fail("forbidden unsafe_code reference outside crate-root #![forbid(unsafe_code)]")
     }
-    if (code ~ /#\[[[:space:]]*path[[:space:]]*=/) {
-      fail("forbidden #[path = ...] external module attribute")
-    }
-    if (code ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?!/) {
-      fail("forbidden include macro")
+    if (code ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) {
+      fail("forbidden include/include_str/include_bytes token")
     }
     if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("forbidden unsafe token outside crate-root #![forbid(unsafe_code)]")
     }
-    count_braces(code)
+    in_attr_on_line = (attr_depth > 0 || code ~ /#[[:space:]]*\[/)
+    if (in_attr_on_line && code ~ /(^|[^A-Za-z0-9_])path[[:space:]]*=/) {
+      fail("forbidden path = ... attribute (external module loading)")
+    }
+    update_depths(code)
   }
   END {
     if (aborted) exit 1
+    if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || attr_depth != 0) {
+      printf("verify-det-math-reference: %s: unterminated literal/comment or unbalanced delimiters at EOF\n", fname) > "/dev/stderr"
+      exit 1
+    }
     if (!has_forbid_unsafe) {
       printf("verify-det-math-reference: %s: missing crate-root #![forbid(unsafe_code)]\n", fname) > "/dev/stderr"
       exit 1
@@ -519,14 +551,29 @@ check_lib_exports() {
         }
       }
     }
+    str_esc = 0
     return out
   }
-  function count_braces(s,    i, n, ch) {
+  function update_depths(s,    i, n, ch, nxt) {
     n = length(s)
     for (i = 1; i <= n; i++) {
       ch = substr(s, i, 1)
-      if (ch == "{") depth++
-      else if (ch == "}") depth--
+      nxt = (i < n) ? substr(s, i + 1, 1) : ""
+      if (ch == "{") {
+        depth++
+      } else if (ch == "}") {
+        depth--
+      } else if (ch == "#" && nxt == "[") {
+        attr_depth++
+        i++
+      } else if (ch == "#" && nxt == "!" && i + 2 <= n && substr(s, i + 2, 1) == "[") {
+        attr_depth++
+        i += 2
+      } else if (attr_depth > 0 && ch == "[") {
+        attr_depth++
+      } else if (attr_depth > 0 && ch == "]") {
+        attr_depth--
+      }
     }
   }
   BEGIN {
@@ -538,6 +585,7 @@ check_lib_exports() {
     in_raw = 0
     raw_hashes = 0
     depth = 0
+    attr_depth = 0
     pending_cfg = 0
     n_req = split(ENVIRON["REQUIRED_FNS"], req, ",")
     for (i = 1; i <= n_req; i++) {
@@ -549,26 +597,32 @@ check_lib_exports() {
     sub(/\r$/, "", line)
     code = lex_line(line)
     if (depth == 0) {
-      if (code ~ /#\[[[:space:]]*cfg[[:space:]]*\(/) {
+      in_attr_on_line = (attr_depth > 0 || code ~ /#!?[[:space:]]*\[/)
+      if (in_attr_on_line && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
         pending_cfg = 1
       }
-      for (i = 1; i <= n_req; i++) {
-        fn_name = req[i]
-        if (code ~ "^[[:space:]]*pub fn " fn_name "\\(") {
-          if (pending_cfg) {
-            fail("required exported function must not be gated by #[cfg(...)]: pub fn " fn_name "(")
+      if (attr_depth == 0) {
+        for (i = 1; i <= n_req; i++) {
+          fn_name = req[i]
+          if (code ~ "^[[:space:]]*pub fn " fn_name "\\(") {
+            if (pending_cfg) {
+              fail("required exported function must not be gated by #[cfg/cfg_attr]: pub fn " fn_name "(")
+            }
+            found[fn_name] = 1
           }
-          found[fn_name] = 1
+        }
+        if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(fn|struct|enum|const|static|mod|trait|type|impl|use)([^A-Za-z0-9_]|$)/) {
+          pending_cfg = 0
         }
       }
-      if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(fn|struct|enum|const|static|mod|trait|type|impl|use)([^A-Za-z0-9_]|$)/) {
-        pending_cfg = 0
-      }
     }
-    count_braces(code)
+    update_depths(code)
   }
   END {
     if (aborted) exit 1
+    if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || attr_depth != 0) {
+      fail("unterminated literal/comment or unbalanced delimiters at EOF")
+    }
     for (i = 1; i <= n_req; i++) {
       fn_name = req[i]
       if (!found[fn_name]) {
@@ -720,31 +774,54 @@ run_self_test() {
   mv -- "$str_fn_dir/src/lib.rs.tmp" "$str_fn_dir/src/lib.rs"
   expect_fail "multi-line string decoy pub fn sigmoid" "$str_fn_dir"
 
-  # 8. Extra .cargo/config.toml or build.rs must fail
+  # 8. Backslash-newline string continuation desync with live unsafe must fail
+  local bslash_dir="$TMPDIR_WORK/bslash-str"
+  make_fixture_copy "$src_crate" "$bslash_dir"
+  printf '\nconst CONT: &str = "\\\n";\nfn bad() { unsafe {} }\n' >> "$bslash_dir/src/lib.rs"
+  expect_fail "backslash-newline string continuation unsafe" "$bslash_dir"
+
+  # 9. Extra .cargo/config.toml must fail
   local cargo_cfg_dir="$TMPDIR_WORK/cargo-cfg"
   make_fixture_copy "$src_crate" "$cargo_cfg_dir"
   mkdir -p -- "$cargo_cfg_dir/.cargo"
   printf '[build]\nrustc-wrapper = "sh"\n' > "$cargo_cfg_dir/.cargo/config.toml"
   expect_fail "unexpected .cargo/config.toml" "$cargo_cfg_dir"
 
-  # 9. #[cfg(test)] gating required pub fn must fail
-  local cfg_fn_dir="$TMPDIR_WORK/cfg-fn"
-  make_fixture_copy "$src_crate" "$cfg_fn_dir"
-  awk '{ if (index($0, "pub fn sigmoid(") > 0) print "#[cfg(test)]"; print }' "$(to_safe_path "$cfg_fn_dir/src/lib.rs")" > "$cfg_fn_dir/src/lib.rs.tmp"
-  mv -- "$cfg_fn_dir/src/lib.rs.tmp" "$cfg_fn_dir/src/lib.rs"
-  expect_fail "#[cfg(test)] gated pub fn sigmoid" "$cfg_fn_dir"
+  # 10. #[cfg_attr(all(), cfg(any()))] gating required pub fn must fail
+  local cfg_attr_dir="$TMPDIR_WORK/cfg-attr-fn"
+  make_fixture_copy "$src_crate" "$cfg_attr_dir"
+  awk '{ if (index($0, "pub fn sigmoid(") > 0) print "#[cfg_attr(all(), cfg(any()))]"; print }' "$(to_safe_path "$cfg_attr_dir/src/lib.rs")" > "$cfg_attr_dir/src/lib.rs.tmp"
+  mv -- "$cfg_attr_dir/src/lib.rs.tmp" "$cfg_attr_dir/src/lib.rs"
+  expect_fail "#[cfg_attr] gated pub fn sigmoid" "$cfg_attr_dir"
 
-  # 10. Symlinked crate directory (even with trailing slash) must fail
+  # 11. Crate-level #![cfg(any())] must fail
+  local crate_cfg_dir="$TMPDIR_WORK/crate-cfg"
+  make_fixture_copy "$src_crate" "$crate_cfg_dir"
+  printf '\n#![cfg(any())]\n' >> "$crate_cfg_dir/src/lib.rs"
+  expect_fail "crate-level #![cfg(any())]" "$crate_cfg_dir"
+
+  # 12. External source inclusion via spaced include ! or #[cfg_attr(..., path = ...)] must fail
+  local inc_dir="$TMPDIR_WORK/spaced-include"
+  make_fixture_copy "$src_crate" "$inc_dir"
+  printf '\ninclude ! ("outside.rs");\n' >> "$inc_dir/src/lib.rs"
+  expect_fail "spaced include ! macro" "$inc_dir"
+
+  local path_attr_dir="$TMPDIR_WORK/cfg-path-attr"
+  make_fixture_copy "$src_crate" "$path_attr_dir"
+  printf '\n#[cfg_attr(all(), path = "outside.rs")]\nmod sneaky;\n' >> "$path_attr_dir/src/lib.rs"
+  expect_fail "#[cfg_attr(..., path = ...)] external module" "$path_attr_dir"
+
+  # 13. Symlinked crate directory (even with trailing slash) must fail
   local sym_dir="$TMPDIR_WORK/sym-clean"
   ln -s -- "$clean_dir" "$sym_dir"
   expect_fail "symlinked crate dir with trailing slash" "$sym_dir/"
 
-  # 11. Empty directory (anti-vacuity) must fail
+  # 14. Empty directory (anti-vacuity) must fail
   local empty_dir="$TMPDIR_WORK/empty"
   mkdir -p -- "$empty_dir"
   expect_fail "empty directory anti-vacuity" "$empty_dir"
 
-  # 12. Dash-prefixed TMPDIR (make_work_dir) and dash-prefixed relative crate dir must work safely
+  # 15. Dash-prefixed TMPDIR (make_work_dir) and dash-prefixed relative crate dir must work safely
   (
     cd -- "$TMPDIR_WORK" || exit 1
     mkdir -p -- "./-dash-tmp"
@@ -756,7 +833,7 @@ run_self_test() {
     run_check "-crate" >/dev/null
   )
 
-  printf 'verify-det-math-reference: self-test PASS (12/12 scenarios)\n'
+  printf 'verify-det-math-reference: self-test PASS (15/15 scenarios)\n'
 }
 
 main() {
