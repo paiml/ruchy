@@ -52,22 +52,22 @@ verify_structure_and_extract() {
         }
         function check_prose_disclaimers(prose,    low) {
             low = tolower(prose)
-            if (low ~ /(^|[^a-z])wins?([^a-z]|$)/) {
+            if (low ~ /(^|[^a-z0-9_])wins?([^a-z0-9_]|$)/) {
                 has_win = 1
             }
-            if (low ~ /(^|[^a-z])ties?([^a-z]|$)/) {
+            if (low ~ /(^|[^a-z0-9_])ties?([^a-z0-9_]|$)/) {
                 has_tie = 1
             }
-            if (low ~ /(^|[^a-z])loss(es)?([^a-z]|$)/) {
+            if (low ~ /(^|[^a-z0-9_])loss(es)?([^a-z0-9_]|$)/) {
                 has_loss = 1
             }
-            if (low ~ /(^|[^a-z])native([^a-z]|$)/) {
+            if (low ~ /(^|[^a-z0-9_])native([^a-z0-9_]|$)/) {
                 has_native = 1
             }
-            if (low ~ /(^|[^a-z])wasm([^a-z]|$)/) {
+            if (low ~ /(^|[^a-z0-9_])wasm([^a-z0-9_]|$)/) {
                 has_wasm = 1
             }
-            if (low ~ /bit-exact|to_bits/) {
+            if (low ~ /(^|[^a-z0-9_])(bit-exact|to_bits)([^a-z0-9_]|$)/) {
                 has_bit_exact = 1
             }
         }
@@ -173,33 +173,35 @@ verify_structure_and_extract() {
             sub(/\r$/, "", $0)
             line = $0
             if (in_fence == 0) {
-                if (try_open_fence(line)) {
+                if (in_html_comment == 0 && try_open_fence(line)) {
                     next
                 }
-                prose = strip_html_comments(line)
-                if (prose ~ /^## Step 1:/) {
-                    if (current_step != 0 || step_seen[1] != 0) {
-                        fail("Step 1 heading out of order or duplicated")
+                if (in_html_comment == 0) {
+                    if (line ~ /^ {0,3}##[ \t]+Step 1:/) {
+                        if (current_step != 0 || step_seen[1] != 0) {
+                            fail("Step 1 heading out of order or duplicated")
+                        }
+                        step_seen[1] = 1
+                        current_step = 1
+                    } else if (line ~ /^ {0,3}##[ \t]+Step 2:/) {
+                        if (current_step != 1 || step_seen[2] != 0) {
+                            fail("Step 2 heading out of order or duplicated")
+                        }
+                        step_seen[2] = 1
+                        current_step = 2
+                    } else if (line ~ /^ {0,3}##[ \t]+Step 3:/) {
+                        if (current_step != 2 || step_seen[3] != 0) {
+                            fail("Step 3 heading out of order or duplicated")
+                        }
+                        step_seen[3] = 1
+                        current_step = 3
+                    } else if (tolower(line) ~ /^ {0,3}##[ \t]+step[ \t]+[0-9]+/) {
+                        fail("unexpected extra step heading: " line)
+                    } else if (line ~ /^ {0,3}#{1,2}[ \t]+/) {
+                        current_step = 0
                     }
-                    step_seen[1] = 1
-                    current_step = 1
-                } else if (prose ~ /^## Step 2:/) {
-                    if (current_step != 1 || step_seen[2] != 0) {
-                        fail("Step 2 heading out of order or duplicated")
-                    }
-                    step_seen[2] = 1
-                    current_step = 2
-                } else if (prose ~ /^## Step 3:/) {
-                    if (current_step != 2 || step_seen[3] != 0) {
-                        fail("Step 3 heading out of order or duplicated")
-                    }
-                    step_seen[3] = 1
-                    current_step = 3
-                } else if (prose ~ /^## Step [0-9]+/) {
-                    fail("unexpected extra step heading: " prose)
-                } else if (prose ~ /^## /) {
-                    current_step = 0
                 }
+                prose = strip_html_comments(line)
                 check_prose_disclaimers(prose)
             } else {
                 if (is_close_fence(line)) {
@@ -586,6 +588,109 @@ echo 3
 ```
 EOF
     expect_fail "block under later heading cannot satisfy Step 3" "${SELF_TEST_TMP_DIR}/after-step3.md"
+
+    # 15. Bash block inside HTML comment cannot satisfy Step 3 -> fail
+    cat <<'EOF' > "${SELF_TEST_TMP_DIR}/fence-in-comment.md"
+# Fence In Comment
+Wins, ties, and losses. Native vs Browser/WASM. Bit-exact to_bits.
+## Step 1: One
+```bash
+echo 1
+```
+## Step 2: Two
+```bash
+echo 2
+```
+## Step 3: Three
+<!--
+```bash
+echo 3
+```
+-->
+EOF
+    expect_fail "bash block inside HTML comment" "${SELF_TEST_TMP_DIR}/fence-in-comment.md"
+
+    # 16. Identifier/substring disclaimer spoofs ("habit-exactly", "foo_win_bar") -> fail
+    cat <<'EOF' > "${SELF_TEST_TMP_DIR}/ident-spoof.md"
+# Ident Spoof
+foo_win_bar ties losses native wasm habit-exactly auto_bitsy.
+## Step 1: One
+```bash
+echo 1
+```
+## Step 2: Two
+```bash
+echo 2
+```
+## Step 3: Three
+```bash
+echo 3
+```
+EOF
+    expect_fail "identifier/substring disclaimer spoof" "${SELF_TEST_TMP_DIR}/ident-spoof.md"
+
+    # 17. H1 heading after empty Step 3 resets current_step -> fail
+    cat <<'EOF' > "${SELF_TEST_TMP_DIR}/h1-after-step3.md"
+# H1 Reset
+Wins, ties, and losses. Native vs Browser/WASM. Bit-exact to_bits.
+## Step 1: One
+```bash
+echo 1
+```
+## Step 2: Two
+```bash
+echo 2
+```
+## Step 3: Three
+Prose only.
+# Appendix
+```bash
+echo 3
+```
+EOF
+    expect_fail "H1 heading after empty Step 3" "${SELF_TEST_TMP_DIR}/h1-after-step3.md"
+
+    # 18. Indented lowercase " ## step 4: Four" -> fail
+    cat <<'EOF' > "${SELF_TEST_TMP_DIR}/indented-step4.md"
+# Indented Step 4
+Wins, ties, and losses. Native vs Browser/WASM. Bit-exact to_bits.
+## Step 1: One
+```bash
+echo 1
+```
+## Step 2: Two
+```bash
+echo 2
+```
+## Step 3: Three
+```bash
+echo 3
+```
+ ## step 4: Four
+```bash
+echo 4
+```
+EOF
+    expect_fail "indented lowercase step 4 heading" "${SELF_TEST_TMP_DIR}/indented-step4.md"
+
+    # 19. Comment-prefixed heading "<!-- x -->## Step 1: One" -> fail
+    cat <<'EOF' > "${SELF_TEST_TMP_DIR}/comment-prefix-heading.md"
+# Comment Prefix Heading
+Wins, ties, and losses. Native vs Browser/WASM. Bit-exact to_bits.
+<!-- x -->## Step 1: One
+```bash
+echo 1
+```
+## Step 2: Two
+```bash
+echo 2
+```
+## Step 3: Three
+```bash
+echo 3
+```
+EOF
+    expect_fail "comment-prefixed Step 1 heading" "${SELF_TEST_TMP_DIR}/comment-prefix-heading.md"
 
     # 15. Valid CRLF 3-step fixture -> pass
     write_valid_fixture "${SELF_TEST_TMP_DIR}/valid.md"
