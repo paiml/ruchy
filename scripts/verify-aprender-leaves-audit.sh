@@ -191,8 +191,9 @@ check_tsv_file() {
     exit 1
   }
   function is_nonneg_int(s) {
-    # Bound to <= 9 digits (<= 999,999,999) so awk IEEE 754 double arithmetic is exact.
-    return (s ~ /^(0|[1-9][0-9]*)$/ && length(s) <= 9)
+    # Bound to <= 8 digits (<= 99,999,999) so 5-crate sums (< 5e8) stay well inside
+    # 32-bit signed integers and exact IEEE 754 doubles across awk, gawk, and mawk.
+    return (s ~ /^(0|[1-9][0-9]*)$/ && length(s) <= 8)
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
@@ -323,27 +324,38 @@ check_guide_file() {
     sub(/[[:space:]]+$/, "", s)
     return s
   }
-  function strip_ticks(s) {
+  function unwrap_ticks(s) {
     s = trim(s)
-    sub(/^`/, "", s)
-    sub(/`$/, "", s)
+    if (length(s) >= 2 && substr(s, 1, 1) == "`" && substr(s, length(s), 1) == "`") {
+      return substr(s, 2, length(s) - 2)
+    }
     return s
   }
-  function strip_bold(s) {
+  function unwrap_bold(s) {
     s = trim(s)
-    sub(/^\*\*/, "", s)
-    sub(/\*\*$/, "", s)
+    if (length(s) >= 4 && substr(s, 1, 2) == "**" && substr(s, length(s) - 1, 2) == "**") {
+      return substr(s, 3, length(s) - 4)
+    }
     return s
+  }
+  function is_sep_cell(s) {
+    s = trim(s)
+    return (s ~ /^:?---+:$|^:?---+$/)
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
     guide_lines = 0
+    in_fence = 0
+    fence_char = ""
     in_policy_quote = 0
     policy_text = ""
     has_disclaimer = 0
+    inv_state = 0
+    seen_inv_table = 0
     seen_total_row = 0
     sum_tot = 0; sum_expr = 0; sum_mut = 0; sum_gen = 0; sum_other = 0
+    expected_md_hdr = "crate\ttotal_fns\texpressible_now\tblocked_mut_slice\tblocked_generics\tblocked_other\tpilot_status"
     req[1] = "aprender-fft"
     req[2] = "aprender-rand"
     req[3] = "aprender-solve"
@@ -370,19 +382,52 @@ check_guide_file() {
     if ($0 ~ /[\001-\010\013-\037\177]/) {
       fail("forbidden control character")
     }
+    raw_line = $0
+
+    # Track fenced code blocks (``` or ~~~) and ignore lines inside them for policy/table checks.
+    if (!in_fence) {
+      if (raw_line ~ /^[[:space:]]*```/) {
+        in_fence = 1
+        fence_char = "`"
+        in_policy_quote = 0
+        if (inv_state == 1) fail("inventory Markdown table missing separator row")
+        if (inv_state == 2) inv_state = 3
+        next
+      }
+      if (raw_line ~ /^[[:space:]]*~~~/) {
+        in_fence = 1
+        fence_char = "~"
+        in_policy_quote = 0
+        if (inv_state == 1) fail("inventory Markdown table missing separator row")
+        if (inv_state == 2) inv_state = 3
+        next
+      }
+    } else {
+      if (fence_char == "`" && raw_line ~ /^[[:space:]]*```[[:space:]]*$/) {
+        in_fence = 0
+        fence_char = ""
+      } else if (fence_char == "~" && raw_line ~ /^[[:space:]]*~~~[[:space:]]*$/) {
+        in_fence = 0
+        fence_char = ""
+      }
+      next
+    }
+
     for (i = 1; i <= 5; i++) {
-      if (index($0, req[i]) > 0) {
+      if (index(raw_line, req[i]) > 0) {
         seen[req[i]] = 1
       }
     }
-    # Verify the explicit policy blockquote itself (not incidental prose in later sections).
-    if ($0 ~ /^>[[:space:]]*\*\*No-unprofiled-speed-promise policy:\*\*/) {
+
+    # Verify the explicit policy blockquote itself (never mutating $0).
+    if (raw_line ~ /^>[[:space:]]*\*\*No-unprofiled-speed-promise policy:\*\*/) {
       in_policy_quote = 1
-      policy_text = $0
+      policy_text = raw_line
     } else if (in_policy_quote) {
-      if ($0 ~ /^>/) {
-        sub(/^>[[:space:]]*/, "", $0)
-        policy_text = policy_text " " $0
+      if (raw_line ~ /^>/) {
+        qline = raw_line
+        sub(/^>[[:space:]]*/, "", qline)
+        policy_text = policy_text " " qline
       } else {
         in_policy_quote = 0
       }
@@ -395,34 +440,96 @@ check_guide_file() {
       }
     }
 
-    # Cross-check Markdown table rows matching the 7-column TSV inventory and Total row.
-    if ($0 ~ /^\|.*\|$/) {
-      line = $0
+    # Strict Markdown inventory table parsing (no trailing whitespace, exact header & rows).
+    if (raw_line ~ /^\|/) {
+      if (raw_line ~ /[[:space:]]+$/) {
+        fail("trailing whitespace is forbidden on Markdown table row")
+      }
+      if (raw_line !~ /^\|.*\|$/) {
+        fail("malformed Markdown table row (must end with |)")
+      }
+      line = raw_line
       sub(/^\|/, "", line)
       sub(/\|$/, "", line)
       n = split(line, cols, "|")
       if (n == 7) {
-        c1 = strip_ticks(cols[1])
-        if (c1 in tsv_row) {
-          if (c1 in table_seen) {
-            fail("duplicate Markdown inventory table row for crate: " c1)
+        hdr_sig = unwrap_ticks(cols[1]) "\t" unwrap_ticks(cols[2]) "\t" unwrap_ticks(cols[3]) "\t" unwrap_ticks(cols[4]) "\t" unwrap_ticks(cols[5]) "\t" unwrap_ticks(cols[6]) "\t" unwrap_ticks(cols[7])
+        if (hdr_sig == expected_md_hdr) {
+          if (seen_inv_table) {
+            fail("duplicate 7-column inventory Markdown table")
           }
-          got = trim(cols[2]) "\t" trim(cols[3]) "\t" trim(cols[4]) "\t" trim(cols[5]) "\t" trim(cols[6]) "\t" strip_ticks(cols[7])
-          if (got != tsv_row[c1]) {
-            fail("Markdown table row does not match TSV for " c1 ": got [" got "] expected [" tsv_row[c1] "]")
-          }
-          table_seen[c1] = 1
-        } else if (strip_bold(cols[1]) == "Total") {
-          if (seen_total_row) {
-            fail("duplicate Markdown inventory Total row")
-          }
-          want_tot = sum_tot "\t" sum_expr "\t" sum_mut "\t" sum_gen "\t" sum_other
-          got_tot = strip_bold(cols[2]) "\t" strip_bold(cols[3]) "\t" strip_bold(cols[4]) "\t" strip_bold(cols[5]) "\t" strip_bold(cols[6])
-          if (got_tot != want_tot) {
-            fail("Markdown table Total row does not match TSV totals: got [" got_tot "] expected [" want_tot "]")
-          }
-          seen_total_row = 1
+          seen_inv_table = 1
+          inv_state = 1
+          next
         }
+        if (inv_state == 1) {
+          for (j = 1; j <= 7; j++) {
+            if (!is_sep_cell(cols[j])) {
+              fail("invalid Markdown separator row in inventory table")
+            }
+          }
+          inv_state = 2
+          next
+        }
+        if (inv_state == 2) {
+          c1_raw = trim(cols[1])
+          if (c1_raw ~ /^`.*`$/) {
+            c1 = unwrap_ticks(c1_raw)
+            if (!(c1 in tsv_row)) {
+              fail("unexpected crate row in Markdown inventory table: " c1)
+            }
+            if (c1 in table_seen) {
+              fail("duplicate Markdown inventory table row for crate: " c1)
+            }
+            c7_raw = trim(cols[7])
+            if (c7_raw !~ /^`.*`$/) {
+              fail("pilot_status cell must be wrapped in balanced backticks for " c1)
+            }
+            got = trim(cols[2]) "\t" trim(cols[3]) "\t" trim(cols[4]) "\t" trim(cols[5]) "\t" trim(cols[6]) "\t" unwrap_ticks(c7_raw)
+            if (got != tsv_row[c1]) {
+              fail("Markdown table row does not match TSV for " c1 ": got [" got "] expected [" tsv_row[c1] "]")
+            }
+            table_seen[c1] = 1
+            next
+          }
+          if (c1_raw == "**Total**") {
+            if (seen_total_row) {
+              fail("duplicate Markdown inventory Total row")
+            }
+            for (j = 2; j <= 6; j++) {
+              cell_j = trim(cols[j])
+              if (cell_j !~ /^\*\*.*\*\*$/) {
+                fail("Markdown inventory Total count cell must be wrapped in balanced **...**")
+              }
+            }
+            c7_tot = trim(cols[7])
+            if (c7_tot != "—" && c7_tot != "-") {
+              fail("Markdown inventory Total row column 7 must be em-dash or hyphen, got: " c7_tot)
+            }
+            want_tot = sprintf("%.0f\t%.0f\t%.0f\t%.0f\t%.0f", sum_tot, sum_expr, sum_mut, sum_gen, sum_other)
+            got_tot = unwrap_bold(cols[2]) "\t" unwrap_bold(cols[3]) "\t" unwrap_bold(cols[4]) "\t" unwrap_bold(cols[5]) "\t" unwrap_bold(cols[6])
+            if (got_tot != want_tot) {
+              fail("Markdown table Total row does not match TSV totals: got [" got_tot "] expected [" want_tot "]")
+            }
+            seen_total_row = 1
+            next
+          }
+          fail("unexpected row in Markdown inventory table: " c1_raw)
+        }
+        # Outside the canonical inventory table, reject any stray 7-column row for an audited crate.
+        stray_c1 = unwrap_ticks(cols[1])
+        if (stray_c1 in tsv_row) {
+          fail("unexpected 7-column crate row outside canonical inventory table: " stray_c1)
+        }
+      } else if (inv_state == 1 || inv_state == 2) {
+        fail("expected 7 columns in Markdown inventory table row")
+      }
+    } else {
+      if (inv_state == 1) {
+        fail("inventory Markdown table missing separator row")
+      }
+      if (inv_state == 2) {
+        inv_state = 3
       }
     }
   }
@@ -430,6 +537,10 @@ check_guide_file() {
     if (aborted) exit 1
     if (guide_lines == 0) {
       printf("verify-aprender-leaves-audit: %s: empty guide file\n", fname) > "/dev/stderr"
+      exit 1
+    }
+    if (!seen_inv_table) {
+      printf("verify-aprender-leaves-audit: %s: guide is missing canonical 7-column inventory Markdown table header\n", fname) > "/dev/stderr"
       exit 1
     }
     for (i = 1; i <= 5; i++) {
@@ -775,7 +886,66 @@ run_self_test() {
     write_valid_fixture "$eq_parent/repo=eq"
     assert_pass "[$a] equals-in-path relative check" bash -c 'cd -- "$1" && AWK_BIN="$2" bash "$3" --check "repo=eq"' _ "$eq_parent" "$a" "$SCRIPT_SELF_ABS"
 
-    # 31. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
+    # 31. Swapped Markdown inventory table header rejected
+    local f_swap_hdr="$base/swap-hdr"
+    write_valid_fixture "$f_swap_hdr"
+    "$RESOLVED_AWK_BIN" '{ gsub(/\| `total_fns` \| `expressible_now` \|/, "| `expressible_now` | `total_fns` |"); print }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_swap_hdr/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] swapped Markdown table header rejected" check_repo "$f_swap_hdr"
+
+    # 32. Bogus extra row in inventory table rejected
+    local f_bogus_row="$base/bogus-row"
+    write_valid_fixture "$f_bogus_row"
+    "$RESOLVED_AWK_BIN" '/\*\*Total\*\*/ { print "| `aprender-fake` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` |" } { print }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_bogus_row/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] bogus extra row in inventory table rejected" check_repo "$f_bogus_row"
+
+    # 33. Tampered Total column 7 rejected
+    local f_tot_c7="$base/tot-c7"
+    write_valid_fixture "$f_tot_c7"
+    "$RESOLVED_AWK_BIN" '{ gsub(/\| \*\*144\*\* \| — \|/, "| **144** | 100x_promised |"); print }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_tot_c7/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] tampered Total col 7 rejected" check_repo "$f_tot_c7"
+
+    # 34. Trailing space on Markdown table row rejected
+    local f_trail_sp="$base/trail-sp"
+    write_valid_fixture "$f_trail_sp"
+    cp -- "$f_ok/docs/guides/aprender-leaves-replace-audit.md" "$f_trail_sp/docs/guides/aprender-leaves-replace-audit.md"
+    printf '| `aprender-fft` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` | \n' \
+      >> "$f_trail_sp/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] trailing space tampered table row rejected" check_repo "$f_trail_sp"
+
+    # 35. Unbalanced Markdown delimiter rejected
+    local f_unbal="$base/unbal"
+    write_valid_fixture "$f_unbal"
+    "$RESOLVED_AWK_BIN" '{ gsub(/`aprender-fft`/, "`aprender-fft"); print }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_unbal/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] unbalanced backtick delimiter rejected" check_repo "$f_unbal"
+
+    # 36. Policy blockquote inside fenced code block rejected
+    local f_fence_disc="$base/fence-disc"
+    write_valid_fixture "$f_fence_disc"
+    {
+      printf '# Fixture Audit Guide\n\n```markdown\n'
+      printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
+      printf '> made for any crate or function listed below.**\n'
+      printf '```\n\n'
+      "$RESOLVED_AWK_BIN" '/^\|/' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
+    } > "$f_fence_disc/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] fenced policy blockquote rejected" check_repo "$f_fence_disc"
+
+    # 37. Table inside policy blockquote rejected (no $0 mutation leak)
+    local f_quote_tbl="$base/quote-tbl"
+    write_valid_fixture "$f_quote_tbl"
+    {
+      printf '# Fixture Audit Guide\n\n'
+      printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
+      printf '> made for any crate or function listed below.**\n'
+      "$RESOLVED_AWK_BIN" '/^\|/ { print "> " $0 }' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
+    } > "$f_quote_tbl/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] table inside policy blockquote rejected" check_repo "$f_quote_tbl"
+
+    # 38. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
     if [ -z "${_AUDIT_NESTED_TMPDIR_TEST:-}" ]; then
       local dash_tmp="$base/-dash-tmp"
       mkdir -p -- "$dash_tmp"
