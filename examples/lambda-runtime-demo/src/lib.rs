@@ -499,28 +499,103 @@ impl HttpResponse {
     }
 }
 
-/// Validates a host header value against strict RFC 3986 `host[:port]` characters.
-fn validate_host(host: &str) -> Result<(), RuntimeError> {
-    if host.is_empty() {
+/// Validates a non-zero numeric TCP port (`1..=65535`).
+fn validate_port(port: &str) -> Result<(), RuntimeError> {
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "host must not be empty".into(),
+            "host port must be ASCII digits".into(),
         ));
     }
-    let valid_host_byte =
-        |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
-    if !host.bytes().all(valid_host_byte) {
+    let val = port
+        .parse::<u16>()
+        .map_err(|_| RuntimeError::InvalidRequestMetadata("host port out of u16 range".into()))?;
+    if val == 0 {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "host contains forbidden character (only RFC 3986 host[:port] bytes allowed)".into(),
+            "host port must be > 0".into(),
         ));
     }
     Ok(())
 }
 
+/// Validates a non-IPv6 hostname or IPv4 address label sequence.
+fn validate_reg_name(name: &str) -> Result<(), RuntimeError> {
+    if name.is_empty() {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "host name must not be empty".into(),
+        ));
+    }
+    for label in name.split('.') {
+        if label.is_empty()
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(RuntimeError::InvalidRequestMetadata(
+                "invalid hostname label".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Validates a bracketed IPv6 literal host with optional `:port` (after leading `[`).
+fn validate_ipv6_host(rest: &str) -> Result<(), RuntimeError> {
+    let Some((addr, after)) = rest.split_once(']') else {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "unclosed IPv6 host bracket".into(),
+        ));
+    };
+    if addr.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "invalid IPv6 literal in host".into(),
+        ));
+    }
+    if after.is_empty() {
+        return Ok(());
+    }
+    let Some(port) = after.strip_prefix(':') else {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "unexpected characters after IPv6 host bracket".into(),
+        ));
+    };
+    validate_port(port)
+}
+
+/// Validates a host header value against strict RFC 3986 `host[:port]` syntax.
+fn validate_host(host: &str) -> Result<(), RuntimeError> {
+    if host.is_empty() || !host.is_ascii() {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "host must be non-empty ASCII".into(),
+        ));
+    }
+    if let Some(rest) = host.strip_prefix('[') {
+        return validate_ipv6_host(rest);
+    }
+    if host.contains('[') || host.contains(']') {
+        return Err(RuntimeError::InvalidRequestMetadata(
+            "unexpected bracket in host".into(),
+        ));
+    }
+    if let Some((name, port)) = host.split_once(':') {
+        if port.contains(':') {
+            return Err(RuntimeError::InvalidRequestMetadata(
+                "multiple colons outside IPv6 brackets".into(),
+            ));
+        }
+        validate_reg_name(name)?;
+        validate_port(port)
+    } else {
+        validate_reg_name(host)
+    }
+}
+
 /// Validates an origin-form HTTP request target.
 fn validate_request_path(path: &str) -> Result<(), RuntimeError> {
-    if !path.starts_with('/') || path.starts_with("//") {
+    if !path.starts_with('/') || path.contains("//") {
         return Err(RuntimeError::InvalidRequestMetadata(
-            "request path must start with a single '/'".into(),
+            "request path must start with '/' and not contain '//'".into(),
         ));
     }
     for b in path.bytes() {
@@ -616,11 +691,10 @@ pub fn format_http_request(req: &HttpRequest) -> Result<Vec<u8>, RuntimeError> {
             limit: MAX_BODY_BYTES,
         });
     }
-    if req.headers.len() > MAX_HEADER_COUNT {
+    let total_headers = req.headers.len().saturating_add(2);
+    if total_headers > MAX_HEADER_COUNT {
         return Err(RuntimeError::InvalidHeader(format!(
-            "header count {} exceeds limit {}",
-            req.headers.len(),
-            MAX_HEADER_COUNT
+            "total header count {total_headers} exceeds limit {MAX_HEADER_COUNT}"
         )));
     }
 
@@ -1037,6 +1111,16 @@ pub struct LambdaRuntime {
     trace: Vec<String>,
 }
 
+/// Validates a Lambda error type header value (non-empty printable ASCII).
+fn validate_error_type(error_type: &str) -> Result<(), RuntimeError> {
+    if error_type.trim().is_empty() {
+        return Err(RuntimeError::InvalidHeader(
+            "error_type must not be empty".into(),
+        ));
+    }
+    validate_header_value(error_type)
+}
+
 impl LambdaRuntime {
     /// Creates a new runtime in [`RuntimePhase::Uninit`].
     ///
@@ -1100,7 +1184,7 @@ impl LambdaRuntime {
         if self.phase != RuntimePhase::Uninit {
             return Err(RuntimeError::InitErrorNotAllowedInPhase(self.phase));
         }
-        validate_header_value(error_type)?;
+        validate_error_type(error_type)?;
         let payload = format_error_payload(error_type, error_message)?;
         let req = HttpRequest {
             method: "POST".into(),
@@ -1291,7 +1375,7 @@ impl LambdaRuntime {
             });
         }
         self.verify_active_request_id(request_id)?;
-        validate_header_value(error_type)?;
+        validate_error_type(error_type)?;
         let payload = format_error_payload(error_type, error_message)?;
 
         let req = HttpRequest {
@@ -1843,6 +1927,7 @@ mod tests {
         // Additional traversal, authority-confusion, host-delimiter, and pre-alloc header-cap checks
         for bad_p in [
             "//evil.example/path",
+            "/2018-06-01//runtime",
             "/2018-06-01/.",
             "/2018-06-01/..?x=1",
             "/2018-06-01/..#frag",
@@ -1856,7 +1941,28 @@ mod tests {
                 "expected path rejection for {bad_p:?}"
             );
         }
-        for bad_h in ["127.0.0.1:9001/injected", "user@evil.example", "a?b", "a#b"] {
+        for bad_h in [
+            "",
+            ":",
+            ":9001",
+            "127.0.0.1:",
+            "127.0.0.1:notaport",
+            "127.0.0.1:0",
+            "127.0.0.1:99999",
+            "127.0.0.1:9001:8080",
+            "::1",
+            "[::1",
+            "::1]",
+            "[]",
+            "[::1]evil:9001",
+            "..",
+            "-bad.example",
+            "bad-.example",
+            "127.0.0.1:9001/injected",
+            "user@evil.example",
+            "a?b",
+            "a#b",
+        ] {
             let mut r = valid.clone();
             r.host = bad_h.into();
             assert!(
@@ -1864,12 +1970,45 @@ mod tests {
                 "expected host rejection for {bad_h:?}"
             );
         }
+        for good_h in ["[::1]", "[::1]:9001", "localhost", "runtime.local:8080"] {
+            let mut r = valid.clone();
+            r.host = good_h.into();
+            assert!(
+                format_http_request(&r).is_ok(),
+                "expected valid host {good_h:?}"
+            );
+        }
+
+        // Exact MAX_HEADER_COUNT symmetry (Host + Content-Length account for 2 headers).
+        let mut at_limit = valid.clone();
+        at_limit.headers = (0..MAX_HEADER_COUNT - 2)
+            .map(|i| HttpHeader {
+                name: format!("X-H{i}"),
+                value: "v".into(),
+            })
+            .collect();
+        assert!(format_http_request(&at_limit).is_ok());
+
+        let mut over_limit = valid.clone();
+        over_limit.headers = (0..MAX_HEADER_COUNT - 1)
+            .map(|i| HttpHeader {
+                name: format!("X-H{i}"),
+                value: "v".into(),
+            })
+            .collect();
+        assert!(format_http_request(&over_limit).is_err());
+
         let mut huge_hdr = valid;
         huge_hdr.headers = vec![HttpHeader {
             name: "X-Pad".into(),
             value: "a".repeat(MAX_HEADER_BYTES + 1),
         }];
         assert!(format_http_request(&huge_hdr).is_err());
+
+        // Empty error_type rejected in fail_init.
+        let mut rt = LambdaRuntime::new("127.0.0.1:9001", MockRuntimeEndpoint::new()).unwrap();
+        assert!(rt.fail_init("", "msg").is_err());
+        assert!(rt.fail_init("   ", "msg").is_err());
     }
 
     #[test]
