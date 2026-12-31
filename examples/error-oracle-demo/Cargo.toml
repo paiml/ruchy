@@ -1,0 +1,10 @@
+[package]
+name = "error-oracle-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic pure-Rust compiler diagnostic classifier and fix-hint recommender with CART forest, 5-fold cross-validation, and bounded RFC 8259 JSON advice export."
+
+[workspace]
+
+[dependencies]
