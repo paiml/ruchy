@@ -54,12 +54,12 @@ The table below matches `bench/caps/aprender-leaves-audit.tsv` verbatim:
 | `aprender-rand` | 29 | 0 | 10 | 0 | 19 | `audited_profile_first` |
 | `aprender-solve` | 55 | 6 | 17 | 0 | 32 | `audited_profile_first` |
 | `aprender-sparse` | 97 | 1 | 21 | 41 | 34 | `audited_profile_first` |
-| `aprender-tensor` | 36 | 0 | 2 | 0 | 34 | `audited_profile_first` |
-| **Total** | **272** | **10** | **78** | **41** | **143** | — |
+| `aprender-tensor` | 36 | 0 | 1 | 0 | 35 | `audited_profile_first` |
+| **Total** | **272** | **10** | **77** | **41** | **144** | — |
 
 ### Secondary Breakdown of `blocked_other` and `unsafe_or_simd`
 
-Breaking down the 143 `blocked_other` functions by concrete Rust feature:
+Breaking down the 144 `blocked_other` functions by concrete Rust feature:
 
 | Crate | `traits_or_impl` | `alloc_or_vec` | `other` (structs / tuples / arrays / `Result`) | `unsafe_or_simd` (overlap with `blocked_mut_slice`) |
 |---|---:|---:|---:|---:|
@@ -67,8 +67,8 @@ Breaking down the 143 `blocked_other` functions by concrete Rust feature:
 | `aprender-rand` | 15 | 0 | 4 | 0 |
 | `aprender-solve` | 18 | 2 | 12 | 0 |
 | `aprender-sparse` | 25 | 3 | 6 | 1 (`ops.rs:spmv_csr_avx2`) |
-| `aprender-tensor` | 13 | 5 | 16 | 0 |
-| **Total** | **89** | **13** | **41** | **1** |
+| `aprender-tensor` | 14 | 5 | 16 | 0 |
+| **Total** | **90** | **13** | **41** | **1** |
 
 Note: `aprender-sparse/src/ops.rs:spmv_csr_avx2` is an `unsafe fn` guarded by
 `#[target_feature(enable = "avx2,fma")]` using `std::arch::x86_64::*`; because
@@ -111,11 +111,11 @@ Only **10 of 272** production functions (3.7%) currently satisfy the
 Across all five leaf crates, the measured blockers point to three clear
 engineering priorities (aligned with `docs/guides/faster-kernels.md` Section 6):
 
-1. **`&mut [T]` output slices (78 functions, 28.7%)**: the single largest
+1. **`&mut [T]` output slices (77 functions, 28.3%)**: the single largest
    numeric-kernel blocker across FFT transforms, RNG buffer fills, BLAS3/LU/QR/SVD
    in-place updates, and sparse SpMV/SpMM kernels.
-2. **Methods and generic containers (89 non-generic `trait`/`impl` methods + 41
-   generic functions/impls = 130 functions, 47.8%)**: `CsrMatrix<T>`,
+2. **Methods and generic containers (90 non-generic `trait`/`impl` methods + 41
+   generic functions/impls = 131 functions, 48.2%)**: `CsrMatrix<T>`,
    `CooMatrix<T>`, `FftPlan`, `Philox4x32`, `Threefry4x64`, and `Tensor` expose
    their hot paths as methods rather than free functions.
 3. **Fixed-size arrays, tuples, and composite scalars (`Complex`, `Result`)**:
@@ -137,9 +137,11 @@ scripts/verify-aprender-leaves-audit.sh --self-test
 ```
 
 `--check` verifies the exact 7-column TSV header, presence of all five required
-crates with no duplicates or unknown entries, non-negative integer counts with
-`total_fns > 0`, the exact sum invariant
+crates with no duplicates or unknown entries, bounded non-negative integer
+counts with `total_fns > 0`, the exact sum invariant
 `expressible_now + blocked_mut_slice + blocked_generics + blocked_other == total_fns`,
-valid `pilot_status` values (`shipped_pilot` or `audited_profile_first`), clean
-LF encoding without NUL/CRLF/control characters, and presence of all five crates
-plus the explicit no-unprofiled-speed-promise disclaimer in this guide.
+valid `pilot_status` values (`shipped_pilot` with `expressible_now > 0`, or
+`audited_profile_first`), clean LF encoding with trailing newline and without
+NUL/CRLF/control characters, verbatim agreement between the Section 2 Markdown
+table (including the `Total` row) and the TSV, and presence of the policy
+blockquote disclaimer at the top of this guide.

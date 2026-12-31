@@ -131,6 +131,19 @@ check_no_nul_bytes() {
   fi
 }
 
+# Require POSIX trailing LF on every validated text file.
+check_trailing_newline() {
+  local display_name="$1"
+  local safe_path="$2"
+  local nl_count=""
+  nl_count="$(tail -c 1 -- "$safe_path" | wc -l)"
+  nl_count="${nl_count//[[:space:]]/}"
+  if [ "$nl_count" != "1" ]; then
+    printf 'verify-aprender-leaves-audit: %s: missing trailing newline\n' "$display_name" >&2
+    return 1
+  fi
+}
+
 check_regular_dir_no_symlink() {
   local label="$1"
   local path="$2"
@@ -168,6 +181,7 @@ check_tsv_file() {
 
   check_regular_file_no_symlink "audit TSV" "$safe_file" || return 1
   check_no_nul_bytes "$raw_file" "$safe_file" || return 1
+  check_trailing_newline "$raw_file" "$safe_file" || return 1
 
   # shellcheck disable=SC2016
   FNAME="$raw_file" "$RESOLVED_AWK_BIN" '
@@ -177,7 +191,8 @@ check_tsv_file() {
     exit 1
   }
   function is_nonneg_int(s) {
-    return (s ~ /^(0|[1-9][0-9]*)$/)
+    # Bound to <= 9 digits (<= 999,999,999) so awk IEEE 754 double arithmetic is exact.
+    return (s ~ /^(0|[1-9][0-9]*)$/ && length(s) <= 9)
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
@@ -229,19 +244,19 @@ check_tsv_file() {
     seen[crate] = 1
 
     if (!is_nonneg_int(total_s)) {
-      fail("total_fns must be a non-negative integer: " total_s)
+      fail("total_fns must be a bounded non-negative integer: " total_s)
     }
     if (!is_nonneg_int(expr_s)) {
-      fail("expressible_now must be a non-negative integer: " expr_s)
+      fail("expressible_now must be a bounded non-negative integer: " expr_s)
     }
     if (!is_nonneg_int(mut_s)) {
-      fail("blocked_mut_slice must be a non-negative integer: " mut_s)
+      fail("blocked_mut_slice must be a bounded non-negative integer: " mut_s)
     }
     if (!is_nonneg_int(gen_s)) {
-      fail("blocked_generics must be a non-negative integer: " gen_s)
+      fail("blocked_generics must be a bounded non-negative integer: " gen_s)
     }
     if (!is_nonneg_int(other_s)) {
-      fail("blocked_other must be a non-negative integer: " other_s)
+      fail("blocked_other must be a bounded non-negative integer: " other_s)
     }
 
     total = total_s + 0
@@ -258,6 +273,9 @@ check_tsv_file() {
     }
     if (status != "shipped_pilot" && status != "audited_profile_first") {
       fail("invalid pilot_status (expected shipped_pilot or audited_profile_first): " status)
+    }
+    if (status == "shipped_pilot" && expr <= 0) {
+      fail("shipped_pilot requires expressible_now > 0 for crate: " crate)
     }
     rows++
   }
@@ -282,31 +300,70 @@ check_tsv_file() {
 }
 
 check_guide_file() {
-  local raw_file="$1"
-  set_awk_path "$raw_file"
-  local safe_file="$AWK_PATH"
+  local raw_guide="$1"
+  local raw_tsv="$2"
+  set_awk_path "$raw_guide"
+  local safe_guide="$AWK_PATH"
+  set_awk_path "$raw_tsv"
+  local safe_tsv="$AWK_PATH"
 
-  check_regular_file_no_symlink "audit guide" "$safe_file" || return 1
-  check_no_nul_bytes "$raw_file" "$safe_file" || return 1
+  check_regular_file_no_symlink "audit guide" "$safe_guide" || return 1
+  check_no_nul_bytes "$raw_guide" "$safe_guide" || return 1
+  check_trailing_newline "$raw_guide" "$safe_guide" || return 1
 
   # shellcheck disable=SC2016
-  FNAME="$raw_file" "$RESOLVED_AWK_BIN" '
+  FNAME="$raw_guide" "$RESOLVED_AWK_BIN" '
   function fail(msg) {
-    printf("verify-aprender-leaves-audit: %s:%d: %s\n", fname, NR, msg) > "/dev/stderr"
+    printf("verify-aprender-leaves-audit: %s:%d: %s\n", fname, FNR, msg) > "/dev/stderr"
     aborted = 1
     exit 1
+  }
+  function trim(s) {
+    sub(/^[[:space:]]+/, "", s)
+    sub(/[[:space:]]+$/, "", s)
+    return s
+  }
+  function strip_ticks(s) {
+    s = trim(s)
+    sub(/^`/, "", s)
+    sub(/`$/, "", s)
+    return s
+  }
+  function strip_bold(s) {
+    s = trim(s)
+    sub(/^\*\*/, "", s)
+    sub(/\*\*$/, "", s)
+    return s
   }
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
+    guide_lines = 0
+    in_policy_quote = 0
+    policy_text = ""
     has_disclaimer = 0
+    seen_total_row = 0
+    sum_tot = 0; sum_expr = 0; sum_mut = 0; sum_gen = 0; sum_other = 0
     req[1] = "aprender-fft"
     req[2] = "aprender-rand"
     req[3] = "aprender-solve"
     req[4] = "aprender-sparse"
     req[5] = "aprender-tensor"
   }
+  NR == FNR {
+    if (FNR == 1) next
+    split($0, t, "\t")
+    c = t[1]
+    tsv_row[c] = t[2] "\t" t[3] "\t" t[4] "\t" t[5] "\t" t[6] "\t" t[7]
+    sum_tot += t[2] + 0
+    sum_expr += t[3] + 0
+    sum_mut += t[4] + 0
+    sum_gen += t[5] + 0
+    sum_other += t[6] + 0
+    next
+  }
   {
+    guide_lines++
     if ($0 ~ /\r/) {
       fail("carriage return (CR/CRLF) is forbidden")
     }
@@ -318,14 +375,60 @@ check_guide_file() {
         seen[req[i]] = 1
       }
     }
-    low = tolower($0)
-    if (index(low, "no unprofiled speed promise") > 0 || index(low, "no-unprofiled-speed-promise") > 0) {
-      has_disclaimer = 1
+    # Verify the explicit policy blockquote itself (not incidental prose in later sections).
+    if ($0 ~ /^>[[:space:]]*\*\*No-unprofiled-speed-promise policy:\*\*/) {
+      in_policy_quote = 1
+      policy_text = $0
+    } else if (in_policy_quote) {
+      if ($0 ~ /^>/) {
+        sub(/^>[[:space:]]*/, "", $0)
+        policy_text = policy_text " " $0
+      } else {
+        in_policy_quote = 0
+      }
+    }
+    if (in_policy_quote) {
+      low_pol = tolower(policy_text)
+      gsub(/\*\*/, "", low_pol)
+      if (index(low_pol, "no unprofiled speed promise is made for any crate") > 0) {
+        has_disclaimer = 1
+      }
+    }
+
+    # Cross-check Markdown table rows matching the 7-column TSV inventory and Total row.
+    if ($0 ~ /^\|.*\|$/) {
+      line = $0
+      sub(/^\|/, "", line)
+      sub(/\|$/, "", line)
+      n = split(line, cols, "|")
+      if (n == 7) {
+        c1 = strip_ticks(cols[1])
+        if (c1 in tsv_row) {
+          if (c1 in table_seen) {
+            fail("duplicate Markdown inventory table row for crate: " c1)
+          }
+          got = trim(cols[2]) "\t" trim(cols[3]) "\t" trim(cols[4]) "\t" trim(cols[5]) "\t" trim(cols[6]) "\t" strip_ticks(cols[7])
+          if (got != tsv_row[c1]) {
+            fail("Markdown table row does not match TSV for " c1 ": got [" got "] expected [" tsv_row[c1] "]")
+          }
+          table_seen[c1] = 1
+        } else if (strip_bold(cols[1]) == "Total") {
+          if (seen_total_row) {
+            fail("duplicate Markdown inventory Total row")
+          }
+          want_tot = sum_tot "\t" sum_expr "\t" sum_mut "\t" sum_gen "\t" sum_other
+          got_tot = strip_bold(cols[2]) "\t" strip_bold(cols[3]) "\t" strip_bold(cols[4]) "\t" strip_bold(cols[5]) "\t" strip_bold(cols[6])
+          if (got_tot != want_tot) {
+            fail("Markdown table Total row does not match TSV totals: got [" got_tot "] expected [" want_tot "]")
+          }
+          seen_total_row = 1
+        }
+      }
     }
   }
   END {
     if (aborted) exit 1
-    if (NR == 0) {
+    if (guide_lines == 0) {
       printf("verify-aprender-leaves-audit: %s: empty guide file\n", fname) > "/dev/stderr"
       exit 1
     }
@@ -334,13 +437,21 @@ check_guide_file() {
         printf("verify-aprender-leaves-audit: %s: guide does not mention required crate: %s\n", fname, req[i]) > "/dev/stderr"
         exit 1
       }
+      if (!(req[i] in table_seen)) {
+        printf("verify-aprender-leaves-audit: %s: guide Markdown table missing row for crate: %s\n", fname, req[i]) > "/dev/stderr"
+        exit 1
+      }
+    }
+    if (!seen_total_row) {
+      printf("verify-aprender-leaves-audit: %s: guide Markdown table missing Total row\n", fname) > "/dev/stderr"
+      exit 1
     }
     if (!has_disclaimer) {
-      printf("verify-aprender-leaves-audit: %s: guide is missing explicit no-unprofiled-speed-promise disclaimer\n", fname) > "/dev/stderr"
+      printf("verify-aprender-leaves-audit: %s: guide is missing explicit no-unprofiled-speed-promise policy blockquote\n", fname) > "/dev/stderr"
       exit 1
     }
   }
-  ' "$safe_file"
+  ' "$safe_tsv" "$safe_guide"
 }
 
 check_repo() {
@@ -363,7 +474,7 @@ check_repo() {
   check_regular_dir_no_symlink "docs/guides" "$guides_dir" || return 1
 
   check_tsv_file "$tsv_path" || return 1
-  check_guide_file "$guide_path" || return 1
+  check_guide_file "$guide_path" "$tsv_path" || return 1
 
   printf 'verify-aprender-leaves-audit: OK (%s)\n' "$root"
 }
@@ -377,19 +488,22 @@ aprender-fft	55	3	28	0	24	shipped_pilot
 aprender-rand	29	0	10	0	19	audited_profile_first
 aprender-solve	55	6	17	0	32	audited_profile_first
 aprender-sparse	97	1	21	41	34	audited_profile_first
-aprender-tensor	36	0	2	0	34	audited_profile_first
+aprender-tensor	36	0	1	0	35	audited_profile_first
 EOF
   cat > "$root/docs/guides/aprender-leaves-replace-audit.md" <<'EOF'
 # Fixture Audit Guide
 
-No unprofiled speed promise is made for any crate.
+> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is
+> made for any crate or function listed below.**
 
-Crates audited:
-- aprender-fft
-- aprender-rand
-- aprender-solve
-- aprender-sparse
-- aprender-tensor
+| `crate` | `total_fns` | `expressible_now` | `blocked_mut_slice` | `blocked_generics` | `blocked_other` | `pilot_status` |
+|---|---:|---:|---:|---:|---:|---|
+| `aprender-fft` | 55 | 3 | 28 | 0 | 24 | `shipped_pilot` |
+| `aprender-rand` | 29 | 0 | 10 | 0 | 19 | `audited_profile_first` |
+| `aprender-solve` | 55 | 6 | 17 | 0 | 32 | `audited_profile_first` |
+| `aprender-sparse` | 97 | 1 | 21 | 41 | 34 | `audited_profile_first` |
+| `aprender-tensor` | 36 | 0 | 1 | 0 | 35 | `audited_profile_first` |
+| **Total** | **272** | **10** | **77** | **41** | **144** | — |
 EOF
 }
 
@@ -430,6 +544,7 @@ run_self_test() {
     *) tmp_base="./$tmp_base" ;;
   esac
   TMPDIR_WORK="$(mktemp -d -- "${tmp_base%/}/verify-aprender-leaves-audit.XXXXXX")"
+  TMPDIR_WORK="$(cd -- "$TMPDIR_WORK" && pwd -P)"
 
   assert_pass() {
     local desc="$1"
@@ -539,91 +654,135 @@ run_self_test() {
       "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_leadzero/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] leading-zero count" check_repo "$f_leadzero"
 
-    # 13. total_fns == 0
+    # 13. Huge integer exceeding IEEE 754 double exact range (2^53+1)
+    local f_huge="$base/huge-int"
+    write_valid_fixture "$f_huge"
+    "$RESOLVED_AWK_BIN" 'BEGIN { FS=OFS="\t" } $1=="aprender-fft" { $2="9007199254740993"; $3="9007199254740992"; $4="0"; $5="0"; $6="0" } { print }' \
+      "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_huge/bench/caps/aprender-leaves-audit.tsv"
+    assert_fail "[$a] IEEE 754 double overflow integer" check_repo "$f_huge"
+
+    # 14. total_fns == 0
     local f_zero_tot="$base/zero-tot"
     write_valid_fixture "$f_zero_tot"
     "$RESOLVED_AWK_BIN" 'BEGIN { FS=OFS="\t" } $1=="aprender-tensor" { $2="0"; $3="0"; $4="0"; $5="0"; $6="0" } { print }' \
       "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_zero_tot/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] total_fns == 0" check_repo "$f_zero_tot"
 
-    # 14. Invalid pilot_status
+    # 15. Invalid pilot_status
     local f_bad_status="$base/bad-status"
     write_valid_fixture "$f_bad_status"
     "$RESOLVED_AWK_BIN" 'BEGIN { FS=OFS="\t" } $1=="aprender-rand" { $7="fast_promised" } { print }' \
       "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_bad_status/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] invalid pilot_status" check_repo "$f_bad_status"
 
-    # 15. CRLF in TSV
+    # 16. shipped_pilot with expressible_now == 0 rejected
+    local f_pilot_zero="$base/pilot-zero"
+    write_valid_fixture "$f_pilot_zero"
+    "$RESOLVED_AWK_BIN" 'BEGIN { FS=OFS="\t" } $1=="aprender-rand" { $7="shipped_pilot" } { print }' \
+      "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_pilot_zero/bench/caps/aprender-leaves-audit.tsv"
+    assert_fail "[$a] shipped_pilot with expressible_now == 0" check_repo "$f_pilot_zero"
+
+    # 17. CRLF in TSV
     local f_crlf_tsv="$base/crlf-tsv"
     write_valid_fixture "$f_crlf_tsv"
     "$RESOLVED_AWK_BIN" '{ printf "%s\r\n", $0 }' \
       "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_crlf_tsv/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] CRLF in TSV" check_repo "$f_crlf_tsv"
 
-    # 16. Control character in TSV
+    # 18. Control character in TSV
     local f_ctrl_tsv="$base/ctrl-tsv"
     write_valid_fixture "$f_ctrl_tsv"
     "$RESOLVED_AWK_BIN" 'NR==2 { printf "%s\007\n", $0; next } { print }' \
       "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_ctrl_tsv/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] control char in TSV" check_repo "$f_ctrl_tsv"
 
-    # 17. NUL byte in TSV
+    # 19. NUL byte in TSV
     local f_nul_tsv="$base/nul-tsv"
     write_valid_fixture "$f_nul_tsv"
     cp -- "$f_ok/bench/caps/aprender-leaves-audit.tsv" "$f_nul_tsv/bench/caps/aprender-leaves-audit.tsv"
     printf '\000' >> "$f_nul_tsv/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] NUL byte in TSV" check_repo "$f_nul_tsv"
 
-    # 18. Missing guide
+    # 20. Missing trailing newline in TSV
+    local f_nonl_tsv="$base/nonl-tsv"
+    write_valid_fixture "$f_nonl_tsv"
+    "$RESOLVED_AWK_BIN" 'NR > 1 { printf "\n" } { printf "%s", $0 }' \
+      "$f_ok/bench/caps/aprender-leaves-audit.tsv" > "$f_nonl_tsv/bench/caps/aprender-leaves-audit.tsv"
+    assert_fail "[$a] missing trailing newline in TSV" check_repo "$f_nonl_tsv"
+
+    # 21. Missing guide
     local f_miss_guide="$base/miss-guide"
     write_valid_fixture "$f_miss_guide"
     rm -f -- "$f_miss_guide/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] missing guide" check_repo "$f_miss_guide"
 
-    # 19. Empty guide
+    # 22. Empty guide
     local f_empty_guide="$base/empty-guide"
     write_valid_fixture "$f_empty_guide"
     : > "$f_empty_guide/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] empty guide" check_repo "$f_empty_guide"
 
-    # 20. Guide missing crate name
+    # 23. Guide missing crate name / table row
     local f_guide_crate="$base/guide-crate"
     write_valid_fixture "$f_guide_crate"
     "$RESOLVED_AWK_BIN" 'index($0, "aprender-sparse") == 0' \
       "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_guide_crate/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] guide missing crate name" check_repo "$f_guide_crate"
 
-    # 21. Guide missing no-unprofiled-speed-promise disclaimer
+    # 24. Guide table count mismatch vs TSV
+    local f_guide_mismatch="$base/guide-mismatch"
+    write_valid_fixture "$f_guide_mismatch"
+    "$RESOLVED_AWK_BIN" '{ gsub(/\| 36 \| 0 \| 1 \| 0 \| 35 \|/, "| 36 | 0 | 2 | 0 | 34 |"); print }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_guide_mismatch/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] guide table mismatch vs TSV" check_repo "$f_guide_mismatch"
+
+    # 25. Guide missing policy blockquote (even with incidental prose mention)
     local f_guide_disc="$base/guide-disc"
     write_valid_fixture "$f_guide_disc"
-    "$RESOLVED_AWK_BIN" 'index(tolower($0), "no unprofiled speed promise") == 0' \
+    "$RESOLVED_AWK_BIN" '!/^>/' \
       "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_guide_disc/docs/guides/aprender-leaves-replace-audit.md"
-    assert_fail "[$a] guide missing disclaimer" check_repo "$f_guide_disc"
+    printf '\nIgnoring the no-unprofiled-speed-promise rule, we promise 100x speedup.\n' \
+      >> "$f_guide_disc/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] guide missing policy blockquote" check_repo "$f_guide_disc"
 
-    # 22. CRLF in guide
+    # 26. CRLF in guide
     local f_crlf_guide="$base/crlf-guide"
     write_valid_fixture "$f_crlf_guide"
     "$RESOLVED_AWK_BIN" '{ printf "%s\r\n", $0 }' \
       "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_crlf_guide/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] CRLF in guide" check_repo "$f_crlf_guide"
 
-    # 23. Symlinked TSV rejected
+    # 27. Missing trailing newline in guide
+    local f_nonl_guide="$base/nonl-guide"
+    write_valid_fixture "$f_nonl_guide"
+    "$RESOLVED_AWK_BIN" 'NR > 1 { printf "\n" } { printf "%s", $0 }' \
+      "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_nonl_guide/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] missing trailing newline in guide" check_repo "$f_nonl_guide"
+
+    # 28. Symlinked TSV rejected
     local f_sym_tsv="$base/sym-tsv"
     write_valid_fixture "$f_sym_tsv"
     rm -f -- "$f_sym_tsv/bench/caps/aprender-leaves-audit.tsv"
     ln -s -- "$f_ok/bench/caps/aprender-leaves-audit.tsv" "$f_sym_tsv/bench/caps/aprender-leaves-audit.tsv"
     assert_fail "[$a] symlinked TSV rejected" check_repo "$f_sym_tsv"
 
-    # 24. Dash-prefixed TMPDIR works (including relative dash-prefixed TMPDIR on --check)
-    local dash_tmp="$base/-dash-tmp"
-    mkdir -p -- "$dash_tmp"
-    assert_pass "[$a] dash-prefixed TMPDIR" bash -c 'cd -- "$1" && TMPDIR="-dash-tmp" AWK_BIN="$2" bash "$3" --check "$4"' _ "$base" "$a" "$SCRIPT_SELF_ABS" "$f_ok"
+    # 29. Empty REPO_ROOT fails closed (never falls back to '.')
+    assert_fail "[$a] empty REPO_ROOT fails closed" env AWK_BIN="$a" bash "$SCRIPT_SELF_ABS" --check ""
 
-    # 25. '='-containing repo path works (tests ./ prefixing so awk does not parse var=val)
+    # 30. '='-containing repo path works (tests ./ prefixing so awk does not parse var=val)
     local eq_parent="$base/eq-host"
     mkdir -p -- "$eq_parent"
     write_valid_fixture "$eq_parent/repo=eq"
     assert_pass "[$a] equals-in-path relative check" bash -c 'cd -- "$1" && AWK_BIN="$2" bash "$3" --check "repo=eq"' _ "$eq_parent" "$a" "$SCRIPT_SELF_ABS"
+
+    # 31. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
+    if [ -z "${_AUDIT_NESTED_TMPDIR_TEST:-}" ]; then
+      local dash_tmp="$base/-dash-tmp"
+      mkdir -p -- "$dash_tmp"
+      assert_pass "[$a] relative dash-prefixed TMPDIR on --self-test" \
+        bash -c 'cd -- "$1" && _AUDIT_NESTED_TMPDIR_TEST=1 TMPDIR="-dash-tmp" AWK_BIN="$2" bash "$3" --self-test' \
+        _ "$base" "$a" "$SCRIPT_SELF_ABS"
+    fi
   done
 
   if [ "$fail_count" -ne 0 ]; then
@@ -644,7 +803,7 @@ main() {
         usage
       fi
       validate_awk_bin "$AWK_BIN"
-      local root="${2:-.}"
+      local root="${2-.}"
       check_repo "$root"
       ;;
     --self-test)
