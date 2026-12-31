@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # examples.sh FOLDER [OUT]
+# examples.sh --self-test
 #
 # Every program of FOLDER (examples/wasm or examples/yaml): its files, and those
 # that differ from one of them only in numbers, which stand in its variants.txt.
@@ -10,6 +11,121 @@
 # variants.txt: "= FILE PLACE ..." names a file and which of its numbers change
 # (1 is the first). Each line below it is a program: its name, then its numbers.
 set -euo pipefail
+
+SELF_TEST_TMP=""
+
+run_self_test() {
+  local self st_tmp d_ok d_out d_dead d_nul d_soh d_miss d_empty d_empty2 d_dup
+  self=$(realpath -- "$0")
+  SELF_TEST_TMP=$(mktemp -d) || exit 1
+  st_tmp="$SELF_TEST_TMP"
+  trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+  # (a) Positive control: valid folder expands to stdout and OUT dir.
+  d_ok="$st_tmp/ok"
+  d_out="$st_tmp/out"
+  mkdir -p "$d_ok"
+  printf 'let x = 1\n' > "$d_ok/base.ruchy"
+  printf '= base.ruchy 1\nv2.ruchy 2\n' > "$d_ok/variants.txt"
+
+  bash "$self" "$d_ok" > "$st_tmp/stdout.bin"
+  printf '\001base.ruchy\nlet x = 1\n\001v2.ruchy\nlet x = 2\n' > "$st_tmp/expected.bin"
+  if ! cmp -s "$st_tmp/stdout.bin" "$st_tmp/expected.bin"; then
+    echo "SELF-TEST FAIL: stdout expansion mismatch" >&2
+    exit 1
+  fi
+
+  bash "$self" "$d_ok" "$d_out"
+  if [ "$(find "$d_out" -maxdepth 1 -type f | wc -l)" -ne 2 ]; then
+    echo "SELF-TEST FAIL: OUT dir did not contain exactly 2 files" >&2
+    exit 1
+  fi
+  printf 'let x = 1\n' > "$st_tmp/exp_base.ruchy"
+  printf 'let x = 2\n' > "$st_tmp/exp_v2.ruchy"
+  if ! cmp -s "$d_out/base.ruchy" "$st_tmp/exp_base.ruchy" \
+    || ! cmp -s "$d_out/v2.ruchy" "$st_tmp/exp_v2.ruchy"; then
+    echo "SELF-TEST FAIL: OUT dir file contents mismatch" >&2
+    exit 1
+  fi
+
+  # (b) Dead symlink in folder fails non-zero.
+  d_dead="$st_tmp/dead"
+  mkdir -p "$d_dead"
+  printf 'let x = 1\n' > "$d_dead/base.ruchy"
+  printf '= base.ruchy 1\nv2.ruchy 2\n' > "$d_dead/variants.txt"
+  ln -s "$st_tmp/does-not-exist.ruchy" "$d_dead/broken.ruchy"
+  if bash "$self" "$d_dead" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: dead symlink did not fail" >&2
+    exit 1
+  fi
+
+  # (c) File containing NUL (\0) or SOH (\001) byte fails non-zero.
+  d_nul="$st_tmp/nul"
+  mkdir -p "$d_nul"
+  printf 'let x = 1\0\n' > "$d_nul/base.ruchy"
+  printf '= base.ruchy 1\nv2.ruchy 2\n' > "$d_nul/variants.txt"
+  if bash "$self" "$d_nul" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: NUL byte file did not fail" >&2
+    exit 1
+  fi
+
+  d_soh="$st_tmp/soh"
+  mkdir -p "$d_soh"
+  printf 'let x = 1\001\n' > "$d_soh/base.ruchy"
+  printf '= base.ruchy 1\nv2.ruchy 2\n' > "$d_soh/variants.txt"
+  if bash "$self" "$d_soh" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: SOH byte file did not fail" >&2
+    exit 1
+  fi
+
+  # (d) variants.txt referencing a missing base file fails non-zero.
+  d_miss="$st_tmp/miss"
+  mkdir -p "$d_miss"
+  printf 'let x = 1\n' > "$d_miss/base.ruchy"
+  printf '= missing.ruchy 1\nv2.ruchy 2\n' > "$d_miss/variants.txt"
+  if bash "$self" "$d_miss" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: missing base file did not fail" >&2
+    exit 1
+  fi
+
+  # (e) Anti-vacuity: variants.txt declaring "= base.ruchy 1" with zero variant rows fails non-zero.
+  d_empty="$st_tmp/empty"
+  mkdir -p "$d_empty"
+  printf 'let x = 1\n' > "$d_empty/base.ruchy"
+  printf '= base.ruchy 1\n' > "$d_empty/variants.txt"
+  if bash "$self" "$d_empty" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: empty variant section at EOF did not fail" >&2
+    exit 1
+  fi
+
+  d_empty2="$st_tmp/empty2"
+  mkdir -p "$d_empty2"
+  printf 'let x = 1\n' > "$d_empty2/base.ruchy"
+  printf 'let y = 1\n' > "$d_empty2/other.ruchy"
+  printf '= base.ruchy 1\n= other.ruchy 1\nv2.ruchy 2\n' > "$d_empty2/variants.txt"
+  if bash "$self" "$d_empty2" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: empty variant section before next header did not fail" >&2
+    exit 1
+  fi
+
+  # (f) Duplicate program name in variants.txt fails non-zero.
+  d_dup="$st_tmp/dup"
+  mkdir -p "$d_dup"
+  printf 'let x = 1\n' > "$d_dup/base.ruchy"
+  printf '= base.ruchy 1\nv2.ruchy 2\nv2.ruchy 3\n' > "$d_dup/variants.txt"
+  if bash "$self" "$d_dup" >/dev/null 2>&1; then
+    echo "SELF-TEST FAIL: duplicate program name did not fail" >&2
+    exit 1
+  fi
+
+  echo "SELF-TEST OK: examples.sh self-test passed"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  run_self_test
+  exit 0
+fi
+
 folder=$(realpath -- "${1:?usage: examples.sh FOLDER [OUT]}")
 out=
 if [ -n "${2:-}" ]; then
