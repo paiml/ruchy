@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-self-check"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency side-by-side self-check comparison engine, bit-exact kernel verifier, and offline HTML/SVG report generator for Ruchy"
+
+[dependencies]
+# Zero dependencies by contract.

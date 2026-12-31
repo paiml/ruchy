@@ -15,4 +15,5 @@ ruchy-lean-bundle
 ruchy-lower
 ruchy-prof
 ruchy-quant
+ruchy-self-check
 ruchy-session
