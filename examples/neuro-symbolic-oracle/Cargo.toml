@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "neuro-symbolic-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic dual-channel neuro-symbolic oracle reward bridge uniting Ruchy compiler diagnostics, CoT/sealed-eval outcomes, and SHACL validation reports."
