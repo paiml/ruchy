@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-oracle"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency pure-Rust Random Forest error classifier and fix oracle for Ruchy 5.0"
+
+[dependencies]
+# Zero dependencies by contract.

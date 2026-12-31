@@ -883,6 +883,7 @@ mod tests {
         let is_grammar = |p: &&&str| p.starts_with("name = \"ruchy-grammar-oracle\"\n");
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
+        let is_oracle = |p: &&&str| p.starts_with("name = \"ruchy-oracle\"\n");
         let is_prof = |p: &&&str| p.starts_with("name = \"ruchy-prof\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
         let is_session = |p: &&&str| p.starts_with("name = \"ruchy-session\"\n");
@@ -892,6 +893,7 @@ mod tests {
         let grammar_count = packages.iter().filter(is_grammar).count();
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
+        let oracle_count = packages.iter().filter(is_oracle).count();
         let prof_count = packages.iter().filter(is_prof).count();
         let quant_count = packages.iter().filter(is_quant).count();
         let session_count = packages.iter().filter(is_session).count();
@@ -900,6 +902,7 @@ mod tests {
         assert!(grammar_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
+        assert!(oracle_count <= 1);
         assert!(prof_count <= 1);
         assert!(quant_count <= 1);
         assert!(session_count <= 1);
@@ -910,6 +913,7 @@ mod tests {
                 + grammar_count
                 + lean_bundle_count
                 + lower_count
+                + oracle_count
                 + prof_count
                 + quant_count
                 + session_count
@@ -920,6 +924,7 @@ mod tests {
                 || is_grammar(p)
                 || is_lean_bundle(p)
                 || is_lower(p)
+                || is_oracle(p)
                 || is_prof(p)
                 || is_quant(p)
                 || is_session(p)
