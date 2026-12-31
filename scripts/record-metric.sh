@@ -41,7 +41,7 @@ STUB
     start_ms=$(( ${now_us%???} - 500 ))
     printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/lint.start"
     (
-        cd "$SELF_TEST_TMP/work"
+        cd "$SELF_TEST_TMP/work" || exit 1
         PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint >/dev/null
     )
     if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
@@ -63,7 +63,7 @@ STUB
     start_ms=$(( ${now_us%???} - 500 ))
     printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/test-fast.start"
     (
-        cd "$SELF_TEST_TMP/work"
+        cd "$SELF_TEST_TMP/work" || exit 1
         PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" test-fast >/dev/null
     )
     if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result" ]; then
@@ -87,7 +87,7 @@ STUB
     # (c) Negative control: missing metric name
     rc=0
     (
-        cd "$SELF_TEST_TMP/work"
+        cd "$SELF_TEST_TMP/work" || exit 1
         PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path"
     ) >"$SELF_TEST_TMP/c.out" 2>"$SELF_TEST_TMP/c.err" || rc=$?
     err_val=$(cat "$SELF_TEST_TMP/c.err")
@@ -100,7 +100,7 @@ STUB
     for bad_name in "../evil" "foo/bar"; do
         rc=0
         (
-            cd "$SELF_TEST_TMP/work"
+            cd "$SELF_TEST_TMP/work" || exit 1
             PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" "$bad_name"
         ) >"$SELF_TEST_TMP/d.out" 2>"$SELF_TEST_TMP/d.err" || rc=$?
         err_val=$(cat "$SELF_TEST_TMP/d.err")
@@ -114,7 +114,7 @@ STUB
     rm -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.start" "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"
     rc=0
     (
-        cd "$SELF_TEST_TMP/work"
+        cd "$SELF_TEST_TMP/work" || exit 1
         PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint
     ) >"$SELF_TEST_TMP/e.out" 2>"$SELF_TEST_TMP/e.err" || rc=$?
     err_val=$(cat "$SELF_TEST_TMP/e.err")
@@ -127,7 +127,7 @@ STUB
     printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/bogus.start"
     rc=0
     (
-        cd "$SELF_TEST_TMP/work"
+        cd "$SELF_TEST_TMP/work" || exit 1
         PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" bogus
     ) >"$SELF_TEST_TMP/f.out" 2>"$SELF_TEST_TMP/f.err" || rc=$?
     err_val=$(cat "$SELF_TEST_TMP/f.err")
