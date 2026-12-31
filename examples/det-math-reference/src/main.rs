@@ -120,4 +120,12 @@ mod tests {
             parse_args([os("bin"), os("--verify-all"), os("--print-digests")].into_iter()).is_err()
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_utf8_flag_without_panicking() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = OsString::from_vec(vec![0xff, 0xfe]);
+        assert!(parse_args([os("bin"), invalid].into_iter()).is_err());
+    }
 }
