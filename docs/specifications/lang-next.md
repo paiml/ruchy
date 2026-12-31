@@ -99,7 +99,7 @@ body:
 
 ### 4.1 Schema Invariants
 
-- **Bounded types only**: `i64`, `u64`, `f64`, `f32`, `bool`, `str[max_bytes]`, `vec<T, max_len>`, fixed `record`, and closed `enum`. Unbounded strings, unbounded vectors, and dynamic trait objects are forbidden.
+- **Bounded types only**: `i64`, `u64`, `u16`, `u8`, `usize`, `f64`, `f32`, `bool`, `Option<T>`, fixed-arity tuples `(T1, T2, ...)`, `str[max_bytes]`, `vec<T, max_len>`, fixed `record`, and closed `enum`. Unbounded strings, unbounded vectors, raw pointers, and dynamic trait objects are forbidden.
 - **Bounded resources**: `limits.max_loop_iters` and `limits.max_alloc_bytes` are mandatory positive integers. Recursion without a statically verified termination measure is rejected (`UNBOUNDED_RESOURCE`).
 - **Pure default profile**: `limits.effects` defaults to `"pure"`. Any request for network calls, filesystem deletion/mutation, shell execution, or production deployment is refused (`UNTRUSTED_SIDE_EFFECT`).
 - **Deterministic key order and strict fields**: Unknown keys, missing required keys, or type mismatches fail schema validation before lowering (`SCHEMA_VIOLATION`).
