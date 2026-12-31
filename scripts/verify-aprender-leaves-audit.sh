@@ -393,8 +393,13 @@ check_guide_file() {
     raw_line = $0
 
     # Track CommonMark fenced code blocks (0-3 leading spaces, exact char & length >= opening).
-    fline = raw_line
-    sub(/^ ? ? ?/, "", fline)
+    # Use count_fence_prefix instead of /^ ? ? ?/ so mawk strips up to 3 spaces identically to gawk.
+    lead_sp = count_fence_prefix(raw_line, " ")
+    if (lead_sp <= 3) {
+      fline = substr(raw_line, lead_sp + 1)
+    } else {
+      fline = raw_line
+    }
     if (!in_fence) {
       bt_run = count_fence_prefix(fline, "`")
       tl_run = count_fence_prefix(fline, "~")
@@ -1026,7 +1031,27 @@ run_self_test() {
     ' "$f_ok/docs/guides/aprender-leaves-replace-audit.md" > "$f_tot_early/docs/guides/aprender-leaves-replace-audit.md"
     assert_fail "[$a] Total row before crate rows rejected" check_repo "$f_tot_early"
 
-    # 43. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
+    # 43. 2-space and 3-space indented CommonMark fences cannot hide policy/table (mawk portability)
+    local f_indent_hide="$base/indent-hide"
+    write_valid_fixture "$f_indent_hide"
+    (
+      printf '# Fixture Audit Guide\n\n   \140\140\140markdown\n'
+      printf '> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n'
+      printf '> made for any crate or function listed below.**\n\n'
+      "$RESOLVED_AWK_BIN" '/^\|/' "$f_ok/docs/guides/aprender-leaves-replace-audit.md"
+      printf '   \140\140\140\n'
+    ) > "$f_indent_hide/docs/guides/aprender-leaves-replace-audit.md"
+    assert_fail "[$a] 3-space indented fence hiding policy/table rejected" check_repo "$f_indent_hide"
+
+    # 44. Valid 3-space indented fenced code block containing HTML comment is allowed
+    local f_indent_ok="$base/indent-ok"
+    write_valid_fixture "$f_indent_ok"
+    cp -- "$f_ok/docs/guides/aprender-leaves-replace-audit.md" "$f_indent_ok/docs/guides/aprender-leaves-replace-audit.md"
+    printf '\n   ~~~sh\n<!-- literal example inside indented fence -->\n   ~~~\n' \
+      >> "$f_indent_ok/docs/guides/aprender-leaves-replace-audit.md"
+    assert_pass "[$a] valid 3-space indented fence with HTML comment allowed" check_repo "$f_indent_ok"
+
+    # 45. Relative dash-prefixed TMPDIR works on --self-test (actually exercises mktemp -d + cleanup)
     if [ -z "${_AUDIT_NESTED_TMPDIR_TEST:-}" ]; then
       local dash_tmp="$base/-dash-tmp"
       mkdir -p -- "$dash_tmp"
