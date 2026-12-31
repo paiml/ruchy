@@ -1,0 +1,10 @@
+[package]
+name = "lang-next-compiler-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Ruled deterministic compiler demo lowering voice, YAML, and simple-script intents to safe Rust with pv contract annotations and SHA-256 lowering digests."
+
+[workspace]
+
+[dependencies]
