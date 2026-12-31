@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "sealed-eval-scorecard"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic once-only sealed final evaluation scorecard engine for Ruchy"
