@@ -60,6 +60,10 @@ name = "ruchy-kernels"
 version = "0.1.0"
 
 [[package]]
+name = "ruchy-lambda-abi"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-lean-bundle"
 version = "0.1.0"
 
