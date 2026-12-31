@@ -1,0 +1,11 @@
+[package]
+name = "ruchy-kernels"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.91"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paiml/ruchy"
+description = "Zero-dependency single-source CPU and PTX kernel IR, emitter, and bit-exact evaluator for Ruchy"
+
+[dependencies]
+# Zero dependencies by contract.

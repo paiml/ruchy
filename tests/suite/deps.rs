@@ -11,11 +11,12 @@ use std::path::Path;
 const LOCK: &str = include_str!("../../Cargo.lock");
 const ALLOWED: &str = include_str!("../../allowlist.txt");
 
-const WORKSPACE_CRATES: [&str; 10] = [
+const WORKSPACE_CRATES: [&str; 11] = [
     "ruchy",
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
+    "ruchy-kernels",
     "ruchy-lean-bundle",
     "ruchy-lower",
     "ruchy-oracle",
@@ -23,10 +24,11 @@ const WORKSPACE_CRATES: [&str; 10] = [
     "ruchy-quant",
     "ruchy-session",
 ];
-const ZERO_DEP_LEAVES: [&str; 9] = [
+const ZERO_DEP_LEAVES: [&str; 10] = [
     "ruchy-cot",
     "ruchy-embed",
     "ruchy-grammar-oracle",
+    "ruchy-kernels",
     "ruchy-lean-bundle",
     "ruchy-lower",
     "ruchy-oracle",
@@ -185,6 +187,7 @@ fn a_package_that_is_not_allowed_is_reported() {
     assert!(problems("[[package]]\nname = \"ruchy-cot\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-embed\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-grammar-oracle\"\n", ALLOWED).is_empty());
+    assert!(problems("[[package]]\nname = \"ruchy-kernels\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lean-bundle\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-lower\"\n", ALLOWED).is_empty());
     assert!(problems("[[package]]\nname = \"ruchy-oracle\"\n", ALLOWED).is_empty());
@@ -260,6 +263,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
     let has_cot = root.join("crates/ruchy-cot/Cargo.toml").exists();
     let has_embed = root.join("crates/ruchy-embed/Cargo.toml").exists();
     let has_grammar = root.join("crates/ruchy-grammar-oracle/Cargo.toml").exists();
+    let has_kernels = root.join("crates/ruchy-kernels/Cargo.toml").exists();
     let has_lean_bundle = root.join("crates/ruchy-lean-bundle/Cargo.toml").exists();
     let has_lower = root.join("crates/ruchy-lower/Cargo.toml").exists();
     let has_oracle = root.join("crates/ruchy-oracle/Cargo.toml").exists();
@@ -270,6 +274,7 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
         + usize::from(has_cot)
         + usize::from(has_embed)
         + usize::from(has_grammar)
+        + usize::from(has_kernels)
         + usize::from(has_lean_bundle)
         + usize::from(has_lower)
         + usize::from(has_oracle)
@@ -297,6 +302,13 @@ fn cargo_metadata_locked_resolves_only_allowed_packages() {
             text.contains("\"name\":\"ruchy-grammar-oracle\"")
                 || text.contains("\"name\": \"ruchy-grammar-oracle\""),
             "workspace metadata must include ruchy-grammar-oracle"
+        );
+    }
+    if has_kernels {
+        assert!(
+            text.contains("\"name\":\"ruchy-kernels\"")
+                || text.contains("\"name\": \"ruchy-kernels\""),
+            "workspace metadata must include ruchy-kernels"
         );
     }
     if has_lean_bundle {
@@ -373,7 +385,7 @@ fn a_dependency_of_the_build_is_reported() {
 
 #[test]
 fn workspace_leaf_dependency_and_missing_package_negative_tests() {
-    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-lean-bundle\nruchy-lower\nruchy-oracle\nruchy-prof\nruchy-quant\nruchy-session\n";
+    let allowed = "# paiml\naprender-fft\nruchy\nruchy-cot\nruchy-embed\nruchy-kernels\nruchy-lean-bundle\nruchy-lower\nruchy-oracle\nruchy-prof\nruchy-quant\nruchy-session\n";
     let dev = r#"{"name": "aprender-fft", "kind": "dev", "target": null}"#;
 
     // Clean workspace: ruchy has only allowed dev-dep, zero-dep leaves have 0 deps.
@@ -382,6 +394,7 @@ fn workspace_leaf_dependency_and_missing_package_negative_tests() {
             {{"name": "ruchy", "dependencies": [{dev}]}},
             {{"name": "ruchy-cot", "dependencies": []}},
             {{"name": "ruchy-embed", "dependencies": []}},
+            {{"name": "ruchy-kernels", "dependencies": []}},
             {{"name": "ruchy-lean-bundle", "dependencies": []}},
             {{"name": "ruchy-lower", "dependencies": []}},
             {{"name": "ruchy-oracle", "dependencies": []}},
