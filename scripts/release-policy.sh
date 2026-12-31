@@ -240,8 +240,93 @@ expect_green() {
 # Predicate form of receipts-at-tag, driven by a fixture asset listing.
 receipts_complete() {
     local sha="$1" listing="$2" missing
+    [ -f "$listing" ] || return 1
     missing=$(missing_receipts "$sha" <"$listing")
     [ -z "$missing" ]
+}
+
+prepare_self_test_fixtures() {
+    local base="$1"
+    mkdir -p \
+        "$base/with-publish" \
+        "$base/without-publish" \
+        "$base/with-publish-two-spaces" \
+        "$base/with-publish-in-script/scripts" \
+        "$base/with-publish-via-make"
+
+    cat >"$base/assets-complete.txt" <<'EOF'
+ruchy-linux-amd64
+ruchy-darwin-arm64
+clean-room-deadbeef12345678.json
+dogfood-deadbeef12345678.json
+fresh-container-deadbeef12345678.json
+EOF
+
+    cat >"$base/assets-missing-fresh-container.txt" <<'EOF'
+ruchy-linux-amd64
+ruchy-darwin-arm64
+clean-room-deadbeef12345678.json
+receipt-deadbeef12345678.json
+EOF
+
+    cat >"$base/with-publish/release.yml" <<'EOF'
+name: Fixture Release (publishes from CI)
+on: push
+jobs:
+  publish-crates:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo publish -p ruchy
+EOF
+
+    cat >"$base/without-publish/release.yml" <<'EOF'
+name: Fixture Release (no publish)
+on: push
+jobs:
+  build-binaries:
+    runs-on: ubuntu-latest
+    steps:
+      # The operator runs cargo publish by hand from their machine, never CI.
+      - run: cargo build --release
+EOF
+
+    cat >"$base/with-publish-two-spaces/release.yml" <<'EOF'
+name: fixture
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo  publish -p thing
+EOF
+
+    cat >"$base/with-publish-in-script/release.yml" <<'EOF'
+name: fixture
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/publish.sh
+EOF
+
+    cat >"$base/with-publish-in-script/scripts/publish.sh" <<'EOF'
+#!/usr/bin/env bash
+cargo publish -p thing
+EOF
+
+    printf 'crates-publish:\n\tcargo publish -p thing\n\ndry:\n\tcargo publish --dry-run -p thing\n' \
+        >"$base/with-publish-via-make/Makefile"
+
+    cat >"$base/with-publish-via-make/release.yml" <<'EOF'
+name: fixture
+on: push
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make crates-publish
+EOF
 }
 
 self_test_publish() {
@@ -276,7 +361,13 @@ self_test_receipts() {
 }
 
 self_test() {
-    local rc=0
+    local rc=0 st_tmp=""
+    if [ ! -d "$FIXTURES" ]; then
+        st_tmp=$(mktemp -d) || return 1
+        trap 'if [ -n "${st_tmp:-}" ] && [ "$st_tmp" != "/" ]; then rm -rf "${st_tmp:?}"; fi' EXIT
+        prepare_self_test_fixtures "$st_tmp"
+        FIXTURES="$st_tmp"
+    fi
     self_test_publish || rc=1
     self_test_secret || rc=1
     self_test_receipts || rc=1
