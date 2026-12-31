@@ -8,6 +8,7 @@
 # One line for each; the status is 0 when all are ok. Nothing is published.
 #
 # usage: scripts/release-check.sh TAG   (or, before there is a tag, a commit)
+#        scripts/release-check.sh --self-test
 #
 #   RUCHY_REPO  where the tag is taken from; without it this repository, as it is on this machine
 #   TMPDIR      a folder with 8 GB of room; what is made there is removed at the end
@@ -51,8 +52,22 @@ finish() {
     done
 }
 
+check_tag_matches_version() {
+    local tag=${1:-}
+    local version=${2:-}
+    if [ -z "$tag" ] || [ -z "$version" ]; then
+        echo "error: tag and version must both be non-empty" >&2
+        return 1
+    fi
+    if [[ "$tag" == v[0-9]* && "$tag" != "v$version" ]]; then
+        echo "error: $tag is of version $version" >&2
+        return 1
+    fi
+    return 0
+}
+
 package() {
-    [[ $TAG != v[0-9]* || $TAG = "v$VERSION" ]] || { echo "error: $TAG is of version $VERSION"; exit 1; }
+    check_tag_matches_version "$TAG" "$VERSION" || exit 1
     cd "$SRC"
     # `installs` and `package_builds` build what is packed, so cargo does not have to.
     cargo package --locked --no-verify --target-dir "$WORK/pack"
@@ -92,6 +107,71 @@ installs() {
     [ "$status $(<fault.txt)" = "3 fault.ruchy: fault: index 999 is outside a vector of length 3" ]
     "$ruchy" --version
 }
+
+self_test() {
+    # Positive controls: matching version tag and non-tag commit SHA.
+    check_tag_matches_version "v5.22.0" "5.22.0"
+    check_tag_matches_version "79a643bdf4" "5.22.0"
+
+    # Negative control 1: tag mismatch fails non-zero (both helper and package() under set +e).
+    if check_tag_matches_version "v9.9.9" "5.22.0" >/dev/null 2>&1; then
+        echo "release-check self-test: tag mismatch unexpectedly passed" >&2
+        return 1
+    fi
+    local pkg_err pkg_rc=0
+    mkdir -p "$WORK/fake-src"
+    pkg_err=$(
+        set +e
+        TAG="v9.9.9"
+        VERSION="5.22.0"
+        SRC="$WORK/fake-src"
+        PACKED="$WORK/fake-packed"
+        cargo() { echo "UNEXPECTED_CARGO" >&2; return 0; }
+        tar() { echo "UNEXPECTED_TAR" >&2; return 0; }
+        package 2>&1
+    ) || pkg_rc=$?
+    if [ "$pkg_rc" -eq 0 ] || [[ "$pkg_err" != *"v9.9.9 is of version 5.22.0"* ]] || [[ "$pkg_err" == *"UNEXPECTED_CARGO"* ]] || [ -d "$WORK/fake-packed" ]; then
+        echo "release-check self-test: package() under set +e did not abort cleanly on mismatched tag (rc=$pkg_rc, out=$pkg_err)" >&2
+        return 1
+    fi
+
+    # Negative control 2: empty TAG or empty VERSION (anti-vacuity) fails non-zero.
+    if check_tag_matches_version "" "5.22.0" >/dev/null 2>&1; then
+        echo "release-check self-test: empty tag unexpectedly passed" >&2
+        return 1
+    fi
+    if check_tag_matches_version "v5.22.0" "" >/dev/null 2>&1; then
+        echo "release-check self-test: empty version unexpectedly passed" >&2
+        return 1
+    fi
+
+    # Negative control 3: finish propagates failure (FAILED=1) and preserves FAILED=0 on pass.
+    _selftest_pass() { echo "synthetic pass"; }
+    _selftest_fail() { echo "error: synthetic failure"; return 1; }
+
+    FAILED=0
+    start _selftest_pass
+    finish _selftest_pass >/dev/null
+    if [ "$FAILED" -ne 0 ]; then
+        echo "release-check self-test: passing check set FAILED=$FAILED" >&2
+        return 1
+    fi
+
+    FAILED=0
+    start _selftest_fail
+    finish _selftest_fail >/dev/null
+    if [ "$FAILED" -ne 1 ]; then
+        echo "release-check self-test: failing check did not set FAILED=1 (got $FAILED)" >&2
+        return 1
+    fi
+
+    echo "release-check: self-test passed"
+}
+
+if [ "$TAG" = "--self-test" ]; then
+    self_test
+    exit 0
+fi
 
 git clone --quiet "$REPO" "$SRC"
 git -C "$SRC" checkout --quiet --detach "$TAG"

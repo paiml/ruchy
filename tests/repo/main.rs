@@ -24,6 +24,7 @@ mod phase6f_cross_arch_5_artifact_determinism_gate;
 mod programs;
 mod replace_example;
 mod rustc_cache;
+mod tracka_release_scripts_self_test_gate;
 mod vs_rust_gate;
 mod wasm_direct;
 mod wave1000_grand_millennial_sovereign_gate;
