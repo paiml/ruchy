@@ -41,7 +41,7 @@ def eprint_raw (raw : Str) : Result Int IoError :=
       Ok 0
 
 def eprint_line (msg : Str) : Result Int IoError :=
-  let (_, line, _) := (exec "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
   eprint_raw line
 
 def verify_scorecard (file : Str) (quiet : Bool) : Result Int IoError :=
@@ -50,7 +50,7 @@ def verify_scorecard (file : Str) (quiet : Bool) : Result Int IoError :=
     if quiet then
       Ok 2
     else
-      let (_, msg, _) := (exec "awk" ["BEGIN { printf \"FAIL verify-self-play-scorecard: missing file %s\", ARGV[1] }", file])?
+      let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL verify-self-play-scorecard: missing file %s\", ARGV[1] }", file])?
       let _ := (eprint_line msg)?
       Ok 2
   else
@@ -59,7 +59,7 @@ def verify_scorecard (file : Str) (quiet : Bool) : Result Int IoError :=
       if quiet then
         Ok 2
       else
-        let (_, msg, _) := (exec "awk" ["BEGIN { printf \"FAIL verify-self-play-scorecard: missing file %s\", ARGV[1] }", file])?
+        let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL verify-self-play-scorecard: missing file %s\", ARGV[1] }", file])?
         let _ := (eprint_line msg)?
         Ok 2
     else
@@ -78,12 +78,9 @@ def verify_scorecard (file : Str) (quiet : Bool) : Result Int IoError :=
 
 def make_fixture (out_path : Str) (n_str : Str) (b_str : Str) (c_str : Str) : Result Int IoError :=
   let gen_awk := "BEGIN { n = ARGV[1] + 0; b = ARGV[2] + 0; c = ARGV[3] + 0; printf \"{\\\"schema_version\\\":\\\"ruchy-self-play-scorecard-v1\\\",\\\"n_tasks\\\":%d,\\\"k_hidden\\\":8,\", n; printf \"\\\"m1_apr_v2_sha256\\\":\\\"cd09429c04fdc2b25c3fad2591fb6009e3e9efd8645ee9630e307834f45667c3\\\",\"; printf \"\\\"commitment_sha256\\\":\\\"c39d4530f4a7acae5dbb47cfefb38a31cef7d0810dfc70782789d44011c7772f\\\",\"; printf \"\\\"control_pass\\\":[\"; for (i = 1; i <= n; i++) { v = (i <= c) ? 1 : 0; printf \"%s%d\", (i > 1 ? \",\" : \"\"), v } printf \"],\\\"trained_pass\\\":[\"; for (i = 1; i <= n; i++) { v = (i > c && i <= c + b) ? 1 : 0; printf \"%s%d\", (i > 1 ? \",\" : \"\"), v } printf \"]}\\n\" }"
-  let (gc, body, _) := (exec "awk" [gen_awk, n_str, b_str, c_str])?
-  if gc != 0 then
-    Ok 1
-  else
-    let _ := (write_file out_path body)?
-    Ok 0
+  let body := (exec_ok "awk" [gen_awk, n_str, b_str, c_str])?
+  let _ := (write_file out_path body)?
+  Ok 0
 
 def exact_rc (res : Result Int IoError) : Int :=
   match res

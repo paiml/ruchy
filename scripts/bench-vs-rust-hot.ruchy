@@ -25,7 +25,7 @@ def invalid_path (p : Str) : Result Bool IoError :=
   Ok (c != 0)
 
 def eprint_line (msg : Str) : Result Int IoError :=
-  let (_, line, _) := (exec "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
   match append_file "/dev/stderr" line
   | Ok _ => Ok 0
   | Err _ =>
@@ -87,7 +87,7 @@ def check_stdout_parity (k : Str) (r_out : Str) (n_out : Str) (i_out : Str) (e_o
     if quiet then
       Ok 1
     else
-      let (_, msg, _) := (exec "awk" ["BEGIN { printf \"FAIL bench-vs-rust-hot: stdout mismatch on %s (%s vs %s vs %s vs %s)\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] }", k, r_out, n_out, i_out, e_out])?
+      let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL bench-vs-rust-hot: stdout mismatch on %s (%s vs %s vs %s vs %s)\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5] }", k, r_out, n_out, i_out, e_out])?
       let _ := (eprint_line msg)?
       Ok 1
 
@@ -118,18 +118,18 @@ def run_one_benchmark (ruchy_bin : Str) (prove_flag : Str) (tmp_dir : Str) (rfil
     Ok 1
   else
     let k := (strip_nl k_raw)?
-    let (_, rbin_name, _) := (exec "awk" ["BEGIN { printf \"%s_ruchy\", ARGV[1] }", k])?
-    let (_, nbin_name, _) := (exec "awk" ["BEGIN { printf \"%s_naive\", ARGV[1] }", k])?
-    let (_, ibin_name, _) := (exec "awk" ["BEGIN { printf \"%s_idiomatic\", ARGV[1] }", k])?
-    let (_, ebin_name, _) := (exec "awk" ["BEGIN { printf \"%s_expert\", ARGV[1] }", k])?
+    let rbin_name := (exec_ok "awk" ["BEGIN { printf \"%s_ruchy\", ARGV[1] }", k])?
+    let nbin_name := (exec_ok "awk" ["BEGIN { printf \"%s_naive\", ARGV[1] }", k])?
+    let ibin_name := (exec_ok "awk" ["BEGIN { printf \"%s_idiomatic\", ARGV[1] }", k])?
+    let ebin_name := (exec_ok "awk" ["BEGIN { printf \"%s_expert\", ARGV[1] }", k])?
     let rbin := (join_path tmp_dir rbin_name)?
     let nbin := (join_path tmp_dir nbin_name)?
     let ibin := (join_path tmp_dir ibin_name)?
     let ebin := (join_path tmp_dir ebin_name)?
     let samples_file := (join_path tmp_dir "samples.txt")?
-    let (_, nsrc, _) := (exec "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_naive.rs\", ARGV[1] }", k])?
-    let (_, isrc, _) := (exec "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_idiomatic.rs\", ARGV[1] }", k])?
-    let (_, esrc, _) := (exec "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_expert.rs\", ARGV[1] }", k])?
+    let nsrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_naive.rs\", ARGV[1] }", k])?
+    let isrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_idiomatic.rs\", ARGV[1] }", k])?
+    let esrc := (exec_ok "awk" ["BEGIN { printf \"benchmarks/vs_rust_hot/%s_expert.rs\", ARGV[1] }", k])?
     let bc := if prove_flag != "" then
       let (c, _, _) := (exec ruchy_bin ["build", "--prove", "--native", rfile, "-o", rbin])?
       c
@@ -169,10 +169,10 @@ def run_one_benchmark (ruchy_bin : Str) (prove_flag : Str) (tmp_dir : Str) (rfil
         if prc != 0 then
           Ok 1
         else
-          let (_, sn, _) := (exec "awk" ["BEGIN { n = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? n / r : 0) }", n_ms, r_ms])?
-          let (_, si, _) := (exec "awk" ["BEGIN { i = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? i / r : 0) }", i_ms, r_ms])?
+          let sn := (exec_ok "awk" ["BEGIN { n = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? n / r : 0) }", n_ms, r_ms])?
+          let si := (exec_ok "awk" ["BEGIN { i = ARGV[1] + 0; r = ARGV[2] + 0; printf \"%.2f\", (r > 0 ? i / r : 0) }", i_ms, r_ms])?
           let prefix := if is_first then "" else ","
-          let (_, line, _) := (exec "awk" ["BEGIN { printf \"%s{\\\"id\\\":\\\"%s\\\",\\\"stdout\\\":\\\"%s\\\",\\\"ruchy_ms\\\":%s,\\\"naive_ms\\\":%s,\\\"idiomatic_ms\\\":%s,\\\"expert_ms\\\":%s,\\\"speedup_vs_naive\\\":%s,\\\"speedup_vs_idiomatic\\\":%s}\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9] }", prefix, k, r_out, r_ms, n_ms, i_ms, e_ms, sn, si])?
+          let line := (exec_ok "awk" ["BEGIN { printf \"%s{\\\"id\\\":\\\"%s\\\",\\\"stdout\\\":\\\"%s\\\",\\\"ruchy_ms\\\":%s,\\\"naive_ms\\\":%s,\\\"idiomatic_ms\\\":%s,\\\"expert_ms\\\":%s,\\\"speedup_vs_naive\\\":%s,\\\"speedup_vs_idiomatic\\\":%s}\", ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5], ARGV[6], ARGV[7], ARGV[8], ARGV[9] }", prefix, k, r_out, r_ms, n_ms, i_ms, e_ms, sn, si])?
           let _ := (print line)?
           Ok 0
 
@@ -194,7 +194,7 @@ def run_benchmarks_in (ruchy_bin : Str) (prove_flag : Str) (tmp_dir : Str) : Res
       let arch := (strip_nl arch_raw)?
       let rustc_ver := (strip_nl rustc_raw)?
       let prove_label := if prove_flag != "" then prove_flag else "none"
-      let (_, hdr, _) := (exec "awk" ["BEGIN { printf \"{\\\"arch\\\":\\\"%s\\\",\\\"rustc\\\":\\\"%s\\\",\\\"prove\\\":\\\"%s\\\",\\\"benchmarks\\\":[\", ARGV[1], ARGV[2], ARGV[3] }", arch, rustc_ver, prove_label])?
+      let hdr := (exec_ok "awk" ["BEGIN { printf \"{\\\"arch\\\":\\\"%s\\\",\\\"rustc\\\":\\\"%s\\\",\\\"prove\\\":\\\"%s\\\",\\\"benchmarks\\\":[\", ARGV[1], ARGV[2], ARGV[3] }", arch, rustc_ver, prove_label])?
       let _ := (print hdr)?
       let (fc, files_raw, _) := (pipe "find" [dir, "-maxdepth", "1", "-type", "f", "-name", "*.ruchy"] "sort" [])?
       if fc != 0 then
@@ -288,7 +288,7 @@ def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
         if rc_par_ok != 0 then
           let _ := (eprint_line "SELF-TEST FAIL: matching stdout rejected")?
           Ok 1
-        else if rc_par_bad == 0 then
+        else if rc_par_bad != 1 then
           let _ := (eprint_line "SELF-TEST FAIL: mismatched stdout accepted")?
           Ok 1
         else
@@ -299,10 +299,10 @@ def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
           let rc_empty := exact_rc (check_bench_dir empty_dir true)
           let rc_missing := exact_rc (check_bench_dir missing_dir true)
           let rc_real := exact_rc (check_bench_dir "benchmarks/vs_rust_hot" true)
-          if rc_empty == 0 then
+          if rc_empty != 1 then
             let _ := (eprint_line "SELF-TEST FAIL: empty benchmark dir accepted")?
             Ok 1
-          else if rc_missing == 0 then
+          else if rc_missing != 1 then
             let _ := (eprint_line "SELF-TEST FAIL: missing benchmark dir accepted")?
             Ok 1
           else if rc_real != 0 then
