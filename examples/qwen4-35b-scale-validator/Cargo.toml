@@ -1,0 +1,8 @@
+[workspace]
+
+[package]
+name = "qwen4-35b-scale-validator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Deterministic Qwen4-35B-A3B pre-registration and resource-budget validator for Ruchy"
