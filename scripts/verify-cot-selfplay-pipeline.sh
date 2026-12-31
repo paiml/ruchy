@@ -23,6 +23,17 @@ usage() {
   return 2
 }
 
+# Strip trailing slashes (preserving bare "/") so POSIX lstat(-L) never
+# dereferences a symlink directory due to a trailing "/".
+strip_trailing_slashes() {
+  local raw="$1"
+  local outvar="$2"
+  while [ "${#raw}" -gt 1 ] && [ "${raw%/}" != "$raw" ]; do
+    raw="${raw%/}"
+  done
+  printf -v "$outvar" '%s' "$raw"
+}
+
 # Prefix relative paths with ./ in-shell so awk never misinterprets leading
 # '-' as an option or '=' as a variable assignment.
 awk_safe_path() {
@@ -48,7 +59,8 @@ make_work_dir() {
 }
 
 reject_symlink_components() {
-  local root="$1"
+  local root=""
+  strip_trailing_slashes "$1" root
   local relpath="$2"
   local label="$3"
   local cur="$root"
@@ -86,6 +98,45 @@ require_regular_nonempty_file() {
   fi
 }
 
+# Fail-closed directory layout check: forbid build.rs and any unexpected
+# files or subdirectories under src/ outside lib.rs and main.rs.
+check_crate_layout() {
+  local dir="$1"
+  if [ -e "${dir}/build.rs" ] || [ -L "${dir}/build.rs" ]; then
+    printf 'verify-cot-selfplay-pipeline: build.rs is forbidden in %q\n' "$dir" >&2
+    return 1
+  fi
+  local entry=""
+  local base=""
+  local found=0
+  shopt -s dotglob nullglob
+  for entry in "${dir}/src/"*; do
+    found=$((found + 1))
+    base="${entry##*/}"
+    if [ -L "$entry" ] || [ ! -f "$entry" ]; then
+      shopt -u dotglob nullglob
+      printf 'verify-cot-selfplay-pipeline: unexpected non-regular entry in src/: %q\n' "$base" >&2
+      return 1
+    fi
+    case "$base" in
+      lib.rs|main.rs) ;;
+      *)
+        shopt -u dotglob nullglob
+        printf 'verify-cot-selfplay-pipeline: unexpected source file in src/: %q\n' "$base" >&2
+        return 1
+        ;;
+    esac
+  done
+  shopt -u dotglob nullglob
+  if [ "$found" -ne 2 ]; then
+    printf 'verify-cot-selfplay-pipeline: expected exactly 2 files in src/ (found %d)\n' "$found" >&2
+    return 1
+  fi
+}
+
+# Fail-closed allowlist parser for Cargo.toml.
+# Only [package], [workspace], and empty [dependencies] sections are allowed,
+# and only unquoted simple [package] metadata keys are permitted.
 check_cargo_toml() {
   local file="$1"
   local awk_file=""
@@ -114,33 +165,47 @@ check_cargo_toml() {
     gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
     if (line == "") next
 
-    if (line ~ /^\[[^][]+\]$/) {
-      section = substr(line, 2, length(line) - 2)
-      gsub(/^[[:space:]]+|[[:space:]]+$/, "", section)
-      if (section == "package") has_package = 1
-      if (section == "workspace") has_workspace = 1
-      if (section ~ /(^|\.)(dependencies|dev-dependencies|build-dependencies)\./) {
-        fail("subtable dependency not allowed: [" section "]")
+    if (line ~ /^\[/) {
+      if (line == "[package]") {
+        section = "package"
+        has_package = 1
+      } else if (line == "[workspace]") {
+        section = "workspace"
+        has_workspace = 1
+      } else if (line == "[dependencies]") {
+        section = "dependencies"
+      } else {
+        fail("disallowed TOML section header: " line)
       }
       next
     }
 
     if (section == "package") {
-      if (line ~ /^name[[:space:]]*=[[:space:]]*"cot-selfplay-pipeline"$/) has_name = 1
-      if (line ~ /^edition[[:space:]]*=[[:space:]]*"2021"$/) has_edition = 1
+      if (line ~ /^name[[:space:]]*=[[:space:]]*"cot-selfplay-pipeline"$/) {
+        has_name = 1
+      } else if (line ~ /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"$/) {
+        # allowed
+      } else if (line ~ /^edition[[:space:]]*=[[:space:]]*"2021"$/) {
+        has_edition = 1
+      } else if (line ~ /^publish[[:space:]]*=[[:space:]]*false$/) {
+        # allowed
+      } else if (line ~ /^description[[:space:]]*=[[:space:]]*"[^"]*"$/) {
+        # allowed
+      } else {
+        fail("disallowed [package] entry: " line)
+      }
+      next
     }
 
-    if (section ~ /(^|\.)(dependencies|dev-dependencies|build-dependencies)$/) {
-      fail("third-party or external dependency forbidden in [" section "]: " line)
+    if (section == "workspace") {
+      fail("standalone [workspace] must remain empty: " line)
     }
 
-    if (line ~ /^(dependencies|dev-dependencies|build-dependencies)[[:space:]]*=/) {
-      fail("inline dependency table forbidden: " line)
+    if (section == "dependencies") {
+      fail("zero-dep crate forbids [dependencies] entries: " line)
     }
 
-    if (section == "workspace" && line ~ /^members[[:space:]]*=/) {
-      fail("standalone [workspace] must not declare external members")
-    }
+    fail("disallowed top-level TOML entry outside [package]: " line)
   }
   END {
     if (aborted) exit 1
@@ -164,6 +229,9 @@ check_cargo_toml() {
   ' "$awk_file"
 }
 
+# Fail-closed allowlist parser for Cargo.lock.
+# Only lockfile version header + a single [[package]] for cot-selfplay-pipeline
+# with name and semver version are permitted.
 check_cargo_lock() {
   local file="$1"
   local awk_file=""
@@ -178,8 +246,10 @@ check_cargo_lock() {
   BEGIN {
     fname = ENVIRON["FNAME"]
     aborted = 0
+    saw_lock_ver = 0
     pkg_count = 0
     seen_self = 0
+    seen_pkg_ver = 0
     in_pkg = 0
   }
   {
@@ -190,34 +260,49 @@ check_cargo_lock() {
     gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
     if (line == "") next
 
-    if (line == "[[package]]") {
-      pkg_count++
-      in_pkg = 1
-      if (pkg_count > 1) fail("Cargo.lock must contain only cot-selfplay-pipeline")
-      next
-    }
-    if (in_pkg && line ~ /^name[[:space:]]*=/) {
-      if (line == "name = \"cot-selfplay-pipeline\"") {
-        seen_self = 1
-      } else {
-        fail("forbidden package in Cargo.lock: " line)
+    if (!in_pkg) {
+      if (line ~ /^version[[:space:]]*=[[:space:]]*[0-9]+$/) {
+        if (saw_lock_ver) fail("duplicate lockfile version header")
+        saw_lock_ver = 1
+        next
       }
+      if (line == "[[package]]") {
+        pkg_count++
+        in_pkg = 1
+        next
+      }
+      fail("disallowed Cargo.lock line before [[package]]: " line)
+    }
+
+    if (line == "[[package]]") {
+      fail("Cargo.lock must contain only cot-selfplay-pipeline")
+    }
+    if (line == "name = \"cot-selfplay-pipeline\"") {
+      if (seen_self) fail("duplicate package name in Cargo.lock")
+      seen_self = 1
       next
     }
-    if (in_pkg && (line ~ /^dependencies[[:space:]]*=/ || line ~ /^source[[:space:]]*=/)) {
-      fail("external dependency or registry source forbidden in Cargo.lock: " line)
+    if (line ~ /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"$/) {
+      if (seen_pkg_ver) fail("duplicate package version in Cargo.lock")
+      seen_pkg_ver = 1
+      next
     }
+    fail("disallowed entry in Cargo.lock [[package]]: " line)
   }
   END {
     if (aborted) exit 1
-    if (pkg_count != 1 || !seen_self) {
-      printf("verify-cot-selfplay-pipeline: %s: expected exactly one package entry for cot-selfplay-pipeline (found %d)\n", fname, pkg_count) > "/dev/stderr"
+    if (pkg_count != 1 || !seen_self || !seen_pkg_ver) {
+      printf("verify-cot-selfplay-pipeline: %s: expected exactly one cot-selfplay-pipeline package entry (found %d)\n", fname, pkg_count) > "/dev/stderr"
       exit 1
     }
   }
   ' "$awk_file"
 }
 
+# Comment- and string-aware Rust source verifier.
+# Strips nested /* ... */ block comments, // line comments, normal strings,
+# and raw strings r#"..."# before checking crate-root attributes, zero unsafe
+# tokens, and required public API/schema declarations.
 check_rust_source() {
   local file="$1"
   local label="$2"
@@ -235,6 +320,12 @@ check_rust_source() {
     fname = ENVIRON["FNAME"]
     req_schema = ENVIRON["REQ_SCHEMA"]
     aborted = 0
+    block_depth = 0
+    in_str = 0
+    in_raw_str = 0
+    raw_hashes = 0
+    brace_depth = 0
+    saw_item = 0
     has_forbid_unsafe = 0
     has_deny_docs = 0
     has_bottleneck = 0
@@ -251,34 +342,169 @@ check_rust_source() {
     has_jsonl_fn = 0
   }
   {
-    line = $0
-    sub(/\r$/, "", line)
-    if (line ~ /^[[:space:]]*#!\[forbid\(unsafe_code\)\][[:space:]]*$/) has_forbid_unsafe = 1
-    if (line ~ /^[[:space:]]*#!\[deny\(missing_docs\)\][[:space:]]*$/) has_deny_docs = 1
+    raw = $0
+    sub(/\r$/, "", raw)
+    n = length(raw)
+    code = ""
+    i = 1
+    while (i <= n) {
+      ch = substr(raw, i, 1)
+      nxt = (i < n) ? substr(raw, i + 1, 1) : ""
+
+      if (block_depth > 0) {
+        if (ch == "/" && nxt == "*") {
+          block_depth++
+          i += 2
+          continue
+        }
+        if (ch == "*" && nxt == "/") {
+          block_depth--
+          i += 2
+          continue
+        }
+        i++
+        continue
+      }
+
+      if (in_raw_str) {
+        if (ch == "\"") {
+          matched = 1
+          for (h = 1; h <= raw_hashes; h++) {
+            if (substr(raw, i + h, 1) != "#") {
+              matched = 0
+              break
+            }
+          }
+          if (matched) {
+            in_raw_str = 0
+            i += 1 + raw_hashes
+            continue
+          }
+        }
+        i++
+        continue
+      }
+
+      if (in_str) {
+        if (ch == "\\") {
+          i += 2
+          continue
+        }
+        if (ch == "\"") {
+          in_str = 0
+        }
+        i++
+        continue
+      }
+
+      # Outside comments and strings:
+      if (ch == "/" && nxt == "/") {
+        break
+      }
+      if (ch == "/" && nxt == "*") {
+        block_depth = 1
+        i += 2
+        continue
+      }
+      # Raw string literal: r"..." or r#"..."# (not preceded by identifier char)
+      if (ch == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+        j = i + 1
+        hc = 0
+        while (j <= n && substr(raw, j, 1) == "#") {
+          hc++
+          j++
+        }
+        if (j <= n && substr(raw, j, 1) == "\"") {
+          in_raw_str = 1
+          raw_hashes = hc
+          i = j + 1
+          continue
+        }
+      }
+      # Byte raw string literal: br"..." or br#"..."#
+      if (ch == "b" && nxt == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_]/)) {
+        j = i + 2
+        hc = 0
+        while (j <= n && substr(raw, j, 1) == "#") {
+          hc++
+          j++
+        }
+        if (j <= n && substr(raw, j, 1) == "\"") {
+          in_raw_str = 1
+          raw_hashes = hc
+          i = j + 1
+          continue
+        }
+      }
+      if (ch == "\"") {
+        in_str = 1
+        i++
+        continue
+      }
+
+      code = code ch
+      i++
+    }
+
+    trimmed = code
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", trimmed)
+    if (trimmed == "") next
+
+    # Crate-root attributes must appear at brace_depth == 0 before any item.
+    if (brace_depth == 0 && !saw_item) {
+      if (trimmed == "#![forbid(unsafe_code)]") {
+        has_forbid_unsafe = 1
+        next
+      }
+      if (trimmed == "#![deny(missing_docs)]") {
+        has_deny_docs = 1
+        next
+      }
+    }
+
+    if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
+      fail("unsafe keyword forbidden in source")
+    }
+
+    if (brace_depth == 0 && trimmed ~ /^(pub[[:space:]]+|use[[:space:]]+|fn[[:space:]]+|struct[[:space:]]+|enum[[:space:]]+|mod[[:space:]]+|const[[:space:]]+|static[[:space:]]+|trait[[:space:]]+|impl[[:space:]]+|type[[:space:]]+|extern[[:space:]]+)/) {
+      saw_item = 1
+    }
 
     if (req_schema == "1") {
-      if (line ~ /^[[:space:]]*pub[[:space:]]+bottleneck[[:space:]]*:[[:space:]]*String/) has_bottleneck = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+stride_or_reuse[[:space:]]*:[[:space:]]*String/) has_stride = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+why_step[[:space:]]*:[[:space:]]*String/) has_why_step = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+step[[:space:]]*:[[:space:]]*String/) has_step = 1
-      if (line ~ /^[[:space:]]*Rust,/) has_target_rust = 1
-      if (line ~ /^[[:space:]]*Ptx,/) has_target_ptx = 1
-      if (line ~ /^[[:space:]]*Asm,/) has_target_asm = 1
-      if (line ~ /^[[:space:]]*Rattle,/) has_target_rattle = 1
-      if (line ~ /^[[:space:]]*Lean,/) has_target_lean = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+fn[[:space:]]+check_sealed_split[[:space:]]*\(/) has_sealed_fn = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+fn[[:space:]]+build_sft_mixture[[:space:]]*\(/) has_mixture_fn = 1
-      if (line ~ /^[[:space:]]*pub[[:space:]]+fn[[:space:]]+render_jsonl[[:space:]]*\(/) has_jsonl_fn = 1
+      if (trimmed ~ /^pub[[:space:]]+bottleneck[[:space:]]*:[[:space:]]*String/) has_bottleneck = 1
+      if (trimmed ~ /^pub[[:space:]]+stride_or_reuse[[:space:]]*:[[:space:]]*String/) has_stride = 1
+      if (trimmed ~ /^pub[[:space:]]+why_step[[:space:]]*:[[:space:]]*String/) has_why_step = 1
+      if (trimmed ~ /^pub[[:space:]]+step[[:space:]]*:[[:space:]]*String/) has_step = 1
+      if (trimmed ~ /^Rust,/) has_target_rust = 1
+      if (trimmed ~ /^Ptx,/) has_target_ptx = 1
+      if (trimmed ~ /^Asm,/) has_target_asm = 1
+      if (trimmed ~ /^Rattle,/) has_target_rattle = 1
+      if (trimmed ~ /^Lean,/) has_target_lean = 1
+      if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+check_sealed_split[[:space:]]*\(/) has_sealed_fn = 1
+      if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+build_sft_mixture[[:space:]]*\(/) has_mixture_fn = 1
+      if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+render_jsonl[[:space:]]*\(/) has_jsonl_fn = 1
+    }
+
+    # Update brace depth on stripped code.
+    m = length(code)
+    for (k = 1; k <= m; k++) {
+      c = substr(code, k, 1)
+      if (c == "{") brace_depth++
+      else if (c == "}" && brace_depth > 0) brace_depth--
     }
   }
   END {
     if (aborted) exit 1
+    if (block_depth != 0 || in_str != 0 || in_raw_str != 0) {
+      printf("verify-cot-selfplay-pipeline: %s: unterminated comment or string literal\n", fname) > "/dev/stderr"
+      exit 1
+    }
     if (!has_forbid_unsafe) {
-      printf("verify-cot-selfplay-pipeline: %s: missing #![forbid(unsafe_code)]\n", fname) > "/dev/stderr"
+      printf("verify-cot-selfplay-pipeline: %s: missing crate-root #![forbid(unsafe_code)]\n", fname) > "/dev/stderr"
       exit 1
     }
     if (!has_deny_docs) {
-      printf("verify-cot-selfplay-pipeline: %s: missing #![deny(missing_docs)]\n", fname) > "/dev/stderr"
+      printf("verify-cot-selfplay-pipeline: %s: missing crate-root #![deny(missing_docs)]\n", fname) > "/dev/stderr"
       exit 1
     }
     if (req_schema == "1") {
@@ -331,13 +557,15 @@ check_readme() {
 }
 
 run_check() {
-  local dir="$1"
-  if [ -z "$dir" ]; then
+  local raw_dir="$1"
+  local dir=""
+  if [ -z "$raw_dir" ]; then
     printf 'verify-cot-selfplay-pipeline: empty target directory\n' >&2
     return 1
   fi
+  strip_trailing_slashes "$raw_dir" dir
   if [ -L "$dir" ] || [ ! -d "$dir" ]; then
-    printf 'verify-cot-selfplay-pipeline: target is not a real directory: %q\n' "$dir" >&2
+    printf 'verify-cot-selfplay-pipeline: target is not a real directory: %q\n' "$raw_dir" >&2
     return 1
   fi
 
@@ -347,6 +575,7 @@ run_check() {
     require_regular_nonempty_file "$dir" "$rel" || return 1
   done
 
+  check_crate_layout "$dir" || return 1
   check_cargo_toml "${dir}/Cargo.toml" || return 1
   check_cargo_lock "${dir}/Cargo.lock" || return 1
   check_rust_source "${dir}/src/lib.rs" "src/lib.rs" "1" || return 1
@@ -390,19 +619,36 @@ run_self_test() {
   mv -- "${bad_slot}/src/lib.rs.new" "${bad_slot}/src/lib.rs"
   expect_fail "missing schema slot" run_check "$bad_slot"
 
-  # 2. Forbidden dependency in Cargo.toml
+  # 2. Forbidden dependency in Cargo.toml (standard + dotted-key + quoted-table)
   local bad_dep="${TMPDIR_WORK}/bad-dep"
   cp -R -- "$good" "$bad_dep"
   printf 'serde = "1.0"\n' >> "${bad_dep}/Cargo.toml"
   expect_fail "forbidden Cargo.toml dependency" run_check "$bad_dep"
 
-  # 3. Forbidden package in Cargo.lock
+  local bad_dotted="${TMPDIR_WORK}/bad-dotted"
+  cp -R -- "$good" "$bad_dotted"
+  printf 'dependencies.serde = "1.0"\n' > "${bad_dotted}/Cargo.toml"
+  cat -- "${good}/Cargo.toml" >> "${bad_dotted}/Cargo.toml"
+  expect_fail "dotted-key Cargo.toml dependency" run_check "$bad_dotted"
+
+  local bad_quoted="${TMPDIR_WORK}/bad-quoted"
+  cp -R -- "$good" "$bad_quoted"
+  printf '\n["dependencies"]\nserde = "1.0"\n' >> "${bad_quoted}/Cargo.toml"
+  expect_fail "quoted-section Cargo.toml dependency" run_check "$bad_quoted"
+
+  # 3. Forbidden package in Cargo.lock (standard + spaced [[ package ]] prefix)
   local bad_lock="${TMPDIR_WORK}/bad-lock"
   cp -R -- "$good" "$bad_lock"
   printf '\n[[package]]\nname = "serde"\nversion = "1.0.0"\n' >> "${bad_lock}/Cargo.lock"
   expect_fail "forbidden Cargo.lock package" run_check "$bad_lock"
 
-  # 4. Missing #![forbid(unsafe_code)]
+  local bad_lock_pre="${TMPDIR_WORK}/bad-lock-pre"
+  cp -R -- "$good" "$bad_lock_pre"
+  printf '[[ package ]]\nname = "serde"\nversion = "1.0.0"\nsource = "registry+https://example.invalid"\n\n' > "${bad_lock_pre}/Cargo.lock"
+  cat -- "${good}/Cargo.lock" >> "${bad_lock_pre}/Cargo.lock"
+  expect_fail "prefixed spaced Cargo.lock package" run_check "$bad_lock_pre"
+
+  # 4. Missing #![forbid(unsafe_code)] and block-comment spoofing
   local bad_unsafe="${TMPDIR_WORK}/bad-unsafe"
   cp -R -- "$good" "$bad_unsafe"
   awk_safe_path "${bad_unsafe}/src/lib.rs" lib_in
@@ -410,12 +656,36 @@ run_self_test() {
   mv -- "${bad_unsafe}/src/lib.rs.new" "${bad_unsafe}/src/lib.rs"
   expect_fail "missing #![forbid(unsafe_code)]" run_check "$bad_unsafe"
 
+  local bad_spoof="${TMPDIR_WORK}/bad-spoof"
+  cp -R -- "$good" "$bad_spoof"
+  printf '%s\n' \
+    '/*' \
+    '#!'"[forbid(unsafe_code)]" \
+    '#!'"[deny(missing_docs)]" \
+    'pub bottleneck: String,' \
+    'pub stride_or_reuse: String,' \
+    'pub why_step: String,' \
+    'pub step: String,' \
+    'Rust, Ptx, Asm, Rattle, Lean,' \
+    'pub fn check_sealed_split() {}' \
+    'pub fn build_sft_mixture() {}' \
+    'pub fn render_jsonl() {}' \
+    '*/' \
+    'pub unsafe fn bypass() {}' > "${bad_spoof}/src/lib.rs"
+  expect_fail "block-comment spoofed Rust source" run_check "$bad_spoof"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
   expect_fail "empty directory anti-vacuity" run_check "$empty_dir"
 
-  # 6. Dash-prefixed TMPDIR (exercising make_work_dir) and dash-prefixed target directory
+  # 6. Symlink directory rejection (with and without trailing slash)
+  local sym_dir="${TMPDIR_WORK}/sym-dir"
+  ln -s -- "$good" "$sym_dir"
+  expect_fail "symlink directory" run_check "$sym_dir"
+  expect_fail "symlink directory with trailing slash" run_check "${sym_dir}/"
+
+  # 7. Dash-prefixed TMPDIR (exercising make_work_dir) and dash-prefixed target directory
   local dash_tmp="${TMPDIR_WORK}/-dash-tmp"
   mkdir -p -- "$dash_tmp"
   local dash_copy="${dash_tmp}/-dash-crate"
@@ -432,7 +702,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (7/7 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (13/13 cases)\n'
 }
 
 main() {

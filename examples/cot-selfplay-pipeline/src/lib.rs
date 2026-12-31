@@ -394,7 +394,7 @@ impl fmt::Display for PipelineError {
 
 impl std::error::Error for PipelineError {}
 
-/// Returns `true` if `ch` is a C0/DEL/C1 control, LS/PS, Bidi override, or invisible format char.
+/// Returns `true` if `ch` is a C0/DEL/C1 control, LS/PS, Bidi override, or invisible/default-ignorable char.
 #[must_use]
 pub const fn is_forbidden_char(ch: char) -> bool {
     let cp = ch as u32;
@@ -405,14 +405,21 @@ pub const fn is_forbidden_char(ch: char) -> bool {
         | 0x00AD // soft hyphen
         | 0x034F // combining grapheme joiner
         | 0x061C // Arabic letter mark (Bidi)
-        | 0x180E // Mongolian vowel separator
+        | 0x115F..=0x1160 // Hangul fillers
+        | 0x17B4..=0x17B5 // Khmer invisible inherent vowels
+        | 0x180B..=0x180F // Mongolian variation selectors & vowel separator
         | 0x200B..=0x200F // ZWSP, ZWNJ, ZWJ, LRM, RLM
         | 0x2028..=0x202E // LS, PS, LRE, RLE, PDF, LRO, RLO
-        | 0x2060..=0x2064 // word joiner & invisible operators
-        | 0x2066..=0x2069 // LRI, RLI, FSI, PDI (Bidi isolates)
+        | 0x2060..=0x206F // word joiner, invisible ops, Bidi isolates, deprecated format controls
+        | 0x3164 // Hangul filler
+        | 0xFE00..=0xFE0F // Variation Selectors
         | 0xFEFF // BOM / ZWNBSP
-        | 0xFFF9..=0xFFFB // interlinear annotation controls
+        | 0xFFA0 // Halfwidth Hangul filler
+        | 0xFFF0..=0xFFFB // interlinear annotation controls
+        | 0x1BCA0..=0x1BCA3 // Shorthand format controls
+        | 0x1D173..=0x1D17A // Musical symbol format controls
         | 0xE0000..=0xE007F // Unicode tag characters
+        | 0xE0100..=0xE01EF // Variation Selectors Supplement
     )
 }
 
@@ -475,11 +482,9 @@ fn normalize_prompt_tokens(
 ) -> Result<Vec<String>, PipelineError> {
     let mut tokens = Vec::new();
     let mut current = String::new();
-    for ch in prompt.chars() {
+    for ch in prompt.chars().flat_map(char::to_lowercase) {
         if ch.is_alphanumeric() {
-            for lower in ch.to_lowercase() {
-                current.push(lower);
-            }
+            current.push(ch);
         } else if !current.is_empty() {
             tokens.push(std::mem::take(&mut current));
             if tokens.len() > MAX_PROMPT_TOKENS {
@@ -1298,11 +1303,22 @@ mod tests {
     #[test]
     fn rejects_control_bidi_and_invisible_characters() {
         let hostile_chars = [
-            '\0', '\n', '\r', '\t', '\u{007F}', '\u{0085}', '\u{2028}', '\u{2029}',
-            '\u{202E}', // RLO Bidi override
-            '\u{2066}', // LRI Bidi isolate
-            '\u{200B}', // ZWSP
-            '\u{FEFF}', // BOM
+            '\0',
+            '\n',
+            '\r',
+            '\t',
+            '\u{007F}',
+            '\u{0085}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{202E}',  // RLO Bidi override
+            '\u{2066}',  // LRI Bidi isolate
+            '\u{206A}',  // deprecated Cf inhibit symmetric swapping
+            '\u{200B}',  // ZWSP
+            '\u{3164}',  // Hangul filler
+            '\u{FE00}',  // Variation Selector-1
+            '\u{FEFF}',  // BOM
+            '\u{E0100}', // Variation Selector Supplement
         ];
         for ch in hostile_chars {
             let mut r = valid_rollout("task-hostile", false, 1.4);
@@ -1490,6 +1506,15 @@ mod tests {
             render_jsonl_with_caps(&train[..2], MAX_RECORD_BYTES, single_len + 10),
             Err(PipelineError::DatasetTooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn normalize_prompt_tokens_is_idempotent_under_unicode_case_folding() {
+        let upper = "İndex stride loop";
+        let lower = upper.to_lowercase();
+        let t_upper = normalize_prompt_tokens("prompt", upper).expect("upper normalizes");
+        let t_lower = normalize_prompt_tokens("prompt", &lower).expect("lower normalizes");
+        assert_eq!(t_upper, t_lower);
     }
 
     #[test]
