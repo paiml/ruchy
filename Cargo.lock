@@ -84,6 +84,10 @@ name = "ruchy-quant"
 version = "0.1.0"
 
 [[package]]
+name = "ruchy-replace-audit"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-sealed-bench"
 version = "0.1.0"
 

@@ -127,6 +127,7 @@ members = [
   "crates/ruchy-oracle",
   "crates/ruchy-prof",
   "crates/ruchy-quant",
+  "crates/ruchy-replace-audit",
   "crates/ruchy-sealed-bench",
   "crates/ruchy-self-check",
   "crates/ruchy-session",
