@@ -454,6 +454,16 @@ check_rust_source() {
         i += 2
         continue
       }
+      # Raw identifier: r#ident (must precede raw-string matching so r#r"..." is not mis-lexed)
+      if (ch == "r" && nxt == "#" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
+        if (i + 2 <= n && substr(raw, i + 2, 1) ~ /[A-Za-z_\200-\377]/) {
+          j = i + 2
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          code = code substr(raw, i, j - i)
+          i = j
+          continue
+        }
+      }
       # Raw string literal: r"..." or r#"..."# (not preceded by ASCII or UTF-8 identifier byte)
       if (ch == "r" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
         j = i + 1
@@ -532,6 +542,20 @@ check_rust_source() {
           code = code " "
           i += 6
           continue
+        } else if (i + 3 <= n && substr(raw, i + 1, 2) == "r#" && substr(raw, i + 3, 1) ~ /[A-Za-z_\200-\377]/) {
+          # Raw lifetime token: tick + r#ident
+          j = i + 3
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          code = code substr(raw, i, j - i)
+          i = j
+          continue
+        } else if (i + 1 <= n && nxt ~ /[A-Za-z_\200-\377]/) {
+          # Lifetime token: tick + ident (consumed atomically so tick-r before quote is not mis-lexed)
+          j = i + 1
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          code = code substr(raw, i, j - i)
+          i = j
+          continue
         }
       }
       if (ch == "\"") {
@@ -568,8 +592,14 @@ check_rust_source() {
     if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) {
       fail("unsafe keyword forbidden in source")
     }
+    if (trimmed ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) {
+      fail("macro_rules! definitions forbidden in standalone pipeline source")
+    }
     if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) {
       fail("include/include_str/include_bytes forbidden in source")
+    }
+    if (trimmed ~ /(^|[^A-Za-z0-9_])mod[[:space:]]+[A-Za-z_\200-\377][A-Za-z0-9_\200-\377]*[[:space:]]*;/) {
+      fail("external module declaration `mod <name>;` forbidden in source")
     }
 
     # Scan stripped code to update nesting depths and track attribute spans
@@ -584,8 +614,8 @@ check_rust_source() {
         else if (c == "]") {
           attr_depth--
           if (attr_depth == 0) {
-            if (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
-              fail("path attribute side-loading forbidden in source")
+            if (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\$/) {
+              fail("path/metavariable attribute side-loading forbidden in source")
             }
             attr_buf = ""
           }
@@ -613,8 +643,8 @@ check_rust_source() {
       else if (c == "[") bracket_depth++
       else if (c == "]" && bracket_depth > 0) bracket_depth--
     }
-    if (attr_depth > 0 && attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) {
-      fail("path attribute side-loading forbidden in source")
+    if (attr_depth > 0 && (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\$/)) {
+      fail("path/metavariable attribute side-loading forbidden in source")
     }
 
     if (req_schema == "1") {
@@ -896,6 +926,22 @@ run_self_test() {
   printf '\nid!(# #[path = "../evil.rs"] mod evil;);\n' >> "${bad_double_hash}/src/lib.rs"
   expect_fail "consecutive hash before #[path] attribute" run_check "$bad_double_hash"
 
+  # 4f. Lifetime/raw-ident prefix desync ('r"\"", r#r"\"") and macro_rules! attribute forwarding
+  local bad_lt_desync="${TMPDIR_WORK}/bad-lt-desync"
+  cp -R -- "$good" "$bad_lt_desync"
+  printf '\nfn pwn_lt() { x(\x27r"\\""); unsafe {} x(\x27r"\\""); }\n' >> "${bad_lt_desync}/src/lib.rs"
+  expect_fail "lifetime-r prefix unsafe smuggling" run_check "$bad_lt_desync"
+
+  local bad_rawident_desync="${TMPDIR_WORK}/bad-rawident-desync"
+  cp -R -- "$good" "$bad_rawident_desync"
+  printf '\nfn pwn_raw() { x(r#r"\\""); unsafe {} x(r#r"\\""); }\n' >> "${bad_rawident_desync}/src/lib.rs"
+  expect_fail "raw-ident r#r prefix unsafe smuggling" run_check "$bad_rawident_desync"
+
+  local bad_macro_path="${TMPDIR_WORK}/bad-macro-path"
+  cp -R -- "$good" "$bad_macro_path"
+  printf '%s\n' "macro_rules! load { (\$a:ident) => { #[\$a = \"../evil.rs\"] mod evil; }; }" "load!(path);" >> "${bad_macro_path}/src/lib.rs"
+  expect_fail "macro_rules! forwarded #[path] attribute" run_check "$bad_macro_path"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -925,7 +971,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (27/27 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (30/30 cases)\n'
 }
 
 main() {
