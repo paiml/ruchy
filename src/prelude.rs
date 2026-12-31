@@ -882,6 +882,7 @@ mod tests {
         let is_embed = |p: &&&str| p.starts_with("name = \"ruchy-embed\"\n");
         let is_grammar = |p: &&&str| p.starts_with("name = \"ruchy-grammar-oracle\"\n");
         let is_kernels = |p: &&&str| p.starts_with("name = \"ruchy-kernels\"\n");
+        let is_lambda_abi = |p: &&&str| p.starts_with("name = \"ruchy-lambda-abi\"\n");
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
         let is_oracle = |p: &&&str| p.starts_with("name = \"ruchy-oracle\"\n");
@@ -895,6 +896,7 @@ mod tests {
         let embed_count = packages.iter().filter(is_embed).count();
         let grammar_count = packages.iter().filter(is_grammar).count();
         let kernels_count = packages.iter().filter(is_kernels).count();
+        let lambda_abi_count = packages.iter().filter(is_lambda_abi).count();
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
         let oracle_count = packages.iter().filter(is_oracle).count();
@@ -907,6 +909,7 @@ mod tests {
         assert!(embed_count <= 1);
         assert!(grammar_count <= 1);
         assert!(kernels_count <= 1);
+        assert!(lambda_abi_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
         assert!(oracle_count <= 1);
@@ -921,6 +924,7 @@ mod tests {
                 + embed_count
                 + grammar_count
                 + kernels_count
+                + lambda_abi_count
                 + lean_bundle_count
                 + lower_count
                 + oracle_count
@@ -935,6 +939,7 @@ mod tests {
                 || is_embed(p)
                 || is_grammar(p)
                 || is_kernels(p)
+                || is_lambda_abi(p)
                 || is_lean_bundle(p)
                 || is_lower(p)
                 || is_oracle(p)
