@@ -245,7 +245,7 @@ impl RuchySession {
     /// Serialize this session into deterministic canonical JSON after validation.
     pub fn to_json(&self) -> Result<String, SessionError> {
         self.validate()?;
-        Ok(json::encode_session(self))
+        json::encode_session(self)
     }
 
     /// Parse and validate a [`RuchySession`] from strict RFC 8259 JSON.
@@ -345,7 +345,7 @@ impl ExperimentArtifact {
     /// Serialize this artifact to canonical JSON after verifying integrity.
     pub fn to_json(&self) -> Result<String, SessionError> {
         self.verify()?;
-        Ok(json::encode_artifact(self))
+        json::encode_artifact(self)
     }
 
     /// Parse and verify an [`ExperimentArtifact`] from strict RFC 8259 JSON.
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn json_escapes_and_surrogate_pair_roundtrip() {
         let mut session = sample_session();
-        session.cells[0] = Cell::markdown("quotes \" \\ \t \n \r \u{0001} 🚀 αβγ");
+        session.cells[1] = Cell::code("quotes \" \\ \t \n \r \u{0001} 🚀 αβγ", None, Vec::new());
         let encoded = session.to_json().expect("encode");
         let decoded = RuchySession::from_json(&encoded).expect("decode");
         assert_eq!(decoded, session);
@@ -613,27 +613,66 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unclosed_backtick_and_tilde_fences_in_markdown_cells() {
-        // Parity-inversion breakout attempt via unclosed ```
-        let mut unclosed_bt = sample_session();
-        unclosed_bt.cells[0] = Cell::markdown("Note:\n```ruchy\nlet x = 1");
-        assert!(matches!(
-            unclosed_bt.validate(),
-            Err(SessionError::InvalidCell { index: 0, .. })
-        ));
+    fn rejects_markdown_bypass_vectors_and_allows_math_inequalities() {
+        for bad in [
+            "Note:\n```ruchy\nlet x = 1",
+            "```ruchy\nlet x = 1\n```",
+            "~~~\nforever swallowed",
+            "x\r~~~",
+            "<!--\n~~~\n-->",
+            "<pre>",
+            "</script>",
+            "<?xml version=\"1.0\"?>",
+            "[a]: /u \"\n~~~\n\"\n~~~",
+            "- ~~~",
+        ] {
+            let mut s = sample_session();
+            s.cells[0] = Cell::markdown(bad);
+            assert!(
+                matches!(
+                    s.validate(),
+                    Err(SessionError::InvalidCell { index: 0, .. })
+                ),
+                "expected rejection for markdown cell: {bad:?}"
+            );
+        }
 
-        // Tilde-fence document swallow attempt via unclosed ~~~
-        let mut unclosed_tilde = sample_session();
-        unclosed_tilde.cells[0] = Cell::markdown("~~~\nforever swallowed");
-        assert!(matches!(
-            unclosed_tilde.validate(),
-            Err(SessionError::InvalidCell { index: 0, .. })
-        ));
+        // Plain math inequalities remain accepted in Markdown prose
+        let mut ok = sample_session();
+        ok.cells[0] = Cell::markdown("Check invariant: x < 5 && y > 3 and a <= b.");
+        ok.validate().expect("math inequalities valid");
+    }
 
-        // Properly closed fences in Markdown cells are accepted
-        let mut closed = sample_session();
-        closed.cells[0] = Cell::markdown("```ruchy\nlet x = 1\n```\n\n~~~\nok\n~~~");
-        closed.validate().expect("closed fences valid");
+    #[test]
+    fn to_json_enforces_max_json_bytes_under_escape_amplification() {
+        // 6 MiB of '\u{0001}' passes MAX_TOTAL_CONTENT_BYTES (8 MiB),
+        // but 6x JSON escaping expands it to ~36 MiB > MAX_JSON_BYTES (32 MiB).
+        let mut session = sample_session();
+        let ctrl_chunk = "\u{0001}".repeat(validate::MAX_SOURCE_BYTES);
+        session.cells = (0..6)
+            .map(|_| Cell::code(ctrl_chunk.clone(), None, Vec::new()))
+            .collect();
+        session.validate().expect("under 8 MiB raw content cap");
+        assert!(matches!(
+            session.to_json(),
+            Err(SessionError::LimitExceeded { field: "json", .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_total_outputs_cap() {
+        let mut session = sample_session();
+        let outputs: Vec<CellOutput> = (0..200).map(|_| CellOutput::Value(String::new())).collect();
+        session.cells = (0..51)
+            .map(|_| Cell::code("1", None, outputs.clone()))
+            .collect();
+        assert!(matches!(
+            session.validate(),
+            Err(SessionError::LimitExceeded {
+                field: "session.total_outputs",
+                ..
+            })
+        ));
     }
 
     #[test]

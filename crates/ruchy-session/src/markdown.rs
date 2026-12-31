@@ -23,45 +23,28 @@ pub(crate) fn safe_fence(body: &str) -> String {
     "`".repeat(width)
 }
 
-/// Return `true` if `markdown` leaves a CommonMark backtick (```` ``` ````) or
-/// tilde (`~~~`) fenced code block unclosed at the end of the cell.
+/// Validate that a [`CellKind::Markdown`] cell cannot break out of or swallow
+/// subsequent cells in the rendered CommonMark document.
 #[must_use]
-pub(crate) fn has_unclosed_fence(markdown: &str) -> bool {
-    let mut open: Option<(u8, usize)> = None;
-    for raw_line in markdown.lines() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).as_bytes();
-        let leading = line.iter().take_while(|&&b| b == b' ').count();
-        if leading > 3 {
-            continue;
-        }
-        let rest = &line[leading..];
-        open = match open {
-            None => opening_fence(rest),
-            Some((ch, min_len)) if is_closing_fence(rest, ch, min_len) => None,
-            Some(state) => Some(state),
-        };
+pub(crate) fn check_markdown_prose(source: &str) -> Option<&'static str> {
+    if source.contains('\r') {
+        return Some("markdown cell must not contain carriage return (\\r)");
     }
-    open.is_some()
+    if source.contains("```") || source.contains("~~~") {
+        return Some(
+            "markdown cell must not contain fenced code delimiters (``` or ~~~); use CellKind::Code",
+        );
+    }
+    if contains_html_tag_start(source) {
+        return Some("markdown cell must not contain raw HTML tags or comments");
+    }
+    None
 }
 
-fn opening_fence(rest: &[u8]) -> Option<(u8, usize)> {
-    let &ch = rest.first()?;
-    if ch != b'`' && ch != b'~' {
-        return None;
-    }
-    let run = rest.iter().take_while(|&&b| b == ch).count();
-    if run < 3 {
-        return None;
-    }
-    if ch == b'`' && rest[run..].contains(&b'`') {
-        return None;
-    }
-    Some((ch, run))
-}
-
-fn is_closing_fence(rest: &[u8], ch: u8, min_len: usize) -> bool {
-    let run = rest.iter().take_while(|&&b| b == ch).count();
-    run >= min_len && rest[run..].iter().all(|&b| b == b' ' || b == b'\t')
+fn contains_html_tag_start(s: &str) -> bool {
+    s.as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'<' && (w[1].is_ascii_alphabetic() || matches!(w[1], b'!' | b'?' | b'/')))
 }
 
 fn push_fenced(out: &mut String, lang: &str, body: &str) {

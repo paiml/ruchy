@@ -7,13 +7,15 @@ use crate::{Cell, CellKind, CellOutput, RuchySession, SessionError};
 pub const MAX_CELLS: usize = 10_000;
 /// Maximum number of outputs permitted on a single cell.
 pub const MAX_OUTPUTS_PER_CELL: usize = 256;
+/// Maximum total number of outputs across all cells in a session.
+pub const MAX_TOTAL_OUTPUTS: usize = 10_000;
 /// Maximum source size in bytes for a single cell (1 MiB).
 pub const MAX_SOURCE_BYTES: usize = 1_048_576;
 /// Maximum text size in bytes for a single cell output (1 MiB).
 pub const MAX_OUTPUT_BYTES: usize = 1_048_576;
-/// Maximum aggregate cell source + output content bytes per session (8 MiB),
-/// ensuring validated sessions and experiment artifacts fit inside
-/// [`crate::json::MAX_JSON_BYTES`].
+/// Maximum aggregate cell source + output content bytes per session (8 MiB).
+/// `to_json()` additionally enforces [`crate::json::MAX_JSON_BYTES`] after
+/// JSON escaping so every `Ok(json)` is guaranteed to roundtrip via `from_json()`.
 pub const MAX_TOTAL_CONTENT_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum length in bytes of `session_id` or `parent_session_id`.
 pub const MAX_ID_LEN: usize = 128;
@@ -57,6 +59,14 @@ pub(crate) fn validate_session(session: &RuchySession) -> Result<(), SessionErro
 
     validate_tags(&session.tags)?;
 
+    validate_cells(session, started, finished)
+}
+
+fn validate_cells(
+    session: &RuchySession,
+    started: crate::time::UtcTimestamp,
+    finished: Option<crate::time::UtcTimestamp>,
+) -> Result<(), SessionError> {
     if session.cells.len() > MAX_CELLS {
         return Err(SessionError::LimitExceeded {
             field: "cells",
@@ -66,6 +76,7 @@ pub(crate) fn validate_session(session: &RuchySession) -> Result<(), SessionErro
     }
 
     let mut total_content_bytes = 0usize;
+    let mut total_outputs = 0usize;
     for (idx, cell) in session.cells.iter().enumerate() {
         let cell_bytes = validate_cell(idx, cell, started, finished, session)?;
         total_content_bytes = total_content_bytes.saturating_add(cell_bytes);
@@ -74,6 +85,14 @@ pub(crate) fn validate_session(session: &RuchySession) -> Result<(), SessionErro
                 field: "session.total_content_bytes",
                 actual: total_content_bytes,
                 max: MAX_TOTAL_CONTENT_BYTES,
+            });
+        }
+        total_outputs = total_outputs.saturating_add(cell.outputs.len());
+        if total_outputs > MAX_TOTAL_OUTPUTS {
+            return Err(SessionError::LimitExceeded {
+                field: "session.total_outputs",
+                actual: total_outputs,
+                max: MAX_TOTAL_OUTPUTS,
             });
         }
     }
@@ -145,11 +164,8 @@ fn validate_markdown_cell(idx: usize, cell: &Cell) -> Result<(), SessionError> {
             reason: "markdown cells must not carry executed_at_utc",
         });
     }
-    if crate::markdown::has_unclosed_fence(&cell.source) {
-        return Err(SessionError::InvalidCell {
-            index: idx,
-            reason: "markdown cell contains an unclosed fenced code block",
-        });
+    if let Some(reason) = crate::markdown::check_markdown_prose(&cell.source) {
+        return Err(SessionError::InvalidCell { index: idx, reason });
     }
     Ok(())
 }

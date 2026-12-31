@@ -9,15 +9,18 @@ use std::fmt::Write as _;
 pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
 
-/// Serialize a validated [`RuchySession`] into deterministic canonical JSON.
-pub(crate) fn encode_session(session: &RuchySession) -> String {
+/// Serialize a validated [`RuchySession`] into deterministic canonical JSON,
+/// enforcing [`MAX_JSON_BYTES`] for exact roundtrip symmetry with [`decode_session`].
+pub(crate) fn encode_session(session: &RuchySession) -> Result<String, SessionError> {
     let mut out = String::new();
     write_session(&mut out, session);
-    out
+    check_json_len(&out)?;
+    Ok(out)
 }
 
-/// Serialize a validated [`ExperimentArtifact`] into deterministic canonical JSON.
-pub(crate) fn encode_artifact(artifact: &ExperimentArtifact) -> String {
+/// Serialize a validated [`ExperimentArtifact`] into deterministic canonical JSON,
+/// enforcing [`MAX_JSON_BYTES`] for exact roundtrip symmetry with [`decode_artifact`].
+pub(crate) fn encode_artifact(artifact: &ExperimentArtifact) -> Result<String, SessionError> {
     let mut out = String::new();
     out.push_str("{\"schema_version\":");
     write_json_str(&mut out, &artifact.schema_version);
@@ -28,7 +31,19 @@ pub(crate) fn encode_artifact(artifact: &ExperimentArtifact) -> String {
     out.push_str(",\"literate_markdown\":");
     write_json_str(&mut out, &artifact.literate_markdown);
     out.push('}');
-    out
+    check_json_len(&out)?;
+    Ok(out)
+}
+
+fn check_json_len(out: &str) -> Result<(), SessionError> {
+    if out.len() > MAX_JSON_BYTES {
+        return Err(SessionError::LimitExceeded {
+            field: "json",
+            actual: out.len(),
+            max: MAX_JSON_BYTES,
+        });
+    }
+    Ok(())
 }
 
 fn write_session(out: &mut String, session: &RuchySession) {
