@@ -364,6 +364,60 @@ pub fn r#match(r#unsafe: f64, r#fn: f64) -> f64 {
         );
         let rep5 = audit_rust_source("padded-fns", &leading_pad).expect("linear lines");
         assert_eq!(rep5.functions.len(), 1000);
+
+        let impl_spam = "impl ".repeat(20_000);
+        assert_eq!(
+            audit_rust_source("impl-spam", &impl_spam)
+                .expect("linear impl")
+                .functions
+                .len(),
+            0
+        );
+
+        let trait_spam = "trait ".repeat(20_000);
+        assert_eq!(
+            audit_rust_source("trait-spam", &trait_spam)
+                .expect("linear trait")
+                .functions
+                .len(),
+            0
+        );
+
+        let impl_empty = format!("{} {{}}", "impl a ".repeat(10_000));
+        assert_eq!(
+            audit_rust_source("impl-empty", &impl_empty)
+                .expect("linear impl empty")
+                .functions
+                .len(),
+            0
+        );
+
+        let impl_semi = format!("{} ;", "impl a ".repeat(10_000));
+        assert_eq!(
+            audit_rust_source("impl-semi", &impl_semi)
+                .expect("linear impl semi")
+                .functions
+                .len(),
+            0
+        );
+
+        let impl_open = format!("{} {{", "impl a ".repeat(10_000));
+        assert_eq!(
+            audit_rust_source("impl-open", &impl_open)
+                .expect("linear impl open")
+                .functions
+                .len(),
+            0
+        );
+
+        let unclosed_impl = "impl Foo<T> { fn bad() { unsafe {} }";
+        let rep6 = audit_rust_source("unclosed-impl", unclosed_impl).expect("audit ok");
+        assert_eq!(rep6.functions.len(), 1);
+        assert_eq!(rep6.functions[0].name, "bad");
+        assert_eq!(
+            rep6.functions[0].verdict,
+            AuditVerdict::Blocked(vec![BlockerKind::UnsafeBlock])
+        );
     }
 
     #[test]

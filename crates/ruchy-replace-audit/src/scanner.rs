@@ -333,16 +333,25 @@ fn header_has_generic(header: &[Token<'_>]) -> bool {
     header.iter().any(|t| t.text == "where")
 }
 
-fn try_generic_block_end(
+fn scan_generic_block(
     tokens: &[Token<'_>],
     brace_matches: &[Option<usize>],
     idx: usize,
+    generic_ends: &mut Vec<usize>,
 ) -> Option<usize> {
-    let BodyOpen::Found(open) = find_fn_body_open(tokens, idx + 1) else {
-        return None;
-    };
-    let close = brace_matches[open]?;
-    header_has_generic(&tokens[idx..open]).then_some(close)
+    match find_fn_body_open(tokens, idx + 1) {
+        BodyOpen::Found(open) => {
+            if let Some(close) = brace_matches[open] {
+                if header_has_generic(&tokens[idx..open]) {
+                    generic_ends.push(close);
+                }
+            }
+            Some(open + 1)
+        }
+        BodyOpen::NoBody(stop) => Some(stop + 1),
+        BodyOpen::NextFn(next_fn) => Some(next_fn),
+        BodyOpen::Eof => None,
+    }
 }
 
 fn scan_functions(
@@ -361,10 +370,11 @@ fn scan_functions(
         }
         match tokens[idx].text {
             "impl" | "trait" => {
-                if let Some(end) = try_generic_block_end(tokens, brace_matches, idx) {
-                    generic_ends.push(end);
-                }
-                idx += 1;
+                let Some(next) = scan_generic_block(tokens, brace_matches, idx, &mut generic_ends)
+                else {
+                    break;
+                };
+                idx = next;
             }
             "fn" => {
                 let in_generic = !generic_ends.is_empty();
