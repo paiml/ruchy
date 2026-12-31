@@ -887,6 +887,7 @@ mod tests {
         let is_oracle = |p: &&&str| p.starts_with("name = \"ruchy-oracle\"\n");
         let is_prof = |p: &&&str| p.starts_with("name = \"ruchy-prof\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
+        let is_replace_audit = |p: &&&str| p.starts_with("name = \"ruchy-replace-audit\"\n");
         let is_self_check = |p: &&&str| p.starts_with("name = \"ruchy-self-check\"\n");
         let is_session = |p: &&&str| p.starts_with("name = \"ruchy-session\"\n");
         assert_eq!(packages.iter().filter(ours).count(), 5);
@@ -899,6 +900,7 @@ mod tests {
         let oracle_count = packages.iter().filter(is_oracle).count();
         let prof_count = packages.iter().filter(is_prof).count();
         let quant_count = packages.iter().filter(is_quant).count();
+        let replace_audit_count = packages.iter().filter(is_replace_audit).count();
         let self_check_count = packages.iter().filter(is_self_check).count();
         let session_count = packages.iter().filter(is_session).count();
         assert!(cot_count <= 1);
@@ -910,6 +912,7 @@ mod tests {
         assert!(oracle_count <= 1);
         assert!(prof_count <= 1);
         assert!(quant_count <= 1);
+        assert!(replace_audit_count <= 1);
         assert!(self_check_count <= 1);
         assert!(session_count <= 1);
         assert_eq!(
@@ -923,6 +926,7 @@ mod tests {
                 + oracle_count
                 + prof_count
                 + quant_count
+                + replace_audit_count
                 + self_check_count
                 + session_count
         );
@@ -936,6 +940,7 @@ mod tests {
                 || is_oracle(p)
                 || is_prof(p)
                 || is_quant(p)
+                || is_replace_audit(p)
                 || is_self_check(p)
                 || is_session(p)
         }) {
