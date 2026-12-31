@@ -1,0 +1,10 @@
+[package]
+name = "cot-selfplay-pipeline"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Schema-enforced structured-CoT self-play pipeline with anti-contamination sealed-split gate, 80/20 SFT mixture builder, and strict RFC 8259 JSONL export."
+
+[workspace]
+
+[dependencies]
