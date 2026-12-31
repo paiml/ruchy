@@ -455,11 +455,11 @@ check_rust_source() {
         i += 2
         continue
       }
-      # Raw identifier: r#ident (must precede raw-string matching so r#r"..." is not mis-lexed)
+      # Raw identifier: r#ident (ASCII-only; non-ASCII falls through to fail-closed check)
       if (ch == "r" && nxt == "#" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\200-\377]/)) {
-        if (i + 2 <= n && substr(raw, i + 2, 1) ~ /[A-Za-z_\200-\377]/) {
+        if (i + 2 <= n && substr(raw, i + 2, 1) ~ /[A-Za-z_]/) {
           j = i + 2
-          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++
           code = code substr(raw, i, j - i)
           i = j
           continue
@@ -543,17 +543,17 @@ check_rust_source() {
           code = code " "
           i += 6
           continue
-        } else if (i + 3 <= n && substr(raw, i + 1, 2) == "r#" && substr(raw, i + 3, 1) ~ /[A-Za-z_\200-\377]/) {
-          # Raw lifetime token: tick + r#ident
+        } else if (i + 3 <= n && substr(raw, i + 1, 2) == "r#" && substr(raw, i + 3, 1) ~ /[A-Za-z_]/) {
+          # Raw lifetime token: tick + r#ident (ASCII-only; non-ASCII falls through)
           j = i + 3
-          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++
           code = code substr(raw, i, j - i)
           i = j
           continue
-        } else if (i + 1 <= n && nxt ~ /[A-Za-z_\200-\377]/) {
-          # Lifetime token: tick + ident (consumed atomically so tick-r before quote is not mis-lexed)
+        } else if (i + 1 <= n && nxt ~ /[A-Za-z_]/) {
+          # Lifetime token: tick + ident (ASCII-only; non-ASCII falls through)
           j = i + 1
-          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_\200-\377]/) j++
+          while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++
           code = code substr(raw, i, j - i)
           i = j
           continue
@@ -1002,6 +1002,22 @@ run_self_test() {
   printf '\nmod r#evil;\n' >> "${bad_mod_raw}/src/lib.rs"
   expect_fail "raw-ident external mod declaration" run_check "$bad_mod_raw"
 
+  # 4h. Non-ASCII U+0085 after lifetime / raw-ident / raw-lifetime before raw string
+  local bad_lt_pws="${TMPDIR_WORK}/bad-lt-pws"
+  cp -R -- "$good" "$bad_lt_pws"
+  printf '\nfn pwn() { let _ = stringify!(\x27a\302\205r"\\"); unsafe {} // "\n}\n' >> "${bad_lt_pws}/src/lib.rs"
+  expect_fail "lifetime + U+0085 + raw string desync" run_check "$bad_lt_pws"
+
+  local bad_ri_pws="${TMPDIR_WORK}/bad-ri-pws"
+  cp -R -- "$good" "$bad_ri_pws"
+  printf '\nfn pwn() { let _ = stringify!(r#a\302\205r"\\"); unsafe {} // "\n}\n' >> "${bad_ri_pws}/src/lib.rs"
+  expect_fail "raw-ident + U+0085 + raw string desync" run_check "$bad_ri_pws"
+
+  local bad_rl_pws="${TMPDIR_WORK}/bad-rl-pws"
+  cp -R -- "$good" "$bad_rl_pws"
+  printf '\nfn pwn() { let _ = stringify!(\x27r#a\302\205r"\\"); unsafe {} // "\n}\n' >> "${bad_rl_pws}/src/lib.rs"
+  expect_fail "raw-lifetime + U+0085 + raw string desync" run_check "$bad_rl_pws"
+
   # 5. Empty directory (anti-vacuity)
   local empty_dir="${TMPDIR_WORK}/empty-dir"
   mkdir -p -- "$empty_dir"
@@ -1031,7 +1047,7 @@ run_self_test() {
     return 1
   }
 
-  printf 'verify-cot-selfplay-pipeline: self-test PASS (34/34 cases)\n'
+  printf 'verify-cot-selfplay-pipeline: self-test PASS (37/37 cases)\n'
 }
 
 main() {
