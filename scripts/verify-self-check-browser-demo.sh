@@ -692,7 +692,7 @@ check_lib_exports() {
         gsub(/\(/, "\\(", esc)
         if (code ~ "^[[:space:]]*" esc "([^A-Za-z0-9_]|$)") {
           if (pending_cfg) {
-            fail("required top-level export must not be gated by #[cfg/cfg_attr]: " pat)
+            fail("required top-level export must not be gated by #[cfg/cfg_attr/test/bench]: " pat)
           }
           found_top[pat] = 1
         }
@@ -710,7 +710,7 @@ check_lib_exports() {
         mname = req_meth[i]
         if (code ~ "^[[:space:]]*pub fn " mname "\\(") {
           if (pending_impl_cfg) {
-            fail("required SelfCheckReport method must not be gated by #[cfg/cfg_attr]: pub fn " mname "(")
+            fail("required SelfCheckReport method must not be gated by #[cfg/cfg_attr/test/bench]: pub fn " mname "(")
           }
           found_meth[mname] = 1
         }
@@ -720,10 +720,10 @@ check_lib_exports() {
       }
     }
     update_depths(code)
-    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
+    if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) {
       pending_cfg = 1
     }
-    if (line_impl_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) {
+    if (line_impl_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) {
       pending_impl_cfg = 1
     }
   }
@@ -980,6 +980,12 @@ run_self_test() {
   awk '{ if (index($0, "pub fn verify_all(") > 0) print "# [\n cfg_attr(all(), cfg(any()))\n]"; print }' "$(to_safe_path "$cfg_attr_dir/src/lib.rs")" > "$cfg_attr_dir/src/lib.rs.tmp"
   mv -- "$cfg_attr_dir/src/lib.rs.tmp" "$cfg_attr_dir/src/lib.rs"
   expect_fail "multi-line spaced #[cfg_attr] gated pub fn verify_all" "$cfg_attr_dir"
+
+  local test_fn_dir="$TMPDIR_WORK/test-attr-fn"
+  make_fixture_copy "$src_crate" "$test_fn_dir"
+  awk '{ if (index($0, "pub fn verify_all(") > 0) print "#[test]"; print }' "$(to_safe_path "$test_fn_dir/src/lib.rs")" > "$test_fn_dir/src/lib.rs.tmp"
+  mv -- "$test_fn_dir/src/lib.rs.tmp" "$test_fn_dir/src/lib.rs"
+  expect_fail "#[test] gated pub fn verify_all" "$test_fn_dir"
 
   local cfg_meth_dir="$TMPDIR_WORK/cfg-method"
   make_fixture_copy "$src_crate" "$cfg_meth_dir"

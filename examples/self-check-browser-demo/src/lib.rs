@@ -51,22 +51,58 @@ pub mod plain_rust {
         }
     }
 
-    /// Computes linear interpolation `a + (b - a) * t`.
+    /// Computes linear interpolation between `a` and `b` at factor `t`.
+    ///
+    /// Avoids intermediate `b - a` overflow on extreme opposite-sign finite
+    /// endpoints by falling back to `(1.0 - t) * a + t * b`.
     #[must_use]
     pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+        if a.is_finite() && b.is_finite() {
+            if t == 0.0 {
+                return a;
+            }
+            if t == 1.0 {
+                return b;
+            }
+            let delta = b - a;
+            if !delta.is_finite() {
+                return (1.0 - t) * a + t * b;
+            }
+            return a + delta * t;
+        }
         a + (b - a) * t
+    }
+
+    fn smoothstep_boundary(edge0: f64, edge1: f64, x: f64) -> Option<f64> {
+        let rising = edge0 < edge1;
+        if (rising && x <= edge0) || (!rising && x >= edge0) {
+            return Some(0.0);
+        }
+        if (rising && x >= edge1) || (!rising && x <= edge1) {
+            return Some(1.0);
+        }
+        None
     }
 
     /// Computes cubic Hermite smoothstep over `[edge0, edge1]`.
     ///
     /// Returns `f64::NAN` when any argument is `NaN` or `edge0 == edge1`.
+    /// Pre-clamps at both edges and half-scales when `edge1 - edge0` overflows
+    /// on extreme finite endpoints.
     #[must_use]
     pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
         if edge0.is_nan() || edge1.is_nan() || x.is_nan() || edge0 == edge1 {
             return f64::NAN;
         }
+        if let Some(bound) = smoothstep_boundary(edge0, edge1, x) {
+            return bound;
+        }
         let denom = edge1 - edge0;
-        let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+        let t = if denom.is_finite() {
+            ((x - edge0) / denom).clamp(0.0, 1.0)
+        } else {
+            ((0.5 * x - 0.5 * edge0) / (0.5 * edge1 - 0.5 * edge0)).clamp(0.0, 1.0)
+        };
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -160,11 +196,35 @@ pub mod ruchy_emitted {
         }
     }
 
-    /// Ruchy-emitted linear interpolation `a + (b - a) * t`.
+    /// Ruchy-emitted linear interpolation between `a` and `b` at factor `t`.
     #[must_use]
     pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
+        if a.is_finite() && b.is_finite() {
+            if t == 0.0 {
+                return a;
+            }
+            if t == 1.0 {
+                return b;
+            }
+            let delta: f64 = b - a;
+            if !delta.is_finite() {
+                return (1.0 - t) * a + t * b;
+            }
+            return a + delta * t;
+        }
         let delta: f64 = b - a;
         a + delta * t
+    }
+
+    fn smoothstep_boundary(edge0: f64, edge1: f64, x: f64) -> Option<f64> {
+        let rising: bool = edge0 < edge1;
+        if (rising && x <= edge0) || (!rising && x >= edge0) {
+            return Some(0.0);
+        }
+        if (rising && x >= edge1) || (!rising && x <= edge1) {
+            return Some(1.0);
+        }
+        None
     }
 
     /// Ruchy-emitted cubic Hermite smoothstep over `[edge0, edge1]`.
@@ -173,8 +233,15 @@ pub mod ruchy_emitted {
         if edge0.is_nan() || edge1.is_nan() || x.is_nan() || edge0 == edge1 {
             return f64::NAN;
         }
+        if let Some(bound) = smoothstep_boundary(edge0, edge1, x) {
+            return bound;
+        }
         let span: f64 = edge1 - edge0;
-        let raw_t: f64 = (x - edge0) / span;
+        let raw_t: f64 = if span.is_finite() {
+            (x - edge0) / span
+        } else {
+            (0.5 * x - 0.5 * edge0) / (0.5 * edge1 - 0.5 * edge0)
+        };
         let t: f64 = raw_t.clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
@@ -1155,6 +1222,9 @@ fn run_lerp_suite() -> Result<KernelResult, ReportError> {
         (-5.0, 5.0, 0.5),
         (-0.0, 0.0, 0.0),
         (-min_sub, min_sub, 0.5),
+        (-f64::MAX, f64::MAX, 0.0),
+        (-f64::MAX, f64::MAX, 0.5),
+        (-f64::MAX, f64::MAX, 1.0),
         (1.0, f64::INFINITY, 0.5),
         (1.0, f64::NEG_INFINITY, 0.5),
         (f64::NAN, 1.0, 0.5),
@@ -1180,6 +1250,9 @@ fn run_smoothstep_suite() -> Result<KernelResult, ReportError> {
         (0.0, 1.0, min_sub),
         (0.0, 1.0, f64::INFINITY),
         (0.0, 1.0, f64::NEG_INFINITY),
+        (-f64::MAX, f64::MAX, f64::MAX),
+        (-f64::MAX, f64::MAX, 0.0),
+        (f64::MAX, -f64::MAX, -f64::MAX),
         (1.0, 1.0, 1.0),
         (0.0, 1.0, f64::NAN),
     ];
@@ -1271,7 +1344,13 @@ mod tests {
         assert_eq!(ruchy_emitted::dot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]), 32.0);
         assert!((plain_rust::sigmoid(0.0) - 0.5).abs() < 1e-15);
         assert_eq!(plain_rust::lerp(2.0, 10.0, 0.25), 4.0);
+        assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 0.0), -f64::MAX);
+        assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 0.5), 0.0);
+        assert_eq!(plain_rust::lerp(-f64::MAX, f64::MAX, 1.0), f64::MAX);
         assert_eq!(plain_rust::smoothstep(0.0, 1.0, 0.5), 0.5);
+        assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, f64::MAX), 1.0);
+        assert_eq!(plain_rust::smoothstep(-f64::MAX, f64::MAX, 0.0), 0.5);
+        assert_eq!(plain_rust::smoothstep(f64::MAX, -f64::MAX, -f64::MAX), 1.0);
         assert_eq!(plain_rust::tanh(0.0).to_bits(), 0.0_f64.to_bits());
         assert_eq!(plain_rust::tanh(-0.0).to_bits(), (-0.0_f64).to_bits());
         let clamped = plain_rust::clamp_norm(&[3.0, 4.0], 2.5);
