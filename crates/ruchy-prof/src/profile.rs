@@ -137,6 +137,7 @@ impl Profiler {
     }
 
     /// Ingest one `TraceEvent`, validating monotonicity, stack balance, and depth.
+    /// Atomic: if an error is returned, profiler state is left completely unchanged.
     pub fn push(&mut self, event: TraceEvent) -> Result<(), ProfError> {
         let tick = match event {
             TraceEvent::Enter { tick, .. } | TraceEvent::Exit { tick, .. } => tick,
@@ -146,16 +147,18 @@ impl Profiler {
                 return Err(ProfError::NonMonotonicTick { prev, got: tick });
             }
         }
-        self.last_tick = Some(tick);
-        self.total_events = self
+        let next_events = self
             .total_events
             .checked_add(1)
             .ok_or(ProfError::TickOverflow)?;
 
         match event {
-            TraceEvent::Enter { func_idx, tick } => self.on_enter(func_idx, tick),
-            TraceEvent::Exit { func_idx, tick } => self.on_exit(func_idx, tick),
+            TraceEvent::Enter { func_idx, tick } => self.on_enter(func_idx, tick)?,
+            TraceEvent::Exit { func_idx, tick } => self.on_exit(func_idx, tick)?,
         }
+        self.last_tick = Some(tick);
+        self.total_events = next_events;
+        Ok(())
     }
 
     /// Ingest a slice of events in order.
@@ -172,23 +175,34 @@ impl Profiler {
                 max: self.max_depth,
             });
         }
+        let next_depth = self
+            .active_depth
+            .get(&func_idx)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(ProfError::TickOverflow)?;
+        let next_calls = self
+            .stats
+            .get(&func_idx)
+            .map_or(0, |a| a.calls)
+            .checked_add(1)
+            .ok_or(ProfError::TickOverflow)?;
+
         self.stack.push(Frame {
             func_idx,
             enter_tick: tick,
             child_ticks: 0,
         });
-        let depth = self.active_depth.entry(func_idx).or_insert(0);
-        *depth = depth.checked_add(1).ok_or(ProfError::TickOverflow)?;
-        let acc = self.stats.entry(func_idx).or_default();
-        acc.calls = acc.calls.checked_add(1).ok_or(ProfError::TickOverflow)?;
+        self.active_depth.insert(func_idx, next_depth);
+        self.stats.entry(func_idx).or_default().calls = next_calls;
         Ok(())
     }
 
     fn on_exit(&mut self, func_idx: u32, tick: u64) -> Result<(), ProfError> {
-        let frame = match self.stack.pop() {
-            Some(f) if f.func_idx == func_idx => f,
-            Some(f) => {
-                self.stack.push(f);
+        let frame = match self.stack.last() {
+            Some(&f) if f.func_idx == func_idx => f,
+            Some(&f) => {
                 return Err(ProfError::MismatchedExit {
                     expected: Some(f.func_idx),
                     got: func_idx,
@@ -206,36 +220,59 @@ impl Profiler {
         let exclusive = elapsed
             .checked_sub(frame.child_ticks)
             .ok_or(ProfError::TickOverflow)?;
-
-        let depth = self
+        let cur_depth = self
             .active_depth
-            .get_mut(&func_idx)
+            .get(&func_idx)
+            .copied()
+            .filter(|&d| d > 0)
             .ok_or(ProfError::TickOverflow)?;
-        *depth -= 1;
-        let is_outermost = *depth == 0;
+        let is_outermost = cur_depth == 1;
 
-        let acc = self.stats.entry(func_idx).or_default();
-        acc.exclusive_ticks = acc
-            .exclusive_ticks
+        let cur_acc = self.stats.get(&func_idx);
+        let next_excl = cur_acc
+            .map_or(0, |a| a.exclusive_ticks)
             .checked_add(exclusive)
             .ok_or(ProfError::TickOverflow)?;
-        if is_outermost {
-            acc.inclusive_ticks = acc
-                .inclusive_ticks
+        let next_incl = if is_outermost {
+            cur_acc
+                .map_or(0, |a| a.inclusive_ticks)
                 .checked_add(elapsed)
-                .ok_or(ProfError::TickOverflow)?;
-        }
-
-        if let Some(parent) = self.stack.last_mut() {
-            parent.child_ticks = parent
-                .child_ticks
-                .checked_add(elapsed)
-                .ok_or(ProfError::TickOverflow)?;
+                .ok_or(ProfError::TickOverflow)?
         } else {
-            self.total_ticks = self
-                .total_ticks
-                .checked_add(elapsed)
-                .ok_or(ProfError::TickOverflow)?;
+            cur_acc.map_or(0, |a| a.inclusive_ticks)
+        };
+        let parent_next = if self.stack.len() >= 2 {
+            Some(
+                self.stack[self.stack.len() - 2]
+                    .child_ticks
+                    .checked_add(elapsed)
+                    .ok_or(ProfError::TickOverflow)?,
+            )
+        } else {
+            None
+        };
+        let total_next = if parent_next.is_none() {
+            Some(
+                self.total_ticks
+                    .checked_add(elapsed)
+                    .ok_or(ProfError::TickOverflow)?,
+            )
+        } else {
+            None
+        };
+
+        // Commit all mutations only after every check succeeds.
+        self.stack.pop();
+        self.active_depth.insert(func_idx, cur_depth - 1);
+        let acc = self.stats.entry(func_idx).or_default();
+        acc.exclusive_ticks = next_excl;
+        acc.inclusive_ticks = next_incl;
+        if let Some(child_ticks) = parent_next {
+            if let Some(parent) = self.stack.last_mut() {
+                parent.child_ticks = child_ticks;
+            }
+        } else if let Some(total) = total_next {
+            self.total_ticks = total;
         }
         Ok(())
     }
@@ -347,7 +384,7 @@ fn classify(before: u64, after: u64, threshold: f64) -> DiffStatus {
     if before == 0 {
         return DiffStatus::Regressed;
     }
-    let rel = (after as f64 - before as f64) / (before as f64);
+    let rel = (i128::from(after) - i128::from(before)) as f64 / (before as f64);
     if rel > threshold {
         DiffStatus::Regressed
     } else if rel < -threshold {

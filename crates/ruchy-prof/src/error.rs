@@ -21,6 +21,10 @@ pub enum ProfError {
     },
     /// Unconsumed trailing bytes inside a structured section payload.
     TrailingSectionBytes { section_id: u8, remaining: usize },
+    /// Unknown WASM section ID (> 12).
+    InvalidSectionId(u8),
+    /// Duplicate or out-of-order non-custom WASM section.
+    OutOfOrderSection { prev: u8, got: u8 },
     /// Function section count does not match Code section body count.
     FuncCodeCountMismatch { declared: usize, bodies: usize },
     /// Invalid UTF-8 in a WASM identifier or custom section name.
@@ -66,6 +70,10 @@ impl fmt::Display for ProfError {
                 section_id,
                 remaining,
             } => write!(f, "section {section_id} has {remaining} trailing bytes"),
+            Self::InvalidSectionId(id) => write!(f, "unknown WASM section id {id}"),
+            Self::OutOfOrderSection { prev, got } => {
+                write!(f, "duplicate or out-of-order section {got} after {prev}")
+            }
             Self::FuncCodeCountMismatch { declared, bodies } => {
                 write!(
                     f,

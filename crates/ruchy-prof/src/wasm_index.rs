@@ -63,9 +63,11 @@ impl WasmModuleIndex {
         let mut body_sizes: Option<Vec<u32>> = None;
         let mut exports: BTreeMap<u32, String> = BTreeMap::new();
         let mut custom_names: BTreeMap<u32, String> = BTreeMap::new();
+        let mut last_section: Option<(u8, u8)> = None;
 
         while !cur.is_empty() {
             let section_id = cur.read_u8("section id")?;
+            check_section_order(section_id, &mut last_section)?;
             let declared = cur.read_u32_leb("section size")? as usize;
             let remaining = cur.remaining();
             if declared > remaining {
@@ -87,45 +89,13 @@ impl WasmModuleIndex {
             )?;
         }
 
-        let bodies = body_sizes.unwrap_or_default();
-        if defined_count != bodies.len() {
-            return Err(ProfError::FuncCodeCountMismatch {
-                declared: defined_count,
-                bodies: bodies.len(),
-            });
-        }
-
-        let imported_count = u32::try_from(imported.len()).map_err(|_| ProfError::TickOverflow)?;
-        let defined_u32 = u32::try_from(defined_count).map_err(|_| ProfError::TickOverflow)?;
-        let mut functions = imported;
-        for (i, body_bytes) in bodies.into_iter().enumerate() {
-            let idx = imported_count
-                .checked_add(i as u32)
-                .ok_or(ProfError::TickOverflow)?;
-            functions.push(FunctionMeta {
-                idx,
-                name: None,
-                exported_name: None,
-                body_bytes,
-                imported: false,
-            });
-        }
-        for (idx, exp_name) in exports {
-            if let Some(meta) = functions.get_mut(idx as usize) {
-                meta.exported_name = Some(exp_name);
-            }
-        }
-        for (idx, name) in custom_names {
-            if let Some(meta) = functions.get_mut(idx as usize) {
-                meta.name = Some(name);
-            }
-        }
-
-        Ok(Self {
-            functions,
-            imported_count,
-            defined_count: defined_u32,
-        })
+        build_module_index(
+            imported,
+            defined_count,
+            body_sizes.unwrap_or_default(),
+            exports,
+            custom_names,
+        )
     }
 
     /// Look up function metadata by index.
@@ -138,6 +108,71 @@ impl WasmModuleIndex {
         self.get(func_idx)
             .map_or_else(|| format!("func_{func_idx}"), FunctionMeta::display_name)
     }
+}
+
+fn check_section_order(
+    section_id: u8,
+    last_section: &mut Option<(u8, u8)>,
+) -> Result<(), ProfError> {
+    if section_id == 0 {
+        return Ok(());
+    }
+    let rank = section_rank(section_id)?;
+    if let Some((prev_id, prev_rank)) = *last_section {
+        if rank <= prev_rank {
+            return Err(ProfError::OutOfOrderSection {
+                prev: prev_id,
+                got: section_id,
+            });
+        }
+    }
+    *last_section = Some((section_id, rank));
+    Ok(())
+}
+
+fn build_module_index(
+    imported: Vec<FunctionMeta>,
+    defined_count: usize,
+    bodies: Vec<u32>,
+    exports: BTreeMap<u32, String>,
+    custom_names: BTreeMap<u32, String>,
+) -> Result<WasmModuleIndex, ProfError> {
+    if defined_count != bodies.len() {
+        return Err(ProfError::FuncCodeCountMismatch {
+            declared: defined_count,
+            bodies: bodies.len(),
+        });
+    }
+    let imported_count = u32::try_from(imported.len()).map_err(|_| ProfError::TickOverflow)?;
+    let defined_u32 = u32::try_from(defined_count).map_err(|_| ProfError::TickOverflow)?;
+    let mut functions = imported;
+    for (i, body_bytes) in bodies.into_iter().enumerate() {
+        let idx = imported_count
+            .checked_add(i as u32)
+            .ok_or(ProfError::TickOverflow)?;
+        functions.push(FunctionMeta {
+            idx,
+            name: None,
+            exported_name: None,
+            body_bytes,
+            imported: false,
+        });
+    }
+    for (idx, exp_name) in exports {
+        if let Some(meta) = functions.get_mut(idx as usize) {
+            meta.exported_name = Some(exp_name);
+        }
+    }
+    for (idx, name) in custom_names {
+        if let Some(meta) = functions.get_mut(idx as usize) {
+            meta.name = Some(name);
+        }
+    }
+    Ok(WasmModuleIndex {
+        functions,
+        imported_count,
+        defined_count: defined_u32,
+    })
 }
 
 fn parse_section(
@@ -181,6 +216,16 @@ fn parse_section(
     Ok(())
 }
 
+fn section_rank(section_id: u8) -> Result<u8, ProfError> {
+    match section_id {
+        1..=9 => Ok(section_id),
+        12 => Ok(10), // DataCount precedes Code (10)
+        10 => Ok(11),
+        11 => Ok(12),
+        other => Err(ProfError::InvalidSectionId(other)),
+    }
+}
+
 fn ensure_consumed(section_id: u8, cur: &Cursor<'_>) -> Result<(), ProfError> {
     if !cur.is_empty() {
         return Err(ProfError::TrailingSectionBytes {
@@ -221,6 +266,10 @@ fn parse_import_section(
                 let _val_type = cur.read_u8("import global val type")?;
                 let _mutability = cur.read_u8("import global mutability")?;
             }
+            0x04 => {
+                let _attr = cur.read_u8("import tag attribute")?;
+                let _type_idx = cur.read_u32_leb("import tag type")?;
+            }
             other => return Err(ProfError::InvalidImportKind(other)),
         }
     }
@@ -229,11 +278,23 @@ fn parse_import_section(
 
 fn skip_limits(cur: &mut Cursor<'_>) -> Result<(), ProfError> {
     let flag = cur.read_u8("limits flag")?;
-    let _min = cur.read_u32_leb("limits min")?;
     match flag {
-        0x00 => Ok(()),
-        0x01 => {
+        0x00 => {
+            let _min = cur.read_u32_leb("limits min")?;
+            Ok(())
+        }
+        0x01 | 0x03 => {
+            let _min = cur.read_u32_leb("limits min")?;
             let _max = cur.read_u32_leb("limits max")?;
+            Ok(())
+        }
+        0x04 => {
+            let _min = cur.read_u64_leb("limits64 min")?;
+            Ok(())
+        }
+        0x05 | 0x07 => {
+            let _min = cur.read_u64_leb("limits64 min")?;
+            let _max = cur.read_u64_leb("limits64 max")?;
             Ok(())
         }
         other => Err(ProfError::InvalidLimitFlag(other)),
@@ -253,7 +314,7 @@ fn parse_export_section(
             0x00 => {
                 exports.entry(idx).or_insert(name);
             }
-            0x01..=0x03 => {}
+            0x01..=0x04 => {}
             other => return Err(ProfError::InvalidExportKind(other)),
         }
     }
@@ -296,7 +357,9 @@ fn parse_custom_section(
             for _ in 0..count {
                 let func_idx = sub.read_u32_leb("function name index")?;
                 let func_name = sub.read_str("function name")?;
-                custom_names.insert(func_idx, func_name);
+                if !func_name.is_empty() {
+                    custom_names.insert(func_idx, func_name);
+                }
             }
             ensure_consumed(0, &sub)?;
         }
@@ -351,8 +414,8 @@ impl<'a> Cursor<'a> {
     }
 
     /// Strictly bounded unsigned 32-bit LEB128 decoder.
-    /// Rejects overlong (>5 bytes), overflowing (5th byte >= 0x10), and non-minimal
-    /// trailing-zero encodings (multi-byte encoding whose final byte is `0x00`).
+    /// Allows valid WASM padded encodings up to 5 bytes while rejecting >5 bytes
+    /// and overflowing 5th bytes (`>= 0x10`).
     fn read_u32_leb(&mut self, context: &'static str) -> Result<u32, ProfError> {
         let mut result: u32 = 0;
         let mut shift: u32 = 0;
@@ -361,10 +424,25 @@ impl<'a> Cursor<'a> {
             if step == 4 && byte >= 0x10 {
                 return Err(ProfError::InvalidLeb128 { context });
             }
-            if step > 0 && byte == 0x00 {
+            result |= u32::from(byte & 0x7f) << shift;
+            if (byte & 0x80) == 0 {
+                return Ok(result);
+            }
+            shift += 7;
+        }
+        Err(ProfError::InvalidLeb128 { context })
+    }
+
+    /// Strictly bounded unsigned 64-bit LEB128 decoder (memory64 limits).
+    fn read_u64_leb(&mut self, context: &'static str) -> Result<u64, ProfError> {
+        let mut result: u64 = 0;
+        let mut shift: u32 = 0;
+        for step in 0..10_u8 {
+            let byte = self.read_u8(context)?;
+            if step == 9 && byte >= 0x02 {
                 return Err(ProfError::InvalidLeb128 { context });
             }
-            result |= u32::from(byte & 0x7f) << shift;
+            result |= u64::from(byte & 0x7f) << shift;
             if (byte & 0x80) == 0 {
                 return Ok(result);
             }

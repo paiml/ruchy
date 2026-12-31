@@ -13,7 +13,7 @@ pub use profile::{
     diff_profiles, DiffStatus, FunctionDiff, FunctionProfile, ProfileDiff, ProfileSummary,
     Profiler, TraceEvent, DEFAULT_MAX_DEPTH,
 };
-pub use report::escape_json_str;
+pub use report::{escape_json_str, sanitize_md_code_cell};
 pub use wasm_index::{FunctionMeta, WasmModuleIndex};
 
 #[cfg(test)]
@@ -157,12 +157,39 @@ mod tests {
             WasmModuleIndex::parse(&overflow_leb),
             Err(ProfError::InvalidLeb128 { .. })
         ));
-        // Non-minimal LEB128 (trailing zero byte)
-        let non_minimal = [0x00, b'a', b's', b'm', 1, 0, 0, 0, 3, 0x81, 0x00];
-        assert!(matches!(
-            WasmModuleIndex::parse(&non_minimal),
-            Err(ProfError::InvalidLeb128 { .. })
-        ));
+        // Padded 5-byte LEB128 (valid per WASM 1.0, emitted by rustc/wasm-ld) is accepted.
+        let padded = [
+            0x00, b'a', b's', b'm', 1, 0, 0, 0, 3, 0x81, 0x80, 0x80, 0x80, 0x00, 0x00, 10, 0x01,
+            0x00,
+        ];
+        assert!(WasmModuleIndex::parse(&padded).is_ok());
+        // Unknown section id (> 12) rejected.
+        let unknown_sec = [0x00, b'a', b's', b'm', 1, 0, 0, 0, 0xff, 0x00];
+        assert_eq!(
+            WasmModuleIndex::parse(&unknown_sec),
+            Err(ProfError::InvalidSectionId(0xff))
+        );
+        // Duplicate non-custom section rejected.
+        let mut dup_sec = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut dup_sec, 3, &[0x00]);
+        push_section(&mut dup_sec, 3, &[0x00]);
+        assert_eq!(
+            WasmModuleIndex::parse(&dup_sec),
+            Err(ProfError::OutOfOrderSection { prev: 3, got: 3 })
+        );
+        // Out-of-order sections (Code before Function) rejected.
+        let mut ooo_sec = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut ooo_sec, 10, &[0x00]);
+        push_section(&mut ooo_sec, 3, &[0x00]);
+        assert_eq!(
+            WasmModuleIndex::parse(&ooo_sec),
+            Err(ProfError::OutOfOrderSection { prev: 10, got: 3 })
+        );
+        // DataCount (12) before Code (10) is valid per WASM 2.0.
+        let mut dc_ok = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        push_section(&mut dc_ok, 12, &[0x00]);
+        push_section(&mut dc_ok, 10, &[0x00]);
+        assert!(WasmModuleIndex::parse(&dc_ok).is_ok());
         // Section size exceeds remaining bytes
         let oob = [0x00, b'a', b's', b'm', 1, 0, 0, 0, 3, 0x20, 0x01, 0x00];
         assert!(matches!(
@@ -333,7 +360,7 @@ mod tests {
                 tick: u64::MAX
             })
             .is_ok());
-        // Second full-range span in a fresh profiler triggers checked_add overflow on total_ticks
+        // Full u64::MAX span succeeds without overflow.
         let mut p2 = Profiler::default();
         p2.push(TraceEvent::Enter {
             func_idx: 1,
@@ -346,6 +373,132 @@ mod tests {
         })
         .unwrap();
         assert_eq!(p2.finish(None).unwrap().total_ticks, u64::MAX);
+    }
+
+    #[test]
+    fn profiler_push_is_atomic_on_error() {
+        let mut p = Profiler::new(1);
+        p.push(TraceEvent::Enter {
+            func_idx: 0,
+            tick: 10,
+        })
+        .unwrap();
+        // Rejected StackDepthExceeded must not advance last_tick or total_events.
+        assert_eq!(
+            p.push(TraceEvent::Enter {
+                func_idx: 1,
+                tick: 50,
+            }),
+            Err(ProfError::StackDepthExceeded { max: 1 })
+        );
+        // Rejected MismatchedExit must not advance last_tick or total_events.
+        assert_eq!(
+            p.push(TraceEvent::Exit {
+                func_idx: 9,
+                tick: 60,
+            }),
+            Err(ProfError::MismatchedExit {
+                expected: Some(0),
+                got: 9,
+            })
+        );
+        // Valid exit at tick 25 (< 50, >= 10) still succeeds because failed pushes were atomic.
+        p.push(TraceEvent::Exit {
+            func_idx: 0,
+            tick: 25,
+        })
+        .unwrap();
+        let sum = p.finish(None).unwrap();
+        assert_eq!(sum.total_events, 2);
+        assert_eq!(sum.total_ticks, 15);
+    }
+
+    #[test]
+    fn wasm_index_supports_memory64_tag_and_ignores_empty_names() {
+        let mut wasm = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        let mut imp = Vec::new();
+        push_leb(&mut imp, 3);
+        // Shared memory (0x03)
+        push_str(&mut imp, "env");
+        push_str(&mut imp, "shm");
+        imp.push(0x02);
+        imp.push(0x03);
+        push_leb(&mut imp, 1);
+        push_leb(&mut imp, 4);
+        // Memory64 (0x05)
+        push_str(&mut imp, "env");
+        push_str(&mut imp, "mem64");
+        imp.push(0x02);
+        imp.push(0x05);
+        push_leb(&mut imp, 1);
+        push_leb(&mut imp, 8);
+        // Tag import (0x04)
+        push_str(&mut imp, "env");
+        push_str(&mut imp, "exn");
+        imp.push(0x04);
+        imp.push(0x00);
+        push_leb(&mut imp, 0);
+        push_section(&mut wasm, 2, &imp);
+
+        push_section(&mut wasm, 3, &[0x01, 0x00]);
+        let mut exp = Vec::new();
+        push_leb(&mut exp, 1);
+        push_str(&mut exp, "tag0");
+        exp.push(0x04);
+        push_leb(&mut exp, 0);
+        push_section(&mut wasm, 7, &exp);
+
+        let mut code = Vec::new();
+        push_leb(&mut code, 1);
+        push_leb(&mut code, 2);
+        code.extend_from_slice(&[0x00, 0x0b]);
+        push_section(&mut wasm, 10, &code);
+
+        // Custom "name" section with empty name for func 0 -> must keep fallback "func_0"
+        let mut sub1 = Vec::new();
+        push_leb(&mut sub1, 1);
+        push_leb(&mut sub1, 0);
+        push_str(&mut sub1, "");
+        let mut custom = Vec::new();
+        push_str(&mut custom, "name");
+        custom.push(1);
+        push_leb(&mut custom, sub1.len() as u32);
+        custom.extend_from_slice(&sub1);
+        push_section(&mut wasm, 0, &custom);
+
+        let idx = WasmModuleIndex::parse(&wasm).expect("valid wasm 2.0");
+        assert_eq!(idx.display_name(0), "func_0");
+    }
+
+    #[test]
+    fn markdown_sanitizes_injection_vectors_and_infinite_speedup() {
+        let hostile = "evil\n| injected |\r`code`\\|\x1b[31m";
+        let cell = sanitize_md_code_cell(hostile);
+        assert!(!cell.contains('\n'));
+        assert!(!cell.contains('\r'));
+        assert!(!cell.contains('\x1b'));
+        assert!(cell.starts_with("``") && cell.ends_with("``"));
+        assert!(cell.contains("\\\\\\|"));
+
+        // Baseline non-zero, candidate zero -> "n/a" in Markdown, never "infx"
+        let mut base = Profiler::default();
+        base.extend(&[
+            TraceEvent::Enter {
+                func_idx: 0,
+                tick: 0,
+            },
+            TraceEvent::Exit {
+                func_idx: 0,
+                tick: 100,
+            },
+        ])
+        .unwrap();
+        let base_sum = base.finish(None).unwrap();
+        let cand_sum = Profiler::default().finish(None).unwrap();
+        let diff = diff_profiles(&base_sum, &cand_sum, 0.02);
+        let md = diff.to_markdown();
+        assert!(!md.contains("infx"), "unexpected infx in markdown:\n{md}");
+        assert!(md.contains("n/a"));
     }
 
     #[test]

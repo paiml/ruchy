@@ -34,6 +34,50 @@ fn fmt_json_f64(v: f64) -> String {
     }
 }
 
+fn fmt_md_speedup(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:.3}x")
+    } else {
+        "n/a".to_string()
+    }
+}
+
+/// Format an untrusted identifier as a safe CommonMark/GFM inline code span inside a table cell.
+/// Replaces control characters (`0x00..=0x1f`, `0x7f`) with `\xNN`, escapes `\` before `|`,
+/// and wraps in a backtick fence strictly longer than any contiguous backtick run inside.
+pub fn sanitize_md_code_cell(s: &str) -> String {
+    let mut clean = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => clean.push_str("\\\\"),
+            '|' => clean.push_str("\\|"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                let _ = write!(clean, "\\x{:02x}", c as u32);
+            }
+            c => clean.push(c),
+        }
+    }
+    let (mut max_run, mut cur_run) = (0usize, 0usize);
+    for b in clean.bytes() {
+        if b == b'`' {
+            cur_run += 1;
+            max_run = max_run.max(cur_run);
+        } else {
+            cur_run = 0;
+        }
+    }
+    let fence = "`".repeat(max_run + 1);
+    let pad = clean.starts_with('`')
+        || clean.ends_with('`')
+        || clean.starts_with(' ')
+        || clean.ends_with(' ');
+    if pad {
+        format!("{fence} {clean} {fence}")
+    } else {
+        format!("{fence}{clean}{fence}")
+    }
+}
+
 impl ProfileSummary {
     /// Emit canonical, deterministic RFC 8259 JSON for coding-agent consumption.
     pub fn to_json(&self) -> String {
@@ -75,10 +119,10 @@ impl ProfileSummary {
         out.push_str("| Idx | Function | Calls | Exclusive | Inclusive | Share | Bytes |\n");
         out.push_str("|---:|---|---:|---:|---:|---:|---:|\n");
         for f in &self.functions {
-            let safe_name = f.name.replace('|', "\\|");
+            let safe_name = sanitize_md_code_cell(&f.name);
             let _ = writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {} | {:.2}% | {} |",
+                "| {} | {} | {} | {} | {} | {:.2}% | {} |",
                 f.func_idx,
                 safe_name,
                 f.calls,
@@ -129,22 +173,24 @@ impl ProfileDiff {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "Baseline: {} ticks | Candidate: {} ticks | Speedup: {:.3}x\n",
-            self.baseline_total_ticks, self.candidate_total_ticks, self.speedup
+            "Baseline: {} ticks | Candidate: {} ticks | Speedup: {}\n",
+            self.baseline_total_ticks,
+            self.candidate_total_ticks,
+            fmt_md_speedup(self.speedup)
         );
         out.push_str("| Idx | Function | Baseline | Candidate | Delta | Speedup | Status |\n");
         out.push_str("|---:|---|---:|---:|---:|---:|---|\n");
         for e in &self.entries {
-            let safe_name = e.name.replace('|', "\\|");
+            let safe_name = sanitize_md_code_cell(&e.name);
             let _ = writeln!(
                 out,
-                "| {} | `{}` | {} | {} | {:+} | {:.3}x | {} |",
+                "| {} | {} | {} | {} | {:+} | {} | {} |",
                 e.func_idx,
                 safe_name,
                 e.baseline_exclusive,
                 e.candidate_exclusive,
                 e.delta_ticks,
-                e.speedup,
+                fmt_md_speedup(e.speedup),
                 status_str(e.status)
             );
         }
