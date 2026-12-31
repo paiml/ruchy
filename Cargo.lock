@@ -68,6 +68,10 @@ name = "ruchy-lower"
 version = "0.1.0"
 
 [[package]]
+name = "ruchy-oracle"
+version = "0.1.0"
+
+[[package]]
 name = "ruchy-prof"
 version = "0.1.0"
 

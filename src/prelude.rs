@@ -884,6 +884,7 @@ mod tests {
         let is_kernels = |p: &&&str| p.starts_with("name = \"ruchy-kernels\"\n");
         let is_lean_bundle = |p: &&&str| p.starts_with("name = \"ruchy-lean-bundle\"\n");
         let is_lower = |p: &&&str| p.starts_with("name = \"ruchy-lower\"\n");
+        let is_oracle = |p: &&&str| p.starts_with("name = \"ruchy-oracle\"\n");
         let is_prof = |p: &&&str| p.starts_with("name = \"ruchy-prof\"\n");
         let is_quant = |p: &&&str| p.starts_with("name = \"ruchy-quant\"\n");
         let is_self_check = |p: &&&str| p.starts_with("name = \"ruchy-self-check\"\n");
@@ -895,6 +896,7 @@ mod tests {
         let kernels_count = packages.iter().filter(is_kernels).count();
         let lean_bundle_count = packages.iter().filter(is_lean_bundle).count();
         let lower_count = packages.iter().filter(is_lower).count();
+        let oracle_count = packages.iter().filter(is_oracle).count();
         let prof_count = packages.iter().filter(is_prof).count();
         let quant_count = packages.iter().filter(is_quant).count();
         let self_check_count = packages.iter().filter(is_self_check).count();
@@ -905,6 +907,7 @@ mod tests {
         assert!(kernels_count <= 1);
         assert!(lean_bundle_count <= 1);
         assert!(lower_count <= 1);
+        assert!(oracle_count <= 1);
         assert!(prof_count <= 1);
         assert!(quant_count <= 1);
         assert!(self_check_count <= 1);
@@ -917,6 +920,7 @@ mod tests {
                 + kernels_count
                 + lean_bundle_count
                 + lower_count
+                + oracle_count
                 + prof_count
                 + quant_count
                 + self_check_count
@@ -929,6 +933,7 @@ mod tests {
                 || is_kernels(p)
                 || is_lean_bundle(p)
                 || is_lower(p)
+                || is_oracle(p)
                 || is_prof(p)
                 || is_quant(p)
                 || is_self_check(p)
