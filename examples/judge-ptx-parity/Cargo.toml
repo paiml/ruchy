@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "judge-ptx-parity"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Five-target lowering parity and PTX fault-flag verification scorecard for Ruchy #770"
+publish = false
+
+[dependencies]
