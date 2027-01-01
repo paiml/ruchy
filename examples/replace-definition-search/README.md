@@ -42,6 +42,6 @@ cargo run -- --summary
 Run the zero-Python structural verifier from the repository root:
 
 ```bash
-scripts/verify-replace-definition-search.sh --self-test
-scripts/verify-replace-definition-search.sh --check
+ruchy run scripts/verify-replace-definition-search.ruchy -- --self-test
+ruchy run scripts/verify-replace-definition-search.ruchy -- --check
 ```
