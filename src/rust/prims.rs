@@ -243,6 +243,7 @@ impl<'m> Emit<'m> {
             "clamp_f64" | "lerp_f64" | "smoothstep_f64" | "clamp_f32" | "lerp_f32"
             | "smoothstep_f32" | "fma_f32" => format!("det_{name}({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
             "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
+            "eprint" => self.io(&format!("eprint(&{})", arg(0)?), ret)?,
             "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
             "env_var" => self.io(&format!("public_env(&{})", arg(0)?), ret)?,

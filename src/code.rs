@@ -155,6 +155,7 @@ pub(crate) enum Prim {
     RemoveFile,
     Exit,
     Print,
+    Eprint,
     Exec,
     ExecOk,
     Pipe,
@@ -297,6 +298,7 @@ impl Prim {
             "remove_file" => Prim::RemoveFile,
             "exit" => Prim::Exit,
             "print" => Prim::Print,
+            "eprint" => Prim::Eprint,
             "exec" => Prim::Exec,
             "exec_ok" => Prim::ExecOk,
             "pipe" => Prim::Pipe,
@@ -367,7 +369,8 @@ impl Prim {
             | Prim::Declassify
             | Prim::RemoveFile
             | Prim::Exit
-            | Prim::Print => 1,
+            | Prim::Print
+            | Prim::Eprint => 1,
             Prim::Map
             | Prim::Fill
             | Prim::Fin

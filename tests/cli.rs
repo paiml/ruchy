@@ -1256,3 +1256,68 @@ fn io_exit_append_remove_cli_and_transpiled_parity() {
     );
     assert!(!victim.exists());
 }
+
+#[test]
+fn shebang_and_eprint_check_run_test_and_build_identically() {
+    let prog = file(
+        "shebang-eprint.ruchy",
+        concat!(
+            "#!/usr/bin/env -S ruchy run\n",
+            "def test_ok : Bool := true\n",
+            "def main : Result Nat IoError :=\n",
+            "  let n := (eprint \"hello-stderr\")?\n",
+            "  Ok n\n",
+        ),
+    );
+    let (chk_code, _, chk_err) = ruchy(&["check", &prog]);
+    assert_eq!(chk_code, OK, "check failed: {chk_err}");
+
+    let (test_code, _, test_err) = ruchy(&["test", &prog]);
+    assert_eq!(test_code, OK, "test failed: {test_err}");
+
+    let expected = (OK, "Ok 13\n".to_string(), "hello-stderr\n".to_string());
+    assert_eq!(without_lean(&["run", &prog]), expected, "run parity");
+    assert_eq!(
+        build_and_run(&prog, "shebang-eprint-bin"),
+        expected,
+        "build parity"
+    );
+
+    let line_num = file(
+        "shebang-line-num.ruchy",
+        "#!/usr/bin/env -S ruchy run\n\
+         def ok : Int := 1\n\
+         def bad : Int := \"nope\"\n",
+    );
+    let (bad_code, _, bad_err) = ruchy(&["check", &line_num]);
+    assert_ne!(bad_code, OK);
+    assert!(
+        bad_err.contains(":3:") || bad_err.contains("line 3"),
+        "expected line 3 diagnostic after shebang, got: {bad_err}"
+    );
+
+    let later = file(
+        "shebang-line2.ruchy",
+        "\n#!/usr/bin/env -S ruchy run\ndef main : Int := 1\n",
+    );
+    let (later_code, _, _) = ruchy(&["check", &later]);
+    assert_ne!(later_code, OK, "line-2 shebang must be rejected");
+}
+
+#[test]
+fn eprint_refuses_secret_at_compile_time() {
+    let leak = file(
+        "eprint-secret.ruchy",
+        concat!(
+            "def main : Result Nat IoError :=\n",
+            "  let s := (secret_env \"HOME\")?\n",
+            "  eprint s\n",
+        ),
+    );
+    let (code, _, err) = ruchy(&["check", &leak]);
+    assert_ne!(code, OK, "eprint must reject secret Str at compile time");
+    assert!(
+        err.contains("secret"),
+        "expected secret-flow diagnostic, got: {err}"
+    );
+}

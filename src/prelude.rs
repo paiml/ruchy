@@ -484,6 +484,7 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("remove_file", "Str -> Result () IoError", false),
     ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
+    ("eprint", "Str -> Result Nat IoError", false),
     (
         "exec",
         "Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
@@ -520,7 +521,7 @@ pub(crate) fn effects(name: &str) -> Effects {
     match name {
         "tool" | "declassify.authorization" => Effects::MCP,
         "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "write_file"
-        | "append_file" | "remove_file" | "exit" | "print" => Effects::IO,
+        | "append_file" | "remove_file" | "exit" | "print" | "eprint" => Effects::IO,
         "exec" | "exec_ok" | "pipe" | "exec_timeout" => Effects::EXEC,
         _ => Effects::PURE,
     }

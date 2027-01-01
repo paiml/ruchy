@@ -41,6 +41,20 @@ impl Rt {
     }
 }
 
+/// `eprint`: writes `line` and a newline to standard error, flushes it,
+/// and gives the number of bytes written.
+fn eprint(line: &str) -> Result<Result<u64, u32>, Fault> {
+    let mut err = std::io::stderr().lock();
+    let done = err
+        .write_all(line.as_bytes())
+        .and_then(|()| err.write_all(b"\n"))
+        .and_then(|()| err.flush());
+    match done {
+        Ok(()) => Ok(Ok(line.len().saturating_add(1) as u64)),
+        Err(e) => refused(&e),
+    }
+}
+
 /// What a built-in gives for an error of the system: the index of the
 /// `IoError`.
 fn refused<T>(e: &std::io::Error) -> Result<Result<T, u32>, Fault> {
@@ -796,6 +810,7 @@ pub(super) const RUNTIME: &str = RUNTIME_IO;
 /// Names that need the I/O part.
 const IO: &[&str] = &[
     "rt.print(",
+    "eprint(",
     "read_file(",
     "write_file(",
     "append_file(",

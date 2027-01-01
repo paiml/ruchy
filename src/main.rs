@@ -6,8 +6,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     // Not locked: the program runs on a thread of its own and prints
-    // from there.
-    let (mut out, mut err) = (std::io::stdout(), std::io::stderr().lock());
+    // to stdout/stderr from there.
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
     #[cfg(target_arch = "wasm32")]
     if let Some((src, form)) = slot::program() {
         return ExitCode::from(ruchy::cli::run_packed(&src, form, &mut out, &mut err));

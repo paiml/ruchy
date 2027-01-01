@@ -1124,6 +1124,7 @@ impl Vm<'_> {
             | Prim::RemoveFile
             | Prim::Exit
             | Prim::Print
+            | Prim::Eprint
             | Prim::Exec
             | Prim::ExecOk
             | Prim::Pipe
