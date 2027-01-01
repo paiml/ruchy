@@ -201,7 +201,7 @@ def record_metric (metric_name : Str) : Result Int IoError :=
           else
             let now_raw := (exec_ok "env" ["TZ=UTC", "date", "+%Y-%m-%dT%H:%M:%SZ"])?
             let now_ts := (strip_nl now_raw)?
-            let duration_ms := (exec_ok "awk" ["BEGIN { printf \"%.0f\", (ARGV[1] + 0) - (ARGV[2] + 0) }", end_ms, start_ms])?
+            let duration_ms := (exec_ok "awk" ["BEGIN { d = (ARGV[1] + 0) - (ARGV[2] + 0); if (d < 0) d = 0; printf \"%.0f\", d }", end_ms, start_ms])?
             let mut unknown := false
             if metric_name == "lint" then
               let res_path := (join_path metrics_dir "lint.result")?
@@ -280,7 +280,7 @@ def invoke_in_dir (ruchy_exe : Str) (script_abs : Str) (work_dir : Str) (path_en
       exec "env" ["-C", work_dir, p_kv, l_kv, ruchy_exe, "run", script_abs]
 
 def check_dur_in_range (dur_s : Str) : Result Bool IoError :=
-  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] !~ /^[0-9]+$/) exit 1; v = ARGV[1] + 0; if (v >= 400 && v < 60000) exit 0; exit 1 }", dur_s])?
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] !~ /^[0-9]+$/) exit 1; v = ARGV[1] + 0; if (v >= 3000 && v < 60000) exit 0; exit 1 }", dur_s])?
   Ok (c == 0)
 
 def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
@@ -310,9 +310,9 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   let mut failed := 0
 
-  -- (a) Positive control: lint (elapsed duration_ms in [400, 60000), passed=true, hash created, start removed)
+  -- (a) Positive control: lint (elapsed duration_ms in [3000, 60000), passed=true, hash created, start removed)
   let now_ms_a := (strip_nl (exec_ok "date" ["+%s%3N"])?)?
-  let start_ms_a := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 500 }", now_ms_a])?
+  let start_ms_a := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 5000 }", now_ms_a])?
   let lint_start := (join_path metrics_dir "lint.start")?
   let lint_res := (join_path metrics_dir "lint.result")?
   let lint_hash := (join_path metrics_dir "lint.hash")?
@@ -336,7 +336,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (b) Positive control: test-fast verifies exact cargo args, elapsed duration_ms, and tests=42
   let now_ms_b := (strip_nl (exec_ok "date" ["+%s%3N"])?)?
-  let start_ms_b := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 500 }", now_ms_b])?
+  let start_ms_b := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 5000 }", now_ms_b])?
   let tf_start := (join_path metrics_dir "test-fast.start")?
   let tf_res := (join_path metrics_dir "test-fast.result")?
   let _ := (write_file tf_start start_ms_b)?
