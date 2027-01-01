@@ -153,6 +153,15 @@ pub(crate) enum Prim {
     WriteFile,
     AppendFile,
     RemoveFile,
+    PathExists,
+    IsFile,
+    IsDir,
+    ListDir,
+    MkdirP,
+    Cwd,
+    Realpath,
+    MktempDir,
+    RemoveTempDir,
     Exit,
     Print,
     Eprint,
@@ -306,6 +315,15 @@ impl Prim {
             "write_file" => Prim::WriteFile,
             "append_file" => Prim::AppendFile,
             "remove_file" => Prim::RemoveFile,
+            "path_exists" => Prim::PathExists,
+            "is_file" => Prim::IsFile,
+            "is_dir" => Prim::IsDir,
+            "list_dir" => Prim::ListDir,
+            "mkdir_p" => Prim::MkdirP,
+            "cwd" => Prim::Cwd,
+            "realpath" => Prim::Realpath,
+            "mktemp_dir" => Prim::MktempDir,
+            "remove_temp_dir" => Prim::RemoveTempDir,
             "exit" => Prim::Exit,
             "print" => Prim::Print,
             "eprint" => Prim::Eprint,
@@ -388,6 +406,15 @@ impl Prim {
             | Prim::Args
             | Prim::Declassify
             | Prim::RemoveFile
+            | Prim::PathExists
+            | Prim::IsFile
+            | Prim::IsDir
+            | Prim::ListDir
+            | Prim::MkdirP
+            | Prim::Cwd
+            | Prim::Realpath
+            | Prim::MktempDir
+            | Prim::RemoveTempDir
             | Prim::Exit
             | Prim::Print
             | Prim::Eprint

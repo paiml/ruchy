@@ -1122,6 +1122,15 @@ impl Vm<'_> {
             | Prim::WriteFile
             | Prim::AppendFile
             | Prim::RemoveFile
+            | Prim::PathExists
+            | Prim::IsFile
+            | Prim::IsDir
+            | Prim::ListDir
+            | Prim::MkdirP
+            | Prim::Cwd
+            | Prim::Realpath
+            | Prim::MktempDir
+            | Prim::RemoveTempDir
             | Prim::Exit
             | Prim::Print
             | Prim::Eprint

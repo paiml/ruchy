@@ -1401,3 +1401,259 @@ fn pure_string_and_parse_int_cli_and_transpiled_parity() {
         assert_eq!(status, REJECTED, "expected secret Str refusal for {body}");
     }
 }
+
+#[test]
+fn fs_and_scoped_tempdir_cli_and_transpiled_parity() {
+    struct RemoveDirOnDrop(PathBuf);
+    impl Drop for RemoveDirOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // 1. Scoped mktemp_dir -> path_exists/is_dir/is_file/realpath/list_dir -> remove_temp_dir
+    //    -> path_exists(false) -> second remove_temp_dir(Err Denied) parity.
+    let scoped_prog = file(
+        "fs-scoped-tempdir.ruchy",
+        "def main : Result (Bool, Bool, Bool, Bool, Vec Str ?, Bool, Bool) IoError :=\n  \
+         let tmp := (mktemp_dir \"ruchy-523\")?\n  \
+         let ex1 := (path_exists tmp)?\n  \
+         let d1 := (is_dir tmp)?\n  \
+         let f1 := (is_file tmp)?\n  \
+         let rp := (realpath tmp)?\n  \
+         let same_rp := rp == tmp\n  \
+         let entries := (list_dir tmp)?\n  \
+         let _ := (remove_temp_dir tmp)?\n  \
+         let ex2 := (path_exists tmp)?\n  \
+         let second_denied := match remove_temp_dir tmp\n    \
+           | Err Denied => true\n    \
+           | _ => false\n  \
+         Ok (ex1, d1, f1, same_rp, entries, ex2, second_denied)\n",
+    );
+    let want_scoped = "Ok (true, true, false, true, [], false, true)\n".to_string();
+    assert_eq!(
+        ruchy(&["run", &scoped_prog]),
+        (OK, want_scoped.clone(), String::new())
+    );
+    assert_eq!(
+        build_and_run(&scoped_prog, "fs-scoped-tempdir-bin"),
+        (OK, want_scoped, String::new())
+    );
+
+    // 2. Full lifecycle parity: mkdir_p -> write_file -> list_dir (sorted) ->
+    //    is_file/is_dir/path_exists/realpath/cwd.
+    let sandbox_guard = RemoveDirOnDrop(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("fs-lifecycle-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&sandbox_guard.0);
+    let base = sandbox_guard.0.to_string_lossy().into_owned();
+    let sub = sandbox_guard.0.join("nested/sub");
+    let sub_str = sub.to_string_lossy().into_owned();
+    let file_b = sandbox_guard.0.join("nested/b.txt");
+    let file_a = sandbox_guard.0.join("nested/a.txt");
+    let nested = sandbox_guard.0.join("nested");
+    let missing = sandbox_guard.0.join("nested/no-such-file");
+    let lifecycle_prog = file(
+        "fs-lifecycle.ruchy",
+        &format!(
+            "def main : Result (Bool, Bool, Bool, Bool, Bool, Bool, Vec Str ?, Bool, Bool) IoError :=\n  \
+             let _ := (mkdir_p \"{sub_str}\")?\n  \
+             let _ := (write_file \"{}\" \"b\")?\n  \
+             let _ := (write_file \"{}\" \"a\")?\n  \
+             let entries := (list_dir \"{}\")?\n  \
+             let ex_file := (path_exists \"{}\")?\n  \
+             let ex_miss := (path_exists \"{}\")?\n  \
+             let f_ok := (is_file \"{}\")?\n  \
+             let f_dir := (is_file \"{}\")?\n  \
+             let d_ok := (is_dir \"{}\")?\n  \
+             let d_file := (is_dir \"{}\")?\n  \
+             let rp := (realpath \"{}\")?\n  \
+             let cur := (cwd ())?\n  \
+             Ok (ex_file, ex_miss, f_ok, f_dir, d_ok, d_file, entries, rp.len > 0, cur.len > 0)\n",
+            file_b.to_string_lossy(),
+            file_a.to_string_lossy(),
+            nested.to_string_lossy(),
+            file_a.to_string_lossy(),
+            missing.to_string_lossy(),
+            file_a.to_string_lossy(),
+            sub_str,
+            sub_str,
+            file_a.to_string_lossy(),
+            base,
+        ),
+    );
+    let want_life =
+        "Ok (true, false, true, false, true, false, [\"a.txt\", \"b.txt\", \"sub\"], true, true)\n"
+            .to_string();
+    assert_eq!(
+        ruchy(&["run", &lifecycle_prog]),
+        (OK, want_life.clone(), String::new())
+    );
+    let _ = std::fs::remove_dir_all(&sandbox_guard.0);
+    assert_eq!(
+        build_and_run(&lifecycle_prog, "fs-lifecycle-bin"),
+        (OK, want_life, String::new())
+    );
+
+    // 2b. cwd exact parity between run and compiled binary.
+    let cwd_prog = file("fs-cwd.ruchy", "def main : Result Str IoError := cwd ()\n");
+    let run_cwd = ruchy(&["run", &cwd_prog]);
+    let build_cwd = build_and_run(&cwd_prog, "fs-cwd-bin");
+    assert_eq!(run_cwd.0, OK);
+    assert_eq!(run_cwd, build_cwd);
+
+    // 3. Security refusals in both interpreter and transpiled binary.
+    let unminted_guard = RemoveDirOnDrop(
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("fs-unminted-{}", std::process::id())),
+    );
+    std::fs::create_dir_all(&unminted_guard.0).unwrap();
+    let unminted_str = unminted_guard.0.to_string_lossy().into_owned();
+    let long_prefix = "a".repeat(65);
+
+    let refusal_cases: Vec<(&str, String)> = vec![
+        ("rm-root", "remove_temp_dir \"/\"".to_string()),
+        ("rm-empty", "remove_temp_dir \"\"".to_string()),
+        ("rm-nul", "remove_temp_dir \"a\\0b\"".to_string()),
+        ("rm-unminted", format!("remove_temp_dir \"{unminted_str}\"")),
+        ("mktemp-empty", "mktemp_dir \"\"".to_string()),
+        ("mktemp-parent", "mktemp_dir \"../evil\"".to_string()),
+        ("mktemp-slash", "mktemp_dir \"a/b\"".to_string()),
+        ("mktemp-bslash", "mktemp_dir \"a\\\\b\"".to_string()),
+        ("mktemp-nul", "mktemp_dir \"a\\0b\"".to_string()),
+        ("mktemp-long", format!("mktemp_dir \"{long_prefix}\"")),
+        ("mkdir-empty", "mkdir_p \"\"".to_string()),
+        ("mkdir-parent", "mkdir_p \"../evil\"".to_string()),
+        ("mkdir-nested-parent", "mkdir_p \"a/../b\"".to_string()),
+        ("mkdir-nul", "mkdir_p \"a\\0b\"".to_string()),
+        ("exists-empty", "path_exists \"\"".to_string()),
+        ("exists-nul", "path_exists \"a\\0b\"".to_string()),
+        ("isfile-empty", "is_file \"\"".to_string()),
+        ("isdir-empty", "is_dir \"\"".to_string()),
+        ("listdir-empty", "list_dir \"\"".to_string()),
+        ("realpath-empty", "realpath \"\"".to_string()),
+    ];
+    for (tag, expr) in &refusal_cases {
+        let ret = if expr.starts_with("mktemp_dir") || expr.starts_with("realpath") {
+            "Result Str IoError"
+        } else if expr.starts_with("list_dir") {
+            "Result (Vec Str ?) IoError"
+        } else if expr.starts_with("path_exists")
+            || expr.starts_with("is_file")
+            || expr.starts_with("is_dir")
+        {
+            "Result Bool IoError"
+        } else {
+            "Result () IoError"
+        };
+        let p = file(
+            &format!("fs-refuse-{tag}.ruchy"),
+            &format!("def main : {ret} := {expr}\n"),
+        );
+        assert_eq!(
+            ruchy(&["run", &p]),
+            (OK, "Err Denied\n".to_string(), String::new()),
+            "run refusal {tag}"
+        );
+        if matches!(
+            *tag,
+            "rm-root" | "rm-unminted" | "mktemp-parent" | "mktemp-slash" | "mkdir-parent"
+        ) {
+            assert_eq!(
+                build_and_run(&p, &format!("fs-refuse-{tag}-bin")),
+                (OK, "Err Denied\n".to_string(), String::new()),
+                "build refusal {tag}"
+            );
+        }
+    }
+    assert!(
+        unminted_guard.0.is_dir(),
+        "remove_temp_dir must not touch unminted directory"
+    );
+
+    // 3b. Identity-check regressions: replacing a minted dir with a new dir
+    //     or with a symlink to a victim dir must be refused without deleting
+    //     the replacement/victim (tested in both interpreter and compiled binary).
+    #[cfg(unix)]
+    {
+        let swap_prog = file(
+            "fs-swap-refuse.ruchy",
+            concat!(
+                "def main : Result (Bool, Bool) IoError :=\n",
+                "  let d1 := (mktemp_dir \"ruchy-swap-dir\")?\n",
+                "  let repl := (mktemp_dir \"ruchy-swap-repl\")?\n",
+                "  let _ := (exec_ok \"rmdir\" [\"--\", d1])?\n",
+                "  let _ := (exec_ok \"mv\" [\"--\", repl, d1])?\n",
+                "  let r1 := match remove_temp_dir d1\n",
+                "    | Err Denied => true\n",
+                "    | _ => false\n",
+                "  let still1 := (is_dir d1)?\n",
+                "  let _ := (exec_ok \"rmdir\" [\"--\", d1])?\n",
+                "  let d2 := (mktemp_dir \"ruchy-swap-sym\")?\n",
+                "  let victim := (mktemp_dir \"ruchy-swap-victim\")?\n",
+                "  let _ := (exec_ok \"rmdir\" [\"--\", d2])?\n",
+                "  let _ := (exec_ok \"ln\" [\"-s\", \"--\", victim, d2])?\n",
+                "  let r2 := match remove_temp_dir d2\n",
+                "    | Err Denied => true\n",
+                "    | _ => false\n",
+                "  let still2 := (is_dir victim)?\n",
+                "  let _ := (remove_file d2)?\n",
+                "  let _ := (remove_temp_dir victim)?\n",
+                "  Ok (r1 && still1, r2 && still2)\n",
+            ),
+        );
+        let swap_want = (OK, "Ok (true, true)\n".to_string(), String::new());
+        assert_eq!(ruchy(&["run", &swap_prog]), swap_want, "run swap refusal");
+        assert_eq!(
+            build_and_run(&swap_prog, "fs-swap-refuse-bin"),
+            swap_want,
+            "build swap refusal"
+        );
+    }
+
+    // 4. Compile-time `secret Str` refusal for all 8 Str-taking built-ins.
+    let secret_cases = [
+        (
+            "path_exists",
+            "def f (s : secret Str) : Result Bool IoError := path_exists s\n",
+        ),
+        (
+            "is_file",
+            "def f (s : secret Str) : Result Bool IoError := is_file s\n",
+        ),
+        (
+            "is_dir",
+            "def f (s : secret Str) : Result Bool IoError := is_dir s\n",
+        ),
+        (
+            "list_dir",
+            "def f (s : secret Str) : Result (Vec Str ?) IoError := list_dir s\n",
+        ),
+        (
+            "mkdir_p",
+            "def f (s : secret Str) : Result () IoError := mkdir_p s\n",
+        ),
+        (
+            "realpath",
+            "def f (s : secret Str) : Result Str IoError := realpath s\n",
+        ),
+        (
+            "mktemp_dir",
+            "def f (s : secret Str) : Result Str IoError := mktemp_dir s\n",
+        ),
+        (
+            "remove_temp_dir",
+            "def f (s : secret Str) : Result () IoError := remove_temp_dir s\n",
+        ),
+    ];
+    for (name, src) in secret_cases {
+        let p = file(&format!("fs-secret-{name}.ruchy"), src);
+        let (status, _, err) = ruchy(&["check", &p]);
+        assert_eq!(status, REJECTED, "{name} must reject secret Str: {err}");
+        assert!(
+            err.contains("secret"),
+            "{name} must report secret-taint rejection, got: {err}"
+        );
+    }
+}

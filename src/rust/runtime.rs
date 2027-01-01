@@ -196,6 +196,267 @@ fn cli_args() -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
 }
 "##;
 
+/// Demand-driven guarded filesystem and scoped TempDir helpers.
+const RUNTIME_FS: &str = r##"
+type FsDirId = (u64, u64);
+
+static FS_MINTED_TEMP_DIRS: std::sync::OnceLock<std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, FsDirId>>> =
+    std::sync::OnceLock::new();
+static FS_TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn fs_minted_temp_dirs() -> &'static std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, FsDirId>> {
+    FS_MINTED_TEMP_DIRS.get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+}
+
+fn fs_dir_identity(meta: &std::fs::Metadata) -> Option<FsDirId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+fn fs_is_private_dir_mode(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.mode() & 0o777) == 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn fs_resolve_leaf_without_following(path: &str) -> Option<std::path::PathBuf> {
+    let p = std::path::Path::new(path);
+    let leaf = p.file_name()?;
+    let parent = match p.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => std::path::Path::new("."),
+    };
+    let canon_parent = std::fs::canonicalize(parent).ok()?;
+    Some(canon_parent.join(leaf))
+}
+
+fn fs_valid_path(path: &str) -> bool {
+    !path.is_empty() && !path.contains('\0')
+}
+
+fn fs_valid_mkdir_path(path: &str) -> bool {
+    use std::path::{Component, Path};
+    fs_valid_path(path)
+        && !Path::new(path)
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+}
+
+fn fs_valid_temp_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.len() <= 64
+        && !prefix.contains(['/', '\\', ':', '\0'])
+        && !prefix.contains("..")
+}
+
+fn fs_create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+fn fs_temp_base() -> std::path::PathBuf {
+    match std::env::var_os("TMPDIR") {
+        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
+        _ => std::env::temp_dir(),
+    }
+}
+
+fn fs_path_exists(path: &str) -> Result<Result<bool, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(Ok(true)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ok(false)),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_is_file(path: &str) -> Result<Result<bool, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Ok(meta.is_file())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ok(false)),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_is_dir(path: &str) -> Result<Result<bool, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Ok(meta.is_dir())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ok(false)),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_list_dir(path: &str) -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(e) => return refused(&e),
+    };
+    let mut names = Vec::new();
+    for item in entries {
+        let entry = match item {
+            Ok(entry) => entry,
+            Err(e) => return refused(&e),
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            return Ok(Err(2));
+        };
+        names.push(name);
+    }
+    names.sort();
+    Ok(Ok(Rc::new(names.into_iter().map(Rc::from).collect())))
+}
+
+fn fs_mkdir_p(path: &str) -> Result<Result<(), u32>, Fault> {
+    if !fs_valid_mkdir_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::create_dir_all(path) {
+        Ok(()) => Ok(Ok(())),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_cwd() -> Result<Result<Rc<str>, u32>, Fault> {
+    let dir = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => return refused(&e),
+    };
+    Ok(match dir.into_os_string().into_string() {
+        Ok(s) => Ok(Rc::from(s)),
+        Err(_) => Err(2),
+    })
+}
+
+fn fs_realpath(path: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    let canon = match std::fs::canonicalize(path) {
+        Ok(canon) => canon,
+        Err(e) => return refused(&e),
+    };
+    Ok(match canon.into_os_string().into_string() {
+        Ok(s) => Ok(Rc::from(s)),
+        Err(_) => Err(2),
+    })
+}
+
+fn fs_mktemp_dir(prefix: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    if !cfg!(unix) || !fs_valid_temp_prefix(prefix) {
+        return Ok(Err(1));
+    }
+    let base = match std::fs::canonicalize(fs_temp_base()) {
+        Ok(b) => b,
+        Err(e) => return refused(&e),
+    };
+    let pid = std::process::id();
+    for _ in 0..10_000 {
+        let seq = FS_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = base.join(format!("{prefix}-{pid}-{seq}"));
+        match fs_create_private_dir(&candidate) {
+            Ok(()) => {
+                let meta = match std::fs::symlink_metadata(&candidate) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = std::fs::remove_dir(&candidate);
+                        return refused(&e);
+                    }
+                };
+                if meta.file_type().is_symlink()
+                    || !meta.file_type().is_dir()
+                    || !fs_is_private_dir_mode(&meta)
+                {
+                    return Ok(Err(1));
+                }
+                let Some(id) = fs_dir_identity(&meta) else {
+                    let _ = std::fs::remove_dir(&candidate);
+                    return Ok(Err(1));
+                };
+                let Ok(path_str) = candidate.clone().into_os_string().into_string() else {
+                    let _ = std::fs::remove_dir(&candidate);
+                    return Ok(Err(2));
+                };
+                fs_minted_temp_dirs()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(candidate, id);
+                return Ok(Ok(Rc::from(path_str)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return refused(&e),
+        }
+    }
+    Ok(Err(3))
+}
+
+fn fs_remove_temp_dir(path: &str) -> Result<Result<(), u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    if fs_minted_temp_dirs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+    {
+        return Ok(Err(1));
+    }
+    let Some(key) = fs_resolve_leaf_without_following(path) else {
+        return Ok(Err(1));
+    };
+    let Some(expected_id) = fs_minted_temp_dirs()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&key)
+    else {
+        return Ok(Err(1));
+    };
+    let Ok(meta) = std::fs::symlink_metadata(&key) else {
+        return Ok(Err(1));
+    };
+    if meta.file_type().is_symlink()
+        || !meta.file_type().is_dir()
+        || fs_dir_identity(&meta) != Some(expected_id)
+    {
+        return Ok(Err(1));
+    }
+    match std::fs::remove_dir_all(&key) {
+        Ok(()) => Ok(Ok(())),
+        Err(e) => refused(&e),
+    }
+}
+"##;
+
 /// Demand-driven process helpers (direct OS exec without a shell).
 const RUNTIME_PROC: &str = r##"
 const MAX_PROC_OUTPUT: u64 = 16 * 1024 * 1024;
@@ -819,8 +1080,12 @@ const IO: &[&str] = &[
     "secret_env(",
     "public_env(",
     "cli_args(",
+    "fs_",
     "proc_",
 ];
+
+/// Names that need the filesystem part.
+const FS: &[&str] = &["fs_"];
 
 /// Names that need the process part.
 const PROC: &[&str] = &["proc_"];
@@ -963,6 +1228,7 @@ const STR: &[&str] = &["ruchy_str_"];
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
     (STR, RUNTIME_STR),
+    (FS, RUNTIME_FS),
     (PROC, RUNTIME_PROC),
     (&["json_get("], RUNTIME_JSON),
     (&["matches("], RUNTIME_MATCHES),
