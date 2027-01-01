@@ -172,10 +172,12 @@ STUB
 
     # 2. Missing prerequisite checks (exit 2, strictly offline)
     mkdir -p "$SELF_TEST_TMP/no-curl" "$SELF_TEST_TMP/no-cc" "$SELF_TEST_TMP/work"
-    for t in dirname basename pwd mkdir mktemp rm uname; do
+    for t in dirname basename mkdir mktemp rm uname; do
         p="$(command -v "$t")"
-        ln -sf "$p" "$SELF_TEST_TMP/no-curl/$t"
-        ln -sf "$p" "$SELF_TEST_TMP/no-cc/$t"
+        if [ -x "$p" ]; then
+            ln -sf "$p" "$SELF_TEST_TMP/no-curl/$t"
+            ln -sf "$p" "$SELF_TEST_TMP/no-cc/$t"
+        fi
     done
     # no-curl: missing curl -> exit 2
     rc=0

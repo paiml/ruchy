@@ -163,9 +163,16 @@ STUB
     # 3. Negative control: missing required tool refusal
     mkdir -p "$SELF_TEST_TMP/path-no-jq"
     cp "$SELF_TEST_TMP/stub/cargo" "$SELF_TEST_TMP/path-no-jq/cargo"
+    local req_tool req_bin
+    for req_tool in dirname basename git sha256sum timeout awk grep sort cut install mktemp cmp diff head tail mkdir mv rm; do
+        req_bin="$(command -v "$req_tool")"
+        if [ -x "$req_bin" ]; then
+            ln -sf "$req_bin" "$SELF_TEST_TMP/path-no-jq/$req_tool"
+        fi
+    done
     rc=0
     out_val="$(env PATH="$SELF_TEST_TMP/path-no-jq" FAKE_ROOT="$repo" "$(command -v bash)" "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/miss.jsonl" 2>&1)" || rc=$?
-    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"FAIL: jq missing"* ]]; then
+    if [ "$rc" -ne 1 ] || [[ "$out_val" != *"FAIL: jq missing"* ]] || [[ "$out_val" == *"command not found"* ]]; then
         printf 'FAIL: missing tool control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
         exit 1
     fi

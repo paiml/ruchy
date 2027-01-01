@@ -100,7 +100,7 @@ elif [ "$#" -ne 0 ]; then
     exit 2
 fi
 
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 command -v cargo >/dev/null 2>&1 || { printf 'FAIL: cargo missing\n' >&2; exit 1; }
 cargo rustc --release --bin ruchy --target wasm32-wasip1 -- \
     -C link-arg=--export=ruchy_program -C link-arg=-zstack-size=67108864
