@@ -71,12 +71,13 @@ if [ -z "$DRY_RUN" ]; then
         exit 1
     fi
     # Step 0a: Remote-first 24h cadence gate (crates.io + HF repos)
+    RUCHY_GATE_BIN="${RUCHY:-ruchy}"
     if [ -n "$RESUME_RELEASE" ]; then
-        bash "${SCRIPT_DIR}/deploy-cadence-gate.sh" --resume-release "$RESUME_RELEASE" --ledger "$LEDGER_PATH"
+        "$RUCHY_GATE_BIN" run "${SCRIPT_DIR}/deploy-cadence-gate.ruchy" -- --resume-release "$RESUME_RELEASE" --ledger "$LEDGER_PATH"
     elif [ -n "${HF_TOKEN:-}" ]; then
-        bash "${SCRIPT_DIR}/deploy-cadence-gate.sh" --check-hf --hf-model-repo "$MODEL_REPO" --hf-dataset-repo "$DATASET_REPO" --ledger "$LEDGER_PATH"
+        "$RUCHY_GATE_BIN" run "${SCRIPT_DIR}/deploy-cadence-gate.ruchy" -- --check-hf --hf-model-repo "$MODEL_REPO" --hf-dataset-repo "$DATASET_REPO" --ledger "$LEDGER_PATH"
     else
-        bash "${SCRIPT_DIR}/deploy-cadence-gate.sh" --ledger "$LEDGER_PATH"
+        "$RUCHY_GATE_BIN" run "${SCRIPT_DIR}/deploy-cadence-gate.ruchy" -- --ledger "$LEDGER_PATH"
     fi
     # Step 0b: Live HF whoami-v2 auth check BEFORE irreversible cargo publish (Opus #4)
     if [ -n "${HF_TOKEN:-}" ]; then

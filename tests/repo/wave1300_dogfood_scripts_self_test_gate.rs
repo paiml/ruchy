@@ -43,7 +43,6 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
     let bin = env!("CARGO_BIN_EXE_ruchy");
     for script in [
         "scripts/check-paiml-versions.sh",
-        "scripts/deploy-cadence-gate.sh",
         "scripts/export-hf-bundle.sh",
         "scripts/check-caps.sh",
         "scripts/build-pages.sh",
@@ -127,4 +126,6 @@ wave1300_ruchy_script_gate! {
     wave1300_release_policy => "scripts/release-policy.ruchy",
     wave1300_binary_snapshot => "scripts/binary_snapshot.ruchy",
     wave1300_binary_snapshot_fresh => "scripts/binary_snapshot_fresh.ruchy",
+    wave1300_deploy_cadence_gate => "scripts/deploy-cadence-gate.ruchy",
+    wave1300_bench_vs_rust_c_verify => "bench/vs_rust_c/verify.ruchy",
 }

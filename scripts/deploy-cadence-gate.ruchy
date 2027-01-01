@@ -1,0 +1,604 @@
+-- Enforce deploy cadence: AT MOST one deploy/release per 24 hours (86,400 seconds).
+-- Remote-first, fail-closed: queries crates.io (and optionally both Hugging Face repos)
+-- and takes max(remote_epoch, local_ledger_epoch), ignoring SOURCE_DATE_EPOCH outside
+-- explicit --self-test. Supports --resume-release <TAG> for partial-release recovery.
+-- Pure Ruchy + POSIX awk/coreutils/curl (zero Python, zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/deploy-cadence-gate.ruchy -- [--min-interval <sec>] [--last-ts <epoch>] [--now-ts <epoch>] \
+--     [--check-hf] [--hf-model-repo <repo>] [--hf-dataset-repo <repo>] [--allow-initial-404] \
+--     [--resume-release <tag>] [--ledger <path>]
+--   ruchy run scripts/deploy-cadence-gate.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let nl := (has_newline raw)?
+    if nl then
+      Err IoFailed
+    else
+      let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+      if c == 0 then Ok out else Err IoFailed
+
+def is_uint (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (index(s, \"\\n\") == 0 && index(s, \"\\r\") == 0 && s ~ /^[0-9]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def is_safe_repo_id (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (index(s, \"\\n\") == 0 && index(s, \"\\r\") == 0 && s ~ /^[A-Za-z0-9][A-Za-z0-9._-]*\\/[A-Za-z0-9][A-Za-z0-9._-]*$/ && index(s, \"..\") == 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def fmt1 (tpl : Str) (a : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2] }", tpl, a]
+
+def fmt2 (tpl : Str) (a : Str) (b : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3] }", tpl, a, b]
+
+def fmt3 (tpl : Str) (a : Str) (b : Str) (c : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3], ARGV[4] }", tpl, a, b, c]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage (u : ()) : Result Int IoError :=
+  eprint_line "usage: ruchy run scripts/deploy-cadence-gate.ruchy -- [--min-interval <sec>] [--last-ts <epoch>] [--now-ts <epoch>] [--check-hf] [--hf-model-repo <r>] [--hf-dataset-repo <r>] [--allow-initial-404] [--resume-release <tag>] [--ledger <path>] | --self-test"
+
+def max_uint (a : Str) (b : Str) : Result Str IoError :=
+  let ok_a := (is_uint a)?
+  let ok_b := (is_uint b)?
+  if !ok_a || !ok_b then
+    Err IoFailed
+  else
+    exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { a = ARGV[1] + 0; b = ARGV[2] + 0; printf \"%.0f\", (a >= b ? a : b) }", a, b]
+
+def parse_iso_to_epoch (iso : Str) : Result Str IoError :=
+  if iso == "" then
+    Err IoFailed
+  else
+    let nl := (has_newline iso)?
+    if nl then
+      Err IoFailed
+    else
+      let (ok_fmt, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) exit 0; exit 1 }", iso])?
+      if ok_fmt != 0 then
+        Err IoFailed
+      else
+        let (dc, out, _) := (exec "date" ["-u", "-d", iso, "+%s"])?
+        if dc != 0 then
+          Err IoFailed
+        else
+          let ts := (strip_nl out)?
+          let ok_ts := (is_uint ts)?
+          if ok_ts then Ok ts else Err IoFailed
+
+def check_cadence_impl (min_iv : Str) (last : Str) (now : Str) (quiet : Bool) : Result Int IoError :=
+  let ok_min := (is_uint min_iv)?
+  let ok_last := (is_uint last)?
+  let ok_now := (is_uint now)?
+  if !ok_min || !ok_last || !ok_now then
+    let _ := if !quiet then
+      let msg := (fmt3 "FAIL deploy-cadence: non-numeric timestamp or interval (min=%s last=%s now=%s)" min_iv last now)?
+      (eprint_line msg)?
+    else 0
+    Ok 1
+  else
+    let prog := "BEGIN { m = ARGV[1] + 0; l = ARGV[2] + 0; n = ARGV[3] + 0; if (m == 0) { printf \"FAIL deploy-cadence: min-interval must be > 0\"; exit 1 } if (n < l) { printf \"FAIL deploy-cadence: clock skew (now=%.0f < last=%.0f)\", n, l; exit 1 } el = n - l; if (el < m) { rem = m - el; rh = int(rem / 3600); rm = int((rem % 3600) / 60); printf \"FAIL deploy-cadence: at most once/day (%.0fs < %.0fs; wait %dh%dm)\", el, m, rh, rm; exit 1 } printf \"PASS deploy-cadence: %.0fs elapsed (>= %.0fs)\", el, m; exit 0 }"
+    let (rc, out, _) := (exec "env" ["LC_ALL=C", "awk", prog, min_iv, last, now])?
+    if rc == 0 then
+      let _ := if !quiet then (print out)? else 0
+      Ok 0
+    else
+      let _ := if !quiet then (eprint_line out)? else 0
+      Ok 1
+
+def check_cadence (min_iv : Str) (last : Str) (now : Str) : Result Int IoError :=
+  check_cadence_impl min_iv last now false
+
+def extract_crates_created_at (json : Str) : Result Str IoError :=
+  let primary := match json_get json "versions.0.created_at"
+    | Ok v => if v != "" && v != "null" then v else ""
+    | Err _ => ""
+  if primary != "" then
+    Ok primary
+  else
+    match json_get json "created_at"
+    | Ok v => if v != "" && v != "null" then Ok v else Err NotFound
+    | Err _ => Err NotFound
+
+def extract_hf_modified (json : Str) : Result Str IoError :=
+  let primary := match json_get json "lastModified"
+    | Ok v => if v != "" && v != "null" then v else ""
+    | Err _ => ""
+  if primary != "" then
+    Ok primary
+  else
+    match json_get json "createdAt"
+    | Ok v => if v != "" && v != "null" then Ok v else Err NotFound
+    | Err _ => Err NotFound
+
+def latest_crates_io_ts (u : ()) : Result Str IoError :=
+  let (cc, json, _) := (exec "curl" ["-fsSL", "--max-time", "30", "-A", "ruchy-deploy-cadence/5.1", "--", "https://crates.io/api/v1/crates/ruchy/versions?per_page=1"])?
+  if cc != 0 then
+    let _ := (eprint_line "FAIL deploy-cadence: cannot query crates.io (fail-closed)")?
+    Err IoFailed
+  else
+    match extract_crates_created_at json
+    | Err _ =>
+      let _ := (eprint_line "FAIL deploy-cadence: missing created_at in crates.io response")?
+      Err IoFailed
+    | Ok iso =>
+      match parse_iso_to_epoch iso
+      | Err _ =>
+        let msg := (fmt1 "FAIL deploy-cadence: cannot parse crates.io created_at=%s" iso)?
+        let _ := (eprint_line msg)?
+        Err IoFailed
+      | Ok ts => Ok ts
+
+def latest_hf_repo_ts_with_tmp (repo_type : Str) (repo_id : Str) (allow_initial_404 : Bool) (url : Str) (tmp : Str) : Result Str IoError :=
+  let (cc, code_raw, _) := (exec "curl" ["-sS", "--max-time", "30", "-A", "ruchy-deploy-cadence/5.1", "-o", tmp, "-w", "%{http_code}", "--", url])?
+  let http_code := if cc == 0 then (strip_nl code_raw)? else "000"
+  if http_code == "404" then
+    if allow_initial_404 then
+      Ok "0"
+    else
+      let msg := (fmt2 "FAIL deploy-cadence: HF %s/%s returned HTTP 404 (pass --allow-initial-404 for first creation)" repo_type repo_id)?
+      let _ := (eprint_line msg)?
+      Err IoFailed
+  else if http_code != "200" then
+    let msg := (fmt3 "FAIL deploy-cadence: HF %s/%s returned HTTP %s (fail-closed)" repo_type repo_id http_code)?
+    let _ := (eprint_line msg)?
+    Err IoFailed
+  else
+    match read_file tmp
+    | Err _ =>
+      let msg := (fmt2 "FAIL deploy-cadence: failed reading HF %s/%s response" repo_type repo_id)?
+      let _ := (eprint_line msg)?
+      Err IoFailed
+    | Ok json =>
+      match extract_hf_modified json
+      | Err _ =>
+        let msg := (fmt2 "FAIL deploy-cadence: missing lastModified in HF %s/%s" repo_type repo_id)?
+        let _ := (eprint_line msg)?
+        Err IoFailed
+      | Ok iso =>
+        match parse_iso_to_epoch iso
+        | Err _ =>
+          let msg := (fmt1 "FAIL deploy-cadence: cannot parse HF lastModified=%s" iso)?
+          let _ := (eprint_line msg)?
+          Err IoFailed
+        | Ok ts => Ok ts
+
+def latest_hf_repo_ts (repo_type : Str) (repo_id : Str) (allow_initial_404 : Bool) : Result Str IoError :=
+  let ok_repo := (is_safe_repo_id repo_id)?
+  if !ok_repo then
+    let msg := (fmt2 "FAIL deploy-cadence: invalid HF repo id %s/%s" repo_type repo_id)?
+    let _ := (eprint_line msg)?
+    Err IoFailed
+  else
+    let url := (fmt2 "https://huggingface.co/api/%s/%s" repo_type repo_id)?
+    let (mc, tmp_raw, _) := (exec "mktemp" ["-t", "deploy-cadence.XXXXXX"])?
+    if mc != 0 then
+      let _ := (eprint_line "FAIL deploy-cadence: mktemp failed")?
+      Err IoFailed
+    else
+      let tmp := (strip_nl tmp_raw)?
+      if tmp == "" || tmp == "/" || tmp == "." || tmp == ".." then
+        let _ := (eprint_line "FAIL deploy-cadence: mktemp returned unsafe path")?
+        Err IoFailed
+      else
+        let res := latest_hf_repo_ts_with_tmp repo_type repo_id allow_initial_404 url tmp
+        let _ := remove_file tmp
+        res
+
+def read_ledger_last_ts (ledger : Str) : Result Str IoError :=
+  let safe_p := (safe_awk_path ledger)?
+  match read_file safe_p
+  | Err _ => Ok "0"
+  | Ok raw =>
+    match json_get raw "last_epoch"
+    | Err _ => Ok "0"
+    | Ok ts =>
+      let ok_ts := (is_uint ts)?
+      if ok_ts then Ok ts else Ok "0"
+
+def ledger_matches_resume_tag (ledger : Str) (tag : Str) : Result Bool IoError :=
+  if tag == "" then
+    Ok false
+  else
+    let nl_tag := (has_newline tag)?
+    if nl_tag then
+      Ok false
+    else
+      match safe_awk_path ledger
+      | Err _ => Ok false
+      | Ok safe_p =>
+        match read_file safe_p
+        | Err _ => Ok false
+        | Ok raw =>
+          match json_get raw "in_progress_tag"
+          | Err _ => Ok false
+          | Ok in_prog =>
+            if in_prog == "" || in_prog == "null" then
+              Ok false
+            else
+              Ok (in_prog == tag)
+
+def default_ledger_path (u : ()) : Result Str IoError :=
+  let home := match env_var "HOME"
+    | Ok h => if h != "" then h else "/tmp"
+    | Err _ => "/tmp"
+  join_path home ".cache/paiml/deploy-cadence.json"
+
+def check_min_interval_rule5 (min_interval : Str) : Result Int IoError :=
+  let ok_min := (is_uint min_interval)?
+  if !ok_min then
+    let msg := (fmt1 "FAIL deploy-cadence: non-numeric --min-interval %s" min_interval)?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let (rc, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if ((ARGV[1] + 0) < 86400) exit 1; exit 0 }", min_interval])?
+    if rc != 0 then
+      let msg := (fmt1 "FAIL deploy-cadence: --min-interval %s < 86400s refused (Rule 5)" min_interval)?
+      let _ := (eprint_line msg)?
+      Ok 1
+    else
+      Ok 0
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (fmt1 "/proc/%s/exe" ppid)?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (fmt1 "/proc/%s/cmdline" ppid)?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 || script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def invoke_self2 (ruchy_exe : Str) (script_abs : Str) (a1 : Str) (a2 : Str) : Result (Int, Str, Str) IoError :=
+  if script_abs == "" then
+    exec ruchy_exe [a1, a2]
+  else
+    exec ruchy_exe ["run", script_abs, "--", a1, a2]
+
+def run_self_test_body (tmp_ledger : Str) : Result Int IoError :=
+  -- 1. 25h elapsed must pass
+  let rc1 := (check_cadence_impl "86400" "1000000" "1090000" true)?
+  if rc1 != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: 25h should pass")?
+    Ok 1
+  else
+    -- 2. Exact 24h boundary must pass
+    let rc2 := (check_cadence_impl "86400" "1000000" "1086400" true)?
+    if rc2 != 0 then
+      let _ := (eprint_line "SELF-TEST FAIL: 24h boundary should pass")?
+      Ok 1
+    else
+      -- 3. 23h59m must fail
+      let rc3 := (check_cadence_impl "86400" "1000000" "1086340" true)?
+      if rc3 == 0 then
+        let _ := (eprint_line "SELF-TEST FAIL: 23h59m must fail")?
+        Ok 1
+      else
+        -- 4. 0s elapsed must fail
+        let rc4 := (check_cadence_impl "86400" "1000000" "1000000" true)?
+        if rc4 == 0 then
+          let _ := (eprint_line "SELF-TEST FAIL: 0s elapsed must fail")?
+          Ok 1
+        else
+          -- 5. Clock skew (now < last) must fail
+          let rc_skew := (check_cadence_impl "86400" "1000000" "999999" true)?
+          if rc_skew == 0 then
+            let _ := (eprint_line "SELF-TEST FAIL: clock skew must fail")?
+            Ok 1
+          else
+            -- 6. Non-numeric last_ts must fail
+            let rc5 := (check_cadence_impl "86400" "bad" "1090000" true)?
+            if rc5 == 0 then
+              let _ := (eprint_line "SELF-TEST FAIL: non-numeric last_ts must fail")?
+              Ok 1
+            else
+              -- 7. Zero min_interval must fail
+              let rc6 := (check_cadence_impl "0" "1000000" "1090000" true)?
+              if rc6 == 0 then
+                let _ := (eprint_line "SELF-TEST FAIL: zero min_interval must fail")?
+                Ok 1
+              else
+                -- 8. ISO-8601 parsing + known-bad ISO rejection
+                let iso_ep := (parse_iso_to_epoch "2026-12-21T01:28:57Z")?
+                let (iso_gt, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if ((ARGV[1] + 0) > 1700000000) exit 0; exit 1 }", iso_ep])?
+                let bad_iso_ok := match parse_iso_to_epoch "not-a-date"
+                  | Ok _ => true
+                  | Err _ => false
+                if iso_gt != 0 || bad_iso_ok then
+                  let _ := (eprint_line "SELF-TEST FAIL: ISO parse")?
+                  Ok 1
+                else
+                  -- 9. max_uint
+                  let mx := (max_uint "100" "250")?
+                  if mx != "250" then
+                    let _ := (eprint_line "SELF-TEST FAIL: max_uint")?
+                    Ok 1
+                  else
+                    -- 10. Ledger last_epoch + resume tag match & mismatch + anti-vacuity missing ledger
+                    let _ := (write_file tmp_ledger "{\"last_epoch\":1797816537,\"in_progress_tag\":\"v5.20.0\"}\n")?
+                    let lts := (read_ledger_last_ts tmp_ledger)?
+                    let m_ok := (ledger_matches_resume_tag tmp_ledger "v5.20.0")?
+                    let m_bad := (ledger_matches_resume_tag tmp_ledger "v5.21.0")?
+                    let m_empty := (ledger_matches_resume_tag tmp_ledger "")?
+                    let m_missing := (ledger_matches_resume_tag "/nonexistent/ruchy-cadence-missing.json" "v5.20.0")?
+                    let _ := (write_file tmp_ledger "{\"last_epoch\":1797816537,\"in_progress_tag\":null}\n")?
+                    let m_null := (ledger_matches_resume_tag tmp_ledger "null")?
+                    if lts != "1797816537" then
+                      let _ := (eprint_line "SELF-TEST FAIL: ledger last_epoch")?
+                      Ok 1
+                    else if !m_ok then
+                      let _ := (eprint_line "SELF-TEST FAIL: resume-release match")?
+                      Ok 1
+                    else if m_bad || m_empty || m_missing || m_null then
+                      let _ := (eprint_line "SELF-TEST FAIL: resume-release wrong/empty/missing/null tag matched")?
+                      Ok 1
+                    else
+                      -- 11. JSON extraction for crates.io & HF formats + null/empty fallback + known-bad JSON
+                      let c_iso := (extract_crates_created_at "{\"versions\":[{\"created_at\":\"2026-12-21T01:28:57Z\"}]}")?
+                      let h_iso := (extract_hf_modified "{\"lastModified\":\"2026-12-21T02:00:00Z\"}")?
+                      let h_fb := (extract_hf_modified "{\"lastModified\":null,\"createdAt\":\"2026-12-21T03:00:00Z\"}")?
+                      let bad_c := match extract_crates_created_at "{}"
+                        | Ok _ => true
+                        | Err _ => false
+                      if c_iso != "2026-12-21T01:28:57Z" || h_iso != "2026-12-21T02:00:00Z" || h_fb != "2026-12-21T03:00:00Z" || bad_c then
+                        let _ := (eprint_line "SELF-TEST FAIL: JSON timestamp extraction")?
+                        Ok 1
+                      else
+                        -- 12. CLI Rule 5 refusal (--min-interval < 86400 and --last-ts override)
+                        let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
+                        let (r_min, _, _) := (invoke_self2 ruchy_exe script_abs "--min-interval" "3600")?
+                        let (r_last, _, _) := (invoke_self2 ruchy_exe script_abs "--last-ts" "1000000")?
+                        let (r_now, _, _) := (invoke_self2 ruchy_exe script_abs "--now-ts" "1090000")?
+                        let (r_unk, _, _) := (invoke_self2 ruchy_exe script_abs "--unknown-flag" "x")?
+                        if r_min == 0 || r_last == 0 || r_now == 0 || r_unk != 2 then
+                          let _ := (eprint_line "SELF-TEST FAIL: CLI Rule 5 or unknown flag guard failed")?
+                          Ok 1
+                        else
+                          let _ := (print "SELF-TEST OK: deploy-cadence-gate assertions passed (12/12)")?
+                          Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mc, out, _) := (exec "mktemp" ["-t", "deploy-cadence-st.XXXXXX"])?
+  if mc != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: mktemp failed")?
+    Ok 1
+  else
+    let tmp_ledger := (strip_nl out)?
+    if tmp_ledger == "" || tmp_ledger == "/" || tmp_ledger == "." || tmp_ledger == ".." then
+      let _ := (eprint_line "SELF-TEST FAIL: unsafe temp path")?
+      Ok 1
+    else
+      let res := run_self_test_body tmp_ledger
+      let _ := remove_file tmp_ledger
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut min_interval := "86400"
+  let mut last_ts := ""
+  let mut now_ts := ""
+  let mut check_hf := false
+  let mut hf_model_repo := "paiml/ruchy-lm"
+  let mut hf_dataset_repo := "paiml/ruchy-corpus"
+  let mut allow_initial_404 := false
+  let mut resume_release := ""
+  let mut ledger_path := (default_ledger_path ())?
+  let mut run_st := false
+  let mut show_help := false
+  let mut bad_cli := false
+  let mut i := 0
+  while i < argv.len do
+    let arg := argv[i]
+    if arg == "--self-test" then
+      run_st := true
+      i := argv.len
+    else if arg == "-h" || arg == "--help" then
+      show_help := true
+      i := argv.len
+    else if arg == "--check-hf" then
+      check_hf := true
+      i := i + 1
+    else if arg == "--allow-initial-404" then
+      allow_initial_404 := true
+      i := i + 1
+    else if arg == "--min-interval" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        min_interval := argv[i + 1]
+        i := i + 2
+    else if arg == "--last-ts" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        last_ts := argv[i + 1]
+        i := i + 2
+    else if arg == "--now-ts" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        now_ts := argv[i + 1]
+        i := i + 2
+    else if arg == "--hf-model-repo" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        hf_model_repo := argv[i + 1]
+        i := i + 2
+    else if arg == "--hf-dataset-repo" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        hf_dataset_repo := argv[i + 1]
+        i := i + 2
+    else if arg == "--resume-release" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        resume_release := argv[i + 1]
+        i := i + 2
+    else if arg == "--ledger" then
+      if i + 1 >= argv.len then
+        bad_cli := true
+        i := argv.len
+      else
+        ledger_path := argv[i + 1]
+        i := i + 2
+    else
+      bad_cli := true
+      i := argv.len
+  if run_st then
+    self_test ()
+  else if show_help then
+    let _ := (usage ())?
+    Ok 0
+  else if bad_cli then
+    let _ := (usage ())?
+    Ok 2
+  else
+    -- Reject empty or newline ledger path
+    let nl_ledger := (has_newline ledger_path)?
+    if ledger_path == "" || nl_ledger then
+      let _ := (eprint_line "FAIL deploy-cadence: invalid --ledger path")?
+      Ok 1
+    else
+      -- Prevent CLI weakening of the 24-hour Rule 5 deploy cadence
+      let min_rc := (check_min_interval_rule5 min_interval)?
+      if min_rc != 0 then
+        Ok 1
+      else if last_ts != "" || now_ts != "" then
+        let _ := (eprint_line "FAIL deploy-cadence: --last-ts/--now-ts overrides are only permitted in --self-test (Rule 5)")?
+        Ok 1
+      else if resume_release != "" then
+        let matched := (ledger_matches_resume_tag ledger_path resume_release)?
+        if !matched then
+          let msg := (fmt2 "FAIL deploy-cadence: --resume-release %s does not match ledger %s" resume_release ledger_path)?
+          let _ := (eprint_line msg)?
+          Ok 1
+        else
+          -- Live remote check + expiry on resume:
+          -- ledger last_epoch must match live crates.io (or >= 86400s elapsed) so local ledger forgery fails.
+          match latest_crates_io_ts ()
+          | Err _ => Ok 1
+          | Ok live_ts =>
+            let ledger_ts := (read_ledger_last_ts ledger_path)?
+            let (nc, now_raw, _) := (exec "date" ["-u", "+%s"])?
+            if nc != 0 then
+              let _ := (eprint_line "FAIL deploy-cadence: cannot read wall-clock UTC time")?
+              Ok 1
+            else
+              let now_wall := (strip_nl now_raw)?
+              let (ok_res, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { l = ARGV[1] + 0; r = ARGV[2] + 0; n = ARGV[3] + 0; if (l != r && (n - r) < 86400) exit 1; exit 0 }", ledger_ts, live_ts, now_wall])?
+              if ok_res != 0 then
+                let msg := (fmt2 "FAIL deploy-cadence: resume ledger last_epoch=%s != live crates.io ts=%s (< 86400s)" ledger_ts live_ts)?
+                let _ := (eprint_line msg)?
+                Ok 1
+              else
+                let msg := (fmt2 "PASS deploy-cadence: resuming in-progress release %s (ledger + live crates.io ts=%s verified)" resume_release live_ts)?
+                let _ := (print msg)?
+                Ok 0
+      else
+        match latest_crates_io_ts ()
+        | Err _ => Ok 1
+        | Ok crates_ts =>
+          let local_ts := (read_ledger_last_ts ledger_path)?
+          let base_ts := (max_uint crates_ts local_ts)?
+          let final_ts_res := if check_hf then
+            match latest_hf_repo_ts "models" hf_model_repo allow_initial_404
+            | Err e => Err e
+            | Ok hf_m_ts =>
+              match latest_hf_repo_ts "datasets" hf_dataset_repo allow_initial_404
+              | Err e => Err e
+              | Ok hf_d_ts =>
+                let m1 := (max_uint base_ts hf_m_ts)?
+                max_uint m1 hf_d_ts
+          else
+            Ok base_ts
+          match final_ts_res
+          | Err _ => Ok 1
+          | Ok effective_last =>
+            let (nc, now_raw, _) := (exec "date" ["-u", "+%s"])?
+            if nc != 0 then
+              let _ := (eprint_line "FAIL deploy-cadence: cannot read wall-clock UTC time")?
+              Ok 1
+            else
+              let effective_now := (strip_nl now_raw)?
+              check_cadence min_interval effective_last effective_now
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL deploy-cadence: unexpected runtime or I/O error"
+    exit 1
