@@ -2017,3 +2017,81 @@ fn fs_meta_and_walk_cli_and_transpiled_parity() {
         );
     }
 }
+
+#[test]
+fn time_and_sha256_cli_and_transpiled_parity() {
+    let prog = file(
+        "time-sha256-parity.ruchy",
+        concat!(
+            "def main : Result (Str, Str, Bool, Bool, Bool, Bool, Bool, Bool, Bool) IoError :=\n",
+            "  let d := (mktemp_dir \"ruchy-th\")?\n",
+            "  let f := path_join d \"payload.txt\"\n",
+            "  let _ := (write_file f \"abc\")?\n",
+            "  let h_empty := sha256_str \"\"\n",
+            "  let h_abc := sha256_str \"abc\"\n",
+            "  let h_file := (sha256_file f)?\n",
+            "  let file_eq := h_file == h_abc\n",
+            "  let bad_dir := match sha256_file d\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  let bad_dev := match sha256_file \"/dev/zero\"\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  let ep := (now_epoch_ms ())?\n",
+            "  let ep_ok := ep > 1577836800000\n",
+            "  let iso := (now_utc_iso ())?\n",
+            "  let iso_ok := str_ends_with iso \"Z\" && str_contains iso \"T\"\n",
+            "  let m1 := (now_monotonic_ms ())?\n",
+            "  let _ := (sleep_ms 1)?\n",
+            "  let m2 := (now_monotonic_ms ())?\n",
+            "  let mono_ok := m2 >= m1\n",
+            "  let bad_sleep := match sleep_ms 86400001\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  let _ := (remove_temp_dir d)?\n",
+            "  Ok (h_empty, h_abc, file_eq, bad_dir, bad_dev, ep_ok, iso_ok, mono_ok, bad_sleep)\n",
+        ),
+    );
+    let want = (
+        OK,
+        "Ok (\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", true, true, true, true, true, true, true)\n".to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &prog]), want, "run time/sha256");
+    let bin = std::path::Path::new(&prog)
+        .parent()
+        .unwrap()
+        .join("time-sha256-bin");
+    let bin_s = bin.to_string_lossy().to_string();
+    let (status, _, err) = ruchy(&["build", &prog, "-o", &bin_s]);
+    assert_eq!(status, OK, "build time/sha256: {err}");
+    let out = std::process::Command::new(&bin_s)
+        .output()
+        .expect("run built time/sha256");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want.1);
+
+    let secret_cases = [
+        (
+            "sha256_str",
+            "def f (s : secret Str) : Str := sha256_str s\n",
+        ),
+        (
+            "sha256_file",
+            "def f (s : secret Str) : Result Str IoError := sha256_file s\n",
+        ),
+        (
+            "sleep_ms",
+            "def f (n : secret Nat) : Result () IoError := sleep_ms n\n",
+        ),
+    ];
+    for (name, src) in secret_cases {
+        let p = file(&format!("pr4-secret-{name}.ruchy"), src);
+        let (status, _, err) = ruchy(&["check", &p]);
+        assert_eq!(status, REJECTED, "{name} must reject secret arg: {err}");
+        assert!(
+            err.contains("secret"),
+            "{name} must report secret-taint rejection, got: {err}"
+        );
+    }
+}

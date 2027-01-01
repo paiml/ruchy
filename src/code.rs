@@ -199,6 +199,12 @@ pub(crate) enum Prim {
     PathBasename,
     PathExt,
     StrMatchGlob,
+    NowEpochMs,
+    NowUtcIso,
+    NowMonotonicMs,
+    SleepMs,
+    Sha256Str,
+    Sha256File,
     /// The call of a tool on another server.
     McpCall,
 }
@@ -376,6 +382,12 @@ const NAMED_PRIMS: &[(&str, Prim)] = &[
     ("path_basename", Prim::PathBasename),
     ("path_ext", Prim::PathExt),
     ("str_match_glob", Prim::StrMatchGlob),
+    ("now_epoch_ms", Prim::NowEpochMs),
+    ("now_utc_iso", Prim::NowUtcIso),
+    ("now_monotonic_ms", Prim::NowMonotonicMs),
+    ("sleep_ms", Prim::SleepMs),
+    ("sha256_str", Prim::Sha256Str),
+    ("sha256_file", Prim::Sha256File),
     ("tool", Prim::McpCall),
 ];
 
@@ -471,7 +483,13 @@ impl Prim {
             | Prim::NatToStr
             | Prim::PathDirname
             | Prim::PathBasename
-            | Prim::PathExt => 1,
+            | Prim::PathExt
+            | Prim::NowEpochMs
+            | Prim::NowUtcIso
+            | Prim::NowMonotonicMs
+            | Prim::SleepMs
+            | Prim::Sha256Str
+            | Prim::Sha256File => 1,
             Prim::Map
             | Prim::Fill
             | Prim::Fin

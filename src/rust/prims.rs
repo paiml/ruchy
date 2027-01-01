@@ -164,6 +164,7 @@ const CALL_TABLE: &[(&str, &str, &str, ResKind)] = &[
 enum SimpleKind {
     IoUnit,
     Io1Ref,
+    Io1Val,
     Io2Ref,
     Pure1Ref,
     Pure1Val,
@@ -174,6 +175,13 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("args", "cli_args", SimpleKind::IoUnit),
     ("read_stdin", "read_stdin", SimpleKind::IoUnit),
     ("cwd", "fs_cwd", SimpleKind::IoUnit),
+    ("now_epoch_ms", "ruchy_th_now_epoch_ms", SimpleKind::IoUnit),
+    ("now_utc_iso", "ruchy_th_now_utc_iso", SimpleKind::IoUnit),
+    (
+        "now_monotonic_ms",
+        "ruchy_th_now_monotonic_ms",
+        SimpleKind::IoUnit,
+    ),
     ("print", "rt.print", SimpleKind::Io1Ref),
     ("eprint", "eprint", SimpleKind::Io1Ref),
     ("read_file", "read_file", SimpleKind::Io1Ref),
@@ -195,6 +203,9 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("is_executable", "fs_is_executable", SimpleKind::Io1Ref),
     ("walk_dir", "fs_walk_dir", SimpleKind::Io1Ref),
     ("parse_int", "ruchy_str_parse_int", SimpleKind::Io1Ref),
+    ("sha256_file", "ruchy_th_sha256_file", SimpleKind::Io1Ref),
+    ("sleep_ms", "ruchy_th_sleep_ms", SimpleKind::Io1Val),
+    ("exit", "exit_process", SimpleKind::Io1Val),
     ("write_file", "write_file", SimpleKind::Io2Ref),
     ("append_file", "append_file", SimpleKind::Io2Ref),
     ("copy_file", "fs_copy_file", SimpleKind::Io2Ref),
@@ -204,6 +215,7 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("json_get", "json_get", SimpleKind::Io2Ref),
     ("str_lines", "ruchy_str_lines", SimpleKind::Pure1Ref),
     ("str_trim", "ruchy_str_trim", SimpleKind::Pure1Ref),
+    ("sha256_str", "ruchy_th_sha256_str", SimpleKind::Pure1Ref),
     (
         "path_dirname",
         "ruchy_str_path_dirname",
@@ -233,6 +245,55 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
         SimpleKind::Pure2Ref,
     ),
     ("secret.matches", "matches", SimpleKind::Pure2Ref),
+];
+
+const UNARY_EXPR: &[(&str, &str, &str)] = &[
+    (
+        "sum",
+        "{ let xs = ",
+        "; let mut t = 0.0f64; for x in xs.iter() { t += *x; } t }",
+    ),
+    (
+        "sum_f32",
+        "{ let xs = ",
+        "; let mut t = 0.0f32; for x in xs.iter() { t += *x; } if t.is_nan() { f32::from_bits(0x7fc0_0000) } else { t } }",
+    ),
+    ("zeros", "zeros(", ")?"),
+    ("int_to_f64", "(", " as f64)"),
+    ("nat_to_f64", "(", " as f64)"),
+    ("f64_to_f32", "(", " as f32)"),
+    ("nat_to_f32", "(", " as f32)"),
+    ("f32_to_f64", "f64::from(", ")"),
+    (
+        "sqrt_f64",
+        "{ let r = (",
+        ").sqrt(); if r.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { r } }",
+    ),
+    (
+        "sqrt_f32",
+        "{ let r = (",
+        ").sqrt(); if r.is_nan() { f32::from_bits(0x7fc0_0000) } else { r } }",
+    ),
+    (
+        "is_finite_f64",
+        "((",
+        ").to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000",
+    ),
+    (
+        "is_finite_f32",
+        "((",
+        ").to_bits() & 0x7f80_0000) != 0x7f80_0000",
+    ),
+    ("abs_f64", "(", ").abs()"),
+    ("abs_f32", "(", ").abs()"),
+    ("floor_f64", "(", ").floor()"),
+    ("floor_f32", "(", ").floor()"),
+    ("ceil_f64", "(", ").ceil()"),
+    ("ceil_f32", "(", ").ceil()"),
+    ("trunc_f64", "(", ").trunc()"),
+    ("trunc_f32", "(", ").trunc()"),
+    ("nearest_f64", "(", ").round_ties_even()"),
+    ("nearest_f32", "(", ").round_ties_even()"),
 ];
 
 impl<'m> Emit<'m> {
@@ -267,6 +328,7 @@ impl<'m> Emit<'m> {
             return match kind {
                 SimpleKind::IoUnit => self.io(&format!("{{ let _ = {}; {func}() }}", arg(0)?), ret),
                 SimpleKind::Io1Ref => self.io(&format!("{func}(&{})", arg(0)?), ret),
+                SimpleKind::Io1Val => self.io(&format!("{func}({})", arg(0)?), ret),
                 SimpleKind::Io2Ref => self.io(
                     &format!(
                         "{{ let a = {}; let b = {}; {func}(&a, &b) }}",
@@ -284,11 +346,10 @@ impl<'m> Emit<'m> {
                 )),
             };
         }
+        if let Some((_, pre, suf)) = UNARY_EXPR.iter().find(|(n, ..)| *n == name) {
+            return Ok([*pre, arg(0)?.as_str(), *suf].concat());
+        }
         Ok(match name {
-            "sum" => format!(
-                "{{ let xs = {}; let mut t = 0.0f64; for x in xs.iter() {{ t += *x; }} t }}",
-                arg(0)?
-            ),
             "map" => format!(
                 "{{ let g = {}; let xs = {}; let mut out = Vec::new(); for x in xs.iter() {{ out.push((g.0)(rt, x.clone())?); }} Rc::new(out) }}",
                 arg(0)?, arg(1)?
@@ -297,27 +358,10 @@ impl<'m> Emit<'m> {
                 "{{ let g = {}; let mut acc = {}; let xs = {}; for x in xs.iter() {{ acc = (g.0)(rt, acc, x.clone())?; }} acc }}",
                 arg(0)?, arg(1)?, arg(2)?
             ),
-            "zeros" => format!("zeros({})?", arg(0)?),
             "fill" => format!("fill({}, {})?", arg(0)?, arg(1)?),
             "fin" => format!("{{ let xs = {}; let i = {}; at(i128::from(i), xs.len())?; i }}", arg(0)?, arg(1)?),
             "nat" => arg(0)?.clone(),
-            "int_to_f64" | "nat_to_f64" => format!("({} as f64)", arg(0)?),
-            "f64_to_f32" | "nat_to_f32" => format!("({} as f32)", arg(0)?),
-            "f32_to_f64" => format!("f64::from({})", arg(0)?),
             "wrapping_add" | "wrapping_sub" | "wrapping_mul" => format!("{}.{name}({})", arg(0)?, arg(1)?),
-            "sum_f32" => format!(
-                "{{ let xs = {}; let mut t = 0.0f32; for x in xs.iter() {{ t += *x; }} if t.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ t }} }}",
-                arg(0)?
-            ),
-            "sqrt_f64" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f64::from_bits(0x7ff8_0000_0000_0000) }} else {{ r }} }}", arg(0)?),
-            "sqrt_f32" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ r }} }}", arg(0)?),
-            "is_finite_f64" => format!("(({}).to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000", arg(0)?),
-            "is_finite_f32" => format!("(({}).to_bits() & 0x7f80_0000) != 0x7f80_0000", arg(0)?),
-            "abs_f64" | "abs_f32" => format!("({}).abs()", arg(0)?),
-            "floor_f64" | "floor_f32" => format!("({}).floor()", arg(0)?),
-            "ceil_f64" | "ceil_f32" => format!("({}).ceil()", arg(0)?),
-            "trunc_f64" | "trunc_f32" => format!("({}).trunc()", arg(0)?),
-            "nearest_f64" | "nearest_f32" => format!("({}).round_ties_even()", arg(0)?),
             // A NaN counts as positive: `rustc` and the machine choose the
             // sign of one that is computed.
             "copysign_f64" | "copysign_f32" => {
@@ -338,7 +382,6 @@ impl<'m> Emit<'m> {
             "clamp_f64" | "lerp_f64" | "smoothstep_f64" | "clamp_f32" | "lerp_f32"
             | "smoothstep_f32" | "fma_f32" => format!("det_{name}({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
             "chmod_mode" => self.io(&format!("{{ let p = {}; let m = {}; fs_chmod_mode(&p, m) }}", arg(0)?, arg(1)?), ret)?,
-            "exit" => self.io(&format!("exit_process({})", arg(0)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
             "exec_with" => self.io(
