@@ -1,0 +1,494 @@
+-- lint-no-nightly-binary.ruchy — falsifier banning stale nightly binary release publishing.
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers, zero Python).
+--
+-- Scans `.github/workflows/`, `.github/actions/`, and `scripts/` under a repository root
+-- and fails if any file re-introduces nightly binary build/prerelease/install/tag rules:
+--   - `tag_name: nightly` (GitHub Release actions such as softprops/action-gh-release)
+--   - `gh release (create|upload|edit|delete) ... nightly`
+--   - `releases/tags/nightly` or `releases/download/nightly`
+--   - `refs/tags/nightly` or `git/ref(s)/tags/nightly`
+--   - `-nightly-(linux|darwin|macos|windows|x86_64|aarch64)` binary artifact names
+--   - `nightly binary built is hard requirement` (even in comments)
+--
+-- Explicitly ALLOWED:
+--   - `dtolnay/rust-toolchain@nightly`, `cargo +nightly`, `rustup toolchain install nightly`
+--   - `NIGHTLY-NNN` spec/ticket IDs (e.g., `NIGHTLY-001`)
+--   - Normal tagged release workflows (`v*`) and nightly benchmark/Miri workflows
+--
+-- Usage:
+--   ruchy run scripts/lint-no-nightly-binary.ruchy -- [--root DIR]
+--   ruchy run scripts/lint-no-nightly-binary.ruchy -- --self-test
+--
+-- Exit codes:
+--   0  clean (at least 1 workflow scanned, 0 violations)
+--   1  violation found (or self-test failed)
+--   2  usage error, missing workflow directory, unreadable file, or anti-vacuity (0 files)
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; if (index(p, \"\\n\") > 0 || index(p, \"\\r\") > 0) exit 1; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage (u : ()) : Result Int IoError :=
+  let _ := (eprint_line "usage: ruchy run scripts/lint-no-nightly-binary.ruchy -- [--root DIR] | --self-test")?
+  Ok 2
+
+def resolve_self_script (u : ()) : Result Str IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  if ppid == "" then
+    Ok ""
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok ""
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Ok ""
+        else if script_raw == "" then
+          Ok ""
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-e", "--", safe_script])?
+          if rc != 0 then Ok "" else strip_nl abs_raw
+      else
+        Ok ""
+
+def resolve_repo_root (u : ()) : Result Str IoError :=
+  let self_script := (resolve_self_script ())?
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def digit_val (s : Str) : Int :=
+  if s == "0" then 0
+  else if s == "1" then 1
+  else if s == "2" then 2
+  else if s == "3" then 3
+  else if s == "4" then 4
+  else if s == "5" then 5
+  else if s == "6" then 6
+  else if s == "7" then 7
+  else if s == "8" then 8
+  else 9
+
+def parse_nonneg_int (s : Str) : Result Int IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { v = ARGV[1]; if (v !~ /^[0-9]+$/) exit 1; printf \"%d\", v + 0 }", s])?
+  if c != 0 then
+    Err IoFailed
+  else
+    let mut acc := 0
+    let mut done := false
+    let mut failed := false
+    let mut pos := 1
+    while !done do
+      let pos_s := (int_to_str pos)?
+      let (dc, d_out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; p = ARGV[2] + 0; if (p > length(s)) exit 2; printf \"%s\", substr(s, p, 1) }", out, pos_s])?
+      if dc == 2 then
+        done := true
+      else if dc != 0 then
+        failed := true
+        done := true
+      else
+        acc := acc * 10 + digit_val d_out
+        pos := pos + 1
+    if failed then Err IoFailed else Ok acc
+
+def scan_file_list (file_list : Str) (skip_self : Bool) (quiet : Bool) : Result (Int, Int, Int) IoError :=
+  if file_list == "" then
+    Ok (0, 0, 0)
+  else
+    let (sc, sorted, _) := (pipe "printf" ["%s", file_list] "env" ["LC_ALL=C", "sort"])?
+    if sc != 0 then
+      Ok (2, 0, 0)
+    else
+      let skip_flag := if skip_self then "1" else "0"
+      let awk_prog := "BEGIN { skip_self = ENVIRON[\"SKIP_SELF\"] + 0; scanned = 0; violations = 0; fatal = 0; errs = \"\" } { f = $0; if (f == \"\") next; if (skip_self) { base = f; sub(/^.*\\//, \"\", base); if (base == \"lint-no-nightly-binary.ruchy\") next } scanned++; bad = 0; nr = 0; while ((rc = (getline line < f)) > 0) { nr++; low = tolower(line); if (low ~ /nightly[ \\t]+binary[ \\t]+built[ \\t]+is[ \\t]+hard[ \\t]+requirement/) { errs = errs sprintf(\"FAIL %s:%d: stale nightly-binary hard-requirement claim\\n\", f, nr); bad = 1 } if (low ~ /^[ \\t]*#/) continue; if (low ~ /(^|[ \\t{,\"\\047_])(tag_name|automatic_release_tag|tag)[\"\\047]?[ \\t]*[:=][ \\t]*[\"\\047]?nightly([-_.$\"\\047 \\t#,}]|$)/ || low ~ /git[ \\t]+tag[ \\t](.*[ \\t])?[\"\\047]?nightly([-_.$\"\\047 \\t]|$)/) { errs = errs sprintf(\"FAIL %s:%d: nightly release tag_name is banned\\n\", f, nr); bad = 1 } args = low; gsub(/[ \\t](--notes-file|--notes|--title|-f|-n|-t)[ \\t=]+(\"[^\"]*\"|\\047[^\\047]*\\047|[^ \\t]+)/, \" \", args); if (args ~ /gh[ \\t]+release[ \\t]+(create|upload|edit|delete)[ \\t](.*[ \\t])?[\"\\047]?nightly([-_.$\"\\047 \\t]|$)/) { errs = errs sprintf(\"FAIL %s:%d: nightly binary gh release command is banned\\n\", f, nr); bad = 1 } if (low ~ /releases\\/(tags|download)\\/nightly([-_.\\/\"\\047 \\t]|$)/) { errs = errs sprintf(\"FAIL %s:%d: nightly release URL/API path is banned\\n\", f, nr); bad = 1 } if (low ~ /(refs\\/tags\\/nightly|git\\/refs?\\/tags\\/nightly)([\\/\"\\047 \\t\\^\\{]|$)/) { errs = errs sprintf(\"FAIL %s:%d: nightly git tag ref manipulation is banned\\n\", f, nr); bad = 1 } names = low; gsub(/(^|[\\/ \\t\"\\047=])(rust|rustc|cargo|rust-std|clippy|rustfmt|miri)-nightly-(x86_64|aarch64)-(unknown|apple|pc)-/, \" -\", names); if (low !~ /^[ \\t]*(restore-)?keys?:/ && names ~ /(-|\\/)nightly-(linux|darwin|macos|windows|x86_64|aarch64)/) { errs = errs sprintf(\"FAIL %s:%d: nightly binary artifact naming is banned\\n\", f, nr); bad = 1 } } close(f); if (rc < 0) { errs = errs sprintf(\"lint-no-nightly-binary: cannot read file: %s\\n\", f); fatal = 1; exit } if (bad) violations++ } END { printf \"%d %d %d\\n%s\", (fatal ? 2 : 0), scanned, violations, errs }"
+      let (ac, aout, aerr) := (pipe "printf" ["%s", sorted] "env" ["LC_ALL=C", (exec_ok "awk" ["BEGIN { printf \"SKIP_SELF=%s\", ARGV[1] }", skip_flag])?, "awk", awk_prog])?
+      if ac != 0 then
+        let _ := if quiet then 0 else if aerr != "" then (eprint_raw aerr)? else 0
+        Ok (2, 0, 0)
+      else
+        let (hc, header, _) := (pipe "printf" ["%s", aout] "awk" ["NR == 1 { printf \"%s\", $0 }"])?
+        let (ec, err_body, _) := (pipe "printf" ["%s", aout] "awk" ["NR > 1 { print }"])?
+        let _ := if quiet then 0 else
+          if ec == 0 && err_body != "" then (eprint_raw err_body)? else 0
+        if hc != 0 then
+          Ok (2, 0, 0)
+        else
+          let (f1, s1, _) := (exec "awk" ["BEGIN { split(ARGV[1], a, \" \"); exit (a[1] + 0) }", header])?
+          let (s_rc, sc_str, _) := (exec "awk" ["BEGIN { split(ARGV[1], a, \" \"); printf \"%d\", a[2] + 0 }", header])?
+          let (v_rc, vi_str, _) := (exec "awk" ["BEGIN { split(ARGV[1], a, \" \"); printf \"%d\", a[3] + 0 }", header])?
+          if s_rc != 0 || v_rc != 0 then
+            Ok (2, 0, 0)
+          else
+            let scanned_n := (parse_nonneg_int sc_str)?
+            let viol_n := (parse_nonneg_int vi_str)?
+            Ok (f1, scanned_n, viol_n)
+
+def scan_root (root_raw : Str) (quiet : Bool) : Result Int IoError :=
+  if root_raw == "" then
+    let _ := if quiet then 0 else (eprint_line "lint-no-nightly-binary: empty root path")?
+    Ok 2
+  else
+    let bad_nl := (has_newline root_raw)?
+    if bad_nl then
+      let _ := if quiet then 0 else (eprint_line "lint-no-nightly-binary: newline in root path")?
+      Ok 2
+    else
+      let root := (safe_awk_path root_raw)?
+      let wf_dir := (join_path root ".github/workflows")?
+      let actions_dir := (join_path root ".github/actions")?
+      let scripts_dir := (join_path root "scripts")?
+      let (wfc, _, _) := (exec "test" ["-d", wf_dir])?
+      if wfc != 0 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: workflows directory not found: %s\", ARGV[1] }", wf_dir])?
+        let _ := if quiet then 0 else (eprint_line msg)?
+        Ok 2
+      else
+        let (fc1, wf_files, _) := (exec "find" [wf_dir, "-maxdepth", "1", "(", "-type", "f", "-o", "-type", "l", ")", "(", "-name", "*.yml", "-o", "-name", "*.yaml", ")"])?
+        if fc1 != 0 then
+          let _ := if quiet then 0 else (eprint_line "lint-no-nightly-binary: find failed on workflows directory")?
+          Ok 2
+        else
+          let (wf_fatal, wf_scanned, wf_viol) := (scan_file_list wf_files false quiet)?
+          if wf_fatal != 0 then
+            Ok 2
+          else if wf_scanned == 0 then
+            let msg := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: anti-vacuity failure: 0 workflow files found in %s\", ARGV[1] }", wf_dir])?
+            let _ := if quiet then 0 else (eprint_line msg)?
+            Ok 2
+          else
+            let mut total_viol := wf_viol
+            let mut fatal := false
+            let (ac_dir_c, _, _) := (exec "test" ["-d", actions_dir])?
+            if ac_dir_c == 0 then
+              let (fc2, act_files, _) := (exec "find" [actions_dir, "-type", "f"])?
+              if fc2 != 0 then
+                fatal := true
+              else
+                let (act_fatal, _, act_viol) := (scan_file_list act_files false quiet)?
+                if act_fatal != 0 then
+                  fatal := true
+                else
+                  total_viol := total_viol + act_viol
+            else
+              total_viol := total_viol
+
+            if fatal then
+              Ok 2
+            else
+              let mut script_scanned := 0
+              let (sc_dir_c, _, _) := (exec "test" ["-d", scripts_dir])?
+              if sc_dir_c == 0 then
+                let (fc3, scr_files, _) := (exec "find" [scripts_dir, "-type", "f"])?
+                if fc3 != 0 then
+                  fatal := true
+                else
+                  let (scr_fatal, scr_cnt, scr_viol) := (scan_file_list scr_files true quiet)?
+                  if scr_fatal != 0 then
+                    fatal := true
+                  else
+                    script_scanned := scr_cnt
+                    total_viol := total_viol + scr_viol
+              else
+                script_scanned := 0
+
+              if fatal then
+                Ok 2
+              else
+                let wf_s := (int_to_str wf_scanned)?
+                let sc_s := (int_to_str script_scanned)?
+                let vi_s := (int_to_str total_viol)?
+                let summary := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: scanned %s workflow(s) and %s script(s), %s failing file(s)\", ARGV[1], ARGV[2], ARGV[3] }", wf_s, sc_s, vi_s])?
+                let _ := if quiet then 0 else (print summary)?
+                if total_viol > 0 then Ok 1 else Ok 0
+
+def assert_case (name : Str) (want : Int) (target : Str) : Result Int IoError :=
+  let rc := match scan_root target true
+    | Ok c => c
+    | Err _ => 2
+  let want_s := (int_to_str want)?
+  let rc_s := (int_to_str rc)?
+  if rc != want then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL self-test [%s]: expected exit %s, got %s\", ARGV[1], ARGV[2], ARGV[3] }", name, want_s, rc_s])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS self-test [%s]: exit %s\", ARGV[1], ARGV[2] }", name, rc_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def make_wf_case (tmp : Str) (dir_name : Str) (fname : Str) (content : Str) : Result Str IoError :=
+  let case_dir := (join_path tmp dir_name)?
+  let wf_dir := (join_path case_dir ".github/workflows")?
+  let _ := (exec_ok "mkdir" ["-p", "--", wf_dir])?
+  let fpath := (join_path wf_dir fname)?
+  let _ := (write_file fpath content)?
+  Ok case_dir
+
+def run_self_test_body (tmp : Str) : Result Int IoError :=
+  let mut failures := 0
+
+  -- 1. Clean tree: rust-toolchain@nightly + NIGHTLY-001 + tagged release -> exit 0
+  let clean_dir := (join_path tmp "clean")?
+  let clean_wf := (join_path clean_dir ".github/workflows")?
+  let clean_sc := (join_path clean_dir "scripts")?
+  let _ := (exec_ok "mkdir" ["-p", "--", clean_wf, clean_sc])?
+  let _ := (write_file (join_path clean_wf "miri.yml")? "name: Miri\non:\n  schedule:\n    - cron: '0 4 * * *'\njobs:\n  miri:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: dtolnay/rust-toolchain@nightly\n        with:\n          components: miri\n      - run: cargo +nightly miri test --lib\n")?
+  let _ := (write_file (join_path clean_wf "release.yml")? "name: Release\non:\n  push:\n    tags: ['v*']\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      # Spec ref: NIGHTLY-001 (allowed spec ID)\n      - run: gh release upload \"$GITHUB_REF_NAME\" archive.tar.gz\n")?
+  let _ := (write_file (join_path clean_sc "ok.sh")? "#!/usr/bin/env bash\n# Ticket: NIGHTLY-001\necho \"ok\"\n")?
+  failures := failures + (assert_case "clean-toolchain-and-spec-id-passes" 0 clean_dir)?
+
+  -- 2. tag_name: nightly -> exit 1
+  let d2 := (make_wf_case tmp "bad-tag" "nightly.yml" "jobs:\n  r:\n    steps:\n      - uses: softprops/action-gh-release@v3\n        with:\n          tag_name: nightly\n")?
+  failures := failures + (assert_case "bad-tag-name-nightly" 1 d2)?
+
+  -- 3. gh release delete nightly -> exit 1
+  let d3 := (make_wf_case tmp "bad-delete" "nightly.yml" "jobs:\n  r:\n    steps:\n      - run: gh release delete nightly --yes --cleanup-tag\n")?
+  failures := failures + (assert_case "bad-gh-release-delete" 1 d3)?
+
+  -- 4. gh release create nightly -> exit 1
+  let d4 := (make_wf_case tmp "bad-create" "nightly.yml" "jobs:\n  r:\n    steps:\n      - run: gh release create nightly artifacts/*\n")?
+  failures := failures + (assert_case "bad-gh-release-create" 1 d4)?
+
+  -- 5. gh release upload nightly -> exit 1
+  let d5 := (make_wf_case tmp "bad-upload" "nightly.yml" "jobs:\n  r:\n    steps:\n      - run: gh release upload nightly bin.tar.gz --clobber\n")?
+  failures := failures + (assert_case "bad-gh-release-upload" 1 d5)?
+
+  -- 6. gh release edit nightly -> exit 1
+  let d6 := (make_wf_case tmp "bad-edit" "nightly.yml" "jobs:\n  r:\n    steps:\n      - run: gh release edit nightly --prerelease\n")?
+  failures := failures + (assert_case "bad-gh-release-edit" 1 d6)?
+
+  -- 7. releases/tags/nightly -> exit 1
+  let d7 := (make_wf_case tmp "bad-tags-url" "nightly.yml" "jobs:\n  r:\n    steps:\n      - run: gh api repos/org/repo/releases/tags/nightly\n")?
+  failures := failures + (assert_case "bad-releases-tags-nightly" 1 d7)?
+
+  -- 8. releases/download/nightly in scripts/ -> exit 1
+  let d8 := (make_wf_case tmp "bad-dl-url" "ci.yml" "name: CI\non: push\n")?
+  let d8_sc := (join_path d8 "scripts")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d8_sc])?
+  let _ := (write_file (join_path d8_sc "install.sh")? "#!/usr/bin/env bash\ncurl -fsSL https://github.com/paiml/x/releases/download/nightly/tool.tar.gz\n")?
+  failures := failures + (assert_case "bad-releases-download-nightly" 1 d8)?
+
+  -- 9. -nightly-linux- artifact naming -> exit 1
+  let d9 := (make_wf_case tmp "bad-artifact" "nightly.yml" "jobs:\n  b:\n    steps:\n      - run: cp target/release/app staged/app-nightly-linux-x86_64\n")?
+  failures := failures + (assert_case "bad-nightly-linux-artifact" 1 d9)?
+
+  -- 10. Stale hard-requirement claim in scripts/ -> exit 1
+  let d10 := (make_wf_case tmp "bad-req" "ci.yml" "name: CI\non: push\n")?
+  let d10_sc := (join_path d10 "scripts")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d10_sc])?
+  let _ := (write_file (join_path d10_sc "check.sh")? "#!/usr/bin/env bash\n# nightly binary built is hard requirement\n")?
+  failures := failures + (assert_case "bad-hard-requirement-script" 1 d10)?
+
+  -- 11. Anti-vacuity: empty .github/workflows/ -> exit 2
+  let d11 := (join_path tmp "empty")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path d11 ".github/workflows")?])?
+  failures := failures + (assert_case "anti-vacuity-zero-workflows" 2 d11)?
+
+  -- 12. Missing .github/workflows/ -> exit 2
+  let d12 := (join_path tmp "missing")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d12])?
+  failures := failures + (assert_case "missing-workflows-dir" 2 d12)?
+
+  -- 13. Suffixed tag_name -> exit 1
+  let d13 := (make_wf_case tmp "bad-suffix" "r.yml" "          tag_name: nightly-${{ github.run_number }}\n")?
+  failures := failures + (assert_case "bad-suffixed-tag-name" 1 d13)?
+
+  -- 14. Flag before tag -> exit 1
+  let d14 := (make_wf_case tmp "bad-flag" "r.yml" "      - run: gh release create --prerelease \"nightly-latest\" bin\n")?
+  failures := failures + (assert_case "bad-flag-before-tag" 1 d14)?
+
+  -- 15. Composite action -> exit 1
+  let d15 := (make_wf_case tmp "bad-action" "ci.yml" "name: CI\non: push\n")?
+  let d15_act := (join_path d15 ".github/actions/pub")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d15_act])?
+  let _ := (write_file (join_path d15_act "action.yml")? "    - run: gh release upload nightly bin\n")?
+  failures := failures + (assert_case "bad-composite-action" 1 d15)?
+
+  -- 16. Release prose and Rust toolchain archives -> exit 0
+  let d16 := (make_wf_case tmp "prose" "r.yml" "      - run: gh release create v1.0.0 --notes \"replaces nightly builds\"\n      - run: curl -O https://static.rust-lang.org/dist/rust-nightly-x86_64-unknown-linux-gnu.tar.xz\n")?
+  failures := failures + (assert_case "prose-and-toolchain-archive-pass" 0 d16)?
+
+  -- 17-27. Other ordinary publish forms -> exit 1 each
+  let forms := [
+    "          tag: nightly\n",
+    "          automatic_release_tag: \"nightly\"\n",
+    "  - run: gh api repos/o/r/releases -f tag_name=nightly\n",
+    "  - run: curl -d '{\"tag_name\":\"nightly\"}' u\n",
+    "  - run: git tag -f nightly\n",
+    "  - run: curl -O u/releases/download/nightly-2026-12-07/x\n",
+    "  - run: cp x dist/nightly-linux-x86_64.tar.gz\n",
+    "          release_tag_name: nightly\n",
+    "  - run: cp x dist/cargo-nightly-linux\n",
+    "  - run: cp x myapp-rust-nightly-x86_64-unknown-linux-gnu\n",
+    "  - run: cp x dist/rust-nightly-x86_64-unknown-nightly-linux\n"
+  ]
+  let mut fi := 0
+  for i in 0 .. forms.len do
+    fi := fi + 1
+    let idx_s := (int_to_str fi)?
+    let dir_n := (exec_ok "awk" ["BEGIN { printf \"form%s\", ARGV[1] }", idx_s])?
+    let label := (exec_ok "awk" ["BEGIN { printf \"bad-publish-form-%s\", ARGV[1] }", idx_s])?
+    let df := (make_wf_case tmp dir_n "r.yml" forms[i])?
+    failures := failures + (assert_case label 1 df)?
+
+  -- 28. Notes files and cache keys -> exit 0
+  let d28 := (make_wf_case tmp "notes" "r.yml" "  - run: gh release create v1.0.0 -F nightly.md\n  - run: gh release create v1.0.1 --notes-file nightly.md\n          key: toolchain-nightly-linux-x86\n")?
+  failures := failures + (assert_case "notes-file-and-cache-key-pass" 0 d28)?
+
+  -- 29. Unreadable workflow file (broken symlink) -> exit 2
+  let d29 := (join_path tmp "broken-link")?
+  let d29_wf := (join_path d29 ".github/workflows")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d29_wf])?
+  let _ := (exec_ok "ln" ["-s", "--", "/nonexistent-lint-no-nightly-target", (join_path d29_wf "broken.yml")?])?
+  failures := failures + (assert_case "unreadable-broken-symlink" 2 d29)?
+
+  -- 30. Empty root path rejected -> exit 2
+  failures := failures + (assert_case "reject-empty-root" 2 "")?
+
+  if failures != 0 then
+    let fail_s := (int_to_str failures)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: self-test FAILED (%s case(s))\", ARGV[1] }", fail_s])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let _ := (print "lint-no-nightly-binary: all self-test cases passed")?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let (mkc, mkout, _) := (exec "mktemp" ["-d", "-p", base_tmp, "lint-nightly-XXXXXX"])?
+  if mkc != 0 then
+    let _ := (eprint_line "self-test: failed to create temporary directory")?
+    Ok 2
+  else
+    let tmp_raw := (strip_nl mkout)?
+    if tmp_raw == "" || tmp_raw == "/" then
+      let _ := (eprint_line "self-test: invalid temporary directory")?
+      Ok 2
+    else
+      let tmp_dir := (safe_awk_path tmp_raw)?
+      let res := run_self_test_body tmp_dir
+      let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_dir]
+        | Ok (cc, _, _) =>
+          match exec "rm" ["-rf", "--", tmp_dir]
+          | Ok (rc, _, _) => cc == 0 && rc == 0
+          | Err _ => false
+        | Err _ =>
+          let _ := exec "rm" ["-rf", "--", tmp_dir]
+          false
+      if !cleanup_ok then
+        let _ := eprint_line "lint-no-nightly-binary: temp dir cleanup failed"
+        Ok 2
+      else
+        res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut mode := "scan"
+  let mut root := ""
+  let mut has_root := false
+  let mut bad_arg := false
+  let mut show_usage := false
+  let mut i := 0
+  while i < argv.len && !bad_arg && !show_usage do
+    let a := argv[i]
+    if a == "--self-test" then
+      mode := "self-test"
+      i := i + 1
+    else if a == "--root" then
+      if i + 1 >= argv.len then
+        show_usage := true
+      else
+        root := argv[i + 1]
+        has_root := true
+        i := i + 2
+    else if a == "-h" || a == "--help" then
+      show_usage := true
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: unknown argument: %s\", ARGV[1] }", a])?
+      let _ := (eprint_line msg)?
+      bad_arg := true
+
+  if bad_arg || show_usage then
+    usage ()
+  else if mode == "self-test" then
+    run_self_test ()
+  else
+    let target := if has_root then root else (resolve_repo_root ())?
+    scan_root target false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "lint-no-nightly-binary: unexpected runtime or I/O error"
+    exit 2

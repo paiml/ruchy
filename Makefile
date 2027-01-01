@@ -133,8 +133,8 @@ lint-scripts:
 
 # Verify no stale nightly binary release publishing (R297)
 lint-no-nightly-binary:
-	@bash scripts/lint-no-nightly-binary.sh --self-test
-	@bash scripts/lint-no-nightly-binary.sh
+	@ruchy run scripts/lint-no-nightly-binary.ruchy -- --self-test
+	@ruchy run scripts/lint-no-nightly-binary.ruchy
 
 # Lint provable contracts (pv >= 0.76, TIER2-DIET-CD-PV-001)
 contracts:

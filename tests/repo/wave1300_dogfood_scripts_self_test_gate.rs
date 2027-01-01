@@ -123,4 +123,6 @@ wave1300_ruchy_script_gate! {
     wave1300_record_metric => "scripts/record-metric.ruchy",
     wave1300_book_corpus => "scripts/book-corpus.ruchy",
     wave1300_file_ticket => "scripts/file-ticket.ruchy",
+    wave1300_lint_no_nightly_binary => "scripts/lint-no-nightly-binary.ruchy",
+    wave1300_release_policy => "scripts/release-policy.ruchy",
 }
