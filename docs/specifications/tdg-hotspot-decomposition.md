@@ -3,7 +3,7 @@
 - **Status**: Baseline ratchet and decomposition specification (`paiml/ruchy#625`).
 - **Target Milestone**: `v5.24.0`
 - **Ratchet Table**: `bench/caps/tdg-hotspots.tsv`
-- **Verifier**: `scripts/verify-tdg-hotspots.sh` (zero-Python `bash` + `awk`, self-testing)
+- **Verifier**: `scripts/verify-tdg-hotspots.ruchy` (zero-Python Ruchy + POSIX `awk`, self-testing)
 
 ---
 
@@ -21,7 +21,7 @@ All 33 `src/*.rs` modules with at least 400 total lines are pinned in `bench/cap
 
 ## 2. Deterministic Metric Definitions
 
-`scripts/verify-tdg-hotspots.sh` computes five deterministic per-file metrics using POSIX `awk` under `LC_ALL=C`:
+`scripts/verify-tdg-hotspots.ruchy` computes five deterministic per-file metrics using POSIX `awk` under `LC_ALL=C`:
 
 1. **`total_lines`**: Total line count (`NR`, equal to `wc -l` for newline-terminated files).
 2. **`code_lines`**: Lines containing executable/declarative Rust tokens or string-literal content (excluding blank lines, `//` line comments, and pure `/* ... */` block-comment lines).
@@ -124,7 +124,7 @@ Every decomposition PR under `paiml/ruchy#625` MUST preserve:
 1. **Public API identity**: All `pub` and `pub(crate)` items exported from `crate::parse`, `crate::vm`, and `crate::mcp` retain identical signatures, types, visibility, and re-export paths.
 2. **Interpreter specification parity**: Output, exit status, fault variants, `MAX_CALL_DEPTH`, `MAX_STACK_REGISTERS`, IEEE-754 canonical NaN (`0x7ff8000000000000`), and JSON-RPC error codes remain bit-for-bit identical across interpreter, JIT, WASM, and transpiled Rust.
 3. **Zero new dependencies**: `Cargo.toml`, `Cargo.lock`, and `allowlist.txt` remain untouched (`tests/suite/deps.rs` green).
-4. **Full gate green**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `scripts/verify-tdg-hotspots.sh --check` all pass before merge.
+4. **Full gate green**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, and `ruchy run scripts/verify-tdg-hotspots.ruchy -- --check` all pass before merge.
 5. **Monotonic ratchet tightening**: When a hotspot is decomposed, its row in `bench/caps/tdg-hotspots.tsv` MUST be tightened to the new smaller measured values in the same PR (and any new submodule `>= 400` lines added to `bench/caps/tdg-hotspots.tsv`).
 
 ---
@@ -139,17 +139,17 @@ Every decomposition PR under `paiml/ruchy#625` MUST preserve:
 
 ---
 
-## 7. Ratchet Enforcement CLI (`scripts/verify-tdg-hotspots.sh`)
+## 7. Ratchet Enforcement CLI (`scripts/verify-tdg-hotspots.ruchy`)
 
 ```sh
 # 1. Self-test all schema, anti-vacuity, security, and regression failure modes
-scripts/verify-tdg-hotspots.sh --self-test
+ruchy run scripts/verify-tdg-hotspots.ruchy -- --self-test
 
 # 2. Check all tracked hotspots against bench/caps/tdg-hotspots.tsv
-scripts/verify-tdg-hotspots.sh --check
+ruchy run scripts/verify-tdg-hotspots.ruchy -- --check
 
 # 3. Check a custom table against an explicit repository root
-scripts/verify-tdg-hotspots.sh --check path/to/tdg-hotspots.tsv /path/to/repo
+ruchy run scripts/verify-tdg-hotspots.ruchy -- --check path/to/tdg-hotspots.tsv /path/to/repo
 ```
 
 ### Schema and Security Rules

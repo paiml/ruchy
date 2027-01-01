@@ -51,6 +51,6 @@ cargo run -- --print-digests
 Run the zero-Python structural verifier from the repository root:
 
 ```bash
-scripts/verify-det-math-reference.sh --self-test
-scripts/verify-det-math-reference.sh --check
+ruchy run scripts/verify-det-math-reference.ruchy -- --self-test
+ruchy run scripts/verify-det-math-reference.ruchy -- --check
 ```
