@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ruchy"
-version = "5.22.0"
+version = "5.23.0"
 
 [[package]]
 name = "ruchy-learn"
