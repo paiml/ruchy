@@ -1,0 +1,406 @@
+#!/usr/bin/env ruchy
+-- PMAT-254 README mutation proof runner in pure Ruchy 5.23 stdlib.
+-- Each planted mutation must turn a gate RED; tracked files are restored after each plant
+-- and on every normal/error return path (note: Ruchy 5.23 stdlib has no POSIX signal trap).
+--
+-- Usage:
+--   ruchy run docs/audits/readme-mutation-PMAT-254.ruchy -- --self-test
+--   ruchy run docs/audits/readme-mutation-PMAT-254.ruchy -- --wt <worktree> --evidence <dir> [--target-dir <dir>]
+--   RUCHY_MUTATION_WT=<worktree> RUCHY_MUTATION_EVIDENCE=<dir> [CARGO_TARGET_DIR=<dir>] ruchy run docs/audits/readme-mutation-PMAT-254.ruchy
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def join_path (dir : Str) (rel : Str) : Str :=
+  str_join "" [dir, "/", rel]
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_str (n : Int) : Str :=
+  if n == 0 then
+    "0"
+  else
+    let neg := n < 0
+    let mut v := if neg then 0 - n else n
+    let mut out := ""
+    while v > 0 do
+      out := cat2 (digit_str (v % 10)) out
+      v := v / 10
+    if neg then cat2 "-" out else out
+
+def pad_right (s : Str) (width : Nat) : Str :=
+  let mut out := s
+  let mut n := s.len
+  while n < width do
+    out := cat2 out " "
+    n := n + 1
+  out
+
+def format_row (id : Str) (label : Str) (lib_rc : Str) (bin_rc : Str) (pv_rc : Str) : Str :=
+  str_join "" [pad_right id 4, " ", pad_right label 44, " lib=", lib_rc, " bin=", bin_rc, " pv=", pv_rc]
+
+def eprint_line (msg : Str) : Result () IoError :=
+  let _ := (eprint (cat2 msg "\n"))?
+  Ok ()
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok (if v == "" then fallback else v)
+  | Err _ => Ok fallback
+
+def is_safe_path (p : Str) : Bool :=
+  if p == "" then false
+  else if str_starts_with p "-" then false
+  else true
+
+-- Replace only the first occurrence of `needle` with `repl` in `path`.
+-- Fails closed if `needle` is empty or does not occur in the file.
+def sub_once (path : Str) (needle : Str) (repl : Str) : Result () IoError :=
+  if needle == "" then
+    Err IoFailed
+  else
+    let content := (read_file path)?
+    let parts := str_split content needle
+    if parts.len < 2 then
+      Err IoFailed
+    else
+      let mut out := str_join "" [parts[0], repl]
+      let mut i := 1
+      while i < parts.len do
+        if i > 1 then
+          out := cat2 out needle
+        out := cat2 out parts[i]
+        i := i + 1
+      let _ := (write_file path out)?
+      Ok ()
+
+-- Parse `<key> <path>` from test-exes.txt (handles both spaces and tabs).
+def parse_exe_path (content : Str) (key : Str) : Str :=
+  let lines := str_lines content
+  let mut found := ""
+  let mut i := 0
+  while i < lines.len do
+    if found == "" then
+      let trimmed := str_trim lines[i]
+      if trimmed != "" then
+        let norm := str_replace trimmed "\t" " "
+        let toks := str_split norm " "
+        let mut first := ""
+        let mut second := ""
+        let mut j := 0
+        while j < toks.len do
+          let tok := str_trim toks[j]
+          if tok != "" then
+            if first == "" then
+              first := tok
+            else if second == "" then
+              second := tok
+          j := j + 1
+        if first == key && second != "" then
+          found := second
+    i := i + 1
+  found
+
+-- Fail-closed worktree restore: returns Err IoFailed if git checkout exits non-zero.
+def restore_wt (wt : Str) : Result () IoError :=
+  let (rc, _, err) := (exec "git" ["-C", wt, "checkout", "--", "README.md", "examples/readme", "contracts/ruchy-readme-claims.json"])?
+  if rc != 0 then
+    let _ := (eprint_line (cat2 "readme-mutation-PMAT-254: git restore failed: " (str_trim err)))?
+    Err IoFailed
+  else
+    Ok ()
+
+def run_lib (wt : Str) (target_dir : Str) (log_path : Str) (libx : Str) : Result Str IoError :=
+  let (rc, out, err) :=
+    if target_dir != "" then
+      (exec "env" ["-C", wt, cat2 "CARGO_TARGET_DIR=" target_dir, "--", libx, "readme_contract"])?
+    else
+      (exec "env" ["-C", wt, "--", libx, "readme_contract"])?
+  let _ := (write_file log_path (cat2 out err))?
+  Ok (int_str rc)
+
+def run_bin (wt : Str) (target_dir : Str) (log_path : Str) (binx : Str) : Result Str IoError :=
+  let (rc, out, err) :=
+    if target_dir != "" then
+      (exec "env" ["-C", wt, cat2 "CARGO_TARGET_DIR=" target_dir, "--", binx])?
+    else
+      (exec "env" ["-C", wt, "--", binx])?
+  let _ := (write_file log_path (cat2 out err))?
+  Ok (int_str rc)
+
+def run_pv (wt : Str) (target_dir : Str) (log_path : Str) : Result Str IoError :=
+  let (rc, out, err) :=
+    if target_dir != "" then
+      (exec "env" ["-C", wt, cat2 "CARGO_TARGET_DIR=" target_dir, "--", "pv", "lint", "contracts", "--gate", "shapes"])?
+    else
+      (exec "env" ["-C", wt, "--", "pv", "lint", "contracts", "--gate", "shapes"])?
+  let _ := (write_file log_path (cat2 out err))?
+  Ok (int_str rc)
+
+def run_bless (wt : Str) (target_dir : Str) (libx : Str) : Result () IoError :=
+  let _ :=
+    if target_dir != "" then
+      (exec "env" ["-C", wt, cat2 "CARGO_TARGET_DIR=" target_dir, "RUCHY_README_BLESS=1", "--", libx, "readme_contract::test_pmat_254_claims_json_is_fresh"])?
+    else
+      (exec "env" ["-C", wt, "RUCHY_README_BLESS=1", "--", libx, "readme_contract::test_pmat_254_claims_json_is_fresh"])?
+  Ok ()
+
+def print_row (id : Str) (label : Str) (lib_rc : Str) (bin_rc : Str) (pv_rc : Str) : Result () IoError :=
+  let _ := (print (format_row id label lib_rc bin_rc pv_rc))?
+  Ok ()
+
+def run_mutation_matrix (wt : Str) (target_dir : Str) (log_dir : Str) (libx : Str) (binx : Str) : Result Int IoError :=
+  let readme := join_path wt "README.md"
+  let hello_exp := join_path wt "examples/readme/hello.expected"
+  let loops_src := join_path wt "examples/readme/loops.ruchy"
+
+  -- M0: baseline (no plant)
+  let m0_lib := (run_lib wt target_dir (join_path log_dir "M0.lib") libx)?
+  let m0_bin := (run_bin wt target_dir (join_path log_dir "M0.bin") binx)?
+  let m0_pv := (run_pv wt target_dir (join_path log_dir "M0.pv"))?
+  let _ := (print_row "M0" "baseline (no plant)" m0_lib m0_bin m0_pv)?
+
+  -- M1a/M1b: wrong MSRV number
+  let _ := (sub_once readme "**1.91**" "**1.89**")?
+  let m1a_lib := (run_lib wt target_dir (join_path log_dir "M1a.lib") libx)?
+  let _ := (print_row "M1a" "wrong MSRV number, claims NOT re-blessed" m1a_lib "-" "-")?
+  let _ := (run_bless wt target_dir libx)?
+  let m1b_lib := (run_lib wt target_dir (join_path log_dir "M1b.lib") libx)?
+  let m1b_pv := (run_pv wt target_dir (join_path log_dir "M1b.pv"))?
+  let _ := (print_row "M1b" "wrong MSRV number, claims re-blessed" m1b_lib "-" m1b_pv)?
+  let _ := (restore_wt wt)?
+
+  -- M1c: hand-typed test count
+  let _ := (sub_once readme "Plain `cargo install" "Ruchy has 16,102 tests. Plain `cargo install")?
+  let _ := (run_bless wt target_dir libx)?
+  let m1c_lib := (run_lib wt target_dir (join_path log_dir "M1c.lib") libx)?
+  let _ := (print_row "M1c" "hand-typed test count" m1c_lib "-" "-")?
+  let _ := (restore_wt wt)?
+
+  -- M2a: broken example path in Quick start
+  let _ := (sub_once readme "ruchy check examples/readme/match.ruchy" "ruchy check examples/readme/matchx.ruchy")?
+  let _ := (run_bless wt target_dir libx)?
+  let m2a_lib := (run_lib wt target_dir (join_path log_dir "M2a.lib") libx)?
+  let m2a_bin := (run_bin wt target_dir (join_path log_dir "M2a.bin") binx)?
+  let _ := (print_row "M2a" "broken example path in Quick start" m2a_lib m2a_bin "-")?
+  let _ := (restore_wt wt)?
+
+  -- M2b: broken example path on an Examples block
+  let _ := (sub_once readme "(`examples/readme/match.ruchy`)" "(`examples/readme/matchx.ruchy`)")?
+  let _ := (run_bless wt target_dir libx)?
+  let m2b_lib := (run_lib wt target_dir (join_path log_dir "M2b.lib") libx)?
+  let _ := (print_row "M2b" "broken example path on an Examples block" m2b_lib "-" "-")?
+  let _ := (restore_wt wt)?
+
+  -- M3: example output drift (.expected)
+  let _ := (sub_once hello_exp "Hello, Ruchy!" "Hello, Rust!")?
+  let m3_bin := (run_bin wt target_dir (join_path log_dir "M3.bin") binx)?
+  let _ := (print_row "M3" "example output drift (.expected)" "-" m3_bin "-")?
+  let _ := (restore_wt wt)?
+
+  -- M4: example no longer runs (README + file)
+  let _ := (sub_once readme "println(f\"First product over 50: {found}\")" "println(f\"First product over 50: {found}\"")?
+  let _ := (sub_once loops_src "println(f\"First product over 50: {found}\")" "println(f\"First product over 50: {found}\"")?
+  let m4_lib := (run_lib wt target_dir (join_path log_dir "M4.lib") libx)?
+  let m4_bin := (run_bin wt target_dir (join_path log_dir "M4.bin") binx)?
+  let _ := (print_row "M4" "example no longer runs (README+file)" m4_lib m4_bin "-")?
+  let _ := (restore_wt wt)?
+
+  -- M5: required section removed
+  let _ := (sub_once readme "## MSRV" "MSRV:")?
+  let _ := (run_bless wt target_dir libx)?
+  let m5_lib := (run_lib wt target_dir (join_path log_dir "M5.lib") libx)?
+  let m5_pv := (run_pv wt target_dir (join_path log_dir "M5.pv"))?
+  let _ := (print_row "M5" "required section removed" m5_lib "-" m5_pv)?
+  let _ := (restore_wt wt)?
+
+  -- M6: Commands table names a missing subcommand
+  let _ := (sub_once readme "| `ruchy wasm` |" "| `ruchy wasm-run` |")?
+  let _ := (run_bless wt target_dir libx)?
+  let m6_lib := (run_lib wt target_dir (join_path log_dir "M6.lib") libx)?
+  let m6_bin := (run_bin wt target_dir (join_path log_dir "M6.bin") binx)?
+  let m6_pv := (run_pv wt target_dir (join_path log_dir "M6.pv"))?
+  let _ := (print_row "M6" "Commands table names a missing subcommand" m6_lib m6_bin m6_pv)?
+  let _ := (restore_wt wt)?
+
+  -- M7: dead relative link
+  let _ := (sub_once readme "(docs/SPECIFICATION.md)" "(docs/SPEC.md)")?
+  let _ := (run_bless wt target_dir libx)?
+  let m7_lib := (run_lib wt target_dir (join_path log_dir "M7.lib") libx)?
+  let m7_pv := (run_pv wt target_dir (join_path log_dir "M7.pv"))?
+  let _ := (print_row "M7" "dead relative link" m7_lib "-" m7_pv)?
+  let _ := (restore_wt wt)?
+
+  -- M8: baseline after restore
+  let m8_lib := (run_lib wt target_dir (join_path log_dir "M8.lib") libx)?
+  let m8_bin := (run_bin wt target_dir (join_path log_dir "M8.bin") binx)?
+  let m8_pv := (run_pv wt target_dir (join_path log_dir "M8.pv"))?
+  let _ := (print_row "M8" "baseline after restore" m8_lib m8_bin m8_pv)?
+  Ok 0
+
+def run_live (wt : Str) (evidence_dir : Str) (target_dir : Str) : Result Int IoError :=
+  if !(is_safe_path wt) || !(is_safe_path evidence_dir) then
+    let _ := (eprint_line "readme-mutation-PMAT-254: --wt and --evidence (or RUCHY_MUTATION_WT / RUCHY_MUTATION_EVIDENCE) are required")?
+    Ok 2
+  else if target_dir != "" && !(is_safe_path target_dir) then
+    let _ := (eprint_line "readme-mutation-PMAT-254: invalid --target-dir")?
+    Ok 2
+  else
+    let wt_ok := (is_dir wt)?
+    if !wt_ok then
+      let _ := (eprint_line (cat2 "readme-mutation-PMAT-254: worktree does not exist: " wt))?
+      Ok 9
+    else
+      let exes_file := join_path evidence_dir "test-exes.txt"
+      let exes_ok := (is_file exes_file)?
+      if !exes_ok then
+        let _ := (eprint_line (cat2 "readme-mutation-PMAT-254: missing test-exes.txt: " exes_file))?
+        Ok 8
+      else
+        let exes_text := (read_file exes_file)?
+        let libx := parse_exe_path exes_text "lib"
+        let binx := parse_exe_path exes_text "test"
+        if !(is_safe_path libx) || !(is_safe_path binx) then
+          let _ := (eprint_line "readme-mutation-PMAT-254: test exes missing or unsafe path")?
+          Ok 8
+        else
+          let (lc, _, _) := (exec "test" ["-x", libx])?
+          let (bc, _, _) := (exec "test" ["-x", binx])?
+          if lc != 0 || bc != 0 then
+            let _ := (eprint_line "readme-mutation-PMAT-254: test exes missing or not executable")?
+            Ok 8
+          else
+            let log_dir := join_path evidence_dir "mutate"
+            let _ := (mkdir_p log_dir)?
+            let res := run_mutation_matrix wt target_dir log_dir libx binx
+            let restored := restore_wt wt
+            match (res, restored)
+            | (Ok code, Ok _) => Ok code
+            | (Ok _, Err _) =>
+              let _ := (eprint_line "readme-mutation-PMAT-254: final worktree restore failed")?
+              Ok 1
+            | (Err _, Ok _) =>
+              let _ := (eprint_line "readme-mutation-PMAT-254: mutation step failed (worktree restored)")?
+              Ok 1
+            | (Err _, Err _) =>
+              let _ := (eprint_line "readme-mutation-PMAT-254: mutation step failed AND worktree restore failed")?
+              Ok 1
+
+def run_self_test_in (tmp : Str) : Result Int IoError :=
+  -- 1. Positive control: sub_once replaces ONLY the first occurrence
+  let sample := join_path tmp "sample.md"
+  let _ := (write_file sample "alpha beta alpha\n")?
+  let _ := (sub_once sample "alpha" "gamma")?
+  let got := (read_file sample)?
+  if got != "gamma beta alpha\n" then
+    let _ := (eprint_line (cat2 "SELF-TEST FAIL: sub_once mismatch: " got))?
+    Ok 1
+  else
+    -- 2. Negative control: missing needle fails closed
+    let miss_ok := match sub_once sample "does-not-exist" "x"
+      | Ok _ => false
+      | Err _ => true
+    if !miss_ok then
+      let _ := (eprint_line "SELF-TEST FAIL: missing needle did not fail")?
+      Ok 1
+    else
+      -- 3. Negative anti-vacuity control: empty file fails closed
+      let empty_f := join_path tmp "empty.md"
+      let _ := (write_file empty_f "")?
+      let empty_ok := match sub_once empty_f "alpha" "beta"
+        | Ok _ => false
+        | Err _ => true
+      if !empty_ok then
+        let _ := (eprint_line "SELF-TEST FAIL: empty file unexpectedly succeeded")?
+        Ok 1
+      else
+        -- 4. parse_exe_path handles both spaces and tabs (plus missing/empty)
+        let manifest := "lib\t/opt/bin/libx\ntest   /opt/bin/binx\n"
+        let p_lib := parse_exe_path manifest "lib"
+        let p_bin := parse_exe_path manifest "test"
+        let p_miss := parse_exe_path manifest "other"
+        let p_empty := parse_exe_path "" "lib"
+        if p_lib != "/opt/bin/libx" || p_bin != "/opt/bin/binx" || p_miss != "" || p_empty != "" then
+          let _ := (eprint_line "SELF-TEST FAIL: parse_exe_path failed")?
+          Ok 1
+        else
+          -- 5. format_row column alignment parity
+          let row_str := format_row "M0" "baseline (no plant)" "0" "0" "0"
+          let want_row := "M0   baseline (no plant)                          lib=0 bin=0 pv=0"
+          if row_str != want_row then
+            let _ := (eprint_line (cat2 "SELF-TEST FAIL: format_row mismatch: " row_str))?
+            Ok 1
+          else
+            -- 6. restore_wt fails closed on a non-git directory
+            let restore_failed := match restore_wt tmp
+              | Ok _ => false
+              | Err _ => true
+            if !restore_failed then
+              let _ := (eprint_line "SELF-TEST FAIL: restore_wt succeeded on non-git dir")?
+              Ok 1
+            else
+              -- 7. Exact CLI exit codes: 2 (dash/invalid), 9 (missing wt), 8 (missing exes)
+              let rc_dash := (run_live "-bad" tmp "")?
+              let rc_missing_wt := (run_live (join_path tmp "no-such-wt") tmp "")?
+              let rc_missing_exes := (run_live tmp tmp "")?
+              if rc_dash != 2 || rc_missing_wt != 9 || rc_missing_exes != 8 then
+                let _ := (eprint_line "SELF-TEST FAIL: live guard exit codes mismatch")?
+                Ok 1
+              else
+                let _ := (print "SELF-TEST OK: readme-mutation-PMAT-254.ruchy self-test passed")?
+                Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "ruchy-mut-st")?
+  let res := run_self_test_in tmp
+  let _ := remove_temp_dir tmp
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argv.len == 1 && (argv[0] == "--help" || argv[0] == "-h") then
+    let _ := (print "usage: ruchy run docs/audits/readme-mutation-PMAT-254.ruchy -- --self-test | --wt <dir> --evidence <dir> [--target-dir <dir>]")?
+    Ok 0
+  else
+    let mut wt := (env_or "RUCHY_MUTATION_WT" "")?
+    let mut evidence := (env_or "RUCHY_MUTATION_EVIDENCE" "")?
+    let mut target_dir := (env_or "CARGO_TARGET_DIR" "")?
+    let mut i := 0
+    let mut bad_arg := false
+    while i < argv.len do
+      if argv[i] == "--wt" && i + 1 < argv.len then
+        wt := argv[i + 1]
+        i := i + 2
+      else if argv[i] == "--evidence" && i + 1 < argv.len then
+        evidence := argv[i + 1]
+        i := i + 2
+      else if argv[i] == "--target-dir" && i + 1 < argv.len then
+        target_dir := argv[i + 1]
+        i := i + 2
+      else
+        bad_arg := true
+        i := argv.len
+    if bad_arg then
+      let _ := (eprint_line "readme-mutation-PMAT-254: unknown or incomplete argument (use --self-test, --help, or --wt <dir> --evidence <dir> [--target-dir <dir>])")?
+      Ok 2
+    else
+      run_live wt evidence target_dir
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit code
+  | Err _ =>
+    let _ := eprint_line "readme-mutation-PMAT-254: unexpected I/O error"
+    exit 1
