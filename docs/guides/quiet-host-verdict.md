@@ -37,14 +37,14 @@ Run the zero-Python verifier from the repository root to check both the frozen
 benchmark sets and the host quietness gate in one command:
 
 ```sh
-scripts/verify-r3-r4-r5-frozen.sh --check --check-quiet-host
+ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --check --check-quiet-host
 ```
 
 If either check fails, stop and resolve the issue before measuring. To verify
 the script's own failure modes:
 
 ```sh
-scripts/verify-r3-r4-r5-frozen.sh --self-test
+ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --self-test
 ```
 
 ## 2. Running R4 (Transpiled Rust vs. Safe Rust References)

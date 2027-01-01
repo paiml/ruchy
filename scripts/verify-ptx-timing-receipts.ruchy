@@ -1,0 +1,1128 @@
+-- Zero-Python structural verifier for bench/kernels/*.ptx and fail-closed
+-- validator for GPU PTX timing receipt TSVs (paiml/ruchy#775, #678).
+-- Pure Ruchy + awk (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --check [REPO_ROOT]
+--   ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --check-receipt <TSV_PATH>
+--   ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize relative paths with ./ so awk/test/cat never interpret leading '-'
+-- as an option or stdin, or '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; if (substr(s, 1, 1) == \"/\" || substr(s, 1, 2) == \"./\") printf \"%s\", s; else printf \"./%s\", s }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (u : ()) : Result Int IoError :=
+  let _ := (eprint_line "usage: ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --check [REPO_ROOT] | --check-receipt <TSV_PATH> | --self-test")?
+  Ok 2
+
+def validate_path_arg (label : Str) (raw : Str) (quiet : Bool) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s == \"\") exit 1; if (s ~ /[\\r\\n]/) exit 2; if (s !~ /^[[:print:]]+$/) exit 3; exit 0 }", raw])?
+  if c == 0 then
+    Ok true
+  else if quiet then
+    Ok false
+  else if c == 1 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: empty %s argument\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else if c == 2 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s argument must not contain CR or LF\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s argument contains non-printable characters\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def has_dotdot (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s == \"..\" || s ~ /^\\.\\.\\// || s ~ /\\/\\.\\.$/ || s ~ /\\/\\.\\.\\//) exit 0; exit 1 }", p])?
+  Ok (c == 0)
+
+def starts_with_slash (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (substr(ARGV[1], 1, 1) == \"/\") exit 0; exit 1 }", p])?
+  Ok (c == 0)
+
+def contains_slash (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (index(ARGV[1], \"/\") > 0) exit 0; exit 1 }", p])?
+  Ok (c == 0)
+
+def contains_equals (p : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (index(ARGV[1], \"=\") > 0) exit 0; exit 1 }", p])?
+  Ok (c == 0)
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_in_path (bin : Str) : Result Str IoError :=
+  let is_abs := (starts_with_slash bin)?
+  if is_abs then
+    let (fc, _, _) := (exec "test" ["-f", bin])?
+    let (xc, _, _) := (exec "test" ["-x", bin])?
+    if fc == 0 then
+      if xc == 0 then Ok bin else Ok ""
+    else
+      Ok ""
+  else
+    let path_env := match env_var "PATH"
+      | Ok v => v
+      | Err _ => ""
+    if path_env == "" then
+      Ok ""
+    else
+      let (_, lines, _) := (exec "awk" ["BEGIN { n = split(ARGV[1], dirs, \":\"); for (i = 1; i <= n; i++) print dirs[i] }", path_env])?
+      let mut rest := lines
+      let mut found := ""
+      while rest != "" do
+        let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+        let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+        if hc != 0 then
+          rest := ""
+        else if tc != 0 then
+          rest := ""
+        else
+          let dir := (strip_nl head_raw)?
+          let cand := if dir == "" then bin else (join_path dir bin)?
+          let (fc, _, _) := (exec "test" ["-f", cand])?
+          let (xc, _, _) := (exec "test" ["-x", cand])?
+          if fc == 0 then
+            if xc == 0 then
+              found := cand
+              rest := ""
+            else
+              rest := tail_raw
+          else
+            rest := tail_raw
+      Ok found
+
+def validate_resolved_awk (bin : Str) (resolved : Str) (quiet : Bool) : Result Str IoError :=
+  let req := (contains_equals resolved)?
+  if req then
+    if quiet then
+      Ok ""
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: resolved AWK_BIN must not contain '=': %s\", ARGV[1] }", resolved])?
+      let _ := (eprint_line msg)?
+      Ok ""
+  else
+    let rdd := (has_dotdot resolved)?
+    if rdd then
+      if quiet then
+        Ok ""
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: resolved AWK_BIN contains .. traversal: %s\", ARGV[1] }", resolved])?
+        let _ := (eprint_line msg)?
+        Ok ""
+    else
+      let rabs := (starts_with_slash resolved)?
+      if !rabs then
+        if quiet then
+          Ok ""
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: resolved AWK_BIN must be an absolute path: %s\", ARGV[1] }", resolved])?
+          let _ := (eprint_line msg)?
+          Ok ""
+      else
+        let (fc, _, _) := (exec "test" ["-f", resolved])?
+        let (xc, _, _) := (exec "test" ["-x", resolved])?
+        if fc != 0 then
+          if quiet then
+            Ok ""
+          else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: awk binary is not an executable file: %s\", ARGV[1] }", bin])?
+            let _ := (eprint_line msg)?
+            Ok ""
+        else if xc != 0 then
+          if quiet then
+            Ok ""
+          else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: awk binary is not an executable file: %s\", ARGV[1] }", bin])?
+            let _ := (eprint_line msg)?
+            Ok ""
+        else
+          let probe1_ok := match exec resolved ["BEGIN { printf \"%s\", \"ptx-awk-ok\"; exit 0 }"]
+            | Ok (pc, pout, _) => if pc == 0 then pout == "ptx-awk-ok" else false
+            | Err _ => false
+          if !probe1_ok then
+            if quiet then
+              Ok ""
+            else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: AWK_BIN failed awk interpreter probe: %s\", ARGV[1] }", bin])?
+              let _ := (eprint_line msg)?
+              Ok ""
+          else
+            let probe2_ok := match exec resolved ["BEGIN { exit 1 }"]
+              | Ok (pc, _, _) => pc != 0
+              | Err _ => false
+            if !probe2_ok then
+              if quiet then
+                Ok ""
+              else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: AWK_BIN failed non-zero exit probe: %s\", ARGV[1] }", bin])?
+                let _ := (eprint_line msg)?
+                Ok ""
+            else
+              Ok resolved
+
+-- Returns Ok resolved_path on success, Ok "" on validation failure.
+def validate_awk_bin (bin : Str) (quiet : Bool) : Result Str IoError :=
+  let (vc, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s == \"\") exit 1; if (s ~ /[\\r\\n]/) exit 2; if (s !~ /^[[:print:]]+$/) exit 3; exit 0 }", bin])?
+  if vc != 0 then
+    if quiet then
+      Ok ""
+    else if vc == 1 then
+      let _ := (eprint_line "verify-ptx-timing-receipts: AWK_BIN must not be empty")?
+      Ok ""
+    else if vc == 2 then
+      let _ := (eprint_line "verify-ptx-timing-receipts: AWK_BIN must not contain CR or LF")?
+      Ok ""
+    else
+      let _ := (eprint_line "verify-ptx-timing-receipts: AWK_BIN contains non-printable characters")?
+      Ok ""
+  else
+    let beq := (contains_equals bin)?
+    if beq then
+      if quiet then
+        Ok ""
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: AWK_BIN must not contain '=': %s\", ARGV[1] }", bin])?
+        let _ := (eprint_line msg)?
+        Ok ""
+    else
+      let dd := (has_dotdot bin)?
+      if dd then
+        if quiet then
+          Ok ""
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: AWK_BIN must not contain .. path traversal: %s\", ARGV[1] }", bin])?
+          let _ := (eprint_line msg)?
+          Ok ""
+      else
+        let is_abs := (starts_with_slash bin)?
+        let has_sl := (contains_slash bin)?
+        if !is_abs then
+          if has_sl then
+            if quiet then
+              Ok ""
+            else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: relative path AWK_BIN is forbidden: %s\", ARGV[1] }", bin])?
+              let _ := (eprint_line msg)?
+              Ok ""
+          else
+            let resolved := (resolve_in_path bin)?
+            if resolved == "" then
+              if quiet then
+                Ok ""
+              else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: awk binary not found as external executable: %s\", ARGV[1] }", bin])?
+                let _ := (eprint_line msg)?
+                Ok ""
+            else
+              validate_resolved_awk bin resolved quiet
+        else
+          let resolved := (resolve_in_path bin)?
+          if resolved == "" then
+            if quiet then
+              Ok ""
+            else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: awk binary not found as external executable: %s\", ARGV[1] }", bin])?
+              let _ := (eprint_line msg)?
+              Ok ""
+          else
+            validate_resolved_awk bin resolved quiet
+
+-- Reject NUL bytes before awk sees the file (mawk truncates lines at NUL).
+-- safe_path is already normalized via safe_awk_path (starts with / or ./).
+def check_no_nul_bytes (display_name : Str) (safe_path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (ckc, _, _) := (exec "cksum" ["--", safe_path])?
+  if ckc != 0 then
+    if quiet then
+      Ok false
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: failed to read file for NUL check\", ARGV[1] }", display_name])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (rc, nuls, _) := (pipe "cat" ["--", safe_path] "tr" ["-cd", "\\000"])?
+    if rc != 0 then
+      if quiet then
+        Ok false
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: failed to inspect for NUL bytes\", ARGV[1] }", display_name])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else if nuls != "" then
+      if quiet then
+        Ok false
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: contains NUL byte\", ARGV[1] }", display_name])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      Ok true
+
+def ptx_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-ptx-timing-receipts: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; has_version = 0; has_target = 0; has_address_size = 0; entry_count = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) { fail(\"disallowed control character or CR in PTX file\") } line = \"\"; n = length($0); i = 1; while (i <= n) { c = substr($0, i, 1); nxt = (i < n) ? substr($0, i + 1, 1) : \"\"; if (in_block) { if (c == \"*\" && nxt == \"/\") { in_block = 0; i += 2 } else { i++ } } else { if (c == \"/\" && nxt == \"/\") { break } else if (c == \"/\" && nxt == \"*\") { in_block = 1; line = line \" \"; i += 2 } else { line = line c; i++ } } } if (line ~ /^[[:space:]]*\\.version[[:space:]]+[0-9]+\\.[0-9]+[[:space:]]*$/) { has_version = 1 } if (line ~ /^[[:space:]]*\\.target[[:space:]]+sm_[0-9]+[a-z]?[[:space:]]*$/) { has_target = 1 } else if (line ~ /^[[:space:]]*\\.target[[:space:]]+sm_[0-9]+[a-z]?[[:space:]]*,/) { rest = line; sub(/^[[:space:]]*\\.target[[:space:]]+sm_[0-9]+[a-z]?[[:space:]]*,/, \"\", rest); nq = split(rest, quals, \",\"); qok = (nq >= 1); for (qi = 1; qi <= nq; qi++) { q = quals[qi]; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", q); if (q !~ /^[A-Za-z0-9_]+$/) { qok = 0; break } } if (qok) has_target = 1 } if (line ~ /^[[:space:]]*\\.address_size[[:space:]]+(32|64)[[:space:]]*$/) { has_address_size = 1 } if (line ~ /^[[:space:]]*(\\.visible[[:space:]]+)?\\.entry[[:space:]]+[A-Za-z_][A-Za-z0-9_$]*([[:space:]]*\\(|[[:space:]]*$)/) { entry_count++ } } END { if (aborted) exit 1; if (NR < 1) { printf(\"verify-ptx-timing-receipts: %s: PTX file has no lines\\n\", fname) > \"/dev/stderr\"; exit 1 } if (in_block) { printf(\"verify-ptx-timing-receipts: %s: unterminated /* block comment\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_version) { printf(\"verify-ptx-timing-receipts: %s: missing .version directive\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_target) { printf(\"verify-ptx-timing-receipts: %s: missing .target directive\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_address_size) { printf(\"verify-ptx-timing-receipts: %s: missing .address_size directive\\n\", fname) > \"/dev/stderr\"; exit 1 } if (entry_count < 1) { printf(\"verify-ptx-timing-receipts: %s: missing .entry kernel declaration\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_ptx_file (awk_bin : Str) (raw_file : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_file := (safe_awk_path raw_file)?
+  let (lc, _, _) := (exec "test" ["-L", safe_file])?
+  if lc == 0 then
+    if quiet then
+      Ok false
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: symlinks are forbidden for PTX files\", ARGV[1] }", raw_file])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", safe_file])?
+    let (rc_r, _, _) := (exec "test" ["-r", safe_file])?
+    if fc != 0 then
+      if quiet then
+        Ok false
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: missing or unreadable PTX file\", ARGV[1] }", raw_file])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else if rc_r != 0 then
+      if quiet then
+        Ok false
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: missing or unreadable PTX file\", ARGV[1] }", raw_file])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_file])?
+      if sc != 0 then
+        if quiet then
+          Ok false
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: PTX file is empty\", ARGV[1] }", raw_file])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let no_nul := (check_no_nul_bytes raw_file safe_file quiet)?
+        if !no_nul then
+          Ok false
+        else
+          let fname_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", raw_file])?
+          let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fname_kv, awk_bin, ptx_awk_program (), safe_file])?
+          if ac != 0 then
+            let _ := if quiet then 0 else (eprint_raw aerr)?
+            Ok false
+          else
+            Ok true
+
+def check_repo_with_awk (awk_bin_raw : Str) (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  let v_ok := (validate_path_arg "repo_root" repo_root quiet)?
+  if !v_ok then
+    Ok 1
+  else
+    let resolved_awk := (validate_awk_bin awk_bin_raw quiet)?
+    if resolved_awk == "" then
+      Ok 1
+    else
+      let safe_root := (safe_awk_path repo_root)?
+      let (dc, _, _) := (exec "test" ["-d", safe_root])?
+      if dc != 0 then
+        if quiet then
+          Ok 1
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: repo root does not exist: %s\", ARGV[1] }", repo_root])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let bench_dir := (join_path safe_root "bench")?
+        let (bl, _, _) := (exec "test" ["-L", bench_dir])?
+        let (bd, _, _) := (exec "test" ["-d", bench_dir])?
+        if bl == 0 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench\", ARGV[1] }", repo_root])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else if bd != 0 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench\", ARGV[1] }", repo_root])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else
+          let gpu_dir := (join_path bench_dir "gpu")?
+          let (gl, _, _) := (exec "test" ["-L", gpu_dir])?
+          let (gd, _, _) := (exec "test" ["-d", gpu_dir])?
+          if gl == 0 then
+            if quiet then Ok 1 else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench/gpu\", ARGV[1] }", repo_root])?
+              let _ := (eprint_line msg)?
+              Ok 1
+          else if gd != 0 then
+            if quiet then Ok 1 else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench/gpu\", ARGV[1] }", repo_root])?
+              let _ := (eprint_line msg)?
+              Ok 1
+          else
+            let gpu_toml := (join_path gpu_dir "Cargo.toml")?
+            let (tl, _, _) := (exec "test" ["-L", gpu_toml])?
+            let (tf, _, _) := (exec "test" ["-f", gpu_toml])?
+            let (tr, _, _) := (exec "test" ["-r", gpu_toml])?
+            let (ts, _, _) := (exec "test" ["-s", gpu_toml])?
+            if tl == 0 then
+              if quiet then Ok 1 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing, symlinked, or empty %s/bench/gpu/Cargo.toml\", ARGV[1] }", repo_root])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else if tf != 0 then
+              if quiet then Ok 1 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing, symlinked, or empty %s/bench/gpu/Cargo.toml\", ARGV[1] }", repo_root])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else if tr != 0 then
+              if quiet then Ok 1 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing, symlinked, or empty %s/bench/gpu/Cargo.toml\", ARGV[1] }", repo_root])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else if ts != 0 then
+              if quiet then Ok 1 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing, symlinked, or empty %s/bench/gpu/Cargo.toml\", ARGV[1] }", repo_root])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else
+              let kernels_dir := (join_path bench_dir "kernels")?
+              let (kl, _, _) := (exec "test" ["-L", kernels_dir])?
+              let (kd, _, _) := (exec "test" ["-d", kernels_dir])?
+              if kl == 0 then
+                if quiet then Ok 1 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench/kernels\", ARGV[1] }", repo_root])?
+                  let _ := (eprint_line msg)?
+                  Ok 1
+              else if kd != 0 then
+                if quiet then Ok 1 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: missing or symlinked directory %s/bench/kernels\", ARGV[1] }", repo_root])?
+                  let _ := (eprint_line msg)?
+                  Ok 1
+              else
+                let (fc, files_raw, _) := (pipe "find" [kernels_dir, "-mindepth", "1", "-maxdepth", "1", "-name", "*.ptx"] "awk" ["{ n = split($0, p, \"/\"); if (substr(p[n], 1, 1) != \".\") print }"])?
+                if fc != 0 then
+                  if quiet then Ok 1 else
+                    let _ := (eprint_line "verify-ptx-timing-receipts: failed to enumerate *.ptx files")?
+                    Ok 1
+                else
+                  let mut rest := files_raw
+                  let mut ptx_count := 0
+                  let mut failed := 0
+                  while rest != "" do
+                    let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+                    let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+                    if hc != 0 then
+                      failed := 1
+                      rest := ""
+                    else if tc != 0 then
+                      failed := 1
+                      rest := ""
+                    else
+                      let f := (strip_nl head_raw)?
+                      if f != "" then
+                        let ok := (check_ptx_file resolved_awk f quiet)?
+                        if !ok then
+                          failed := 1
+                          rest := ""
+                        else
+                          ptx_count := ptx_count + 1
+                          rest := tail_raw
+                      else
+                        rest := tail_raw
+                  if failed != 0 then
+                    Ok 1
+                  else if ptx_count < 1 then
+                    if quiet then Ok 1 else
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: anti-vacuity failure: no *.ptx files found in %s/bench/kernels\", ARGV[1] }", repo_root])?
+                      let _ := (eprint_line msg)?
+                      Ok 1
+                  else
+                    if quiet then
+                      Ok 0
+                    else
+                      let (wc_c, wc_out, _) := (pipe "printf" ["%s", files_raw] "wc" ["-l"])?
+                      let ptx_n := if wc_c == 0 then (exec_ok "awk" ["BEGIN { s = ARGV[1]; gsub(/[[:space:]]/, \"\", s); printf \"%s\", s }", wc_out])? else "0"
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: OK (%s PTX file(s) and bench/gpu/Cargo.toml verified with %s)\", ARGV[1], ARGV[2] }", ptx_n, resolved_awk])?
+                      let _ := (print msg)?
+                      Ok 0
+
+def receipt_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-ptx-timing-receipts: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function is_positive_finite(s, v, sv) { if (s !~ /^([0-9]+(\\.[0-9]+)?|\\.[0-9]+)([eE][+-]?[0-9]+)?$/) return 0; v = s + 0; if (!(v > 0)) return 0; if (!(v < 1e308)) return 0; sv = sprintf(\"%s\", v); if (sv ~ /[Ii][Nn][Ff]|[Nn][Aa][Nn]/) return 0; return 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; expected_header = ENVIRON[\"EXPECTED_HEADER\"]; aborted = 0; row_count = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) { fail(\"disallowed control character or CR in receipt TSV\") } if (NR == 1) { if ($0 != expected_header) { fail(\"invalid header; expected exact 10-column PTX timing receipt header\") } next } if ($0 == \"\") { fail(\"blank data row is forbidden\") } ncols = split($0, cols, \"\\t\"); if (ncols != 10) { fail(\"expected exactly 10 tab-separated columns, found \" ncols) } commit_sha = cols[1]; gpu_arch = cols[2]; ptxas_version = cols[3]; kernel_name = cols[4]; error_flag = cols[5]; sim_parity = cols[6]; median_us = cols[7]; speedup_vs_cpu = cols[8]; verification_status = cols[9]; proof_ref = cols[10]; if (commit_sha !~ /^[0-9a-f]+$/ || length(commit_sha) < 7 || length(commit_sha) > 40) { fail(\"commit_sha must be 7..40 lowercase hex chars: \" commit_sha) } if (gpu_arch !~ /^sm_[0-9]+[a-z]?$/) { fail(\"gpu_arch must match sm_<arch>: \" gpu_arch) } if (ptxas_version == \"\" || ptxas_version !~ /^[A-Za-z0-9._+-]+$/ || ptxas_version !~ /[0-9]/) { fail(\"invalid ptxas_version: \" ptxas_version) } if (kernel_name !~ /^[A-Za-z_][A-Za-z0-9_$]*$/) { fail(\"invalid kernel_name: \" kernel_name) } if (error_flag != \"0\") { fail(\"error_flag must be 0, got: \" error_flag) } if (sim_parity != \"bit_exact\") { fail(\"sim_parity must be bit_exact, got: \" sim_parity) } if (!is_positive_finite(median_us)) { fail(\"median_us must be positive finite number, got: \" median_us) } if (!is_positive_finite(speedup_vs_cpu)) { fail(\"speedup_vs_cpu must be positive finite number, got: \" speedup_vs_cpu) } if (verification_status == \"tested_not_proved\") { if (proof_ref != \"-\") { fail(\"tested_not_proved must have proof_ref == -, got: \" proof_ref) } } else if (verification_status == \"proved\") { if (proof_ref == \"\" || proof_ref == \"-\" || proof_ref !~ /^[A-Za-z0-9_./:#-]+$/ || proof_ref !~ /[A-Za-z0-9]/) { fail(\"proved must have a non-empty Lean proof_ref, got: \" proof_ref) } } else { fail(\"verification_status must be tested_not_proved or proved, got: \" verification_status) } key = commit_sha SUBSEP gpu_arch SUBSEP kernel_name; if (key in seen) { fail(\"duplicate (commit_sha, gpu_arch, kernel_name) row: \" commit_sha \"/\" gpu_arch \"/\" kernel_name) } seen[key] = NR; row_count++ } END { if (aborted) exit 1; if (NR < 1) { printf(\"verify-ptx-timing-receipts: %s: empty receipt TSV\\n\", fname) > \"/dev/stderr\"; exit 1 } if (row_count < 1) { printf(\"verify-ptx-timing-receipts: %s: anti-vacuity failure: receipt TSV has 0 data rows\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_receipt_in_dir (work_dir : Str) (awk_bin_raw : Str) (raw_tsv : Str) (quiet : Bool) : Result Int IoError :=
+  let v_ok := (validate_path_arg "receipt path" raw_tsv quiet)?
+  if !v_ok then
+    Ok 1
+  else
+    let resolved_awk := (validate_awk_bin awk_bin_raw quiet)?
+    if resolved_awk == "" then
+      Ok 1
+    else
+      let safe_tsv := (safe_awk_path raw_tsv)?
+      let check_path := if work_dir == "" then safe_tsv else (join_path work_dir raw_tsv)?
+      let safe_check_path := (safe_awk_path check_path)?
+      let (fc, _, _) := (exec "test" ["-f", safe_check_path])?
+      let (rc_r, _, _) := (exec "test" ["-r", safe_check_path])?
+      if fc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: missing or unreadable receipt TSV\", ARGV[1] }", raw_tsv])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else if rc_r != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: missing or unreadable receipt TSV\", ARGV[1] }", raw_tsv])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let (sc, _, _) := (exec "test" ["-s", safe_check_path])?
+        if sc != 0 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: %s: receipt TSV is empty\", ARGV[1] }", raw_tsv])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else
+          let no_nul := (check_no_nul_bytes raw_tsv safe_check_path quiet)?
+          if !no_nul then
+            Ok 1
+          else
+            let expected_header := (exec_ok "awk" ["BEGIN { printf \"commit_sha\\tgpu_arch\\tptxas_version\\tkernel_name\\terror_flag\\tsim_parity\\tmedian_us\\tspeedup_vs_cpu\\tverification_status\\tproof_ref\" }"])?
+            let fname_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", raw_tsv])?
+            let hdr_kv := (exec_ok "awk" ["BEGIN { printf \"EXPECTED_HEADER=%s\", ARGV[1] }", expected_header])?
+            let (ac, _, aerr) := if work_dir == "" then
+              (exec "env" ["LC_ALL=C", fname_kv, hdr_kv, resolved_awk, receipt_awk_program (), safe_tsv])?
+            else
+              let safe_wd := (safe_awk_path work_dir)?
+              (exec "env" ["-C", safe_wd, "LC_ALL=C", fname_kv, hdr_kv, resolved_awk, receipt_awk_program (), safe_tsv])?
+            if ac != 0 then
+              let _ := if quiet then 0 else (eprint_raw aerr)?
+              Ok 1
+            else if quiet then
+              Ok 0
+            else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: OK (receipt %s verified with %s)\", ARGV[1], ARGV[2] }", raw_tsv, resolved_awk])?
+              let _ := (print msg)?
+              Ok 0
+
+def check_receipt_with_awk (awk_bin_raw : Str) (raw_tsv : Str) (quiet : Bool) : Result Int IoError :=
+  check_receipt_in_dir "" awk_bin_raw raw_tsv quiet
+
+def resolve_configured_awk (u : ()) : Result Str IoError :=
+  match env_var "AWK_BIN"
+  | Ok v => Ok v
+  | Err NotFound => Ok "awk"
+  | Err e => Err e
+
+def is_awk_bin_explicit (u : ()) : Result Bool IoError :=
+  match env_var "AWK_BIN"
+  | Ok _ => Ok true
+  | Err NotFound => Ok false
+  | Err e => Err e
+
+def expect_ok_rc (awk_impl : Str) (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL [%s] (expected pass): %s\", ARGV[1], ARGV[2] }", awk_impl, label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_fail_rc (awk_impl : Str) (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL [%s] (expected fail): %s\", ARGV[1], ARGV[2] }", awk_impl, label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def write_tsv_fmt (out_path : Str) (fmt_awk : Str) (hdr : Str) : Result Int IoError :=
+  let body := (exec_ok "awk" [fmt_awk, hdr])?
+  let _ := (write_file out_path body)?
+  Ok 0
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  let ok_tmp := (validate_path_arg "TMPDIR" base_tmp_raw false)?
+  if !ok_tmp then
+    Ok ""
+  else
+    let safe_tmp := (safe_awk_path base_tmp_raw)?
+    let (dc, _, _) := (exec "test" ["-d", safe_tmp])?
+    if dc != 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: TMPDIR does not exist: %s\", ARGV[1] }", safe_tmp])?
+      let _ := (eprint_line msg)?
+      Ok ""
+    else
+      let tmpl := (join_path safe_tmp "verify-ptx-timing-receipts.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-ptx-timing-receipts: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def run_self_test_for_awk (awk_impl : Str) (tmp_root : Str) : Result Int IoError :=
+  let mut passed := 0
+  let mut failed := 0
+  let hdr := (exec_ok "awk" ["BEGIN { printf \"commit_sha\\tgpu_arch\\tptxas_version\\tkernel_name\\terror_flag\\tsim_parity\\tmedian_us\\tspeedup_vs_cpu\\tverification_status\\tproof_ref\" }"])?
+  let cargo_toml_body := "[workspace]\n[package]\nname = \"ruchy-gpu-bench\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+  let sample_ptx_body := ".version 8.0\n.target sm_89\n.address_size 64\n\n.visible .entry dot_lane(\n    .param .u64 out\n) {\n    ret;\n}\n"
+
+  -- 1. Valid minimal repo fixture
+  let good_repo := (join_path tmp_root "good-repo")?
+  let good_k := (join_path good_repo "bench/kernels")?
+  let good_g := (join_path good_repo "bench/gpu")?
+  let _ := (exec_ok "mkdir" ["-p", "--", good_k, good_g])?
+  let good_cargo := (join_path good_g "Cargo.toml")?
+  let good_ptx := (join_path good_k "sample.ptx")?
+  let _ := (write_file good_cargo cargo_toml_body)?
+  let _ := (write_file good_ptx sample_ptx_body)?
+  let ok1 := (expect_ok_rc awk_impl "valid repo fixture" (check_repo_with_awk awk_impl good_repo true)?)?
+  passed := if ok1 then passed + 1 else passed
+  failed := if ok1 then failed else failed + 1
+
+  -- 2. Anti-vacuity: empty PTX directory
+  let empty_ptx_repo := (join_path tmp_root "empty-ptx-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path empty_ptx_repo "bench/kernels")?, (join_path empty_ptx_repo "bench/gpu")?])?
+  let _ := (write_file (join_path empty_ptx_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let ok2 := (expect_fail_rc awk_impl "empty PTX directory anti-vacuity" (check_repo_with_awk awk_impl empty_ptx_repo true)?)?
+  passed := if ok2 then passed + 1 else passed
+  failed := if ok2 then failed else failed + 1
+
+  -- 3. Missing .version directive
+  let no_ver_repo := (join_path tmp_root "no-version-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path no_ver_repo "bench/kernels")?, (join_path no_ver_repo "bench/gpu")?])?
+  let _ := (write_file (join_path no_ver_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path no_ver_repo "bench/kernels/bad.ptx")? ".target sm_89\n.address_size 64\n.visible .entry dot_lane() { ret; }\n")?
+  let ok3 := (expect_fail_rc awk_impl "PTX missing .version" (check_repo_with_awk awk_impl no_ver_repo true)?)?
+  passed := if ok3 then passed + 1 else passed
+  failed := if ok3 then failed else failed + 1
+
+  -- 4. Missing .target directive
+  let no_tgt_repo := (join_path tmp_root "no-target-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path no_tgt_repo "bench/kernels")?, (join_path no_tgt_repo "bench/gpu")?])?
+  let _ := (write_file (join_path no_tgt_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path no_tgt_repo "bench/kernels/bad.ptx")? ".version 8.0\n.address_size 64\n.visible .entry dot_lane() { ret; }\n")?
+  let ok4 := (expect_fail_rc awk_impl "PTX missing .target" (check_repo_with_awk awk_impl no_tgt_repo true)?)?
+  passed := if ok4 then passed + 1 else passed
+  failed := if ok4 then failed else failed + 1
+
+  -- 5. Missing .address_size directive
+  let no_addr_repo := (join_path tmp_root "no-addr-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path no_addr_repo "bench/kernels")?, (join_path no_addr_repo "bench/gpu")?])?
+  let _ := (write_file (join_path no_addr_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path no_addr_repo "bench/kernels/bad.ptx")? ".version 8.0\n.target sm_89\n.visible .entry dot_lane() { ret; }\n")?
+  let ok5 := (expect_fail_rc awk_impl "PTX missing .address_size" (check_repo_with_awk awk_impl no_addr_repo true)?)?
+  passed := if ok5 then passed + 1 else passed
+  failed := if ok5 then failed else failed + 1
+
+  -- 6. Missing .entry declaration
+  let no_entry_repo := (join_path tmp_root "no-entry-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path no_entry_repo "bench/kernels")?, (join_path no_entry_repo "bench/gpu")?])?
+  let _ := (write_file (join_path no_entry_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path no_entry_repo "bench/kernels/bad.ptx")? ".version 8.0\n.target sm_89\n.address_size 64\n// .entry commented_out()\n")?
+  let ok6 := (expect_fail_rc awk_impl "PTX missing .entry" (check_repo_with_awk awk_impl no_entry_repo true)?)?
+  passed := if ok6 then passed + 1 else passed
+  failed := if ok6 then failed else failed + 1
+
+  -- 7. Missing bench/gpu/Cargo.toml
+  let no_cargo_repo := (join_path tmp_root "no-cargo-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path no_cargo_repo "bench/kernels")?, (join_path no_cargo_repo "bench/gpu")?])?
+  let _ := (write_file (join_path no_cargo_repo "bench/kernels/sample.ptx")? sample_ptx_body)?
+  let ok7 := (expect_fail_rc awk_impl "missing bench/gpu/Cargo.toml" (check_repo_with_awk awk_impl no_cargo_repo true)?)?
+  passed := if ok7 then passed + 1 else passed
+  failed := if ok7 then failed else failed + 1
+
+  -- 7b. PTX directives hidden inside /* ... */ block comments
+  let block_comment_repo := (join_path tmp_root "block-comment-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path block_comment_repo "bench/kernels")?, (join_path block_comment_repo "bench/gpu")?])?
+  let _ := (write_file (join_path block_comment_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path block_comment_repo "bench/kernels/commented.ptx")? "/*\n.version 8.0\n.target sm_89\n.address_size 64\n.visible .entry dot_lane() { ret; }\n*/\n")?
+  let ok7b := (expect_fail_rc awk_impl "PTX directives hidden in block comments" (check_repo_with_awk awk_impl block_comment_repo true)?)?
+  passed := if ok7b then passed + 1 else passed
+  failed := if ok7b then failed else failed + 1
+
+  -- 7b2. Unterminated /* block comment in PTX file
+  let unterm_repo := (join_path tmp_root "unterm-comment-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path unterm_repo "bench/kernels")?, (join_path unterm_repo "bench/gpu")?])?
+  let _ := (write_file (join_path unterm_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path unterm_repo "bench/kernels/unterm.ptx")? ".version 8.0\n.target sm_89\n.address_size 64\n.visible .entry dot_lane() { ret; }\n/* unterminated comment\n")?
+  let ok7b2 := (expect_fail_rc awk_impl "PTX unterminated block comment" (check_repo_with_awk awk_impl unterm_repo true)?)?
+  passed := if ok7b2 then passed + 1 else passed
+  failed := if ok7b2 then failed else failed + 1
+
+  -- 7b3. Empty repo_root argument must fail closed
+  let ok7b3 := (expect_fail_rc awk_impl "empty repo_root argument" (check_repo_with_awk awk_impl "" true)?)?
+  passed := if ok7b3 then passed + 1 else passed
+  failed := if ok7b3 then failed else failed + 1
+
+  -- 7c. Broken, circular, and valid-target symlinks in bench/kernels and bench/gpu
+  let broken_sym_repo := (join_path tmp_root "broken-sym-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path broken_sym_repo "bench/kernels")?, (join_path broken_sym_repo "bench/gpu")?])?
+  let _ := (write_file (join_path broken_sym_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path broken_sym_repo "bench/kernels/sample.ptx")? sample_ptx_body)?
+  let _ := (exec_ok "ln" ["-s", "--", "/nonexistent/missing.ptx", (join_path broken_sym_repo "bench/kernels/broken.ptx")?])?
+  let ok7c1 := (expect_fail_rc awk_impl "broken .ptx symlink alongside valid .ptx" (check_repo_with_awk awk_impl broken_sym_repo true)?)?
+  passed := if ok7c1 then passed + 1 else passed
+  failed := if ok7c1 then failed else failed + 1
+
+  let loop_sym_repo := (join_path tmp_root "loop-sym-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path loop_sym_repo "bench/kernels")?, (join_path loop_sym_repo "bench/gpu")?])?
+  let _ := (write_file (join_path loop_sym_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (write_file (join_path loop_sym_repo "bench/kernels/sample.ptx")? sample_ptx_body)?
+  let _ := (exec_ok "ln" ["-s", "--", "loop.ptx", (join_path loop_sym_repo "bench/kernels/loop.ptx")?])?
+  let ok7c2 := (expect_fail_rc awk_impl "circular .ptx symlink alongside valid .ptx" (check_repo_with_awk awk_impl loop_sym_repo true)?)?
+  passed := if ok7c2 then passed + 1 else passed
+  failed := if ok7c2 then failed else failed + 1
+
+  let valid_sym_repo := (join_path tmp_root "valid-sym-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path valid_sym_repo "bench/kernels")?, (join_path valid_sym_repo "bench/gpu")?])?
+  let _ := (write_file (join_path valid_sym_repo "bench/gpu/Cargo.toml")? cargo_toml_body)?
+  let _ := (exec_ok "ln" ["-s", "--", good_ptx, (join_path valid_sym_repo "bench/kernels/link.ptx")?])?
+  let ok7c3 := (expect_fail_rc awk_impl "valid-target .ptx symlink rejected" (check_repo_with_awk awk_impl valid_sym_repo true)?)?
+  passed := if ok7c3 then passed + 1 else passed
+  failed := if ok7c3 then failed else failed + 1
+
+  let cargo_sym_repo := (join_path tmp_root "cargo-sym-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path cargo_sym_repo "bench/kernels")?, (join_path cargo_sym_repo "bench/gpu")?])?
+  let _ := (write_file (join_path cargo_sym_repo "bench/kernels/sample.ptx")? sample_ptx_body)?
+  let _ := (exec_ok "ln" ["-s", "--", good_cargo, (join_path cargo_sym_repo "bench/gpu/Cargo.toml")?])?
+  let ok7c4 := (expect_fail_rc awk_impl "symlinked bench/gpu/Cargo.toml rejected" (check_repo_with_awk awk_impl cargo_sym_repo true)?)?
+  passed := if ok7c4 then passed + 1 else passed
+  failed := if ok7c4 then failed else failed + 1
+
+  -- 8. Valid receipt TSV (tested_not_proved + proved rows)
+  let good_tsv := (join_path tmp_root "good.tsv")?
+  let _ := (write_tsv_fmt good_tsv "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n92802c443\\tsm_89\\t12.6.85\\tdot_group\\t0\\tbit_exact\\t10.7\\t1.03\\tproved\\tlean/prelude_proofs.lean#dot_group\\n\", ARGV[1] }" hdr)?
+  let ok8 := (expect_ok_rc awk_impl "valid receipt TSV" (check_receipt_with_awk awk_impl good_tsv true)?)?
+  passed := if ok8 then passed + 1 else passed
+  failed := if ok8 then failed else failed + 1
+
+  -- 9. Header-only receipt (0 data rows anti-vacuity)
+  let hdr_only := (join_path tmp_root "header-only.tsv")?
+  let _ := (write_tsv_fmt hdr_only "BEGIN { printf \"%s\\n\", ARGV[1] }" hdr)?
+  let ok9 := (expect_fail_rc awk_impl "header-only receipt anti-vacuity" (check_receipt_with_awk awk_impl hdr_only true)?)?
+  passed := if ok9 then passed + 1 else passed
+  failed := if ok9 then failed else failed + 1
+
+  -- 10. Bad receipt header
+  let bad_hdr := (join_path tmp_root "bad-header.tsv")?
+  let _ := (write_tsv_fmt bad_hdr "BEGIN { printf \"commit\\tgpu_arch\\tptxas_version\\tkernel_name\\terror_flag\\tsim_parity\\tmedian_us\\tspeedup_vs_cpu\\tverification_status\\tproof_ref\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\" }" hdr)?
+  let ok10 := (expect_fail_rc awk_impl "bad receipt header" (check_receipt_with_awk awk_impl bad_hdr true)?)?
+  passed := if ok10 then passed + 1 else passed
+  failed := if ok10 then failed else failed + 1
+
+  -- 11. Bad commit_sha (too short / uppercase)
+  let bad_sha_short := (join_path tmp_root "bad-sha-short.tsv")?
+  let _ := (write_tsv_fmt bad_sha_short "BEGIN { printf \"%s\\n92802c\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok11a := (expect_fail_rc awk_impl "commit_sha too short" (check_receipt_with_awk awk_impl bad_sha_short true)?)?
+  passed := if ok11a then passed + 1 else passed
+  failed := if ok11a then failed else failed + 1
+
+  let bad_sha_upper := (join_path tmp_root "bad-sha-upper.tsv")?
+  let _ := (write_tsv_fmt bad_sha_upper "BEGIN { printf \"%s\\n92802C443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok11b := (expect_fail_rc awk_impl "commit_sha uppercase" (check_receipt_with_awk awk_impl bad_sha_upper true)?)?
+  passed := if ok11b then passed + 1 else passed
+  failed := if ok11b then failed else failed + 1
+
+  -- 11b. Punctuation-only ptxas_version
+  let bad_ptxas := (join_path tmp_root "bad-ptxas.tsv")?
+  let _ := (write_tsv_fmt bad_ptxas "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t---\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok11c := (expect_fail_rc awk_impl "punctuation-only ptxas_version" (check_receipt_with_awk awk_impl bad_ptxas true)?)?
+  passed := if ok11c then passed + 1 else passed
+  failed := if ok11c then failed else failed + 1
+
+  -- 12. error_flag != 0
+  let bad_err := (join_path tmp_root "bad-err.tsv")?
+  let _ := (write_tsv_fmt bad_err "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t1\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok12 := (expect_fail_rc awk_impl "error_flag != 0" (check_receipt_with_awk awk_impl bad_err true)?)?
+  passed := if ok12 then passed + 1 else passed
+  failed := if ok12 then failed else failed + 1
+
+  -- 13. sim_parity != bit_exact
+  let bad_parity := (join_path tmp_root "bad-parity.tsv")?
+  let _ := (write_tsv_fmt bad_parity "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tapprox\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok13 := (expect_fail_rc awk_impl "sim_parity != bit_exact" (check_receipt_with_awk awk_impl bad_parity true)?)?
+  passed := if ok13 then passed + 1 else passed
+  failed := if ok13 then failed else failed + 1
+
+  -- 14. Non-numeric / zero / negative / inf median_us and speedup_vs_cpu
+  let bad_med_nan := (join_path tmp_root "bad-med-nan.tsv")?
+  let _ := (write_tsv_fmt bad_med_nan "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\tNaN\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14a := (expect_fail_rc awk_impl "non-numeric median_us" (check_receipt_with_awk awk_impl bad_med_nan true)?)?
+  passed := if ok14a then passed + 1 else passed
+  failed := if ok14a then failed else failed + 1
+
+  let bad_med_zero := (join_path tmp_root "bad-med-zero.tsv")?
+  let _ := (write_tsv_fmt bad_med_zero "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t0\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14b := (expect_fail_rc awk_impl "zero median_us" (check_receipt_with_awk awk_impl bad_med_zero true)?)?
+  passed := if ok14b then passed + 1 else passed
+  failed := if ok14b then failed else failed + 1
+
+  let bad_med_neg := (join_path tmp_root "bad-med-neg.tsv")?
+  let _ := (write_tsv_fmt bad_med_neg "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t-1.5\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14c := (expect_fail_rc awk_impl "negative median_us" (check_receipt_with_awk awk_impl bad_med_neg true)?)?
+  passed := if ok14c then passed + 1 else passed
+  failed := if ok14c then failed else failed + 1
+
+  let bad_med_inf := (join_path tmp_root "bad-med-inf.tsv")?
+  let _ := (write_tsv_fmt bad_med_inf "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t1e9999\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14d := (expect_fail_rc awk_impl "overflow inf median_us" (check_receipt_with_awk awk_impl bad_med_inf true)?)?
+  passed := if ok14d then passed + 1 else passed
+  failed := if ok14d then failed else failed + 1
+
+  let bad_spd_zero := (join_path tmp_root "bad-spd-zero.tsv")?
+  let _ := (write_tsv_fmt bad_spd_zero "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t0.0\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14e := (expect_fail_rc awk_impl "zero speedup_vs_cpu" (check_receipt_with_awk awk_impl bad_spd_zero true)?)?
+  passed := if ok14e then passed + 1 else passed
+  failed := if ok14e then failed else failed + 1
+
+  let bad_spd_neg := (join_path tmp_root "bad-spd-neg.tsv")?
+  let _ := (write_tsv_fmt bad_spd_neg "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t-0.5\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok14f := (expect_fail_rc awk_impl "negative speedup_vs_cpu" (check_receipt_with_awk awk_impl bad_spd_neg true)?)?
+  passed := if ok14f then passed + 1 else passed
+  failed := if ok14f then failed else failed + 1
+
+  -- 15. False proved with proof_ref == -
+  let bad_proved_dash := (join_path tmp_root "bad-proved-dash.tsv")?
+  let _ := (write_tsv_fmt bad_proved_dash "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\tproved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok15 := (expect_fail_rc awk_impl "false proved with proof_ref == -" (check_receipt_with_awk awk_impl bad_proved_dash true)?)?
+  passed := if ok15 then passed + 1 else passed
+  failed := if ok15 then failed else failed + 1
+
+  -- 16. tested_not_proved with non-dash proof_ref
+  let bad_tnp_ref := (join_path tmp_root "bad-tnp-ref.tsv")?
+  let _ := (write_tsv_fmt bad_tnp_ref "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\tlean/prelude_proofs.lean#x\\n\", ARGV[1] }" hdr)?
+  let ok16 := (expect_fail_rc awk_impl "tested_not_proved with non-dash proof_ref" (check_receipt_with_awk awk_impl bad_tnp_ref true)?)?
+  passed := if ok16 then passed + 1 else passed
+  failed := if ok16 then failed else failed + 1
+
+  -- 17. Duplicate (commit_sha, gpu_arch, kernel_name) row
+  let dup_row := (join_path tmp_root "dup-row.tsv")?
+  let _ := (write_tsv_fmt dup_row "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.8\\t1.23\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok17 := (expect_fail_rc awk_impl "duplicate (commit_sha, gpu_arch, kernel_name) row" (check_receipt_with_awk awk_impl dup_row true)?)?
+  passed := if ok17 then passed + 1 else passed
+  failed := if ok17 then failed else failed + 1
+
+  -- 18. CRLF line endings
+  let crlf_tsv := (join_path tmp_root "crlf.tsv")?
+  let _ := (write_tsv_fmt crlf_tsv "BEGIN { printf \"%s\\r\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\r\\n\", ARGV[1] }" hdr)?
+  let ok18 := (expect_fail_rc awk_impl "CRLF in receipt TSV" (check_receipt_with_awk awk_impl crlf_tsv true)?)?
+  passed := if ok18 then passed + 1 else passed
+  failed := if ok18 then failed else failed + 1
+
+  -- 19. Control character (ESC 0x1b) and NUL byte
+  let ctrl_tsv := (join_path tmp_root "ctrl.tsv")?
+  let _ := (write_tsv_fmt ctrl_tsv "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\033\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\n\", ARGV[1] }" hdr)?
+  let ok19a := (expect_fail_rc awk_impl "control character in receipt TSV" (check_receipt_with_awk awk_impl ctrl_tsv true)?)?
+  passed := if ok19a then passed + 1 else passed
+  failed := if ok19a then failed else failed + 1
+
+  let nul_tsv := (join_path tmp_root "nul.tsv")?
+  let _ := (write_tsv_fmt nul_tsv "BEGIN { printf \"%s\\n92802c443\\tsm_89\\t12.6.85\\tdot_lane\\t0\\tbit_exact\\t8.7\\t1.24\\ttested_not_proved\\t-\\000\\n\", ARGV[1] }" hdr)?
+  let ok19b := (expect_fail_rc awk_impl "NUL byte in receipt TSV" (check_receipt_with_awk awk_impl nul_tsv true)?)?
+  passed := if ok19b then passed + 1 else passed
+  failed := if ok19b then failed else failed + 1
+
+  -- 20. '='-filename relative path safety (awk must not parse as var=val)
+  let eq_dir := (join_path tmp_root "eq-case")?
+  let _ := (exec_ok "mkdir" ["-p", "--", eq_dir])?
+  let _ := (exec_ok "cp" ["--", good_tsv, (join_path eq_dir "foo=bar.tsv")?])?
+  let ok20 := (expect_ok_rc awk_impl "relative =-filename" (check_receipt_in_dir eq_dir awk_impl "foo=bar.tsv" true)?)?
+  passed := if ok20 then passed + 1 else passed
+  failed := if ok20 then failed else failed + 1
+
+  -- 21. Dash-prefixed relative path safety
+  let dash_dir := (join_path tmp_root "dash-case")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dash_dir "-tmpdir")?])?
+  let _ := (exec_ok "cp" ["--", good_tsv, (join_path dash_dir "-receipt.tsv")?])?
+  let ok21 := (expect_ok_rc awk_impl "dash-prefixed filename" (check_receipt_in_dir dash_dir awk_impl "-receipt.tsv" true)?)?
+  passed := if ok21 then passed + 1 else passed
+  failed := if ok21 then failed else failed + 1
+
+  -- Verify BEGIN-only awk exit 0 never hangs
+  let (bc, _, _) := (exec awk_impl ["BEGIN { exit 0 }"])?
+  let ok_begin := (expect_ok_rc awk_impl "BEGIN-only awk exit 0 check" bc)?
+  passed := if ok_begin then passed + 1 else passed
+  failed := if ok_begin then failed else failed + 1
+
+  -- 22. Reject invalid / non-awk / traversal AWK_BIN values
+  let v1 := (validate_awk_bin "" true)?
+  let ok22a := (expect_fail_rc awk_impl "reject empty AWK_BIN" (if v1 == "" then 1 else 0))?
+  passed := if ok22a then passed + 1 else passed
+  failed := if ok22a then failed else failed + 1
+
+  let v2 := (validate_awk_bin "cd" true)?
+  let ok22b := (expect_fail_rc awk_impl "reject builtin AWK_BIN (cd)" (if v2 == "" then 1 else 0))?
+  passed := if ok22b then passed + 1 else passed
+  failed := if ok22b then failed else failed + 1
+
+  let v3 := (validate_awk_bin "true" true)?
+  let ok22c := (expect_fail_rc awk_impl "reject non-awk AWK_BIN (true)" (if v3 == "" then 1 else 0))?
+  passed := if ok22c then passed + 1 else passed
+  failed := if ok22c then failed else failed + 1
+
+  let v4 := (validate_awk_bin "echo" true)?
+  let ok22d := (expect_fail_rc awk_impl "reject non-awk AWK_BIN (echo)" (if v4 == "" then 1 else 0))?
+  passed := if ok22d then passed + 1 else passed
+  failed := if ok22d then failed else failed + 1
+
+  let v5 := (validate_awk_bin "cleanup" true)?
+  let ok22e := (expect_fail_rc awk_impl "reject function AWK_BIN (cleanup)" (if v5 == "" then 1 else 0))?
+  passed := if ok22e then passed + 1 else passed
+  failed := if ok22e then failed else failed + 1
+
+  let v6 := (validate_awk_bin "./awk" true)?
+  let ok22f := (expect_fail_rc awk_impl "reject relative AWK_BIN (./awk)" (if v6 == "" then 1 else 0))?
+  passed := if ok22f then passed + 1 else passed
+  failed := if ok22f then failed else failed + 1
+
+  let v7 := (validate_awk_bin "../usr/bin/awk" true)?
+  let ok22g := (expect_fail_rc awk_impl "reject traversal AWK_BIN (../usr/bin/awk)" (if v7 == "" then 1 else 0))?
+  passed := if ok22g then passed + 1 else passed
+  failed := if ok22g then failed else failed + 1
+
+  let v8 := (validate_awk_bin "/usr/bin/../bin/awk" true)?
+  let ok22h := (expect_fail_rc awk_impl "reject embedded .. AWK_BIN (/usr/bin/../bin/awk)" (if v8 == "" then 1 else 0))?
+  passed := if ok22h then passed + 1 else passed
+  failed := if ok22h then failed else failed + 1
+
+  let v9 := (validate_awk_bin "/tmp/dir=1/awk" true)?
+  let ok22i := (expect_fail_rc awk_impl "reject '=' in AWK_BIN (/tmp/dir=1/awk)" (if v9 == "" then 1 else 0))?
+  passed := if ok22i then passed + 1 else passed
+  failed := if ok22i then failed else failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let passed_s := (int_to_str passed)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-ptx-timing-receipts: self-test PASS (%d assertions with %s)\", ARGV[1] + 0, ARGV[2] }", passed_s, awk_impl])?
+    let _ := (print msg)?
+    Ok 0
+
+def verify_dash_tmpdir (tmp_work : Str) (first_awk : Str) : Result Int IoError :=
+  let no_recurse := match env_var "VERIFY_PTX_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  if no_recurse then
+    Ok 0
+  else
+    let (self_exe, self_script) := (resolve_self_invocation ())?
+    let dash_parent := (join_path tmp_work "dash-parent")?
+    let dash_tmp := (join_path dash_parent "-tmp-root")?
+    let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+    let awk_kv := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN=%s\", ARGV[1] }", first_awk])?
+    let rc := if self_script != "" then
+      let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-tmp-root", "VERIFY_PTX_NO_DASH_TMPDIR_RECURSE=1", awk_kv, self_exe, "run", self_script, "--", "--self-test"])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-tmp-root", "VERIFY_PTX_NO_DASH_TMPDIR_RECURSE=1", awk_kv, self_exe, "--self-test"])?
+      c
+    if rc != 0 then
+      let _ := (eprint_line "SELF-TEST FAIL: dash-prefixed TMPDIR invocation")?
+      Ok 1
+    else
+      let _ := (print "verify-ptx-timing-receipts: self-test PASS (dash-prefixed TMPDIR verified)")?
+      Ok 0
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let explicit := (is_awk_bin_explicit ())?
+  let mut tested := 0
+  let mut failed := 0
+  if explicit then
+    let configured := (resolve_configured_awk ())?
+    let resolved := (validate_awk_bin configured false)?
+    if resolved == "" then
+      Ok 1
+    else
+      let impl_dir := (join_path tmp_work "impl-1")?
+      let _ := (exec_ok "mkdir" ["-p", "--", impl_dir])?
+      let rc := (run_self_test_for_awk resolved impl_dir)?
+      if rc != 0 then Ok 1 else
+        verify_dash_tmpdir tmp_work resolved
+  else
+    let r_awk := (validate_awk_bin "awk" true)?
+    let rc1 := if r_awk != "" then
+      let d1 := (join_path tmp_work "impl-1")?
+      let _ := (exec_ok "mkdir" ["-p", "--", d1])?
+      (run_self_test_for_awk r_awk d1)?
+    else -1
+    tested := if r_awk != "" then tested + 1 else tested
+    failed := if rc1 > 0 then failed + 1 else failed
+    let r_gawk := (validate_awk_bin "gawk" true)?
+    let rc2 := if r_gawk != "" then
+      let d2 := (join_path tmp_work "impl-2")?
+      let _ := (exec_ok "mkdir" ["-p", "--", d2])?
+      (run_self_test_for_awk r_gawk d2)?
+    else -1
+    tested := if r_gawk != "" then tested + 1 else tested
+    failed := if rc2 > 0 then failed + 1 else failed
+    let r_mawk := (validate_awk_bin "mawk" true)?
+    let rc3 := if r_mawk != "" then
+      let d3 := (join_path tmp_work "impl-3")?
+      let _ := (exec_ok "mkdir" ["-p", "--", d3])?
+      (run_self_test_for_awk r_mawk d3)?
+    else -1
+    tested := if r_mawk != "" then tested + 1 else tested
+    failed := if rc3 > 0 then failed + 1 else failed
+    if tested < 1 then
+      let _ := (eprint_line "verify-ptx-timing-receipts: no awk implementation found")?
+      Ok 1
+    else if failed != 0 then
+      Ok 1
+    else
+      let first_awk := if r_awk != "" then r_awk else if r_gawk != "" then r_gawk else r_mawk
+      verify_dash_tmpdir tmp_work first_awk
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-ptx-timing-receipts: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    usage_err ()
+  else if argv.len == 1 then
+    let a0 := argv[0]
+    if a0 == "--help" then
+      let _ := (print "usage: ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --check [REPO_ROOT] | --check-receipt <TSV_PATH> | --self-test")?
+      Ok 0
+    else if a0 == "-h" then
+      let _ := (print "usage: ruchy run scripts/verify-ptx-timing-receipts.ruchy -- --check [REPO_ROOT] | --check-receipt <TSV_PATH> | --self-test")?
+      Ok 0
+    else if a0 == "--check" then
+      let awk_bin := (resolve_configured_awk ())?
+      check_repo_with_awk awk_bin "." false
+    else if a0 == "--self-test" then
+      run_self_test ()
+    else
+      usage_err ()
+  else if argv.len == 2 then
+    let a0 := argv[0]
+    let a1 := argv[1]
+    if a0 == "--check" then
+      let awk_bin := (resolve_configured_awk ())?
+      check_repo_with_awk awk_bin a1 false
+    else if a0 == "--check-receipt" then
+      let awk_bin := (resolve_configured_awk ())?
+      check_receipt_with_awk awk_bin a1 false
+    else
+      usage_err ()
+  else
+    usage_err ()
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-ptx-timing-receipts: unexpected runtime or I/O error"
+    exit 1
