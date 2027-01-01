@@ -1,0 +1,748 @@
+-- Zero-Python structural verifier for bench/aprender-hot-kernels (Refs #774).
+-- Validates standalone zero-dep isolation, #![forbid(unsafe_code)],
+-- #![deny(missing_docs)], all 7 prioritized aprender hot-kernel targets,
+-- short-slice dispatch, safe-fallback FMA helper, and anti-vacuity.
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-aprender-hot-kernels.ruchy -- --self-test
+--   ruchy run scripts/verify-aprender-hot-kernels.ruchy -- --check [DIR]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline_or_cr (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def has_ctrl_or_bidi (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[\\040-\\176]+$/) exit 1; exit 0 }", s])?
+  Ok (c == 0)
+
+-- Strip trailing slashes (preserving "/") and prefix relative paths with "./"
+-- so dash-prefixed or awk-assignment-like paths are never misinterpreted.
+def safe_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def die_msg (msg : Str) (quiet : Bool) : Result Int IoError :=
+  if quiet then
+    Ok 1
+  else
+    let line := (exec_ok "awk" ["BEGIN { printf \"ERROR: %s\", ARGV[1] }", msg])?
+    let _ := (eprint_line line)?
+    Ok 1
+
+def required_kernels (u : ()) : Str :=
+  "dot argmax cosine axpy softmax rmsnorm q4k_dot"
+
+def default_target_dir (u : ()) : Str :=
+  "bench/aprender-hot-kernels"
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" ["--", proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def make_workdir_in (base_raw : Str) (cwd : Str) : Result Str IoError :=
+  let base := if base_raw == "" then "/tmp" else base_raw
+  let nl := (has_newline_or_cr base)?
+  let bad := (has_ctrl_or_bidi base)?
+  if nl || bad then
+    let _ := (eprint_line "ERROR: TMPDIR contains forbidden newline or control character")?
+    Ok ""
+  else
+    let safe_base := (safe_path base)?
+    let (dc, _, _) := if cwd == "" then
+      (exec "test" ["-d", safe_base])?
+    else
+      (exec "env" ["-C", cwd, "test", "-d", safe_base])?
+    if dc != 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"ERROR: TMPDIR does not exist: %s\", ARGV[1] }", base])?
+      let _ := (eprint_line msg)?
+      Ok ""
+    else
+      let tmpl := (join_path safe_base "verify-aprender-hot-kernels.XXXXXX")?
+      let (mc, mout, _) := if cwd == "" then
+        (exec "mktemp" ["-d", "--", tmpl])?
+      else
+        (exec "env" ["-C", cwd, "mktemp", "-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "ERROR: mktemp -d failed")?
+        Ok ""
+      else
+        strip_nl mout
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { print \"ERROR: \" msg > \"/dev/stderr\"; aborted = 1; exit 1 } function strip_comment(s, out, in_dq, in_sq, esc, i, ch) { out = \"\"; in_dq = 0; in_sq = 0; esc = 0; for (i = 1; i <= length(s); i++) { ch = substr(s, i, 1); if (in_dq) { out = out ch; if (esc) { esc = 0 } else if (ch == \"\\\\\") { esc = 1 } else if (ch == \"\\\"\") { in_dq = 0 } } else if (in_sq) { out = out ch; if (ch == \"\\047\") { in_sq = 0 } } else { if (ch == \"#\") break; if (ch == \"\\\"\") { in_dq = 1 } else if (ch == \"\\047\") { in_sq = 1 } out = out ch } } return out } BEGIN { aborted = 0; section = \"\"; has_workspace = 0; has_edition = 0; has_pkg_name = 0 } { if (index($0, \"\\\"\\\"\\\"\") > 0 || index($0, \"\\047\\047\\047\") > 0) { fail(\"multiline TOML strings are not allowed in Cargo.toml (line \" NR \")\") } line = strip_comment($0); gsub(/^[ \\t]+|[ \\t]+$/, \"\", line); if (line == \"\") next; if (line ~ /^\\[/) { norm = line; gsub(/[ \\t]+/, \"\", norm); if (norm == \"[workspace]\") { section = \"workspace\"; has_workspace = 1 } else if (norm == \"[package]\") { section = \"package\" } else if (norm == \"[dependencies]\" || norm == \"[dev-dependencies]\" || norm == \"[build-dependencies]\") { section = \"empty_dep\" } else { fail(\"disallowed Cargo.toml section header: \" line) } next } if (section == \"\" || section == \"workspace\" || section == \"empty_dep\") { fail(\"forbidden entry in Cargo.toml section [\" section \"]: \" line) } if (section == \"package\") { if (index(line, \"{\") > 0) { fail(\"inline table not allowed in Cargo.toml [package]: \" line) } if (line !~ /^(name|version|edition|publish|description|license|repository|rust-version)[ \\t]*=/) { fail(\"disallowed key in Cargo.toml [package]: \" line) } if (line ~ /^edition[ \\t]*=[ \\t]*\"2021\"$/) { has_edition = 1 } if (line ~ /^name[ \\t]*=[ \\t]*\"aprender-hot-kernels\"$/) { has_pkg_name = 1 } } } END { if (aborted) exit 1; if (!has_workspace) fail(\"Cargo.toml missing standalone [workspace] section\"); if (!has_edition) fail(\"Cargo.toml missing edition = \\\"2021\\\"\"); if (!has_pkg_name) fail(\"Cargo.toml missing name = \\\"aprender-hot-kernels\\\"\") }"
+
+def check_cargo_toml (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let sp := (safe_path path)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "awk", cargo_toml_awk_program (), sp])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { print \"ERROR: \" msg > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { aborted = 0; pkg_count = 0; section = \"top\"; saw_version = 0; saw_root = 0 } { if (index($0, \"\\\"\\\"\\\"\") > 0 || index($0, \"\\047\\047\\047\") > 0) { fail(\"multiline TOML strings are not allowed in Cargo.lock (line \" NR \")\") } line = $0; sub(/#.*/, \"\", line); gsub(/^[ \\t]+|[ \\t]+$/, \"\", line); if (line == \"\") next; if (line ~ /^\\[/) { norm = line; gsub(/[ \\t]+/, \"\", norm); if (norm == \"[[package]]\") { pkg_count++; if (pkg_count > 1) { fail(\"Cargo.lock contains more than one [[package]] entry\") } section = \"pkg\" } else { fail(\"disallowed section in Cargo.lock: \" line) } next } if (section == \"top\") { if (line ~ /^version[ \\t]*=[ \\t]*[0-9]+$/) { saw_version = 1 } else { fail(\"disallowed top-level entry in Cargo.lock: \" line) } next } if (section == \"pkg\") { if (line ~ /^name[ \\t]*=[ \\t]*\"aprender-hot-kernels\"$/) { saw_root = 1 } else if (line ~ /^version[ \\t]*=[ \\t]*\"[^\"]+\"$/) { } else { fail(\"disallowed entry in Cargo.lock [[package]]: \" line) } } } END { if (aborted) exit 1; if (!saw_version) { fail(\"Cargo.lock missing top-level version = <digits>\") } if (pkg_count != 1 || !saw_root) { fail(\"Cargo.lock must contain exactly one package (aprender-hot-kernels), found \" pkg_count) } }"
+
+def check_cargo_lock (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let sp := (safe_path path)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "awk", cargo_lock_awk_program (), sp])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_structure_awk_program (u : ()) : Str :=
+  "function fail(msg) { print \"ERROR: \" msg > \"/dev/stderr\"; aborted = 1; exit 1 } function is_raw_start(s, i, prev, prev2) { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (prev !~ /[A-Za-z0-9_]/) return 1; if (prev == \"b\" || prev == \"c\") { prev2 = (i > 2) ? substr(s, i - 2, 1) : \"\"; if (prev2 !~ /[A-Za-z0-9_]/) return 1 } return 0 } function char_lit_end(s, i, len, j, k, mid) { if (i >= len) return 0; if (substr(s, i + 1, 1) == \"\\\\\") { j = i + 2; if (j <= len) j++; while (j <= len && substr(s, j, 1) != \"\\047\") { j++ } if (j <= len && substr(s, j, 1) == \"\\047\") return j + 1; return 0 } if (i + 2 <= len && substr(s, i + 1, 1) != \"\\047\" && substr(s, i + 2, 1) == \"\\047\") { return i + 3 } for (k = 3; k <= 5; k++) { if (i + k <= len && substr(s, i + k, 1) == \"\\047\") { mid = substr(s, i + 1, k - 1); if (mid !~ /[\\001-\\177]/) { return i + k + 1 } break } } return 0 } BEGIN { aborted = 0; lbl = ENVIRON[\"LABEL\"]; mode = ENVIRON[\"LEX_MODE\"]; block_depth = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; brace_depth = 0; bracket_depth = 0; paren_depth = 0; saw_item = 0; has_forbid_unsafe = 0; has_deny_docs = 0; has_short_thresh = 0; has_fma_safe = 0; if (mode == \"kernels\") { n = split(ENVIRON[\"EXPECTED_KERNELS\"], klist, /[ \\t]+/); if (n == 0) fail(\"empty EXPECTED_KERNELS\"); for (i = 1; i <= n; i++) { if (klist[i] != \"\") expected[klist[i]] = 1 } } } { str_esc = 0; s = $0; len = length(s); line_depth0 = \"\"; started_at_zero = (block_depth == 0 && !in_str && !in_raw && brace_depth == 0 && bracket_depth == 0 && paren_depth == 0); i = 1; while (i <= len) { ch = substr(s, i, 1); ch2 = (i < len) ? substr(s, i, 2) : \"\"; if (block_depth > 0) { if (ch2 == \"/*\") { block_depth++; i += 2 } else if (ch2 == \"*/\") { block_depth--; i += 2 } else { i++ } continue } if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0 } i++; continue } if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (h = 1; h <= raw_hashes; h++) { if (i + h > len || substr(s, i + h, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; continue } } i++; continue } if (ch2 == \"//\") { break } if (ch2 == \"/*\") { block_depth = 1; i += 2; continue } if (ch == \"\\047\") { cend = char_lit_end(s, i, len); if (cend > 0) { if (brace_depth == 0 && bracket_depth == 0 && paren_depth == 0) { line_depth0 = line_depth0 \"\\047\\047\" } i = cend; continue } } if (ch == \"\\\"\") { in_str = 1; str_esc = 0; if (brace_depth == 0 && bracket_depth == 0 && paren_depth == 0) { line_depth0 = line_depth0 \"\\\"\\\"\" } i++; continue } if (ch == \"r\" && is_raw_start(s, i)) { j = i + 1; hc = 0; while (j <= len && substr(s, j, 1) == \"#\") { hc++; j++ } if (j <= len && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hc; if (brace_depth == 0 && bracket_depth == 0 && paren_depth == 0) { line_depth0 = line_depth0 \"\\\"\\\"\" } i = j + 1; continue } } if (ch == \"{\") { if (brace_depth == 0 && bracket_depth == 0 && paren_depth == 0) { line_depth0 = line_depth0 \"{\" } brace_depth++; i++; continue } if (ch == \"}\") { if (brace_depth == 0) fail(\"unmatched closing brace in \" lbl \" line \" NR); brace_depth--; i++; continue } if (ch == \"[\") { if (brace_depth == 0 && paren_depth == 0) line_depth0 = line_depth0 \"[\"; bracket_depth++; i++; continue } if (ch == \"]\") { if (bracket_depth == 0) fail(\"unmatched closing bracket in \" lbl \" line \" NR); bracket_depth--; if (brace_depth == 0 && paren_depth == 0) line_depth0 = line_depth0 \"]\"; i++; continue } if (ch == \"(\") { if (brace_depth == 0 && paren_depth == 0) line_depth0 = line_depth0 \"(\"; paren_depth++; i++; continue } if (ch == \")\") { if (paren_depth == 0) fail(\"unmatched closing paren in \" lbl \" line \" NR); paren_depth--; if (brace_depth == 0 && paren_depth == 0) line_depth0 = line_depth0 \")\"; i++; continue } if (brace_depth == 0 && (paren_depth == 0 || bracket_depth > 0)) { line_depth0 = line_depth0 ch } i++ } gsub(/^[ \\t]+|[ \\t]+$/, \"\", line_depth0); if (line_depth0 == \"\") next; if (mode == \"attrs\") { if (started_at_zero && !saw_item) { if (line_depth0 == \"#![forbid(unsafe_code)]\") { has_forbid_unsafe = 1 } else if (line_depth0 == \"#![deny(missing_docs)]\") { has_deny_docs = 1 } else { saw_item = 1 } } } else if (mode == \"kernels\") { if (started_at_zero && line_depth0 ~ /^pub[ \\t]+fn[ \\t]+[A-Za-z_][A-Za-z0-9_]*[ \\t]*[(<]/) { kname = line_depth0; sub(/^pub[ \\t]+fn[ \\t]+/, \"\", kname); sub(/[^A-Za-z0-9_].*/, \"\", kname); found[kname] = 1 } } else if (mode == \"candidate\") { if (started_at_zero && line_depth0 ~ /^pub[ \\t]+const[ \\t]+SHORT_SLICE_THRESHOLD[ \\t]*:[ \\t]*usize[ \\t]*=[ \\t]*31;$/) { has_short_thresh = 1 } if (started_at_zero && line_depth0 ~ /^pub[ \\t]+fn[ \\t]+fma_safe[ \\t]*\\(/) { has_fma_safe = 1 } } } END { if (aborted) exit 1; if (block_depth != 0 || in_str != 0 || in_raw != 0 || brace_depth != 0 || bracket_depth != 0 || paren_depth != 0) { fail(\"unbalanced comments, strings, or delimiters in \" lbl) } if (mode == \"attrs\") { if (!has_forbid_unsafe) fail(lbl \" missing crate-level #![forbid(unsafe_code)] before first item\"); if (!has_deny_docs) fail(lbl \" missing crate-level #![deny(missing_docs)] before first item\") } else if (mode == \"kernels\") { for (k in expected) { if (!(k in found)) { fail(\"missing required top-level kernel pub fn \" k \" in \" lbl) } } } else if (mode == \"candidate\") { if (!has_short_thresh) fail(\"candidate.rs missing top-level SHORT_SLICE_THRESHOLD = 31\"); if (!has_fma_safe) fail(\"candidate.rs missing top-level pub fn fma_safe\") } }"
+
+def check_rust_structure (path : Str) (label : Str) (mode : Str) (quiet : Bool) : Result Bool IoError :=
+  let sp := (safe_path path)?
+  let lbl_kv := (exec_ok "awk" ["BEGIN { printf \"LABEL=%s\", ARGV[1] }", label])?
+  let mode_kv := (exec_ok "awk" ["BEGIN { printf \"LEX_MODE=%s\", ARGV[1] }", mode])?
+  let kern_kv := (exec_ok "awk" ["BEGIN { printf \"EXPECTED_KERNELS=%s\", ARGV[1] }", required_kernels ()])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", lbl_kv, mode_kv, kern_kv, "awk", rust_structure_awk_program (), sp])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_safety_awk_program (u : ()) : Str :=
+  "function fail(msg) { print \"ERROR: \" msg > \"/dev/stderr\"; aborted = 1; exit 1 } function is_raw_start(s, i, prev, prev2) { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (prev !~ /[A-Za-z0-9_]/) return 1; if (prev == \"b\" || prev == \"c\") { prev2 = (i > 2) ? substr(s, i - 2, 1) : \"\"; if (prev2 !~ /[A-Za-z0-9_]/) return 1 } return 0 } function char_lit_end(s, i, len, j, k, mid) { if (i >= len) return 0; if (substr(s, i + 1, 1) == \"\\\\\") { j = i + 2; if (j <= len) j++; while (j <= len && substr(s, j, 1) != \"\\047\") j++; if (j <= len && substr(s, j, 1) == \"\\047\") return j + 1; return 0 } if (i + 2 <= len && substr(s, i + 1, 1) != \"\\047\" && substr(s, i + 2, 1) == \"\\047\") { return i + 3 } for (k = 3; k <= 5; k++) { if (i + k <= len && substr(s, i + k, 1) == \"\\047\") { mid = substr(s, i + 1, k - 1); if (mid !~ /[\\001-\\177]/) return i + k + 1; break } } return 0 } function emit_tok(tok, line_no) { if (tok == \"include\") { fail(\"forbidden include identifier in \" lbl \" near line \" line_no) } if (prev_tok == \"path\" && tok == \"=\") { fail(\"forbidden path = attribute/directive in \" lbl \" near line \" line_no) } prev_tok = tok } BEGIN { aborted = 0; lbl = ENVIRON[\"LABEL\"]; block_depth = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; prev_tok = \"\" } { str_esc = 0; raw = $0; if (raw !~ /^[ \\t]*#!\\[forbid\\(unsafe_code\\)\\][ \\t]*$/) { if (raw ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"forbidden unsafe token found in \" lbl \" line \" NR) } } s = raw; len = length(s); i = 1; while (i <= len) { ch = substr(s, i, 1); ch2 = (i < len) ? substr(s, i, 2) : \"\"; if (block_depth > 0) { if (ch2 == \"/*\") { block_depth++; i += 2 } else if (ch2 == \"*/\") { block_depth--; i += 2 } else { i++ } continue } if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0 } i++; continue } if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (h = 1; h <= raw_hashes; h++) { if (i + h > len || substr(s, i + h, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; continue } } i++; continue } if (ch2 == \"//\") break; if (ch2 == \"/*\") { block_depth = 1; i += 2; continue } if (ch == \"\\047\") { cend = char_lit_end(s, i, len); if (cend > 0) { emit_tok(\"CHAR\", NR); i = cend; continue } } if (ch == \"\\\"\") { in_str = 1; str_esc = 0; emit_tok(\"STR\", NR); i++; continue } if (ch == \"r\" && is_raw_start(s, i)) { j = i + 1; hc = 0; while (j <= len && substr(s, j, 1) == \"#\") { hc++; j++ } if (j <= len && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hc; emit_tok(\"STR\", NR); i = j + 1; continue } } if (ch ~ /[ \\t]/) { i++; continue } if (ch ~ /[A-Za-z_]/) { j = i + 1; while (j <= len && substr(s, j, 1) ~ /[A-Za-z0-9_]/) j++; emit_tok(substr(s, i, j - i), NR); i = j; continue } emit_tok(ch, NR); i++ } } END { if (aborted) exit 1; if (block_depth != 0 || in_str != 0 || in_raw != 0) { fail(\"unbalanced comments or strings in \" lbl) } }"
+
+def check_rust_safety (path : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let sp := (safe_path path)?
+  let lbl_kv := (exec_ok "awk" ["BEGIN { printf \"LABEL=%s\", ARGV[1] }", label])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", lbl_kv, "awk", rust_safety_awk_program (), sp])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "function fail(msg) { print \"ERROR: \" msg > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { aborted = 0; n = split(ENVIRON[\"EXPECTED_KERNELS\"], klist, /[ \\t]+/); for (i = 1; i <= n; i++) { if (klist[i] != \"\") expected[klist[i]] = 1 } } { for (k in expected) { if ($0 ~ (\"(^|[^A-Za-z0-9_])\" k \"([^A-Za-z0-9_]|$)\")) { found[k] = 1 } } } END { if (aborted) exit 1; for (k in expected) { if (!(k in found)) { fail(\"README.md missing mention of kernel: \" k) } } }"
+
+def check_readme (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let sp := (safe_path path)?
+  let kern_kv := (exec_ok "awk" ["BEGIN { printf \"EXPECTED_KERNELS=%s\", ARGV[1] }", required_kernels ()])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", kern_kv, "awk", readme_awk_program (), sp])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def validate_files_awk (u : ()) : Str :=
+  "{ rel = $0; sub(/^\\.\\//, \"\", rel); if (rel == \"Cargo.toml\" || rel == \"Cargo.lock\" || rel == \"README.md\") next; if (rel ~ /^src\\/[^\\/]+\\.rs$/) { print rel; next } printf \"ERROR: unexpected file in standalone crate: %s\\n\", rel > \"/dev/stderr\"; exit 1 }"
+
+def check_rs_files_safety (safe_dir : Str) (rs_lines : Str) (rs_count : Int) (quiet : Bool) : Result Bool IoError :=
+  let mut idx := 1
+  let mut all_ok := true
+  while idx <= rs_count && all_ok do
+    let idx_s := (int_to_str idx)?
+    let rel := (exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \"\\n\"); idx = ARGV[2] + 0; if (idx <= n) printf \"%s\", a[idx] }", rs_lines, idx_s])?
+    let full := (join_path safe_dir rel)?
+    let ok := (check_rust_safety full full quiet)?
+    all_ok := ok
+    idx := idx + 1
+  Ok all_ok
+
+def char_to_digit (ch : Str) : Int :=
+  if ch == "0" then 0
+  else if ch == "1" then 1
+  else if ch == "2" then 2
+  else if ch == "3" then 3
+  else if ch == "4" then 4
+  else if ch == "5" then 5
+  else if ch == "6" then 6
+  else if ch == "7" then 7
+  else if ch == "8" then 8
+  else 9
+
+def parse_nonneg_int (s : Str) : Result Int IoError :=
+  let (c, out, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[0-9]+$/) { printf \"%d\", ARGV[1] + 0; exit 0 } exit 1 }", s])?
+  if c != 0 then
+    Err IoFailed
+  else
+    let mut acc := 0
+    let mut pos := 1
+    let mut done := false
+    while !done do
+      let pos_s := (int_to_str pos)?
+      let ch := (exec_ok "awk" ["BEGIN { printf \"%s\", substr(ARGV[1], ARGV[2] + 0, 1) }", out, pos_s])?
+      if ch == "" then
+        done := true
+      else
+        acc := acc * 10 + (char_to_digit ch)
+        pos := pos + 1
+    Ok acc
+
+def require_regular_file (safe_dir : Str) (rel : Str) (quiet : Bool) : Result Bool IoError :=
+  let p := (join_path safe_dir rel)?
+  let (fc, _, _) := (exec "test" ["-f", p])?
+  if fc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"missing required file: %s\", ARGV[1] }", p])?
+    let _ := (die_msg msg quiet)?
+    Ok false
+  else
+    Ok true
+
+def run_check (raw_dir : Str) (quiet : Bool) : Result Int IoError :=
+  if raw_dir == "" then
+    die_msg "empty path" quiet
+  else
+    let nl := (has_newline_or_cr raw_dir)?
+    let bad := (has_ctrl_or_bidi raw_dir)?
+    if nl || bad then
+      die_msg "path contains forbidden newline or control character" quiet
+    else
+      let dir := (safe_path raw_dir)?
+      let (lc, _, _) := (exec "test" ["-L", dir])?
+      if lc == 0 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"target directory must not be a symlink: %s\", ARGV[1] }", raw_dir])?
+        die_msg msg quiet
+      else
+        let (dc, _, _) := (exec "test" ["-d", dir])?
+        if dc != 0 then
+          let msg := (exec_ok "awk" ["BEGIN { printf \"target directory does not exist: %s\", ARGV[1] }", raw_dir])?
+          die_msg msg quiet
+        else
+          -- Direct find to fail closed on unreadable subdirectories (chmod 000).
+          let (fc, _, _) := (exec "env" ["-C", dir, "find", "."])?
+          if fc != 0 then
+            let msg := (exec_ok "awk" ["BEGIN { printf \"find failed while scanning %s\", ARGV[1] }", raw_dir])?
+            die_msg msg quiet
+          else
+            -- Reject embedded newlines/CRs in any crate entry path.
+            let (_, nl_bytes, _) := (pipe "env" ["-C", dir, "find", ".", "-print0"] "tr" ["-dc", "\n\r"])?
+            if nl_bytes != "" then
+              die_msg "crate entry path contains forbidden newline character" quiet
+            else
+              -- Reject any symlink inside crate.
+              let (_, links_raw, _) := (exec "env" ["-C", dir, "find", ".", "-type", "l"])?
+              let links := (strip_nl links_raw)?
+              if links != "" then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"symlinks are forbidden inside %s: %s\", ARGV[1], ARGV[2] }", raw_dir, links])?
+                die_msg msg quiet
+              else
+                -- Reject non-regular, non-directory entries (FIFOs, sockets, etc.).
+                let (_, special_raw, _) := (exec "env" ["-C", dir, "find", ".", "!", "-type", "f", "!", "-type", "d"])?
+                let special := (strip_nl special_raw)?
+                if special != "" then
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"non-regular file forbidden in %s: %s\", ARGV[1], ARGV[2] }", raw_dir, special])?
+                  die_msg msg quiet
+                else
+                  -- Only subdirectory allowed is src/.
+                  let (_, dirs_raw, _) := (pipe "env" ["-C", dir, "find", ".", "-mindepth", "1", "-type", "d"] "env" ["LC_ALL=C", "sort"])?
+                  let dirs := (strip_nl dirs_raw)?
+                  if dirs != "./src" then
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"unexpected directory in standalone crate %s: %s\", ARGV[1], ARGV[2] }", raw_dir, dirs])?
+                    die_msg msg quiet
+                  else
+                    -- Validate all regular files and collect sorted src/*.rs list.
+                    let (_, files_raw, _) := (pipe "env" ["-C", dir, "find", ".", "-type", "f"] "env" ["LC_ALL=C", "sort"])?
+                    let (vc, rs_raw, verr) := (pipe "printf" ["%s", files_raw] "env" ["LC_ALL=C", "awk", validate_files_awk ()])?
+                    if vc != 0 then
+                      let _ := if quiet then 0 else (eprint_raw verr)?
+                      Ok 1
+                    else
+                      let ok_r1 := (require_regular_file dir "Cargo.toml" quiet)?
+                      if !ok_r1 then Ok 1 else
+                        let ok_r2 := (require_regular_file dir "Cargo.lock" quiet)?
+                        if !ok_r2 then Ok 1 else
+                          let ok_r3 := (require_regular_file dir "README.md" quiet)?
+                          if !ok_r3 then Ok 1 else
+                            let ok_r4 := (require_regular_file dir "src/lib.rs" quiet)?
+                            if !ok_r4 then Ok 1 else
+                              let ok_r5 := (require_regular_file dir "src/main.rs" quiet)?
+                              if !ok_r5 then Ok 1 else
+                                let ok_r6 := (require_regular_file dir "src/reference.rs" quiet)?
+                                if !ok_r6 then Ok 1 else
+                                  let ok_r7 := (require_regular_file dir "src/candidate.rs" quiet)?
+                                  if !ok_r7 then Ok 1 else
+                                    let rs_lines := (strip_nl rs_raw)?
+                                    let rs_count_s := (exec_ok "awk" ["BEGIN { if (ARGV[1] == \"\") { printf \"0\" } else { printf \"%d\", split(ARGV[1], a, \"\\n\") } }", rs_lines])?
+                                    let rs_count := (parse_nonneg_int rs_count_s)?
+                                    if rs_count < 4 then
+                                      let msg := (exec_ok "awk" ["BEGIN { printf \"anti-vacuity failure: expected at least 4 .rs files in %s/src, found %s\", ARGV[1], ARGV[2] }", dir, rs_count_s])?
+                                      die_msg msg quiet
+                                    else
+                                      let ok_safe := (check_rs_files_safety dir rs_lines rs_count quiet)?
+                                      if !ok_safe then Ok 1 else
+                                        let ok_toml := (check_cargo_toml (join_path dir "Cargo.toml")? quiet)?
+                                        if !ok_toml then Ok 1 else
+                                          let ok_lock := (check_cargo_lock (join_path dir "Cargo.lock")? quiet)?
+                                          if !ok_lock then Ok 1 else
+                                            let ok_lib := (check_rust_structure (join_path dir "src/lib.rs")? "src/lib.rs" "attrs" quiet)?
+                                            if !ok_lib then Ok 1 else
+                                              let ok_main := (check_rust_structure (join_path dir "src/main.rs")? "src/main.rs" "attrs" quiet)?
+                                              if !ok_main then Ok 1 else
+                                                let ok_ref := (check_rust_structure (join_path dir "src/reference.rs")? "src/reference.rs" "kernels" quiet)?
+                                                if !ok_ref then Ok 1 else
+                                                  let ok_cand_k := (check_rust_structure (join_path dir "src/candidate.rs")? "src/candidate.rs" "kernels" quiet)?
+                                                  if !ok_cand_k then Ok 1 else
+                                                    let ok_cand_c := (check_rust_structure (join_path dir "src/candidate.rs")? "src/candidate.rs" "candidate" quiet)?
+                                                    if !ok_cand_c then Ok 1 else
+                                                      let ok_readme := (check_readme (join_path dir "README.md")? quiet)?
+                                                      if !ok_readme then Ok 1 else
+                                                        if quiet then Ok 0 else
+                                                          let msg := (exec_ok "awk" ["BEGIN { printf \"PASS: %s verified (%s Rust sources, 7 kernels, zero deps, forbid(unsafe_code))\", ARGV[1], ARGV[2] }", raw_dir, rs_count_s])?
+                                                          let _ := (print msg)?
+                                                          Ok 0
+
+def make_valid_fixture (dest : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dest "src")?])?
+  let _ := (write_file (join_path dest "Cargo.toml")? "[workspace]\n\n[package]\nname = \"aprender-hot-kernels\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n\n[dev-dependencies]\n\n[build-dependencies]\n")?
+  let _ := (write_file (join_path dest "Cargo.lock")? "version = 4\n\n[[package]]\nname = \"aprender-hot-kernels\"\nversion = \"0.1.0\"\n")?
+  let _ := (write_file (join_path dest "README.md")? "# Fixture\ndot argmax cosine axpy softmax rmsnorm q4k_dot\n")?
+  let _ := (write_file (join_path dest "src/lib.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n")?
+  let _ := (write_file (join_path dest "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n")?
+  let _ := (write_file (join_path dest "src/reference.rs")? "pub fn dot() {}\npub fn argmax() {}\npub fn cosine() {}\npub fn axpy() {}\npub fn softmax() {}\npub fn rmsnorm() {}\npub fn q4k_dot() {}\n")?
+  let _ := (write_file (join_path dest "src/candidate.rs")? "pub const SHORT_SLICE_THRESHOLD: usize = 31;\npub fn fma_safe(a: f32, b: f32, c: f32) -> f32 { a * b + c }\npub fn dot() {}\npub fn argmax() {}\npub fn cosine() {}\npub fn axpy() {}\npub fn softmax() {}\npub fn rmsnorm() {}\npub fn q4k_dot() {}\n")?
+  Ok 0
+
+def copy_tree (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "cp" ["-R", "--", src, dst])?
+  Ok 0
+
+def expect_fail_check (desc : Str) (target : Str) : Result Bool IoError :=
+  let rc := (run_main_argv ["--check", target] true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAILED: expected failure for '%s', but command succeeded\", ARGV[1] }", desc])?
+    let _ := (die_msg msg false)?
+    Ok false
+
+def run_child_check (self_exe : Str) (self_script : Str) (cwd : Str) (tmpdir_env : Str) (target : Str) : Result Int IoError :=
+  let tmp_kv := (exec_ok "awk" ["BEGIN { printf \"TMPDIR=%s\", ARGV[1] }", tmpdir_env])?
+  let (c, _, _) := if self_script != "" then
+    (exec "env" ["-C", cwd, tmp_kv, self_exe, "run", self_script, "--", "--check", target])?
+  else
+    (exec "env" ["-C", cwd, tmp_kv, self_exe, "--check", target])?
+  Ok c
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let mut assertions := 0
+  let mut failed := 0
+
+  -- 1. Valid baseline fixture must pass.
+  let base_ok := (join_path tmp_work "valid")?
+  let _ := (make_valid_fixture base_ok)?
+  let rc1 := (run_main_argv ["--check", base_ok] true)?
+  let ok1 := if rc1 == 0 then true else
+    let _ := (die_msg "self-test FAILED: valid baseline fixture failed" false)?
+    false
+  assertions := if ok1 then assertions + 1 else assertions
+  failed := if ok1 then failed else failed + 1
+
+  -- 2. Missing kernel (remove q4k_dot from candidate.rs).
+  let bad_kernel := (join_path tmp_work "bad-missing-kernel")?
+  let _ := (copy_tree base_ok bad_kernel)?
+  let cand_no_q4k := (exec_ok "env" ["LC_ALL=C", "awk", "!/pub fn q4k_dot/", (safe_path (join_path base_ok "src/candidate.rs")?)?])?
+  let _ := (write_file (join_path bad_kernel "src/candidate.rs")? cand_no_q4k)?
+  let ok2 := (expect_fail_check "missing kernel q4k_dot" bad_kernel)?
+  assertions := if ok2 then assertions + 1 else assertions
+  failed := if ok2 then failed else failed + 1
+
+  -- 3. Cargo.toml bypasses: direct dep, subtable dep, inline table, multiline """.
+  let bad_dep := (join_path tmp_work "bad-dep-toml")?
+  let _ := (copy_tree base_ok bad_dep)?
+  let _ := (append_file (join_path bad_dep "Cargo.toml")? "serde = \"1.0\"\n")?
+  let ok3 := (expect_fail_check "forbidden dependency in Cargo.toml" bad_dep)?
+  assertions := if ok3 then assertions + 1 else assertions
+  failed := if ok3 then failed else failed + 1
+
+  let bad_inline := (join_path tmp_work "bad-inline-toml")?
+  let _ := (copy_tree base_ok bad_inline)?
+  let _ := (append_file (join_path bad_inline "Cargo.toml")? "\n[ dependencies.serde ]\nversion = \"1.0\"\n")?
+  let ok4 := (expect_fail_check "subtable dependency bypass in Cargo.toml" bad_inline)?
+  assertions := if ok4 then assertions + 1 else assertions
+  failed := if ok4 then failed else failed + 1
+
+  let bad_dotted := (join_path tmp_work "bad-dotted-toml")?
+  let _ := (copy_tree base_ok bad_dotted)?
+  let dotted_toml := (exec_ok "env" ["LC_ALL=C", "awk", "{ print } /^\\[package\\]/ { print \"dependencies = { serde = \\\"1.0\\\" }\" }", (safe_path (join_path base_ok "Cargo.toml")?)?])?
+  let _ := (write_file (join_path bad_dotted "Cargo.toml")? dotted_toml)?
+  let ok5 := (expect_fail_check "inline table dependency in [package]" bad_dotted)?
+  assertions := if ok5 then assertions + 1 else assertions
+  failed := if ok5 then failed else failed + 1
+
+  let bad_ml := (join_path tmp_work "bad-multiline-toml")?
+  let _ := (copy_tree base_ok bad_ml)?
+  let _ := (write_file (join_path bad_ml "Cargo.toml")? "[package]\nname = \"aprender-hot-kernels\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndescription = \"\"\"\n[workspace]\n\"\"\"\n")?
+  let ok6 := (expect_fail_check "multiline TOML string spoofing [workspace]" bad_ml)?
+  assertions := if ok6 then assertions + 1 else assertions
+  failed := if ok6 then failed else failed + 1
+
+  -- 4. Cargo.lock bypasses: whitespace [[ package ]], dependencies field, missing version.
+  let bad_lock_ws := (join_path tmp_work "bad-lock-ws")?
+  let _ := (copy_tree base_ok bad_lock_ws)?
+  let _ := (append_file (join_path bad_lock_ws "Cargo.lock")? "\n[[ package ]]\nname = \"serde\"\nversion = \"1.0.0\"\n")?
+  let ok7 := (expect_fail_check "whitespace [[ package ]] in Cargo.lock" bad_lock_ws)?
+  assertions := if ok7 then assertions + 1 else assertions
+  failed := if ok7 then failed else failed + 1
+
+  let bad_lock_deps := (join_path tmp_work "bad-lock-deps")?
+  let _ := (copy_tree base_ok bad_lock_deps)?
+  let _ := (append_file (join_path bad_lock_deps "Cargo.lock")? "dependencies = [\"serde\"]\n")?
+  let ok8 := (expect_fail_check "dependencies field in Cargo.lock" bad_lock_deps)?
+  assertions := if ok8 then assertions + 1 else assertions
+  failed := if ok8 then failed else failed + 1
+
+  let bad_lock_ver := (join_path tmp_work "bad-lock-ver")?
+  let _ := (copy_tree base_ok bad_lock_ver)?
+  let _ := (write_file (join_path bad_lock_ver "Cargo.lock")? "[[package]]\nname = \"aprender-hot-kernels\"\nversion = \"0.1.0\"\n")?
+  let ok9 := (expect_fail_check "Cargo.lock missing top-level version" bad_lock_ver)?
+  assertions := if ok9 then assertions + 1 else assertions
+  failed := if ok9 then failed else failed + 1
+
+  -- 5. Crate attribute & lexer bypasses: missing, nested comment, mod decoy, br#"...",
+  --    string line continuation, UTF-8 char literal, paren macro wrapper.
+  let bad_unsafe_attr := (join_path tmp_work "bad-no-forbid-unsafe")?
+  let _ := (copy_tree base_ok bad_unsafe_attr)?
+  let lib_no_forbid := (exec_ok "env" ["LC_ALL=C", "awk", "!/forbid\\(unsafe_code\\)/", (safe_path (join_path base_ok "src/lib.rs")?)?])?
+  let _ := (write_file (join_path bad_unsafe_attr "src/lib.rs")? lib_no_forbid)?
+  let ok10 := (expect_fail_check "missing #![forbid(unsafe_code)]" bad_unsafe_attr)?
+  assertions := if ok10 then assertions + 1 else assertions
+  failed := if ok10 then failed else failed + 1
+
+  let bad_nested_comment := (join_path tmp_work "bad-nested-comment")?
+  let _ := (copy_tree base_ok bad_nested_comment)?
+  let _ := (write_file (join_path bad_nested_comment "src/lib.rs")? "/* outer /* inner */\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n*/\n")?
+  let ok11 := (expect_fail_check "nested block comment spoofing crate attributes" bad_nested_comment)?
+  assertions := if ok11 then assertions + 1 else assertions
+  failed := if ok11 then failed else failed + 1
+
+  let bad_mod_attr := (join_path tmp_work "bad-mod-attr")?
+  let _ := (copy_tree base_ok bad_mod_attr)?
+  let _ := (write_file (join_path bad_mod_attr "src/lib.rs")? "mod decoy {\n    #![forbid(unsafe_code)]\n    #![deny(missing_docs)]\n}\n")?
+  let ok12 := (expect_fail_check "mod-scoped decoy crate attributes" bad_mod_attr)?
+  assertions := if ok12 then assertions + 1 else assertions
+  failed := if ok12 then failed else failed + 1
+
+  let bad_raw_byte := (join_path tmp_work "bad-raw-byte")?
+  let _ := (copy_tree base_ok bad_raw_byte)?
+  let _ := (write_file (join_path bad_raw_byte "src/lib.rs")? "#![cfg_attr(any(), x = br#\" \"\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n\"#)]\n")?
+  let ok13 := (expect_fail_check "raw byte string br#\"...\"# spoofing crate attributes" bad_raw_byte)?
+  assertions := if ok13 then assertions + 1 else assertions
+  failed := if ok13 then failed else failed + 1
+
+  let bad_str_cont := (join_path tmp_work "bad-str-cont")?
+  let _ := (copy_tree base_ok bad_str_cont)?
+  let _ := (write_file (join_path bad_str_cont "src/lib.rs")? "#![cfg_attr(any(), foo(\"a \\\n\", \"]\"), // \"\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n)]\n")?
+  let ok14 := (expect_fail_check "string line continuation spoofing crate attributes" bad_str_cont)?
+  assertions := if ok14 then assertions + 1 else assertions
+  failed := if ok14 then failed else failed + 1
+
+  let bad_utf8_char := (join_path tmp_work "bad-utf8-char")?
+  let _ := (copy_tree base_ok bad_utf8_char)?
+  let s_utf8 := (exec_ok "awk" ["BEGIN { printf \"fn hide() {\\n    let _ = [\\047\\303\\251\\047,\\047}\\047];\\n    pub const SHORT_SLICE_THRESHOLD: usize = 31;\\n    pub fn fma_safe(a: f32, b: f32, c: f32) -> f32 { a * b + c }\\n    pub fn dot() {}\\n    pub fn argmax() {}\\n    pub fn cosine() {}\\n    pub fn axpy() {}\\n    pub fn softmax() {}\\n    pub fn rmsnorm() {}\\n    pub fn q4k_dot() {}\\n}\\n\" }"])?
+  let _ := (write_file (join_path bad_utf8_char "src/candidate.rs")? s_utf8)?
+  let ok15 := (expect_fail_check "multi-byte UTF-8 char literal spoofing brace depth" bad_utf8_char)?
+  assertions := if ok15 then assertions + 1 else assertions
+  failed := if ok15 then failed else failed + 1
+
+  let bad_paren_macro := (join_path tmp_work "bad-paren-macro")?
+  let _ := (copy_tree base_ok bad_paren_macro)?
+  let _ := (write_file (join_path bad_paren_macro "src/candidate.rs")? "macro_rules! ignore { ($($t:tt)*) => {}; }\nignore!(\npub const SHORT_SLICE_THRESHOLD: usize = 31;\npub fn fma_safe(a: f32, b: f32, c: f32) -> f32 { a * b + c }\npub fn dot() {}\npub fn argmax() {}\npub fn cosine() {}\npub fn axpy() {}\npub fn softmax() {}\npub fn rmsnorm() {}\npub fn q4k_dot() {}\n);\n")?
+  let ok16 := (expect_fail_check "macro-wrapped paren declarations in candidate.rs" bad_paren_macro)?
+  assertions := if ok16 then assertions + 1 else assertions
+  failed := if ok16 then failed else failed + 1
+
+  -- 6. Unsafe/include/cfg_attr(path)/build.rs/tests/symlink/unreadable-dir/newline-dir bypasses.
+  let bad_unsafe_str := (join_path tmp_work "bad-unsafe-str")?
+  let _ := (copy_tree base_ok bad_unsafe_str)?
+  let _ := (append_file (join_path bad_unsafe_str "src/reference.rs")? "fn evil() { let _ = \"a//b\"; unsafe {} }\n")?
+  let ok17 := (expect_fail_check "unsafe after string containing //" bad_unsafe_str)?
+  assertions := if ok17 then assertions + 1 else assertions
+  failed := if ok17 then failed else failed + 1
+
+  let bad_build_rs := (join_path tmp_work "bad-build-rs")?
+  let _ := (copy_tree base_ok bad_build_rs)?
+  let _ := (write_file (join_path bad_build_rs "build.rs")? "fn main() {}\n")?
+  let ok18 := (expect_fail_check "build.rs present in zero-dep crate" bad_build_rs)?
+  assertions := if ok18 then assertions + 1 else assertions
+  failed := if ok18 then failed else failed + 1
+
+  let bad_tests_dir := (join_path tmp_work "bad-tests-dir")?
+  let _ := (copy_tree base_ok bad_tests_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path bad_tests_dir "tests")?])?
+  let _ := (write_file (join_path bad_tests_dir "tests/evil.rs")? "use core::include as inc;\n")?
+  let ok19 := (expect_fail_check "unexpected tests/ directory in standalone crate" bad_tests_dir)?
+  assertions := if ok19 then assertions + 1 else assertions
+  failed := if ok19 then failed else failed + 1
+
+  let bad_include_alias := (join_path tmp_work "bad-include-alias")?
+  let _ := (copy_tree base_ok bad_include_alias)?
+  let _ := (append_file (join_path bad_include_alias "src/reference.rs")? "use core::include as inc;\n")?
+  let ok20 := (expect_fail_check "aliased core::include in Rust source" bad_include_alias)?
+  assertions := if ok20 then assertions + 1 else assertions
+  failed := if ok20 then failed else failed + 1
+
+  let bad_cfg_path := (join_path tmp_work "bad-cfg-path")?
+  let _ := (copy_tree base_ok bad_cfg_path)?
+  let _ := (append_file (join_path bad_cfg_path "src/reference.rs")? "#[cfg_attr(all(), path = \"evil.inc\")] mod evil;\n")?
+  let ok21 := (expect_fail_check "cfg_attr path attribute in Rust source" bad_cfg_path)?
+  assertions := if ok21 then assertions + 1 else assertions
+  failed := if ok21 then failed else failed + 1
+
+  let bad_symlink := (join_path tmp_work "bad-symlink")?
+  let _ := (copy_tree base_ok bad_symlink)?
+  let _ := (exec_ok "ln" ["-s", "--", (join_path base_ok "src/lib.rs")?, (join_path bad_symlink "src/extra.rs")?])?
+  let ok22 := (expect_fail_check "symlinked file inside crate" bad_symlink)?
+  assertions := if ok22 then assertions + 1 else assertions
+  failed := if ok22 then failed else failed + 1
+
+  let bad_symdir := (join_path tmp_work "sym-crate")?
+  let _ := (exec_ok "ln" ["-s", "--", base_ok, bad_symdir])?
+  let bad_symdir_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", bad_symdir])?
+  let ok23 := (expect_fail_check "symlinked target directory with trailing slash" bad_symdir_slash)?
+  assertions := if ok23 then assertions + 1 else assertions
+  failed := if ok23 then failed else failed + 1
+
+  let bad_unreadable := (join_path tmp_work "bad-unreadable")?
+  let _ := (copy_tree base_ok bad_unreadable)?
+  let hidden_dir := (join_path bad_unreadable "src/hidden")?
+  let _ := (exec_ok "mkdir" ["-p", "--", hidden_dir])?
+  let _ := (exec_ok "chmod" ["000", "--", hidden_dir])?
+  let ok24 := (expect_fail_check "unreadable subdirectory under crate" bad_unreadable)?
+  let _ := exec "chmod" ["700", "--", hidden_dir]
+  assertions := if ok24 then assertions + 1 else assertions
+  failed := if ok24 then failed else failed + 1
+
+  let bad_nl_dir := (join_path tmp_work "bad-nl-dir")?
+  let _ := (copy_tree base_ok bad_nl_dir)?
+  let nl_subdir := (exec_ok "awk" ["BEGIN { printf \"%s/src/sub\\ndir\", ARGV[1] }", bad_nl_dir])?
+  let _ := (exec_ok "mkdir" ["-p", "--", nl_subdir])?
+  let ok25 := (expect_fail_check "newline in subdirectory name" bad_nl_dir)?
+  assertions := if ok25 then assertions + 1 else assertions
+  failed := if ok25 then failed else failed + 1
+
+  -- 7. README missing standalone 'dot' (only has 'q4k_dot').
+  let bad_readme := (join_path tmp_work "bad-readme")?
+  let _ := (copy_tree base_ok bad_readme)?
+  let _ := (write_file (join_path bad_readme "README.md")? "# Fixture\nargmax cosine axpy softmax rmsnorm q4k_dot\n")?
+  let ok26 := (expect_fail_check "README missing standalone dot" bad_readme)?
+  assertions := if ok26 then assertions + 1 else assertions
+  failed := if ok26 then failed else failed + 1
+
+  -- 8. Empty directory anti-vacuity & explicit empty --check "".
+  let bad_empty := (join_path tmp_work "bad-empty")?
+  let _ := (exec_ok "mkdir" ["-p", "--", bad_empty])?
+  let ok27 := (expect_fail_check "empty directory anti-vacuity" bad_empty)?
+  assertions := if ok27 then assertions + 1 else assertions
+  failed := if ok27 then failed else failed + 1
+
+  let ok28 := (expect_fail_check "explicit empty --check argument" "")?
+  assertions := if ok28 then assertions + 1 else assertions
+  failed := if ok28 then failed else failed + 1
+
+  -- 9. Dash-prefixed TMPDIR (exercising make_workdir directly) and dash-prefixed target paths.
+  let dash_tmp := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_work := (make_workdir_in "-dash-tmp" tmp_work)?
+  let dash_work_rel := (exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/^\\.\\//, \"\", s); printf \"%s\", s }", dash_work])?
+  let dash_work_full := (join_path tmp_work dash_work_rel)?
+  let (dwc, _, _) := if dash_work != "" then (exec "test" ["-d", dash_work_full])? else (1, "", "")
+  let _ := if dash_work != "" then
+    let _ := exec "rm" ["-rf", "--", dash_work_full]
+    0
+  else 0
+  let ok29 := if dwc == 0 then true else
+    let _ := (die_msg "self-test FAILED: make_workdir did not create directory under dash-prefixed TMPDIR" false)?
+    false
+  assertions := if ok29 then assertions + 1 else assertions
+  failed := if ok29 then failed else failed + 1
+
+  let dash_target := (join_path tmp_work "-dash-crate")?
+  let _ := (copy_tree base_ok dash_target)?
+  let rc30 := (run_child_check self_exe self_script tmp_work "-dash-tmp" "-dash-crate")?
+  let ok30 := if rc30 == 0 then true else
+    let _ := (die_msg "self-test FAILED: dash-prefixed valid fixture failed" false)?
+    false
+  assertions := if ok30 then assertions + 1 else assertions
+  failed := if ok30 then failed else failed + 1
+
+  let dash_bad := (join_path tmp_work "-dash-bad")?
+  let _ := (copy_tree bad_kernel dash_bad)?
+  let rc31 := (run_child_check self_exe self_script tmp_work "-dash-tmp" "-dash-bad")?
+  let ok31 := if rc31 != 0 then true else
+    let _ := (die_msg "self-test FAILED: expected dash-prefixed bad fixture to fail" false)?
+    false
+  assertions := if ok31 then assertions + 1 else assertions
+  failed := if ok31 then failed else failed + 1
+
+  -- 10. Trailing-arg guards on --help, -h, --self-test.
+  let rc_help_ok := (run_main_argv ["--help"] true)?
+  let rc_help_extra := (run_main_argv ["--help", "extra"] true)?
+  let rc_h_extra := (run_main_argv ["-h", "extra"] true)?
+  let rc_st_extra := (run_main_argv ["--self-test", "extra"] true)?
+  let ok32 := if rc_help_ok == 0 && rc_help_extra == 1 && rc_h_extra == 1 && rc_st_extra == 1 then true else
+    let _ := (die_msg "self-test FAILED: trailing-arg guard on --help/-h/--self-test" false)?
+    false
+  assertions := if ok32 then assertions + 1 else assertions
+  failed := if ok32 then failed else failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let as_s := (int_to_str assertions)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS: verify-aprender-hot-kernels.ruchy --self-test (all %d assertions passed)\", ARGV[1] + 0 }", as_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_workdir_in base_tmp "")?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "ERROR: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def print_usage (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    let _ := (print "Usage: ruchy run scripts/verify-aprender-hot-kernels.ruchy -- [--self-test | --check [DIR]]")?
+    0
+  Ok 0
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len == 0 then
+    run_check (default_target_dir ()) quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len != 1 then
+        die_msg "--self-test does not accept extra arguments" quiet
+      else
+        run_self_test ()
+    else if mode == "--check" then
+      if argv.len == 1 then
+        run_check (default_target_dir ()) quiet
+      else if argv.len == 2 then
+        run_check argv[1] quiet
+      else
+        die_msg "--check accepts at most one directory argument" quiet
+    else if mode == "--help" || mode == "-h" then
+      if argv.len != 1 then
+        die_msg "--help does not accept extra arguments" quiet
+      else
+        print_usage quiet
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"unknown argument: %s\", ARGV[1] }", mode])?
+      die_msg msg quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "ERROR: verify-aprender-hot-kernels: unexpected runtime or I/O error"
+    exit 1

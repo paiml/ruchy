@@ -57,6 +57,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-lambda-runtime-demo.ruchy",
         "scripts/verify-replace-definition-search.ruchy",
         "scripts/verify-self-check-browser-demo.ruchy",
+        "scripts/verify-judge-ptx-parity.ruchy",
+        "scripts/verify-aprender-hot-kernels.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])

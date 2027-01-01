@@ -1,0 +1,756 @@
+-- Zero-Python structural and contract verifier for examples/judge-ptx-parity
+-- (Refs #770).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-judge-ptx-parity.ruchy -- --self-test
+--   ruchy run scripts/verify-judge-ptx-parity.ruchy -- --check [DIR]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize paths by stripping trailing slashes (except "/") and prefixing
+-- relative paths with "./" so find/awk/test never treat '-' as an option or
+-- '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-judge-ptx-parity.ruchy -- --self-test | --check [DIR]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" ["--", proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def has_newline_or_cr (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def is_ascii_printable (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[\\040-\\176]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def str_contains (hay : Str) (needle : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", hay, needle])?
+  Ok (c == 0)
+
+def validate_dir_arg (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Ok "verify-judge-ptx-parity: empty directory argument"
+  else
+    let nl := (has_newline_or_cr raw)?
+    if nl then
+      Ok "verify-judge-ptx-parity: directory argument must not contain newlines"
+    else
+      let pr := (is_ascii_printable raw)?
+      if !pr then
+        Ok "verify-judge-ptx-parity: directory argument contains non-printable characters"
+      else
+        Ok ""
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-judge-ptx-parity: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_newline_or_cr base_tmp_raw)?
+    let pr := (is_ascii_printable base_tmp_raw)?
+    if nl || !pr then
+      let _ := (eprint_line "verify-judge-ptx-parity: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-judge-ptx-parity.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-judge-ptx-parity: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-judge-ptx-parity: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; has_workspace = 0; has_edition_2021 = 0; section = \"\" } { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\" || substr(line, 1, 1) == \"#\") next; if (substr(line, 1, 1) == \"[\") { if (line == \"[workspace]\") { has_workspace = 1; section = \"workspace\"; next } if (line == \"[package]\") { section = \"package\"; next } if (line == \"[dependencies]\" || line == \"[dev-dependencies]\" || line == \"[build-dependencies]\") { section = \"deps\"; next } fail(\"disallowed TOML table header in zero-dep standalone crate: \" line) } if (section == \"deps\") { fail(\"third-party or external dependency entry is forbidden: \" line) } if (section != \"package\") { fail(\"key-value entry outside [package] is forbidden: \" line) } if (line ~ /^edition[[:space:]]*=[[:space:]]*\"2021\"$/) { has_edition_2021 = 1; next } if (line ~ /^(name|version|license|description|readme|repository|rust-version)[[:space:]]*=[[:space:]]*\"[^\"]*\"$/) { next } if (line ~ /^publish[[:space:]]*=[[:space:]]*(true|false)$/) { next } fail(\"disallowed key or value in [package]: \" line) } END { if (aborted) exit 1; if (!has_workspace) { printf(\"verify-judge-ptx-parity: %s: missing standalone [workspace] table\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition_2021) { printf(\"verify-judge-ptx-parity: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_toml (path : Str) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_toml_awk_program (), safe_path])?
+  Ok (ac == 0, aerr)
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-judge-ptx-parity: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; pkg_count = 0; saw_self = 0; in_pkg = 0 } { line = $0; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\" || substr(line, 1, 1) == \"#\") next; if (line == \"[[package]]\") { pkg_count++; in_pkg = 1; next } if (!in_pkg && line ~ /^version = [0-9]+$/) { next } if (in_pkg && line == \"name = \\\"judge-ptx-parity\\\"\") { saw_self = 1; next } if (in_pkg && line ~ /^version = \"[0-9]+\\.[0-9]+\\.[0-9]+([+-][A-Za-z0-9.-]+)?\"$/) { next } fail(\"disallowed entry in zero-dep Cargo.lock: \" line) } END { if (aborted) exit 1; if (pkg_count != 1 || !saw_self) { printf(\"verify-judge-ptx-parity: %s: expected exactly 1 package (judge-ptx-parity), found %d\\n\", fname, pkg_count) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (path : Str) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_lock_awk_program (), safe_path])?
+  Ok (ac == 0, aerr)
+
+def rust_safety_headers_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-judge-ptx-parity: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; req_attrs = ENVIRON[\"REQ_ATTRS\"] + 0; aborted = 0; has_forbid_unsafe = 0; has_deny_docs = 0; block_depth = 0; in_str = 0; in_raw_str = 0; raw_hashes = 0; escaped = 0; brace_depth = 0; paren_depth = 0; bracket_depth = 0; seen_item = 0; all_code = \"\" } { raw = $0; len = length(raw); code = \"\"; start_depth = brace_depth + paren_depth + bracket_depth; i = 1; while (i <= len) { c = substr(raw, i, 1); c2 = (i < len) ? substr(raw, i, 2) : \"\"; if (block_depth > 0) { if (c2 == \"/*\") { block_depth++; i += 2; continue } if (c2 == \"*/\") { block_depth--; i += 2; code = code \" \"; continue } i++; continue } if (in_raw_str) { if (c == \"\\\"\") { h = 0; while (i + 1 + h <= len && substr(raw, i + 1 + h, 1) == \"#\" && h < raw_hashes) { h++ } if (h == raw_hashes) { in_raw_str = 0; code = code \"\\\"\"; i += 1 + h; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } } i++; continue } if (in_str) { if (escaped) { escaped = 0 } else if (c == \"\\\\\") { escaped = 1 } else if (c == \"\\\"\") { in_str = 0; code = code \"\\\"\"; i++; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } i++; continue } if (c2 == \"//\") { break } if (c2 == \"/*\") { block_depth++; i += 2; continue } if (c ~ /[\\200-\\377]/) { fail(\"non-ASCII byte in Rust code token is forbidden\") } if (c ~ /[\\000-\\010\\013\\014\\016-\\037\\177]/) { fail(\"control byte in Rust code token is forbidden\") } if (c == \"\\047\") { rest = substr(raw, i); if (match(rest, /^\\047(\\\\.|\\\\x[0-9A-Fa-f][0-9A-Fa-f]|\\\\u\\{[0-9A-Fa-f_]+\\}|[\\302-\\337][\\200-\\277]|[\\340-\\357][\\200-\\277][\\200-\\277]|[\\360-\\364][\\200-\\277][\\200-\\277][\\200-\\277]|[^\\047\\\\\\200-\\377])\\047/)) { code = code \" \"; i += RLENGTH; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } if (match(rest, /^\\047[A-Za-z_][A-Za-z0-9_]*/)) { code = code substr(rest, 1, RLENGTH); i += RLENGTH; continue } } if (c2 == \"r#\" && (i == 1 || index(\" \\t\\r\\n()[]{},;:=!<>+-*/%&|^~?@.$#\", substr(raw, i - 1, 1)) > 0)) { rest = substr(raw, i); if (match(rest, /^r#[A-Za-z_][A-Za-z0-9_]*/)) { code = code substr(rest, 1, RLENGTH); i += RLENGTH; continue } } if ((c == \"r\" || c2 == \"br\" || c2 == \"cr\") && (i == 1 || index(\" \\t\\r\\n()[]{},;:=!<>+-*/%&|^~?@.$#\", substr(raw, i - 1, 1)) > 0)) { rpos = (c2 == \"br\" || c2 == \"cr\") ? i + 2 : i + 1; h = 0; while (rpos + h <= len && substr(raw, rpos + h, 1) == \"#\") { h++ } if (rpos + h <= len && substr(raw, rpos + h, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = h; code = code \"\\\"\"; i = rpos + h + 1; continue } } if (c == \"\\\"\") { in_str = 1; escaped = 0; code = code \"\\\"\"; i++; continue } if (c == \"{\") { brace_depth++ } else if (c == \"}\" && brace_depth > 0) { brace_depth-- } else if (c == \"(\") { paren_depth++ } else if (c == \")\" && paren_depth > 0) { paren_depth-- } else if (c == \"[\") { bracket_depth++ } else if (c == \"]\" && bracket_depth > 0) { bracket_depth-- } code = code c; i++ } if (in_str) { escaped = 0 } end_depth = brace_depth + paren_depth + bracket_depth; trimmed = code; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", trimmed); if (trimmed != \"\") { if (!seen_item && start_depth == 0 && end_depth == 0 && trimmed ~ /^#!\\[.*\\]$/) { if (trimmed == \"#![forbid(unsafe_code)]\") { has_forbid_unsafe = 1 } if (trimmed == \"#![deny(missing_docs)]\") { has_deny_docs = 1 } } else { seen_item = 1 } } if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"unsafe keyword is forbidden\") } all_code = all_code \"\\n\" code } END { if (aborted) exit 1; if (in_str || in_raw_str || block_depth > 0) { printf(\"verify-judge-ptx-parity: %s: unterminated string or block comment at EOF\\n\", fname) > \"/dev/stderr\"; exit 1 } if (all_code ~ /(^|[^A-Za-z0-9_])include([^A-Za-z0-9_]|$)/) { printf(\"verify-judge-ptx-parity: %s: include macro/import is forbidden\\n\", fname) > \"/dev/stderr\"; exit 1 } if (all_code ~ /(^|[^A-Za-z0-9_])macro_rules[[:space:]]*!/) { printf(\"verify-judge-ptx-parity: %s: macro_rules! is forbidden\\n\", fname) > \"/dev/stderr\"; exit 1 } if (all_code ~ /#[[:space:]]*!?[[:space:]]*\\[[^]]*(allow|expect)[[:space:]]*\\([^]]*unsafe_code/) { printf(\"verify-judge-ptx-parity: %s: allow/expect(unsafe_code) is forbidden\\n\", fname) > \"/dev/stderr\"; exit 1 } if (all_code ~ /#[[:space:]]*!?[[:space:]]*\\[[^]]*path[[:space:]]*=/) { printf(\"verify-judge-ptx-parity: %s: #[path = ...] attribute is forbidden\\n\", fname) > \"/dev/stderr\"; exit 1 } if (req_attrs && !has_forbid_unsafe) { printf(\"verify-judge-ptx-parity: %s: missing crate-root #![forbid(unsafe_code)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (req_attrs && !has_deny_docs) { printf(\"verify-judge-ptx-parity: %s: missing crate-root #![deny(missing_docs)]\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_rust_safety_headers (path : Str) (req_attrs : Str) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let ra_kv := (exec_ok "awk" ["BEGIN { printf \"REQ_ATTRS=%s\", ARGV[1] }", req_attrs])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, ra_kv, "awk", rust_safety_headers_awk_program (), safe_path])?
+  Ok (ac == 0, aerr)
+
+def lib_contracts_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-judge-ptx-parity: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; block_depth = 0; in_str = 0; in_raw_str = 0; raw_hashes = 0; escaped = 0; cur_str = \"\"; code_req[1] = \"enum LowerTarget\"; code_req[2] = \"enum VerificationStatus\"; code_req[3] = \"TestedNotProved\"; code_req[4] = \"UnprovedPtxClaim\"; code_req[5] = \"struct FaultFlag\"; code_req[6] = \"fn is_clean\"; code_req[7] = \"MAX_REPORT_BYTES\"; code_req[8] = \"fn render_json\"; code_req_count = 8; for (i = 1; i <= code_req_count; i++) { code_seen[i] = 0 } kern_req[1] = \"dot\"; kern_req[2] = \"axpy\"; kern_req[3] = \"relu\"; kern_req[4] = \"argmax\"; kern_req[5] = \"softmax\"; kern_req[6] = \"rmsnorm\"; kern_req_count = 6; for (i = 1; i <= kern_req_count; i++) { kern_seen[i] = 0 } } { raw = $0; len = length(raw); code = \"\"; i = 1; while (i <= len) { c = substr(raw, i, 1); c2 = (i < len) ? substr(raw, i, 2) : \"\"; if (block_depth > 0) { if (c2 == \"/*\") { block_depth++; i += 2; continue } if (c2 == \"*/\") { block_depth--; i += 2; code = code \" \"; continue } i++; continue } if (in_raw_str) { if (c == \"\\\"\") { h = 0; while (i + 1 + h <= len && substr(raw, i + 1 + h, 1) == \"#\" && h < raw_hashes) { h++ } if (h == raw_hashes) { in_raw_str = 0; for (k = 1; k <= kern_req_count; k++) { if (cur_str == kern_req[k]) kern_seen[k] = 1 } cur_str = \"\"; code = code \"\\\"\"; i += 1 + h; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } } cur_str = cur_str c; i++; continue } if (in_str) { if (escaped) { cur_str = cur_str c; escaped = 0 } else if (c == \"\\\\\") { escaped = 1 } else if (c == \"\\\"\") { in_str = 0; for (k = 1; k <= kern_req_count; k++) { if (cur_str == kern_req[k]) kern_seen[k] = 1 } cur_str = \"\"; code = code \"\\\"\"; i++; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } else { cur_str = cur_str c } i++; continue } if (c2 == \"//\") { break } if (c2 == \"/*\") { block_depth++; i += 2; continue } if (c ~ /[\\200-\\377]/) { fail(\"non-ASCII byte in Rust code token is forbidden\") } if (c ~ /[\\000-\\010\\013\\014\\016-\\037\\177]/) { fail(\"control byte in Rust code token is forbidden\") } if (c == \"\\047\") { rest = substr(raw, i); if (match(rest, /^\\047(\\\\.|\\\\x[0-9A-Fa-f][0-9A-Fa-f]|\\\\u\\{[0-9A-Fa-f_]+\\}|[\\302-\\337][\\200-\\277]|[\\340-\\357][\\200-\\277][\\200-\\277]|[\\360-\\364][\\200-\\277][\\200-\\277][\\200-\\277]|[^\\047\\\\\\200-\\377])\\047/)) { code = code \" \"; i += RLENGTH; while (i <= len && substr(raw, i, 1) ~ /[A-Za-z0-9_]/) { i++ } continue } if (match(rest, /^\\047[A-Za-z_][A-Za-z0-9_]*/)) { code = code substr(rest, 1, RLENGTH); i += RLENGTH; continue } } if (c2 == \"r#\" && (i == 1 || index(\" \\t\\r\\n()[]{},;:=!<>+-*/%&|^~?@.$#\", substr(raw, i - 1, 1)) > 0)) { rest = substr(raw, i); if (match(rest, /^r#[A-Za-z_][A-Za-z0-9_]*/)) { code = code substr(rest, 1, RLENGTH); i += RLENGTH; continue } } if ((c == \"r\" || c2 == \"br\" || c2 == \"cr\") && (i == 1 || index(\" \\t\\r\\n()[]{},;:=!<>+-*/%&|^~?@.$#\", substr(raw, i - 1, 1)) > 0)) { rpos = (c2 == \"br\" || c2 == \"cr\") ? i + 2 : i + 1; h = 0; while (rpos + h <= len && substr(raw, rpos + h, 1) == \"#\") { h++ } if (rpos + h <= len && substr(raw, rpos + h, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = h; cur_str = \"\"; code = code \"\\\"\"; i = rpos + h + 1; continue } } if (c == \"\\\"\") { in_str = 1; escaped = 0; cur_str = \"\"; code = code \"\\\"\"; i++; continue } code = code c; i++ } if (in_str) { if (!escaped) { cur_str = cur_str \"\\n\" } escaped = 0 } else if (in_raw_str) { cur_str = cur_str \"\\n\" } for (i = 1; i <= code_req_count; i++) { if (index(code, code_req[i]) > 0) { code_seen[i] = 1 } } } END { if (aborted) exit 1; if (in_str || in_raw_str || block_depth > 0) { printf(\"verify-judge-ptx-parity: %s: unterminated string or block comment at EOF\\n\", fname) > \"/dev/stderr\"; exit 1 } for (i = 1; i <= code_req_count; i++) { if (!code_seen[i]) { printf(\"verify-judge-ptx-parity: %s: missing required contract symbol: %s\\n\", fname, code_req[i]) > \"/dev/stderr\"; exit 1 } } for (i = 1; i <= kern_req_count; i++) { if (!kern_seen[i]) { printf(\"verify-judge-ptx-parity: %s: missing required kernel literal: \\\"%s\\\"\\n\", fname, kern_req[i]) > \"/dev/stderr\"; exit 1 } } }"
+
+def check_lib_contracts (path : Str) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", lib_contracts_awk_program (), safe_path])?
+  Ok (ac == 0, aerr)
+
+def readme_awk_program (u : ()) : Str :=
+  "BEGIN { fname = ENVIRON[\"FNAME\"]; req[1] = \"TestedNotProved\"; req[2] = \"Proved\"; req[3] = \"error_flag\"; req[4] = \"dot\"; req[5] = \"axpy\"; req[6] = \"relu\"; req[7] = \"argmax\"; req[8] = \"softmax\"; req[9] = \"rmsnorm\"; req_count = 9; for (i = 1; i <= req_count; i++) { seen[i] = 0 } } { for (i = 1; i <= req_count; i++) { if (index($0, req[i]) > 0) { seen[i] = 1 } } } END { for (i = 1; i <= req_count; i++) { if (!seen[i]) { printf(\"verify-judge-ptx-parity: %s: README missing required documentation term: %s\\n\", fname, req[i]) > \"/dev/stderr\"; exit 1 } } }"
+
+def check_readme (path : Str) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", readme_awk_program (), safe_path])?
+  Ok (ac == 0, aerr)
+
+def tree_allowlist_awk (u : ()) : Str :=
+  "{ if ($0 == \".\") next; rel = $0; sub(/^\\.\\//, \"\", rel); if (rel == \"src\" || rel == \"Cargo.toml\" || rel == \"Cargo.lock\" || rel == \"README.md\" || rel == \"src/lib.rs\" || rel == \"src/main.rs\") next; printf \"verify-judge-ptx-parity: unexpected entry in standalone example crate: %s\\n\", rel; exit 1 }"
+
+def check_required_file (dir : Str) (safe_dir : Str) (rel : Str) : Result Str IoError :=
+  let p := (join_path safe_dir rel)?
+  let (lc, _, _) := (exec "test" ["-L", p])?
+  if lc == 0 then
+    exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: symlink is forbidden in standalone example crate: %s\", ARGV[1] }", rel]
+  else
+    let (fc, _, _) := (exec "test" ["-f", p])?
+    if fc != 0 then
+      exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: missing required file: %s/%s\", ARGV[1], ARGV[2] }", dir, rel]
+    else
+      let (sc, _, _) := (exec "test" ["-s", p])?
+      if sc != 0 then
+        exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: empty required file (anti-vacuity): %s/%s\", ARGV[1], ARGV[2] }", dir, rel]
+      else
+        Ok ""
+
+def check_crate_dir_inner (dir : Str) : Result (Int, Str) IoError :=
+  let val_err := (validate_dir_arg dir)?
+  if val_err != "" then
+    Ok (1, val_err)
+  else
+    let safe_dir := (safe_awk_path dir)?
+    let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+    if dc != 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: missing directory: %s\", ARGV[1] }", dir])?
+      Ok (1, msg)
+    else
+      let target_path := (join_path safe_dir "target")?
+      let (l1, _, _) := (exec "test" ["-L", safe_dir])?
+      let (l2, _, _) := (exec "test" ["-L", target_path])?
+      if l1 == 0 || l2 == 0 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: symlink is forbidden in standalone example crate: %s\", ARGV[1] }", safe_dir])?
+        Ok (1, msg)
+      else
+        let (rc, _, _) := (exec "test" ["-r", safe_dir])?
+        if rc != 0 then
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: unreadable crate directory: %s\", ARGV[1] }", safe_dir])?
+          Ok (1, msg)
+        else
+          -- Fail closed on unreadable subdirectories via direct find exit status.
+          let (fc, fout, _) := (exec "env" ["-C", safe_dir, "find", ".", "(", "-path", "./target", "-type", "d", "-prune", ")", "-o", "-print"])?
+          if fc != 0 then
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: directory traversal failed (check permissions): %s\", ARGV[1] }", safe_dir])?
+            Ok (1, msg)
+          else
+            -- Reject embedded newlines/CRs in any non-pruned entry name.
+            let (_, nl_bytes, _) := (pipe "env" ["-C", safe_dir, "find", ".", "(", "-path", "./target", "-type", "d", "-prune", ")", "-o", "-print0"] "tr" ["-dc", "\n\r"])?
+            if nl_bytes != "" then
+              Ok (1, "verify-judge-ptx-parity: filename must not contain newlines")
+            else
+              -- Reject any symlink inside the crate tree.
+              let (_, links_raw, _) := (exec "env" ["-C", safe_dir, "find", ".", "(", "-path", "./target", "-type", "d", "-prune", ")", "-o", "-type", "l", "-print"])?
+              let links := (strip_nl links_raw)?
+              if links != "" then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: symlink is forbidden in standalone example crate: %s\", ARGV[1] }", links])?
+                Ok (1, msg)
+              else
+                -- Verify every non-pruned entry is in the strict allowlist.
+                let (ac, aout, _) := (pipe "printf" ["%s", fout] "env" ["LC_ALL=C", "awk", tree_allowlist_awk ()])?
+                if ac != 0 then
+                  Ok (1, (strip_nl aout)?)
+                else
+                  let src_dir := (join_path safe_dir "src")?
+                  let (sd, _, _) := (exec "test" ["-d", src_dir])?
+                  let (sr, _, _) := (exec "test" ["-r", src_dir])?
+                  let (sl, _, _) := (exec "test" ["-L", src_dir])?
+                  if sd != 0 || sr != 0 || sl == 0 then
+                    Ok (1, "verify-judge-ptx-parity: src must be a readable directory")
+                  else
+                    let mut file_count := 0
+                    let e1 := (check_required_file dir safe_dir "Cargo.toml")?
+                    if e1 != "" then Ok (1, e1) else
+                      file_count := file_count + 1
+                      let e2 := (check_required_file dir safe_dir "Cargo.lock")?
+                      if e2 != "" then Ok (1, e2) else
+                        file_count := file_count + 1
+                        let e3 := (check_required_file dir safe_dir "README.md")?
+                        if e3 != "" then Ok (1, e3) else
+                          file_count := file_count + 1
+                          let e4 := (check_required_file dir safe_dir "src/lib.rs")?
+                          if e4 != "" then Ok (1, e4) else
+                            file_count := file_count + 1
+                            let e5 := (check_required_file dir safe_dir "src/main.rs")?
+                            if e5 != "" then Ok (1, e5) else
+                              file_count := file_count + 1
+                              if file_count != 5 then
+                                Ok (1, "verify-judge-ptx-parity: zero files verified (anti-vacuity)")
+                              else
+                                let f_toml := (join_path safe_dir "Cargo.toml")?
+                                let f_lock := (join_path safe_dir "Cargo.lock")?
+                                let f_lib := (join_path safe_dir "src/lib.rs")?
+                                let f_main := (join_path safe_dir "src/main.rs")?
+                                let f_readme := (join_path safe_dir "README.md")?
+                                let (ok_toml, err_toml) := (check_cargo_toml f_toml)?
+                                if !ok_toml then Ok (1, err_toml) else
+                                  let (ok_lock, err_lock) := (check_cargo_lock f_lock)?
+                                  if !ok_lock then Ok (1, err_lock) else
+                                    let (ok_lib_hdr, err_lib_hdr) := (check_rust_safety_headers f_lib "1")?
+                                    if !ok_lib_hdr then Ok (1, err_lib_hdr) else
+                                      let (ok_main_hdr, err_main_hdr) := (check_rust_safety_headers f_main "1")?
+                                      if !ok_main_hdr then Ok (1, err_main_hdr) else
+                                        let (ok_contracts, err_contracts) := (check_lib_contracts f_lib)?
+                                        if !ok_contracts then Ok (1, err_contracts) else
+                                          let (ok_readme, err_readme) := (check_readme f_readme)?
+                                          if !ok_readme then Ok (1, err_readme) else
+                                            let fc_s := (int_to_str file_count)?
+                                            let ok_msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: OK (%s: %d files verified)\", ARGV[1], ARGV[2] + 0 }", dir, fc_s])?
+                                            Ok (0, ok_msg)
+
+def check_crate_dir (dir : Str) (quiet : Bool) : Result Int IoError :=
+  let (rc, msg) := (check_crate_dir_inner dir)?
+  if rc == 0 then
+    let _ := if quiet then 0 else
+      let _ := (print msg)?
+      0
+    Ok 0
+  else
+    let _ := if quiet then 0 else (eprint_line (strip_nl msg)?)?
+    Ok rc
+
+def copy_fixture (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dst "src")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.toml")?, (join_path dst "Cargo.toml")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.lock")?, (join_path dst "Cargo.lock")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "README.md")?, (join_path dst "README.md")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/lib.rs")?, (join_path dst "src/lib.rs")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/main.rs")?, (join_path dst "src/main.rs")?])?
+  Ok 0
+
+def rewrite_file_awk (path : Str) (awk_prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", awk_prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def expect_check_fail (label : Str) (target_dir : Str) (expected_msg : Str) : Result Bool IoError :=
+  let (rc, err_out) := (check_crate_dir_inner target_dir)?
+  if rc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test FAILED (expected failure, got pass): %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else if expected_msg != "" then
+    let has_msg := (str_contains err_out expected_msg)?
+    if !has_msg then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test FAILED (%s): expected stderr containing '%s', got '%s'\", ARGV[1], ARGV[2], ARGV[3] }", label, expected_msg, err_out])?
+      let _ := (eprint_line msg)?
+      Ok false
+    else
+      Ok true
+  else
+    Ok true
+
+def expect_pass_dir (label : Str) (target_dir : Str) : Result Bool IoError :=
+  let (rc, err_out) := (check_crate_dir_inner target_dir)?
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test FAILED (expected pass for %s): %s\", ARGV[1], ARGV[2] }", label, err_out])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def run_child_self (self_exe : Str) (self_script : Str) (cwd : Str) (tmpdir_env : Str) (extra_args : Vec Str ?) : Result Int IoError :=
+  let has_tmp := tmpdir_env != ""
+  let (c, _, _) := if has_tmp then
+    let tmp_kv := (exec_ok "awk" ["BEGIN { printf \"TMPDIR=%s\", ARGV[1] }", tmpdir_env])?
+    if self_script != "" then
+      if extra_args.len == 2 then
+        (exec "env" ["-C", cwd, tmp_kv, self_exe, "run", self_script, "--", extra_args[0], extra_args[1]])?
+      else if extra_args.len == 1 then
+        (exec "env" ["-C", cwd, tmp_kv, self_exe, "run", self_script, "--", extra_args[0]])?
+      else
+        (exec "env" ["-C", cwd, tmp_kv, self_exe, "run", self_script])?
+    else
+      if extra_args.len == 2 then
+        (exec "env" ["-C", cwd, tmp_kv, self_exe, extra_args[0], extra_args[1]])?
+      else if extra_args.len == 1 then
+        (exec "env" ["-C", cwd, tmp_kv, self_exe, extra_args[0]])?
+      else
+        (exec "env" ["-C", cwd, tmp_kv, self_exe])?
+  else
+    if self_script != "" then
+      if extra_args.len == 2 then
+        (exec "env" ["-C", cwd, self_exe, "run", self_script, "--", extra_args[0], extra_args[1]])?
+      else if extra_args.len == 1 then
+        (exec "env" ["-C", cwd, self_exe, "run", self_script, "--", extra_args[0]])?
+      else
+        (exec "env" ["-C", cwd, self_exe, "run", self_script])?
+    else
+      if extra_args.len == 2 then
+        (exec "env" ["-C", cwd, self_exe, extra_args[0], extra_args[1]])?
+      else if extra_args.len == 1 then
+        (exec "env" ["-C", cwd, self_exe, extra_args[0]])?
+      else
+        (exec "env" ["-C", cwd, self_exe])?
+  Ok c
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let repo_root := (resolve_repo_root self_script)?
+  let base_dir := (join_path repo_root "examples/judge-ptx-parity")?
+  let (bd_ok, _, _) := (exec "test" ["-d", base_dir])?
+  if bd_ok != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test requires %s to exist\", ARGV[1] }", base_dir])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let mut passed := 0
+    let mut failed := 0
+
+    -- 1. Known-good fixture must pass.
+    let good_dir := (join_path tmp_work "good")?
+    let _ := (copy_fixture base_dir good_dir)?
+    let ok1 := (expect_pass_dir "known-good fixture" good_dir)?
+    passed := if ok1 then passed + 1 else passed
+    failed := if ok1 then failed else failed + 1
+
+    -- 2. Missing kernel ("rmsnorm" removed from src/lib.rs) must fail.
+    let missing_kernel := (join_path tmp_work "missing-kernel")?
+    let _ := (copy_fixture base_dir missing_kernel)?
+    let _ := (rewrite_file_awk (join_path missing_kernel "src/lib.rs")? "{ gsub(/\"rmsnorm\"/, \"\\\"other\\\"\"); print }")?
+    let ok2 := (expect_check_fail "missing kernel rmsnorm" missing_kernel "")?
+    passed := if ok2 then passed + 1 else passed
+    failed := if ok2 then failed else failed + 1
+
+    -- 3. Forbidden dependency in Cargo.toml (table and root inline) must fail.
+    let forbidden_dep := (join_path tmp_work "forbidden-dep")?
+    let _ := (copy_fixture base_dir forbidden_dep)?
+    let _ := (append_file (join_path forbidden_dep "Cargo.toml")? "serde = \"1.0\"\n")?
+    let ok3 := (expect_check_fail "forbidden dependency in Cargo.toml" forbidden_dep "")?
+    passed := if ok3 then passed + 1 else passed
+    failed := if ok3 then failed else failed + 1
+
+    let inline_dep := (join_path tmp_work "inline-dep")?
+    let _ := (copy_fixture base_dir inline_dep)?
+    let orig_toml := (read_file (join_path base_dir "Cargo.toml")?)?
+    let inline_toml := (exec_ok "awk" ["BEGIN { printf \"dependencies = { serde = \\\"1.0\\\" }\\n%s\", ARGV[1] }", orig_toml])?
+    let _ := (write_file (join_path inline_dep "Cargo.toml")? inline_toml)?
+    let ok4 := (expect_check_fail "root inline dependency in Cargo.toml" inline_dep "")?
+    passed := if ok4 then passed + 1 else passed
+    failed := if ok4 then failed else failed + 1
+
+    -- 4. External crate in Cargo.lock (array-of-tables syntax) must fail.
+    let bad_lock := (join_path tmp_work "bad-lock")?
+    let _ := (copy_fixture base_dir bad_lock)?
+    let _ := (append_file (join_path bad_lock "Cargo.lock")? "package = [{ name = \"serde\", version = \"1.0.0\" }]\n")?
+    let ok5 := (expect_check_fail "array-of-tables dependency in Cargo.lock" bad_lock "")?
+    passed := if ok5 then passed + 1 else passed
+    failed := if ok5 then failed else failed + 1
+
+    -- 5. Safety header bypasses: missing forbid, block-commented attr, line-continuation,
+    --    raw C-string, macro-spoofed attr.
+    let no_forbid := (join_path tmp_work "no-forbid-unsafe")?
+    let _ := (copy_fixture base_dir no_forbid)?
+    let _ := (rewrite_file_awk (join_path no_forbid "src/lib.rs")? "index($0, \"forbid(unsafe_code)\") == 0 { print }")?
+    let ok6 := (expect_check_fail "missing #![forbid(unsafe_code)]" no_forbid "")?
+    passed := if ok6 then passed + 1 else passed
+    failed := if ok6 then failed else failed + 1
+
+    let commented_forbid := (join_path tmp_work "commented-forbid")?
+    let _ := (copy_fixture base_dir commented_forbid)?
+    let _ := (write_file (join_path commented_forbid "src/main.rs")? "/*\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n*/\n# [expect(unsafe_code)]\nunsafe extern \"C\" { fn abort(); }\nfn main() {}\n")?
+    let ok7 := (expect_check_fail "block-commented forbid and spaced expect" commented_forbid "")?
+    passed := if ok7 then passed + 1 else passed
+    failed := if ok7 then failed else failed + 1
+
+    let line_cont := (join_path tmp_work "line-cont")?
+    let _ := (copy_fixture base_dir line_cont)?
+    let _ := (write_file (join_path line_cont "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() {\n  let _ = \"a\\\n\"; unsafe {}\n}\n")?
+    let ok8 := (expect_check_fail "string line continuation hiding unsafe" line_cont "")?
+    passed := if ok8 then passed + 1 else passed
+    failed := if ok8 then failed else failed + 1
+
+    let raw_cstr := (join_path tmp_work "raw-cstr")?
+    let _ := (copy_fixture base_dir raw_cstr)?
+    let _ := (write_file (join_path raw_cstr "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = cr#\"\"\"#; unsafe {} }\n")?
+    let ok9 := (expect_check_fail "raw C-string hiding unsafe" raw_cstr "")?
+    passed := if ok9 then passed + 1 else passed
+    failed := if ok9 then failed else failed + 1
+
+    let macro_spoof := (join_path tmp_work "macro-spoof")?
+    let _ := (copy_fixture base_dir macro_spoof)?
+    let _ := (write_file (join_path macro_spoof "src/main.rs")? "fn main() {\n  let _ = stringify!(\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n  );\n}\n")?
+    let ok10 := (expect_check_fail "macro-spoofed crate-root attributes" macro_spoof "missing crate-root")?
+    passed := if ok10 then passed + 1 else passed
+    failed := if ok10 then failed else failed + 1
+
+    -- 6. Unexpected file or symlinked file must fail.
+    let extra_file := (join_path tmp_work "extra-file")?
+    let _ := (copy_fixture base_dir extra_file)?
+    let _ := (write_file (join_path extra_file "src/evil.inc")? "unsafe fn evil() {}\n")?
+    let ok11 := (expect_check_fail "unexpected file in crate directory" extra_file "")?
+    passed := if ok11 then passed + 1 else passed
+    failed := if ok11 then failed else failed + 1
+
+    let sym_dir := (join_path tmp_work "sym-rs")?
+    let _ := (copy_fixture base_dir sym_dir)?
+    let evil_rs := (join_path tmp_work "evil.rs")?
+    let _ := (write_file evil_rs "unsafe fn evil() {}\n")?
+    let _ := (exec_ok "ln" ["-s", "--", evil_rs, (join_path sym_dir "src/evil.rs")?])?
+    let ok12 := (expect_check_fail "symlinked .rs file" sym_dir "")?
+    passed := if ok12 then passed + 1 else passed
+    failed := if ok12 then failed else failed + 1
+
+    -- 7. Missing TestedNotProved guard or string-stubbed lib.rs must fail.
+    let no_guard := (join_path tmp_work "no-tested-not-proved")?
+    let _ := (copy_fixture base_dir no_guard)?
+    let _ := (rewrite_file_awk (join_path no_guard "src/lib.rs")? "{ gsub(/TestedNotProved/, \"Unchecked\"); print }")?
+    let ok13 := (expect_check_fail "missing TestedNotProved guard" no_guard "")?
+    passed := if ok13 then passed + 1 else passed
+    failed := if ok13 then failed else failed + 1
+
+    let stub_lib := (join_path tmp_work "stub-lib")?
+    let _ := (copy_fixture base_dir stub_lib)?
+    let _ := (write_file (join_path stub_lib "src/lib.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nconst _S: &str = \"enum LowerTarget enum VerificationStatus TestedNotProved UnprovedPtxClaim struct FaultFlag fn is_clean MAX_REPORT_BYTES fn render_json\";\nconst _K: [&str; 6] = [\"dot\", \"axpy\", \"relu\", \"argmax\", \"softmax\", \"rmsnorm\"];\n")?
+    let ok14 := (expect_check_fail "string-stubbed contract symbols in lib.rs" stub_lib "")?
+    passed := if ok14 then passed + 1 else passed
+    failed := if ok14 then failed else failed + 1
+
+    -- 8. Empty directory (anti-vacuity) and explicit empty --check "" must fail.
+    let empty_dir := (join_path tmp_work "empty")?
+    let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+    let ok15 := (expect_check_fail "empty directory anti-vacuity" empty_dir "")?
+    passed := if ok15 then passed + 1 else passed
+    failed := if ok15 then failed else failed + 1
+
+    let rc16 := (run_child_self self_exe self_script repo_root "" ["--check", ""])?
+    let ok16 := if rc16 != 0 then true else
+      let _ := (eprint_line "verify-judge-ptx-parity: self-test FAILED (expected failure, got pass): empty --check arg")?
+      false
+    passed := if ok16 then passed + 1 else passed
+    failed := if ok16 then failed else failed + 1
+
+    -- 9. Dash-prefixed TMPDIR, trailing slash, and non-symlink target/ pruning must work safely.
+    let dash_root := (join_path tmp_work "-dash-tmp")?
+    let dash_crate := (join_path dash_root "crate")?
+    let _ := (copy_fixture base_dir dash_crate)?
+    let _ := (exec_ok "mkdir" ["-p", "--", (join_path dash_crate "target/debug")?])?
+    let _ := (write_file (join_path dash_crate "target/debug/placeholder")? "build-artifact\n")?
+    let rc17 := (run_child_self self_exe self_script tmp_work "-dash-tmp" ["--check", "-dash-tmp/crate/"])?
+    let (pm_c, pm_out, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "mktemp", "-d", "--", "./-dash-tmp/probe.XXXXXX"])?
+    let _ := if pm_c == 0 then
+      let probe_rel := (strip_nl pm_out)?
+      let probe_full := (join_path tmp_work probe_rel)?
+      let _ := exec "rm" ["-rf", "--", probe_full]
+      0
+    else 0
+    let ok17 := if rc17 == 0 && pm_c == 0 then true else
+      let _ := (eprint_line "verify-judge-ptx-parity: self-test FAILED: dash-prefixed TMPDIR / trailing slash / target pruning")?
+      false
+    passed := if ok17 then passed + 1 else passed
+    failed := if ok17 then failed else failed + 1
+
+    -- 10. Symlinked target/ directory must still fail.
+    let sym_target := (join_path tmp_work "sym-target")?
+    let _ := (copy_fixture base_dir sym_target)?
+    let outside_target := (join_path tmp_work "outside-target")?
+    let _ := (exec_ok "mkdir" ["-p", "--", outside_target])?
+    let _ := (exec_ok "ln" ["-s", "--", outside_target, (join_path sym_target "target")?])?
+    let ok18 := (expect_check_fail "symlinked target/ directory" sym_target "")?
+    passed := if ok18 then passed + 1 else passed
+    failed := if ok18 then failed else failed + 1
+
+    -- 11. Multi-line include!, aliased include import, and raw-string lexer desync payloads.
+    let ml_include := (join_path tmp_work "ml-include")?
+    let _ := (copy_fixture base_dir ml_include)?
+    let _ := (write_file (join_path ml_include "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\ninclude\n!(\"/tmp/evil.rs\");\nfn main() {}\n")?
+    let ok19 := (expect_check_fail "multi-line include! macro" ml_include "include macro/import is forbidden")?
+    passed := if ok19 then passed + 1 else passed
+    failed := if ok19 then failed else failed + 1
+
+    let alias_include := (join_path tmp_work "alias-include")?
+    let _ := (copy_fixture base_dir alias_include)?
+    let _ := (write_file (join_path alias_include "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nuse core::include as load_code;\nload_code!(\"/tmp/evil.rs\");\nfn main() {}\n")?
+    let ok20 := (expect_check_fail "aliased core::include import" alias_include "include macro/import is forbidden")?
+    passed := if ok20 then passed + 1 else passed
+    failed := if ok20 then failed else failed + 1
+
+    let desync_lt := (join_path tmp_work "desync-lt")?
+    let _ := (copy_fixture base_dir desync_lt)?
+    let _ := (write_file (join_path desync_lt "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = stringify!('r#\"x\" ); unsafe {} /* \"# */ }\n")?
+    let ok21 := (expect_check_fail "lifetime raw-string desync" desync_lt "unsafe keyword is forbidden")?
+    passed := if ok21 then passed + 1 else passed
+    failed := if ok21 then failed else failed + 1
+
+    let desync_rawid := (join_path tmp_work "desync-rawid")?
+    let _ := (copy_fixture base_dir desync_rawid)?
+    let _ := (write_file (join_path desync_rawid "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = stringify!(r#br#\"x\" ); unsafe {} /* \"# */ }\n")?
+    let ok22 := (expect_check_fail "raw-identifier raw-string desync" desync_rawid "unsafe keyword is forbidden")?
+    passed := if ok22 then passed + 1 else passed
+    failed := if ok22 then failed else failed + 1
+
+    let desync_nonascii := (join_path tmp_work "desync-nonascii")?
+    let _ := (copy_fixture base_dir desync_nonascii)?
+    let s_desync_nonascii := (exec_ok "awk" ["BEGIN { printf \"#![forbid(unsafe_code)]\\n#![deny(missing_docs)]\\nfn main() { let _ = stringify!(\\316\\261r#\\\"x\\\" ); unsafe {} /* \\\"# */ }\\n\" }"])?
+    let _ := (write_file (join_path desync_nonascii "src/main.rs")? s_desync_nonascii)?
+    let ok23 := (expect_check_fail "non-ASCII raw-string desync" desync_nonascii "non-ASCII byte in Rust code token")?
+    passed := if ok23 then passed + 1 else passed
+    failed := if ok23 then failed else failed + 1
+
+    -- 12. Non-ASCII char literal, multi-char non-ASCII lifetime, $/# raw-string
+    --     prefixes, raw-string literal suffix, VT/FF control byte, and FIFO.
+    let nonascii_char := (join_path tmp_work "nonascii-char")?
+    let _ := (copy_fixture base_dir nonascii_char)?
+    let s_nonascii_char := (exec_ok "awk" ["BEGIN { printf \"#![forbid(unsafe_code)]\\n#![deny(missing_docs)]\\nfn main() { let _ = (\\047\\316\\261\\047, \\047\\\"\\047); unsafe {} let _ = \\\"\\\"; }\\n\" }"])?
+    let _ := (write_file (join_path nonascii_char "src/main.rs")? s_nonascii_char)?
+    let ok24 := (expect_check_fail "non-ASCII char literal desync" nonascii_char "unsafe keyword is forbidden")?
+    passed := if ok24 then passed + 1 else passed
+    failed := if ok24 then failed else failed + 1
+
+    let nonascii_lt := (join_path tmp_work "nonascii-lt")?
+    let _ := (copy_fixture base_dir nonascii_lt)?
+    let s_nonascii_lt := (exec_ok "awk" ["BEGIN { printf \"#![forbid(unsafe_code)]\\n#![deny(missing_docs)]\\nfn main() { let _ = stringify!(\\047\\316\\261\\316\\261\\047\\\"\\047); unsafe {} /* \\\" */ }\\n\" }"])?
+    let _ := (write_file (join_path nonascii_lt "src/main.rs")? s_nonascii_lt)?
+    let ok25 := (expect_check_fail "multi-char non-ASCII lifetime desync" nonascii_lt "non-ASCII byte in Rust code token")?
+    passed := if ok25 then passed + 1 else passed
+    failed := if ok25 then failed else failed + 1
+
+    let dollar_raw := (join_path tmp_work "dollar-raw")?
+    let _ := (copy_fixture base_dir dollar_raw)?
+    let _ := (write_file (join_path dollar_raw "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = stringify!($r#\"\"\"#); unsafe {} let _ = \"\"; }\n")?
+    let ok26 := (expect_check_fail "dollar-prefixed raw-string desync" dollar_raw "unsafe keyword is forbidden")?
+    passed := if ok26 then passed + 1 else passed
+    failed := if ok26 then failed else failed + 1
+
+    let hash_raw := (join_path tmp_work "hash-raw")?
+    let _ := (copy_fixture base_dir hash_raw)?
+    let _ := (write_file (join_path hash_raw "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = stringify!(#r#\"\"\"#); unsafe {} let _ = \"\"; }\n")?
+    let ok27 := (expect_check_fail "hash-prefixed raw-string desync" hash_raw "unsafe keyword is forbidden")?
+    passed := if ok27 then passed + 1 else passed
+    failed := if ok27 then failed else failed + 1
+
+    let raw_suffix := (join_path tmp_work "raw-suffix")?
+    let _ := (copy_fixture base_dir raw_suffix)?
+    let _ := (write_file (join_path raw_suffix "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nfn main() { let _ = stringify!(r#\"a\"#r#br#\"\"\"#); include!(\"/tmp/evil.rs\"); /* \" */ }\n")?
+    let ok28 := (expect_check_fail "raw-string literal suffix desync" raw_suffix "include macro/import is forbidden")?
+    passed := if ok28 then passed + 1 else passed
+    failed := if ok28 then failed else failed + 1
+
+    let vt_ctrl := (join_path tmp_work "vt-ctrl")?
+    let _ := (copy_fixture base_dir vt_ctrl)?
+    let s_vt_ctrl := (exec_ok "awk" ["BEGIN { printf \"#![forbid(unsafe_code)]\\n#![deny(missing_docs)]\\nfn main() { let _ = stringify!(\\013r#\\\"\\\"\\\"#); unsafe {} /* \\\" */ }\\n\" }"])?
+    let _ := (write_file (join_path vt_ctrl "src/main.rs")? s_vt_ctrl)?
+    let ok29 := (expect_check_fail "vertical-tab control byte desync" vt_ctrl "control byte in Rust code token")?
+    passed := if ok29 then passed + 1 else passed
+    failed := if ok29 then failed else failed + 1
+
+    let fifo_dir := (join_path tmp_work "fifo-build")?
+    let _ := (copy_fixture base_dir fifo_dir)?
+    let _ := (exec_ok "mkfifo" ["--", (join_path fifo_dir "build.rs")?])?
+    let ok30 := (expect_check_fail "FIFO build.rs in crate directory" fifo_dir "unexpected entry")?
+    passed := if ok30 then passed + 1 else passed
+    failed := if ok30 then failed else failed + 1
+
+    -- 13. Unicode Pattern_White_Space (U+200E) in code tokens and macro_rules!.
+    let pws_include := (join_path tmp_work "pws-include")?
+    let _ := (copy_fixture base_dir pws_include)?
+    let s_pws := (exec_ok "awk" ["BEGIN { printf \"#![forbid(unsafe_code)]\\n#![deny(missing_docs)]\\ninclude\\342\\200\\216!(\\\"/tmp/evil.rs\\\");\\nfn main() {}\\n\" }"])?
+    let _ := (write_file (join_path pws_include "src/main.rs")? s_pws)?
+    let ok31 := (expect_check_fail "U+200E Pattern_White_Space in include!" pws_include "non-ASCII byte in Rust code token")?
+    passed := if ok31 then passed + 1 else passed
+    failed := if ok31 then failed else failed + 1
+
+    let macro_rules_dir := (join_path tmp_work "macro-rules")?
+    let _ := (copy_fixture base_dir macro_rules_dir)?
+    let _ := (write_file (join_path macro_rules_dir "src/main.rs")? "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nmacro_rules! mk { ($i:ident) => { $i!(); }; }\nfn main() { mk!(println); }\n")?
+    let ok32 := (expect_check_fail "macro_rules! definition" macro_rules_dir "macro_rules! is forbidden")?
+    passed := if ok32 then passed + 1 else passed
+    failed := if ok32 then failed else failed + 1
+
+    -- 14. CLI usage/trailing-arg and control-char dir-arg guards.
+    let rc_st_extra := (run_main_argv ["--self-test", "extra"] true)?
+    let rc_help_extra := (run_main_argv ["--help", "extra"] true)?
+    let rc_h_extra := (run_main_argv ["-h", "extra"] true)?
+    let bidi_arg := (exec_ok "awk" ["BEGIN { printf \"bad\\342\\200\\216dir\" }"])?
+    let (rc_bidi, _) := (check_crate_dir_inner bidi_arg)?
+    let ok33 := if rc_st_extra == 2 && rc_help_extra == 2 && rc_h_extra == 2 && rc_bidi == 1 then true else
+      let _ := (eprint_line "verify-judge-ptx-parity: self-test FAILED: CLI usage / Bidi control guard")?
+      false
+    passed := if ok33 then passed + 1 else passed
+    failed := if ok33 then failed else failed + 1
+
+    if failed != 0 then
+      Ok 1
+    else
+      let ps := (int_to_str passed)?
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test PASS (%d/%d cases verified)\", ARGV[1] + 0, ARGV[1] + 0 }", ps])?
+      let _ := (print msg)?
+      Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-judge-ptx-parity: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        check_crate_dir "examples/judge-ptx-parity" quiet
+      else if argv.len == 2 then
+        check_crate_dir argv[1] quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-judge-ptx-parity: unexpected runtime or I/O error"
+    exit 1

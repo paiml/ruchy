@@ -49,6 +49,6 @@ cargo run --manifest-path examples/judge-ptx-parity/Cargo.toml -- --verify-all -
 Run the zero-Python structural verifier and its built-in self-test:
 
 ```bash
-scripts/verify-judge-ptx-parity.sh --self-test
-scripts/verify-judge-ptx-parity.sh --check
+ruchy run scripts/verify-judge-ptx-parity.ruchy -- --self-test
+ruchy run scripts/verify-judge-ptx-parity.ruchy -- --check
 ```
