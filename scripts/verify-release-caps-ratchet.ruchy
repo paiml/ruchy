@@ -1,0 +1,441 @@
+-- Zero-Python verifier for bench/caps/limits.tsv schema, nightly quiet-host
+-- loadavg gating, and the +1% release-cut caps ratchet (paiml/ruchy#675).
+-- Pure Ruchy + awk (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test
+--   ruchy run scripts/verify-release-caps-ratchet.ruchy -- --check-limits <limits.tsv>
+--   ruchy run scripts/verify-release-caps-ratchet.ruchy -- --ratchet <old_limits.tsv> <measured.tsv> \
+--       [--loadavg <val>] [--allow-loosen <ruling-ref>]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (file : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { f = ARGV[1]; if (substr(f, 1, 1) == \"/\") printf \"%s\", f; else printf \"./%s\", f }", file])?
+  if c == 0 then Ok out else Err IoFailed
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def print_usage (quiet : Bool) : Result Int IoError :=
+  if quiet then
+    Ok 2
+  else
+    let _ := (eprint_line "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
+    Ok 2
+
+def check_loadavg (val : Str) (quiet : Bool) : Result Int IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { v = ARGV[1]; if (index(v, \"\\n\") > 0 || v !~ /^0(\\.[0-9]+)?$/) exit 1; exit 0 }", val])?
+  if c == 0 then
+    Ok 0
+  else
+    if quiet then
+      Ok 1
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-release-caps-ratchet: invalid or non-quiet --loadavg (must be decimal < 1.0): %s\", ARGV[1] }", val])?
+      let _ := (eprint_line msg)?
+      Ok 1
+
+def check_allow_loosen (ref : Str) (quiet : Bool) : Result Int IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { r = ARGV[1]; if (index(r, \"\\n\") > 0 || r !~ /^[A-Za-z0-9][!-~]*$/) exit 1; exit 0 }", ref])?
+  if c == 0 then
+    Ok 0
+  else
+    if quiet then
+      Ok 1
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-release-caps-ratchet: invalid --allow-loosen ruling reference: %s\", ARGV[1] }", ref])?
+      let _ := (eprint_line msg)?
+      Ok 1
+
+def check_limits_tsv_at (cwd : Str) (file : Str) (require_header : Bool) (quiet : Bool) (suppress_ok : Bool) : Result Int IoError :=
+  if file == "" then
+    if quiet then
+      Ok 1
+    else
+      let _ := (eprint_line "verify-release-caps-ratchet: missing file: ")?
+      Ok 1
+  else
+    let awk_path := (safe_awk_path file)?
+    let (tf_c, _, _) := if cwd == "" then
+      (exec "test" ["-f", awk_path])?
+    else
+      (exec "env" ["-C", cwd, "test", "-f", awk_path])?
+    if tf_c != 0 then
+      if quiet then
+        Ok 1
+      else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-release-caps-ratchet: missing file: %s\", ARGV[1] }", file])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let (ts_c, _, _) := if cwd == "" then
+        (exec "test" ["-s", awk_path])?
+      else
+        (exec "env" ["-C", cwd, "test", "-s", awk_path])?
+      if ts_c != 0 then
+        if quiet then
+          Ok 1
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-release-caps-ratchet: empty file (anti-vacuity): %s\", ARGV[1] }", file])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let req_env := if require_header then "REQ_HDR=1" else "REQ_HDR=0"
+        let fname_env := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", file])?
+        let exp_env := "EXP_HDR=# <machine>\t<measure>\t<limit>; see README.md"
+        let awk_prog := "function fail(msg) { printf(\"verify-release-caps-ratchet: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; bad = 1; exit 1 } BEGIN { req_hdr = ENVIRON[\"REQ_HDR\"] + 0; exp_hdr = ENVIRON[\"EXP_HDR\"]; fname = ENVIRON[\"FNAME\"]; bad = 0; rows = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (NR == 1 && substr($0, 1, 1) == \"#\") { if (req_hdr == 1 && $0 != exp_hdr) fail(\"unexpected header line\"); next } if (NR == 1 && req_hdr == 1) fail(\"missing required header on line 1\"); if (substr($0, 1, 1) == \"#\") fail(\"comment line only permitted on line 1\"); if (NF != 3) fail(\"expected exactly 3 tab-separated columns, got \" NF); if ($1 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid machine identifier: \" $1); if ($2 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid measure identifier: \" $2); if ($3 !~ /^[1-9][0-9]*$/ || length($3) > 15) fail(\"limit must be a positive integer (<=15 digits): \" $3); key = $1 \"\\t\" $2; if (key in seen) fail(\"duplicate key: \" $1 \" \" $2); seen[key] = 1; rows++ } END { if (bad) exit 1; if (rows == 0) { printf(\"verify-release-caps-ratchet: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"verify-release-caps-ratchet: limits OK (%s: %d rows)\\n\", fname, rows) }"
+        let (rc, out, err) := if cwd == "" then
+          (exec "env" ["LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+        else
+          (exec "env" ["-C", cwd, "LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+        if quiet then
+          Ok (clamp_exit rc)
+        else
+          let _ := if !suppress_ok then
+            if out != "" then
+              let out_s := (strip_nl out)?
+              (print out_s)?
+            else
+              0
+          else
+            0
+          let _ := (eprint_raw err)?
+          Ok (clamp_exit rc)
+
+def check_limits_tsv (file : Str) (require_header : Bool) (quiet : Bool) (suppress_ok : Bool) : Result Int IoError :=
+  check_limits_tsv_at "" file require_header quiet suppress_ok
+
+def run_ratchet (old_file : Str) (meas_file : Str) (has_loadavg : Bool) (loadavg : Str) (has_loosen : Bool) (allow_loosen : Str) (quiet : Bool) : Result Int IoError :=
+  let la_rc := if has_loadavg then (check_loadavg loadavg quiet)? else 0
+  if la_rc != 0 then
+    Ok la_rc
+  else
+    let lo_rc := if has_loosen then (check_allow_loosen allow_loosen quiet)? else 0
+    if lo_rc != 0 then
+      Ok lo_rc
+    else
+      let old_rc := (check_limits_tsv old_file true quiet true)?
+      if old_rc != 0 then
+        Ok old_rc
+      else
+        let meas_rc := (check_limits_tsv meas_file false quiet true)?
+        if meas_rc != 0 then
+          Ok meas_rc
+        else
+          let old_awk := (safe_awk_path old_file)?
+          let meas_awk := (safe_awk_path meas_file)?
+          let allow_env := (exec_ok "awk" ["BEGIN { printf \"ALLOW_REF=%s\", ARGV[1] }", allow_loosen])?
+          let awk_prog := "function ceil_plus_1pct(m) { return m + int((m + 99) / 100) } BEGIN { allow_ref = ENVIRON[\"ALLOW_REF\"]; n_old = 0; err = 0 } FNR == NR { if (FNR == 1 && substr($0, 1, 1) == \"#\") next; key = $1 \"\\t\" $2; old_val[key] = $3 + 0; old_keys[++n_old] = key; next } { if (FNR == 1 && substr($0, 1, 1) == \"#\") next; key = $1 \"\\t\" $2; meas_val[key] = $3 + 0; if (!(key in old_val)) { printf(\"verify-release-caps-ratchet: unexpected extra key in measured TSV: %s %s\\n\", $1, $2) > \"/dev/stderr\"; err = 1 } } END { if (err) exit 1; tightened = 0; held = 0; loosened = 0; for (i = 1; i <= n_old; i++) { key = old_keys[i]; if (!(key in meas_val)) { printf(\"verify-release-caps-ratchet: missing key in measured TSV: %s\\n\", key) > \"/dev/stderr\"; err = 1; continue } o = old_val[key]; m = meas_val[key]; cand = ceil_plus_1pct(m); if (cand > o) { loosened++; if (allow_ref == \"\") { printf(\"verify-release-caps-ratchet: unapproved loosening for %s (old=%.0f measured=%.0f candidate=%.0f)\\n\", key, o, m, cand) > \"/dev/stderr\"; err = 1 } else { printf(\"verify-release-caps-ratchet: AUDIT loosen (%s): %s old=%.0f measured=%.0f candidate=%.0f\\n\", allow_ref, key, o, m, cand) } } else if (cand < o) { tightened++ } else { held++ } } if (err) exit 1; if (loosened > 0) { printf(\"verify-release-caps-ratchet: ratchet OK with ruling %s (%d tightened, %d held, %d loosened)\\n\", allow_ref, tightened, held, loosened) } else { printf(\"verify-release-caps-ratchet: ratchet OK (%d tightened, %d held, 0 loosened)\\n\", tightened, held) } }"
+          let (rc, out, err) := (exec "env" ["LC_ALL=C", allow_env, "awk", "-F", "\t", awk_prog, old_awk, meas_awk])?
+          if quiet then
+            Ok (clamp_exit rc)
+          else
+            let _ := if out != "" then
+              let out_s := (strip_nl out)?
+              (print out_s)?
+            else
+              0
+            let _ := (eprint_raw err)?
+            Ok (clamp_exit rc)
+
+def parse_ratchet_flags (argv : Vec Str ?) (idx : Nat) (old_f : Str) (meas_f : Str) (has_loadavg : Bool) (loadavg : Str) (has_loosen : Bool) (allow_loosen : Str) (quiet : Bool) : Result Int IoError :=
+  if idx >= argv.len then
+    run_ratchet old_f meas_f has_loadavg loadavg has_loosen allow_loosen quiet
+  else
+    let flag := argv[idx]
+    if flag == "--loadavg" then
+      if idx + 1 >= argv.len then
+        print_usage quiet
+      else if has_loadavg then
+        let _ := if quiet then 0 else (eprint_line "verify-release-caps-ratchet: duplicate --loadavg flag")?
+        Ok 1
+      else
+        let val := argv[idx + 1]
+        if val == "" then
+          let _ := if quiet then 0 else (eprint_line "verify-release-caps-ratchet: --loadavg requires a non-empty value")?
+          Ok 1
+        else
+          parse_ratchet_flags argv (idx + 2) old_f meas_f true val has_loosen allow_loosen quiet
+    else if flag == "--allow-loosen" then
+      if idx + 1 >= argv.len then
+        print_usage quiet
+      else if has_loosen then
+        let _ := if quiet then 0 else (eprint_line "verify-release-caps-ratchet: duplicate --allow-loosen flag")?
+        Ok 1
+      else
+        let val := argv[idx + 1]
+        if val == "" then
+          let _ := if quiet then 0 else (eprint_line "verify-release-caps-ratchet: --allow-loosen requires a non-empty ruling ref")?
+          Ok 1
+        else
+          parse_ratchet_flags argv (idx + 2) old_f meas_f has_loadavg loadavg true val quiet
+    else
+      print_usage quiet
+
+def dispatch_cli (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    print_usage quiet
+  else
+    let mode := argv[0]
+    if mode == "--check-limits" then
+      if argv.len != 2 then
+        print_usage quiet
+      else
+        check_limits_tsv argv[1] true quiet false
+    else if mode == "--ratchet" then
+      if argv.len < 3 then
+        print_usage quiet
+      else
+        parse_ratchet_flags argv 3 argv[1] argv[2] false "" false "" quiet
+    else
+      print_usage quiet
+
+def expect_fail_cli (label : Str) (argv : Vec Str ?) : Result Bool IoError :=
+  let rc := match dispatch_cli argv true
+    | Ok code => clamp_exit code
+    | Err _ => 99
+  if rc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected failure but succeeded\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+def expect_pass_cli (label : Str) (argv : Vec Str ?) : Result Bool IoError :=
+  let rc := match dispatch_cli argv true
+    | Ok code => clamp_exit code
+    | Err _ => 99
+  if rc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected pass but failed\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+def expect_fail_rc (label : Str) (res : Result Int IoError) : Result Bool IoError :=
+  let rc := match res
+    | Ok code => clamp_exit code
+    | Err _ => 99
+  if rc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected failure but succeeded\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+def expect_pass_rc (label : Str) (res : Result Int IoError) : Result Bool IoError :=
+  let rc := match res
+    | Ok code => clamp_exit code
+    | Err _ => 99
+  if rc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected pass but failed\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
+  let hdr := "# <machine>\t<measure>\t<limit>; see README.md"
+  let base_old := (join_path tmp_dir "old.tsv")?
+  let _ := (write_file base_old "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\t5000000\nx86_64\tbuild-ruchy\t15000000000\ngithub\tlongest-ci-job-seconds\t240\n")?
+
+  let tight_meas := (join_path tmp_dir "tight.tsv")?
+  let _ := (write_file tight_meas "x86_64\tbinary-bytes\t4800000\nx86_64\tbuild-ruchy\t14500000000\ngithub\tlongest-ci-job-seconds\t200\n")?
+
+  let loose_meas := (join_path tmp_dir "loose.tsv")?
+  let _ := (write_file loose_meas "x86_64\tbinary-bytes\t5100000\nx86_64\tbuild-ruchy\t14500000000\ngithub\tlongest-ci-job-seconds\t200\n")?
+
+  -- 1-7. limits TSV schema & anti-vacuity checks via dispatch_cli
+  let p_nope := (join_path tmp_dir "nope.tsv")?
+  let ok1 := (expect_fail_cli "missing-file" ["--check-limits", p_nope])?
+
+  let empty_f := (join_path tmp_dir "empty.tsv")?
+  let _ := (write_file empty_f "")?
+  let ok2 := (expect_fail_cli "empty-file" ["--check-limits", empty_f])?
+
+  let hdr_only := (join_path tmp_dir "hdr-only.tsv")?
+  let _ := (write_file hdr_only "# <machine>\t<measure>\t<limit>; see README.md\n")?
+  let ok3 := (expect_fail_cli "header-only" ["--check-limits", hdr_only])?
+
+  let bad_num := (join_path tmp_dir "bad-num.tsv")?
+  let _ := (write_file bad_num "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\tabc\n")?
+  let ok4 := (expect_fail_cli "non-numeric-limit" ["--check-limits", bad_num])?
+
+  let bad_cols := (join_path tmp_dir "bad-cols.tsv")?
+  let _ := (write_file bad_cols "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\n")?
+  let ok5 := (expect_fail_cli "wrong-columns" ["--check-limits", bad_cols])?
+
+  let dup_f := (join_path tmp_dir "dup.tsv")?
+  let _ := (write_file dup_f "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\t5000000\nx86_64\tbinary-bytes\t4900000\n")?
+  let ok6 := (expect_fail_cli "duplicate-key" ["--check-limits", dup_f])?
+
+  let no_hdr := (join_path tmp_dir "no-hdr.tsv")?
+  let _ := (write_file no_hdr "x86_64\tbinary-bytes\t5000000\n")?
+  let ok7 := (expect_fail_cli "missing-header" ["--check-limits", no_hdr])?
+
+  -- 8. CRLF / control character rejection
+  let crlf_f := (join_path tmp_dir "crlf.tsv")?
+  let crlf_body := (exec_ok "awk" ["BEGIN { printf \"%s\\r\\nx86_64\\tbinary-bytes\\t5000000\\r\\n\", ARGV[1] }", hdr])?
+  let _ := (write_file crlf_f crlf_body)?
+  let ok8 := (expect_fail_cli "crlf-control-char" ["--check-limits", crlf_f])?
+
+  -- 9-16. CLI --loadavg fail-closed checks
+  let ok9 := (expect_fail_cli "loadavg-empty" ["--ratchet", base_old, tight_meas, "--loadavg", ""])?
+  let ok10 := (expect_fail_cli "loadavg-1.00" ["--ratchet", base_old, tight_meas, "--loadavg", "1.00"])?
+  let ok11 := (expect_fail_cli "loadavg-1.50" ["--ratchet", base_old, tight_meas, "--loadavg", "1.50"])?
+  let ok12 := (expect_fail_cli "loadavg-negative" ["--ratchet", base_old, tight_meas, "--loadavg", "-0.5"])?
+  let ok13 := (expect_fail_cli "loadavg-leading-zero" ["--ratchet", base_old, tight_meas, "--loadavg", "01.0"])?
+  let ok14 := (expect_fail_cli "loadavg-non-numeric" ["--ratchet", base_old, tight_meas, "--loadavg", "abc"])?
+  let ok15 := (expect_fail_cli "loadavg-multiline" ["--ratchet", base_old, tight_meas, "--loadavg", "NaN\n0.5"])?
+  let ok16 := (expect_fail_cli "loadavg-duplicate" ["--ratchet", base_old, tight_meas, "--loadavg", "0.2", "--loadavg", "0.3"])?
+
+  -- 17-20. CLI --allow-loosen validation
+  let ok17 := (expect_fail_cli "loosen-empty" ["--ratchet", base_old, loose_meas, "--allow-loosen", ""])?
+  let ok18 := (expect_fail_cli "loosen-multiline" ["--ratchet", base_old, loose_meas, "--allow-loosen", "ref\nINJECT"])?
+  let ok19 := (expect_fail_cli "loosen-leading-dash" ["--ratchet", base_old, loose_meas, "--allow-loosen", "--badflag"])?
+  let ok20 := (expect_fail_cli "loosen-duplicate" ["--ratchet", base_old, loose_meas, "--allow-loosen", "r1", "--allow-loosen", "r2"])?
+
+  -- 21-22. mismatched key sets -> fail
+  let missing_key := (join_path tmp_dir "missing-key.tsv")?
+  let _ := (write_file missing_key "x86_64\tbinary-bytes\t4800000\ngithub\tlongest-ci-job-seconds\t200\n")?
+  let ok21 := (expect_fail_cli "missing-key" ["--ratchet", base_old, missing_key, "--loadavg", "0.25"])?
+
+  let extra_key := (join_path tmp_dir "extra-key.tsv")?
+  let _ := (write_file extra_key "x86_64\tbinary-bytes\t4800000\nx86_64\tbuild-ruchy\t14500000000\ngithub\tlongest-ci-job-seconds\t200\nx86_64\textra-cap\t10\n")?
+  let ok22 := (expect_fail_cli "extra-key" ["--ratchet", base_old, extra_key, "--loadavg", "0.25"])?
+
+  -- 23. unapproved loosening -> fail
+  let ok23 := (expect_fail_cli "unapproved-loosen" ["--ratchet", base_old, loose_meas, "--loadavg", "0.25"])?
+
+  -- 24-25. ceil(m * 1.01) exact boundary arithmetic (m=1->2, 99->100, 100->101, 101->103, 15036227250->15186589523)
+  let boundary_old := (join_path tmp_dir "boundary-old.tsv")?
+  let _ := (write_file boundary_old "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tm1\t2\nx86_64\tm99\t100\nx86_64\tm100\t101\nx86_64\tm101\t103\nx86_64\tbig\t15186589523\n")?
+  let boundary_meas := (join_path tmp_dir "boundary-meas.tsv")?
+  let _ := (write_file boundary_meas "x86_64\tm1\t1\nx86_64\tm99\t99\nx86_64\tm100\t100\nx86_64\tm101\t101\nx86_64\tbig\t15036227250\n")?
+  let ok24 := (expect_pass_cli "ceil-boundary-exact-hold" ["--ratchet", boundary_old, boundary_meas, "--loadavg", "0.0"])?
+
+  let boundary_tight_fail := (join_path tmp_dir "boundary-old-minus1.tsv")?
+  let _ := (write_file boundary_tight_fail "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tm1\t2\nx86_64\tm99\t100\nx86_64\tm100\t101\nx86_64\tm101\t102\nx86_64\tbig\t15186589523\n")?
+  let ok25 := (expect_fail_cli "ceil-boundary-101-needs-103" ["--ratchet", boundary_tight_fail, boundary_meas, "--loadavg", "0.0"])?
+
+  -- 26-28. relative filenames containing '=' and '-' (awk operand injection hardening)
+  let base_body := (read_file base_old)?
+  let eq_file := (join_path tmp_dir "var=val.tsv")?
+  let dash_file := (join_path tmp_dir "-")?
+  let bad_eq_file := (join_path tmp_dir "bad=0")?
+  let _ := (write_file eq_file base_body)?
+  let _ := (write_file dash_file base_body)?
+  let _ := (write_file bad_eq_file "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\tNOT_A_NUM\n")?
+  let ok26 := (expect_pass_rc "relative-filename-with-equals" (check_limits_tsv_at tmp_dir "var=val.tsv" true true false))?
+  let ok27 := (expect_pass_rc "relative-filename-dash" (check_limits_tsv_at tmp_dir "-" true true false))?
+  let ok28 := (expect_fail_rc "relative-corrupt-equals-with-valid-stdin" (check_limits_tsv_at tmp_dir "bad=0" true true false))?
+
+  -- 29-31. approved loosening, clean tightening, valid limits -> pass
+  let ok29 := (expect_pass_cli "approved-loosen" ["--ratchet", base_old, loose_meas, "--loadavg", "0.25", "--allow-loosen", "owner-ruling-2026-12-31"])?
+  let ok30 := (expect_pass_cli "clean-tighten" ["--ratchet", base_old, tight_meas, "--loadavg", "0.42"])?
+  let ok31 := (expect_pass_cli "valid-limits" ["--check-limits", base_old])?
+
+  if !ok1 then Ok 1
+  else if !ok2 then Ok 1
+  else if !ok3 then Ok 1
+  else if !ok4 then Ok 1
+  else if !ok5 then Ok 1
+  else if !ok6 then Ok 1
+  else if !ok7 then Ok 1
+  else if !ok8 then Ok 1
+  else if !ok9 then Ok 1
+  else if !ok10 then Ok 1
+  else if !ok11 then Ok 1
+  else if !ok12 then Ok 1
+  else if !ok13 then Ok 1
+  else if !ok14 then Ok 1
+  else if !ok15 then Ok 1
+  else if !ok16 then Ok 1
+  else if !ok17 then Ok 1
+  else if !ok18 then Ok 1
+  else if !ok19 then Ok 1
+  else if !ok20 then Ok 1
+  else if !ok21 then Ok 1
+  else if !ok22 then Ok 1
+  else if !ok23 then Ok 1
+  else if !ok24 then Ok 1
+  else if !ok25 then Ok 1
+  else if !ok26 then Ok 1
+  else if !ok27 then Ok 1
+  else if !ok28 then Ok 1
+  else if !ok29 then Ok 1
+  else if !ok30 then Ok 1
+  else if !ok31 then Ok 1
+  else
+    let _ := (print "verify-release-caps-ratchet: --self-test PASS (31/31 cases)")?
+    Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (mk_code, mk_out, _) := (exec "mktemp" ["-d"])?
+  if mk_code != 0 then
+    let _ := (eprint_line "SELF-TEST FAIL: mktemp -d failed")?
+    Ok 1
+  else
+    let tmp_dir := (strip_nl mk_out)?
+    if tmp_dir == "" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else if tmp_dir == "/" then
+      let _ := (eprint_line "SELF-TEST FAIL: invalid temp dir")?
+      Ok 1
+    else
+      let res := run_self_test_cases tmp_dir
+      let _ := exec "rm" ["-rf", "--", tmp_dir]
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len < 1 then
+    print_usage false
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len != 1 then
+        print_usage false
+      else
+        self_test ()
+    else if mode == "--help" then
+      let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
+      Ok 0
+    else if mode == "-h" then
+      let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
+      Ok 0
+    else
+      dispatch_cli argv false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-release-caps-ratchet: unexpected runtime or I/O error"
+    exit 1
