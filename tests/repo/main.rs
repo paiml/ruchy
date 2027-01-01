@@ -24,6 +24,7 @@ mod phase6f_cross_arch_5_artifact_determinism_gate;
 mod programs;
 mod replace_example;
 mod rustc_cache;
+mod tracka_fetch_scripts_self_test_gate;
 mod tracka_metrics_and_book_scripts_self_test_gate;
 mod tracka_policy_and_corpus_scripts_self_test_gate;
 mod tracka_release_scripts_self_test_gate;
