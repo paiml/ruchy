@@ -85,9 +85,9 @@ binary:
 For assembly conformance proofs under `lean/asm/`, use the target-specific
 check scripts (`lean/asm/x86_64/check.sh` and `lean/asm/arm64/check.sh`).
 
-## 5. Static Obligation Gate (`scripts/verify-lean-proof-obligations.sh`)
+## 5. Static Obligation Gate (`scripts/verify-lean-proof-obligations.ruchy`)
 
-`scripts/verify-lean-proof-obligations.sh` is a zero-Python, pure Bash + POSIX
+`scripts/verify-lean-proof-obligations.ruchy` is a zero-Python, pure Ruchy + POSIX
 AWK static verifier that enforces `lean/lean.pin` integrity and scans every
 `.lean` file under `lean/` before invoking the Lean binary.
 
@@ -153,26 +153,26 @@ AWK static verifier that enforces `lean/lean.pin` integrity and scans every
 Verify the current repository (defaults to `.`):
 
 ```bash
-scripts/verify-lean-proof-obligations.sh --check
+ruchy run scripts/verify-lean-proof-obligations.ruchy -- --check
 ```
 
 Verify an explicit repository root:
 
 ```bash
-scripts/verify-lean-proof-obligations.sh --check /path/to/ruchy
+ruchy run scripts/verify-lean-proof-obligations.ruchy -- --check /path/to/ruchy
 ```
 
 Run the built-in self-test suite (124 positive and negative assertions):
 
 ```bash
-scripts/verify-lean-proof-obligations.sh --self-test
+ruchy run scripts/verify-lean-proof-obligations.ruchy -- --self-test
 ```
 
 Verify portability across `awk`, `gawk`, and `mawk`:
 
 ```bash
 for engine in awk gawk mawk; do
-  AWK_BIN="$engine" scripts/verify-lean-proof-obligations.sh --self-test
-  AWK_BIN="$engine" scripts/verify-lean-proof-obligations.sh --check
+  AWK_BIN="$engine" ruchy run scripts/verify-lean-proof-obligations.ruchy -- --self-test
+  AWK_BIN="$engine" ruchy run scripts/verify-lean-proof-obligations.ruchy -- --check
 done
 ```

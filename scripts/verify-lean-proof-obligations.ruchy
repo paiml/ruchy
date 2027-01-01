@@ -1,0 +1,942 @@
+-- Zero-Python, self-testing static verifier for Lean 4.37.1 proof obligations.
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-lean-proof-obligations.ruchy -- --check [REPO_ROOT]
+--   ruchy run scripts/verify-lean-proof-obligations.ruchy -- --self-test
+--   ruchy run scripts/verify-lean-proof-obligations.ruchy -- --help
+
+def expected_lean_version (u : ()) : Str := "4.37.1"
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize paths by stripping trailing slashes and "/." components (except "/")
+-- and prefixing relative paths with "./" so find/awk/test never treat '-' as an
+-- option or '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def nat_to_str (n : Nat) : Result Str IoError :=
+  if n < 10 then
+    Ok (if n == 0 then "0"
+      else if n == 1 then "1"
+      else if n == 2 then "2"
+      else if n == 3 then "3"
+      else if n == 4 then "4"
+      else if n == 5 then "5"
+      else if n == 6 then "6"
+      else if n == 7 then "7"
+      else if n == 8 then "8"
+      else "9")
+  else
+    let hi := (nat_to_str (n / 10))?
+    let lo := (nat_to_str (n % 10))?
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def err_line (msg : Str) (quiet : Bool) : Result Int IoError :=
+  if quiet then
+    Ok 1
+  else
+    let full := (exec_ok "awk" ["BEGIN { printf \"ERROR: %s\", ARGV[1] }", msg])?
+    let _ := (eprint_line full)?
+    Ok 1
+
+def usage_text (u : ()) : Str :=
+  "Usage:\n  ruchy run scripts/verify-lean-proof-obligations.ruchy -- --check [REPO_ROOT]\n  ruchy run scripts/verify-lean-proof-obligations.ruchy -- --self-test\n  ruchy run scripts/verify-lean-proof-obligations.ruchy -- --help\n\nOptions:\n  --check [REPO_ROOT]  Verify lean/lean.pin and all .lean files under REPO_ROOT/lean\n                       (defaults to current working directory \".\").\n  --self-test          Run exhaustive positive and negative lexer/pin self-tests.\n  -h, --help           Show this help message.\n\nEnvironment:\n  AWK_BIN              AWK implementation to use (default: awk; tested with awk, gawk, mawk)."
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def make_work_dir_in_at (cwd : Str) (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (err_line "invalid TMPDIR" false)?
+    Ok ""
+  else
+    let nl := (has_newline base_tmp_raw)?
+    if nl then
+      let _ := (err_line "invalid TMPDIR" false)?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-lean-self-test.XXXXXX")?
+      let safe_cwd := (safe_awk_path cwd)?
+      let (mc, mout, _) := (exec "env" ["-C", safe_cwd, "mktemp", "-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (err_line "mktemp -d failed" false)?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let full_created := if cwd == "." then safe_created else (join_path safe_cwd safe_created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", full_created, "pwd"])?
+        if pc != 0 then Ok full_created else strip_nl abs_out
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  make_work_dir_in_at "." base_tmp_raw
+
+def resolve_awk_bin (quiet : Bool) : Result Str IoError :=
+  let raw := match env_var "AWK_BIN"
+    | Ok v => v
+    | Err NotFound => "awk"
+    | Err _ => ""
+  if raw == "" then
+    let _ := (err_line "AWK_BIN must be a single-line command name or path" quiet)?
+    Ok ""
+  else
+    let nl := (has_newline raw)?
+    if nl then
+      let _ := (err_line "AWK_BIN must be a single-line command name or path" quiet)?
+      Ok ""
+    else
+      match exec raw ["BEGIN { exit 0 }"]
+      | Ok (c, _, _) =>
+        if c == 0 then
+          Ok raw
+        else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN not found: %s\", ARGV[1] }", raw])?
+          let _ := (err_line msg quiet)?
+          Ok ""
+      | Err _ =>
+        let msg := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN not found: %s\", ARGV[1] }", raw])?
+        let _ := (err_line msg quiet)?
+        Ok ""
+
+def check_no_nul_bytes (target_path : Str) (display_path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path target_path)?
+  let (pc, pout, _) := (pipe "cat" ["--", safe_path] "tr" ["-cd", "\\000"])?
+  if pc != 0 || pout.len != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"%s: contains NUL byte\", ARGV[1] }", display_path])?
+    let _ := (err_line msg quiet)?
+    Ok false
+  else
+    Ok true
+
+def lean_pin_awk_program (u : ()) : Str :=
+  "function fail(msg) { aborted = 1; print \"ERROR: \" ENVIRON[\"PIN_PATH\"] \": \" msg > \"/dev/stderr\"; exit 1 } function check_sha256(target, sha, archive, expected_archive, lineno) { if (length(sha) != 64 || sha !~ /^[0-9a-f]+$/) { fail(\"line \" lineno \": invalid 64-hex lowercase sha256 for \" target) } if (archive != expected_archive) { fail(\"line \" lineno \": expected exact archive name for \" target \": \" expected_archive \" (got \" archive \")\") } } function decode_utf8_at(s, pos, slen, b1, b2, b3, b4) { b1 = ord[substr(s, pos, 1)]; if (b1 < 128) { dec_cp = b1; dec_len = 1; return 1 } if (b1 >= 194 && b1 <= 223) { if (pos + 1 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; if (b2 < 128 || b2 > 191) return 0; dec_cp = (b1 - 192) * 64 + (b2 - 128); dec_len = 2; return 1 } if (b1 >= 224 && b1 <= 239) { if (pos + 2 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; b3 = ord[substr(s, pos + 2, 1)]; if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191) return 0; dec_cp = (b1 - 224) * 4096 + (b2 - 128) * 64 + (b3 - 128); if (dec_cp < 2048 || (dec_cp >= 55296 && dec_cp <= 57343)) return 0; dec_len = 3; return 1 } if (b1 >= 240 && b1 <= 244) { if (pos + 3 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; b3 = ord[substr(s, pos + 2, 1)]; b4 = ord[substr(s, pos + 3, 1)]; if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 || b4 < 128 || b4 > 191) return 0; dec_cp = (b1 - 240) * 262144 + (b2 - 128) * 4096 + (b3 - 128) * 64 + (b4 - 128); if (dec_cp < 65536 || dec_cp > 1114111) return 0; dec_len = 4; return 1 } return 0 } function validate_utf8_line(s, lineno, p, slen) { slen = length(s); p = 1; while (p <= slen) { if (!decode_utf8_at(s, p, slen)) { fail(\"line \" lineno \": invalid UTF-8 byte sequence at column \" p) } p += dec_len } } BEGIN { aborted = 0; expected_ver = ENVIRON[\"EXPECTED_VER\"]; seen_name = 0; seen_version = 0; seen_x86 = 0; seen_arm = 0; non_empty = 0; for (k = 1; k < 256; k++) { ord[sprintf(\"%c\", k)] = k } } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) { fail(\"line \" NR \": contains control character or CRLF\") } validate_utf8_line($0, NR); line = $0; if (line ~ /^[ \\t]*$/ || line ~ /^[ \\t]*#/) { next } non_empty++; n = split(line, f, /[ \\t]+/); if (f[1] == \"name\") { if (n != 2 || f[2] != \"lean\") { fail(\"line \" NR \": expected exact directive: name lean\") } seen_name++; if (seen_name > 1) { fail(\"line \" NR \": duplicate name directive\") } } else if (f[1] == \"version\") { if (n != 2 || f[2] != expected_ver) { fail(\"line \" NR \": expected exact directive: version \" expected_ver) } seen_version++; if (seen_version > 1) { fail(\"line \" NR \": duplicate version directive\") } } else if (f[1] == \"x86_64-linux\") { if (n != 3) { fail(\"line \" NR \": expected 3 fields for x86_64-linux\") } check_sha256(\"x86_64-linux\", f[2], f[3], \"lean-\" expected_ver \"-linux.tar.zst\", NR); seen_x86++; if (seen_x86 > 1) { fail(\"line \" NR \": duplicate x86_64-linux directive\") } } else if (f[1] == \"aarch64-linux\") { if (n != 3) { fail(\"line \" NR \": expected 3 fields for aarch64-linux\") } check_sha256(\"aarch64-linux\", f[2], f[3], \"lean-\" expected_ver \"-linux_aarch64.tar.zst\", NR); seen_arm++; if (seen_arm > 1) { fail(\"line \" NR \": duplicate aarch64-linux directive\") } } else { fail(\"line \" NR \": unrecognized directive: \" f[1]) } } END { if (aborted) exit 1; if (non_empty == 0) fail(\"no directives found\"); if (seen_name != 1) fail(\"missing required directive: name lean\"); if (seen_version != 1) fail(\"missing required directive: version \" expected_ver); if (seen_x86 != 1) fail(\"missing required target entry: x86_64-linux\"); if (seen_arm != 1) fail(\"missing required target entry: aarch64-linux\") }"
+
+def verify_lean_pin (repo_root : Str) (awk_bin : Str) (quiet : Bool) : Result Bool IoError :=
+  let pin_path := (join_path repo_root "lean/lean.pin")?
+  let safe_pin := (safe_awk_path pin_path)?
+  let (lc, _, _) := (exec "test" ["-L", safe_pin])?
+  if lc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"lean/lean.pin must not be a symlink: %s\", ARGV[1] }", pin_path])?
+    let _ := (err_line msg quiet)?
+    Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", safe_pin])?
+    let (rc, _, _) := (exec "test" ["-r", safe_pin])?
+    if fc != 0 || rc != 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"missing or unreadable lean/lean.pin at %s\", ARGV[1] }", pin_path])?
+      let _ := (err_line msg quiet)?
+      Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_pin])?
+      if sc != 0 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"lean/lean.pin is empty at %s\", ARGV[1] }", pin_path])?
+        let _ := (err_line msg quiet)?
+        Ok false
+      else
+        let nul_ok := (check_no_nul_bytes pin_path "lean/lean.pin" quiet)?
+        if !nul_ok then
+          Ok false
+        else
+          let pin_kv := (exec_ok "awk" ["BEGIN { printf \"PIN_PATH=%s\", ARGV[1] }", pin_path])?
+          let ver_kv := (exec_ok "awk" ["BEGIN { printf \"EXPECTED_VER=%s\", ARGV[1] }", expected_lean_version ()])?
+          let (ac, _, aerr) := (exec "env" ["LC_ALL=C", pin_kv, ver_kv, awk_bin, lean_pin_awk_program (), safe_pin])?
+          if ac != 0 then
+            let _ := if quiet then 0 else (eprint_raw aerr)?
+            Ok false
+          else
+            Ok true
+
+def lean_file_awk_program (u : ()) : Str :=
+  "function fail(msg) { aborted = 1; print \"ERROR: \" ENVIRON[\"LEAN_FILE\"] \": \" msg > \"/dev/stderr\"; exit 1 } function check_ident_token(t, is_prefixed, lineno) { if (t == \"\") return; if (t == \"sorry\" || t == \"admit\" || t == \"axiom\" || t == \"sorryAx\" || t == \"interpolatedStr\" || t == \"dbg_trace\" || t == \"println!\" || t == \"m!\" || t == \"syntax\" || t == \"notation\" || t == \"prefix\" || t == \"infix\" || t == \"infixl\" || t == \"infixr\" || t == \"postfix\" || t == \"builtin_syntax\" || t == \"builtin_notation\" || t == \"builtin_prefix\" || t == \"builtin_infix\" || t == \"builtin_infixl\" || t == \"builtin_infixr\" || t == \"builtin_postfix\" || t == \"builtin_macro\" || t == \"builtin_elab\" || t == \"throwErrorAt\" || t == \"throwNamedError\" || t == \"throwNamedErrorAt\" || t == \"logInfo\" || t == \"logInfoAt\" || t == \"logWarning\" || t == \"logWarningAt\" || t == \"logNamedWarning\" || t == \"logNamedWarningAt\" || t == \"logError\" || t == \"logErrorAt\" || t == \"logNamedError\" || t == \"logNamedErrorAt\" || t == \"trace\") { fail(\"line \" lineno \": forbidden token `\" t \"` outside comments/strings\") } if (after_import) { if (t == \"Mathlib\") { fail(\"line \" lineno \": forbidden Mathlib import\") } if (t == \"all\" || t == \"public\" || t == \"meta\") return; after_import = 0; return } if (t == \"import\") { after_import = 1 } else if (!is_prefixed && attr_depth == 0 && !in_macro_header && (t == \"macro\" || t == \"elab\")) { in_macro_header = 1; macro_paren_depth = 0 } else if (!is_prefixed && !in_macro_header && t == \"throwError\") { pending_interp = 1; pending_throw_interp = 1 } } function flush_tok(lineno, t, p) { if (tok != \"\") { t = tok; p = tok_after_prefix; tok = \"\"; tok_after_prefix = 0; check_ident_token(t, p, lineno) } } function is_unicode_id_start(cp) { if (cp >= 192 && cp <= 255 && cp != 215 && cp != 247) return 1; if (cp >= 256 && cp <= 591) return 1; if (cp >= 913 && cp <= 937 && cp != 928 && cp != 931) return 1; if (cp >= 945 && cp <= 969 && cp != 955) return 1; if (cp >= 970 && cp <= 1019) return 1; if (cp >= 1024 && cp <= 1279) return 1; if (cp >= 7680 && cp <= 7935) return 1; if (cp >= 7936 && cp <= 8190) return 1; if (cp == 8319) return 1; if (cp >= 8448 && cp <= 8527) return 1; if (cp >= 119964 && cp <= 120223) return 1; return 0 } function is_unicode_id_rest(cp) { if (is_unicode_id_start(cp)) return 1; if ((cp >= 8320 && cp <= 8329) || (cp >= 8336 && cp <= 8348)) return 1; if (cp >= 7522 && cp <= 7530) return 1; if (cp == 11388) return 1; return 0 } function decode_utf8_at(s, pos, slen, b1, b2, b3, b4) { b1 = ord[substr(s, pos, 1)]; if (b1 < 128) { dec_cp = b1; dec_len = 1; return 1 } if (b1 >= 194 && b1 <= 223) { if (pos + 1 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; if (b2 < 128 || b2 > 191) return 0; dec_cp = (b1 - 192) * 64 + (b2 - 128); dec_len = 2; return 1 } if (b1 >= 224 && b1 <= 239) { if (pos + 2 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; b3 = ord[substr(s, pos + 2, 1)]; if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191) return 0; dec_cp = (b1 - 224) * 4096 + (b2 - 128) * 64 + (b3 - 128); if (dec_cp < 2048 || (dec_cp >= 55296 && dec_cp <= 57343)) return 0; dec_len = 3; return 1 } if (b1 >= 240 && b1 <= 244) { if (pos + 3 > slen) return 0; b2 = ord[substr(s, pos + 1, 1)]; b3 = ord[substr(s, pos + 2, 1)]; b4 = ord[substr(s, pos + 3, 1)]; if (b2 < 128 || b2 > 191 || b3 < 128 || b3 > 191 || b4 < 128 || b4 > 191) return 0; dec_cp = (b1 - 240) * 262144 + (b2 - 128) * 4096 + (b3 - 128) * 64 + (b4 - 128); if (dec_cp < 65536 || dec_cp > 1114111) return 0; dec_len = 4; return 1 } return 0 } function validate_utf8_line(s, lineno, p, slen) { slen = length(s); p = 1; while (p <= slen) { if (!decode_utf8_at(s, p, slen)) { fail(\"line \" lineno \": invalid UTF-8 byte sequence at column \" p) } p += dec_len } } function next_is_id_rest(s, pos, slen, nc) { if (pos > slen) return 0; nc = substr(s, pos, 1); if (nc ~ /^[A-Za-z0-9_?!']$/) return 1; if (ord[nc] >= 128) { if (decode_utf8_at(s, pos, slen) && is_unicode_id_rest(dec_cp)) return 1 } return 0 } BEGIN { aborted = 0; state = 0; comment_depth = 0; after_import = 0; after_prefix = 0; tok_after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; in_macro_header = 0; macro_paren_depth = 0; attr_depth = 0; raw_hashes = 0; interp_depth = 0; tok = \"\"; str_buf = \"\"; guil_tok = \"\"; guil_open = \"\\302\\253\"; guil_close = \"\\302\\273\"; for (k = 1; k < 256; k++) { ord[sprintf(\"%c\", k)] = k } } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) { fail(\"line \" NR \": contains control character or CRLF\") } line = $0; validate_utf8_line(line, NR); len = length(line); i = 1; while (i <= len) { ch = substr(line, i, 1); two = (i < len) ? substr(line, i, 2) : \"\"; three = (i + 1 < len) ? substr(line, i, 3) : \"\"; if (comment_depth > 0) { if (two == \"/-\") { comment_depth++; i += 2 } else if (two == \"-/\") { comment_depth--; i += 2 } else { i++ } continue } if (state == 1) { if (ch == \"\\\\\") { if (i < len) { if (in_macro_header) str_buf = str_buf substr(line, i, 2); i += 2 } else { i++ } } else if (ch == \"\\\"\") { if (in_macro_header && str_buf !~ /^[A-Za-z_][A-Za-z0-9_]*$/) { fail(\"line \" NR \": unsafe custom token atom in macro/elab header: `\" str_buf \"`\") } str_buf = \"\"; state = 0; i++ } else { if (in_macro_header) str_buf = str_buf ch; i++ } continue } if (state == 3) { if (two == guil_close) { if (guil_tok == \"sorryAx\" || guil_tok == \"interpolatedStr\" || guil_tok == \"dbg_trace\" || guil_tok == \"println!\" || guil_tok == \"m!\" || guil_tok == \"syntax\" || guil_tok == \"notation\" || guil_tok == \"prefix\" || guil_tok == \"infix\" || guil_tok == \"infixl\" || guil_tok == \"infixr\" || guil_tok == \"postfix\" || guil_tok == \"builtin_syntax\" || guil_tok == \"builtin_notation\" || guil_tok == \"builtin_prefix\" || guil_tok == \"builtin_infix\" || guil_tok == \"builtin_infixl\" || guil_tok == \"builtin_infixr\" || guil_tok == \"builtin_postfix\" || guil_tok == \"builtin_macro\" || guil_tok == \"builtin_elab\" || guil_tok == \"throwErrorAt\" || guil_tok == \"throwNamedError\" || guil_tok == \"throwNamedErrorAt\" || guil_tok == \"logInfo\" || guil_tok == \"logInfoAt\" || guil_tok == \"logWarning\" || guil_tok == \"logWarningAt\" || guil_tok == \"logNamedWarning\" || guil_tok == \"logNamedWarningAt\" || guil_tok == \"logError\" || guil_tok == \"logErrorAt\" || guil_tok == \"logNamedError\" || guil_tok == \"logNamedErrorAt\" || guil_tok == \"trace\") { fail(\"line \" NR \": forbidden token `\" guil_open guil_tok guil_close \"` outside comments/strings\") } if (after_import) { if (guil_tok == \"Mathlib\") { fail(\"line \" NR \": forbidden Mathlib import\") } after_import = 0 } guil_tok = \"\"; state = 0; i += 2 } else { guil_tok = guil_tok ch; i++ } continue } if (state == 4) { if (ch == \"\\\"\") { matched_hashes = 0; while (matched_hashes < raw_hashes && (i + 1 + matched_hashes) <= len && substr(line, i + 1 + matched_hashes, 1) == \"#\") { matched_hashes++ } if (matched_hashes == raw_hashes) { state = 0; i += 1 + raw_hashes; continue } } i++; continue } if (state == 5) { if (ch == \"\\\\\") { if (i < len) i += 2; else i++ } else if (ch == \"{\") { interp_brace[interp_depth] = 1; state = 0; i++ } else if (ch == \"\\\"\") { interp_depth--; state = 0; i++ } else { i++ } continue } if (two == \"@[\") { flush_tok(NR); attr_depth++; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i += 2; continue } if (ch == \"[\" && attr_depth > 0) { flush_tok(NR); attr_depth++; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (ch == \"]\" && attr_depth > 0) { flush_tok(NR); attr_depth--; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (ch == \"(\" || ch == \")\" || two == \"=>\" || two == \":=\") { flush_tok(NR) } if (in_macro_header) { if (ch == \"(\") { flush_tok(NR); macro_paren_depth++; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (ch == \")\" && macro_paren_depth > 0) { flush_tok(NR); macro_paren_depth--; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (macro_paren_depth == 0 && (two == \"=>\" || two == \":=\")) { flush_tok(NR); in_macro_header = 0; macro_paren_depth = 0; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i += 2; continue } } if (ch == \".\") { if (two == \"..\") { flush_tok(NR); while (i <= len && substr(line, i, 1) == \".\") i++; after_prefix = 0; after_import = 0; pending_interp = 0; pending_throw_interp = 0; continue } flush_tok(NR); after_prefix = 1; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (ch == \"`\") { flush_tok(NR); after_prefix = 1; after_import = 0; pending_interp = 0; pending_throw_interp = 0; i++; continue } if (ch == \"!\" && !tok_after_prefix && !in_macro_header && !next_is_id_rest(line, i + 1, len) && (tok == \"s\" || tok == \"f\")) { flush_tok(NR); after_import = 0; after_prefix = 0; pending_interp = 1; pending_throw_interp = 0; i++; continue } if (!tok_after_prefix && tok == \"r\" && ch == \"\\\"\") { if (in_macro_header) fail(\"line \" NR \": raw string atom not permitted in macro/elab header\"); if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": string literal not permitted inside throwError interpolation\"); tok = \"\"; tok_after_prefix = 0; after_import = 0; after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; raw_hashes = 0; state = 4; i++; continue } if (!tok_after_prefix && tok == \"r\" && ch == \"#\") { h_cnt = 0; while ((i + h_cnt) <= len && substr(line, i + h_cnt, 1) == \"#\") h_cnt++; if ((i + h_cnt) <= len && substr(line, i + h_cnt, 1) == \"\\\"\") { if (in_macro_header) fail(\"line \" NR \": raw string atom not permitted in macro/elab header\"); if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": string literal not permitted inside throwError interpolation\"); tok = \"\"; tok_after_prefix = 0; after_import = 0; after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; raw_hashes = h_cnt; state = 4; i += h_cnt + 1; continue } } if (two == \"--\") { if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": line comment not permitted inside throwError interpolation\"); flush_tok(NR); after_prefix = 0; break } if (three == \"/--\" || three == \"/-!\") { if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": doc comment not permitted inside throwError interpolation\"); flush_tok(NR); after_prefix = 0; comment_depth = 1; i += 3; continue } if (two == \"/-\") { if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": block comment not permitted inside throwError interpolation\"); flush_tok(NR); after_prefix = 0; comment_depth = 1; i += 2; continue } if (two == guil_open) { if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": guillemet identifier not permitted inside throwError interpolation\"); flush_tok(NR); after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; state = 3; guil_tok = \"\"; i += 2; continue } if (ch == \"\\\"\") { flush_tok(NR); after_import = 0; after_prefix = 0; if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": string literal not permitted inside throwError interpolation\"); if (in_macro_header && pending_interp) fail(\"line \" NR \": interpolated string not permitted in macro/elab header\"); if (pending_interp) { pending_interp = 0; interp_depth++; interp_brace[interp_depth] = 0; interp_is_throw[interp_depth] = pending_throw_interp; pending_throw_interp = 0; state = 5 } else { pending_throw_interp = 0; str_buf = \"\"; state = 1 } i++; continue } if (ch == \"'\") { pending_interp = 0; pending_throw_interp = 0; after_prefix = 0; if (tok != \"\") { tok = tok ch; i++; continue } if (interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": char literal not permitted inside throwError interpolation\"); after_import = 0; if (two == \"''\") { while (i <= len && substr(line, i, 1) == \"'\") i++; continue } i++; if (i > len) fail(\"line \" NR \": unterminated char literal\"); c_ch = substr(line, i, 1); if (c_ch == \"\\\\\") { i++; if (i > len) fail(\"line \" NR \": unterminated escape in char literal\"); e_ch = substr(line, i, 1); if (e_ch == \"x\") { if (i + 2 > len || substr(line, i + 1, 2) !~ /^[0-9A-Fa-f][0-9A-Fa-f]$/) fail(\"line \" NR \": invalid hex escape in char literal\"); i += 3 } else if (e_ch == \"u\") { if (i + 4 > len || substr(line, i + 1, 4) !~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) fail(\"line \" NR \": invalid unicode escape in char literal\"); i += 5 } else { i++ } } else { decode_utf8_at(line, i, len); i += dec_len } if (i > len || substr(line, i, 1) != \"'\") fail(\"line \" NR \": invalid or unterminated char literal\"); i++; continue } if (interp_depth > 0) { if (ch == \"{\") { if (interp_is_throw[interp_depth]) fail(\"line \" NR \": nested brace not permitted inside throwError interpolation\"); flush_tok(NR); after_import = 0; after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; interp_brace[interp_depth]++; i++; continue } if (ch == \"}\") { flush_tok(NR); after_import = 0; after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; if (interp_brace[interp_depth] == 1) { interp_brace[interp_depth] = 0; state = 5 } else { interp_brace[interp_depth]-- } i++; continue } } if (tok == \"\" && ch ~ /^[0-9]$/) { after_import = 0; after_prefix = 0; pending_interp = 0; pending_throw_interp = 0; if (ch == \"0\" && i < len) { nch = substr(line, i + 1, 1); if (nch == \"x\" || nch == \"X\") { i += 2; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[0-9A-Fa-f]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[0-9A-Fa-f]$/) i += 2; else break } continue } if (nch == \"b\" || nch == \"B\") { i += 2; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[01]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[01]$/) i += 2; else break } continue } if (nch == \"o\" || nch == \"O\") { i += 2; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[0-7]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[0-7]$/) i += 2; else break } continue } } i++; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[0-9]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[0-9]$/) i += 2; else break } if (i < len && substr(line, i, 1) == \".\" && substr(line, i + 1, 1) ~ /^[0-9]$/) { i += 2; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[0-9]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[0-9]$/) i += 2; else break } } if (i <= len && substr(line, i, 1) ~ /^[eE]$/) { ep = i + 1; if (ep <= len && substr(line, ep, 1) ~ /^[+-]$/) ep++; if (ep <= len && substr(line, ep, 1) ~ /^[0-9]$/) { i = ep + 1; while (i <= len) { dch = substr(line, i, 1); if (dch ~ /^[0-9]$/) i++; else if (dch == \"_\" && i < len && substr(line, i + 1, 1) ~ /^[0-9]$/) i += 2; else break } } } continue } b1 = ord[ch]; if (b1 >= 128) { pending_interp = 0; pending_throw_interp = 0; decode_utf8_at(line, i, len); if (tok == \"\" && is_unicode_id_start(dec_cp)) { tok_after_prefix = after_prefix; after_prefix = 0; tok = substr(line, i, dec_len) } else if (tok != \"\" && is_unicode_id_rest(dec_cp)) { tok = tok substr(line, i, dec_len) } else { flush_tok(NR); after_import = 0; after_prefix = 0 } i += dec_len; continue } if (tok == \"\") { if (ch ~ /^[A-Za-z_]$/) { pending_interp = 0; pending_throw_interp = 0; tok_after_prefix = after_prefix; after_prefix = 0; tok = ch; i++; continue } } else { if (ch ~ /^[A-Za-z0-9_?!]$/) { tok = tok ch; i++; continue } flush_tok(NR) } after_prefix = 0; if (ch != \" \" && ch != \"\\t\") { after_import = 0; pending_interp = 0; pending_throw_interp = 0 } i++ } if (state == 1 && in_macro_header) fail(\"line \" NR \": multi-line string atom not permitted in macro/elab header\"); if (state == 0 && comment_depth == 0 && interp_depth > 0 && interp_is_throw[interp_depth]) fail(\"line \" NR \": multi-line expression not permitted inside throwError interpolation\"); if (state == 0 && comment_depth == 0) { flush_tok(NR); after_prefix = 0 } } END { if (aborted) exit 1; if (comment_depth > 0) fail(\"unterminated block comment at EOF\"); if (state == 1) fail(\"unterminated string literal at EOF\"); if (state == 3) fail(\"unterminated guillemet identifier at EOF\"); if (state == 4) fail(\"unterminated raw string literal at EOF\"); if (state == 5 || interp_depth > 0) fail(\"unterminated interpolated string literal at EOF\"); flush_tok(NR) }"
+
+def verify_lean_file (lean_path : Str) (awk_bin : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_file := (safe_awk_path lean_path)?
+  let (fc, _, _) := (exec "test" ["-f", safe_file])?
+  let (rc, _, _) := (exec "test" ["-r", safe_file])?
+  if fc != 0 || rc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"unreadable .lean file: %s\", ARGV[1] }", lean_path])?
+    let _ := (err_line msg quiet)?
+    Ok false
+  else
+    let nul_ok := (check_no_nul_bytes lean_path lean_path quiet)?
+    if !nul_ok then
+      Ok false
+    else
+      let lf_kv := (exec_ok "awk" ["BEGIN { printf \"LEAN_FILE=%s\", ARGV[1] }", lean_path])?
+      let (ac, _, aerr) := (exec "env" ["LC_ALL=C", lf_kv, awk_bin, lean_file_awk_program (), safe_file])?
+      if ac != 0 then
+        let _ := if quiet then 0 else (eprint_raw aerr)?
+        Ok false
+      else
+        Ok true
+
+def run_check (repo_root : Str) (awk_bin : Str) (quiet : Bool) : Result Int IoError :=
+  let safe_root := (safe_awk_path repo_root)?
+  let (rdc, _, _) := (exec "test" ["-d", safe_root])?
+  if rdc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"repository root directory does not exist: %s\", ARGV[1] }", repo_root])?
+    err_line msg quiet
+  else
+    let lean_dir := (join_path repo_root "lean")?
+    let safe_lean_dir := (safe_awk_path lean_dir)?
+    let (llc, _, _) := (exec "test" ["-L", safe_lean_dir])?
+    if llc == 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"lean/ directory must not be a symlink: %s\", ARGV[1] }", lean_dir])?
+      err_line msg quiet
+    else
+      let (ldc, _, _) := (exec "test" ["-d", safe_lean_dir])?
+      if ldc != 0 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"lean/ directory does not exist: %s\", ARGV[1] }", lean_dir])?
+        err_line msg quiet
+      else
+        let pin_ok := (verify_lean_pin repo_root awk_bin quiet)?
+        if !pin_ok then
+          Ok 1
+        else
+          let (slc, sl_out, _) := (exec "find" [safe_lean_dir, "-type", "l", "-print"])?
+          if slc != 0 then
+            let msg := (exec_ok "awk" ["BEGIN { printf \"find failed while checking symlinks under %s\", ARGV[1] }", lean_dir])?
+            err_line msg quiet
+          else if sl_out != "" then
+            let first_link := (pipe "printf" ["%s", sl_out] "awk" ["NR == 1 { printf \"%s\", $0; exit }"])?
+            let msg := (exec_ok "awk" ["BEGIN { printf \"symlink not permitted under lean/: %s\", ARGV[1] }", first_link.1])?
+            err_line msg quiet
+          else
+            let (flc, fl_out, _) := (exec "find" [safe_lean_dir, "-type", "f", "-name", "*.lean", "-print"])?
+            if flc != 0 then
+              let msg := (exec_ok "awk" ["BEGIN { printf \"find failed while traversing %s\", ARGV[1] }", lean_dir])?
+              err_line msg quiet
+            else
+              let mut idx := 1
+              let mut done := false
+              let mut count := 0
+              let mut ok := true
+              while !done && ok do
+                let idx_s := (int_to_str idx)?
+                let idx_kv := (exec_ok "awk" ["BEGIN { printf \"IDX=%s\", ARGV[1] }", idx_s])?
+                let (gc, line_out, _) := (pipe "printf" ["%s", fl_out] "env" ["LC_ALL=C", idx_kv, "awk", "NR == (ENVIRON[\"IDX\"] + 0) { printf \"%s\", $0; found = 1; exit 0 } END { if (!found) exit 3 }"])?
+                if gc == 3 then
+                  done := true
+                else if gc != 0 then
+                  ok := false
+                else
+                  let fok := (verify_lean_file line_out awk_bin quiet)?
+                  if !fok then
+                    ok := false
+                  else
+                    count := count + 1
+                    idx := idx + 1
+              if !ok then
+                Ok 1
+              else if count < 1 then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"anti-vacuity failure: found 0 .lean files under %s\", ARGV[1] }", lean_dir])?
+                err_line msg quiet
+              else
+                if quiet then
+                  Ok 0
+                else
+                  let cnt_s := (int_to_str count)?
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"PASS: lean/lean.pin (version %s) and %d .lean files verified (0 sorry, 0 sorryAx, 0 admit, 0 axiom, 0 Mathlib imports)\", ARGV[1], ARGV[2] + 0 }", expected_lean_version (), cnt_s])?
+                  let _ := (print msg)?
+                  Ok 0
+
+-- Self-test helpers
+
+def write_valid_pin (repo_dir : Str) : Result Int IoError :=
+  let lean_dir := (join_path repo_dir "lean")?
+  let _ := (exec_ok "mkdir" ["-p", "--", lean_dir])?
+  let pin_content := "# Pinned Lean 4.37.1 toolchain for self-test fixture.\nname lean\nversion 4.37.1\nx86_64-linux dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 lean-4.37.1-linux.tar.zst\naarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux_aarch64.tar.zst\n"
+  let _ := (write_file (join_path lean_dir "lean.pin")? pin_content)?
+  Ok 0
+
+def write_valid_lean (repo_dir : Str) (rel_name : Str) : Result Int IoError :=
+  let lean_dir := (join_path repo_dir "lean")?
+  let _ := (exec_ok "mkdir" ["-p", "--", lean_dir])?
+  let body := "-- Comments may mention sorry, sorryAx, admit, axiom, and import Mathlib.\n/-!\nNested block comment mentioning sorry and axiom:\n/- inner block comment with admit and import Mathlib -/\nStill inside outer block comment: sorry\n-/\ntheorem t (x' α' x₁' : Nat) : x' = x' := by\n  rfl\n\ndef αsorry : Nat := 0\ndef s : String := \"sorry admit axiom sorryAx import Mathlib /-\"\ndef rs : String := r#\"\\\"#\ndef rs0 : String := r\"\\\"\ndef is1 (xs : List String) : String := s!\"({\", \".intercalate (xs.toList.map id)})\"\ndef ps : Nat := panic!\"unexpected { in input\"\ndef nums : Nat := 0x1a_2b + 0b10_01 + 0o7_7 + 1_000\n@[macro mySyntax] def myMacro : Nat := 0\ndef attrMsg : String := \"hello world\"\ndef te (x : Nat) : Nat := throwError \"plain message\"\ndef te2 (x : Nat) : Nat := throwError \"val {x}\"\ndef primed (a?' a!' s!' ḁ' xⱼ' ⁿ' : Nat) : Nat := a?' + a!' + s!' + ḁ' + xⱼ' + ⁿ'\ndef c1 : Char := '\"'\ndef c2 : Char := '\\''\ndef «sorry» : Nat := 1\n#print axioms t\n"
+  let _ := (write_file (join_path lean_dir rel_name)? body)?
+  Ok 0
+
+def assert_pass (label : Str) (fixture_dir : Str) (awk_bin : Str) : Result Bool IoError :=
+  let rc := (run_check fixture_dir awk_bin true)?
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAILED (expected PASS): %s\", ARGV[1] }", label])?
+    let _ := (err_line msg false)?
+    Ok false
+
+def assert_fail (label : Str) (fixture_dir : Str) (awk_bin : Str) : Result Bool IoError :=
+  let rc := (run_check fixture_dir awk_bin true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAILED (expected FAIL, got PASS): %s\", ARGV[1] }", label])?
+    let _ := (err_line msg false)?
+    Ok false
+
+def run_bad_lean_case (tmp_work : Str) (slug : Str) (label : Str) (content : Str) (awk_bin : Str) : Result Bool IoError :=
+  let case_dir := (join_path tmp_work slug)?
+  let _ := (write_valid_pin case_dir)?
+  let _ := (write_file (join_path case_dir "lean/bad.lean")? content)?
+  assert_fail label case_dir awk_bin
+
+def write_raw_awk (out_path : Str) (awk_begin : Str) : Result Int IoError :=
+  let out_kv := (exec_ok "awk" ["BEGIN { printf \"OUT=%s\", ARGV[1] }", out_path])?
+  let _ := (exec_ok "env" ["LC_ALL=C", out_kv, "awk", awk_begin])?
+  Ok 0
+
+def run_self_test_part1 (tmp_work : Str) (awk_bin : Str) : Result (Int, Int) IoError :=
+  let mut passed := 0
+  let mut total_cnt := 0
+
+  -- 1. Positive test
+  let c1 := (join_path tmp_work "case_1")?
+  let _ := (write_valid_pin c1)?
+  let _ := (write_valid_lean c1 "ok.lean")?
+  total_cnt := total_cnt + 1
+  let ok1 := (assert_pass "valid pin + comments/strings/raw/interp/chars/primed-idents/guillemets" c1 awk_bin)?
+  passed := if ok1 then passed + 1 else passed
+
+  -- 2-19: basic forbidden tokens, axioms, imports, raw strings, interpolated strings (34 cases)
+  let bad_labels := [
+    "bare sorry",
+    "bare admit",
+    "direct sorryAx",
+    "guillemet «sorryAx»",
+    "bare axiom foo",
+    "multi-line axiom",
+    "axiom followed immediately by guillemet",
+    "attributed @[simp] axiom",
+    "private axiom",
+    "public axiom",
+    "meta axiom",
+    "noncomputable axiom",
+    "import Mathlib",
+    "multi-line import Mathlib.Data.Nat.Basic",
+    "import all Mathlib",
+    "import guillemet Mathlib",
+    "import with block comment before Mathlib",
+    "import with line comment before Mathlib",
+    "raw string literal backslash bypass followed by sorry",
+    "zero-hash raw string r\"\\\" bypass followed by axiom",
+    "interpolated string direct sorry",
+    "interpolated string nested-quote sorry",
+    "interpolated string comment-desync axiom",
+    "interpolated string with space before quote",
+    "interpolated string with newline before quote",
+    "interpolated string with comment before quote",
+    "panic! plain string with brace must not desync",
+    "dbg_trace interpolated string direct sorry",
+    "dbg_trace interpolated string comment-desync axiom",
+    "dbg_trace backtracking plain string desync",
+    "dbg_trace dual-pass polyglot rejected",
+    "println! interpolated string direct sorry",
+    "println! interpolated string comment-desync axiom",
+    "user-defined m! plain string desync"
+  ]
+  let bad_bodies := [
+    "theorem t : True := by\n  sorry\n",
+    "theorem t : True := by\n  admit\n",
+    "theorem evil : False := sorryAx False false\n",
+    "theorem evil : False := «sorryAx» False false\n",
+    "axiom foo : False\n",
+    "axiom\n  foo : False\n",
+    "axiom«foo» : False\n",
+    "@[simp] axiom foo : False\n",
+    "private axiom foo : False\n",
+    "public axiom foo : False\n",
+    "meta axiom foo : False\n",
+    "noncomputable axiom foo : False\n",
+    "import Mathlib\ntheorem t : True := trivial\n",
+    "import\n  Mathlib.Data.Nat.Basic\ntheorem t : True := trivial\n",
+    "import all Mathlib.Data.Nat.Basic\n",
+    "import «Mathlib»\n",
+    "import /- comment -/ Mathlib.Data.Nat.Basic\n",
+    "import -- comment\n  Mathlib.Data.Nat.Basic\n",
+    "def s := r#\"\\\"#\ntheorem t : False := by sorry -- \"\n",
+    "def s : String := r\"\\\"\naxiom evil : False\n-- \"\n",
+    "def bad : String := s!\"{(sorry : Nat)}\"\n",
+    "def bad (xs : List String) : String := s!\"({\", \".intercalate (by sorry)})\"\n",
+    "def trick : String := s!\"{\"/-\"}\"\naxiom evil : False\n-- -/\n",
+    "def bad : String := s! \"{(sorry : Nat)}\"\n",
+    "def bad : String := s!\n  \"{(sorry : Nat)}\"\n",
+    "def bad : String := s! /- c -/ \"{(sorry : Nat)}\"\n",
+    "def x : Nat := panic!\"{\"\naxiom evil : False\n-- \" }\"\n",
+    "def evil : Nat := dbg_trace \"{(sorry : Nat)}\"; 0\n",
+    "def trick : Nat := dbg_trace \"{\"/-\"}\"; 0\naxiom evil : False\n-- -/\n",
+    "def x : Nat := dbg_trace \"{\"; 0\naxiom evil : False\n-- \" }\"\n",
+    "def a : Nat :=\n  dbg_trace \"{\";\n  -- \" /-\n  dbg_trace \"{\"/-\"}\"; 0\naxiom evil : False\n-- -/\n-- -/ }\"\n",
+    "def bad : IO Unit := println! \"{(sorry : Nat)}\"\n",
+    "def trick : IO Unit := println! \"{\"/-\"}\"\naxiom evil : False\n-- -/\n",
+    "def m! (_ : String) : Nat := 0\ndef x : Nat := m!\"{\"\naxiom evil : False\n-- \" }\"\n"
+  ]
+  for i in 0 .. bad_labels.len do
+    let slug := (exec_ok "awk" ["BEGIN { printf \"p1_%d\", ARGV[1] + 0 }", (nat_to_str i)?])?
+    total_cnt := total_cnt + 1
+    let ok := (run_bad_lean_case tmp_work slug bad_labels[i] bad_bodies[i] awk_bin)?
+    passed := if ok then passed + 1 else passed
+
+  Ok (passed, total_cnt)
+
+def run_self_test_part2 (tmp_work : Str) (awk_bin : Str) : Result (Int, Int) IoError :=
+  let mut passed := 0
+  let mut total_cnt := 0
+
+  -- 19b, 19c, 19d, 19e, 19f (45 cases)
+  let bad_labels := [
+    "dot-qualified Foo.s! must not trigger interpolated string",
+    "leading-dot .r must not trigger raw string",
+    "postfix-dot (a).r must not trigger raw string",
+    "dot-qualified Foo.r# must not trigger raw string",
+    "backtick name literal r must not trigger raw string",
+    "double-backtick name literal s! must not trigger interpolated string",
+    "hex numeric literal 0x0sorry must not glue sorry",
+    "hex numeric literal 0x1 before char literal must not desync",
+    "hex numeric literal 0x0 before raw string r\"\\\" must not desync",
+    "hex numeric literal 0x0 before s! interpolated string must not desync",
+    "multi-dot .. before raw string r\"\\\" must not desync",
+    "multi-dot .. before s! interpolated string must not desync",
+    "string literal field projection .r must not trigger raw string",
+    "numeric literal field projection .r must not trigger raw string",
+    "Unicode angle bracket field projection .r must not trigger raw string",
+    "string literal field projection .s! must not trigger interpolated string",
+    "backtick after identifier a`r must not trigger raw string",
+    "triple-quote must not swallow sorry as char literal",
+    "triple-quote before char literal must not desync",
+    "custom syntax / interpolatedStr declaration rejected",
+    "prefix custom token declaration rejected",
+    "builtin_prefix custom token declaration rejected",
+    "unsafe macro token atom +-- rejected",
+    "macro (name := ...) unsafe token atom +-- rejected",
+    "macro(name := ...) without space unsafe token atom +-- rejected",
+    "macro(priority := high) without space unsafe token atom +-- rejected",
+    "elab(name := ...) without space unsafe token atom +-- rejected",
+    "elab(priority := high) without space unsafe token atom +-- rejected",
+    "nested macro token inside header parens must not reset paren depth",
+    "macro (priority := high) unsafe token atom +-- rejected",
+    "elab (name := ...) unsafe token atom +-- rejected",
+    "macro (name := ...) raw string atom rejected",
+    "macro throwError unsafe token atom +-- rejected",
+    "elab throwError unsafe token atom +-- rejected",
+    "multi-line macro header string atom rejected",
+    "throwError interpolated sorry rejected",
+    "throwError interpolated quote/comment desync rejected",
+    "throwError backtracking plain string desync rejected",
+    "throwError block-comment desync rejected",
+    "throwError doc-comment desync rejected",
+    "throwError guillemet desync rejected",
+    "throwError char-literal desync rejected",
+    "logInfo forbidden token rejected",
+    "throwNamedError forbidden token rejected",
+    "logNamedWarningAt forbidden token rejected"
+  ]
+  let bad_bodies := [
+    "namespace Foo\ndef s! (_ : String) : Nat := 0\nend Foo\ndef x : Nat := Foo.s!\"{\"\naxiom evil : False\n-- \" }\"\n",
+    "inductive E where | r : String → E\ndef x : E := .r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "structure S where r : String → Nat\ndef f (a : S) : Nat := (a).r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "namespace Foo\ndef r : Nat := 0\nend Foo\ndef x : Nat := Foo.r#\"\\\\\"\naxiom evil : False\n-- \"#\n",
+    "def f (_ : Lean.Name) (_ : String) : Nat := 0\ndef x : Nat := f `r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "def f (_ : Lean.Name) (_ : String) : Nat := 0\ndef x : Nat := f ``s!\"{\"\n-- \" /-\naxiom evil : False\n-- -/ }\"\n",
+    "theorem evil : False := (fun (_ : Nat) (h : False) => h) 0x0sorry\n",
+    "def f (_ : Nat) (_ : Char) : Nat := 0\ndef x : Nat := f 0x1'\"'\naxiom evil : False\n-- \"\n",
+    "def f (_ : Nat) (_ : String) : Nat := 0\ndef x : Nat := f 0x0r\"\\\"\naxiom evil : False\n-- \"\n",
+    "def f (_ : Nat) (_ : String) : Nat := 0\ndef x : Nat := f 0x0s!\"{(sorry : Nat)}\"\n",
+    "def trick : String := ..r\"\\\"\naxiom evil : False\n-- \"\n",
+    "def trick : String := ..s!\"{(sorry : Nat)}\"\n",
+    "def trick := \"a\".r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "def trick := 0.r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "def trick := ⟨a⟩.r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "def trick := \"a\".s!\"{\"\n-- \" /-\naxiom evil : False\n-- -/ }\"\n",
+    "def trick := f a`r\"\\\"/-\"\naxiom evil : False\n-- -/\n",
+    "theorem evil : False := (fun (_ : Nat) (h : False) => h) (''' 0) sorry -- '\n",
+    "def trick : Char := ''' '\"'\naxiom evil : False\n-- \"\n",
+    "syntax:max \"q!\" interpolatedStr(term) : term\ndef t : True := trivial\n",
+    "prefix:max \"+--\" => id\ntheorem evil : False := +-- sorry\n",
+    "builtin_prefix:max \"+--\" => id\ntheorem evil : False := +-- sorry\n",
+    "macro \"+--\" x:term : term => x\ntheorem evil : False := +-- sorry\n",
+    "macro (name := myMacro) \"+--\" x:term : term => pure x\ntheorem evil : False := +-- sorry\n",
+    "macro(name := myMacro) \"+--\" x:term : term => pure x\ntheorem evil : False := +-- sorry\n",
+    "macro(priority := high) \"+--\" x:term : term => pure x\ntheorem evil : False := +-- sorry\n",
+    "elab(name := myElab) \"+--\" x:term : term => x\ntheorem evil : False := +-- sorry\n",
+    "elab(priority := high) \"+--\" x:term : term => x\ntheorem evil : False := +-- sorry\n",
+    "macro (priority := (fun macro => 10) 0) \"+--\" x:term : term => x\ntheorem evil : False := +-- sorry\n",
+    "macro (priority := high) \"+--\" x:term : term => pure x\ntheorem evil : False := +-- sorry\n",
+    "elab (name := myElab) \"+--\" x:term : term => x\ntheorem evil : False := +-- sorry\n",
+    "macro (name := myMacro) r#\"+--\"# : term => `(0)\n",
+    "macro throwError \"+--\" x:term : term => x\n",
+    "elab throwError \"+--\" x:term : term => x\n",
+    "macro \"a\nb\" : term => `(0)\n",
+    "elab \"kernel_rfl\" : tactic => do\n  throwError \"{(sorry : Nat)}\"\n",
+    "elab \"kernel_rfl\" : tactic => do\n  throwError \"{\"/-\"}\"\naxiom evil : False\n-- -/\n",
+    "elab \"kernel_rfl\" : tactic => do\n  throwError \"{\"\naxiom evil : False\n-- \" }\"\n",
+    "def throwError (_ : String) : Nat := 0\ndef x : Nat := throwError \"{/-\"\naxiom evil : False\n-- -/ }\"\n",
+    "def throwError (_ : String) : Nat := 0\ndef x : Nat := throwError \"{/--\"\naxiom evil : False\n-- -/ }\"\n",
+    "def throwError (_ : String) : Nat := 0\ndef x : Nat := throwError \"{«\"\naxiom evil : False\n-- » }\"\n",
+    "def throwError (_ : String) (_ : Char) : Nat := 0\ndef x : Nat := throwError \"{'\"'}'\naxiom evil : False\n-- \"\n",
+    "elab \"kernel_rfl\" : tactic => do\n  logInfo \"{\"/-\"}\"\naxiom evil : False\n-- -/\n",
+    "def f : Unit := throwNamedError myErr \"{(sorry : Nat)}\"\n",
+    "def f : Unit := logNamedWarningAt stx myWarn \"{\"/-\"}\"\naxiom evil : False\n-- -/\n"
+  ]
+  for i in 0 .. bad_labels.len do
+    let slug := (exec_ok "awk" ["BEGIN { printf \"p2_%d\", ARGV[1] + 0 }", (nat_to_str i)?])?
+    total_cnt := total_cnt + 1
+    let ok := (run_bad_lean_case tmp_work slug bad_labels[i] bad_bodies[i] awk_bin)?
+    passed := if ok then passed + 1 else passed
+
+  Ok (passed, total_cnt)
+
+def run_self_test_part3 (tmp_work : Str) (awk_bin : Str) : Result (Int, Int) IoError :=
+  let mut passed := 0
+  let mut total_cnt := 0
+
+  -- 20, 21, 21b, 22-29 (26 cases)
+  let bad_labels := [
+    "doc-comment /--/ 3-char opener bypass",
+    "Unicode primed identifier α' bypass",
+    "Unicode angle bracket delimiter ⟨sorry⟩",
+    "Unicode bullet delimiter ·sorry",
+    "Unicode maps-to delimiter ↦sorry",
+    "Unicode maps-to before char literal desync",
+    "Unicode maps-to before raw string desync",
+    "primed identifier a?' must not enter char literal",
+    "primed identifier a!' must not enter char literal",
+    "primed identifier s!' must not enter char literal",
+    "Latin Extended Additional ḁ' must not enter char literal",
+    "subscript xⱼ' must not enter char literal",
+    "superscript ⁿ' must not enter char literal",
+    "superscript operator x⁻¹ before char literal must not desync",
+    "superscript operator ⁺ before sorry",
+    "modifier circumflex ˆ before sorry",
+    "string literal /- bypass followed by sorry",
+    "string literal escaped quote /- bypass followed by axiom",
+    "guillemet /- bypass followed by axiom",
+    "char literal quote bypass followed by sorry",
+    "nested block comment followed by sorry",
+    "unterminated block comment",
+    "unterminated string literal",
+    "unterminated guillemet identifier"
+  ]
+  let bad_bodies := [
+    "/--/ \" -/\naxiom evil : False\n-- \"\n",
+    "def f (α' : Nat) := 0  axiom evil : False  def g (α' : Nat) := 0\n",
+    "theorem t : False := ⟨sorry⟩\n",
+    "theorem t : False := by\n  ·sorry\n",
+    "theorem evil : Nat → False := fun _ ↦sorry\n",
+    "def f : Nat → Char := fun _ ↦'\"'\naxiom evil : False\n-- \"\n",
+    "def f : Nat → String := fun _ ↦r#\"\\\"#\ntheorem evil : False := by sorry -- \"\n",
+    "theorem evil (a?' : Nat) : False := by let h : False := sorry; let b?' := 0; exact h\n",
+    "theorem evil (a!' : Nat) : False := by let h : False := sorry; let b!' := 0; exact h\n",
+    "theorem evil (s!' : Nat) : False := by let h : False := sorry; let m!' := 0; exact h\n",
+    "theorem evil (ḁ' : Nat) : False := by let h : False := sorry; let ḃ' := 0; exact h\n",
+    "theorem evil (xⱼ' : Nat) : False := by let h : False := sorry; let yⱼ' := 0; exact h\n",
+    "theorem evil (ⁿ' : Nat) : False := by let h : False := sorry; let ⁿ' := 0; exact h\n",
+    "def f (x : Nat) := x⁻¹'\"'\naxiom evil : False\n-- \"\n",
+    "theorem evil (x : Nat) : False := x⁺sorry\n",
+    "theorem evil : False := ˆsorry\n",
+    "def s := \"/-\"\ntheorem t : False := by sorry\n",
+    "def s := \"\\\"/-\"\naxiom bad : False\n",
+    "def «/-» : Nat := 0\naxiom bad : False\n",
+    "def q : Char := '\"'\ntheorem t : False := by sorry\n",
+    "/- outer /- inner -/ outer -/\ntheorem t : False := by sorry\n",
+    "/- never closed\ntheorem t : True := trivial\n",
+    "def s := \"never closed\n",
+    "def «never_closed : Nat := 0\n"
+  ]
+  for i in 0 .. bad_labels.len do
+    let slug := (exec_ok "awk" ["BEGIN { printf \"p3_%d\", ARGV[1] + 0 }", (nat_to_str i)?])?
+    total_cnt := total_cnt + 1
+    let ok := (run_bad_lean_case tmp_work slug bad_labels[i] bad_bodies[i] awk_bin)?
+    passed := if ok then passed + 1 else passed
+
+  -- U+208F excluded from isSubScriptAlnum (2 cases)
+  let c208f_a := (join_path tmp_work "case_208f_a")?
+  let _ := (write_valid_pin c208f_a)?
+  let _ := (write_raw_awk (join_path c208f_a "lean/bad.lean")? "BEGIN { printf \"theorem evil (x : Nat) : False := x\\342\\202\\217sorry\\n\" > ENVIRON[\"OUT\"] }")?
+  total_cnt := total_cnt + 1
+  let ok_208fa := (assert_fail "U+208F excluded from isSubScriptAlnum before sorry" c208f_a awk_bin)?
+  passed := if ok_208fa then passed + 1 else passed
+
+  let c208f_b := (join_path tmp_work "case_208f_b")?
+  let _ := (write_valid_pin c208f_b)?
+  let _ := (write_raw_awk (join_path c208f_b "lean/bad.lean")? "BEGIN { printf \"def trick (x : Nat) : Char := x\\342\\202\\217'\\\"'\\naxiom evil : False\\n-- \\\"\\n\" > ENVIRON[\"OUT\"] }")?
+  total_cnt := total_cnt + 1
+  let ok_208fb := (assert_fail "U+208F before char literal must not desync" c208f_b awk_bin)?
+  passed := if ok_208fb then passed + 1 else passed
+
+  -- 21c. Malformed UTF-8 lead byte 0xF0 before sorry
+  let c21c := (join_path tmp_work "case_21c")?
+  let _ := (write_valid_pin c21c)?
+  let _ := (write_raw_awk (join_path c21c "lean/bad.lean")? "BEGIN { printf \"theorem evil : False := by \\360sorry\\n\" > ENVIRON[\"OUT\"] }")?
+  total_cnt := total_cnt + 1
+  let ok_21c := (assert_fail "malformed UTF-8 lead byte 0xF0 before sorry" c21c awk_bin)?
+  passed := if ok_21c then passed + 1 else passed
+
+  Ok (passed, total_cnt)
+
+def run_self_test_part4 (tmp_work : Str) (awk_bin : Str) (self_exe : Str) (self_script : Str) : Result (Int, Int) IoError :=
+  let mut passed := 0
+  let mut total_cnt := 0
+
+  -- 30. Missing lean/lean.pin
+  let c30 := (join_path tmp_work "case_30")?
+  let _ := (write_valid_lean c30 "ok.lean")?
+  total_cnt := total_cnt + 1
+  let ok30 := (assert_fail "missing lean/lean.pin" c30 awk_bin)?
+  passed := if ok30 then passed + 1 else passed
+
+  -- 31. Bad lean/lean.pin version
+  let c31 := (join_path tmp_work "case_31")?
+  let _ := (write_valid_pin c31)?
+  let _ := (write_valid_lean c31 "ok.lean")?
+  let p31 := (join_path c31 "lean/lean.pin")?
+  let out31 := (exec_ok "env" ["LC_ALL=C", "awk", "{ gsub(/4\\.37\\.1/, \"4.36.0\"); print }", (safe_awk_path p31)?])?
+  let _ := (write_file p31 out31)?
+  total_cnt := total_cnt + 1
+  let ok31 := (assert_fail "wrong version in lean/lean.pin" c31 awk_bin)?
+  passed := if ok31 then passed + 1 else passed
+
+  -- 32. Bad lean/lean.pin sha256 (uppercase)
+  let c32 := (join_path tmp_work "case_32")?
+  let _ := (write_valid_lean c32 "ok.lean")?
+  let _ := (write_file (join_path c32 "lean/lean.pin")? "name lean\nversion 4.37.1\nx86_64-linux DD354D8F12414DE3CA9C53290C70C38F4272BD6D6C9B659DA24FD3438873BEA1 lean-4.37.1-linux.tar.zst\naarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux_aarch64.tar.zst\n")?
+  total_cnt := total_cnt + 1
+  let ok32 := (assert_fail "uppercase sha256 in lean/lean.pin" c32 awk_bin)?
+  passed := if ok32 then passed + 1 else passed
+
+  -- 33a/b/c. Bad lean/lean.pin archive names
+  let c33a := (join_path tmp_work "case_33a")?
+  let _ := (write_valid_lean c33a "ok.lean")?
+  let _ := (write_file (join_path c33a "lean/lean.pin")? "name lean\nversion 4.37.1\nx86_64-linux dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 lean-4.37.1-linux.tar.zst?evil=1\naarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux_aarch64.tar.zst\n")?
+  total_cnt := total_cnt + 1
+  let ok33a := (assert_fail "invalid archive name with query string in lean/lean.pin" c33a awk_bin)?
+  passed := if ok33a then passed + 1 else passed
+
+  let c33b := (join_path tmp_work "case_33b")?
+  let _ := (write_valid_lean c33b "ok.lean")?
+  let _ := (write_file (join_path c33b "lean/lean.pin")? "name lean\nversion 4.37.1\nx86_64-linux dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 lean-4.37.10-linux.tar.zst\naarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux_aarch64.tar.zst\n")?
+  total_cnt := total_cnt + 1
+  let ok33b := (assert_fail "substring version 4.37.10 archive name in lean/lean.pin" c33b awk_bin)?
+  passed := if ok33b then passed + 1 else passed
+
+  let c33c := (join_path tmp_work "case_33c")?
+  let _ := (write_valid_lean c33c "ok.lean")?
+  let _ := (write_file (join_path c33c "lean/lean.pin")? "name lean\nversion 4.37.1\nx86_64-linux dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1 lean-4.37.1-linux_aarch64.tar.zst\naarch64-linux 58a922df91f3ffb084639f0cacc2cf370716c520a41d26c2a4da7e22fc31078f lean-4.37.1-linux.tar.zst\n")?
+  total_cnt := total_cnt + 1
+  let ok33c := (assert_fail "swapped target archive names in lean/lean.pin" c33c awk_bin)?
+  passed := if ok33c then passed + 1 else passed
+
+  -- 34a/b. CRLF and invalid UTF-8 in lean/lean.pin
+  let c34a := (join_path tmp_work "case_34a")?
+  let _ := (write_valid_pin c34a)?
+  let _ := (write_valid_lean c34a "ok.lean")?
+  let _ := (append_file (join_path c34a "lean/lean.pin")? "\r\n")?
+  total_cnt := total_cnt + 1
+  let ok34a := (assert_fail "CRLF in lean/lean.pin" c34a awk_bin)?
+  passed := if ok34a then passed + 1 else passed
+
+  let c34b := (join_path tmp_work "case_34b")?
+  let _ := (write_valid_pin c34b)?
+  let _ := (write_valid_lean c34b "ok.lean")?
+  let _ := (write_raw_awk (join_path c34b "lean/lean.pin")? "BEGIN { printf \"# bad \\360 utf8\\n\" >> ENVIRON[\"OUT\"] }")?
+  total_cnt := total_cnt + 1
+  let ok34b := (assert_fail "invalid UTF-8 in lean/lean.pin comment" c34b awk_bin)?
+  passed := if ok34b then passed + 1 else passed
+
+  -- 35. CRLF in .lean file
+  let c35 := (join_path tmp_work "case_35")?
+  let _ := (write_valid_pin c35)?
+  let _ := (write_file (join_path c35 "lean/crlf.lean")? "theorem t : True := trivial\r\n")?
+  total_cnt := total_cnt + 1
+  let ok35 := (assert_fail "CRLF in .lean file" c35 awk_bin)?
+  passed := if ok35 then passed + 1 else passed
+
+  -- 36. NUL byte in .lean file
+  let c36 := (join_path tmp_work "case_36")?
+  let _ := (write_valid_pin c36)?
+  let _ := (write_raw_awk (join_path c36 "lean/nul.lean")? "BEGIN { printf \"theorem t : True := trivial%c\\n\", 0 > ENVIRON[\"OUT\"] }")?
+  total_cnt := total_cnt + 1
+  let ok36 := (assert_fail "NUL byte in .lean file" c36 awk_bin)?
+  passed := if ok36 then passed + 1 else passed
+
+  -- 37. Empty lean/ directory (anti-vacuity)
+  let c37 := (join_path tmp_work "case_37")?
+  let _ := (write_valid_pin c37)?
+  total_cnt := total_cnt + 1
+  let ok37 := (assert_fail "empty lean/ directory (0 .lean files)" c37 awk_bin)?
+  passed := if ok37 then passed + 1 else passed
+
+  -- 38a/b. Symlinked .lean file and symlinked subdirectory under lean/
+  let c38a := (join_path tmp_work "case_38a")?
+  let _ := (write_valid_pin c38a)?
+  let _ := (write_valid_lean c38a "ok.lean")?
+  let _ := (write_file (join_path c38a "outside_evil.lean")? "axiom evil : False\n")?
+  let _ := (exec_ok "ln" ["-s", "--", (join_path c38a "outside_evil.lean")?, (join_path c38a "lean/evil.lean")?])?
+  total_cnt := total_cnt + 1
+  let ok38a := (assert_fail "symlinked .lean file under lean/" c38a awk_bin)?
+  passed := if ok38a then passed + 1 else passed
+
+  let c38b := (join_path tmp_work "case_38b")?
+  let _ := (write_valid_pin c38b)?
+  let _ := (write_valid_lean c38b "ok.lean")?
+  let out_sub := (join_path c38b "outside_sub")?
+  let _ := (exec_ok "mkdir" ["-p", "--", out_sub])?
+  let _ := (write_file (join_path out_sub "bad.lean")? "theorem t : False := by sorry\n")?
+  let _ := (exec_ok "ln" ["-s", "--", out_sub, (join_path c38b "lean/sub")?])?
+  total_cnt := total_cnt + 1
+  let ok38b := (assert_fail "symlinked subdirectory under lean/" c38b awk_bin)?
+  passed := if ok38b then passed + 1 else passed
+
+  -- 39. Unreadable subdirectory under lean/ (find failure propagation)
+  let uid_raw := (exec_ok "id" ["-u"])?
+  let uid := (strip_nl uid_raw)?
+  let (p39, t39) := if uid != "0" then
+    let c39 := (join_path tmp_work "case_39")?
+    let _ := (write_valid_pin c39)?
+    let _ := (write_valid_lean c39 "ok.lean")?
+    let locked := (join_path c39 "lean/locked")?
+    let _ := (exec_ok "mkdir" ["-p", "--", locked])?
+    let _ := (write_file (join_path locked "evil.lean")? "axiom evil : False\n")?
+    let _ := (exec_ok "chmod" ["000", "--", locked])?
+    let ok39 := (assert_fail "unreadable subdirectory under lean/ (find failure)" c39 awk_bin)?
+    let _ := (exec_ok "chmod" ["700", "--", locked])?
+    (if ok39 then 1 else 0, 1)
+  else
+    (0, 0)
+  passed := passed + p39
+  total_cnt := total_cnt + t39
+
+  -- 40. Dash-prefixed TMPDIR and dash-prefixed repo root (unconditional, zero env-var bypass)
+  let c40 := (join_path tmp_work "case_40")?
+  let dash_tmp := (join_path c40 "-dash-tmp")?
+  let dash_repo := (join_path c40 "-dash-repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp, dash_repo])?
+  let _ := (write_valid_pin dash_repo)?
+  let _ := (write_valid_lean dash_repo "ok.lean")?
+  total_cnt := total_cnt + 1
+  let dash_work := (make_work_dir_in_at c40 "-dash-tmp")?
+  let rc40a := if dash_work == "" then
+    1
+  else
+    let (rc_rm, _, _) := (exec "rmdir" ["--", dash_work])?
+    rc_rm
+  let awk_kv := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN=%s\", ARGV[1] }", awk_bin])?
+  let rc40b := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", c40, awk_kv, self_exe, "run", self_script, "--", "--check", "-dash-repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", c40, awk_kv, self_exe, "--check", "-dash-repo"])?
+    c
+  let ok40 := if rc40a == 0 && rc40b == 0 then
+    true
+  else
+    let _ := (err_line "self-test FAILED (expected PASS): dash-prefixed TMPDIR and repo root" false)?
+    false
+  passed := if ok40 then passed + 1 else passed
+
+  -- 41a/b. '='-containing filename (clean passes, bad fails)
+  let c41a := (join_path tmp_work "case_41a")?
+  let _ := (write_valid_pin c41a)?
+  let _ := (write_valid_lean c41a "a=b.lean")?
+  total_cnt := total_cnt + 1
+  let ok41a := (assert_pass "clean =-filename (a=b.lean)" c41a awk_bin)?
+  passed := if ok41a then passed + 1 else passed
+
+  let c41b := (join_path tmp_work "case_41b")?
+  let _ := (write_valid_pin c41b)?
+  let _ := (write_file (join_path c41b "lean/a=b.lean")? "theorem t : False := by sorry\n")?
+  total_cnt := total_cnt + 1
+  let ok41b := (assert_fail "bad =-filename (a=b.lean) containing sorry" c41b awk_bin)?
+  passed := if ok41b then passed + 1 else passed
+
+  Ok (passed, total_cnt)
+
+def run_self_test_body (tmp_work : Str) (awk_bin : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let (p1, t1) := (run_self_test_part1 tmp_work awk_bin)?
+  let (p2, t2) := (run_self_test_part2 tmp_work awk_bin)?
+  let (p3, t3) := (run_self_test_part3 tmp_work awk_bin)?
+  let (p4, t4) := (run_self_test_part4 tmp_work awk_bin self_exe self_script)?
+  let passed := p1 + p2 + p3 + p4
+  let total_cnt := t1 + t2 + t3 + t4
+  if passed != total_cnt then
+    Ok 1
+  else
+    let ps := (int_to_str passed)?
+    let ts := (int_to_str total_cnt)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS: verify-lean-proof-obligations.ruchy --self-test (%d/%d assertions passed, AWK_BIN=%s)\", ARGV[1] + 0, ARGV[2] + 0, ARGV[3] }", ps, ts, awk_bin])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (awk_bin : Str) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    err_line "invalid temp dir" false
+  else
+    let res := run_self_test_body tmp_work awk_bin
+    let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+      | Ok (cc, _, _) =>
+        match exec "rm" ["-rf", "--", tmp_work]
+        | Ok (rc, _, _) => cc == 0 && rc == 0
+        | Err _ => false
+      | Err _ =>
+        let _ := exec "rm" ["-rf", "--", tmp_work]
+        false
+    if !cleanup_ok then
+      let _ := err_line "temp dir cleanup failed" false
+      Ok 1
+    else
+      res
+
+def run_main_argv (argv : Vec Str ?) : Result Int IoError :=
+  let awk_bin := (resolve_awk_bin false)?
+  if awk_bin == "" then
+    Ok 1
+  else if argv.len < 1 then
+    let _ := (eprint_line (usage_text ()))?
+    Ok 2
+  else
+    let mode := argv[0]
+    if mode == "-h" || mode == "--help" then
+      if argv.len != 1 then
+        let msg := (exec_ok "awk" ["BEGIN { printf \"unexpected extra arguments after %s\", ARGV[1] }", mode])?
+        err_line msg false
+      else
+        let _ := (print (usage_text ()))?
+        Ok 0
+    else if mode == "--self-test" then
+      if argv.len != 1 then
+        err_line "unexpected extra arguments after --self-test" false
+      else
+        run_self_test awk_bin
+    else if mode == "--check" then
+      if argv.len > 2 then
+        err_line "usage: --check [REPO_ROOT]" false
+      else if argv.len == 2 then
+        let repo_root := argv[1]
+        if repo_root == "" then
+          err_line "REPO_ROOT must be non-empty and single-line" false
+        else if (has_newline repo_root)? then
+          err_line "REPO_ROOT must be non-empty and single-line" false
+        else
+          run_check repo_root awk_bin false
+      else
+        run_check "." awk_bin false
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"unknown option: %s (use --check [REPO_ROOT], --self-test, or --help)\", ARGV[1] }", mode])?
+      err_line msg false
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())?
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "ERROR: verify-lean-proof-obligations: unexpected runtime or I/O error"
+    exit 1
