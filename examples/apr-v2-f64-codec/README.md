@@ -57,6 +57,6 @@ cargo run -- --help
 Run the zero-Python structural verifier from the repository root:
 
 ```bash
-scripts/verify-apr-v2-f64-codec.sh --self-test
-scripts/verify-apr-v2-f64-codec.sh --check
+ruchy run scripts/verify-apr-v2-f64-codec.ruchy -- --self-test
+ruchy run scripts/verify-apr-v2-f64-codec.ruchy -- --check
 ```
