@@ -1,9 +1,9 @@
 # Build Cost (R13) Specification and Self-Testing Verifier
 
-- **Status**: Specification and self-testing shell verifier (`paiml/ruchy#743`).
+- **Status**: Specification and self-testing verifier (`paiml/ruchy#743`).
 - **Target Milestone**: `v5.24.0`
 - **Requirement**: `R13` (`docs/specifications/ruchy-5.0-diet.md`; moved from `#436` by owner ruling on `2026-12-24`).
-- **Verifier**: `scripts/verify-build-cost-r13.sh` (zero-Python `bash` + POSIX `awk`, self-testing).
+- **Verifier**: `scripts/verify-build-cost-r13.ruchy` (zero-Python `Ruchy 5.22.0 + POSIX awk`, self-testing).
 - **Compiler / Caps Impact**: Zero edits to `src/`, `Cargo.toml`, `Cargo.lock`, `allowlist.txt`, or `tests/` (`0%` `build-ruchy` impact).
 
 ---
@@ -39,7 +39,7 @@ As recorded in `#743`, a single crate cannot get near the `0.2 GB` peak-memory t
 
 ## 2. Static Build-Cost Invariants Verified on `origin/main`
 
-The following static invariants hold on `origin/main`. Subsections 2.1 (root build dependencies and `allowlist.txt`), 2.2 (`[profile.release]`), and 2.4 (`bench/caps/limits.tsv` `build-ruchy` caps) are enforced by `scripts/verify-build-cost-r13.sh --check`; lockfile-level `[dev-dependencies]` and workspace-member dependency enforcement are additionally verified by `tests/suite/deps.rs`.
+The following static invariants hold on `origin/main`. Subsections 2.1 (root build dependencies and `allowlist.txt`), 2.2 (`[profile.release]`), and 2.4 (`bench/caps/limits.tsv` `build-ruchy` caps) are enforced by `ruchy run scripts/verify-build-cost-r13.ruchy -- --check`; lockfile-level `[dev-dependencies]` and workspace-member dependency enforcement are additionally verified by `tests/suite/deps.rs`.
 
 ### 2.1 Zero Third-Party Build Crates (`Cargo.toml` and `allowlist.txt`)
 
@@ -98,29 +98,29 @@ To collect an R13 measurement for `cargo build --release --locked --bin ruchy`:
    Take the median of the three `wall_s` values and the median of the three `rss_mib` values.
 4. **Fail-Closed Target Gate**:
    ```sh
-   scripts/verify-build-cost-r13.sh --check-measurement <median_wall_s> <median_rss_mib>
+   ruchy run scripts/verify-build-cost-r13.ruchy -- --check-measurement <median_wall_s> <median_rss_mib>
    ```
 
 ---
 
-## 4. Verifier CLI Specification (`scripts/verify-build-cost-r13.sh`)
+## 4. Verifier CLI Specification (`scripts/verify-build-cost-r13.ruchy`)
 
-`scripts/verify-build-cost-r13.sh` is a zero-Python `bash` + POSIX `awk` script compatible with both `gawk` and `mawk`.
+`scripts/verify-build-cost-r13.ruchy` is a zero-Python `Ruchy 5.22.0 + POSIX awk` verifier compatible with both `gawk` and `mawk`.
 
 ### 4.1 Modes
 
 ```sh
 # 1. Validate static build-cost invariants in REPO_ROOT (defaults to '.')
-scripts/verify-build-cost-r13.sh --check [--] [REPO_ROOT]
+ruchy run scripts/verify-build-cost-r13.ruchy -- --check [--] [REPO_ROOT]
 
 # 2. Fail-closed check of measured release build wall time (s) and peak RSS (MiB)
-scripts/verify-build-cost-r13.sh --check-measurement <wall_s> <rss_mib>
+ruchy run scripts/verify-build-cost-r13.ruchy -- --check-measurement <wall_s> <rss_mib>
 
 # 3. Run exhaustive self-test suite against isolated temporary fixtures
-scripts/verify-build-cost-r13.sh --self-test
+ruchy run scripts/verify-build-cost-r13.ruchy -- --self-test
 
 # 4. Print usage message (exits 2)
-scripts/verify-build-cost-r13.sh --help
+ruchy run scripts/verify-build-cost-r13.ruchy -- --help
 ```
 
 ### 4.2 Exit Codes

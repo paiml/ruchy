@@ -1,0 +1,970 @@
+-- Zero-Python verifier for R13 build-cost static invariants and clean-build
+-- measurement gates (paiml/ruchy#743).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-build-cost-r13.ruchy -- --check [--] [REPO_ROOT]
+--   ruchy run scripts/verify-build-cost-r13.ruchy -- --check-measurement <wall_s> <rss_mib>
+--   ruchy run scripts/verify-build-cost-r13.ruchy -- --self-test
+--   ruchy run scripts/verify-build-cost-r13.ruchy -- --help
+
+def expected_limits_header (u : ()) : Str :=
+  "# <machine>\t<measure>\t<limit>; see README.md"
+
+def r13_max_wall_s (u : ()) : Str :=
+  "37.0"
+
+def r13_max_rss_mib (u : ()) : Str :=
+  "204.8"
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def get_awk_bin (u : ()) : Result Str IoError :=
+  match env_var "AWK"
+  | Ok v => if v == "" then Ok "awk" else Ok v
+  | Err _ => Ok "awk"
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Prefix relative paths with ./ so awk/test/mktemp never misinterpret leading
+-- '-' as an option or '=' as an awk variable assignment.
+def awk_safe_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; if (substr(p, 1, 1) == \"/\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+-- Strip trailing "/" and "/." components (preserving "/") for symlink checks.
+def normalize_root_path (raw : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1) { if (substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) >= 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else break } if (p == \"\") p = \"/\"; printf \"%s\", p }", raw])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_nl_or_cr (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def has_dotdot_segment (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { p = \"/\" ARGV[1] \"/\"; if (index(p, \"/../\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-build-cost-r13.ruchy -- --check [--] [REPO_ROOT] | --check-measurement <wall_s> <rss_mib> | --self-test")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (awk_safe_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-build-cost-r13: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_nl_or_cr base_tmp_raw)?
+    if nl then
+      let _ := (eprint_line "verify-build-cost-r13: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (awk_safe_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-build-cost-r13.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-build-cost-r13: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (awk_safe_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def reject_symlink_at (path : Str) (relpath : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_p := (awk_safe_path path)?
+  let (lc, _, _) := (exec "test" ["-L", safe_p])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, relpath])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-build-cost-r13: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function trim(s) { sub(/^[ \\t]+/, \"\", s); sub(/[ \\t]+$/, \"\", s); return s } function strip_quotes(s) { s = trim(s); if (length(s) >= 2 && substr(s, 1, 1) == \"\\\"\" && substr(s, length(s), 1) == \"\\\"\") { return substr(s, 2, length(s) - 2) } if (length(s) >= 2 && substr(s, 1, 1) == \"\\047\" && substr(s, length(s), 1) == \"\\047\") { return substr(s, 2, length(s) - 2) } return s } function normalize_dotted(raw, n, i, c, in_dq, in_sq, tok, out) { in_dq = 0; in_sq = 0; tok = \"\"; out = \"\"; n = length(raw); for (i = 1; i <= n; i++) { c = substr(raw, i, 1); if (in_dq) { if (c == \"\\\\\") { fail(\"backslash escape not allowed in TOML key/header: \" raw) } else if (c == \"\\\"\") { tok = tok c; in_dq = 0 } else { tok = tok c } } else if (in_sq) { tok = tok c; if (c == \"\\047\") in_sq = 0 } else { if (c == \"\\\"\") { tok = tok c; in_dq = 1 } else if (c == \"\\047\") { tok = tok c; in_sq = 1 } else if (c == \".\") { tok = strip_quotes(tok); if (tok == \"\") fail(\"empty segment in dotted TOML key/header: \" raw); out = (out == \"\" ? tok : out SEP tok); tok = \"\" } else { tok = tok c } } } if (in_dq || in_sq) fail(\"unterminated quote in TOML key/header: \" raw); tok = strip_quotes(tok); if (tok == \"\") fail(\"empty segment in dotted TOML key/header: \" raw); return (out == \"\" ? tok : out SEP tok) } function strip_line(s, track_depth, n, i, c, c3, q, in_dq, in_sq, esc, out) { in_dq = 0; in_sq = 0; esc = 0; out = \"\"; n = length(s); i = 1; while (i <= n) { c = substr(s, i, 1); c3 = substr(s, i, 3); if (ml_mode == 1) { if (esc) { esc = 0; i++; continue } if (c == \"\\\\\") { esc = 1; i++; continue } if (c == \"\\\"\") { q = 0; while (i + q <= n && substr(s, i + q, 1) == \"\\\"\") q++; if (q > 5) fail(\"malformed multiline basic string delimiter (>5 quotes)\"); if (q >= 3) { ml_mode = 0; out = out \"\\\"\\\"\\\"\" } i += q; continue } i++; continue } if (ml_mode == 2) { if (c == \"\\047\") { q = 0; while (i + q <= n && substr(s, i + q, 1) == \"\\047\") q++; if (q > 5) fail(\"malformed multiline literal string delimiter (>5 quotes)\"); if (q >= 3) { ml_mode = 0; out = out \"\\047\\047\\047\" } i += q; continue } i++; continue } if (in_dq) { out = out c; if (esc) { esc = 0 } else if (c == \"\\\\\") { esc = 1 } else if (c == \"\\\"\") { in_dq = 0 } i++; continue } if (in_sq) { out = out c; if (c == \"\\047\") in_sq = 0; i++; continue } if (c == \"#\") { break } if (c3 == \"\\\"\\\"\\\"\") { ml_mode = 1; out = out \"\\\"\\\"\\\"\"; i += 3; continue } if (c3 == \"\\047\\047\\047\") { ml_mode = 2; out = out \"\\047\\047\\047\"; i += 3; continue } if (c == \"\\\"\") { in_dq = 1; out = out c; i++; continue } if (c == \"\\047\") { in_sq = 1; out = out c; i++; continue } if (track_depth) { if (c == \"[\" || c == \"{\") { val_depth++ } else if (c == \"]\" || c == \"}\") { val_depth--; if (val_depth < 0) fail(\"unmatched closing bracket/brace\") } } out = out c; i++ } if (in_dq || in_sq) fail(\"unterminated single-line string\"); return out } function update_value_depth(v, n, i, c, in_dq, in_sq, esc) { in_dq = 0; in_sq = 0; esc = 0; n = length(v); for (i = 1; i <= n; i++) { c = substr(v, i, 1); if (in_dq) { if (esc) esc = 0; else if (c == \"\\\\\") esc = 1; else if (c == \"\\\"\") in_dq = 0 } else if (in_sq) { if (c == \"\\047\") in_sq = 0 } else { if (c == \"\\\"\") in_dq = 1; else if (c == \"\\047\") in_sq = 1; else if (c == \"[\" || c == \"{\") val_depth++; else if (c == \"]\" || c == \"}\") { val_depth--; if (val_depth < 0) fail(\"unmatched closing bracket/brace in value\") } } } } BEGIN { fname = ENVIRON[\"FNAME\"]; SEP = \"\\037\"; SEC_RELEASE = \"profile\" SEP \"release\"; aborted = 0; ml_mode = 0; val_depth = 0; section = \"\"; seen_release = 0; seen_deps = 0; seen_bdeps = 0; has_strip = 0; has_cgu = 0; has_lto = 0; val_strip = \"\"; val_cgu = \"\"; val_lto = \"\" } { if (NR == 1 && index($0, \"\\357\\273\\277\") == 1) fail(\"UTF-8 BOM not allowed\"); if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); was_nested = (ml_mode != 0 || val_depth > 0); line = trim(strip_line($0, was_nested)); if (was_nested) next; if (line == \"\") next; if (line ~ /^\\[/) { if (line ~ /^\\[\\[[^\\[\\]]+\\]\\]$/) { section = \"[[\" normalize_dotted(substr(line, 3, length(line) - 4)) \"]]\" } else if (line ~ /^\\[[^\\[\\]]+\\]$/) { section = normalize_dotted(substr(line, 2, length(line) - 2)); if (section == SEC_RELEASE) { if (seen_release) fail(\"duplicate [profile.release] section\"); seen_release = 1 } else if (index(section, SEC_RELEASE SEP) == 1) { fail(\"unexpected [profile.release.*] override section\") } else if (section == \"dependencies\") { if (seen_deps) fail(\"duplicate [dependencies] section\"); seen_deps = 1 } else if (section == \"build-dependencies\") { if (seen_bdeps) fail(\"duplicate [build-dependencies] section\"); seen_bdeps = 1 } else if (index(section, \"dependencies\" SEP) == 1 || index(section, \"build-dependencies\" SEP) == 1) { fail(\"build/runtime dependency sub-table not allowed\") } else if (section ~ (\"^target\" SEP \"[^\" SEP \"]+\" SEP \"(dependencies|build-dependencies)\" SEP)) { fail(\"target-scoped dependency sub-table not allowed\") } } else { fail(\"malformed TOML section header: \" line) } next } if (section == \"dependencies\" || section == \"build-dependencies\" || section ~ (\"^target\" SEP \"[^\" SEP \"]+\" SEP \"(dependencies|build-dependencies)$\")) { fail(\"root dependency section must be empty (zero third-party build crates): \" line) } eq = index(line, \"=\"); if (eq > 0) { raw_k = trim(substr(line, 1, eq - 1)); k = normalize_dotted(raw_k); v = trim(substr(line, eq + 1)); full_k = (section == \"\" ? k : section SEP k); if (full_k == \"dependencies\" || index(full_k, \"dependencies\" SEP) == 1 || full_k == \"build-dependencies\" || index(full_k, \"build-dependencies\" SEP) == 1) { fail(\"build/runtime dependency declaration not allowed: \" line) } if (full_k == \"target\" || index(full_k, \"target\" SEP) == 1) { if (full_k !~ (\"^target\" SEP \"[^\" SEP \"]+\" SEP \"dev-dependencies(\" SEP \"|$)\")) { fail(\"target-scoped non-dev dependency declaration not allowed: \" line) } } if (section == \"\") { if (k == \"profile\" || index(k, \"profile\" SEP) == 1) { fail(\"root-level inline/dotted profile override not allowed: \" line) } } else if (section == \"profile\") { if (k == \"release\" || index(k, \"release\" SEP) == 1) { fail(\"inline/dotted [profile] release override not allowed: \" line) } } else if (section == SEC_RELEASE) { if (index(k, SEP) > 0 || k == \"build-override\" || k == \"package\" || v ~ /^[\\{\\[]/) { fail(\"sub-table or inline/array override not allowed in [profile.release]: \" line) } if (k == \"strip\") { if (has_strip) fail(\"duplicate strip key in [profile.release]\"); has_strip = 1; val_strip = v } else if (k == \"codegen-units\") { if (has_cgu) fail(\"duplicate codegen-units key in [profile.release]\"); has_cgu = 1; val_cgu = v } else if (k == \"lto\") { if (has_lto) fail(\"duplicate lto key in [profile.release]\"); has_lto = 1; val_lto = v } } update_value_depth(v) } else if (section == SEC_RELEASE) { fail(\"expected key = value in [profile.release]: \" line) } } END { if (aborted) exit 1; if (ml_mode != 0) { printf(\"verify-build-cost-r13: %s: unterminated multiline string\\n\", fname) > \"/dev/stderr\"; exit 1 } if (val_depth != 0) { printf(\"verify-build-cost-r13: %s: unterminated array or inline table\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!seen_release) { printf(\"verify-build-cost-r13: %s: missing [profile.release] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_strip || val_strip != \"true\") { printf(\"verify-build-cost-r13: %s: [profile.release] must set strip = true (got: %s)\\n\", fname, has_strip ? val_strip : \"<missing>\") > \"/dev/stderr\"; exit 1 } if (!has_cgu || val_cgu != \"2\") { printf(\"verify-build-cost-r13: %s: [profile.release] must set codegen-units = 2 (got: %s)\\n\", fname, has_cgu ? val_cgu : \"<missing>\") > \"/dev/stderr\"; exit 1 } if (!has_lto || (val_lto != \"\\\"off\\\"\" && val_lto != \"\\047off\\047\")) { printf(\"verify-build-cost-r13: %s: [profile.release] must set lto = \\\"off\\\" (got: %s)\\n\", fname, has_lto ? val_lto : \"<missing>\") > \"/dev/stderr\"; exit 1 } printf(\"verify-build-cost-r13: Cargo.toml OK (strip=true, codegen-units=2, lto=\\\"off\\\", deps=0)\\n\") }"
+
+def check_cargo_toml (repo_root : Str) (quiet : Bool) : Result Bool IoError :=
+  let filepath := (join_path repo_root "Cargo.toml")?
+  let sym_ok := (reject_symlink_at filepath "Cargo.toml" "Cargo.toml" quiet)?
+  if !sym_ok then Ok false else
+    let safe_path := (awk_safe_path filepath)?
+    let (fc, _, _) := (exec "test" ["-f", safe_path])?
+    if fc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: missing Cargo.toml: %s\", ARGV[1] }", filepath])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: empty Cargo.toml (anti-vacuity): %s\", ARGV[1] }", filepath])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let awk_bin := (get_awk_bin ())?
+        let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", filepath])?
+        let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", fn_kv, awk_bin, cargo_toml_awk_program (), safe_path])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok false
+        else
+          let _ := if quiet then 0 else
+            let trimmed := (strip_nl aout)?
+            let _ := (print trimmed)?
+            0
+          Ok true
+
+def allowlist_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-build-cost-r13: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; count = 0; has_ruchy = 0 } { if (NR == 1 && index($0, \"\\357\\273\\277\") == 1) fail(\"UTF-8 BOM not allowed\"); if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (substr($0, 1, 1) == \"#\") next; if ($0 !~ /^[a-z][a-z0-9_-]*$/) fail(\"invalid crate name: \" $0); if ($0 !~ /^(ruchy|(ruchy|aprender)(-[a-z0-9]+)+)$/) { fail(\"non-paiml or malformed crate not allowed in allowlist.txt: \" $0) } if ($0 in seen) fail(\"duplicate crate entry: \" $0); seen[$0] = 1; if ($0 == \"ruchy\") has_ruchy = 1; count++ } END { if (aborted) exit 1; if (count == 0) { printf(\"verify-build-cost-r13: %s: zero crate entries (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_ruchy) { printf(\"verify-build-cost-r13: %s: missing required root crate \\047ruchy\\047\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"verify-build-cost-r13: allowlist.txt OK (%d paiml crates, 0 external)\\n\", count) }"
+
+def check_allowlist (repo_root : Str) (quiet : Bool) : Result Bool IoError :=
+  let filepath := (join_path repo_root "allowlist.txt")?
+  let sym_ok := (reject_symlink_at filepath "allowlist.txt" "allowlist.txt" quiet)?
+  if !sym_ok then Ok false else
+    let safe_path := (awk_safe_path filepath)?
+    let (fc, _, _) := (exec "test" ["-f", safe_path])?
+    if fc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: missing allowlist.txt: %s\", ARGV[1] }", filepath])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: empty allowlist.txt (anti-vacuity): %s\", ARGV[1] }", filepath])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let awk_bin := (get_awk_bin ())?
+        let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", filepath])?
+        let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", fn_kv, awk_bin, allowlist_awk_program (), safe_path])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok false
+        else
+          let _ := if quiet then 0 else
+            let trimmed := (strip_nl aout)?
+            let _ := (print trimmed)?
+            0
+          Ok true
+
+def limits_tsv_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-build-cost-r13: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { exp_hdr = ENVIRON[\"EXP_HDR\"]; fname = ENVIRON[\"FNAME\"]; aborted = 0; rows = 0; build_ruchy_rows = 0 } { if (NR == 1 && index($0, \"\\357\\273\\277\") == 1) fail(\"UTF-8 BOM not allowed\"); if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (NR == 1) { if ($0 != exp_hdr) fail(\"unexpected header line on line 1\"); next } if (substr($0, 1, 1) == \"#\") fail(\"comment line only permitted on line 1\"); if (NF != 3) fail(\"expected exactly 3 tab-separated columns, got \" NF); if ($1 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid machine identifier: \" $1); if ($2 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid measure identifier: \" $2); if ($3 !~ /^[1-9][0-9]*$/ || length($3) > 15) { fail(\"limit must be a strictly positive finite integer (<=15 digits): \" $3) } key = $1 \"\\t\" $2; if (key in seen) fail(\"duplicate machine/measure key: \" $1 \" \" $2); seen[key] = 1; rows++; if ($2 == \"build-ruchy\") { build_ruchy_rows++ } } END { if (aborted) exit 1; if (rows == 0) { printf(\"verify-build-cost-r13: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } if (build_ruchy_rows == 0) { printf(\"verify-build-cost-r13: %s: zero build-ruchy rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"verify-build-cost-r13: limits.tsv OK (%d rows, %d build-ruchy rows)\\n\", rows, build_ruchy_rows) }"
+
+def check_limits_tsv (repo_root : Str) (quiet : Bool) : Result Bool IoError :=
+  let relpath := "bench/caps/limits.tsv"
+  let p_bench := (join_path repo_root "bench")?
+  let s1 := (reject_symlink_at p_bench relpath relpath quiet)?
+  if !s1 then Ok false else
+    let p_caps := (join_path repo_root "bench/caps")?
+    let s2 := (reject_symlink_at p_caps relpath relpath quiet)?
+    if !s2 then Ok false else
+      let filepath := (join_path repo_root relpath)?
+      let s3 := (reject_symlink_at filepath relpath relpath quiet)?
+      if !s3 then Ok false else
+        let safe_path := (awk_safe_path filepath)?
+        let (fc, _, _) := (exec "test" ["-f", safe_path])?
+        if fc != 0 then
+          if quiet then Ok false else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: missing bench/caps/limits.tsv: %s\", ARGV[1] }", filepath])?
+            let _ := (eprint_line msg)?
+            Ok false
+        else
+          let (sc, _, _) := (exec "test" ["-s", safe_path])?
+          if sc != 0 then
+            if quiet then Ok false else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: empty bench/caps/limits.tsv (anti-vacuity): %s\", ARGV[1] }", filepath])?
+              let _ := (eprint_line msg)?
+              Ok false
+          else
+            let awk_bin := (get_awk_bin ())?
+            let hdr_kv := (exec_ok "awk" ["BEGIN { printf \"EXP_HDR=%s\", ARGV[1] }", expected_limits_header ()])?
+            let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", filepath])?
+            let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", hdr_kv, fn_kv, awk_bin, "-F", "\t", limits_tsv_awk_program (), safe_path])?
+            if ac != 0 then
+              let _ := if quiet then 0 else (eprint_raw aerr)?
+              Ok false
+            else
+              let _ := if quiet then 0 else
+                let trimmed := (strip_nl aout)?
+                let _ := (print trimmed)?
+                0
+              Ok true
+
+def check_repo (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  if repo_root == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-build-cost-r13: invalid REPO_ROOT: ")?
+      Ok 1
+  else
+    let bad_nl := (has_nl_or_cr repo_root)?
+    if bad_nl then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: invalid REPO_ROOT: %s\", ARGV[1] }", repo_root])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let has_dd := (has_dotdot_segment repo_root)?
+      if has_dd then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: REPO_ROOT must not contain .. segments: %s\", ARGV[1] }", repo_root])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let check_root := (normalize_root_path repo_root)?
+        let safe_root := (awk_safe_path check_root)?
+        let (lc, _, _) := (exec "test" ["-L", safe_root])?
+        if lc == 0 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: REPO_ROOT must not be a symlink: %s\", ARGV[1] }", repo_root])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else
+          let (dc, _, _) := (exec "test" ["-d", safe_root])?
+          if dc != 0 then
+            if quiet then Ok 1 else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: REPO_ROOT is not a directory: %s\", ARGV[1] }", repo_root])?
+              let _ := (eprint_line msg)?
+              Ok 1
+          else
+            let c1 := (check_cargo_toml check_root quiet)?
+            if !c1 then Ok 1 else
+              let c2 := (check_allowlist check_root quiet)?
+              if !c2 then Ok 1 else
+                let c3 := (check_limits_tsv check_root quiet)?
+                if !c3 then Ok 1 else Ok 0
+
+def validate_positive_decimal (label : Str) (val : Str) (quiet : Bool) : Result Bool IoError :=
+  if val == "" then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: invalid %s (empty or multiline): %s\", ARGV[1], ARGV[2] }", label, val])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let bad_nl := (has_nl_or_cr val)?
+    if bad_nl then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: invalid %s (empty or multiline): %s\", ARGV[1], ARGV[2] }", label, val])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (vc, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (length(s) <= 32 && s ~ /^[0-9]+(\\.[0-9]+)?$/) exit 0; exit 1 }", val])?
+      if vc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: invalid %s (must be finite positive decimal): %s\", ARGV[1], ARGV[2] }", label, val])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def measurement_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-build-cost-r13: %s\\n\", msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function dec_int(s, p, ip) { p = index(s, \".\"); ip = (p > 0 ? substr(s, 1, p - 1) : s); sub(/^0+/, \"\", ip); return (ip == \"\" ? \"0\" : ip) } function dec_frac(s, p, fp) { p = index(s, \".\"); if (p == 0) return \"\"; fp = substr(s, p + 1); sub(/0+$/, \"\", fp); return fp } function dec_is_positive(s) { return (dec_int(s) != \"0\" || dec_frac(s) != \"\") } function cmp_decimal(a, b, ia, ib, fa, fb) { ia = dec_int(a); ib = dec_int(b); if (length(ia) != length(ib)) return (length(ia) < length(ib) ? -1 : 1); if ((\"x\" ia) != (\"x\" ib)) return ((\"x\" ia) < (\"x\" ib) ? -1 : 1); fa = dec_frac(a); fb = dec_frac(b); if ((\"x\" fa) != (\"x\" fb)) return ((\"x\" fa) < (\"x\" fb) ? -1 : 1); return 0 } BEGIN { aborted = 0; ws = ENVIRON[\"WALL_S\"]; rs = ENVIRON[\"RSS_MIB\"]; mw = ENVIRON[\"MAX_WALL\"]; mr = ENVIRON[\"MAX_RSS\"]; if (ws !~ /^[0-9]+(\\.[0-9]+)?$/) fail(\"invalid wall_s: \" ws); if (rs !~ /^[0-9]+(\\.[0-9]+)?$/) fail(\"invalid rss_mib: \" rs); if (!dec_is_positive(ws)) fail(\"wall_s must be strictly positive: \" ws); if (!dec_is_positive(rs)) fail(\"rss_mib must be strictly positive: \" rs); if (cmp_decimal(ws, mw) > 0) { fail(sprintf(\"wall_s %s exceeds R13 target %s s\", ws, mw)) } if (cmp_decimal(rs, mr) > 0) { fail(sprintf(\"rss_mib %s exceeds R13 target %s MiB (0.2 GiB)\", rs, mr)) } printf(\"verify-build-cost-r13: measurement OK (wall_s=%s <= %s s, rss_mib=%s <= %s MiB)\\n\", ws, mw, rs, mr); exit 0 } END { if (aborted) exit 1 }"
+
+def check_measurement (wall_s : Str) (rss_mib : Str) (quiet : Bool) : Result Int IoError :=
+  let ok_w := (validate_positive_decimal "wall_s" wall_s quiet)?
+  if !ok_w then Ok 1 else
+    let ok_r := (validate_positive_decimal "rss_mib" rss_mib quiet)?
+    if !ok_r then Ok 1 else
+      let awk_bin := (get_awk_bin ())?
+      let w_kv := (exec_ok "awk" ["BEGIN { printf \"WALL_S=%s\", ARGV[1] }", wall_s])?
+      let r_kv := (exec_ok "awk" ["BEGIN { printf \"RSS_MIB=%s\", ARGV[1] }", rss_mib])?
+      let mw_kv := (exec_ok "awk" ["BEGIN { printf \"MAX_WALL=%s\", ARGV[1] }", r13_max_wall_s ()])?
+      let mr_kv := (exec_ok "awk" ["BEGIN { printf \"MAX_RSS=%s\", ARGV[1] }", r13_max_rss_mib ()])?
+      let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", w_kv, r_kv, mw_kv, mr_kv, awk_bin, measurement_awk_program ()])?
+      if ac != 0 then
+        let _ := if quiet then 0 else (eprint_raw aerr)?
+        Ok 1
+      else
+        let _ := if quiet then 0 else
+          let trimmed := (strip_nl aout)?
+          let _ := (print trimmed)?
+          0
+        Ok 0
+
+def write_valid_fixture (dir : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dir "bench/caps")?])?
+  let cargo_body := "[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\n\n[dependencies]\n# None.\n\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n"
+  let _ := (write_file (join_path dir "Cargo.toml")? cargo_body)?
+  let allow_body := "# paiml crates only\naprender-fft\nruchy\nruchy-kernels\n"
+  let _ := (write_file (join_path dir "allowlist.txt")? allow_body)?
+  let limits_body := (exec_ok "awk" ["BEGIN { printf \"%s\\naarch64\\tbuild-ruchy\\t14656598766\\nx86_64\\tbuild-ruchy\\t15036227250\\n\", ARGV[1] }", expected_limits_header ()])?
+  let _ := (write_file (join_path dir "bench/caps/limits.tsv")? limits_body)?
+  Ok 0
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected pass but failed\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_fail_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected failure but succeeded\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def has_awk_variant (bin : Str) : Result Bool IoError :=
+  match exec bin ["BEGIN { exit 0 }"]
+  | Ok (0, _, _) => Ok true
+  | _ => Ok false
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let mut pass_cnt := 0
+  let mut total_cnt := 0
+
+  let good := (join_path tmp_work "good")?
+  let _ := (write_valid_fixture good)?
+
+  -- 1. Valid fixture passes --check
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "valid-fixture" (run_main_argv ["--check", good] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 2-4. Missing files fail
+  let f_miss_cargo := (join_path tmp_work "miss-cargo")?
+  let _ := (write_valid_fixture f_miss_cargo)?
+  let _ := (remove_file (join_path f_miss_cargo "Cargo.toml")?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "missing-cargo-toml" (run_main_argv ["--check", f_miss_cargo] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_miss_allow := (join_path tmp_work "miss-allow")?
+  let _ := (write_valid_fixture f_miss_allow)?
+  let _ := (remove_file (join_path f_miss_allow "allowlist.txt")?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "missing-allowlist" (run_main_argv ["--check", f_miss_allow] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_miss_limits := (join_path tmp_work "miss-limits")?
+  let _ := (write_valid_fixture f_miss_limits)?
+  let _ := (remove_file (join_path f_miss_limits "bench/caps/limits.tsv")?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "missing-limits" (run_main_argv ["--check", f_miss_limits] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 5-7. Empty files fail (anti-vacuity)
+  let f_empty_cargo := (join_path tmp_work "empty-cargo")?
+  let _ := (write_valid_fixture f_empty_cargo)?
+  let _ := (write_file (join_path f_empty_cargo "Cargo.toml")? "")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "empty-cargo-toml" (run_main_argv ["--check", f_empty_cargo] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_empty_allow := (join_path tmp_work "empty-allow")?
+  let _ := (write_valid_fixture f_empty_allow)?
+  let _ := (write_file (join_path f_empty_allow "allowlist.txt")? "")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "empty-allowlist" (run_main_argv ["--check", f_empty_allow] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_empty_limits := (join_path tmp_work "empty-limits")?
+  let _ := (write_valid_fixture f_empty_limits)?
+  let _ := (write_file (join_path f_empty_limits "bench/caps/limits.tsv")? "")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "empty-limits" (run_main_argv ["--check", f_empty_limits] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 8-13. allowlist.txt failure modes
+  let f_allow_comments := (join_path tmp_work "allow-comments")?
+  let _ := (write_valid_fixture f_allow_comments)?
+  let _ := (write_file (join_path f_allow_comments "allowlist.txt")? "# only comments\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-comment-only" (run_main_argv ["--check", f_allow_comments] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_allow_dup := (join_path tmp_work "allow-dup")?
+  let _ := (write_valid_fixture f_allow_dup)?
+  let _ := (write_file (join_path f_allow_dup "allowlist.txt")? "ruchy\nruchy\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-duplicate" (run_main_argv ["--check", f_allow_dup] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_allow_ext := (join_path tmp_work "allow-ext")?
+  let _ := (write_valid_fixture f_allow_ext)?
+  let _ := (write_file (join_path f_allow_ext "allowlist.txt")? "ruchy\nserde\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-external-crate" (run_main_argv ["--check", f_allow_ext] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_allow_noruchy := (join_path tmp_work "allow-noruchy")?
+  let _ := (write_valid_fixture f_allow_noruchy)?
+  let _ := (write_file (join_path f_allow_noruchy "allowlist.txt")? "aprender-fft\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-missing-ruchy" (run_main_argv ["--check", f_allow_noruchy] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_allow_badname := (join_path tmp_work "allow-badname")?
+  let _ := (write_valid_fixture f_allow_badname)?
+  let _ := (write_file (join_path f_allow_badname "allowlist.txt")? "ruchy\nBadCrate\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-invalid-name" (run_main_argv ["--check", f_allow_badname] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_allow_ctrl := (join_path tmp_work "allow-ctrl")?
+  let _ := (write_valid_fixture f_allow_ctrl)?
+  let _ := (write_file (join_path f_allow_ctrl "allowlist.txt")? "ruchy\r\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-control-char" (run_main_argv ["--check", f_allow_ctrl] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 14-20. Cargo.toml [profile.release] and [dependencies] failure modes
+  let f_no_rel := (join_path tmp_work "no-rel")?
+  let _ := (write_valid_fixture f_no_rel)?
+  let _ := (write_file (join_path f_no_rel "Cargo.toml")? "[package]\nname = \"ruchy\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-missing-profile-release" (run_main_argv ["--check", f_no_rel] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bad_strip := (join_path tmp_work "bad-strip")?
+  let _ := (write_valid_fixture f_bad_strip)?
+  let _ := (write_file (join_path f_bad_strip "Cargo.toml")? "[profile.release]\nstrip = false\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-strip-false" (run_main_argv ["--check", f_bad_strip] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bad_cgu := (join_path tmp_work "bad-cgu")?
+  let _ := (write_valid_fixture f_bad_cgu)?
+  let _ := (write_file (join_path f_bad_cgu "Cargo.toml")? "[profile.release]\nstrip = true\ncodegen-units = 16\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-cgu-16" (run_main_argv ["--check", f_bad_cgu] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bad_lto := (join_path tmp_work "bad-lto")?
+  let _ := (write_valid_fixture f_bad_lto)?
+  let _ := (write_file (join_path f_bad_lto "Cargo.toml")? "[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"fat\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-lto-fat" (run_main_argv ["--check", f_bad_lto] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_nonempty_deps := (join_path tmp_work "nonempty-deps")?
+  let _ := (write_valid_fixture f_nonempty_deps)?
+  let _ := (write_file (join_path f_nonempty_deps "Cargo.toml")? "[dependencies]\nserde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-nonempty-dependencies" (run_main_argv ["--check", f_nonempty_deps] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_dup_key := (join_path tmp_work "dup-key")?
+  let _ := (write_valid_fixture f_dup_key)?
+  let _ := (write_file (join_path f_dup_key "Cargo.toml")? "[profile.release]\nstrip = true\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-duplicate-release-key" (run_main_argv ["--check", f_dup_key] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_cargo_ctrl := (join_path tmp_work "cargo-ctrl")?
+  let _ := (write_valid_fixture f_cargo_ctrl)?
+  let _ := (write_file (join_path f_cargo_ctrl "Cargo.toml")? "[profile.release]\r\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-control-char" (run_main_argv ["--check", f_cargo_ctrl] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 21-28. bench/caps/limits.tsv failure modes
+  let hdr := expected_limits_header ()
+  let f_lim_hdr := (join_path tmp_work "lim-hdr")?
+  let _ := (write_valid_fixture f_lim_hdr)?
+  let _ := (write_file (join_path f_lim_hdr "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-header-only" (run_main_argv ["--check", f_lim_hdr] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_nobuild := (join_path tmp_work "lim-nobuild")?
+  let _ := (write_valid_fixture f_lim_nobuild)?
+  let _ := (write_file (join_path f_lim_nobuild "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbinary-bytes\\t5195505\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-missing-build-ruchy" (run_main_argv ["--check", f_lim_nobuild] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_zero := (join_path tmp_work "lim-zero")?
+  let _ := (write_valid_fixture f_lim_zero)?
+  let _ := (write_file (join_path f_lim_zero "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbuild-ruchy\\t0\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-zero" (run_main_argv ["--check", f_lim_zero] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_neg := (join_path tmp_work "lim-neg")?
+  let _ := (write_valid_fixture f_lim_neg)?
+  let _ := (write_file (join_path f_lim_neg "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbuild-ruchy\\t-42\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-negative" (run_main_argv ["--check", f_lim_neg] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_nan := (join_path tmp_work "lim-nan")?
+  let _ := (write_valid_fixture f_lim_nan)?
+  let _ := (write_file (join_path f_lim_nan "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbuild-ruchy\\tNaN\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-nan" (run_main_argv ["--check", f_lim_nan] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_dup := (join_path tmp_work "lim-dup")?
+  let _ := (write_valid_fixture f_lim_dup)?
+  let _ := (write_file (join_path f_lim_dup "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbuild-ruchy\\t100\\nx86_64\\tbuild-ruchy\\t200\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-duplicate-key" (run_main_argv ["--check", f_lim_dup] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_lim_cols := (join_path tmp_work "lim-cols")?
+  let _ := (write_valid_fixture f_lim_cols)?
+  let _ := (write_file (join_path f_lim_cols "bench/caps/limits.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\nx86_64\\tbuild-ruchy\\n\", ARGV[1] }", hdr])?)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-bad-columns" (run_main_argv ["--check", f_lim_cols] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_symlink := (join_path tmp_work "symlink-allow")?
+  let _ := (write_valid_fixture f_symlink)?
+  let _ := (remove_file (join_path f_symlink "allowlist.txt")?)?
+  let _ := (exec_ok "ln" ["-s", "--", (join_path good "allowlist.txt")?, (join_path f_symlink "allowlist.txt")?])?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-allowlist" (run_main_argv ["--check", f_symlink] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 29-44. --check-measurement pass & failure modes
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "meas-within-target" (run_main_argv ["--check-measurement", "30.5", "180.25"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "meas-exact-boundary" (run_main_argv ["--check-measurement", "37.0", "204.8"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-over-wall" (run_main_argv ["--check-measurement", "37.01", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-over-rss" (run_main_argv ["--check-measurement", "30.0", "204.81"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-missing-args" (run_main_argv ["--check-measurement"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-one-arg" (run_main_argv ["--check-measurement", "30.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-extra-arg" (run_main_argv ["--check-measurement", "30.0", "180.0", "1"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-empty-wall" (run_main_argv ["--check-measurement", "", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-zero-wall" (run_main_argv ["--check-measurement", "0", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-zero-rss" (run_main_argv ["--check-measurement", "10.0", "0.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-neg-wall" (run_main_argv ["--check-measurement", "-1.5", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-nan" (run_main_argv ["--check-measurement", "NaN", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-inf" (run_main_argv ["--check-measurement", "10.0", "Inf"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-sci-notation" (run_main_argv ["--check-measurement", "1e1", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-multiline-wall" (run_main_argv ["--check-measurement", "10.0\n20.0", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-multiline-rss" (run_main_argv ["--check-measurement", "10.0", "100.0\n200.0"] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 45-50. Empty REPO_ROOT and symlinked REPO_ROOT / dotdot guards
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "empty-repo-root" (run_main_argv ["--check", ""] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let sym_repo := (join_path tmp_work "sym-repo")?
+  let _ := (exec_ok "ln" ["-s", "--", good, sym_repo])?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-repo-root" (run_main_argv ["--check", sym_repo] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-repo-root-trailing-slash" (run_main_argv ["--check", (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_repo])?] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-repo-root-trailing-dot" (run_main_argv ["--check", (exec_ok "awk" ["BEGIN { printf \"%s/.\", ARGV[1] }", sym_repo])?] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-repo-root-trailing-dot-slash" (run_main_argv ["--check", (exec_ok "awk" ["BEGIN { printf \"%s/./\", ARGV[1] }", sym_repo])?] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "symlink-repo-root-dotdot" (run_main_argv ["--check", (exec_ok "awk" ["BEGIN { printf \"%s/bench/..\", ARGV[1] }", sym_repo])?] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 51-53. UTF-8 BOM guards
+  let f_bom_cargo := (join_path tmp_work "bom-cargo")?
+  let _ := (write_valid_fixture f_bom_cargo)?
+  let bom_cargo := (exec_ok "awk" ["BEGIN { printf \"\\357\\273\\277[dependencies]\\nserde = \\\"1.0\\\"\\n[profile.release]\\nstrip = true\\ncodegen-units = 2\\nlto = \\\"off\\\"\\n\" }"])?
+  let _ := (write_file (join_path f_bom_cargo "Cargo.toml")? bom_cargo)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-utf8-bom-dep" (run_main_argv ["--check", f_bom_cargo] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bom_allow := (join_path tmp_work "bom-allow")?
+  let _ := (write_valid_fixture f_bom_allow)?
+  let bom_allow := (exec_ok "awk" ["BEGIN { printf \"\\357\\273\\277ruchy\\n\" }"])?
+  let _ := (write_file (join_path f_bom_allow "allowlist.txt")? bom_allow)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-utf8-bom" (run_main_argv ["--check", f_bom_allow] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bom_limits := (join_path tmp_work "bom-limits")?
+  let _ := (write_valid_fixture f_bom_limits)?
+  let bom_limits := (exec_ok "awk" ["BEGIN { printf \"\\357\\273\\277%s\\nx86_64\\tbuild-ruchy\\t15036227250\\n\", ARGV[1] }", hdr])?
+  let _ := (write_file (join_path f_bom_limits "bench/caps/limits.tsv")? bom_limits)?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "limits-utf8-bom" (run_main_argv ["--check", f_bom_limits] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 54-75. Adversarial TOML dependency/profile bypasses
+  let f_ml_arr_root := (join_path tmp_work "ml-arr-root")?
+  let _ := (write_valid_fixture f_ml_arr_root)?
+  let _ := (write_file (join_path f_ml_arr_root "Cargo.toml")? "unused = [\n  [1]\n]\ndependencies = { serde = \"1.0\" }\n[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-multiline-array-root-dep" (run_main_argv ["--check", f_ml_arr_root] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_ml_arr_rel := (join_path tmp_work "ml-arr-rel")?
+  let _ := (write_valid_fixture f_ml_arr_rel)?
+  let _ := (write_file (join_path f_ml_arr_rel "Cargo.toml")? "[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\nunused = [\n  [1]\n]\nbuild-override.codegen-units = 1\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-multiline-array-release-override" (run_main_argv ["--check", f_ml_arr_rel] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_ml_arr_eq := (join_path tmp_work "ml-arr-eq")?
+  let _ := (write_valid_fixture f_ml_arr_eq)?
+  let _ := (write_file (join_path f_ml_arr_eq "Cargo.toml")? "[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\ninclude = [\n  \"a=b\",\n]\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "cargo-multiline-array-with-equals-valid" (run_main_argv ["--check", f_ml_arr_eq] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_ml_4q := (join_path tmp_work "ml-4q")?
+  let _ := (write_valid_fixture f_ml_4q)?
+  let _ := (write_file (join_path f_ml_4q "Cargo.toml")? "[package]\nname = \"ruchy\"\nversion = \"5.22.0\"\ndescription = \"\"\"\nfoo\"\"\"\" # \" \"\"\"\n[dependencies]\nserde = \"1.0\"\n[profile.release]\nstrip = false\ncodegen-units = 16\nlto = \"fat\"\n[package.metadata]\nspoof = \"\"\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n[package]\n\"\"\" # \"\"\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-ml-4quote-desync" (run_main_argv ["--check", f_ml_4q] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_ml_sq4 := (join_path tmp_work "ml-sq4")?
+  let _ := (write_valid_fixture f_ml_sq4)?
+  let _ := (write_file (join_path f_ml_sq4 "Cargo.toml")? "[package]\nname = \"ruchy\"\ndescription = '''\nfoo'''' # ' '''\n[dependencies]\nserde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-ml-literal-4quote-desync" (run_main_argv ["--check", f_ml_sq4] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_target_inline := (join_path tmp_work "target-inline")?
+  let _ := (write_valid_fixture f_target_inline)?
+  let _ := (write_file (join_path f_target_inline "Cargo.toml")? "[target.'cfg(unix)']\ndependencies = { serde = \"1.0\" }\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-target-inline-dep" (run_main_argv ["--check", f_target_inline] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_target_dotted := (join_path tmp_work "target-dotted")?
+  let _ := (write_valid_fixture f_target_dotted)?
+  let _ := (write_file (join_path f_target_dotted "Cargo.toml")? "[target.'cfg(unix)']\ndependencies.serde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-target-dotted-dep" (run_main_argv ["--check", f_target_dotted] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_target_parent := (join_path tmp_work "target-parent")?
+  let _ := (write_valid_fixture f_target_parent)?
+  let _ := (write_file (join_path f_target_parent "Cargo.toml")? "[target]\n'cfg(unix)'.dependencies.serde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-target-parent-dotted-dep" (run_main_argv ["--check", f_target_parent] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_root_target := (join_path tmp_work "root-target")?
+  let _ := (write_valid_fixture f_root_target)?
+  let _ := (write_file (join_path f_root_target "Cargo.toml")? "target = { \"cfg(all())\" = { dependencies = { serde = \"1.0\" } } }\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-root-target-inline-dep" (run_main_argv ["--check", f_root_target] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_qdot_rel := (join_path tmp_work "qdot-rel")?
+  let _ := (write_valid_fixture f_qdot_rel)?
+  let _ := (write_file (join_path f_qdot_rel "Cargo.toml")? "[\"profile.release\"]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-quoted-dotted-profile-release" (run_main_argv ["--check", f_qdot_rel] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_uesc_dep := (join_path tmp_work "uesc-dep")?
+  let _ := (write_valid_fixture f_uesc_dep)?
+  let _ := (write_file (join_path f_uesc_dep "Cargo.toml")? "[\"\\u0064ependencies\"]\nserde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-unicode-escape-dep" (run_main_argv ["--check", f_uesc_dep] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_rel_bo_dot := (join_path tmp_work "rel-bo-dot")?
+  let _ := (write_valid_fixture f_rel_bo_dot)?
+  let _ := (write_file (join_path f_rel_bo_dot "Cargo.toml")? "[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\nbuild-override.codegen-units = 1\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-release-build-override-dotted" (run_main_argv ["--check", f_rel_bo_dot] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_rel_bo_inl := (join_path tmp_work "rel-bo-inl")?
+  let _ := (write_valid_fixture f_rel_bo_inl)?
+  let _ := (write_file (join_path f_rel_bo_inl "Cargo.toml")? "[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\nbuild-override = { codegen-units = 1 }\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-release-build-override-inline" (run_main_argv ["--check", f_rel_bo_inl] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_dep_sub := (join_path tmp_work "dep-sub")?
+  let _ := (write_valid_fixture f_dep_sub)?
+  let _ := (write_file (join_path f_dep_sub "Cargo.toml")? "[dependencies.ruchy-kernels]\npath = \"crates/ruchy-kernels\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-dep-subtable" (run_main_argv ["--check", f_dep_sub] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bdep := (join_path tmp_work "bdep")?
+  let _ := (write_valid_fixture f_bdep)?
+  let _ := (write_file (join_path f_bdep "Cargo.toml")? "[build-dependencies]\ncc = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-build-dependencies" (run_main_argv ["--check", f_bdep] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_tdep := (join_path tmp_work "tdep")?
+  let _ := (write_valid_fixture f_tdep)?
+  let _ := (write_file (join_path f_tdep "Cargo.toml")? "[target.'cfg(all())'.dependencies]\nserde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-target-dependencies" (run_main_argv ["--check", f_tdep] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_qdep := (join_path tmp_work "qdep")?
+  let _ := (write_valid_fixture f_qdep)?
+  let _ := (write_file (join_path f_qdep "Cargo.toml")? "[\"dependencies\"]\nserde = \"1.0\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-quoted-dependencies" (run_main_argv ["--check", f_qdep] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_sprel := (join_path tmp_work "sprel")?
+  let _ := (write_valid_fixture f_sprel)?
+  let _ := (write_file (join_path f_sprel "Cargo.toml")? "[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n[profile . release]\nlto = \"fat\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-spaced-duplicate-release" (run_main_argv ["--check", f_sprel] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_inline_dep := (join_path tmp_work "inline-dep")?
+  let _ := (write_valid_fixture f_inline_dep)?
+  let _ := (write_file (join_path f_inline_dep "Cargo.toml")? "dependencies = { serde = \"1.0\" }\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-root-inline-dependencies" (run_main_argv ["--check", f_inline_dep] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_inline_rel := (join_path tmp_work "inline-rel")?
+  let _ := (write_valid_fixture f_inline_rel)?
+  let _ := (write_file (join_path f_inline_rel "Cargo.toml")? "[profile]\nrelease = { strip = false, codegen-units = 16, lto = \"fat\" }\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-profile-inline-release" (run_main_argv ["--check", f_inline_rel] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_ml_spoof := (join_path tmp_work "ml-spoof")?
+  let _ := (write_valid_fixture f_ml_spoof)?
+  let _ := (write_file (join_path f_ml_spoof "Cargo.toml")? "[package]\ndescription = \"\"\"\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n\"\"\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-multiline-string-spoof" (run_main_argv ["--check", f_ml_spoof] true)?)? then pass_cnt + 1 else pass_cnt
+
+  let f_bad_arr := (join_path tmp_work "bad-arr")?
+  let _ := (write_valid_fixture f_bad_arr)?
+  let _ := (write_file (join_path f_bad_arr "Cargo.toml")? "[[a]] [[b]]\n[profile.release]\nstrip = true\ncodegen-units = 2\nlto = \"off\"\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "cargo-malformed-array-header" (run_main_argv ["--check", f_bad_arr] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 76. Malformed allowlist double-hyphen
+  let f_allow_dbl := (join_path tmp_work "allow-dbl")?
+  let _ := (write_valid_fixture f_allow_dbl)?
+  let _ := (write_file (join_path f_allow_dbl "allowlist.txt")? "ruchy\nruchy--\n")?
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "allowlist-double-hyphen" (run_main_argv ["--check", f_allow_dbl] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 77-79. Exact decimal boundary rounding (immune to IEEE-754 binary64)
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-ulp-over-wall" (run_main_argv ["--check-measurement", "37.000000000000003", "180.0"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_fail_rc "meas-ulp-over-rss" (run_main_argv ["--check-measurement", "30.0", "204.80000000000001"] true)?)? then pass_cnt + 1 else pass_cnt
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "meas-exact-boundary-trailing-zeros" (run_main_argv ["--check-measurement", "37.000000000000000", "204.800000000000000"] true)?)? then pass_cnt + 1 else pass_cnt
+
+  -- 80-81. Dash-prefixed TMPDIR & relative dash-prefixed REPO_ROOT via child process
+  let dash_parent := (join_path tmp_work "dash-parent")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dash_parent "-dash-tmp")?, (join_path dash_parent "-dash-repo")?])?
+  let _ := (write_valid_fixture (join_path dash_parent "-dash-repo")?)?
+
+  let rc_dash_check := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", self_exe, "run", self_script, "--", "--check", "--", "-dash-repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", self_exe, "--check", "--", "-dash-repo"])?
+    c
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "dash-prefixed-tmpdir-and-repo" rc_dash_check)? then pass_cnt + 1 else pass_cnt
+
+  let no_dash_recurse := match env_var "VERIFY_BUILD_COST_R13_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  let rc_dash_workdir := if no_dash_recurse then
+    0
+  else if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", "VERIFY_BUILD_COST_R13_NO_DASH_TMPDIR_RECURSE=1", self_exe, "run", self_script, "--", "--self-test"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", "VERIFY_BUILD_COST_R13_NO_DASH_TMPDIR_RECURSE=1", self_exe, "--self-test"])?
+    c
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "dash-prefixed-tmpdir-make-work-dir" rc_dash_workdir)? then pass_cnt + 1 else pass_cnt
+
+  -- 82. '='-containing relative REPO_ROOT (awk must not treat as var=val)
+  let eq_parent := (join_path tmp_work "eq-parent")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path eq_parent "a=b")?])?
+  let _ := (write_valid_fixture (join_path eq_parent "a=b")?)?
+  let rc_eq := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", eq_parent, self_exe, "run", self_script, "--", "--check", "a=b"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", eq_parent, self_exe, "--check", "a=b"])?
+    c
+  total_cnt := total_cnt + 1
+  pass_cnt := if (expect_pass_rc "equals-in-relative-repo-path" rc_eq)? then pass_cnt + 1 else pass_cnt
+
+  -- 83-86. gawk and mawk compatibility (when available)
+  let has_gawk := (has_awk_variant "gawk")?
+  let _ := if has_gawk then
+    let rc_gc := if self_script != "" then
+      let (c, _, _) := (exec "env" ["AWK=gawk", self_exe, "run", self_script, "--", "--check", good])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["AWK=gawk", self_exe, "--check", good])?
+      c
+    total_cnt := total_cnt + 1
+    pass_cnt := if (expect_pass_rc "gawk-check" rc_gc)? then pass_cnt + 1 else pass_cnt
+    let rc_gm := if self_script != "" then
+      let (c, _, _) := (exec "env" ["AWK=gawk", self_exe, "run", self_script, "--", "--check-measurement", "30.0", "180.0"])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["AWK=gawk", self_exe, "--check-measurement", "30.0", "180.0"])?
+      c
+    total_cnt := total_cnt + 1
+    pass_cnt := if (expect_pass_rc "gawk-measurement" rc_gm)? then pass_cnt + 1 else pass_cnt
+    0
+  else
+    0
+
+  let has_mawk := (has_awk_variant "mawk")?
+  let _ := if has_mawk then
+    let rc_mc := if self_script != "" then
+      let (c, _, _) := (exec "env" ["AWK=mawk", self_exe, "run", self_script, "--", "--check", good])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["AWK=mawk", self_exe, "--check", good])?
+      c
+    total_cnt := total_cnt + 1
+    pass_cnt := if (expect_pass_rc "mawk-check" rc_mc)? then pass_cnt + 1 else pass_cnt
+    let rc_mm := if self_script != "" then
+      let (c, _, _) := (exec "env" ["AWK=mawk", self_exe, "run", self_script, "--", "--check-measurement", "30.0", "180.0"])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["AWK=mawk", self_exe, "--check-measurement", "30.0", "180.0"])?
+      c
+    total_cnt := total_cnt + 1
+    pass_cnt := if (expect_pass_rc "mawk-measurement" rc_mm)? then pass_cnt + 1 else pass_cnt
+    0
+  else
+    0
+
+  if pass_cnt != total_cnt then
+    Ok 1
+  else
+    let p_s := (int_to_str pass_cnt)?
+    let t_s := (int_to_str total_cnt)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: self-test OK (%d/%d assertions passed)\", ARGV[1] + 0, ARGV[2] + 0 }", p_s, t_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-build-cost-r13: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        check_repo "." quiet
+      else if argv.len == 2 then
+        if argv[1] == "--" then
+          check_repo "." quiet
+        else
+          check_repo argv[1] quiet
+      else if argv.len == 3 then
+        if argv[1] == "--" then
+          check_repo argv[2] quiet
+        else
+          usage_err quiet
+      else
+        usage_err quiet
+    else if mode == "--check-measurement" then
+      if argv.len == 3 then
+        check_measurement argv[1] argv[2] quiet
+      else
+        usage_err quiet
+    else if mode == "-h" || mode == "--help" then
+      usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-build-cost-r13: unexpected runtime or I/O error"
+    exit 1
