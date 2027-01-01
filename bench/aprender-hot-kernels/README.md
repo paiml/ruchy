@@ -55,6 +55,6 @@ cargo run --release -- --bench
 Run the repository zero-Python structural verifier:
 
 ```bash
-scripts/verify-aprender-hot-kernels.sh --self-test
-scripts/verify-aprender-hot-kernels.sh --check
+ruchy run scripts/verify-aprender-hot-kernels.ruchy -- --self-test
+ruchy run scripts/verify-aprender-hot-kernels.ruchy -- --check
 ```
