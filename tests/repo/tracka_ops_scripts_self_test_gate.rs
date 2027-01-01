@@ -43,14 +43,15 @@ fn tracka_ops_scripts_pass_syntax_and_self_test() {
         );
     }
 
-    let ft = Command::new("bash")
-        .arg("scripts/tests/file-ticket_test.sh")
-        .env("RUCHY", env!("CARGO_BIN_EXE_ruchy"))
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    let ft = Command::new(bin)
+        .args(["run", "scripts/tests/file-ticket_test.ruchy"])
+        .env("RUCHY", bin)
         .output()
-        .expect("file-ticket_test.sh");
+        .expect("file-ticket_test.ruchy");
     assert!(
         ft.status.success(),
-        "scripts/tests/file-ticket_test.sh failed: stdout={} stderr={}",
+        "scripts/tests/file-ticket_test.ruchy failed: stdout={} stderr={}",
         String::from_utf8_lossy(&ft.stdout),
         String::from_utf8_lossy(&ft.stderr)
     );

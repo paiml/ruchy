@@ -128,4 +128,6 @@ wave1300_ruchy_script_gate! {
     wave1300_binary_snapshot_fresh => "scripts/binary_snapshot_fresh.ruchy",
     wave1300_deploy_cadence_gate => "scripts/deploy-cadence-gate.ruchy",
     wave1300_bench_vs_rust_c_verify => "bench/vs_rust_c/verify.ruchy",
+    wave1300_file_ticket_test => "scripts/tests/file-ticket_test.ruchy",
+    wave1300_prelude_surface => "prelude/surface.ruchy",
 }
