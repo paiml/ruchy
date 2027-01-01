@@ -720,7 +720,7 @@ def run_self_test_for_awk (a : Str) (tmp_work : Str) (self_exe : Str) (self_scri
 
     -- 29. Empty REPO_ROOT fails closed (never falls back to '.')
     let awk_kv := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN=%s\", ARGV[1] }", a])?
-    let rc29 := (run_child_in_dir base awk_kv "LC_ALL=C" "LC_ALL=C" self_exe self_script "--check" "" true)?
+    let rc29 := (run_child_in_dir f_ok awk_kv "LC_ALL=C" "LC_ALL=C" self_exe self_script "--check" "" true)?
     let r29 := (expect_fail_case "empty REPO_ROOT fails closed" rc29)?
     pass_count := if r29 then pass_count + 1 else pass_count
     fail_count := if r29 then fail_count else fail_count + 1

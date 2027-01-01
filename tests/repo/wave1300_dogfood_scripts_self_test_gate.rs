@@ -2,6 +2,42 @@
 
 use std::process::Command;
 
+fn assert_ruchy_script_passes(rscript: &str) {
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    let chk = Command::new(bin)
+        .args(["check", rscript])
+        .output()
+        .expect("ruchy check");
+    assert!(
+        chk.status.success(),
+        "ruchy check {rscript} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
+    );
+    let st = Command::new(bin)
+        .args(["run", rscript, "--", "--self-test"])
+        .env("RUCHY", bin)
+        .output()
+        .expect("ruchy run --self-test");
+    assert!(
+        st.status.success(),
+        "ruchy run {rscript} -- --self-test failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&st.stdout),
+        String::from_utf8_lossy(&st.stderr)
+    );
+}
+
+macro_rules! wave1300_ruchy_script_gate {
+    ($($name:ident => $path:literal),+ $(,)?) => {
+        $(
+            #[test]
+            fn $name() {
+                assert_ruchy_script_passes($path);
+            }
+        )+
+    };
+}
+
 #[test]
 fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
     let bin = env!("CARGO_BIN_EXE_ruchy");
@@ -34,61 +70,6 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         );
     }
 
-    for rscript in [
-        "scripts/wasm32-build.ruchy",
-        "scripts/verify-vs-rust.ruchy",
-        "scripts/probar-wasm-smoke.ruchy",
-        "scripts/verify-loc-budget.ruchy",
-        "scripts/dogfood-gates.ruchy",
-        "scripts/verify-sh-count-ratchet.ruchy",
-        "scripts/verify-tutorials.ruchy",
-        "scripts/verify-vs-rust-speedup.ruchy",
-        "scripts/verify-self-play-scorecard.ruchy",
-        "scripts/bench-vs-rust-hot.ruchy",
-        "scripts/verify-readme-shacl.ruchy",
-        "scripts/verify-lang-next-corpus.ruchy",
-        "scripts/verify-release-caps-ratchet.ruchy",
-        "scripts/verify-getting-started-3steps.ruchy",
-        "scripts/verify-ptx-timing-receipts.ruchy",
-        "scripts/verify-r3-r4-r5-frozen.ruchy",
-        "scripts/verify-tdg-hotspots.ruchy",
-        "scripts/verify-det-math-reference.ruchy",
-        "scripts/verify-sealed-eval-scorecard.ruchy",
-        "scripts/verify-lambda-runtime-demo.ruchy",
-        "scripts/verify-replace-definition-search.ruchy",
-        "scripts/verify-self-check-browser-demo.ruchy",
-        "scripts/verify-judge-ptx-parity.ruchy",
-        "scripts/verify-aprender-hot-kernels.ruchy",
-        "scripts/verify-apr-v2-f64-codec.ruchy",
-        "scripts/verify-build-cost-r13.ruchy",
-        "scripts/verify-qwen4-35b-scale-validator.ruchy",
-        "scripts/verify-neuro-symbolic-oracle.ruchy",
-        "scripts/verify-aprender-leaves-audit.ruchy",
-        "scripts/verify-cot-selfplay-pipeline.ruchy",
-    ] {
-        let chk = Command::new(bin)
-            .args(["check", rscript])
-            .output()
-            .expect("ruchy check");
-        assert!(
-            chk.status.success(),
-            "ruchy check {rscript} failed: stdout={} stderr={}",
-            String::from_utf8_lossy(&chk.stdout),
-            String::from_utf8_lossy(&chk.stderr)
-        );
-        let st = Command::new(bin)
-            .args(["run", rscript, "--", "--self-test"])
-            .env("RUCHY", bin)
-            .output()
-            .expect("ruchy run --self-test");
-        assert!(
-            st.status.success(),
-            "ruchy run {rscript} -- --self-test failed: stdout={} stderr={}",
-            String::from_utf8_lossy(&st.stdout),
-            String::from_utf8_lossy(&st.stderr)
-        );
-    }
-
     let ratchet = Command::new(bin)
         .args(["run", "scripts/verify-sh-count-ratchet.ruchy"])
         .output()
@@ -99,4 +80,37 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         String::from_utf8_lossy(&ratchet.stdout),
         String::from_utf8_lossy(&ratchet.stderr)
     );
+}
+
+wave1300_ruchy_script_gate! {
+    wave1300_wasm32_build => "scripts/wasm32-build.ruchy",
+    wave1300_verify_vs_rust => "scripts/verify-vs-rust.ruchy",
+    wave1300_probar_wasm_smoke => "scripts/probar-wasm-smoke.ruchy",
+    wave1300_verify_loc_budget => "scripts/verify-loc-budget.ruchy",
+    wave1300_dogfood_gates => "scripts/dogfood-gates.ruchy",
+    wave1300_verify_sh_count_ratchet => "scripts/verify-sh-count-ratchet.ruchy",
+    wave1300_verify_tutorials => "scripts/verify-tutorials.ruchy",
+    wave1300_verify_vs_rust_speedup => "scripts/verify-vs-rust-speedup.ruchy",
+    wave1300_verify_self_play_scorecard => "scripts/verify-self-play-scorecard.ruchy",
+    wave1300_bench_vs_rust_hot => "scripts/bench-vs-rust-hot.ruchy",
+    wave1300_verify_readme_shacl => "scripts/verify-readme-shacl.ruchy",
+    wave1300_verify_lang_next_corpus => "scripts/verify-lang-next-corpus.ruchy",
+    wave1300_verify_release_caps_ratchet => "scripts/verify-release-caps-ratchet.ruchy",
+    wave1300_verify_getting_started_3steps => "scripts/verify-getting-started-3steps.ruchy",
+    wave1300_verify_ptx_timing_receipts => "scripts/verify-ptx-timing-receipts.ruchy",
+    wave1300_verify_r3_r4_r5_frozen => "scripts/verify-r3-r4-r5-frozen.ruchy",
+    wave1300_verify_tdg_hotspots => "scripts/verify-tdg-hotspots.ruchy",
+    wave1300_verify_det_math_reference => "scripts/verify-det-math-reference.ruchy",
+    wave1300_verify_sealed_eval_scorecard => "scripts/verify-sealed-eval-scorecard.ruchy",
+    wave1300_verify_lambda_runtime_demo => "scripts/verify-lambda-runtime-demo.ruchy",
+    wave1300_verify_replace_definition_search => "scripts/verify-replace-definition-search.ruchy",
+    wave1300_verify_self_check_browser_demo => "scripts/verify-self-check-browser-demo.ruchy",
+    wave1300_verify_judge_ptx_parity => "scripts/verify-judge-ptx-parity.ruchy",
+    wave1300_verify_aprender_hot_kernels => "scripts/verify-aprender-hot-kernels.ruchy",
+    wave1300_verify_apr_v2_f64_codec => "scripts/verify-apr-v2-f64-codec.ruchy",
+    wave1300_verify_build_cost_r13 => "scripts/verify-build-cost-r13.ruchy",
+    wave1300_verify_qwen4_35b_scale_validator => "scripts/verify-qwen4-35b-scale-validator.ruchy",
+    wave1300_verify_neuro_symbolic_oracle => "scripts/verify-neuro-symbolic-oracle.ruchy",
+    wave1300_verify_aprender_leaves_audit => "scripts/verify-aprender-leaves-audit.ruchy",
+    wave1300_verify_cot_selfplay_pipeline => "scripts/verify-cot-selfplay-pipeline.ruchy",
 }
