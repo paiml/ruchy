@@ -1928,3 +1928,92 @@ fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
         }
     }
 }
+
+#[test]
+fn fs_meta_and_walk_cli_and_transpiled_parity() {
+    let prog = file(
+        "fs-meta-walk-parity.ruchy",
+        concat!(
+            "def main : Result (Nat, Nat, Bool, Bool, Bool, Bool, Nat) IoError :=\n",
+            "  let d := (mktemp_dir \"ruchy-fs-meta\")?\n",
+            "  let sub := str_join \"\" [d, \"/sub\"]\n",
+            "  let _ := (mkdir_p sub)?\n",
+            "  let f1 := str_join \"\" [d, \"/a.txt\"]\n",
+            "  let f2 := str_join \"\" [d, \"/b.txt\"]\n",
+            "  let f3 := str_join \"\" [d, \"/c.txt\"]\n",
+            "  let _ := (write_file f1 \"hello!\")?\n",
+            "  let sz := (file_size f1)?\n",
+            "  let cp := (copy_file f1 f2)?\n",
+            "  let _ := (rename_file f2 f3)?\n",
+            "  let _ := (chmod_mode f1 420)?\n",
+            "  let ex0 := (is_executable f1)?\n",
+            "  let _ := (chmod_mode f1 493)?\n",
+            "  let ex1 := (is_executable f1)?\n",
+            "  let link := str_join \"\" [sub, \"/loop\"]\n",
+            "  let _ := (exec_ok \"ln\" [\"-s\", \"--\", d, link])?\n",
+            "  let sym1 := (is_symlink link)?\n",
+            "  let sym0 := (is_symlink f1)?\n",
+            "  let walked := (walk_dir d)?\n",
+            "  let _ := (remove_temp_dir d)?\n",
+            "  Ok (sz, cp, ex0, ex1, sym1, sym0, walked.len)\n",
+        ),
+    );
+    let want = (
+        OK,
+        "Ok (6, 6, false, true, true, false, 4)\n".to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &prog]), want, "run fs_meta_walk");
+    let bin = std::path::Path::new(&prog)
+        .parent()
+        .unwrap()
+        .join("fs-meta-walk-bin");
+    let bin_s = bin.to_string_lossy().to_string();
+    let (status, _, err) = ruchy(&["build", &prog, "-o", &bin_s]);
+    assert_eq!(status, OK, "build fs_meta_walk: {err}");
+    let out = std::process::Command::new(&bin_s)
+        .output()
+        .expect("run built fs_meta_walk");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want.1);
+
+    let secret_cases = [
+        (
+            "file_size",
+            "def f (s : secret Str) : Result Nat IoError := file_size s\n",
+        ),
+        (
+            "is_symlink",
+            "def f (s : secret Str) : Result Bool IoError := is_symlink s\n",
+        ),
+        (
+            "is_executable",
+            "def f (s : secret Str) : Result Bool IoError := is_executable s\n",
+        ),
+        (
+            "chmod_mode",
+            "def f (s : secret Str) : Result () IoError := chmod_mode s 420\n",
+        ),
+        (
+            "copy_file",
+            "def f (s : secret Str) : Result Nat IoError := copy_file s \"/tmp/x\"\n",
+        ),
+        (
+            "rename_file",
+            "def f (s : secret Str) : Result () IoError := rename_file s \"/tmp/x\"\n",
+        ),
+        (
+            "walk_dir",
+            "def f (s : secret Str) : Result (Vec Str ?) IoError := walk_dir s\n",
+        ),
+    ];
+    for (name, src) in secret_cases {
+        let p = file(&format!("pr3-secret-{name}.ruchy"), src);
+        let (status, _, err) = ruchy(&["check", &p]);
+        assert_eq!(status, REJECTED, "{name} must reject secret Str: {err}");
+        assert!(
+            err.contains("secret"),
+            "{name} must report secret-taint rejection, got: {err}"
+        );
+    }
+}

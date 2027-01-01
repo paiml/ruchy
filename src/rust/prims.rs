@@ -161,6 +161,80 @@ const CALL_TABLE: &[(&str, &str, &str, ResKind)] = &[
     ("knn_graph", "knn_graph_f32", "&0,1,2,3", ResKind::Knn),
 ];
 
+enum SimpleKind {
+    IoUnit,
+    Io1Ref,
+    Io2Ref,
+    Pure1Ref,
+    Pure1Val,
+    Pure2Ref,
+}
+
+const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
+    ("args", "cli_args", SimpleKind::IoUnit),
+    ("read_stdin", "read_stdin", SimpleKind::IoUnit),
+    ("cwd", "fs_cwd", SimpleKind::IoUnit),
+    ("print", "rt.print", SimpleKind::Io1Ref),
+    ("eprint", "eprint", SimpleKind::Io1Ref),
+    ("read_file", "read_file", SimpleKind::Io1Ref),
+    ("secret_file", "read_file", SimpleKind::Io1Ref),
+    ("secret_env", "secret_env", SimpleKind::Io1Ref),
+    ("env_var", "public_env", SimpleKind::Io1Ref),
+    ("read_tty_secret", "read_tty_secret", SimpleKind::Io1Ref),
+    ("remove_file", "remove_file", SimpleKind::Io1Ref),
+    ("path_exists", "fs_path_exists", SimpleKind::Io1Ref),
+    ("is_file", "fs_is_file", SimpleKind::Io1Ref),
+    ("is_dir", "fs_is_dir", SimpleKind::Io1Ref),
+    ("list_dir", "fs_list_dir", SimpleKind::Io1Ref),
+    ("mkdir_p", "fs_mkdir_p", SimpleKind::Io1Ref),
+    ("realpath", "fs_realpath", SimpleKind::Io1Ref),
+    ("mktemp_dir", "fs_mktemp_dir", SimpleKind::Io1Ref),
+    ("remove_temp_dir", "fs_remove_temp_dir", SimpleKind::Io1Ref),
+    ("file_size", "fs_file_size", SimpleKind::Io1Ref),
+    ("is_symlink", "fs_is_symlink", SimpleKind::Io1Ref),
+    ("is_executable", "fs_is_executable", SimpleKind::Io1Ref),
+    ("walk_dir", "fs_walk_dir", SimpleKind::Io1Ref),
+    ("parse_int", "ruchy_str_parse_int", SimpleKind::Io1Ref),
+    ("write_file", "write_file", SimpleKind::Io2Ref),
+    ("append_file", "append_file", SimpleKind::Io2Ref),
+    ("copy_file", "fs_copy_file", SimpleKind::Io2Ref),
+    ("rename_file", "fs_rename_file", SimpleKind::Io2Ref),
+    ("exec", "proc_exec", SimpleKind::Io2Ref),
+    ("exec_ok", "proc_exec_ok", SimpleKind::Io2Ref),
+    ("json_get", "json_get", SimpleKind::Io2Ref),
+    ("str_lines", "ruchy_str_lines", SimpleKind::Pure1Ref),
+    ("str_trim", "ruchy_str_trim", SimpleKind::Pure1Ref),
+    (
+        "path_dirname",
+        "ruchy_str_path_dirname",
+        SimpleKind::Pure1Ref,
+    ),
+    (
+        "path_basename",
+        "ruchy_str_path_basename",
+        SimpleKind::Pure1Ref,
+    ),
+    ("path_ext", "ruchy_str_path_ext", SimpleKind::Pure1Ref),
+    ("int_to_str", "ruchy_str_int_to_str", SimpleKind::Pure1Val),
+    ("nat_to_str", "ruchy_str_nat_to_str", SimpleKind::Pure1Val),
+    ("str_split", "ruchy_str_split", SimpleKind::Pure2Ref),
+    ("str_join", "ruchy_str_join", SimpleKind::Pure2Ref),
+    ("str_contains", "ruchy_str_contains", SimpleKind::Pure2Ref),
+    (
+        "str_starts_with",
+        "ruchy_str_starts_with",
+        SimpleKind::Pure2Ref,
+    ),
+    ("str_ends_with", "ruchy_str_ends_with", SimpleKind::Pure2Ref),
+    ("path_join", "ruchy_str_path_join", SimpleKind::Pure2Ref),
+    (
+        "str_match_glob",
+        "ruchy_str_match_glob",
+        SimpleKind::Pure2Ref,
+    ),
+    ("secret.matches", "matches", SimpleKind::Pure2Ref),
+];
+
 impl<'m> Emit<'m> {
     /// A call of a built-in: `args` are expressions that own their
     /// values, of the types `tys`, and the result has type `ret`.
@@ -187,6 +261,27 @@ impl<'m> Emit<'m> {
                 ResKind::Sparse => self.sparse_result(&call, ret),
                 ResKind::Tensor => self.tensor_result(&call, ret),
                 ResKind::Knn => self.knn_result(&call, ret),
+            };
+        }
+        if let Some((_, func, kind)) = SIMPLE_PRIMS.iter().find(|(n, ..)| *n == name) {
+            return match kind {
+                SimpleKind::IoUnit => self.io(&format!("{{ let _ = {}; {func}() }}", arg(0)?), ret),
+                SimpleKind::Io1Ref => self.io(&format!("{func}(&{})", arg(0)?), ret),
+                SimpleKind::Io2Ref => self.io(
+                    &format!(
+                        "{{ let a = {}; let b = {}; {func}(&a, &b) }}",
+                        arg(0)?,
+                        arg(1)?
+                    ),
+                    ret,
+                ),
+                SimpleKind::Pure1Ref => Ok(format!("{func}(&{})", arg(0)?)),
+                SimpleKind::Pure1Val => Ok(format!("{func}({})", arg(0)?)),
+                SimpleKind::Pure2Ref => Ok(format!(
+                    "{{ let a = {}; let b = {}; {func}(&a, &b) }}",
+                    arg(0)?,
+                    arg(1)?
+                )),
             };
         }
         Ok(match name {
@@ -242,29 +337,8 @@ impl<'m> Emit<'m> {
             | "min_f32" | "max_f32" => format!("det_{name}({}, {})", arg(0)?, arg(1)?),
             "clamp_f64" | "lerp_f64" | "smoothstep_f64" | "clamp_f32" | "lerp_f32"
             | "smoothstep_f32" | "fma_f32" => format!("det_{name}({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
-            "print" => self.io(&format!("rt.print(&{})", arg(0)?), ret)?,
-            "eprint" => self.io(&format!("eprint(&{})", arg(0)?), ret)?,
-            "read_file" | "secret_file" => self.io(&format!("read_file(&{})", arg(0)?), ret)?,
-            "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
-            "env_var" => self.io(&format!("public_env(&{})", arg(0)?), ret)?,
-            "args" => self.io(&format!("{{ let _ = {}; cli_args() }}", arg(0)?), ret)?,
-            "read_stdin" => self.io(&format!("{{ let _ = {}; read_stdin() }}", arg(0)?), ret)?,
-            "read_tty_secret" => self.io(&format!("read_tty_secret(&{})", arg(0)?), ret)?,
-            "write_file" => self.io(&format!("{{ let path = {}; let text = {}; write_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
-            "append_file" => self.io(&format!("{{ let path = {}; let text = {}; append_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
-            "remove_file" => self.io(&format!("remove_file(&{})", arg(0)?), ret)?,
-            "path_exists" => self.io(&format!("fs_path_exists(&{})", arg(0)?), ret)?,
-            "is_file" => self.io(&format!("fs_is_file(&{})", arg(0)?), ret)?,
-            "is_dir" => self.io(&format!("fs_is_dir(&{})", arg(0)?), ret)?,
-            "list_dir" => self.io(&format!("fs_list_dir(&{})", arg(0)?), ret)?,
-            "mkdir_p" => self.io(&format!("fs_mkdir_p(&{})", arg(0)?), ret)?,
-            "cwd" => self.io(&format!("{{ let _ = {}; fs_cwd() }}", arg(0)?), ret)?,
-            "realpath" => self.io(&format!("fs_realpath(&{})", arg(0)?), ret)?,
-            "mktemp_dir" => self.io(&format!("fs_mktemp_dir(&{})", arg(0)?), ret)?,
-            "remove_temp_dir" => self.io(&format!("fs_remove_temp_dir(&{})", arg(0)?), ret)?,
+            "chmod_mode" => self.io(&format!("{{ let p = {}; let m = {}; fs_chmod_mode(&p, m) }}", arg(0)?, arg(1)?), ret)?,
             "exit" => self.io(&format!("exit_process({})", arg(0)?), ret)?,
-            "exec" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
-            "exec_ok" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec_ok(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
             "exec_with" => self.io(
@@ -274,25 +348,8 @@ impl<'m> Emit<'m> {
                 ),
                 ret,
             )?,
-            "json_get" => self.io(&format!("{{ let src = {}; let path = {}; json_get(&src, &path) }}", arg(0)?, arg(1)?), ret)?,
-            "str_split" => format!("{{ let s = {}; let sep = {}; ruchy_str_split(&s, &sep) }}", arg(0)?, arg(1)?),
-            "str_lines" => format!("ruchy_str_lines(&{})", arg(0)?),
-            "str_join" => format!("{{ let sep = {}; let xs = {}; ruchy_str_join(&sep, &xs) }}", arg(0)?, arg(1)?),
-            "str_trim" => format!("ruchy_str_trim(&{})", arg(0)?),
-            "str_contains" => format!("{{ let s = {}; let needle = {}; ruchy_str_contains(&s, &needle) }}", arg(0)?, arg(1)?),
-            "str_starts_with" => format!("{{ let s = {}; let prefix = {}; ruchy_str_starts_with(&s, &prefix) }}", arg(0)?, arg(1)?),
-            "str_ends_with" => format!("{{ let s = {}; let suffix = {}; ruchy_str_ends_with(&s, &suffix) }}", arg(0)?, arg(1)?),
             "str_replace" => format!("{{ let s = {}; let from = {}; let to = {}; ruchy_str_replace(&s, &from, &to) }}", arg(0)?, arg(1)?, arg(2)?),
             "str_slice" => format!("{{ let s = {}; let start = {}; let end = {}; ruchy_str_slice(&s, start, end) }}", arg(0)?, arg(1)?, arg(2)?),
-            "parse_int" => self.io(&format!("ruchy_str_parse_int(&{})", arg(0)?), ret)?,
-            "int_to_str" => format!("ruchy_str_int_to_str({})", arg(0)?),
-            "nat_to_str" => format!("ruchy_str_nat_to_str({})", arg(0)?),
-            "path_join" => format!("{{ let a = {}; let b = {}; ruchy_str_path_join(&a, &b) }}", arg(0)?, arg(1)?),
-            "path_dirname" => format!("ruchy_str_path_dirname(&{})", arg(0)?),
-            "path_basename" => format!("ruchy_str_path_basename(&{})", arg(0)?),
-            "path_ext" => format!("ruchy_str_path_ext(&{})", arg(0)?),
-            "str_match_glob" => format!("{{ let text = {}; let pat = {}; ruchy_str_match_glob(&text, &pat) }}", arg(0)?, arg(1)?),
-            "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
                 let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));
                 self.solve_result(

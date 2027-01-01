@@ -493,6 +493,13 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("realpath", "Str -> Result Str IoError", false),
     ("mktemp_dir", "Str -> Result Str IoError", false),
     ("remove_temp_dir", "Str -> Result () IoError", false),
+    ("file_size", "Str -> Result Nat IoError", false),
+    ("is_symlink", "Str -> Result Bool IoError", false),
+    ("is_executable", "Str -> Result Bool IoError", false),
+    ("chmod_mode", "Str -> Nat -> Result () IoError", false),
+    ("copy_file", "Str -> Str -> Result Nat IoError", false),
+    ("rename_file", "Str -> Str -> Result () IoError", false),
+    ("walk_dir", "Str -> Result (Vec Str ?) IoError", false),
     ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
     ("eprint", "Str -> Result Nat IoError", false),
@@ -556,7 +563,8 @@ pub(crate) fn effects(name: &str) -> Effects {
         "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "read_stdin"
         | "read_tty_secret" | "write_file" | "append_file" | "remove_file" | "path_exists"
         | "is_file" | "is_dir" | "list_dir" | "mkdir_p" | "cwd" | "realpath" | "mktemp_dir"
-        | "remove_temp_dir" | "exit" | "print" | "eprint" => Effects::IO,
+        | "remove_temp_dir" | "file_size" | "is_symlink" | "is_executable" | "chmod_mode"
+        | "copy_file" | "rename_file" | "walk_dir" | "exit" | "print" | "eprint" => Effects::IO,
         "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" => Effects::EXEC,
         _ => Effects::PURE,
     }
