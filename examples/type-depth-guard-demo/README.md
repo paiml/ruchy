@@ -65,6 +65,6 @@ cargo run -- --help
 Run the zero-Python structural verifier from the repository root:
 
 ```bash
-scripts/verify-type-depth-guard-demo.sh --self-test
-scripts/verify-type-depth-guard-demo.sh --check
+ruchy run scripts/verify-type-depth-guard-demo.ruchy -- --self-test
+ruchy run scripts/verify-type-depth-guard-demo.ruchy -- --check
 ```

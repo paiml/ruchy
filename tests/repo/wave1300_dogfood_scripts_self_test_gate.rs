@@ -113,4 +113,6 @@ wave1300_ruchy_script_gate! {
     wave1300_verify_neuro_symbolic_oracle => "scripts/verify-neuro-symbolic-oracle.ruchy",
     wave1300_verify_aprender_leaves_audit => "scripts/verify-aprender-leaves-audit.ruchy",
     wave1300_verify_cot_selfplay_pipeline => "scripts/verify-cot-selfplay-pipeline.ruchy",
+    wave1300_verify_type_depth_guard_demo => "scripts/verify-type-depth-guard-demo.ruchy",
+    wave1300_verify_lang_next_compiler_demo => "scripts/verify-lang-next-compiler-demo.ruchy",
 }
