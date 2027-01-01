@@ -3,6 +3,7 @@
 # repository.
 #
 #   check.sh [--conformance N] [WORKDIR]
+#   check.sh --self-test
 #
 # Fetches the x86-64 model Kraken at a fixed commit, adds the instructions in
 # kraken.patch, compiles the proofs and the part of the model that they use, and
@@ -34,6 +35,164 @@ need() {
   for c in "$@"; do command -v "$c" >/dev/null || die "$c is needed but not installed"; done
 }
 
+validate_pin_file() {
+  local pf="$1" line f1 f2 f3 _ hashes=0
+  [ -s "$pf" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    read -r f1 f2 f3 _ <<< "$line"
+    case "$f1" in
+      "" | \#*) continue ;;
+      name | version)
+        [ -n "$f2" ] || return 1
+        ;;
+      *)
+        [ -n "$f3" ] || return 1
+        [[ "$f2" =~ ^[0-9a-f]{64}$ ]] || return 1
+        case "$f3" in */* | *..* | "") return 1 ;; esac
+        hashes=$((hashes + 1))
+        ;;
+    esac
+  done < "$pf"
+  [ "$hashes" -ge 1 ]
+}
+
+SELF_TEST_TMP=""
+
+run_self_test() {
+  local script_path bash_bin flag rc out_val err_out artifact missing tdir t req p
+  local bad_pin_empty bad_pin_no_hashes bad_pin_short bad_pin_upper
+  script_path="${here}/$(basename "${BASH_SOURCE[0]}")"
+  bash_bin="$(command -v bash)"
+
+  SELF_TEST_TMP="$(mktemp -d)"
+  trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf -- "${SELF_TEST_TMP:?}"; fi' EXIT
+
+  # Positive controls: --help and -h exit 0 and print usage
+  for flag in --help -h; do
+    rc=0
+    out_val="$("$bash_bin" "$script_path" "$flag" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [[ "$out_val" != *"check.sh"* ]] || [[ "$out_val" != *"WORKDIR"* ]]; then
+      printf 'FAIL: %s control failed: rc=%s out=[%s]\n' "$flag" "$rc" "$out_val" >&2
+      exit 1
+    fi
+  done
+
+  # Positive control: model_commit is 40 lowercase hex chars
+  if [[ ! "$model_commit" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'FAIL: model_commit is not 40 lowercase hex chars: [%s]\n' "$model_commit" >&2
+    exit 1
+  fi
+
+  # Positive control: lean/lean.pin exists, non-empty, valid 64-lowercase-hex SHA-256 hashes (>= 1)
+  if ! validate_pin_file "$pin"; then
+    printf 'FAIL: lean.pin validation failed: %s\n' "$pin" >&2
+    exit 1
+  fi
+
+  # Positive control: required x86_64 artifacts exist and are non-empty
+  for artifact in count.s count.bytes parse_simple.s parse_simple.bytes kraken.patch; do
+    if [ ! -s "$here/$artifact" ]; then
+      printf 'FAIL: missing or empty artifact: %s\n' "$here/$artifact" >&2
+      exit 1
+    fi
+  done
+
+  # Negative control: --self-test combined with other flags/args fails
+  rc=0
+  out_val="$("$bash_bin" "$script_path" --self-test --help 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    printf 'FAIL: --self-test with extra flag should fail: out=[%s]\n' "$out_val" >&2
+    exit 1
+  fi
+
+  # Negative control: unknown option exits non-zero with "unknown option"
+  rc=0
+  out_val="$("$bash_bin" "$script_path" --bogus 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [[ "$out_val" != *"unknown option"* ]]; then
+    printf 'FAIL: unknown option control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+    exit 1
+  fi
+
+  # Negative control: more than one WORKDIR exits non-zero with "more than one WORKDIR"
+  rc=0
+  out_val="$("$bash_bin" "$script_path" "$SELF_TEST_TMP/w1" "$SELF_TEST_TMP/w2" 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ] || [[ "$out_val" != *"more than one WORKDIR"* ]]; then
+    printf 'FAIL: extra WORKDIR control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+    exit 1
+  fi
+
+  # Negative controls: missing required tools under restricted PATH
+  for missing in git cmp od; do
+    tdir="$SELF_TEST_TMP/missing-$missing"
+    mkdir -p "$tdir"
+    for t in dirname basename mktemp rm sed realpath mkdir grep awk; do
+      p="$(command -v "$t" 2>/dev/null || true)"
+      if [ -n "$p" ] && [ -x "$p" ]; then
+        ln -sf "$p" "$tdir/$t"
+      fi
+    done
+    for req in git cmp od; do
+      if [ "$req" != "$missing" ]; then
+        p="$(command -v "$req" 2>/dev/null || true)"
+        if [ -n "$p" ] && [ -x "$p" ]; then
+          ln -sf "$p" "$tdir/$req"
+        else
+          printf '#!/usr/bin/env bash\nexit 0\n' > "$tdir/$req"
+          chmod +x "$tdir/$req"
+        fi
+      fi
+    done
+    rc=0
+    err_out="$(env PATH="$tdir" "$bash_bin" "$script_path" 2>&1 >/dev/null)" || rc=$?
+    if [ "$rc" -ne 1 ] || [[ "$err_out" != *"$missing is needed but not installed"* ]] || [[ "$err_out" == *"command not found"* ]]; then
+      printf 'FAIL: missing tool (%s) control failed: rc=%s err=[%s]\n' "$missing" "$rc" "$err_out" >&2
+      exit 1
+    fi
+  done
+
+  # Negative controls: tampered/invalid pin SHA-256 fails pin validation helper
+  bad_pin_empty="$SELF_TEST_TMP/empty.pin"
+  : > "$bad_pin_empty"
+  if validate_pin_file "$bad_pin_empty"; then
+    printf 'FAIL: empty pin file was accepted\n' >&2
+    exit 1
+  fi
+
+  bad_pin_no_hashes="$SELF_TEST_TMP/no-hashes.pin"
+  printf 'name lean\nversion 4.37.1\n' > "$bad_pin_no_hashes"
+  if validate_pin_file "$bad_pin_no_hashes"; then
+    printf 'FAIL: pin file without hashes was accepted\n' >&2
+    exit 1
+  fi
+
+  bad_pin_short="$SELF_TEST_TMP/short-sha.pin"
+  printf 'name lean\nversion 4.37.1\nx86_64-linux deadbeef lean-4.37.1-linux.tar.zst\n' > "$bad_pin_short"
+  if validate_pin_file "$bad_pin_short"; then
+    printf 'FAIL: pin file with invalid sha256 was accepted\n' >&2
+    exit 1
+  fi
+
+  bad_pin_upper="$SELF_TEST_TMP/upper-sha.pin"
+  printf 'name lean\nversion 4.37.1\nx86_64-linux %s lean-4.37.1-linux.tar.zst\n' \
+    "DD354D8F12414DE3CA9C53290C70C38F4272BD6D6C9B659DA24FD3438873BEA1" > "$bad_pin_upper"
+  if validate_pin_file "$bad_pin_upper"; then
+    printf 'FAIL: pin file with uppercase sha256 was accepted\n' >&2
+    exit 1
+  fi
+
+  printf 'SELF-TEST OK: lean/asm/x86_64/check.sh self-test passed\n'
+  exit 0
+}
+
+for arg in "$@"; do
+  if [ "$arg" = "--self-test" ]; then
+    if [ "$#" -ne 1 ]; then
+      die "--self-test cannot be combined with other options or arguments"
+    fi
+    run_self_test
+  fi
+done
+
 tests='' work=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -48,7 +207,7 @@ if [ -n "$work" ]; then
   mkdir -p "$work"
 else
   work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  trap 'if [ -n "${work:-}" ] && [ "$work" != "/" ]; then rm -rf -- "${work:?}"; fi' EXIT
 fi
 need git cmp od
 

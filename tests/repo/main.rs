@@ -25,6 +25,7 @@ mod programs;
 mod replace_example;
 mod rustc_cache;
 mod tracka_fetch_scripts_self_test_gate;
+mod tracka_lean_asm_check_self_test_gate;
 mod tracka_metrics_and_book_scripts_self_test_gate;
 mod tracka_ops_scripts_self_test_gate;
 mod tracka_policy_and_corpus_scripts_self_test_gate;
