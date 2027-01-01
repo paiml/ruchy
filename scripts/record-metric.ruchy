@@ -1,0 +1,540 @@
+-- Record build/test/lint metrics for O(1) pre-commit validation.
+-- Pure Ruchy + POSIX awk/coreutils (zero Python, zero shell wrappers).
+-- Spec: docs/specifications/quick-test-build-O(1)-checking.md
+--
+-- Usage:
+--   ruchy run scripts/record-metric.ruchy -- <metric-name>
+--   ruchy run scripts/record-metric.ruchy -- --self-test
+--   ruchy run scripts/record-metric.ruchy -- --help
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def trim_ws (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/^[[:space:]]+/, \"\", s); sub(/[[:space:]]+$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def str_contains (haystack : Str) (needle : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
+  Ok (c == 0)
+
+def is_nonneg_int (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[0-9]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def is_invalid_metric_name (name : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s == \"\" || index(s, \"..\") > 0 || index(s, \"/\") > 0 || index(s, \"\\n\") > 0 || index(s, \"\\r\") > 0 || substr(s, 1, 1) == \"-\") exit 0; exit 1 }", name])?
+  Ok (c == 0)
+
+def fmt1 (tpl : Str) (a : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2] }", tpl, a]
+
+def fmt2 (tpl : Str) (a : Str) (b : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3] }", tpl, a, b]
+
+def fmt3 (tpl : Str) (a : Str) (b : Str) (c : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3], ARGV[4] }", tpl, a, b, c]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def make_work_dir_in (base_tmp : Str) : Result Str IoError :=
+  let safe_base := (safe_awk_path base_tmp)?
+  let (mc, out, _) := (exec "mktemp" ["-d", "-p", safe_base, "record-metric.XXXXXX"])?
+  if mc != 0 then
+    Err IoFailed
+  else
+    let dir := (strip_nl out)?
+    if dir == "" then Err IoFailed
+    else if dir == "/" then Err IoFailed
+    else if dir == "." then Err IoFailed
+    else if dir == ".." then Err IoFailed
+    else Ok dir
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (fmt1 "/proc/%s/exe" ppid)?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (fmt1 "/proc/%s/cmdline" ppid)?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def extract_tests_from_files (metrics_dir : Str) (out_s : Str) (err_s : Str) : Result Str IoError :=
+  let tmp_out := (join_path metrics_dir ".test-fast.out.tmp")?
+  let tmp_err := (join_path metrics_dir ".test-fast.err.tmp")?
+  let _ := (write_file tmp_out out_s)?
+  let _ := (write_file tmp_err err_s)?
+  let prog := "match($0, /[0-9]+ tests/) { m = substr($0, RSTART, RLENGTH); sub(/ tests$/, \"\", m); printf \"%s\", m; found = 1; exit } END { if (!found) printf \"0\" }"
+  let safe_out := (safe_awk_path tmp_out)?
+  let safe_err := (safe_awk_path tmp_err)?
+  let res := exec "env" ["LC_ALL=C", "awk", prog, safe_out, safe_err]
+  let _ := remove_file tmp_out
+  let _ := remove_file tmp_err
+  match res
+  | Ok (0, val, _) =>
+    let trimmed := (trim_ws val)?
+    let ok_num := (is_nonneg_int trimmed)?
+    if ok_num then Ok trimmed else Ok "0"
+  | _ => Ok "0"
+
+def compute_fallback_hash (u : ()) : Result Str IoError :=
+  let (t_rc, _, _) := (exec "test" ["-f", "server/Cargo.toml"])?
+  let (l_rc, _, _) := (exec "test" ["-f", "server/Cargo.lock"])?
+  let (sc, sha_raw, _) := if t_rc == 0 && l_rc == 0 then
+    (pipe "cat" ["--", "server/Cargo.toml", "server/Cargo.lock"] "sha256sum" [])?
+  else if t_rc == 0 then
+    (pipe "cat" ["--", "server/Cargo.toml"] "sha256sum" [])?
+  else if l_rc == 0 then
+    (pipe "cat" ["--", "server/Cargo.lock"] "sha256sum" [])?
+  else
+    (pipe "printf" ["\\n"] "sha256sum" [])?
+  if sc != 0 then
+    Err IoFailed
+  else
+    let digest := (exec_ok "awk" ["BEGIN { split(ARGV[1], a, /[[:space:]]+/); printf \"%s\\n\", a[1] }", sha_raw])?
+    Ok digest
+
+def write_metric_hash (metrics_dir : Str) (metric_name : Str) : Result () IoError :=
+  let hash_name := (fmt1 "%s.hash" metric_name)?
+  let hash_path := (join_path metrics_dir hash_name)?
+  let hash_val := match exec "pmat" ["compute-metric-hash", metric_name]
+    | Ok (rc, out, _) =>
+      if rc == 0 && out != "" then out
+      else (compute_fallback_hash ())?
+    | Err _ => (compute_fallback_hash ())?
+  let _ := (write_file hash_path hash_val)?
+  Ok ()
+
+def record_metric (metric_name : Str) : Result Int IoError :=
+  let metrics_dir := ".pmat-metrics"
+  let bad_name := (is_invalid_metric_name metric_name)?
+  if bad_name then
+    let _ := (eprint_line "Error: Invalid METRIC_NAME (no slashes or ..)")?
+    Ok 1
+  else
+    let (mc, _, _) := (exec "mkdir" ["-p", "--", metrics_dir])?
+    if mc != 0 then
+      let _ := (eprint_line "Error: Failed to create .pmat-metrics directory")?
+      Ok 1
+    else
+      let start_name := (fmt1 "%s.start" metric_name)?
+      let start_file := (join_path metrics_dir start_name)?
+      let (sf_rc, _, _) := (exec "test" ["-f", start_file])?
+      if sf_rc != 0 then
+        let warn := (fmt1 "Warning: No start time found for %s" metric_name)?
+        let _ := (eprint_line warn)?
+        Ok 0
+      else
+        let start_raw := (read_file start_file)?
+        let start_ms := (trim_ws start_raw)?
+        let start_ok := (is_nonneg_int start_ms)?
+        if !start_ok then
+          let err_msg := (fmt1 "Error: Invalid or empty start time in %s" start_file)?
+          let _ := (eprint_line err_msg)?
+          Ok 1
+        else
+          let end_raw := (exec_ok "date" ["+%s%3N"])?
+          let end_ms := (strip_nl end_raw)?
+          let end_ok := (is_nonneg_int end_ms)?
+          if !end_ok then
+            let _ := (eprint_line "Error: Failed to read current epoch milliseconds")?
+            Ok 1
+          else
+            let now_raw := (exec_ok "env" ["TZ=UTC", "date", "+%Y-%m-%dT%H:%M:%SZ"])?
+            let now_ts := (strip_nl now_raw)?
+            let duration_ms := (exec_ok "awk" ["BEGIN { printf \"%.0f\", (ARGV[1] + 0) - (ARGV[2] + 0) }", end_ms, start_ms])?
+            let mut unknown := false
+            if metric_name == "lint" then
+              let res_path := (join_path metrics_dir "lint.result")?
+              let body := (fmt2 "{\n  \"duration_ms\": \"%s\",\n  \"passed\": true,\n  \"timestamp\": \"%s\"\n}\n" duration_ms now_ts)?
+              let _ := (write_file res_path body)?
+              ()
+            else if metric_name == "test-fast" then
+              let (c_out, c_err) := match exec "cargo" ["test", "--lib", "--no-run"]
+                | Ok (_, o, e) => (o, e)
+                | Err _ => ("", "")
+              let tests_cnt := (extract_tests_from_files metrics_dir c_out c_err)?
+              let res_path := (join_path metrics_dir "test-fast.result")?
+              let body := (fmt3 "{\n  \"duration_ms\": \"%s\",\n  \"passed\": true,\n  \"tests\": \"%s\",\n  \"timestamp\": \"%s\"\n}\n" duration_ms tests_cnt now_ts)?
+              let _ := (write_file res_path body)?
+              ()
+            else if metric_name == "coverage" then
+              let cov_prog := "match($0, /[0-9]+\\.[0-9]+%/) { m = substr($0, RSTART, RLENGTH); sub(/%$/, \"\", m); printf \"%s\", m; found = 1; exit } END { if (!found) printf \"0.0\" }"
+              let cov_pct := match pipe "cargo" ["llvm-cov", "report"] "awk" [cov_prog]
+                | Ok (0, o, _) =>
+                  let trimmed := (trim_ws o)?
+                  if trimmed == "" then "0.0" else trimmed
+                | _ => "0.0"
+              let res_path := (join_path metrics_dir "coverage.result")?
+              let body := (fmt3 "{\n  \"duration_ms\": \"%s\",\n  \"coverage_pct\": \"%s\",\n  \"timestamp\": \"%s\"\n}\n" duration_ms cov_pct now_ts)?
+              let _ := (write_file res_path body)?
+              ()
+            else if metric_name == "build-release" then
+              let bin_size := match exec "stat" ["--format=%s", "--", "target/release/pmat"]
+                | Ok (rc, o, _) =>
+                  if rc == 0 then
+                    let trimmed := (strip_nl o)?
+                    let ok_sz := (is_nonneg_int trimmed)?
+                    if ok_sz then trimmed else "0"
+                  else "0"
+                | Err _ => "0"
+              let res_path := (join_path metrics_dir "build-release.result")?
+              let body := (fmt3 "{\n  \"duration_ms\": \"%s\",\n  \"binary_size\": \"%s\",\n  \"timestamp\": \"%s\"\n}\n" duration_ms bin_size now_ts)?
+              let _ := (write_file res_path body)?
+              ()
+            else if metric_name == "deps-default" then
+              let deps_cnt := match pipe "cargo" ["tree"] "wc" ["-l"]
+                | Ok (0, o, _) =>
+                  let trimmed := (trim_ws o)?
+                  let ok_n := (is_nonneg_int trimmed)?
+                  if ok_n then trimmed else "0"
+                | _ => "0"
+              let res_path := (join_path metrics_dir "deps-default.result")?
+              let body := (fmt2 "{\n  \"count\": \"%s\",\n  \"timestamp\": \"%s\"\n}\n" deps_cnt now_ts)?
+              let _ := (write_file res_path body)?
+              ()
+            else
+              unknown := true
+            if unknown then
+              let unk_msg := (fmt1 "Unknown metric: %s" metric_name)?
+              let _ := (eprint_line unk_msg)?
+              Ok 1
+            else
+              let _ := (write_metric_hash metrics_dir metric_name)?
+              let _ := remove_file start_file
+              let done_msg := (fmt2 "✅ Recorded %s: %sms" metric_name duration_ms)?
+              let _ := (print done_msg)?
+              Ok 0
+
+def invoke_in_dir (ruchy_exe : Str) (script_abs : Str) (work_dir : Str) (path_env : Str) (cargo_log : Str) (metric_arg : Str) (has_arg : Bool) : Result (Int, Str, Str) IoError :=
+  let p_kv := (fmt1 "PATH=%s" path_env)?
+  let l_kv := (fmt1 "STUB_CARGO_LOG=%s" cargo_log)?
+  if script_abs == "" then
+    if has_arg then
+      exec "env" ["-C", work_dir, p_kv, l_kv, ruchy_exe, metric_arg]
+    else
+      exec "env" ["-C", work_dir, p_kv, l_kv, ruchy_exe]
+  else
+    if has_arg then
+      exec "env" ["-C", work_dir, p_kv, l_kv, ruchy_exe, "run", script_abs, "--", metric_arg]
+    else
+      exec "env" ["-C", work_dir, p_kv, l_kv, ruchy_exe, "run", script_abs]
+
+def check_dur_in_range (dur_s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] !~ /^[0-9]+$/) exit 1; v = ARGV[1] + 0; if (v >= 400 && v < 60000) exit 0; exit 1 }", dur_s])?
+  Ok (c == 0)
+
+def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
+  let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
+  let bin_dir := (join_path tmp_dir "bin")?
+  let work_dir := (join_path tmp_dir "work")?
+  let metrics_dir := (join_path work_dir ".pmat-metrics")?
+  let rel_dir := (join_path work_dir "target/release")?
+  let cargo_log := (join_path tmp_dir "cargo.invoked")?
+  let _ := (exec_ok "mkdir" ["-p", "--", bin_dir, metrics_dir, rel_dir])?
+
+  -- Pure POSIX awk stub for cargo (zero sh/bash)
+  let stub_cargo := (join_path bin_dir "cargo")?
+  let cargo_body := "#!/usr/bin/awk -f\nBEGIN {\n  args = \"\"\n  for (i = 1; i < ARGC; i++) {\n    if (i > 1) args = args \" \"\n    args = args ARGV[i]\n  }\n  if (args == \"test --lib --no-run\") {\n    print args > ENVIRON[\"STUB_CARGO_LOG\"]\n    print \"running 42 tests\"\n    exit 0\n  } else if (args == \"llvm-cov report\") {\n    print \"TOTAL 87.65%\"\n    exit 0\n  } else if (args == \"tree\") {\n    print \"ruchy v5.22.0\"\n    print \"├── aprender-fft\"\n    print \"└── aprender-rand\"\n    exit 0\n  }\n  print \"stub cargo: unexpected args: \" args > \"/dev/stderr\"\n  exit 99\n}\n"
+  let _ := (write_file stub_cargo cargo_body)?
+  let _ := (exec_ok "chmod" ["+x", "--", stub_cargo])?
+
+  -- Pure POSIX awk stub for pmat (exits 1 to exercise fallback hash)
+  let stub_pmat := (join_path bin_dir "pmat")?
+  let _ := (write_file stub_pmat "#!/usr/bin/awk -f\nBEGIN { exit 1 }\n")?
+  let _ := (exec_ok "chmod" ["+x", "--", stub_pmat])?
+
+  let orig_path := match env_var "PATH"
+    | Ok v => v
+    | Err _ => "/usr/bin:/bin"
+  let test_path := (fmt2 "%s:%s" bin_dir orig_path)?
+
+  let mut failed := 0
+
+  -- (a) Positive control: lint (elapsed duration_ms in [400, 60000), passed=true, hash created, start removed)
+  let now_ms_a := (strip_nl (exec_ok "date" ["+%s%3N"])?)?
+  let start_ms_a := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 500 }", now_ms_a])?
+  let lint_start := (join_path metrics_dir "lint.start")?
+  let lint_res := (join_path metrics_dir "lint.result")?
+  let lint_hash := (join_path metrics_dir "lint.hash")?
+  let _ := (write_file lint_start start_ms_a)?
+  let (rc_a, _, err_a) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "lint" true)?
+  if rc_a != 0 then
+    let msg := (fmt1 "FAIL (a) lint exited non-zero: err=[%s]" err_a)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  else
+    let doc_a := (read_file lint_res)?
+    let passed_a := (json_get doc_a "passed")?
+    let dur_a := (json_get doc_a "duration_ms")?
+    let dur_ok_a := (check_dur_in_range dur_a)?
+    let (hc_a, _, _) := (exec "test" ["-f", lint_hash])?
+    let (sc_a, _, _) := (exec "test" ["-f", lint_start])?
+    if passed_a != "true" || !dur_ok_a || hc_a != 0 || sc_a == 0 then
+      let msg := (fmt2 "FAIL (a) lint assertions failed: passed=%s dur=%s" passed_a dur_a)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  -- (b) Positive control: test-fast verifies exact cargo args, elapsed duration_ms, and tests=42
+  let now_ms_b := (strip_nl (exec_ok "date" ["+%s%3N"])?)?
+  let start_ms_b := (exec_ok "awk" ["BEGIN { printf \"%.0f\\n\", (ARGV[1] + 0) - 500 }", now_ms_b])?
+  let tf_start := (join_path metrics_dir "test-fast.start")?
+  let tf_res := (join_path metrics_dir "test-fast.result")?
+  let _ := (write_file tf_start start_ms_b)?
+  let (rc_b, _, err_b) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "test-fast" true)?
+  if rc_b != 0 then
+    let msg := (fmt1 "FAIL (b) test-fast exited non-zero: err=[%s]" err_b)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  else
+    let doc_b := (read_file tf_res)?
+    let tests_b := (json_get doc_b "tests")?
+    let dur_b := (json_get doc_b "duration_ms")?
+    let dur_ok_b := (check_dur_in_range dur_b)?
+    let invoked_b := (strip_nl (read_file cargo_log)?)?
+    if tests_b != "42" || !dur_ok_b || invoked_b != "test --lib --no-run" then
+      let msg := (fmt3 "FAIL (b) test-fast assertions failed: tests=%s dur=%s cargo=[%s]" tests_b dur_b invoked_b)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  -- (c) Positive control: coverage, build-release, deps-default
+  let cov_start := (join_path metrics_dir "coverage.start")?
+  let cov_res := (join_path metrics_dir "coverage.result")?
+  let _ := (write_file cov_start start_ms_b)?
+  let (rc_cov, _, err_cov) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "coverage" true)?
+  if rc_cov != 0 then
+    let msg := (fmt1 "FAIL (c1) coverage exited non-zero: err=[%s]" err_cov)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  else
+    let pct := (json_get (read_file cov_res)? "coverage_pct")?
+    if pct != "87.65" then
+      let msg := (fmt1 "FAIL (c1) coverage_pct mismatch: got=%s" pct)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  let fake_bin := (join_path rel_dir "pmat")?
+  let _ := (write_file fake_bin "0123456789")?
+  let br_start := (join_path metrics_dir "build-release.start")?
+  let br_res := (join_path metrics_dir "build-release.result")?
+  let _ := (write_file br_start start_ms_b)?
+  let (rc_br, _, err_br) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "build-release" true)?
+  if rc_br != 0 then
+    let msg := (fmt1 "FAIL (c2) build-release exited non-zero: err=[%s]" err_br)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  else
+    let bsz := (json_get (read_file br_res)? "binary_size")?
+    if bsz != "10" then
+      let msg := (fmt1 "FAIL (c2) binary_size mismatch: got=%s" bsz)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  let deps_start := (join_path metrics_dir "deps-default.start")?
+  let deps_res := (join_path metrics_dir "deps-default.result")?
+  let _ := (write_file deps_start start_ms_b)?
+  let (rc_deps, _, err_deps) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "deps-default" true)?
+  if rc_deps != 0 then
+    let msg := (fmt1 "FAIL (c3) deps-default exited non-zero: err=[%s]" err_deps)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  else
+    let dcnt := (json_get (read_file deps_res)? "count")?
+    if dcnt != "3" then
+      let msg := (fmt1 "FAIL (c3) deps-default count mismatch: got=%s" dcnt)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  -- (d) Negative control: missing metric name
+  let (rc_c, _, err_c) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "" false)?
+  let has_usage_c := (str_contains err_c "Usage:")?
+  if rc_c == 0 || !has_usage_c then
+    let msg := (fmt1 "FAIL (d) missing metric name control: err=[%s]" err_c)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (e) Negative control: path traversal ../evil and foo/bar
+  let bad_names := ["../evil", "foo/bar"]
+  for i in 0 .. bad_names.len do
+    let bn := bad_names[i]
+    let (rc_d, _, err_d) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log bn true)?
+    let has_inv_d := (str_contains err_d "Invalid METRIC_NAME")?
+    if rc_d == 0 || !has_inv_d then
+      let msg := (fmt2 "FAIL (e) path traversal (%s) control: err=[%s]" bn err_d)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  -- (f) Negative control: missing .start file exits 0 with warning and creates no .result
+  let _ := remove_file lint_start
+  let _ := remove_file lint_res
+  let (rc_e, _, err_e) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "lint" true)?
+  let has_warn_e := (str_contains err_e "Warning: No start time found")?
+  let (exists_e, _, _) := (exec "test" ["-e", lint_res])?
+  if rc_e != 0 || !has_warn_e || exists_e == 0 then
+    let msg := (fmt1 "FAIL (f) missing .start control: err=[%s]" err_e)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (g) Negative control: unknown metric name exits non-zero and writes no .result
+  let bogus_start := (join_path metrics_dir "bogus.start")?
+  let bogus_res := (join_path metrics_dir "bogus.result")?
+  let _ := (write_file bogus_start start_ms_b)?
+  let (rc_f, _, err_f) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "bogus" true)?
+  let has_unk_f := (str_contains err_f "Unknown metric: bogus")?
+  let (exists_f, _, _) := (exec "test" ["-e", bogus_res])?
+  if rc_f == 0 || !has_unk_f || exists_f == 0 then
+    let msg := (fmt1 "FAIL (g) unknown metric control: err=[%s]" err_f)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (h) Anti-vacuity: empty .start file exits non-zero and writes no .result
+  let _ := (write_file lint_start "")?
+  let _ := remove_file lint_res
+  let (rc_g, _, err_g) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "lint" true)?
+  let (exists_g, _, _) := (exec "test" ["-e", lint_res])?
+  if rc_g == 0 || exists_g == 0 then
+    let msg := (fmt1 "FAIL (h) empty .start anti-vacuity control: err=[%s]" err_g)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (i) Negative control: non-numeric .start file exits non-zero and writes no .result
+  let _ := (write_file lint_start "not-a-timestamp\n")?
+  let (rc_h, _, err_h) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "lint" true)?
+  let (exists_h, _, _) := (exec "test" ["-e", lint_res])?
+  if rc_h == 0 || exists_h == 0 then
+    let msg := (fmt1 "FAIL (i) non-numeric .start control: err=[%s]" err_h)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (j) Negative control: newline in metric name exits non-zero
+  let nl_metric := (exec_ok "awk" ["BEGIN { printf \"lint\\nevil\" }"])?
+  let (rc_i, _, err_i) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log nl_metric true)?
+  let has_inv_i := (str_contains err_i "Invalid METRIC_NAME")?
+  if rc_i == 0 || !has_inv_i then
+    let msg := (fmt1 "FAIL (j) newline metric name control: err=[%s]" err_i)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: record-metric.ruchy self-test passed (12/12)")?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "record-metric: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+      | Ok (cc, _, _) =>
+        match exec "rm" ["-rf", "--", tmp_work]
+        | Ok (rc, _, _) => cc == 0 && rc == 0
+        | Err _ => false
+      | Err _ =>
+        let _ := exec "rm" ["-rf", "--", tmp_work]
+        false
+    if !cleanup_ok then
+      let _ := eprint_line "record-metric: temp dir cleanup failed"
+      Ok 1
+    else
+      res
+
+def print_usage (u : ()) : Result Int IoError :=
+  let _ := (eprint_line "Usage: ruchy run scripts/record-metric.ruchy -- <metric-name>")?
+  let _ := (eprint_line "Example: ruchy run scripts/record-metric.ruchy -- lint")?
+  Ok 1
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    print_usage ()
+  else if argv.len == 1 then
+    let arg0 := argv[0]
+    if arg0 == "--self-test" then
+      run_self_test ()
+    else if arg0 == "--help" then
+      let _ := (print "Usage: ruchy run scripts/record-metric.ruchy -- <metric-name>")?
+      let _ := (print "       ruchy run scripts/record-metric.ruchy -- --self-test")?
+      Ok 0
+    else
+      record_metric arg0
+  else
+    print_usage ()
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL record-metric: unexpected runtime or I/O error"
+    exit 1

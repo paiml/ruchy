@@ -119,4 +119,6 @@ wave1300_ruchy_script_gate! {
     wave1300_verify_error_oracle_demo => "scripts/verify-error-oracle-demo.ruchy",
     wave1300_verify_fin_bound_witness_demo => "scripts/verify-fin-bound-witness-demo.ruchy",
     wave1300_verify_lean_proof_obligations => "scripts/verify-lean-proof-obligations.ruchy",
+    wave1300_validate_ruchy_book => "scripts/validate-ruchy-book.ruchy",
+    wave1300_record_metric => "scripts/record-metric.ruchy",
 }
