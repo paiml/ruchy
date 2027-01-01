@@ -63,8 +63,8 @@ cargo run -- --help
 Structural verification (zero Python):
 
 ```bash
-scripts/verify-neuro-symbolic-oracle.sh --self-test
-scripts/verify-neuro-symbolic-oracle.sh --check
+ruchy run scripts/verify-neuro-symbolic-oracle.ruchy -- --self-test
+ruchy run scripts/verify-neuro-symbolic-oracle.ruchy -- --check
 ```
 
 ## Public API

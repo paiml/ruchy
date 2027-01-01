@@ -1,0 +1,827 @@
+-- Zero-Python structural verifier for examples/qwen4-35b-scale-validator (Refs #773, #767).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-qwen4-35b-scale-validator.ruchy -- --self-test
+--   ruchy run scripts/verify-qwen4-35b-scale-validator.ruchy -- --check [DIR]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize paths by stripping trailing slashes (except "/") and prefixing
+-- relative paths with "./" so find/awk/test never treat '-' as an option or
+-- '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-qwen4-35b-scale-validator.ruchy -- --self-test | --check [DIR]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-qwen4-35b-scale-validator: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_newline base_tmp_raw)?
+    if nl then
+      let _ := (eprint_line "verify-qwen4-35b-scale-validator: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-qwen4-35b.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-qwen4-35b-scale-validator: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def check_awk_sanity (u : ()) : Result Bool IoError :=
+  let (ac, _, _) := (pipe "printf" [""] "env" ["LC_ALL=C", "AWK_PROBE=ok", "awk", "BEGIN { if (ENVIRON[\"AWK_PROBE\"] != \"ok\") exit 1; exit 0 }"])?
+  Ok (ac == 0)
+
+def require_regular_nonempty_file (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", path])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: symlink not allowed: %s\", ARGV[1] }", path])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", path])?
+    if fc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: missing required file: %s\", ARGV[1] }", path])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: empty required file (anti-vacuity): %s\", ARGV[1] }", path])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def check_exact_file_tree (dir : Str) (safe_dir : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", safe_dir])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: directory symlink not allowed: %s\", ARGV[1] }", dir])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let target_entry := (join_path safe_dir "target")?
+    let (tlc, _, _) := (exec "test" ["-L", target_entry])?
+    if tlc == 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: symlinked target/ not allowed: %s\", ARGV[1] }", target_entry])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (tec, _, _) := (exec "test" ["-e", target_entry])?
+      let (tdc, _, _) := (exec "test" ["-d", target_entry])?
+      if tec == 0 && tdc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: non-directory target entry not allowed: %s\", ARGV[1] }", target_entry])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let (flc, found_links_raw, _) := (exec "env" ["-C", safe_dir, "find", ".", "-path", "./target", "-prune", "-o", "-type", "l", "-print"])?
+        if flc != 0 then
+          Ok false
+        else
+          let found_links := (strip_nl found_links_raw)?
+          if found_links != "" then
+            if quiet then Ok false else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: symlinks not allowed inside crate: %s\", ARGV[1] }", found_links])?
+              let _ := (eprint_line msg)?
+              Ok false
+          else
+            let (ac, all_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "(", "-path", "./target", "-prune", ")", "-o", "-print"] "env" ["LC_ALL=C", "sort"])?
+            if ac != 0 then
+              Ok false
+            else
+              let all_entries := (strip_nl all_raw)?
+              let expected_all := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src\\n./src/lib.rs\\n./src/main.rs\" }"])?
+              if all_entries != expected_all then
+                if quiet then Ok false else
+                  let _ := (eprint_line "verify-qwen4-35b-scale-validator: unexpected entry in crate tree (only src/ and the 5 expected files allowed)")?
+                  Ok false
+              else
+                let (dc, dirs_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "(", "-path", "./target", "-prune", ")", "-o", "-type", "d", "-print"] "env" ["LC_ALL=C", "sort"])?
+                if dc != 0 then
+                  Ok false
+                else
+                  let dirs := (strip_nl dirs_raw)?
+                  if dirs != "./src" then
+                    if quiet then Ok false else
+                      let _ := (eprint_line "verify-qwen4-35b-scale-validator: unexpected subdirectories (only src/ allowed)")?
+                      Ok false
+                  else
+                    let (fc, files_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "(", "-path", "./target", "-prune", ")", "-o", "-type", "f", "-print"] "env" ["LC_ALL=C", "sort"])?
+                    if fc != 0 then
+                      Ok false
+                    else
+                      let files := (strip_nl files_raw)?
+                      let expected_files := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src/lib.rs\\n./src/main.rs\" }"])?
+                      if files != expected_files then
+                        if quiet then Ok false else
+                          let _ := (eprint_line "verify-qwen4-35b-scale-validator: unexpected file tree (only Cargo.lock, Cargo.toml, README.md, src/lib.rs, src/main.rs allowed)")?
+                          Ok false
+                      else
+                        Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-qwen4-35b-scale-validator: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; section = \"\"; has_workspace = 0; has_name = 0; has_version = 0; has_edition = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^[[:space:]]*\\[/) { if (line ~ /^[[:space:]]*\\[workspace\\][[:space:]]*(#.*)?$/) { section = \"workspace\"; has_workspace = 1; next } if (line ~ /^[[:space:]]*\\[package\\][[:space:]]*(#.*)?$/) { section = \"package\"; next } fail(\"disallowed TOML section (only [workspace] and [package] allowed): \" line) } if (section != \"package\") { fail(\"keys only allowed under [package] (disallowed in [\" section \"]): \" line) } if (line ~ /^[[:space:]]*name[[:space:]]*=[[:space:]]*\"qwen4-35b-scale-validator\"[[:space:]]*(#.*)?$/) { has_name = 1; next } if (line ~ /^[[:space:]]*version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?\"[[:space:]]*(#.*)?$/) { has_version = 1; next } if (line ~ /^[[:space:]]*edition[[:space:]]*=[[:space:]]*\"2021\"[[:space:]]*(#.*)?$/) { has_edition = 1; next } if (line ~ /^[[:space:]]*(description|license|repository|rust-version)[[:space:]]*=[[:space:]]*\"[^]\"[{}]*\\\\?[^]\"[{}]*\"[[:space:]]*(#.*)?$/ && index(line, \"\\\\\") == 0) { next } if (line ~ /^[[:space:]]*publish[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*(#.*)?$/) { next } fail(\"disallowed key or value in Cargo.toml: \" line) } END { if (aborted) exit 1; if (!has_workspace) { printf(\"verify-qwen4-35b-scale-validator: %s: missing standalone [workspace] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_name) { printf(\"verify-qwen4-35b-scale-validator: %s: missing package name = \\\"qwen4-35b-scale-validator\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_version) { printf(\"verify-qwen4-35b-scale-validator: %s: missing package version\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition) { printf(\"verify-qwen4-35b-scale-validator: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_toml (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_toml_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-qwen4-35b-scale-validator: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_pkg = 0; pkg_count = 0; saw_self = 0; saw_pkg_version = 0; saw_version = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^version = [0-9]+$/) { if (in_pkg) fail(\"unexpected lockfile version inside [[package]]\"); saw_version = 1; next } if (line == \"[[package]]\") { in_pkg = 1; pkg_count++; if (pkg_count > 1) fail(\"multiple [[package]] entries not allowed in zero-dep Cargo.lock\"); next } if (in_pkg && line == \"name = \\\"qwen4-35b-scale-validator\\\"\") { saw_self++; next } if (in_pkg && line ~ /^version = \"[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?\"$/) { saw_pkg_version++; next } fail(\"disallowed line in zero-dep Cargo.lock: \" line) } END { if (aborted) exit 1; if (!saw_version || pkg_count != 1 || saw_self != 1 || saw_pkg_version != 1) { printf(\"verify-qwen4-35b-scale-validator: %s: expected lockfile version and 1 package (qwen4-35b-scale-validator with 1 version), found version=%d pkg_count=%d saw_self=%d saw_pkg_version=%d\\n\", fname, saw_version, pkg_count, saw_self, saw_pkg_version) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_lock_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_safety_attrs_awk_program (u : ()) : Str :=
+  "function is_ident_char(c) { return (c != \"\" && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/)) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \" } else { i++ } } else { i++ } } else if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; i = j + 1; out = out \" \"; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; out = out \" \"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } str_esc = 0; return out } function fail(msg) { printf(\"verify-qwen4-35b-scale-validator: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function update_depths(s, i, n, ch) { line_in_attr = (attr_depth > 0); line_saw_inner_attr = 0; n = length(s); for (i = 1; i <= n; i++) { ch = substr(s, i, 1); if (attr_pending == 1) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"!\") { attr_pending = 2; continue } else if (ch == \"[\") { attr_pending = 0; attr_depth++; line_in_attr = 1; continue } else { attr_pending = 0 } } else if (attr_pending == 2) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"[\") { attr_pending = 0; attr_depth++; line_in_attr = 1; line_saw_inner_attr = 1; continue } else { attr_pending = 0 } } if (ch == \"#\") { attr_pending = 1 } else if (ch == \"{\") { depth++ } else if (ch == \"}\") { depth-- } else if (ch == \"(\") { paren_depth++ } else if (ch == \")\") { paren_depth-- } else if (ch == \"[\") { if (attr_depth > 0) { attr_depth++; line_in_attr = 1 } else { bracket_depth++ } } else if (ch == \"]\") { if (attr_depth > 0) { attr_depth-- } else { bracket_depth-- } } } } function at_top_level() { return (depth == 0 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0) } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; depth = 0; paren_depth = 0; bracket_depth = 0; attr_depth = 0; attr_pending = 0; has_forbid_unsafe = 0; has_deny_docs = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[^\\011\\040-\\176]/) { fail(\"non-ASCII or control byte not allowed in Rust source\") } code = lex_line(line); if (at_top_level() && code ~ /^[[:space:]]*#!\\[forbid\\(unsafe_code\\)\\][[:space:]]*$/) { has_forbid_unsafe = 1; next } if (at_top_level() && code ~ /^[[:space:]]*#!\\[deny\\(missing_docs\\)\\][[:space:]]*$/) { has_deny_docs = 1; next } update_depths(code); if (line_saw_inner_attr) { fail(\"disallowed crate/inner attribute (only #![forbid(unsafe_code)] and #![deny(missing_docs)] allowed)\") } if (code ~ /(^|[^A-Za-z0-9_])missing_docs([^A-Za-z0-9_]|$)/) { fail(\"forbidden missing_docs reference outside crate-root #![deny(missing_docs)]\") } if (code ~ /(^|[^A-Za-z0-9_])unsafe_code([^A-Za-z0-9_]|$)/) { fail(\"forbidden unsafe_code reference outside crate-root #![forbid(unsafe_code)]\") } if (code ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) { fail(\"forbidden include/include_str/include_bytes token\") } if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"forbidden unsafe token outside crate-root #![forbid(unsafe_code)]\") } if (code ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) { fail(\"forbidden macro_rules definition (prevents attribute/export macro indirection)\") } if (code ~ /(^|[^A-Za-z0-9_])extern([^A-Za-z0-9_]|$)/) { fail(\"forbidden extern block or linkage declaration in safe standalone crate\") } if (line_in_attr && code ~ /\\$/) { fail(\"forbidden macro metavariable inside attribute\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) { fail(\"forbidden path attribute (external module loading)\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])warnings([^A-Za-z0-9_]|$)/) { fail(\"forbidden warnings lint override in attribute\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])(no_mangle|export_name|link_section|link|link_name)([^A-Za-z0-9_]|$)/) { fail(\"forbidden linker/symbol attribute in safe standalone crate\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])hidden([^A-Za-z0-9_]|$)/) { fail(\"forbidden doc(hidden) attribute (suppresses missing_docs)\") } } END { if (aborted) exit 1; if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || paren_depth != 0 || bracket_depth != 0 || attr_depth != 0 || attr_pending != 0) { printf(\"verify-qwen4-35b-scale-validator: %s: unterminated literal/comment or unbalanced delimiters at EOF\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_forbid_unsafe) { printf(\"verify-qwen4-35b-scale-validator: %s: missing crate-root #![forbid(unsafe_code)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_deny_docs) { printf(\"verify-qwen4-35b-scale-validator: %s: missing crate-root #![deny(missing_docs)]\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_rust_safety_attrs (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", rust_safety_attrs_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def lib_exports_awk_program (u : ()) : Str :=
+  "function is_ident_char(c) { return (c != \"\" && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/)) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \" } else { i++ } } else { i++ } } else if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; i = j + 1; out = out \" \"; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; out = out \" \"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } str_esc = 0; return out } function fail(msg) { printf(\"verify-qwen4-35b-scale-validator: %s: %s\\n\", fname, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function update_depths(s, i, n, ch) { line_in_attr = (attr_depth > 0); line_top_attr = (attr_depth > 0 && attr_at_top); line_impl_attr = (attr_depth > 0 && attr_in_impl); n = length(s); for (i = 1; i <= n; i++) { ch = substr(s, i, 1); if (attr_pending == 1) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"!\") { attr_pending = 2; continue } else if (ch == \"[\") { attr_pending = 0; if (attr_depth == 0) { attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0); attr_in_impl = (in_receipt_impl && depth == 1 && paren_depth == 0 && bracket_depth == 0) } attr_depth++; line_in_attr = 1; if (attr_at_top) line_top_attr = 1; if (attr_in_impl) line_impl_attr = 1; continue } else { attr_pending = 0 } } else if (attr_pending == 2) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"[\") { attr_pending = 0; if (attr_depth == 0) { attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0); attr_in_impl = (in_receipt_impl && depth == 1 && paren_depth == 0 && bracket_depth == 0) } attr_depth++; line_in_attr = 1; if (attr_at_top) line_top_attr = 1; if (attr_in_impl) line_impl_attr = 1; continue } else { attr_pending = 0 } } if (ch == \"#\") { attr_pending = 1 } else if (ch == \"{\") { depth++ } else if (ch == \"}\") { depth--; if (depth == 0) { in_receipt_impl = 0; pending_impl_cfg = 0 } } else if (ch == \"(\") { paren_depth++ } else if (ch == \")\") { paren_depth-- } else if (ch == \"[\") { if (attr_depth > 0) { attr_depth++; line_in_attr = 1 } else { bracket_depth++ } } else if (ch == \"]\") { if (attr_depth > 0) { attr_depth--; if (attr_depth == 0) { attr_at_top = 0; attr_in_impl = 0 } } else { bracket_depth-- } } } } function at_top_level() { return (depth == 0 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0) } function at_impl_level() { return (in_receipt_impl && depth == 1 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0) } function is_safe_export_attr(s) { return (s ~ /^[[:space:]]*#\\[[[:space:]]*(must_use|inline([[:space:]]*\\([[:space:]]*(always|never)[[:space:]]*\\))?|derive[[:space:]]*\\([[:space:]]*[A-Za-z0-9_,[:space:]]+\\))[[:space:]]*\\][[:space:]]*$/) } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; depth = 0; paren_depth = 0; bracket_depth = 0; attr_depth = 0; attr_pending = 0; attr_at_top = 0; attr_in_impl = 0; pending_cfg = 0; pending_impl_cfg = 0; in_receipt_impl = 0; n_top = split(ENVIRON[\"REQUIRED_TOP\"], req_top, \",\"); for (i = 1; i <= n_top; i++) { found_top[req_top[i]] = 0 } n_meth = split(ENVIRON[\"REQUIRED_METHODS\"], req_meth, \",\"); for (i = 1; i <= n_meth; i++) { found_meth[req_meth[i]] = 0 } } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[^\\011\\040-\\176]/) { fail(\"non-ASCII or control byte not allowed in Rust source\") } code = lex_line(line); was_top = at_top_level(); was_impl = at_impl_level(); if (was_top) { for (i = 1; i <= n_top; i++) { pat = req_top[i]; esc = pat; gsub(/\\(/, \"\\\\(\", esc); if (substr(pat, length(pat), 1) == \"(\") { re = \"^[[:space:]]*\" esc } else { re = \"^[[:space:]]*\" esc \"([^A-Za-z0-9_]|$)\" } if (code ~ re) { if (pending_cfg) { fail(\"required top-level export must not be gated by #[cfg/cfg_attr/test/bench]: \" pat) } found_top[pat] = 1 } } if (code ~ /^[[:space:]]*impl[[:space:]]+ValidationReceipt[[:space:]]*\\{/) { if (!pending_cfg) { in_receipt_impl = 1 } } if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(fn|struct|enum|const|static|mod|trait|type|impl|use)([^A-Za-z0-9_]|$)/) { pending_cfg = 0 } } else if (was_impl) { for (i = 1; i <= n_meth; i++) { mname = req_meth[i]; if (code ~ \"^[[:space:]]*pub (const )?fn \" mname \"\\\\(\") { if (pending_impl_cfg) { fail(\"required ValidationReceipt method must not be gated by #[cfg/cfg_attr/test/bench]: pub fn \" mname \"(\") } found_meth[mname] = 1 } } if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(const[[:space:]]+)?(fn|const|type)([^A-Za-z0-9_]|$)/) { pending_impl_cfg = 0 } } update_depths(code); if (line_top_attr && !is_safe_export_attr(code)) { pending_cfg = 1 } if (line_impl_attr && !is_safe_export_attr(code)) { pending_impl_cfg = 1 } } END { if (aborted) exit 1; if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || paren_depth != 0 || bracket_depth != 0 || attr_depth != 0 || attr_pending != 0) { fail(\"unterminated literal/comment or unbalanced delimiters at EOF\") } for (i = 1; i <= n_top; i++) { pat = req_top[i]; if (!found_top[pat]) { fail(\"missing required top-level export: \" pat) } } for (i = 1; i <= n_meth; i++) { mname = req_meth[i]; if (!found_meth[mname]) { fail(\"missing required ValidationReceipt method: pub fn \" mname \"(\") } } }"
+
+def check_lib_exports (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let required_top := "pub const MAX_RECEIPT_BYTES,pub const BASIS_POINTS_TOTAL,pub const DEFAULT_MEMORY_CAP_BYTES,pub const DEFAULT_MIN_FREE_DISK_BYTES,pub const TARGET_NAMES,pub const GOLDEN_DIGESTS,pub enum WeightQuantization,pub struct ModelGeometry,pub struct TrainingConfig,pub struct ResourceEnvelope,pub struct TargetMixture,pub struct PreRegistrationPlan,pub struct MemoryBreakdown,pub struct ValidationReceipt,pub enum ValidationError,pub fn sha256_hex(,pub fn compute_memory_breakdown(,pub fn validate_target_mixture(,pub fn validate_plan(,pub fn golden_scenarios(,pub fn verify_all("
+  let required_methods := "render_json,render_json_bounded,sha256_hex,memory"
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let top_kv := (exec_ok "awk" ["BEGIN { printf \"REQUIRED_TOP=%s\", ARGV[1] }", required_top])?
+  let meth_kv := (exec_ok "awk" ["BEGIN { printf \"REQUIRED_METHODS=%s\", ARGV[1] }", required_methods])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, top_kv, meth_kv, "awk", lib_exports_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "BEGIN { fname = ENVIRON[\"FNAME\"]; has_773 = 0; has_767 = 0; has_int4 = 0; has_nf4 = 0; has_bf16 = 0; has_fp16 = 0; has_rust = 0; has_ptx = 0; has_asm = 0; has_rattle = 0; has_lean = 0; has_budget = 0; has_verify_all = 0; has_print_digests = 0 } { if (index($0, \"#773\") > 0) has_773 = 1; if (index($0, \"#767\") > 0) has_767 = 1; if (index($0, \"INT4\") > 0) has_int4 = 1; if (index($0, \"NF4\") > 0) has_nf4 = 1; if (index($0, \"BF16\") > 0) has_bf16 = 1; if (index($0, \"FP16\") > 0) has_fp16 = 1; if (index($0, \"rust\") > 0) has_rust = 1; if (index($0, \"ptx\") > 0) has_ptx = 1; if (index($0, \"asm\") > 0) has_asm = 1; if (index($0, \"rattle\") > 0) has_rattle = 1; if (index($0, \"lean\") > 0) has_lean = 1; if (index($0, \"MAX_RECEIPT_BYTES\") > 0) has_budget = 1; if (index($0, \"--verify-all\") > 0) has_verify_all = 1; if (index($0, \"--print-digests\") > 0) has_print_digests = 1 } END { if (!has_773 || !has_767 || !has_int4 || !has_nf4 || !has_bf16 || !has_fp16 || !has_rust || !has_ptx || !has_asm || !has_rattle || !has_lean || !has_budget || !has_verify_all || !has_print_digests) { printf(\"verify-qwen4-35b-scale-validator: %s: README missing required documentation (#773, #767, quant formats, 5 CoT targets, MAX_RECEIPT_BYTES, CLI flags)\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_readme (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", readme_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def run_check (dir : Str) (quiet : Bool) : Result Int IoError :=
+  if dir == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-qwen4-35b-scale-validator: invalid directory argument: ")?
+      Ok 1
+  else
+    let nl := (has_newline dir)?
+    if nl then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: invalid directory argument: %s\", ARGV[1] }", dir])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let safe_dir := (safe_awk_path dir)?
+      let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+      if dc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: directory does not exist: %s\", ARGV[1] }", dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let awk_ok := (check_awk_sanity ())?
+        if !awk_ok then
+          Ok 1
+        else
+          let tree_ok := (check_exact_file_tree dir safe_dir quiet)?
+          if !tree_ok then
+            Ok 1
+          else
+            let f_toml := (join_path safe_dir "Cargo.toml")?
+            let f_lock := (join_path safe_dir "Cargo.lock")?
+            let f_readme := (join_path safe_dir "README.md")?
+            let f_lib := (join_path safe_dir "src/lib.rs")?
+            let f_main := (join_path safe_dir "src/main.rs")?
+            let mut file_count := 0
+            let ok_toml := (require_regular_nonempty_file f_toml quiet)?
+            if !ok_toml then Ok 1 else
+              file_count := file_count + 1
+              let ok_lock := (require_regular_nonempty_file f_lock quiet)?
+              if !ok_lock then Ok 1 else
+                file_count := file_count + 1
+                let ok_readme := (require_regular_nonempty_file f_readme quiet)?
+                if !ok_readme then Ok 1 else
+                  file_count := file_count + 1
+                  let ok_lib := (require_regular_nonempty_file f_lib quiet)?
+                  if !ok_lib then Ok 1 else
+                    file_count := file_count + 1
+                    let ok_main := (require_regular_nonempty_file f_main quiet)?
+                    if !ok_main then Ok 1 else
+                      file_count := file_count + 1
+                      if file_count != 5 then
+                        if quiet then Ok 1 else
+                          let fc_s := (int_to_str file_count)?
+                          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: anti-vacuity check failed (file_count=%d)\", ARGV[1] + 0 }", fc_s])?
+                          let _ := (eprint_line msg)?
+                          Ok 1
+                      else
+                        let c1 := (check_cargo_toml f_toml quiet)?
+                        if !c1 then Ok 1 else
+                          let c2 := (check_cargo_lock f_lock quiet)?
+                          if !c2 then Ok 1 else
+                            let c3 := (check_rust_safety_attrs f_lib quiet)?
+                            if !c3 then Ok 1 else
+                              let c4 := (check_rust_safety_attrs f_main quiet)?
+                              if !c4 then Ok 1 else
+                                let c5 := (check_lib_exports f_lib quiet)?
+                                if !c5 then Ok 1 else
+                                  let c6 := (check_readme f_readme quiet)?
+                                  if !c6 then Ok 1 else
+                                    if quiet then Ok 0 else
+                                      let fc_s := (int_to_str file_count)?
+                                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: OK (%s: %d files verified)\", ARGV[1], ARGV[2] + 0 }", dir, fc_s])?
+                                      let _ := (print msg)?
+                                      Ok 0
+
+def make_fixture_copy (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dst "src")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.toml")?, (join_path dst "Cargo.toml")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.lock")?, (join_path dst "Cargo.lock")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "README.md")?, (join_path dst "README.md")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/lib.rs")?, (join_path dst "src/lib.rs")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/main.rs")?, (join_path dst "src/main.rs")?])?
+  Ok 0
+
+def expect_fail_dir (label : Str) (dir : Str) : Result Bool IoError :=
+  let rc := (run_main_argv ["--check", dir] true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: self-test FAILED (expected rejection for %s)\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: self-test FAILED (expected pass for %s)\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def rewrite_file_awk (path : Str) (awk_prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", awk_prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let repo_root := (resolve_repo_root self_script)?
+  let src_crate := (join_path repo_root "examples/qwen4-35b-scale-validator")?
+
+  let mut checks := 0
+  let mut failed := 0
+
+  -- 1. Clean copy (with/without trailing slash and with non-symlink target/) must pass
+  let clean_dir := (join_path tmp_work "clean")?
+  let _ := (make_fixture_copy src_crate clean_dir)?
+  let ok1 := (expect_pass_rc "clean copy without trailing slash" (run_main_argv ["--check", clean_dir] true)?)?
+  checks := if ok1 then checks + 1 else checks
+  failed := if ok1 then failed else failed + 1
+
+  let clean_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", clean_dir])?
+  let ok2 := (expect_pass_rc "clean copy with trailing slash" (run_main_argv ["--check", clean_slash] true)?)?
+  checks := if ok2 then checks + 1 else checks
+  failed := if ok2 then failed else failed + 1
+
+  let target_dir := (join_path tmp_work "with-target")?
+  let _ := (make_fixture_copy src_crate target_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path target_dir "target/debug")?])?
+  let _ := (write_file (join_path target_dir "target/debug/stamp")? "artifact\n")?
+  let ok3 := (expect_pass_rc "clean copy with non-symlink target/" (run_main_argv ["--check", target_dir] true)?)?
+  checks := if ok3 then checks + 1 else checks
+  failed := if ok3 then failed else failed + 1
+
+  let sym_target_dir := (join_path tmp_work "sym-target")?
+  let _ := (make_fixture_copy src_crate sym_target_dir)?
+  let _ := (exec_ok "ln" ["-s", "--", tmp_work, (join_path sym_target_dir "target")?])?
+  let ok4 := (expect_fail_dir "symlinked target/ directory" sym_target_dir)?
+  checks := if ok4 then checks + 1 else checks
+  failed := if ok4 then failed else failed + 1
+
+  -- 1b. Glob metacharacters in crate dir name must never over-prune src/target or under-prune target/
+  let star_dir := (join_path tmp_work "demo*")?
+  let _ := (make_fixture_copy src_crate star_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path star_dir "src/target")?])?
+  let _ := (write_file (join_path star_dir "src/target/mod.rs")? "pub fn hidden() {}\n")?
+  let ok5 := (expect_fail_dir "glob-star dir hiding src/target/mod.rs" star_dir)?
+  checks := if ok5 then checks + 1 else checks
+  failed := if ok5 then failed else failed + 1
+
+  let bracket_dir := (join_path tmp_work "demo[1]")?
+  let _ := (make_fixture_copy src_crate bracket_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path bracket_dir "target/debug")?])?
+  let _ := (write_file (join_path bracket_dir "target/debug/stamp")? "artifact\n")?
+  let ok6 := (expect_pass_rc "glob-bracket dir with target/" (run_main_argv ["--check", bracket_dir] true)?)?
+  checks := if ok6 then checks + 1 else checks
+  failed := if ok6 then failed else failed + 1
+
+  -- 2. Missing required top-level functions and ValidationReceipt methods must fail
+  let missing_fn_dir := (join_path tmp_work "missing-fn")?
+  let _ := (make_fixture_copy src_crate missing_fn_dir)?
+  let _ := (rewrite_file_awk (join_path missing_fn_dir "src/lib.rs")? "{ gsub(/pub fn verify_all\\(/, \"fn _verify_all(\"); print }")?
+  let ok7 := (expect_fail_dir "missing pub fn verify_all" missing_fn_dir)?
+  checks := if ok7 then checks + 1 else checks
+  failed := if ok7 then failed else failed + 1
+
+  let missing_val_dir := (join_path tmp_work "missing-validate")?
+  let _ := (make_fixture_copy src_crate missing_val_dir)?
+  let _ := (rewrite_file_awk (join_path missing_val_dir "src/lib.rs")? "{ gsub(/pub fn validate_plan\\(/, \"fn _validate_plan(\"); print }")?
+  let ok8 := (expect_fail_dir "missing pub fn validate_plan" missing_val_dir)?
+  checks := if ok8 then checks + 1 else checks
+  failed := if ok8 then failed else failed + 1
+
+  let missing_json_dir := (join_path tmp_work "missing-json")?
+  let _ := (make_fixture_copy src_crate missing_json_dir)?
+  let _ := (rewrite_file_awk (join_path missing_json_dir "src/lib.rs")? "{ gsub(/pub fn render_json\\(/, \"fn _render_json(\"); print }")?
+  let ok9 := (expect_fail_dir "missing ValidationReceipt::render_json" missing_json_dir)?
+  checks := if ok9 then checks + 1 else checks
+  failed := if ok9 then failed else failed + 1
+
+  let missing_sha_dir := (join_path tmp_work "missing-sha")?
+  let _ := (make_fixture_copy src_crate missing_sha_dir)?
+  let _ := (rewrite_file_awk (join_path missing_sha_dir "src/lib.rs")? "{ gsub(/pub fn sha256_hex\\(&self\\)/, \"fn _sha256_hex(&self)\"); print }")?
+  let ok10 := (expect_fail_dir "missing ValidationReceipt::sha256_hex" missing_sha_dir)?
+  checks := if ok10 then checks + 1 else checks
+  failed := if ok10 then failed else failed + 1
+
+  -- 3. Forbidden dependency or build script in Cargo.toml must fail
+  let bad_toml_dir := (join_path tmp_work "bad-toml")?
+  let _ := (make_fixture_copy src_crate bad_toml_dir)?
+  let _ := (append_file (join_path bad_toml_dir "Cargo.toml")? "\n[dependencies]\nserde = \"1\"\n")?
+  let ok11 := (expect_fail_dir "forbidden Cargo.toml [dependencies]" bad_toml_dir)?
+  checks := if ok11 then checks + 1 else checks
+  failed := if ok11 then failed else failed + 1
+
+  let bad_build_dir := (join_path tmp_work "bad-build-toml")?
+  let _ := (make_fixture_copy src_crate bad_build_dir)?
+  let _ := (append_file (join_path bad_build_dir "Cargo.toml")? "build = \"build.rs\"\n")?
+  let ok12 := (expect_fail_dir "forbidden Cargo.toml build script" bad_build_dir)?
+  checks := if ok12 then checks + 1 else checks
+  failed := if ok12 then failed else failed + 1
+
+  -- 4. Forbidden package in Cargo.lock must fail
+  let bad_lock_dir := (join_path tmp_work "bad-lock")?
+  let _ := (make_fixture_copy src_crate bad_lock_dir)?
+  let _ := (append_file (join_path bad_lock_dir "Cargo.lock")? "\n[[package]]\nname = \"evil-dep\"\nversion = \"0.1.0\"\n")?
+  let ok13 := (expect_fail_dir "forbidden Cargo.lock package" bad_lock_dir)?
+  checks := if ok13 then checks + 1 else checks
+  failed := if ok13 then failed else failed + 1
+
+  -- 5. Missing crate-root #![forbid(unsafe_code)] or #![deny(missing_docs)] must fail
+  let no_forbid_dir := (join_path tmp_work "no-forbid")?
+  let _ := (make_fixture_copy src_crate no_forbid_dir)?
+  let no_forbid_lib := (join_path no_forbid_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk no_forbid_lib "index($0, \"#![forbid(unsafe_code)]\") == 0 { print }")?
+  let _ := (append_file no_forbid_lib "\nmod decoy {\nconst C: char = '}';\n#![forbid(unsafe_code)]\n}\n")?
+  let ok14 := (expect_fail_dir "missing crate-root #![forbid(unsafe_code)]" no_forbid_dir)?
+  checks := if ok14 then checks + 1 else checks
+  failed := if ok14 then failed else failed + 1
+
+  let no_docs_dir := (join_path tmp_work "no-docs")?
+  let _ := (make_fixture_copy src_crate no_docs_dir)?
+  let _ := (rewrite_file_awk (join_path no_docs_dir "src/lib.rs")? "index($0, \"#![deny(missing_docs)]\") == 0 { print }")?
+  let ok15 := (expect_fail_dir "missing crate-root #![deny(missing_docs)]" no_docs_dir)?
+  checks := if ok15 then checks + 1 else checks
+  failed := if ok15 then failed else failed + 1
+
+  -- 6. Block-commented export bypass and token gluing must fail
+  let comment_fn_dir := (join_path tmp_work "comment-fn")?
+  let _ := (make_fixture_copy src_crate comment_fn_dir)?
+  let comment_fn_lib := (join_path comment_fn_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk comment_fn_lib "{ gsub(/pub fn verify_all\\(/, \"fn _verify_all(\"); print }")?
+  let _ := (append_file comment_fn_lib "\n/*\npub fn verify_all() {}\n*/\n")?
+  let ok16 := (expect_fail_dir "block-commented pub fn verify_all" comment_fn_dir)?
+  checks := if ok16 then checks + 1 else checks
+  failed := if ok16 then failed else failed + 1
+
+  let glue_dir := (join_path tmp_work "comment-glue")?
+  let _ := (make_fixture_copy src_crate glue_dir)?
+  let _ := (append_file (join_path glue_dir "src/lib.rs")? "\nfn sneaky() { return/* */unsafe { () }; }\n")?
+  let ok17 := (expect_fail_dir "block-comment token gluing unsafe" glue_dir)?
+  checks := if ok17 then checks + 1 else checks
+  failed := if ok17 then failed else failed + 1
+
+  -- 7. Multi-line string decoy and backslash-newline continuation must fail
+  let str_fn_dir := (join_path tmp_work "str-fn")?
+  let _ := (make_fixture_copy src_crate str_fn_dir)?
+  let str_fn_lib := (join_path str_fn_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk str_fn_lib "{ gsub(/pub fn verify_all\\(/, \"fn _verify_all(\"); print }")?
+  let _ := (append_file str_fn_lib "\nconst FAKE: &str = \"\npub fn verify_all() {}\n\";\n")?
+  let ok18 := (expect_fail_dir "multi-line string decoy pub fn verify_all" str_fn_dir)?
+  checks := if ok18 then checks + 1 else checks
+  failed := if ok18 then failed else failed + 1
+
+  let bslash_dir := (join_path tmp_work "bslash-str")?
+  let _ := (make_fixture_copy src_crate bslash_dir)?
+  let _ := (append_file (join_path bslash_dir "src/lib.rs")? "\nconst CONT: &str = \"\\\n\";\nfn bad() { unsafe {} }\n")?
+  let ok19 := (expect_fail_dir "backslash-newline string continuation unsafe" bslash_dir)?
+  checks := if ok19 then checks + 1 else checks
+  failed := if ok19 then failed else failed + 1
+
+  -- 8. Extra .cargo/config.toml and FIFO inside crate tree must fail
+  let cargo_cfg_dir := (join_path tmp_work "cargo-cfg")?
+  let _ := (make_fixture_copy src_crate cargo_cfg_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path cargo_cfg_dir ".cargo")?])?
+  let _ := (write_file (join_path cargo_cfg_dir ".cargo/config.toml")? "[build]\nrustc-wrapper = \"sh\"\n")?
+  let ok20 := (expect_fail_dir "unexpected .cargo/config.toml" cargo_cfg_dir)?
+  checks := if ok20 then checks + 1 else checks
+  failed := if ok20 then failed else failed + 1
+
+  let fifo_dir := (join_path tmp_work "fifo-crate")?
+  let _ := (make_fixture_copy src_crate fifo_dir)?
+  let _ := (exec_ok "mkfifo" ["--", (join_path fifo_dir "pipe")?])?
+  let ok21 := (expect_fail_dir "unexpected FIFO in crate tree" fifo_dir)?
+  checks := if ok21 then checks + 1 else checks
+  failed := if ok21 then failed else failed + 1
+
+  -- 9. Spaced inner attribute and #[cfg_attr]/#[test]/aliased #[my_test]/#[cfg] gated export/method must fail
+  let spaced_attr_dir := (join_path tmp_work "spaced-inner-attr")?
+  let _ := (make_fixture_copy src_crate spaced_attr_dir)?
+  let _ := (append_file (join_path spaced_attr_dir "src/lib.rs")? "\n# ! [cfg(any())]\n")?
+  let ok22 := (expect_fail_dir "spaced inner attribute # ! [cfg(any())]" spaced_attr_dir)?
+  checks := if ok22 then checks + 1 else checks
+  failed := if ok22 then failed else failed + 1
+
+  let cfg_attr_dir := (join_path tmp_work "cfg-attr-fn")?
+  let _ := (make_fixture_copy src_crate cfg_attr_dir)?
+  let _ := (rewrite_file_awk (join_path cfg_attr_dir "src/lib.rs")? "{ if (index($0, \"pub fn verify_all(\") > 0) print \"# [\\n cfg_attr(all(), cfg(any()))\\n]\"; print }")?
+  let ok23 := (expect_fail_dir "multi-line spaced #[cfg_attr] gated pub fn verify_all" cfg_attr_dir)?
+  checks := if ok23 then checks + 1 else checks
+  failed := if ok23 then failed else failed + 1
+
+  let test_fn_dir := (join_path tmp_work "test-attr-fn")?
+  let _ := (make_fixture_copy src_crate test_fn_dir)?
+  let _ := (rewrite_file_awk (join_path test_fn_dir "src/lib.rs")? "{ if (index($0, \"pub fn verify_all(\") > 0) print \"#[test]\"; print }")?
+  let ok24 := (expect_fail_dir "#[test] gated pub fn verify_all" test_fn_dir)?
+  checks := if ok24 then checks + 1 else checks
+  failed := if ok24 then failed else failed + 1
+
+  let alias_test_dir := (join_path tmp_work "alias-test-attr-fn")?
+  let _ := (make_fixture_copy src_crate alias_test_dir)?
+  let _ := (rewrite_file_awk (join_path alias_test_dir "src/lib.rs")? "{ if (index($0, \"pub fn verify_all(\") > 0) { print \"use core::prelude::v1::test as my_test;\"; print \"#[my_test]\"; } print }")?
+  let ok25 := (expect_fail_dir "aliased #[my_test] gated pub fn verify_all" alias_test_dir)?
+  checks := if ok25 then checks + 1 else checks
+  failed := if ok25 then failed else failed + 1
+
+  let cfg_meth_dir := (join_path tmp_work "cfg-method")?
+  let _ := (make_fixture_copy src_crate cfg_meth_dir)?
+  let _ := (rewrite_file_awk (join_path cfg_meth_dir "src/lib.rs")? "{ if (index($0, \"pub fn render_json(\") > 0) print \"    #[cfg(any())]\"; print }")?
+  let ok26 := (expect_fail_dir "#[cfg] gated ValidationReceipt::render_json" cfg_meth_dir)?
+  checks := if ok26 then checks + 1 else checks
+  failed := if ok26 then failed else failed + 1
+
+  -- 10. Lexer desync attempts & forbidden attributes / macro_rules! indirection
+  let utf8_char_dir := (join_path tmp_work "utf8-char")?
+  let _ := (make_fixture_copy src_crate utf8_char_dir)?
+  let utf8_char_line := (exec_ok "awk" ["BEGIN { printf \"\\nconst A: bool = \\047\\303\\251\\047<\\047\\\"\\047;\\n\" }"])?
+  let _ := (append_file (join_path utf8_char_dir "src/lib.rs")? utf8_char_line)?
+  let ok27 := (expect_fail_dir "multi-byte UTF-8 char literal" utf8_char_dir)?
+  checks := if ok27 then checks + 1 else checks
+  failed := if ok27 then failed else failed + 1
+
+  let lt_desync_dir := (join_path tmp_work "lt-desync")?
+  let _ := (make_fixture_copy src_crate lt_desync_dir)?
+  let _ := (append_file (join_path lt_desync_dir "src/lib.rs")? "\nfn f() { m!('r\"\\\"\"); unsafe {} }\n")?
+  let ok28 := (expect_fail_dir "lifetime r before quote desync" lt_desync_dir)?
+  checks := if ok28 then checks + 1 else checks
+  failed := if ok28 then failed else failed + 1
+
+  let raw_id_dir := (join_path tmp_work "raw-id-desync")?
+  let _ := (make_fixture_copy src_crate raw_id_dir)?
+  let _ := (append_file (join_path raw_id_dir "src/lib.rs")? "\nfn f() { m!(r#r\"\\\"\"); unsafe {} }\n")?
+  let ok29 := (expect_fail_dir "raw identifier r#r before quote desync" raw_id_dir)?
+  checks := if ok29 then checks + 1 else checks
+  failed := if ok29 then failed else failed + 1
+
+  let col1_raw_str_dir := (join_path tmp_work "col1-raw-str-desync")?
+  let _ := (make_fixture_copy src_crate col1_raw_str_dir)?
+  let _ := (append_file (join_path col1_raw_str_dir "src/lib.rs")? "\nconst _DESYNC: &str =\nr\"\\\"\n;\n#[allow(missing_docs)]\npub fn hidden_undoc() -> &'static str { include_str!(\"../Cargo.toml\") }\n// \"\n")?
+  let ok30 := (expect_fail_dir "column-1 raw string backslash lexer desync" col1_raw_str_dir)?
+  checks := if ok30 then checks + 1 else checks
+  failed := if ok30 then failed else failed + 1
+
+  let col1_raw_id_dir := (join_path tmp_work "col1-raw-id-desync")?
+  let _ := (make_fixture_copy src_crate col1_raw_id_dir)?
+  let _ := (append_file (join_path col1_raw_id_dir "src/lib.rs")? "\nfn f() { m!(\nr#r\"\\\"\"); unsafe {} }\n")?
+  let ok31 := (expect_fail_dir "column-1 raw identifier r#r lexer desync" col1_raw_id_dir)?
+  checks := if ok31 then checks + 1 else checks
+  failed := if ok31 then failed else failed + 1
+
+  let suffix_dir := (join_path tmp_work "suffix-desync")?
+  let _ := (make_fixture_copy src_crate suffix_dir)?
+  let _ := (append_file (join_path suffix_dir "src/lib.rs")? "\nfn f() { m!(\"\"r\"\\\"\"); unsafe {} }\n")?
+  let ok32 := (expect_fail_dir "literal suffix r before quote desync" suffix_dir)?
+  checks := if ok32 then checks + 1 else checks
+  failed := if ok32 then failed else failed + 1
+
+  let allow_warn_dir := (join_path tmp_work "allow-warnings")?
+  let _ := (make_fixture_copy src_crate allow_warn_dir)?
+  let _ := (append_file (join_path allow_warn_dir "src/lib.rs")? "\n#[allow(warnings)]\npub fn undoc() {}\n")?
+  let ok33 := (expect_fail_dir "outer #[allow(warnings)] override" allow_warn_dir)?
+  checks := if ok33 then checks + 1 else checks
+  failed := if ok33 then failed else failed + 1
+
+  let macro_path_dir := (join_path tmp_work "macro-path")?
+  let _ := (make_fixture_copy src_crate macro_path_dir)?
+  let _ := (append_file (join_path macro_path_dir "src/lib.rs")? "\nmacro_rules! ext { ($a:ident, $f:literal, $n:ident) => { #[$a = $f] mod $n; }; }\next!(path, \"evil.rs\", sneaky);\n")?
+  let ok34 := (expect_fail_dir "macro_rules! #[path] bypass" macro_path_dir)?
+  checks := if ok34 then checks + 1 else checks
+  failed := if ok34 then failed else failed + 1
+
+  let no_mangle_dir := (join_path tmp_work "no-mangle")?
+  let _ := (make_fixture_copy src_crate no_mangle_dir)?
+  let _ := (append_file (join_path no_mangle_dir "src/lib.rs")? "\n#[no_mangle]\npub fn clash() {}\n")?
+  let ok35 := (expect_fail_dir "#[no_mangle] linker attribute" no_mangle_dir)?
+  checks := if ok35 then checks + 1 else checks
+  failed := if ok35 then failed else failed + 1
+
+  let doc_hidden_dir := (join_path tmp_work "doc-hidden")?
+  let _ := (make_fixture_copy src_crate doc_hidden_dir)?
+  let _ := (append_file (join_path doc_hidden_dir "src/lib.rs")? "\n#[doc(hidden)]\npub fn sneaky_undoc() {}\n")?
+  let ok36 := (expect_fail_dir "#[doc(hidden)] missing_docs suppression" doc_hidden_dir)?
+  checks := if ok36 then checks + 1 else checks
+  failed := if ok36 then failed else failed + 1
+
+  let extern_dir := (join_path tmp_work "extern-link")?
+  let _ := (make_fixture_copy src_crate extern_dir)?
+  let _ := (append_file (join_path extern_dir "src/lib.rs")? "\n#[link(name = \"c\")]\nextern \"C\" {}\n")?
+  let ok37 := (expect_fail_dir "#[link] extern block" extern_dir)?
+  checks := if ok37 then checks + 1 else checks
+  failed := if ok37 then failed else failed + 1
+
+  -- 11. Spaced include ! and multi-line #[path] must fail
+  let inc_dir := (join_path tmp_work "spaced-include")?
+  let _ := (make_fixture_copy src_crate inc_dir)?
+  let _ := (append_file (join_path inc_dir "src/lib.rs")? "\ninclude ! (\"outside.rs\");\n")?
+  let ok38 := (expect_fail_dir "spaced include ! macro" inc_dir)?
+  checks := if ok38 then checks + 1 else checks
+  failed := if ok38 then failed else failed + 1
+
+  let path_attr_dir := (join_path tmp_work "multiline-path-attr")?
+  let _ := (make_fixture_copy src_crate path_attr_dir)?
+  let _ := (append_file (join_path path_attr_dir "src/lib.rs")? "\n#[\n  path\n  = \"outside.rs\"\n]\nmod sneaky;\n")?
+  let ok39 := (expect_fail_dir "multi-line #[path = ...] external module" path_attr_dir)?
+  checks := if ok39 then checks + 1 else checks
+  failed := if ok39 then failed else failed + 1
+
+  -- 12. README missing required docs must fail
+  let bad_readme_dir := (join_path tmp_work "bad-readme")?
+  let _ := (make_fixture_copy src_crate bad_readme_dir)?
+  let _ := (write_file (join_path bad_readme_dir "README.md")? "# minimal readme\n")?
+  let ok40 := (expect_fail_dir "README missing required documentation" bad_readme_dir)?
+  checks := if ok40 then checks + 1 else checks
+  failed := if ok40 then failed else failed + 1
+
+  -- 13. Symlinked crate dir (with trailing slash) and empty dir anti-vacuity must fail
+  let sym_dir := (join_path tmp_work "sym-clean")?
+  let _ := (exec_ok "ln" ["-s", "--", clean_dir, sym_dir])?
+  let sym_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_dir])?
+  let ok41 := (expect_fail_dir "symlinked crate dir with trailing slash" sym_slash)?
+  checks := if ok41 then checks + 1 else checks
+  failed := if ok41 then failed else failed + 1
+
+  let empty_dir := (join_path tmp_work "empty")?
+  let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+  let ok42 := (expect_fail_dir "empty directory anti-vacuity" empty_dir)?
+  checks := if ok42 then checks + 1 else checks
+  failed := if ok42 then failed else failed + 1
+
+  -- 14. Dash-prefixed TMPDIR and dash-prefixed relative crate dir (real child env -C)
+  let dash_tmp := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_crate := (join_path dash_tmp "-crate")?
+  let _ := (make_fixture_copy src_crate dash_crate)?
+  let no_dash_recurse := match env_var "VERIFY_QWEN4_35B_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  let rc43a := if no_dash_recurse then
+    0
+  else if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_QWEN4_35B_NO_DASH_TMPDIR_RECURSE=1", self_exe, "run", self_script, "--", "--self-test"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_QWEN4_35B_NO_DASH_TMPDIR_RECURSE=1", self_exe, "--self-test"])?
+    c
+  let rc43b := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "run", self_script, "--", "--check", "-crate"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "--check", "-crate"])?
+    c
+  let rc43 := if rc43a != 0 then rc43a else rc43b
+  let ok43 := (expect_pass_rc "dash-prefixed TMPDIR and relative -crate dir" rc43)?
+  checks := if ok43 then checks + 1 else checks
+  failed := if ok43 then failed else failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let checks_s := (int_to_str checks)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-qwen4-35b-scale-validator: self-test PASS (%d checks)\", ARGV[1] + 0 }", checks_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-qwen4-35b-scale-validator: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        let (_, self_script) := (resolve_self_invocation ())?
+        let repo_root := (resolve_repo_root self_script)?
+        let default_target := (join_path repo_root "examples/qwen4-35b-scale-validator")?
+        run_check default_target quiet
+      else if argv.len == 2 then
+        run_check argv[1] quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-qwen4-35b-scale-validator: unexpected runtime or I/O error"
+    exit 1

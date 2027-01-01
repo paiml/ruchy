@@ -1,0 +1,934 @@
+-- Zero-Python structural verifier for examples/neuro-symbolic-oracle (Refs #773, #164, #769).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-neuro-symbolic-oracle.ruchy -- --self-test
+--   ruchy run scripts/verify-neuro-symbolic-oracle.ruchy -- --check [DIR]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+-- Normalize paths by stripping trailing slashes (except "/") and prefixing
+-- relative paths with "./" so find/awk/test never treat '-' as an option or
+-- '=' as an awk variable assignment. Rejects "" and newlines.
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let nl := (has_newline raw)?
+    if nl then
+      Err IoFailed
+    else
+      let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+      if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-neuro-symbolic-oracle.ruchy -- --self-test | --check [DIR]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-neuro-symbolic-oracle: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_newline base_tmp_raw)?
+    if nl then
+      let _ := (eprint_line "verify-neuro-symbolic-oracle: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-ns-oracle.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-neuro-symbolic-oracle: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def require_regular_nonempty_file (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", path])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: symlink not allowed: %s\", ARGV[1] }", path])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", path])?
+    if fc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: missing required file: %s\", ARGV[1] }", path])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: empty required file (anti-vacuity): %s\", ARGV[1] }", path])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def check_exact_file_tree (dir : Str) (safe_dir : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", safe_dir])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: directory symlink not allowed: %s\", ARGV[1] }", dir])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (dc0, _, _) := (exec "test" ["-d", safe_dir])?
+    if dc0 != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: target directory not found: %s\", ARGV[1] }", dir])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let target_entry := (join_path safe_dir "target")?
+      let (tlc, _, _) := (exec "test" ["-L", target_entry])?
+      if tlc == 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: symlinked target/ not allowed: %s\", ARGV[1] }", target_entry])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let (tec, _, _) := (exec "test" ["-e", target_entry])?
+        let (tdc, _, _) := (exec "test" ["-d", target_entry])?
+        if tec == 0 && tdc != 0 then
+          if quiet then Ok false else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: non-directory target entry not allowed: %s\", ARGV[1] }", target_entry])?
+            let _ := (eprint_line msg)?
+            Ok false
+        else
+          let (flc, found_links_raw, _) := (exec "env" ["-C", safe_dir, "find", ".", "-path", "./target", "-prune", "-o", "-type", "l", "-print"])?
+          if flc != 0 then
+            Ok false
+          else
+            let found_links := (strip_nl found_links_raw)?
+            if found_links != "" then
+              if quiet then Ok false else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: symlinks not allowed inside crate: %s\", ARGV[1] }", found_links])?
+                let _ := (eprint_line msg)?
+                Ok false
+            else
+              let (ac, all_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "(", "-path", "./target", "-prune", ")", "-o", "-print"] "env" ["LC_ALL=C", "sort"])?
+              if ac != 0 then
+                Ok false
+              else
+                let all_entries := (strip_nl all_raw)?
+                let expected_all := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src\\n./src/lib.rs\\n./src/main.rs\" }"])?
+                if all_entries != expected_all then
+                  if quiet then Ok false else
+                    let _ := (eprint_line "verify-neuro-symbolic-oracle: unexpected entry in crate tree (only src/ and the 5 expected files allowed)")?
+                    Ok false
+                else
+                  let (dc, dirs_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "(", "-path", "./target", "-prune", ")", "-o", "-type", "d", "-print"] "env" ["LC_ALL=C", "sort"])?
+                  if dc != 0 then
+                    Ok false
+                  else
+                    let dirs := (strip_nl dirs_raw)?
+                    if dirs != "./src" then
+                      if quiet then Ok false else
+                        let _ := (eprint_line "verify-neuro-symbolic-oracle: unexpected subdirectories (only src/ allowed)")?
+                        Ok false
+                    else
+                      let (fc, files_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "(", "-path", "./target", "-prune", ")", "-o", "-type", "f", "-print"] "env" ["LC_ALL=C", "sort"])?
+                      if fc != 0 then
+                        Ok false
+                      else
+                        let files := (strip_nl files_raw)?
+                        let expected_files := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src/lib.rs\\n./src/main.rs\" }"])?
+                        if files != expected_files then
+                          if quiet then Ok false else
+                            let _ := (eprint_line "verify-neuro-symbolic-oracle: unexpected file tree (only Cargo.lock, Cargo.toml, README.md, src/lib.rs, src/main.rs allowed)")?
+                            Ok false
+                        else
+                          Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-neuro-symbolic-oracle: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; section = \"\"; has_workspace = 0; has_name = 0; has_version = 0; has_edition = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^[[:space:]]*\\[/) { if (line ~ /^[[:space:]]*\\[workspace\\][[:space:]]*(#.*)?$/) { section = \"workspace\"; has_workspace = 1; next } if (line ~ /^[[:space:]]*\\[package\\][[:space:]]*(#.*)?$/) { section = \"package\"; next } fail(\"disallowed TOML section (only [workspace] and [package] allowed): \" line) } if (section != \"package\") { fail(\"keys only allowed under [package] (disallowed in [\" section \"]): \" line) } if (line ~ /^[[:space:]]*name[[:space:]]*=[[:space:]]*\"neuro-symbolic-oracle\"[[:space:]]*(#.*)?$/) { has_name = 1; next } if (line ~ /^[[:space:]]*version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?\"[[:space:]]*(#.*)?$/) { has_version = 1; next } if (line ~ /^[[:space:]]*edition[[:space:]]*=[[:space:]]*\"2021\"[[:space:]]*(#.*)?$/) { has_edition = 1; next } if (line ~ /^[[:space:]]*(description|license|repository|rust-version)[[:space:]]*=[[:space:]]*\"[^]\"[{}]*\"[[:space:]]*(#.*)?$/) { next } if (line ~ /^[[:space:]]*publish[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*(#.*)?$/) { next } fail(\"disallowed key or value in Cargo.toml: \" line) } END { if (aborted) exit 1; if (!has_workspace) { printf(\"verify-neuro-symbolic-oracle: %s: missing standalone [workspace] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_name) { printf(\"verify-neuro-symbolic-oracle: %s: missing package name = \\\"neuro-symbolic-oracle\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_version) { printf(\"verify-neuro-symbolic-oracle: %s: missing package version\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition) { printf(\"verify-neuro-symbolic-oracle: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_toml (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_toml_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-neuro-symbolic-oracle: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_pkg = 0; pkg_count = 0; saw_self = 0; saw_pkg_version = 0; saw_version = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^version = [0-9]+$/) { if (in_pkg) fail(\"unexpected lockfile version inside [[package]]\"); saw_version = 1; next } if (line == \"[[package]]\") { in_pkg = 1; pkg_count++; if (pkg_count > 1) fail(\"multiple [[package]] entries not allowed in zero-dep Cargo.lock\"); next } if (in_pkg && line == \"name = \\\"neuro-symbolic-oracle\\\"\") { saw_self++; next } if (in_pkg && line ~ /^version = \"[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?\"$/) { saw_pkg_version++; next } fail(\"disallowed line in zero-dep Cargo.lock: \" line) } END { if (aborted) exit 1; if (!saw_version || pkg_count != 1 || saw_self != 1 || saw_pkg_version != 1) { printf(\"verify-neuro-symbolic-oracle: %s: expected lockfile version and 1 package (neuro-symbolic-oracle), found version=%d pkg_count=%d saw_self=%d saw_pkg_version=%d\\n\", fname, saw_version, pkg_count, saw_self, saw_pkg_version) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_lock_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_safety_and_purity_awk_program (u : ()) : Str :=
+  "function is_ident_char(c) { return (length(c) == 1 && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/)) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \" } else { cur_str = cur_str ch; i++ } } else { cur_str = cur_str ch; i++ } } else if (in_str) { if (str_esc) { str_esc = 0; cur_str = cur_str ch } else if (ch == \"\\\\\") { str_esc = 1; cur_str = cur_str ch } else if (ch == \"\\\"\") { in_str = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \"; continue } else { cur_str = cur_str ch } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; cur_str = \"\"; i = j + 1; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; cur_str = \"\"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (nxt != \"\" && nxt !~ /^[\\000-\\177]$/) { k = i + 1; while (k <= n && k <= i + 4 && substr(s, k, 1) !~ /^[\\000-\\177]$/) k++; if (k <= n && substr(s, k, 1) == \"\\047\") { i = k + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } if (in_raw || in_str) cur_str = cur_str \"\\n\"; str_esc = 0; return out } function fail(msg) { printf(\"verify-neuro-symbolic-oracle: %s: %s\\n\", fname, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function check_attr_body(body, is_inner, after_attr, norm) { gsub(/[[:space:]]+/, \" \", body); sub(/^ /, \"\", body); sub(/ $/, \"\", body); if (body ~ /(^|[^A-Za-z0-9_])(no_mangle|export_name|cfg_attr|ignore)([^A-Za-z0-9_]|$)/) { fail(\"disallowed attribute: #[\" body \"]\") } if (body ~ /(^|[^A-Za-z0-9_])link[[:space:]]*\\(/) { fail(\"disallowed #[link(...)] attribute: #[\" body \"]\") } if (body ~ /(^|[^A-Za-z0-9_])path[[:space:]]*=/) { fail(\"#[path = ...] external module loading is forbidden: #[\" body \"]\") } if (body ~ /(^|[^A-Za-z0-9_])(allow|expect|warn)[[:space:]]*\\(/) { if (body ~ /(^|[^A-Za-z0-9_])(unsafe_code|warnings|missing_docs)([^A-Za-z0-9_]|$)/) { fail(\"lint suppression or downgrade is forbidden: #[\" body \"]\") } } if (body ~ /(^|[^A-Za-z0-9_])doc[[:space:]]*\\(/) { if (body ~ /(^|[^A-Za-z0-9_])hidden([^A-Za-z0-9_]|$)/) { fail(\"#[doc(...hidden...)] is forbidden: #[\" body \"]\") } } if (body ~ /(^|[^A-Za-z0-9_])cfg[[:space:]]*\\(/) { if (is_inner) { fail(\"inner #![cfg(...)] is forbidden: #![\" body \"]\") } if (!allow_cfg_test) { fail(\"#[cfg(...)] is forbidden in this file: #[\" body \"]\") } norm = body; gsub(/[[:space:]]+/, \"\", norm); if (norm != \"cfg(test)\") { fail(\"only standalone #[cfg(test)] is allowed; disallowed #[\" body \"]\") } if (after_attr !~ /^[[:space:]]*mod[[:space:]]+tests[[:space:]]*\\{/) { fail(\"#[cfg(test)] is only permitted directly on mod tests { ... }\") } } } BEGIN { fname = ENVIRON[\"FNAME\"]; allow_cfg_test = ENVIRON[\"ALLOW_CFG_TEST\"] + 0; aborted = 0; in_block = 0; in_raw = 0; raw_hashes = 0; in_str = 0; str_esc = 0; cur_str = \"\"; str_lit_count = 0; all_code = \"\" } { raw_line = $0; sub(/\\r$/, \"\", raw_line); code = lex_line(raw_line); if (code !~ /^[[:space:]]*$/) { all_code = all_code \" \" code } } END { if (aborted) exit 1; if (in_block > 0 || in_raw || in_str) { fail(\"unterminated comment or string literal\") } has_forbid_unsafe = 0; has_deny_docs = 0; n = length(all_code); pos = 1; while (pos <= n) { while (pos <= n && substr(all_code, pos, 1) ~ /[[:space:]]/) pos++; if (pos > n) break; if (substr(all_code, pos, 1) != \"#\") break; p = pos + 1; while (p <= n && substr(all_code, p, 1) ~ /[[:space:]]/) p++; if (p > n || substr(all_code, p, 1) != \"!\") break; p++; while (p <= n && substr(all_code, p, 1) ~ /[[:space:]]/) p++; if (p > n || substr(all_code, p, 1) != \"[\") break; p++; adepth = 1; attr_start = p; while (p <= n && adepth > 0) { c = substr(all_code, p, 1); if (c == \"[\") adepth++; else if (c == \"]\") adepth--; p++ } if (adepth != 0) fail(\"unbalanced crate-header inner attribute\"); body = substr(all_code, attr_start, p - attr_start - 1); norm = body; gsub(/[[:space:]]+/, \"\", norm); if (norm == \"forbid(unsafe_code)\") has_forbid_unsafe = 1; if (norm == \"deny(missing_docs)\") has_deny_docs = 1; pos = p } if (!has_forbid_unsafe) { fail(\"missing crate-header #![forbid(unsafe_code)]\") } if (!has_deny_docs) { fail(\"missing crate-header #![deny(missing_docs)]\") } pos = 1; while (pos <= n) { if (substr(all_code, pos, 1) == \"#\") { p = pos + 1; is_inner = 0; while (p <= n && substr(all_code, p, 1) ~ /[[:space:]]/) p++; if (p <= n && substr(all_code, p, 1) == \"!\") { is_inner = 1; p++; while (p <= n && substr(all_code, p, 1) ~ /[[:space:]]/) p++ } if (p <= n && substr(all_code, p, 1) == \"[\") { p++; adepth = 1; attr_start = p; while (p <= n && adepth > 0) { c = substr(all_code, p, 1); if (c == \"[\") adepth++; else if (c == \"]\") adepth--; p++ } if (adepth != 0) fail(\"unbalanced attribute brackets\"); body = substr(all_code, attr_start, p - attr_start - 1); check_attr_body(body, is_inner, substr(all_code, p, 64)); pos = p; continue } } pos++ } if (all_code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"unsafe keyword is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_])(f32|f64)([^A-Za-z0-9_]|$)/) { fail(\"floating-point types (f32/f64) are forbidden in fixed-point oracle\") } if (all_code ~ /[0-9_]f(32|64)([^A-Za-z0-9_]|$)/) { fail(\"suffixed floating-point literal (f32/f64) is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_.]|\\.\\.=?)[0-9][0-9_]*\\.[0-9]/) { fail(\"floating-point decimal literal is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_.]|\\.\\.=?)[0-9][0-9_]*\\.([^A-Za-z0-9_.]|$)/) { fail(\"trailing-dot floating-point literal is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_])[0-9][0-9_]*[eE][+-]?_*[0-9]/) { fail(\"floating-point scientific literal is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) { fail(\"macro_rules! is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_])extern([^A-Za-z0-9_]|$)/) { fail(\"extern block/crate is forbidden\") } if (all_code ~ /(^|[^A-Za-z0-9_])(include|include_str|include_bytes)[[:space:]]*!/) { fail(\"include!/include_str!/include_bytes! macros are forbidden\") } }"
+
+def check_rust_safety_and_purity (path : Str) (allow_cfg_test : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let cfg_kv := (exec_ok "awk" ["BEGIN { printf \"ALLOW_CFG_TEST=%s\", ARGV[1] }", allow_cfg_test])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, cfg_kv, "awk", rust_safety_and_purity_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def lib_exports_and_fixtures_awk_program (u : ()) : Str :=
+  "function is_ident_char(c) { return (length(c) == 1 && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/)) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \" } else { cur_str = cur_str ch; i++ } } else { cur_str = cur_str ch; i++ } } else if (in_str) { if (str_esc) { str_esc = 0; cur_str = cur_str ch } else if (ch == \"\\\\\") { str_esc = 1; cur_str = cur_str ch } else if (ch == \"\\\"\") { in_str = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \"; continue } else { cur_str = cur_str ch } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; cur_str = \"\"; i = j + 1; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; cur_str = \"\"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (nxt != \"\" && nxt !~ /^[\\000-\\177]$/) { k = i + 1; while (k <= n && k <= i + 4 && substr(s, k, 1) !~ /^[\\000-\\177]$/) k++; if (k <= n && substr(s, k, 1) == \"\\047\") { i = k + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } if (in_raw || in_str) cur_str = cur_str \"\\n\"; str_esc = 0; return out } function fail(msg) { printf(\"verify-neuro-symbolic-oracle: %s: %s\\n\", fname, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; in_raw = 0; raw_hashes = 0; in_str = 0; str_esc = 0; cur_str = \"\"; str_lit_count = 0; all_code = \"\"; split(\"OracleReward ValidationReport ShaclSeverity ShaclResult RuchyChannelReport OracleDiagnostic EvalTaskOutcome RewardWeights OracleVerdict RejectionReason OracleError FixtureDigest verify_all golden_digests sha256_hex BPS_SCALE MAX_REPORT_BYTES\", req, \" \"); for (k in req) { found[req[k]] = 0 } } { raw_line = $0; sub(/\\r$/, \"\", raw_line); code = lex_line(raw_line); if (code !~ /^[[:space:]]*$/) { all_code = all_code \" \" code } } END { if (aborted) exit 1; prod_code = all_code; while (match(prod_code, /#[[:space:]]*\\[[[:space:]]*cfg[[:space:]]*\\([[:space:]]*test[[:space:]]*\\)[[:space:]]*\\][[:space:]]*mod[[:space:]]+tests[[:space:]]*\\{/)) { pre = substr(prod_code, 1, RSTART - 1); bstart = RSTART + RLENGTH; bdepth = 1; k = bstart; plen = length(prod_code); while (k <= plen && bdepth > 0) { c = substr(prod_code, k, 1); if (c == \"{\") bdepth++; else if (c == \"}\") bdepth--; k++ } if (bdepth != 0) fail(\"unbalanced braces in #[cfg(test)] mod tests\"); prod_code = pre \" \" substr(prod_code, k) } root_code = \"\"; depth = 0; n = length(prod_code); for (i = 1; i <= n; i++) { c = substr(prod_code, i, 1); if (c == \"{\") { if (depth == 0) root_code = root_code \" \"; depth++ } else if (c == \"}\") { depth--; if (depth == 0) root_code = root_code \" \" } else if (depth == 0) { root_code = root_code c } } for (k in req) { sym = req[k]; pat = \"(^|[^A-Za-z0-9_])pub[[:space:]]+(struct|enum|fn|const)[[:space:]]+\" sym \"([^A-Za-z0-9_]|$)\"; if (root_code ~ pat) { found[sym] = 1 } } for (k in req) { sym = req[k]; if (!found[sym]) { fail(\"missing required crate-root public export: \" sym) } } digest_count = 0; rest = prod_code; while (match(rest, /expected_sha256[[:space:]]*:[[:space:]]*__STR_[0-9]+__/)) { tok = substr(rest, RSTART, RLENGTH); rest = substr(rest, RSTART + RLENGTH); sub(/^.*__STR_/, \"\", tok); sub(/__$/, \"\", tok); sid = tok + 0; val = str_lits[sid]; if (length(val) != 64 || val !~ /^[0-9a-f]+$/) { fail(\"expected_sha256 must be 64 lowercase hex characters: \" val) } if (val == \"0000000000000000000000000000000000000000000000000000000000000000\") { fail(\"unfrozen all-zero SHA-256 placeholder in GOLDEN_CASES\") } if (seen_digest[val]) { fail(\"duplicate frozen SHA-256 digest in GOLDEN_CASES: \" val) } seen_digest[val] = 1; digest_count++ } if (digest_count < 5) { fail(\"expected >= 5 frozen golden SHA-256 digests, found \" digest_count) } test_count = 0; rest = all_code; while (match(rest, /#[[:space:]]*\\[[[:space:]]*test[[:space:]]*\\]/)) { test_count++; rest = substr(rest, RSTART + RLENGTH) } if (test_count < 15) { fail(\"expected >= 15 unit tests, found \" test_count) } }"
+
+def check_lib_exports_and_fixtures (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", lib_exports_and_fixtures_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def main_cli_flags_awk_program (u : ()) : Str :=
+  "function is_ident_char(c) { return (length(c) == 1 && (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/)) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \" } else { cur_str = cur_str ch; i++ } } else { cur_str = cur_str ch; i++ } } else if (in_str) { if (str_esc) { str_esc = 0; cur_str = cur_str ch } else if (ch == \"\\\\\") { str_esc = 1; cur_str = cur_str ch } else if (ch == \"\\\"\") { in_str = 0; str_lit_count++; str_lits[str_lit_count] = cur_str; cur_str = \"\"; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" __STR_\" str_lit_count \"__ \"; continue } else { cur_str = cur_str ch } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; cur_str = \"\"; i = j + 1; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; cur_str = \"\"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (nxt != \"\" && nxt !~ /^[\\000-\\177]$/) { k = i + 1; while (k <= n && k <= i + 4 && substr(s, k, 1) !~ /^[\\000-\\177]$/) k++; if (k <= n && substr(s, k, 1) == \"\\047\") { i = k + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } if (in_raw || in_str) cur_str = cur_str \"\\n\"; str_esc = 0; return out } BEGIN { fname = ENVIRON[\"FNAME\"]; in_block = 0; in_raw = 0; raw_hashes = 0; in_str = 0; str_esc = 0; cur_str = \"\"; str_lit_count = 0; has_verify = 0; has_print = 0; has_help = 0 } { raw_line = $0; sub(/\\r$/, \"\", raw_line); lex_line(raw_line) } END { for (i = 1; i <= str_lit_count; i++) { if (str_lits[i] == \"--verify-all\") has_verify = 1; if (str_lits[i] == \"--print-digests\") has_print = 1; if (str_lits[i] == \"--help\") has_help = 1 } if (!has_verify || !has_print || !has_help) { printf(\"verify-neuro-symbolic-oracle: %s: missing required CLI flag literals outside comments (verify=%d print=%d help=%d)\\n\", fname, has_verify, has_print, has_help) > \"/dev/stderr\"; exit 1 } }"
+
+def check_main_cli_flags (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", main_cli_flags_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "BEGIN { fname = ENVIRON[\"FNAME\"]; has_crate = 0; has_verify_flag = 0; has_print_flag = 0; has_script = 0 } { line = $0; sub(/\\r$/, \"\", line); if (index(line, \"neuro-symbolic-oracle\") > 0) has_crate = 1; if (index(line, \"--verify-all\") > 0) has_verify_flag = 1; if (index(line, \"--print-digests\") > 0) has_print_flag = 1; if (index(line, \"verify-neuro-symbolic-oracle.ruchy\") > 0) has_script = 1 } END { if (!has_crate || !has_verify_flag || !has_print_flag || !has_script) { printf(\"verify-neuro-symbolic-oracle: %s: README missing required documentation markers (crate=%d verify=%d print=%d script=%d)\\n\", fname, has_crate, has_verify_flag, has_print_flag, has_script) > \"/dev/stderr\"; exit 1 } }"
+
+def check_readme (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", readme_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def run_check (dir : Str) (quiet : Bool) : Result Int IoError :=
+  if dir == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-neuro-symbolic-oracle: empty target directory not allowed")?
+      Ok 1
+  else
+    let nl := (has_newline dir)?
+    if nl then
+      if quiet then Ok 1 else
+        let _ := (eprint_line "verify-neuro-symbolic-oracle: newline in path not allowed")?
+        Ok 1
+    else
+      let safe_dir := (safe_awk_path dir)?
+      let tree_ok := (check_exact_file_tree dir safe_dir quiet)?
+      if !tree_ok then
+        Ok 1
+      else
+        let f_toml := (join_path safe_dir "Cargo.toml")?
+        let f_lock := (join_path safe_dir "Cargo.lock")?
+        let f_readme := (join_path safe_dir "README.md")?
+        let f_lib := (join_path safe_dir "src/lib.rs")?
+        let f_main := (join_path safe_dir "src/main.rs")?
+        let ok_toml := (require_regular_nonempty_file f_toml quiet)?
+        if !ok_toml then Ok 1 else
+          let ok_lock := (require_regular_nonempty_file f_lock quiet)?
+          if !ok_lock then Ok 1 else
+            let ok_readme := (require_regular_nonempty_file f_readme quiet)?
+            if !ok_readme then Ok 1 else
+              let ok_lib := (require_regular_nonempty_file f_lib quiet)?
+              if !ok_lib then Ok 1 else
+                let ok_main := (require_regular_nonempty_file f_main quiet)?
+                if !ok_main then Ok 1 else
+                  let c1 := (check_cargo_toml f_toml quiet)?
+                  if !c1 then Ok 1 else
+                    let c2 := (check_cargo_lock f_lock quiet)?
+                    if !c2 then Ok 1 else
+                      let c3 := (check_rust_safety_and_purity f_lib "1" quiet)?
+                      if !c3 then Ok 1 else
+                        let c4 := (check_rust_safety_and_purity f_main "0" quiet)?
+                        if !c4 then Ok 1 else
+                          let c5 := (check_lib_exports_and_fixtures f_lib quiet)?
+                          if !c5 then Ok 1 else
+                            let c6 := (check_main_cli_flags f_main quiet)?
+                            if !c6 then Ok 1 else
+                              let c7 := (check_readme f_readme quiet)?
+                              if !c7 then Ok 1 else
+                                if quiet then Ok 0 else
+                                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: PASS (%s)\", ARGV[1] }", dir])?
+                                  let _ := (print msg)?
+                                  Ok 0
+
+def make_fixture_copy (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dst "src")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.toml")?, (join_path dst "Cargo.toml")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.lock")?, (join_path dst "Cargo.lock")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "README.md")?, (join_path dst "README.md")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/lib.rs")?, (join_path dst "src/lib.rs")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/main.rs")?, (join_path dst "src/main.rs")?])?
+  Ok 0
+
+def expect_fail_dir (label : Str) (dir : Str) : Result Bool IoError :=
+  let rc := (run_main_argv ["--check", dir] true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: self-test FAIL (expected FAIL): %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: self-test FAIL (expected PASS): %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def rewrite_file_awk (path : Str) (awk_prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", awk_prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def test_missing_and_empty (src_crate : Str) (tmp_work : Str) (rel : Str) (slug : Str) : Result (Int, Int) IoError :=
+  let mut c := 0
+  let mut f := 0
+  let d_miss := (join_path tmp_work (exec_ok "awk" ["BEGIN { printf \"missing-%s\", ARGV[1] }", slug])?)?
+  let _ := (make_fixture_copy src_crate d_miss)?
+  let _ := (exec_ok "rm" ["-f", "--", (join_path d_miss rel)?])?
+  let ok_m := (expect_fail_dir (exec_ok "awk" ["BEGIN { printf \"missing %s\", ARGV[1] }", rel])? d_miss)?
+  c := if ok_m then c + 1 else c
+  f := if ok_m then f else f + 1
+
+  let d_emp := (join_path tmp_work (exec_ok "awk" ["BEGIN { printf \"empty-%s\", ARGV[1] }", slug])?)?
+  let _ := (make_fixture_copy src_crate d_emp)?
+  let _ := (write_file (join_path d_emp rel)? "")?
+  let ok_e := (expect_fail_dir (exec_ok "awk" ["BEGIN { printf \"empty %s\", ARGV[1] }", rel])? d_emp)?
+  c := if ok_e then c + 1 else c
+  f := if ok_e then f else f + 1
+  Ok (c, f)
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let repo_root := (resolve_repo_root self_script)?
+  let src_crate := (join_path repo_root "examples/neuro-symbolic-oracle")?
+
+  let mut checks := 0
+  let mut failed := 0
+
+  -- 0. Sanity-check BEGIN-only awk portability with explicit exit 0 and empty stdin.
+  let (pc, probe_raw, _) := (pipe "printf" [""] "env" ["LC_ALL=C", "PROBE_VAL=ok", "awk", "BEGIN { print ENVIRON[\"PROBE_VAL\"]; exit 0 }"])?
+  let probe_val := if pc == 0 then (strip_nl probe_raw)? else ""
+  let ok0 := if probe_val == "ok" then true else
+    let _ := (eprint_line "verify-neuro-symbolic-oracle: self-test FAIL: BEGIN-only awk ENVIRON probe failed")?
+    false
+  checks := if ok0 then checks + 1 else checks
+  failed := if ok0 then failed else failed + 1
+
+  -- 1. Clean copy must pass (with and without a real target/ dir)
+  let clean_dir := (join_path tmp_work "clean")?
+  let _ := (make_fixture_copy src_crate clean_dir)?
+  let ok1 := (expect_pass_rc "clean crate copy" (run_main_argv ["--check", clean_dir] true)?)?
+  checks := if ok1 then checks + 1 else checks
+  failed := if ok1 then failed else failed + 1
+
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path clean_dir "target/debug")?])?
+  let _ := (write_file (join_path clean_dir "target/debug/stamp")? "dummy\n")?
+  let ok2 := (expect_pass_rc "clean crate copy with real target/" (run_main_argv ["--check", clean_dir] true)?)?
+  checks := if ok2 then checks + 1 else checks
+  failed := if ok2 then failed else failed + 1
+  let _ := (exec_ok "rm" ["-rf", "--", (join_path clean_dir "target")?])?
+
+  -- 2. Missing files & empty files (anti-vacuity: 10 checks)
+  let (c_toml, f_toml) := (test_missing_and_empty src_crate tmp_work "Cargo.toml" "Cargo.toml")?
+  checks := checks + c_toml
+  failed := failed + f_toml
+  let (c_lock, f_lock) := (test_missing_and_empty src_crate tmp_work "Cargo.lock" "Cargo.lock")?
+  checks := checks + c_lock
+  failed := failed + f_lock
+  let (c_rm, f_rm) := (test_missing_and_empty src_crate tmp_work "README.md" "README.md")?
+  checks := checks + c_rm
+  failed := failed + f_rm
+  let (c_lib, f_lib) := (test_missing_and_empty src_crate tmp_work "src/lib.rs" "src-lib.rs")?
+  checks := checks + c_lib
+  failed := failed + f_lib
+  let (c_main, f_main) := (test_missing_and_empty src_crate tmp_work "src/main.rs" "src-main.rs")?
+  checks := checks + c_main
+  failed := failed + f_main
+
+  -- 3. File tree integrity, empty path, and newline path rejection
+  let ok_empty_arg := (expect_fail_dir "empty directory argument" "")?
+  checks := if ok_empty_arg then checks + 1 else checks
+  failed := if ok_empty_arg then failed else failed + 1
+
+  let nl_dir := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", clean_dir])?
+  let ok_nl_arg := (expect_fail_dir "trailing-newline directory argument" nl_dir)?
+  checks := if ok_nl_arg then checks + 1 else checks
+  failed := if ok_nl_arg then failed else failed + 1
+
+  let d_extra := (join_path tmp_work "extra-file")?
+  let _ := (make_fixture_copy src_crate d_extra)?
+  let _ := (write_file (join_path d_extra "extra.txt")? "extra\n")?
+  let ok_extra := (expect_fail_dir "unexpected extra file" d_extra)?
+  checks := if ok_extra then checks + 1 else checks
+  failed := if ok_extra then failed else failed + 1
+
+  let d_extradir := (join_path tmp_work "extra-dir")?
+  let _ := (make_fixture_copy src_crate d_extradir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path d_extradir "tests")?])?
+  let ok_extradir := (expect_fail_dir "unexpected extra dir" d_extradir)?
+  checks := if ok_extradir then checks + 1 else checks
+  failed := if ok_extradir then failed else failed + 1
+
+  let d_sym_rm := (join_path tmp_work "symlink-readme")?
+  let _ := (make_fixture_copy src_crate d_sym_rm)?
+  let _ := (exec_ok "rm" ["-f", "--", (join_path d_sym_rm "README.md")?])?
+  let _ := (exec_ok "ln" ["-s", "--", (join_path clean_dir "README.md")?, (join_path d_sym_rm "README.md")?])?
+  let ok_sym_rm := (expect_fail_dir "symlinked README.md" d_sym_rm)?
+  checks := if ok_sym_rm then checks + 1 else checks
+  failed := if ok_sym_rm then failed else failed + 1
+
+  let d_sym_tgt := (join_path tmp_work "symlink-target")?
+  let _ := (make_fixture_copy src_crate d_sym_tgt)?
+  let _ := (exec_ok "ln" ["-s", "--", clean_dir, (join_path d_sym_tgt "target")?])?
+  let ok_sym_tgt := (expect_fail_dir "symlinked target/" d_sym_tgt)?
+  checks := if ok_sym_tgt then checks + 1 else checks
+  failed := if ok_sym_tgt then failed else failed + 1
+
+  let d_file_tgt := (join_path tmp_work "file-target")?
+  let _ := (make_fixture_copy src_crate d_file_tgt)?
+  let _ := (write_file (join_path d_file_tgt "target")? "not a dir\n")?
+  let ok_file_tgt := (expect_fail_dir "non-directory target file" d_file_tgt)?
+  checks := if ok_file_tgt then checks + 1 else checks
+  failed := if ok_file_tgt then failed else failed + 1
+
+  let d_fifo := (join_path tmp_work "fifo-entry")?
+  let _ := (make_fixture_copy src_crate d_fifo)?
+  let _ := (exec_ok "mkfifo" ["--", (join_path d_fifo "pipe")?])?
+  let ok_fifo := (expect_fail_dir "unexpected FIFO in crate tree" d_fifo)?
+  checks := if ok_fifo then checks + 1 else checks
+  failed := if ok_fifo then failed else failed + 1
+
+  let sym_root := (join_path tmp_work "sym-root")?
+  let _ := (exec_ok "ln" ["-s", "--", clean_dir, sym_root])?
+  let sym_root_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_root])?
+  let ok_sym_root := (expect_fail_dir "symlinked crate root with trailing slash" sym_root_slash)?
+  checks := if ok_sym_root then checks + 1 else checks
+  failed := if ok_sym_root then failed else failed + 1
+
+  let empty_dir := (join_path tmp_work "empty-dir")?
+  let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+  let ok_empty_dir := (expect_fail_dir "empty directory anti-vacuity" empty_dir)?
+  checks := if ok_empty_dir then checks + 1 else checks
+  failed := if ok_empty_dir then failed else failed + 1
+
+  -- 4. Cargo.toml & Cargo.lock tamper tests
+  let d_tdeps := (join_path tmp_work "toml-deps")?
+  let _ := (make_fixture_copy src_crate d_tdeps)?
+  let _ := (append_file (join_path d_tdeps "Cargo.toml")? "\n[dependencies]\nserde = \"1\"\n")?
+  let ok_tdeps := (expect_fail_dir "Cargo.toml with [dependencies]" d_tdeps)?
+  checks := if ok_tdeps then checks + 1 else checks
+  failed := if ok_tdeps then failed else failed + 1
+
+  let d_tnows := (join_path tmp_work "toml-no-ws")?
+  let _ := (make_fixture_copy src_crate d_tnows)?
+  let _ := (rewrite_file_awk (join_path d_tnows "Cargo.toml")? "!/^\\[workspace\\]/")?
+  let ok_tnows := (expect_fail_dir "Cargo.toml missing [workspace]" d_tnows)?
+  checks := if ok_tnows then checks + 1 else checks
+  failed := if ok_tnows then failed else failed + 1
+
+  let d_tname := (join_path tmp_work "toml-bad-name")?
+  let _ := (make_fixture_copy src_crate d_tname)?
+  let _ := (rewrite_file_awk (join_path d_tname "Cargo.toml")? "{ gsub(/neuro-symbolic-oracle/, \"other-crate\"); print }")?
+  let ok_tname := (expect_fail_dir "Cargo.toml wrong package name" d_tname)?
+  checks := if ok_tname then checks + 1 else checks
+  failed := if ok_tname then failed else failed + 1
+
+  let d_tkey := (join_path tmp_work "toml-bad-key")?
+  let _ := (make_fixture_copy src_crate d_tkey)?
+  let _ := (append_file (join_path d_tkey "Cargo.toml")? "build = \"build.rs\"\n")?
+  let ok_tkey := (expect_fail_dir "Cargo.toml disallowed build key" d_tkey)?
+  checks := if ok_tkey then checks + 1 else checks
+  failed := if ok_tkey then failed else failed + 1
+
+  let d_ltwo := (join_path tmp_work "lock-two-pkgs")?
+  let _ := (make_fixture_copy src_crate d_ltwo)?
+  let _ := (append_file (join_path d_ltwo "Cargo.lock")? "\n[[package]]\nname = \"evil\"\nversion = \"0.1.0\"\n")?
+  let ok_ltwo := (expect_fail_dir "Cargo.lock with second package" d_ltwo)?
+  checks := if ok_ltwo then checks + 1 else checks
+  failed := if ok_ltwo then failed else failed + 1
+
+  let d_lname := (join_path tmp_work "lock-wrong-name")?
+  let _ := (make_fixture_copy src_crate d_lname)?
+  let _ := (rewrite_file_awk (join_path d_lname "Cargo.lock")? "{ gsub(/neuro-symbolic-oracle/, \"other-crate\"); print }")?
+  let ok_lname := (expect_fail_dir "Cargo.lock wrong package name" d_lname)?
+  checks := if ok_lname then checks + 1 else checks
+  failed := if ok_lname then failed else failed + 1
+
+  let d_lnover := (join_path tmp_work "lock-no-version")?
+  let _ := (make_fixture_copy src_crate d_lnover)?
+  let _ := (rewrite_file_awk (join_path d_lnover "Cargo.lock")? "!/^version = [0-9]+$/")?
+  let ok_lnover := (expect_fail_dir "Cargo.lock missing version header" d_lnover)?
+  checks := if ok_lnover then checks + 1 else checks
+  failed := if ok_lnover then failed else failed + 1
+
+  -- 5. Rust safety, header attributes, floats, and adversarial lexer bypass tests
+  let d_nf := (join_path tmp_work "no-forbid-unsafe")?
+  let _ := (make_fixture_copy src_crate d_nf)?
+  let _ := (rewrite_file_awk (join_path d_nf "src/lib.rs")? "!/forbid\\(unsafe_code\\)/")?
+  let ok_nf := (expect_fail_dir "missing #![forbid(unsafe_code)] in lib.rs" d_nf)?
+  checks := if ok_nf then checks + 1 else checks
+  failed := if ok_nf then failed else failed + 1
+
+  let d_fmh := (join_path tmp_work "fake-mod-header")?
+  let _ := (make_fixture_copy src_crate d_fmh)?
+  let d_fmh_lib := (join_path d_fmh "src/lib.rs")?
+  let _ := (rewrite_file_awk d_fmh_lib "!/forbid\\(unsafe_code\\)/ && !/deny\\(missing_docs\\)/")?
+  let _ := (append_file d_fmh_lib "\nmod fake { #![forbid(unsafe_code)] #![deny(missing_docs)] }\n")?
+  let ok_fmh := (expect_fail_dir "same-line mod fake { #![forbid(unsafe_code)] } bypass" d_fmh)?
+  checks := if ok_fmh then checks + 1 else checks
+  failed := if ok_fmh then failed else failed + 1
+
+  let d_nd := (join_path tmp_work "no-deny-docs")?
+  let _ := (make_fixture_copy src_crate d_nd)?
+  let _ := (rewrite_file_awk (join_path d_nd "src/main.rs")? "!/deny\\(missing_docs\\)/")?
+  let ok_nd := (expect_fail_dir "missing #![deny(missing_docs)] in main.rs" d_nd)?
+  checks := if ok_nd then checks + 1 else checks
+  failed := if ok_nd then failed else failed + 1
+
+  let d_ub := (join_path tmp_work "unsafe-block")?
+  let _ := (make_fixture_copy src_crate d_ub)?
+  let _ := (append_file (join_path d_ub "src/lib.rs")? "\nfn bad() { unsafe {} }\n")?
+  let ok_ub := (expect_fail_dir "unsafe block in lib.rs" d_ub)?
+  checks := if ok_ub then checks + 1 else checks
+  failed := if ok_ub then failed else failed + 1
+
+  let d_col1 := (join_path tmp_work "col1-raw-str-bypass")?
+  let _ := (make_fixture_copy src_crate d_col1)?
+  let _ := (append_file (join_path d_col1 "src/lib.rs")? "\nconst S: &str =\nr#\"\\\"#; fn bad() { unsafe {} } // \"\n")?
+  let ok_col1 := (expect_fail_dir "column-1 raw string lexer bypass" d_col1)?
+  checks := if ok_col1 then checks + 1 else checks
+  failed := if ok_col1 then failed else failed + 1
+
+  let d_utf8 := (join_path tmp_work "utf8-char-bypass")?
+  let _ := (make_fixture_copy src_crate d_utf8)?
+  let utf8_line := (exec_ok "awk" ["BEGIN { printf \"\\nfn bad() { let _ = (\\047\\303\\251\\047,\\047\\\"\\047); unsafe {} /* \\\" */ }\\n\" }"])?
+  let _ := (append_file (join_path d_utf8 "src/lib.rs")? utf8_line)?
+  let ok_utf8 := (expect_fail_dir "multi-byte UTF-8 char literal lexer bypass" d_utf8)?
+  checks := if ok_utf8 then checks + 1 else checks
+  failed := if ok_utf8 then failed else failed + 1
+
+  let d_glue := (join_path tmp_work "comment-glue-unsafe")?
+  let _ := (make_fixture_copy src_crate d_glue)?
+  let _ := (append_file (join_path d_glue "src/lib.rs")? "\nfn bad() { return/* */unsafe { () }; }\n")?
+  let ok_glue := (expect_fail_dir "comment-glued unsafe in lib.rs" d_glue)?
+  checks := if ok_glue then checks + 1 else checks
+  failed := if ok_glue then failed else failed + 1
+
+  let d_f64 := (join_path tmp_work "float-f64")?
+  let _ := (make_fixture_copy src_crate d_f64)?
+  let _ := (append_file (join_path d_f64 "src/lib.rs")? "\nfn bad_float(x: f64) -> f64 { x }\n")?
+  let ok_f64 := (expect_fail_dir "f64 type in fixed-point oracle" d_f64)?
+  checks := if ok_f64 then checks + 1 else checks
+  failed := if ok_f64 then failed else failed + 1
+
+  let d_fsuf := (join_path tmp_work "float-suffixed-literal")?
+  let _ := (make_fixture_copy src_crate d_fsuf)?
+  let _ := (append_file (join_path d_fsuf "src/lib.rs")? "\nfn bad_float() { let _ = 1.0f64; }\n")?
+  let ok_fsuf := (expect_fail_dir "suffixed 1.0f64 literal" d_fsuf)?
+  checks := if ok_fsuf then checks + 1 else checks
+  failed := if ok_fsuf then failed else failed + 1
+
+  let d_funsuf := (join_path tmp_work "float-unsuffixed-literal")?
+  let _ := (make_fixture_copy src_crate d_funsuf)?
+  let _ := (append_file (join_path d_funsuf "src/lib.rs")? "\nfn bad_float() { let _ = 1.5; }\n")?
+  let ok_funsuf := (expect_fail_dir "unsuffixed 1.5 float literal" d_funsuf)?
+  checks := if ok_funsuf then checks + 1 else checks
+  failed := if ok_funsuf then failed else failed + 1
+
+  let d_fsci := (join_path tmp_work "float-sci-literal")?
+  let _ := (make_fixture_copy src_crate d_fsci)?
+  let _ := (append_file (join_path d_fsci "src/lib.rs")? "\nfn bad_float() { let _ = 1e-3; }\n")?
+  let ok_fsci := (expect_fail_dir "scientific 1e-3 float literal" d_fsci)?
+  checks := if ok_fsci then checks + 1 else checks
+  failed := if ok_fsci then failed else failed + 1
+
+  let d_fdot := (join_path tmp_work "float-trailing-dot")?
+  let _ := (make_fixture_copy src_crate d_fdot)?
+  let _ := (append_file (join_path d_fdot "src/lib.rs")? "\nfn bad_float() { let _ = 1. / 3.; }\n")?
+  let ok_fdot := (expect_fail_dir "trailing-dot 1. float literal" d_fdot)?
+  checks := if ok_fdot then checks + 1 else checks
+  failed := if ok_fdot then failed else failed + 1
+
+  let d_frng := (join_path tmp_work "float-range-preceded")?
+  let _ := (make_fixture_copy src_crate d_frng)?
+  let _ := (append_file (join_path d_frng "src/lib.rs")? "\nfn bad_float() { let _ = (..1.5).end; }\n")?
+  let ok_frng := (expect_fail_dir "range-preceded ..1.5 float literal" d_frng)?
+  checks := if ok_frng then checks + 1 else checks
+  failed := if ok_frng then failed else failed + 1
+
+  let d_fuexp := (join_path tmp_work "float-underscore-exp")?
+  let _ := (make_fixture_copy src_crate d_fuexp)?
+  let _ := (append_file (join_path d_fuexp "src/lib.rs")? "\nfn bad_float() { let _ = 1e_3; }\n")?
+  let ok_fuexp := (expect_fail_dir "underscore-padded 1e_3 scientific float literal" d_fuexp)?
+  checks := if ok_fuexp then checks + 1 else checks
+  failed := if ok_fuexp then failed else failed + 1
+
+  let d_wmd := (join_path tmp_work "warn-missing-docs")?
+  let _ := (make_fixture_copy src_crate d_wmd)?
+  let _ := (append_file (join_path d_wmd "src/lib.rs")? "\n#[warn(missing_docs)]\npub fn undoc() {}\n")?
+  let ok_wmd := (expect_fail_dir "#[warn(missing_docs)] downgrade" d_wmd)?
+  checks := if ok_wmd then checks + 1 else checks
+  failed := if ok_wmd then failed else failed + 1
+
+  let d_ict := (join_path tmp_work "inner-cfg-test")?
+  let _ := (make_fixture_copy src_crate d_ict)?
+  let _ := (rewrite_file_awk (join_path d_ict "src/lib.rs")? "{ print; if (/deny\\(missing_docs\\)/) print \"#![cfg(test)]\" }")?
+  let ok_ict := (expect_fail_dir "inner #![cfg(test)] vacuous library" d_ict)?
+  checks := if ok_ict then checks + 1 else checks
+  failed := if ok_ict then failed else failed + 1
+
+  let d_ctoe := (join_path tmp_work "cfg-test-on-export")?
+  let _ := (make_fixture_copy src_crate d_ctoe)?
+  let _ := (rewrite_file_awk (join_path d_ctoe "src/lib.rs")? "{ if (index($0, \"pub fn verify_all(\") > 0) print \"#[cfg(test)]\"; print }")?
+  let ok_ctoe := (expect_fail_dir "#[cfg(test)] gating on pub fn verify_all" d_ctoe)?
+  checks := if ok_ctoe then checks + 1 else checks
+  failed := if ok_ctoe then failed else failed + 1
+
+  let d_ctm := (join_path tmp_work "cfg-test-in-main")?
+  let _ := (make_fixture_copy src_crate d_ctm)?
+  let _ := (append_file (join_path d_ctm "src/main.rs")? "\n#[cfg(test)]\nconst _X: &str = \"ok\";\n")?
+  let ok_ctm := (expect_fail_dir "#[cfg(test)] disallowed in main.rs" d_ctm)?
+  checks := if ok_ctm then checks + 1 else checks
+  failed := if ok_ctm then failed else failed + 1
+
+  let d_maw := (join_path tmp_work "multiline-allow-warnings")?
+  let _ := (make_fixture_copy src_crate d_maw)?
+  let _ := (append_file (join_path d_maw "src/lib.rs")? "\n#[allow(\n  dead_code,\n  warnings\n)]\nfn silent() {}\n")?
+  let ok_maw := (expect_fail_dir "multi-line multi-item #[allow(warnings)] override" d_maw)?
+  checks := if ok_maw then checks + 1 else checks
+  failed := if ok_maw then failed else failed + 1
+
+  let d_emd := (join_path tmp_work "expect-missing-docs")?
+  let _ := (make_fixture_copy src_crate d_emd)?
+  let _ := (append_file (join_path d_emd "src/lib.rs")? "\n#[expect(missing_docs)]\npub fn undoc() {}\n")?
+  let ok_emd := (expect_fail_dir "#[expect(missing_docs)] override" d_emd)?
+  checks := if ok_emd then checks + 1 else checks
+  failed := if ok_emd then failed else failed + 1
+
+  let d_mdh := (join_path tmp_work "multiline-doc-hidden")?
+  let _ := (make_fixture_copy src_crate d_mdh)?
+  let _ := (append_file (join_path d_mdh "src/lib.rs")? "\n#[doc(\n  inline,\n  hidden\n)]\npub fn hidden() {}\n")?
+  let ok_mdh := (expect_fail_dir "multi-line multi-item #[doc(hidden)] suppression" d_mdh)?
+  checks := if ok_mdh then checks + 1 else checks
+  failed := if ok_mdh then failed else failed + 1
+
+  let d_nm := (join_path tmp_work "no-mangle")?
+  let _ := (make_fixture_copy src_crate d_nm)?
+  let _ := (append_file (join_path d_nm "src/lib.rs")? "\n#[no_mangle]\npub fn clash() {}\n")?
+  let ok_nm := (expect_fail_dir "#[no_mangle] attribute" d_nm)?
+  checks := if ok_nm then checks + 1 else checks
+  failed := if ok_nm then failed else failed + 1
+
+  let d_ext := (join_path tmp_work "extern-block")?
+  let _ := (make_fixture_copy src_crate d_ext)?
+  let _ := (append_file (join_path d_ext "src/lib.rs")? "\nextern \"C\" {}\n")?
+  let ok_ext := (expect_fail_dir "extern block" d_ext)?
+  checks := if ok_ext then checks + 1 else checks
+  failed := if ok_ext then failed else failed + 1
+
+  let d_minc := (join_path tmp_work "multiline-include")?
+  let _ := (make_fixture_copy src_crate d_minc)?
+  let _ := (append_file (join_path d_minc "src/lib.rs")? "\ninclude\n!(\"outside.rs\");\n")?
+  let ok_minc := (expect_fail_dir "multi-line include! macro" d_minc)?
+  checks := if ok_minc then checks + 1 else checks
+  failed := if ok_minc then failed else failed + 1
+
+  let d_cap := (join_path tmp_work "cfg-attr-path")?
+  let _ := (make_fixture_copy src_crate d_cap)?
+  let _ := (append_file (join_path d_cap "src/lib.rs")? "\n#[cfg_attr(all(), path = \"outside.rs\")]\nmod sneaky;\n")?
+  let ok_cap := (expect_fail_dir "#[cfg_attr(..., path = ...)] external module" d_cap)?
+  checks := if ok_cap then checks + 1 else checks
+  failed := if ok_cap then failed else failed + 1
+
+  let d_cad := (join_path tmp_work "cfg-any-dead")?
+  let _ := (make_fixture_copy src_crate d_cad)?
+  let _ := (append_file (join_path d_cad "src/lib.rs")? "\n#[cfg(any())]\nmod dead {}\n")?
+  let ok_cad := (expect_fail_dir "#[cfg(any())] gating" d_cad)?
+  checks := if ok_cad then checks + 1 else checks
+  failed := if ok_cad then failed else failed + 1
+
+  let d_mr := (join_path tmp_work "macro-rules")?
+  let _ := (make_fixture_copy src_crate d_mr)?
+  let _ := (append_file (join_path d_mr "src/lib.rs")? "\nmacro_rules! m { () => {}; }\n")?
+  let ok_mr := (expect_fail_dir "macro_rules! indirection" d_mr)?
+  checks := if ok_mr then checks + 1 else checks
+  failed := if ok_mr then failed else failed + 1
+
+  -- 6. Public API export (crate-root), frozen digest (comment-immune/multiline), and test count checks
+  let d_me := (join_path tmp_work "missing-export")?
+  let _ := (make_fixture_copy src_crate d_me)?
+  let _ := (rewrite_file_awk (join_path d_me "src/lib.rs")? "{ gsub(/pub fn verify_all\\(/, \"fn _verify_all(\"); print }")?
+  let ok_me := (expect_fail_dir "missing pub fn verify_all" d_me)?
+  checks := if ok_me then checks + 1 else checks
+  failed := if ok_me then failed else failed + 1
+
+  let d_nme := (join_path tmp_work "nested-mod-export")?
+  let _ := (make_fixture_copy src_crate d_nme)?
+  let d_nme_lib := (join_path d_nme "src/lib.rs")?
+  let _ := (rewrite_file_awk d_nme_lib "{ gsub(/pub fn verify_all\\(/, \"fn _verify_all(\"); print }")?
+  let _ := (append_file d_nme_lib "\nmod inner { pub fn verify_all() {} }\n")?
+  let ok_nme := (expect_fail_dir "nested mod pub fn verify_all decoy" d_nme)?
+  checks := if ok_nme then checks + 1 else checks
+  failed := if ok_nme then failed else failed + 1
+
+  let d_zd := (join_path tmp_work "zero-digest")?
+  let _ := (make_fixture_copy src_crate d_zd)?
+  let _ := (rewrite_file_awk (join_path d_zd "src/lib.rs")? "{ if (!done && /expected_sha256:[[:space:]]*\"[0-9a-f]+\"/) { sub(/\"[0-9a-f]+\"/, \"\\n\\\"0000000000000000000000000000000000000000000000000000000000000000\\\"\"); done = 1 } print }")?
+  let ok_zd := (expect_fail_dir "split-line unfrozen all-zero SHA-256 placeholder" d_zd)?
+  checks := if ok_zd then checks + 1 else checks
+  failed := if ok_zd then failed else failed + 1
+
+  let d_cdo := (join_path tmp_work "comment-digests-only")?
+  let _ := (make_fixture_copy src_crate d_cdo)?
+  let _ := (rewrite_file_awk (join_path d_cdo "src/lib.rs")? "{ gsub(/expected_sha256:/, \"// expected_sha256:\"); print }")?
+  let ok_cdo := (expect_fail_dir "commented-out expected_sha256 digests" d_cdo)?
+  checks := if ok_cdo then checks + 1 else checks
+  failed := if ok_cdo then failed else failed + 1
+
+  let d_tod := (join_path tmp_work "test-only-digests")?
+  let _ := (make_fixture_copy src_crate d_tod)?
+  let d_tod_lib := (join_path d_tod "src/lib.rs")?
+  let _ := (rewrite_file_awk d_tod_lib "{ gsub(/expected_sha256:/, \"// expected_sha256:\"); print }")?
+  let _ := (append_file d_tod_lib "\n#[cfg(test)]\nmod tests {\n    struct D { expected_sha256: &'static str }\n    const _D: &[D] = &[\n        D { expected_sha256: \"1111111111111111111111111111111111111111111111111111111111111111\" },\n        D { expected_sha256: \"2222222222222222222222222222222222222222222222222222222222222222\" },\n        D { expected_sha256: \"3333333333333333333333333333333333333333333333333333333333333333\" },\n        D { expected_sha256: \"4444444444444444444444444444444444444444444444444444444444444444\" },\n        D { expected_sha256: \"5555555555555555555555555555555555555555555555555555555555555555\" },\n    ];\n}\n")?
+  let ok_tod := (expect_fail_dir "expected_sha256 digests hidden inside #[cfg(test)] mod tests" d_tod)?
+  checks := if ok_tod then checks + 1 else checks
+  failed := if ok_tod then failed else failed + 1
+
+  let d_ft := (join_path tmp_work "few-tests")?
+  let _ := (make_fixture_copy src_crate d_ft)?
+  let _ := (rewrite_file_awk (join_path d_ft "src/lib.rs")? "!/#\\[test\\]/")?
+  let ok_ft := (expect_fail_dir "insufficient unit tests (< 15)" d_ft)?
+  checks := if ok_ft then checks + 1 else checks
+  failed := if ok_ft then failed else failed + 1
+
+  -- 7. CLI flag (comment-immune) & README checks
+  let d_ccf := (join_path tmp_work "commented-cli-flag")?
+  let _ := (make_fixture_copy src_crate d_ccf)?
+  let _ := (write_file (join_path d_ccf "src/main.rs")? "//! Minimal decoy main.\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n// \"--verify-all\" \"--print-digests\" \"--help\"\nfn main() {}\n")?
+  let ok_ccf := (expect_fail_dir "comment-only CLI flags in main.rs" d_ccf)?
+  checks := if ok_ccf then checks + 1 else checks
+  failed := if ok_ccf then failed else failed + 1
+
+  let d_brm := (join_path tmp_work "bad-readme")?
+  let _ := (make_fixture_copy src_crate d_brm)?
+  let _ := (write_file (join_path d_brm "README.md")? "# Placeholder README\n")?
+  let ok_brm := (expect_fail_dir "README missing required markers" d_brm)?
+  checks := if ok_brm then checks + 1 else checks
+  failed := if ok_brm then failed else failed + 1
+
+  -- 8. Dash-prefixed TMPDIR and dash-prefixed relative directory (real child env -C)
+  let dash_tmp := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_crate := (join_path dash_tmp "-crate")?
+  let _ := (make_fixture_copy src_crate dash_crate)?
+  let no_dash_recurse := match env_var "VERIFY_NS_ORACLE_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  let rc_da := if no_dash_recurse then
+    0
+  else if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_NS_ORACLE_NO_DASH_TMPDIR_RECURSE=1", self_exe, "run", self_script, "--", "--self-test"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_NS_ORACLE_NO_DASH_TMPDIR_RECURSE=1", self_exe, "--self-test"])?
+    c
+  let rc_db := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "run", self_script, "--", "--check", "-crate"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "--check", "-crate"])?
+    c
+  let rc_d := if rc_da != 0 then rc_da else rc_db
+  let ok_dash := (expect_pass_rc "dash-prefixed TMPDIR and relative -crate dir" rc_d)?
+  checks := if ok_dash then checks + 1 else checks
+  failed := if ok_dash then failed else failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let checks_s := (int_to_str checks)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-neuro-symbolic-oracle: self-test PASS (%d checks)\", ARGV[1] + 0 }", checks_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-neuro-symbolic-oracle: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        let (_, self_script) := (resolve_self_invocation ())?
+        let repo_root := (resolve_repo_root self_script)?
+        let default_target := (join_path repo_root "examples/neuro-symbolic-oracle")?
+        run_check default_target quiet
+      else if argv.len == 2 then
+        run_check argv[1] quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-neuro-symbolic-oracle: unexpected runtime or I/O error"
+    exit 1

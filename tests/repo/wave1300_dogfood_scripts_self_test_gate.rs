@@ -61,6 +61,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-aprender-hot-kernels.ruchy",
         "scripts/verify-apr-v2-f64-codec.ruchy",
         "scripts/verify-build-cost-r13.ruchy",
+        "scripts/verify-qwen4-35b-scale-validator.ruchy",
+        "scripts/verify-neuro-symbolic-oracle.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])
