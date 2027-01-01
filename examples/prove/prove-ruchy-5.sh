@@ -10,6 +10,7 @@
 # static.rust-lang.org. Linux or macOS.
 #
 # Usage:  bash prove-ruchy-5.sh            # run, clean up after
+#         bash prove-ruchy-5.sh --self-test # offline self-test (no network, no rustup)
 #         KEEP=1 bash prove-ruchy-5.sh     # keep the work dir for inspection
 #         FRESH=1 bash prove-ruchy-5.sh    # ignore any installed Rust; bootstrap a private one
 #         WORK_BASE=/big/disk bash prove-ruchy-5.sh  # put the work dir (and cargo's
@@ -41,24 +42,8 @@ else
     C_DIM=""
     C_OFF=""
 fi
-WORK_BASE="${WORK_BASE:-${TMPDIR:-/tmp}}"
-mkdir -p "${WORK_BASE}"
-WORK="$(mktemp -d "${WORK_BASE%/}/prove-ruchy.XXXXXX")"
-# Every temp file cargo, rustc and rustup make goes inside WORK.
-mkdir -p "${WORK}/tmp"
-export TMPDIR="${WORK}/tmp"
-export CARGO_TARGET_DIR="${WORK}/target"
 PASS=0
 FAIL=0
-
-cleanup() {
-    if [ "${KEEP}" = "1" ]; then
-        printf 'work dir kept: %s\n' "${WORK}"
-    else
-        rm -rf "${WORK:?}"
-    fi
-}
-trap cleanup EXIT
 
 ok() {
     PASS=$((PASS + 1))
@@ -145,9 +130,138 @@ rust_ok() {
     command -v cargo >/dev/null 2>&1 || return 1
     command -v rustc >/dev/null 2>&1 || return 1
     local minor
-    minor="$(rustc --version | sed -n 's/^rustc 1\.\([0-9]*\)\..*/\1/p')"
+    minor="$(rustc --version | sed -n 's/^rustc 1\.\([0-9][0-9]*\)\..*/\1/p')"
     [ -n "${minor}" ] && [ "${minor}" -ge "${MSRV_MINOR}" ]
 }
+
+SELF_TEST_TMP=""
+
+run_self_test() {
+    local script_path bash_bin rc out_val ver t p
+    script_path="${HERE}/$(basename "${BASH_SOURCE[0]}")"
+    bash_bin="$(command -v bash)"
+
+    SELF_TEST_TMP="$(mktemp -d)"
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+    # 1. Positive + negative MSRV version checks via stubbed rustc/cargo
+    mkdir -p "$SELF_TEST_TMP/rust-stub"
+    cat > "$SELF_TEST_TMP/rust-stub/cargo" <<'STUB'
+#!/usr/bin/env bash
+printf 'cargo 1.91.0\n'
+STUB
+    cat > "$SELF_TEST_TMP/rust-stub/rustc" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${FAKE_RUSTC_VERSION:-}"
+STUB
+    chmod +x "$SELF_TEST_TMP/rust-stub/cargo" "$SELF_TEST_TMP/rust-stub/rustc"
+
+    for ver in "rustc 1.91.0 (000000000 2025-10-30)" "rustc 1.100.1 (111111111 2026-01-01)"; do
+        if ! (PATH="$SELF_TEST_TMP/rust-stub:$PATH" FAKE_RUSTC_VERSION="$ver" rust_ok); then
+            printf 'FAIL: MSRV positive control rejected: [%s]\n' "$ver" >&2
+            exit 1
+        fi
+    done
+
+    for ver in "rustc 1.90.9 (000000000 2025-09-01)" "rustc 0.99.0 (000000000 2024-01-01)" "" "malformed-version" "rustc 1..0"; do
+        if (PATH="$SELF_TEST_TMP/rust-stub:$PATH" FAKE_RUSTC_VERSION="$ver" rust_ok); then
+            printf 'FAIL: MSRV negative control accepted: [%s]\n' "$ver" >&2
+            exit 1
+        fi
+    done
+
+    # 2. Missing prerequisite checks (exit 2, strictly offline)
+    mkdir -p "$SELF_TEST_TMP/no-curl" "$SELF_TEST_TMP/no-cc" "$SELF_TEST_TMP/work"
+    for t in dirname basename mkdir mktemp rm uname; do
+        p="$(command -v "$t")"
+        if [ -x "$p" ]; then
+            ln -sf "$p" "$SELF_TEST_TMP/no-curl/$t"
+            ln -sf "$p" "$SELF_TEST_TMP/no-cc/$t"
+        fi
+    done
+    # no-curl: missing curl -> exit 2
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/no-curl" WORK_BASE="$SELF_TEST_TMP/work" "$bash_bin" "$script_path" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || [[ "$out_val" != *"missing required tool: curl"* ]]; then
+        printf 'FAIL: missing curl control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+    # no-cc: curl, tar, sha256sum present as stubs, cc absent -> exit 2
+    for t in curl tar sha256sum; do
+        printf '#!/usr/bin/env bash\nexit 99\n' > "$SELF_TEST_TMP/no-cc/$t"
+        chmod +x "$SELF_TEST_TMP/no-cc/$t"
+    done
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/no-cc" WORK_BASE="$SELF_TEST_TMP/work" "$bash_bin" "$script_path" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || [[ "$out_val" != *"no C linker"* ]]; then
+        printf 'FAIL: missing cc control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 3. Unknown CLI argument rejection (exit 2)
+    rc=0
+    out_val="$("$bash_bin" "$script_path" --unknown-flag 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || [[ "$out_val" != *"usage:"* ]]; then
+        printf 'FAIL: unknown flag control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+    rc=0
+    out_val="$("$bash_bin" "$script_path" extra1 extra2 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || [[ "$out_val" != *"usage:"* ]]; then
+        printf 'FAIL: extra args control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 4. Anti-vacuity & check-failure negative control: failing check turns verdict non-zero
+    rc=0
+    out_val="$(
+        C_OK=""
+        C_BAD=""
+        C_OFF=""
+        PASS=0
+        FAIL=0
+        check_eq "positive-eq" "ok" "ok"
+        check_has "positive-has" "sub" "prefix-sub-suffix"
+        [ "$PASS" -eq 2 ] && [ "$FAIL" -eq 0 ] || exit 91
+        check_eq "negative-eq" "expected" "actual"
+        check_has "negative-has" "needle" "haystack"
+        [ "$FAIL" -eq 2 ] || exit 92
+        if [ "$FAIL" -ne 0 ]; then
+            exit 1
+        fi
+    )" || rc=$?
+    if [ "$rc" -ne 1 ] || [[ "$out_val" != *"PASS  positive-eq"* ]] || [[ "$out_val" != *"FAIL  negative-eq"* ]]; then
+        printf 'FAIL: check-failure verdict control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    printf 'SELF-TEST OK: prove-ruchy-5.sh self-test passed\n'
+    exit 0
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--self-test" ]; then
+    run_self_test
+elif [ "$#" -ne 0 ]; then
+    printf 'usage: prove-ruchy-5.sh [--self-test]\n' >&2
+    exit 2
+fi
+
+WORK_BASE="${WORK_BASE:-${TMPDIR:-/tmp}}"
+mkdir -p "${WORK_BASE}"
+WORK="$(mktemp -d "${WORK_BASE%/}/prove-ruchy.XXXXXX")"
+# Every temp file cargo, rustc and rustup make goes inside WORK.
+mkdir -p "${WORK}/tmp"
+export TMPDIR="${WORK}/tmp"
+export CARGO_TARGET_DIR="${WORK}/target"
+
+cleanup() {
+    if [ "${KEEP}" = "1" ]; then
+        printf 'work dir kept: %s\n' "${WORK}"
+    else
+        rm -rf "${WORK:?}"
+    fi
+}
+trap cleanup EXIT
 
 section "0. Bootstrap"
 printf 'host: %s %s\n' "$(uname -s)" "$(uname -m)"
