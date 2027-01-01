@@ -59,6 +59,6 @@ cargo run -- --json
 ## Static Verifier
 
 ```bash
-scripts/verify-error-oracle-demo.sh --self-test
-scripts/verify-error-oracle-demo.sh --check
+ruchy run scripts/verify-error-oracle-demo.ruchy -- --self-test
+ruchy run scripts/verify-error-oracle-demo.ruchy -- --check
 ```

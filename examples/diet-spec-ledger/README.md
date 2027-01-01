@@ -42,6 +42,6 @@ cargo run -- --print-digests
 ## Verification
 
 ```bash
-scripts/verify-diet-spec-ledger.sh --self-test
-scripts/verify-diet-spec-ledger.sh --check
+ruchy run scripts/verify-diet-spec-ledger.ruchy -- --self-test
+ruchy run scripts/verify-diet-spec-ledger.ruchy -- --check
 ```

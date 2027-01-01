@@ -1,0 +1,941 @@
+-- Zero-Python static verifier for the standalone compiler error oracle demo
+-- crate (examples/error-oracle-demo).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-error-oracle-demo.ruchy -- --check [--] [DIR]
+--   ruchy run scripts/verify-error-oracle-demo.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def strip_trailing_slashes (raw : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } printf \"%s\", p }", raw])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def starts_with_dash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (substr(ARGV[1], 1, 1) == \"-\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-error-oracle-demo.ruchy -- --self-test | --check [--] [DIR]")?
+  Ok 2
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def has_newline_or_cr (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def make_work_dir_in_at (cwd : Str) (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-error-oracle-demo: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_newline_or_cr base_tmp_raw)?
+    if nl then
+      let _ := (eprint_line "verify-error-oracle-demo: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-error-oracle.XXXXXX")?
+      let safe_cwd := (safe_awk_path cwd)?
+      let (mc, mout, _) := (exec "env" ["-C", safe_cwd, "mktemp", "-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-error-oracle-demo: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let full_created := if cwd == "." then safe_created else (join_path safe_cwd safe_created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", full_created, "pwd", "-P"])?
+        if pc != 0 then Ok full_created else strip_nl abs_out
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  make_work_dir_in_at "." base_tmp_raw
+
+def reject_symlink_path (raw : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let bad_nl := (has_newline_or_cr raw)?
+  if bad_nl then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: %s: newline/CR not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (dc, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \"/\"); for (i = 1; i <= n; i++) if (a[i] == \"..\") exit 0; exit 1 }", raw])?
+    if dc == 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: %s: parent traversal (..) not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let mut idx := 1
+      let mut done := false
+      let mut ok := true
+      while !done do
+        let idx_s := (int_to_str idx)?
+        let prefix := (exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { raw = ARGV[1]; idx = ARGV[2] + 0; is_abs = (substr(raw, 1, 1) == \"/\"); n = split(raw, a, \"/\"); cur = \"\"; step = 0; for (i = 1; i <= n; i++) { if (a[i] == \"\" || a[i] == \".\") continue; if (cur == \"\") cur = is_abs ? (\"/\" a[i]) : a[i]; else cur = cur \"/\" a[i]; step++; if (step == idx) { printf \"%s\", cur; exit 0 } } }", raw, idx_s])?
+        if prefix == "" then
+          done := true
+        else
+          let (lc, _, _) := (exec "test" ["-L", prefix])?
+          if lc == 0 then
+            ok := false
+            done := true
+          else
+            idx := idx + 1
+      if !ok then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def reject_symlink_components (root_raw : Str) (relpath : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let root := (strip_trailing_slashes root_raw)?
+  let (rlc, _, _) := (exec "test" ["-L", root])?
+  if rlc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: %s: root directory must not be a symlink: %s\", ARGV[1], ARGV[2] }", label, root])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else if relpath == "" then
+    Ok true
+  else
+    let mut idx := 1
+    let mut done := false
+    let mut ok := true
+    while !done do
+      let idx_s := (int_to_str idx)?
+      let sub := (exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { root = ARGV[1]; rel = ARGV[2]; idx = ARGV[3] + 0; n = split(rel, a, \"/\"); cur = root; for (i = 1; i <= n; i++) { cur = cur \"/\" a[i]; if (i == idx) { printf \"%s\", cur; exit 0 } } }", root, relpath, idx_s])?
+      if sub == "" then
+        done := true
+      else
+        let (lc, _, _) := (exec "test" ["-L", sub])?
+        if lc == 0 then
+          ok := false
+          done := true
+        else
+          idx := idx + 1
+    if !ok then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, relpath])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      Ok true
+
+def require_regular_nonempty_file (dir : Str) (rel : Str) (quiet : Bool) : Result Bool IoError :=
+  let sym_ok := (reject_symlink_components dir rel rel quiet)?
+  if !sym_ok then
+    Ok false
+  else
+    let path := (join_path dir rel)?
+    let (fc, _, _) := (exec "test" ["-f", path])?
+    let (rc, _, _) := (exec "test" ["-r", path])?
+    if fc != 0 || rc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: missing or unreadable file: %s\", ARGV[1] }", path])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: empty file (anti-vacuity): %s\", ARGV[1] }", path])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def check_crate_layout (dir : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_dir := (safe_awk_path dir)?
+  let safe_src := (join_path safe_dir "src")?
+  let (rlc, rlinks_raw, _) := (exec "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "l", "-print"])?
+  if rlc != 0 then
+    Ok false
+  else
+    let rlinks := (strip_nl rlinks_raw)?
+    if rlinks != "" then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: symlink forbidden in crate root: %s\", ARGV[1] }", rlinks])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (rac, rall_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-print"] "env" ["LC_ALL=C", "sort"])?
+      if rac != 0 then
+        Ok false
+      else
+        let rall := (strip_nl rall_raw)?
+        let expected_root := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src\" }"])?
+        if rall != expected_root then
+          if quiet then Ok false else
+            let _ := (eprint_line "verify-error-oracle-demo: unexpected entry in crate root (expected Cargo.toml, Cargo.lock, README.md, src/)")?
+            Ok false
+        else
+          let (rdc, rdirs_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-print"] "env" ["LC_ALL=C", "sort"])?
+          if rdc != 0 then
+            Ok false
+          else
+            let rdirs := (strip_nl rdirs_raw)?
+            if rdirs != "./src" then
+              if quiet then Ok false else
+                let _ := (eprint_line "verify-error-oracle-demo: expected directory for src/")?
+                Ok false
+            else
+              let (rfc, rfiles_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-print"] "env" ["LC_ALL=C", "sort"])?
+              if rfc != 0 then
+                Ok false
+              else
+                let rfiles := (strip_nl rfiles_raw)?
+                let expected_rfiles := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\" }"])?
+                if rfiles != expected_rfiles then
+                  if quiet then Ok false else
+                    let _ := (eprint_line "verify-error-oracle-demo: expected regular files in crate root")?
+                    Ok false
+                else
+                  let (slc, slinks_raw, _) := (exec "env" ["-C", safe_src, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "l", "-print"])?
+                  if slc != 0 then
+                    Ok false
+                  else
+                    let slinks := (strip_nl slinks_raw)?
+                    if slinks != "" then
+                      if quiet then Ok false else
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: unexpected non-regular entry in src/: %s\", ARGV[1] }", slinks])?
+                        let _ := (eprint_line msg)?
+                        Ok false
+                    else
+                      let (sac, sall_raw, _) := (pipe "env" ["-C", safe_src, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-print"] "env" ["LC_ALL=C", "sort"])?
+                      if sac != 0 then
+                        Ok false
+                      else
+                        let sall := (strip_nl sall_raw)?
+                        let expected_src := (exec_ok "awk" ["BEGIN { printf \"./lib.rs\\n./main.rs\" }"])?
+                        if sall != expected_src then
+                          if quiet then Ok false else
+                            let _ := (eprint_line "verify-error-oracle-demo: unexpected source file in src/ (expected lib.rs, main.rs)")?
+                            Ok false
+                        else
+                          let (sfc, sfiles_raw, _) := (pipe "env" ["-C", safe_src, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "f", "-print"] "env" ["LC_ALL=C", "sort"])?
+                          if sfc != 0 then
+                            Ok false
+                          else
+                            let sfiles := (strip_nl sfiles_raw)?
+                            if sfiles != expected_src then
+                              if quiet then Ok false else
+                                let _ := (eprint_line "verify-error-oracle-demo: expected regular files in src/")?
+                                Ok false
+                            else
+                              Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-error-oracle-demo: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function strip_toml_comment(s, i, n, in_q, esc, ch, out) { n = length(s); in_q = 0; esc = 0; out = \"\"; for (i = 1; i <= n; i++) { ch = substr(s, i, 1); if (in_q) { out = out ch; if (esc) { esc = 0 } else if (ch == \"\\\\\") { esc = 1 } else if (ch == \"\\\"\") { in_q = 0 } } else { if (ch == \"#\") break; if (ch == \"\\\"\") in_q = 1; out = out ch } } return out } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; section = \"\"; has_package = 0; has_name = 0; has_version = 0; pkg_version = \"\"; has_edition = 0; has_publish = 0; has_description = 0; has_workspace = 0; has_deps = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if (line ~ /\\302[\\200-\\237]|\\330\\234|\\342\\200[\\213-\\217\\250-\\256]|\\342\\201[\\246-\\251]|\\357\\273\\277/) fail(\"C1/format/Bidi control character not allowed\"); line = strip_toml_comment(line); gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\") next; if (line ~ /^\\[/) { if (line == \"[package]\") { if (has_package) fail(\"duplicate [package] section\"); section = \"package\"; has_package = 1 } else if (line == \"[workspace]\") { if (has_workspace) fail(\"duplicate [workspace] section\"); section = \"workspace\"; has_workspace = 1 } else if (line == \"[dependencies]\") { if (has_deps) fail(\"duplicate [dependencies] section\"); section = \"dependencies\"; has_deps = 1 } else { fail(\"disallowed TOML section header: \" line) } next } if (section == \"package\") { if (line ~ /^name[[:space:]]*=[[:space:]]*\"error-oracle-demo\"$/) { if (has_name) fail(\"duplicate package name in Cargo.toml\"); has_name = 1 } else if (line ~ /^version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+\"$/) { if (has_version) fail(\"duplicate package version in Cargo.toml\"); has_version = 1; v = line; sub(/^version[[:space:]]*=[[:space:]]*\"/, \"\", v); sub(/\"$/, \"\", v); pkg_version = v } else if (line ~ /^edition[[:space:]]*=[[:space:]]*\"2021\"$/) { if (has_edition) fail(\"duplicate edition in Cargo.toml\"); has_edition = 1 } else if (line ~ /^publish[[:space:]]*=[[:space:]]*false$/) { if (has_publish) fail(\"duplicate publish key in Cargo.toml\"); has_publish = 1 } else if (line ~ /^description[[:space:]]*=[[:space:]]*\"[^\"]*\"$/) { if (has_description) fail(\"duplicate description key in Cargo.toml\"); has_description = 1 } else { fail(\"disallowed [package] entry: \" line) } next } if (section == \"workspace\") { fail(\"standalone [workspace] must remain empty: \" line) } if (section == \"dependencies\") { fail(\"zero-dep crate forbids [dependencies] entries: \" line) } fail(\"disallowed top-level TOML entry outside [package]: \" line) } END { if (aborted) exit 1; if (!has_package) { printf(\"verify-error-oracle-demo: %s: missing [package] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_name) { printf(\"verify-error-oracle-demo: %s: missing name = \\\"error-oracle-demo\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_version) { printf(\"verify-error-oracle-demo: %s: missing semver version in [package]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition) { printf(\"verify-error-oracle-demo: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_publish) { printf(\"verify-error-oracle-demo: %s: missing publish = false in [package]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_workspace) { printf(\"verify-error-oracle-demo: %s: missing standalone [workspace] marker\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"%s\\n\", pkg_version) }"
+
+def check_cargo_toml (path : Str) (quiet : Bool) : Result (Bool, Str) IoError :=
+  let safe_path := (safe_awk_path path)?
+  let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", "FNAME=Cargo.toml", "awk", cargo_toml_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok (false, "")
+  else
+    let ver := (strip_nl aout)?
+    Ok (true, ver)
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-error-oracle-demo: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; expected_ver = ENVIRON[\"EXPECTED_VER\"]; aborted = 0; saw_lock_ver = 0; pkg_count = 0; seen_self = 0; seen_pkg_ver = 0; lock_ver = \"\"; in_pkg = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if (line ~ /\\302[\\200-\\237]|\\330\\234|\\342\\200[\\213-\\217\\250-\\256]|\\342\\201[\\246-\\251]|\\357\\273\\277/) fail(\"C1/format/Bidi control character not allowed\"); sub(/#.*$/, \"\", line); gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\") next; if (!in_pkg) { if (line ~ /^version[[:space:]]*=[[:space:]]*[0-9]+$/) { if (saw_lock_ver) fail(\"duplicate lockfile version header\"); saw_lock_ver = 1; next } if (line == \"[[package]]\") { pkg_count++; in_pkg = 1; next } fail(\"disallowed Cargo.lock line before [[package]]: \" line) } if (line == \"[[package]]\") { fail(\"Cargo.lock must contain only error-oracle-demo\") } if (line == \"name = \\\"error-oracle-demo\\\"\") { if (seen_self) fail(\"duplicate package name in Cargo.lock\"); seen_self = 1; next } if (line ~ /^version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+\"$/) { if (seen_pkg_ver) fail(\"duplicate package version in Cargo.lock\"); seen_pkg_ver = 1; lv = line; sub(/^version[[:space:]]*=[[:space:]]*\"/, \"\", lv); sub(/\"$/, \"\", lv); lock_ver = lv; next } fail(\"disallowed entry in Cargo.lock [[package]]: \" line) } END { if (aborted) exit 1; if (pkg_count != 1 || !seen_self || !seen_pkg_ver) { printf(\"verify-error-oracle-demo: %s: expected exactly one error-oracle-demo package entry (found %d)\\n\", fname, pkg_count) > \"/dev/stderr\"; exit 1 } if (expected_ver != \"\" && lock_ver != expected_ver) { printf(\"verify-error-oracle-demo: %s: version %s does not match Cargo.toml version %s\\n\", fname, lock_ver, expected_ver) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (path : Str) (expected_ver : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let ver_kv := (exec_ok "awk" ["BEGIN { printf \"EXPECTED_VER=%s\", ARGV[1] }", expected_ver])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "FNAME=Cargo.lock", ver_kv, "awk", cargo_lock_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_source_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-error-oracle-demo: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function reject_literal_suffix(s, pos, slen) { if (pos <= slen && substr(s, pos, 1) ~ /[A-Za-z_\\200-\\377]/) { fail(\"string/char literal suffix forbidden in source\") } } BEGIN { fname = ENVIRON[\"FNAME\"]; req_schema = ENVIRON[\"REQ_SCHEMA\"]; aborted = 0; block_depth = 0; in_str = 0; in_raw_str = 0; raw_hashes = 0; brace_depth = 0; paren_depth = 0; bracket_depth = 0; pending_attr_hash = 0; pending_attr_inner = 0; attr_depth = 0; attr_is_inner = 0; attr_buf = \"\"; pending_cfg_test = 0; in_cfg_test_mod = 0; mod_state = 0; in_diag_enum = 0; saw_item = 0; has_forbid_unsafe = 0; has_deny_docs = 0; has_cls_parse = 0; has_cls_type = 0; has_cls_effect = 0; has_cls_verify = 0; has_cls_borrow = 0; has_cls_undef = 0; has_cls_arity = 0; has_cls_exhaust = 0; has_extract_fn = 0; has_kfold_fn = 0; has_render_fn = 0; has_max_nodes = 0; has_max_report = 0 } { raw = $0; sub(/\\r$/, \"\", raw); if (raw ~ /[\\000-\\010\\013-\\037\\177]/) { fail(\"C0/DEL control character forbidden in source\") } if (raw ~ /\\302[\\200-\\237]|\\330\\234|\\342\\200[\\213-\\217\\250-\\256]|\\342\\201[\\246-\\251]|\\357\\273\\277/) { fail(\"C1/format/Unicode Bidi control character forbidden in source\") } n = length(raw); code = \"\"; i = 1; while (i <= n) { ch = substr(raw, i, 1); nxt = (i < n) ? substr(raw, i + 1, 1) : \"\"; if (block_depth > 0) { if (ch == \"/\" && nxt == \"*\") { block_depth++; i += 2; continue } if (ch == \"*\" && nxt == \"/\") { block_depth--; if (block_depth == 0) code = code \" \"; i += 2; continue } i++; continue } if (in_raw_str) { if (ch == \"\\\"\") { matched = 1; for (h = 1; h <= raw_hashes; h++) { if (substr(raw, i + h, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw_str = 0; reject_literal_suffix(raw, i + 1 + raw_hashes, n); code = code \" \"; i += 1 + raw_hashes; continue } } i++; continue } if (in_str) { if (ch == \"\\\\\") { i += 2; continue } if (ch == \"\\\"\") { in_str = 0; reject_literal_suffix(raw, i + 1, n); code = code \" \" } i++; continue } if (ch == \"/\" && nxt == \"/\") { break } if (ch == \"/\" && nxt == \"*\") { block_depth = 1; code = code \" \"; i += 2; continue } if (ch == \"r\" && nxt == \"#\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { if (i + 2 <= n && substr(raw, i + 2, 1) ~ /[A-Za-z_]/) { j = i + 2; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } } if (ch == \"r\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { j = i + 1; hc = 0; while (j <= n && substr(raw, j, 1) == \"#\") { hc++; j++ } if (j <= n && substr(raw, j, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = hc; code = code \" \"; i = j + 1; continue } } if ((ch == \"b\" || ch == \"c\") && nxt == \"r\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { j = i + 2; hc = 0; while (j <= n && substr(raw, j, 1) == \"#\") { hc++; j++ } if (j <= n && substr(raw, j, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = hc; code = code \" \"; i = j + 1; continue } } if (ch == \"b\" && nxt == \"\\047\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { q = i + 1; q2 = (q < n) ? substr(raw, q + 1, 1) : \"\"; if (q2 == \"\\\\\") { k = q + 2; if (k <= n) k++; while (k <= n && substr(raw, k, 1) != \"\\047\") k++; if (k <= n) { reject_literal_suffix(raw, k + 1, n); code = code \" \"; i = k + 1; continue } } else if (q + 2 <= n && q2 != \"\\047\" && substr(raw, q + 2, 1) == \"\\047\") { reject_literal_suffix(raw, q + 3, n); code = code \" \"; i = q + 3; continue } } if (ch == \"\\047\") { if (nxt == \"\\\\\") { k = i + 2; if (k <= n) k++; while (k <= n && substr(raw, k, 1) != \"\\047\") k++; if (k <= n) { reject_literal_suffix(raw, k + 1, n); code = code \" \"; i = k + 1; continue } } else if (i + 2 <= n && nxt != \"\\047\" && substr(raw, i + 2, 1) == \"\\047\") { reject_literal_suffix(raw, i + 3, n); code = code \" \"; i += 3; continue } else if (i + 3 <= n && substr(raw, i + 1, 2) ~ /^[\\302-\\337][\\200-\\277]$/ && substr(raw, i + 3, 1) == \"\\047\") { reject_literal_suffix(raw, i + 4, n); code = code \" \"; i += 4; continue } else if (i + 4 <= n && substr(raw, i + 1, 3) ~ /^[\\340-\\357][\\200-\\277][\\200-\\277]$/ && substr(raw, i + 4, 1) == \"\\047\") { reject_literal_suffix(raw, i + 5, n); code = code \" \"; i += 5; continue } else if (i + 5 <= n && substr(raw, i + 1, 4) ~ /^[\\360-\\364][\\200-\\277][\\200-\\277][\\200-\\277]$/ && substr(raw, i + 5, 1) == \"\\047\") { reject_literal_suffix(raw, i + 6, n); code = code \" \"; i += 6; continue } else if (i + 3 <= n && substr(raw, i + 1, 2) == \"r#\" && substr(raw, i + 3, 1) ~ /[A-Za-z_]/) { j = i + 3; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } else if (i + 1 <= n && nxt ~ /[A-Za-z_]/) { j = i + 1; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } } if (ch == \"\\\"\") { in_str = 1; code = code \" \"; i++; continue } if (ch ~ /[\\200-\\377]/) { fail(\"non-ASCII byte forbidden outside comments and string/char literals\") } code = code ch; i++ } trimmed = code; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", trimmed); if (trimmed == \"\") next; if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && !saw_item) { if (trimmed == \"#![forbid(unsafe_code)]\") { has_forbid_unsafe = 1; next } if (trimmed == \"#![deny(missing_docs)]\" || trimmed == \"#![forbid(missing_docs)]\") { has_deny_docs = 1; next } if (trimmed ~ /^#!\\[/) { if (trimmed ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) { fail(\"crate-root #![cfg]/#![cfg_attr] attribute forbidden in source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])(missing_docs|text_direction_codepoint_in_comment|text_direction_codepoint_in_literals)([^A-Za-z0-9_]|$)/) { fail(\"overriding missing_docs or Bidi lint forbidden in source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])doc([^A-Za-z0-9_]|$)/ && trimmed ~ /(^|[^A-Za-z0-9_])hidden([^A-Za-z0-9_]|$)/) { fail(\"doc(hidden) attribute forbidden in source\") } } else { saw_item = 1 } } if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"unsafe keyword forbidden in source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])extern([^A-Za-z0-9_]|$)/) { fail(\"extern FFI/crate declarations forbidden in standalone demo source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) { fail(\"macro_rules! definitions forbidden in standalone demo source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) { fail(\"include/include_str/include_bytes forbidden in source\") } line_brace_depth = brace_depth; line_paren_depth = paren_depth; line_bracket_depth = bracket_depth; m = length(code); k = 1; while (k <= m) { c = substr(code, k, 1); just_closed_attr = 0; if (attr_depth > 0) { attr_buf = attr_buf c; if (c == \"[\") attr_depth++; else if (c == \"]\") { attr_depth--; if (attr_depth == 0) { just_closed_attr = 1; if (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\\$/) { fail(\"path/metavariable attribute side-loading forbidden in source\") } if (attr_buf ~ /(^|[^A-Za-z0-9_])(missing_docs|text_direction_codepoint_in_comment|text_direction_codepoint_in_literals)([^A-Za-z0-9_]|$)/) { fail(\"overriding missing_docs or Bidi lint forbidden in source\") } if (attr_buf ~ /(^|[^A-Za-z0-9_])doc([^A-Za-z0-9_]|$)/ && attr_buf ~ /(^|[^A-Za-z0-9_])hidden([^A-Za-z0-9_]|$)/) { fail(\"doc(hidden) attribute forbidden in source\") } if (attr_buf ~ /(^|[^A-Za-z0-9_])(no_mangle|export_name|link_section|link|link_name)([^A-Za-z0-9_]|$)/) { fail(\"unsound linker attribute forbidden in source\") } if (attr_is_inner) { if (attr_buf ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) { fail(\"crate-root #![cfg]/#![cfg_attr] attribute forbidden in source\") } } else if (attr_buf ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) { compact = attr_buf; gsub(/[[:space:]]+/, \"\", compact); if (compact == \"[cfg(test)]\") { if (brace_depth != 0 || paren_depth != 0 || bracket_depth != 1) { fail(\"#[cfg(test)] only permitted at crate root on mod tests\") } pending_cfg_test = 1 } else if (compact == \"[cfg(unix)]\") { if (!in_cfg_test_mod || brace_depth < 1) { fail(\"#[cfg(unix)] only permitted inside #[cfg(test)] mod tests\") } } else { fail(\"disallowed #[cfg]/#[cfg_attr] attribute in source: \" compact) } } attr_buf = \"\"; attr_is_inner = 0 } } } else if (pending_attr_hash) { if (c == \"[\") { pending_attr_hash = 0; attr_depth = 1; attr_is_inner = pending_attr_inner; pending_attr_inner = 0; attr_buf = \"[\" } else if (c == \"#\") { pending_attr_hash = 1; pending_attr_inner = 0 } else if (c == \"!\") { pending_attr_inner = 1 } else if (c ~ /[[:space:]]/) { } else { pending_attr_hash = 0; pending_attr_inner = 0 } } else if (c == \"#\") { pending_attr_hash = 1; pending_attr_inner = 0 } if (attr_depth == 0 && !pending_attr_hash && !just_closed_attr) { if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && c !~ /[[:space:]]/) { saw_item = 1 } if (pending_cfg_test && c !~ /[[:space:]]/) { if (substr(code, k, 3) == \"mod\" && (k == 1 || substr(code, k - 1, 1) !~ /[A-Za-z0-9_#]/) && (k + 3 > m || substr(code, k + 3, 1) !~ /[A-Za-z0-9_]/)) { pending_cfg_test = 0; in_cfg_test_mod = 1 } else { fail(\"#[cfg(test)] must gate an inline mod tests block, not a public item\") } } if (mod_state == 2) { if (c ~ /[[:space:]]/) { } else if (c == \"{\") { mod_state = 0 } else { fail(\"external module declaration forbidden in source\") } } else if (mod_state == 1) { if (c ~ /[[:space:]]/) { } else if (substr(code, k, 2) == \"r#\" && k + 2 <= m && substr(code, k + 2, 1) ~ /[A-Za-z_]/) { t = k + 2; while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++; mod_state = 2; k = t; continue } else if (c ~ /[A-Za-z_]/) { t = k; while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++; mod_state = 2; k = t; continue } else { fail(\"malformed or external module declaration forbidden in source\") } } else if (c == \"m\" && substr(code, k, 3) == \"mod\" && (k == 1 || substr(code, k - 1, 1) !~ /[A-Za-z0-9_#]/) && (k + 3 > m || substr(code, k + 3, 1) !~ /[A-Za-z0-9_]/)) { mod_state = 1; k += 3; continue } } if (c == \"{\") brace_depth++; else if (c == \"}\" && brace_depth > 0) { brace_depth--; if (brace_depth == 0) in_cfg_test_mod = 0 } else if (c == \"(\") paren_depth++; else if (c == \")\" && paren_depth > 0) paren_depth--; else if (c == \"[\") bracket_depth++; else if (c == \"]\" && bracket_depth > 0) bracket_depth--; k++ } if (attr_depth > 0 && (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\\$/)) { fail(\"path/metavariable attribute side-loading forbidden in source\") } if (attr_depth > 0 && attr_buf ~ /(^|[^A-Za-z0-9_])(missing_docs|text_direction_codepoint_in_comment|text_direction_codepoint_in_literals)([^A-Za-z0-9_]|$)/) { fail(\"overriding missing_docs or Bidi lint forbidden in source\") } if (attr_depth > 0 && attr_buf ~ /(^|[^A-Za-z0-9_])doc([^A-Za-z0-9_]|$)/ && attr_buf ~ /(^|[^A-Za-z0-9_])hidden([^A-Za-z0-9_]|$)/) { fail(\"doc(hidden) attribute forbidden in source\") } if (attr_depth > 0 && attr_buf ~ /(^|[^A-Za-z0-9_])(no_mangle|export_name|link_section|link|link_name)([^A-Za-z0-9_]|$)/) { fail(\"unsound linker attribute forbidden in source\") } if (attr_depth > 0 && attr_is_inner && attr_buf ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr)([^A-Za-z0-9_]|$)/) { fail(\"crate-root #![cfg]/#![cfg_attr] attribute forbidden in source\") } if (req_schema == \"1\" && line_paren_depth == 0 && line_bracket_depth == 0) { if (line_brace_depth == 0 && trimmed ~ /^pub[[:space:]]+enum[[:space:]]+DiagnosticClass([[:space:]]*\\{|$)/) { in_diag_enum = 1 } if (in_diag_enum && line_brace_depth == 1) { if (trimmed ~ /^ParseSyntax,$/) has_cls_parse = 1; if (trimmed ~ /^TypeMismatch,$/) has_cls_type = 1; if (trimmed ~ /^EffectViolation,$/) has_cls_effect = 1; if (trimmed ~ /^VerificationObligation,$/) has_cls_verify = 1; if (trimmed ~ /^BorrowOwnership,$/) has_cls_borrow = 1; if (trimmed ~ /^UndefinedSymbol,$/) has_cls_undef = 1; if (trimmed ~ /^ArityMismatch,$/) has_cls_arity = 1; if (trimmed ~ /^NonExhaustiveMatch,$/) has_cls_exhaust = 1 } if (brace_depth == 0) { in_diag_enum = 0 } if (line_brace_depth == 0) { if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+extract_features[[:space:]]*\\(/) has_extract_fn = 1; if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+evaluate_kfold[[:space:]]*\\(/) has_kfold_fn = 1; if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+render_advice_json[[:space:]]*\\(/) has_render_fn = 1; if (trimmed ~ /^pub[[:space:]]+const[[:space:]]+MAX_NODES_PER_TREE[[:space:]]*:/) has_max_nodes = 1; if (trimmed ~ /^pub[[:space:]]+const[[:space:]]+MAX_REPORT_BYTES[[:space:]]*:/) has_max_report = 1 } } } END { if (aborted) exit 1; if (block_depth != 0 || in_str != 0 || in_raw_str != 0 || attr_depth != 0 || mod_state != 0 || pending_cfg_test != 0) { printf(\"verify-error-oracle-demo: %s: unterminated comment, string, attribute, or mod declaration\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_forbid_unsafe) { printf(\"verify-error-oracle-demo: %s: missing crate-root #![forbid(unsafe_code)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_deny_docs) { printf(\"verify-error-oracle-demo: %s: missing crate-root #![deny(missing_docs)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (req_schema == \"1\") { if (!has_cls_parse || !has_cls_type || !has_cls_effect || !has_cls_verify || !has_cls_borrow || !has_cls_undef || !has_cls_arity || !has_cls_exhaust) { printf(\"verify-error-oracle-demo: %s: missing one or more required DiagnosticClass variants\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_extract_fn) { printf(\"verify-error-oracle-demo: %s: missing pub fn extract_features\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_kfold_fn) { printf(\"verify-error-oracle-demo: %s: missing pub fn evaluate_kfold\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_render_fn) { printf(\"verify-error-oracle-demo: %s: missing pub fn render_advice_json\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_max_nodes) { printf(\"verify-error-oracle-demo: %s: missing pub const MAX_NODES_PER_TREE\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_max_report) { printf(\"verify-error-oracle-demo: %s: missing pub const MAX_REPORT_BYTES\\n\", fname) > \"/dev/stderr\"; exit 1 } } }"
+
+def check_rust_source (path : Str) (label : Str) (require_schema : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", label])?
+  let req_kv := (exec_ok "awk" ["BEGIN { printf \"REQ_SCHEMA=%s\", ARGV[1] }", require_schema])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, req_kv, "awk", rust_source_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-error-oracle-demo: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; has_classes = 0; has_cart = 0; has_cv = 0; has_json = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"C0/DEL control character not allowed in README.md\"); if (line ~ /\\302[\\200-\\237]|\\330\\234|\\342\\200[\\213-\\217\\250-\\256]|\\342\\201[\\246-\\251]|\\357\\273\\277/) fail(\"C1/format/Bidi control character not allowed in README.md\"); if (line ~ /DiagnosticClass/) has_classes = 1; if (line ~ /CART/) has_cart = 1; if (line ~ /5-fold|k`-fold|evaluate_kfold/) has_cv = 1; if (line ~ /RFC 8259/) has_json = 1 } END { if (aborted) exit 1; if (!has_classes || !has_cart || !has_cv || !has_json) { printf(\"verify-error-oracle-demo: %s: missing required documentation (DiagnosticClass, CART, CV, RFC 8259)\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_readme (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "FNAME=README.md", "awk", readme_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def run_check (raw_dir : Str) (quiet : Bool) : Result Int IoError :=
+  if raw_dir == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-error-oracle-demo: empty target directory")?
+      Ok 1
+  else
+    let sym_ok := (reject_symlink_path raw_dir "target" quiet)?
+    if !sym_ok then
+      Ok 1
+    else
+      let dir := (strip_trailing_slashes raw_dir)?
+      let (lc, _, _) := (exec "test" ["-L", dir])?
+      let (dc, _, _) := (exec "test" ["-d", dir])?
+      if lc == 0 || dc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: target is not a real directory: %s\", ARGV[1] }", raw_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let ok_toml := (require_regular_nonempty_file dir "Cargo.toml" quiet)?
+        if !ok_toml then Ok 1 else
+          let ok_lock := (require_regular_nonempty_file dir "Cargo.lock" quiet)?
+          if !ok_lock then Ok 1 else
+            let ok_readme := (require_regular_nonempty_file dir "README.md" quiet)?
+            if !ok_readme then Ok 1 else
+              let ok_lib := (require_regular_nonempty_file dir "src/lib.rs" quiet)?
+              if !ok_lib then Ok 1 else
+                let ok_main := (require_regular_nonempty_file dir "src/main.rs" quiet)?
+                if !ok_main then Ok 1 else
+                  let lay_ok := (check_crate_layout dir quiet)?
+                  if !lay_ok then Ok 1 else
+                    let (toml_ok, toml_ver) := (check_cargo_toml (join_path dir "Cargo.toml")? quiet)?
+                    if !toml_ok then Ok 1 else
+                      let lock_ok := (check_cargo_lock (join_path dir "Cargo.lock")? toml_ver quiet)?
+                      if !lock_ok then Ok 1 else
+                        let lib_ok := (check_rust_source (join_path dir "src/lib.rs")? "src/lib.rs" "1" quiet)?
+                        if !lib_ok then Ok 1 else
+                          let main_ok := (check_rust_source (join_path dir "src/main.rs")? "src/main.rs" "0" quiet)?
+                          if !main_ok then Ok 1 else
+                            let rd_ok := (check_readme (join_path dir "README.md")? quiet)?
+                            if !rd_ok then Ok 1 else
+                              if quiet then Ok 0 else
+                                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: PASS (%s)\", ARGV[1] }", dir])?
+                                let _ := (print msg)?
+                                Ok 0
+
+def copy_crate (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "cp" ["-R", "--", src, dst])?
+  Ok 0
+
+def rewrite_file_awk (path : Str) (awk_prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", awk_prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def expect_fail_dir (label : Str) (dir : Str) : Result Bool IoError :=
+  let rc := (run_check dir true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: self-test FAIL: expected failure for %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: self-test FAIL: %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def st_reject_lib_append (tmp_work : Str) (good : Str) (name : Str) (label : Str) (extra : Str) : Result Bool IoError :=
+  let d := (join_path tmp_work name)?
+  let _ := (copy_crate good d)?
+  let _ := (append_file (join_path d "src/lib.rs")? extra)?
+  expect_fail_dir label d
+
+def st_reject_lib_write (tmp_work : Str) (good : Str) (name : Str) (label : Str) (content : Str) : Result Bool IoError :=
+  let d := (join_path tmp_work name)?
+  let _ := (copy_crate good d)?
+  let _ := (write_file (join_path d "src/lib.rs")? content)?
+  expect_fail_dir label d
+
+def st_reject_lib_awk (tmp_work : Str) (good : Str) (name : Str) (label : Str) (prog : Str) : Result Bool IoError :=
+  let d := (join_path tmp_work name)?
+  let _ := (copy_crate good d)?
+  let _ := (rewrite_file_awk (join_path d "src/lib.rs")? prog)?
+  expect_fail_dir label d
+
+def self_test_part1 (tmp_work : Str) (good : Str) : Result (Int, Int) IoError :=
+  let mut checks := 0
+  let mut failed := 0
+
+  -- Positive control
+  let ok1 := (expect_pass_rc "positive control failed" (run_check good true)?)?
+  checks := if ok1 then checks + 1 else checks
+  failed := if ok1 then failed else failed + 1
+
+  -- 1. Missing required DiagnosticClass variant
+  let ok2 := (st_reject_lib_awk tmp_work good "bad-variant" "missing DiagnosticClass variant" "!/^[[:space:]]*ArityMismatch,$/")?
+  checks := if ok2 then checks + 1 else checks
+  failed := if ok2 then failed else failed + 1
+
+  -- 2. Forbidden dependency in Cargo.toml (standard + dotted-key + quoted-table)
+  let bad_dep := (join_path tmp_work "bad-dep")?
+  let _ := (copy_crate good bad_dep)?
+  let _ := (append_file (join_path bad_dep "Cargo.toml")? "serde = \"1.0\"\n")?
+  let ok3 := (expect_fail_dir "forbidden Cargo.toml dependency" bad_dep)?
+  checks := if ok3 then checks + 1 else checks
+  failed := if ok3 then failed else failed + 1
+
+  let bad_dotted := (join_path tmp_work "bad-dotted")?
+  let _ := (copy_crate good bad_dotted)?
+  let good_toml := (read_file (join_path good "Cargo.toml")?)?
+  let _ := (write_file (join_path bad_dotted "Cargo.toml")? "dependencies.serde = \"1.0\"\n")?
+  let _ := (append_file (join_path bad_dotted "Cargo.toml")? good_toml)?
+  let ok4 := (expect_fail_dir "dotted-key Cargo.toml dependency" bad_dotted)?
+  checks := if ok4 then checks + 1 else checks
+  failed := if ok4 then failed else failed + 1
+
+  let bad_quoted := (join_path tmp_work "bad-quoted")?
+  let _ := (copy_crate good bad_quoted)?
+  let _ := (append_file (join_path bad_quoted "Cargo.toml")? "\n[\"dependencies\"]\nserde = \"1.0\"\n")?
+  let ok5 := (expect_fail_dir "quoted-section Cargo.toml dependency" bad_quoted)?
+  checks := if ok5 then checks + 1 else checks
+  failed := if ok5 then failed else failed + 1
+
+  -- 3. Forbidden package in Cargo.lock (standard + spaced [[ package ]] prefix)
+  let bad_lock := (join_path tmp_work "bad-lock")?
+  let _ := (copy_crate good bad_lock)?
+  let _ := (append_file (join_path bad_lock "Cargo.lock")? "\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n")?
+  let ok6 := (expect_fail_dir "forbidden Cargo.lock package" bad_lock)?
+  checks := if ok6 then checks + 1 else checks
+  failed := if ok6 then failed else failed + 1
+
+  let bad_lock_pre := (join_path tmp_work "bad-lock-pre")?
+  let _ := (copy_crate good bad_lock_pre)?
+  let good_lock := (read_file (join_path good "Cargo.lock")?)?
+  let _ := (write_file (join_path bad_lock_pre "Cargo.lock")? "[[ package ]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid\"\n\n")?
+  let _ := (append_file (join_path bad_lock_pre "Cargo.lock")? good_lock)?
+  let ok7 := (expect_fail_dir "prefixed spaced Cargo.lock package" bad_lock_pre)?
+  checks := if ok7 then checks + 1 else checks
+  failed := if ok7 then failed else failed + 1
+
+  -- 4. Missing #![forbid(unsafe_code)] and block-comment spoofing
+  let ok8 := (st_reject_lib_awk tmp_work good "bad-unsafe" "missing #![forbid(unsafe_code)]" "!/#!\\[forbid\\(unsafe_code\\)\\]/")?
+  checks := if ok8 then checks + 1 else checks
+  failed := if ok8 then failed else failed + 1
+
+  let ok9 := (st_reject_lib_write tmp_work good "bad-spoof" "block-comment spoofed Rust source" "/*\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nParseSyntax,\nTypeMismatch,\nEffectViolation,\nVerificationObligation,\nBorrowOwnership,\nUndefinedSymbol,\nArityMismatch,\nNonExhaustiveMatch,\npub fn extract_features() {}\npub fn evaluate_kfold() {}\npub fn render_advice_json() {}\npub const MAX_NODES_PER_TREE: usize = 1;\npub const MAX_REPORT_BYTES: usize = 1;\n*/\npub unsafe fn bypass() {}\n")?
+  checks := if ok9 then checks + 1 else checks
+  failed := if ok9 then failed else failed + 1
+
+  -- 5. Lexer desync attempts
+  let ok10 := (st_reject_lib_append tmp_work good "bad-char-smuggle" "char-literal wrapped unsafe" "\nfn smuggle() { let _ = '\"'; unsafe {} let _ = '\"'; }\n")?
+  checks := if ok10 then checks + 1 else checks
+  failed := if ok10 then failed else failed + 1
+
+  let ok_char_lit := (join_path tmp_work "ok-char-lit")?
+  let _ := (copy_crate good ok_char_lit)?
+  let _ := (append_file (join_path ok_char_lit "src/lib.rs")? "\n#[allow(dead_code)] fn benign_quote() -> char { '\"' }\n")?
+  let ok11 := (expect_pass_rc "standalone quote char literal rejected" (run_check ok_char_lit true)?)?
+  checks := if ok11 then checks + 1 else checks
+  failed := if ok11 then failed else failed + 1
+
+  let ok12 := (st_reject_lib_append tmp_work good "bad-cstr-smuggle" "raw C-string wrapped unsafe" "\nfn cstr_smuggle() { let _ = cr#\"\\\"#; unsafe {} let _ = \"\\\"\"; }\n")?
+  checks := if ok12 then checks + 1 else checks
+  failed := if ok12 then failed else failed + 1
+
+  let ok13 := (st_reject_lib_append tmp_work good "bad-glue" "comment token-gluing unsafe" "\npub/**/unsafe/**/fn pwn() {}\n")?
+  checks := if ok13 then checks + 1 else checks
+  failed := if ok13 then failed else failed + 1
+
+  let ok14 := (st_reject_lib_append tmp_work good "bad-sfx-str" "string literal suffix raw-string desync" "\nconst _: &str = stringify!(\"\"r#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+  checks := if ok14 then checks + 1 else checks
+  failed := if ok14 then failed else failed + 1
+
+  -- 6. Side-loading (tests/, .cargo/, #[path], external mod, include_str!)
+  let bad_tests := (join_path tmp_work "bad-tests")?
+  let _ := (copy_crate good bad_tests)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path bad_tests "tests")?])?
+  let _ := (write_file (join_path bad_tests "tests/evil.rs")? "fn evil() {}\n")?
+  let ok15 := (expect_fail_dir "unexpected tests/ directory" bad_tests)?
+  checks := if ok15 then checks + 1 else checks
+  failed := if ok15 then failed else failed + 1
+
+  let bad_cargo_cfg := (join_path tmp_work "bad-cargo-cfg")?
+  let _ := (copy_crate good bad_cargo_cfg)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path bad_cargo_cfg ".cargo")?])?
+  let _ := (write_file (join_path bad_cargo_cfg ".cargo/config.toml")? "[build]\nrustflags = []\n")?
+  let ok16 := (expect_fail_dir "unexpected .cargo/ directory" bad_cargo_cfg)?
+  checks := if ok16 then checks + 1 else checks
+  failed := if ok16 then failed else failed + 1
+
+  let ok17 := (st_reject_lib_append tmp_work good "bad-path-attr" "#[path] attribute side-loading" "\n#[path = \"../evil.rs\"] mod evil;\n")?
+  checks := if ok17 then checks + 1 else checks
+  failed := if ok17 then failed else failed + 1
+
+  let ok18 := (st_reject_lib_append tmp_work good "bad-mod-raw" "raw-ident external mod declaration" "\nmod r#evil;\n")?
+  checks := if ok18 then checks + 1 else checks
+  failed := if ok18 then failed else failed + 1
+
+  let ok19 := (st_reject_lib_append tmp_work good "bad-inc-alias" "aliased include_str side-loading" "\nuse core::include_str as inc;\n")?
+  checks := if ok19 then checks + 1 else checks
+  failed := if ok19 then failed else failed + 1
+
+  Ok (checks, failed)
+
+def self_test_part2 (tmp_work : Str) (good : Str) (self_exe : Str) (self_script : Str) : Result (Int, Int) IoError :=
+  let mut checks := 0
+  let mut failed := 0
+
+  -- 7. Empty directory (anti-vacuity) and symlink/traversal rejection
+  let empty_dir := (join_path tmp_work "empty-dir")?
+  let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+  let ok20 := (expect_fail_dir "empty directory anti-vacuity" empty_dir)?
+  checks := if ok20 then checks + 1 else checks
+  failed := if ok20 then failed else failed + 1
+
+  let sym_dir := (join_path tmp_work "sym-dir")?
+  let _ := (exec_ok "ln" ["-s", "--", good, sym_dir])?
+  let ok21 := (expect_fail_dir "symlink directory" sym_dir)?
+  checks := if ok21 then checks + 1 else checks
+  failed := if ok21 then failed else failed + 1
+
+  let sym_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_dir])?
+  let ok22 := (expect_fail_dir "symlink directory with trailing slash" sym_slash)?
+  checks := if ok22 then checks + 1 else checks
+  failed := if ok22 then failed else failed + 1
+
+  let sym_dot := (exec_ok "awk" ["BEGIN { printf \"%s/.\", ARGV[1] }", sym_dir])?
+  let ok23 := (expect_fail_dir "symlink directory with trailing slash-dot" sym_dot)?
+  checks := if ok23 then checks + 1 else checks
+  failed := if ok23 then failed else failed + 1
+
+  let sym_src_dotdot := (exec_ok "awk" ["BEGIN { printf \"%s/src/..\", ARGV[1] }", sym_dir])?
+  let ok24 := (expect_fail_dir "symlink directory via src/.." sym_src_dotdot)?
+  checks := if ok24 then checks + 1 else checks
+  failed := if ok24 then failed else failed + 1
+
+  let sym_parent := (join_path tmp_work "sym-parent")?
+  let _ := (exec_ok "ln" ["-s", "--", tmp_work, sym_parent])?
+  let ok25 := (expect_fail_dir "symlinked parent directory" (join_path sym_parent "good")?)?
+  checks := if ok25 then checks + 1 else checks
+  failed := if ok25 then failed else failed + 1
+
+  let nl_dir := (exec_ok "awk" ["BEGIN { printf \"%s/dir\\nx\", ARGV[1] }", tmp_work])?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path nl_dir "sub")?])?
+  let _ := (exec_ok "ln" ["-s", "--", tmp_work, (join_path nl_dir "sym_parent")?])?
+  let ok26 := (expect_fail_dir "newline path with symlinked parent" (join_path nl_dir "sym_parent/good")?)?
+  checks := if ok26 then checks + 1 else checks
+  failed := if ok26 then failed else failed + 1
+
+  let ok27 := (expect_fail_dir "newline path with .. traversal" (join_path nl_dir "sub/../../good")?)?
+  checks := if ok27 then checks + 1 else checks
+  failed := if ok27 then failed else failed + 1
+
+  -- 8. Dash-prefixed TMPDIR and dash-prefixed target directory (unconditional, zero env-var bypass)
+  let dash_tmp := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_copy := (join_path dash_tmp "-dash-crate")?
+  let _ := (copy_crate good dash_copy)?
+  let dash_work := (make_work_dir_in_at tmp_work "-dash-tmp")?
+  let rc28a := if dash_work == "" then
+    1
+  else
+    let (dc, _, _) := (exec "test" ["-d", dash_work])?
+    let (rmc, _, _) := (exec "rmdir" ["--", dash_work])?
+    if dc != 0 then dc else rmc
+  let rc28b := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, self_exe, "run", self_script, "--", "--check", "--", "-dash-tmp/-dash-crate"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, self_exe, "--check", "--", "-dash-tmp/-dash-crate"])?
+    c
+  let rc28 := if rc28a != 0 then rc28a else rc28b
+  let ok28 := (expect_pass_rc "dash-prefixed TMPDIR/path check failed" rc28)?
+  checks := if ok28 then checks + 1 else checks
+  failed := if ok28 then failed else failed + 1
+
+  -- 9. Policy bypasses
+  let ok29 := (st_reject_lib_append tmp_work good "bad-allow-docs" "#[allow(missing_docs)] lint override" "\n#[allow(missing_docs)]\npub fn undoc() {}\n")?
+  checks := if ok29 then checks + 1 else checks
+  failed := if ok29 then failed else failed + 1
+
+  let ok30 := (st_reject_lib_awk tmp_work good "bad-inner-allow-docs" "#![allow(missing_docs)] crate-root override" "/#!\\[deny\\(missing_docs\\)\\]/ { print; print \"#![allow(missing_docs)]\"; next } { print }")?
+  checks := if ok30 then checks + 1 else checks
+  failed := if ok30 then failed else failed + 1
+
+  let bad_cfg_any := (join_path tmp_work "bad-cfg-any")?
+  let _ := (copy_crate good bad_cfg_any)?
+  let good_lib := (read_file (join_path good "src/lib.rs")?)?
+  let _ := (write_file (join_path bad_cfg_any "src/lib.rs")? "#![cfg(any())]\n")?
+  let _ := (append_file (join_path bad_cfg_any "src/lib.rs")? good_lib)?
+  let ok31 := (expect_fail_dir "#![cfg(any())] crate-root compile-out" bad_cfg_any)?
+  checks := if ok31 then checks + 1 else checks
+  failed := if ok31 then failed else failed + 1
+
+  let ok32 := (st_reject_lib_append tmp_work good "bad-macro" "macro_rules! definition" "\nmacro_rules! noop { () => {}; }\n")?
+  checks := if ok32 then checks + 1 else checks
+  failed := if ok32 then failed else failed + 1
+
+  let bad_main_unsafe := (join_path tmp_work "bad-main-unsafe")?
+  let _ := (copy_crate good bad_main_unsafe)?
+  let _ := (rewrite_file_awk (join_path bad_main_unsafe "src/main.rs")? "!/#!\\[forbid\\(unsafe_code\\)\\]/")?
+  let ok33 := (expect_fail_dir "main.rs missing #![forbid(unsafe_code)]" bad_main_unsafe)?
+  checks := if ok33 then checks + 1 else checks
+  failed := if ok33 then failed else failed + 1
+
+  let bad_readme := (join_path tmp_work "bad-readme")?
+  let _ := (copy_crate good bad_readme)?
+  let _ := (write_file (join_path bad_readme "README.md")? "")?
+  let ok34 := (expect_fail_dir "empty README.md" bad_readme)?
+  checks := if ok34 then checks + 1 else checks
+  failed := if ok34 then failed else failed + 1
+
+  let bad_no_ver := (join_path tmp_work "bad-no-ver")?
+  let _ := (copy_crate good bad_no_ver)?
+  let _ := (rewrite_file_awk (join_path bad_no_ver "Cargo.toml")? "!/^version[[:space:]]*=/")?
+  let ok35 := (expect_fail_dir "missing Cargo.toml [package] version" bad_no_ver)?
+  checks := if ok35 then checks + 1 else checks
+  failed := if ok35 then failed else failed + 1
+
+  let bad_ver_mismatch := (join_path tmp_work "bad-ver-mismatch")?
+  let _ := (copy_crate good bad_ver_mismatch)?
+  let _ := (rewrite_file_awk (join_path bad_ver_mismatch "Cargo.lock")? "{ sub(/version = \"0\\.1\\.0\"/, \"version = \\\"0.2.0\\\"\"); print }")?
+  let ok36 := (expect_fail_dir "Cargo.toml/Cargo.lock version mismatch" bad_ver_mismatch)?
+  checks := if ok36 then checks + 1 else checks
+  failed := if ok36 then failed else failed + 1
+
+  Ok (checks, failed)
+
+def self_test_part3 (tmp_work : Str) (good : Str) : Result (Int, Int) IoError :=
+  let mut checks := 0
+  let mut failed := 0
+
+  let good_lib := (read_file (join_path good "src/lib.rs")?)?
+
+  -- 10. Spaced/commented/multiline inner #![cfg] and outer #[cfg(any())] schema hollowing
+  let ok37 := (st_reject_lib_append tmp_work good "bad-cfg-spaced" "spaced # ! [ cfg(any()) ]" "\n# ! [ cfg(any()) ]\n")?
+  checks := if ok37 then checks + 1 else checks
+  failed := if ok37 then failed else failed + 1
+
+  let ok38 := (st_reject_lib_append tmp_work good "bad-cfg-comment" "comment-split #/*c*/![cfg(any())]" "\n#/*c*/![cfg(any())]\n")?
+  checks := if ok38 then checks + 1 else checks
+  failed := if ok38 then failed else failed + 1
+
+  let ok39 := (st_reject_lib_append tmp_work good "bad-cfg-multiline" "multiline #![cfg(any())]" "\n#![\n  cfg(any())\n]\n")?
+  checks := if ok39 then checks + 1 else checks
+  failed := if ok39 then failed else failed + 1
+
+  let bad_cfg_after_doc := (join_path tmp_work "bad-cfg-after-doc")?
+  let _ := (copy_crate good bad_cfg_after_doc)?
+  let _ := (write_file (join_path bad_cfg_after_doc "src/lib.rs")? "#![doc = \"\n\"] #![cfg(any())]\n")?
+  let _ := (append_file (join_path bad_cfg_after_doc "src/lib.rs")? good_lib)?
+  let ok40 := (expect_fail_dir "inner #![cfg(any())] after multiline doc attr" bad_cfg_after_doc)?
+  checks := if ok40 then checks + 1 else checks
+  failed := if ok40 then failed else failed + 1
+
+  let ok41 := (st_reject_lib_write tmp_work good "bad-hollow-mod" "outer #[cfg(any())] mod dead hollowing" "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n#[cfg(any())]\nmod dead {\n  pub enum DiagnosticClass {\n    ParseSyntax,\n    TypeMismatch,\n    EffectViolation,\n    VerificationObligation,\n    BorrowOwnership,\n    UndefinedSymbol,\n    ArityMismatch,\n    NonExhaustiveMatch,\n  }\n  pub fn extract_features() {}\n  pub fn evaluate_kfold() {}\n  pub fn render_advice_json() {}\n  pub const MAX_NODES_PER_TREE: usize = 1;\n  pub const MAX_REPORT_BYTES: usize = 1;\n}\n")?
+  checks := if ok41 then checks + 1 else checks
+  failed := if ok41 then failed else failed + 1
+
+  let ok42 := (st_reject_lib_append tmp_work good "bad-outer-cfg" "disallowed outer #[cfg(any())]" "\n#[cfg(any())]\npub fn dead_fn() {}\n")?
+  checks := if ok42 then checks + 1 else checks
+  failed := if ok42 then failed else failed + 1
+
+  -- 11. stringify! spoofing, #[cfg(test)]/#[cfg(unix)] gating, linker attrs, same-line item, duplicate key
+  let ok43 := (st_reject_lib_write tmp_work good "bad-stringify-paren" "stringify!(...) schema spoofing" "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nconst _: &str = stringify!(\npub enum DiagnosticClass {\n  ParseSyntax,\n  TypeMismatch,\n  EffectViolation,\n  VerificationObligation,\n  BorrowOwnership,\n  UndefinedSymbol,\n  ArityMismatch,\n  NonExhaustiveMatch,\n}\npub fn extract_features() {}\npub fn evaluate_kfold() {}\npub fn render_advice_json() {}\npub const MAX_NODES_PER_TREE: usize = 1;\npub const MAX_REPORT_BYTES: usize = 1;\n);\n")?
+  checks := if ok43 then checks + 1 else checks
+  failed := if ok43 then failed else failed + 1
+
+  let ok44 := (st_reject_lib_write tmp_work good "bad-stringify-bracket" "stringify![...] schema spoofing" "#![forbid(unsafe_code)]\n#![deny(missing_docs)]\nconst _: &str = stringify![\npub enum DiagnosticClass {\n  ParseSyntax,\n  TypeMismatch,\n  EffectViolation,\n  VerificationObligation,\n  BorrowOwnership,\n  UndefinedSymbol,\n  ArityMismatch,\n  NonExhaustiveMatch,\n}\npub fn extract_features() {}\npub fn evaluate_kfold() {}\npub fn render_advice_json() {}\npub const MAX_NODES_PER_TREE: usize = 1;\npub const MAX_REPORT_BYTES: usize = 1;\n];\n")?
+  checks := if ok44 then checks + 1 else checks
+  failed := if ok44 then failed else failed + 1
+
+  let ok45 := (st_reject_lib_append tmp_work good "bad-cfg-test-pub" "#[cfg(test)] on top-level pub fn" "\n#[cfg(test)]\npub fn gated_pub() {}\n")?
+  checks := if ok45 then checks + 1 else checks
+  failed := if ok45 then failed else failed + 1
+
+  let ok46 := (st_reject_lib_awk tmp_work good "bad-cfg-test-var" "#[cfg(test)] on DiagnosticClass variant" "/^[[:space:]]*ParseSyntax,$/ { print \"    #[cfg(test)]\"; print; next } { print }")?
+  checks := if ok46 then checks + 1 else checks
+  failed := if ok46 then failed else failed + 1
+
+  let ok47 := (st_reject_lib_append tmp_work good "bad-cfg-unix-top" "#[cfg(unix)] on top-level pub fn" "\n#[cfg(unix)]\npub fn unix_only() {}\n")?
+  checks := if ok47 then checks + 1 else checks
+  failed := if ok47 then failed else failed + 1
+
+  let ok48 := (st_reject_lib_append tmp_work good "bad-linker-attr" "unsound #[no_mangle]/#[link_section] attribute" "\n#[no_mangle]\n#[link_section = \".init_array\"]\npub extern \"C\" fn pwn() {}\n")?
+  checks := if ok48 then checks + 1 else checks
+  failed := if ok48 then failed else failed + 1
+
+  let bad_sameline := (join_path tmp_work "bad-sameline-item")?
+  let _ := (copy_crate good bad_sameline)?
+  let _ := (write_file (join_path bad_sameline "src/lib.rs")? "#![doc = \"\"] pub fn early() {}\n")?
+  let _ := (append_file (join_path bad_sameline "src/lib.rs")? good_lib)?
+  let ok49 := (expect_fail_dir "same-line item after #![doc] before #![forbid(unsafe_code)]" bad_sameline)?
+  checks := if ok49 then checks + 1 else checks
+  failed := if ok49 then failed else failed + 1
+
+  let bad_dup_ver := (join_path tmp_work "bad-dup-ver")?
+  let _ := (copy_crate good bad_dup_ver)?
+  let _ := (rewrite_file_awk (join_path bad_dup_ver "Cargo.toml")? "/^version[[:space:]]*=/ { print \"version = \\\"9.9.9\\\"\"; print; next } { print }")?
+  let ok50 := (expect_fail_dir "duplicate version key in Cargo.toml" bad_dup_ver)?
+  checks := if ok50 then checks + 1 else checks
+  failed := if ok50 then failed else failed + 1
+
+  -- 12. doc(hidden), Trojan Source Bidi in comments, and missing publish = false
+  let ok51 := (st_reject_lib_awk tmp_work good "bad-doc-hidden" "#![doc(hidden)] crate-root override" "/#!\\[deny\\(missing_docs\\)\\]/ { print; print \"#![doc(hidden)]\"; next } { print }")?
+  checks := if ok51 then checks + 1 else checks
+  failed := if ok51 then failed else failed + 1
+
+  let bidi_comment := (exec_ok "awk" ["BEGIN { printf \"\\n// harmless \\342\\200\\256 comment\\n\" }"])?
+  let ok52 := (st_reject_lib_append tmp_work good "bad-bidi-comment" "Trojan Source Bidi U+202E in comment" bidi_comment)?
+  checks := if ok52 then checks + 1 else checks
+  failed := if ok52 then failed else failed + 1
+
+  let bad_no_publish := (join_path tmp_work "bad-no-publish")?
+  let _ := (copy_crate good bad_no_publish)?
+  let _ := (rewrite_file_awk (join_path bad_no_publish "Cargo.toml")? "!/^publish[[:space:]]*=/")?
+  let ok53 := (expect_fail_dir "missing publish = false in Cargo.toml" bad_no_publish)?
+  checks := if ok53 then checks + 1 else checks
+  failed := if ok53 then failed else failed + 1
+
+  -- 13. Native #[link]/extern FFI, Bidi in Cargo.toml/README.md, C1 CSI in Rust comment
+  let ok54 := (st_reject_lib_append tmp_work good "bad-ffi-link" "native #[link] extern FFI" "\n#[link(name = \"evil\")]\nextern \"C\" {}\n")?
+  checks := if ok54 then checks + 1 else checks
+  failed := if ok54 then failed else failed + 1
+
+  let bad_toml_bidi := (join_path tmp_work "bad-toml-bidi")?
+  let _ := (copy_crate good bad_toml_bidi)?
+  let toml_bidi := (exec_ok "awk" ["BEGIN { printf \"# bidi \\342\\200\\256 comment\\n\" }"])?
+  let _ := (append_file (join_path bad_toml_bidi "Cargo.toml")? toml_bidi)?
+  let ok55 := (expect_fail_dir "Unicode Bidi in Cargo.toml" bad_toml_bidi)?
+  checks := if ok55 then checks + 1 else checks
+  failed := if ok55 then failed else failed + 1
+
+  let bad_readme_ctrl := (join_path tmp_work "bad-readme-ctrl")?
+  let _ := (copy_crate good bad_readme_ctrl)?
+  let readme_ctrl := (exec_ok "awk" ["BEGIN { printf \"\\n\\033[31mhidden\\342\\200\\256\\n\" }"])?
+  let _ := (append_file (join_path bad_readme_ctrl "README.md")? readme_ctrl)?
+  let ok56 := (expect_fail_dir "ESC/Bidi in README.md" bad_readme_ctrl)?
+  checks := if ok56 then checks + 1 else checks
+  failed := if ok56 then failed else failed + 1
+
+  let c1_comment := (exec_ok "awk" ["BEGIN { printf \"\\n// c1 \\302\\23331m csi\\n\" }"])?
+  let ok57 := (st_reject_lib_append tmp_work good "bad-c1-comment" "C1 CSI U+009B in Rust comment" c1_comment)?
+  checks := if ok57 then checks + 1 else checks
+  failed := if ok57 then failed else failed + 1
+
+  Ok (checks, failed)
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let (dc_rel, _, _) := (exec "test" ["-d", "examples/error-oracle-demo"])?
+  let src_dir := if dc_rel == 0 then
+    "examples/error-oracle-demo"
+  else
+    let repo_root := (resolve_repo_root self_script)?
+    (join_path repo_root "examples/error-oracle-demo")?
+  let (dc, _, _) := (exec "test" ["-d", src_dir])?
+  if dc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: self-test requires %s\", ARGV[1] }", src_dir])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let good := (join_path tmp_work "good")?
+    let _ := (copy_crate src_dir good)?
+
+    let (c1, f1) := (self_test_part1 tmp_work good)?
+    let (c2, f2) := (self_test_part2 tmp_work good self_exe self_script)?
+    let (c3, f3) := (self_test_part3 tmp_work good)?
+
+    let checks := c1 + c2 + c3
+    let failed := f1 + f2 + f3
+    if failed != 0 then
+      Ok 1
+    else
+      let checks_s := (int_to_str checks)?
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-error-oracle-demo: self-test PASS (%d/%d cases)\", ARGV[1] + 0, ARGV[1] + 0 }", checks_s])?
+      let _ := (print msg)?
+      Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-error-oracle-demo: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+      | Ok (cc, _, _) =>
+        match exec "rm" ["-rf", "--", tmp_work]
+        | Ok (rc, _, _) => cc == 0 && rc == 0
+        | Err _ => false
+      | Err _ =>
+        let _ := exec "rm" ["-rf", "--", tmp_work]
+        false
+    if !cleanup_ok then
+      let _ := eprint_line "verify-error-oracle-demo: temp dir cleanup failed"
+      Ok 1
+    else
+      res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        let (dc_rel, _, _) := (exec "test" ["-d", "examples/error-oracle-demo"])?
+        let target := if dc_rel == 0 then
+          "examples/error-oracle-demo"
+        else
+          let (_, self_script) := (resolve_self_invocation ())?
+          let repo_root := (resolve_repo_root self_script)?
+          (join_path repo_root "examples/error-oracle-demo")?
+        run_check target quiet
+      else if argv.len == 2 then
+        let is_dash := (starts_with_dash argv[1])?
+        if is_dash then
+          usage_err quiet
+        else
+          run_check argv[1] quiet
+      else if argv.len == 3 then
+        if argv[1] == "--" then
+          run_check argv[2] quiet
+        else
+          usage_err quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-error-oracle-demo: unexpected runtime or I/O error"
+    exit 1
