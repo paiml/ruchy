@@ -1140,6 +1140,11 @@ impl Vm<'_> {
             | Prim::CopyFile
             | Prim::RenameFile
             | Prim::WalkDir
+            | Prim::NowEpochMs
+            | Prim::NowUtcIso
+            | Prim::NowMonotonicMs
+            | Prim::SleepMs
+            | Prim::Sha256File
             | Prim::Exit
             | Prim::Print
             | Prim::Eprint
@@ -1232,6 +1237,9 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::PathBasename
         | Prim::PathExt
         | Prim::StrMatchGlob => crate::str_prims::call(prim, args)?,
+        Prim::Sha256Str => {
+            crate::time_hash_prims::call(prim, args).ok_or_else(|| bad("sha256_str missing"))??
+        }
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
         _ => crate::aprender::call(prim, args)

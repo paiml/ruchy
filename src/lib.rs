@@ -82,6 +82,7 @@ pub mod sites;
 mod stack;
 mod str_prims;
 mod temp;
+mod time_hash_prims;
 mod total;
 pub mod typed;
 pub mod types;

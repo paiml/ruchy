@@ -164,6 +164,7 @@ const CALL_TABLE: &[(&str, &str, &str, ResKind)] = &[
 enum SimpleKind {
     IoUnit,
     Io1Ref,
+    Io1Val,
     Io2Ref,
     Pure1Ref,
     Pure1Val,
@@ -174,6 +175,13 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("args", "cli_args", SimpleKind::IoUnit),
     ("read_stdin", "read_stdin", SimpleKind::IoUnit),
     ("cwd", "fs_cwd", SimpleKind::IoUnit),
+    ("now_epoch_ms", "ruchy_th_now_epoch_ms", SimpleKind::IoUnit),
+    ("now_utc_iso", "ruchy_th_now_utc_iso", SimpleKind::IoUnit),
+    (
+        "now_monotonic_ms",
+        "ruchy_th_now_monotonic_ms",
+        SimpleKind::IoUnit,
+    ),
     ("print", "rt.print", SimpleKind::Io1Ref),
     ("eprint", "eprint", SimpleKind::Io1Ref),
     ("read_file", "read_file", SimpleKind::Io1Ref),
@@ -195,6 +203,9 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("is_executable", "fs_is_executable", SimpleKind::Io1Ref),
     ("walk_dir", "fs_walk_dir", SimpleKind::Io1Ref),
     ("parse_int", "ruchy_str_parse_int", SimpleKind::Io1Ref),
+    ("sha256_file", "ruchy_th_sha256_file", SimpleKind::Io1Ref),
+    ("sleep_ms", "ruchy_th_sleep_ms", SimpleKind::Io1Val),
+    ("exit", "exit_process", SimpleKind::Io1Val),
     ("write_file", "write_file", SimpleKind::Io2Ref),
     ("append_file", "append_file", SimpleKind::Io2Ref),
     ("copy_file", "fs_copy_file", SimpleKind::Io2Ref),
@@ -204,6 +215,7 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("json_get", "json_get", SimpleKind::Io2Ref),
     ("str_lines", "ruchy_str_lines", SimpleKind::Pure1Ref),
     ("str_trim", "ruchy_str_trim", SimpleKind::Pure1Ref),
+    ("sha256_str", "ruchy_th_sha256_str", SimpleKind::Pure1Ref),
     (
         "path_dirname",
         "ruchy_str_path_dirname",
@@ -267,6 +279,7 @@ impl<'m> Emit<'m> {
             return match kind {
                 SimpleKind::IoUnit => self.io(&format!("{{ let _ = {}; {func}() }}", arg(0)?), ret),
                 SimpleKind::Io1Ref => self.io(&format!("{func}(&{})", arg(0)?), ret),
+                SimpleKind::Io1Val => self.io(&format!("{func}({})", arg(0)?), ret),
                 SimpleKind::Io2Ref => self.io(
                     &format!(
                         "{{ let a = {}; let b = {}; {func}(&a, &b) }}",
@@ -338,7 +351,6 @@ impl<'m> Emit<'m> {
             "clamp_f64" | "lerp_f64" | "smoothstep_f64" | "clamp_f32" | "lerp_f32"
             | "smoothstep_f32" | "fma_f32" => format!("det_{name}({}, {}, {})", arg(0)?, arg(1)?, arg(2)?),
             "chmod_mode" => self.io(&format!("{{ let p = {}; let m = {}; fs_chmod_mode(&p, m) }}", arg(0)?, arg(1)?), ret)?,
-            "exit" => self.io(&format!("exit_process({})", arg(0)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
             "exec_with" => self.io(

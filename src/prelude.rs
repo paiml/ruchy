@@ -542,6 +542,12 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("path_basename", "Str -> Str", false),
     ("path_ext", "Str -> Str", false),
     ("str_match_glob", "Str -> Str -> Bool", false),
+    ("now_epoch_ms", "() -> Result Nat IoError", false),
+    ("now_utc_iso", "() -> Result Str IoError", false),
+    ("now_monotonic_ms", "() -> Result Nat IoError", false),
+    ("sleep_ms", "Nat -> Result () IoError", false),
+    ("sha256_str", "Str -> Str", false),
+    ("sha256_file", "Str -> Result Str IoError", false),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the
@@ -564,7 +570,10 @@ pub(crate) fn effects(name: &str) -> Effects {
         | "read_tty_secret" | "write_file" | "append_file" | "remove_file" | "path_exists"
         | "is_file" | "is_dir" | "list_dir" | "mkdir_p" | "cwd" | "realpath" | "mktemp_dir"
         | "remove_temp_dir" | "file_size" | "is_symlink" | "is_executable" | "chmod_mode"
-        | "copy_file" | "rename_file" | "walk_dir" | "exit" | "print" | "eprint" => Effects::IO,
+        | "copy_file" | "rename_file" | "walk_dir" | "now_epoch_ms" | "now_utc_iso"
+        | "now_monotonic_ms" | "sleep_ms" | "sha256_file" | "exit" | "print" | "eprint" => {
+            Effects::IO
+        }
         "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" => Effects::EXEC,
         _ => Effects::PURE,
     }
