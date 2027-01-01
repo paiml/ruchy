@@ -125,4 +125,6 @@ wave1300_ruchy_script_gate! {
     wave1300_file_ticket => "scripts/file-ticket.ruchy",
     wave1300_lint_no_nightly_binary => "scripts/lint-no-nightly-binary.ruchy",
     wave1300_release_policy => "scripts/release-policy.ruchy",
+    wave1300_binary_snapshot => "scripts/binary_snapshot.ruchy",
+    wave1300_binary_snapshot_fresh => "scripts/binary_snapshot_fresh.ruchy",
 }

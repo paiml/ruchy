@@ -1,0 +1,328 @@
+-- binary_snapshot_fresh.ruchy — verify evidence/binary/snapshot.jsonl matches
+-- what scripts/binary_snapshot.ruchy writes today.
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Regenerates the snapshot and compares it with the committed one.
+-- git_sha (names the parent of the commit that adds the file) and
+-- binary_sha256 (follows the floating stable toolchain) are excluded.
+--
+-- Usage:
+--   ruchy run scripts/binary_snapshot_fresh.ruchy
+--   ruchy run scripts/binary_snapshot_fresh.ruchy -- A.jsonl B.jsonl
+--   ruchy run scripts/binary_snapshot_fresh.ruchy -- --self-test
+--
+-- Exit 0: FRESH (rows equal after stripping git_sha and binary_sha256).
+-- Exit 1: 0 rows on either side, invalid JSON, regeneration failure, or STALE.
+-- Exit 2: invalid CLI argument count.
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["--", "BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["--", "BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline_or_cr (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "--", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let bad := (has_newline_or_cr raw)?
+    if bad then
+      Err IoFailed
+    else
+      let (c, out, _) := (exec "awk" ["--", "BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+      if c == 0 then Ok out else Err IoFailed
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["--", "BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def cleanup_dir (dir : Str) : Result Int IoError :=
+  if dir == "" then
+    Ok 0
+  else
+    let norm := match safe_awk_path dir
+      | Ok p => p
+      | Err _ => ""
+    if norm == "" || norm == "/" || norm == "." || norm == ".." || norm == "./." || norm == "./.." then
+      Ok 0
+    else
+      let _ := exec "rm" ["-rf", "--", norm]
+      Ok 0
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["--", "BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", "--", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := match env_var "RUCHY"
+    | Ok v => if v != "" then v else if proc_exe_val != "" then proc_exe_val else "ruchy"
+    | Err _ => if proc_exe_val != "" then proc_exe_val else "ruchy"
+  if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["--", "BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" ["--", proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (exec "env" ["LC_ALL=C", "awk", "--", "BEGIN { split(ARGV[1], a, \"\\n\"); printf \"%s\", a[2] }", cmd_raw])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (exec "env" ["LC_ALL=C", "awk", "--", "BEGIN { split(ARGV[1], a, \"\\n\"); printf \"%s\", a[3] }", cmd_raw])?
+        if sc != 0 || script_raw == "" then
+          Ok (ruchy_exe, "")
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Ok (ruchy_exe, script_raw)
+          else
+            let script_abs := (strip_nl abs_raw)?
+            Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def count_lines_str (path : Str) : Result Str IoError :=
+  let safe_p := (safe_awk_path path)?
+  exec_ok "awk" ["END { printf \"%d\", NR }", safe_p]
+
+def compare_files_in_tmp (tmp : Str) (a_src : Str) (b_src : Str) : Result Int IoError :=
+  let safe_a := match safe_awk_path a_src
+    | Ok p => p
+    | Err _ => ""
+  let safe_b := match safe_awk_path b_src
+    | Ok p => p
+    | Err _ => ""
+  if safe_a == "" then
+    let _ := (print "FAIL: jq on committed side")?
+    Ok 1
+  else if safe_b == "" then
+    let _ := (print "FAIL: jq on regenerated side")?
+    Ok 1
+  else
+    let strip_expr := "del(.git_sha,.binary_sha256)"
+    let (ja_code, ja_out, _) := (exec "jq" ["-c", strip_expr, "--", safe_a])?
+    if ja_code != 0 then
+      let _ := (print "FAIL: jq on committed side")?
+      Ok 1
+    else
+      let tmp_a := (join_path tmp "a")?
+      let _ := (write_file tmp_a ja_out)?
+      let (jb_code, jb_out, _) := (exec "jq" ["-c", strip_expr, "--", safe_b])?
+      if jb_code != 0 then
+        let _ := (print "FAIL: jq on regenerated side")?
+        Ok 1
+      else
+        let tmp_b := (join_path tmp "b")?
+        let _ := (write_file tmp_b jb_out)?
+        let na := (count_lines_str tmp_a)?
+        let nb := (count_lines_str tmp_b)?
+        let rows_line := (exec_ok "awk" ["BEGIN { printf \"rows: committed=%s regenerated=%s\", ARGV[1], ARGV[2] }", na, nb])?
+        let _ := (print rows_line)?
+        let (zc, _, _) := (exec "awk" ["BEGIN { a = ARGV[1] + 0; b = ARGV[2] + 0; if (a < 1 || b < 1) exit 1; exit 0 }", na, nb])?
+        if zc != 0 then
+          let _ := (print "FAIL: 0 rows on a side, nothing measured")?
+          Ok 1
+        else
+          let (dc, diff_out, _) := (exec "env" ["LC_ALL=C", "diff", "--", tmp_a, tmp_b])?
+          if dc != 0 then
+            let _ := if diff_out != "" then
+              let trimmed := (strip_nl diff_out)?
+              (print trimmed)?
+            else 0
+            let _ := (print "STALE: regenerate with ruchy run scripts/binary_snapshot.ruchy")?
+            Ok 1
+          else
+            let fresh_line := (exec_ok "awk" ["BEGIN { printf \"FRESH: %s row(s) equal\", ARGV[1] }", na])?
+            let _ := (print fresh_line)?
+            Ok 0
+
+def run_fresh_with_tmp (tmp : Str) (argv : Vec Str ?) : Result Int IoError :=
+  if argv.len == 2 then
+    compare_files_in_tmp tmp argv[0] argv[1]
+  else if argv.len == 0 then
+    let (ruchy_exe, self_script) := (resolve_self_invocation ())?
+    let repo_root := (resolve_repo_root self_script)?
+    let a_src := (join_path repo_root "evidence/binary/snapshot.jsonl")?
+    let b_src := (join_path tmp "fresh.jsonl")?
+    let snap_script := (join_path repo_root "scripts/binary_snapshot.ruchy")?
+    let (rc, out, err) := (exec ruchy_exe ["run", snap_script, "--", b_src])?
+    let _ := if out != "" then
+      let trimmed := (strip_nl out)?
+      (print trimmed)?
+    else 0
+    let _ := (eprint_raw err)?
+    if rc != 0 then
+      Ok 1
+    else
+      compare_files_in_tmp tmp a_src b_src
+  else
+    let _ := (eprint_line "usage: binary_snapshot_fresh.ruchy [COMMITTED REGENERATED]")?
+    Ok 2
+
+def run_fresh (argv : Vec Str ?) : Result Int IoError :=
+  if argv.len != 0 && argv.len != 2 then
+    let _ := (eprint_line "usage: binary_snapshot_fresh.ruchy [COMMITTED REGENERATED]")?
+    Ok 2
+  else
+    let (mc, mout, merr) := (exec "mktemp" ["-d"])?
+    if mc != 0 then
+      let _ := (eprint_raw merr)?
+      Ok 1
+    else
+      let tmp := (strip_nl mout)?
+      if tmp == "" || tmp == "/" || tmp == "." || tmp == ".." then
+        let _ := (eprint_line "FAIL: mktemp -d returned invalid path")?
+        Ok 1
+      else
+        let res := run_fresh_with_tmp tmp argv
+        let _ := cleanup_dir tmp
+        res
+
+def run_self_case (ruchy_exe : Str) (self_script : Str) (case_args : Vec Str ?) : Result (Int, Str) IoError :=
+  let mut full := fill (case_args.len + 3) ""
+  full[0] := "run"
+  full[1] := self_script
+  full[2] := "--"
+  for i in 0 .. case_args.len do
+    full[i + 3] := case_args[i]
+  let (rc, out, err) := (exec ruchy_exe full)?
+  let combined := (exec_ok "awk" ["--", "BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", out, err])?
+  Ok (rc, combined)
+
+def run_self_test_cases (tmp : Str) (ruchy_exe : Str) (self_script : Str) : Result Int IoError :=
+  let fa := (join_path tmp "a.jsonl")?
+  let fb_same := (join_path tmp "b_same.jsonl")?
+  let fb_diff := (join_path tmp "b_diff.jsonl")?
+  let fempty := (join_path tmp "empty.jsonl")?
+  let fbad := (join_path tmp "bad.jsonl")?
+  let _ := (write_file fa "{\"schema\":\"binary-snapshot/v1\",\"name\":\"ruchy\",\"git_sha\":\"1111111\",\"binary_sha256\":\"aaaa\",\"help_sha256\":\"h1\"}\n")?
+  let _ := (write_file fb_same "{\"schema\":\"binary-snapshot/v1\",\"name\":\"ruchy\",\"git_sha\":\"2222222\",\"binary_sha256\":\"bbbb\",\"help_sha256\":\"h1\"}\n")?
+  let _ := (write_file fb_diff "{\"schema\":\"binary-snapshot/v1\",\"name\":\"ruchy\",\"git_sha\":\"2222222\",\"binary_sha256\":\"bbbb\",\"help_sha256\":\"h2\"}\n")?
+  let _ := (write_file fempty "")?
+  let _ := (write_file fbad "not valid json\n")?
+
+  -- 1. Positive control: differing git_sha and binary_sha256 still FRESH
+  let (rc1, out1) := (run_self_case ruchy_exe self_script [fa, fb_same])?
+  let ok1 := rc1 == 0 && str_contains out1 "FRESH: 1 row(s) equal"
+  if !ok1 then
+    let _ := (eprint_line "FAIL: positive matching control failed")?
+    Ok 1
+  else
+    -- 2. Negative control: differing surface field -> STALE
+    let (rc2, out2) := (run_self_case ruchy_exe self_script [fa, fb_diff])?
+    let ok2 := rc2 != 0 && str_contains out2 "STALE"
+    if !ok2 then
+      let _ := (eprint_line "FAIL: differing surface field control failed")?
+      Ok 1
+    else
+      -- 3a. Negative control / anti-vacuity: empty committed side
+      let (rc3a, out3a) := (run_self_case ruchy_exe self_script [fempty, fa])?
+      let ok3a := rc3a != 0 && str_contains out3a "0 rows on a side"
+      if !ok3a then
+        let _ := (eprint_line "FAIL: empty committed side control failed")?
+        Ok 1
+      else
+        -- 3b. Negative control / anti-vacuity: empty regenerated side
+        let (rc3b, out3b) := (run_self_case ruchy_exe self_script [fa, fempty])?
+        let ok3b := rc3b != 0 && str_contains out3b "0 rows on a side"
+        if !ok3b then
+          let _ := (eprint_line "FAIL: empty regenerated side control failed")?
+          Ok 1
+        else
+          -- 4a. Negative control: invalid JSON committed side
+          let (rc4a, out4a) := (run_self_case ruchy_exe self_script [fbad, fa])?
+          let ok4a := rc4a != 0 && str_contains out4a "FAIL: jq on committed side"
+          if !ok4a then
+            let _ := (eprint_line "FAIL: invalid JSON committed side control failed")?
+            Ok 1
+          else
+            -- 4b. Negative control: invalid JSON regenerated side
+            let (rc4b, out4b) := (run_self_case ruchy_exe self_script [fa, fbad])?
+            let ok4b := rc4b != 0 && str_contains out4b "FAIL: jq on regenerated side"
+            if !ok4b then
+              let _ := (eprint_line "FAIL: invalid JSON regenerated side control failed")?
+              Ok 1
+            else
+              -- 5a. Negative control: 1 arg -> exit 2 + usage:
+              let (rc5a, out5a) := (run_self_case ruchy_exe self_script [fa])?
+              let ok5a := rc5a == 2 && str_contains out5a "usage:"
+              if !ok5a then
+                let _ := (eprint_line "FAIL: 1-arg usage control failed")?
+                Ok 1
+              else
+                -- 5b. Negative control: 3 args -> exit 2 + usage:
+                let (rc5b, out5b) := (run_self_case ruchy_exe self_script [fa, fb_same, fb_diff])?
+                let ok5b := rc5b == 2 && str_contains out5b "usage:"
+                if !ok5b then
+                  let _ := (eprint_line "FAIL: 3-arg usage control failed")?
+                  Ok 1
+                else
+                  let _ := (print "SELF-TEST OK: binary_snapshot_fresh.ruchy self-test passed (8/8)")?
+                  Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let (ruchy_exe, self_script) := (resolve_self_invocation ())?
+  if self_script == "" then
+    let _ := (eprint_line "FAIL: could not resolve script path for --self-test")?
+    Ok 1
+  else
+    let (mc, mout, merr) := (exec "mktemp" ["-d"])?
+    if mc != 0 then
+      let _ := (eprint_raw merr)?
+      Ok 1
+    else
+      let tmp := (strip_nl mout)?
+      if tmp == "" || tmp == "/" || tmp == "." || tmp == ".." then
+        let _ := (eprint_line "FAIL: mktemp -d returned invalid path")?
+        Ok 1
+      else
+        let res := run_self_test_cases tmp ruchy_exe self_script
+        let _ := cleanup_dir tmp
+        res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    run_self_test ()
+  else
+    run_fresh argv
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := append_file "/dev/stderr" "FAIL: unexpected runtime or I/O error\n"
+    exit 1
