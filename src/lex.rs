@@ -88,6 +88,9 @@ pub fn lex(src: &str) -> Result<Vec<(Tok, Pos)>, Error> {
         eol: Pos { line: 1, col: 1 },
     };
     for (ln, line) in src.lines().enumerate() {
+        if ln == 0 && line.starts_with("#!") {
+            continue;
+        }
         st.line(line, ln as u32 + 1)?;
     }
     if let Some(pos) = st.open.first() {
@@ -564,5 +567,23 @@ mod tests {
         assert_eq!((nl.1.line, nl.1.col), (1, 4));
         let eof = t.last().unwrap();
         assert_eq!((eof.1.line, eof.1.col), (2, 2));
+    }
+
+    #[test]
+    fn shebang_on_line_one_is_skipped_and_preserves_line_numbers() {
+        let t = lex("#!/usr/bin/env -S ruchy run\ndef main : Int := 1\n").unwrap();
+        assert_eq!(t[0], (Tok::Sym("def"), Pos { line: 2, col: 1 }));
+    }
+
+    #[test]
+    fn shebang_only_file_lexes_to_eof() {
+        let t = lex("#!/usr/bin/env -S ruchy run\n").unwrap();
+        assert_eq!(t, vec![(Tok::Eof, Pos { line: 1, col: 1 })]);
+    }
+
+    #[test]
+    fn indented_or_later_shebang_is_rejected() {
+        assert!(lex(" #!/usr/bin/env ruchy\ndef main : Int := 1\n").is_err());
+        assert!(lex("\n#!/usr/bin/env ruchy\ndef main : Int := 1\n").is_err());
     }
 }

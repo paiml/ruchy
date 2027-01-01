@@ -290,3 +290,8 @@ Machine code for x86-64 and arm64 that counts the bytes of a slice that equal a 
 
 - **Rule 1 Scoping**: Root `ruchy` (`Cargo.lock == 6`: itself and the five `aprender` crates of its tests; a build has no dependency) remains strictly zero third-party crates (`tests/suite/deps.rs`, `cargo package --list` excludes `site/`). The isolated `site/` workspace (`site/Cargo.toml` pinned to `aprender-present-core = "=0.82.0"`, built `--locked`) is scoped strictly to the static GitHub Pages WASM visualization and enforced by `scripts/build-pages.sh` (`<= 64 KiB` `.wasm.gz` Brick budget, zero `wgpu`/`naga`, crates.io/paiml lockfile source check).
 - **Rule 5 Scoping & Permissions**: Static GitHub Pages rebuilds on `main` pushes are exempt from the 24-hour crates.io/HF release cadence; `.github/workflows/pages.yml` enforces per-job least-privilege permissions (`build` has `contents: read` only; `deploy` has `pages: write` + `id-token: write` on `main` only), strict CSP (`script-src 'self' 'wasm-unsafe-eval'`), zero `innerHTML`, and XML-escaped SVG export.
+
+## Line-1 Shebang & `eprint` Built-In (v5.23.0)
+
+- **Shebang handling (`src/lex.rs`)**: `lex` skips a `#!...` line **only** when it starts at byte 0 of line 1 (`ln == 0 && line.starts_with("#!")`), preserving 1-based line numbers for all subsequent lines and diagnostics. Indented or line-2+ `#!` lines are rejected as lex errors.
+- **`eprint` (`src/prelude.rs`, `src/io.rs`, `src/rust/runtime.rs`)**: Typed as `Str -> Result Nat IoError` with `Effects::IO` and `secret_safe = false` (matching `print`). `Secret` values cannot be passed to `eprint` at typecheck time. Interpreter and transpiled Rust both write UTF-8 bytes plus `\n` to locked stderr, flush, and return the byte count or mapped `IoError`.

@@ -39,6 +39,7 @@ pub(crate) fn call(
         Prim::RemoveFile => remove_file(&args[0]),
         Prim::Exit => exit(&args[0]),
         Prim::Print => print(&args[0], out),
+        Prim::Eprint => eprint(&args[0]),
         Prim::Exec => crate::proc::exec(&args[0], &args[1]),
         Prim::ExecOk => crate::proc::exec_ok(&args[0], &args[1]),
         Prim::Pipe => crate::proc::pipe(&args[0], &args[1], &args[2], &args[3]),
@@ -267,6 +268,22 @@ fn exit(code: &Value) -> Result<Value, Fault> {
 fn print(line: &Value, out: Out) -> Result<Value, Fault> {
     let line = text(line)?;
     match out(line.as_bytes()).and_then(|()| out(b"\n")) {
+        Ok(()) => Ok(ok_count(line.len().saturating_add(1))),
+        Err(e) => refused(&e),
+    }
+}
+
+/// `eprint text`: writes `text` and a newline to the standard error,
+/// flushes it, and gives the number of bytes written.
+fn eprint(line: &Value) -> Result<Value, Fault> {
+    use std::io::Write;
+    let line = text(line)?;
+    let mut err = std::io::stderr().lock();
+    let done = err
+        .write_all(line.as_bytes())
+        .and_then(|()| err.write_all(b"\n"))
+        .and_then(|()| err.flush());
+    match done {
         Ok(()) => Ok(ok_count(line.len().saturating_add(1))),
         Err(e) => refused(&e),
     }
@@ -503,6 +520,16 @@ mod tests {
         internal(Prim::RemoveFile, std::slice::from_ref(&n));
         internal(Prim::Exit, std::slice::from_ref(&n));
         internal(Prim::Print, std::slice::from_ref(&n));
+        internal(Prim::Eprint, std::slice::from_ref(&n));
         assert!(call(Prim::Sum, &[n], &[], &quiet).is_none());
+    }
+
+    #[test]
+    fn eprint_writes_and_returns_byte_count() {
+        let got = call(Prim::Eprint, &[s("hi")], &[], &quiet)
+            .unwrap()
+            .ok()
+            .unwrap();
+        is(&got, &ok_count(3));
     }
 }
