@@ -1,0 +1,114 @@
+#!/usr/bin/env -S ruchy5
+-- min_ruchy_version: 5.23.0
+-- Verify CI workflows and scripts do not invoke bare `ruchy` (Ruchy 4 isolation)
+-- or `cargo install ruchy`. Requires explicit `ruchy5` or `$RUCHY5_BIN`.
+
+def has_bare_ruchy_token (line : Str) : Bool :=
+  let trimmed := str_trim line
+  if trimmed == "" || str_starts_with trimmed "#" || str_starts_with trimmed "--" then
+    false
+  else if str_contains trimmed "allow-bare-ruchy" then
+    false
+  else if str_contains trimmed "cargo install" && str_contains trimmed "ruchy" && !(str_contains trimmed "ruchy5") then
+    true
+  else
+    let parts := str_split trimmed " "
+    let mut bad := false
+    let mut i := 0
+    while i < parts.len do
+      let tok := str_trim parts[i]
+      if tok == "ruchy" || tok == "\"ruchy\"" || tok == "'ruchy'" then
+        bad := true
+      i := i + 1
+    bad
+
+def scan_file (path : Str) : Result Int IoError :=
+  let body := (read_file path)?
+  let lines := str_lines body
+  let mut hits := 0
+  let mut i := 0
+  while i < lines.len do
+    if has_bare_ruchy_token lines[i] then
+      let _ := (eprint (str_join "" ["FAIL bare ruchy in ", path, ": ", str_trim lines[i], "\n"]))?
+      hits := hits + 1
+    i := i + 1
+  Ok hits
+
+def collect_targets (root : Str) : Result (Vec Str ?) IoError :=
+  let (rc, out, err) := (exec "find" [
+    root,
+    "-maxdepth", "4",
+    "-not", "-path", "*/.git/*",
+    "-not", "-path", "*/target/*",
+    "-type", "f",
+    "(", "-name", "*.yml", "-o", "-name", "*.yaml", "-o", "-name", "*.sh", "-o", "-name", "Makefile", ")"
+  ])?
+  if rc != 0 then
+    let _ := (eprint (str_join "" ["verify-no-bare-ruchy: find failed: ", err, "\n"]))?
+    Err IoFailed
+  else
+    Ok (str_lines out)
+
+def check_dir (root : Str) : Result Int IoError :=
+  let files := (collect_targets root)?
+  let mut scanned := 0
+  let mut total_hits := 0
+  let mut i := 0
+  while i < files.len do
+    let p := str_trim files[i]
+    if p != "" then
+      scanned := scanned + 1
+      let h := (scan_file p)?
+      total_hits := total_hits + h
+    i := i + 1
+  if scanned == 0 then
+    let _ := (eprint (str_join "" ["verify-no-bare-ruchy: anti-vacuity FAIL: 0 target files under ", root, "\n"]))?
+    Ok 2
+  else if total_hits > 0 then
+    Ok 1
+  else
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "ruchy-bare-test")?
+  let clean_dir := str_join "/" [tmp, "clean"]
+  let bad_cmd_dir := str_join "/" [tmp, "bad-cmd"]
+  let bad_cargo_dir := str_join "/" [tmp, "bad-cargo"]
+  let empty_dir := str_join "/" [tmp, "empty"]
+  let _ := (mkdir_p clean_dir)?
+  let _ := (mkdir_p bad_cmd_dir)?
+  let _ := (mkdir_p bad_cargo_dir)?
+  let _ := (mkdir_p empty_dir)?
+  let _ := (write_file (str_join "/" [clean_dir, "ci.yml"]) "run: ruchy5 run scripts/check.ruchy\n# ruchy comment ok\n")?
+  let _ := (write_file (str_join "/" [bad_cmd_dir, "ci.yml"]) "run: ruchy run scripts/check.ruchy\n")?
+  let _ := (write_file (str_join "/" [bad_cargo_dir, "ci.yml"]) "run: cargo install ruchy --locked\n")?
+  let r_clean := (check_dir clean_dir)?
+  let r_bad_cmd := (check_dir bad_cmd_dir)?
+  let r_bad_cargo := (check_dir bad_cargo_dir)?
+  let r_empty := (check_dir empty_dir)?
+  let _ := (remove_temp_dir tmp)?
+  if r_clean == 0 && r_bad_cmd == 1 && r_bad_cargo == 1 && r_empty == 2 then
+    let _ := (print "verify-no-bare-ruchy: self-test PASS (4/4)\n")?
+    Ok 0
+  else
+    let _ := (eprint "verify-no-bare-ruchy: self-test FAIL\n")?
+    Ok 1
+
+def main : Result () IoError :=
+  let argv := (args ())?
+  let rc :=
+    if argv.len >= 1 && argv[0] == "--self-test" then
+      (run_self_test ())?
+    else
+      let target := if argv.len >= 1 then argv[0] else "."
+      let r := (check_dir target)?
+      if r == 0 then
+        let _ := (print (str_join "" ["verify-no-bare-ruchy: PASS (", target, ")\n"]))?
+        0
+      else
+        r
+  if rc == 0 then
+    Ok ()
+  else
+    let _ := (exit rc)?
+    Ok ()

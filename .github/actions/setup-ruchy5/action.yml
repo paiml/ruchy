@@ -1,0 +1,90 @@
+name: Setup Ruchy 5
+description: Download, SHA-256 verify, and expose a pinned Ruchy 5 binary (`ruchy5`) and shared fleet scripts without hardcoding `/opt`.
+
+inputs:
+  version:
+    description: Exact Ruchy 5 semver to install (e.g. 5.23.0 or 5.23.1, without leading v)
+    required: true
+  install-dir:
+    description: Directory where ruchy5 and fleet-scripts are unpacked
+    required: false
+    default: ''
+  with-fleet-scripts:
+    description: Also download and verify ruchy-v<version>-fleet-scripts.tar.gz if set to true
+    required: false
+    default: 'false'
+
+outputs:
+  ruchy5-bin:
+    description: Absolute path to the verified ruchy5 binary
+    value: ${{ steps.install.outputs.ruchy5_bin }}
+  fleet-scripts-dir:
+    description: Absolute path to the unpacked shared fleet scripts directory (if downloaded)
+    value: ${{ steps.install.outputs.fleet_scripts_dir }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        RUCHY5_VERSION: ${{ inputs.version }}
+        RUCHY5_INSTALL_DIR: ${{ inputs.install-dir }}
+        RUCHY5_WITH_FLEET: ${{ inputs.with-fleet-scripts }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$RUCHY5_VERSION" =~ ^5\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::version must be a 5.x.y semver, got: $RUCHY5_VERSION" >&2
+          exit 2
+        fi
+        arch="$(uname -m)"
+        case "$arch" in
+          x86_64|amd64) target="x86_64-unknown-linux-gnu" ;;
+          aarch64|arm64) target="aarch64-unknown-linux-gnu" ;;
+          *) echo "::error::unsupported architecture: $arch" >&2; exit 2 ;;
+        esac
+        root="${RUCHY5_INSTALL_DIR:-${RUNNER_TEMP}/ruchy5-${RUCHY5_VERSION}}"
+        mkdir -p "${root}/bin" "${root}/share/fleet-scripts"
+        work="$(mktemp -d "${RUNNER_TEMP}/setup-ruchy5.XXXXXX")"
+        trap 'rm -rf "${work:?}"' EXIT
+
+        base="https://github.com/paiml/ruchy/releases/download/v${RUCHY5_VERSION}"
+        tarball="ruchy-v${RUCHY5_VERSION}-${target}.tar.gz"
+        curl -fsSL "${base}/SHA256SUMS" -o "${work}/SHA256SUMS"
+        curl -fsSL "${base}/${tarball}" -o "${work}/${tarball}"
+
+        (
+          cd "$work"
+          awk -v f="${tarball}" '$2 == f { print $1 "  " $2 }' SHA256SUMS > verify.sums
+          test -s verify.sums
+          sha256sum -c verify.sums
+        )
+
+        tar -xzf "${work}/${tarball}" -C "$work"
+        bin_src="$(find "$work" -maxdepth 3 -type f \( -name ruchy -o -name ruchy5 \) -perm -u+x | head -n 1)"
+        test -n "$bin_src"
+        install -m 0755 "$bin_src" "${root}/bin/ruchy5"
+
+        ver_out="$("${root}/bin/ruchy5" --version)"
+        case "$ver_out" in
+          "ruchy 5."*) ;;
+          *) echo "::error::expected ruchy 5.x, got: ${ver_out}" >&2; exit 1 ;;
+        esac
+
+        if [ "$RUCHY5_WITH_FLEET" = "true" ]; then
+          fleet_tar="ruchy-v${RUCHY5_VERSION}-fleet-scripts.tar.gz"
+          curl -fsSL "${base}/${fleet_tar}" -o "${work}/${fleet_tar}"
+          (
+            cd "$work"
+            awk -v f="${fleet_tar}" '$2 == f { print $1 "  " $2 }' SHA256SUMS > verify-fleet.sums
+            test -s verify-fleet.sums
+            sha256sum -c verify-fleet.sums
+          )
+          tar -xzf "${work}/${fleet_tar}" -C "${root}/share/fleet-scripts"
+        fi
+
+        echo "${root}/bin" >> "$GITHUB_PATH"
+        echo "RUCHY5_BIN=${root}/bin/ruchy5" >> "$GITHUB_ENV"
+        echo "RUCHY5_FLEET_SCRIPTS_DIR=${root}/share/fleet-scripts" >> "$GITHUB_ENV"
+        echo "ruchy5_bin=${root}/bin/ruchy5" >> "$GITHUB_OUTPUT"
+        echo "fleet_scripts_dir=${root}/share/fleet-scripts" >> "$GITHUB_OUTPUT"
