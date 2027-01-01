@@ -133,4 +133,5 @@ wave1300_ruchy_script_gate! {
     wave1300_fleet_verify_no_bare_ruchy => "scripts/fleet/verify-no-bare-ruchy.ruchy",
     wave1300_fleet_verify_ruchy4_isolation => "scripts/fleet/verify-ruchy4-isolation.ruchy",
     wave1300_fleet_check_no_zero_byte_models => "scripts/fleet/check-no-zero-byte-models.ruchy",
+    wave1300_readme_mutation_pmat_254 => "docs/audits/readme-mutation-PMAT-254.ruchy",
 }
