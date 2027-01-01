@@ -34,9 +34,9 @@ verify_and_extract() {
 }
 
 self_test() {
-    local st_dir
-    st_dir=$(mktemp -d)
-    trap 'rm -rf "${st_dir:?}"' RETURN
+    SELF_TEST_TMP=$(mktemp -d)
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+    local st_dir="$SELF_TEST_TMP"
 
     # Anti-vacuity: pinned version and all architecture SHAs must be valid 64-hex digests.
     if [[ -z "$VERSION" ]]; then

@@ -58,9 +58,9 @@ self_test() {
         return 1
     fi
 
-    local st_dir
-    st_dir=$(mktemp -d)
-    trap 'rm -rf "${st_dir:?}"' RETURN
+    SELF_TEST_TMP=$(mktemp -d)
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+    local st_dir="$SELF_TEST_TMP"
 
     # Anti-vacuity: real lean/lean.pin must have version and valid 64-hex SHAs for supported targets.
     read_pin "$PIN" "x86_64-linux"
