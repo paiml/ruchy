@@ -1,5 +1,12 @@
 # Changelog
 
+## [5.23.0] - 2027-01-01
+
+- **Shebang support & stderr output (#863):** line-1 byte-0 `#!` shebang skipping in `src/lex.rs` (preserving 1-based line numbers and rejecting indented or line-2+ `#!`) and `eprint : Str -> Result Nat IoError` (`Effects::IO`, `secret_safe = false`) with full interpreter and compiled-Rust parity.
+- **Pure string & integer parsing built-ins (#865):** added 10 pure `Effects::PURE` built-ins (`str_split`, `str_lines`, `str_join`, `str_trim`, `str_contains`, `str_starts_with`, `str_ends_with`, `str_replace`, `str_slice`, `parse_int`) with demand-driven `RUNTIME_STR` emission and byte-for-byte interpreter + compiled-Rust parity.
+- **Guarded filesystem & scoped `TempDir` built-ins (#867):** added 9 `Effects::IO` (`secret_safe = false`) built-ins (`path_exists`, `is_file`, `is_dir`, `list_dir`, `mkdir_p`, `cwd`, `realpath`, `mktemp_dir`, `remove_temp_dir`) with fail-closed process-local canonical registry enforcement in `remove_temp_dir` (refusing deletion of any path not minted by `mktemp_dir` in the same process).
+- **Repository script dogfooding (#845–#866):** migrated repository verification and maintenance scripts to pure Ruchy, ratcheting `scripts/sh-count-ratchet.json` down to `28` (0 `scripts/verify-*.sh` remaining).
+
 ## [5.22.0] - 2026-12-30
 
 - **Filesystem & process-exit built-ins (#777):** added `exit : Int -> Result () IoError`, `append_file : Str -> Str -> Result Nat IoError`, and `remove_file : Str -> Result () IoError` with full interpreter and compiled-Rust parity.

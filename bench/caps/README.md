@@ -33,6 +33,7 @@ Loosened so far:
 - On 2026-12-24 the owner ruled that `build-ruchy` gets a new limit at the release of 5.21.0, "set to the measured value plus 1%", and that later releases have to stay under it. The code had grown by about 19% since the limit was set, most of it `ruchy replace` and the writer of Rust. The new ones are 1% over the counts of run 51545980577. They hold from the pull request that set them: the owner wants no gate to wait for a number of green nights, but small steps all the time.
 - On 2026-12-25 the owner had `rustc-stencil-large` on aarch64 raised by 0.9%, to 1% over the highest count of six CI runs, 759,308,536. That was 99.94% of the old limit, so a small variation could have stopped an unrelated pull request.
 - On 2026-12-30 the owner ruled to raise `build-ruchy` by 5% temporary headroom on both machines (`15,448,941,371` on `x86_64` and `15,060,755,631` on `aarch64`) for the `v5.22.0` glue-script built-ins pull requests, and re-tightened it to measured plus 1% (`15,036,227,250` on `x86_64` and `14,656,598,766` on `aarch64`) in the `v5.22.0` release pull request.
+- On 2027-01-01 `build-ruchy` was given 5% temporary headroom on both machines (`15,788,038,613` on `x86_64` and `15,389,428,705` on `aarch64`) for the `v5.23.0` scripting-stdlib pull requests (#865, #867), and re-tightened to measured plus 1% (`15,389,126,151` on `x86_64` and `15,001,103,966` on `aarch64`) in the `v5.23.0` release pull request.
 
 ```sh
 scripts/measure-caps.sh caps.tsv          # needs valgrind and Rust 1.95.0; a few minutes

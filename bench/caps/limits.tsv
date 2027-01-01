@@ -1,6 +1,6 @@
 # <machine>	<measure>	<limit>; see README.md
 aarch64	binary-bytes	4439775
-aarch64	build-ruchy	15389428705
+aarch64	build-ruchy	15001103966
 aarch64	jit-dot-large	11618120633
 aarch64	jit-fixed-large	12174129700
 aarch64	jit-gather-large	2559876384
@@ -26,7 +26,7 @@ aarch64	transpile-parse-large	5695012
 aarch64	transpile-pipeline-large	12704016
 aarch64	transpile-stencil-large	4536166
 x86_64	binary-bytes	5195505
-x86_64	build-ruchy	15788038613
+x86_64	build-ruchy	15389126151
 x86_64	jit-dot-large	8227726644
 x86_64	jit-fixed-large	8547567786
 x86_64	jit-gather-large	1795873814
