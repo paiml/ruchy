@@ -1,0 +1,1173 @@
+-- Zero-Python verifier for the frozen R3/R4/R5 benchmark sets, R5 absolute
+-- limits, R4 result tables, and quiet-host loadavg gating.
+-- Pure Ruchy + awk (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --check [REPO_ROOT]
+--   ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --check-quiet-host [--loadavg-override VAL]
+--   ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --check [REPO_ROOT] --check-quiet-host [--loadavg-override VAL]
+--   ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def r5_absolute_header (u : ()) : Str :=
+  "# The longest a program may take in machine code, for R5: arch, program, ms."
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize relative paths with ./ so awk/test/sha256sum never interpret leading
+-- '-' as an option or stdin, or '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; if (substr(s, 1, 1) == \"/\" || substr(s, 1, 2) == \"./\") printf \"%s\", s; else printf \"./%s\", s }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def starts_with_dash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "awk" ["BEGIN { if (substr(ARGV[1], 1, 1) == \"-\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_str (u : ()) : Str :=
+  "usage: ruchy run scripts/verify-r3-r4-r5-frozen.ruchy -- --self-test | [--check [--] [REPO_ROOT]] [--check-quiet-host [--loadavg-override VAL]]"
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else (eprint_line (usage_str ()))?
+  Ok 2
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    Ok ""
+  else
+    let safe_tmp := (safe_awk_path base_tmp_raw)?
+    let tmpl := (join_path safe_tmp "verify-r3-r4-r5-frozen.XXXXXX")?
+    let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+    if mc != 0 then
+      Ok ""
+    else
+      let created := (strip_nl mout)?
+      let safe_created := (safe_awk_path created)?
+      let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+      if pc != 0 then Ok created else strip_nl abs_out
+
+-- Walk every path component of relpath under repo_root and fail if any
+-- intermediate directory or leaf is a symlink.
+def reject_symlink_components (repo_root : Str) (relpath : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_root := (safe_awk_path repo_root)?
+  let (_, parts_raw, _) := (exec "awk" ["BEGIN { n = split(ARGV[1], p, \"/\"); for (i = 1; i <= n; i++) print p[i] }", relpath])?
+  let mut rest := parts_raw
+  let mut cur := safe_root
+  let mut ok := true
+  while rest != "" do
+    let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+    let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+    if hc != 0 then
+      ok := false
+      rest := ""
+    else if tc != 0 then
+      ok := false
+      rest := ""
+    else
+      let part := (strip_nl head_raw)?
+      cur := (join_path cur part)?
+      let (lc, _, _) := (exec "test" ["-L", cur])?
+      if lc == 0 then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, relpath])?
+          (eprint_line msg)?
+        ok := false
+        rest := ""
+      else
+        rest := tail_raw
+  Ok ok
+
+def validate_quiet_loadavg (val : Str) (quiet : Bool) : Result Int IoError :=
+  let (vc, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { v = ARGV[1]; if (v == \"\" || v ~ /[\\r\\n]/) exit 1; if (length(v) > 16 || v !~ /^0(\\.[0-9]+)?$/) exit 2; exit 0 }", val])?
+  if vc == 1 then
+    if quiet then Ok 1 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: invalid 1-min loadavg (empty or multiline): %s\", ARGV[1] }", val])?
+      let _ := (eprint_line msg)?
+      Ok 1
+  else if vc != 0 then
+    if quiet then Ok 1 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: host not quiet or invalid 1-min loadavg (must be decimal < 1.0): %s\", ARGV[1] }", val])?
+      let _ := (eprint_line msg)?
+      Ok 1
+  else
+    if quiet then Ok 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: quiet-host OK (1-min loadavg=%s < 1.0)\", ARGV[1] }", val])?
+      let _ := (print msg)?
+      Ok 0
+
+def check_quiet_host (has_override : Bool) (override_val : Str) (quiet : Bool) : Result Int IoError :=
+  if has_override then
+    validate_quiet_loadavg override_val quiet
+  else
+    let (rc, _, _) := (exec "test" ["-r", "/proc/loadavg"])?
+    if rc != 0 then
+      if quiet then Ok 1 else
+        let _ := (eprint_line "verify-r3-r4-r5-frozen: cannot read /proc/loadavg")?
+        Ok 1
+    else
+      match read_file "/proc/loadavg"
+      | Err _ =>
+        if quiet then Ok 1 else
+          let _ := (eprint_line "verify-r3-r4-r5-frozen: cannot read /proc/loadavg")?
+          Ok 1
+      | Ok content =>
+        let (fc, first_field, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; sub(/\\r?\\n.*/, \"\", s); sub(/[[:space:]].*/, \"\", s); printf \"%s\", s }", content])?
+        if fc != 0 then
+          Ok 1
+        else
+          validate_quiet_loadavg first_field quiet
+
+def manifest_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-r3-r4-r5-frozen: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; req_entry = ENVIRON[\"REQ_ENTRY\"]; req_found = 0; aborted = 0; count = 0 } { if ($0 ~ /[\\000-\\011\\013-\\037\\177]/) fail(\"control character or tab not allowed\"); if (length($0) < 67 || substr($0, 65, 2) != \"  \" || substr($0, 1, 64) !~ /^[0-9a-f]+$/ || substr($0, 67, 1) ~ /[[:space:]]/) { fail(\"invalid sha256 manifest line format\") } relpath = substr($0, 67); if (relpath ~ /[[:space:]]$/) fail(\"trailing whitespace in path\"); if (index(relpath, \"\\\\\") > 0) fail(\"backslash not allowed in path\"); if (substr(relpath, 1, 1) == \"/\") fail(\"absolute path not allowed: \" relpath); if (relpath == \"-\" || substr(relpath, 1, 1) == \"-\") fail(\"dash-prefixed path not allowed: \" relpath); if (relpath == \"..\" || relpath ~ /^\\.\\.\\// || relpath ~ /\\/\\.\\.\\// || relpath ~ /\\/\\.\\.$/) { fail(\"path traversal not allowed: \" relpath) } if (relpath == \".\" || relpath ~ /^\\.\\// || relpath ~ /\\/\\.\\// || relpath ~ /\\/\\.$/ || relpath ~ /\\/\\//) { fail(\"non-canonical path segment not allowed: \" relpath) } if (relpath in seen) fail(\"duplicate manifest entry: \" relpath); seen[relpath] = 1; if (req_entry != \"\" && relpath == req_entry) req_found = 1; count++ } END { if (aborted) exit 1; if (count < 1) { printf(\"verify-r3-r4-r5-frozen: %s: zero manifest entries (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } if (req_entry != \"\" && req_found == 0) { printf(\"verify-r3-r4-r5-frozen: %s: missing required manifest entry: %s\\n\", fname, req_entry) > \"/dev/stderr\"; exit 1 } }"
+
+def verify_frozen_manifest (repo_root : Str) (rel_manifest : Str) (required_entry : Str) (quiet : Bool) : Result Int IoError :=
+  let sym_ok := (reject_symlink_components repo_root rel_manifest rel_manifest quiet)?
+  if !sym_ok then
+    Ok 1
+  else
+    let safe_root := (safe_awk_path repo_root)?
+    let manifest_path := (join_path safe_root rel_manifest)?
+    let (fc, _, _) := (exec "test" ["-f", manifest_path])?
+    let (rc_r, _, _) := (exec "test" ["-r", manifest_path])?
+    if fc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable manifest: %s\", ARGV[1] }", manifest_path])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else if rc_r != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable manifest: %s\", ARGV[1] }", manifest_path])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let (sc, _, _) := (exec "test" ["-s", manifest_path])?
+      if sc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: empty manifest (anti-vacuity): %s\", ARGV[1] }", manifest_path])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let fname_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", rel_manifest])?
+        let req_kv := (exec_ok "awk" ["BEGIN { printf \"REQ_ENTRY=%s\", ARGV[1] }", required_entry])?
+        let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fname_kv, req_kv, "awk", manifest_awk_program (), manifest_path])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok 1
+        else
+          let (ec, entries_raw, _) := (exec "env" ["LC_ALL=C", "awk", "{ print substr($0, 67) }", manifest_path])?
+          if ec != 0 then
+            Ok 1
+          else
+            let mut rest := entries_raw
+            let mut entry_count := 0
+            let mut failed := 0
+            while rest != "" do
+              let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+              let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+              if hc != 0 then
+                failed := 1
+                rest := ""
+              else if tc != 0 then
+                failed := 1
+                rest := ""
+              else
+                let relpath := (strip_nl head_raw)?
+                if relpath != "" then
+                  let sok := (reject_symlink_components repo_root relpath rel_manifest quiet)?
+                  if !sok then
+                    failed := 1
+                    rest := ""
+                  else
+                    let target := (join_path safe_root relpath)?
+                    let (tfc, _, _) := (exec "test" ["-f", target])?
+                    if tfc != 0 then
+                      let _ := if quiet then 0 else
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: missing or non-regular frozen file: %s\", ARGV[1], ARGV[2] }", rel_manifest, relpath])?
+                        (eprint_line msg)?
+                      failed := 1
+                      rest := ""
+                    else
+                      entry_count := entry_count + 1
+                      rest := tail_raw
+                else
+                  rest := tail_raw
+            if failed != 0 then
+              Ok 1
+            else if entry_count < 1 then
+              if quiet then Ok 1 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: zero manifest entries (anti-vacuity)\", ARGV[1] }", rel_manifest])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else
+              let safe_sub := (safe_awk_path rel_manifest)?
+              let (shac, _, _) := (exec "env" ["-C", safe_root, "LC_ALL=C", "sha256sum", "--check", "--strict", "--quiet", "--", safe_sub])?
+              if shac != 0 then
+                if quiet then Ok 1 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: sha256sum verification failed for %s\", ARGV[1] }", rel_manifest])?
+                  let _ := (eprint_line msg)?
+                  Ok 1
+              else if quiet then
+                Ok 0
+              else
+                let (_, wc_out, _) := (pipe "printf" ["%s", entries_raw] "wc" ["-l"])?
+                let cnt_s := (exec_ok "awk" ["BEGIN { s = ARGV[1]; gsub(/[[:space:]]/, \"\", s); printf \"%s\", s }", wc_out])?
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: manifest OK (%s: %s files)\", ARGV[1], ARGV[2] }", rel_manifest, cnt_s])?
+                let _ := (print msg)?
+                Ok 0
+
+def verify_frozen_dir_one (repo_root : Str) (rel_manifest : Str) (rel_dir : Str) (quiet : Bool) : Result Int IoError :=
+  let sym_ok := (reject_symlink_components repo_root rel_dir rel_manifest quiet)?
+  if !sym_ok then
+    Ok 1
+  else
+    let safe_root := (safe_awk_path repo_root)?
+    let manifest_path := (join_path safe_root rel_manifest)?
+    let dir_path := (join_path safe_root rel_dir)?
+    let (ec, _, _) := (exec "test" ["-e", dir_path])?
+    let (lc, _, _) := (exec "test" ["-L", dir_path])?
+    if ec != 0 then
+      if lc != 0 then
+        Ok 0
+      else
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: non-directory or unreadable frozen-set path: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+    else
+      let (dc, _, _) := (exec "test" ["-d", dir_path])?
+      let (rc, _, _) := (exec "test" ["-r", dir_path])?
+      let (xc, _, _) := (exec "test" ["-x", dir_path])?
+      if dc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: non-directory or unreadable frozen-set path: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else if rc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: non-directory or unreadable frozen-set path: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else if xc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: non-directory or unreadable frozen-set path: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let (fc, files_raw, _) := (exec "find" [dir_path, "-mindepth", "1", "-maxdepth", "1", "(", "-name", "*.rs", "-o", "-name", "*.ruchy", ")"])?
+        if fc != 0 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: non-directory or unreadable frozen-set path: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_dir])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else
+          let mut rest := files_raw
+          let mut failed := 0
+          while rest != "" do
+            let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+            let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+            if hc != 0 then
+              failed := 1
+              rest := ""
+            else if tc != 0 then
+              failed := 1
+              rest := ""
+            else
+              let f := (strip_nl head_raw)?
+              if f != "" then
+                let base := (exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/^.*\\//, \"\", s); printf \"%s\", s }", f])?
+                let rel_f := (join_path rel_dir base)?
+                let tgt_kv := (exec_ok "awk" ["BEGIN { printf \"TARGET_PATH=%s\", ARGV[1] }", rel_f])?
+                let (mc, _, _) := (exec "env" ["LC_ALL=C", tgt_kv, "awk", "BEGIN { target = ENVIRON[\"TARGET_PATH\"]; found = 0 } { if (substr($0, 67) == target) { found = 1; exit 0 } } END { if (!found) exit 1 }", manifest_path])?
+                if mc != 0 then
+                  let _ := if quiet then 0 else
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: %s: unlisted frozen-set file: %s\", ARGV[1], ARGV[2] }", rel_manifest, rel_f])?
+                    (eprint_line msg)?
+                  failed := 1
+                  rest := ""
+                else
+                  rest := tail_raw
+              else
+                rest := tail_raw
+          if failed != 0 then Ok 1 else Ok 0
+
+def r5_absolute_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-r3-r4-r5-frozen: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; exp_hdr = ENVIRON[\"EXP_HDR\"]; aborted = 0; rows = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (NR == 1) { if ($0 != exp_hdr) fail(\"unexpected header line on line 1\"); next } if (substr($0, 1, 1) == \"#\") next; if (NF != 3) fail(\"expected exactly 3 tab-separated columns, got \" NF); if ($1 !~ /^(aarch64|x86_64)$/) fail(\"invalid arch identifier: \" $1); if ($2 !~ /^[A-Za-z0-9_-]+$/) fail(\"invalid benchmark identifier: \" $2); if ($3 !~ /^[0-9]+(\\.[0-9]+)?$/ || length($3) > 15 || ($3 + 0) <= 0) { fail(\"limit ms must be a positive finite decimal: \" $3) } key = $1 \"\\t\" $2; if (key in seen) fail(\"duplicate benchmark limit: \" $1 \" \" $2); seen[key] = 1; rows++ } END { if (aborted) exit 1; if (rows < 1) { printf(\"verify-r3-r4-r5-frozen: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"verify-r3-r4-r5-frozen: absolute.tsv OK (%s: %d rows)\\n\", fname, rows) }"
+
+def verify_r5_absolute_tsv (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  let rel_file := "bench/r5/absolute.tsv"
+  let sym_ok := (reject_symlink_components repo_root rel_file rel_file quiet)?
+  if !sym_ok then
+    Ok 1
+  else
+    let safe_root := (safe_awk_path repo_root)?
+    let file_path := (join_path safe_root rel_file)?
+    let (fc, _, _) := (exec "test" ["-f", file_path])?
+    let (rc_r, _, _) := (exec "test" ["-r", file_path])?
+    if fc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable file: %s\", ARGV[1] }", file_path])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else if rc_r != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable file: %s\", ARGV[1] }", file_path])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let (sc, _, _) := (exec "test" ["-s", file_path])?
+      if sc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: empty file (anti-vacuity): %s\", ARGV[1] }", file_path])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let fname_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", rel_file])?
+        let hdr_kv := (exec_ok "awk" ["BEGIN { printf \"EXP_HDR=%s\", ARGV[1] }", r5_absolute_header ()])?
+        let (ac, aout, aerr) := (exec "env" ["LC_ALL=C", fname_kv, hdr_kv, "awk", "-F", "\t", r5_absolute_awk_program (), file_path])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok 1
+        else if quiet then
+          Ok 0
+        else
+          let out_s := (strip_nl aout)?
+          let _ := if out_s != "" then (print out_s)? else 0
+          Ok 0
+
+def r4_result_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-r3-r4-r5-frozen: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; expected_nf = 0; data_rows = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (substr($0, 1, 1) == \"#\") next; if (expected_nf == 0) { if (NF < 2) fail(\"header must have at least 2 tab-separated columns, got \" NF); for (i = 1; i <= NF; i++) { if ($i ~ /^[[:space:]]*$/) fail(\"empty or whitespace-only header column at index \" i) } expected_nf = NF; next } if (NF != expected_nf) fail(\"inconsistent column count: expected \" expected_nf \", got \" NF); for (i = 1; i <= NF; i++) { if ($i ~ /^[[:space:]]*$/) fail(\"empty or whitespace-only cell at column \" i) } data_rows++ } END { if (aborted) exit 1; if (expected_nf == 0) { printf(\"verify-r3-r4-r5-frozen: %s: missing header row (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } if (data_rows < 1) { printf(\"verify-r3-r4-r5-frozen: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def verify_r4_results_dir (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  let rel_dir := "bench/r4/results"
+  let sym_ok := (reject_symlink_components repo_root rel_dir rel_dir quiet)?
+  if !sym_ok then
+    Ok 1
+  else
+    let safe_root := (safe_awk_path repo_root)?
+    let results_dir := (join_path safe_root rel_dir)?
+    let (dc, _, _) := (exec "test" ["-d", results_dir])?
+    let (rc, _, _) := (exec "test" ["-r", results_dir])?
+    let (xc, _, _) := (exec "test" ["-x", results_dir])?
+    if dc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable results directory: %s\", ARGV[1] }", results_dir])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else if rc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable results directory: %s\", ARGV[1] }", results_dir])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else if xc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable results directory: %s\", ARGV[1] }", results_dir])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let (fc, files_raw, _) := (exec "find" [results_dir, "-mindepth", "1", "-maxdepth", "1", "-name", "*.tsv"])?
+      if fc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: missing or unreadable results directory: %s\", ARGV[1] }", results_dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let mut rest := files_raw
+        let mut file_count := 0
+        let mut failed := 0
+        while rest != "" do
+          let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+          let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+          if hc != 0 then
+            failed := 1
+            rest := ""
+          else if tc != 0 then
+            failed := 1
+            rest := ""
+          else
+            let f := (strip_nl head_raw)?
+            if f != "" then
+              let safe_f := (safe_awk_path f)?
+              let (lc, _, _) := (exec "test" ["-L", safe_f])?
+              if lc == 0 then
+                let _ := if quiet then 0 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: symlink not allowed in results directory: %s\", ARGV[1] }", f])?
+                  (eprint_line msg)?
+                failed := 1
+                rest := ""
+              else
+                let (ffc, _, _) := (exec "test" ["-f", safe_f])?
+                let (frc, _, _) := (exec "test" ["-r", safe_f])?
+                if ffc != 0 then
+                  let _ := if quiet then 0 else
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: non-regular or unreadable results file: %s\", ARGV[1] }", f])?
+                    (eprint_line msg)?
+                  failed := 1
+                  rest := ""
+                else if frc != 0 then
+                  let _ := if quiet then 0 else
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: non-regular or unreadable results file: %s\", ARGV[1] }", f])?
+                    (eprint_line msg)?
+                  failed := 1
+                  rest := ""
+                else
+                  let (fsc, _, _) := (exec "test" ["-s", safe_f])?
+                  if fsc != 0 then
+                    let _ := if quiet then 0 else
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: empty results file (anti-vacuity): %s\", ARGV[1] }", f])?
+                      (eprint_line msg)?
+                    failed := 1
+                    rest := ""
+                  else
+                    let base := (exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/^.*\\//, \"\", s); printf \"%s\", s }", f])?
+                    let rel_f := (join_path rel_dir base)?
+                    let fname_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", rel_f])?
+                    let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fname_kv, "awk", "-F", "\t", r4_result_awk_program (), safe_f])?
+                    if ac != 0 then
+                      let _ := if quiet then 0 else (eprint_raw aerr)?
+                      failed := 1
+                      rest := ""
+                    else
+                      file_count := file_count + 1
+                      rest := tail_raw
+            else
+              rest := tail_raw
+        if failed != 0 then
+          Ok 1
+        else if file_count < 1 then
+          if quiet then Ok 1 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: zero .tsv files in %s (anti-vacuity)\", ARGV[1] }", results_dir])?
+            let _ := (eprint_line msg)?
+            Ok 1
+        else if quiet then
+          Ok 0
+        else
+          let (_, wc_out, _) := (pipe "printf" ["%s", files_raw] "wc" ["-l"])?
+          let cnt_s := (exec_ok "awk" ["BEGIN { s = ARGV[1]; gsub(/[[:space:]]/, \"\", s); printf \"%s\", s }", wc_out])?
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: r4 results OK (%s files)\", ARGV[1] }", cnt_s])?
+          let _ := (print msg)?
+          Ok 0
+
+def check_repo (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  if repo_root == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-r3-r4-r5-frozen: repo root is not a directory: ")?
+      Ok 1
+  else
+    let safe_root := (safe_awk_path repo_root)?
+    let (dc, _, _) := (exec "test" ["-d", safe_root])?
+    if dc != 0 then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: repo root is not a directory: %s\", ARGV[1] }", repo_root])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let r1 := (verify_frozen_manifest repo_root "bench/r4/FROZEN.sha256" "" quiet)?
+      if r1 != 0 then Ok 1
+      else
+        let r2 := (verify_frozen_dir_one repo_root "bench/r4/FROZEN.sha256" "bench/r4" quiet)?
+        if r2 != 0 then Ok 1
+        else
+          let r3 := (verify_frozen_dir_one repo_root "bench/r4/FROZEN.sha256" "bench/r4/track2" quiet)?
+          if r3 != 0 then Ok 1
+          else
+            let r4 := (verify_frozen_manifest repo_root "bench/r5/FROZEN.sha256" "bench/r5/absolute.tsv" quiet)?
+            if r4 != 0 then Ok 1
+            else
+              let r5 := (verify_frozen_dir_one repo_root "bench/r5/FROZEN.sha256" "bench/r5" quiet)?
+              if r5 != 0 then Ok 1
+              else
+                let r6 := (verify_r5_absolute_tsv repo_root quiet)?
+                if r6 != 0 then Ok 1
+                else verify_r4_results_dir repo_root quiet
+
+def create_valid_fixture (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dst "bench/r4/results")?, (join_path dst "bench/r5")?, (join_path dst "corpus")?])?
+  let _ := (write_file (join_path dst "bench/r4/dot-small.rs")? "fn main() { println!(\"1\"); }\n")?
+  let _ := (write_file (join_path dst "bench/r4/dot-small.ruchy")? "fun main() { println(1) }\n")?
+  let _ := (write_file (join_path dst "bench/r5/sieve.rs")? "fn main() { println!(\"2\"); }\n")?
+  let _ := (write_file (join_path dst "corpus/calls.ruchy")? "fun main() { println(2) }\n")?
+  let abs_body := (exec_ok "awk" ["BEGIN { printf \"%s\\n# Frozen from a quiet host, a tenth more than it took there.\\naarch64\\tcalls\\t5.24\\naarch64\\tsieve\\t2.14\\n\", ARGV[1] }", r5_absolute_header ()])?
+  let _ := (write_file (join_path dst "bench/r5/absolute.tsv")? abs_body)?
+  let res_body := (exec_ok "awk" ["BEGIN { printf \"# sample r4 results\\ntrack\\tprogram\\treference\\treference s\\temitted s\\tratio\\n1\\tdot-small\\tdot-small\\t0.2200\\t0.2200\\t1.000\\n\" }"])?
+  let _ := (write_file (join_path dst "bench/r4/results/sample.tsv")? res_body)?
+  let r4_sums := (exec_ok "env" ["-C", dst, "sha256sum", "--", "bench/r4/dot-small.rs", "bench/r4/dot-small.ruchy"])?
+  let _ := (write_file (join_path dst "bench/r4/FROZEN.sha256")? r4_sums)?
+  let r5_sums := (exec_ok "env" ["-C", dst, "sha256sum", "--", "bench/r5/absolute.tsv", "bench/r5/sieve.rs", "corpus/calls.ruchy"])?
+  let _ := (write_file (join_path dst "bench/r5/FROZEN.sha256")? r5_sums)?
+  Ok 0
+
+def refresh_r5_manifest (d : Str) : Result Int IoError :=
+  let r5_sums := (exec_ok "env" ["-C", d, "sha256sum", "--", "bench/r5/absolute.tsv", "bench/r5/sieve.rs", "corpus/calls.ruchy"])?
+  let _ := (write_file (join_path d "bench/r5/FROZEN.sha256")? r5_sums)?
+  Ok 0
+
+def expect_pass_case (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL (expected pass): %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_fail_case (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL (expected fail): %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+-- Evaluate CLI flag semantics for quiet-host and combined modes (used in self-test).
+def check_combined_cli (do_check : Bool) (repo_root : Str) (do_quiet : Bool) (has_ov : Bool) (ov_val : Str) (quiet : Bool) : Result Int IoError :=
+  let r1 := if do_check then (check_repo repo_root quiet)? else 0
+  if r1 != 0 then
+    Ok r1
+  else if do_quiet then
+    check_quiet_host has_ov ov_val quiet
+  else
+    Ok 0
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let mut pass := 0
+  let mut fail := 0
+
+  let base := (join_path tmp_work "base")?
+  let _ := (create_valid_fixture base)?
+  let ok0 := (expect_pass_case "valid fixture" (check_repo base true)?)?
+  pass := if ok0 then pass + 1 else pass
+  fail := if ok0 then fail else fail + 1
+
+  -- 1. Corrupted sha256 digest (r4)
+  let t1 := (join_path tmp_work "corrupt_r4")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t1])?
+  let _ := (append_file (join_path t1 "bench/r4/dot-small.rs")? "mutated\n")?
+  let ok1 := (expect_fail_case "corrupted sha256 digest (r4)" (check_repo t1 true)?)?
+  pass := if ok1 then pass + 1 else pass
+  fail := if ok1 then fail else fail + 1
+
+  -- 2. Corrupted sha256 digest (r5)
+  let t2 := (join_path tmp_work "corrupt_r5")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t2])?
+  let _ := (append_file (join_path t2 "bench/r5/sieve.rs")? "mutated\n")?
+  let ok2 := (expect_fail_case "corrupted sha256 digest (r5)" (check_repo t2 true)?)?
+  pass := if ok2 then pass + 1 else pass
+  fail := if ok2 then fail else fail + 1
+
+  -- 3. Missing frozen file
+  let t3 := (join_path tmp_work "missing_file")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t3])?
+  let _ := (exec_ok "rm" ["-f", "--", (join_path t3 "bench/r4/dot-small.ruchy")?])?
+  let ok3 := (expect_fail_case "missing frozen file" (check_repo t3 true)?)?
+  pass := if ok3 then pass + 1 else pass
+  fail := if ok3 then fail else fail + 1
+
+  -- 4. Empty FROZEN.sha256 (anti-vacuity)
+  let t4 := (join_path tmp_work "empty_manifest")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t4])?
+  let _ := (write_file (join_path t4 "bench/r4/FROZEN.sha256")? "")?
+  let ok4 := (expect_fail_case "empty FROZEN.sha256 (anti-vacuity)" (check_repo t4 true)?)?
+  pass := if ok4 then pass + 1 else pass
+  fail := if ok4 then fail else fail + 1
+
+  -- 5. Path traversal ../ in FROZEN.sha256
+  let t5 := (join_path tmp_work "traversal")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t5])?
+  let _ := (append_file (join_path t5 "bench/r4/FROZEN.sha256")? "0000000000000000000000000000000000000000000000000000000000000000  ../escape.rs\n")?
+  let ok5 := (expect_fail_case "path traversal in FROZEN.sha256" (check_repo t5 true)?)?
+  pass := if ok5 then pass + 1 else pass
+  fail := if ok5 then fail else fail + 1
+
+  -- 6. Absolute path in FROZEN.sha256
+  let t6 := (join_path tmp_work "abs_path")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t6])?
+  let _ := (append_file (join_path t6 "bench/r4/FROZEN.sha256")? "0000000000000000000000000000000000000000000000000000000000000000  /etc/hosts\n")?
+  let ok6 := (expect_fail_case "absolute path in FROZEN.sha256" (check_repo t6 true)?)?
+  pass := if ok6 then pass + 1 else pass
+  fail := if ok6 then fail else fail + 1
+
+  -- 7. Duplicate entry in FROZEN.sha256
+  let t7 := (join_path tmp_work "dup_manifest")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t7])?
+  let t7_m := (join_path t7 "bench/r4/FROZEN.sha256")?
+  let first_line := (exec_ok "awk" ["NR == 1 { print; exit }", t7_m])?
+  let _ := (append_file t7_m first_line)?
+  let ok7 := (expect_fail_case "duplicate entry in FROZEN.sha256" (check_repo t7 true)?)?
+  pass := if ok7 then pass + 1 else pass
+  fail := if ok7 then fail else fail + 1
+
+  -- 8. Dash/stdin '-' entry in FROZEN.sha256
+  let t8 := (join_path tmp_work "dash_entry")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t8])?
+  let _ := (write_file (join_path t8 "-")? "arbitrary\n")?
+  let _ := (append_file (join_path t8 "bench/r4/FROZEN.sha256")? "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  -\n")?
+  let ok8 := (expect_fail_case "stdin dash entry in FROZEN.sha256" (check_repo t8 true)?)?
+  pass := if ok8 then pass + 1 else pass
+  fail := if ok8 then fail else fail + 1
+
+  -- 9. TAB in FROZEN.sha256 path
+  let t9 := (join_path tmp_work "tab_entry")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t9])?
+  let tab_line := (exec_ok "awk" ["BEGIN { printf \"0000000000000000000000000000000000000000000000000000000000000000  bench/r4/a\\tb.rs\\n\" }"])?
+  let _ := (append_file (join_path t9 "bench/r4/FROZEN.sha256")? tab_line)?
+  let ok9 := (expect_fail_case "TAB in FROZEN.sha256 path" (check_repo t9 true)?)?
+  pass := if ok9 then pass + 1 else pass
+  fail := if ok9 then fail else fail + 1
+
+  -- 10. Intermediate directory symlink escape in FROZEN.sha256
+  let t10 := (join_path tmp_work "sym_dir")?
+  let outside_dir := (join_path tmp_work "outside_dir")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t10])?
+  let _ := (exec_ok "mkdir" ["-p", "--", outside_dir])?
+  let _ := (write_file (join_path outside_dir "escape.rs")? "fn main() {}\n")?
+  let _ := (exec_ok "ln" ["-s", "--", outside_dir, (join_path t10 "bench/r4/linkdir")?])?
+  let esc_sum := (exec_ok "env" ["-C", t10, "sha256sum", "--", "bench/r4/linkdir/escape.rs"])?
+  let _ := (append_file (join_path t10 "bench/r4/FROZEN.sha256")? esc_sum)?
+  let ok10 := (expect_fail_case "intermediate directory symlink in FROZEN.sha256" (check_repo t10 true)?)?
+  pass := if ok10 then pass + 1 else pass
+  fail := if ok10 then fail else fail + 1
+
+  -- 11. Extra unlisted .rs file in bench/r4
+  let t11 := (join_path tmp_work "unlisted_r4")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t11])?
+  let _ := (write_file (join_path t11 "bench/r4/unreviewed.rs")? "fn main() {}\n")?
+  let ok11 := (expect_fail_case "unlisted file in bench/r4" (check_repo t11 true)?)?
+  pass := if ok11 then pass + 1 else pass
+  fail := if ok11 then fail else fail + 1
+
+  -- 12. bench/r5/absolute.tsv omitted from bench/r5/FROZEN.sha256
+  let t12 := (join_path tmp_work "no_abs_hash")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t12])?
+  let partial_r5 := (exec_ok "env" ["-C", t12, "sha256sum", "--", "bench/r5/sieve.rs", "corpus/calls.ruchy"])?
+  let _ := (write_file (join_path t12 "bench/r5/FROZEN.sha256")? partial_r5)?
+  let ok12 := (expect_fail_case "bench/r5/absolute.tsv omitted from r5 FROZEN.sha256" (check_repo t12 true)?)?
+  pass := if ok12 then pass + 1 else pass
+  fail := if ok12 then fail else fail + 1
+
+  -- 13. Malformed absolute.tsv: non-numeric ms
+  let t13 := (join_path tmp_work "abs_nonnum")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t13])?
+  let _ := (append_file (join_path t13 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"aarch64\\tloop\\tabc\\n\" }"])?)?
+  let _ := (refresh_r5_manifest t13)?
+  let ok13 := (expect_fail_case "absolute.tsv non-numeric ms" (check_repo t13 true)?)?
+  pass := if ok13 then pass + 1 else pass
+  fail := if ok13 then fail else fail + 1
+
+  -- 14. Malformed absolute.tsv: zero ms
+  let t14 := (join_path tmp_work "abs_zero")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t14])?
+  let _ := (append_file (join_path t14 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"aarch64\\tloop\\t0.00\\n\" }"])?)?
+  let _ := (refresh_r5_manifest t14)?
+  let ok14 := (expect_fail_case "absolute.tsv zero ms" (check_repo t14 true)?)?
+  pass := if ok14 then pass + 1 else pass
+  fail := if ok14 then fail else fail + 1
+
+  -- 15. Malformed absolute.tsv: negative ms
+  let t15 := (join_path tmp_work "abs_neg")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t15])?
+  let _ := (append_file (join_path t15 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"aarch64\\tloop\\t-1.25\\n\" }"])?)?
+  let _ := (refresh_r5_manifest t15)?
+  let ok15 := (expect_fail_case "absolute.tsv negative ms" (check_repo t15 true)?)?
+  pass := if ok15 then pass + 1 else pass
+  fail := if ok15 then fail else fail + 1
+
+  -- 16. Malformed absolute.tsv: duplicate benchmark name
+  let t16 := (join_path tmp_work "abs_dup")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t16])?
+  let _ := (append_file (join_path t16 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"aarch64\\tcalls\\t6.00\\n\" }"])?)?
+  let _ := (refresh_r5_manifest t16)?
+  let ok16 := (expect_fail_case "absolute.tsv duplicate benchmark" (check_repo t16 true)?)?
+  pass := if ok16 then pass + 1 else pass
+  fail := if ok16 then fail else fail + 1
+
+  -- 17. Malformed absolute.tsv: header-only / zero data rows (anti-vacuity)
+  let t17 := (join_path tmp_work "abs_empty")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t17])?
+  let _ := (write_file (join_path t17 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", r5_absolute_header ()])?)?
+  let _ := (refresh_r5_manifest t17)?
+  let ok17 := (expect_fail_case "absolute.tsv zero data rows (anti-vacuity)" (check_repo t17 true)?)?
+  pass := if ok17 then pass + 1 else pass
+  fail := if ok17 then fail else fail + 1
+
+  -- 18. Malformed absolute.tsv: control character (CR)
+  let t18 := (join_path tmp_work "abs_ctrl")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t18])?
+  let _ := (append_file (join_path t18 "bench/r5/absolute.tsv")? (exec_ok "awk" ["BEGIN { printf \"aarch64\\tloop\\t5.00\\r\\n\" }"])?)?
+  let _ := (refresh_r5_manifest t18)?
+  let ok18 := (expect_fail_case "absolute.tsv control character" (check_repo t18 true)?)?
+  pass := if ok18 then pass + 1 else pass
+  fail := if ok18 then fail else fail + 1
+
+  -- 19. Malformed results/*.tsv: inconsistent column count
+  let t19 := (join_path tmp_work "res_cols")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t19])?
+  let _ := (append_file (join_path t19 "bench/r4/results/sample.tsv")? (exec_ok "awk" ["BEGIN { printf \"1\\tdot-small\\tdot-small\\t0.2200\\n\" }"])?)?
+  let ok19 := (expect_fail_case "results/*.tsv inconsistent column count" (check_repo t19 true)?)?
+  pass := if ok19 then pass + 1 else pass
+  fail := if ok19 then fail else fail + 1
+
+  -- 20. Malformed results/*.tsv: zero files (anti-vacuity)
+  let t20 := (join_path tmp_work "res_none")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t20])?
+  let _ := (exec_ok "rm" ["-f", "--", (join_path t20 "bench/r4/results/sample.tsv")?])?
+  let ok20 := (expect_fail_case "results/*.tsv zero files (anti-vacuity)" (check_repo t20 true)?)?
+  pass := if ok20 then pass + 1 else pass
+  fail := if ok20 then fail else fail + 1
+
+  -- 21. Malformed results/*.tsv: header-only (anti-vacuity)
+  let t21 := (join_path tmp_work "res_hdr")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t21])?
+  let _ := (write_file (join_path t21 "bench/r4/results/sample.tsv")? (exec_ok "awk" ["BEGIN { printf \"track\\tprogram\\n\" }"])?)?
+  let ok21 := (expect_fail_case "results/*.tsv zero data rows (anti-vacuity)" (check_repo t21 true)?)?
+  pass := if ok21 then pass + 1 else pass
+  fail := if ok21 then fail else fail + 1
+
+  -- 22. Malformed results/*.tsv: whitespace-only cell
+  let t22 := (join_path tmp_work "res_ws")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t22])?
+  let _ := (append_file (join_path t22 "bench/r4/results/sample.tsv")? (exec_ok "awk" ["BEGIN { printf \"1\\tdot-small\\t   \\t0.2200\\t0.2200\\t1.000\\n\" }"])?)?
+  let ok22 := (expect_fail_case "results/*.tsv whitespace-only cell" (check_repo t22 true)?)?
+  pass := if ok22 then pass + 1 else pass
+  fail := if ok22 then fail else fail + 1
+
+  -- 23. Dangling symlink in bench/r4/results/*.tsv
+  let t23 := (join_path tmp_work "res_dangling")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t23])?
+  let _ := (exec_ok "ln" ["-s", "--", "/nonexistent/target.tsv", (join_path t23 "bench/r4/results/dangling.tsv")?])?
+  let ok23 := (expect_fail_case "results/*.tsv dangling symlink" (check_repo t23 true)?)?
+  pass := if ok23 then pass + 1 else pass
+  fail := if ok23 then fail else fail + 1
+
+  -- 24-33. --check-quiet-host CLI validation tests (full run_main_argv parser)
+  let ok24 := (expect_fail_case "quiet-host empty override" (run_main_argv ["--check-quiet-host", "--loadavg-override", ""] true)?)?
+  pass := if ok24 then pass + 1 else pass
+  fail := if ok24 then fail else fail + 1
+
+  let ok25 := (expect_fail_case "quiet-host 1.00 override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "1.00"] true)?)?
+  pass := if ok25 then pass + 1 else pass
+  fail := if ok25 then fail else fail + 1
+
+  let ok26 := (expect_fail_case "quiet-host 2.5 override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "2.5"] true)?)?
+  pass := if ok26 then pass + 1 else pass
+  fail := if ok26 then fail else fail + 1
+
+  let ok27 := (expect_fail_case "quiet-host -0.1 override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "-0.1"] true)?)?
+  pass := if ok27 then pass + 1 else pass
+  fail := if ok27 then fail else fail + 1
+
+  let ml_val := (exec_ok "awk" ["BEGIN { printf \"0.5\\n0.1\" }"])?
+  let ok28 := (expect_fail_case "quiet-host multiline override" (run_main_argv ["--check-quiet-host", "--loadavg-override", ml_val] true)?)?
+  pass := if ok28 then pass + 1 else pass
+  fail := if ok28 then fail else fail + 1
+
+  let ok29 := (expect_fail_case "quiet-host non-numeric override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "abc"] true)?)?
+  pass := if ok29 then pass + 1 else pass
+  fail := if ok29 then fail else fail + 1
+
+  let ok30 := (expect_fail_case "quiet-host NaN override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "NaN"] true)?)?
+  pass := if ok30 then pass + 1 else pass
+  fail := if ok30 then fail else fail + 1
+
+  let ok31 := (expect_fail_case "quiet-host missing override arg" (run_main_argv ["--check-quiet-host", "--loadavg-override"] true)?)?
+  pass := if ok31 then pass + 1 else pass
+  fail := if ok31 then fail else fail + 1
+
+  let ok32 := (expect_fail_case "quiet-host duplicate override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "9.99", "--loadavg-override", "0.10"] true)?)?
+  pass := if ok32 then pass + 1 else pass
+  fail := if ok32 then fail else fail + 1
+
+  let ok33 := (expect_pass_case "quiet-host 0.42 override" (run_main_argv ["--check-quiet-host", "--loadavg-override", "0.42"] true)?)?
+  pass := if ok33 then pass + 1 else pass
+  fail := if ok33 then fail else fail + 1
+
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+
+  -- 34. Dash-prefixed TMPDIR (real child --self-test) and dash-prefixed repo path
+  let dash_parent := (join_path tmp_work "dash_host")?
+  let dash_tmp := (join_path dash_parent "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_repo := (join_path dash_parent "-dash-repo")?
+  let _ := (exec_ok "cp" ["-a", "--", base, dash_repo])?
+  let no_dash_recurse := match env_var "VERIFY_R3_R4_R5_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  let rc34a := if no_dash_recurse then
+    0
+  else if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", "VERIFY_R3_R4_R5_NO_DASH_TMPDIR_RECURSE=1", self_exe, "run", self_script, "--", "--self-test"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_parent, "TMPDIR=-dash-tmp", "VERIFY_R3_R4_R5_NO_DASH_TMPDIR_RECURSE=1", self_exe, "--self-test"])?
+    c
+  let ok34a := (expect_pass_case "dash-prefixed TMPDIR" rc34a)?
+  pass := if ok34a then pass + 1 else pass
+  fail := if ok34a then fail else fail + 1
+
+  let rc34b := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_parent, self_exe, "run", self_script, "--", "--check", "--", "-dash-repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_parent, self_exe, "--check", "--", "-dash-repo"])?
+    c
+  let ok34b := (expect_pass_case "dash-prefixed repo path" rc34b)?
+  pass := if ok34b then pass + 1 else pass
+  fail := if ok34b then fail else fail + 1
+
+  -- 35. Hidden dotfiles (.hidden.rs and literal .rs) in bench/r4
+  let t35a := (join_path tmp_work "hidden_rs")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t35a])?
+  let _ := (write_file (join_path t35a "bench/r4/.hidden.rs")? "fn main() {}\n")?
+  let ok35a := (expect_fail_case "hidden dotfile in bench/r4" (check_repo t35a true)?)?
+  pass := if ok35a then pass + 1 else pass
+  fail := if ok35a then fail else fail + 1
+
+  let t35b := (join_path tmp_work "literal_rs")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t35b])?
+  let _ := (write_file (join_path t35b "bench/r4/.rs")? "fn main() {}\n")?
+  let ok35b := (expect_fail_case "literal .rs dotfile in bench/r4" (check_repo t35b true)?)?
+  pass := if ok35b then pass + 1 else pass
+  fail := if ok35b then fail else fail + 1
+
+  -- 36. Hidden malformed dotfiles (.bad.tsv and literal .tsv) in bench/r4/results
+  let t36a := (join_path tmp_work "hidden_tsv")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t36a])?
+  let _ := (write_file (join_path t36a "bench/r4/results/.bad.tsv")? "bad_only_one_col\n")?
+  let ok36a := (expect_fail_case "hidden malformed dotfile in bench/r4/results" (check_repo t36a true)?)?
+  pass := if ok36a then pass + 1 else pass
+  fail := if ok36a then fail else fail + 1
+
+  let t36b := (join_path tmp_work "literal_tsv")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t36b])?
+  let _ := (write_file (join_path t36b "bench/r4/results/.tsv")? "bad_only_one_col\n")?
+  let ok36b := (expect_fail_case "literal .tsv malformed dotfile in bench/r4/results" (check_repo t36b true)?)?
+  pass := if ok36b then pass + 1 else pass
+  fail := if ok36b then fail else fail + 1
+
+  -- 37. Dangling symlink and unreadable frozen-set dir checks
+  let t37a := (join_path tmp_work "dangling_track2")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t37a])?
+  let _ := (exec_ok "ln" ["-s", "--", "/nonexistent/track2", (join_path t37a "bench/r4/track2")?])?
+  let ok37a := (expect_fail_case "dangling symlink at bench/r4/track2" (check_repo t37a true)?)?
+  pass := if ok37a then pass + 1 else pass
+  fail := if ok37a then fail else fail + 1
+
+  let t37b := (join_path tmp_work "unreadable_r4")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t37b])?
+  let _ := (write_file (join_path t37b "bench/r4/unlisted.rs")? "fn main() {}\n")?
+  let _ := (exec_ok "chmod" ["--", "0111", (join_path t37b "bench/r4")?])?
+  let ok37b := (expect_fail_case "unreadable (0111) bench/r4 directory" (check_repo t37b true)?)?
+  let _ := (exec_ok "chmod" ["--", "0755", (join_path t37b "bench/r4")?])?
+  pass := if ok37b then pass + 1 else pass
+  fail := if ok37b then fail else fail + 1
+
+  -- 38. Repo directory literally named '-' (OLDPWD hijack immunity)
+  let t38_host := (join_path tmp_work "oldpwd_host")?
+  let _ := (exec_ok "mkdir" ["-p", "--", t38_host])?
+  let t38_dash := (join_path t38_host "-")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t38_dash])?
+  let _ := (append_file (join_path t38_dash "bench/r4/dot-small.rs")? "corrupted\n")?
+  let oldpwd_kv := (exec_ok "awk" ["BEGIN { printf \"OLDPWD=%s\", ARGV[1] }", base])?
+  let rc38 := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", t38_host, oldpwd_kv, self_exe, "run", self_script, "--", "--check", "--", "-"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", t38_host, oldpwd_kv, self_exe, "--check", "--", "-"])?
+    c
+  let ok38 := (expect_fail_case "OLDPWD '-' hijack immunity" rc38)?
+  pass := if ok38 then pass + 1 else pass
+  fail := if ok38 then fail else fail + 1
+
+  -- 39. Corrupted target directory with clean CDPATH decoy (CDPATH hijack immunity)
+  let t39_good := (join_path tmp_work "cdpath_good")?
+  let t39_bad := (join_path tmp_work "cdpath_bad")?
+  let _ := (exec_ok "mkdir" ["-p", "--", t39_good, t39_bad])?
+  let t39_good_tgt := (join_path t39_good "target")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t39_good_tgt])?
+  let t39_bad_tgt := (join_path t39_bad "target")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t39_bad_tgt])?
+  let _ := (append_file (join_path t39_bad_tgt "bench/r4/dot-small.rs")? "corrupted\n")?
+  let cdpath_kv := (exec_ok "awk" ["BEGIN { printf \"CDPATH=%s\", ARGV[1] }", t39_good])?
+  let rc39 := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", t39_bad, cdpath_kv, self_exe, "run", self_script, "--", "--check", "target"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", t39_bad, cdpath_kv, self_exe, "--check", "target"])?
+    c
+  let ok39 := (expect_fail_case "CDPATH hijack immunity" rc39)?
+  pass := if ok39 then pass + 1 else pass
+  fail := if ok39 then fail else fail + 1
+
+  -- 40. '='-containing filename in bench/r4/results/
+  let t40 := (join_path tmp_work "eq_name")?
+  let _ := (exec_ok "cp" ["-a", "--", base, t40])?
+  let _ := (exec_ok "cp" ["--", (join_path t40 "bench/r4/results/sample.tsv")?, (join_path t40 "bench/r4/results/host=quiet.tsv")?])?
+  let ok40 := (expect_pass_case "equals-containing filename" (check_repo t40 true)?)?
+  pass := if ok40 then pass + 1 else pass
+  fail := if ok40 then fail else fail + 1
+
+  -- 41. Combined --check + --check-quiet-host (real child invocation)
+  let rc41 := if self_script != "" then
+    let (c, _, _) := (exec self_exe ["run", self_script, "--", "--check", "--", base, "--check-quiet-host", "--loadavg-override", "0.42"])?
+    c
+  else
+    let (c, _, _) := (exec self_exe ["--check", "--", base, "--check-quiet-host", "--loadavg-override", "0.42"])?
+    c
+  let ok41 := (expect_pass_case "combined --check and --check-quiet-host" rc41)?
+  pass := if ok41 then pass + 1 else pass
+  fail := if ok41 then fail else fail + 1
+
+  let pass_s := (int_to_str pass)?
+  let fail_s := (int_to_str fail)?
+  let total_s := (int_to_str (pass + fail))?
+  if fail != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: self-test FAILED (%d passed, %d failed)\", ARGV[1] + 0, ARGV[2] + 0 }", pass_s, fail_s])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: self-test OK (%d/%d passed)\", ARGV[1] + 0, ARGV[2] + 0 }", pass_s, total_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    let _ := (eprint_line "verify-r3-r4-r5-frozen: mktemp -d failed")?
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-r3-r4-r5-frozen: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "--", "u+rwx", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len == 0 then
+    usage_err quiet
+  else if argv.len == 1 then
+    let a0 := argv[0]
+    if a0 == "--help" then
+      let _ := if quiet then 0 else (print (usage_str ()))?
+      Ok 0
+    else if a0 == "-h" then
+      let _ := if quiet then 0 else (print (usage_str ()))?
+      Ok 0
+    else if a0 == "--self-test" then
+      run_self_test ()
+    else if a0 == "--check" then
+      check_repo "." quiet
+    else if a0 == "--check-quiet-host" then
+      check_quiet_host false "" quiet
+    else
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: unknown argument: %s\", ARGV[1] }", a0])?
+        (eprint_line msg)?
+      usage_err quiet
+  else
+    let mut i := 0
+    let mut do_self_test := false
+    let mut do_check := false
+    let mut do_quiet_host := false
+    let mut has_repo_root := false
+    let mut repo_root := "."
+    let mut has_loadavg_override := false
+    let mut loadavg_override := ""
+    let mut parse_err := 0
+    while i < argv.len do
+      let arg := argv[i]
+      if arg == "--self-test" then
+        do_self_test := true
+        i := i + 1
+      else if arg == "--check" then
+        do_check := true
+        i := i + 1
+        if i < argv.len then
+          let nxt := argv[i]
+          if nxt == "--" then
+            i := i + 1
+            if i >= argv.len then
+              let _ := if quiet then 0 else (eprint_line "verify-r3-r4-r5-frozen: --check -- requires a REPO_ROOT")?
+              parse_err := 2
+            else if has_repo_root then
+              let _ := if quiet then 0 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: duplicate REPO_ROOT argument: %s\", ARGV[1] }", argv[i]])?
+                (eprint_line msg)?
+              parse_err := 2
+              i := argv.len
+            else
+              repo_root := argv[i]
+              has_repo_root := true
+              i := i + 1
+          else
+            let is_dash := (starts_with_dash nxt)?
+            if !is_dash then
+              if has_repo_root then
+                let _ := if quiet then 0 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: duplicate REPO_ROOT argument: %s\", ARGV[1] }", nxt])?
+                  (eprint_line msg)?
+                parse_err := 2
+                i := argv.len
+              else
+                repo_root := nxt
+                has_repo_root := true
+                i := i + 1
+            else
+              parse_err := parse_err
+        else
+          parse_err := parse_err
+      else if arg == "--check-quiet-host" then
+        do_quiet_host := true
+        i := i + 1
+      else if arg == "--loadavg-override" then
+        if i + 1 >= argv.len then
+          let _ := if quiet then 0 else (eprint_line "verify-r3-r4-r5-frozen: --loadavg-override requires a value")?
+          parse_err := 1
+          i := argv.len
+        else if has_loadavg_override then
+          let _ := if quiet then 0 else (eprint_line "verify-r3-r4-r5-frozen: duplicate --loadavg-override argument")?
+          parse_err := 2
+          i := argv.len
+        else
+          has_loadavg_override := true
+          loadavg_override := argv[i + 1]
+          i := i + 2
+      else if arg == "-h" then
+        parse_err := 2
+        i := argv.len
+      else if arg == "--help" then
+        parse_err := 2
+        i := argv.len
+      else
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-r3-r4-r5-frozen: unknown argument: %s\", ARGV[1] }", arg])?
+          (eprint_line msg)?
+        parse_err := 2
+        i := argv.len
+    if parse_err == 1 then
+      Ok 1
+    else if parse_err == 2 then
+      usage_err quiet
+    else if do_self_test then
+      let _ := if quiet then 0 else (eprint_line "verify-r3-r4-r5-frozen: --self-test cannot be combined with other modes")?
+      usage_err quiet
+    else if has_loadavg_override then
+      if !do_quiet_host then
+        let _ := if quiet then 0 else (eprint_line "verify-r3-r4-r5-frozen: --loadavg-override requires --check-quiet-host")?
+        usage_err quiet
+      else
+        check_combined_cli do_check repo_root do_quiet_host has_loadavg_override loadavg_override quiet
+    else if !do_check then
+      if !do_quiet_host then
+        usage_err quiet
+      else
+        check_combined_cli do_check repo_root do_quiet_host has_loadavg_override loadavg_override quiet
+    else
+      check_combined_cli do_check repo_root do_quiet_host has_loadavg_override loadavg_override quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-r3-r4-r5-frozen: unexpected runtime or I/O error"
+    exit 1
