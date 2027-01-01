@@ -6,10 +6,10 @@
 //! `IoFailed`), and `OutOfMemory` surfaces as `Fault::Memory`.
 
 use crate::aprender::{bad, err, variant, OK};
-use crate::io::{refused, text, IO_FAILED, NOT_TEXT};
+use crate::io::{refused, text, DENIED, IO_FAILED, NOT_TEXT};
 use crate::value::Value;
 use crate::vm::Fault;
-use std::io::{Error, Read};
+use std::io::{Error, ErrorKind, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::rc::Rc;
 use std::thread::{Builder, JoinHandle};
@@ -383,6 +383,152 @@ pub(crate) fn exec_timeout(ms: &Value, prog: &Value, args: &Value) -> Result<Val
     Ok(ok_proc(code, stdout, stderr))
 }
 
+fn str_pair_vec(v: &Value) -> Result<Vec<(&str, &str)>, Fault> {
+    let Value::Agg(items) = v else {
+        return Err(bad(
+            "a process built-in given a value that is not a Vec (Str, Str)",
+        ));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        let Value::Agg(pair) = item else {
+            return Err(bad(
+                "a process built-in given an env entry that is not a (Str, Str) tuple",
+            ));
+        };
+        if pair.len() != 2 {
+            return Err(bad(
+                "a process built-in given an env entry that is not a (Str, Str) tuple",
+            ));
+        }
+        out.push((text(&pair[0])?, text(&pair[1])?));
+    }
+    Ok(out)
+}
+
+fn validate_exec_with_inputs(prog: &str, cwd: &str, env_pairs: &[(&str, &str)]) -> bool {
+    if prog.is_empty() || prog.contains('\0') || (!cwd.is_empty() && cwd.contains('\0')) {
+        return false;
+    }
+    env_pairs
+        .iter()
+        .all(|(k, v)| !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0'))
+}
+
+fn capture_child_with_stdin(
+    mut child: Child,
+    stdin_data: &str,
+) -> Result<Result<Captured, Value>, Fault> {
+    let out_reader = match spawn_drain(child.stdout.take()) {
+        Ok(h) => h,
+        Err(e) => {
+            kill_and_wait(&mut child);
+            return Ok(Err(refused(&e)?));
+        }
+    };
+    let err_reader = match spawn_drain(child.stderr.take()) {
+        Ok(h) => h,
+        Err(e) => {
+            kill_and_wait(&mut child);
+            try_join_one(out_reader);
+            return Ok(Err(refused(&e)?));
+        }
+    };
+    if let Some(mut child_in) = (!stdin_data.is_empty())
+        .then(|| child.stdin.take())
+        .flatten()
+    {
+        if let Err(e) = child_in.write_all(stdin_data.as_bytes()) {
+            if e.kind() != ErrorKind::BrokenPipe {
+                drop(child_in);
+                kill_and_wait(&mut child);
+                try_join_briefly(out_reader, err_reader, Duration::from_millis(50));
+                return Ok(Err(refused(&e)?));
+            }
+        }
+    }
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            kill_and_wait(&mut child);
+            try_join_briefly(out_reader, err_reader, Duration::from_millis(50));
+            return Ok(Err(refused(&e)?));
+        }
+    };
+    let stdout = match finish_drain(out_reader)? {
+        Ok(b) => b,
+        Err(v) => {
+            try_join_one(err_reader);
+            return Ok(Err(v));
+        }
+    };
+    let stderr = match finish_drain(err_reader)? {
+        Ok(b) => b,
+        Err(v) => return Ok(Err(v)),
+    };
+    Ok(Ok((status, stdout, stderr)))
+}
+
+/// `exec_with prog args cwd env_pairs stdin_data`: runs `prog` directly
+/// (no shell) with optional working directory (`""` = inherit), explicit
+/// public environment overrides (after scrubbing inherited secret-named
+/// variables), and deadlock-free `stdin_data` piping.
+pub(crate) fn exec_with(
+    prog: &Value,
+    args: &Value,
+    cwd: &Value,
+    env_pairs: &Value,
+    stdin_data: &Value,
+) -> Result<Value, Fault> {
+    let (prog, args, cwd, env_pairs, stdin_data) = (
+        text(prog)?,
+        str_vec(args)?,
+        text(cwd)?,
+        str_pair_vec(env_pairs)?,
+        text(stdin_data)?,
+    );
+    if !validate_exec_with_inputs(prog, cwd, &env_pairs) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    let mut cmd = Command::new(prog);
+    scrub_secret_env(&mut cmd);
+    cmd.args(&args);
+    if !cwd.is_empty() {
+        cmd.current_dir(cwd);
+    }
+    for (k, v) in &env_pairs {
+        cmd.env(k, v);
+    }
+    let child = match cmd
+        .stdin(if stdin_data.is_empty() {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let (status, stdout_bytes, stderr_bytes) = match capture_child_with_stdin(child, stdin_data)? {
+        Ok(r) => r,
+        Err(v) => return Ok(v),
+    };
+    let (Ok(stdout), Ok(stderr)) = (
+        String::from_utf8(stdout_bytes),
+        String::from_utf8(stderr_bytes),
+    ) else {
+        return Ok(err(NOT_TEXT, Vec::new()));
+    };
+    Ok(ok_proc(
+        i64::from(status.code().unwrap_or(-1)),
+        stdout,
+        stderr,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -525,5 +671,102 @@ mod tests {
         internal(Prim::ExecOk, &[n.clone(), vs(&[])]);
         internal(Prim::Pipe, &[n.clone(), vs(&[]), s("true"), vs(&[])]);
         internal(Prim::ExecTimeout, &[s("10"), s("echo"), vs(&[])]);
+        internal(
+            Prim::ExecWith,
+            &[n.clone(), vs(&[]), s(""), Value::agg(Vec::new()), s("")],
+        );
+        internal(Prim::ExecWith, &[s("echo"), vs(&[]), s(""), n, s("")]);
+    }
+
+    #[test]
+    fn exec_with_supports_cwd_env_stdin_and_validation() {
+        let pair = |k: &str, v: &str| Value::agg(vec![s(k), s(v)]);
+        let pairs = |xs: &[(&str, &str)]| Value::agg(xs.iter().map(|(k, v)| pair(k, v)).collect());
+
+        // 1. Explicit cwd + env override + stdin piping.
+        let tmp = std::env::temp_dir();
+        let tmp_str = tmp.to_string_lossy().to_string();
+        let got = run(
+            Prim::ExecWith,
+            &[
+                s("pwd"),
+                vs(&[]),
+                s(&tmp_str),
+                pairs(&[("RUCHY_EXEC_WITH_TEST", "hello")]),
+                s(""),
+            ],
+        );
+        let Value::Variant(OK, fields) = got else {
+            panic!("expected Ok from pwd");
+        };
+        let Value::Agg(parts) = &fields[0] else {
+            panic!("expected tuple");
+        };
+        assert_eq!(equal(&parts[0], &Value::Int(0)), Some(true));
+
+        let env_got = run(
+            Prim::ExecWith,
+            &[
+                s("printenv"),
+                vs(&["RUCHY_EXEC_WITH_TEST"]),
+                s(""),
+                pairs(&[("RUCHY_EXEC_WITH_TEST", "override_val")]),
+                s(""),
+            ],
+        );
+        is(
+            &env_got,
+            &ok_proc(0, "override_val\n".to_string(), String::new()),
+        );
+
+        // 2. Large (>128 KiB) stdin payload without pipe deadlock.
+        let big = "a".repeat(140 * 1024);
+        let cat_got = run(
+            Prim::ExecWith,
+            &[s("cat"), vs(&[]), s(""), pairs(&[]), s(&big)],
+        );
+        is(&cat_got, &ok_proc(0, big, String::new()));
+
+        // 3. Invalid env keys / NUL refused with Err Denied.
+        is(
+            &run(
+                Prim::ExecWith,
+                &[s("true"), vs(&[]), s(""), pairs(&[("A=B", "1")]), s("")],
+            ),
+            &no(DENIED),
+        );
+        is(
+            &run(
+                Prim::ExecWith,
+                &[s("true"), vs(&[]), s(""), pairs(&[("", "1")]), s("")],
+            ),
+            &no(DENIED),
+        );
+        is(
+            &run(Prim::ExecWith, &[s(""), vs(&[]), s(""), pairs(&[]), s("")]),
+            &no(DENIED),
+        );
+
+        // 4. Missing cwd yields Err NotFound; non-zero exit preserved.
+        is(
+            &run(
+                Prim::ExecWith,
+                &[
+                    s("true"),
+                    vs(&[]),
+                    s("/no/such/ruchy/cwd/dir"),
+                    pairs(&[]),
+                    s(""),
+                ],
+            ),
+            &no(NOT_FOUND),
+        );
+        is(
+            &run(
+                Prim::ExecWith,
+                &[s("false"), vs(&[]), s(""), pairs(&[]), s("")],
+            ),
+            &ok_proc(1, String::new(), String::new()),
+        );
     }
 }

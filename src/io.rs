@@ -34,6 +34,8 @@ pub(crate) fn call(
         Prim::SecretEnv => secret_env(&args[0]),
         Prim::EnvVar => public_env(&args[0]),
         Prim::Args => cli_args_val(&args[0], cli_args),
+        Prim::ReadStdin => read_stdin(&args[0]),
+        Prim::ReadTtySecret => read_tty_secret(&args[0]),
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::AppendFile => append_file(&args[0], &args[1]),
         Prim::RemoveFile => remove_file(&args[0]),
@@ -53,6 +55,7 @@ pub(crate) fn call(
         Prim::ExecOk => crate::proc::exec_ok(&args[0], &args[1]),
         Prim::Pipe => crate::proc::pipe(&args[0], &args[1], &args[2], &args[3]),
         Prim::ExecTimeout => crate::proc::exec_timeout(&args[0], &args[1], &args[2]),
+        Prim::ExecWith => crate::proc::exec_with(&args[0], &args[1], &args[2], &args[3], &args[4]),
         _ => return None,
     })
 }
@@ -298,6 +301,128 @@ fn eprint(line: &Value) -> Result<Value, Fault> {
     }
 }
 
+const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TTY_SECRET_BYTES: usize = 64 * 1024;
+
+/// `read_stdin ()`: reads standard input as UTF-8 text, capped at 16 MiB.
+fn read_stdin(unit: &Value) -> Result<Value, Fault> {
+    use std::io::Read;
+    match unit {
+        Value::Agg(items) if items.is_empty() => {}
+        _ => return Err(bad("`read_stdin` given a value that is not ()")),
+    }
+    let mut bytes = Vec::new();
+    let stdin = std::io::stdin();
+    if let Err(e) = stdin
+        .lock()
+        .take(MAX_STDIN_BYTES + 1)
+        .read_to_end(&mut bytes)
+    {
+        return refused(&e);
+    }
+    if bytes.len() > MAX_STDIN_BYTES as usize {
+        return Ok(err(IO_FAILED, Vec::new()));
+    }
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(variant(OK, vec![Value::Str(Rc::from(s))])),
+        Err(_) => Ok(err(NOT_TEXT, Vec::new())),
+    }
+}
+
+#[cfg(unix)]
+fn run_stty_mode(tty: &std::fs::File, mode: &str) -> Result<std::process::ExitStatus, Error> {
+    use std::process::{Command, Stdio};
+    let fd = tty.try_clone()?;
+    let mut cmd = Command::new("stty");
+    for (k, _) in std::env::vars_os() {
+        if is_secret_env_name(&k.to_string_lossy()) {
+            cmd.env_remove(k);
+        }
+    }
+    cmd.arg(mode)
+        .stdin(Stdio::from(fd))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+#[cfg(unix)]
+fn read_tty_line(tty: &mut std::fs::File) -> Result<Result<Vec<u8>, u32>, Error> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 1];
+    loop {
+        match tty.read(&mut buf) {
+            Ok(0) => return Ok(Ok(bytes)),
+            Ok(_) if buf[0] == b'\n' => return Ok(Ok(bytes)),
+            Ok(_) if bytes.len() >= MAX_TTY_SECRET_BYTES => return Ok(Err(IO_FAILED)),
+            Ok(_) => bytes.push(buf[0]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// `read_tty_secret prompt`: reads a hidden line directly from `/dev/tty` with
+/// echo disabled and returns it as a compile-time tainted `secret Str`.
+/// Fails closed on non-Unix targets, when `/dev/tty` cannot be opened, or when
+/// echo cannot be disabled — never falls back to stdin or cleartext echo.
+fn read_tty_secret(prompt: &Value) -> Result<Value, Fault> {
+    let prompt = text(prompt)?;
+    #[cfg(not(unix))]
+    {
+        let _ = prompt;
+        Ok(err(DENIED, Vec::new()))
+    }
+    #[cfg(unix)]
+    {
+        use std::fs::{File, OpenOptions};
+        use std::io::Write;
+
+        struct EchoGuard(File);
+        impl Drop for EchoGuard {
+            fn drop(&mut self) {
+                let _ = run_stty_mode(&self.0, "echo");
+            }
+        }
+
+        let mut tty = match OpenOptions::new().read(true).write(true).open("/dev/tty") {
+            Ok(f) => f,
+            Err(e) => return refused(&e),
+        };
+        if !prompt.is_empty() {
+            if let Err(e) = tty.write_all(prompt.as_bytes()).and_then(|()| tty.flush()) {
+                return refused(&e);
+            }
+        }
+        let guard_fd = match tty.try_clone() {
+            Ok(f) => f,
+            Err(e) => return refused(&e),
+        };
+        match run_stty_mode(&tty, "-echo") {
+            Ok(s) if s.success() => {}
+            Ok(_) => return Ok(err(IO_FAILED, Vec::new())),
+            Err(e) => return refused(&e),
+        }
+        let guard = EchoGuard(guard_fd);
+        let line = read_tty_line(&mut tty);
+        drop(guard);
+        let _ = tty.write_all(b"\n").and_then(|()| tty.flush());
+        let mut bytes = match line {
+            Ok(Ok(b)) => b,
+            Ok(Err(code)) => return Ok(err(code, Vec::new())),
+            Err(e) => return refused(&e),
+        };
+        if bytes.last() == Some(&b'\r') {
+            bytes.pop();
+        }
+        match String::from_utf8(bytes) {
+            Ok(s) => Ok(variant(OK, vec![Value::Str(Rc::from(s))])),
+            Err(_) => Ok(err(NOT_TEXT, Vec::new())),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +647,8 @@ mod tests {
         internal(Prim::SecretEnv, std::slice::from_ref(&n));
         internal(Prim::EnvVar, std::slice::from_ref(&n));
         internal(Prim::Args, std::slice::from_ref(&n));
+        internal(Prim::ReadStdin, std::slice::from_ref(&n));
+        internal(Prim::ReadTtySecret, std::slice::from_ref(&n));
         internal(Prim::WriteFile, &[n.clone(), s("x")]);
         internal(Prim::WriteFile, &[s("x"), n.clone()]);
         internal(Prim::AppendFile, &[n.clone(), s("x")]);
