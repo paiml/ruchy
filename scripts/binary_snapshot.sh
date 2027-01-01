@@ -45,12 +45,180 @@
 #   bash scripts/binary_snapshot.sh            # write evidence/binary/snapshot.jsonl
 #   bash scripts/binary_snapshot.sh FILE       # write FILE instead
 #   bash scripts/binary_snapshot.sh --twice    # determinism check, writes nothing
+#   bash scripts/binary_snapshot.sh --self-test  # offline self-test, writes nothing
 #
 # Env: SNAPSHOT_PROFILE (default release), SNAPSHOT_MAX_DEPTH (default 4),
 # SNAPSHOT_TIMEOUT (seconds per --help/--version call, default 20),
 # SNAPSHOT_MCP_TIMEOUT (the `mcp` call, default 30).
 set -euo pipefail
 export LC_ALL=C
+
+SELF_TEST_TMP=""
+
+run_self_test() {
+    local script_path real_jq repo out_jsonl rc out_val
+    script_path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+    real_jq="$(command -v jq)" || { printf 'FAIL: jq required for --self-test\n' >&2; exit 1; }
+
+    SELF_TEST_TMP="$(mktemp -d)"
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+    mkdir -p "$SELF_TEST_TMP/stub"
+    cat > "$SELF_TEST_TMP/stub/cargo" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = metadata ]; then
+    jq -nc --arg r "$FAKE_ROOT" --argjson n "${FAKE_BINS:-1}" \
+        '{packages: [{name: "demo", targets: ([range($n) as $i | {name: "t\($i)", kind: ["bin"], src_path: "\($r)/src/t\($i).rs", "required-features": []}])}]}'
+else
+    t=""
+    while [ $# -gt 0 ]; do
+        if [ "$1" = --bin ]; then t="$2"; fi
+        shift
+    done
+    e="$FAKE_ROOT/fakebin/$t"
+    jq -nc --arg t "$t" --arg e "$e" '{reason: "compiler-artifact", target: {name: $t}, executable: $e}'
+fi
+STUB
+    cat > "$SELF_TEST_TMP/stub/fakebin" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+--version)
+    if [ "${FAKE_NOVER:-0}" != 1 ]; then printf 'demo 1.0.0\n'; fi
+    exit 0
+    ;;
+--help)
+    extra=""
+    if [ "${FAKE_NONDET:-0}" = 1 ]; then
+        n=$(($(cat "$FAKE_ROOT.counter" 2>/dev/null || echo 0) + 1))
+        printf '%s\n' "$n" > "$FAKE_ROOT.counter"
+        extra="      --opt-$n  nondeterministic"
+    fi
+    printf '%s\n' 'Usage: demo [OPTIONS] <FILE> [COMMAND]' '' 'Commands:' \
+        '  run   Run a file' \
+        '  help  Print this message or the help of the given subcommand(s)' '' \
+        'Arguments:' '  <FILE>  Input file' '' \
+        'Options:' '  -v, --verbose  Verbose output' '  -h, --help     Print help' \
+        '  -V, --version  Print version' "$extra"
+    exit "${FAKE_HELPRC:-0}"
+    ;;
+*--help)
+    printf 'Usage: demo %s [OPTIONS]\n\nOptions:\n  -h, --help  Print help\n' "${*% --help}"
+    exit 0
+    ;;
+esac
+STUB
+    chmod +x "$SELF_TEST_TMP/stub/cargo" "$SELF_TEST_TMP/stub/fakebin"
+
+    repo="$SELF_TEST_TMP/repo"
+    mkdir -p "$repo/scripts" "$repo/fakebin" "$repo/src"
+    cp "$script_path" "$repo/scripts/binary_snapshot.sh"
+    : > "$repo/Cargo.toml"
+    cp "$SELF_TEST_TMP/stub/fakebin" "$repo/fakebin/t0"
+    chmod +x "$repo/fakebin/t0"
+    git -C "$repo" init -q
+    git -C "$repo" add -A
+    git -C "$repo" -c user.name=test -c user.email=test@example.com -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm init
+
+    # 1. Positive control: clean stubbed repo emits valid binary-snapshot/v1 JSONL
+    out_jsonl="$SELF_TEST_TMP/out.jsonl"
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" bash "$repo/scripts/binary_snapshot.sh" "$out_jsonl" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [ ! -s "$out_jsonl" ]; then
+        printf 'FAIL: positive snapshot control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+    if ! "$real_jq" -es '
+        length == 1
+        and .[0].schema == "binary-snapshot/v1"
+        and .[0].package == "demo"
+        and .[0].target == "t0"
+        and .[0].name == "t0"
+        and .[0].src_path == "src/t0.rs"
+        and (.[0].git_sha | length) == 40
+        and .[0].version == "demo 1.0.0"
+        and (.[0].version_sha256 | length) == 64
+        and (.[0].binary_sha256 | length) == 64
+        and (.[0].help_sha256 | length) == 64
+        and .[0].help_exit == 0
+        and .[0].commands == ["run"]
+        and .[0].options == ["--verbose"]
+        and .[0].positionals == ["FILE"]
+        and .[0].routes == []
+        and .[0].tools == []
+    ' "$out_jsonl" >/dev/null; then
+        printf 'FAIL: positive snapshot schema/keys mismatch: %s\n' "$(cat "$out_jsonl")" >&2
+        exit 1
+    fi
+
+    # 2. Positive control: --twice determinism passes
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" bash "$repo/scripts/binary_snapshot.sh" --twice 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || [[ "$out_val" != *"DETERMINISTIC: two snapshots byte-identical (1 lines)."* ]]; then
+        printf 'FAIL: positive --twice control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 3. Negative control: missing required tool refusal
+    mkdir -p "$SELF_TEST_TMP/path-no-jq"
+    cp "$SELF_TEST_TMP/stub/cargo" "$SELF_TEST_TMP/path-no-jq/cargo"
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/path-no-jq" FAKE_ROOT="$repo" "$(command -v bash)" "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/miss.jsonl" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"FAIL: jq missing"* ]]; then
+        printf 'FAIL: missing tool control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 4. Negative control: dirty git tree refusal
+    printf 'dirty\n' > "$repo/stray.txt"
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" bash "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/dirty.jsonl" 2>&1)" || rc=$?
+    rm -f "$repo/stray.txt"
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"git tree is dirty"* ]]; then
+        printf 'FAIL: dirty git tree control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 5. Negative control (anti-vacuity): zero bin targets refused
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" FAKE_BINS=0 bash "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/zero.jsonl" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"0 bin targets"* ]]; then
+        printf 'FAIL: zero bin targets control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 6. Negative control: empty --version refused
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" FAKE_NOVER=1 bash "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/nover.jsonl" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"printed nothing"* ]] || [[ "$out_val" != *"--version"* ]]; then
+        printf 'FAIL: empty --version control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 7. Negative control: non-zero --help refused
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" FAKE_HELPRC=3 bash "$repo/scripts/binary_snapshot.sh" "$SELF_TEST_TMP/badhelp.jsonl" 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"--help exited 3"* ]]; then
+        printf 'FAIL: non-zero --help control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    # 8. Negative control: --twice mismatch refused
+    rc=0
+    out_val="$(env PATH="$SELF_TEST_TMP/stub:$PATH" FAKE_ROOT="$repo" FAKE_NONDET=1 bash "$repo/scripts/binary_snapshot.sh" --twice 2>&1)" || rc=$?
+    if [ "$rc" -eq 0 ] || [[ "$out_val" != *"NON-DETERMINISTIC"* ]]; then
+        printf 'FAIL: --twice mismatch control failed: rc=%s out=[%s]\n' "$rc" "$out_val" >&2
+        exit 1
+    fi
+
+    printf 'SELF-TEST OK: binary_snapshot.sh self-test passed\n'
+    exit 0
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--self-test" ]; then
+    run_self_test
+fi
 
 REPO_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PROFILE="${SNAPSHOT_PROFILE:-release}"
