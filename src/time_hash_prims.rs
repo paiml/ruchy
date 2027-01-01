@@ -30,15 +30,15 @@ fn valid_path(p: &str) -> bool {
     !p.is_empty() && !p.as_bytes().contains(&0)
 }
 
-fn unit_arg(v: &Value, name: &str) -> Result<(), Fault> {
+fn unit_arg(v: &Value, msg: &'static str) -> Result<(), Fault> {
     match v {
         Value::Agg(xs) if xs.is_empty() => Ok(()),
-        _ => Err(bad(&format!("`{name}` given a value that is not ()"))),
+        _ => Err(bad(msg)),
     }
 }
 
 fn now_epoch_ms(v: &Value) -> Result<Value, Fault> {
-    unit_arg(v, "now_epoch_ms")?;
+    unit_arg(v, "`now_epoch_ms` given a value that is not ()")?;
     let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return Ok(err(IO_FAILED, Vec::new()));
     };
@@ -52,9 +52,9 @@ fn now_epoch_ms(v: &Value) -> Result<Value, Fault> {
 pub(crate) fn format_utc_iso(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let sec = rem % 60;
+    let hour = (rem / 3600) as u8;
+    let min = ((rem % 3600) / 60) as u8;
+    let sec = (rem % 60) as u8;
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = (z - era * 146_097) as u64;
@@ -62,14 +62,45 @@ pub(crate) fn format_utc_iso(secs: u64) -> String {
     let y = (yoe as i64) + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u8;
     let year = if m <= 2 { y + 1 } else { y };
-    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+    let mut out = String::with_capacity(20);
+    if (0..10_000).contains(&year) {
+        let y = year as u32;
+        out.push((b'0' + (y / 1000) as u8) as char);
+        out.push((b'0' + ((y / 100) % 10) as u8) as char);
+        out.push((b'0' + ((y / 10) % 10) as u8) as char);
+        out.push((b'0' + (y % 10) as u8) as char);
+    } else {
+        out.push_str(&year.to_string());
+    }
+    let tail = [
+        b'-',
+        b'0' + m / 10,
+        b'0' + m % 10,
+        b'-',
+        b'0' + d / 10,
+        b'0' + d % 10,
+        b'T',
+        b'0' + hour / 10,
+        b'0' + hour % 10,
+        b':',
+        b'0' + min / 10,
+        b'0' + min % 10,
+        b':',
+        b'0' + sec / 10,
+        b'0' + sec % 10,
+        b'Z',
+    ];
+    for b in tail {
+        out.push(b as char);
+    }
+    out
 }
 
 fn now_utc_iso(v: &Value) -> Result<Value, Fault> {
-    unit_arg(v, "now_utc_iso")?;
+    unit_arg(v, "`now_utc_iso` given a value that is not ()")?;
     let Ok(dur) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return Ok(err(IO_FAILED, Vec::new()));
     };
@@ -80,7 +111,7 @@ fn now_utc_iso(v: &Value) -> Result<Value, Fault> {
 }
 
 fn now_monotonic_ms(v: &Value) -> Result<Value, Fault> {
-    unit_arg(v, "now_monotonic_ms")?;
+    unit_arg(v, "`now_monotonic_ms` given a value that is not ()")?;
     let start = MONO_START.get_or_init(Instant::now);
     let Ok(ms) = u64::try_from(start.elapsed().as_millis()) else {
         return Ok(err(IO_FAILED, Vec::new()));
@@ -248,13 +279,40 @@ impl StreamSha256 {
     }
 }
 
+fn open_regular_file(path: &str) -> std::io::Result<Option<std::fs::File>> {
+    if !std::fs::metadata(path)?.file_type().is_file() {
+        return Ok(None);
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o4000);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0004);
+    }
+    let file = opts.open(path)?;
+    if !file.metadata()?.file_type().is_file() {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
 fn sha256_file(path: &Value) -> Result<Value, Fault> {
     let path = text(path)?;
     if !valid_path(path) {
         return Ok(err(DENIED, Vec::new()));
     }
-    let mut file = match std::fs::File::open(path) {
-        Ok(f) => f,
+    let mut file = match open_regular_file(path) {
+        Ok(Some(f)) => f,
+        Ok(None) => return Ok(err(DENIED, Vec::new())),
         Err(e) => return refused(&e),
     };
     let mut hasher = StreamSha256::new();
@@ -263,6 +321,7 @@ fn sha256_file(path: &Value) -> Result<Value, Fault> {
         match file.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return refused(&e),
         }
     }
@@ -283,34 +342,87 @@ mod tests {
 
     #[test]
     fn sha256_vectors_and_streaming_file_match() {
-        let empty = sha256_str(&s("")).unwrap();
-        assert_eq!(
-            equal(
-                &empty,
-                &s("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        // Independent FIPS 180-4 / NIST / sha256sum vectors covering empty, short,
+        // 55/56/63/64-byte padding boundaries, and 112-byte multi-block input.
+        let a55 = "a".repeat(55);
+        let a63 = "a".repeat(63);
+        let a64 = "a".repeat(64);
+        let vectors = [
+            (
+                "",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
             ),
-            Some(true)
-        );
-        let abc = sha256_str(&s("abc")).unwrap();
-        assert_eq!(
-            equal(
-                &abc,
-                &s("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+            (
+                "abc",
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             ),
-            Some(true)
-        );
-        let big = "0123456789abcdef".repeat(5000); // 80 KiB (> 64 KiB chunk)
-        let want = hex_digest(crate::lean::sha256(big.as_bytes()));
+            (
+                a55.as_str(),
+                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+            ),
+            (
+                "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+            (
+                a63.as_str(),
+                "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+            ),
+            (
+                a64.as_str(),
+                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+            ),
+            (
+                "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+                "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            ),
+        ];
+        for (input, want) in vectors {
+            let got = sha256_str(&s(input)).unwrap();
+            assert_eq!(equal(&got, &s(want)), Some(true), "len={}", input.len());
+        }
+        // Independent sha256sum of 80 KiB ("0123456789abcdef" * 5000, > 64 KiB chunk).
+        let big = "0123456789abcdef".repeat(5000);
+        let want_big = "0da54bf6e60724fd918bd2118c3f92437bbc1d41e7244024d8a0c436ad09e84b";
         let dir = std::env::temp_dir();
         let p = dir.join(format!("ruchy-sha256-test-{}.bin", std::process::id()));
         std::fs::write(&p, &big).unwrap();
         let got = sha256_file(&s(&p.to_string_lossy())).unwrap();
         let _ = std::fs::remove_file(&p);
-        assert_eq!(equal(&got, &variant(OK, vec![s(&want)])), Some(true));
+        assert_eq!(equal(&got, &variant(OK, vec![s(want_big)])), Some(true));
         assert_eq!(
             equal(&sha256_file(&s("")).unwrap(), &err(DENIED, Vec::new())),
             Some(true)
         );
+        // Reject directories on all platforms.
+        assert_eq!(
+            equal(
+                &sha256_file(&s(&dir.to_string_lossy())).unwrap(),
+                &err(DENIED, Vec::new())
+            ),
+            Some(true)
+        );
+        // Reject non-regular files (/dev/zero and FIFOs) without hanging on Unix.
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                equal(
+                    &sha256_file(&s("/dev/zero")).unwrap(),
+                    &err(DENIED, Vec::new())
+                ),
+                Some(true)
+            );
+            let fifo = dir.join(format!("ruchy-sha256-fifo-{}", std::process::id()));
+            let _ = std::fs::remove_file(&fifo);
+            let st = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .expect("mkfifo");
+            assert!(st.success(), "mkfifo failed");
+            let res = sha256_file(&s(&fifo.to_string_lossy())).unwrap();
+            let _ = std::fs::remove_file(&fifo);
+            assert_eq!(equal(&res, &err(DENIED, Vec::new())), Some(true));
+        }
     }
 
     #[test]

@@ -247,6 +247,55 @@ const SIMPLE_PRIMS: &[(&str, &str, SimpleKind)] = &[
     ("secret.matches", "matches", SimpleKind::Pure2Ref),
 ];
 
+const UNARY_EXPR: &[(&str, &str, &str)] = &[
+    (
+        "sum",
+        "{ let xs = ",
+        "; let mut t = 0.0f64; for x in xs.iter() { t += *x; } t }",
+    ),
+    (
+        "sum_f32",
+        "{ let xs = ",
+        "; let mut t = 0.0f32; for x in xs.iter() { t += *x; } if t.is_nan() { f32::from_bits(0x7fc0_0000) } else { t } }",
+    ),
+    ("zeros", "zeros(", ")?"),
+    ("int_to_f64", "(", " as f64)"),
+    ("nat_to_f64", "(", " as f64)"),
+    ("f64_to_f32", "(", " as f32)"),
+    ("nat_to_f32", "(", " as f32)"),
+    ("f32_to_f64", "f64::from(", ")"),
+    (
+        "sqrt_f64",
+        "{ let r = (",
+        ").sqrt(); if r.is_nan() { f64::from_bits(0x7ff8_0000_0000_0000) } else { r } }",
+    ),
+    (
+        "sqrt_f32",
+        "{ let r = (",
+        ").sqrt(); if r.is_nan() { f32::from_bits(0x7fc0_0000) } else { r } }",
+    ),
+    (
+        "is_finite_f64",
+        "((",
+        ").to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000",
+    ),
+    (
+        "is_finite_f32",
+        "((",
+        ").to_bits() & 0x7f80_0000) != 0x7f80_0000",
+    ),
+    ("abs_f64", "(", ").abs()"),
+    ("abs_f32", "(", ").abs()"),
+    ("floor_f64", "(", ").floor()"),
+    ("floor_f32", "(", ").floor()"),
+    ("ceil_f64", "(", ").ceil()"),
+    ("ceil_f32", "(", ").ceil()"),
+    ("trunc_f64", "(", ").trunc()"),
+    ("trunc_f32", "(", ").trunc()"),
+    ("nearest_f64", "(", ").round_ties_even()"),
+    ("nearest_f32", "(", ").round_ties_even()"),
+];
+
 impl<'m> Emit<'m> {
     /// A call of a built-in: `args` are expressions that own their
     /// values, of the types `tys`, and the result has type `ret`.
@@ -297,11 +346,10 @@ impl<'m> Emit<'m> {
                 )),
             };
         }
+        if let Some((_, pre, suf)) = UNARY_EXPR.iter().find(|(n, ..)| *n == name) {
+            return Ok([*pre, arg(0)?.as_str(), *suf].concat());
+        }
         Ok(match name {
-            "sum" => format!(
-                "{{ let xs = {}; let mut t = 0.0f64; for x in xs.iter() {{ t += *x; }} t }}",
-                arg(0)?
-            ),
             "map" => format!(
                 "{{ let g = {}; let xs = {}; let mut out = Vec::new(); for x in xs.iter() {{ out.push((g.0)(rt, x.clone())?); }} Rc::new(out) }}",
                 arg(0)?, arg(1)?
@@ -310,27 +358,10 @@ impl<'m> Emit<'m> {
                 "{{ let g = {}; let mut acc = {}; let xs = {}; for x in xs.iter() {{ acc = (g.0)(rt, acc, x.clone())?; }} acc }}",
                 arg(0)?, arg(1)?, arg(2)?
             ),
-            "zeros" => format!("zeros({})?", arg(0)?),
             "fill" => format!("fill({}, {})?", arg(0)?, arg(1)?),
             "fin" => format!("{{ let xs = {}; let i = {}; at(i128::from(i), xs.len())?; i }}", arg(0)?, arg(1)?),
             "nat" => arg(0)?.clone(),
-            "int_to_f64" | "nat_to_f64" => format!("({} as f64)", arg(0)?),
-            "f64_to_f32" | "nat_to_f32" => format!("({} as f32)", arg(0)?),
-            "f32_to_f64" => format!("f64::from({})", arg(0)?),
             "wrapping_add" | "wrapping_sub" | "wrapping_mul" => format!("{}.{name}({})", arg(0)?, arg(1)?),
-            "sum_f32" => format!(
-                "{{ let xs = {}; let mut t = 0.0f32; for x in xs.iter() {{ t += *x; }} if t.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ t }} }}",
-                arg(0)?
-            ),
-            "sqrt_f64" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f64::from_bits(0x7ff8_0000_0000_0000) }} else {{ r }} }}", arg(0)?),
-            "sqrt_f32" => format!("{{ let r = ({}).sqrt(); if r.is_nan() {{ f32::from_bits(0x7fc0_0000) }} else {{ r }} }}", arg(0)?),
-            "is_finite_f64" => format!("(({}).to_bits() & 0x7ff0_0000_0000_0000) != 0x7ff0_0000_0000_0000", arg(0)?),
-            "is_finite_f32" => format!("(({}).to_bits() & 0x7f80_0000) != 0x7f80_0000", arg(0)?),
-            "abs_f64" | "abs_f32" => format!("({}).abs()", arg(0)?),
-            "floor_f64" | "floor_f32" => format!("({}).floor()", arg(0)?),
-            "ceil_f64" | "ceil_f32" => format!("({}).ceil()", arg(0)?),
-            "trunc_f64" | "trunc_f32" => format!("({}).trunc()", arg(0)?),
-            "nearest_f64" | "nearest_f32" => format!("({}).round_ties_even()", arg(0)?),
             // A NaN counts as positive: `rustc` and the machine choose the
             // sign of one that is computed.
             "copysign_f64" | "copysign_f32" => {

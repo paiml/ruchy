@@ -1791,13 +1791,24 @@ fn ruchy_th_sha256_str(s: &str) -> Rc<str> {
 
 fn ruchy_th_sha256_file(path: &str) -> Result<Result<Rc<str>, u32>, Box<Fault>> {
     if path.is_empty() || path.as_bytes().contains(&0) { return Ok(Err(1)); }
-    let mut f = match std::fs::File::open(path) { Ok(f) => f, Err(e) => return Ok(Err(ruchy_th_err(&e)?)) };
+    let meta = match std::fs::metadata(path) { Ok(m) => m, Err(e) => return Ok(Err(ruchy_th_err(&e)?)) };
+    if !meta.file_type().is_file() { return Ok(Err(1)); }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+    { std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, 0o4000); }
+    #[cfg(target_os = "macos")]
+    { std::os::unix::fs::OpenOptionsExt::custom_flags(&mut opts, 0x0004); }
+    let mut f = match opts.open(path) { Ok(f) => f, Err(e) => return Ok(Err(ruchy_th_err(&e)?)) };
+    let fmeta = match f.metadata() { Ok(m) => m, Err(e) => return Ok(Err(ruchy_th_err(&e)?)) };
+    if !fmeta.file_type().is_file() { return Ok(Err(1)); }
     let mut h = RuchyThSha256::new();
     let mut buf = [0u8; 65_536];
     loop {
         match std::io::Read::read(&mut f, &mut buf) {
             Ok(0) => break,
             Ok(n) => h.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Ok(Err(ruchy_th_err(&e)?)),
         }
     }

@@ -2023,7 +2023,7 @@ fn time_and_sha256_cli_and_transpiled_parity() {
     let prog = file(
         "time-sha256-parity.ruchy",
         concat!(
-            "def main : Result (Str, Str, Bool, Bool, Bool, Bool, Bool) IoError :=\n",
+            "def main : Result (Str, Str, Bool, Bool, Bool, Bool, Bool, Bool, Bool) IoError :=\n",
             "  let d := (mktemp_dir \"ruchy-th\")?\n",
             "  let f := path_join d \"payload.txt\"\n",
             "  let _ := (write_file f \"abc\")?\n",
@@ -2031,6 +2031,12 @@ fn time_and_sha256_cli_and_transpiled_parity() {
             "  let h_abc := sha256_str \"abc\"\n",
             "  let h_file := (sha256_file f)?\n",
             "  let file_eq := h_file == h_abc\n",
+            "  let bad_dir := match sha256_file d\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  let bad_dev := match sha256_file \"/dev/zero\"\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
             "  let ep := (now_epoch_ms ())?\n",
             "  let ep_ok := ep > 1577836800000\n",
             "  let iso := (now_utc_iso ())?\n",
@@ -2043,12 +2049,12 @@ fn time_and_sha256_cli_and_transpiled_parity() {
             "    | Err Denied => true\n",
             "    | _ => false\n",
             "  let _ := (remove_temp_dir d)?\n",
-            "  Ok (h_empty, h_abc, file_eq, ep_ok, iso_ok, mono_ok, bad_sleep)\n",
+            "  Ok (h_empty, h_abc, file_eq, bad_dir, bad_dev, ep_ok, iso_ok, mono_ok, bad_sleep)\n",
         ),
     );
     let want = (
         OK,
-        "Ok (\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", true, true, true, true, true)\n".to_string(),
+        "Ok (\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", \"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\", true, true, true, true, true, true, true)\n".to_string(),
         String::new(),
     );
     assert_eq!(ruchy(&["run", &prog]), want, "run time/sha256");
