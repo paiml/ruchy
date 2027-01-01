@@ -4,6 +4,146 @@
 # Pattern: Hash-based caching (similar to 27fea2ae)
 set -euo pipefail
 
+SELF_TEST_TMP=""
+
+run_self_test() {
+    local script_path
+    script_path=$(realpath -- "$0")
+
+    SELF_TEST_TMP=$(mktemp -d)
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+    mkdir -p "$SELF_TEST_TMP/bin" "$SELF_TEST_TMP/work/.pmat-metrics"
+
+    cat >"$SELF_TEST_TMP/bin/cargo" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [ "\$*" != "test --lib --no-run" ]; then
+    echo "stub cargo: unexpected args: \$*" >&2
+    exit 99
+fi
+printf '%s\n' "\$*" >"$SELF_TEST_TMP/cargo.invoked"
+echo "running 42 tests"
+EOF
+    chmod +x "$SELF_TEST_TMP/bin/cargo"
+
+    cat >"$SELF_TEST_TMP/bin/pmat" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+exit 1
+STUB
+    chmod +x "$SELF_TEST_TMP/bin/pmat"
+
+    local now_us start_ms dur_ms rc err_val
+
+    # (a) Positive control: lint (assert real elapsed duration_ms >= 400ms)
+    now_us=${EPOCHREALTIME/[.,]/}
+    start_ms=$(( ${now_us%???} - 500 ))
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/lint.start"
+    (
+        cd "$SELF_TEST_TMP/work" || exit 1
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint >/dev/null
+    )
+    if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
+        echo "FAIL: lint.result not created" >&2
+        exit 1
+    fi
+    if ! grep -Fq '"passed": true' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"; then
+        echo "FAIL: lint.result missing passed: true" >&2
+        exit 1
+    fi
+    dur_ms=$(sed -n 's/.*"duration_ms": "\([0-9][0-9]*\)".*/\1/p' "$SELF_TEST_TMP/work/.pmat-metrics/lint.result")
+    if [ -z "$dur_ms" ] || [ "$dur_ms" -lt 400 ] || [ "$dur_ms" -ge 60000 ]; then
+        echo "FAIL: lint.result duration_ms out of expected range [400,60000): [$dur_ms]" >&2
+        exit 1
+    fi
+
+    # (b) Positive control: test-fast verifies exact cargo args, elapsed duration_ms, and tests=42
+    now_us=${EPOCHREALTIME/[.,]/}
+    start_ms=$(( ${now_us%???} - 500 ))
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/test-fast.start"
+    (
+        cd "$SELF_TEST_TMP/work" || exit 1
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" test-fast >/dev/null
+    )
+    if [ ! -f "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result" ]; then
+        echo "FAIL: test-fast.result not created" >&2
+        exit 1
+    fi
+    if [ ! -f "$SELF_TEST_TMP/cargo.invoked" ] || [ "$(cat "$SELF_TEST_TMP/cargo.invoked")" != "test --lib --no-run" ]; then
+        echo "FAIL: test-fast did not invoke cargo test --lib --no-run" >&2
+        exit 1
+    fi
+    if ! grep -Fq '"tests": "42"' "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result"; then
+        echo "FAIL: test-fast.result missing tests: 42" >&2
+        exit 1
+    fi
+    dur_ms=$(sed -n 's/.*"duration_ms": "\([0-9][0-9]*\)".*/\1/p' "$SELF_TEST_TMP/work/.pmat-metrics/test-fast.result")
+    if [ -z "$dur_ms" ] || [ "$dur_ms" -lt 400 ] || [ "$dur_ms" -ge 60000 ]; then
+        echo "FAIL: test-fast.result duration_ms out of expected range [400,60000): [$dur_ms]" >&2
+        exit 1
+    fi
+
+    # (c) Negative control: missing metric name
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work" || exit 1
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path"
+    ) >"$SELF_TEST_TMP/c.out" 2>"$SELF_TEST_TMP/c.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/c.err")
+    if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Usage:"* ]]; then
+        echo "FAIL: missing metric name negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    # (d) Negative control: path traversal ../evil and foo/bar
+    for bad_name in "../evil" "foo/bar"; do
+        rc=0
+        (
+            cd "$SELF_TEST_TMP/work" || exit 1
+            PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" "$bad_name"
+        ) >"$SELF_TEST_TMP/d.out" 2>"$SELF_TEST_TMP/d.err" || rc=$?
+        err_val=$(cat "$SELF_TEST_TMP/d.err")
+        if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Invalid METRIC_NAME"* ]]; then
+            echo "FAIL: path traversal ($bad_name) negative control failed: rc=$rc stderr=[$err_val]" >&2
+            exit 1
+        fi
+    done
+
+    # (e) Negative control: missing .start file exits 0 with warning and creates no .result
+    rm -f "$SELF_TEST_TMP/work/.pmat-metrics/lint.start" "$SELF_TEST_TMP/work/.pmat-metrics/lint.result"
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work" || exit 1
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" lint
+    ) >"$SELF_TEST_TMP/e.out" 2>"$SELF_TEST_TMP/e.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/e.err")
+    if [ "$rc" -ne 0 ] || [[ "$err_val" != *"Warning: No start time found"* ]] || [ -e "$SELF_TEST_TMP/work/.pmat-metrics/lint.result" ]; then
+        echo "FAIL: missing .start negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    # (f) Negative control: unknown metric name exits non-zero and writes no .result
+    printf '%s\n' "$start_ms" >"$SELF_TEST_TMP/work/.pmat-metrics/bogus.start"
+    rc=0
+    (
+        cd "$SELF_TEST_TMP/work" || exit 1
+        PATH="$SELF_TEST_TMP/bin:$PATH" bash "$script_path" bogus
+    ) >"$SELF_TEST_TMP/f.out" 2>"$SELF_TEST_TMP/f.err" || rc=$?
+    err_val=$(cat "$SELF_TEST_TMP/f.err")
+    if [ "$rc" -eq 0 ] || [[ "$err_val" != *"Unknown metric: bogus"* ]] || [ -e "$SELF_TEST_TMP/work/.pmat-metrics/bogus.result" ]; then
+        echo "FAIL: unknown metric negative control failed: rc=$rc stderr=[$err_val]" >&2
+        exit 1
+    fi
+
+    echo "SELF-TEST OK: record-metric.sh self-test passed"
+    exit 0
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    run_self_test
+fi
+
 METRIC_NAME=${1:-}
 METRICS_DIR=".pmat-metrics"
 
