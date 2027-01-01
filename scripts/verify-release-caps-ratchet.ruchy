@@ -72,7 +72,7 @@ def check_allow_loosen (ref : Str) (quiet : Bool) : Result Int IoError :=
       let _ := (eprint_line msg)?
       Ok 1
 
-def check_limits_tsv_at (cwd : Str) (file : Str) (require_header : Bool) (quiet : Bool) (suppress_ok : Bool) : Result Int IoError :=
+def check_limits_tsv_at (cwd : Str) (file : Str) (require_header : Bool) (quiet : Bool) (suppress_ok : Bool) (stdin_file : Str) : Result Int IoError :=
   if file == "" then
     if quiet then
       Ok 1
@@ -109,10 +109,17 @@ def check_limits_tsv_at (cwd : Str) (file : Str) (require_header : Bool) (quiet 
         let fname_env := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", file])?
         let exp_env := "EXP_HDR=# <machine>\t<measure>\t<limit>; see README.md"
         let awk_prog := "function fail(msg) { printf(\"verify-release-caps-ratchet: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; bad = 1; exit 1 } BEGIN { req_hdr = ENVIRON[\"REQ_HDR\"] + 0; exp_hdr = ENVIRON[\"EXP_HDR\"]; fname = ENVIRON[\"FNAME\"]; bad = 0; rows = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (NR == 1 && substr($0, 1, 1) == \"#\") { if (req_hdr == 1 && $0 != exp_hdr) fail(\"unexpected header line\"); next } if (NR == 1 && req_hdr == 1) fail(\"missing required header on line 1\"); if (substr($0, 1, 1) == \"#\") fail(\"comment line only permitted on line 1\"); if (NF != 3) fail(\"expected exactly 3 tab-separated columns, got \" NF); if ($1 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid machine identifier: \" $1); if ($2 !~ /^[A-Za-z0-9_.-]+$/) fail(\"invalid measure identifier: \" $2); if ($3 !~ /^[1-9][0-9]*$/ || length($3) > 15) fail(\"limit must be a positive integer (<=15 digits): \" $3); key = $1 \"\\t\" $2; if (key in seen) fail(\"duplicate key: \" $1 \" \" $2); seen[key] = 1; rows++ } END { if (bad) exit 1; if (rows == 0) { printf(\"verify-release-caps-ratchet: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } printf(\"verify-release-caps-ratchet: limits OK (%s: %d rows)\\n\", fname, rows) }"
-        let (rc, out, err) := if cwd == "" then
-          (exec "env" ["LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+        let (rc, out, err) := if stdin_file == "" then
+          if cwd == "" then
+            (exec "env" ["LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+          else
+            (exec "env" ["-C", cwd, "LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
         else
-          (exec "env" ["-C", cwd, "LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+          let safe_stdin := (safe_awk_path stdin_file)?
+          if cwd == "" then
+            (pipe "cat" ["--", safe_stdin] "env" ["LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
+          else
+            (pipe "cat" ["--", safe_stdin] "env" ["-C", cwd, "LC_ALL=C", req_env, exp_env, fname_env, "awk", "-F", "\t", awk_prog, awk_path])?
         if quiet then
           Ok (clamp_exit rc)
         else
@@ -128,7 +135,7 @@ def check_limits_tsv_at (cwd : Str) (file : Str) (require_header : Bool) (quiet 
           Ok (clamp_exit rc)
 
 def check_limits_tsv (file : Str) (require_header : Bool) (quiet : Bool) (suppress_ok : Bool) : Result Int IoError :=
-  check_limits_tsv_at "" file require_header quiet suppress_ok
+  check_limits_tsv_at "" file require_header quiet suppress_ok ""
 
 def run_ratchet (old_file : Str) (meas_file : Str) (has_loadavg : Bool) (loadavg : Str) (has_loosen : Bool) (allow_loosen : Str) (quiet : Bool) : Result Int IoError :=
   let la_rc := if has_loadavg then (check_loadavg loadavg quiet)? else 0
@@ -351,9 +358,9 @@ def run_self_test_cases (tmp_dir : Str) : Result Int IoError :=
   let _ := (write_file eq_file base_body)?
   let _ := (write_file dash_file base_body)?
   let _ := (write_file bad_eq_file "# <machine>\t<measure>\t<limit>; see README.md\nx86_64\tbinary-bytes\tNOT_A_NUM\n")?
-  let ok26 := (expect_pass_rc "relative-filename-with-equals" (check_limits_tsv_at tmp_dir "var=val.tsv" true true false))?
-  let ok27 := (expect_pass_rc "relative-filename-dash" (check_limits_tsv_at tmp_dir "-" true true false))?
-  let ok28 := (expect_fail_rc "relative-corrupt-equals-with-valid-stdin" (check_limits_tsv_at tmp_dir "bad=0" true true false))?
+  let ok26 := (expect_pass_rc "relative-filename-with-equals" (check_limits_tsv_at tmp_dir "var=val.tsv" true true false "/dev/null"))?
+  let ok27 := (expect_pass_rc "relative-filename-dash" (check_limits_tsv_at tmp_dir "-" true true false "/dev/null"))?
+  let ok28 := (expect_fail_rc "relative-corrupt-equals-with-valid-stdin" (check_limits_tsv_at tmp_dir "bad=0" true true false base_old))?
 
   -- 29-31. approved loosening, clean tightening, valid limits -> pass
   let ok29 := (expect_pass_cli "approved-loosen" ["--ratchet", base_old, loose_meas, "--loadavg", "0.25", "--allow-loosen", "owner-ruling-2026-12-31"])?
@@ -425,11 +432,17 @@ def run_main (u : ()) : Result Int IoError :=
       else
         self_test ()
     else if mode == "--help" then
-      let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
-      Ok 0
+      if argv.len != 1 then
+        print_usage false
+      else
+        let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
+        Ok 0
     else if mode == "-h" then
-      let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
-      Ok 0
+      if argv.len != 1 then
+        print_usage false
+      else
+        let _ := (print "usage: ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test | --check-limits <limits.tsv> | --ratchet <old.tsv> <measured.tsv> [--loadavg <val>] [--allow-loosen <ref>]")?
+        Ok 0
     else
       dispatch_cli argv false
 

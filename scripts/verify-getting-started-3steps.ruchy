@@ -19,6 +19,10 @@ def join_path (base : Str) (rel : Str) : Result Str IoError :=
   let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
   if c == 0 then Ok out else Err IoFailed
 
+def safe_awk_path (file : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { f = ARGV[1]; if (substr(f, 1, 1) == \"/\") printf \"%s\", f; else printf \"./%s\", f }", file])?
+  if c == 0 then Ok out else Err IoFailed
+
 def eprint_raw (raw : Str) : Result Int IoError :=
   if raw == "" then
     Ok 0
@@ -55,10 +59,10 @@ def check_blocks_loop (extract_dir : Str) (idx_str : Str) (count_str : Str) (qui
       let next_idx := (strip_nl next_raw)?
       check_blocks_loop extract_dir next_idx count_str quiet
 
-def verify_doc_in_extract (doc_path : Str) (extract_dir : Str) (quiet : Bool) : Result Int IoError :=
+def verify_doc_in_extract (safe_path : Str) (extract_dir : Str) (quiet : Bool) : Result Int IoError :=
   let out_env := (exec_ok "awk" ["BEGIN { printf \"OUT_DIR=%s\", ARGV[1] }", extract_dir])?
   let awk_prog := "function fail(msg) { aborted = 1; print \"ERROR: \" msg > \"/dev/stderr\"; exit 1 } function strip_html_comments(text,    out, s_idx, e_idx) { out = \"\"; while (length(text) > 0) { if (in_html_comment) { e_idx = index(text, \"-->\"); if (e_idx == 0) { return out } in_html_comment = 0; text = substr(text, e_idx + 3) } else { s_idx = index(text, \"<!--\"); if (s_idx == 0) { return out text } out = out substr(text, 1, s_idx - 1); in_html_comment = 1; text = substr(text, s_idx + 4) } } return out } function check_prose_disclaimers(prose,    low) { low = tolower(prose); if (low ~ /(^|[^a-z0-9_])wins?([^a-z0-9_]|$)/) { has_win = 1 } if (low ~ /(^|[^a-z0-9_])ties?([^a-z0-9_]|$)/) { has_tie = 1 } if (low ~ /(^|[^a-z0-9_])loss(es)?([^a-z0-9_]|$)/) { has_loss = 1 } if (low ~ /(^|[^a-z0-9_])native([^a-z0-9_]|$)/) { has_native = 1 } if (low ~ /(^|[^a-z0-9_])wasm([^a-z0-9_]|$)/) { has_wasm = 1 } if (low ~ /(^|[^a-z0-9_])(bit-exact|to_bits)([^a-z0-9_]|$)/) { has_bit_exact = 1 } } function try_open_fence(line,    trimmed, ch, i, run, rest, lang, n_parts, parts) { if (line !~ /^ {0,3}(```|~~~)/) { return 0 } trimmed = line; sub(/^ {0,3}/, \"\", trimmed); ch = substr(trimmed, 1, 1); run = 0; for (i = 1; i <= length(trimmed); i++) { if (substr(trimmed, i, 1) == ch) { run++ } else { break } } if (run < 3) { return 0 } rest = substr(trimmed, run + 1); if (ch == \"`\" && index(rest, \"`\") > 0) { return 0 } in_fence = 1; fence_char = ch; fence_len = run; sub(/^[ \\t]+/, \"\", rest); n_parts = split(rest, parts, /[ \\t]+/); lang = (n_parts >= 1) ? tolower(parts[1]) : \"\"; if (lang == \"bash\" || lang == \"sh\" || lang == \"shell\" || lang == \"zsh\") { in_shell = 1; block_buf = \"\"; block_has_code = 0 } else { in_shell = 0 } return 1 } function is_close_fence(line,    trimmed, i, run, rest) { if (line !~ /^ {0,3}(```|~~~)/) { return 0 } trimmed = line; sub(/^ {0,3}/, \"\", trimmed); if (substr(trimmed, 1, 1) != fence_char) { return 0 } run = 0; for (i = 1; i <= length(trimmed); i++) { if (substr(trimmed, i, 1) == fence_char) { run++ } else { break } } if (run < fence_len) { return 0 } rest = substr(trimmed, run + 1); return (rest ~ /^[ \\t]*$/) } function flush_block(    path) { if (block_has_code == 0) { fail(\"empty or comment-only shell block\") } block_count++; if (current_step >= 1 && current_step <= 3) { step_blocks[current_step]++ } path = ENVIRON[\"OUT_DIR\"] \"/block_\" block_count \".sh\"; printf \"%s\", block_buf > path; close(path); block_buf = \"\"; block_has_code = 0 } BEGIN { aborted = 0; current_step = 0; in_fence = 0; in_shell = 0; in_html_comment = 0; fence_char = \"\"; fence_len = 0; block_count = 0; block_buf = \"\"; block_has_code = 0; has_win = 0; has_tie = 0; has_loss = 0; has_native = 0; has_wasm = 0; has_bit_exact = 0; step_seen[1] = 0; step_seen[2] = 0; step_seen[3] = 0; step_blocks[1] = 0; step_blocks[2] = 0; step_blocks[3] = 0 } { sub(/\\r$/, \"\", $0); line = $0; if (in_fence == 0) { if (in_html_comment == 0 && try_open_fence(line)) { next } if (in_html_comment == 0) { if (line ~ /^ {0,3}##[ \\t]+Step 1:/) { if (current_step != 0 || step_seen[1] != 0) { fail(\"Step 1 heading out of order or duplicated\") } step_seen[1] = 1; current_step = 1 } else if (line ~ /^ {0,3}##[ \\t]+Step 2:/) { if (current_step != 1 || step_seen[2] != 0) { fail(\"Step 2 heading out of order or duplicated\") } step_seen[2] = 1; current_step = 2 } else if (line ~ /^ {0,3}##[ \\t]+Step 3:/) { if (current_step != 2 || step_seen[3] != 0) { fail(\"Step 3 heading out of order or duplicated\") } step_seen[3] = 1; current_step = 3 } else if (tolower(line) ~ /^ {0,3}##[ \\t]+step[ \\t]+[0-9]+/) { fail(\"unexpected extra step heading: \" line) } else if (line ~ /^ {0,3}#{1,2}[ \\t]+/) { current_step = 0 } } prose = strip_html_comments(line); check_prose_disclaimers(prose) } else { if (is_close_fence(line)) { if (in_shell == 1) { flush_block() } in_fence = 0; in_shell = 0 } else if (in_shell == 1) { if (line ~ /^[ \\t]*[^# \\t]/) { block_has_code = 1 } block_buf = block_buf line \"\\n\" } } } END { if (aborted) { exit 1 } if (NR == 0) { fail(\"document is empty\") } if (in_fence != 0) { fail(\"unclosed code fence at end of document\") } if (step_seen[1] != 1 || step_seen[2] != 1 || step_seen[3] != 1) { fail(\"missing required Step 1, Step 2, or Step 3 heading\") } if (step_blocks[1] < 1 || step_blocks[2] < 1 || step_blocks[3] < 1) { fail(\"each of Step 1, Step 2, and Step 3 must contain a non-empty shell block\") } if (has_win != 1 || has_tie != 1 || has_loss != 1) { fail(\"missing wins/ties/losses honesty disclosure\") } if (has_native != 1 || has_wasm != 1) { fail(\"missing Native vs Browser/WASM timing separation disclosure\") } if (has_bit_exact != 1) { fail(\"missing bit-exact / to_bits verification note\") } printf \"%d\\n\", block_count }"
-  let (rc, out, err) := (pipe "cat" ["--", doc_path] "env" [out_env, "awk", awk_prog])?
+  let (rc, out, err) := (exec "env" [out_env, "awk", awk_prog, safe_path])?
   if rc != 0 then
     let _ := if quiet then 0 else (eprint_raw err)?
     Ok 1
@@ -76,42 +80,50 @@ def verify_doc_in_extract (doc_path : Str) (extract_dir : Str) (quiet : Bool) : 
       check_blocks_loop extract_dir "1" block_count quiet
 
 def verify_doc (doc_path : Str) (tmp_parent : Str) (quiet : Bool) : Result Int IoError :=
-  let (tf_c, _, _) := (exec "test" ["-f", doc_path])?
-  if tf_c != 0 then
+  if doc_path == "" then
     if quiet then
       Ok 1
     else
-      let msg := (exec_ok "awk" ["BEGIN { printf \"ERROR: document not found: %s\", ARGV[1] }", doc_path])?
-      let _ := (eprint_line msg)?
+      let _ := (eprint_line "ERROR: document not found: ")?
       Ok 1
   else
-    let (ts_c, _, _) := (exec "test" ["-s", doc_path])?
-    if ts_c != 0 then
+    let safe_path := (safe_awk_path doc_path)?
+    let (tf_c, _, _) := (exec "test" ["-f", safe_path])?
+    if tf_c != 0 then
       if quiet then
         Ok 1
       else
-        let msg := (exec_ok "awk" ["BEGIN { printf \"ERROR: document is empty: %s\", ARGV[1] }", doc_path])?
+        let msg := (exec_ok "awk" ["BEGIN { printf \"ERROR: document not found: %s\", ARGV[1] }", doc_path])?
         let _ := (eprint_line msg)?
         Ok 1
     else
-      let (mk_c, mk_out, _) := if tmp_parent == "" then
-        (exec "mktemp" ["-d"])?
-      else
-        let tmp_env := (exec_ok "awk" ["BEGIN { printf \"TMPDIR=%s\", ARGV[1] }", tmp_parent])?
-        (exec "env" [tmp_env, "mktemp", "-d"])?
-      if mk_c != 0 then
-        let _ := if quiet then 0 else (eprint_line "ERROR: mktemp -d failed")?
-        Ok 1
-      else
-        let extract_dir := (strip_nl mk_out)?
-        if extract_dir == "" then
-          Ok 1
-        else if extract_dir == "/" then
+      let (ts_c, _, _) := (exec "test" ["-s", safe_path])?
+      if ts_c != 0 then
+        if quiet then
           Ok 1
         else
-          let res := verify_doc_in_extract doc_path extract_dir quiet
-          let _ := exec "rm" ["-rf", "--", extract_dir]
-          res
+          let msg := (exec_ok "awk" ["BEGIN { printf \"ERROR: document is empty: %s\", ARGV[1] }", doc_path])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let (mk_c, mk_out, _) := if tmp_parent == "" then
+          (exec "mktemp" ["-d"])?
+        else
+          let tmp_env := (exec_ok "awk" ["BEGIN { printf \"TMPDIR=%s\", ARGV[1] }", tmp_parent])?
+          (exec "env" [tmp_env, "mktemp", "-d"])?
+        if mk_c != 0 then
+          let _ := if quiet then 0 else (eprint_line "ERROR: mktemp -d failed")?
+          Ok 1
+        else
+          let extract_dir := (strip_nl mk_out)?
+          if extract_dir == "" then
+            Ok 1
+          else if extract_dir == "/" then
+            Ok 1
+          else
+            let res := verify_doc_in_extract safe_path extract_dir quiet
+            let _ := exec "rm" ["-rf", "--", extract_dir]
+            res
 
 def expect_fail (label : Str) (path : Str) (subtmp : Str) : Result Bool IoError :=
   let rc := match verify_doc path subtmp true
