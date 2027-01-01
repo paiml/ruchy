@@ -1321,3 +1321,83 @@ fn eprint_refuses_secret_at_compile_time() {
         "expected secret-flow diagnostic, got: {err}"
     );
 }
+
+#[test]
+fn pure_string_and_parse_int_cli_and_transpiled_parity() {
+    let vec_prog = file(
+        "str-prims-vec.ruchy",
+        "def main : (Vec Str ?, Vec Str ?, Vec Str ?, Vec Str ?, Vec Str ?) := (str_split \"a,b,,c\" \",\", str_split \"aé😀\" \"\", str_split \"\" \"\", str_lines \"a\\r\\nb\\nc\\n\", str_lines \"\")\n",
+    );
+    let vec_want = (
+        OK,
+        "([\"a\", \"b\", \"\", \"c\"], [\"a\", \"é\", \"😀\"], [], [\"a\", \"b\", \"c\"], [])\n"
+            .to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &vec_prog]), vec_want);
+    assert_eq!(build_and_run(&vec_prog, "str-prims-vec-bin"), vec_want);
+
+    let str_prog = file(
+        "str-prims-str.ruchy",
+        "def main : Vec Str ? := [str_join \"-\" [\"a\", \"b\", \"c\"], str_join \"-\" [], str_trim \" \\t\\r\\nhi \\n\", str_replace \"a-b-a\" \"a\" \"xx\", str_slice \"héllo😀world\" 1 6, str_slice \"héllo😀\" 5 99, str_slice \"abc\" 2 2, str_slice \"abc\" 3 1, str_slice \"abc\" 10 20]\n",
+    );
+    let str_want = (
+        OK,
+        "[\"a-b-c\", \"\", \"hi\", \"xx-b-xx\", \"éllo😀\", \"😀\", \"\", \"\", \"\"]\n"
+            .to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &str_prog]), str_want);
+    assert_eq!(build_and_run(&str_prog, "str-prims-str-bin"), str_want);
+
+    // Demand-driven RUNTIME_STR is emitted without pulling in RUNTIME_IO.
+    let (status, rs, err) = ruchy(&["transpile", &str_prog]);
+    assert_eq!((status, err.as_str()), (OK, ""));
+    assert!(rs.contains("fn str_slice("), "missing RUNTIME_STR");
+    assert!(!rs.contains("fn read_file("), "unexpected RUNTIME_IO");
+
+    let bool_prog = file(
+        "str-prims-bool.ruchy",
+        "def main : Vec Bool ? := [str_contains \"hello\" \"ell\", str_contains \"hello\" \"xyz\", str_starts_with \"hello\" \"he\", str_starts_with \"hello\" \"lo\", str_ends_with \"hello\" \"lo\", str_ends_with \"hello\" \"he\"]\n",
+    );
+    let bool_want = (
+        OK,
+        "[true, false, true, false, true, false]\n".to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &bool_prog]), bool_want);
+    assert_eq!(build_and_run(&bool_prog, "str-prims-bool-bin"), bool_want);
+
+    let int_prog = file(
+        "str-prims-int.ruchy",
+        "def main : Vec (Result Int IoError) ? := [parse_int \"42\", parse_int \"-7\", parse_int \"9223372036854775807\", parse_int \"-9223372036854775808\", parse_int \"9223372036854775808\", parse_int \"-9223372036854775809\", parse_int \" 42\", parse_int \"\", parse_int \"abc\"]\n",
+    );
+    let int_want = (
+        OK,
+        "[Ok 42, Ok (-7), Ok 9223372036854775807, Ok (-9223372036854775808), Err NotText, Err NotText, Err NotText, Err NotText, Err NotText]\n".to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &int_prog]), int_want);
+    assert_eq!(build_and_run(&int_prog, "str-prims-int-bin"), int_want);
+
+    // Compile-time refusal of secret Str arguments for all 10 built-ins.
+    for (idx, body) in [
+        "def f (k : secret Str) : Vec Str ? := str_split k \",\"\n",
+        "def f (k : secret Str) : Vec Str ? := str_lines k\n",
+        "def f (k : secret Str) : Str := str_join k [\"a\"]\n",
+        "def f (k : secret Str) : Str := str_trim k\n",
+        "def f (k : secret Str) : Bool := str_contains k \"a\"\n",
+        "def f (k : secret Str) : Bool := str_starts_with k \"a\"\n",
+        "def f (k : secret Str) : Bool := str_ends_with k \"a\"\n",
+        "def f (k : secret Str) : Str := str_replace k \"a\" \"b\"\n",
+        "def f (k : secret Str) : Str := str_slice k 0 1\n",
+        "def f (k : secret Str) : Result Int IoError := parse_int k\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sec = file(&format!("str-prims-secret-{idx}.ruchy"), body);
+        let (status, _, _) = ruchy(&["check", &sec]);
+        assert_eq!(status, REJECTED, "expected secret Str refusal for {body}");
+    }
+}

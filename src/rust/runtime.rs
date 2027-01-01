@@ -872,12 +872,110 @@ const DET_MATH: &[&str] = &[
     "det_max_f64(",
 ];
 
+/// Demand-driven pure string and integer parsing helpers.
+const RUNTIME_STR: &str = r##"
+fn str_split(s: &str, sep: &str) -> Rc<Vec<Rc<str>>> {
+    let parts: Vec<Rc<str>> = if sep.is_empty() {
+        s.chars()
+            .map(|c| {
+                let mut buf = [0u8; 4];
+                Rc::from(&*c.encode_utf8(&mut buf))
+            })
+            .collect()
+    } else {
+        s.split(sep).map(Rc::from).collect()
+    };
+    Rc::new(parts)
+}
+
+fn str_lines(s: &str) -> Rc<Vec<Rc<str>>> {
+    Rc::new(s.lines().map(Rc::from).collect())
+}
+
+fn str_join(sep: &str, xs: &[Rc<str>]) -> Rc<str> {
+    let mut out = String::new();
+    for (i, item) in xs.iter().enumerate() {
+        if i > 0 {
+            out.push_str(sep);
+        }
+        out.push_str(item);
+    }
+    Rc::from(out)
+}
+
+fn str_trim(s: &str) -> Rc<str> {
+    Rc::from(s.trim())
+}
+
+fn str_contains(s: &str, needle: &str) -> bool {
+    s.contains(needle)
+}
+
+fn str_starts_with(s: &str, prefix: &str) -> bool {
+    s.starts_with(prefix)
+}
+
+fn str_ends_with(s: &str, suffix: &str) -> bool {
+    s.ends_with(suffix)
+}
+
+fn str_replace(s: &str, from: &str, to: &str) -> Rc<str> {
+    Rc::from(s.replace(from, to))
+}
+
+fn str_slice(s: &str, start: u64, end: u64) -> Rc<str> {
+    if start >= end {
+        return Rc::from("");
+    }
+    let Ok(start) = <usize as std::convert::TryFrom<u64>>::try_from(start) else {
+        return Rc::from("");
+    };
+    let end = <usize as std::convert::TryFrom<u64>>::try_from(end).unwrap_or(usize::MAX);
+    let mut byte_start = None;
+    let mut byte_end = s.len();
+    for (ci, (bi, _)) in s.char_indices().enumerate() {
+        if ci == start {
+            byte_start = Some(bi);
+        }
+        if ci == end {
+            byte_end = bi;
+            break;
+        }
+    }
+    match byte_start {
+        Some(bs) => Rc::from(&s[bs..byte_end]),
+        None => Rc::from(""),
+    }
+}
+
+fn parse_int(s: &str) -> Result<Result<i64, u32>, Fault> {
+    Ok(match s.parse::<i64>() {
+        Ok(n) => Ok(n),
+        Err(_) => Err(2),
+    })
+}
+"##;
+
+const STR: &[&str] = &[
+    "str_split(",
+    "str_lines(",
+    "str_join(",
+    "str_trim(",
+    "str_contains(",
+    "str_starts_with(",
+    "str_ends_with(",
+    "str_replace(",
+    "str_slice(",
+    "parse_int(",
+];
+
 /// The parts of the runtime in the order they are written, each with the
 /// names that need it.
 const PARTS: &[(&[&str], &str)] = &[
     (IO, RUNTIME_IO),
     (PROC, RUNTIME_PROC),
     (&["json_get("], RUNTIME_JSON),
+    (STR, RUNTIME_STR),
     (&["matches("], RUNTIME_MATCHES),
     (&["Held<"], super::held::RUNTIME_HELD),
     (WHOLE, RUNTIME_WHOLE),
@@ -903,7 +1001,11 @@ pub(super) fn assemble_runtime(body: &str, kernels: &str) -> String {
     if aprender || has(&["at(", "rows(", "zeros", "fill", "try_from("]) {
         rt.push_str("use std::convert::TryFrom;\n");
     }
-    if aprender || need_io || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::", "Held<"]) {
+    if aprender
+        || need_io
+        || has(STR)
+        || has(&["zeros", "fill", "zip(", "each(", "Rc<", "Rc::", "Held<"])
+    {
         rt.push_str("use std::rc::Rc;\n");
     }
     rt.push_str(RUNTIME_CORE);

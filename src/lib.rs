@@ -79,6 +79,7 @@ pub mod rust;
 mod search;
 pub mod sites;
 mod stack;
+mod str_prims;
 mod temp;
 mod total;
 pub mod typed;

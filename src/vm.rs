@@ -1196,6 +1196,16 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         Prim::WrappingAdd | Prim::WrappingSub | Prim::WrappingMul => wrapped(prim, args)?,
         Prim::Sum => summed(&args[0])?,
         Prim::JsonGet => json_get(&args[0], &args[1])?,
+        Prim::StrSplit
+        | Prim::StrLines
+        | Prim::StrJoin
+        | Prim::StrTrim
+        | Prim::StrContains
+        | Prim::StrStartsWith
+        | Prim::StrEndsWith
+        | Prim::StrReplace
+        | Prim::StrSlice
+        | Prim::ParseInt => crate::str_prims::call(prim, args)?,
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
         _ => crate::aprender::call(prim, args)

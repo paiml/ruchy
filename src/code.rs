@@ -161,6 +161,16 @@ pub(crate) enum Prim {
     Pipe,
     ExecTimeout,
     JsonGet,
+    StrSplit,
+    StrLines,
+    StrJoin,
+    StrTrim,
+    StrContains,
+    StrStartsWith,
+    StrEndsWith,
+    StrReplace,
+    StrSlice,
+    ParseInt,
     /// The call of a tool on another server.
     McpCall,
 }
@@ -304,6 +314,16 @@ impl Prim {
             "pipe" => Prim::Pipe,
             "exec_timeout" => Prim::ExecTimeout,
             "json_get" => Prim::JsonGet,
+            "str_split" => Prim::StrSplit,
+            "str_lines" => Prim::StrLines,
+            "str_join" => Prim::StrJoin,
+            "str_trim" => Prim::StrTrim,
+            "str_contains" => Prim::StrContains,
+            "str_starts_with" => Prim::StrStartsWith,
+            "str_ends_with" => Prim::StrEndsWith,
+            "str_replace" => Prim::StrReplace,
+            "str_slice" => Prim::StrSlice,
+            "parse_int" => Prim::ParseInt,
             "tool" => Prim::McpCall,
             _ => return None,
         })
@@ -370,7 +390,10 @@ impl Prim {
             | Prim::RemoveFile
             | Prim::Exit
             | Prim::Print
-            | Prim::Eprint => 1,
+            | Prim::Eprint
+            | Prim::StrLines
+            | Prim::StrTrim
+            | Prim::ParseInt => 1,
             Prim::Map
             | Prim::Fill
             | Prim::Fin
@@ -404,7 +427,12 @@ impl Prim {
             | Prim::AppendFile
             | Prim::Exec
             | Prim::ExecOk
-            | Prim::JsonGet => 2,
+            | Prim::JsonGet
+            | Prim::StrSplit
+            | Prim::StrJoin
+            | Prim::StrContains
+            | Prim::StrStartsWith
+            | Prim::StrEndsWith => 2,
             Prim::Fold
             | Prim::ClampF64
             | Prim::LerpF64
@@ -421,7 +449,9 @@ impl Prim {
             | Prim::Irfft
             | Prim::Dft
             | Prim::Reshape
-            | Prim::ExecTimeout => 3,
+            | Prim::ExecTimeout
+            | Prim::StrReplace
+            | Prim::StrSlice => 3,
             Prim::QrSolve
             | Prim::Fft2
             | Prim::Matmul

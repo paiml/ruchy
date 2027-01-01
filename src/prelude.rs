@@ -502,6 +502,16 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         false,
     ),
     ("json_get", "Str -> Str -> Result Str IoError", false),
+    ("str_split", "Str -> Str -> Vec Str ?", false),
+    ("str_lines", "Str -> Vec Str ?", false),
+    ("str_join", "Str -> Vec Str ? -> Str", false),
+    ("str_trim", "Str -> Str", false),
+    ("str_contains", "Str -> Str -> Bool", false),
+    ("str_starts_with", "Str -> Str -> Bool", false),
+    ("str_ends_with", "Str -> Str -> Bool", false),
+    ("str_replace", "Str -> Str -> Str -> Str", false),
+    ("str_slice", "Str -> Nat -> Nat -> Str", false),
+    ("parse_int", "Str -> Result Int IoError", false),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the
