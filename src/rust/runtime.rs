@@ -1219,6 +1219,139 @@ fn ruchy_str_parse_int(s: &str) -> Result<Result<i64, u32>, Fault> {
         Err(_) => Err(2),
     })
 }
+
+fn ruchy_str_int_to_str(n: i64) -> Rc<str> {
+    Rc::from(n.to_string())
+}
+
+fn ruchy_str_nat_to_str(n: u64) -> Rc<str> {
+    Rc::from(n.to_string())
+}
+
+fn ruchy_str_path_join(a: &str, b: &str) -> Rc<str> {
+    if b.is_empty() {
+        return Rc::from(a);
+    }
+    if a.is_empty() || b.starts_with('/') {
+        return Rc::from(b);
+    }
+    let trimmed = a.trim_end_matches('/');
+    if trimmed.is_empty() {
+        Rc::from(format!("/{b}"))
+    } else {
+        Rc::from(format!("{trimmed}/{b}"))
+    }
+}
+
+fn ruchy_str_path_dirname(s: &str) -> Rc<str> {
+    if s.is_empty() {
+        return Rc::from("");
+    }
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Rc::from("/");
+    }
+    match trimmed.rfind('/') {
+        None => Rc::from("."),
+        Some(0) => Rc::from("/"),
+        Some(idx) => {
+            let parent = trimmed[..idx].trim_end_matches('/');
+            Rc::from(if parent.is_empty() { "/" } else { parent })
+        }
+    }
+}
+
+fn ruchy_str_path_basename(s: &str) -> Rc<str> {
+    if s.is_empty() {
+        return Rc::from("");
+    }
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Rc::from("/");
+    }
+    match trimmed.rfind('/') {
+        None => Rc::from(trimmed),
+        Some(idx) => Rc::from(&trimmed[idx + 1..]),
+    }
+}
+
+fn ruchy_str_path_ext(s: &str) -> Rc<str> {
+    let base = ruchy_str_path_basename(s);
+    if base.is_empty() || &*base == "/" || &*base == "." || &*base == ".." {
+        return Rc::from("");
+    }
+    match base.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < base.len() => Rc::from(&base[dot + 1..]),
+        _ => Rc::from(""),
+    }
+}
+
+fn ruchy_str_match_glob(text: &str, pattern: &str) -> bool {
+    fn class_match(pat: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
+        let mut j = start + 1;
+        let negate = matches!(pat.get(j), Some('!' | '^'));
+        if negate { j += 1; }
+        let first = j;
+        let mut matched = false;
+        while j < pat.len() {
+            if pat[j] == ']' && j > first {
+                return Some((if negate { !matched } else { matched }, j + 1));
+            }
+            let lo = pat[j];
+            if j + 2 < pat.len() && pat[j + 1] == '-' && pat[j + 2] != ']' {
+                if lo <= ch && ch <= pat[j + 2] { matched = true; }
+                j += 3;
+            } else {
+                if lo == ch { matched = true; }
+                j += 1;
+            }
+        }
+        None
+    }
+    fn atom_match(pat: &[char], pi: usize, ch: char) -> Option<usize> {
+        match pat[pi] {
+            '?' => Some(pi + 1),
+            '\\' => if pi + 1 < pat.len() { (pat[pi + 1] == ch).then_some(pi + 2) } else { ('\\' == ch).then_some(pi + 1) },
+            '[' => match class_match(pat, pi, ch) {
+                Some((true, next)) => Some(next),
+                Some((false, _)) => None,
+                None => ('[' == ch).then_some(pi + 1),
+            },
+            lit => (lit == ch).then_some(pi + 1),
+        }
+    }
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if pi < p.len() {
+            if let Some(next_pi) = atom_match(&p, pi, t[ti]) {
+                pi = next_pi;
+                ti += 1;
+            } else if let Some(sp) = star_p {
+                star_t += 1;
+                ti = star_t;
+                pi = sp + 1;
+            } else {
+                return false;
+            }
+        } else if let Some(sp) = star_p {
+            star_t += 1;
+            ti = star_t;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' { pi += 1; }
+    pi == p.len()
+}
 "##;
 
 const STR: &[&str] = &["ruchy_str_"];

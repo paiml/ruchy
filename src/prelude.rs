@@ -521,6 +521,13 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("str_replace", "Str -> Str -> Str -> Str", false),
     ("str_slice", "Str -> Nat -> Nat -> Str", false),
     ("parse_int", "Str -> Result Int IoError", false),
+    ("int_to_str", "Int -> Str", false),
+    ("nat_to_str", "Nat -> Str", false),
+    ("path_join", "Str -> Str -> Str", false),
+    ("path_dirname", "Str -> Str", false),
+    ("path_basename", "Str -> Str", false),
+    ("path_ext", "Str -> Str", false),
+    ("str_match_glob", "Str -> Str -> Bool", false),
     // The call of a tool on another server. Only the parser writes it:
     // `tool` is a keyword, so no program can name it. Its arguments
     // are the address, the name of the tool, the names of the

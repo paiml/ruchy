@@ -276,6 +276,13 @@ impl<'m> Emit<'m> {
             "str_replace" => format!("{{ let s = {}; let from = {}; let to = {}; ruchy_str_replace(&s, &from, &to) }}", arg(0)?, arg(1)?, arg(2)?),
             "str_slice" => format!("{{ let s = {}; let start = {}; let end = {}; ruchy_str_slice(&s, start, end) }}", arg(0)?, arg(1)?, arg(2)?),
             "parse_int" => self.io(&format!("ruchy_str_parse_int(&{})", arg(0)?), ret)?,
+            "int_to_str" => format!("ruchy_str_int_to_str({})", arg(0)?),
+            "nat_to_str" => format!("ruchy_str_nat_to_str({})", arg(0)?),
+            "path_join" => format!("{{ let a = {}; let b = {}; ruchy_str_path_join(&a, &b) }}", arg(0)?, arg(1)?),
+            "path_dirname" => format!("ruchy_str_path_dirname(&{})", arg(0)?),
+            "path_basename" => format!("ruchy_str_path_basename(&{})", arg(0)?),
+            "path_ext" => format!("ruchy_str_path_ext(&{})", arg(0)?),
+            "str_match_glob" => format!("{{ let text = {}; let pat = {}; ruchy_str_match_glob(&text, &pat) }}", arg(0)?, arg(1)?),
             "secret.matches" => format!("{{ let secret = {}; let public = {}; matches(&secret, &public) }}", arg(0)?, arg(1)?),
             "trsm" => {
                 let (tri_ty, diag_ty) = (self.made(tys[3]), self.made(tys[4]));
