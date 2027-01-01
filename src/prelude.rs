@@ -482,6 +482,15 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("write_file", "Str -> Str -> Result Nat IoError", false),
     ("append_file", "Str -> Str -> Result Nat IoError", false),
     ("remove_file", "Str -> Result () IoError", false),
+    ("path_exists", "Str -> Result Bool IoError", false),
+    ("is_file", "Str -> Result Bool IoError", false),
+    ("is_dir", "Str -> Result Bool IoError", false),
+    ("list_dir", "Str -> Result (Vec Str ?) IoError", false),
+    ("mkdir_p", "Str -> Result () IoError", false),
+    ("cwd", "() -> Result Str IoError", false),
+    ("realpath", "Str -> Result Str IoError", false),
+    ("mktemp_dir", "Str -> Result Str IoError", false),
+    ("remove_temp_dir", "Str -> Result () IoError", false),
     ("exit", "Int -> Result () IoError", false),
     ("print", "Str -> Result Nat IoError", false),
     ("eprint", "Str -> Result Nat IoError", false),
@@ -531,7 +540,9 @@ pub(crate) fn effects(name: &str) -> Effects {
     match name {
         "tool" | "declassify.authorization" => Effects::MCP,
         "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "write_file"
-        | "append_file" | "remove_file" | "exit" | "print" | "eprint" => Effects::IO,
+        | "append_file" | "remove_file" | "path_exists" | "is_file" | "is_dir" | "list_dir"
+        | "mkdir_p" | "cwd" | "realpath" | "mktemp_dir" | "remove_temp_dir" | "exit" | "print"
+        | "eprint" => Effects::IO,
         "exec" | "exec_ok" | "pipe" | "exec_timeout" => Effects::EXEC,
         _ => Effects::PURE,
     }

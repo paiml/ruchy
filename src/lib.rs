@@ -38,6 +38,7 @@ pub mod det_math;
 pub mod effect;
 pub mod english;
 mod floats;
+mod fs_prims;
 mod io;
 pub mod ir;
 #[cfg(all(

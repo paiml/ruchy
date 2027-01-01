@@ -162,7 +162,7 @@ impl RustSchedule {
 }
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 145] = [
+pub const PRIMS: [&str; 154] = [
     "sum",
     "map",
     "fold",
@@ -241,6 +241,15 @@ pub const PRIMS: [&str; 145] = [
     "write_file",
     "append_file",
     "remove_file",
+    "path_exists",
+    "is_file",
+    "is_dir",
+    "list_dir",
+    "mkdir_p",
+    "cwd",
+    "realpath",
+    "mktemp_dir",
+    "remove_temp_dir",
     "exit",
     "exec",
     "exec_ok",

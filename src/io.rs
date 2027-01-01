@@ -37,6 +37,15 @@ pub(crate) fn call(
         Prim::WriteFile => write_file(&args[0], &args[1]),
         Prim::AppendFile => append_file(&args[0], &args[1]),
         Prim::RemoveFile => remove_file(&args[0]),
+        Prim::PathExists
+        | Prim::IsFile
+        | Prim::IsDir
+        | Prim::ListDir
+        | Prim::MkdirP
+        | Prim::Cwd
+        | Prim::Realpath
+        | Prim::MktempDir
+        | Prim::RemoveTempDir => return crate::fs_prims::call(prim, args),
         Prim::Exit => exit(&args[0]),
         Prim::Print => print(&args[0], out),
         Prim::Eprint => eprint(&args[0]),
