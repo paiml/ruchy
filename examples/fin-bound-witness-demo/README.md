@@ -48,6 +48,6 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --verify-all
 cargo run -- --print-digests
-bash scripts/verify-fin-bound-witness-demo.sh --self-test
-bash scripts/verify-fin-bound-witness-demo.sh --check
+ruchy run scripts/verify-fin-bound-witness-demo.ruchy -- --self-test
+ruchy run scripts/verify-fin-bound-witness-demo.ruchy -- --check
 ```

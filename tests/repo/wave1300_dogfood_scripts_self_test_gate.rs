@@ -117,4 +117,6 @@ wave1300_ruchy_script_gate! {
     wave1300_verify_lang_next_compiler_demo => "scripts/verify-lang-next-compiler-demo.ruchy",
     wave1300_verify_diet_spec_ledger => "scripts/verify-diet-spec-ledger.ruchy",
     wave1300_verify_error_oracle_demo => "scripts/verify-error-oracle-demo.ruchy",
+    wave1300_verify_fin_bound_witness_demo => "scripts/verify-fin-bound-witness-demo.ruchy",
+    wave1300_verify_lean_proof_obligations => "scripts/verify-lean-proof-obligations.ruchy",
 }
