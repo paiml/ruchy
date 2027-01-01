@@ -108,7 +108,7 @@ exists — `../ruchy-book`, `../ruchy-cookbook`, `../rosetta-ruchy`,
 `ruchy` has cost this project a whole session before).
 
 A **missing corpus is recorded, never silently skipped**: it lands in
-`missing_corpora` with the path that was looked for. `scripts/book-corpus.sh`
+`missing_corpora` with the path that was looked for. `scripts/book-corpus.ruchy`
 already performs exactly this enumeration and prints
 `files=N pass=N fail=N missing_corpora=[…]`; the lane uses it and adds the
 per-file detail.

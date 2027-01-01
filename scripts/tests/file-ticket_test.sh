@@ -1,9 +1,10 @@
 #!/bin/bash
-# Tests for scripts/file-ticket.sh against a stub `gh` (no network). ruchy#310.
+# Tests for scripts/file-ticket.ruchy against a stub `gh` (no network). ruchy#310.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SCRIPT="$HERE/../file-ticket.sh"
+SCRIPT="$HERE/../file-ticket.ruchy"
+RUCHY_CMD="${RUCHY:-ruchy}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 BODY="$WORK/body.md"; echo "body" > "$BODY"
@@ -34,7 +35,7 @@ chmod +x "$WORK/bin/gh"
 
 run() { # run <expect-exit> <name> <args...> ; env set by caller
   local want="$1" name="$2"; shift 2
-  STUB_LOG="$WORK/log" PATH="$WORK/bin:$PATH" bash "$SCRIPT" "$@" >"$WORK/out" 2>&1
+  STUB_LOG="$WORK/log" PATH="$WORK/bin:$PATH" "$RUCHY_CMD" run "$SCRIPT" -- "$@" >"$WORK/out" 2>&1
   local got=$?
   if [ "$got" = "$want" ]; then PASS=$((PASS+1)); echo "ok   $name"
   else FAIL=$((FAIL+1)); echo "FAIL $name (exit $got, want $want)"; cat "$WORK/out"; fi

@@ -1,4 +1,4 @@
-//! Release-policy, examples, and book-corpus scripts syntax and self-test gate.
+//! Release-policy and examples scripts syntax and self-test gate.
 
 use std::process::Command;
 
@@ -9,10 +9,6 @@ fn tracka_policy_and_corpus_scripts_pass_syntax_and_self_test() {
         (
             "scripts/examples.sh",
             "SELF-TEST OK: examples.sh self-test passed",
-        ),
-        (
-            "scripts/book-corpus.sh",
-            "SELF-TEST OK: book-corpus.sh self-test passed",
         ),
     ] {
         let syn = Command::new("bash")

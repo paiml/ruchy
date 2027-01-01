@@ -29,7 +29,7 @@ The repo caps open tickets at 50. Every new ticket is filed complete, in the sam
 File with the helper, which refuses without a parent and at the cap:
 
 ```bash
-scripts/file-ticket.sh --parent <N> --title "..." --body-file body.md [--dry-run]
+ruchy run scripts/file-ticket.ruchy -- --parent <N> --title "..." --body-file body.md [--dry-run]
 ```
 
 ## Pull Requests
