@@ -558,6 +558,131 @@ fn fs_remove_temp_dir(path: &str) -> Result<Result<(), u32>, Fault> {
         Err(e) => refused(&e),
     }
 }
+
+fn fs_file_size(path: &str) -> Result<Result<u64, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Ok(meta.len())),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_is_symlink(path: &str) -> Result<Result<bool, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Ok(meta.file_type().is_symlink())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ok(false)),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_is_executable(path: &str) -> Result<Result<bool, u32>, Fault> {
+    if !fs_valid_path(path) {
+        return Ok(Err(1));
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(Err(1))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(path) {
+            Ok(meta) => Ok(Ok(meta.is_file() && (meta.mode() & 0o111) != 0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Ok(false)),
+            Err(e) => refused(&e),
+        }
+    }
+}
+
+fn fs_chmod_mode(path: &str, mode: u64) -> Result<Result<(), u32>, Fault> {
+    if !fs_valid_path(path) || mode > 0o7777 {
+        return Ok(Err(1));
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(Err(1))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32)) {
+            Ok(()) => Ok(Ok(())),
+            Err(e) => refused(&e),
+        }
+    }
+}
+
+fn fs_copy_file(src: &str, dst: &str) -> Result<Result<u64, u32>, Fault> {
+    if !fs_valid_path(src) || !fs_valid_path(dst) {
+        return Ok(Err(1));
+    }
+    match std::fs::copy(src, dst) {
+        Ok(bytes) => Ok(Ok(bytes)),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_rename_file(src: &str, dst: &str) -> Result<Result<(), u32>, Fault> {
+    if !fs_valid_path(src) || !fs_valid_path(dst) {
+        return Ok(Err(1));
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(Ok(())),
+        Err(e) => refused(&e),
+    }
+}
+
+fn fs_walk_dir(root: &str) -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
+    const MAX_WALK_DEPTH: usize = 128;
+    const MAX_WALK_ENTRIES: usize = 100_000;
+    if !fs_valid_path(root) {
+        return Ok(Err(1));
+    }
+    match std::fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(Err(3)),
+        Err(e) => return refused(&e),
+    }
+    let mut stack = vec![(std::path::PathBuf::from(root), String::new(), 0usize)];
+    let mut out = Vec::new();
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) => return refused(&e),
+        };
+        for item in entries {
+            let entry = match item {
+                Ok(e) => e,
+                Err(e) => return refused(&e),
+            };
+            let Ok(name) = entry.file_name().into_string() else {
+                return Ok(Err(2));
+            };
+            if out.len() >= MAX_WALK_ENTRIES {
+                return Ok(Err(3));
+            }
+            let rel = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+            let ft = match entry.file_type() {
+                Ok(t) => t,
+                Err(e) => return refused(&e),
+            };
+            if ft.is_dir() && !ft.is_symlink() {
+                if depth >= MAX_WALK_DEPTH {
+                    return Ok(Err(3));
+                }
+                stack.push((entry.path(), rel.clone(), depth + 1));
+            }
+            out.push(rel);
+        }
+    }
+    out.sort();
+    Ok(Ok(Rc::new(out.into_iter().map(Rc::from).collect())))
+}
 "##;
 
 /// Demand-driven process helpers (direct OS exec without a shell).

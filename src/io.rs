@@ -47,7 +47,14 @@ pub(crate) fn call(
         | Prim::Cwd
         | Prim::Realpath
         | Prim::MktempDir
-        | Prim::RemoveTempDir => return crate::fs_prims::call(prim, args),
+        | Prim::RemoveTempDir
+        | Prim::FileSize
+        | Prim::IsSymlink
+        | Prim::IsExecutable
+        | Prim::ChmodMode
+        | Prim::CopyFile
+        | Prim::RenameFile
+        | Prim::WalkDir => return crate::fs_prims::call(prim, args),
         Prim::Exit => exit(&args[0]),
         Prim::Print => print(&args[0], out),
         Prim::Eprint => eprint(&args[0]),

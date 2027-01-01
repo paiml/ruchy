@@ -109,6 +109,13 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Option<Result<Value, Fault>> {
         Prim::Realpath => realpath(&args[0]),
         Prim::MktempDir => mktemp_dir(&args[0]),
         Prim::RemoveTempDir => remove_temp_dir(&args[0]),
+        Prim::FileSize => file_size(&args[0]),
+        Prim::IsSymlink => is_symlink(&args[0]),
+        Prim::IsExecutable => is_executable(&args[0]),
+        Prim::ChmodMode => chmod_mode(&args[0], &args[1]),
+        Prim::CopyFile => copy_file(&args[0], &args[1]),
+        Prim::RenameFile => rename_file(&args[0], &args[1]),
+        Prim::WalkDir => walk_dir(&args[0]),
         _ => return None,
     })
 }
@@ -297,5 +304,268 @@ fn remove_temp_dir(path: &Value) -> Result<Value, Fault> {
     match std::fs::remove_dir_all(&key) {
         Ok(()) => Ok(variant(OK, vec![Value::agg(Vec::new())])),
         Err(e) => refused(&e),
+    }
+}
+
+fn nat_arg(v: &Value, name: &str) -> Result<u64, Fault> {
+    match v {
+        Value::Nat(n) => Ok(*n),
+        _ => Err(bad(&format!("`{name}` given a value that is not a Nat"))),
+    }
+}
+
+fn file_size(path: &Value) -> Result<Value, Fault> {
+    let path = text(path)?;
+    if !valid_path(path) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(variant(OK, vec![Value::Nat(meta.len())])),
+        Err(e) => refused(&e),
+    }
+}
+
+fn is_symlink(path: &Value) -> Result<Value, Fault> {
+    let path = text(path)?;
+    if !valid_path(path) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => Ok(variant(
+            OK,
+            vec![Value::Bool(meta.file_type().is_symlink())],
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(variant(OK, vec![Value::Bool(false)])),
+        Err(e) => refused(&e),
+    }
+}
+
+fn is_executable(path: &Value) -> Result<Value, Fault> {
+    let path = text(path)?;
+    if !valid_path(path) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(err(DENIED, Vec::new()))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match std::fs::metadata(path) {
+            Ok(meta) => Ok(variant(
+                OK,
+                vec![Value::Bool(meta.is_file() && (meta.mode() & 0o111) != 0)],
+            )),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(variant(OK, vec![Value::Bool(false)])),
+            Err(e) => refused(&e),
+        }
+    }
+}
+
+fn chmod_mode(path: &Value, mode: &Value) -> Result<Value, Fault> {
+    let path = text(path)?;
+    let mode = nat_arg(mode, "chmod_mode")?;
+    if !valid_path(path) || mode > 0o7777 {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(err(DENIED, Vec::new()))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(mode as u32);
+        match std::fs::set_permissions(path, perms) {
+            Ok(()) => Ok(variant(OK, vec![Value::agg(Vec::new())])),
+            Err(e) => refused(&e),
+        }
+    }
+}
+
+fn copy_file(src: &Value, dst: &Value) -> Result<Value, Fault> {
+    let (src, dst) = (text(src)?, text(dst)?);
+    if !valid_path(src) || !valid_path(dst) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::copy(src, dst) {
+        Ok(bytes) => Ok(variant(OK, vec![Value::Nat(bytes)])),
+        Err(e) => refused(&e),
+    }
+}
+
+fn rename_file(src: &Value, dst: &Value) -> Result<Value, Fault> {
+    let (src, dst) = (text(src)?, text(dst)?);
+    if !valid_path(src) || !valid_path(dst) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(variant(OK, vec![Value::agg(Vec::new())])),
+        Err(e) => refused(&e),
+    }
+}
+
+const MAX_WALK_DEPTH: usize = 128;
+const MAX_WALK_ENTRIES: usize = 100_000;
+
+fn walk_dir_step(
+    dir: &Path,
+    prefix: &str,
+    depth: usize,
+    stack: &mut Vec<(PathBuf, String, usize)>,
+    out: &mut Vec<String>,
+) -> Result<Result<(), u32>, std::io::Error> {
+    for item in std::fs::read_dir(dir)? {
+        let entry = item?;
+        let Ok(name) = entry.file_name().into_string() else {
+            return Ok(Err(NOT_TEXT));
+        };
+        if out.len() >= MAX_WALK_ENTRIES {
+            return Ok(Err(IO_FAILED));
+        }
+        let rel = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
+        let ft = entry.file_type()?;
+        if ft.is_dir() && !ft.is_symlink() {
+            if depth >= MAX_WALK_DEPTH {
+                return Ok(Err(IO_FAILED));
+            }
+            stack.push((entry.path(), rel.clone(), depth + 1));
+        }
+        out.push(rel);
+    }
+    Ok(Ok(()))
+}
+
+fn walk_dir(root: &Value) -> Result<Value, Fault> {
+    let root = text(root)?;
+    if !valid_path(root) {
+        return Ok(err(DENIED, Vec::new()));
+    }
+    match std::fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return Ok(err(IO_FAILED, Vec::new())),
+        Err(e) => return refused(&e),
+    }
+    let mut stack = vec![(PathBuf::from(root), String::new(), 0usize)];
+    let mut out = Vec::new();
+    while let Some((dir, prefix, depth)) = stack.pop() {
+        match walk_dir_step(&dir, &prefix, depth, &mut stack, &mut out) {
+            Ok(Ok(())) => {}
+            Ok(Err(code)) => return Ok(err(code, Vec::new())),
+            Err(e) => return refused(&e),
+        }
+    }
+    out.sort();
+    let items = out.into_iter().map(|s| Value::Str(Rc::from(s))).collect();
+    Ok(variant(OK, vec![Value::agg(items)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::equal;
+
+    fn s(text: &str) -> Value {
+        Value::Str(Rc::from(text))
+    }
+
+    fn is(got: Value, want: Value) {
+        assert_eq!(equal(&got, &want), Some(true));
+    }
+
+    #[test]
+    fn fs_meta_ops_and_walk_dir_work() {
+        let Value::Variant(OK, fields) = mktemp_dir(&s("ruchy-fs-pr3")).unwrap() else {
+            panic!("mktemp_dir failed");
+        };
+        let Value::Str(root) = &fields[0] else {
+            panic!("expected Str");
+        };
+        let root_p = PathBuf::from(&**root);
+        let src_p = root_p.join("a.txt");
+        let dst_p = root_p.join("b.txt");
+        let ren_p = root_p.join("c.txt");
+        let sub_p = root_p.join("sub");
+        std::fs::create_dir_all(&sub_p).unwrap();
+        std::fs::write(&src_p, "hello").unwrap();
+        std::fs::write(sub_p.join("z.txt"), "z").unwrap();
+
+        is(
+            file_size(&s(&src_p.to_string_lossy())).unwrap(),
+            variant(OK, vec![Value::Nat(5)]),
+        );
+        is(
+            copy_file(&s(&src_p.to_string_lossy()), &s(&dst_p.to_string_lossy())).unwrap(),
+            variant(OK, vec![Value::Nat(5)]),
+        );
+        is(
+            rename_file(&s(&dst_p.to_string_lossy()), &s(&ren_p.to_string_lossy())).unwrap(),
+            variant(OK, vec![Value::agg(Vec::new())]),
+        );
+        is(
+            is_symlink(&s(&src_p.to_string_lossy())).unwrap(),
+            variant(OK, vec![Value::Bool(false)]),
+        );
+        is(
+            chmod_mode(&s(&src_p.to_string_lossy()), &Value::Nat(0o10000)).unwrap(),
+            err(DENIED, Vec::new()),
+        );
+
+        #[cfg(unix)]
+        {
+            is(
+                chmod_mode(&s(&src_p.to_string_lossy()), &Value::Nat(0o644)).unwrap(),
+                variant(OK, vec![Value::agg(Vec::new())]),
+            );
+            is(
+                is_executable(&s(&src_p.to_string_lossy())).unwrap(),
+                variant(OK, vec![Value::Bool(false)]),
+            );
+            is(
+                chmod_mode(&s(&src_p.to_string_lossy()), &Value::Nat(0o755)).unwrap(),
+                variant(OK, vec![Value::agg(Vec::new())]),
+            );
+            is(
+                is_executable(&s(&src_p.to_string_lossy())).unwrap(),
+                variant(OK, vec![Value::Bool(true)]),
+            );
+            let link_p = sub_p.join("loop_root");
+            std::os::unix::fs::symlink(&root_p, &link_p).unwrap();
+            is(
+                is_symlink(&s(&link_p.to_string_lossy())).unwrap(),
+                variant(OK, vec![Value::Bool(true)]),
+            );
+        }
+
+        let walked = walk_dir(&s(root)).unwrap();
+        let Value::Variant(OK, wfields) = walked else {
+            panic!("walk_dir failed");
+        };
+        let Value::Agg(items) = &wfields[0] else {
+            panic!("expected Vec Str");
+        };
+        let names: Vec<String> = items
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => s.to_string(),
+                _ => panic!("expected Str"),
+            })
+            .collect();
+        assert!(names.contains(&"a.txt".to_string()));
+        assert!(names.contains(&"c.txt".to_string()));
+        assert!(names.contains(&"sub".to_string()));
+        assert!(names.contains(&"sub/z.txt".to_string()));
+        #[cfg(unix)]
+        assert!(names.contains(&"sub/loop_root".to_string()));
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+
+        let _ = remove_temp_dir(&s(root)).unwrap();
     }
 }

@@ -166,6 +166,13 @@ pub(crate) enum Prim {
     Realpath,
     MktempDir,
     RemoveTempDir,
+    FileSize,
+    IsSymlink,
+    IsExecutable,
+    ChmodMode,
+    CopyFile,
+    RenameFile,
+    WalkDir,
     Exit,
     Print,
     Eprint,
@@ -331,6 +338,13 @@ impl Prim {
             "realpath" => Prim::Realpath,
             "mktemp_dir" => Prim::MktempDir,
             "remove_temp_dir" => Prim::RemoveTempDir,
+            "file_size" => Prim::FileSize,
+            "is_symlink" => Prim::IsSymlink,
+            "is_executable" => Prim::IsExecutable,
+            "chmod_mode" => Prim::ChmodMode,
+            "copy_file" => Prim::CopyFile,
+            "rename_file" => Prim::RenameFile,
+            "walk_dir" => Prim::WalkDir,
             "exit" => Prim::Exit,
             "print" => Prim::Print,
             "eprint" => Prim::Eprint,
@@ -425,6 +439,10 @@ impl Prim {
             | Prim::Realpath
             | Prim::MktempDir
             | Prim::RemoveTempDir
+            | Prim::FileSize
+            | Prim::IsSymlink
+            | Prim::IsExecutable
+            | Prim::WalkDir
             | Prim::Exit
             | Prim::Print
             | Prim::Eprint
@@ -462,6 +480,9 @@ impl Prim {
             | Prim::SecretMatches
             | Prim::WriteFile
             | Prim::AppendFile
+            | Prim::ChmodMode
+            | Prim::CopyFile
+            | Prim::RenameFile
             | Prim::Exec
             | Prim::ExecOk
             | Prim::JsonGet

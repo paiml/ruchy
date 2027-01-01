@@ -1133,6 +1133,13 @@ impl Vm<'_> {
             | Prim::Realpath
             | Prim::MktempDir
             | Prim::RemoveTempDir
+            | Prim::FileSize
+            | Prim::IsSymlink
+            | Prim::IsExecutable
+            | Prim::ChmodMode
+            | Prim::CopyFile
+            | Prim::RenameFile
+            | Prim::WalkDir
             | Prim::Exit
             | Prim::Print
             | Prim::Eprint
