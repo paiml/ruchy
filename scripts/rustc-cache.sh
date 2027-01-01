@@ -10,6 +10,153 @@
 # neither is a program that came with a warning. A program taken from the folder names, where it
 # panics, the folder its text was in when it was built.
 set -euo pipefail
+
+SELF_TEST_TMP=""
+
+run_self_test() {
+    local script_path stub_rustc cache_dir calls_file work_dir rc calls_before calls_after err_val bypass_src
+    script_path=$(realpath -- "$0")
+
+    SELF_TEST_TMP=$(mktemp -d)
+    trap 'if [ -n "${SELF_TEST_TMP:-}" ] && [ "$SELF_TEST_TMP" != "/" ]; then rm -rf "${SELF_TEST_TMP:?}"; fi' EXIT
+
+    stub_rustc="$SELF_TEST_TMP/real-rustc"
+    cache_dir="$SELF_TEST_TMP/cache"
+    calls_file="$SELF_TEST_TMP/calls"
+    work_dir="$SELF_TEST_TMP/work"
+    mkdir -p "$work_dir"
+
+    cat >"$stub_rustc" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$(dirname "$0")/calls"
+out="" src=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="${2:-}"; shift ;;
+        *.rs) src="$1" ;;
+    esac
+    shift
+done
+[ -n "$src" ] || { echo "rustc 1.0"; exit 0; }
+if grep -q "TRIGGER_ERR" "$src"; then
+    echo "error: synthetic compile error" >&2
+    exit 1
+fi
+if grep -q "TRIGGER_WARN" "$src"; then
+    echo "warning: synthetic warning" >&2
+fi
+cp "$src" "$out"
+if [ -f "$out" ]; then
+    chmod 755 "$out"
+fi
+STUB
+    chmod +x "$stub_rustc"
+
+    count_calls() {
+        if [ -f "$calls_file" ]; then
+            wc -l <"$calls_file" | tr -d ' '
+        else
+            echo 0
+        fi
+    }
+
+    # 1. Cache miss -> builds -> cache hit (stub called once)
+    printf '%s\n' 'fn main() {}' >"$work_dir/a.rs"
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" --edition 2021 -O -o "$work_dir/a" "$work_dir/a.rs"
+    if [ "$(count_calls)" -ne 1 ] || [ ! -x "$work_dir/a" ]; then
+        echo "FAIL: cache miss did not build once" >&2
+        exit 1
+    fi
+    rm -f "$work_dir/a"
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" --edition 2021 -O -o "$work_dir/a" "$work_dir/a.rs"
+    if [ "$(count_calls)" -ne 1 ] || [ ! -x "$work_dir/a" ] || ! cmp -s "$work_dir/a" "$work_dir/a.rs"; then
+        echo "FAIL: cache hit did not reuse cached binary" >&2
+        exit 1
+    fi
+
+    # 2. RUSTC_VERSION change -> rebuilds
+    calls_before=$(count_calls)
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v2" \
+        bash "$script_path" --edition 2021 -O -o "$work_dir/a" "$work_dir/a.rs"
+    calls_after=$(count_calls)
+    if [ "$calls_after" -ne $((calls_before + 1)) ]; then
+        echo "FAIL: RUSTC_VERSION change did not rebuild" >&2
+        exit 1
+    fi
+
+    # 3. Option change -> rebuilds
+    calls_before=$(count_calls)
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" --edition 2021 -O -C debuginfo=0 -o "$work_dir/a" "$work_dir/a.rs"
+    calls_after=$(count_calls)
+    if [ "$calls_after" -ne $((calls_before + 1)) ]; then
+        echo "FAIL: option change did not rebuild" >&2
+        exit 1
+    fi
+
+    # 4. Stderr warning -> not cached
+    printf '%s\n' 'fn main() { /* TRIGGER_WARN */ }' >"$work_dir/warn.rs"
+    calls_before=$(count_calls)
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" -O -o "$work_dir/warn" "$work_dir/warn.rs" 2>"$SELF_TEST_TMP/warn1.err"
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" -O -o "$work_dir/warn" "$work_dir/warn.rs" 2>"$SELF_TEST_TMP/warn2.err"
+    calls_after=$(count_calls)
+    err_val=$(cat "$SELF_TEST_TMP/warn2.err")
+    if [ "$calls_after" -ne $((calls_before + 2)) ] || [[ "$err_val" != *"warning: synthetic warning"* ]]; then
+        echo "FAIL: warning build was cached or dropped stderr: calls=$calls_after err=[$err_val]" >&2
+        exit 1
+    fi
+
+    # 5. Compile error -> nonzero exit and not cached
+    printf '%s\n' 'fn main() { /* TRIGGER_ERR */ }' >"$work_dir/err.rs"
+    calls_before=$(count_calls)
+    rc=0
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" -O -o "$work_dir/err" "$work_dir/err.rs" 2>"$SELF_TEST_TMP/err1.err" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "FAIL: compile error exited 0" >&2
+        exit 1
+    fi
+    rc=0
+    RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+        bash "$script_path" -O -o "$work_dir/err" "$work_dir/err.rs" 2>"$SELF_TEST_TMP/err2.err" || rc=$?
+    calls_after=$(count_calls)
+    err_val=$(cat "$SELF_TEST_TMP/err2.err")
+    if [ "$rc" -eq 0 ] || [ "$calls_after" -ne $((calls_before + 2)) ] || [[ "$err_val" != *"error: synthetic compile error"* ]]; then
+        echo "FAIL: compile error control failed: rc=$rc calls=$calls_after err=[$err_val]" >&2
+        exit 1
+    fi
+
+    # 6. include_str! / env! / unexpanded mod foo; -> bypasses cache
+    for bypass_src in \
+        'const S: &str = include_str!("x"); fn main() {}' \
+        'const E: &str = env!("HOME"); fn main() {}' \
+        'mod foo; fn main() {}'; do
+        printf '%s\n' "$bypass_src" >"$work_dir/bypass.rs"
+        calls_before=$(count_calls)
+        RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+            bash "$script_path" -O -o "$work_dir/bypass" "$work_dir/bypass.rs"
+        RUSTC_REAL="$stub_rustc" RUSTC_CACHE="$cache_dir" RUSTC_VERSION="v1" \
+            bash "$script_path" -O -o "$work_dir/bypass" "$work_dir/bypass.rs"
+        calls_after=$(count_calls)
+        if [ "$calls_after" -ne $((calls_before + 2)) ]; then
+            echo "FAIL: cache bypass failed for [$bypass_src]" >&2
+            exit 1
+        fi
+    done
+
+    echo "SELF-TEST OK: rustc-cache.sh self-test passed"
+    exit 0
+}
+
+if [ "$#" -eq 1 ] && [ "$1" = "--self-test" ]; then
+    run_self_test
+fi
+
 real=${RUSTC_REAL:?} cache=${RUSTC_CACHE:?} version=${RUSTC_VERSION:?}
 
 build() { exec "$real" "$@"; }
