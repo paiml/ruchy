@@ -1657,3 +1657,199 @@ fn fs_and_scoped_tempdir_cli_and_transpiled_parity() {
         );
     }
 }
+
+#[test]
+fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let build_bin = |src: &str, name: &str| -> String {
+        let bin = std::path::Path::new(src).parent().unwrap().join(name);
+        let bin_s = bin.to_string_lossy().to_string();
+        let (status, _, err) = ruchy(&["build", src, "-o", &bin_s]);
+        assert_eq!(status, OK, "build {name}: {err}");
+        bin_s
+    };
+
+    // 1. exec_with: cwd, env override, inherited secret scrubbing, stdin piping,
+    //    >128 KiB stdin without deadlock, invalid env key -> Denied, missing cwd -> NotFound.
+    let exec_prog = file(
+        "exec-with-parity.ruchy",
+        concat!(
+            "def main : Result (Bool, Bool, Bool, Bool, Bool, Bool) IoError :=\n",
+            "  let d := (mktemp_dir \"ruchy-ew\")?\n",
+            "  let real_d := (realpath d)?\n",
+            "  let (c1, o1, _) := (exec_with \"pwd\" [] d [] \"\")?\n",
+            "  let cwd_ok := c1 == 0 && str_trim o1 == real_d\n",
+            "  let (c2, o2, _) := (exec_with \"printenv\" [\"EW_VAR\"] \"\" [(\"EW_VAR\", \"v524\")] \"\")?\n",
+            "  let env_ok := c2 == 0 && str_trim o2 == \"v524\"\n",
+            "  let (c3, o3, _) := (exec_with \"tr\" [\"a-z\", \"A-Z\"] \"\" [] \"hello\\n\")?\n",
+            "  let stdin_ok := c3 == 0 && o3 == \"HELLO\\n\"\n",
+            "  let mut big := \"0123456789abcdef\"\n",
+            "  let mut k := 0\n",
+            "  while k < 13 do\n",
+            "    big := str_join \"\" [big, big]\n",
+            "    k := k + 1\n",
+            "  let (c4, o4, _) := (exec_with \"cat\" [] \"\" [] big)?\n",
+            "  let big_ok := c4 == 0 && o4 == big\n",
+            "  let bad_env := match exec_with \"true\" [] \"\" [(\"A=B\", \"1\")] \"\"\n",
+            "    | Err Denied => true\n",
+            "    | _ => false\n",
+            "  let bad_cwd := match exec_with \"true\" [] \"/no/such/ruchy/cwd/524\" [] \"\"\n",
+            "    | Err NotFound => true\n",
+            "    | _ => false\n",
+            "  let _ := (remove_temp_dir d)?\n",
+            "  Ok (cwd_ok, env_ok, stdin_ok, big_ok, bad_env, bad_cwd)\n",
+        ),
+    );
+    let ew_want = (
+        OK,
+        "Ok (true, true, true, true, true, true)\n".to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &exec_prog]), ew_want, "run exec_with");
+    let ew_bin = build_bin(&exec_prog, "exec-with-parity-bin");
+    let ew_out = Command::new(&ew_bin).output().expect("run built exec_with");
+    assert_eq!(ew_out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&ew_out.stdout), ew_want.1);
+
+    // 2. exec_with scrubs inherited secret-named env vars from parent process.
+    let scrub_prog = file(
+        "exec-with-scrub.ruchy",
+        concat!(
+            "def main : Result Int IoError :=\n",
+            "  let (rc, _, _) := (exec_with \"printenv\" [\"RUCHY_TEST_SECRET_TOKEN\"] \"\" [] \"\")?\n",
+            "  Ok rc\n",
+        ),
+    );
+    let scrub_bin = build_bin(&scrub_prog, "exec-with-scrub-bin");
+    for (label, mut cmd) in [
+        ("run", {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+            c.args(["run", &scrub_prog]);
+            c
+        }),
+        ("build", Command::new(&scrub_bin)),
+    ] {
+        let out = cmd
+            .env("RUCHY_TEST_SECRET_TOKEN", "should-be-scrubbed")
+            .output()
+            .expect("run scrub test");
+        assert_eq!(out.status.code(), Some(0), "{label} scrub exit");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "Ok 1\n",
+            "{label} secret env must be scrubbed"
+        );
+    }
+
+    // 3. read_stdin parity across `ruchy run` and `ruchy build`.
+    let stdin_prog = file(
+        "read-stdin-parity.ruchy",
+        concat!(
+            "def main : Result Str IoError :=\n",
+            "  let s := (read_stdin ())?\n",
+            "  Ok (str_trim s)\n",
+        ),
+    );
+    let stdin_bin = build_bin(&stdin_prog, "read-stdin-parity-bin");
+    for (label, mut cmd) in [
+        ("run", {
+            let mut c = Command::new(env!("CARGO_BIN_EXE_ruchy"));
+            c.args(["run", &stdin_prog]);
+            c
+        }),
+        ("build", Command::new(&stdin_bin)),
+    ] {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn read_stdin");
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"  piped-524-payload \n")
+            .expect("write stdin");
+        let out = child.wait_with_output().expect("wait read_stdin");
+        assert_eq!(out.status.code(), Some(0), "{label} read_stdin exit");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "Ok \"piped-524-payload\"\n",
+            "{label} read_stdin output"
+        );
+    }
+
+    // 4. read_tty_secret compile-time `secret Str` taint enforcement.
+    let secret_cases = [
+        (
+            "tty_to_print",
+            "def main : Result Nat IoError :=\n  let s := (read_tty_secret \"pw: \")?\n  print s\n",
+        ),
+        (
+            "tty_to_eprint",
+            "def main : Result Nat IoError :=\n  let s := (read_tty_secret \"pw: \")?\n  eprint s\n",
+        ),
+        (
+            "tty_to_write_file",
+            "def main : Result Nat IoError :=\n  let s := (read_tty_secret \"pw: \")?\n  write_file \"/tmp/nope\" s\n",
+        ),
+        (
+            "tty_to_exec_with_stdin",
+            "def main : Result (Int, Str, Str) IoError :=\n  let s := (read_tty_secret \"pw: \")?\n  exec_with \"cat\" [] \"\" [] s\n",
+        ),
+        (
+            "secret_prompt_to_tty",
+            "def f (p : secret Str) : Result (secret Str) IoError := read_tty_secret p\n",
+        ),
+        (
+            "secret_prog_to_exec_with",
+            "def f (p : secret Str) : Result (Int, Str, Str) IoError := exec_with p [] \"\" [] \"\"\n",
+        ),
+    ];
+    for (name, src) in secret_cases {
+        let p = file(&format!("pr1-secret-{name}.ruchy"), src);
+        let (status, _, err) = ruchy(&["check", &p]);
+        assert_eq!(status, REJECTED, "{name} must reject secret Str: {err}");
+        assert!(
+            err.contains("secret"),
+            "{name} must report secret-taint rejection, got: {err}"
+        );
+    }
+
+    // 5. read_tty_secret fails closed (never hangs, never reads stdin) when no controlling TTY.
+    #[cfg(unix)]
+    {
+        let tty_prog = file(
+            "tty-fail-closed.ruchy",
+            concat!(
+                "def main : Result Bool IoError :=\n",
+                "  match read_tty_secret \"pw: \"\n",
+                "  | Ok _ => Ok false\n",
+                "  | Err _ => Ok true\n",
+            ),
+        );
+        let tty_bin = build_bin(&tty_prog, "tty-fail-closed-bin");
+        for (label, args) in [
+            ("run", vec![env!("CARGO_BIN_EXE_ruchy"), "run", &tty_prog]),
+            ("build", vec![tty_bin.as_str()]),
+        ] {
+            let out = Command::new("setsid")
+                .args(["-w"])
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .output()
+                .expect("run setsid tty fail-closed");
+            assert_eq!(out.status.code(), Some(0), "{label} setsid exit");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout),
+                "Ok true\n",
+                "{label} read_tty_secret without TTY must return Err"
+            );
+        }
+    }
+}
