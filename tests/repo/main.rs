@@ -29,6 +29,7 @@ mod tracka_metrics_and_book_scripts_self_test_gate;
 mod tracka_ops_scripts_self_test_gate;
 mod tracka_policy_and_corpus_scripts_self_test_gate;
 mod tracka_release_scripts_self_test_gate;
+mod tracka_surface_and_snapshot_self_test_gate;
 mod vs_rust_gate;
 mod wasm_direct;
 mod wave1000_grand_millennial_sovereign_gate;
