@@ -61,8 +61,8 @@ cargo run -- --help
 Structural verification (zero Python; ignores a non-symlink `target/` directory or use an external `CARGO_TARGET_DIR`):
 
 ```bash
-scripts/verify-sealed-eval-scorecard.sh --self-test
-scripts/verify-sealed-eval-scorecard.sh --check
+ruchy run scripts/verify-sealed-eval-scorecard.ruchy -- --self-test
+ruchy run scripts/verify-sealed-eval-scorecard.ruchy -- --check
 ```
 
 ## Public API

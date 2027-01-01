@@ -52,6 +52,6 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --verify-all
-bash scripts/verify-lambda-runtime-demo.sh --self-test
-bash scripts/verify-lambda-runtime-demo.sh --check
+ruchy run scripts/verify-lambda-runtime-demo.ruchy -- --self-test
+ruchy run scripts/verify-lambda-runtime-demo.ruchy -- --check
 ```
