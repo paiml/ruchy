@@ -32,10 +32,6 @@ def safe_awk_path (raw : Str) : Result Str IoError :=
     let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
     if c == 0 then Ok out else Err IoFailed
 
-def str_contains (haystack : Str) (needle : Str) : Result Bool IoError :=
-  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
-  Ok (c == 0)
-
 def is_nonneg_int (s : Str) : Result Bool IoError :=
   let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[0-9]+$/) exit 0; exit 1 }", s])?
   Ok (c == 0)
@@ -410,7 +406,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (d) Negative control: missing metric name
   let (rc_c, _, err_c) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "" false)?
-  let has_usage_c := (str_contains err_c "Usage:")?
+  let has_usage_c := str_contains err_c "Usage:"
   if rc_c == 0 || !has_usage_c then
     let msg := (fmt1 "FAIL (d) missing metric name control: err=[%s]" err_c)?
     let _ := (eprint_line msg)?
@@ -421,7 +417,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   for i in 0 .. bad_names.len do
     let bn := bad_names[i]
     let (rc_d, _, err_d) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log bn true)?
-    let has_inv_d := (str_contains err_d "Invalid METRIC_NAME")?
+    let has_inv_d := str_contains err_d "Invalid METRIC_NAME"
     if rc_d == 0 || !has_inv_d then
       let msg := (fmt2 "FAIL (e) path traversal (%s) control: err=[%s]" bn err_d)?
       let _ := (eprint_line msg)?
@@ -431,7 +427,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   let _ := remove_file lint_start
   let _ := remove_file lint_res
   let (rc_e, _, err_e) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "lint" true)?
-  let has_warn_e := (str_contains err_e "Warning: No start time found")?
+  let has_warn_e := str_contains err_e "Warning: No start time found"
   let (exists_e, _, _) := (exec "test" ["-e", lint_res])?
   if rc_e != 0 || !has_warn_e || exists_e == 0 then
     let msg := (fmt1 "FAIL (f) missing .start control: err=[%s]" err_e)?
@@ -443,7 +439,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   let bogus_res := (join_path metrics_dir "bogus.result")?
   let _ := (write_file bogus_start start_ms_b)?
   let (rc_f, _, err_f) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log "bogus" true)?
-  let has_unk_f := (str_contains err_f "Unknown metric: bogus")?
+  let has_unk_f := str_contains err_f "Unknown metric: bogus"
   let (exists_f, _, _) := (exec "test" ["-e", bogus_res])?
   if rc_f == 0 || !has_unk_f || exists_f == 0 then
     let msg := (fmt1 "FAIL (g) unknown metric control: err=[%s]" err_f)?
@@ -472,7 +468,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   -- (j) Negative control: newline in metric name exits non-zero
   let nl_metric := (exec_ok "awk" ["BEGIN { printf \"lint\\nevil\" }"])?
   let (rc_i, _, err_i) := (invoke_in_dir ruchy_exe script_abs work_dir test_path cargo_log nl_metric true)?
-  let has_inv_i := (str_contains err_i "Invalid METRIC_NAME")?
+  let has_inv_i := str_contains err_i "Invalid METRIC_NAME"
   if rc_i == 0 || !has_inv_i then
     let msg := (fmt1 "FAIL (j) newline metric name control: err=[%s]" err_i)?
     let _ := (eprint_line msg)?
