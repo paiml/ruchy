@@ -6,10 +6,6 @@ use std::process::Command;
 fn tracka_ops_scripts_pass_syntax_and_self_test() {
     for (script, marker) in [
         (
-            "scripts/file-ticket.sh",
-            "SELF-TEST OK: file-ticket.sh self-test passed",
-        ),
-        (
             "scripts/measure-caps.sh",
             "SELF-TEST OK: measure-caps.sh self-test passed",
         ),
@@ -49,6 +45,7 @@ fn tracka_ops_scripts_pass_syntax_and_self_test() {
 
     let ft = Command::new("bash")
         .arg("scripts/tests/file-ticket_test.sh")
+        .env("RUCHY", env!("CARGO_BIN_EXE_ruchy"))
         .output()
         .expect("file-ticket_test.sh");
     assert!(

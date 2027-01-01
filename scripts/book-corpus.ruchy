@@ -1,0 +1,532 @@
+-- PMAT-136 -- run the BUILT binary over the examples and the book corpora.
+-- Pure Ruchy 5.22.0 + POSIX awk/coreutils (zero Python, zero shell wrappers).
+--
+-- Subject: this tree's examples/ (gating) plus the sibling book repos
+-- (informational -- they are other repos' trees and their red is their ticket,
+-- but a MISSING corpus is always recorded, never silently skipped).
+--
+-- Each file is checked with `timeout 10 <bin> check <file>`; the timeout is the
+-- hang guard.
+--
+-- Usage:
+--   ruchy run scripts/book-corpus.ruchy              # build (or $RUCHY_BIN) and check every file
+--   ruchy run scripts/book-corpus.ruchy -- --dry-run # list the files and corpora, build nothing
+--   ruchy run scripts/book-corpus.ruchy -- --self-test # run self-contained verification
+--
+-- Environment:
+--   BOOK_CORPUS_ROOT  override repo root directory
+--   RUCHY_BIN         path to the binary to exercise (else cargo build --release)
+--   CARGO_TARGET_DIR  honoured when locating the built binary
+--
+-- Exit: 1 if any file under examples/ fails `check` (or the build fails or 0 files found), else 0.
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let nl := (has_newline raw)?
+    if nl then
+      Err IoFailed
+    else
+      let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+      if c == 0 then Ok out else Err IoFailed
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def make_temp_dir (prefix : Str) : Result Str IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v != "" then v else "/tmp"
+    | Err _ => "/tmp"
+  let nl := (has_newline base_tmp)?
+  if nl then
+    Err IoFailed
+  else
+    let safe_tmp := (safe_awk_path base_tmp)?
+    let tmpl := (join_path safe_tmp prefix)?
+    let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+    if mc != 0 then
+      Err IoFailed
+    else
+      let d := (strip_nl mout)?
+      if d == "" || d == "/" then Err IoFailed else Ok d
+
+def cleanup_dir (dir : Str) : Result () IoError :=
+  if dir == "" || dir == "/" || dir == "." || dir == ".." then
+    Ok ()
+  else
+    let nl := (has_newline dir)?
+    if nl then
+      Ok ()
+    else
+      let _ := exec "rm" ["-rf", "--", dir]
+      Ok ()
+
+def dirname_path (p : Str) : Result Str IoError :=
+  let safe_p := (safe_awk_path p)?
+  let out := (exec_ok "dirname" ["--", safe_p])?
+  strip_nl out
+
+def basename_path (p : Str) : Result Str IoError :=
+  let safe_p := (safe_awk_path p)?
+  let out := (exec_ok "basename" ["--", safe_p])?
+  strip_nl out
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 || script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_script_dir (script_abs : Str) : Result Str IoError :=
+  if script_abs != "" then
+    dirname_path script_abs
+  else
+    let cwd := (strip_nl (exec_ok "pwd" [])?)?
+    join_path cwd "scripts"
+
+def resolve_root (script_dir : Str) : Result Str IoError :=
+  match env_var "BOOK_CORPUS_ROOT"
+  | Ok v =>
+    if v != "" then
+      safe_awk_path v
+    else
+      dirname_path script_dir
+  | Err _ =>
+    dirname_path script_dir
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def get_line_n_str (text : Str) (n : Int) : Result Str IoError :=
+  let ns := (int_to_str n)?
+  let n_var := (exec_ok "awk" ["BEGIN { printf \"n=%s\", ARGV[1] }", ns])?
+  let (c, out, _) := (pipe "printf" ["%s", text] "awk" ["-v", n_var, "NR == n { printf \"%s\", $0; exit }"])?
+  if c == 0 then Ok out else Ok ""
+
+def get_line_n_file (file_path : Str) (n : Int) : Result Str IoError :=
+  let ns := (int_to_str n)?
+  let n_var := (exec_ok "awk" ["BEGIN { printf \"n=%s\", ARGV[1] }", ns])?
+  let safe_f := (safe_awk_path file_path)?
+  let (c, out, _) := (exec "awk" ["-v", n_var, "NR == n { printf \"%s\", $0; exit }", safe_f])?
+  if c == 0 then Ok out else Ok ""
+
+-- Remove base files that already live in examples/wasm/*.ruchy so they are not double-counted.
+def strip_kept_variants (wasm_dir : Str) (variants_dir : Str) : Result () IoError :=
+  let safe_wasm := (safe_awk_path wasm_dir)?
+  let safe_var := (safe_awk_path variants_dir)?
+  let _ := pipe "find" [safe_wasm, "-maxdepth", "1", "-type", "f", "-name", "*.ruchy", "-printf", "%f\\0"] "env" ["-C", safe_var, "xargs", "-0", "-r", "rm", "-f", "--"]
+  Ok ()
+
+def prepare_variants (script_dir : Str) (root : Str) (variants_dir : Str) : Result Bool IoError :=
+  let examples_sh := (join_path script_dir "examples.sh")?
+  let wasm_dir := (safe_awk_path (join_path root "examples/wasm")?)?
+  let safe_var := (safe_awk_path variants_dir)?
+  let (ec, _, err) := (exec examples_sh [wasm_dir, safe_var])?
+  if ec != 0 then
+    let _ := (eprint_raw err)?
+    Ok false
+  else
+    let _ := (strip_kept_variants wasm_dir safe_var)?
+    Ok true
+
+def find_ruchy_files (dir : Str) : Result Str IoError :=
+  let safe_dir := (safe_awk_path dir)?
+  let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+  if dc != 0 then
+    Ok ""
+  else
+    let (fc, out, _) := (pipe "find" [safe_dir, "-type", "f", "-name", "*.ruchy", "-print"] "sort" [])?
+    if fc == 0 then Ok out else Ok ""
+
+def append_corpus_files_to (list_file : Str) (dir : Str) (examples_dir : Str) (variants_dir : Str) : Result () IoError :=
+  let primary := (find_ruchy_files dir)?
+  let _ := if primary != "" then (append_file list_file primary)? else 0
+  let _ := if dir == examples_dir then
+    let extra := (find_ruchy_files variants_dir)?
+    if extra != "" then (append_file list_file extra)? else 0
+  else
+    0
+  Ok ()
+
+def resolve_bin (root : Str) : Result Str IoError :=
+  let env_bin := match env_var "RUCHY_BIN"
+    | Ok v => v
+    | Err _ => ""
+  if env_bin != "" then
+    let nl := (has_newline env_bin)?
+    if nl then Ok "" else Ok env_bin
+  else
+    let raw_target := match env_var "CARGO_TARGET_DIR"
+      | Ok v => if v != "" then v else (join_path root "target")?
+      | Err _ => (join_path root "target")?
+    let t_nl := (has_newline raw_target)?
+    if t_nl then
+      Ok ""
+    else
+      let target_dir := (safe_awk_path raw_target)?
+      let safe_root := (safe_awk_path root)?
+      let (bc, b_out, b_err) := (exec "env" ["-C", safe_root, "cargo", "build", "--release"])?
+      let _ := (eprint_raw b_out)?
+      let _ := (eprint_raw b_err)?
+      if bc != 0 then
+        Ok ""
+      else
+        join_path target_dir "release/ruchy"
+
+def check_file_list (bin : Str) (label : Str) (list_file : Str) : Result (Int, Int) IoError :=
+  let mut pass := 0
+  let mut fail := 0
+  let mut idx := 1
+  let mut running := true
+  while running do
+    let file := (get_line_n_file list_file idx)?
+    if file == "" then
+      running := false
+    else
+      let (rc, _, _) := (exec "timeout" ["10", bin, "check", file])?
+      if rc == 0 then
+        pass := pass + 1
+      else
+        fail := fail + 1
+        let msg := (exec_ok "awk" ["BEGIN { printf \"  fail(%s) %s\", ARGV[1], ARGV[2] }", label, file])?
+        let _ := (eprint_line msg)?
+      idx := idx + 1
+  Ok (pass, fail)
+
+def format_summary (files_s : Str) (pass_s : Str) (fail_s : Str) (missing_csv : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf \"files=%s pass=%s fail=%s missing_corpora=[%s]\", ARGV[1], ARGV[2], ARGV[3], ARGV[4] }", files_s, pass_s, fail_s, missing_csv]
+
+def append_csv (acc : Str) (item : Str) : Result Str IoError :=
+  if acc == "" then Ok item
+  else exec_ok "awk" ["BEGIN { printf \"%s,%s\", ARGV[1], ARGV[2] }", acc, item]
+
+def scan_siblings (root : Str) : Result (Str, Str) IoError :=
+  let parent := (dirname_path root)?
+  let siblings := ["ruchy-book", "ruchy-cookbook", "rosetta-ruchy", "ruchy-repl-demos"]
+  let mut present := ""
+  let mut missing := ""
+  for i in 0 .. siblings.len do
+    let name := siblings[i]
+    let dir := (join_path parent name)?
+    let safe_dir := (safe_awk_path dir)?
+    let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+    if dc == 0 then
+      present := if present == "" then
+        (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", dir])?
+      else
+        (exec_ok "awk" ["BEGIN { printf \"%s%s\\n\", ARGV[1], ARGV[2] }", present, dir])?
+    else
+      missing := (append_csv missing name)?
+  Ok (present, missing)
+
+def do_dry_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
+  let variants_dir := (join_path work_dir "variants")?
+  let _ := (exec_ok "mkdir" ["-p", "--", variants_dir])?
+  let ok_var := (prepare_variants script_dir root variants_dir)?
+  if !ok_var then
+    Ok 1
+  else
+    let list_file := (join_path work_dir "all.list")?
+    let _ := (write_file list_file "")?
+    let examples_dir := (join_path root "examples")?
+    let _ := (append_corpus_files_to list_file examples_dir examples_dir variants_dir)?
+    let (present, missing_csv) := (scan_siblings root)?
+    let mut idx := 1
+    let mut running := true
+    while running do
+      let dir := (get_line_n_str present idx)?
+      if dir == "" then
+        running := false
+      else
+        let cl := (exec_ok "awk" ["BEGIN { printf \"corpus %s\", ARGV[1] }", dir])?
+        let _ := (print cl)?
+        let _ := (append_corpus_files_to list_file dir examples_dir variants_dir)?
+        idx := idx + 1
+    let safe_list := (safe_awk_path list_file)?
+    let (pc, cleaned, _) := (exec "awk" ["$0 != \"\" { if (n++) printf \"\\n\"; printf \"%s\", $0 }", safe_list])?
+    let _ := if pc == 0 && cleaned != "" then
+      let _ := (print cleaned)?
+      0
+    else
+      0
+    let count_s := (exec_ok "awk" ["$0 != \"\" { c++ } END { printf \"%d\", c + 0 }", safe_list])?
+    let sum := (format_summary count_s "not-run" "not-run" missing_csv)?
+    let _ := (print sum)?
+    Ok 0
+
+def do_dry_run (script_dir : Str) (root : Str) : Result Int IoError :=
+  let work_dir := (make_temp_dir "book-corpus-work.XXXXXX")?
+  let res := do_dry_run_in work_dir script_dir root
+  let _ := cleanup_dir work_dir
+  res
+
+def do_full_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int IoError :=
+  let variants_dir := (join_path work_dir "variants")?
+  let _ := (exec_ok "mkdir" ["-p", "--", variants_dir])?
+  let ok_var := (prepare_variants script_dir root variants_dir)?
+  if !ok_var then
+    Ok 1
+  else
+    let bin := (resolve_bin root)?
+    if bin == "" then
+      let _ := (print "FAIL cannot build or locate the ruchy binary")?
+      Ok 1
+    else
+      let (present, missing_csv) := (scan_siblings root)?
+      let examples_dir := (join_path root "examples")?
+      let ex_list := (join_path work_dir "examples.list")?
+      let _ := (write_file ex_list "")?
+      let _ := (append_corpus_files_to ex_list examples_dir examples_dir variants_dir)?
+      let (ex_pass, ex_fail) := (check_file_list bin "examples" ex_list)?
+      let mut total_pass := ex_pass
+      let mut total_fail := ex_fail
+      let mut idx := 1
+      let mut running := true
+      while running do
+        let dir := (get_line_n_str present idx)?
+        if dir == "" then
+          running := false
+        else
+          let label := (basename_path dir)?
+          let sib_list := (join_path work_dir "sib.list")?
+          let _ := (write_file sib_list "")?
+          let _ := (append_corpus_files_to sib_list dir examples_dir variants_dir)?
+          let (sp, sf) := (check_file_list bin label sib_list)?
+          total_pass := total_pass + sp
+          total_fail := total_fail + sf
+          idx := idx + 1
+      let files := total_pass + total_fail
+      let files_s := (int_to_str files)?
+      let pass_s := (int_to_str total_pass)?
+      let fail_s := (int_to_str total_fail)?
+      let sum := (format_summary files_s pass_s fail_s missing_csv)?
+      let _ := (print sum)?
+      if files == 0 then
+        let _ := (eprint_line "FAIL book-corpus: zero corpus files found")?
+        Ok 1
+      else if ex_fail != 0 then
+        Ok 1
+      else
+        Ok 0
+
+def do_full_run (script_dir : Str) (root : Str) : Result Int IoError :=
+  let work_dir := (make_temp_dir "book-corpus-work.XXXXXX")?
+  let res := do_full_run_in work_dir script_dir root
+  let _ := cleanup_dir work_dir
+  res
+
+def contains_str (haystack : Str) (needle : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
+  Ok (c == 0)
+
+def run_sub (ruchy_exe : Str) (script_abs : Str) (env1 : Str) (env2 : Str) (flag : Str) : Result (Int, Str, Str) IoError :=
+  if script_abs != "" then
+    if flag == "" then
+      exec "env" ["--", env1, env2, ruchy_exe, "run", script_abs]
+    else
+      exec "env" ["--", env1, env2, ruchy_exe, "run", script_abs, "--", flag]
+  else
+    if flag == "" then
+      exec "env" ["--", env1, env2, ruchy_exe]
+    else
+      exec "env" ["--", env1, env2, ruchy_exe, flag]
+
+def run_self_test_cases (tmp_dir : Str) (ruchy_exe : Str) (script_abs : Str) : Result Int IoError :=
+  let fake_root := (join_path tmp_dir "repo")?
+  let wasm_dir := (join_path fake_root "examples/wasm")?
+  let book_dir := (join_path tmp_dir "ruchy-book")?
+  let bin_dir := (join_path tmp_dir "bin")?
+  let _ := (exec_ok "mkdir" ["-p", "--", wasm_dir, book_dir, bin_dir])?
+  let _ := (write_file (join_path fake_root "examples/ok.ruchy")? "let a = 1\n")?
+  let _ := (write_file (join_path wasm_dir "base.ruchy")? "let w = 1\n")?
+  let _ := (write_file (join_path wasm_dir "variants.txt")? "= base.ruchy 1\nv2.ruchy 2\n")?
+  let _ := (write_file (join_path book_dir "book.ruchy")? "let b = 1\n")?
+
+  -- Pure POSIX awk executable fake-ruchy (zero bash/sh/python).
+  let fake_bin := (join_path bin_dir "fake-ruchy")?
+  let fake_src := "#!/usr/bin/awk -f\nBEGIN {\n  if (ARGC < 3 || ARGV[1] != \"check\") exit 2\n  f = ARGV[2]\n  found = 0\n  while ((rc = (getline line < f)) > 0) {\n    if (index(line, \"FAIL_ME\") > 0) found = 1\n  }\n  close(f)\n  if (rc < 0) exit 2\n  if (found) exit 1\n  exit 0\n}\n"
+  let _ := (write_file fake_bin fake_src)?
+  let _ := (exec_ok "chmod" ["+x", "--", fake_bin])?
+
+  let root_env := (exec_ok "awk" ["BEGIN { printf \"BOOK_CORPUS_ROOT=%s\", ARGV[1] }", fake_root])?
+  let bin_env := (exec_ok "awk" ["BEGIN { printf \"RUCHY_BIN=%s\", ARGV[1] }", fake_bin])?
+
+  -- (a) Positive control: full run passes and records present/missing siblings.
+  let (rc1, out1, _) := (run_sub ruchy_exe script_abs root_env bin_env "")?
+  let ok1 := (contains_str out1 "files=4 pass=4 fail=0 missing_corpora=[ruchy-cookbook,rosetta-ruchy,ruchy-repl-demos]")?
+  if rc1 != 0 || !ok1 then
+    let _ := (eprint_line "SELF-TEST FAIL (a): positive full run failed")?
+    Ok 1
+  else
+    -- (b) Positive control: --dry-run lists files and reports not-run.
+    let (rc2, out2, _) := (run_sub ruchy_exe script_abs root_env "BOOK_CORPUS_UNUSED=1" "--dry-run")?
+    let ok2 := (contains_str out2 "pass=not-run fail=not-run")?
+    if rc2 != 0 || !ok2 then
+      let _ := (eprint_line "SELF-TEST FAIL (b): --dry-run failed")?
+      Ok 1
+    else
+      -- (c) Negative control: failing example under examples/ exits non-zero.
+      let bad_ex := (join_path fake_root "examples/bad.ruchy")?
+      let _ := (write_file bad_ex "FAIL_ME\n")?
+      let (rc3, out3, _) := (run_sub ruchy_exe script_abs root_env bin_env "")?
+      let ok3 := (contains_str out3 "fail=1")?
+      let _ := exec "rm" ["-f", "--", bad_ex]
+      if rc3 == 0 || !ok3 then
+        let _ := (eprint_line "SELF-TEST FAIL (c): failing example did not fail with fail=1")?
+        Ok 1
+      else
+        -- (d) Informational sibling failure: sibling fail is recorded but exit is 0.
+        let bad_book := (join_path book_dir "bad.ruchy")?
+        let _ := (write_file bad_book "FAIL_ME\n")?
+        let (rc4, out4, _) := (run_sub ruchy_exe script_abs root_env bin_env "")?
+        let ok4 := (contains_str out4 "fail=1")?
+        let _ := exec "rm" ["-f", "--", bad_book]
+        if rc4 != 0 || !ok4 then
+          let _ := (eprint_line "SELF-TEST FAIL (d): informational sibling failure did not exit 0 with fail=1")?
+          Ok 1
+        else
+          -- (e) Anti-vacuity: valid examples/wasm (yaml-only) with zero .ruchy corpus files
+          -- under isolated parent must fail via zero-files guard.
+          let empty_root := (join_path tmp_dir "isolated/empty-repo")?
+          let empty_wasm := (join_path empty_root "examples/wasm")?
+          let _ := (exec_ok "mkdir" ["-p", "--", empty_wasm])?
+          let _ := (write_file (join_path empty_wasm "base.yaml")? "k: 1\n")?
+          let _ := (write_file (join_path empty_wasm "variants.txt")? "= base.yaml 1\nv2.yaml 2\n")?
+          let empty_env := (exec_ok "awk" ["BEGIN { printf \"BOOK_CORPUS_ROOT=%s\", ARGV[1] }", empty_root])?
+          let (rc5, _, err5) := (run_sub ruchy_exe script_abs empty_env bin_env "")?
+          let ok5 := (contains_str err5 "FAIL book-corpus: zero corpus files found")?
+          if rc5 == 0 || !ok5 then
+            let _ := (eprint_line "SELF-TEST FAIL (e): empty corpus anti-vacuity did not fail")?
+            Ok 1
+          else
+            -- (f) Unknown argument exits 2.
+            let (rc6, _, _) := (run_sub ruchy_exe script_abs root_env bin_env "--bogus-flag")?
+            if rc6 != 2 then
+              let _ := (eprint_line "SELF-TEST FAIL (f): unknown flag did not exit 2")?
+              Ok 1
+            else
+              let _ := (print "SELF-TEST OK: book-corpus.ruchy self-test passed (6/6)")?
+              Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
+  let tmp_dir := (make_temp_dir "book-corpus-st.XXXXXX")?
+  let res := run_self_test_cases tmp_dir ruchy_exe script_abs
+  let _ := cleanup_dir tmp_dir
+  res
+
+def usage_err (u : ()) : Result Int IoError :=
+  let _ := (eprint_line "usage: ruchy run scripts/book-corpus.ruchy -- [--dry-run|--self-test]")?
+  Ok 2
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    let (_, script_abs) := (resolve_self_invocation ())?
+    let script_dir := (resolve_script_dir script_abs)?
+    let root := (resolve_root script_dir)?
+    do_full_run script_dir root
+  else if argv.len == 1 then
+    let flag := argv[0]
+    if flag == "--dry-run" then
+      let (_, script_abs) := (resolve_self_invocation ())?
+      let script_dir := (resolve_script_dir script_abs)?
+      let root := (resolve_root script_dir)?
+      do_dry_run script_dir root
+    else if flag == "--self-test" then
+      self_test ()
+    else
+      usage_err ()
+  else
+    usage_err ()
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL book-corpus: unexpected runtime or I/O error"
+    exit 1

@@ -1,0 +1,474 @@
+-- File a ruchy ticket complete: parent (sub-issue), parent's milestone, `triaged`.
+-- Refuses without a parent and at the open-ticket cap (50). ruchy#310.
+-- Pure Ruchy 5.22.0 + POSIX awk/coreutils (zero Python, zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/file-ticket.ruchy -- --parent N --title "T" --body-file F [--dry-run]
+--   ruchy run scripts/file-ticket.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let nl := (has_newline raw)?
+    if nl then
+      Err IoFailed
+    else
+      let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+      if c == 0 then Ok out else Err IoFailed
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def die_msg (msg : Str) : Result Int IoError :=
+  let full := (exec_ok "awk" ["BEGIN { printf \"file-ticket: %s\", ARGV[1] }", msg])?
+  let _ := (eprint_line full)?
+  Ok 2
+
+def is_digits (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[0-9]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def split_repo (repo : Str) : Result (Str, Str) IoError :=
+  let nl := (has_newline repo)?
+  if nl then
+    Ok ("", "")
+  else
+    let (c, out, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { r = ARGV[1]; n = split(r, a, \"/\"); if (n != 2 || a[1] == \"\" || a[2] == \"\") exit 1; printf \"%s\\n%s\", a[1], a[2] }", repo])?
+    if c != 0 then
+      Ok ("", "")
+    else
+      let (oc, owner, _) := (pipe "printf" ["%s", out] "awk" ["NR == 1 { printf \"%s\", $0 }"])?
+      let (nc, name, _) := (pipe "printf" ["%s", out] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      if oc == 0 && nc == 0 then Ok (owner, name) else Ok ("", "")
+
+def json_opt_str (doc : Str) (path : Str) : Str :=
+  match json_get doc path
+  | Ok v => if v == "null" then "" else v
+  | Err _ => ""
+
+def check_under_cap (count_str : Str) (cap : Str) : Result Int IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { a = ARGV[1]; cap = ARGV[2]; if (a !~ /^[0-9]+$/ || cap !~ /^[0-9]+$/) exit 2; if ((a + 0) < (cap + 0)) exit 0; exit 1 }", count_str, cap])?
+  Ok c
+
+def extract_issue_num (url : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { u = ARGV[1]; if (match(u, /\\/issues\\/[0-9]+/)) { s = substr(u, RSTART + 8, RLENGTH - 8); printf \"%s\", s; exit 0 } exit 1 }", url])?
+  if c == 0 then Ok out else Ok ""
+
+def make_temp_dir (prefix : Str) : Result Str IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v != "" then v else "/tmp"
+    | Err _ => "/tmp"
+  let nl := (has_newline base_tmp)?
+  if nl then
+    Err IoFailed
+  else
+    let safe_tmp := (safe_awk_path base_tmp)?
+    let tmpl := (join_path safe_tmp prefix)?
+    let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+    if mc != 0 then
+      Err IoFailed
+    else
+      let d := (strip_nl mout)?
+      if d == "" || d == "/" then Err IoFailed else Ok d
+
+def cleanup_dir (dir : Str) : Result () IoError :=
+  if dir == "" || dir == "/" || dir == "." || dir == ".." then
+    Ok ()
+  else
+    let nl := (has_newline dir)?
+    if nl then
+      Ok ()
+    else
+      let _ := exec "rm" ["-rf", "--", dir]
+      Ok ()
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 || script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def run_file_ticket (argv : Vec Str ?) : Result Int IoError :=
+  let repo := match env_var "RUCHY_REPO"
+    | Ok v => if v != "" then v else "paiml/ruchy"
+    | Err _ => "paiml/ruchy"
+  let cap := "50"
+  let mut parent := ""
+  let mut title := ""
+  let mut body_file := ""
+  let mut dry := false
+  let mut parse_err := ""
+  let mut i := 0
+  while i < argv.len do
+    let arg := argv[i]
+    if arg == "--parent" then
+      if i + 1 < argv.len then
+        parent := argv[i + 1]
+        i := i + 2
+      else
+        parse_err := "refused: --parent N is required (every new ticket is a sub-issue of a master or epic)"
+        i := argv.len
+    else if arg == "--title" then
+      if i + 1 < argv.len then
+        title := argv[i + 1]
+        i := i + 2
+      else
+        parse_err := "refused: --title is required"
+        i := argv.len
+    else if arg == "--body-file" then
+      if i + 1 < argv.len then
+        body_file := argv[i + 1]
+        i := i + 2
+      else
+        parse_err := "refused: --body-file must name a readable file"
+        i := argv.len
+    else if arg == "--dry-run" then
+      dry := true
+      i := i + 1
+    else
+      parse_err := (exec_ok "awk" ["BEGIN { printf \"unknown argument: %s\", ARGV[1] }", arg])?
+      i := argv.len
+  if parse_err != "" then
+    die_msg parse_err
+  else if parent == "" then
+    die_msg "refused: --parent N is required (every new ticket is a sub-issue of a master or epic)"
+  else
+    let parent_ok := (is_digits parent)?
+    if !parent_ok then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"refused: --parent must be an issue number, got '%s'\", ARGV[1] }", parent])?
+      die_msg msg
+    else if title == "" then
+      die_msg "refused: --title is required"
+    else if body_file == "" then
+      die_msg "refused: --body-file must name a readable file"
+    else
+      let body_nl := (has_newline body_file)?
+      if body_nl then
+        die_msg "refused: --body-file must name a readable file"
+      else
+        let safe_body := (safe_awk_path body_file)?
+        let (rc_r, _, _) := (exec "test" ["-r", safe_body])?
+        let (rc_d, _, _) := (exec "test" ["-d", safe_body])?
+        if rc_r != 0 || rc_d == 0 then
+          die_msg "refused: --body-file must name a readable file"
+        else
+          let (owner, name) := (split_repo repo)?
+          if owner == "" || name == "" then
+            let msg := (exec_ok "awk" ["BEGIN { printf \"refused: invalid RUCHY_REPO '%s' (expected owner/name)\", ARGV[1] }", repo])?
+            die_msg msg
+          else
+            let read_query := "query($owner:String!,$name:String!,$parent:Int!){ repository(owner:$owner,name:$name){ open: issues(states:OPEN){totalCount} parent: issue(number:$parent){id state milestone{title}} }}"
+            let q_arg := (exec_ok "awk" ["BEGIN { printf \"query=%s\", ARGV[1] }", read_query])?
+            let owner_arg := (exec_ok "awk" ["BEGIN { printf \"owner=%s\", ARGV[1] }", owner])?
+            let name_arg := (exec_ok "awk" ["BEGIN { printf \"name=%s\", ARGV[1] }", name])?
+            let parent_arg := (exec_ok "awk" ["BEGIN { printf \"parent=%s\", ARGV[1] }", parent])?
+            let (gc, read_out, read_err) := (exec "gh" ["api", "graphql", "-f", q_arg, "-f", owner_arg, "-f", name_arg, "-F", parent_arg])?
+            if gc != 0 then
+              let _ := (eprint_raw read_err)?
+              die_msg "gh api graphql read failed"
+            else
+              let open_count := json_opt_str read_out "data.repository.open.totalCount"
+              let parent_id := json_opt_str read_out "data.repository.parent.id"
+              let parent_state := json_opt_str read_out "data.repository.parent.state"
+              let milestone := json_opt_str read_out "data.repository.parent.milestone.title"
+              if parent_id == "" then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"refused: parent #%s not found in %s\", ARGV[1], ARGV[2] }", parent, repo])?
+                die_msg msg
+              else if parent_state != "OPEN" then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"refused: parent #%s is %s, not OPEN\", ARGV[1], ARGV[2] }", parent, parent_state])?
+                die_msg msg
+              else if milestone == "" then
+                let msg := (exec_ok "awk" ["BEGIN { printf \"refused: parent #%s has no milestone to inherit\", ARGV[1] }", parent])?
+                die_msg msg
+              else
+                let cap_rc := (check_under_cap open_count cap)?
+                if cap_rc == 2 then
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"refused: invalid open ticket count '%s'\", ARGV[1] }", open_count])?
+                  die_msg msg
+                else if cap_rc != 0 then
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"refused: %s open tickets, cap is %s; fold or close one first\", ARGV[1], ARGV[2] }", open_count, cap])?
+                  die_msg msg
+                else if dry then
+                  let line1 := (exec_ok "awk" ["BEGIN { printf \"would create: gh issue create --repo %s --title \\\"%s\\\" --body-file %s --label triaged --milestone \\\"%s\\\"\", ARGV[1], ARGV[2], ARGV[3], ARGV[4] }", repo, title, safe_body, milestone])?
+                  let line2 := (exec_ok "awk" ["BEGIN { printf \"would link: addSubIssue(issueId=<parent %s>, subIssueId=<new>)\", ARGV[1] }", parent])?
+                  let _ := (print line1)?
+                  let _ := (print line2)?
+                  Ok 0
+                else
+                  let (cc, url_raw, c_err) := (exec "gh" ["issue", "create", "--repo", repo, "--title", title, "--body-file", safe_body, "--label", "triaged", "--milestone", milestone])?
+                  if cc != 0 then
+                    let _ := (eprint_raw c_err)?
+                    die_msg "gh issue create failed"
+                  else
+                    let url := (strip_nl url_raw)?
+                    let new_num := (extract_issue_num url)?
+                    let new_ok := (is_digits new_num)?
+                    if !new_ok then
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"created but could not read the new number from '%s'\", ARGV[1] }", url])?
+                      die_msg msg
+                    else
+                      let child_query := "query($owner:String!,$name:String!,$n:Int!){ repository(owner:$owner,name:$name){ issue(number:$n){id} }}"
+                      let cq_arg := (exec_ok "awk" ["BEGIN { printf \"query=%s\", ARGV[1] }", child_query])?
+                      let n_arg := (exec_ok "awk" ["BEGIN { printf \"n=%s\", ARGV[1] }", new_num])?
+                      let (chc, child_out, ch_err) := (exec "gh" ["api", "graphql", "-f", cq_arg, "-f", owner_arg, "-f", name_arg, "-F", n_arg])?
+                      if chc != 0 then
+                        let _ := (eprint_raw ch_err)?
+                        die_msg "created issue but failed to fetch child node id"
+                      else
+                        let child_id := json_opt_str child_out "data.repository.issue.id"
+                        if child_id == "" then
+                          let msg := (exec_ok "awk" ["BEGIN { printf \"created #%s but child node id was empty\", ARGV[1] }", new_num])?
+                          die_msg msg
+                        else
+                          let link_query := "mutation($p:ID!,$c:ID!){ addSubIssue(input:{issueId:$p,subIssueId:$c}){ issue{ number } }}"
+                          let lq_arg := (exec_ok "awk" ["BEGIN { printf \"query=%s\", ARGV[1] }", link_query])?
+                          let p_arg := (exec_ok "awk" ["BEGIN { printf \"p=%s\", ARGV[1] }", parent_id])?
+                          let c_arg := (exec_ok "awk" ["BEGIN { printf \"c=%s\", ARGV[1] }", child_id])?
+                          let (lc, link_out, l_err) := (exec "gh" ["api", "graphql", "-f", lq_arg, "-f", p_arg, "-f", c_arg])?
+                          if lc != 0 then
+                            let _ := (eprint_raw l_err)?
+                            let msg := (exec_ok "awk" ["BEGIN { printf \"created #%s but addSubIssue mutation failed\", ARGV[1] }", new_num])?
+                            die_msg msg
+                          else
+                            let linked := json_opt_str link_out "data.addSubIssue.issue.number"
+                            if linked != parent then
+                              let shown := if linked != "" then linked else "null"
+                              let msg := (exec_ok "awk" ["BEGIN { printf \"created #%s but sub-issue link to #%s not confirmed (got '%s')\", ARGV[1], ARGV[2], ARGV[3] }", new_num, parent, shown])?
+                              die_msg msg
+                            else
+                              let _ := (print url)?
+                              Ok 0
+
+def contains_str (haystack : Str) (needle : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
+  Ok (c == 0)
+
+def run_sub (ruchy_exe : Str) (script_abs : Str) (stub_bin : Str) (log_file : Str) (extra_env : Vec Str ?) (cli_args : Vec Str ?) : Result (Int, Str, Str) IoError :=
+  let orig_path := match env_var "PATH"
+    | Ok v => v
+    | Err _ => "/usr/bin:/bin"
+  let new_path := (exec_ok "awk" ["BEGIN { printf \"PATH=%s:%s\", ARGV[1], ARGV[2] }", stub_bin, orig_path])?
+  let log_env := (exec_ok "awk" ["BEGIN { printf \"STUB_LOG=%s\", ARGV[1] }", log_file])?
+  -- Build env args using awk-free fixed invocation helper via env
+  -- We support up to 2 extra_env vars in self-test.
+  let e0 := if extra_env.len > 0 then extra_env[0] else "STUB_UNUSED_0=1"
+  let e1 := if extra_env.len > 1 then extra_env[1] else "STUB_UNUSED_1=1"
+  if script_abs != "" then
+    if cli_args.len == 2 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "run", script_abs, "--", cli_args[0], cli_args[1]]
+    else if cli_args.len == 4 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "run", script_abs, "--", cli_args[0], cli_args[1], cli_args[2], cli_args[3]]
+    else if cli_args.len == 6 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "run", script_abs, "--", cli_args[0], cli_args[1], cli_args[2], cli_args[3], cli_args[4], cli_args[5]]
+    else if cli_args.len == 7 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "run", script_abs, "--", cli_args[0], cli_args[1], cli_args[2], cli_args[3], cli_args[4], cli_args[5], cli_args[6]]
+    else
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "run", script_abs, "--", "--bogus"]
+  else
+    if cli_args.len == 2 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, cli_args[0], cli_args[1]]
+    else if cli_args.len == 4 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, cli_args[0], cli_args[1], cli_args[2], cli_args[3]]
+    else if cli_args.len == 6 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, cli_args[0], cli_args[1], cli_args[2], cli_args[3], cli_args[4], cli_args[5]]
+    else if cli_args.len == 7 then
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, cli_args[0], cli_args[1], cli_args[2], cli_args[3], cli_args[4], cli_args[5], cli_args[6]]
+    else
+      exec "env" ["--", new_path, log_env, e0, e1, ruchy_exe, "--bogus"]
+
+def run_self_test_cases (tmp_dir : Str) (ruchy_exe : Str) (script_abs : Str) : Result Int IoError :=
+  let bin_dir := (join_path tmp_dir "bin")?
+  let _ := (exec_ok "mkdir" ["-p", "--", bin_dir])?
+  let body := (join_path tmp_dir "body.md")?
+  let _ := (write_file body "Synthetic ticket body\n")?
+  let log_file := (join_path tmp_dir "log")?
+  let gh_stub := (join_path bin_dir "gh")?
+  -- Pure POSIX awk executable stub for `gh` (zero bash/sh/python).
+  let stub_src := "#!/usr/bin/awk -f\nBEGIN {\n  logf = ENVIRON[\"STUB_LOG\"]\n  line = \"\"\n  for (i = 1; i < ARGC; i++) {\n    if (i > 1) line = line \" \"\n    line = line ARGV[i]\n  }\n  if (logf != \"\") {\n    print line >> logf\n    close(logf)\n  }\n  if (ARGV[1] == \"api\" && ARGV[2] == \"graphql\") {\n    if (index(line, \"addSubIssue\") > 0) {\n      n = ENVIRON[\"STUB_LINK_NUM\"]\n      if (n == \"\") n = \"310\"\n      printf \"{\\\"data\\\":{\\\"addSubIssue\\\":{\\\"issue\\\":{\\\"number\\\":%s}}}}\\n\", n\n    } else if (index(line, \"issue(number:\") > 0 && index(line, \"){id}\") > 0) {\n      printf \"{\\\"data\\\":{\\\"repository\\\":{\\\"issue\\\":{\\\"id\\\":\\\"CHILD_ID\\\"}}}}\\n\"\n    } else {\n      if (ENVIRON[\"STUB_EMPTY_RESP\"] == \"1\") {\n        printf \"{}\"\n      } else {\n        p = ENVIRON[\"STUB_PARENT\"]\n        if (p == \"\") p = \"{\\\"id\\\":\\\"PARENT_ID\\\",\\\"state\\\":\\\"OPEN\\\",\\\"milestone\\\":{\\\"title\\\":\\\"v4.2\\\"}}\"\n        o = ENVIRON[\"STUB_OPEN\"]\n        if (o == \"\") o = \"32\"\n        printf \"{\\\"data\\\":{\\\"repository\\\":{\\\"open\\\":{\\\"totalCount\\\":%s},\\\"parent\\\":%s}}}\\n\", o, p\n      }\n    }\n    exit 0\n  } else if (ARGV[1] == \"issue\" && ARGV[2] == \"create\") {\n    printf \"https://github.com/paiml/ruchy/issues/999\\n\"\n    exit 0\n  } else {\n    printf \"stub gh: unexpected args: %s\\n\", line > \"/dev/stderr\"\n    exit 99\n  }\n}\n"
+  let _ := (write_file gh_stub stub_src)?
+  let _ := (exec_ok "chmod" ["+x", "--", gh_stub])?
+  let no_env := fill 0 ""
+
+  -- 1. Positive control: dry-run passes and does not invoke issue create
+  let _ := exec "rm" ["-f", "--", log_file]
+  let (rc1, out1, _) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--parent", "310", "--title", "Dry run test", "--body-file", body, "--dry-run"])?
+  let has1 := (contains_str out1 "would create:")?
+  let log1 := match read_file log_file
+    | Ok v => v
+    | Err _ => ""
+  let bad1 := (contains_str log1 "issue create")?
+  if rc1 != 0 || !has1 || bad1 then
+    let _ := (eprint_line "SELF-TEST FAIL (1): dry-run control failed")?
+    Ok 1
+  else
+    -- 2. Positive control: happy-path create + sub-issue link
+    let _ := exec "rm" ["-f", "--", log_file]
+    let (rc2, out2_raw, _) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--parent", "310", "--title", "Happy path", "--body-file", body])?
+    let out2 := (strip_nl out2_raw)?
+    let log2 := match read_file log_file
+      | Ok v => v
+      | Err _ => ""
+    let has2_create := (contains_str log2 "--label triaged --milestone v4.2")?
+    let has2_link := (contains_str log2 "addSubIssue")?
+    if rc2 != 0 || out2 != "https://github.com/paiml/ruchy/issues/999" || !has2_create || !has2_link then
+      let _ := (eprint_line "SELF-TEST FAIL (2): happy path failed")?
+      Ok 1
+    else
+      -- 3. Negative control: missing --parent
+      let (rc3, _, err3) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--title", "No parent", "--body-file", body])?
+      let has3 := (contains_str err3 "--parent N is required")?
+      if rc3 != 2 || !has3 then
+        let _ := (eprint_line "SELF-TEST FAIL (3): missing --parent control failed")?
+        Ok 1
+      else
+        -- 4. Negative control: non-numeric --parent
+        let (rc4, _, err4) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--parent", "abc", "--title", "Bad parent", "--body-file", body])?
+        let has4 := (contains_str err4 "--parent must be an issue number")?
+        if rc4 != 2 || !has4 then
+          let _ := (eprint_line "SELF-TEST FAIL (4): non-numeric --parent control failed")?
+          Ok 1
+        else
+          -- 5. Negative control: missing --title
+          let (rc5, _, err5) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--parent", "310", "--body-file", body])?
+          let has5 := (contains_str err5 "--title is required")?
+          if rc5 != 2 || !has5 then
+            let _ := (eprint_line "SELF-TEST FAIL (5): missing --title control failed")?
+            Ok 1
+          else
+            -- 6. Negative control: unreadable --body-file
+            let missing_body := (join_path tmp_dir "nonexistent.md")?
+            let (rc6, _, err6) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--parent", "310", "--title", "No body", "--body-file", missing_body])?
+            let has6 := (contains_str err6 "--body-file must name a readable file")?
+            if rc6 != 2 || !has6 then
+              let _ := (eprint_line "SELF-TEST FAIL (6): unreadable --body-file control failed")?
+              Ok 1
+            else
+              -- 7. Negative control: closed parent refusal
+              let (rc7, _, err7) := (run_sub ruchy_exe script_abs bin_dir log_file ["STUB_PARENT={\"id\":\"P\",\"state\":\"CLOSED\",\"milestone\":{\"title\":\"v4.2\"}}"] ["--parent", "310", "--title", "Closed parent", "--body-file", body])?
+              let has7 := (contains_str err7 "not OPEN")?
+              if rc7 != 2 || !has7 then
+                let _ := (eprint_line "SELF-TEST FAIL (7): closed parent control failed")?
+                Ok 1
+              else
+                -- 8. Negative control: missing milestone refusal
+                let (rc8, _, err8) := (run_sub ruchy_exe script_abs bin_dir log_file ["STUB_PARENT={\"id\":\"P\",\"state\":\"OPEN\",\"milestone\":null}"] ["--parent", "310", "--title", "No milestone", "--body-file", body])?
+                let has8 := (contains_str err8 "no milestone to inherit")?
+                if rc8 != 2 || !has8 then
+                  let _ := (eprint_line "SELF-TEST FAIL (8): missing milestone control failed")?
+                  Ok 1
+                else
+                  -- 9. Negative control: open-count >= cap refusal
+                  let (rc9, _, err9) := (run_sub ruchy_exe script_abs bin_dir log_file ["STUB_OPEN=50"] ["--parent", "310", "--title", "Over cap", "--body-file", body])?
+                  let has9 := (contains_str err9 "cap is 50")?
+                  if rc9 != 2 || !has9 then
+                    let _ := (eprint_line "SELF-TEST FAIL (9): cap refusal control failed")?
+                    Ok 1
+                  else
+                    -- 10. Negative control: unconfirmed sub-issue link failure
+                    let (rc10, _, err10) := (run_sub ruchy_exe script_abs bin_dir log_file ["STUB_LINK_NUM=77"] ["--parent", "310", "--title", "Bad link", "--body-file", body])?
+                    let has10 := (contains_str err10 "link to #310 not confirmed")?
+                    if rc10 != 2 || !has10 then
+                      let _ := (eprint_line "SELF-TEST FAIL (10): unconfirmed link control failed")?
+                      Ok 1
+                    else
+                      -- 11. Anti-vacuity: empty GraphQL JSON response must fail closed
+                      let (rc11, _, err11) := (run_sub ruchy_exe script_abs bin_dir log_file ["STUB_EMPTY_RESP=1"] ["--parent", "310", "--title", "Empty resp", "--body-file", body])?
+                      let has11 := (contains_str err11 "not found in")?
+                      if rc11 != 2 || !has11 then
+                        let _ := (eprint_line "SELF-TEST FAIL (11): empty GraphQL response anti-vacuity failed")?
+                        Ok 1
+                      else
+                        -- 12. Negative control: unknown flag exits 2
+                        let (rc12, _, err12) := (run_sub ruchy_exe script_abs bin_dir log_file no_env ["--bogus-flag", "x"])?
+                        let has12 := (contains_str err12 "unknown argument:")?
+                        if rc12 != 2 || !has12 then
+                          let _ := (eprint_line "SELF-TEST FAIL (12): unknown flag control failed")?
+                          Ok 1
+                        else
+                          let _ := (print "SELF-TEST OK: file-ticket.ruchy self-test passed (12/12)")?
+                          Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
+  let tmp_dir := (make_temp_dir "file-ticket-st.XXXXXX")?
+  let res := run_self_test_cases tmp_dir ruchy_exe script_abs
+  let _ := cleanup_dir tmp_dir
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else
+    run_file_ticket argv
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "file-ticket: unexpected runtime or I/O error"
+    exit 1

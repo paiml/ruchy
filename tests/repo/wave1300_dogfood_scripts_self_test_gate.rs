@@ -121,4 +121,6 @@ wave1300_ruchy_script_gate! {
     wave1300_verify_lean_proof_obligations => "scripts/verify-lean-proof-obligations.ruchy",
     wave1300_validate_ruchy_book => "scripts/validate-ruchy-book.ruchy",
     wave1300_record_metric => "scripts/record-metric.ruchy",
+    wave1300_book_corpus => "scripts/book-corpus.ruchy",
+    wave1300_file_ticket => "scripts/file-ticket.ruchy",
 }
