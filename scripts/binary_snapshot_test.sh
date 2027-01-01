@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
-# binary_snapshot_test.sh — one row per behaviour of scripts/binary_snapshot.sh.
-# Needs only bash, git, jq: `cargo` and the bin target are stubs written into a
+# binary_snapshot_test.sh — one row per behaviour of scripts/binary_snapshot.ruchy.
+# Needs only bash, git, jq, ruchy: `cargo` and the bin target are stubs written into a
 # throwaway repo, so nothing is compiled. The stub binary prints a clap-style
 # --help (Commands / Arguments / Options sections, a `[COMMAND]` group, a group
 # without it, lower-case `commands:`, a wrapped description, decoy lines, clap's
 # auto `help`), so the content rows pin every rule that builds the snapshot line.
 # Each refusal and content row goes red when the rule it pins is removed.
-# The rows at the end cover binary_snapshot_fresh.sh (no build).
+# The rows at the end cover binary_snapshot_fresh.ruchy (no build).
 #
 #   bash scripts/binary_snapshot_test.sh
-#   BS_SCRIPT=/path/to/mutant.sh bash scripts/binary_snapshot_test.sh   # test a copy
+#   BS_SCRIPT=/path/to/mutant.ruchy bash scripts/binary_snapshot_test.sh   # test a copy
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-SCRIPT="${BS_SCRIPT:-$HERE/binary_snapshot.sh}"
+RUCHY_BIN="${RUCHY:-$(command -v ruchy || true)}"
+[ -n "$RUCHY_BIN" ] || { printf 'FAIL: ruchy binary required (set RUCHY=...)\n' >&2; exit 1; }
+case "$RUCHY_BIN" in
+    */*) RUCHY_BIN="$(cd -- "$(dirname -- "$RUCHY_BIN")" && pwd -P)/$(basename -- "$RUCHY_BIN")" ;;
+    *) RUCHY_BIN="$(command -v "$RUCHY_BIN")" ;;
+esac
+SCRIPT="${BS_SCRIPT:-$HERE/binary_snapshot.ruchy}"
 real_jq=$(command -v jq); real_sha=$(command -v sha256sum); real_timeout=$(command -v timeout); real_sort=$(command -v sort); BASH_BIN=$(command -v bash)
 T=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "${T:?}"' EXIT
@@ -122,7 +128,7 @@ chmod +x "$T/stub/"*
 # newrepo: fresh committed throwaway repo holding a copy of the script under test.
 newrepo() {
     R="$T/r$rows"; mkdir -p "$R/scripts" "$R/fakebin" "$R/src"
-    cp "$SCRIPT" "$R/scripts/binary_snapshot.sh"; : > "$R/Cargo.toml"; : > "$R/noexec"; chmod 644 "$R/noexec"
+    cp "$SCRIPT" "$R/scripts/binary_snapshot.ruchy"; : > "$R/Cargo.toml"; : > "$R/noexec"; chmod 644 "$R/noexec"
     for i in 0 1 2 3 4 5 6 7 8 9 10 11; do cp "$T/stub/fakebin" "$R/fakebin/t$i"; echo "# target $i" >> "$R/fakebin/t$i"; done
     git -C "$R" init -q
     git -C "$R" add -A
@@ -137,7 +143,7 @@ row() {
     local envs=(); while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
     rows=$((rows + 1)); newrepo; rm -f "${T:?}/o.jsonl"; mkdir -p "$R.tmp"
     [ -z "${PRE:-}" ] || (cd "$R" && "$BASH_BIN" -c "$PRE")
-    local rc=0 so; OUT=""; so=$(cd "$R" && env PATH="$T/stub:$PATH" FAKE_ROOT="$R" TMPDIR="$R.tmp" "${envs[@]}" "$BASH_BIN" "$R/scripts/binary_snapshot.sh" "$@" 2> "${T:?}/err") || rc=$?
+    local rc=0 so; OUT=""; so=$(cd "$R" && env PATH="$T/stub:$PATH" FAKE_ROOT="$R" TMPDIR="$R.tmp" RUCHY="$RUCHY_BIN" "${envs[@]}" "$RUCHY_BIN" run "$R/scripts/binary_snapshot.ruchy" -- "$@" 2> "${T:?}/err") || rc=$?
     STDOUT=$so; ERR=$(cat "$T/err"); OUT="$so$ERR"
     # FAIL: lines and progress belong on stderr, never stdout
     local post_ok=1; [[ "$so" != *FAIL:* && "$so" != *"  snap  "* ]] || post_ok=0
@@ -263,19 +269,19 @@ CHK=check_hang_mcp row "hung mcp call: tools []" ok "snapshot: 1 bin" SNAPSHOT_M
 mktool() { # $1 = tool left out; prints the PATH dir
     local d="$T/path-$1" t p
     mkdir -p "$d"
-    for t in cargo jq git sha256sum timeout awk grep sort cut install mktemp basename dirname cmp diff head tail mkdir mv rm env bash cat; do
+    for t in cargo jq git sha256sum timeout awk grep sort cut install mktemp basename dirname cmp diff head tail mkdir mv rm env bash cat test readlink tr; do
         [ "$t" = "$1" ] && continue
-        case $t in cargo|jq|sha256sum) cp "$T/stub/$t" "$d/$t" ;; *) p=$(command -v "$t") && ln -sf "$p" "$d/$t" ;; esac
+        case $t in cargo|jq|sha256sum) cp "$T/stub/$t" "$d/$t" ;; *) p=$(type -P "$t") && ln -sf "$p" "$d/$t" ;; esac
     done
     printf '%s' "$d"
 }
-for t in cargo jq git sha256sum timeout awk grep sort cut install mktemp basename dirname cmp diff head tail mkdir mv rm; do
+for t in cargo jq git sha256sum timeout awk grep sort cut install mktemp basename dirname cmp diff head tail mkdir mv rm env cat test readlink tr; do
     CHK=nowork row "missing tool refused: $t" refuse "FAIL: $t missing" "PATH=$(mktool "$t")" -- "$T/o.jsonl"
 done
 
 
-# >>> fresh rows: scripts/binary_snapshot_fresh.sh (no build, no network). BS_FRESH tests a copy.
-FRESH="${BS_FRESH:-$HERE/binary_snapshot_fresh.sh}"
+# >>> fresh rows: scripts/binary_snapshot_fresh.ruchy (no build, no network). BS_FRESH tests a copy.
+FRESH="${BS_FRESH:-$HERE/binary_snapshot_fresh.ruchy}"
 # lab_check NAME WANT(exit code) PATTERN OUTPUT RC
 lab_check() {
     rows=$((rows + 1))
@@ -288,7 +294,7 @@ lab_check() {
 # frow NAME WANT PATTERN COMMITTED_TEXT REGENERATED_TEXT
 frow() {
     local rc=0 o; printf '%s' "$4" > "$T/la"; printf '%s' "$5" > "$T/lb"
-    o=$("$BASH_BIN" "$FRESH" "$T/la" "$T/lb" 2>&1) || rc=$?
+    o=$("$RUCHY_BIN" run "$FRESH" -- "$T/la" "$T/lb" 2>&1) || rc=$?
     lab_check "fresh: $1" "$2" "$3" "$o" "$rc"
     [ -z "${PAT2:-}" ] || lab_check "fresh: $1 (also prints)" "$2" "$PAT2" "$o" "$rc"
 }
@@ -311,28 +317,39 @@ PAT2='committed=1 regenerated=0' frow "empty regenerated refused" 1 'FAIL: 0 row
 frow "0 rows equal 0 rows refused" 1 'FAIL: 0 rows on a side' '' ''
 frow "invalid JSON committed refused" 1 'FAIL: jq on committed side' 'not json' "$R1"
 frow "invalid JSON regenerated refused" 1 'FAIL: jq on regenerated side' "$R1" 'not json'
-rc=0; o=$("$BASH_BIN" "$FRESH" "$T/nonexistent" "$T/la" 2>&1) || rc=$?
+rc=0; o=$("$RUCHY_BIN" run "$FRESH" -- "$T/nonexistent" "$T/la" 2>&1) || rc=$?
 lab_check "fresh: missing committed file refused" 1 'FAIL: jq on committed side' "$o" "$rc"
-rc=0; o=$("$BASH_BIN" "$FRESH" "$T/la" 2>&1) || rc=$?
+rc=0; o=$("$RUCHY_BIN" run "$FRESH" -- "$T/la" 2>&1) || rc=$?
 lab_check "fresh: one argument is a usage error" 2 'usage:' "$o" "$rc"
 
 mkdir -p "$T/mkstub"; printf '#!/usr/bin/env bash\necho mktemp-stub-failure >&2\nexit 1\n' > "$T/mkstub/mktemp"; chmod +x "$T/mkstub/mktemp"
-rc=0; o=$(env PATH="$T/mkstub:$PATH" "$BASH_BIN" "$FRESH" "$T/la" "$T/lb" 2>&1) || rc=$?
+rc=0; o=$(env PATH="$T/mkstub:$PATH" "$RUCHY_BIN" run "$FRESH" -- "$T/la" "$T/lb" 2>&1) || rc=$?
 lab_check "fresh: a failing mktemp stops the script (exit 1)" 1 'mktemp-stub-failure' "$o" "$rc"
 r=0; [[ "$o" != *'FAIL: jq'* ]] || r=1
 lab_check "fresh: nothing runs after a failing mktemp" 0 '' '' "$r"
 # zrow NAME WANT PATTERN COMMITTED_TEXT REGENERATED_TEXT [ENV=VAL...]: the no-argument path, in a temp repo whose
-# scripts/binary_snapshot.sh is a stub that writes $FAKE_REGEN to the file it is given.
+# scripts/binary_snapshot.ruchy is a stub that writes $FAKE_REGEN to the file it is given.
 zrow() {
     local d="$T/zr$rows" rc=0 o; mkdir -p "$d/scripts" "$d/evidence/binary"
-    cp "$FRESH" "$d/scripts/binary_snapshot_fresh.sh"
+    cp "$FRESH" "$d/scripts/binary_snapshot_fresh.ruchy"
     printf '%s' "$4" > "$d/evidence/binary/snapshot.jsonl"
-    cat > "$d/scripts/binary_snapshot.sh" <<'STUB'
-#!/usr/bin/env bash
-[ "${FAKE_REGENFAIL:-0}" != 1 ] || { echo regen-stub-failure >&2; exit 3; }
-printf '%s' "$FAKE_REGEN" > "${1:?}"
+    cat > "$d/scripts/binary_snapshot.ruchy" <<'STUB'
+def main : Result () IoError :=
+  let fail := match env_var "FAKE_REGENFAIL"
+    | Ok v => v
+    | Err _ => "0"
+  if fail == "1" then
+    let _ := append_file "/dev/stderr" "regen-stub-failure\n"
+    exit 3
+  else
+    let argv := (args ())?
+    let regen := match env_var "FAKE_REGEN"
+      | Ok v => v
+      | Err _ => ""
+    let _ := (write_file argv[0] regen)?
+    exit 0
 STUB
-    o=$(env FAKE_REGEN="$5" "${@:6}" "$BASH_BIN" "$d/scripts/binary_snapshot_fresh.sh" 2>&1) || rc=$?
+    o=$(env FAKE_REGEN="$5" RUCHY="$RUCHY_BIN" "${@:6}" "$RUCHY_BIN" run "$d/scripts/binary_snapshot_fresh.ruchy" 2>&1) || rc=$?
     ZO=$o; lab_check "fresh (no args): $1" "$2" "$3" "$o" "$rc"
 }
 zrow "regenerated equals committed -> FRESH" 0 'FRESH: 1 row(s) equal' "$R1" "$R1"
