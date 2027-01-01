@@ -42,10 +42,6 @@ def is_positive_int (s : Str) : Result Bool IoError :=
   let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[1-9][0-9]*$/) exit 0; exit 1 }", s])?
   Ok (c == 0)
 
-def str_contains (haystack : Str) (needle : Str) : Result Bool IoError :=
-  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
-  Ok (c == 0)
-
 def fmt2 (tpl : Str) (a : Str) (b : Str) : Result Str IoError :=
   exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3] }", tpl, a, b]
 
@@ -275,7 +271,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (a) Positive control: all critical chapters execute and pass -> exits 0
   let (rc_a, out_a, err_a) := (invoke_self ruchy_exe script_abs book_dir "4" empty_args)?
-  let has_pass_a := (str_contains out_a "QUALITY GATE PASSED")?
+  let has_pass_a := str_contains out_a "QUALITY GATE PASSED"
   if rc_a != 0 || !has_pass_a then
     let msg := (fmt2 "FAIL (a) positive control: out=[%s] err=[%s]" out_a err_a)?
     let _ := (eprint_line msg)?
@@ -296,7 +292,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   let ran03 := (join_path tmp_dir "ran_ch03")?
   let _ := remove_file ran03
   let (rc_b, out_b, err_b) := (invoke_self ruchy_exe script_abs book_dir "4" empty_args)?
-  let has_fail_b := (str_contains out_b "Ch02: test_all_ch02.sh FAILED")?
+  let has_fail_b := str_contains out_b "Ch02: test_all_ch02.sh FAILED"
   let (ran03_rc, _, _) := (exec "test" ["-f", ran03])?
   if rc_b == 0 || !has_fail_b || ran03_rc == 0 then
     let msg := (fmt2 "FAIL (b) failing ch02 negative control: out=[%s] err=[%s]" out_b err_b)?
@@ -305,7 +301,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (c) Missing RUCHY_BOOK_DIR -> exits 0 with "ruchy-book not found"
   let (rc_c, out_c, err_c) := (invoke_self ruchy_exe script_abs missing_book "4" empty_args)?
-  let has_missing_c := (str_contains out_c "ruchy-book not found")?
+  let has_missing_c := str_contains out_c "ruchy-book not found"
   if rc_c != 0 || !has_missing_c then
     let msg := (fmt2 "FAIL (c) missing RUCHY_BOOK_DIR control: out=[%s] err=[%s]" out_c err_c)?
     let _ := (eprint_line msg)?
@@ -313,7 +309,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (d) Anti-vacuity: existing book dir with 0 chapter scripts -> exits non-zero
   let (rc_d, out_d, err_d) := (invoke_self ruchy_exe script_abs empty_book "4" empty_args)?
-  let has_vac_d := (str_contains out_d "Anti-vacuity")?
+  let has_vac_d := str_contains out_d "Anti-vacuity"
   if rc_d == 0 || !has_vac_d then
     let msg := (fmt2 "FAIL (d) anti-vacuity empty book dir control: out=[%s] err=[%s]" out_d err_d)?
     let _ := (eprint_line msg)?
@@ -321,7 +317,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
 
   -- (e) Negative control: invalid RUCHY_BOOK_JOBS ("0") -> exits non-zero
   let (rc_e, _, err_e) := (invoke_self ruchy_exe script_abs book_dir "0" empty_args)?
-  let has_jobs_e := (str_contains err_e "Invalid RUCHY_BOOK_JOBS")?
+  let has_jobs_e := str_contains err_e "Invalid RUCHY_BOOK_JOBS"
   if rc_e == 0 || !has_jobs_e then
     let msg := (fmt1 "FAIL (e) invalid RUCHY_BOOK_JOBS control: err=[%s]" err_e)?
     let _ := (eprint_line msg)?
@@ -330,7 +326,7 @@ def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
   -- (f) Negative control: newline in RUCHY_BOOK_DIR -> exits non-zero
   let bad_nl_dir := (exec_ok "awk" ["BEGIN { printf \"/tmp/bad\\nbook\" }"])?
   let (rc_f, _, err_f) := (invoke_self ruchy_exe script_abs bad_nl_dir "4" empty_args)?
-  let has_nl_f := (str_contains err_f "Invalid RUCHY_BOOK_DIR")?
+  let has_nl_f := str_contains err_f "Invalid RUCHY_BOOK_DIR"
   if rc_f == 0 || !has_nl_f then
     let msg := (fmt1 "FAIL (f) newline RUCHY_BOOK_DIR control: err=[%s]" err_f)?
     let _ := (eprint_line msg)?

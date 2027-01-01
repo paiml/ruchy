@@ -130,10 +130,6 @@ def is_ascii_printable (s : Str) : Result Bool IoError :=
   let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[\\040-\\176]+$/) exit 0; exit 1 }", s])?
   Ok (c == 0)
 
-def str_contains (hay : Str) (needle : Str) : Result Bool IoError :=
-  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", hay, needle])?
-  Ok (c == 0)
-
 def validate_dir_arg (raw : Str) : Result Str IoError :=
   if raw == "" then
     Ok "verify-judge-ptx-parity: empty directory argument"
@@ -362,7 +358,7 @@ def expect_check_fail (label : Str) (target_dir : Str) (expected_msg : Str) : Re
     let _ := (eprint_line msg)?
     Ok false
   else if expected_msg != "" then
-    let has_msg := (str_contains err_out expected_msg)?
+    let has_msg := str_contains err_out expected_msg
     if !has_msg then
       let msg := (exec_ok "awk" ["BEGIN { printf \"verify-judge-ptx-parity: self-test FAILED (%s): expected stderr containing '%s', got '%s'\", ARGV[1], ARGV[2], ARGV[3] }", label, expected_msg, err_out])?
       let _ := (eprint_line msg)?

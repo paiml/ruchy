@@ -1353,7 +1353,7 @@ fn pure_string_and_parse_int_cli_and_transpiled_parity() {
     // Demand-driven RUNTIME_STR is emitted without pulling in RUNTIME_IO.
     let (status, rs, err) = ruchy(&["transpile", &str_prog]);
     assert_eq!((status, err.as_str()), (OK, ""));
-    assert!(rs.contains("fn str_slice("), "missing RUNTIME_STR");
+    assert!(rs.contains("fn ruchy_str_slice("), "missing RUNTIME_STR");
     assert!(!rs.contains("fn read_file("), "unexpected RUNTIME_IO");
 
     let bool_prog = file(
