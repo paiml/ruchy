@@ -194,6 +194,109 @@ fn cli_args() -> Result<Result<Rc<Vec<Rc<str>>>, u32>, Fault> {
     }
     Ok(Ok(Rc::new(items)))
 }
+
+/// `read_stdin`: reads standard input as UTF-8 text, capped at 16 MiB.
+fn read_stdin() -> Result<Result<Rc<str>, u32>, Fault> {
+    use std::io::Read;
+    const MAX_STDIN_BYTES: u64 = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    let stdin = std::io::stdin();
+    if let Err(e) = stdin.lock().take(MAX_STDIN_BYTES + 1).read_to_end(&mut bytes) {
+        return refused(&e);
+    }
+    if bytes.len() > MAX_STDIN_BYTES as usize {
+        return Ok(Err(3));
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(s) => Ok(Rc::from(s)),
+        Err(_) => Err(2),
+    })
+}
+
+/// `read_tty_secret`: reads a hidden line directly from `/dev/tty` with echo
+/// disabled (fail-closed on non-Unix, missing TTY, or `stty -echo` failure).
+fn read_tty_secret(prompt: &str) -> Result<Result<Rc<str>, u32>, Fault> {
+    #[cfg(not(unix))]
+    {
+        let _ = prompt;
+        Ok(Err(1))
+    }
+    #[cfg(unix)]
+    {
+        use std::fs::{File, OpenOptions};
+        use std::io::{ErrorKind as TtyErrKind, Read};
+        use std::process::{Command, Stdio};
+        const MAX_TTY_SECRET_BYTES: usize = 64 * 1024;
+        struct TtyEchoGuard(File);
+        impl Drop for TtyEchoGuard {
+            fn drop(&mut self) {
+                if let Ok(fd) = self.0.try_clone() {
+                    let mut cmd = Command::new("stty");
+                    for (k, _) in std::env::vars_os() {
+                        if is_secret_env_name(&k.to_string_lossy()) {
+                            cmd.env_remove(k);
+                        }
+                    }
+                    let _ = cmd.arg("echo").stdin(Stdio::from(fd)).stdout(Stdio::null()).stderr(Stdio::null()).status();
+                }
+            }
+        }
+        let mut tty = match OpenOptions::new().read(true).write(true).open("/dev/tty") {
+            Ok(f) => f,
+            Err(e) => return refused(&e),
+        };
+        if !prompt.is_empty() {
+            if let Err(e) = tty.write_all(prompt.as_bytes()).and_then(|()| tty.flush()) {
+                return refused(&e);
+            }
+        }
+        let stty_in = match tty.try_clone() { Ok(f) => f, Err(e) => return refused(&e) };
+        let guard_fd = match tty.try_clone() { Ok(f) => f, Err(e) => return refused(&e) };
+        let mut stty_off = Command::new("stty");
+        for (k, _) in std::env::vars_os() {
+            if is_secret_env_name(&k.to_string_lossy()) {
+                stty_off.env_remove(k);
+            }
+        }
+        let off_status = match stty_off.arg("-echo").stdin(Stdio::from(stty_in)).stdout(Stdio::null()).stderr(Stdio::null()).status() {
+            Ok(s) => s,
+            Err(e) => return refused(&e),
+        };
+        if !off_status.success() {
+            return Ok(Err(3));
+        }
+        let guard = TtyEchoGuard(guard_fd);
+        let mut bytes = Vec::new();
+        let mut buf = [0u8; 1];
+        loop {
+            match tty.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if buf[0] == b'\n' { break; }
+                    if bytes.len() >= MAX_TTY_SECRET_BYTES {
+                        drop(guard);
+                        let _ = tty.write_all(b"\n").and_then(|()| tty.flush());
+                        return Ok(Err(3));
+                    }
+                    bytes.push(buf[0]);
+                }
+                Err(e) if e.kind() == TtyErrKind::Interrupted => continue,
+                Err(e) => {
+                    drop(guard);
+                    let _ = tty.write_all(b"\n").and_then(|()| tty.flush());
+                    return refused(&e);
+                }
+            }
+        }
+        drop(guard);
+        let _ = tty.write_all(b"\n").and_then(|()| tty.flush());
+        if bytes.last() == Some(&b'\r') { bytes.pop(); }
+        Ok(match String::from_utf8(bytes) {
+            Ok(s) => Ok(Rc::from(s)),
+            Err(_) => Err(2),
+        })
+    }
+}
 "##;
 
 /// Demand-driven guarded filesystem and scoped TempDir helpers.
@@ -694,6 +797,78 @@ fn proc_exec_timeout(timeout_ms: u64, prog: &str, args: &[Rc<str>]) -> Result<Re
     };
     Ok(Ok((i64::from(status.code().unwrap_or(-1)), Rc::from(stdout), Rc::from(stderr))))
 }
+
+fn proc_exec_with(
+    prog: &str,
+    args: &[Rc<str>],
+    cwd: &str,
+    env_pairs: &[(Rc<str>, Rc<str>)],
+    stdin_data: &str,
+) -> Result<Result<(i64, Rc<str>, Rc<str>), u32>, Fault> {
+    use std::io::ErrorKind;
+    use std::process::{Command, Stdio};
+    if prog.is_empty() || prog.contains('\0') || (!cwd.is_empty() && cwd.contains('\0')) {
+        return Ok(Err(1));
+    }
+    for (k, v) in env_pairs {
+        if k.is_empty() || k.contains(['=', '\0']) || v.contains('\0') {
+            return Ok(Err(1));
+        }
+    }
+    let mut cmd = Command::new(prog);
+    scrub_secret_env(&mut cmd);
+    cmd.args(args.iter().map(|s| &**s));
+    if !cwd.is_empty() {
+        cmd.current_dir(cwd);
+    }
+    for (k, v) in env_pairs {
+        cmd.env(&**k, &**v);
+    }
+    let has_stdin = !stdin_data.is_empty();
+    let mut child = match cmd
+        .stdin(if has_stdin { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => return refused(&e),
+    };
+    let out_reader = match proc_drain(child.stdout.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); return refused(&e); }
+    };
+    let err_reader = match proc_drain(child.stderr.take()) {
+        Ok(h) => h,
+        Err(e) => { let _ = child.kill(); let _ = child.wait(); proc_join_one(out_reader); return refused(&e); }
+    };
+    if has_stdin {
+        if let Some(mut child_in) = child.stdin.take() {
+            if let Err(e) = child_in.write_all(stdin_data.as_bytes()) {
+                if e.kind() != ErrorKind::BrokenPipe {
+                    drop(child_in);
+                    let _ = child.kill(); let _ = child.wait();
+                    proc_join_briefly(out_reader, err_reader, std::time::Duration::from_millis(50));
+                    return refused(&e);
+                }
+            }
+        }
+    }
+    let status = match child.wait() {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = child.kill(); let _ = child.wait();
+            proc_join_briefly(out_reader, err_reader, std::time::Duration::from_millis(50));
+            return refused(&e);
+        }
+    };
+    let out_bytes = match proc_finish(out_reader)? { Ok(b) => b, Err(code) => { proc_join_one(err_reader); return Ok(Err(code)); } };
+    let err_bytes = match proc_finish(err_reader)? { Ok(b) => b, Err(code) => return Ok(Err(code)) };
+    let (Ok(stdout), Ok(stderr)) = (String::from_utf8(out_bytes), String::from_utf8(err_bytes)) else {
+        return Ok(Err(2));
+    };
+    Ok(Ok((i64::from(status.code().unwrap_or(-1)), Rc::from(stdout), Rc::from(stderr))))
+}
 "##;
 
 /// `json_get`: parses JSON and walks a dot-separated path.
@@ -1080,6 +1255,8 @@ const IO: &[&str] = &[
     "secret_env(",
     "public_env(",
     "cli_args(",
+    "read_stdin(",
+    "read_tty_secret(",
     "fs_",
     "proc_",
 ];

@@ -49,29 +49,6 @@ def has_newline (s : Str) : Result Bool IoError :=
   let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
   Ok (c == 0)
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def eprint_raw (raw : Str) : Result Int IoError :=
   if raw == "" then
     Ok 0
@@ -146,7 +123,7 @@ def parse_nonneg_int (s : Str) : Result Int IoError :=
     let mut failed := false
     let mut pos := 1
     while !done do
-      let pos_s := (int_to_str pos)?
+      let pos_s := int_to_str pos
       let (dc, d_out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; p = ARGV[2] + 0; if (p > length(s)) exit 2; printf \"%s\", substr(s, p, 1) }", out, pos_s])?
       if dc == 2 then
         done := true
@@ -261,9 +238,9 @@ def scan_root (root_raw : Str) (quiet : Bool) : Result Int IoError :=
               if fatal then
                 Ok 2
               else
-                let wf_s := (int_to_str wf_scanned)?
-                let sc_s := (int_to_str script_scanned)?
-                let vi_s := (int_to_str total_viol)?
+                let wf_s := int_to_str wf_scanned
+                let sc_s := int_to_str script_scanned
+                let vi_s := int_to_str total_viol
                 let summary := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: scanned %s workflow(s) and %s script(s), %s failing file(s)\", ARGV[1], ARGV[2], ARGV[3] }", wf_s, sc_s, vi_s])?
                 let _ := if quiet then 0 else (print summary)?
                 if total_viol > 0 then Ok 1 else Ok 0
@@ -272,8 +249,8 @@ def assert_case (name : Str) (want : Int) (target : Str) : Result Int IoError :=
   let rc := match scan_root target true
     | Ok c => c
     | Err _ => 2
-  let want_s := (int_to_str want)?
-  let rc_s := (int_to_str rc)?
+  let want_s := int_to_str want
+  let rc_s := int_to_str rc
   if rc != want then
     let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL self-test [%s]: expected exit %s, got %s\", ARGV[1], ARGV[2], ARGV[3] }", name, want_s, rc_s])?
     let _ := (eprint_line msg)?
@@ -392,7 +369,7 @@ def run_self_test_body (tmp : Str) : Result Int IoError :=
   let mut fi := 0
   for i in 0 .. forms.len do
     fi := fi + 1
-    let idx_s := (int_to_str fi)?
+    let idx_s := int_to_str fi
     let dir_n := (exec_ok "awk" ["BEGIN { printf \"form%s\", ARGV[1] }", idx_s])?
     let label := (exec_ok "awk" ["BEGIN { printf \"bad-publish-form-%s\", ARGV[1] }", idx_s])?
     let df := (make_wf_case tmp dir_n "r.yml" forms[i])?
@@ -413,7 +390,7 @@ def run_self_test_body (tmp : Str) : Result Int IoError :=
   failures := failures + (assert_case "reject-empty-root" 2 "")?
 
   if failures != 0 then
-    let fail_s := (int_to_str failures)?
+    let fail_s := int_to_str failures
     let msg := (exec_ok "awk" ["BEGIN { printf \"lint-no-nightly-binary: self-test FAILED (%s case(s))\", ARGV[1] }", fail_s])?
     let _ := (eprint_line msg)?
     Ok 1

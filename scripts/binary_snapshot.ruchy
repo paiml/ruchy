@@ -24,29 +24,6 @@ def clamp_exit (code : Int) : Int :=
     if code <= 255 then code else 1
   else 1
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def strip_nl (s : Str) : Result Str IoError :=
   let (c, out, _) := (exec "awk" ["--", "BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
   if c == 0 then Ok out else Err IoFailed
@@ -132,7 +109,7 @@ def find_in_path (path_env : Str) (tool_name : Str) : Result Str IoError :=
   let mut found := ""
   let mut done := false
   while !done do
-    let idx_s := (int_to_str idx)?
+    let idx_s := int_to_str idx
     let (dc, cand, _) := (exec "awk" ["--", "BEGIN { n = split(ARGV[1], dirs, \":\"); k = ARGV[2] + 0; if (k > n) exit 1; d = dirs[k]; if (d == \"\") { d = \".\" } else { sub(/\\/+$/, \"\", d); if (d == \"\") d = \"/\" }; if (d == \"/\") printf \"/%s\", ARGV[3]; else printf \"%s/%s\", d, ARGV[3]; exit 0 }", path_env, idx_s, tool_name])?
     if dc != 0 then
       done := true
@@ -303,7 +280,7 @@ def join_prefix_and_sub (prefix_args : Vec Str ?) (sub : Str) : Result Str IoErr
     exec_ok "awk" ["BEGIN { printf \"%s %s\", ARGV[1], ARGV[2] }", acc, sub]
 
 def walk_cmds (exe : Str) (depth : Int) (max_depth_str : Str) (tmo : Str) (prefix_args : Vec Str ?) (work : Str) (out_file : Str) : Result Int IoError :=
-  let depth_s := (int_to_str depth)?
+  let depth_s := int_to_str depth
   let (dc, _, _) := (exec "awk" ["BEGIN { if (ARGV[1] + 0 > ARGV[2] + 0) exit 0; exit 1 }", depth_s, max_depth_str])?
   if dc == 0 then
     Ok 0
@@ -317,7 +294,7 @@ def walk_cmds (exe : Str) (depth : Int) (max_depth_str : Str) (tmo : Str) (prefi
       let mut row := 1
       let mut done := false
       while !done do
-        let row_s := (int_to_str row)?
+        let row_s := int_to_str row
         let (rc, line_out, _) := (exec "awk" ["-F", "\t", "BEGIN { r = ARGV[2] + 0; ARGC = 2 } NR == r { if ($1 == \"help\" && index($2, \"Print this message or the help\") == 1) { printf \"SKIP\" } else { printf \"%s\", $1 }; found=1; exit 0 } END { if (!found) exit 1 }", safe_sub_f, row_s])?
         if rc != 0 then
           done := true
@@ -440,7 +417,7 @@ def build_all (repo_root : Str) (profile : Str) (work : Str) (built_file : Str) 
       let mut failed := false
       let mut done := false
       while !done do
-        let row_s := (int_to_str row)?
+        let row_s := int_to_str row
         let (fc, pkg, _) := (exec "awk" ["-F", "\t", "BEGIN { r = ARGV[2] + 0; ARGC = 2 } NR == r { printf \"%s\", $1; found=1; exit 0 } END { if (!found) exit 1 }", safe_targets, row_s])?
         if fc != 0 then
           done := true
@@ -469,7 +446,7 @@ def build_all (repo_root : Str) (profile : Str) (work : Str) (built_file : Str) 
             done := true
           else
             built_count := built_count + 1
-            let idx_s := (int_to_str built_count)?
+            let idx_s := int_to_str built_count
             let dest := (join_path stash_base idx_s)?
             let _ := (exec_ok "mkdir" ["-p", "--", dest])?
             let dest_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", dest])?
@@ -495,7 +472,7 @@ def write_snapshot (repo_root : Str) (work : Str) (built_file : Str) (out_file :
   let mut failed := false
   let mut done := false
   while !done do
-    let row_s := (int_to_str row)?
+    let row_s := int_to_str row
     let (fc, pkg, _) := (exec "awk" ["-F", "\t", "BEGIN { r = ARGV[2] + 0; ARGC = 2 } NR == r { printf \"%s\", $1; found=1; exit 0 } END { if (!found) exit 1 }", safe_built, row_s])?
     if fc != 0 then
       done := true
@@ -513,7 +490,7 @@ def write_snapshot (repo_root : Str) (work : Str) (built_file : Str) (out_file :
         failed := true
         done := true
       else if hrc != 0 then
-        let hrc_s := (int_to_str hrc)?
+        let hrc_s := int_to_str hrc
         let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL: %s/%s --help exited %s\", ARGV[1], ARGV[2], ARGV[3] }", pkg, tgt, hrc_s])?
         let _ := (eprint_line msg)?
         failed := true
@@ -601,7 +578,7 @@ def run_snapshot_work (repo_root : Str) (work : Str) (is_twice : Bool) (out_arg 
       Ok wrc
     else
       let out_lines := (count_nonempty_lines out_path)?
-      let n_built_s := (int_to_str n_built)?
+      let n_built_s := int_to_str n_built
       if out_lines != n_built_s then
         let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL: %s lines for %s targets\", ARGV[1], ARGV[2] }", out_lines, n_built_s])?
         let _ := (eprint_line msg)?

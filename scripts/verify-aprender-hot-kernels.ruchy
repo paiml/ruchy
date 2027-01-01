@@ -39,29 +39,6 @@ def safe_path (raw : Str) : Result Str IoError :=
     let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
     if c == 0 then Ok out else Err IoFailed
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def eprint_raw (raw : Str) : Result Int IoError :=
   if raw == "" then
     Ok 0
@@ -235,7 +212,7 @@ def check_rs_files_safety (safe_dir : Str) (rs_lines : Str) (rs_count : Int) (qu
   let mut idx := 1
   let mut all_ok := true
   while idx <= rs_count && all_ok do
-    let idx_s := (int_to_str idx)?
+    let idx_s := int_to_str idx
     let rel := (exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \"\\n\"); idx = ARGV[2] + 0; if (idx <= n) printf \"%s\", a[idx] }", rs_lines, idx_s])?
     let full := (join_path safe_dir rel)?
     let ok := (check_rust_safety full full quiet)?
@@ -264,7 +241,7 @@ def parse_nonneg_int (s : Str) : Result Int IoError :=
     let mut pos := 1
     let mut done := false
     while !done do
-      let pos_s := (int_to_str pos)?
+      let pos_s := int_to_str pos
       let ch := (exec_ok "awk" ["BEGIN { printf \"%s\", substr(ARGV[1], ARGV[2] + 0, 1) }", out, pos_s])?
       if ch == "" then
         done := true
@@ -684,7 +661,7 @@ def run_self_test_body (tmp_work : Str) : Result Int IoError :=
   if failed != 0 then
     Ok 1
   else
-    let as_s := (int_to_str assertions)?
+    let as_s := int_to_str assertions
     let msg := (exec_ok "awk" ["BEGIN { printf \"PASS: verify-aprender-hot-kernels.ruchy --self-test (all %d assertions passed)\", ARGV[1] + 0 }", as_s])?
     let _ := (print msg)?
     Ok 0

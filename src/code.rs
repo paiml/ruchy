@@ -148,6 +148,10 @@ pub(crate) enum Prim {
     EnvVar,
     /// `args`: the command-line arguments given to the program.
     Args,
+    /// `read_stdin`: reads standard input as UTF-8 text (16 MiB cap).
+    ReadStdin,
+    /// `read_tty_secret`: reads a hidden line from `/dev/tty` as a `secret Str`.
+    ReadTtySecret,
     /// `declassify authorization`: the token the calls of tools send.
     Declassify,
     WriteFile,
@@ -169,6 +173,7 @@ pub(crate) enum Prim {
     ExecOk,
     Pipe,
     ExecTimeout,
+    ExecWith,
     JsonGet,
     StrSplit,
     StrLines,
@@ -318,6 +323,8 @@ impl Prim {
             "secret_env" => Prim::SecretEnv,
             "env_var" => Prim::EnvVar,
             "args" => Prim::Args,
+            "read_stdin" => Prim::ReadStdin,
+            "read_tty_secret" => Prim::ReadTtySecret,
             "declassify.authorization" => Prim::Declassify,
             "write_file" => Prim::WriteFile,
             "append_file" => Prim::AppendFile,
@@ -338,6 +345,7 @@ impl Prim {
             "exec_ok" => Prim::ExecOk,
             "pipe" => Prim::Pipe,
             "exec_timeout" => Prim::ExecTimeout,
+            "exec_with" => Prim::ExecWith,
             "json_get" => Prim::JsonGet,
             "str_split" => Prim::StrSplit,
             "str_lines" => Prim::StrLines,
@@ -418,6 +426,8 @@ impl Prim {
             | Prim::SecretEnv
             | Prim::EnvVar
             | Prim::Args
+            | Prim::ReadStdin
+            | Prim::ReadTtySecret
             | Prim::Declassify
             | Prim::RemoveFile
             | Prim::PathExists
@@ -515,7 +525,8 @@ impl Prim {
             | Prim::Einsum
             | Prim::Csr
             | Prim::SparseDense
-            | Prim::SparseColumnMeans => 5,
+            | Prim::SparseColumnMeans
+            | Prim::ExecWith => 5,
             Prim::Syrk | Prim::Trsm => 6,
             Prim::Syr2k
             | Prim::Symm

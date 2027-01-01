@@ -248,6 +248,8 @@ impl<'m> Emit<'m> {
             "secret_env" => self.io(&format!("secret_env(&{})", arg(0)?), ret)?,
             "env_var" => self.io(&format!("public_env(&{})", arg(0)?), ret)?,
             "args" => self.io(&format!("{{ let _ = {}; cli_args() }}", arg(0)?), ret)?,
+            "read_stdin" => self.io(&format!("{{ let _ = {}; read_stdin() }}", arg(0)?), ret)?,
+            "read_tty_secret" => self.io(&format!("read_tty_secret(&{})", arg(0)?), ret)?,
             "write_file" => self.io(&format!("{{ let path = {}; let text = {}; write_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
             "append_file" => self.io(&format!("{{ let path = {}; let text = {}; append_file(&path, &text) }}", arg(0)?, arg(1)?), ret)?,
             "remove_file" => self.io(&format!("remove_file(&{})", arg(0)?), ret)?,
@@ -265,6 +267,13 @@ impl<'m> Emit<'m> {
             "exec_ok" => self.io(&format!("{{ let prog = {}; let args = {}; proc_exec_ok(&prog, &args) }}", arg(0)?, arg(1)?), ret)?,
             "pipe" => self.io(&format!("{{ let p1 = {}; let a1 = {}; let p2 = {}; let a2 = {}; proc_pipe(&p1, &a1, &p2, &a2) }}", arg(0)?, arg(1)?, arg(2)?, arg(3)?), ret)?,
             "exec_timeout" => self.io(&format!("{{ let ms = {}; let prog = {}; let args = {}; proc_exec_timeout(ms, &prog, &args) }}", arg(0)?, arg(1)?, arg(2)?), ret)?,
+            "exec_with" => self.io(
+                &format!(
+                    "{{ let prog = {}; let args = {}; let cwd = {}; let env_raw = {}; let env_pairs: Vec<(Rc<str>, Rc<str>)> = env_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); let stdin_data = {}; proc_exec_with(&prog, &args, &cwd, &env_pairs, &stdin_data) }}",
+                    arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?
+                ),
+                ret,
+            )?,
             "json_get" => self.io(&format!("{{ let src = {}; let path = {}; json_get(&src, &path) }}", arg(0)?, arg(1)?), ret)?,
             "str_split" => format!("{{ let s = {}; let sep = {}; ruchy_str_split(&s, &sep) }}", arg(0)?, arg(1)?),
             "str_lines" => format!("ruchy_str_lines(&{})", arg(0)?),

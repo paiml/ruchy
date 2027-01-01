@@ -58,29 +58,6 @@ def has_dotdot_segment (s : Str) : Result Bool IoError :=
   let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { p = \"/\" ARGV[1] \"/\"; if (index(p, \"/../\") > 0) exit 0; exit 1 }", s])?
   Ok (c == 0)
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def eprint_raw (raw : Str) : Result Int IoError :=
   if raw == "" then
     Ok 0
@@ -902,8 +879,8 @@ def run_self_test_body (tmp_work : Str) : Result Int IoError :=
   if pass_cnt != total_cnt then
     Ok 1
   else
-    let p_s := (int_to_str pass_cnt)?
-    let t_s := (int_to_str total_cnt)?
+    let p_s := int_to_str pass_cnt
+    let t_s := int_to_str total_cnt
     let msg := (exec_ok "awk" ["BEGIN { printf \"verify-build-cost-r13: self-test OK (%d/%d assertions passed)\", ARGV[1] + 0, ARGV[2] + 0 }", p_s, t_s])?
     let _ := (print msg)?
     Ok 0

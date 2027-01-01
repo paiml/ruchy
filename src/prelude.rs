@@ -469,6 +469,8 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
     ("secret_env", "Str -> Result (secret Str) IoError", false),
     ("env_var", "Str -> Result Str IoError", false),
     ("args", "() -> Result (Vec Str ?) IoError", false),
+    ("read_stdin", "() -> Result Str IoError", false),
+    ("read_tty_secret", "Str -> Result (secret Str) IoError", false),
     ("secret.matches", "secret Str -> Str -> Bool", true),
     // The parser writes it for `declassify authorization`: from here
     // on, this run sends the text as the bearer token of every call of
@@ -510,6 +512,11 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Nat -> Str -> Vec Str ? -> Result (Int, Str, Str) IoError",
         false,
     ),
+    (
+        "exec_with",
+        "Str -> Vec Str ? -> Str -> Vec (Str, Str) ? -> Str -> Result (Int, Str, Str) IoError",
+        false,
+    ),
     ("json_get", "Str -> Str -> Result Str IoError", false),
     ("str_split", "Str -> Str -> Vec Str ?", false),
     ("str_lines", "Str -> Vec Str ?", false),
@@ -546,11 +553,11 @@ pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorizat
 pub(crate) fn effects(name: &str) -> Effects {
     match name {
         "tool" | "declassify.authorization" => Effects::MCP,
-        "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "write_file"
-        | "append_file" | "remove_file" | "path_exists" | "is_file" | "is_dir" | "list_dir"
-        | "mkdir_p" | "cwd" | "realpath" | "mktemp_dir" | "remove_temp_dir" | "exit" | "print"
-        | "eprint" => Effects::IO,
-        "exec" | "exec_ok" | "pipe" | "exec_timeout" => Effects::EXEC,
+        "read_file" | "secret_file" | "secret_env" | "env_var" | "args" | "read_stdin"
+        | "read_tty_secret" | "write_file" | "append_file" | "remove_file" | "path_exists"
+        | "is_file" | "is_dir" | "list_dir" | "mkdir_p" | "cwd" | "realpath" | "mktemp_dir"
+        | "remove_temp_dir" | "exit" | "print" | "eprint" => Effects::IO,
+        "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" => Effects::EXEC,
         _ => Effects::PURE,
     }
 }
