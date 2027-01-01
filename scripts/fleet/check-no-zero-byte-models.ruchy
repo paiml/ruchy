@@ -1,0 +1,119 @@
+#!/usr/bin/env -S ruchy5
+-- min_ruchy_version: 5.23.0
+-- Verify no zero-byte model artifacts (.apr, .gguf, .safetensors, .onnx) exist.
+-- Allows `.gitkeep` placeholders and ignores `.git/`.
+
+def is_model_file (p : Str) : Bool :=
+  if str_ends_with p "/.gitkeep" || p == ".gitkeep" then
+    false
+  else
+    str_ends_with p ".apr"
+      || str_ends_with p ".gguf"
+      || str_ends_with p ".safetensors"
+      || str_ends_with p ".onnx"
+
+def file_bytes (path : Str) : Result Int IoError :=
+  let (rc, out, err) := (exec "wc" ["-c", "--", path])?
+  if rc != 0 then
+    let _ := (eprint (str_join "" ["check-no-zero-byte-models: wc failed on ", path, ": ", err, "\n"]))?
+    Err IoFailed
+  else
+    let parts := str_split (str_trim out) " "
+    if parts.len == 0 then
+      Err IoFailed
+    else
+      parse_int parts[0]
+
+def scan_models (root : Str) (allow_empty : Bool) : Result Int IoError :=
+  let (rc, out, err) := (exec "find" [
+    root,
+    "-not", "-path", "*/.git/*",
+    "-type", "f",
+    "(", "-name", "*.apr", "-o", "-name", "*.gguf", "-o", "-name", "*.safetensors", "-o", "-name", "*.onnx", ")"
+  ])?
+  if rc != 0 then
+    let _ := (eprint (str_join "" ["check-no-zero-byte-models: find failed: ", err, "\n"]))?
+    Ok 2
+  else
+    let lines := str_lines out
+    let mut checked := 0
+    let mut zero_hits := 0
+    let mut i := 0
+    while i < lines.len do
+      let p := str_trim lines[i]
+      if p != "" && is_model_file p then
+        checked := checked + 1
+        let sz := (file_bytes p)?
+        if sz <= 0 then
+          let _ := (eprint (str_join "" ["FAIL zero-byte model: ", p, "\n"]))?
+          zero_hits := zero_hits + 1
+      i := i + 1
+    if !allow_empty && checked == 0 then
+      let _ := (eprint (str_join "" ["check-no-zero-byte-models: anti-vacuity FAIL: 0 model files under ", root, "\n"]))?
+      Ok 2
+    else if zero_hits > 0 then
+      Ok 1
+    else
+      Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let tmp := (mktemp_dir "ruchy-zbm-test")?
+  let ok_dir := str_join "/" [tmp, "ok"]
+  let bad_apr := str_join "/" [tmp, "bad-apr"]
+  let bad_gguf := str_join "/" [tmp, "bad-gguf"]
+  let bad_st := str_join "/" [tmp, "bad-st"]
+  let bad_onnx := str_join "/" [tmp, "bad-onnx"]
+  let empty_dir := str_join "/" [tmp, "empty"]
+  let _ := (mkdir_p ok_dir)?
+  let _ := (mkdir_p bad_apr)?
+  let _ := (mkdir_p bad_gguf)?
+  let _ := (mkdir_p bad_st)?
+  let _ := (mkdir_p bad_onnx)?
+  let _ := (mkdir_p empty_dir)?
+  let _ := (write_file (str_join "/" [ok_dir, "model.apr"]) "APR2PAYLOAD")?
+  let _ := (write_file (str_join "/" [ok_dir, ".gitkeep"]) "")?
+  let _ := (write_file (str_join "/" [bad_apr, "empty.apr"]) "")?
+  let _ := (write_file (str_join "/" [bad_gguf, "empty.gguf"]) "")?
+  let _ := (write_file (str_join "/" [bad_st, "empty.safetensors"]) "")?
+  let _ := (write_file (str_join "/" [bad_onnx, "empty.onnx"]) "")?
+  let r_ok := (scan_models ok_dir false)?
+  let r_bad_apr := (scan_models bad_apr false)?
+  let r_bad_gguf := (scan_models bad_gguf false)?
+  let r_bad_st := (scan_models bad_st false)?
+  let r_bad_onnx := (scan_models bad_onnx false)?
+  let r_empty_default := (scan_models empty_dir false)?
+  let r_empty_allowed := (scan_models empty_dir true)?
+  let _ := (remove_temp_dir tmp)?
+  if r_ok == 0 && r_bad_apr == 1 && r_bad_gguf == 1 && r_bad_st == 1 && r_bad_onnx == 1 && r_empty_default == 2 && r_empty_allowed == 0 then
+    let _ := (print "check-no-zero-byte-models: self-test PASS (7/7)\n")?
+    Ok 0
+  else
+    let _ := (eprint "check-no-zero-byte-models: self-test FAIL\n")?
+    Ok 1
+
+def main : Result () IoError :=
+  let argv := (args ())?
+  let rc :=
+    if argv.len >= 1 && argv[0] == "--self-test" then
+      (run_self_test ())?
+    else if argv.len >= 1 && argv[0] == "--allow-empty" then
+      let target := if argv.len >= 2 then argv[1] else "."
+      let r := (scan_models target true)?
+      if r == 0 then
+        let _ := (print (str_join "" ["check-no-zero-byte-models: PASS (", target, ")\n"]))?
+        0
+      else
+        r
+    else
+      let target := if argv.len >= 1 then argv[0] else "."
+      let r := (scan_models target false)?
+      if r == 0 then
+        let _ := (print (str_join "" ["check-no-zero-byte-models: PASS (", target, ")\n"]))?
+        0
+      else
+        r
+  if rc == 0 then
+    Ok ()
+  else
+    let _ := (exit rc)?
+    Ok ()

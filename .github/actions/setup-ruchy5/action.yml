@@ -1,0 +1,144 @@
+name: Setup Ruchy 5
+description: Download, SHA-256 verify, and expose a pinned Ruchy 5 binary (`ruchy5`) and shared fleet scripts without hardcoding `/opt`.
+
+inputs:
+  version:
+    description: Exact Ruchy 5 semver to install (e.g. 5.23.0 or 5.23.1, without leading v)
+    required: true
+  install-dir:
+    description: Directory where ruchy5 and fleet-scripts are unpacked
+    required: false
+    default: ''
+  with-fleet-scripts:
+    description: Also download and verify ruchy-v<version>-fleet-scripts.tar.gz if set to true
+    required: false
+    default: 'false'
+
+outputs:
+  ruchy5-bin:
+    description: Absolute path to the verified ruchy5 binary
+    value: ${{ steps.install.outputs.ruchy5_bin }}
+  fleet-scripts-dir:
+    description: Absolute path to the unpacked shared fleet scripts directory (if downloaded)
+    value: ${{ steps.install.outputs.fleet_scripts_dir }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        RUCHY5_VERSION: ${{ inputs.version }}
+        RUCHY5_INSTALL_DIR: ${{ inputs.install-dir }}
+        RUCHY5_WITH_FLEET: ${{ inputs.with-fleet-scripts }}
+      run: |
+        set -euo pipefail
+        if [[ ! "$RUCHY5_VERSION" =~ ^5\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::version must be a 5.x.y semver, got: $RUCHY5_VERSION" >&2
+          exit 2
+        fi
+        if [[ "$RUCHY5_INSTALL_DIR" == *$'\n'* || "$RUCHY5_INSTALL_DIR" == *$'\r'* || "$RUCHY5_INSTALL_DIR" =~ [[:cntrl:]] ]]; then
+          echo "::error::install-dir must not contain newlines or control characters" >&2
+          exit 2
+        fi
+        if [ "$RUCHY5_WITH_FLEET" != "true" ] && [ "$RUCHY5_WITH_FLEET" != "false" ]; then
+          echo "::error::with-fleet-scripts must be true or false, got: $RUCHY5_WITH_FLEET" >&2
+          exit 2
+        fi
+        arch="$(uname -m)"
+        case "$arch" in
+          x86_64|amd64) target="x86_64-unknown-linux-gnu" ;;
+          aarch64|arm64) target="aarch64-unknown-linux-gnu" ;;
+          *) echo "::error::unsupported architecture: $arch" >&2; exit 2 ;;
+        esac
+        root_raw="${RUCHY5_INSTALL_DIR:-${RUNNER_TEMP}/ruchy5-${RUCHY5_VERSION}}"
+        mkdir -p "${root_raw}/bin"
+        root="$(cd "$root_raw" && pwd -P)"
+        if [[ "$root" == *$'\n'* || "$root" == *$'\r'* || "$root" =~ [[:cntrl:]] ]]; then
+          echo "::error::resolved install-dir must not contain newlines or control characters" >&2
+          exit 2
+        fi
+        work="$(mktemp -d "${RUNNER_TEMP}/setup-ruchy5.XXXXXX")"
+        trap 'rm -rf "${work:?}"' EXIT
+
+        base="https://github.com/paiml/ruchy/releases/download/v${RUCHY5_VERSION}"
+        tarball="ruchy-v${RUCHY5_VERSION}-${target}.tar.gz"
+        curl_opts=(--proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2)
+
+        safe_extract_tar() {
+          local archive="$1" dest="$2"
+          local count=0 line ftype entry listing entries
+          listing="$(tar -tzvf "$archive")"
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            ftype="${line:0:1}"
+            if [ "$ftype" != "-" ] && [ "$ftype" != "d" ]; then
+              echo "::error::refusing non-regular archive entry in ${archive}: ${line}" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done <<< "$listing"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::refusing empty archive: ${archive}" >&2
+            exit 1
+          fi
+          entries="$(tar -tzf "$archive")"
+          while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            case "$entry" in
+              /*|..|../*|*/..|*/../*)
+                echo "::error::refusing unsafe archive path in ${archive}: ${entry}" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$entries"
+          mkdir -p "$dest"
+          tar -xzf "$archive" -C "$dest" --no-same-owner --no-same-permissions
+        }
+
+        curl "${curl_opts[@]}" "${base}/SHA256SUMS" -o "${work}/SHA256SUMS"
+        curl "${curl_opts[@]}" "${base}/${tarball}" -o "${work}/${tarball}"
+
+        (
+          cd "$work"
+          awk -v f="${tarball}" '$2 == f { print $1 "  " $2 }' SHA256SUMS > verify.sums
+          test -s verify.sums
+          sha256sum -c verify.sums
+        )
+
+        safe_extract_tar "${work}/${tarball}" "${work}/bin-unpack"
+        bin_candidates="$(find "${work}/bin-unpack" -maxdepth 3 -type f \( -name 'ruchy' -o -name 'ruchy5' \) -perm -u+x)"
+        bin_src=""
+        while IFS= read -r cand; do
+          if [ -n "$cand" ]; then
+            bin_src="$cand"
+            break
+          fi
+        done <<< "$bin_candidates"
+        test -n "$bin_src"
+        install -m 0755 "$bin_src" "${root}/bin/ruchy5"
+
+        ver_out="$("${root}/bin/ruchy5" --version)"
+        if [[ "$ver_out" != "ruchy ${RUCHY5_VERSION}" && "$ver_out" != "ruchy ${RUCHY5_VERSION} "* ]]; then
+          echo "::error::expected version ${RUCHY5_VERSION}, got: ${ver_out}" >&2
+          exit 1
+        fi
+
+        echo "${root}/bin" >> "$GITHUB_PATH"
+        echo "RUCHY5_BIN=${root}/bin/ruchy5" >> "$GITHUB_ENV"
+        echo "ruchy5_bin=${root}/bin/ruchy5" >> "$GITHUB_OUTPUT"
+
+        if [ "$RUCHY5_WITH_FLEET" = "true" ]; then
+          mkdir -p "${root}/share/fleet-scripts"
+          fleet_tar="ruchy-v${RUCHY5_VERSION}-fleet-scripts.tar.gz"
+          curl "${curl_opts[@]}" "${base}/${fleet_tar}" -o "${work}/${fleet_tar}"
+          (
+            cd "$work"
+            awk -v f="${fleet_tar}" '$2 == f { print $1 "  " $2 }' SHA256SUMS > verify-fleet.sums
+            test -s verify-fleet.sums
+            sha256sum -c verify-fleet.sums
+          )
+          safe_extract_tar "${work}/${fleet_tar}" "${root}/share/fleet-scripts"
+          echo "RUCHY5_FLEET_SCRIPTS_DIR=${root}/share/fleet-scripts" >> "$GITHUB_ENV"
+          echo "fleet_scripts_dir=${root}/share/fleet-scripts" >> "$GITHUB_OUTPUT"
+        fi

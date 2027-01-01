@@ -130,4 +130,7 @@ wave1300_ruchy_script_gate! {
     wave1300_bench_vs_rust_c_verify => "bench/vs_rust_c/verify.ruchy",
     wave1300_file_ticket_test => "scripts/tests/file-ticket_test.ruchy",
     wave1300_prelude_surface => "prelude/surface.ruchy",
+    wave1300_fleet_verify_no_bare_ruchy => "scripts/fleet/verify-no-bare-ruchy.ruchy",
+    wave1300_fleet_verify_ruchy4_isolation => "scripts/fleet/verify-ruchy4-isolation.ruchy",
+    wave1300_fleet_check_no_zero_byte_models => "scripts/fleet/check-no-zero-byte-models.ruchy",
 }
