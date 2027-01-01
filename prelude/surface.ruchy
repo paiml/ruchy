@@ -1,0 +1,415 @@
+#!/usr/bin/env ruchy
+-- Lists the public functions of the five dependency-free aprender crates,
+-- one per line, as `crate::file::[Type::]name`. A function of a public
+-- trait is listed under the trait. Test modules are left out.
+-- Pure Ruchy 5.23 stdlib + git/find/sort (zero Python, zero awk).
+--
+-- Usage:
+--   ruchy run prelude/surface.ruchy -- <aprender checkout>
+--   ruchy run prelude/surface.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def eprint_line (msg : Str) : Result () IoError :=
+  let _ := (eprint (cat2 msg "\n"))?
+  Ok ()
+
+def trim_left_spaces (s : Str) : Str :=
+  let mut cur := s
+  while str_starts_with cur " " do
+    cur := str_slice cur 1 100000
+  cur
+
+def after_generics (s : Str) : Str :=
+  if !str_starts_with s "<" then
+    s
+  else
+    let mut depth := 0
+    let mut i := 0
+    let mut has_found := false
+    let mut found := 0
+    let mut done := false
+    while !done do
+      let ch := str_slice s i (i + 1)
+      if ch == "" then
+        done := true
+      else
+        if ch == "<" then
+          depth := depth + 1
+        else if ch == ">" then
+          if depth > 0 then
+            depth := depth - 1
+            if depth == 0 then
+              has_found := true
+              found := i + 1
+              done := true
+        i := i + 1
+    if has_found then
+      str_slice s found 100000
+    else
+      ""
+
+def take_until_any (s : Str) (stop1 : Str) (stop2 : Str) (stop3 : Str) (stop4 : Str) : Str :=
+  let mut i := 0
+  let mut done := false
+  while !done do
+    let ch := str_slice s i (i + 1)
+    if ch == "" || ch == stop1 || ch == stop2 || ch == stop3 || ch == stop4 then
+      done := true
+    else
+      i := i + 1
+  str_slice s 0 i
+
+def strip_extern_prefix (s : Str) : Str :=
+  if !str_starts_with s "extern \"" then
+    s
+  else
+    let rest := str_slice s 8 100000
+    let mut i := 0
+    let mut has_closed := false
+    let mut closed := 0
+    let mut done := false
+    while !done do
+      let ch := str_slice rest i (i + 1)
+      if ch == "" then
+        done := true
+      else if ch == "\"" then
+        has_closed := true
+        closed := i + 1
+        done := true
+      else
+        i := i + 1
+    if !has_closed then
+      s
+    else
+      let after_q := str_slice rest closed 100000
+      if str_starts_with after_q " " then
+        str_slice after_q 1 100000
+      else
+        s
+
+def strip_fn_qualifiers (s : Str) (allow_extern : Bool) : Str :=
+  let mut cur := s
+  let mut changed := true
+  while changed do
+    changed := false
+    if str_starts_with cur "const " then
+      cur := str_slice cur 6 100000
+      changed := true
+    else if str_starts_with cur "async " then
+      cur := str_slice cur 6 100000
+      changed := true
+    else if str_starts_with cur "unsafe " then
+      cur := str_slice cur 7 100000
+      changed := true
+    else if allow_extern && str_starts_with cur "extern \"" then
+      let next := strip_extern_prefix cur
+      if next != cur then
+        cur := next
+        changed := true
+  cur
+
+def str_char_len (s : Str) : Nat :=
+  let mut n := 0
+  while str_slice s n (n + 1) != "" do
+    n := n + 1
+  n
+
+def is_cfg_test_mod_header (line : Str) : Bool :=
+  if !str_starts_with line "mod " then
+    false
+  else
+    let rest := str_slice line 4 100000
+    let name := take_until_any rest " " "{" "" ""
+    if name == "" then
+      false
+    else
+      let after_name := trim_left_spaces (str_slice rest (str_char_len name) 100000)
+      str_starts_with after_name "{"
+
+def extract_fn_name (line : Str) (in_block : Int) : Str :=
+  let trimmed := trim_left_spaces line
+  if str_starts_with trimmed "pub " then
+    let after_pub := strip_fn_qualifiers (str_slice trimmed 4 100000) true
+    if str_starts_with after_pub "fn " then
+      let after_fn := trim_left_spaces (str_slice after_pub 3 100000)
+      take_until_any after_fn "<" "(" " " "{"
+    else
+      ""
+  else if in_block == 2 then
+    let after_q := strip_fn_qualifiers trimmed false
+    if str_starts_with after_q "fn " then
+      let after_fn := trim_left_spaces (str_slice after_q 3 100000)
+      take_until_any after_fn "<" "(" " " "{"
+    else
+      ""
+  else
+    ""
+
+def append_line (acc : Str) (line : Str) : Str :=
+  if acc == "" then line else str_join "" [acc, "\n", line]
+
+def scan_rs_text (prefix : Str) (text : Str) : Str :=
+  let lines := str_lines text
+  let mut out := ""
+  let mut gated := false
+  let mut skipping := false
+  let mut owner := ""
+  let mut in_block := 0
+  let mut i := 0
+  while i < lines.len do
+    let line := lines[i]
+    if str_starts_with line "#[cfg(test)]" then
+      gated := true
+    else if gated && is_cfg_test_mod_header line then
+      gated := false
+      skipping := true
+    else if skipping then
+      if str_starts_with line "}" then
+        skipping := false
+    else if gated && (trim_left_spaces line == "" || str_starts_with line "#[") then
+      ()
+    else
+      gated := false
+      if str_starts_with line "impl" then
+        let rest := trim_left_spaces (after_generics (str_slice line 4 100000))
+        if str_contains rest " for " then
+          owner := ""
+          in_block := 1
+        else
+          owner := take_until_any rest "<" "{" " " ""
+          in_block := 1
+      else if str_starts_with line "pub trait " then
+        let rest := trim_left_spaces (str_slice line 10 100000)
+        owner := take_until_any rest "<" ":" "{" " "
+        in_block := 2
+      else if str_starts_with line "}" then
+        owner := ""
+        in_block := 0
+      else
+        let fname := extract_fn_name line in_block
+        if fname != "" then
+          if in_block != 0 && owner == "" then
+            ()
+          else if in_block != 0 then
+            out := append_line out (str_join "" [prefix, "::", owner, "::", fname])
+          else
+            out := append_line out (str_join "" [prefix, "::", fname])
+    i := i + 1
+  out
+
+def file_stem_rs (path : Str) : Str :=
+  let parts := str_split path "/"
+  let base := if parts.len == 0 then path else parts[parts.len - 1]
+  if str_ends_with base ".rs" then
+    str_slice base 0 ((str_char_len base) - 3)
+  else
+    base
+
+def list_sorted_rs_files (dir : Str) : Result (Int, Str, Str) IoError :=
+  let (fc, files_raw, ferr) := (exec "find" [dir, "-name", "*.rs", "-print"])?
+  if fc != 0 then
+    Ok (1, "", str_join "" ["error: find failed in ", dir, ": ", str_trim ferr])
+  else
+    let tmp := (mktemp_dir "ruchy-surface-sort")?
+    let list_file := cat2 tmp "/files.txt"
+    let wr := write_file list_file files_raw
+    let res := match wr
+      | Err _ => Ok (1, "", "error: failed to write sort temp file")
+      | Ok _ =>
+        let (sc, sorted_out, serr) := (exec "env" ["LC_ALL=C", "sort", "--", list_file])?
+        if sc != 0 then
+          Ok (1, "", str_join "" ["error: sort failed: ", str_trim serr])
+        else
+          Ok (0, sorted_out, "")
+    let _ := remove_temp_dir tmp
+    res
+
+def extract_surface (src : Str) : Result (Int, Str, Str) IoError :=
+  let src_ok := (is_dir src)?
+  if !src_ok then
+    Ok (1, "", cat2 "error: not a directory: " src)
+  else
+    let (gc, sha_out, sha_err) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", src, "rev-parse", "HEAD"])?
+    if gc != 0 then
+      Ok (1, "", str_trim sha_err)
+    else
+      let rev := str_trim sha_out
+      let mut out := cat2 "# aprender " rev
+      let crates := ["tensor", "rand", "solve", "sparse", "fft"]
+      let mut ci := 0
+      let mut failed := false
+      let mut err_msg := ""
+      while ci < crates.len && !failed do
+        let crate_name := crates[ci]
+        let dir := str_join "" [src, "/crates/aprender-", crate_name, "/src"]
+        let dir_ok := (is_dir dir)?
+        if !dir_ok then
+          failed := true
+          err_msg := cat2 "error: missing crate src dir: " dir
+        else
+          let (fc, files_out, ferr) := (list_sorted_rs_files dir)?
+          if fc != 0 then
+            failed := true
+            err_msg := ferr
+          else
+            let files := str_lines files_out
+            let mut fi := 0
+            while fi < files.len && !failed do
+              let fpath := str_trim files[fi]
+              if fpath != "" then
+                let stem := file_stem_rs fpath
+                let text := (read_file fpath)?
+                let syms := scan_rs_text (str_join "" [crate_name, "::", stem]) text
+                if syms != "" then
+                  out := append_line out syms
+              fi := fi + 1
+        ci := ci + 1
+      if failed then
+        Ok (1, "", err_msg)
+      else
+        Ok (0, out, "")
+
+def git_init_fixture (repo : Str) (msg : Str) : Result Str IoError :=
+  let (r1, _, e1) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", repo, "init", "-q"])?
+  if r1 != 0 then
+    let _ := (eprint_line (cat2 "FAIL: git init: " (str_trim e1)))?
+    Err IoFailed
+  else
+    let (r6, _, e6) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", repo, "add", "-A"])?
+    let (r7, _, e7) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", repo, "-c", "user.name=Surface Test", "-c", "user.email=surface-test@example.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", msg])?
+    if r6 != 0 || r7 != 0 then
+      let _ := (eprint_line (str_join "" ["FAIL: git commit: ", str_trim e6, " ", str_trim e7]))?
+      Err IoFailed
+    else
+      let (r8, out, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", repo, "rev-parse", "HEAD"])?
+      if r8 != 0 then Err IoFailed else Ok (str_trim out)
+
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, stat_raw, _) := (exec "cat" ["/proc/self/stat"])?
+  let ppid := if pc == 0 then
+    let parts := str_split (str_trim stat_raw) " "
+    if parts.len >= 4 then parts[3] else ""
+  else
+    ""
+  let proc_exe_val := if ppid != "" then
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", str_join "" ["/proc/", ppid, "/exe"]])?
+    if ec == 0 then str_trim exe_raw else ""
+  else
+    ""
+  let env_ruchy := match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  let ruchy_exe := if env_ruchy != "" then env_ruchy else if proc_exe_val != "" then proc_exe_val else "ruchy"
+  let mut script_path := "prelude/surface.ruchy"
+  if ppid != "" then
+    let proc_cmd := str_join "" ["/proc/", ppid, "/cmdline"]
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc == 0 then
+      let toks := str_lines cmd_raw
+      if toks.len >= 3 && toks[1] == "run" && toks[2] != "" then
+        script_path := match realpath toks[2]
+          | Ok abs_p => abs_p
+          | Err _ => toks[2]
+  Ok (ruchy_exe, script_path)
+
+def run_self_test_body (dir : Str) : Result Int IoError :=
+  let (ruchy_exe, script_path) := (resolve_self_invocation ())?
+
+  -- 1. Positive control: full 5-crate git fixture covering pub fn, impl Type,
+  --    impl<T: Clone> Type<T>, pub trait, skipping impl Trait for Type and #[cfg(test)].
+  let repo := cat2 dir "/aprender"
+  let crates := ["tensor", "rand", "solve", "sparse", "fft"]
+  let mut ci := 0
+  while ci < crates.len do
+    let _ := (mkdir_p (str_join "" [repo, "/crates/aprender-", crates[ci], "/src"]))?
+    ci := ci + 1
+
+  let _ := (write_file (cat2 repo "/crates/aprender-tensor/src/z_last.rs") "pub fn z_top() {}\n")?
+  let _ := (write_file (cat2 repo "/crates/aprender-tensor/src/a_first.rs") "pub fn alpha() {}\n\nimpl Matrix {\n    pub fn rows(&self) -> usize { 0 }\n    fn private_helper(&self) {}\n}\n\nimpl Display for Matrix {\n    pub fn fmt_trait_skip(&self) {}\n}\n\n#[cfg(test)]\nmod tests {\n    pub fn hidden() {}\n}\n")?
+  let _ := (write_file (cat2 repo "/crates/aprender-rand/src/rng.rs") "impl<T: Clone> Sampler<T> {\n    pub fn draw(&self) {}\n}\n")?
+  let _ := (write_file (cat2 repo "/crates/aprender-solve/src/lin.rs") "pub trait Solver {\n    fn solve(&self);\n}\n")?
+  let _ := (write_file (cat2 repo "/crates/aprender-sparse/src/csr.rs") "pub const fn nnz() -> usize { 0 }\n")?
+  let _ := (write_file (cat2 repo "/crates/aprender-fft/src/plan.rs") "pub fn transform() {}\n")?
+
+  let sha := (git_init_fixture repo "fixture")?
+  let expected := str_join "\n" [
+    cat2 "# aprender " sha,
+    "tensor::a_first::alpha",
+    "tensor::a_first::Matrix::rows",
+    "tensor::z_last::z_top",
+    "rand::rng::Sampler::draw",
+    "solve::lin::Solver::solve",
+    "sparse::csr::nnz",
+    "fft::plan::transform"
+  ]
+
+  let (rc1, out1_raw, err1) := (exec ruchy_exe ["run", script_path, "--", repo])?
+  let out1 := str_trim out1_raw
+  if rc1 != 0 || (out1 != expected && out1 != (cat2 expected "\nOk ()")) then
+    let _ := (eprint_line (str_join "" ["FAIL: positive fixture mismatch: err=[", err1, "] got=[", out1, "] want=[", expected, "]"]))?
+    Ok 1
+  else if str_contains out1 "hidden" || str_contains out1 "fmt_trait_skip" then
+    let _ := (eprint_line "FAIL: leaked test or trait-impl symbol in output")?
+    Ok 1
+  else
+    -- 2. Negative control: missing argument refusal via CLI (exit 2 + usage on stderr)
+    let (rc2, _, err2) := (exec ruchy_exe ["run", script_path])?
+    if rc2 != 2 || !str_contains err2 "usage: surface.ruchy <aprender checkout>" then
+      let _ := (eprint_line (cat2 "FAIL: missing arg refusal failed: stderr=" err2))?
+      Ok 1
+    else
+      -- 3. Negative control: non-git directory refusal via CLI
+      let non_git := cat2 dir "/not-a-repo"
+      let _ := (mkdir_p non_git)?
+      let (rc3, _, _) := (exec ruchy_exe ["run", script_path, "--", non_git])?
+      if rc3 == 0 then
+        let _ := (eprint_line "FAIL: non-git dir refusal passed unexpectedly")?
+        Ok 1
+      else
+        -- 4. Negative control: missing crate directory refusal via CLI
+        let partial := cat2 dir "/partial-repo"
+        let _ := (mkdir_p (cat2 partial "/crates/aprender-tensor/src"))?
+        let _ := (write_file (cat2 partial "/crates/aprender-tensor/src/lib.rs") "pub fn only_one() {}\n")?
+        let _ := (git_init_fixture partial "partial")?
+        let (rc4, _, _) := (exec ruchy_exe ["run", script_path, "--", partial])?
+        if rc4 == 0 then
+          let _ := (eprint_line "FAIL: missing crate dir refusal passed unexpectedly")?
+          Ok 1
+        else
+          let _ := (print "SELF-TEST OK: surface.ruchy self-test passed")?
+          Ok 0
+
+def self_test (u : ()) : Result Int IoError :=
+  let dir := (mktemp_dir "ruchy-surface-selftest")?
+  let res := run_self_test_body dir
+  let _ := remove_temp_dir dir
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let argc := argv.len
+  if argc == 1 && argv[0] == "--self-test" then
+    self_test ()
+  else if argc == 1 && (argv[0] == "-h" || argv[0] == "--help") then
+    let _ := (print "usage: surface.ruchy <aprender checkout>")?
+    Ok 0
+  else if argc != 1 || str_starts_with argv[0] "-" then
+    let _ := (eprint_line "usage: surface.ruchy <aprender checkout>")?
+    Ok 2
+  else
+    let (rc, out, err) := (extract_surface argv[0])?
+    if rc != 0 then
+      if err != "" then
+        let _ := (eprint_line err)?
+        ()
+      Ok rc
+    else
+      let _ := (print out)?
+      Ok 0
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok rc => if rc == 0 then Ok () else exit rc
+  | Err _ => exit 1

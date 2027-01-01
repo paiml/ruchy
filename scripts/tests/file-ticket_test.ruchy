@@ -1,0 +1,397 @@
+#!/usr/bin/env ruchy
+-- Tests for scripts/file-ticket.ruchy against a stub `gh` (no network).
+-- Pure Ruchy 5.23 stdlib (zero Python, zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/tests/file-ticket_test.ruchy
+--   ruchy run scripts/tests/file-ticket_test.ruchy -- --self-test
+
+def cat2 (a : Str) (b : Str) : Str :=
+  str_join "" [a, b]
+
+def eprint_line (msg : Str) : Result () IoError :=
+  let _ := (eprint (cat2 msg "\n"))?
+  Ok ()
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Str :=
+  if n == 0 then
+    "0"
+  else
+    let neg := n < 0
+    let mut v := if neg then 0 - n else n
+    let mut acc := ""
+    while v > 0 do
+      let d := v % 10
+      acc := cat2 (digit_str d) acc
+      v := v / 10
+    if neg then cat2 "-" acc else acc
+
+def env_or (name : Str) (fallback : Str) : Result Str IoError :=
+  match env_var name
+  | Ok v => Ok (if v == "" then fallback else v)
+  | Err _ => Ok fallback
+
+def parent_dir (path : Str) : Str :=
+  let parts := str_split path "/"
+  if parts.len <= 1 then
+    "."
+  else
+    let mut acc := ""
+    let mut i := 0
+    while i + 1 < parts.len do
+      let seg := parts[i]
+      if i == 0 && seg == "" then
+        acc := "/"
+      else if acc == "" then
+        acc := seg
+      else if acc == "/" then
+        acc := cat2 "/" seg
+      else
+        acc := str_join "" [acc, "/", seg]
+      i := i + 1
+    if acc == "" then "/" else acc
+
+def resolve_ticket_script (u : ()) : Result Str IoError :=
+  let (pc, stat_raw, _) := (exec "cat" ["/proc/self/stat"])?
+  let ppid := if pc == 0 then
+    let parts := str_split (str_trim stat_raw) " "
+    if parts.len >= 4 then parts[3] else ""
+  else
+    ""
+  let mut self_path := ""
+  if ppid != "" then
+    let proc_cmd := str_join "" ["/proc/", ppid, "/cmdline"]
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc == 0 then
+      let toks := str_lines cmd_raw
+      if toks.len >= 3 && toks[1] == "run" && toks[2] != "" then
+        self_path := match realpath toks[2]
+          | Ok abs_p => abs_p
+          | Err _ => toks[2]
+  if self_path != "" then
+    let test_dir := parent_dir self_path
+    let scripts_dir := parent_dir test_dir
+    let cand := cat2 scripts_dir "/file-ticket.ruchy"
+    let ok_c := (is_file cand)?
+    if ok_c then
+      Ok cand
+    else
+      Err IoFailed
+  else
+    let p1 := (is_file "scripts/file-ticket.ruchy")?
+    if p1 then
+      Ok "scripts/file-ticket.ruchy"
+    else
+      let p2 := (is_file "../file-ticket.ruchy")?
+      if p2 then
+        Ok "../file-ticket.ruchy"
+      else
+        Err IoFailed
+
+def run_ticket4 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) : Result (Int, Str) IoError :=
+  let default_parent := "DEFAULT_PARENT={\"id\":\"PARENT_ID\",\"state\":\"OPEN\",\"milestone\":{\"title\":\"v4.2\"}}"
+  let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
+  let log_kv := cat2 "STUB_LOG=" log_path
+  let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4])?
+  Ok (rc, cat2 out err)
+
+def run_ticket6 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) (a5 : Str) (a6 : Str) : Result (Int, Str) IoError :=
+  let default_parent := "DEFAULT_PARENT={\"id\":\"PARENT_ID\",\"state\":\"OPEN\",\"milestone\":{\"title\":\"v4.2\"}}"
+  let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
+  let log_kv := cat2 "STUB_LOG=" log_path
+  let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6])?
+  Ok (rc, cat2 out err)
+
+def run_ticket7 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) (a5 : Str) (a6 : Str) (a7 : Str) : Result (Int, Str) IoError :=
+  let default_parent := "DEFAULT_PARENT={\"id\":\"PARENT_ID\",\"state\":\"OPEN\",\"milestone\":{\"title\":\"v4.2\"}}"
+  let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
+  let log_kv := cat2 "STUB_LOG=" log_path
+  let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6, a7])?
+  Ok (rc, cat2 out err)
+
+def clear_log (log_path : Str) : Result () IoError :=
+  let exists := (is_file log_path)?
+  if exists then
+    let _ := (remove_file log_path)?
+    Ok ()
+  else
+    Ok ()
+
+def read_log_or_empty (log_path : Str) : Result Str IoError :=
+  let exists := (is_file log_path)?
+  if exists then
+    read_file log_path
+  else
+    Ok ""
+
+def run_suite_body (work : Str) : Result Int IoError :=
+  let script := (resolve_ticket_script ())?
+  let ruchy_bin := (env_or "RUCHY" "ruchy")?
+  let cur_path := (env_or "PATH" "/usr/bin:/bin")?
+  let bin_dir := cat2 work "/bin"
+  let log_path := cat2 work "/log"
+  let body_path := cat2 work "/body.md"
+  let nope_path := cat2 work "/nope"
+  let stub_gh := cat2 bin_dir "/gh"
+  let _ := (mkdir_p bin_dir)?
+  let _ := (write_file body_path "body\n")?
+  let gh_src := str_join "\n" [
+    "#!/usr/bin/env bash",
+    "echo \"$*\" >> \"$STUB_LOG\"",
+    "case \"$1 $2\" in",
+    "  \"api graphql\")",
+    "    q=\"$*\"",
+    "    if [[ \"$q\" == *addSubIssue* ]]; then",
+    "      echo \"{\\\"data\\\":{\\\"addSubIssue\\\":{\\\"issue\\\":{\\\"number\\\":${STUB_LINK_NUM:-310}}}}}\"",
+    "    elif [[ \"$q\" == *\"issue(number:\"*\"{\\\"id\\\"}\"* ]] || [[ \"$q\" == *\"issue(number:\"*\"{id}\"* ]]; then",
+    "      echo '{\"data\":{\"repository\":{\"issue\":{\"id\":\"CHILD_ID\"}}}}'",
+    "    else",
+    "      parent=\"${STUB_PARENT:-$DEFAULT_PARENT}\"",
+    "      echo \"{\\\"data\\\":{\\\"repository\\\":{\\\"open\\\":{\\\"totalCount\\\":${STUB_OPEN:-32}},\\\"parent\\\":$parent}}}\"",
+    "    fi ;;",
+    "  \"issue create\")",
+    "    echo \"https://github.com/paiml/ruchy/issues/999\" ;;",
+    "esac",
+    ""
+  ]
+  let _ := (write_file stub_gh gh_src)?
+  let (ch_rc, _, _) := (exec "chmod" ["+x", stub_gh])?
+  if ch_rc != 0 then
+    let _ := (eprint_line "FAIL: could not chmod stub gh")?
+    Ok 1
+  else
+    let mut pass := 0
+    let mut fail := 0
+
+    let _ := (clear_log log_path)?
+
+    -- 1. refuses with no --parent
+    let (rc1, out1) := (run_ticket4 ruchy_bin script bin_dir cur_path log_path "" "--title" "t" "--body-file" body_path)?
+    if rc1 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses with no --parent")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses with no --parent (exit ", int_to_str rc1, ", want 2)\n", out1]))?
+      ()
+
+    -- 2. refusal names the parent rule
+    if str_contains out1 "--parent N is required" then
+      pass := pass + 1
+      let _ := (print "ok   refusal names the parent rule")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (cat2 "FAIL refusal names the parent rule\n" out1))?
+      ()
+
+    -- 3. refuses non-numeric parent
+    let (rc3, out3) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "" "--parent" "abc" "--title" "t" "--body-file" body_path)?
+    if rc3 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses non-numeric parent")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses non-numeric parent (exit ", int_to_str rc3, ", want 2)\n", out3]))?
+      ()
+
+    -- 4. refuses without title
+    let (rc4, out4) := (run_ticket4 ruchy_bin script bin_dir cur_path log_path "" "--parent" "300" "--body-file" body_path)?
+    if rc4 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses without title")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses without title (exit ", int_to_str rc4, ", want 2)\n", out4]))?
+      ()
+
+    -- 5. refuses unreadable body
+    let (rc5, out5) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "" "--parent" "300" "--title" "t" "--body-file" nope_path)?
+    if rc5 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses unreadable body")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses unreadable body (exit ", int_to_str rc5, ", want 2)\n", out5]))?
+      ()
+
+    -- 6. refuses unknown parent
+    let (rc6, out6) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "STUB_PARENT=null" "--parent" "300" "--title" "t" "--body-file" body_path)?
+    if rc6 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses unknown parent")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses unknown parent (exit ", int_to_str rc6, ", want 2)\n", out6]))?
+      ()
+
+    -- 7. refuses closed parent
+    let (rc7, out7) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "STUB_PARENT={\"id\":\"P\",\"state\":\"CLOSED\",\"milestone\":{\"title\":\"v4.2\"}}" "--parent" "300" "--title" "t" "--body-file" body_path)?
+    if rc7 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses closed parent")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses closed parent (exit ", int_to_str rc7, ", want 2)\n", out7]))?
+      ()
+
+    -- 8. refuses parent without milestone
+    let (rc8, out8) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "STUB_PARENT={\"id\":\"P\",\"state\":\"OPEN\",\"milestone\":null}" "--parent" "300" "--title" "t" "--body-file" body_path)?
+    if rc8 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses parent without milestone")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses parent without milestone (exit ", int_to_str rc8, ", want 2)\n", out8]))?
+      ()
+
+    -- 9. refuses at the 50-ticket cap
+    let (rc9, out9) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "STUB_OPEN=50" "--parent" "300" "--title" "t" "--body-file" body_path)?
+    if rc9 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   refuses at the 50-ticket cap")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL refuses at the 50-ticket cap (exit ", int_to_str rc9, ", want 2)\n", out9]))?
+      ()
+
+    -- 10. cap refusal explains the rule
+    if str_contains out9 "cap is 50" then
+      pass := pass + 1
+      let _ := (print "ok   cap refusal explains the rule")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (cat2 "FAIL cap refusal explains the rule\n" out9))?
+      ()
+
+    -- 11-13. dry-run prints the plan, creates nothing
+    let _ := (clear_log log_path)?
+    let (rc11, out11) := (run_ticket7 ruchy_bin script bin_dir cur_path log_path "" "--parent" "300" "--title" "t" "--body-file" body_path "--dry-run")?
+    if rc11 == 0 then
+      pass := pass + 1
+      let _ := (print "ok   dry-run prints the plan, creates nothing")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL dry-run prints the plan, creates nothing (exit ", int_to_str rc11, ", want 0)\n", out11]))?
+      ()
+
+    if str_contains out11 "would create" then
+      pass := pass + 1
+      let _ := (print "ok   dry-run shows create")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (cat2 "FAIL dry-run shows create\n" out11))?
+      ()
+
+    let dry_log := (read_log_or_empty log_path)?
+    if str_contains dry_log "issue create" then
+      fail := fail + 1
+      let _ := (print "FAIL dry-run called gh issue create")?
+      ()
+    else
+      pass := pass + 1
+      let _ := (print "ok   dry-run makes no create call")?
+      ()
+
+    -- 14-16. happy path creates and links
+    let _ := (clear_log log_path)?
+    let (rc14, out14) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "" "--parent" "310" "--title" "t" "--body-file" body_path)?
+    if rc14 == 0 then
+      pass := pass + 1
+      let _ := (print "ok   happy path creates and links")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL happy path creates and links (exit ", int_to_str rc14, ", want 0)\n", out14]))?
+      ()
+
+    let happy_log := (read_log_or_empty log_path)?
+    if str_contains happy_log "issue create" && str_contains happy_log "--label triaged --milestone v4.2" then
+      pass := pass + 1
+      let _ := (print "ok   create carries triaged + parent milestone")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (cat2 "FAIL create args\n" happy_log))?
+      ()
+
+    if str_contains happy_log "addSubIssue" then
+      pass := pass + 1
+      let _ := (print "ok   sub-issue link called")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print "FAIL no link")?
+      ()
+
+    -- 17-18. fails loudly when link not confirmed
+    let _ := (clear_log log_path)?
+    let (rc17, out17) := (run_ticket6 ruchy_bin script bin_dir cur_path log_path "STUB_LINK_NUM=77" "--parent" "310" "--title" "t" "--body-file" body_path)?
+    if rc17 == 2 then
+      pass := pass + 1
+      let _ := (print "ok   fails loudly when link not confirmed")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (str_join "" ["FAIL fails loudly when link not confirmed (exit ", int_to_str rc17, ", want 2)\n", out17]))?
+      ()
+
+    if str_contains out17 "link to #310 not confirmed" then
+      pass := pass + 1
+      let _ := (print "ok   unconfirmed link is reported")?
+      ()
+    else
+      fail := fail + 1
+      let _ := (print (cat2 "FAIL unconfirmed link is reported\n" out17))?
+      ()
+
+    let _ := (print (str_join "" ["passed ", int_to_str pass, " failed ", int_to_str fail]))?
+    if fail == 0 then Ok 0 else Ok 1
+
+def run_suite (u : ()) : Result Int IoError :=
+  let work := (mktemp_dir "ruchy-file-ticket-test")?
+  let res := run_suite_body work
+  let _ := remove_temp_dir work
+  res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let argc := argv.len
+  if argc == 0 || (argc == 1 && argv[0] == "--self-test") then
+    run_suite ()
+  else if argc == 1 && (argv[0] == "-h" || argv[0] == "--help") then
+    let _ := (print "usage: ruchy run scripts/tests/file-ticket_test.ruchy [-- --self-test]")?
+    Ok 0
+  else
+    let _ := (eprint_line "usage: ruchy run scripts/tests/file-ticket_test.ruchy [-- --self-test]")?
+    Ok 2
+
+def main : Result () IoError :=
+  let rc := (run_main ())?
+  if rc == 0 then Ok () else exit rc
