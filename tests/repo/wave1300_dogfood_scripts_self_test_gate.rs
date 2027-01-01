@@ -130,4 +130,5 @@ wave1300_ruchy_script_gate! {
     wave1300_bench_vs_rust_c_verify => "bench/vs_rust_c/verify.ruchy",
     wave1300_file_ticket_test => "scripts/tests/file-ticket_test.ruchy",
     wave1300_prelude_surface => "prelude/surface.ruchy",
+    wave1300_readme_mutation_pmat_254 => "docs/audits/readme-mutation-PMAT-254.ruchy",
 }
