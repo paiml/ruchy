@@ -43,23 +43,69 @@ def env_or (name : Str) (fallback : Str) : Result Str IoError :=
   | Ok v => Ok (if v == "" then fallback else v)
   | Err _ => Ok fallback
 
-def resolve_ticket_script (u : ()) : Result Str IoError :=
-  let p1 := (is_file "scripts/file-ticket.ruchy")?
-  if p1 then
-    Ok "scripts/file-ticket.ruchy"
+def parent_dir (path : Str) : Str :=
+  let parts := str_split path "/"
+  if parts.len <= 1 then
+    "."
   else
-    let p2 := (is_file "../file-ticket.ruchy")?
-    if p2 then
-      Ok "../file-ticket.ruchy"
+    let mut acc := ""
+    let mut i := 0
+    while i + 1 < parts.len do
+      let seg := parts[i]
+      if i == 0 && seg == "" then
+        acc := "/"
+      else if acc == "" then
+        acc := seg
+      else if acc == "/" then
+        acc := cat2 "/" seg
+      else
+        acc := str_join "" [acc, "/", seg]
+      i := i + 1
+    if acc == "" then "/" else acc
+
+def resolve_ticket_script (u : ()) : Result Str IoError :=
+  let (pc, stat_raw, _) := (exec "cat" ["/proc/self/stat"])?
+  let ppid := if pc == 0 then
+    let parts := str_split (str_trim stat_raw) " "
+    if parts.len >= 4 then parts[3] else ""
+  else
+    ""
+  let mut self_path := ""
+  if ppid != "" then
+    let proc_cmd := str_join "" ["/proc/", ppid, "/cmdline"]
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc == 0 then
+      let toks := str_lines cmd_raw
+      if toks.len >= 3 && toks[1] == "run" && toks[2] != "" then
+        self_path := match realpath toks[2]
+          | Ok abs_p => abs_p
+          | Err _ => toks[2]
+  if self_path != "" then
+    let test_dir := parent_dir self_path
+    let scripts_dir := parent_dir test_dir
+    let cand := cat2 scripts_dir "/file-ticket.ruchy"
+    let ok_c := (is_file cand)?
+    if ok_c then
+      Ok cand
     else
       Err IoFailed
+  else
+    let p1 := (is_file "scripts/file-ticket.ruchy")?
+    if p1 then
+      Ok "scripts/file-ticket.ruchy"
+    else
+      let p2 := (is_file "../file-ticket.ruchy")?
+      if p2 then
+        Ok "../file-ticket.ruchy"
+      else
+        Err IoFailed
 
 def run_ticket4 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) : Result (Int, Str) IoError :=
   let default_parent := "DEFAULT_PARENT={\"id\":\"PARENT_ID\",\"state\":\"OPEN\",\"milestone\":{\"title\":\"v4.2\"}}"
   let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
   let log_kv := cat2 "STUB_LOG=" log_path
   let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
-  let (rc, out, err) := (exec "env" [path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4])?
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4])?
   Ok (rc, cat2 out err)
 
 def run_ticket6 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) (a5 : Str) (a6 : Str) : Result (Int, Str) IoError :=
@@ -67,7 +113,7 @@ def run_ticket6 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str
   let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
   let log_kv := cat2 "STUB_LOG=" log_path
   let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
-  let (rc, out, err) := (exec "env" [path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6])?
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6])?
   Ok (rc, cat2 out err)
 
 def run_ticket7 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str) (log_path : Str) (extra_env : Str) (a1 : Str) (a2 : Str) (a3 : Str) (a4 : Str) (a5 : Str) (a6 : Str) (a7 : Str) : Result (Int, Str) IoError :=
@@ -75,7 +121,7 @@ def run_ticket7 (ruchy_bin : Str) (script : Str) (bin_dir : Str) (cur_path : Str
   let path_kv := str_join "" ["PATH=", bin_dir, ":", cur_path]
   let log_kv := cat2 "STUB_LOG=" log_path
   let ev := if extra_env == "" then "STUB_UNUSED=1" else extra_env
-  let (rc, out, err) := (exec "env" [path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6, a7])?
+  let (rc, out, err) := (exec "env" ["-u", "RUCHY_REPO", path_kv, log_kv, default_parent, ev, ruchy_bin, "run", script, "--", a1, a2, a3, a4, a5, a6, a7])?
   Ok (rc, cat2 out err)
 
 def clear_log (log_path : Str) : Result () IoError :=

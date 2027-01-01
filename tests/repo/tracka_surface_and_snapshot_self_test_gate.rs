@@ -21,6 +21,7 @@ fn tracka_surface_and_snapshot_scripts_pass_syntax_and_self_test() {
     );
     let st = Command::new(bin)
         .args(["run", script, "--", "--self-test"])
+        .env("RUCHY", bin)
         .output()
         .expect("script --self-test");
     let stdout = String::from_utf8_lossy(&st.stdout);

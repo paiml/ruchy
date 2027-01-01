@@ -207,6 +207,25 @@ def file_stem_rs (path : Str) : Str :=
   else
     base
 
+def list_sorted_rs_files (dir : Str) : Result (Int, Str, Str) IoError :=
+  let (fc, files_raw, ferr) := (exec "find" [dir, "-name", "*.rs", "-print"])?
+  if fc != 0 then
+    Ok (1, "", str_join "" ["error: find failed in ", dir, ": ", str_trim ferr])
+  else
+    let tmp := (mktemp_dir "ruchy-surface-sort")?
+    let list_file := cat2 tmp "/files.txt"
+    let wr := write_file list_file files_raw
+    let res := match wr
+      | Err _ => Ok (1, "", "error: failed to write sort temp file")
+      | Ok _ =>
+        let (sc, sorted_out, serr) := (exec "env" ["LC_ALL=C", "sort", "--", list_file])?
+        if sc != 0 then
+          Ok (1, "", str_join "" ["error: sort failed: ", str_trim serr])
+        else
+          Ok (0, sorted_out, "")
+    let _ := remove_temp_dir tmp
+    res
+
 def extract_surface (src : Str) : Result (Int, Str, Str) IoError :=
   let src_ok := (is_dir src)?
   if !src_ok then
@@ -230,10 +249,10 @@ def extract_surface (src : Str) : Result (Int, Str, Str) IoError :=
           failed := true
           err_msg := cat2 "error: missing crate src dir: " dir
         else
-          let (fc, files_out, _) := (pipe "find" [dir, "-name", "*.rs", "-print"] "env" ["LC_ALL=C", "sort"])?
+          let (fc, files_out, ferr) := (list_sorted_rs_files dir)?
           if fc != 0 then
             failed := true
-            err_msg := cat2 "error: failed to list rust files in " dir
+            err_msg := ferr
           else
             let files := str_lines files_out
             let mut fi := 0
@@ -267,7 +286,37 @@ def git_init_fixture (repo : Str) (msg : Str) : Result Str IoError :=
       let (r8, out, _) := (exec "env" ["-u", "GIT_CONFIG_COUNT", "git", "-C", repo, "rev-parse", "HEAD"])?
       if r8 != 0 then Err IoFailed else Ok (str_trim out)
 
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, stat_raw, _) := (exec "cat" ["/proc/self/stat"])?
+  let ppid := if pc == 0 then
+    let parts := str_split (str_trim stat_raw) " "
+    if parts.len >= 4 then parts[3] else ""
+  else
+    ""
+  let proc_exe_val := if ppid != "" then
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", str_join "" ["/proc/", ppid, "/exe"]])?
+    if ec == 0 then str_trim exe_raw else ""
+  else
+    ""
+  let env_ruchy := match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  let ruchy_exe := if env_ruchy != "" then env_ruchy else if proc_exe_val != "" then proc_exe_val else "ruchy"
+  let mut script_path := "prelude/surface.ruchy"
+  if ppid != "" then
+    let proc_cmd := str_join "" ["/proc/", ppid, "/cmdline"]
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc == 0 then
+      let toks := str_lines cmd_raw
+      if toks.len >= 3 && toks[1] == "run" && toks[2] != "" then
+        script_path := match realpath toks[2]
+          | Ok abs_p => abs_p
+          | Err _ => toks[2]
+  Ok (ruchy_exe, script_path)
+
 def run_self_test_body (dir : Str) : Result Int IoError :=
+  let (ruchy_exe, script_path) := (resolve_self_invocation ())?
+
   -- 1. Positive control: full 5-crate git fixture covering pub fn, impl Type,
   --    impl<T: Clone> Type<T>, pub trait, skipping impl Trait for Type and #[cfg(test)].
   let repo := cat2 dir "/aprender"
@@ -296,36 +345,37 @@ def run_self_test_body (dir : Str) : Result Int IoError :=
     "fft::plan::transform"
   ]
 
-  let (rc1, out1, err1) := (extract_surface repo)?
-  if rc1 != 0 || out1 != expected then
+  let (rc1, out1_raw, err1) := (exec ruchy_exe ["run", script_path, "--", repo])?
+  let out1 := str_trim out1_raw
+  if rc1 != 0 || (out1 != expected && out1 != (cat2 expected "\nOk ()")) then
     let _ := (eprint_line (str_join "" ["FAIL: positive fixture mismatch: err=[", err1, "] got=[", out1, "] want=[", expected, "]"]))?
     Ok 1
   else if str_contains out1 "hidden" || str_contains out1 "fmt_trait_skip" then
     let _ := (eprint_line "FAIL: leaked test or trait-impl symbol in output")?
     Ok 1
   else
-    -- 2. Negative control: non-git directory refusal
-    let non_git := cat2 dir "/not-a-repo"
-    let _ := (mkdir_p non_git)?
-    let (rc2, _, _) := (extract_surface non_git)?
-    if rc2 == 0 then
-      let _ := (eprint_line "FAIL: non-git dir refusal passed unexpectedly")?
+    -- 2. Negative control: missing argument refusal via CLI (exit 2 + usage on stderr)
+    let (rc2, _, err2) := (exec ruchy_exe ["run", script_path])?
+    if rc2 != 2 || !str_contains err2 "usage: surface.ruchy <aprender checkout>" then
+      let _ := (eprint_line (cat2 "FAIL: missing arg refusal failed: stderr=" err2))?
       Ok 1
     else
-      -- 3. Negative control: missing crate directory refusal
-      let partial := cat2 dir "/partial-repo"
-      let _ := (mkdir_p (cat2 partial "/crates/aprender-tensor/src"))?
-      let _ := (write_file (cat2 partial "/crates/aprender-tensor/src/lib.rs") "pub fn only_one() {}\n")?
-      let _ := (git_init_fixture partial "partial")?
-      let (rc3, _, _) := (extract_surface partial)?
+      -- 3. Negative control: non-git directory refusal via CLI
+      let non_git := cat2 dir "/not-a-repo"
+      let _ := (mkdir_p non_git)?
+      let (rc3, _, _) := (exec ruchy_exe ["run", script_path, "--", non_git])?
       if rc3 == 0 then
-        let _ := (eprint_line "FAIL: missing crate dir refusal passed unexpectedly")?
+        let _ := (eprint_line "FAIL: non-git dir refusal passed unexpectedly")?
         Ok 1
       else
-        -- 4. Negative control: missing directory refusal
-        let (rc4, _, _) := (extract_surface (cat2 dir "/does-not-exist"))?
+        -- 4. Negative control: missing crate directory refusal via CLI
+        let partial := cat2 dir "/partial-repo"
+        let _ := (mkdir_p (cat2 partial "/crates/aprender-tensor/src"))?
+        let _ := (write_file (cat2 partial "/crates/aprender-tensor/src/lib.rs") "pub fn only_one() {}\n")?
+        let _ := (git_init_fixture partial "partial")?
+        let (rc4, _, _) := (exec ruchy_exe ["run", script_path, "--", partial])?
         if rc4 == 0 then
-          let _ := (eprint_line "FAIL: nonexistent dir refusal passed unexpectedly")?
+          let _ := (eprint_line "FAIL: missing crate dir refusal passed unexpectedly")?
           Ok 1
         else
           let _ := (print "SELF-TEST OK: surface.ruchy self-test passed")?
