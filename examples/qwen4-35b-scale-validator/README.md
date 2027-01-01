@@ -36,6 +36,6 @@ cargo run -- --print-digests
 ## Verification
 
 ```bash
-scripts/verify-qwen4-35b-scale-validator.sh --self-test
-scripts/verify-qwen4-35b-scale-validator.sh --check
+ruchy run scripts/verify-qwen4-35b-scale-validator.ruchy -- --self-test
+ruchy run scripts/verify-qwen4-35b-scale-validator.ruchy -- --check
 ```
