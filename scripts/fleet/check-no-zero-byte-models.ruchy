@@ -24,7 +24,7 @@ def file_bytes (path : Str) : Result Int IoError :=
     else
       parse_int parts[0]
 
-def scan_models (root : Str) (require_nonempty : Bool) : Result Int IoError :=
+def scan_models (root : Str) (allow_empty : Bool) : Result Int IoError :=
   let (rc, out, err) := (exec "find" [
     root,
     "-not", "-path", "*/.git/*",
@@ -48,7 +48,7 @@ def scan_models (root : Str) (require_nonempty : Bool) : Result Int IoError :=
           let _ := (eprint (str_join "" ["FAIL zero-byte model: ", p, "\n"]))?
           zero_hits := zero_hits + 1
       i := i + 1
-    if require_nonempty && checked == 0 then
+    if !allow_empty && checked == 0 then
       let _ := (eprint (str_join "" ["check-no-zero-byte-models: anti-vacuity FAIL: 0 model files under ", root, "\n"]))?
       Ok 2
     else if zero_hits > 0 then
@@ -70,13 +70,14 @@ def run_self_test (u : ()) : Result Int IoError :=
   let _ := (write_file (str_join "/" [ok_dir, ".gitkeep"]) "")?
   let _ := (write_file (str_join "/" [bad_apr, "empty.apr"]) "")?
   let _ := (write_file (str_join "/" [bad_gguf, "empty.gguf"]) "")?
-  let r_ok := (scan_models ok_dir true)?
+  let r_ok := (scan_models ok_dir false)?
   let r_bad_apr := (scan_models bad_apr false)?
   let r_bad_gguf := (scan_models bad_gguf false)?
-  let r_empty_strict := (scan_models empty_dir true)?
+  let r_empty_default := (scan_models empty_dir false)?
+  let r_empty_allowed := (scan_models empty_dir true)?
   let _ := (remove_temp_dir tmp)?
-  if r_ok == 0 && r_bad_apr == 1 && r_bad_gguf == 1 && r_empty_strict == 2 then
-    let _ := (print "check-no-zero-byte-models: self-test PASS (4/4)\n")?
+  if r_ok == 0 && r_bad_apr == 1 && r_bad_gguf == 1 && r_empty_default == 2 && r_empty_allowed == 0 then
+    let _ := (print "check-no-zero-byte-models: self-test PASS (5/5)\n")?
     Ok 0
   else
     let _ := (eprint "check-no-zero-byte-models: self-test FAIL\n")?
@@ -87,7 +88,7 @@ def main : Result () IoError :=
   let rc :=
     if argv.len >= 1 && argv[0] == "--self-test" then
       (run_self_test ())?
-    else if argv.len >= 1 && argv[0] == "--require-nonempty" then
+    else if argv.len >= 1 && argv[0] == "--allow-empty" then
       let target := if argv.len >= 2 then argv[1] else "."
       let r := (scan_models target true)?
       if r == 0 then

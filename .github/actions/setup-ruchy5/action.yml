@@ -50,8 +50,41 @@ runs:
 
         base="https://github.com/paiml/ruchy/releases/download/v${RUCHY5_VERSION}"
         tarball="ruchy-v${RUCHY5_VERSION}-${target}.tar.gz"
-        curl -fsSL "${base}/SHA256SUMS" -o "${work}/SHA256SUMS"
-        curl -fsSL "${base}/${tarball}" -o "${work}/${tarball}"
+        curl_opts=(--proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2)
+
+        safe_extract_tar() {
+          local archive="$1" dest="$2"
+          local count=0 line ftype entry listing entries
+          listing="$(tar -tzvf "$archive")"
+          while IFS= read -r line; do
+            [ -n "$line" ] || continue
+            ftype="${line:0:1}"
+            if [ "$ftype" != "-" ] && [ "$ftype" != "d" ]; then
+              echo "::error::refusing non-regular archive entry in ${archive}: ${line}" >&2
+              exit 1
+            fi
+            count=$((count + 1))
+          done <<< "$listing"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::refusing empty archive: ${archive}" >&2
+            exit 1
+          fi
+          entries="$(tar -tzf "$archive")"
+          while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            case "$entry" in
+              /*|..|../*|*/..|*/../*)
+                echo "::error::refusing unsafe archive path in ${archive}: ${entry}" >&2
+                exit 1
+                ;;
+            esac
+          done <<< "$entries"
+          mkdir -p "$dest"
+          tar -xzf "$archive" -C "$dest" --no-same-owner --no-same-permissions
+        }
+
+        curl "${curl_opts[@]}" "${base}/SHA256SUMS" -o "${work}/SHA256SUMS"
+        curl "${curl_opts[@]}" "${base}/${tarball}" -o "${work}/${tarball}"
 
         (
           cd "$work"
@@ -60,8 +93,8 @@ runs:
           sha256sum -c verify.sums
         )
 
-        tar -xzf "${work}/${tarball}" -C "$work"
-        bin_src="$(find "$work" -maxdepth 3 -type f \( -name ruchy -o -name ruchy5 \) -perm -u+x | head -n 1)"
+        safe_extract_tar "${work}/${tarball}" "${work}/bin-unpack"
+        bin_src="$(find "${work}/bin-unpack" -maxdepth 3 -type f \( -name ruchy -o -name ruchy5 \) -perm -u+x | head -n 1)"
         test -n "$bin_src"
         install -m 0755 "$bin_src" "${root}/bin/ruchy5"
 
@@ -73,14 +106,14 @@ runs:
 
         if [ "$RUCHY5_WITH_FLEET" = "true" ]; then
           fleet_tar="ruchy-v${RUCHY5_VERSION}-fleet-scripts.tar.gz"
-          curl -fsSL "${base}/${fleet_tar}" -o "${work}/${fleet_tar}"
+          curl "${curl_opts[@]}" "${base}/${fleet_tar}" -o "${work}/${fleet_tar}"
           (
             cd "$work"
             awk -v f="${fleet_tar}" '$2 == f { print $1 "  " $2 }' SHA256SUMS > verify-fleet.sums
             test -s verify-fleet.sums
             sha256sum -c verify-fleet.sums
           )
-          tar -xzf "${work}/${fleet_tar}" -C "${root}/share/fleet-scripts"
+          safe_extract_tar "${work}/${fleet_tar}" "${root}/share/fleet-scripts"
         fi
 
         echo "${root}/bin" >> "$GITHUB_PATH"
