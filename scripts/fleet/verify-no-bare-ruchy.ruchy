@@ -3,32 +3,99 @@
 -- Verify CI workflows and scripts do not invoke bare `ruchy` (Ruchy 4 isolation)
 -- or `cargo install ruchy`. Requires explicit `ruchy5` or `$RUCHY5_BIN`.
 
-def has_bare_ruchy_token (line : Str) : Bool :=
-  let trimmed := str_trim line
-  if trimmed == "" || str_starts_with trimmed "#" || str_starts_with trimmed "--" then
+def clean_cmd_tok (raw : Str) : Str :=
+  let q1 := str_replace raw "\"" ""
+  let q2 := str_replace q1 "'" ""
+  str_replace q2 "\\" ""
+
+def is_bare_ruchy_cmd (raw : Str) : Bool :=
+  let tok := clean_cmd_tok raw
+  if tok == "" || str_starts_with tok "--" then
     false
   else
-    let n1 := str_replace trimmed "\t" " "
-    let n2 := str_replace n1 ";" " "
-    let n3 := str_replace n2 "|" " "
-    let n4 := str_replace n3 "&" " "
-    let n5 := str_replace n4 "(" " "
-    let norm := str_replace n5 ")" " "
+    tok == "ruchy"
+      || tok == "@ruchy"
+      || tok == "-ruchy"
+      || tok == "+ruchy"
+      || str_starts_with tok "ruchy@"
+      || str_starts_with tok "@ruchy@"
+      || str_starts_with tok "-ruchy@"
+      || str_starts_with tok "+ruchy@"
+      || str_ends_with tok "/ruchy"
+
+def is_cmd_prefix (tok : Str) : Bool :=
+  tok == "if"
+    || tok == "then"
+    || tok == "elif"
+    || tok == "else"
+    || tok == "do"
+    || tok == "while"
+    || tok == "until"
+    || tok == "!"
+    || tok == "exec"
+    || tok == "command"
+    || tok == "time"
+    || tok == "nohup"
+    || tok == "sudo"
+    || tok == "env"
+    || tok == "xargs"
+    || tok == "nice"
+    || tok == "timeout"
+    || tok == "run:"
+    || tok == "-"
+
+def is_yaml_meta (trimmed : Str) : Bool :=
+  str_starts_with trimmed "name:"
+    || str_starts_with trimmed "description:"
+    || str_starts_with trimmed "default:"
+
+def has_bare_ruchy_token (line : Str) : Bool :=
+  let trimmed := str_trim line
+  if trimmed == "" || str_starts_with trimmed "#" || str_starts_with trimmed "--" || is_yaml_meta trimmed then
+    false
+  else
+    let e1 := str_replace trimmed "\\(" " "
+    let e2 := str_replace e1 "\\)" " "
+    let n1 := str_replace e2 "\t" " "
+    let n2 := str_replace n1 ";" " ; "
+    let n3 := str_replace n2 "|" " ; "
+    let n4 := str_replace n3 "&" " ; "
+    let n5 := str_replace n4 "(" " ; "
+    let n6 := str_replace n5 ")" " ; "
+    let norm := str_replace n6 "`" " ; "
     let parts := str_split norm " "
     let mut bad := false
+    let mut at_cmd_pos := true
     let mut saw_cargo := false
     let mut saw_install := false
     let mut i := 0
     while i < parts.len do
       let tok := str_trim parts[i]
-      if tok == "cargo" then
-        saw_cargo := true
-      else if saw_cargo && tok == "install" then
-        saw_install := true
-      if tok == "ruchy" || tok == "\"ruchy\"" || tok == "'ruchy'" || str_starts_with tok "ruchy@" then
-        bad := true
-      else if saw_install && str_contains tok "ruchy" && !(str_contains tok "ruchy5") then
-        bad := true
+      if tok != "" then
+        if tok == ";" then
+          at_cmd_pos := true
+          saw_cargo := false
+          saw_install := false
+        else
+          let cleaned := clean_cmd_tok tok
+          if cleaned == "cargo" then
+            saw_cargo := true
+          else if saw_cargo && cleaned == "install" then
+            saw_install := true
+          else if saw_install && str_contains cleaned "ruchy" && !(str_contains cleaned "ruchy5") then
+            bad := true
+          if at_cmd_pos then
+            if is_bare_ruchy_cmd tok then
+              bad := true
+              at_cmd_pos := false
+            else if is_cmd_prefix cleaned then
+              at_cmd_pos := true
+            else if str_contains tok "=" && !(str_starts_with tok "=") then
+              at_cmd_pos := true
+            else
+              at_cmd_pos := false
+          else if tok == "-c" || tok == "-lc" || tok == "run:" then
+            at_cmd_pos := true
       i := i + 1
     bad
 
@@ -87,6 +154,12 @@ def run_self_test (u : ()) : Result Int IoError :=
   let bad_deep_dir := str_join "/" [tmp, "bad-deep"]
   let bad_deep_leaf := str_join "/" [bad_deep_dir, "a/b/c/d/e/f"]
   let bad_bypass_dir := str_join "/" [tmp, "bad-bypass"]
+  let bad_mk_dir := str_join "/" [tmp, "bad-mk"]
+  let bad_quote_dir := str_join "/" [tmp, "bad-quote"]
+  let bad_tick_dir := str_join "/" [tmp, "bad-tick"]
+  let bad_rel_dir := str_join "/" [tmp, "bad-rel"]
+  let bad_abs_dir := str_join "/" [tmp, "bad-abs"]
+  let bad_cont_dir := str_join "/" [tmp, "bad-cont"]
   let empty_dir := str_join "/" [tmp, "empty"]
   let _ := (mkdir_p clean_dir)?
   let _ := (mkdir_p bad_cmd_dir)?
@@ -94,23 +167,41 @@ def run_self_test (u : ()) : Result Int IoError :=
   let _ := (mkdir_p bad_tab_dir)?
   let _ := (mkdir_p bad_deep_leaf)?
   let _ := (mkdir_p bad_bypass_dir)?
+  let _ := (mkdir_p bad_mk_dir)?
+  let _ := (mkdir_p bad_quote_dir)?
+  let _ := (mkdir_p bad_tick_dir)?
+  let _ := (mkdir_p bad_rel_dir)?
+  let _ := (mkdir_p bad_abs_dir)?
+  let _ := (mkdir_p bad_cont_dir)?
   let _ := (mkdir_p empty_dir)?
-  let _ := (write_file (str_join "/" [clean_dir, "ci.yml"]) "run: ruchy5 run scripts/check.ruchy\n# ruchy comment ok\n")?
+  let _ := (write_file (str_join "/" [clean_dir, "action.yml"]) "description: setup ruchy 5 binary\nrun: |\n  ruchy5 run scripts/check.ruchy\n  bin_src=\"$(find work -type f \\( -name 'ruchy' -o -name 'ruchy5' \\))\"\n  echo \"expected ruchy 5.x\"\n  # ruchy comment ok\n")?
   let _ := (write_file (str_join "/" [bad_cmd_dir, "ci.yml"]) "run: ruchy run scripts/check.ruchy\n")?
   let _ := (write_file (str_join "/" [bad_cargo_dir, "ci.yml"]) "run: cargo install ruchy --locked\n")?
   let _ := (write_file (str_join "/" [bad_tab_dir, "Makefile"]) "check:\n\truchy\trun\tscripts/check.ruchy\n")?
   let _ := (write_file (str_join "/" [bad_deep_leaf, "nested.sh"]) "ruchy check foo.ruchy\n")?
   let _ := (write_file (str_join "/" [bad_bypass_dir, "ci.yml"]) "run: ruchy run foo.ruchy # allow-bare-ruchy\n")?
+  let _ := (write_file (str_join "/" [bad_mk_dir, "Makefile"]) "check:\n\t@ruchy run scripts/check.ruchy\n\t-ruchy test\n\t+ruchy check foo.ruchy\n")?
+  let _ := (write_file (str_join "/" [bad_quote_dir, "ci.yml"]) "run: sh -c \"ruchy check foo.ruchy\"\n")?
+  let _ := (write_file (str_join "/" [bad_tick_dir, "ci.sh"]) "v=`ruchy --version`\n")?
+  let _ := (write_file (str_join "/" [bad_rel_dir, "ci.sh"]) "./ruchy run foo.ruchy\n")?
+  let _ := (write_file (str_join "/" [bad_abs_dir, "ci.sh"]) "/usr/bin/ruchy check foo.ruchy\n")?
+  let _ := (write_file (str_join "/" [bad_cont_dir, "ci.sh"]) "ruchy \\\n  check foo.ruchy\n")?
   let r_clean := (check_dir clean_dir)?
   let r_bad_cmd := (check_dir bad_cmd_dir)?
   let r_bad_cargo := (check_dir bad_cargo_dir)?
   let r_bad_tab := (check_dir bad_tab_dir)?
   let r_bad_deep := (check_dir bad_deep_dir)?
   let r_bad_bypass := (check_dir bad_bypass_dir)?
+  let r_bad_mk := (check_dir bad_mk_dir)?
+  let r_bad_quote := (check_dir bad_quote_dir)?
+  let r_bad_tick := (check_dir bad_tick_dir)?
+  let r_bad_rel := (check_dir bad_rel_dir)?
+  let r_bad_abs := (check_dir bad_abs_dir)?
+  let r_bad_cont := (check_dir bad_cont_dir)?
   let r_empty := (check_dir empty_dir)?
   let _ := (remove_temp_dir tmp)?
-  if r_clean == 0 && r_bad_cmd == 1 && r_bad_cargo == 1 && r_bad_tab == 1 && r_bad_deep == 1 && r_bad_bypass == 1 && r_empty == 2 then
-    let _ := (print "verify-no-bare-ruchy: self-test PASS (7/7)\n")?
+  if r_clean == 0 && r_bad_cmd == 1 && r_bad_cargo == 1 && r_bad_tab == 1 && r_bad_deep == 1 && r_bad_bypass == 1 && r_bad_mk == 1 && r_bad_quote == 1 && r_bad_tick == 1 && r_bad_rel == 1 && r_bad_abs == 1 && r_bad_cont == 1 && r_empty == 2 then
+    let _ := (print "verify-no-bare-ruchy: self-test PASS (13/13)\n")?
     Ok 0
   else
     let _ := (eprint "verify-no-bare-ruchy: self-test FAIL\n")?
