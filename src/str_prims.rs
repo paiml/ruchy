@@ -40,6 +40,30 @@ pub(crate) fn call(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         }
         Prim::StrSlice => str_slice(&args[0], &args[1], &args[2])?,
         Prim::ParseInt => parse_int(&args[0])?,
+        Prim::IntToStr => Value::Str(Rc::from(int_arg(&args[0], "int_to_str")?.to_string())),
+        Prim::NatToStr => Value::Str(Rc::from(nat_arg(&args[0], "nat_to_str")?.to_string())),
+        Prim::PathJoin => {
+            let a = str_arg(&args[0], "path_join")?;
+            let b = str_arg(&args[1], "path_join")?;
+            Value::Str(Rc::from(path_join(a, b)))
+        }
+        Prim::PathDirname => {
+            let s = str_arg(&args[0], "path_dirname")?;
+            Value::Str(Rc::from(path_dirname(s)))
+        }
+        Prim::PathBasename => {
+            let s = str_arg(&args[0], "path_basename")?;
+            Value::Str(Rc::from(path_basename(s)))
+        }
+        Prim::PathExt => {
+            let s = str_arg(&args[0], "path_ext")?;
+            Value::Str(Rc::from(path_ext(s)))
+        }
+        Prim::StrMatchGlob => {
+            let text = str_arg(&args[0], "str_match_glob")?;
+            let pat = str_arg(&args[1], "str_match_glob")?;
+            Value::Bool(str_match_glob(text, pat))
+        }
         _ => return Err(bad("a non-string built-in run as a string built-in")),
     })
 }
@@ -48,6 +72,13 @@ fn str_arg<'a>(v: &'a Value, name: &str) -> Result<&'a str, Fault> {
     match v {
         Value::Str(s) => Ok(s),
         _ => Err(bad(&format!("`{name}` of a value that is not a Str"))),
+    }
+}
+
+fn int_arg(v: &Value, name: &str) -> Result<i64, Fault> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        _ => Err(bad(&format!("`{name}` of a value that is not an Int"))),
     }
 }
 
@@ -135,6 +166,146 @@ fn parse_int(s: &Value) -> Result<Value, Fault> {
         Ok(n) => variant(OK, vec![Value::Int(n)]),
         Err(_) => err(NOT_TEXT, Vec::new()),
     })
+}
+
+fn path_join(a: &str, b: &str) -> String {
+    if b.is_empty() {
+        return a.to_string();
+    }
+    if a.is_empty() || b.starts_with('/') {
+        return b.to_string();
+    }
+    let trimmed = a.trim_end_matches('/');
+    if trimmed.is_empty() {
+        format!("/{b}")
+    } else {
+        format!("{trimmed}/{b}")
+    }
+}
+
+fn path_dirname(s: &str) -> &str {
+    if s.is_empty() {
+        return "";
+    }
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/";
+    }
+    match trimmed.rfind('/') {
+        None => ".",
+        Some(0) => "/",
+        Some(idx) => {
+            let parent = trimmed[..idx].trim_end_matches('/');
+            if parent.is_empty() {
+                "/"
+            } else {
+                parent
+            }
+        }
+    }
+}
+
+fn path_basename(s: &str) -> &str {
+    if s.is_empty() {
+        return "";
+    }
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/";
+    }
+    match trimmed.rfind('/') {
+        None => trimmed,
+        Some(idx) => &trimmed[idx + 1..],
+    }
+}
+
+fn path_ext(s: &str) -> &str {
+    let base = path_basename(s);
+    if base.is_empty() || base == "/" || base == "." || base == ".." {
+        return "";
+    }
+    match base.rfind('.') {
+        Some(dot) if dot > 0 && dot + 1 < base.len() => &base[dot + 1..],
+        _ => "",
+    }
+}
+
+/// Parses a `[...]` character class starting at `pat[start]` (`'['`),
+/// returning `Some((matched, next_index))` if closed by `']'`, or `None` if
+/// unclosed (in which case `'['` is treated as a literal character).
+fn match_char_class(pat: &[char], start: usize, ch: char) -> Option<(bool, usize)> {
+    let negate = matches!(pat.get(start + 1), Some('!' | '^'));
+    let first = start + 1 + usize::from(negate);
+    let mut j = first;
+    let mut matched = false;
+    while j < pat.len() {
+        if pat[j] == ']' && j > first {
+            return Some((matched ^ negate, j + 1));
+        }
+        let is_range = j + 2 < pat.len() && pat[j + 1] == '-' && pat[j + 2] != ']';
+        if is_range {
+            matched |= pat[j] <= ch && ch <= pat[j + 2];
+            j += 3;
+        } else {
+            matched |= pat[j] == ch;
+            j += 1;
+        }
+    }
+    None
+}
+
+/// Matches a single non-`*` glob token at `pat[pi]` against `ch`, returning
+/// `Some(next_pi)` on match or `None` on mismatch.
+fn match_glob_atom(pat: &[char], pi: usize, ch: char) -> Option<usize> {
+    match pat[pi] {
+        '?' => Some(pi + 1),
+        '\\' => match pat.get(pi + 1) {
+            Some(&escaped) => (escaped == ch).then_some(pi + 2),
+            None => ('\\' == ch).then_some(pi + 1),
+        },
+        '[' => match match_char_class(pat, pi, ch) {
+            Some((true, next)) => Some(next),
+            Some((false, _)) => None,
+            None => ('[' == ch).then_some(pi + 1),
+        },
+        lit => (lit == ch).then_some(pi + 1),
+    }
+}
+
+/// Linear-space, `O(|text| * |pattern|)` worst-case two-pointer glob matcher
+/// supporting `*`, `?`, `[...]`/`[!...]`/`[^...]` (with `a-z` ranges), and `\`.
+fn str_match_glob(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_t: usize = 0;
+
+    while ti < t.len() {
+        if p.get(pi) == Some(&'*') {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+            continue;
+        }
+        if pi < p.len() {
+            if let Some(next_pi) = match_glob_atom(&p, pi, t[ti]) {
+                pi = next_pi;
+                ti += 1;
+                continue;
+            }
+        }
+        let Some(sp) = star_p else {
+            return false;
+        };
+        star_t += 1;
+        ti = star_t;
+        pi = sp + 1;
+    }
+    while p.get(pi) == Some(&'*') {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 #[cfg(test)]
@@ -267,6 +438,107 @@ mod tests {
         check(Prim::StrEndsWith, &[s("a"), n.clone()]);
         check(Prim::StrReplace, &[s("a"), s("a"), n.clone()]);
         check(Prim::StrSlice, &[s("a"), s("0"), n.clone()]);
-        check(Prim::ParseInt, &[n]);
+        check(Prim::ParseInt, std::slice::from_ref(&n));
+        check(Prim::IntToStr, std::slice::from_ref(&n));
+        check(Prim::NatToStr, &[s("0")]);
+        check(Prim::PathJoin, &[n.clone(), s("b")]);
+        check(Prim::PathDirname, std::slice::from_ref(&n));
+        check(Prim::PathBasename, std::slice::from_ref(&n));
+        check(Prim::PathExt, std::slice::from_ref(&n));
+        check(Prim::StrMatchGlob, &[s("a"), n]);
+    }
+
+    #[test]
+    fn formatting_path_and_glob_builtins_work() {
+        // int_to_str / nat_to_str
+        is(
+            call(Prim::IntToStr, &[Value::Int(i64::MIN)]).unwrap(),
+            s("-9223372036854775808"),
+        );
+        is(call(Prim::IntToStr, &[Value::Int(0)]).unwrap(), s("0"));
+        is(
+            call(Prim::NatToStr, &[Value::Nat(u64::MAX)]).unwrap(),
+            s("18446744073709551615"),
+        );
+
+        // path_join
+        is(
+            call(Prim::PathJoin, &[s("a/b"), s("c")]).unwrap(),
+            s("a/b/c"),
+        );
+        is(
+            call(Prim::PathJoin, &[s("a/b/"), s("c")]).unwrap(),
+            s("a/b/c"),
+        );
+        is(
+            call(Prim::PathJoin, &[s("/"), s("etc")]).unwrap(),
+            s("/etc"),
+        );
+        is(
+            call(Prim::PathJoin, &[s("a/b"), s("/abs")]).unwrap(),
+            s("/abs"),
+        );
+        is(call(Prim::PathJoin, &[s(""), s("rel")]).unwrap(), s("rel"));
+        is(call(Prim::PathJoin, &[s("a/b"), s("")]).unwrap(), s("a/b"));
+
+        // path_dirname / path_basename / path_ext
+        is(call(Prim::PathDirname, &[s("a/b/c.rs")]).unwrap(), s("a/b"));
+        is(call(Prim::PathDirname, &[s("a/b/")]).unwrap(), s("a"));
+        is(call(Prim::PathDirname, &[s("/a")]).unwrap(), s("/"));
+        is(call(Prim::PathDirname, &[s("/")]).unwrap(), s("/"));
+        is(call(Prim::PathDirname, &[s("file.rs")]).unwrap(), s("."));
+        is(call(Prim::PathDirname, &[s("")]).unwrap(), s(""));
+
+        is(
+            call(Prim::PathBasename, &[s("a/b/c.rs")]).unwrap(),
+            s("c.rs"),
+        );
+        is(call(Prim::PathBasename, &[s("a/b/")]).unwrap(), s("b"));
+        is(call(Prim::PathBasename, &[s("/")]).unwrap(), s("/"));
+        is(call(Prim::PathBasename, &[s("")]).unwrap(), s(""));
+
+        is(call(Prim::PathExt, &[s("a/b/c.rs")]).unwrap(), s("rs"));
+        is(
+            call(Prim::PathExt, &[s("archive.tar.gz")]).unwrap(),
+            s("gz"),
+        );
+        is(call(Prim::PathExt, &[s(".bashrc")]).unwrap(), s(""));
+        is(call(Prim::PathExt, &[s("file.")]).unwrap(), s(""));
+        is(call(Prim::PathExt, &[s("noext")]).unwrap(), s(""));
+
+        // str_match_glob: *, ?, [a-z], [!0-9], escape, unclosed [, UTF-8, ReDoS
+        is(
+            call(Prim::StrMatchGlob, &[s("foo.ruchy"), s("*.ruchy")]).unwrap(),
+            Value::Bool(true),
+        );
+        is(
+            call(Prim::StrMatchGlob, &[s("foo.sh"), s("*.ruchy")]).unwrap(),
+            Value::Bool(false),
+        );
+        is(
+            call(Prim::StrMatchGlob, &[s("v5"), s("v[0-9]")]).unwrap(),
+            Value::Bool(true),
+        );
+        is(
+            call(Prim::StrMatchGlob, &[s("va"), s("v[!0-9]")]).unwrap(),
+            Value::Bool(true),
+        );
+        is(
+            call(Prim::StrMatchGlob, &[s("a*b"), s("a\\*b")]).unwrap(),
+            Value::Bool(true),
+        );
+        is(
+            call(Prim::StrMatchGlob, &[s("[abc"), s("[abc")]).unwrap(),
+            Value::Bool(true),
+        );
+        let redos_text = "a".repeat(100);
+        is(
+            call(
+                Prim::StrMatchGlob,
+                &[s(&redos_text), s("*a*a*a*a*a*a*a*a*a*a*b")],
+            )
+            .unwrap(),
+            Value::Bool(false),
+        );
     }
 }

@@ -158,37 +158,14 @@ def resolve_root (script_dir : Str) : Result Str IoError :=
   | Err _ =>
     dirname_path script_dir
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def get_line_n_str (text : Str) (n : Int) : Result Str IoError :=
-  let ns := (int_to_str n)?
+  let ns := int_to_str n
   let n_var := (exec_ok "awk" ["BEGIN { printf \"n=%s\", ARGV[1] }", ns])?
   let (c, out, _) := (pipe "printf" ["%s", text] "awk" ["-v", n_var, "NR == n { printf \"%s\", $0; exit }"])?
   if c == 0 then Ok out else Ok ""
 
 def get_line_n_file (file_path : Str) (n : Int) : Result Str IoError :=
-  let ns := (int_to_str n)?
+  let ns := int_to_str n
   let n_var := (exec_ok "awk" ["BEGIN { printf \"n=%s\", ARGV[1] }", ns])?
   let safe_f := (safe_awk_path file_path)?
   let (c, out, _) := (exec "awk" ["-v", n_var, "NR == n { printf \"%s\", $0; exit }", safe_f])?
@@ -380,9 +357,9 @@ def do_full_run_in (work_dir : Str) (script_dir : Str) (root : Str) : Result Int
           total_fail := total_fail + sf
           idx := idx + 1
       let files := total_pass + total_fail
-      let files_s := (int_to_str files)?
-      let pass_s := (int_to_str total_pass)?
-      let fail_s := (int_to_str total_fail)?
+      let files_s := int_to_str files
+      let pass_s := int_to_str total_pass
+      let fail_s := int_to_str total_fail
       let sum := (format_summary files_s pass_s fail_s missing_csv)?
       let _ := (print sum)?
       if files == 0 then

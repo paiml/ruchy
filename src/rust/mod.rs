@@ -162,7 +162,7 @@ impl RustSchedule {
 }
 
 /// The built-ins that are written as Rust.
-pub const PRIMS: [&str; 164] = [
+pub const PRIMS: [&str; 171] = [
     "sum",
     "map",
     "fold",
@@ -274,6 +274,13 @@ pub const PRIMS: [&str; 164] = [
     "str_replace",
     "str_slice",
     "parse_int",
+    "int_to_str",
+    "nat_to_str",
+    "path_join",
+    "path_dirname",
+    "path_basename",
+    "path_ext",
+    "str_match_glob",
     "secret_file",
     "secret_env",
     "env_var",
