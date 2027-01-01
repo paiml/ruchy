@@ -1,0 +1,402 @@
+-- Fast ruchy-book validation script (fail-fast).
+-- Pure Ruchy + POSIX awk/coreutils (zero Python, zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/validate-ruchy-book.ruchy
+--   ruchy run scripts/validate-ruchy-book.ruchy -- --self-test
+--   ruchy run scripts/validate-ruchy-book.ruchy -- --help
+--
+-- Environment:
+--   RUCHY_BOOK_DIR   Path to ruchy-book checkout (default: $HOME/src/ruchy-book)
+--   RUCHY_BOOK_JOBS  Positive integer job budget (default: 4)
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize paths by stripping trailing slashes and "/." components (except "/")
+-- and prefixing relative paths with "./" so coreutils/awk never treat '-' as an
+-- option or '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def is_positive_int (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[1-9][0-9]*$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def str_contains (haystack : Str) (needle : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], ARGV[2]) > 0) exit 0; exit 1 }", haystack, needle])?
+  Ok (c == 0)
+
+def fmt2 (tpl : Str) (a : Str) (b : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2], ARGV[3] }", tpl, a, b]
+
+def fmt1 (tpl : Str) (a : Str) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf ARGV[1], ARGV[2] }", tpl, a]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def make_work_dir_in (base_tmp : Str) : Result Str IoError :=
+  let safe_base := (safe_awk_path base_tmp)?
+  let (mc, out, _) := (exec "mktemp" ["-d", "-p", safe_base, "validate-ruchy-book.XXXXXX"])?
+  if mc != 0 then
+    Err IoFailed
+  else
+    let dir := (strip_nl out)?
+    if dir == "" then Err IoFailed
+    else if dir == "/" then Err IoFailed
+    else if dir == "." then Err IoFailed
+    else if dir == ".." then Err IoFailed
+    else Ok dir
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (fmt1 "/proc/%s/exe" ppid)?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (fmt1 "/proc/%s/cmdline" ppid)?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def default_book_dir (u : ()) : Result Str IoError :=
+  match env_var "HOME"
+  | Ok home =>
+    if home == "" then
+      Ok "../ruchy-book"
+    else
+      join_path home "src/ruchy-book"
+  | Err _ => Ok "../ruchy-book"
+
+def resolve_book_dir (u : ()) : Result Str IoError :=
+  match env_var "RUCHY_BOOK_DIR"
+  | Ok v =>
+    if v == "" then default_book_dir ()
+    else Ok v
+  | Err _ => default_book_dir ()
+
+def resolve_jobs (u : ()) : Result Str IoError :=
+  match env_var "RUCHY_BOOK_JOBS"
+  | Ok v =>
+    if v == "" then Ok "4"
+    else Ok v
+  | Err _ => Ok "4"
+
+def validate_book (book_dir : Str) (jobs_raw : Str) : Result Int IoError :=
+  let nl_book := (has_newline book_dir)?
+  if nl_book then
+    let _ := (eprint_line "Error: Invalid RUCHY_BOOK_DIR (contains newline)")?
+    Ok 1
+  else
+    let jobs_ok := (is_positive_int jobs_raw)?
+    if !jobs_ok then
+      let msg := (fmt1 "Error: Invalid RUCHY_BOOK_JOBS (expected positive integer): %s" jobs_raw)?
+      let _ := (eprint_line msg)?
+      Ok 1
+    else
+      let safe_book := (safe_awk_path book_dir)?
+      let (dc, _, _) := (exec "test" ["-d", safe_book])?
+      if dc != 0 then
+        let m1 := (fmt1 "⚠️  ruchy-book not found at %s" book_dir)?
+        let _ := (print m1)?
+        let _ := (print "   Set RUCHY_BOOK_DIR env var or skip with: git commit --no-verify")?
+        Ok 0
+      else
+        let _ := (print "📚 Validating ruchy-book (fail-fast)")?
+        let _ := (print "")?
+        let chapters := ["01", "02", "03", "05"]
+        let mut executed := 0
+        let mut failed := false
+        for i in 0 .. chapters.len do
+          if !failed then
+            let ch := chapters[i]
+            let ch_rel := (fmt1 "test/ch%s" ch)?
+            let test_dir := (join_path safe_book ch_rel)?
+            let (td_rc, _, _) := (exec "test" ["-d", test_dir])?
+            if td_rc != 0 then
+              let w1 := (fmt1 "⚠️  Chapter %s test directory not found" ch)?
+              let _ := (print w1)?
+              ()
+            else
+              let script_name := (fmt1 "test_all_ch%s.sh" ch)?
+              let test_script := (join_path test_dir script_name)?
+              let (tf_rc, _, _) := (exec "test" ["-f", test_script])?
+              if tf_rc != 0 then
+                let w2 := (fmt1 "⚠️  Test script not found: %s" test_script)?
+                let _ := (print w2)?
+                ()
+              else
+                executed := executed + 1
+                let _ := (exec "chmod" ["+x", "--", test_script])?
+                let run_ok := match exec_timeout 120000 test_script []
+                  | Ok (rc, _, _) => rc == 0
+                  | Err _ => false
+                if run_ok then
+                  let ok_msg := (fmt2 "✅ Ch%s: %s" ch script_name)?
+                  let _ := (print ok_msg)?
+                  ()
+                else
+                  let fail_msg := (fmt2 "❌ Ch%s: %s FAILED" ch script_name)?
+                  let _ := (print fail_msg)?
+                  failed := true
+                  ()
+        let _ := (print "")?
+        let _ := (print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")?
+        if failed then
+          let _ := (print "❌ QUALITY GATE FAILED: ruchy-book validation")?
+          let _ := (print "   One or more critical tests failed")?
+          let _ := (print "")?
+          let _ := (print "To bypass (NOT RECOMMENDED):")?
+          let _ := (print "  git commit --no-verify")?
+          let _ := (print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")?
+          Ok 1
+        else if executed == 0 then
+          let _ := (print "❌ QUALITY GATE FAILED: ruchy-book validation")?
+          let _ := (print "   Anti-vacuity: 0 critical chapter test scripts found")?
+          let _ := (print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")?
+          Ok 1
+        else
+          let _ := (print "✅ QUALITY GATE PASSED: ruchy-book validation")?
+          let passed_msg := (exec_ok "awk" ["BEGIN { printf \"   %d critical chapters validated\", ARGV[1] + 0 }", if executed == 1 then "1" else if executed == 2 then "2" else if executed == 3 then "3" else "4"])?
+          let _ := (print passed_msg)?
+          let _ := (print "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")?
+          Ok 0
+
+def write_awk_pass_stub (script_path : Str) (marker_path : Str) : Result () IoError :=
+  let body := (fmt1 "#!/usr/bin/awk -f\nBEGIN { print \"ok\" > \"%s\"; exit 0 }\n" marker_path)?
+  let _ := (write_file script_path body)?
+  let _ := (exec_ok "chmod" ["+x", "--", script_path])?
+  Ok ()
+
+def write_awk_fail_stub (script_path : Str) : Result () IoError :=
+  let _ := (write_file script_path "#!/usr/bin/awk -f\nBEGIN { exit 1 }\n")?
+  let _ := (exec_ok "chmod" ["+x", "--", script_path])?
+  Ok ()
+
+def invoke_self (ruchy_exe : Str) (script_abs : Str) (book_env : Str) (jobs_env : Str) (extra_args : Vec Str ?) : Result (Int, Str, Str) IoError :=
+  let b_kv := (fmt1 "RUCHY_BOOK_DIR=%s" book_env)?
+  let j_kv := (fmt1 "RUCHY_BOOK_JOBS=%s" jobs_env)?
+  if script_abs == "" then
+    if extra_args.len == 0 then
+      exec "env" [b_kv, j_kv, ruchy_exe]
+    else
+      exec "env" [b_kv, j_kv, ruchy_exe, extra_args[0]]
+  else
+    if extra_args.len == 0 then
+      exec "env" [b_kv, j_kv, ruchy_exe, "run", script_abs]
+    else
+      exec "env" [b_kv, j_kv, ruchy_exe, "run", script_abs, "--", extra_args[0]]
+
+def run_self_test_body (tmp_dir : Str) : Result Int IoError :=
+  let (ruchy_exe, script_abs) := (resolve_self_invocation ())?
+  let book_dir := (join_path tmp_dir "book")?
+  let empty_book := (join_path tmp_dir "empty-book")?
+  let missing_book := (join_path tmp_dir "missing-book")?
+  let _ := (exec_ok "mkdir" ["-p", "--", empty_book])?
+  let chapters := ["01", "02", "03", "05"]
+  for i in 0 .. chapters.len do
+    let ch := chapters[i]
+    let ch_rel := (fmt1 "test/ch%s" ch)?
+    let ch_dir := (join_path book_dir ch_rel)?
+    let _ := (exec_ok "mkdir" ["-p", "--", ch_dir])?
+    let sc_name := (fmt1 "test_all_ch%s.sh" ch)?
+    let sc_path := (join_path ch_dir sc_name)?
+    let mk_name := (fmt1 "ran_ch%s" ch)?
+    let mk_path := (join_path tmp_dir mk_name)?
+    let _ := (write_awk_pass_stub sc_path mk_path)?
+    ()
+
+  let empty_args : Vec Str ? := fill 0 ""
+  let mut failed := 0
+
+  -- (a) Positive control: all critical chapters execute and pass -> exits 0
+  let (rc_a, out_a, err_a) := (invoke_self ruchy_exe script_abs book_dir "4" empty_args)?
+  let has_pass_a := (str_contains out_a "QUALITY GATE PASSED")?
+  if rc_a != 0 || !has_pass_a then
+    let msg := (fmt2 "FAIL (a) positive control: out=[%s] err=[%s]" out_a err_a)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+  for i in 0 .. chapters.len do
+    let ch := chapters[i]
+    let mk_name := (fmt1 "ran_ch%s" ch)?
+    let mk_path := (join_path tmp_dir mk_name)?
+    let (mc, _, _) := (exec "test" ["-f", mk_path])?
+    if mc != 0 then
+      let msg := (fmt1 "FAIL (a) positive control did not execute ch%s" ch)?
+      let _ := (eprint_line msg)?
+      failed := failed + 1
+
+  -- (b) Negative control: failing ch02 -> exits non-zero (fail-fast)
+  let ch02_script := (join_path book_dir "test/ch02/test_all_ch02.sh")?
+  let _ := (write_awk_fail_stub ch02_script)?
+  let ran03 := (join_path tmp_dir "ran_ch03")?
+  let _ := remove_file ran03
+  let (rc_b, out_b, err_b) := (invoke_self ruchy_exe script_abs book_dir "4" empty_args)?
+  let has_fail_b := (str_contains out_b "Ch02: test_all_ch02.sh FAILED")?
+  let (ran03_rc, _, _) := (exec "test" ["-f", ran03])?
+  if rc_b == 0 || !has_fail_b || ran03_rc == 0 then
+    let msg := (fmt2 "FAIL (b) failing ch02 negative control: out=[%s] err=[%s]" out_b err_b)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (c) Missing RUCHY_BOOK_DIR -> exits 0 with "ruchy-book not found"
+  let (rc_c, out_c, err_c) := (invoke_self ruchy_exe script_abs missing_book "4" empty_args)?
+  let has_missing_c := (str_contains out_c "ruchy-book not found")?
+  if rc_c != 0 || !has_missing_c then
+    let msg := (fmt2 "FAIL (c) missing RUCHY_BOOK_DIR control: out=[%s] err=[%s]" out_c err_c)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (d) Anti-vacuity: existing book dir with 0 chapter scripts -> exits non-zero
+  let (rc_d, out_d, err_d) := (invoke_self ruchy_exe script_abs empty_book "4" empty_args)?
+  let has_vac_d := (str_contains out_d "Anti-vacuity")?
+  if rc_d == 0 || !has_vac_d then
+    let msg := (fmt2 "FAIL (d) anti-vacuity empty book dir control: out=[%s] err=[%s]" out_d err_d)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (e) Negative control: invalid RUCHY_BOOK_JOBS ("0") -> exits non-zero
+  let (rc_e, _, err_e) := (invoke_self ruchy_exe script_abs book_dir "0" empty_args)?
+  let has_jobs_e := (str_contains err_e "Invalid RUCHY_BOOK_JOBS")?
+  if rc_e == 0 || !has_jobs_e then
+    let msg := (fmt1 "FAIL (e) invalid RUCHY_BOOK_JOBS control: err=[%s]" err_e)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (f) Negative control: newline in RUCHY_BOOK_DIR -> exits non-zero
+  let bad_nl_dir := (exec_ok "awk" ["BEGIN { printf \"/tmp/bad\\nbook\" }"])?
+  let (rc_f, _, err_f) := (invoke_self ruchy_exe script_abs bad_nl_dir "4" empty_args)?
+  let has_nl_f := (str_contains err_f "Invalid RUCHY_BOOK_DIR")?
+  if rc_f == 0 || !has_nl_f then
+    let msg := (fmt1 "FAIL (f) newline RUCHY_BOOK_DIR control: err=[%s]" err_f)?
+    let _ := (eprint_line msg)?
+    failed := failed + 1
+
+  -- (g) Negative control: unknown CLI flag -> exits 2
+  let (rc_g, _, _) := (invoke_self ruchy_exe script_abs book_dir "4" ["--bogus-flag"])?
+  if rc_g != 2 then
+    let _ := (eprint_line "FAIL (g) unknown CLI flag did not exit 2")?
+    failed := failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let _ := (print "SELF-TEST OK: validate-ruchy-book.ruchy self-test passed (7/7)")?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "validate-ruchy-book: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+      | Ok (cc, _, _) =>
+        match exec "rm" ["-rf", "--", tmp_work]
+        | Ok (rc, _, _) => cc == 0 && rc == 0
+        | Err _ => false
+      | Err _ =>
+        let _ := exec "rm" ["-rf", "--", tmp_work]
+        false
+    if !cleanup_ok then
+      let _ := eprint_line "validate-ruchy-book: temp dir cleanup failed"
+      Ok 1
+    else
+      res
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  if argv.len == 0 then
+    let book_dir := (resolve_book_dir ())?
+    let jobs_raw := (resolve_jobs ())?
+    validate_book book_dir jobs_raw
+  else if argv.len == 1 then
+    let flag := argv[0]
+    if flag == "--self-test" then
+      run_self_test ()
+    else if flag == "--help" then
+      let _ := (print "usage: ruchy run scripts/validate-ruchy-book.ruchy [-- --self-test | --help]")?
+      Ok 0
+    else
+      let _ := (eprint_line "validate-ruchy-book: unknown argument (try --help)")?
+      Ok 2
+  else
+    let _ := (eprint_line "validate-ruchy-book: too many arguments (try --help)")?
+    Ok 2
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL validate-ruchy-book: unexpected runtime or I/O error"
+    exit 1

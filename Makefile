@@ -479,7 +479,7 @@ test-fast:
 	else \
 		PROPTEST_CASES=25 cargo test --lib -p ruchy --no-default-features; \
 	fi
-	@./scripts/record-metric.sh test-fast
+	@ruchy run scripts/record-metric.ruchy -- test-fast
 	@echo "✓ Fast tests complete (target: <5 min)"
 	@cat .pmat-metrics/test-fast.result 2>/dev/null | jq -r '"⏱️  Duration: \(.duration_ms)ms | Tests: \(.tests // \"N/A\")"' 2>/dev/null || true
 
@@ -564,7 +564,7 @@ validate-book:
 	@echo "📚 RUCHY-BOOK VALIDATION"
 	@echo $$(printf '=%.0s' $$(seq 1 60))
 	@echo ""
-	@./scripts/validate-ruchy-book.sh
+	@ruchy run scripts/validate-ruchy-book.ruchy
 	@echo ""
 	@echo "✅ Book validation complete!"
 
@@ -629,19 +629,19 @@ bench-build-times: ## Measure build times across configurations (~5-10 minutes)
 	@cargo clean
 	@date +%s%3N > .pmat-metrics/build-dev.start
 	@time cargo build --workspace 2>&1 | tee benchmarks/results/build-dev.log
-	@./scripts/record-metric.sh build-dev || echo "Dev build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-dev.start) '{print ($$1 - start)}')ms"
+	@ruchy run scripts/record-metric.ruchy -- build-dev || echo "Dev build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-dev.start) '{print ($$1 - start)}')ms"
 	@# Release build
 	@echo "2/3: Testing release build (clean)..."
 	@cargo clean
 	@date +%s%3N > .pmat-metrics/build-release.start
 	@time cargo build --release --workspace 2>&1 | tee benchmarks/results/build-release.log
-	@./scripts/record-metric.sh build-release || echo "Release build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-release.start) '{print ($$1 - start)}')ms"
+	@ruchy run scripts/record-metric.ruchy -- build-release || echo "Release build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-release.start) '{print ($$1 - start)}')ms"
 	@# Test compilation (test profile with BUILD-TIME-001 optimization)
 	@echo "3/3: Testing test compilation (clean)..."
 	@cargo clean --profile test
 	@date +%s%3N > .pmat-metrics/build-test.start
 	@time cargo test --no-run --workspace 2>&1 | tee benchmarks/results/build-test.log
-	@./scripts/record-metric.sh build-test || echo "Test build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-test.start) '{print ($$1 - start)}')ms"
+	@ruchy run scripts/record-metric.ruchy -- build-test || echo "Test build: $$(date +%s%3N | awk -v start=$$(cat .pmat-metrics/build-test.start) '{print ($$1 - start)}')ms"
 	@echo "✅ Build time benchmarks complete"
 	@echo "📊 Results saved to:"
 	@echo "   - .pmat-metrics/*.result (JSON)"
