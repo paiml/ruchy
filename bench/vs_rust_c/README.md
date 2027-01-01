@@ -30,13 +30,13 @@ Every `< 1.0x` speedup against Rust or C is published honestly as a frontier opt
 Run the falsification verifier from the repository root:
 
 ```bash
-bench/vs_rust_c/verify.sh --self-test
-bench/vs_rust_c/verify.sh ./target/release/ruchy
+ruchy run bench/vs_rust_c/verify.ruchy -- --self-test
+ruchy run bench/vs_rust_c/verify.ruchy -- ./target/release/ruchy
 ```
 
-Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ruchy build --prove` during AOT verification; otherwise `verify.sh` runs `ruchy build` for Wave 1 parity checks.
+Set `RUCHY_BUILD_PROVE=1` (with `RUCHY_LEAN` pointing to Lean 4.37.1) to run `ruchy build --prove` during AOT verification; otherwise `verify.ruchy` runs `ruchy build` for Wave 1 parity checks.
 
-`bench/vs_rust_c/verify.sh` enforces all `FALSIFY-ZDEP-009` invariants:
+`bench/vs_rust_c/verify.ruchy` enforces all `FALSIFY-ZDEP-009` invariants:
 
 1. **Anti-Vacuity**: Requires at least 100 unique-prefix triplet directories (`001_*` .. `100_*`), each containing non-empty `bench.ruchy`, `bench.rs`, and `bench.c`.
 2. **Zero Baseline Tampering**: Scans all `.rs`, `.c`, and `.h` files in every triplet directory, rejecting `unsafe`, `std::arch` / `core::arch`, `asm!`, `include!` / `#[path]`, SIMD intrinsic headers (quoted or angle-bracketed), macro-indirected `#include`, `vector_size`, `__builtin_*`, inline `asm`, and `#pragma GCC|clang target`.
