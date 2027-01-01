@@ -1,0 +1,707 @@
+-- Zero-Python structural verifier for examples/replace-definition-search (Refs #745).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-replace-definition-search.ruchy -- --self-test
+--   ruchy run scripts/verify-replace-definition-search.ruchy -- --check [DIR]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize paths by stripping trailing slashes (except "/") and prefixing
+-- relative paths with "./" so find/awk/test never treat '-' as an option or
+-- '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-replace-definition-search.ruchy -- --self-test | --check [DIR]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-replace-definition-search: invalid TMPDIR")?
+    Ok ""
+  else
+    let nl := (has_newline base_tmp_raw)?
+    if nl then
+      let _ := (eprint_line "verify-replace-definition-search: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-replace-def-search.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-replace-definition-search: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def require_regular_nonempty_file (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", path])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: symlink not allowed: %s\", ARGV[1] }", path])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", path])?
+    if fc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: missing required file: %s\", ARGV[1] }", path])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", path])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: empty required file (anti-vacuity): %s\", ARGV[1] }", path])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        Ok true
+
+def check_exact_file_tree (dir : Str) (safe_dir : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", safe_dir])?
+  if lc == 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: directory symlink not allowed: %s\", ARGV[1] }", dir])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (flc, found_links_raw, _) := (exec "find" [safe_dir, "-type", "l"])?
+    if flc != 0 then
+      Ok false
+    else
+      let found_links := (strip_nl found_links_raw)?
+      if found_links != "" then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: symlinks not allowed inside crate: %s\", ARGV[1] }", found_links])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let (ac, all_raw, _) := (pipe "find" [safe_dir, "-mindepth", "1"] "env" ["LC_ALL=C", "sort"])?
+        if ac != 0 then
+          Ok false
+        else
+          let all_entries := (strip_nl all_raw)?
+          let expected_all := (exec_ok "awk" ["BEGIN { d = ARGV[1]; printf \"%s/Cargo.lock\\n%s/Cargo.toml\\n%s/README.md\\n%s/src\\n%s/src/lib.rs\\n%s/src/main.rs\", d, d, d, d, d, d }", safe_dir])?
+          if all_entries != expected_all then
+            if quiet then Ok false else
+              let _ := (eprint_line "verify-replace-definition-search: unexpected entry in crate tree (only src/ and the 5 expected files allowed)")?
+              Ok false
+          else
+            let (dc, dirs_raw, _) := (pipe "find" [safe_dir, "-mindepth", "1", "-type", "d"] "env" ["LC_ALL=C", "sort"])?
+            if dc != 0 then
+              Ok false
+            else
+              let dirs := (strip_nl dirs_raw)?
+              let expected_dirs := (exec_ok "awk" ["BEGIN { printf \"%s/src\", ARGV[1] }", safe_dir])?
+              if dirs != expected_dirs then
+                if quiet then Ok false else
+                  let _ := (eprint_line "verify-replace-definition-search: unexpected subdirectories (only src/ allowed)")?
+                  Ok false
+              else
+                let (fc, files_raw, _) := (pipe "find" [safe_dir, "-type", "f"] "env" ["LC_ALL=C", "sort"])?
+                if fc != 0 then
+                  Ok false
+                else
+                  let files := (strip_nl files_raw)?
+                  let expected_files := (exec_ok "awk" ["BEGIN { d = ARGV[1]; printf \"%s/Cargo.lock\\n%s/Cargo.toml\\n%s/README.md\\n%s/src/lib.rs\\n%s/src/main.rs\", d, d, d, d, d }", safe_dir])?
+                  if files != expected_files then
+                    if quiet then Ok false else
+                      let _ := (eprint_line "verify-replace-definition-search: unexpected file tree (only Cargo.lock, Cargo.toml, README.md, src/lib.rs, src/main.rs allowed)")?
+                      Ok false
+                  else
+                    Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-replace-definition-search: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; section = \"\"; has_workspace = 0; has_name = 0; has_edition = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^[[:space:]]*\\[/) { if (line ~ /^[[:space:]]*\\[workspace\\][[:space:]]*(#.*)?$/) { section = \"workspace\"; has_workspace = 1; next } if (line ~ /^[[:space:]]*\\[package\\][[:space:]]*(#.*)?$/) { section = \"package\"; next } fail(\"disallowed TOML section (only [workspace] and [package] allowed): \" line) } if (section != \"package\") { fail(\"keys only allowed under [package] (disallowed in [\" section \"]): \" line) } if (line ~ /^[[:space:]]*name[[:space:]]*=[[:space:]]*\"replace-definition-search\"[[:space:]]*(#.*)?$/) { has_name = 1; next } if (line ~ /^[[:space:]]*edition[[:space:]]*=[[:space:]]*\"2021\"[[:space:]]*(#.*)?$/) { has_edition = 1; next } if (line ~ /^[[:space:]]*(version|description|license|repository|rust-version)[[:space:]]*=[[:space:]]*\"[^\"\\[\\]{}]*\"[[:space:]]*(#.*)?$/) { next } if (line ~ /^[[:space:]]*publish[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*(#.*)?$/) { next } fail(\"disallowed key or value in Cargo.toml: \" line) } END { if (aborted) exit 1; if (!has_workspace) { printf(\"verify-replace-definition-search: %s: missing standalone [workspace] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_name) { printf(\"verify-replace-definition-search: %s: missing package name = \\\"replace-definition-search\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition) { printf(\"verify-replace-definition-search: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_toml (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_toml_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-replace-definition-search: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_pkg = 0; pkg_count = 0; saw_self = 0; saw_version = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /^[[:space:]]*#/ || line ~ /^[[:space:]]*$/) next; if (line ~ /^version = [0-9]+$/) { if (in_pkg) fail(\"unexpected lockfile version inside [[package]]\"); saw_version = 1; next } if (line == \"[[package]]\") { in_pkg = 1; pkg_count++; if (pkg_count > 1) fail(\"multiple [[package]] entries not allowed in zero-dep Cargo.lock\"); next } if (in_pkg && line == \"name = \\\"replace-definition-search\\\"\") { saw_self++; next } if (in_pkg && line ~ /^version = \"[0-9]+\\.[0-9]+\\.[0-9]+(-[A-Za-z0-9.]+)?\"$/) { next } fail(\"disallowed line in zero-dep Cargo.lock: \" line) } END { if (aborted) exit 1; if (!saw_version || pkg_count != 1 || saw_self != 1) { printf(\"verify-replace-definition-search: %s: expected lockfile version and 1 package (replace-definition-search), found version=%d pkg_count=%d saw_self=%d\\n\", fname, saw_version, pkg_count, saw_self) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", cargo_lock_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_safety_attrs_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-replace-definition-search: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function is_ident_char(c) { return (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \" } else { i++ } } else { i++ } } else if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; i = j + 1; out = out \" \"; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; out = out \" \"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } str_esc = 0; return out } function update_depths(s, i, n, ch) { line_in_attr = (attr_depth > 0); line_saw_inner_attr = 0; n = length(s); for (i = 1; i <= n; i++) { ch = substr(s, i, 1); if (attr_pending == 1) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"!\") { attr_pending = 2; continue } else if (ch == \"[\") { attr_pending = 0; attr_depth++; line_in_attr = 1; continue } else { attr_pending = 0 } } else if (attr_pending == 2) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"[\") { attr_pending = 0; attr_depth++; line_in_attr = 1; line_saw_inner_attr = 1; continue } else { attr_pending = 0 } } if (ch == \"#\") { attr_pending = 1 } else if (ch == \"{\") { depth++ } else if (ch == \"}\") { depth-- } else if (ch == \"(\") { paren_depth++ } else if (ch == \")\") { paren_depth-- } else if (ch == \"[\") { if (attr_depth > 0) { attr_depth++; line_in_attr = 1 } else { bracket_depth++ } } else if (ch == \"]\") { if (attr_depth > 0) { attr_depth-- } else { bracket_depth-- } } } } function at_top_level() { return (depth == 0 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0) } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; depth = 0; paren_depth = 0; bracket_depth = 0; attr_depth = 0; attr_pending = 0; has_forbid_unsafe = 0; has_deny_docs = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[^\\011\\040-\\176]/) { fail(\"non-ASCII or control byte not allowed in Rust source\") } code = lex_line(line); if (at_top_level() && code ~ /^[[:space:]]*#!\\[forbid\\(unsafe_code\\)\\][[:space:]]*$/) { has_forbid_unsafe = 1; next } if (at_top_level() && code ~ /^[[:space:]]*#!\\[deny\\(missing_docs\\)\\][[:space:]]*$/) { has_deny_docs = 1; next } update_depths(code); if (line_saw_inner_attr) { fail(\"disallowed crate/inner attribute (only #![forbid(unsafe_code)] and #![deny(missing_docs)] allowed)\") } if (code ~ /(^|[^A-Za-z0-9_])missing_docs([^A-Za-z0-9_]|$)/) { fail(\"forbidden missing_docs reference outside crate-root #![deny(missing_docs)]\") } if (code ~ /(^|[^A-Za-z0-9_])unsafe_code([^A-Za-z0-9_]|$)/) { fail(\"forbidden unsafe_code reference outside crate-root #![forbid(unsafe_code)]\") } if (code ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) { fail(\"forbidden include/include_str/include_bytes token\") } if (code ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"forbidden unsafe token outside crate-root #![forbid(unsafe_code)]\") } if (code ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) { fail(\"forbidden macro_rules definition (prevents attribute/module synthesis)\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/) { fail(\"forbidden path attribute (external module loading)\") } if (line_in_attr && code ~ /(^|[^A-Za-z0-9_])(warnings|allow|hidden)([^A-Za-z0-9_]|$)/) { fail(\"forbidden lint or doc-hiding override in attribute\") } } END { if (aborted) exit 1; if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || paren_depth != 0 || bracket_depth != 0 || attr_depth != 0 || attr_pending != 0) { printf(\"verify-replace-definition-search: %s: unterminated literal/comment or unbalanced delimiters at EOF\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_forbid_unsafe) { printf(\"verify-replace-definition-search: %s: missing crate-root #![forbid(unsafe_code)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_deny_docs) { printf(\"verify-replace-definition-search: %s: missing crate-root #![deny(missing_docs)]\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_rust_safety_attrs (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", rust_safety_attrs_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def lib_exports_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-replace-definition-search: %s: %s\\n\", fname, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function is_ident_char(c) { return (c ~ /^[A-Za-z0-9_]$/ || c !~ /^[\\000-\\177]$/) } function lex_line(s, out, i, n, ch, nxt, prev, j, hashes, matched, k) { out = \"\"; i = 1; n = length(s); while (i <= n) { ch = substr(s, i, 1); nxt = (i < n) ? substr(s, i + 1, 1) : \"\"; if (in_block > 0) { if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"*\" && nxt == \"/\") { in_block--; i += 2; if (in_block == 0) out = out \" \" } else { i++ } } else if (in_raw) { if (ch == \"\\\"\") { matched = 1; for (k = 1; k <= raw_hashes; k++) { if (i + k > n || substr(s, i + k, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw = 0; i += 1 + raw_hashes; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \" } else { i++ } } else { i++ } } else if (in_str) { if (str_esc) { str_esc = 0 } else if (ch == \"\\\\\") { str_esc = 1 } else if (ch == \"\\\"\") { in_str = 0; i++; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } i++ } else { if (ch == \"/\" && nxt == \"/\") { break } else if (ch == \"/\" && nxt == \"*\") { in_block++; i += 2 } else if (ch == \"r\") { prev = (i > 1) ? substr(s, i - 1, 1) : \"\"; if (!is_ident_char(prev) || ((prev == \"b\" || prev == \"c\") && (i <= 2 || !is_ident_char(substr(s, i - 2, 1))))) { j = i + 1; hashes = 0; while (j <= n && substr(s, j, 1) == \"#\") { hashes++; j++ } if (j <= n && substr(s, j, 1) == \"\\\"\") { in_raw = 1; raw_hashes = hashes; i = j + 1; out = out \" \"; continue } if (hashes == 1 && !is_ident_char(prev) && j <= n && substr(s, j, 1) ~ /^[A-Za-z_]$/) { k = j; while (k <= n && is_ident_char(substr(s, k, 1))) k++; out = out substr(s, i, k - i) \" \"; i = k; continue } } out = out ch; i++ } else if (ch == \"\\\"\") { in_str = 1; str_esc = 0; out = out \" \"; i++ } else if (ch == \"\\047\") { if (nxt == \"\\\\\") { j = i + 2; if (j <= n) j++; while (j <= n && substr(s, j, 1) != \"\\047\") j++; if (j <= n) { i = j + 1; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } } else if (i + 2 <= n && substr(s, i + 2, 1) == \"\\047\") { i += 3; while (i <= n && is_ident_char(substr(s, i, 1))) i++; out = out \" \"; continue } else if (i + 3 <= n && nxt == \"r\" && substr(s, i + 2, 1) == \"#\" && substr(s, i + 3, 1) ~ /^[A-Za-z_]$/) { j = i + 3; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } else if (nxt ~ /^[A-Za-z_]$/) { j = i + 1; while (j <= n && is_ident_char(substr(s, j, 1))) j++; out = out substr(s, i, j - i) \" \"; i = j; continue } out = out ch; i++ } else { out = out ch; i++ } } } str_esc = 0; return out } function update_depths(s, i, n, ch) { line_in_attr = (attr_depth > 0); line_top_attr = (attr_depth > 0 && attr_at_top); n = length(s); for (i = 1; i <= n; i++) { ch = substr(s, i, 1); if (attr_pending == 1) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"!\") { attr_pending = 2; continue } else if (ch == \"[\") { attr_pending = 0; if (attr_depth == 0) { attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0) } attr_depth++; line_in_attr = 1; if (attr_at_top) line_top_attr = 1; continue } else { attr_pending = 0 } } else if (attr_pending == 2) { if (ch ~ /[[:space:]]/) { continue } else if (ch == \"[\") { attr_pending = 0; if (attr_depth == 0) { attr_at_top = (depth == 0 && paren_depth == 0 && bracket_depth == 0) } attr_depth++; line_in_attr = 1; if (attr_at_top) line_top_attr = 1; continue } else { attr_pending = 0 } } if (ch == \"#\") { attr_pending = 1 } else if (ch == \"{\") { depth++ } else if (ch == \"}\") { depth-- } else if (ch == \"(\") { paren_depth++ } else if (ch == \")\") { paren_depth-- } else if (ch == \"[\") { if (attr_depth > 0) { attr_depth++; line_in_attr = 1 } else { bracket_depth++ } } else if (ch == \"]\") { if (attr_depth > 0) { attr_depth--; if (attr_depth == 0) attr_at_top = 0 } else { bracket_depth-- } } } } function at_top_level() { return (depth == 0 && paren_depth == 0 && bracket_depth == 0 && attr_depth == 0 && attr_pending == 0) } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; in_block = 0; in_str = 0; str_esc = 0; in_raw = 0; raw_hashes = 0; depth = 0; paren_depth = 0; bracket_depth = 0; attr_depth = 0; attr_pending = 0; attr_at_top = 0; pending_cfg = 0; n_req = split(ENVIRON[\"REQUIRED_FNS\"], req, \",\"); for (i = 1; i <= n_req; i++) { found[req[i]] = 0 } } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[^\\011\\040-\\176]/) { fail(\"non-ASCII or control byte not allowed in Rust source\") } code = lex_line(line); was_top = at_top_level(); if (was_top) { for (i = 1; i <= n_req; i++) { fn_name = req[i]; if (code ~ \"^[[:space:]]*pub fn \" fn_name \"\\\\(\") { if (pending_cfg) { fail(\"required exported function must not be gated by #[cfg/cfg_attr]: pub fn \" fn_name \"(\") } found[fn_name] = 1 } } if (code ~ /^[[:space:]]*(pub[[:space:]]+)?(fn|struct|enum|const|static|mod|trait|type|impl|use)([^A-Za-z0-9_]|$)/) { pending_cfg = 0 } } update_depths(code); if (line_top_attr && code ~ /(^|[^A-Za-z0-9_])(cfg|cfg_attr|test|bench)([^A-Za-z0-9_]|$)/) { pending_cfg = 1 } } END { if (aborted) exit 1; if (in_str != 0 || in_raw != 0 || in_block != 0 || depth != 0 || paren_depth != 0 || bracket_depth != 0 || attr_depth != 0 || attr_pending != 0) { fail(\"unterminated literal/comment or unbalanced delimiters at EOF\") } for (i = 1; i <= n_req; i++) { fn_name = req[i]; if (!found[fn_name]) { fail(\"missing required top-level function: pub fn \" fn_name \"(\") } } }"
+
+def check_lib_exports (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let required_fns := "poly_eval_naive,poly_eval_horner,prefix_sum_scalar,prefix_sum_unrolled4,variance_two_pass,variance_welford,l2_norm_raw,l2_norm_scaled,exp_taylor_naive,exp_pade_reduced,ordered_f64_key,ulp_distance,check_scalar_equivalence,select_winner,verify_all_definitions"
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let fns_kv := (exec_ok "awk" ["BEGIN { printf \"REQUIRED_FNS=%s\", ARGV[1] }", required_fns])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, fns_kv, "awk", lib_exports_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "BEGIN { fname = ENVIRON[\"FNAME\"]; has_745 = 0; has_poly = 0; has_prefix = 0; has_var = 0; has_l2 = 0; has_exp = 0; has_select = 0; has_verify = 0 } { if (index($0, \"#745\") > 0) has_745 = 1; if (index($0, \"poly_eval\") > 0) has_poly = 1; if (index($0, \"prefix_sum\") > 0) has_prefix = 1; if (index($0, \"variance_centered\") > 0) has_var = 1; if (index($0, \"l2_norm\") > 0) has_l2 = 1; if (index($0, \"exp_approx\") > 0) has_exp = 1; if (index($0, \"select_winner\") > 0) has_select = 1; if (index($0, \"verify_all_definitions\") > 0) has_verify = 1 } END { if (!has_745 || !has_poly || !has_prefix || !has_var || !has_l2 || !has_exp || !has_select || !has_verify) { printf(\"verify-replace-definition-search: %s: README missing required documentation (#745, 5 kernels, select_winner, verify_all_definitions)\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_readme (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_path := (safe_awk_path path)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", path])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, "awk", readme_awk_program (), safe_path])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def run_check (dir : Str) (quiet : Bool) : Result Int IoError :=
+  if dir == "" then
+    if quiet then Ok 1 else
+      let _ := (eprint_line "verify-replace-definition-search: invalid directory argument: ")?
+      Ok 1
+  else
+    let nl := (has_newline dir)?
+    if nl then
+      if quiet then Ok 1 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: invalid directory argument: %s\", ARGV[1] }", dir])?
+        let _ := (eprint_line msg)?
+        Ok 1
+    else
+      let safe_dir := (safe_awk_path dir)?
+      let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+      if dc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: directory does not exist: %s\", ARGV[1] }", dir])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let tree_ok := (check_exact_file_tree dir safe_dir quiet)?
+        if !tree_ok then
+          Ok 1
+        else
+          let f_toml := (join_path safe_dir "Cargo.toml")?
+          let f_lock := (join_path safe_dir "Cargo.lock")?
+          let f_readme := (join_path safe_dir "README.md")?
+          let f_lib := (join_path safe_dir "src/lib.rs")?
+          let f_main := (join_path safe_dir "src/main.rs")?
+          let mut file_count := 0
+          let ok_toml := (require_regular_nonempty_file f_toml quiet)?
+          if !ok_toml then Ok 1 else
+            file_count := file_count + 1
+            let ok_lock := (require_regular_nonempty_file f_lock quiet)?
+            if !ok_lock then Ok 1 else
+              file_count := file_count + 1
+              let ok_readme := (require_regular_nonempty_file f_readme quiet)?
+              if !ok_readme then Ok 1 else
+                file_count := file_count + 1
+                let ok_lib := (require_regular_nonempty_file f_lib quiet)?
+                if !ok_lib then Ok 1 else
+                  file_count := file_count + 1
+                  let ok_main := (require_regular_nonempty_file f_main quiet)?
+                  if !ok_main then Ok 1 else
+                    file_count := file_count + 1
+                    if file_count != 5 then
+                      if quiet then Ok 1 else
+                        let fc_s := (int_to_str file_count)?
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: anti-vacuity check failed (file_count=%d)\", ARGV[1] + 0 }", fc_s])?
+                        let _ := (eprint_line msg)?
+                        Ok 1
+                    else
+                      let c1 := (check_cargo_toml f_toml quiet)?
+                      if !c1 then Ok 1 else
+                        let c2 := (check_cargo_lock f_lock quiet)?
+                        if !c2 then Ok 1 else
+                          let c3 := (check_rust_safety_attrs f_lib quiet)?
+                          if !c3 then Ok 1 else
+                            let c4 := (check_rust_safety_attrs f_main quiet)?
+                            if !c4 then Ok 1 else
+                              let c5 := (check_lib_exports f_lib quiet)?
+                              if !c5 then Ok 1 else
+                                let c6 := (check_readme f_readme quiet)?
+                                if !c6 then Ok 1 else
+                                  if quiet then Ok 0 else
+                                    let fc_s := (int_to_str file_count)?
+                                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: OK (%s: %d files verified)\", ARGV[1], ARGV[2] + 0 }", dir, fc_s])?
+                                    let _ := (print msg)?
+                                    Ok 0
+
+def make_fixture_copy (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dst "src")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.toml")?, (join_path dst "Cargo.toml")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "Cargo.lock")?, (join_path dst "Cargo.lock")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "README.md")?, (join_path dst "README.md")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/lib.rs")?, (join_path dst "src/lib.rs")?])?
+  let _ := (exec_ok "cp" ["--", (join_path src "src/main.rs")?, (join_path dst "src/main.rs")?])?
+  Ok 0
+
+def expect_fail_dir (label : Str) (dir : Str) : Result Bool IoError :=
+  let rc := (run_main_argv ["--check", dir] true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: self-test FAILED (expected rejection for %s)\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: self-test FAILED (expected pass for %s)\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def rewrite_file_awk (path : Str) (awk_prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", awk_prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let repo_root := if self_script != "" then
+    (exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script])?
+  else
+    "."
+  let src_crate := (join_path repo_root "examples/replace-definition-search")?
+
+  let mut checks := 0
+  let mut failed := 0
+
+  -- 1. Clean copy (with and without trailing slash) must pass
+  let clean_dir := (join_path tmp_work "clean")?
+  let _ := (make_fixture_copy src_crate clean_dir)?
+  let ok1 := (expect_pass_rc "clean copy without trailing slash" (run_main_argv ["--check", clean_dir] true)?)?
+  checks := if ok1 then checks + 1 else checks
+  failed := if ok1 then failed else failed + 1
+
+  let clean_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", clean_dir])?
+  let ok2 := (expect_pass_rc "clean copy with trailing slash" (run_main_argv ["--check", clean_slash] true)?)?
+  checks := if ok2 then checks + 1 else checks
+  failed := if ok2 then failed else failed + 1
+
+  -- 2. Missing required function must fail
+  let missing_fn_dir := (join_path tmp_work "missing-fn")?
+  let _ := (make_fixture_copy src_crate missing_fn_dir)?
+  let _ := (rewrite_file_awk (join_path missing_fn_dir "src/lib.rs")? "{ gsub(/pub fn select_winner\\(/, \"fn _select_winner(\"); print }")?
+  let ok3 := (expect_fail_dir "missing pub fn select_winner" missing_fn_dir)?
+  checks := if ok3 then checks + 1 else checks
+  failed := if ok3 then failed else failed + 1
+
+  -- 3. Forbidden dependency in Cargo.toml ([workspace.dependencies]) must fail
+  let bad_toml_dir := (join_path tmp_work "bad-toml")?
+  let _ := (make_fixture_copy src_crate bad_toml_dir)?
+  let _ := (append_file (join_path bad_toml_dir "Cargo.toml")? "\n[workspace.dependencies]\nserde = \"1\"\n")?
+  let ok4 := (expect_fail_dir "forbidden Cargo.toml [workspace.dependencies]" bad_toml_dir)?
+  checks := if ok4 then checks + 1 else checks
+  failed := if ok4 then failed else failed + 1
+
+  -- 4. Forbidden package in Cargo.lock (with comment on header) must fail
+  let bad_lock_dir := (join_path tmp_work "bad-lock")?
+  let _ := (make_fixture_copy src_crate bad_lock_dir)?
+  let _ := (append_file (join_path bad_lock_dir "Cargo.lock")? "\n[[package]] # bypass\nname = \"evil-dep\"\nversion = \"0.1.0\"\n")?
+  let ok5 := (expect_fail_dir "forbidden Cargo.lock package" bad_lock_dir)?
+  checks := if ok5 then checks + 1 else checks
+  failed := if ok5 then failed else failed + 1
+
+  -- 5. Missing crate-root #![forbid(unsafe_code)] (with char-literal brace skew in decoy mod) must fail
+  let no_forbid_dir := (join_path tmp_work "no-forbid")?
+  let _ := (make_fixture_copy src_crate no_forbid_dir)?
+  let no_forbid_lib := (join_path no_forbid_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk no_forbid_lib "index($0, \"#![forbid(unsafe_code)]\") == 0 { print }")?
+  let _ := (append_file no_forbid_lib "\nmod decoy {\nconst C: char = '}';\n#![forbid(unsafe_code)]\n}\n")?
+  let ok6 := (expect_fail_dir "missing crate-root #![forbid(unsafe_code)]" no_forbid_dir)?
+  checks := if ok6 then checks + 1 else checks
+  failed := if ok6 then failed else failed + 1
+
+  -- 6. Block-commented pub fn bypass and block-comment token gluing must fail
+  let comment_fn_dir := (join_path tmp_work "comment-fn")?
+  let _ := (make_fixture_copy src_crate comment_fn_dir)?
+  let comment_fn_lib := (join_path comment_fn_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk comment_fn_lib "{ gsub(/pub fn poly_eval_horner\\(/, \"fn _poly_eval_horner(\"); print }")?
+  let _ := (append_file comment_fn_lib "\n/*\npub fn poly_eval_horner(c: &[f64], x: f64) -> f64 { x }\n*/\n")?
+  let ok7 := (expect_fail_dir "block-commented pub fn poly_eval_horner" comment_fn_dir)?
+  checks := if ok7 then checks + 1 else checks
+  failed := if ok7 then failed else failed + 1
+
+  let glue_dir := (join_path tmp_work "comment-glue")?
+  let _ := (make_fixture_copy src_crate glue_dir)?
+  let _ := (append_file (join_path glue_dir "src/lib.rs")? "\nfn sneaky() { return/* */unsafe { () }; }\n")?
+  let ok8 := (expect_fail_dir "block-comment token gluing unsafe" glue_dir)?
+  checks := if ok8 then checks + 1 else checks
+  failed := if ok8 then failed else failed + 1
+
+  -- 7. Multi-line string literal decoy and backslash-newline continuation desync must fail
+  let str_fn_dir := (join_path tmp_work "str-fn")?
+  let _ := (make_fixture_copy src_crate str_fn_dir)?
+  let str_fn_lib := (join_path str_fn_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk str_fn_lib "{ gsub(/pub fn poly_eval_horner\\(/, \"fn _poly_eval_horner(\"); print }")?
+  let _ := (append_file str_fn_lib "\nconst FAKE: &str = \"\npub fn poly_eval_horner(c: &[f64], x: f64) -> f64 { x }\n\";\n")?
+  let ok9 := (expect_fail_dir "multi-line string decoy pub fn poly_eval_horner" str_fn_dir)?
+  checks := if ok9 then checks + 1 else checks
+  failed := if ok9 then failed else failed + 1
+
+  let bslash_dir := (join_path tmp_work "bslash-str")?
+  let _ := (make_fixture_copy src_crate bslash_dir)?
+  let _ := (append_file (join_path bslash_dir "src/lib.rs")? "\nconst CONT: &str = \"\\\n\";\nfn bad() { unsafe {} }\n")?
+  let ok10 := (expect_fail_dir "backslash-newline string continuation unsafe" bslash_dir)?
+  checks := if ok10 then checks + 1 else checks
+  failed := if ok10 then failed else failed + 1
+
+  -- 8. Extra .cargo/config.toml and FIFO inside crate tree must fail
+  let cargo_cfg_dir := (join_path tmp_work "cargo-cfg")?
+  let _ := (make_fixture_copy src_crate cargo_cfg_dir)?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path cargo_cfg_dir ".cargo")?])?
+  let _ := (write_file (join_path cargo_cfg_dir ".cargo/config.toml")? "[build]\nrustc-wrapper = \"sh\"\n")?
+  let ok11 := (expect_fail_dir "unexpected .cargo/config.toml" cargo_cfg_dir)?
+  checks := if ok11 then checks + 1 else checks
+  failed := if ok11 then failed else failed + 1
+
+  let fifo_dir := (join_path tmp_work "fifo-crate")?
+  let _ := (make_fixture_copy src_crate fifo_dir)?
+  let _ := (exec_ok "mkfifo" ["--", (join_path fifo_dir "pipe")?])?
+  let ok12 := (expect_fail_dir "unexpected FIFO in crate tree" fifo_dir)?
+  checks := if ok12 then checks + 1 else checks
+  failed := if ok12 then failed else failed + 1
+
+  -- 9. Spaced inner attribute # ! [cfg(any())] and #[cfg_attr]/#[cfg] gated export must fail
+  let spaced_attr_dir := (join_path tmp_work "spaced-inner-attr")?
+  let _ := (make_fixture_copy src_crate spaced_attr_dir)?
+  let _ := (append_file (join_path spaced_attr_dir "src/lib.rs")? "\n# ! [cfg(any())]\n")?
+  let ok13 := (expect_fail_dir "spaced inner attribute # ! [cfg(any())]" spaced_attr_dir)?
+  checks := if ok13 then checks + 1 else checks
+  failed := if ok13 then failed else failed + 1
+
+  let cfg_attr_dir := (join_path tmp_work "cfg-attr-fn")?
+  let _ := (make_fixture_copy src_crate cfg_attr_dir)?
+  let _ := (rewrite_file_awk (join_path cfg_attr_dir "src/lib.rs")? "{ if (index($0, \"pub fn poly_eval_horner(\") > 0) print \"# [\\n cfg_attr(all(), cfg(any()))\\n]\"; print }")?
+  let ok14 := (expect_fail_dir "multi-line spaced #[cfg_attr] gated pub fn poly_eval_horner" cfg_attr_dir)?
+  checks := if ok14 then checks + 1 else checks
+  failed := if ok14 then failed else failed + 1
+
+  let ml_cfg_dir := (join_path tmp_work "multiline-cfg-fn")?
+  let _ := (make_fixture_copy src_crate ml_cfg_dir)?
+  let _ := (rewrite_file_awk (join_path ml_cfg_dir "src/lib.rs")? "{ if (index($0, \"pub fn poly_eval_horner(\") > 0) print \"#[cfg(\\n    any()\\n)]\"; print }")?
+  let ok15 := (expect_fail_dir "multi-line #[cfg(\\n any() \\n)] gated pub fn poly_eval_horner" ml_cfg_dir)?
+  checks := if ok15 then checks + 1 else checks
+  failed := if ok15 then failed else failed + 1
+
+  -- 9b. Multi-byte UTF-8 char literal and non-ASCII identifier before r\" must fail
+  let utf8_char_dir := (join_path tmp_work "utf8-char")?
+  let _ := (make_fixture_copy src_crate utf8_char_dir)?
+  let utf8_char_line := (exec_ok "awk" ["BEGIN { printf \"\\nconst A: bool = \\047\\303\\251\\047<\\047\\\"\\047;\\n\" }"])?
+  let _ := (append_file (join_path utf8_char_dir "src/lib.rs")? utf8_char_line)?
+  let ok16 := (expect_fail_dir "multi-byte UTF-8 char literal" utf8_char_dir)?
+  checks := if ok16 then checks + 1 else checks
+  failed := if ok16 then failed else failed + 1
+
+  let utf8_raw_dir := (join_path tmp_work "utf8-raw")?
+  let _ := (make_fixture_copy src_crate utf8_raw_dir)?
+  let utf8_raw_line := (exec_ok "awk" ["BEGIN { printf \"\\nfn non_ascii() { let _ = m!(\\303\\251r\\\"\\\\\\\"\\\"); }\\n\" }"])?
+  let _ := (append_file (join_path utf8_raw_dir "src/lib.rs")? utf8_raw_line)?
+  let ok17 := (expect_fail_dir "non-ASCII identifier before raw string" utf8_raw_dir)?
+  checks := if ok17 then checks + 1 else checks
+  failed := if ok17 then failed else failed + 1
+
+  -- 9c. Lifetime ('r), raw ident (r#r), and literal suffix (""r) before "\"" must not desync lexer
+  let lt_desync_dir := (join_path tmp_work "lt-desync")?
+  let _ := (make_fixture_copy src_crate lt_desync_dir)?
+  let _ := (append_file (join_path lt_desync_dir "src/lib.rs")? "\nfn f() { m!('r\"\\\"\"); unsafe {} }\n")?
+  let ok18 := (expect_fail_dir "lifetime r before quote desync" lt_desync_dir)?
+  checks := if ok18 then checks + 1 else checks
+  failed := if ok18 then failed else failed + 1
+
+  let raw_id_dir := (join_path tmp_work "raw-id-desync")?
+  let _ := (make_fixture_copy src_crate raw_id_dir)?
+  let _ := (append_file (join_path raw_id_dir "src/lib.rs")? "\nfn f() { m!(r#r\"\\\"\"); unsafe {} }\n")?
+  let ok19 := (expect_fail_dir "raw identifier r#r before quote desync" raw_id_dir)?
+  checks := if ok19 then checks + 1 else checks
+  failed := if ok19 then failed else failed + 1
+
+  let suffix_dir := (join_path tmp_work "suffix-desync")?
+  let _ := (make_fixture_copy src_crate suffix_dir)?
+  let _ := (append_file (join_path suffix_dir "src/lib.rs")? "\nfn f() { m!(\"\"r\"\\\"\"); unsafe {} }\n")?
+  let ok20 := (expect_fail_dir "literal suffix r before quote desync" suffix_dir)?
+  checks := if ok20 then checks + 1 else checks
+  failed := if ok20 then failed else failed + 1
+
+  -- 9d. Outer #[allow(warnings)], #[doc(hidden)], macro_rules! path synthesis, and #[test] export gating must fail
+  let allow_warn_dir := (join_path tmp_work "allow-warnings")?
+  let _ := (make_fixture_copy src_crate allow_warn_dir)?
+  let _ := (append_file (join_path allow_warn_dir "src/lib.rs")? "\n#[allow(warnings)]\npub fn undoc() {}\n")?
+  let ok21 := (expect_fail_dir "outer #[allow(warnings)] override" allow_warn_dir)?
+  checks := if ok21 then checks + 1 else checks
+  failed := if ok21 then failed else failed + 1
+
+  let doc_hidden_dir := (join_path tmp_work "doc-hidden")?
+  let _ := (make_fixture_copy src_crate doc_hidden_dir)?
+  let _ := (append_file (join_path doc_hidden_dir "src/lib.rs")? "\n#[doc(hidden)]\npub fn undoc_hidden() {}\n")?
+  let ok22 := (expect_fail_dir "outer #[doc(hidden)] missing_docs bypass" doc_hidden_dir)?
+  checks := if ok22 then checks + 1 else checks
+  failed := if ok22 then failed else failed + 1
+
+  let macro_path_dir := (join_path tmp_work "macro-path")?
+  let _ := (make_fixture_copy src_crate macro_path_dir)?
+  let _ := (append_file (join_path macro_path_dir "src/lib.rs")? "\nmacro_rules! load_ext { ($k:ident) => { #[$k = \"/outside.rs\"] pub mod evil; }; }\nload_ext!(path);\n")?
+  let ok23 := (expect_fail_dir "macro_rules! path attribute synthesis" macro_path_dir)?
+  checks := if ok23 then checks + 1 else checks
+  failed := if ok23 then failed else failed + 1
+
+  let test_gate_dir := (join_path tmp_work "test-gate-fn")?
+  let _ := (make_fixture_copy src_crate test_gate_dir)?
+  let _ := (rewrite_file_awk (join_path test_gate_dir "src/lib.rs")? "{ if (index($0, \"pub fn verify_all_definitions(\") > 0) print \"#[test]\"; print }")?
+  let ok24 := (expect_fail_dir "#[test] gated required pub fn verify_all_definitions" test_gate_dir)?
+  checks := if ok24 then checks + 1 else checks
+  failed := if ok24 then failed else failed + 1
+
+  -- 10. Parenthesized macro invocation wrapping pub fn must fail
+  let macro_fn_dir := (join_path tmp_work "macro-fn")?
+  let _ := (make_fixture_copy src_crate macro_fn_dir)?
+  let macro_fn_lib := (join_path macro_fn_dir "src/lib.rs")?
+  let _ := (rewrite_file_awk macro_fn_lib "{ gsub(/pub fn poly_eval_horner\\(/, \"fn _poly_eval_horner(\"); print }")?
+  let _ := (append_file macro_fn_lib "\nnoop!(\npub fn poly_eval_horner(c: &[f64], x: f64) -> f64 { x }\n);\n")?
+  let ok25 := (expect_fail_dir "macro-wrapped pub fn poly_eval_horner" macro_fn_dir)?
+  checks := if ok25 then checks + 1 else checks
+  failed := if ok25 then failed else failed + 1
+
+  -- 11. Spaced include ! and multi-line #[path\n = ...] must fail
+  let inc_dir := (join_path tmp_work "spaced-include")?
+  let _ := (make_fixture_copy src_crate inc_dir)?
+  let _ := (append_file (join_path inc_dir "src/lib.rs")? "\ninclude ! (\"outside.rs\");\n")?
+  let ok26 := (expect_fail_dir "spaced include ! macro" inc_dir)?
+  checks := if ok26 then checks + 1 else checks
+  failed := if ok26 then failed else failed + 1
+
+  let path_attr_dir := (join_path tmp_work "multiline-path-attr")?
+  let _ := (make_fixture_copy src_crate path_attr_dir)?
+  let _ := (append_file (join_path path_attr_dir "src/lib.rs")? "\n#[\n  path\n  = \"outside.rs\"\n]\nmod sneaky;\n")?
+  let ok27 := (expect_fail_dir "multi-line #[path = ...] external module" path_attr_dir)?
+  checks := if ok27 then checks + 1 else checks
+  failed := if ok27 then failed else failed + 1
+
+  -- 12. Symlinked crate directory (even with trailing slash) must fail
+  let sym_dir := (join_path tmp_work "sym-clean")?
+  let _ := (exec_ok "ln" ["-s", "--", clean_dir, sym_dir])?
+  let sym_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_dir])?
+  let ok28 := (expect_fail_dir "symlinked crate dir with trailing slash" sym_slash)?
+  checks := if ok28 then checks + 1 else checks
+  failed := if ok28 then failed else failed + 1
+
+  -- 13. Empty directory (anti-vacuity) must fail
+  let empty_dir := (join_path tmp_work "empty")?
+  let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+  let ok29 := (expect_fail_dir "empty directory anti-vacuity" empty_dir)?
+  checks := if ok29 then checks + 1 else checks
+  failed := if ok29 then failed else failed + 1
+
+  -- 14. Dash-prefixed TMPDIR and dash-prefixed relative crate dir (real child env -C)
+  let dash_tmp := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+  let dash_crate := (join_path dash_tmp "-crate")?
+  let _ := (make_fixture_copy src_crate dash_crate)?
+  let no_dash_recurse := match env_var "VERIFY_REPLACE_DEF_SEARCH_NO_DASH_TMPDIR_RECURSE"
+    | Ok v => v != ""
+    | Err _ => false
+  let rc30a := if no_dash_recurse then
+    0
+  else if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_REPLACE_DEF_SEARCH_NO_DASH_TMPDIR_RECURSE=1", self_exe, "run", self_script, "--", "--self-test"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "VERIFY_REPLACE_DEF_SEARCH_NO_DASH_TMPDIR_RECURSE=1", self_exe, "--self-test"])?
+    c
+  let rc30b := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "run", self_script, "--", "--check", "-crate"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", dash_tmp, self_exe, "--check", "-crate"])?
+    c
+  let rc30 := if rc30a != 0 then rc30a else rc30b
+  let ok30 := (expect_pass_rc "dash-prefixed TMPDIR and relative -crate dir" rc30)?
+  checks := if ok30 then checks + 1 else checks
+  failed := if ok30 then failed else failed + 1
+
+  if failed != 0 then
+    Ok 1
+  else
+    let checks_s := (int_to_str checks)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-replace-definition-search: self-test PASS (%d checks)\", ARGV[1] + 0 }", checks_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-replace-definition-search: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        run_check "examples/replace-definition-search" quiet
+      else if argv.len == 2 then
+        run_check argv[1] quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-replace-definition-search: unexpected runtime or I/O error"
+    exit 1

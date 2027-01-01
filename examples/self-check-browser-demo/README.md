@@ -58,6 +58,6 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --verify-all
-bash ../../scripts/verify-self-check-browser-demo.sh --self-test
-bash ../../scripts/verify-self-check-browser-demo.sh --check
+ruchy run ../../scripts/verify-self-check-browser-demo.ruchy -- --self-test
+ruchy run ../../scripts/verify-self-check-browser-demo.ruchy -- --check
 ```
