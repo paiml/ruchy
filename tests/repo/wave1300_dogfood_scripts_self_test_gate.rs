@@ -115,4 +115,6 @@ wave1300_ruchy_script_gate! {
     wave1300_verify_cot_selfplay_pipeline => "scripts/verify-cot-selfplay-pipeline.ruchy",
     wave1300_verify_type_depth_guard_demo => "scripts/verify-type-depth-guard-demo.ruchy",
     wave1300_verify_lang_next_compiler_demo => "scripts/verify-lang-next-compiler-demo.ruchy",
+    wave1300_verify_diet_spec_ledger => "scripts/verify-diet-spec-ledger.ruchy",
+    wave1300_verify_error_oracle_demo => "scripts/verify-error-oracle-demo.ruchy",
 }
