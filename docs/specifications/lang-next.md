@@ -4,7 +4,7 @@
 - **Tracking Issue**: `paiml/ruchy#224`
 - **Target Milestone**: `v5.24.0`
 - **Corpus**: `corpus/lang-next/intents.jsonl` (40 pre-registered intents)
-- **Verifier**: `scripts/verify-lang-next-corpus.sh` (zero-Python `bash` + `awk`, self-testing)
+- **Verifier**: `scripts/verify-lang-next-corpus.ruchy` (zero-Python `ruchy` + `awk`, self-testing)
 
 ---
 
@@ -145,7 +145,7 @@ When implementation begins after this specification is ruled, every candidate co
    - `X`: **`TBD — set on first measured run, never invented`**.
 2. **Planted refusal floor**: **`100%`** (10 / 10) of planted `REFUSE` intents MUST be refused with their exact expected `refusal_code`. A single false accept or wrong refusal code fails the gate.
 3. **Anti-vacuity**: A run over zero intents, or a verifier that fails to reject planted malformed fixtures in `--self-test`, is a hard failure.
-4. **Corpus integrity gate**: `scripts/verify-lang-next-corpus.sh --self-test` and `scripts/verify-lang-next-corpus.sh corpus/lang-next/intents.jsonl` MUST pass in CI.
+4. **Corpus integrity gate**: `ruchy run scripts/verify-lang-next-corpus.ruchy -- --self-test` and `ruchy run scripts/verify-lang-next-corpus.ruchy -- corpus/lang-next/intents.jsonl` MUST pass in CI.
 
 ---
 

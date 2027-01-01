@@ -293,11 +293,11 @@ fn readme_commands_are_documented_by_cli_help() {
 
 #[test]
 fn readme_conforms_to_w3c_shacl_shape() {
-    let out = Command::new("bash")
-        .args(["scripts/verify-readme-shacl.sh"])
+    let out = Command::new(env!("CARGO_BIN_EXE_ruchy"))
+        .args(["run", "scripts/verify-readme-shacl.ruchy"])
         .current_dir(root())
         .output()
-        .expect("verify-readme-shacl.sh");
+        .expect("verify-readme-shacl.ruchy");
     assert!(
         out.status.success(),
         "README.md failed W3C SHACL validation:\nstdout={}\nstderr={}",
