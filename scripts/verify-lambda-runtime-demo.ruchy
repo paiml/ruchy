@@ -29,29 +29,6 @@ def safe_awk_path (raw : Str) : Result Str IoError :=
     let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
     if c == 0 then Ok out else Err IoFailed
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Result Str IoError :=
-  if n < 0 then
-    let pos := (int_to_str (0 - n))?
-    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
-  else if n < 10 then
-    Ok (digit_str n)
-  else
-    let hi := (int_to_str (n / 10))?
-    let lo := digit_str (n % 10)
-    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
-
 def eprint_raw (raw : Str) : Result Int IoError :=
   if raw == "" then
     Ok 0
@@ -336,7 +313,7 @@ def run_check (dir : Str) (quiet : Bool) : Result Int IoError :=
                     file_count := file_count + 1
                     if file_count != 5 then
                       if quiet then Ok 1 else
-                        let fc_s := (int_to_str file_count)?
+                        let fc_s := int_to_str file_count
                         let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lambda-runtime-demo: anti-vacuity check failed (file_count=%d)\", ARGV[1] + 0 }", fc_s])?
                         let _ := (eprint_line msg)?
                         Ok 1
@@ -354,7 +331,7 @@ def run_check (dir : Str) (quiet : Bool) : Result Int IoError :=
                                 let c6 := (check_readme f_readme quiet)?
                                 if !c6 then Ok 1 else
                                   if quiet then Ok 0 else
-                                    let fc_s := (int_to_str file_count)?
+                                    let fc_s := int_to_str file_count
                                     let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lambda-runtime-demo: OK (%s: %d files verified)\", ARGV[1], ARGV[2] + 0 }", dir, fc_s])?
                                     let _ := (print msg)?
                                     Ok 0
@@ -622,7 +599,7 @@ def run_self_test_body (tmp_work : Str) : Result Int IoError :=
   if failed != 0 then
     Ok 1
   else
-    let checks_s := (int_to_str checks)?
+    let checks_s := int_to_str checks
     let msg := (exec_ok "awk" ["BEGIN { printf \"verify-lambda-runtime-demo: self-test PASS (%d checks)\", ARGV[1] + 0 }", checks_s])?
     let _ := (print msg)?
     Ok 0

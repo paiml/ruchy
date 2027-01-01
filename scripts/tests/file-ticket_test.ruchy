@@ -13,31 +13,6 @@ def eprint_line (msg : Str) : Result () IoError :=
   let _ := (eprint (cat2 msg "\n"))?
   Ok ()
 
-def digit_str (d : Int) : Str :=
-  if d == 0 then "0"
-  else if d == 1 then "1"
-  else if d == 2 then "2"
-  else if d == 3 then "3"
-  else if d == 4 then "4"
-  else if d == 5 then "5"
-  else if d == 6 then "6"
-  else if d == 7 then "7"
-  else if d == 8 then "8"
-  else "9"
-
-def int_to_str (n : Int) : Str :=
-  if n == 0 then
-    "0"
-  else
-    let neg := n < 0
-    let mut v := if neg then 0 - n else n
-    let mut acc := ""
-    while v > 0 do
-      let d := v % 10
-      acc := cat2 (digit_str d) acc
-      v := v / 10
-    if neg then cat2 "-" acc else acc
-
 def env_or (name : Str) (fallback : Str) : Result Str IoError :=
   match env_var name
   | Ok v => Ok (if v == "" then fallback else v)

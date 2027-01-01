@@ -185,6 +185,13 @@ pub(crate) enum Prim {
     StrReplace,
     StrSlice,
     ParseInt,
+    IntToStr,
+    NatToStr,
+    PathJoin,
+    PathDirname,
+    PathBasename,
+    PathExt,
+    StrMatchGlob,
     /// The call of a tool on another server.
     McpCall,
 }
@@ -350,6 +357,13 @@ impl Prim {
             "str_replace" => Prim::StrReplace,
             "str_slice" => Prim::StrSlice,
             "parse_int" => Prim::ParseInt,
+            "int_to_str" => Prim::IntToStr,
+            "nat_to_str" => Prim::NatToStr,
+            "path_join" => Prim::PathJoin,
+            "path_dirname" => Prim::PathDirname,
+            "path_basename" => Prim::PathBasename,
+            "path_ext" => Prim::PathExt,
+            "str_match_glob" => Prim::StrMatchGlob,
             "tool" => Prim::McpCall,
             _ => return None,
         })
@@ -430,7 +444,12 @@ impl Prim {
             | Prim::Eprint
             | Prim::StrLines
             | Prim::StrTrim
-            | Prim::ParseInt => 1,
+            | Prim::ParseInt
+            | Prim::IntToStr
+            | Prim::NatToStr
+            | Prim::PathDirname
+            | Prim::PathBasename
+            | Prim::PathExt => 1,
             Prim::Map
             | Prim::Fill
             | Prim::Fin
@@ -469,7 +488,9 @@ impl Prim {
             | Prim::StrJoin
             | Prim::StrContains
             | Prim::StrStartsWith
-            | Prim::StrEndsWith => 2,
+            | Prim::StrEndsWith
+            | Prim::PathJoin
+            | Prim::StrMatchGlob => 2,
             Prim::Fold
             | Prim::ClampF64
             | Prim::LerpF64

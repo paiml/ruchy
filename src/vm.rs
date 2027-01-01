@@ -1217,7 +1217,14 @@ fn builtin(prim: Prim, args: &[Value]) -> Result<Value, Fault> {
         | Prim::StrEndsWith
         | Prim::StrReplace
         | Prim::StrSlice
-        | Prim::ParseInt => crate::str_prims::call(prim, args)?,
+        | Prim::ParseInt
+        | Prim::IntToStr
+        | Prim::NatToStr
+        | Prim::PathJoin
+        | Prim::PathDirname
+        | Prim::PathBasename
+        | Prim::PathExt
+        | Prim::StrMatchGlob => crate::str_prims::call(prim, args)?,
         // The rest are aprender's, but for `map` and `fold`, which the
         // machine runs itself.
         _ => crate::aprender::call(prim, args)

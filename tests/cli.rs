@@ -1659,6 +1659,81 @@ fn fs_and_scoped_tempdir_cli_and_transpiled_parity() {
 }
 
 #[test]
+fn fmt_path_and_glob_cli_and_transpiled_parity() {
+    let prog = file(
+        "fmt-path-glob-parity.ruchy",
+        concat!(
+            "def main : (Str, Str, Str, Str, Str, Str, Bool, Bool) :=\n",
+            "  let a := int_to_str (-42)\n",
+            "  let b := nat_to_str 9001\n",
+            "  let j := path_join \"dir/sub/\" \"file.tar.gz\"\n",
+            "  let d := path_dirname j\n",
+            "  let bn := path_basename j\n",
+            "  let ext := path_ext j\n",
+            "  let g1 := str_match_glob j \"dir/*/file.*.gz\"\n",
+            "  let g2 := str_match_glob \"v9\" \"v[!0-9]\"\n",
+            "  (a, b, j, d, bn, ext, g1, g2)\n",
+        ),
+    );
+    let want = (
+        OK,
+        "(\"-42\", \"9001\", \"dir/sub/file.tar.gz\", \"dir/sub\", \"file.tar.gz\", \"gz\", true, false)\n"
+            .to_string(),
+        String::new(),
+    );
+    assert_eq!(ruchy(&["run", &prog]), want, "run fmt/path/glob");
+    let bin = std::path::Path::new(&prog)
+        .parent()
+        .unwrap()
+        .join("fmt-path-glob-bin");
+    let bin_s = bin.to_string_lossy().to_string();
+    let (status, _, err) = ruchy(&["build", &prog, "-o", &bin_s]);
+    assert_eq!(status, OK, "build fmt/path/glob: {err}");
+    let out = std::process::Command::new(&bin_s)
+        .output()
+        .expect("run built fmt/path/glob");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), want.1);
+
+    let secret_cases = [
+        (
+            "int_to_str",
+            "def f (x : secret Int) : Str := int_to_str x\n",
+        ),
+        (
+            "nat_to_str",
+            "def f (x : secret Nat) : Str := nat_to_str x\n",
+        ),
+        (
+            "path_join",
+            "def f (s : secret Str) : Str := path_join s \"b\"\n",
+        ),
+        (
+            "path_dirname",
+            "def f (s : secret Str) : Str := path_dirname s\n",
+        ),
+        (
+            "path_basename",
+            "def f (s : secret Str) : Str := path_basename s\n",
+        ),
+        ("path_ext", "def f (s : secret Str) : Str := path_ext s\n"),
+        (
+            "str_match_glob",
+            "def f (s : secret Str) : Bool := str_match_glob s \"*\"\n",
+        ),
+    ];
+    for (name, src) in secret_cases {
+        let p = file(&format!("pr2-secret-{name}.ruchy"), src);
+        let (status, _, err) = ruchy(&["check", &p]);
+        assert_eq!(status, REJECTED, "{name} must reject secret arg: {err}");
+        assert!(
+            err.contains("secret"),
+            "{name} must report secret-taint rejection, got: {err}"
+        );
+    }
+}
+
+#[test]
 fn exec_with_stdin_and_tty_secret_run_and_build_parity() {
     use std::io::Write;
     use std::process::{Command, Stdio};
