@@ -124,16 +124,16 @@ engineering priorities (aligned with `docs/guides/faster-kernels.md` Section 6):
 
 ## 5. Verification
 
-`scripts/verify-aprender-leaves-audit.sh` is a fail-closed, zero-Python
-(`bash` + POSIX `awk`) verifier for `bench/caps/aprender-leaves-audit.tsv` and
+`scripts/verify-aprender-leaves-audit.ruchy` is a fail-closed, zero-Python
+(Ruchy + POSIX `awk`) verifier for `bench/caps/aprender-leaves-audit.tsv` and
 this guide:
 
 ```sh
 # Validate the checked-in TSV and guide against all structural and arithmetic invariants
-scripts/verify-aprender-leaves-audit.sh --check
+ruchy run scripts/verify-aprender-leaves-audit.ruchy -- --check
 
 # Run the built-in failure-mode self-test suite
-scripts/verify-aprender-leaves-audit.sh --self-test
+ruchy run scripts/verify-aprender-leaves-audit.ruchy -- --self-test
 ```
 
 `--check` verifies the exact 7-column TSV header, presence of all five required

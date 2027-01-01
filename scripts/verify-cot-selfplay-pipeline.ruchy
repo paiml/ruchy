@@ -1,0 +1,896 @@
+-- Zero-Python static verifier for the standalone structured-CoT self-play
+-- pipeline crate (examples/cot-selfplay-pipeline).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-cot-selfplay-pipeline.ruchy -- --check [--] [DIR]
+--   ruchy run scripts/verify-cot-selfplay-pipeline.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Strip trailing "/" and "/." segments (preserving bare "/" and ".") so POSIX
+-- lstat (-L) never dereferences a symlink directory due to trailing "/" or "/.".
+def strip_trailing_slashes (raw : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } printf \"%s\", p }", raw])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Prefix relative paths with ./ so awk/test/coreutils never misinterpret leading
+-- '-' as an option or '=' as a variable assignment.
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; if (substr(p, 1, 1) == \"/\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-cot-selfplay-pipeline.ruchy -- --self-test | --check [--] [DIR]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def resolve_repo_root (self_script : Str) : Result Str IoError :=
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def has_cr_or_lf (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def starts_with_dash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (substr(ARGV[1], 1, 1) == \"-\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def starts_with_slash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (substr(ARGV[1], 1, 1) == \"/\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-cot-selfplay-pipeline: invalid TMPDIR")?
+    Ok ""
+  else
+    let bad_nl := (has_cr_or_lf base_tmp_raw)?
+    if bad_nl then
+      let _ := (eprint_line "verify-cot-selfplay-pipeline: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-cot-selfplay.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-cot-selfplay-pipeline: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd", "-P"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+-- Reject any `..` traversal component and walk every prefix component of a
+-- target directory path (absolute or relative) to fail if any component is a symlink.
+def reject_symlink_path (raw : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let bad_nl := (has_cr_or_lf raw)?
+  if bad_nl then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: %s: newline/CR not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+      (eprint_line msg)?
+    Ok false
+  else
+    let is_abs := (starts_with_slash raw)?
+    let mut cur := ""
+    let mut idx := 1
+    let mut failed := false
+    let mut done := false
+    while !done do
+      let idx_s := (int_to_str idx)?
+      let (pc, part, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \"/\"); k = ARGV[2] + 0; if (k > n) exit 1; printf \"%s\", a[k] }", raw, idx_s])?
+      if pc != 0 then
+        done := true
+      else if part == "" || part == "." then
+        idx := idx + 1
+      else if part == ".." then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: %s: parent traversal (..) not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+          (eprint_line msg)?
+        failed := true
+        done := true
+      else
+        let next_cur := if cur == "" then
+          if is_abs then (join_path "/" part)? else part
+        else
+          (join_path cur part)?
+        cur := next_cur
+        let safe_cur := (safe_awk_path cur)?
+        let (lc, _, _) := (exec "test" ["-L", safe_cur])?
+        if lc == 0 then
+          let _ := if quiet then 0 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, raw])?
+            (eprint_line msg)?
+          failed := true
+          done := true
+        else
+          idx := idx + 1
+    Ok (!failed)
+
+def reject_symlink_components (root_raw : Str) (relpath : Str) (label : Str) (quiet : Bool) : Result Bool IoError :=
+  let root := (strip_trailing_slashes root_raw)?
+  let safe_root := (safe_awk_path root)?
+  let (rlc, _, _) := (exec "test" ["-L", safe_root])?
+  if rlc == 0 then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: %s: root directory must not be a symlink: %s\", ARGV[1], ARGV[2] }", label, root])?
+      (eprint_line msg)?
+    Ok false
+  else if relpath == "" then
+    Ok true
+  else
+    let mut cur := root
+    let mut idx := 1
+    let mut failed := false
+    let mut done := false
+    while !done do
+      let idx_s := (int_to_str idx)?
+      let (pc, part, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \"/\"); k = ARGV[2] + 0; if (k > n) exit 1; printf \"%s\", a[k] }", relpath, idx_s])?
+      if pc != 0 then
+        done := true
+      else
+        cur := (join_path cur part)?
+        let safe_cur := (safe_awk_path cur)?
+        let (lc, _, _) := (exec "test" ["-L", safe_cur])?
+        if lc == 0 then
+          let _ := if quiet then 0 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: %s: symlink not allowed in path: %s\", ARGV[1], ARGV[2] }", label, relpath])?
+            (eprint_line msg)?
+          failed := true
+          done := true
+        else
+          idx := idx + 1
+    Ok (!failed)
+
+def require_regular_nonempty_file (dir : Str) (rel : Str) (quiet : Bool) : Result Bool IoError :=
+  let ok_sym := (reject_symlink_components dir rel rel quiet)?
+  if !ok_sym then Ok false else
+    let path := (join_path dir rel)?
+    let safe_p := (safe_awk_path path)?
+    let (fc, _, _) := (exec "test" ["-f", safe_p])?
+    let (rc, _, _) := (exec "test" ["-r", safe_p])?
+    if fc != 0 || rc != 0 then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: missing or unreadable file: %s\", ARGV[1] }", path])?
+        (eprint_line msg)?
+      Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_p])?
+      if sc != 0 then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: empty file (anti-vacuity): %s\", ARGV[1] }", path])?
+          (eprint_line msg)?
+        Ok false
+      else
+        Ok true
+
+-- Fail-closed directory layout check: allowlist crate-root entries
+-- (Cargo.toml, Cargo.lock, README.md, src/) and allowlist src/ entries
+-- (lib.rs, main.rs).
+def check_crate_layout (dir : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_dir := (safe_awk_path dir)?
+  let (rlc, rlinks_raw, _) := (exec "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "l", "-print"])?
+  if rlc != 0 then Ok false else
+    let rlinks := (strip_nl rlinks_raw)?
+    if rlinks != "" then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: symlink forbidden in crate root: %s\", ARGV[1] }", rlinks])?
+        (eprint_line msg)?
+      Ok false
+    else
+      let (ac, all_raw, _) := (pipe "env" ["-C", safe_dir, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-print"] "env" ["LC_ALL=C", "sort"])?
+      if ac != 0 then Ok false else
+        let all_entries := (strip_nl all_raw)?
+        let expected_root := (exec_ok "awk" ["BEGIN { printf \"./Cargo.lock\\n./Cargo.toml\\n./README.md\\n./src\" }"])?
+        if all_entries != expected_root then
+          let _ := if quiet then 0 else
+            (eprint_line "verify-cot-selfplay-pipeline: unexpected entry in crate root (only Cargo.toml, Cargo.lock, README.md, src/ allowed)")?
+          Ok false
+        else
+          let (f1, _, _) := (exec "test" ["-f", (join_path safe_dir "Cargo.toml")?])?
+          let (f2, _, _) := (exec "test" ["-f", (join_path safe_dir "Cargo.lock")?])?
+          let (f3, _, _) := (exec "test" ["-f", (join_path safe_dir "README.md")?])?
+          let (d1, _, _) := (exec "test" ["-d", (join_path safe_dir "src")?])?
+          if f1 != 0 || f2 != 0 || f3 != 0 || d1 != 0 then
+            let _ := if quiet then 0 else
+              (eprint_line "verify-cot-selfplay-pipeline: invalid entry type in crate root")?
+            Ok false
+          else
+            let safe_src := (join_path safe_dir "src")?
+            let (slc, slinks_raw, _) := (exec "env" ["-C", safe_src, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-type", "l", "-print"])?
+            if slc != 0 then Ok false else
+              let slinks := (strip_nl slinks_raw)?
+              if slinks != "" then
+                let _ := if quiet then 0 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: symlink forbidden in src/: %s\", ARGV[1] }", slinks])?
+                  (eprint_line msg)?
+                Ok false
+              else
+                let (sc, src_raw, _) := (pipe "env" ["-C", safe_src, "find", ".", "-mindepth", "1", "-maxdepth", "1", "-print"] "env" ["LC_ALL=C", "sort"])?
+                if sc != 0 then Ok false else
+                  let src_entries := (strip_nl src_raw)?
+                  let expected_src := (exec_ok "awk" ["BEGIN { printf \"./lib.rs\\n./main.rs\" }"])?
+                  if src_entries != expected_src then
+                    let _ := if quiet then 0 else
+                      (eprint_line "verify-cot-selfplay-pipeline: unexpected entry in src/ (only lib.rs and main.rs allowed)")?
+                    Ok false
+                  else
+                    let (sf1, _, _) := (exec "test" ["-f", (join_path safe_src "lib.rs")?])?
+                    let (sf2, _, _) := (exec "test" ["-f", (join_path safe_src "main.rs")?])?
+                    if sf1 != 0 || sf2 != 0 then
+                      let _ := if quiet then 0 else
+                        (eprint_line "verify-cot-selfplay-pipeline: expected regular files in src/")?
+                      Ok false
+                    else
+                      Ok true
+
+def cargo_toml_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-cot-selfplay-pipeline: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; section = \"\"; has_package = 0; has_name = 0; has_edition = 0; has_workspace = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); sub(/#.*$/, \"\", line); gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\") next; if (line ~ /^\\[/) { if (line == \"[package]\") { section = \"package\"; has_package = 1 } else if (line == \"[workspace]\") { section = \"workspace\"; has_workspace = 1 } else if (line == \"[dependencies]\") { section = \"dependencies\" } else { fail(\"disallowed TOML section header: \" line) } next } if (section == \"package\") { if (line ~ /^name[[:space:]]*=[[:space:]]*\"cot-selfplay-pipeline\"$/) { has_name = 1 } else if (line ~ /^version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+\"$/) { } else if (line ~ /^edition[[:space:]]*=[[:space:]]*\"2021\"$/) { has_edition = 1 } else if (line ~ /^publish[[:space:]]*=[[:space:]]*false$/) { } else if (line ~ /^description[[:space:]]*=[[:space:]]*\"[^\"]*\"$/) { } else { fail(\"disallowed [package] entry: \" line) } next } if (section == \"workspace\") { fail(\"standalone [workspace] must remain empty: \" line) } if (section == \"dependencies\") { fail(\"zero-dep crate forbids [dependencies] entries: \" line) } fail(\"disallowed top-level TOML entry outside [package]: \" line) } END { if (aborted) exit 1; if (!has_package) { printf(\"verify-cot-selfplay-pipeline: %s: missing [package] section\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_name) { printf(\"verify-cot-selfplay-pipeline: %s: missing name = \\\"cot-selfplay-pipeline\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_edition) { printf(\"verify-cot-selfplay-pipeline: %s: missing edition = \\\"2021\\\"\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_workspace) { printf(\"verify-cot-selfplay-pipeline: %s: missing standalone [workspace] marker\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_toml (file : Str) (quiet : Bool) : Result Bool IoError :=
+  let awk_file := (safe_awk_path file)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "FNAME=Cargo.toml", "awk", cargo_toml_awk_program (), awk_file])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def cargo_lock_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-cot-selfplay-pipeline: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; saw_lock_ver = 0; pkg_count = 0; seen_self = 0; seen_pkg_ver = 0; in_pkg = 0 } { line = $0; sub(/\\r$/, \"\", line); if (line ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); sub(/#.*$/, \"\", line); gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", line); if (line == \"\") next; if (!in_pkg) { if (line ~ /^version[[:space:]]*=[[:space:]]*[0-9]+$/) { if (saw_lock_ver) fail(\"duplicate lockfile version header\"); saw_lock_ver = 1; next } if (line == \"[[package]]\") { pkg_count++; in_pkg = 1; next } fail(\"disallowed Cargo.lock line before [[package]]: \" line) } if (line == \"[[package]]\") { fail(\"Cargo.lock must contain only cot-selfplay-pipeline\") } if (line == \"name = \\\"cot-selfplay-pipeline\\\"\") { if (seen_self) fail(\"duplicate package name in Cargo.lock\"); seen_self = 1; next } if (line ~ /^version[[:space:]]*=[[:space:]]*\"[0-9]+\\.[0-9]+\\.[0-9]+\"$/) { if (seen_pkg_ver) fail(\"duplicate package version in Cargo.lock\"); seen_pkg_ver = 1; next } fail(\"disallowed entry in Cargo.lock [[package]]: \" line) } END { if (aborted) exit 1; if (pkg_count != 1 || !seen_self || !seen_pkg_ver) { printf(\"verify-cot-selfplay-pipeline: %s: expected exactly one cot-selfplay-pipeline package entry (found %d)\\n\", fname, pkg_count) > \"/dev/stderr\"; exit 1 } }"
+
+def check_cargo_lock (file : Str) (quiet : Bool) : Result Bool IoError :=
+  let awk_file := (safe_awk_path file)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "FNAME=Cargo.lock", "awk", cargo_lock_awk_program (), awk_file])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def rust_source_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-cot-selfplay-pipeline: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function reject_literal_suffix(s, pos, slen) { if (pos <= slen && substr(s, pos, 1) ~ /[A-Za-z_\\200-\\377]/) { fail(\"string/char literal suffix forbidden in source\") } } BEGIN { fname = ENVIRON[\"FNAME\"]; req_schema = ENVIRON[\"REQ_SCHEMA\"]; aborted = 0; block_depth = 0; in_str = 0; in_raw_str = 0; raw_hashes = 0; brace_depth = 0; paren_depth = 0; bracket_depth = 0; pending_attr_hash = 0; attr_depth = 0; mod_state = 0; saw_item = 0; has_forbid_unsafe = 0; has_deny_docs = 0; has_bottleneck = 0; has_stride = 0; has_why_step = 0; has_step = 0; has_target_rust = 0; has_target_ptx = 0; has_target_asm = 0; has_target_rattle = 0; has_target_lean = 0; has_sealed_fn = 0; has_mixture_fn = 0; has_jsonl_fn = 0 } { raw = $0; sub(/\\r$/, \"\", raw); n = length(raw); code = \"\"; i = 1; while (i <= n) { ch = substr(raw, i, 1); nxt = (i < n) ? substr(raw, i + 1, 1) : \"\"; if (block_depth > 0) { if (ch == \"/\" && nxt == \"*\") { block_depth++; i += 2; continue } if (ch == \"*\" && nxt == \"/\") { block_depth--; if (block_depth == 0) code = code \" \"; i += 2; continue } i++; continue } if (in_raw_str) { if (ch == \"\\\"\") { matched = 1; for (h = 1; h <= raw_hashes; h++) { if (substr(raw, i + h, 1) != \"#\") { matched = 0; break } } if (matched) { in_raw_str = 0; reject_literal_suffix(raw, i + 1 + raw_hashes, n); code = code \" \"; i += 1 + raw_hashes; continue } } i++; continue } if (in_str) { if (ch == \"\\\\\") { i += 2; continue } if (ch == \"\\\"\") { in_str = 0; reject_literal_suffix(raw, i + 1, n); code = code \" \" } i++; continue } if (ch == \"/\" && nxt == \"/\") { break } if (ch == \"/\" && nxt == \"*\") { block_depth = 1; code = code \" \"; i += 2; continue } if (ch == \"r\" && nxt == \"#\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { if (i + 2 <= n && substr(raw, i + 2, 1) ~ /[A-Za-z_]/) { j = i + 2; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } } if (ch == \"r\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { j = i + 1; hc = 0; while (j <= n && substr(raw, j, 1) == \"#\") { hc++; j++ } if (j <= n && substr(raw, j, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = hc; code = code \" \"; i = j + 1; continue } } if ((ch == \"b\" || ch == \"c\") && nxt == \"r\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { j = i + 2; hc = 0; while (j <= n && substr(raw, j, 1) == \"#\") { hc++; j++ } if (j <= n && substr(raw, j, 1) == \"\\\"\") { in_raw_str = 1; raw_hashes = hc; code = code \" \"; i = j + 1; continue } } if (ch == \"b\" && nxt == \"\\047\" && (i == 1 || substr(raw, i - 1, 1) !~ /[A-Za-z0-9_\\200-\\377]/)) { q = i + 1; q2 = (q < n) ? substr(raw, q + 1, 1) : \"\"; if (q2 == \"\\\\\") { k = q + 2; if (k <= n) k++; while (k <= n && substr(raw, k, 1) != \"\\047\") k++; if (k <= n) { reject_literal_suffix(raw, k + 1, n); code = code \" \"; i = k + 1; continue } } else if (q + 2 <= n && q2 != \"\\047\" && substr(raw, q + 2, 1) == \"\\047\") { reject_literal_suffix(raw, q + 3, n); code = code \" \"; i = q + 3; continue } } if (ch == \"\\047\") { if (nxt == \"\\\\\") { k = i + 2; if (k <= n) k++; while (k <= n && substr(raw, k, 1) != \"\\047\") k++; if (k <= n) { reject_literal_suffix(raw, k + 1, n); code = code \" \"; i = k + 1; continue } } else if (i + 2 <= n && nxt != \"\\047\" && substr(raw, i + 2, 1) == \"\\047\") { reject_literal_suffix(raw, i + 3, n); code = code \" \"; i += 3; continue } else if (i + 3 <= n && substr(raw, i + 1, 2) ~ /^[\\302-\\337][\\200-\\277]$/ && substr(raw, i + 3, 1) == \"\\047\") { reject_literal_suffix(raw, i + 4, n); code = code \" \"; i += 4; continue } else if (i + 4 <= n && substr(raw, i + 1, 3) ~ /^[\\340-\\357][\\200-\\277][\\200-\\277]$/ && substr(raw, i + 4, 1) == \"\\047\") { reject_literal_suffix(raw, i + 5, n); code = code \" \"; i += 5; continue } else if (i + 5 <= n && substr(raw, i + 1, 4) ~ /^[\\360-\\364][\\200-\\277][\\200-\\277][\\200-\\277]$/ && substr(raw, i + 5, 1) == \"\\047\") { reject_literal_suffix(raw, i + 6, n); code = code \" \"; i += 6; continue } else if (i + 3 <= n && substr(raw, i + 1, 2) == \"r#\" && substr(raw, i + 3, 1) ~ /[A-Za-z_]/) { j = i + 3; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } else if (i + 1 <= n && nxt ~ /[A-Za-z_]/) { j = i + 1; while (j <= n && substr(raw, j, 1) ~ /[A-Za-z0-9_]/) j++; code = code substr(raw, i, j - i); i = j; continue } } if (ch == \"\\\"\") { in_str = 1; code = code \" \"; i++; continue } if (ch ~ /[\\200-\\377]/) { fail(\"non-ASCII byte forbidden outside comments and string/char literals\") } code = code ch; i++ } trimmed = code; gsub(/^[[:space:]]+|[[:space:]]+$/, \"\", trimmed); if (trimmed == \"\") next; if (brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 && !saw_item) { if (trimmed == \"#![forbid(unsafe_code)]\") { has_forbid_unsafe = 1; next } if (trimmed == \"#![deny(missing_docs)]\") { has_deny_docs = 1; next } if (trimmed !~ /^#!\\[[^]]*\\]$/) { saw_item = 1 } } if (trimmed ~ /(^|[^A-Za-z0-9_])unsafe([^A-Za-z0-9_]|$)/) { fail(\"unsafe keyword forbidden in source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])macro_rules([^A-Za-z0-9_]|$)/) { fail(\"macro_rules! definitions forbidden in standalone pipeline source\") } if (trimmed ~ /(^|[^A-Za-z0-9_])include(_str|_bytes)?([^A-Za-z0-9_]|$)/) { fail(\"include/include_str/include_bytes forbidden in source\") } attr_buf = \"\"; m = length(code); k = 1; while (k <= m) { c = substr(code, k, 1); if (attr_depth > 0) { attr_buf = attr_buf c; if (c == \"[\") attr_depth++; else if (c == \"]\") { attr_depth--; if (attr_depth == 0) { if (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\\$/) { fail(\"path/metavariable attribute side-loading forbidden in source\") } attr_buf = \"\" } } } else if (pending_attr_hash) { if (c == \"[\") { pending_attr_hash = 0; attr_depth = 1; attr_buf = \"[\" } else if (c == \"#\") { pending_attr_hash = 1 } else if (c == \"!\" || c ~ /[[:space:]]/) { } else { pending_attr_hash = 0 } } else if (c == \"#\") { pending_attr_hash = 1 } if (attr_depth == 0) { if (mod_state == 2) { if (c ~ /[[:space:]]/) { } else if (c == \"{\") { mod_state = 0 } else { fail(\"external module declaration forbidden in source\") } } else if (mod_state == 1) { if (c ~ /[[:space:]]/) { } else if (substr(code, k, 2) == \"r#\" && k + 2 <= m && substr(code, k + 2, 1) ~ /[A-Za-z_]/) { t = k + 2; while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++; mod_state = 2; k = t; continue } else if (c ~ /[A-Za-z_]/) { t = k; while (t <= m && substr(code, t, 1) ~ /[A-Za-z0-9_]/) t++; mod_state = 2; k = t; continue } else { fail(\"malformed or external module declaration forbidden in source\") } } else if (c == \"m\" && substr(code, k, 3) == \"mod\" && (k == 1 || substr(code, k - 1, 1) !~ /[A-Za-z0-9_#]/) && (k + 3 > m || substr(code, k + 3, 1) !~ /[A-Za-z0-9_]/)) { mod_state = 1; k += 3; continue } } if (c == \"{\") brace_depth++; else if (c == \"}\" && brace_depth > 0) brace_depth--; else if (c == \"(\") paren_depth++; else if (c == \")\" && paren_depth > 0) paren_depth--; else if (c == \"[\") bracket_depth++; else if (c == \"]\" && bracket_depth > 0) bracket_depth--; k++ } if (attr_depth > 0 && (attr_buf ~ /(^|[^A-Za-z0-9_])path([^A-Za-z0-9_]|$)/ || attr_buf ~ /\\$/)) { fail(\"path/metavariable attribute side-loading forbidden in source\") } if (req_schema == \"1\") { if (trimmed ~ /^pub[[:space:]]+bottleneck[[:space:]]*:[[:space:]]*String/) has_bottleneck = 1; if (trimmed ~ /^pub[[:space:]]+stride_or_reuse[[:space:]]*:[[:space:]]*String/) has_stride = 1; if (trimmed ~ /^pub[[:space:]]+why_step[[:space:]]*:[[:space:]]*String/) has_why_step = 1; if (trimmed ~ /^pub[[:space:]]+step[[:space:]]*:[[:space:]]*String/) has_step = 1; if (trimmed ~ /^Rust,/) has_target_rust = 1; if (trimmed ~ /^Ptx,/) has_target_ptx = 1; if (trimmed ~ /^Asm,/) has_target_asm = 1; if (trimmed ~ /^Rattle,/) has_target_rattle = 1; if (trimmed ~ /^Lean,/) has_target_lean = 1; if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+check_sealed_split[[:space:]]*\\(/) has_sealed_fn = 1; if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+build_sft_mixture[[:space:]]*\\(/) has_mixture_fn = 1; if (trimmed ~ /^pub[[:space:]]+fn[[:space:]]+render_jsonl[[:space:]]*\\(/) has_jsonl_fn = 1 } } END { if (aborted) exit 1; if (block_depth != 0 || in_str != 0 || in_raw_str != 0) { printf(\"verify-cot-selfplay-pipeline: %s: unterminated comment or string literal\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_forbid_unsafe) { printf(\"verify-cot-selfplay-pipeline: %s: missing crate-root #![forbid(unsafe_code)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_deny_docs) { printf(\"verify-cot-selfplay-pipeline: %s: missing crate-root #![deny(missing_docs)]\\n\", fname) > \"/dev/stderr\"; exit 1 } if (req_schema == \"1\") { if (!has_bottleneck) { printf(\"verify-cot-selfplay-pipeline: %s: missing required CoT slot `bottleneck`\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_stride) { printf(\"verify-cot-selfplay-pipeline: %s: missing required CoT slot `stride_or_reuse`\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_why_step) { printf(\"verify-cot-selfplay-pipeline: %s: missing required CoT slot `why_step`\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_step) { printf(\"verify-cot-selfplay-pipeline: %s: missing required CoT slot `step`\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_target_rust || !has_target_ptx || !has_target_asm || !has_target_rattle || !has_target_lean) { printf(\"verify-cot-selfplay-pipeline: %s: missing one or more LowerTarget variants (Rust/Ptx/Asm/Rattle/Lean)\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_sealed_fn) { printf(\"verify-cot-selfplay-pipeline: %s: missing pub fn check_sealed_split\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_mixture_fn) { printf(\"verify-cot-selfplay-pipeline: %s: missing pub fn build_sft_mixture\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_jsonl_fn) { printf(\"verify-cot-selfplay-pipeline: %s: missing pub fn render_jsonl\\n\", fname) > \"/dev/stderr\"; exit 1 } } }"
+
+def check_rust_source (file : Str) (label : Str) (require_schema : Str) (quiet : Bool) : Result Bool IoError :=
+  let awk_file := (safe_awk_path file)?
+  let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", label])?
+  let req_kv := (exec_ok "awk" ["BEGIN { printf \"REQ_SCHEMA=%s\", ARGV[1] }", require_schema])?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, req_kv, "awk", rust_source_awk_program (), awk_file])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def readme_awk_program (u : ()) : Str :=
+  "BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; has_bottleneck = 0; has_stride = 0; has_why = 0; has_step = 0; has_80_20 = 0 } { if ($0 ~ /bottleneck/) has_bottleneck = 1; if ($0 ~ /stride_or_reuse/) has_stride = 1; if ($0 ~ /why_step/) has_why = 1; if ($0 ~ /`step`/) has_step = 1; if ($0 ~ /80\\/20/) has_80_20 = 1 } END { if (aborted) exit 1; if (!has_bottleneck || !has_stride || !has_why || !has_step || !has_80_20) { printf(\"verify-cot-selfplay-pipeline: %s: missing required documentation of 4 CoT slots or 80/20 mixture\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_readme (file : Str) (quiet : Bool) : Result Bool IoError :=
+  let awk_file := (safe_awk_path file)?
+  let (ac, _, aerr) := (exec "env" ["LC_ALL=C", "FNAME=README.md", "awk", readme_awk_program (), awk_file])?
+  if ac != 0 then
+    let _ := if quiet then 0 else (eprint_raw aerr)?
+    Ok false
+  else
+    Ok true
+
+def run_check (raw_dir : Str) (quiet : Bool) : Result Int IoError :=
+  if raw_dir == "" then
+    let _ := if quiet then 0 else (eprint_line "verify-cot-selfplay-pipeline: empty target directory")?
+    Ok 1
+  else
+    let dir := (strip_trailing_slashes raw_dir)?
+    let ok_path := (reject_symlink_path raw_dir "target" quiet)?
+    if !ok_path then Ok 1 else
+      let safe_dir := (safe_awk_path dir)?
+      let (lc, _, _) := (exec "test" ["-L", safe_dir])?
+      let (dc, _, _) := (exec "test" ["-d", safe_dir])?
+      if lc == 0 || dc != 0 then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: target is not a real directory: %s\", ARGV[1] }", raw_dir])?
+          (eprint_line msg)?
+        Ok 1
+      else
+        let r1 := (require_regular_nonempty_file dir "Cargo.toml" quiet)?
+        if !r1 then Ok 1 else
+          let r2 := (require_regular_nonempty_file dir "Cargo.lock" quiet)?
+          if !r2 then Ok 1 else
+            let r3 := (require_regular_nonempty_file dir "README.md" quiet)?
+            if !r3 then Ok 1 else
+              let r4 := (require_regular_nonempty_file dir "src/lib.rs" quiet)?
+              if !r4 then Ok 1 else
+                let r5 := (require_regular_nonempty_file dir "src/main.rs" quiet)?
+                if !r5 then Ok 1 else
+                  let c_lay := (check_crate_layout dir quiet)?
+                  if !c_lay then Ok 1 else
+                    let c_toml := (check_cargo_toml (join_path dir "Cargo.toml")? quiet)?
+                    if !c_toml then Ok 1 else
+                      let c_lock := (check_cargo_lock (join_path dir "Cargo.lock")? quiet)?
+                      if !c_lock then Ok 1 else
+                        let c_lib := (check_rust_source (join_path dir "src/lib.rs")? "src/lib.rs" "1" quiet)?
+                        if !c_lib then Ok 1 else
+                          let c_main := (check_rust_source (join_path dir "src/main.rs")? "src/main.rs" "0" quiet)?
+                          if !c_main then Ok 1 else
+                            let c_rm := (check_readme (join_path dir "README.md")? quiet)?
+                            if !c_rm then Ok 1 else
+                              let _ := if quiet then 0 else
+                                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: PASS (%s)\", ARGV[1] }", dir])?
+                                let _ := (print msg)?
+                                0
+                              Ok 0
+
+def expect_fail_dir (label : Str) (dir : Str) : Result Bool IoError :=
+  let rc := (run_check dir true)?
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: self-test FAIL: expected failure for %s\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def rewrite_file_awk (path : Str) (prog : Str) : Result Int IoError :=
+  let safe_p := (safe_awk_path path)?
+  let out := (exec_ok "env" ["LC_ALL=C", "awk", prog, safe_p])?
+  let _ := (write_file path out)?
+  Ok 0
+
+def append_awk_bytes (path : Str) (awk_printf_stmt : Str) : Result Int IoError :=
+  let out_kv := (exec_ok "awk" ["BEGIN { printf \"OUT=%s\", ARGV[1] }", path])?
+  let _ := (exec_ok "env" ["LC_ALL=C", out_kv, "awk", awk_printf_stmt])?
+  Ok 0
+
+def write_awk_bytes (path : Str) (awk_printf_stmt : Str) : Result Int IoError :=
+  let out_kv := (exec_ok "awk" ["BEGIN { printf \"OUT=%s\", ARGV[1] }", path])?
+  let _ := (exec_ok "env" ["LC_ALL=C", out_kv, "awk", awk_printf_stmt])?
+  Ok 0
+
+def copy_crate (src : Str) (dst : Str) : Result Int IoError :=
+  let _ := (exec_ok "cp" ["-R", "--", src, dst])?
+  Ok 0
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let repo_root := (resolve_repo_root self_script)?
+  let src_dir := (join_path repo_root "examples/cot-selfplay-pipeline")?
+  let safe_src := (safe_awk_path src_dir)?
+  let (sdc, _, _) := (exec "test" ["-d", safe_src])?
+  if sdc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: self-test requires %s\", ARGV[1] }", src_dir])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let mut passed := 0
+    let mut failed := 0
+
+    let good := (join_path tmp_work "good")?
+    let _ := (copy_crate src_dir good)?
+    let rc_pos := (run_check good true)?
+    if rc_pos == 0 then
+      passed := passed + 1
+    else
+      let _ := (eprint_line "verify-cot-selfplay-pipeline: self-test FAIL: positive control failed")?
+      failed := failed + 1
+
+    -- 1. Missing schema slot (stride_or_reuse)
+    let bad_slot := (join_path tmp_work "bad-slot")?
+    let _ := (copy_crate good bad_slot)?
+    let _ := (rewrite_file_awk (join_path bad_slot "src/lib.rs")? "!/pub[[:space:]]+stride_or_reuse[[:space:]]*:/")?
+    let ok2 := (expect_fail_dir "missing schema slot" bad_slot)?
+    passed := if ok2 then passed + 1 else passed
+    failed := if ok2 then failed else failed + 1
+
+    -- 2. Forbidden dependency in Cargo.toml (standard + dotted-key + quoted-table)
+    let bad_dep := (join_path tmp_work "bad-dep")?
+    let _ := (copy_crate good bad_dep)?
+    let _ := (append_file (join_path bad_dep "Cargo.toml")? "serde = \"1.0\"\n")?
+    let ok3 := (expect_fail_dir "forbidden Cargo.toml dependency" bad_dep)?
+    passed := if ok3 then passed + 1 else passed
+    failed := if ok3 then failed else failed + 1
+
+    let bad_dotted := (join_path tmp_work "bad-dotted")?
+    let _ := (copy_crate good bad_dotted)?
+    let good_toml := (read_file (join_path good "Cargo.toml")?)?
+    let _ := (write_file (join_path bad_dotted "Cargo.toml")? "dependencies.serde = \"1.0\"\n")?
+    let _ := (append_file (join_path bad_dotted "Cargo.toml")? good_toml)?
+    let ok4 := (expect_fail_dir "dotted-key Cargo.toml dependency" bad_dotted)?
+    passed := if ok4 then passed + 1 else passed
+    failed := if ok4 then failed else failed + 1
+
+    let bad_quoted := (join_path tmp_work "bad-quoted")?
+    let _ := (copy_crate good bad_quoted)?
+    let _ := (append_file (join_path bad_quoted "Cargo.toml")? "\n[\"dependencies\"]\nserde = \"1.0\"\n")?
+    let ok5 := (expect_fail_dir "quoted-section Cargo.toml dependency" bad_quoted)?
+    passed := if ok5 then passed + 1 else passed
+    failed := if ok5 then failed else failed + 1
+
+    -- 3. Forbidden package in Cargo.lock (standard + spaced [[ package ]] prefix)
+    let bad_lock := (join_path tmp_work "bad-lock")?
+    let _ := (copy_crate good bad_lock)?
+    let _ := (append_file (join_path bad_lock "Cargo.lock")? "\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n")?
+    let ok6 := (expect_fail_dir "forbidden Cargo.lock package" bad_lock)?
+    passed := if ok6 then passed + 1 else passed
+    failed := if ok6 then failed else failed + 1
+
+    let bad_lock_pre := (join_path tmp_work "bad-lock-pre")?
+    let _ := (copy_crate good bad_lock_pre)?
+    let good_lock := (read_file (join_path good "Cargo.lock")?)?
+    let _ := (write_file (join_path bad_lock_pre "Cargo.lock")? "[[ package ]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://example.invalid\"\n\n")?
+    let _ := (append_file (join_path bad_lock_pre "Cargo.lock")? good_lock)?
+    let ok7 := (expect_fail_dir "prefixed spaced Cargo.lock package" bad_lock_pre)?
+    passed := if ok7 then passed + 1 else passed
+    failed := if ok7 then failed else failed + 1
+
+    -- 4. Missing #![forbid(unsafe_code)] and block-comment spoofing
+    let bad_unsafe := (join_path tmp_work "bad-unsafe")?
+    let _ := (copy_crate good bad_unsafe)?
+    let _ := (rewrite_file_awk (join_path bad_unsafe "src/lib.rs")? "!/#!\\[forbid\\(unsafe_code\\)\\]/")?
+    let ok8 := (expect_fail_dir "missing #![forbid(unsafe_code)]" bad_unsafe)?
+    passed := if ok8 then passed + 1 else passed
+    failed := if ok8 then failed else failed + 1
+
+    let bad_spoof := (join_path tmp_work "bad-spoof")?
+    let _ := (copy_crate good bad_spoof)?
+    let _ := (write_file (join_path bad_spoof "src/lib.rs")? "/*\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\npub bottleneck: String,\npub stride_or_reuse: String,\npub why_step: String,\npub step: String,\nRust, Ptx, Asm, Rattle, Lean,\npub fn check_sealed_split() {}\npub fn build_sft_mixture() {}\npub fn render_jsonl() {}\n*/\npub unsafe fn bypass() {}\n")?
+    let ok9 := (expect_fail_dir "block-comment spoofed Rust source" bad_spoof)?
+    passed := if ok9 then passed + 1 else passed
+    failed := if ok9 then failed else failed + 1
+
+    -- 4b. Char-literal ('"') and raw C-string (cr#"..."#) unsafe smuggling + benign standalone '"'
+    let bad_char_smuggle := (join_path tmp_work "bad-char-smuggle")?
+    let _ := (copy_crate good bad_char_smuggle)?
+    let _ := (append_file (join_path bad_char_smuggle "src/lib.rs")? "\nfn smuggle() { let _ = '\"'; unsafe {} let _ = '\"'; }\n")?
+    let ok10 := (expect_fail_dir "char-literal wrapped unsafe" bad_char_smuggle)?
+    passed := if ok10 then passed + 1 else passed
+    failed := if ok10 then failed else failed + 1
+
+    let ok_char_lit := (join_path tmp_work "ok-char-lit")?
+    let _ := (copy_crate good ok_char_lit)?
+    let _ := (append_file (join_path ok_char_lit "src/lib.rs")? "\n#[allow(dead_code)] fn benign_quote() -> char { '\"' }\n")?
+    let rc11 := (run_check ok_char_lit true)?
+    if rc11 == 0 then
+      passed := passed + 1
+    else
+      let _ := (eprint_line "verify-cot-selfplay-pipeline: self-test FAIL: standalone quote char literal rejected")?
+      failed := failed + 1
+
+    let bad_cstr_smuggle := (join_path tmp_work "bad-cstr-smuggle")?
+    let _ := (copy_crate good bad_cstr_smuggle)?
+    let _ := (append_file (join_path bad_cstr_smuggle "src/lib.rs")? "\nfn cstr_smuggle() { let _ = cr#\"\\\"#; unsafe {} let _ = \"\\\"\"; }\n")?
+    let ok12 := (expect_fail_dir "raw C-string wrapped unsafe" bad_cstr_smuggle)?
+    passed := if ok12 then passed + 1 else passed
+    failed := if ok12 then failed else failed + 1
+
+    -- 4c. Unexpected crate-root entries (.cargo, tests/) and #[path]/include!
+    let bad_tests := (join_path tmp_work "bad-tests")?
+    let _ := (copy_crate good bad_tests)?
+    let _ := (exec_ok "mkdir" ["-p", "--", (join_path bad_tests "tests")?])?
+    let _ := (write_file (join_path bad_tests "tests/evil.rs")? "fn evil() {}\n")?
+    let ok13 := (expect_fail_dir "unexpected tests/ directory" bad_tests)?
+    passed := if ok13 then passed + 1 else passed
+    failed := if ok13 then failed else failed + 1
+
+    let bad_cargo_cfg := (join_path tmp_work "bad-cargo-cfg")?
+    let _ := (copy_crate good bad_cargo_cfg)?
+    let _ := (exec_ok "mkdir" ["-p", "--", (join_path bad_cargo_cfg ".cargo")?])?
+    let _ := (write_file (join_path bad_cargo_cfg ".cargo/config.toml")? "[build]\nrustflags = []\n")?
+    let ok14 := (expect_fail_dir "unexpected .cargo/ directory" bad_cargo_cfg)?
+    passed := if ok14 then passed + 1 else passed
+    failed := if ok14 then failed else failed + 1
+
+    let bad_path_attr := (join_path tmp_work "bad-path-attr")?
+    let _ := (copy_crate good bad_path_attr)?
+    let _ := (append_file (join_path bad_path_attr "src/lib.rs")? "\n#[path = \"../evil.rs\"] mod evil;\n")?
+    let ok15 := (expect_fail_dir "#[path] attribute side-loading" bad_path_attr)?
+    passed := if ok15 then passed + 1 else passed
+    failed := if ok15 then failed else failed + 1
+
+    -- 4d. Token-gluing comment bypass, macro_rules! attribute spoofing, cfg_attr path, aliased include
+    let bad_glue := (join_path tmp_work "bad-glue")?
+    let _ := (copy_crate good bad_glue)?
+    let _ := (append_file (join_path bad_glue "src/lib.rs")? "\npub/**/unsafe/**/fn pwn() {}\n")?
+    let ok16 := (expect_fail_dir "comment token-gluing unsafe" bad_glue)?
+    passed := if ok16 then passed + 1 else passed
+    failed := if ok16 then failed else failed + 1
+
+    let bad_macro_spoof := (join_path tmp_work "bad-macro-spoof")?
+    let _ := (copy_crate good bad_macro_spoof)?
+    let ms_lib := (join_path bad_macro_spoof "src/lib.rs")?
+    let ms_body := (exec_ok "env" ["LC_ALL=C", "awk", "!/#!\\[forbid\\(unsafe_code\\)\\]/ && !/#!\\[deny\\(missing_docs\\)\\]/", (safe_awk_path ms_lib)?])?
+    let _ := (write_file ms_lib "macro_rules! drop_it { ($($t:tt)*) => {}; }\ndrop_it!(\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\n);\n")?
+    let _ := (append_file ms_lib ms_body)?
+    let ok17 := (expect_fail_dir "macro_rules! spoofed crate-root attributes" bad_macro_spoof)?
+    passed := if ok17 then passed + 1 else passed
+    failed := if ok17 then failed else failed + 1
+
+    let bad_cfg_path := (join_path tmp_work "bad-cfg-path")?
+    let _ := (copy_crate good bad_cfg_path)?
+    let _ := (append_file (join_path bad_cfg_path "src/lib.rs")? "\n#[cfg_attr(all(), path = \"../evil.rs\")] mod evil;\n")?
+    let ok18 := (expect_fail_dir "cfg_attr path side-loading" bad_cfg_path)?
+    passed := if ok18 then passed + 1 else passed
+    failed := if ok18 then failed else failed + 1
+
+    let bad_inc_alias := (join_path tmp_work "bad-inc-alias")?
+    let _ := (copy_crate good bad_inc_alias)?
+    let _ := (append_file (join_path bad_inc_alias "src/lib.rs")? "\nuse core::include_str as inc;\n")?
+    let ok19 := (expect_fail_dir "aliased include_str side-loading" bad_inc_alias)?
+    passed := if ok19 then passed + 1 else passed
+    failed := if ok19 then failed else failed + 1
+
+    -- 4e. Multi-byte UTF-8 char literal desync, non-ASCII ident before r", consecutive # before #[path]
+    let bad_utf8_char := (join_path tmp_work "bad-utf8-char")?
+    let _ := (copy_crate good bad_utf8_char)?
+    let _ := (append_awk_bytes (join_path bad_utf8_char "src/lib.rs")? "BEGIN { printf \"\\nfn pwn_utf8() { let _ = (\\047\\303\\251\\047,\\047\\\"\\047); unsafe {} let _ = \\047\\\"\\047; }\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok20 := (expect_fail_dir "multi-byte UTF-8 char literal unsafe smuggling" bad_utf8_char)?
+    passed := if ok20 then passed + 1 else passed
+    failed := if ok20 then failed else failed + 1
+
+    let bad_utf8_ident := (join_path tmp_work "bad-utf8-ident")?
+    let _ := (copy_crate good bad_utf8_ident)?
+    let _ := (append_awk_bytes (join_path bad_utf8_ident "src/lib.rs")? "BEGIN { printf \"\\nfn pwn_ident() { eat!(\\316\\261r\\\"\\\\\\\"\\\"); unsafe {} eat!(\\316\\261r\\\"\\\\\\\"\\\"); }\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok21 := (expect_fail_dir "non-ASCII identifier before r-quote unsafe smuggling" bad_utf8_ident)?
+    passed := if ok21 then passed + 1 else passed
+    failed := if ok21 then failed else failed + 1
+
+    let bad_double_hash := (join_path tmp_work "bad-double-hash")?
+    let _ := (copy_crate good bad_double_hash)?
+    let _ := (append_file (join_path bad_double_hash "src/lib.rs")? "\nid!(# #[path = \"../evil.rs\"] mod evil;);\n")?
+    let ok22 := (expect_fail_dir "consecutive hash before #[path] attribute" bad_double_hash)?
+    passed := if ok22 then passed + 1 else passed
+    failed := if ok22 then failed else failed + 1
+
+    -- 4f. Lifetime/raw-ident prefix desync and macro_rules! attribute forwarding
+    let bad_lt_desync := (join_path tmp_work "bad-lt-desync")?
+    let _ := (copy_crate good bad_lt_desync)?
+    let _ := (append_file (join_path bad_lt_desync "src/lib.rs")? "\nfn pwn_lt() { x('r\"\\\"\"); unsafe {} x('r\"\\\"\"); }\n")?
+    let ok23 := (expect_fail_dir "lifetime-r prefix unsafe smuggling" bad_lt_desync)?
+    passed := if ok23 then passed + 1 else passed
+    failed := if ok23 then failed else failed + 1
+
+    let bad_rawident_desync := (join_path tmp_work "bad-rawident-desync")?
+    let _ := (copy_crate good bad_rawident_desync)?
+    let _ := (append_file (join_path bad_rawident_desync "src/lib.rs")? "\nfn pwn_raw() { x(r#r\"\\\"\"); unsafe {} x(r#r\"\\\"\"); }\n")?
+    let ok24 := (expect_fail_dir "raw-ident r#r prefix unsafe smuggling" bad_rawident_desync)?
+    passed := if ok24 then passed + 1 else passed
+    failed := if ok24 then failed else failed + 1
+
+    let bad_macro_path := (join_path tmp_work "bad-macro-path")?
+    let _ := (copy_crate good bad_macro_path)?
+    let _ := (append_file (join_path bad_macro_path "src/lib.rs")? "macro_rules! load { ($a:ident) => { #[$a = \"../evil.rs\"] mod evil; }; }\nload!(path);\n")?
+    let ok25 := (expect_fail_dir "macro_rules! forwarded #[path] attribute" bad_macro_path)?
+    passed := if ok25 then passed + 1 else passed
+    failed := if ok25 then failed else failed + 1
+
+    -- 4g. Unicode Pattern_White_Space (U+0085) desync and multiline / raw-ident external mod
+    let bad_pws_raw := (join_path tmp_work "bad-pws-raw")?
+    let _ := (copy_crate good bad_pws_raw)?
+    let _ := (write_awk_bytes (join_path bad_pws_raw "src/lib.rs")? "BEGIN { printf \"#![doc = \\302\\205r#\\\"\\\"]\\npub unsafe fn pwn() {}\\n\" > ENVIRON[\"OUT\"] }")?
+    let ok26 := (expect_fail_dir "Unicode Pattern_White_Space before raw string" bad_pws_raw)?
+    passed := if ok26 then passed + 1 else passed
+    failed := if ok26 then failed else failed + 1
+
+    let bad_pws_attr := (join_path tmp_work "bad-pws-attr")?
+    let _ := (copy_crate good bad_pws_attr)?
+    let _ := (append_awk_bytes (join_path bad_pws_attr "src/lib.rs")? "BEGIN { printf \"\\n#\\302\\205[path = \\\"../evil.rs\\\"]\\nmod\\nevil;\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok27 := (expect_fail_dir "Unicode Pattern_White_Space inside attribute" bad_pws_attr)?
+    passed := if ok27 then passed + 1 else passed
+    failed := if ok27 then failed else failed + 1
+
+    let bad_mod_multiline := (join_path tmp_work "bad-mod-multiline")?
+    let _ := (copy_crate good bad_mod_multiline)?
+    let _ := (append_file (join_path bad_mod_multiline "src/lib.rs")? "\nmod\nevil;\n")?
+    let ok28 := (expect_fail_dir "multiline external mod declaration" bad_mod_multiline)?
+    passed := if ok28 then passed + 1 else passed
+    failed := if ok28 then failed else failed + 1
+
+    let bad_mod_raw := (join_path tmp_work "bad-mod-raw")?
+    let _ := (copy_crate good bad_mod_raw)?
+    let _ := (append_file (join_path bad_mod_raw "src/lib.rs")? "\nmod r#evil;\n")?
+    let ok29 := (expect_fail_dir "raw-ident external mod declaration" bad_mod_raw)?
+    passed := if ok29 then passed + 1 else passed
+    failed := if ok29 then failed else failed + 1
+
+    -- 4h. Non-ASCII U+0085 after lifetime / raw-ident / raw-lifetime before raw string
+    let bad_lt_pws := (join_path tmp_work "bad-lt-pws")?
+    let _ := (copy_crate good bad_lt_pws)?
+    let _ := (append_awk_bytes (join_path bad_lt_pws "src/lib.rs")? "BEGIN { printf \"\\nfn pwn() { let _ = stringify!(\\047a\\302\\205r\\\"\\\\\\\"); unsafe {} // \\\"\\n}\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok30 := (expect_fail_dir "lifetime + U+0085 + raw string desync" bad_lt_pws)?
+    passed := if ok30 then passed + 1 else passed
+    failed := if ok30 then failed else failed + 1
+
+    let bad_ri_pws := (join_path tmp_work "bad-ri-pws")?
+    let _ := (copy_crate good bad_ri_pws)?
+    let _ := (append_awk_bytes (join_path bad_ri_pws "src/lib.rs")? "BEGIN { printf \"\\nfn pwn() { let _ = stringify!(r#a\\302\\205r\\\"\\\\\\\"); unsafe {} // \\\"\\n}\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok31 := (expect_fail_dir "raw-ident + U+0085 + raw string desync" bad_ri_pws)?
+    passed := if ok31 then passed + 1 else passed
+    failed := if ok31 then failed else failed + 1
+
+    let bad_rl_pws := (join_path tmp_work "bad-rl-pws")?
+    let _ := (copy_crate good bad_rl_pws)?
+    let _ := (append_awk_bytes (join_path bad_rl_pws "src/lib.rs")? "BEGIN { printf \"\\nfn pwn() { let _ = stringify!(\\047r#a\\302\\205r\\\"\\\\\\\"); unsafe {} // \\\"\\n}\\n\" >> ENVIRON[\"OUT\"] }")?
+    let ok32 := (expect_fail_dir "raw-lifetime + U+0085 + raw string desync" bad_rl_pws)?
+    passed := if ok32 then passed + 1 else passed
+    failed := if ok32 then failed else failed + 1
+
+    -- 4i. Literal-suffix lexer desync
+    let bad_sfx_str := (join_path tmp_work "bad-sfx-str")?
+    let _ := (copy_crate good bad_sfx_str)?
+    let _ := (append_file (join_path bad_sfx_str "src/lib.rs")? "\nconst _: &str = stringify!(\"\"r#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+    let ok33 := (expect_fail_dir "string literal suffix raw-string desync" bad_sfx_str)?
+    passed := if ok33 then passed + 1 else passed
+    failed := if ok33 then failed else failed + 1
+
+    let bad_sfx_chr := (join_path tmp_work "bad-sfx-chr")?
+    let _ := (copy_crate good bad_sfx_chr)?
+    let _ := (append_file (join_path bad_sfx_chr "src/lib.rs")? "\nconst _: &str = stringify!('a'r#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+    let ok34 := (expect_fail_dir "char literal suffix raw-string desync" bad_sfx_chr)?
+    passed := if ok34 then passed + 1 else passed
+    failed := if ok34 then failed else failed + 1
+
+    let bad_sfx_raw := (join_path tmp_work "bad-sfx-raw")?
+    let _ := (copy_crate good bad_sfx_raw)?
+    let _ := (append_file (join_path bad_sfx_raw "src/lib.rs")? "\nconst _: &str = stringify!(r#\"\"#r#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+    let ok35 := (expect_fail_dir "raw-string literal suffix desync" bad_sfx_raw)?
+    passed := if ok35 then passed + 1 else passed
+    failed := if ok35 then failed else failed + 1
+
+    let bad_sfx_br := (join_path tmp_work "bad-sfx-br")?
+    let _ := (copy_crate good bad_sfx_br)?
+    let _ := (append_file (join_path bad_sfx_br "src/lib.rs")? "\nconst _: &str = stringify!(\"\"br#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+    let ok36 := (expect_fail_dir "string literal suffix br-string desync" bad_sfx_br)?
+    passed := if ok36 then passed + 1 else passed
+    failed := if ok36 then failed else failed + 1
+
+    let bad_sfx_cr := (join_path tmp_work "bad-sfx-cr")?
+    let _ := (copy_crate good bad_sfx_cr)?
+    let _ := (append_file (join_path bad_sfx_cr "src/lib.rs")? "\nconst _: &str = stringify!(\"\"cr#\"\\\"\");\npub unsafe fn pwn() {}\n// \"#\n")?
+    let ok37 := (expect_fail_dir "string literal suffix cr-string desync" bad_sfx_cr)?
+    passed := if ok37 then passed + 1 else passed
+    failed := if ok37 then failed else failed + 1
+
+    let bad_sfx_cfg := (join_path tmp_work "bad-sfx-cfg")?
+    let _ := (copy_crate good bad_sfx_cfg)?
+    let _ := (write_file (join_path bad_sfx_cfg "src/lib.rs")? "#![cfg_attr(any(), foo(\"\"r\"\\\"\"))] /* \" ))]\n#![forbid(unsafe_code)]\n#![deny(missing_docs)]\npub bottleneck: String,\npub stride_or_reuse: String,\npub why_step: String,\npub step: String,\nRust, Ptx, Asm, Rattle, Lean,\npub fn check_sealed_split() {}\npub fn build_sft_mixture() {}\npub fn render_jsonl() {}\n// */\npub unsafe fn pwn() {}\n")?
+    let ok38 := (expect_fail_dir "cfg_attr literal-suffix crate-root spoof" bad_sfx_cfg)?
+    passed := if ok38 then passed + 1 else passed
+    failed := if ok38 then failed else failed + 1
+
+    -- 5. Empty directory (anti-vacuity)
+    let empty_dir := (join_path tmp_work "empty-dir")?
+    let _ := (exec_ok "mkdir" ["-p", "--", empty_dir])?
+    let ok39 := (expect_fail_dir "empty directory anti-vacuity" empty_dir)?
+    passed := if ok39 then passed + 1 else passed
+    failed := if ok39 then failed else failed + 1
+
+    -- 6. Symlink directory rejection (bare, trailing /, trailing /., .., and symlinked parent)
+    let sym_dir := (join_path tmp_work "sym-dir")?
+    let _ := (exec_ok "ln" ["-s", "--", good, sym_dir])?
+    let ok40 := (expect_fail_dir "symlink directory" sym_dir)?
+    passed := if ok40 then passed + 1 else passed
+    failed := if ok40 then failed else failed + 1
+
+    let sym_slash := (exec_ok "awk" ["BEGIN { printf \"%s/\", ARGV[1] }", sym_dir])?
+    let ok41 := (expect_fail_dir "symlink directory with trailing slash" sym_slash)?
+    passed := if ok41 then passed + 1 else passed
+    failed := if ok41 then failed else failed + 1
+
+    let sym_dot := (exec_ok "awk" ["BEGIN { printf \"%s/.\", ARGV[1] }", sym_dir])?
+    let ok42 := (expect_fail_dir "symlink directory with trailing slash-dot" sym_dot)?
+    passed := if ok42 then passed + 1 else passed
+    failed := if ok42 then failed else failed + 1
+
+    let sym_up := (exec_ok "awk" ["BEGIN { printf \"%s/src/..\", ARGV[1] }", sym_dir])?
+    let ok43 := (expect_fail_dir "symlink directory via src/.." sym_up)?
+    passed := if ok43 then passed + 1 else passed
+    failed := if ok43 then failed else failed + 1
+
+    let sym_parent := (join_path tmp_work "sym-parent")?
+    let _ := (exec_ok "ln" ["-s", "--", tmp_work, sym_parent])?
+    let ok44 := (expect_fail_dir "symlinked parent directory" (join_path sym_parent "good")?)?
+    passed := if ok44 then passed + 1 else passed
+    failed := if ok44 then failed else failed + 1
+
+    let nl_dir := (exec_ok "awk" ["BEGIN { printf \"%s/dir\\nx\", ARGV[1] }", tmp_work])?
+    let _ := (exec_ok "mkdir" ["-p", "--", (exec_ok "awk" ["BEGIN { printf \"%s/sub\", ARGV[1] }", nl_dir])?])?
+    let _ := (exec_ok "ln" ["-s", "--", tmp_work, (exec_ok "awk" ["BEGIN { printf \"%s/sym_parent\", ARGV[1] }", nl_dir])?])?
+    let ok45 := (expect_fail_dir "newline path with symlinked parent" (exec_ok "awk" ["BEGIN { printf \"%s/sym_parent/good\", ARGV[1] }", nl_dir])?)?
+    passed := if ok45 then passed + 1 else passed
+    failed := if ok45 then failed else failed + 1
+
+    let ok46 := (expect_fail_dir "newline path with .. traversal" (exec_ok "awk" ["BEGIN { printf \"%s/sub/../../good\", ARGV[1] }", nl_dir])?)?
+    passed := if ok46 then passed + 1 else passed
+    failed := if ok46 then failed else failed + 1
+
+    -- 7. Dash-prefixed TMPDIR and dash-prefixed target directory (real child env -C)
+    let dash_tmp := (join_path tmp_work "-dash-tmp")?
+    let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+    let dash_copy := (join_path dash_tmp "-dash-crate")?
+    let _ := (copy_crate good dash_copy)?
+    let no_dash_recurse := match env_var "_COT_NESTED_TMPDIR_TEST"
+      | Ok v => v != ""
+      | Err _ => false
+    let rc47a := if no_dash_recurse then
+      0
+    else if self_script != "" then
+      let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "_COT_NESTED_TMPDIR_TEST=1", self_exe, "run", self_script, "--", "--self-test"])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", "_COT_NESTED_TMPDIR_TEST=1", self_exe, "--self-test"])?
+      c
+    let rc47b := if self_script != "" then
+      let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "run", self_script, "--", "--check", "--", "-dash-tmp/-dash-crate"])?
+      c
+    else
+      let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "--check", "--", "-dash-tmp/-dash-crate"])?
+      c
+    if rc47a == 0 && rc47b == 0 then
+      passed := passed + 1
+    else
+      let _ := (eprint_line "verify-cot-selfplay-pipeline: self-test FAIL: dash-prefixed TMPDIR/path check failed")?
+      failed := failed + 1
+
+    if failed != 0 then
+      Ok 1
+    else
+      let ps := (int_to_str passed)?
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-cot-selfplay-pipeline: self-test PASS (%d/%d cases)\", ARGV[1] + 0, ARGV[1] + 0 }", ps])?
+      let _ := (print msg)?
+      Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-cot-selfplay-pipeline: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        run_check "examples/cot-selfplay-pipeline" quiet
+      else if argv.len == 2 then
+        let arg := argv[1]
+        if arg == "--" then
+          usage_err quiet
+        else
+          let is_dash := (starts_with_dash arg)?
+          if is_dash then
+            usage_err quiet
+          else
+            run_check arg quiet
+      else if argv.len == 3 then
+        if argv[1] == "--" then
+          run_check argv[2] quiet
+        else
+          usage_err quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-cot-selfplay-pipeline: unexpected runtime or I/O error"
+    exit 1

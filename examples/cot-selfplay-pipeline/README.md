@@ -57,6 +57,6 @@ cargo run -- --emit-sample
 ## Static Verifier
 
 ```bash
-scripts/verify-cot-selfplay-pipeline.sh --self-test
-scripts/verify-cot-selfplay-pipeline.sh --check
+ruchy run scripts/verify-cot-selfplay-pipeline.ruchy -- --self-test
+ruchy run scripts/verify-cot-selfplay-pipeline.ruchy -- --check
 ```
