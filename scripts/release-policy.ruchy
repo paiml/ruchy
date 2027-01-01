@@ -1,0 +1,446 @@
+-- release-policy.ruchy — release policy gate (CI is the gate; the operator is the publisher).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers, zero Python).
+--
+-- Gates. Each prints exactly one of:
+--     PASS <gate>
+--     FAIL <gate>: <reason>
+-- and any FAIL exits 1. A gate never skips silently: a tool it needs but cannot find
+-- is "FAIL <gate>: <tool> not installed", an unauthenticated gh is a FAIL, not a pass.
+--
+--   no-publish-in-ci    no non-comment publish command under .github/workflows/ (or reachable scripts/Make targets)
+--   no-registry-secret  no CARGO_REGISTRY_TOKEN / CRATES_TOKEN / CARGO_TOKEN / CRATES_IO_TOKEN on the repo or org
+--   receipts-at-tag     the release for --tag carries clean-room, dogfood and
+--                       fresh-container receipts naming the tag's 8-char commit SHA
+--
+-- Usage:
+--   ruchy run scripts/release-policy.ruchy -- [--tag <tag>] [--only <gate>] [--gates-dir <dir>]
+--   ruchy run scripts/release-policy.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; if (index(p, \"\\n\") > 0 || index(p, \"\\r\") > 0) exit 1; while (1) { if (length(p) > 1 && substr(p, length(p), 1) == \"/\") p = substr(p, 1, length(p) - 1); else if (length(p) > 2 && substr(p, length(p) - 1, 2) == \"/.\") p = substr(p, 1, length(p) - 2); else if (p == \"/.\") p = \"/\"; else break } if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def has_newline (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def starts_with_dash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (substr(ARGV[1], 1, 1) == \"-\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def resolve_self_script (u : ()) : Result Str IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  if ppid == "" then
+    Ok ""
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok ""
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Ok ""
+        else if script_raw == "" then
+          Ok ""
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-e", "--", safe_script])?
+          if rc != 0 then Ok "" else strip_nl abs_raw
+      else
+        Ok ""
+
+def resolve_repo_root (u : ()) : Result Str IoError :=
+  let self_script := (resolve_self_script ())?
+  if self_script != "" then
+    exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\/[^\\/]+$/, \"\", s); sub(/\\/[^\\/]+$/, \"\", s); if (s == \"\") s = \"/\"; printf \"%s\", s }", self_script]
+  else
+    Ok "."
+
+def emit_pass (gate : Str) (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS %s\", ARGV[1] }", gate])?
+    (print msg)?
+  Ok 0
+
+def emit_fail (gate : Str) (reason : Str) (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL %s: %s\", ARGV[1], ARGV[2] }", gate, reason])?
+    (print msg)?
+  Ok 1
+
+def require_tool (gate : Str) (bin : Str) (quiet : Bool) : Result Int IoError :=
+  if bin == "" then
+    emit_fail gate "empty tool name" quiet
+  else
+    let bad := (starts_with_dash bin)?
+    if bad then
+      emit_fail gate "invalid tool name" quiet
+    else
+      let (c, _, _) := (exec "which" [bin])?
+      if c != 0 then
+        let reason := (exec_ok "awk" ["BEGIN { printf \"%s not installed\", ARGV[1] }", bin])?
+        emit_fail gate reason quiet
+      else
+        Ok 0
+
+-- --------------------------------------------------------------------------------------
+-- gate: no-publish-in-ci
+-- --------------------------------------------------------------------------------------
+
+def gate_no_publish_in_ci (root_raw : Str) (quiet : Bool) : Result Int IoError :=
+  let gate := "no-publish-in-ci"
+  if root_raw == "" then
+    emit_fail gate "root path is empty" quiet
+  else
+    let bad_nl := (has_newline root_raw)?
+    if bad_nl then
+      emit_fail gate "root path contains newline" quiet
+    else
+      let root := (safe_awk_path root_raw)?
+      let (dc, _, _) := (exec "test" ["-d", root])?
+      if dc != 0 then
+        let reason := (exec_ok "awk" ["BEGIN { printf \"root %s does not exist\", ARGV[1] }", root_raw])?
+        emit_fail gate reason quiet
+      else
+        let gh_dir := (join_path root ".github")?
+        let (ghc, _, _) := (exec "test" ["-d", gh_dir])?
+        let (fc, wf_files, _) := if ghc == 0 then
+          (exec "find" [gh_dir, "-type", "f", "(", "-name", "*.yml", "-o", "-name", "*.yaml", ")"])?
+        else
+          (exec "find" [root, "-maxdepth", "3", "-type", "f", "(", "-name", "*.yml", "-o", "-name", "*.yaml", ")"])?
+        if fc != 0 then
+          emit_fail gate "failed to enumerate workflow files" quiet
+        else if wf_files == "" then
+          let reason := (exec_ok "awk" ["BEGIN { printf \"no workflow files under %s (a gate over nothing is not a pass)\", ARGV[1] }", root_raw])?
+          emit_fail gate reason quiet
+        else
+          -- Single-pass POSIX awk analyzer:
+          -- 1. Scans each workflow file for non-comment, non-dry-run `cargo[ \t]+publish`
+          -- 2. Collects `scripts/[A-Za-z0-9_./-]+` references and scans those files under ROOT
+          --    (skipping release-policy.sh / release-policy.ruchy)
+          -- 3. Collects `make <target>` references and scans matching recipes in ROOT/Makefile
+          let awk_prog := "function check_line(path, nr, line,    s) { s = line; sub(/^[ \\t]+/, \"\", s); if (s ~ /^#/) return; if (s !~ /cargo[ \\t]+publish/) return; if (s ~ /--dry-run/) return; hits[path \":\" nr] = 1 } function is_self(p,    b) { b = p; sub(/^.*\\//, \"\", b); return (b == \"release-policy.ruchy\") } BEGIN { root = ENVIRON[\"RP_ROOT\"]; sub(/\\/+$/, \"\", root); if (root == \"\") root = \"/\" } { f = $0; if (f == \"\") next; wf[f] = 1 } END { for (f in wf) { nr = 0; while ((rc = (getline line < f)) > 0) { nr++; check_line(f, nr, line); tmp = line; while (match(tmp, /scripts\\/[A-Za-z0-9_.\\/-]+/)) { rel = substr(tmp, RSTART, RLENGTH); full = (root == \"/\" ? \"/\" rel : root \"/\" rel); scripts[full] = 1; tmp = substr(tmp, RSTART + RLENGTH) } tmp = line; while (match(tmp, /(^|[^A-Za-z0-9_-])make[ \\t]+[A-Za-z0-9_-]+/)) { seg = substr(tmp, RSTART, RLENGTH); sub(/^.*make[ \\t]+/, \"\", seg); targets[seg] = 1; tmp = substr(tmp, RSTART + RLENGTH) } } close(f); if (rc < 0) exit 2 } for (sf in scripts) { if (is_self(sf)) continue; nr = 0; while ((rc = (getline line < sf)) > 0) { nr++; check_line(sf, nr, line) } close(sf) } mf = (root == \"/\" ? \"/Makefile\" : root \"/Makefile\"); has_t = 0; for (t in targets) { has_t = 1; break } if (has_t) { in_t = 0; nr = 0; while ((rc = (getline line < mf)) > 0) { nr++; matched_hdr = 0; for (t in targets) { if (index(line, t \":\") == 1) { in_t = 1; matched_hdr = 1; break } } if (matched_hdr) continue; if (in_t && line ~ /^\\t/) { check_line(mf, nr, line); continue } if (in_t) in_t = 0 } close(mf) } for (h in hits) print h }"
+          let env_root := (exec_ok "awk" ["BEGIN { printf \"RP_ROOT=%s\", ARGV[1] }", root])?
+          let (ac, raw_hits, _) := (pipe "printf" ["%s", wf_files] "env" ["LC_ALL=C", env_root, "awk", awk_prog])?
+          if ac == 2 then
+            emit_fail gate "cannot read workflow file" quiet
+          else if ac != 0 then
+            emit_fail gate "awk analyzer failed" quiet
+          else if raw_hits == "" then
+            emit_pass gate quiet
+          else
+            let (sc, sorted_hits, _) := (pipe "printf" ["%s", raw_hits] "env" ["LC_ALL=C", "sort", "-u"])?
+            let trimmed_hits := if sc == 0 then (strip_nl sorted_hits)? else (strip_nl raw_hits)?
+            let flat := (pipe "printf" ["%s", trimmed_hits] "tr" ["\\n", " "])?
+            let reason := (exec_ok "awk" ["BEGIN { printf \"CI publishes a crate at %s\", ARGV[1] }", flat.1])?
+            emit_fail gate reason quiet
+
+-- --------------------------------------------------------------------------------------
+-- gate: no-registry-secret
+-- --------------------------------------------------------------------------------------
+
+def gate_no_registry_secret (quiet : Bool) : Result Int IoError :=
+  let gate := "no-registry-secret"
+  let req := (require_tool gate "gh" quiet)?
+  if req != 0 then
+    Ok 1
+  else
+    let (ac, _, _) := (exec "gh" ["auth", "status"])?
+    if ac != 0 then
+      emit_fail gate "gh not authenticated" quiet
+    else
+      let (rc1, repo_secrets, _) := (exec "gh" ["secret", "list"])?
+      if rc1 != 0 then
+        emit_fail gate "gh secret list failed (no admin read on the repository secrets)" quiet
+      else
+        let (rc2, org_secrets, _) := (exec "gh" ["secret", "list", "--org", "paiml"])?
+        let combined := if rc2 == 0 then
+          (exec_ok "awk" ["BEGIN { printf \"%s\\n%s\\n\", ARGV[1], ARGV[2] }", repo_secrets, org_secrets])?
+        else
+          repo_secrets
+        let (fc, found, _) := (pipe "printf" ["%s", combined] "awk" ["BEGIN { pat = \"CARGO_REGISTRY_TOKEN|CRATES_TOKEN|CARGO_TOKEN|CRATES_IO_TOKEN\" } { s = $0; while (match(s, pat)) { tok = substr(s, RSTART, RLENGTH); seen[tok] = 1; s = substr(s, RSTART + RLENGTH) } } END { for (k in seen) print k }"])?
+        if fc != 0 then
+          emit_fail gate "failed to scan secret listing" quiet
+        else if found != "" then
+          let (sc, sorted_found, _) := (pipe "printf" ["%s", found] "env" ["LC_ALL=C", "sort", "-u"])?
+          let flat := if sc == 0 then
+            (pipe "printf" ["%s", sorted_found] "tr" ["\\n", " "])?
+          else
+            (0, found, "")
+          let reason := (exec_ok "awk" ["BEGIN { printf \"a registry credential is still configured: %s\", ARGV[1] }", flat.1])?
+          emit_fail gate reason quiet
+        else
+          emit_pass gate quiet
+
+-- --------------------------------------------------------------------------------------
+-- gate: receipts-at-tag
+-- --------------------------------------------------------------------------------------
+
+def missing_receipts (sha : Str) (asset_names : Str) : Result Str IoError :=
+  let (vc, _, _) := (exec "awk" ["BEGIN { if (length(ARGV[1]) != 8 || ARGV[1] !~ /^[0-9a-fA-F]+$/) exit 1; exit 0 }", sha])?
+  if vc != 0 then
+    Ok "clean-room dogfood fresh-container "
+  else
+    let env_sha := (exec_ok "awk" ["BEGIN { printf \"RP_SHA=%s\", ARGV[1] }", sha])?
+    let awk_prog := "BEGIN { sha = ENVIRON[\"RP_SHA\"]; cr = 0; df = 0; fc = 0 } { if ($0 ~ (\"^clean-room-.*\" sha)) cr = 1; if ($0 ~ (\"^(dogfood-.*\" sha \"|receipt-.*\" sha \".*[.]json)\")) df = 1; if ($0 ~ (\"^fresh-container-.*\" sha)) fc = 1 } END { m = \"\"; if (!cr) m = m \"clean-room \"; if (!df) m = m \"dogfood \"; if (!fc) m = m \"fresh-container \"; printf \"%s\", m }"
+    let (ac, out, _) := (pipe "printf" ["%s", asset_names] "env" ["LC_ALL=C", env_sha, "awk", awk_prog])?
+    if ac != 0 then
+      Ok "clean-room dogfood fresh-container "
+    else
+      Ok out
+
+def gate_receipts_at_tag (root_raw : Str) (tag : Str) (quiet : Bool) : Result Int IoError :=
+  let gate := "receipts-at-tag"
+  let r1 := (require_tool gate "gh" quiet)?
+  if r1 != 0 then
+    Ok 1
+  else
+    let r2 := (require_tool gate "jq" quiet)?
+    if r2 != 0 then
+      Ok 1
+    else if tag == "" then
+      emit_fail gate "empty tag" quiet
+    else
+      let bad_dash := (starts_with_dash tag)?
+      let bad_nl := (has_newline tag)?
+      if bad_dash || bad_nl then
+        emit_fail gate "invalid tag name" quiet
+      else
+        let root := (safe_awk_path root_raw)?
+        let tag_ref := (exec_ok "awk" ["BEGIN { printf \"%s^{commit}\", ARGV[1] }", tag])?
+        let (gc, sha_full, _) := (exec "git" ["-C", root, "rev-parse", "--verify", tag_ref])?
+        if gc != 0 then
+          let reason := (exec_ok "awk" ["BEGIN { printf \"tag %s does not resolve to a commit\", ARGV[1] }", tag])?
+          emit_fail gate reason quiet
+        else
+          let sha := (exec_ok "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", substr(s, 1, 8) }", sha_full])?
+          let (rc, assets, _) := (exec "gh" ["release", "view", tag, "--json", "assets", "--jq", ".assets[].name"])?
+          if rc != 0 then
+            let reason := (exec_ok "awk" ["BEGIN { printf \"no GitHub release for %s\", ARGV[1] }", tag])?
+            emit_fail gate reason quiet
+          else
+            let missing := (missing_receipts sha assets)?
+            if missing != "" then
+              let reason := (exec_ok "awk" ["BEGIN { printf \"release %s (%s) is missing receipts: %s\", ARGV[1], ARGV[2], ARGV[3] }", tag, sha, missing])?
+              emit_fail gate reason quiet
+            else
+              emit_pass gate quiet
+
+-- --------------------------------------------------------------------------------------
+-- self-test: every falsifier must turn RED
+-- --------------------------------------------------------------------------------------
+
+def expect_red (label : Str) (rc : Int) : Result Int IoError :=
+  if rc == 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL self-test: %s did not turn RED\", ARGV[1] }", label])?
+    let _ := (print msg)?
+    Ok 1
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS self-test: %s turns RED\", ARGV[1] }", label])?
+    let _ := (print msg)?
+    Ok 0
+
+def expect_green (label : Str) (rc : Int) : Result Int IoError :=
+  if rc != 0 then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL self-test: %s did not stay GREEN\", ARGV[1] }", label])?
+    let _ := (print msg)?
+    Ok 1
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"PASS self-test: %s stays GREEN\", ARGV[1] }", label])?
+    let _ := (print msg)?
+    Ok 0
+
+def receipts_complete (sha : Str) (listing_path : Str) : Result Int IoError :=
+  match read_file listing_path
+  | Err _ => Ok 1
+  | Ok body =>
+    let missing := (missing_receipts sha body)?
+    if missing == "" then Ok 0 else Ok 1
+
+def prepare_self_test_fixtures (base : Str) : Result () IoError :=
+  let d_pub := (join_path base "with-publish")?
+  let d_nopub := (join_path base "without-publish")?
+  let d_empty := (join_path base "empty-dir")?
+  let d_twosp := (join_path base "with-publish-two-spaces")?
+  let d_scr := (join_path base "with-publish-in-script")?
+  let d_scr_sub := (join_path d_scr "scripts")?
+  let d_make := (join_path base "with-publish-via-make")?
+  let _ := (exec_ok "mkdir" ["-p", "--", d_pub, d_nopub, d_empty, d_twosp, d_scr_sub, d_make])?
+
+  let _ := (write_file (join_path base "assets-complete.txt")? "ruchy-linux-amd64\nruchy-darwin-arm64\nclean-room-deadbeef12345678.json\ndogfood-deadbeef12345678.json\nfresh-container-deadbeef12345678.json\n")?
+  let _ := (write_file (join_path base "assets-missing-fresh-container.txt")? "ruchy-linux-amd64\nruchy-darwin-arm64\nclean-room-deadbeef12345678.json\nreceipt-deadbeef12345678.json\n")?
+
+  let _ := (write_file (join_path d_pub "release.yml")? "name: Fixture Release (publishes from CI)\non: push\njobs:\n  publish-crates:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo publish -p ruchy\n")?
+  let _ := (write_file (join_path d_nopub "release.yml")? "name: Fixture Release (no publish)\non: push\njobs:\n  build-binaries:\n    runs-on: ubuntu-latest\n    steps:\n      # The operator runs cargo publish by hand from their machine, never CI.\n      - run: cargo build --release\n")?
+  let _ := (write_file (join_path d_twosp "release.yml")? "name: fixture\non: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: cargo  publish -p thing\n")?
+  let _ := (write_file (join_path d_scr "release.yml")? "name: fixture\non: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash scripts/publish.sh\n")?
+  let _ := (write_file (join_path d_scr_sub "publish.sh")? "#!/usr/bin/env bash\ncargo publish -p thing\n")?
+  let _ := (write_file (join_path d_make "Makefile")? "crates-publish:\n\tcargo publish -p thing\n\ndry:\n\tcargo publish --dry-run -p thing\n")?
+  let _ := (write_file (join_path d_make "release.yml")? "name: fixture\non: push\njobs:\n  publish:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make crates-publish\n")?
+  Ok ()
+
+def run_self_test_body (tmp : Str) : Result Int IoError :=
+  let _ := (prepare_self_test_fixtures tmp)?
+  let mut failures := 0
+
+  failures := failures + (expect_red "no-publish-in-ci on a workflow that publishes" (gate_no_publish_in_ci (join_path tmp "with-publish")? true)?)?
+  failures := failures + (expect_green "no-publish-in-ci on a workflow that only builds" (gate_no_publish_in_ci (join_path tmp "without-publish")? true)?)?
+  failures := failures + (expect_red "no-publish-in-ci on a missing workflow directory" (gate_no_publish_in_ci (join_path tmp "no-such-directory")? true)?)?
+  failures := failures + (expect_red "no-publish-in-ci on an empty workflow directory (anti-vacuity)" (gate_no_publish_in_ci (join_path tmp "empty-dir")? true)?)?
+  failures := failures + (expect_red "no-publish-in-ci on a two-space cargo  publish" (gate_no_publish_in_ci (join_path tmp "with-publish-two-spaces")? true)?)?
+  failures := failures + (expect_red "no-publish-in-ci on a publish inside a script the workflow runs" (gate_no_publish_in_ci (join_path tmp "with-publish-in-script")? true)?)?
+  failures := failures + (expect_red "no-publish-in-ci on a publish inside a make target the workflow calls" (gate_no_publish_in_ci (join_path tmp "with-publish-via-make")? true)?)?
+  failures := failures + (expect_red "no-registry-secret on a missing tool" (require_tool "no-registry-secret" "gh-does-not-exist" true)?)?
+  failures := failures + (expect_red "receipts-at-tag on a release missing the fresh-container receipt" (receipts_complete "deadbeef" (join_path tmp "assets-missing-fresh-container.txt")?)?)?
+  failures := failures + (expect_green "receipts-at-tag on a release carrying all three receipts" (receipts_complete "deadbeef" (join_path tmp "assets-complete.txt")?)?)?
+
+  if failures == 0 then
+    emit_pass "self-test" false
+  else
+    emit_fail "self-test" "a falsifier did not turn RED" false
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let (mkc, mkout, _) := (exec "mktemp" ["-d", "-p", base_tmp, "release-policy-XXXXXX"])?
+  if mkc != 0 then
+    emit_fail "self-test" "mktemp -d failed" false
+  else
+    let tmp_raw := (strip_nl mkout)?
+    if tmp_raw == "" || tmp_raw == "/" then
+      emit_fail "self-test" "invalid temp directory" false
+    else
+      let tmp_dir := (safe_awk_path tmp_raw)?
+      let res := run_self_test_body tmp_dir
+      let cleanup_ok := match exec "chmod" ["-R", "u+rwx", "--", tmp_dir]
+        | Ok (cc, _, _) =>
+          match exec "rm" ["-rf", "--", tmp_dir]
+          | Ok (rc, _, _) => cc == 0 && rc == 0
+          | Err _ => false
+        | Err _ =>
+          let _ := exec "rm" ["-rf", "--", tmp_dir]
+          false
+      if !cleanup_ok then
+        emit_fail "self-test" "temp directory cleanup failed" false
+      else
+        res
+
+-- --------------------------------------------------------------------------------------
+-- driver
+-- --------------------------------------------------------------------------------------
+
+def usage (u : ()) : Result Int IoError :=
+  let _ := (print "Usage: ruchy run scripts/release-policy.ruchy -- [--tag <tag>] [--only <gate>] [--gates-dir <dir>] | --self-test")?
+  let _ := (print "Gates: no-publish-in-ci, no-registry-secret, receipts-at-tag")?
+  Ok 0
+
+def wants_gate (only : Str) (name : Str) : Bool :=
+  only == "" || only == name
+
+def run_main (u : ()) : Result Int IoError :=
+  let argv := (args ())?
+  let mut tag := ""
+  let mut has_tag := false
+  let mut only := ""
+  let mut gates_dir := ""
+  let mut has_gates_dir := false
+  let mut self_test := false
+  let mut show_usage := false
+  let mut parse_err := false
+  let mut i := 0
+  while i < argv.len && !show_usage && !parse_err do
+    let a := argv[i]
+    if a == "--tag" then
+      if i + 1 >= argv.len then
+        let _ := (print "FAIL release-policy: --tag requires a value")?
+        parse_err := true
+      else
+        tag := argv[i + 1]
+        has_tag := true
+        i := i + 2
+    else if a == "--only" then
+      if i + 1 >= argv.len then
+        let _ := (print "FAIL release-policy: --only requires a value")?
+        parse_err := true
+      else
+        only := argv[i + 1]
+        i := i + 2
+    else if a == "--gates-dir" then
+      if i + 1 >= argv.len then
+        let _ := (print "FAIL release-policy: --gates-dir requires a value")?
+        parse_err := true
+      else
+        gates_dir := argv[i + 1]
+        has_gates_dir := true
+        i := i + 2
+    else if a == "--self-test" then
+      self_test := true
+      i := i + 1
+    else if a == "-h" || a == "--help" then
+      show_usage := true
+    else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL release-policy: unknown argument %s\", ARGV[1] }", a])?
+      let _ := (print msg)?
+      parse_err := true
+
+  if parse_err then
+    Ok 2
+  else if show_usage then
+    usage ()
+  else if self_test then
+    run_self_test ()
+  else
+    if only != "" && only != "no-publish-in-ci" && only != "no-registry-secret" && only != "receipts-at-tag" then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"FAIL release-policy: unknown gate %s\", ARGV[1] }", only])?
+      let _ := (print msg)?
+      Ok 2
+    else
+      let root := (resolve_repo_root ())?
+      let mut rc := 0
+      if wants_gate only "no-publish-in-ci" then
+        let target := if has_gates_dir then gates_dir else root
+        let g1 := (gate_no_publish_in_ci target false)?
+        rc := if g1 != 0 then 1 else rc
+      else
+        rc := rc
+      if wants_gate only "no-registry-secret" then
+        let g2 := (gate_no_registry_secret false)?
+        rc := if g2 != 0 then 1 else rc
+      else
+        rc := rc
+      if has_tag && wants_gate only "receipts-at-tag" then
+        let g3 := (gate_receipts_at_tag root tag false)?
+        rc := if g3 != 0 then 1 else rc
+      else
+        rc := rc
+      Ok rc
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := print "FAIL release-policy: unexpected runtime or I/O error"
+    exit 1
