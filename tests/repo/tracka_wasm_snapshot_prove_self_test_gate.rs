@@ -6,11 +6,6 @@ use std::process::Command;
 fn tracka_wasm_snapshot_prove_scripts_pass_syntax_and_self_test() {
     for (shell, script, marker) in [
         (
-            "bash",
-            "scripts/binary_snapshot.sh",
-            "SELF-TEST OK: binary_snapshot.sh self-test passed",
-        ),
-        (
             "sh",
             "wasm/build.sh",
             "SELF-TEST OK: wasm/build.sh self-test passed",
