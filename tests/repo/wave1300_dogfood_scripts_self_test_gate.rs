@@ -51,6 +51,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/verify-getting-started-3steps.ruchy",
         "scripts/verify-ptx-timing-receipts.ruchy",
         "scripts/verify-r3-r4-r5-frozen.ruchy",
+        "scripts/verify-tdg-hotspots.ruchy",
+        "scripts/verify-det-math-reference.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])

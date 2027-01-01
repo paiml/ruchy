@@ -1,0 +1,741 @@
+-- Zero-Python verifier for bench/caps/tdg-hotspots.tsv (paiml/ruchy#625).
+--
+-- Enforces non-regression ceilings on structural complexity metrics for
+-- tracked Rust source hotspots using pure Ruchy + POSIX awk (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-tdg-hotspots.ruchy -- --self-test
+--   ruchy run scripts/verify-tdg-hotspots.ruchy -- --check [TSV_PATH] [REPO_ROOT]
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Normalize relative paths with ./ so awk/test never interpret leading '-' as
+-- an option or stdin, or '=' as an awk variable assignment. Rejects "".
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; if (substr(s, 1, 1) == \"/\" || substr(s, 1, 2) == \"./\") printf \"%s\", s; else printf \"./%s\", s }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-tdg-hotspots.ruchy -- --self-test | --check [TSV_PATH] [REPO_ROOT]")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def expected_header (u : ()) : Result Str IoError :=
+  exec_ok "awk" ["BEGIN { printf \"file\\tmax_total_lines\\tmax_code_lines\\tmax_fn_count\\tmax_fn_lines\\tmax_branch_points\" }"]
+
+def validate_cli_path (label : Str) (val : Str) (quiet : Bool) : Result Bool IoError :=
+  if val == "" then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s must not be empty\", ARGV[1] }", label])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s ~ /[[:cntrl:]]/) exit 1; exit 0 }", val])?
+    if c != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s contains disallowed control character: %s\", ARGV[1], ARGV[2] }", label, val])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      Ok true
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  let ok_tmp := (validate_cli_path "TMPDIR" base_tmp_raw false)?
+  if !ok_tmp then
+    Ok ""
+  else
+    let safe_tmp := (safe_awk_path base_tmp_raw)?
+    let (dc, _, _) := (exec "test" ["-d", safe_tmp])?
+    if dc != 0 then
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: TMPDIR does not exist: %s\", ARGV[1] }", safe_tmp])?
+      let _ := (eprint_line msg)?
+      Ok ""
+    else
+      let tmpl := (join_path safe_tmp "verify-tdg-hotspots.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-tdg-hotspots: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def schema_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-tdg-hotspots: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function is_nonneg_int(s) { return (s ~ /^(0|[1-9][0-9]*)$/ && length(s) <= 15) } function is_pos_int(s) { return (s ~ /^[1-9][0-9]*$/ && length(s) <= 15) } function valid_rel_path(p) { if (p == \"\") return 0; if (substr(p, 1, 1) == \"/\") return 0; if (substr(p, length(p), 1) == \"/\") return 0; if (index(p, \"//\") > 0) return 0; if (p !~ /^[A-Za-z0-9_.\\/=-]+$/) return 0; if (p ~ /(^|\\/)\\.\\.?(\\/|$)/) return 0; return 1 } BEGIN { exp_hdr = ENVIRON[\"EXP_HDR\"]; fname = ENVIRON[\"FNAME\"]; aborted = 0; rows = 0 } { if ($0 ~ /[\\000-\\010\\013-\\037\\177]/) fail(\"control character not allowed\"); if ($0 == \"\") fail(\"blank line not allowed\"); if (NR == 1) { if ($0 != exp_hdr) fail(\"unexpected header line\"); next } if (NF != 6) fail(\"expected exactly 6 tab-separated columns, got \" NF); if (!valid_rel_path($1)) fail(\"invalid or unsafe relative file path: \" $1); if ($1 in seen) fail(\"duplicate file entry: \" $1); seen[$1] = 1; if (!is_pos_int($2)) fail(\"max_total_lines must be a positive integer: \" $2); if (!is_nonneg_int($3)) fail(\"max_code_lines must be a non-negative integer: \" $3); if (!is_nonneg_int($4)) fail(\"max_fn_count must be a non-negative integer: \" $4); if (!is_nonneg_int($5)) fail(\"max_fn_lines must be a non-negative integer: \" $5); if (!is_nonneg_int($6)) fail(\"max_branch_points must be a non-negative integer: \" $6); rows++ } END { if (aborted) exit 1; if (rows == 0) { printf(\"verify-tdg-hotspots: %s: zero data rows (anti-vacuity)\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def validate_tsv_schema (tsv_path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_tsv := (safe_awk_path tsv_path)?
+  let (fc, _, _) := (exec "test" ["-f", safe_tsv])?
+  if fc != 0 then
+    if quiet then Ok false else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: missing table: %s\", ARGV[1] }", tsv_path])?
+      let _ := (eprint_line msg)?
+      Ok false
+  else
+    let (rc, _, _) := (exec "test" ["-r", safe_tsv])?
+    if rc != 0 then
+      if quiet then Ok false else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: unreadable table: %s\", ARGV[1] }", tsv_path])?
+        let _ := (eprint_line msg)?
+        Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", safe_tsv])?
+      if sc != 0 then
+        if quiet then Ok false else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: empty table (anti-vacuity): %s\", ARGV[1] }", tsv_path])?
+          let _ := (eprint_line msg)?
+          Ok false
+      else
+        let hdr := (expected_header ())?
+        let exp_kv := (exec_ok "awk" ["BEGIN { printf \"EXP_HDR=%s\", ARGV[1] }", hdr])?
+        let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", tsv_path])?
+        let (ac, _, aerr) := (exec "env" ["LC_ALL=C", exp_kv, fn_kv, "awk", "-F", "\t", schema_awk_program (), safe_tsv])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok false
+        else
+          Ok true
+
+def check_no_symlink_components (root_prefix : Str) (rel_file : Str) : Result Bool IoError :=
+  let (_, parts_raw, _) := (exec "awk" ["BEGIN { n = split(ARGV[1], p, \"/\"); for (i = 1; i <= n; i++) print p[i] }", rel_file])?
+  let mut rest := parts_raw
+  let mut cur := root_prefix
+  let mut ok := true
+  while rest != "" do
+    let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+    let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+    if hc != 0 then
+      ok := false
+      rest := ""
+    else if tc != 0 then
+      ok := false
+      rest := ""
+    else
+      let seg := (strip_nl head_raw)?
+      cur := (join_path cur seg)?
+      let (lc, _, _) := (exec "test" ["-L", cur])?
+      if lc == 0 then
+        ok := false
+        rest := ""
+      else
+        rest := tail_raw
+  Ok ok
+
+def measure_rust_awk_program (u : ()) : Str :=
+  "function strip_code(line, i, n, c, c2, out, k, h, prev, m, rest) { n = length(line); out = \"\"; i = 1; while (i <= n) { c = substr(line, i, 1); c2 = substr(line, i, 2); if (block_depth > 0) { if (c2 == \"/*\") { block_depth++; i += 2; continue } if (c2 == \"*/\") { block_depth--; out = out \" \"; i += 2; continue } i++; continue } if (in_raw) { if (c == \"\\\"\") { m = 0; while (m < raw_hashes && i + 1 + m <= n && substr(line, i + 1 + m, 1) == \"#\") { m++ } if (m == raw_hashes) { in_raw = 0; raw_hashes = 0; out = out \" \"; i += 1 + m; continue } } i++; continue } if (in_str) { if (c == \"\\\\\") { i += 2; continue } if (c == \"\\\"\") { in_str = 0; out = out \" \" } i++; continue } if (c2 == \"//\") { break } if (c2 == \"/*\") { block_depth = 1; out = out \" \"; i += 2; continue } if (c == \"r\") { prev = (i > 1) ? substr(line, i - 1, 1) : \"\"; if (prev == \"\" || prev !~ /[A-Za-z0-9_]/ || ((prev == \"b\" || prev == \"c\") && (i == 2 || substr(line, i - 2, 1) !~ /[A-Za-z0-9_]/))) { k = i + 1; h = 0; while (k <= n && substr(line, k, 1) == \"#\") { h++; k++ } if (k <= n && substr(line, k, 1) == \"\\\"\") { in_raw = 1; raw_hashes = h; saw_lit = 1; out = out \" \"; i = k + 1; continue } } } if (c == \"\\\"\") { in_str = 1; saw_lit = 1; out = out \" \"; i++; continue } if (c == \"\\047\") { if (substr(line, i + 1, 1) == \"\\\\\") { k = i + 3; while (k <= n && k <= i + 32 && substr(line, k, 1) != \"\\047\") { k++ } if (k <= n && substr(line, k, 1) == \"\\047\") { saw_lit = 1; out = out \" \"; i = k + 1; continue } } else if (i + 2 <= n && substr(line, i + 2, 1) == \"\\047\") { saw_lit = 1; out = out \" \"; i += 3; continue } else { rest = substr(line, i + 1, 5); if (rest ~ /^[\\302-\\337][\\200-\\277]\\047/) { saw_lit = 1; out = out \" \"; i += 4; continue } else if (rest ~ /^[\\340-\\357][\\200-\\277][\\200-\\277]\\047/) { saw_lit = 1; out = out \" \"; i += 5; continue } else if (rest ~ /^[\\360-\\364][\\200-\\277][\\200-\\277][\\200-\\277]\\047/) { saw_lit = 1; out = out \" \"; i += 6; continue } } } out = out c; i++ } return out } function count_branches(s, t, c) { c = 0; t = s; c += gsub(/&&/, \" \", t); c += gsub(/\\|\\|/, \" \", t); c += gsub(/\\?/, \" \", t); t = \" \" t \" \"; while (match(t, /[^A-Za-z0-9_.#](if|match|while|for|loop)[^A-Za-z0-9_]/)) { c++; t = substr(t, RSTART + RLENGTH - 1) } return c } BEGIN { code_lines = 0; fn_count = 0; max_fn = 0; branches = 0; in_fn = 0; fn_opened = 0; depth = 0; sig_paren = 0; sig_bracket = 0; sig_angle = 0; sig_brace = 0; fn_start = 0; in_str = 0; in_raw = 0; raw_hashes = 0; block_depth = 0 } { sub(/\\r$/, \"\"); started_in_lit = (in_str || in_raw); saw_lit = 0; trimmed = $0; sub(/^[ \\t]+/, \"\", trimmed); clean = strip_code($0); clean_trim = clean; gsub(/[ \\t]+/, \"\", clean_trim); if (started_in_lit || saw_lit) { code_lines++ } else if (trimmed != \"\" && substr(trimmed, 1, 2) != \"//\" && clean_trim != \"\") { code_lines++ } branches += count_branches(clean); scan_line = clean; if (!started_in_lit) { fn_cand = clean; sub(/^[ \\t]+/, \"\", fn_cand); while (fn_cand ~ /^#\\[[^]]*\\][ \\t]*/) { sub(/^#\\[[^]]*\\][ \\t]*/, \"\", fn_cand) } if (fn_cand ~ /^(pub(\\([^)]*\\))?[ \\t]+)?(const[ \\t]+)?(async[ \\t]+)?(unsafe[ \\t]+)?(extern[ \\t]+)?fn[ \\t]+(r#)?[A-Za-z_][A-Za-z0-9_]*([ \\t]*[(<]|[ \\t]*$)/) { fn_count++; if (!in_fn) { in_fn = 1; fn_opened = 0; depth = 0; sig_paren = 0; sig_bracket = 0; sig_angle = 0; sig_brace = 0; fn_start = NR; scan_line = fn_cand } } } if (in_fn) { n = length(scan_line); for (i = 1; i <= n; i++) { ch = substr(scan_line, i, 1); if (!fn_opened) { if (sig_brace > 0) { if (ch == \"{\") { sig_brace++ } else if (ch == \"}\") { sig_brace-- } } else if (ch == \"(\") { sig_paren++ } else if (ch == \")\" && sig_paren > 0) { sig_paren-- } else if (ch == \"[\") { sig_bracket++ } else if (ch == \"]\" && sig_bracket > 0) { sig_bracket-- } else if (ch == \"<\" && sig_paren == 0 && sig_bracket == 0) { sig_angle++ } else if (ch == \">\" && sig_paren == 0 && sig_bracket == 0 && sig_angle > 0) { prev_ch = (i > 1) ? substr(scan_line, i - 1, 1) : \"\"; if (prev_ch != \"-\" && prev_ch != \"=\") { sig_angle-- } } else if (ch == \"{\") { if (sig_paren == 0 && sig_bracket == 0 && sig_angle == 0) { fn_opened = 1; depth = 1 } else { sig_brace = 1 } } else if (ch == \";\" && sig_paren == 0 && sig_bracket == 0 && sig_angle == 0) { span = NR - fn_start + 1; if (span > max_fn) max_fn = span; in_fn = 0; break } } else { if (ch == \"{\") { depth++ } else if (ch == \"}\") { depth--; if (depth <= 0) { span = NR - fn_start + 1; if (span > max_fn) max_fn = span; in_fn = 0; fn_opened = 0; depth = 0; break } } } } } } END { if (in_fn) { span = NR - fn_start + 1; if (span > max_fn) max_fn = span } printf \"%d\\t%d\\t%d\\t%d\\t%d\\n\", NR, code_lines, fn_count, max_fn, branches }"
+
+def compare_metrics_awk_program (u : ()) : Str :=
+  "BEGIN { split(ARGV[1], m, \"\\t\"); split(ARGV[2], c, \"\\t\"); rel = c[1]; v = 0; if (m[1] + 0 > c[2] + 0) { printf \"verify-tdg-hotspots: FAIL %s: total_lines=%d exceeds max_total_lines=%d\\n\", rel, m[1] + 0, c[2] + 0 > \"/dev/stderr\"; v++ } if (m[2] + 0 > c[3] + 0) { printf \"verify-tdg-hotspots: FAIL %s: code_lines=%d exceeds max_code_lines=%d\\n\", rel, m[2] + 0, c[3] + 0 > \"/dev/stderr\"; v++ } if (m[3] + 0 > c[4] + 0) { printf \"verify-tdg-hotspots: FAIL %s: fn_count=%d exceeds max_fn_count=%d\\n\", rel, m[3] + 0, c[4] + 0 > \"/dev/stderr\"; v++ } if (m[4] + 0 > c[5] + 0) { printf \"verify-tdg-hotspots: FAIL %s: max_fn_lines=%d exceeds max_fn_lines=%d\\n\", rel, m[4] + 0, c[5] + 0 > \"/dev/stderr\"; v++ } if (m[5] + 0 > c[6] + 0) { printf \"verify-tdg-hotspots: FAIL %s: branch_points=%d exceeds max_branch_points=%d\\n\", rel, m[5] + 0, c[6] + 0 > \"/dev/stderr\"; v++ } exit v }"
+
+def run_check (tsv_path : Str) (repo_root : Str) (quiet : Bool) : Result Int IoError :=
+  let ok_tsv := (validate_cli_path "TSV_PATH" tsv_path quiet)?
+  if !ok_tsv then
+    Ok 1
+  else
+    let ok_root := (validate_cli_path "REPO_ROOT" repo_root quiet)?
+    if !ok_root then
+      Ok 1
+    else
+      let safe_root := (safe_awk_path repo_root)?
+      let (dc, _, _) := (exec "test" ["-d", safe_root])?
+      if dc != 0 then
+        if quiet then Ok 1 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: missing repo root directory: %s\", ARGV[1] }", repo_root])?
+          let _ := (eprint_line msg)?
+          Ok 1
+      else
+        let ok_schema := (validate_tsv_schema tsv_path quiet)?
+        if !ok_schema then
+          Ok 1
+        else
+          let root_prefix := (exec_ok "awk" ["BEGIN { r = ARGV[1]; sub(/\\/+$/, \"\", r); if (r == \"\") r = \"/\"; printf \"%s\", r }", safe_root])?
+          let safe_tsv := (safe_awk_path tsv_path)?
+          let (rc, rows_raw, _) := (exec "env" ["LC_ALL=C", "awk", "NR > 1 { print }", safe_tsv])?
+          if rc != 0 then
+            Ok 1
+          else
+            let mut rest := rows_raw
+            let mut checked := 0
+            let mut failures := 0
+            while rest != "" do
+              let (hc, head_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR == 1 { print }"])?
+              let (tc, tail_raw, _) := (pipe "printf" ["%s", rest] "awk" ["NR > 1 { print }"])?
+              if hc != 0 then
+                failures := failures + 1
+                rest := ""
+              else if tc != 0 then
+                failures := failures + 1
+                rest := ""
+              else
+                let row := (strip_nl head_raw)?
+                if row != "" then
+                  let rel_file := (exec_ok "awk" ["-F", "\t", "BEGIN { split(ARGV[1], a, \"\\t\"); printf \"%s\", a[1] }", row])?
+                  let target := (join_path root_prefix rel_file)?
+                  let sym_ok := (check_no_symlink_components root_prefix rel_file)?
+                  if !sym_ok then
+                    let _ := if quiet then 0 else
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s: symlink component not permitted\", ARGV[1] }", rel_file])?
+                      (eprint_line msg)?
+                    failures := failures + 1
+                    rest := tail_raw
+                  else
+                    let safe_target := (safe_awk_path target)?
+                    let (tfc, _, _) := (exec "test" ["-f", safe_target])?
+                    let (trc, _, _) := (exec "test" ["-r", safe_target])?
+                    if tfc != 0 then
+                      let _ := if quiet then 0 else
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s: missing or unreadable target file\", ARGV[1] }", rel_file])?
+                        (eprint_line msg)?
+                      failures := failures + 1
+                      rest := tail_raw
+                    else if trc != 0 then
+                      let _ := if quiet then 0 else
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s: missing or unreadable target file\", ARGV[1] }", rel_file])?
+                        (eprint_line msg)?
+                      failures := failures + 1
+                      rest := tail_raw
+                    else
+                      let (mc, metrics_raw, _) := (exec "env" ["LC_ALL=C", "awk", measure_rust_awk_program (), safe_target])?
+                      if mc != 0 then
+                        let _ := if quiet then 0 else
+                          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: %s: measurement failed\", ARGV[1] }", rel_file])?
+                          (eprint_line msg)?
+                        failures := failures + 1
+                        rest := tail_raw
+                      else
+                        let metrics := (strip_nl metrics_raw)?
+                        checked := checked + 1
+                        let (vc, _, verr) := (exec "env" ["LC_ALL=C", "awk", compare_metrics_awk_program (), metrics, row])?
+                        if vc != 0 then
+                          let _ := if quiet then 0 else (eprint_raw verr)?
+                          failures := failures + vc
+                          rest := tail_raw
+                        else
+                          rest := tail_raw
+                else
+                  rest := tail_raw
+            if checked == 0 then
+              if failures == 0 then
+                if quiet then Ok 1 else
+                  let _ := (eprint_line "verify-tdg-hotspots: zero files checked (anti-vacuity)")?
+                  Ok 1
+              else
+                if quiet then Ok 1 else
+                  let fs := (int_to_str failures)?
+                  let cs := (int_to_str checked)?
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: FAILED (%d violations across %d tracked files)\", ARGV[1] + 0, ARGV[2] + 0 }", fs, cs])?
+                  let _ := (eprint_line msg)?
+                  Ok 1
+            else if failures > 0 then
+              if quiet then Ok 1 else
+                let fs := (int_to_str failures)?
+                let cs := (int_to_str checked)?
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: FAILED (%d violations across %d tracked files)\", ARGV[1] + 0, ARGV[2] + 0 }", fs, cs])?
+                let _ := (eprint_line msg)?
+                Ok 1
+            else
+              if quiet then Ok 0 else
+                let cs := (int_to_str checked)?
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: OK (%d files checked against %s)\", ARGV[1] + 0, ARGV[2] }", cs, tsv_path])?
+                let _ := (print msg)?
+                Ok 0
+
+def expect_fail_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected failure but succeeded\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_pass_rc (label : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"self-test FAIL (%s): expected pass but failed\", ARGV[1] }", label])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def write_fmt (out_path : Str) (awk_prog : Str) (arg1 : Str) : Result Int IoError :=
+  let body := (exec_ok "awk" [awk_prog, arg1])?
+  let _ := (write_file out_path body)?
+  Ok 0
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let mut pass := 0
+  let mut cases_total := 0
+  let hdr := (expected_header ())?
+
+  let repo := (join_path tmp_work "repo")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path repo "src")?])?
+
+  -- Sample Rust file with known exact metrics:
+  -- total_lines=12, code_lines=10, fn_count=2, max_fn_lines=7, branch_points=4 (if, &&, ||, ?)
+  let sample := (join_path repo "src/sample.rs")?
+  let sample_body := "// leading comment\npub fn alpha(x: i64, y: i64) -> Result<i64, i64> {\n    if x > 0 && y > 0 || x == 42 {\n        Ok(helper(x)?)\n    } else {\n        Err(0)\n    }\n}\n\nfn helper(v: i64) -> Result<i64, i64> {\n    Ok(v + 1)\n}\n"
+  let _ := (write_file sample sample_body)?
+
+  let good_tsv := (join_path tmp_work "good.tsv")?
+  let _ := (write_fmt good_tsv "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+
+  -- 1. Missing table
+  let ok1 := (expect_fail_rc "missing-table" (run_main_argv ["--check", (join_path tmp_work "does-not-exist.tsv")?, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok1 then pass + 1 else pass
+
+  -- 2. Empty (0-byte) table anti-vacuity
+  let empty_tsv := (join_path tmp_work "empty.tsv")?
+  let _ := (write_file empty_tsv "")?
+  let ok2 := (expect_fail_rc "empty-table" (run_main_argv ["--check", empty_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok2 then pass + 1 else pass
+
+  -- 3. Header-only (0-row) table anti-vacuity
+  let hdr_only := (join_path tmp_work "hdr-only.tsv")?
+  let _ := (write_fmt hdr_only "BEGIN { printf \"%s\\n\", ARGV[1] }" hdr)?
+  let ok3 := (expect_fail_rc "zero-row-table" (run_main_argv ["--check", hdr_only, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok3 then pass + 1 else pass
+
+  -- 4. Bad header
+  let bad_hdr := (join_path tmp_work "bad-hdr.tsv")?
+  let _ := (write_fmt bad_hdr "BEGIN { printf \"file\\ttotal\\tcode\\tfns\\tmax_fn\\tbranches\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\\n\" }" hdr)?
+  let ok4 := (expect_fail_rc "bad-header" (run_main_argv ["--check", bad_hdr, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok4 then pass + 1 else pass
+
+  -- 5. Wrong column count
+  let bad_cols := (join_path tmp_work "bad-cols.tsv")?
+  let _ := (write_fmt bad_cols "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\n\", ARGV[1] }" hdr)?
+  let ok5 := (expect_fail_rc "wrong-columns" (run_main_argv ["--check", bad_cols, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok5 then pass + 1 else pass
+
+  -- 6. CRLF / control char in table
+  let crlf_tsv := (join_path tmp_work "crlf.tsv")?
+  let _ := (write_fmt crlf_tsv "BEGIN { printf \"%s\\r\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\\r\\n\", ARGV[1] }" hdr)?
+  let ok6 := (expect_fail_rc "crlf-control-char" (run_main_argv ["--check", crlf_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok6 then pass + 1 else pass
+
+  -- 7-10. Non-integer, negative, leading-zero, and zero max_total_lines ceilings
+  let non_int := (join_path tmp_work "non-int.tsv")?
+  let _ := (write_fmt non_int "BEGIN { printf \"%s\\nsrc/sample.rs\\tabc\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok7 := (expect_fail_rc "non-integer-ceiling" (run_main_argv ["--check", non_int, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok7 then pass + 1 else pass
+
+  let neg_ceil := (join_path tmp_work "neg-ceil.tsv")?
+  let _ := (write_fmt neg_ceil "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t-1\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok8 := (expect_fail_rc "negative-ceiling" (run_main_argv ["--check", neg_ceil, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok8 then pass + 1 else pass
+
+  let lead_zero := (join_path tmp_work "lead-zero.tsv")?
+  let _ := (write_fmt lead_zero "BEGIN { printf \"%s\\nsrc/sample.rs\\t012\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok9 := (expect_fail_rc "leading-zero-ceiling" (run_main_argv ["--check", lead_zero, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok9 then pass + 1 else pass
+
+  let zero_total := (join_path tmp_work "zero-total.tsv")?
+  let _ := (write_fmt zero_total "BEGIN { printf \"%s\\nsrc/sample.rs\\t0\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok10 := (expect_fail_rc "zero-total-lines-ceiling" (run_main_argv ["--check", zero_total, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok10 then pass + 1 else pass
+
+  -- 11. Duplicate file entry
+  let dup_tsv := (join_path tmp_work "dup.tsv")?
+  let _ := (write_fmt dup_tsv "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok11 := (expect_fail_rc "duplicate-file-entry" (run_main_argv ["--check", dup_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok11 then pass + 1 else pass
+
+  -- 12-14. Path traversal and absolute path rejection
+  let trav1 := (join_path tmp_work "trav1.tsv")?
+  let _ := (write_fmt trav1 "BEGIN { printf \"%s\\n../repo/src/sample.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok12 := (expect_fail_rc "path-traversal-leading" (run_main_argv ["--check", trav1, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok12 then pass + 1 else pass
+
+  let trav2 := (join_path tmp_work "trav2.tsv")?
+  let _ := (write_fmt trav2 "BEGIN { printf \"%s\\nsrc/../src/sample.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok13 := (expect_fail_rc "path-traversal-embedded" (run_main_argv ["--check", trav2, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok13 then pass + 1 else pass
+
+  let abs_p := (join_path tmp_work "abs.tsv")?
+  let _ := (write_fmt abs_p "BEGIN { printf \"%s\\n/etc/hosts\\t9999\\t9999\\t9999\\t9999\\t9999\\n\", ARGV[1] }" hdr)?
+  let ok14 := (expect_fail_rc "absolute-path-rejected" (run_main_argv ["--check", abs_p, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok14 then pass + 1 else pass
+
+  -- 15. Missing target file
+  let miss_target := (join_path tmp_work "miss-target.tsv")?
+  let _ := (write_fmt miss_target "BEGIN { printf \"%s\\nsrc/missing.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok15 := (expect_fail_rc "missing-target-file" (run_main_argv ["--check", miss_target, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok15 then pass + 1 else pass
+
+  -- 16-17. Leaf symlink and intermediate directory symlink escape rejected
+  let _ := (exec_ok "ln" ["-sfn", "--", sample, (join_path repo "src/link.rs")?])?
+  let sym_tsv := (join_path tmp_work "sym.tsv")?
+  let _ := (write_fmt sym_tsv "BEGIN { printf \"%s\\nsrc/link.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok16 := (expect_fail_rc "symlink-leaf-rejected" (run_main_argv ["--check", sym_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok16 then pass + 1 else pass
+
+  let outside := (join_path tmp_work "outside")?
+  let _ := (exec_ok "mkdir" ["-p", "--", outside])?
+  let _ := (exec_ok "cp" ["--", sample, (join_path outside "escaped.rs")?])?
+  let _ := (exec_ok "ln" ["-sfn", "--", outside, (join_path repo "esc")?])?
+  let dir_sym_tsv := (join_path tmp_work "dir-sym.tsv")?
+  let _ := (write_fmt dir_sym_tsv "BEGIN { printf \"%s\\nesc/escaped.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok17 := (expect_fail_rc "symlink-parent-dir-rejected" (run_main_argv ["--check", dir_sym_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok17 then pass + 1 else pass
+
+  -- 18-22. Over-ceiling regression in each of the 5 metric columns individually
+  let over_total := (join_path tmp_work "over-total.tsv")?
+  let _ := (write_fmt over_total "BEGIN { printf \"%s\\nsrc/sample.rs\\t11\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok18 := (expect_fail_rc "over-ceiling-total-lines" (run_main_argv ["--check", over_total, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok18 then pass + 1 else pass
+
+  let over_code := (join_path tmp_work "over-code.tsv")?
+  let _ := (write_fmt over_code "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t9\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok19 := (expect_fail_rc "over-ceiling-code-lines" (run_main_argv ["--check", over_code, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok19 then pass + 1 else pass
+
+  let over_fns := (join_path tmp_work "over-fns.tsv")?
+  let _ := (write_fmt over_fns "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t1\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let ok20 := (expect_fail_rc "over-ceiling-fn-count" (run_main_argv ["--check", over_fns, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok20 then pass + 1 else pass
+
+  let over_maxfn := (join_path tmp_work "over-maxfn.tsv")?
+  let _ := (write_fmt over_maxfn "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t6\\t4\\n\", ARGV[1] }" hdr)?
+  let ok21 := (expect_fail_rc "over-ceiling-max-fn-lines" (run_main_argv ["--check", over_maxfn, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok21 then pass + 1 else pass
+
+  let over_branch := (join_path tmp_work "over-branch.tsv")?
+  let _ := (write_fmt over_branch "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t3\\n\", ARGV[1] }" hdr)?
+  let ok22 := (expect_fail_rc "over-ceiling-branch-points" (run_main_argv ["--check", over_branch, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok22 then pass + 1 else pass
+
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+
+  -- 23-24. Relative dash-prefixed TMPDIR and dash-prefixed TSV/repo paths (real child env -C)
+  let dash_dir := (join_path tmp_work "-dash-tmp")?
+  let _ := (exec_ok "mkdir" ["-p", "--", (join_path dash_dir "-repo/src")?])?
+  let _ := (exec_ok "cp" ["--", sample, (join_path dash_dir "-repo/src/sample.rs")?])?
+  let _ := (exec_ok "cp" ["--", good_tsv, (join_path dash_dir "-caps.tsv")?])?
+  let rc23 := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "run", self_script, "--", "--check", "-dash-tmp/-caps.tsv", "-dash-tmp/-repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "--check", "-dash-tmp/-caps.tsv", "-dash-tmp/-repo"])?
+    c
+  let ok23 := (expect_pass_rc "dash-prefixed-tmpdir-and-paths" rc23)?
+  cases_total := cases_total + 1
+  pass := if ok23 then pass + 1 else pass
+
+  let _ := (exec_ok "cp" ["--", over_total, (join_path dash_dir "-bad.tsv")?])?
+  let rc24 := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "run", self_script, "--", "--check", "-dash-tmp/-bad.tsv", "-dash-tmp/-repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, "TMPDIR=-dash-tmp", self_exe, "--check", "-dash-tmp/-bad.tsv", "-dash-tmp/-repo"])?
+    c
+  let ok24 := (expect_fail_rc "dash-prefixed-over-ceiling-fails" rc24)?
+  cases_total := cases_total + 1
+  pass := if ok24 then pass + 1 else pass
+
+  -- 25-27. '='-containing filenames (awk variable-assignment injection hardening)
+  let eq_tsv := (join_path tmp_work "var=val.tsv")?
+  let bad_eq_tsv := (join_path tmp_work "bad=0")?
+  let _ := (exec_ok "cp" ["--", good_tsv, eq_tsv])?
+  let _ := (write_fmt bad_eq_tsv "BEGIN { printf \"%s\\nsrc/sample.rs\\tNOT_INT\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+  let _ := (exec_ok "cp" ["--", sample, (join_path repo "src/a=b.rs")?])?
+  let eq_target_tsv := (join_path tmp_work "eq-target.tsv")?
+  let _ := (write_fmt eq_target_tsv "BEGIN { printf \"%s\\nsrc/a=b.rs\\t12\\t10\\t2\\t7\\t4\\n\", ARGV[1] }" hdr)?
+
+  let rc25 := if self_script != "" then
+    let (c, _, _) := (exec "env" ["-C", tmp_work, self_exe, "run", self_script, "--", "--check", "var=val.tsv", "repo"])?
+    c
+  else
+    let (c, _, _) := (exec "env" ["-C", tmp_work, self_exe, "--check", "var=val.tsv", "repo"])?
+    c
+  let ok25 := (expect_pass_rc "equals-in-tsv-filename" rc25)?
+  cases_total := cases_total + 1
+  pass := if ok25 then pass + 1 else pass
+
+  let rc26 := if self_script != "" then
+    let (c, _, _) := (pipe "cat" ["--", good_tsv] "env" ["-C", tmp_work, self_exe, "run", self_script, "--", "--check", "bad=0", "repo"])?
+    c
+  else
+    let (c, _, _) := (pipe "cat" ["--", good_tsv] "env" ["-C", tmp_work, self_exe, "--check", "bad=0", "repo"])?
+    c
+  let ok26 := (expect_fail_rc "equals-corrupt-tsv-with-valid-stdin" rc26)?
+  cases_total := cases_total + 1
+  pass := if ok26 then pass + 1 else pass
+
+  let ok27 := (expect_pass_rc "equals-in-target-filename" (run_main_argv ["--check", eq_target_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok27 then pass + 1 else pass
+
+  -- 28-33. No-trailing-newline TSV, explicit empty CLI args, and CLI newline rejection
+  let no_nl_over := (join_path tmp_work "no-nl-over.tsv")?
+  let _ := (write_fmt no_nl_over "BEGIN { printf \"%s\\nsrc/sample.rs\\t11\\t10\\t2\\t7\\t4\", ARGV[1] }" hdr)?
+  let ok28 := (expect_fail_rc "no-trailing-newline-over-ceiling" (run_main_argv ["--check", no_nl_over, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok28 then pass + 1 else pass
+
+  let no_nl_ok := (join_path tmp_work "no-nl-ok.tsv")?
+  let _ := (write_fmt no_nl_ok "BEGIN { printf \"%s\\nsrc/sample.rs\\t12\\t10\\t2\\t7\\t4\", ARGV[1] }" hdr)?
+  let ok29 := (expect_pass_rc "no-trailing-newline-exact-pass" (run_main_argv ["--check", no_nl_ok, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok29 then pass + 1 else pass
+
+  let ok30 := (expect_fail_rc "cli-empty-tsv-arg" (run_main_argv ["--check", "", repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok30 then pass + 1 else pass
+
+  let ok31 := (expect_fail_rc "cli-empty-repo-arg" (run_main_argv ["--check", good_tsv, ""] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok31 then pass + 1 else pass
+
+  let nl_tsv := (exec_ok "awk" ["BEGIN { printf \"good.tsv\\nextra\" }"])?
+  let ok32 := (expect_fail_rc "cli-newline-in-tsv-path" (run_main_argv ["--check", nl_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok32 then pass + 1 else pass
+
+  let nl_repo := (exec_ok "awk" ["BEGIN { printf \"repo\\nextra\" }"])?
+  let ok33 := (expect_fail_rc "cli-newline-in-repo-root" (run_main_argv ["--check", good_tsv, nl_repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok33 then pass + 1 else pass
+
+  -- 34-36. Metric edge cases: [u8; 4] & const-generic sigs, raw/C-raw strings, UTF-8 & escaped char literals, block comments, #[inline]/r# fn
+  let tricky := (join_path repo "src/tricky.rs")?
+  let tricky_body := (exec_ok "awk" ["BEGIN { sq = \"\\047\"; printf \"/* block comment\\nfn fake() { if a && b }\\n*/\\npub fn arr_ret() -> [u8; 4] {\\n    let a = r#\\\"foo \\\"if x && y {\\\" bar\\\"#;\\n    let b = (%s\\\\%s%s, %s{%s, %s\\303\\251%s, %s\\\"%s);\\n    let c = \\\"multi\\nif x && y || z\\nfn fake2() {}\\\";\\n    let cr = cr#\\\"raw c string \\\\\\\"#;\\n    let d = r\\\"/\\\\\\\"; if a.len() > 0 { [0, 0, 0, 0] } else { [1, 1, 1, 1] }\\n}\\n#[inline] pub fn r#match<const N: usize = { 1 + 1 }>() -> usize {\\n    N\\n}\\n\", sq, sq, sq, sq, sq, sq, sq, sq, sq }"])?
+  let _ := (write_file tricky tricky_body)?
+  -- Expected: total=15, code=12 (lines 4..15), fn_count=2, max_fn_lines=9 (lines 4..12), branch_points=1
+  let tricky_ok := (join_path tmp_work "tricky-ok.tsv")?
+  let _ := (write_fmt tricky_ok "BEGIN { printf \"%s\\nsrc/tricky.rs\\t15\\t12\\t2\\t9\\t1\\n\", ARGV[1] }" hdr)?
+  let ok34 := (expect_pass_rc "tricky-rust-metrics-exact" (run_main_argv ["--check", tricky_ok, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok34 then pass + 1 else pass
+
+  let tricky_over_fn := (join_path tmp_work "tricky-over-fn.tsv")?
+  let _ := (write_fmt tricky_over_fn "BEGIN { printf \"%s\\nsrc/tricky.rs\\t15\\t12\\t2\\t8\\t1\\n\", ARGV[1] }" hdr)?
+  let ok35 := (expect_fail_rc "tricky-array-sig-max-fn-ratcheted" (run_main_argv ["--check", tricky_over_fn, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok35 then pass + 1 else pass
+
+  let tricky_over_cnt := (join_path tmp_work "tricky-over-cnt.tsv")?
+  let _ := (write_fmt tricky_over_cnt "BEGIN { printf \"%s\\nsrc/tricky.rs\\t15\\t12\\t1\\t9\\t1\\n\", ARGV[1] }" hdr)?
+  let ok36 := (expect_fail_rc "tricky-inline-raw-ident-fn-counted" (run_main_argv ["--check", tricky_over_cnt, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok36 then pass + 1 else pass
+
+  -- 37-40. Adversarial signature & CRLF regressions: [u8; 1 << 4], const-generic { < / => }, #[attr(a < b)], CRLF .rs
+  let sig_adv := (join_path repo "src/sig_adv.rs")?
+  let sig_adv_body := "pub fn buf_fn(x: [u8; 1 << 4]) -> usize {\n    x.len()\n}\npub fn cm<const N: usize = { match 1 { 0 => { 1 }, _ => if 1 < 2 { 3 } else { 4 } } }>() -> usize {\n    let a = N;\n    let b = a + 1;\n    let c = b + 2;\n    c\n}\n#[my_attr(a < b)] pub fn attr_fn() -> usize {\n    1\n}\n"
+  let _ := (write_file sig_adv sig_adv_body)?
+  -- Expected: total=12, code=12, fn_count=3, max_fn_lines=6 (cm lines 4..9), branch_points=2 (match + if on line 4)
+  let sig_adv_ok := (join_path tmp_work "sig-adv-ok.tsv")?
+  let _ := (write_fmt sig_adv_ok "BEGIN { printf \"%s\\nsrc/sig_adv.rs\\t12\\t12\\t3\\t6\\t2\\n\", ARGV[1] }" hdr)?
+  let ok37 := (expect_pass_rc "adversarial-sig-exact" (run_main_argv ["--check", sig_adv_ok, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok37 then pass + 1 else pass
+
+  let sig_adv_over := (join_path tmp_work "sig-adv-over.tsv")?
+  let _ := (write_fmt sig_adv_over "BEGIN { printf \"%s\\nsrc/sig_adv.rs\\t12\\t12\\t3\\t5\\t2\\n\", ARGV[1] }" hdr)?
+  let ok38 := (expect_fail_rc "adversarial-sig-max-fn-ratcheted" (run_main_argv ["--check", sig_adv_over, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok38 then pass + 1 else pass
+
+  let crlf_rs := (join_path repo "src/crlf_src.rs")?
+  let crlf_rs_body := (exec_ok "awk" ["BEGIN { printf \"pub fn crlf_fn\\r\\n() -> usize {\\r\\n\\r\\n    1\\r\\n}\\r\\n\" }"])?
+  let _ := (write_file crlf_rs crlf_rs_body)?
+  -- Expected: total=5, code=4 (blank CRLF line excluded), fn_count=1, max_fn_lines=5, branch_points=0
+  let crlf_rs_ok := (join_path tmp_work "crlf-rs-ok.tsv")?
+  let _ := (write_fmt crlf_rs_ok "BEGIN { printf \"%s\\nsrc/crlf_src.rs\\t5\\t4\\t1\\t5\\t0\\n\", ARGV[1] }" hdr)?
+  let ok39 := (expect_pass_rc "crlf-rust-source-exact" (run_main_argv ["--check", crlf_rs_ok, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok39 then pass + 1 else pass
+
+  let crlf_rs_over := (join_path tmp_work "crlf-rs-over.tsv")?
+  let _ := (write_fmt crlf_rs_over "BEGIN { printf \"%s\\nsrc/crlf_src.rs\\t5\\t4\\t1\\t4\\t0\\n\", ARGV[1] }" hdr)?
+  let ok40 := (expect_fail_rc "crlf-rust-source-max-fn-ratcheted" (run_main_argv ["--check", crlf_rs_over, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok40 then pass + 1 else pass
+
+  -- 41-42. Exact-boundary pass and relaxed-ceiling pass
+  let ok41 := (expect_pass_rc "exact-boundary-pass" (run_main_argv ["--check", good_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok41 then pass + 1 else pass
+
+  let slack_tsv := (join_path tmp_work "slack.tsv")?
+  let _ := (write_fmt slack_tsv "BEGIN { printf \"%s\\nsrc/sample.rs\\t20\\t20\\t5\\t10\\t10\\n\", ARGV[1] }" hdr)?
+  let ok42 := (expect_pass_rc "under-ceiling-pass" (run_main_argv ["--check", slack_tsv, repo] true)?)?
+  cases_total := cases_total + 1
+  pass := if ok42 then pass + 1 else pass
+
+  let pass_s := (int_to_str pass)?
+  let cases_total_s := (int_to_str cases_total)?
+  if pass != cases_total then
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: --self-test FAIL (%d/%d cases)\", ARGV[1] + 0, ARGV[2] + 0 }", pass_s, cases_total_s])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-tdg-hotspots: --self-test PASS (%d/%d cases)\", ARGV[1] + 0, ARGV[2] + 0 }", pass_s, cases_total_s])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-tdg-hotspots: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--self-test" then
+      if argv.len == 1 then
+        run_self_test ()
+      else
+        usage_err quiet
+    else if mode == "--check" then
+      if argv.len == 1 then
+        run_check "bench/caps/tdg-hotspots.tsv" "." quiet
+      else if argv.len == 2 then
+        run_check argv[1] "." quiet
+      else if argv.len == 3 then
+        run_check argv[1] argv[2] quiet
+      else
+        usage_err quiet
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-tdg-hotspots: unexpected runtime or I/O error"
+    exit 1
