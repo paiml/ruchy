@@ -47,6 +47,8 @@ fn wave1300_all_paiml_dogfood_and_verifier_scripts_pass_syntax_and_self_test() {
         "scripts/bench-vs-rust-hot.ruchy",
         "scripts/verify-readme-shacl.ruchy",
         "scripts/verify-lang-next-corpus.ruchy",
+        "scripts/verify-release-caps-ratchet.ruchy",
+        "scripts/verify-getting-started-3steps.ruchy",
     ] {
         let chk = Command::new(bin)
             .args(["check", rscript])

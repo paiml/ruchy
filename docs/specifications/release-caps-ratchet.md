@@ -1,9 +1,9 @@
 # Release Caps Ratchet and Nightly Quiet-Host Gate Specification
 
-- **Status**: Specification and self-testing shell verifier (`paiml/ruchy#675`).
+- **Status**: Specification and self-testing Ruchy verifier (`paiml/ruchy#675`).
 - **Target Milestone**: `v5.24.0`
 - **Caps Table**: `bench/caps/limits.tsv` (`<machine>\t<measure>\t<limit>`)
-- **Verifier**: `scripts/verify-release-caps-ratchet.sh` (zero-Python `bash` + `awk`, self-testing)
+- **Verifier**: `scripts/verify-release-caps-ratchet.ruchy` (zero-Python Ruchy + `awk`, self-testing)
 
 ---
 
@@ -61,17 +61,17 @@ For every `<machine>\t<measure>` row in `bench/caps/limits.tsv`:
 
 ## 4. Verifier CLI Contract
 
-`scripts/verify-release-caps-ratchet.sh` is a zero-Python `bash` + `awk` script supporting three modes:
+`scripts/verify-release-caps-ratchet.ruchy` is a zero-Python Ruchy + `awk` script supporting three modes:
 
 ```sh
 # 1. Self-test all failure and success modes against isolated temporary fixtures
-scripts/verify-release-caps-ratchet.sh --self-test
+ruchy run scripts/verify-release-caps-ratchet.ruchy -- --self-test
 
 # 2. Validate bench/caps/limits.tsv schema, non-emptiness, and key uniqueness
-scripts/verify-release-caps-ratchet.sh --check-limits bench/caps/limits.tsv
+ruchy run scripts/verify-release-caps-ratchet.ruchy -- --check-limits bench/caps/limits.tsv
 
 # 3. Evaluate a release-cut ratchet with optional quiet-host loadavg and owner ruling
-scripts/verify-release-caps-ratchet.sh --ratchet OLD_LIMITS.tsv MEASURED.tsv \
+ruchy run scripts/verify-release-caps-ratchet.ruchy -- --ratchet OLD_LIMITS.tsv MEASURED.tsv \
   [--loadavg 0.35] [--allow-loosen owner-ruling-YYYY-MM-DD]
 ```
 
