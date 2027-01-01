@@ -1,0 +1,973 @@
+-- Zero-Python fail-closed verifier for bench/caps/aprender-leaves-audit.tsv and
+-- docs/guides/aprender-leaves-replace-audit.md (paiml/ruchy#678).
+-- Pure Ruchy + POSIX awk/coreutils (zero shell wrappers).
+--
+-- Usage:
+--   ruchy run scripts/verify-aprender-leaves-audit.ruchy -- --check [REPO_ROOT]
+--   ruchy run scripts/verify-aprender-leaves-audit.ruchy -- --self-test
+
+def clamp_exit (code : Int) : Int :=
+  if code == 0 then 0
+  else if code > 0 then
+    if code <= 255 then code else 1
+  else 1
+
+def strip_nl (s : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { s = ARGV[1]; sub(/\\r?\\n$/, \"\", s); printf \"%s\", s }", s])?
+  if c == 0 then Ok out else Err IoFailed
+
+def join_path (base : Str) (rel : Str) : Result Str IoError :=
+  let (c, out, _) := (exec "awk" ["BEGIN { b = ARGV[1]; sub(/\\/+$/, \"\", b); if (b == \"\") b = \"/\"; if (b == \"/\") printf \"/%s\", ARGV[2]; else printf \"%s/%s\", b, ARGV[2] }", base, rel])?
+  if c == 0 then Ok out else Err IoFailed
+
+-- Prefix relative paths with ./ so awk/test/coreutils never treat leading '-'
+-- as an option or '=' as an awk variable assignment.
+def safe_awk_path (raw : Str) : Result Str IoError :=
+  if raw == "" then
+    Err IoFailed
+  else
+    let (c, out, _) := (exec "awk" ["BEGIN { p = ARGV[1]; if (substr(p, 1, 1) == \"/\" || substr(p, 1, 2) == \"./\") printf \"%s\", p; else printf \"./%s\", p }", raw])?
+    if c == 0 then Ok out else Err IoFailed
+
+def digit_str (d : Int) : Str :=
+  if d == 0 then "0"
+  else if d == 1 then "1"
+  else if d == 2 then "2"
+  else if d == 3 then "3"
+  else if d == 4 then "4"
+  else if d == 5 then "5"
+  else if d == 6 then "6"
+  else if d == 7 then "7"
+  else if d == 8 then "8"
+  else "9"
+
+def int_to_str (n : Int) : Result Str IoError :=
+  if n < 0 then
+    let pos := (int_to_str (0 - n))?
+    exec_ok "awk" ["BEGIN { printf \"-%s\", ARGV[1] }", pos]
+  else if n < 10 then
+    Ok (digit_str n)
+  else
+    let hi := (int_to_str (n / 10))?
+    let lo := digit_str (n % 10)
+    exec_ok "awk" ["BEGIN { printf \"%s%s\", ARGV[1], ARGV[2] }", hi, lo]
+
+def eprint_raw (raw : Str) : Result Int IoError :=
+  if raw == "" then
+    Ok 0
+  else
+    match append_file "/dev/stderr" raw
+    | Ok _ => Ok 0
+    | Err _ =>
+      let trimmed := (strip_nl raw)?
+      let _ := (print trimmed)?
+      Ok 0
+
+def eprint_line (msg : Str) : Result Int IoError :=
+  let line := (exec_ok "awk" ["BEGIN { printf \"%s\\n\", ARGV[1] }", msg])?
+  eprint_raw line
+
+def usage_err (quiet : Bool) : Result Int IoError :=
+  let _ := if quiet then 0 else
+    (eprint_line "usage: ruchy run scripts/verify-aprender-leaves-audit.ruchy -- --check [REPO_ROOT] | --self-test")?
+  Ok 2
+
+-- Resolve the running ruchy executable and (when invoked via `ruchy run <script>`)
+-- the absolute script path without falling back to PATH.
+def resolve_self_invocation (u : ()) : Result (Str, Str) IoError :=
+  let (pc, ppid_raw, _) := (exec "awk" ["{ print $4 }", "/proc/self/stat"])?
+  let ppid := if pc == 0 then (strip_nl ppid_raw)? else ""
+  let proc_exe_val := if ppid != "" then
+    let proc_exe := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/exe\", ARGV[1] }", ppid])?
+    let (ec, exe_raw, _) := (exec "readlink" ["-f", proc_exe])?
+    if ec == 0 then (strip_nl exe_raw)? else ""
+  else ""
+  let ruchy_exe := if proc_exe_val != "" then proc_exe_val else
+    match env_var "RUCHY"
+    | Ok v => v
+    | Err _ => ""
+  if ruchy_exe == "" then
+    Err IoFailed
+  else if ppid == "" then
+    Ok (ruchy_exe, "")
+  else
+    let proc_cmd := (exec_ok "awk" ["BEGIN { printf \"/proc/%s/cmdline\", ARGV[1] }", ppid])?
+    let (cc, cmd_raw, _) := (pipe "cat" [proc_cmd] "tr" ["\\000", "\\n"])?
+    if cc != 0 then
+      Ok (ruchy_exe, "")
+    else
+      let (mc, mode_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 2 { printf \"%s\", $0 }"])?
+      let mode := if mc == 0 then mode_raw else ""
+      if mode == "run" then
+        let (sc, script_raw, _) := (pipe "printf" ["%s", cmd_raw] "awk" ["NR == 3 { printf \"%s\", $0 }"])?
+        if sc != 0 then
+          Err IoFailed
+        else if script_raw == "" then
+          Err IoFailed
+        else
+          let safe_script := (safe_awk_path script_raw)?
+          let (rc, abs_raw, _) := (exec "readlink" ["-f", "--", safe_script])?
+          if rc != 0 then
+            Err IoFailed
+          else
+            let script_abs := (strip_nl abs_raw)?
+            if script_abs == "" then Err IoFailed else Ok (ruchy_exe, script_abs)
+      else
+        Ok (ruchy_exe, "")
+
+def has_cr_or_lf (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"\\n\") > 0 || index(ARGV[1], \"\\r\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def is_all_printable (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (ARGV[1] ~ /^[[:print:]]+$/) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def has_dotdot_component (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; if (s == \"..\" || substr(s, 1, 3) == \"../\" || (length(s) >= 3 && substr(s, length(s) - 2) == \"/..\") || index(s, \"/../\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def starts_with_slash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (substr(ARGV[1], 1, 1) == \"/\") exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def contains_slash (s : Str) : Result Bool IoError :=
+  let (c, _, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { if (index(ARGV[1], \"/\") > 0) exit 0; exit 1 }", s])?
+  Ok (c == 0)
+
+def validate_path_arg (label : Str) (raw : Str) (quiet : Bool) : Result Bool IoError :=
+  if raw == "" then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: empty %s argument\", ARGV[1] }", label])?
+      (eprint_line msg)?
+    Ok false
+  else
+    let bad_nl := (has_cr_or_lf raw)?
+    if bad_nl then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s argument must not contain CR or LF\", ARGV[1] }", label])?
+        (eprint_line msg)?
+      Ok false
+    else
+      let ok_pr := (is_all_printable raw)?
+      if !ok_pr then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s argument contains non-printable characters\", ARGV[1] }", label])?
+          (eprint_line msg)?
+        Ok false
+      else
+        Ok true
+
+def resolve_in_path (bin : Str) : Result Str IoError :=
+  let abs := (starts_with_slash bin)?
+  if abs then
+    Ok bin
+  else
+    let path_env := match env_var "PATH"
+      | Ok v => v
+      | Err _ => ""
+    if path_env == "" then
+      Ok ""
+    else
+      let mut idx := 1
+      let mut found := ""
+      let mut done := false
+      while !done do
+        let idx_s := (int_to_str idx)?
+        let (dc, dir, _) := (exec "env" ["LC_ALL=C", "awk", "BEGIN { n = split(ARGV[1], a, \":\"); k = ARGV[2] + 0; if (k > n) exit 1; printf \"%s\", (a[k] == \"\" ? \".\" : a[k]) }", path_env, idx_s])?
+        if dc != 0 then
+          done := true
+        else
+          let cand := (join_path dir bin)?
+          let (fc, _, _) := (exec "test" ["-f", cand])?
+          let (xc, _, _) := (exec "test" ["-x", cand])?
+          if fc == 0 && xc == 0 then
+            found := cand
+            done := true
+          else
+            idx := idx + 1
+      Ok found
+
+def validate_awk_bin (bin : Str) (quiet : Bool) : Result Str IoError :=
+  if bin == "" then
+    let _ := if quiet then 0 else (eprint_line "verify-aprender-leaves-audit: AWK_BIN must not be empty")?
+    Ok ""
+  else
+    let bad_nl := (has_cr_or_lf bin)?
+    if bad_nl then
+      let _ := if quiet then 0 else (eprint_line "verify-aprender-leaves-audit: AWK_BIN must not contain CR or LF")?
+      Ok ""
+    else
+      let ok_pr := (is_all_printable bin)?
+      if !ok_pr then
+        let _ := if quiet then 0 else (eprint_line "verify-aprender-leaves-audit: AWK_BIN contains non-printable characters")?
+        Ok ""
+      else
+        let dd := (has_dotdot_component bin)?
+        if dd then
+          let _ := if quiet then 0 else
+            let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: AWK_BIN must not contain .. path traversal: %s\", ARGV[1] }", bin])?
+            (eprint_line msg)?
+          Ok ""
+        else
+          let abs := (starts_with_slash bin)?
+          let has_sl := (contains_slash bin)?
+          if !abs && has_sl then
+            let _ := if quiet then 0 else
+              let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: relative path AWK_BIN is forbidden: %s\", ARGV[1] }", bin])?
+              (eprint_line msg)?
+            Ok ""
+          else
+            let resolved := (resolve_in_path bin)?
+            if resolved == "" then
+              let _ := if quiet then 0 else
+                let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: awk binary not found as external executable: %s\", ARGV[1] }", bin])?
+                (eprint_line msg)?
+              Ok ""
+            else
+              let rdd := (has_dotdot_component resolved)?
+              if rdd then
+                let _ := if quiet then 0 else
+                  let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: resolved AWK_BIN contains .. traversal: %s\", ARGV[1] }", resolved])?
+                  (eprint_line msg)?
+                Ok ""
+              else
+                let rabs := (starts_with_slash resolved)?
+                if !rabs then
+                  let _ := if quiet then 0 else
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: resolved AWK_BIN must be an absolute path: %s\", ARGV[1] }", resolved])?
+                    (eprint_line msg)?
+                  Ok ""
+                else
+                  let (fc, _, _) := (exec "test" ["-f", resolved])?
+                  let (xc, _, _) := (exec "test" ["-x", resolved])?
+                  if fc != 0 || xc != 0 then
+                    let _ := if quiet then 0 else
+                      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: awk binary is not an executable file: %s\", ARGV[1] }", bin])?
+                      (eprint_line msg)?
+                    Ok ""
+                  else
+                    let (p1c, p1out, _) := (pipe "printf" [""] resolved ["BEGIN { printf \"%s\", \"audit-awk-ok\"; exit 0 }"])?
+                    if p1c != 0 || p1out != "audit-awk-ok" then
+                      let _ := if quiet then 0 else
+                        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: AWK_BIN failed awk interpreter probe: %s\", ARGV[1] }", bin])?
+                        (eprint_line msg)?
+                      Ok ""
+                    else
+                      let (p2c, _, _) := (pipe "printf" [""] resolved ["BEGIN { exit 1 }"])?
+                      if p2c == 0 then
+                        let _ := if quiet then 0 else
+                          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: AWK_BIN failed non-zero exit probe: %s\", ARGV[1] }", bin])?
+                          (eprint_line msg)?
+                        Ok ""
+                      else
+                        Ok resolved
+
+-- Reject NUL bytes before awk sees the file (mawk truncates lines at NUL).
+def check_no_nul_bytes (display_name : Str) (safe_path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (c, _, _) := (pipe "od" ["-An", "-tx1", "--", safe_path] "env" ["LC_ALL=C", "awk", "{ for (i = 1; i <= NF; i++) if ($i == \"00\") exit 1 }"])?
+  if c != 0 then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s: contains NUL byte\", ARGV[1] }", display_name])?
+      (eprint_line msg)?
+    Ok false
+  else
+    Ok true
+
+-- Require POSIX trailing LF on every validated text file.
+def check_trailing_newline (display_name : Str) (safe_path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (tc, out, _) := (pipe "tail" ["-c", "1", "--", safe_path] "wc" ["-l"])?
+  if tc != 0 then
+    Ok false
+  else
+    let nl_count := (exec_ok "env" ["LC_ALL=C", "awk", "BEGIN { s = ARGV[1]; gsub(/[[:space:]]/, \"\", s); printf \"%s\", s }", out])?
+    if nl_count != "1" then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s: missing trailing newline\", ARGV[1] }", display_name])?
+        (eprint_line msg)?
+      Ok false
+    else
+      Ok true
+
+def check_regular_dir_no_symlink (label : Str) (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_p := (safe_awk_path path)?
+  let (lc, _, _) := (exec "test" ["-L", safe_p])?
+  if lc == 0 then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s must not be a symlink: %s\", ARGV[1], ARGV[2] }", label, path])?
+      (eprint_line msg)?
+    Ok false
+  else
+    let (dc, _, _) := (exec "test" ["-d", safe_p])?
+    if dc != 0 then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: missing %s directory: %s\", ARGV[1], ARGV[2] }", label, path])?
+        (eprint_line msg)?
+      Ok false
+    else
+      Ok true
+
+def check_regular_file_no_symlink (label : Str) (path : Str) (quiet : Bool) : Result Bool IoError :=
+  let (lc, _, _) := (exec "test" ["-L", path])?
+  if lc == 0 then
+    let _ := if quiet then 0 else
+      let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s must not be a symlink: %s\", ARGV[1], ARGV[2] }", label, path])?
+      (eprint_line msg)?
+    Ok false
+  else
+    let (fc, _, _) := (exec "test" ["-f", path])?
+    let (rc, _, _) := (exec "test" ["-r", path])?
+    if fc != 0 || rc != 0 then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: missing or unreadable %s: %s\", ARGV[1], ARGV[2] }", label, path])?
+        (eprint_line msg)?
+      Ok false
+    else
+      let (sc, _, _) := (exec "test" ["-s", path])?
+      if sc != 0 then
+        let _ := if quiet then 0 else
+          let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: %s is empty: %s\", ARGV[1], ARGV[2] }", label, path])?
+          (eprint_line msg)?
+        Ok false
+      else
+        Ok true
+
+def tsv_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-aprender-leaves-audit: %s:%d: %s\\n\", fname, NR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function is_nonneg_int(s) { return (s ~ /^(0|[1-9][0-9]*)$/ && length(s) <= 8) } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; rows = 0; expected_header = \"crate\\ttotal_fns\\texpressible_now\\tblocked_mut_slice\\tblocked_generics\\tblocked_other\\tpilot_status\"; req[1] = \"aprender-fft\"; req[2] = \"aprender-rand\"; req[3] = \"aprender-solve\"; req[4] = \"aprender-sparse\"; req[5] = \"aprender-tensor\"; for (i = 1; i <= 5; i++) { required[req[i]] = 1 } FS = \"\\t\" } { if ($0 ~ /\\r/) { fail(\"carriage return (CR/CRLF) is forbidden\") } if ($0 ~ /[\\001-\\010\\013-\\037\\177]/) { fail(\"forbidden control character\") } tab_line = $0; tab_count = gsub(/\\t/, \"\\t\", tab_line); if (NR == 1) { if ($0 != expected_header || tab_count != 6) { fail(\"invalid TSV header (expected exact 7-column aprender-leaves-audit header)\") } next } if (tab_count != 6 || NF != 7) { fail(\"expected exactly 7 tab-separated columns\") } crate = $1; total_s = $2; expr_s = $3; mut_s = $4; gen_s = $5; other_s = $6; status = $7; if (!(crate in required)) { fail(\"unexpected crate name: \" crate) } if (crate in seen) { fail(\"duplicate crate row: \" crate) } seen[crate] = 1; if (!is_nonneg_int(total_s)) { fail(\"total_fns must be a bounded non-negative integer: \" total_s) } if (!is_nonneg_int(expr_s)) { fail(\"expressible_now must be a bounded non-negative integer: \" expr_s) } if (!is_nonneg_int(mut_s)) { fail(\"blocked_mut_slice must be a bounded non-negative integer: \" mut_s) } if (!is_nonneg_int(gen_s)) { fail(\"blocked_generics must be a bounded non-negative integer: \" gen_s) } if (!is_nonneg_int(other_s)) { fail(\"blocked_other must be a bounded non-negative integer: \" other_s) } total = total_s + 0; expr = expr_s + 0; mut_c = mut_s + 0; gen_c = gen_s + 0; other_c = other_s + 0; if (total <= 0) { fail(\"total_fns must be > 0 for crate: \" crate) } if (expr + mut_c + gen_c + other_c != total) { fail(sprintf(\"sum invariant violated for %s: %d + %d + %d + %d != %d\", crate, expr, mut_c, gen_c, other_c, total)) } if (status != \"shipped_pilot\" && status != \"audited_profile_first\") { fail(\"invalid pilot_status (expected shipped_pilot or audited_profile_first): \" status) } if (status == \"shipped_pilot\" && expr <= 0) { fail(\"shipped_pilot requires expressible_now > 0 for crate: \" crate) } rows++ } END { if (aborted) exit 1; if (NR == 0) { printf(\"verify-aprender-leaves-audit: %s: empty TSV file\\n\", fname) > \"/dev/stderr\"; exit 1 } if (rows == 0) { printf(\"verify-aprender-leaves-audit: %s: TSV has header but zero data rows\\n\", fname) > \"/dev/stderr\"; exit 1 } for (i = 1; i <= 5; i++) { if (!(req[i] in seen)) { printf(\"verify-aprender-leaves-audit: %s: missing required crate row: %s\\n\", fname, req[i]) > \"/dev/stderr\"; exit 1 } } }"
+
+def check_tsv_file (awk_bin : Str) (raw_file : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_file := (safe_awk_path raw_file)?
+  let ok1 := (check_regular_file_no_symlink "audit TSV" safe_file quiet)?
+  if !ok1 then Ok false else
+    let ok2 := (check_no_nul_bytes raw_file safe_file quiet)?
+    if !ok2 then Ok false else
+      let ok3 := (check_trailing_newline raw_file safe_file quiet)?
+      if !ok3 then Ok false else
+        let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", raw_file])?
+        let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, awk_bin, tsv_awk_program (), safe_file])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok false
+        else
+          Ok true
+
+def guide_awk_program (u : ()) : Str :=
+  "function fail(msg) { printf(\"verify-aprender-leaves-audit: %s:%d: %s\\n\", fname, FNR, msg) > \"/dev/stderr\"; aborted = 1; exit 1 } function trim(s) { sub(/^[[:space:]]+/, \"\", s); sub(/[[:space:]]+$/, \"\", s); return s } function unwrap_ticks(s) { s = trim(s); if (length(s) >= 2 && substr(s, 1, 1) == \"`\" && substr(s, length(s), 1) == \"`\") { return substr(s, 2, length(s) - 2) } return s } function unwrap_bold(s) { s = trim(s); if (length(s) >= 4 && substr(s, 1, 2) == \"**\" && substr(s, length(s) - 1, 2) == \"**\") { return substr(s, 3, length(s) - 4) } return s } function is_sep_cell(s) { s = trim(s); return (s ~ /^:?---+:$|^:?---+$/) } function count_fence_prefix(s, ch,    k) { k = 0; while (k < length(s) && substr(s, k + 1, 1) == ch) { k++ } return k } BEGIN { fname = ENVIRON[\"FNAME\"]; aborted = 0; guide_lines = 0; in_fence = 0; fence_char = \"\"; fence_len = 0; in_policy_quote = 0; policy_text = \"\"; has_disclaimer = 0; inv_state = 0; seen_inv_table = 0; seen_total_row = 0; sum_tot = 0; sum_expr = 0; sum_mut = 0; sum_gen = 0; sum_other = 0; expected_md_hdr = \"crate\\ttotal_fns\\texpressible_now\\tblocked_mut_slice\\tblocked_generics\\tblocked_other\\tpilot_status\"; req[1] = \"aprender-fft\"; req[2] = \"aprender-rand\"; req[3] = \"aprender-solve\"; req[4] = \"aprender-sparse\"; req[5] = \"aprender-tensor\" } NR == FNR { if (FNR == 1) next; split($0, t, \"\\t\"); c = t[1]; tsv_row[c] = t[2] \"\\t\" t[3] \"\\t\" t[4] \"\\t\" t[5] \"\\t\" t[6] \"\\t\" t[7]; sum_tot += t[2] + 0; sum_expr += t[3] + 0; sum_mut += t[4] + 0; sum_gen += t[5] + 0; sum_other += t[6] + 0; next } { guide_lines++; if ($0 ~ /\\r/) { fail(\"carriage return (CR/CRLF) is forbidden\") } if ($0 ~ /[\\001-\\010\\013-\\037\\177]/) { fail(\"forbidden control character\") } raw_line = $0; lead_sp = count_fence_prefix(raw_line, \" \"); if (lead_sp <= 3) { fline = substr(raw_line, lead_sp + 1) } else { fline = raw_line } if (!in_fence) { bt_run = count_fence_prefix(fline, \"`\"); tl_run = count_fence_prefix(fline, \"~\"); if (bt_run >= 3) { bt_rest = substr(fline, bt_run + 1); if (index(bt_rest, \"`\") == 0) { in_fence = 1; fence_char = \"`\"; fence_len = bt_run; in_policy_quote = 0; if (inv_state == 1) fail(\"inventory Markdown table missing separator row\"); if (inv_state == 2) inv_state = 3; next } } else if (tl_run >= 3) { in_fence = 1; fence_char = \"~\"; fence_len = tl_run; in_policy_quote = 0; if (inv_state == 1) fail(\"inventory Markdown table missing separator row\"); if (inv_state == 2) inv_state = 3; next } } else { close_run = count_fence_prefix(fline, fence_char); if (close_run >= fence_len && substr(fline, close_run + 1) ~ /^[ \\t]*$/) { in_fence = 0; fence_char = \"\"; fence_len = 0 } next } if (index(raw_line, \"<!--\") > 0) { fail(\"HTML comments are forbidden in audit guide\") } for (i = 1; i <= 5; i++) { if (index(raw_line, req[i]) > 0) { seen[req[i]] = 1 } } if (raw_line ~ /^>[[:space:]]*\\*\\*No-unprofiled-speed-promise policy:\\*\\*/) { in_policy_quote = 1; policy_text = raw_line } else if (in_policy_quote) { if (raw_line ~ /^>/) { qline = raw_line; sub(/^>[[:space:]]*/, \"\", qline); policy_text = policy_text \" \" qline } else { in_policy_quote = 0 } } if (in_policy_quote) { low_pol = tolower(policy_text); gsub(/\\*\\*/, \"\", low_pol); if (index(low_pol, \"no unprofiled speed promise is made for any crate\") > 0) { has_disclaimer = 1 } } if (raw_line ~ /^[[:space:]]*\\|/) { if (raw_line ~ /^[[:space:]]+\\|/) { fail(\"leading whitespace is forbidden on Markdown table row\") } if (raw_line ~ /[[:space:]]+$/) { fail(\"trailing whitespace is forbidden on Markdown table row\") } if (raw_line !~ /^\\|.*\\|$/) { fail(\"malformed Markdown table row (must end with |)\") } line = raw_line; sub(/^\\|/, \"\", line); sub(/\\|$/, \"\", line); n = split(line, cols, \"|\"); if (n == 7) { hdr_sig = unwrap_ticks(cols[1]) \"\\t\" unwrap_ticks(cols[2]) \"\\t\" unwrap_ticks(cols[3]) \"\\t\" unwrap_ticks(cols[4]) \"\\t\" unwrap_ticks(cols[5]) \"\\t\" unwrap_ticks(cols[6]) \"\\t\" unwrap_ticks(cols[7]); if (hdr_sig == expected_md_hdr) { if (seen_inv_table) { fail(\"duplicate 7-column inventory Markdown table\") } seen_inv_table = 1; inv_state = 1; next } if (inv_state == 1) { for (j = 1; j <= 7; j++) { if (!is_sep_cell(cols[j])) { fail(\"invalid Markdown separator row in inventory table\") } } inv_state = 2; next } if (inv_state == 2) { if (seen_total_row) { fail(\"unexpected row after Total row in Markdown inventory table\") } c1_raw = trim(cols[1]); if (c1_raw ~ /^`.*`$/) { c1 = unwrap_ticks(c1_raw); if (!(c1 in tsv_row)) { fail(\"unexpected crate row in Markdown inventory table: \" c1) } if (c1 in table_seen) { fail(\"duplicate Markdown inventory table row for crate: \" c1) } c7_raw = trim(cols[7]); if (c7_raw !~ /^`.*`$/) { fail(\"pilot_status cell must be wrapped in balanced backticks for \" c1) } got = trim(cols[2]) \"\\t\" trim(cols[3]) \"\\t\" trim(cols[4]) \"\\t\" trim(cols[5]) \"\\t\" trim(cols[6]) \"\\t\" unwrap_ticks(c7_raw); if (got != tsv_row[c1]) { fail(\"Markdown table row does not match TSV for \" c1 \": got [\" got \"] expected [\" tsv_row[c1] \"]\") } table_seen[c1] = 1; next } if (c1_raw == \"**Total**\") { for (i = 1; i <= 5; i++) { if (!(req[i] in table_seen)) { fail(\"Markdown inventory Total row must appear after all 5 crate rows (missing \" req[i] \")\") } } for (j = 2; j <= 6; j++) { cell_j = trim(cols[j]); if (cell_j !~ /^\\*\\*.*\\*\\*$/) { fail(\"Markdown inventory Total count cell must be wrapped in balanced **...**\") } } c7_tot = trim(cols[7]); if (c7_tot != \"—\" && c7_tot != \"-\") { fail(\"Markdown inventory Total row column 7 must be em-dash or hyphen, got: \" c7_tot) } want_tot = sprintf(\"%.0f\\t%.0f\\t%.0f\\t%.0f\\t%.0f\", sum_tot, sum_expr, sum_mut, sum_gen, sum_other); got_tot = unwrap_bold(cols[2]) \"\\t\" unwrap_bold(cols[3]) \"\\t\" unwrap_bold(cols[4]) \"\\t\" unwrap_bold(cols[5]) \"\\t\" unwrap_bold(cols[6]); if (got_tot != want_tot) { fail(\"Markdown table Total row does not match TSV totals: got [\" got_tot \"] expected [\" want_tot \"]\") } seen_total_row = 1; next } fail(\"unexpected row in Markdown inventory table: \" c1_raw) } for (i = 1; i <= 5; i++) { if (index(cols[1], req[i]) > 0) { fail(\"unexpected 7-column crate row outside canonical inventory table: \" req[i]) } } } else if (inv_state == 1 || inv_state == 2) { fail(\"expected 7 columns in Markdown inventory table row\") } } else { if (inv_state == 1) { fail(\"inventory Markdown table missing separator row\") } if (inv_state == 2) { inv_state = 3 } } } END { if (aborted) exit 1; if (guide_lines == 0) { printf(\"verify-aprender-leaves-audit: %s: empty guide file\\n\", fname) > \"/dev/stderr\"; exit 1 } if (in_fence) { printf(\"verify-aprender-leaves-audit: %s: unclosed fenced code block\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!seen_inv_table) { printf(\"verify-aprender-leaves-audit: %s: guide is missing canonical 7-column inventory Markdown table header\\n\", fname) > \"/dev/stderr\"; exit 1 } for (i = 1; i <= 5; i++) { if (!(req[i] in seen)) { printf(\"verify-aprender-leaves-audit: %s: guide does not mention required crate: %s\\n\", fname, req[i]) > \"/dev/stderr\"; exit 1 } if (!(req[i] in table_seen)) { printf(\"verify-aprender-leaves-audit: %s: guide Markdown table missing row for crate: %s\\n\", fname, req[i]) > \"/dev/stderr\"; exit 1 } } if (!seen_total_row) { printf(\"verify-aprender-leaves-audit: %s: guide Markdown table missing Total row\\n\", fname) > \"/dev/stderr\"; exit 1 } if (!has_disclaimer) { printf(\"verify-aprender-leaves-audit: %s: guide is missing explicit no-unprofiled-speed-promise policy blockquote\\n\", fname) > \"/dev/stderr\"; exit 1 } }"
+
+def check_guide_file (awk_bin : Str) (raw_guide : Str) (raw_tsv : Str) (quiet : Bool) : Result Bool IoError :=
+  let safe_guide := (safe_awk_path raw_guide)?
+  let safe_tsv := (safe_awk_path raw_tsv)?
+  let ok1 := (check_regular_file_no_symlink "audit guide" safe_guide quiet)?
+  if !ok1 then Ok false else
+    let ok2 := (check_no_nul_bytes raw_guide safe_guide quiet)?
+    if !ok2 then Ok false else
+      let ok3 := (check_trailing_newline raw_guide safe_guide quiet)?
+      if !ok3 then Ok false else
+        let fn_kv := (exec_ok "awk" ["BEGIN { printf \"FNAME=%s\", ARGV[1] }", raw_guide])?
+        let (ac, _, aerr) := (exec "env" ["LC_ALL=C", fn_kv, awk_bin, guide_awk_program (), safe_tsv, safe_guide])?
+        if ac != 0 then
+          let _ := if quiet then 0 else (eprint_raw aerr)?
+          Ok false
+        else
+          Ok true
+
+def check_repo (awk_bin : Str) (root : Str) (quiet : Bool) : Result Int IoError :=
+  let ok_arg := (validate_path_arg "REPO_ROOT" root quiet)?
+  if !ok_arg then Ok 1 else
+    let safe_root := (safe_awk_path root)?
+    let (dc, _, _) := (exec "test" ["-d", safe_root])?
+    if dc != 0 then
+      let _ := if quiet then 0 else
+        let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: repo root not found: %s\", ARGV[1] }", root])?
+        (eprint_line msg)?
+      Ok 1
+    else
+      let bench_dir := (join_path root "bench")?
+      let caps_dir := (join_path root "bench/caps")?
+      let tsv_path := (join_path root "bench/caps/aprender-leaves-audit.tsv")?
+      let docs_dir := (join_path root "docs")?
+      let guides_dir := (join_path root "docs/guides")?
+      let guide_path := (join_path root "docs/guides/aprender-leaves-replace-audit.md")?
+      let d1 := (check_regular_dir_no_symlink "bench" bench_dir quiet)?
+      if !d1 then Ok 1 else
+        let d2 := (check_regular_dir_no_symlink "bench/caps" caps_dir quiet)?
+        if !d2 then Ok 1 else
+          let d3 := (check_regular_dir_no_symlink "docs" docs_dir quiet)?
+          if !d3 then Ok 1 else
+            let d4 := (check_regular_dir_no_symlink "docs/guides" guides_dir quiet)?
+            if !d4 then Ok 1 else
+              let f1 := (check_tsv_file awk_bin tsv_path quiet)?
+              if !f1 then Ok 1 else
+                let f2 := (check_guide_file awk_bin guide_path tsv_path quiet)?
+                if !f2 then Ok 1 else
+                  let _ := if quiet then 0 else
+                    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: OK (%s)\", ARGV[1] }", root])?
+                    let _ := (print msg)?
+                    0
+                  Ok 0
+
+def make_work_dir_in (base_tmp_raw : Str) : Result Str IoError :=
+  if base_tmp_raw == "" then
+    let _ := (eprint_line "verify-aprender-leaves-audit: invalid TMPDIR")?
+    Ok ""
+  else
+    let bad_nl := (has_cr_or_lf base_tmp_raw)?
+    if bad_nl then
+      let _ := (eprint_line "verify-aprender-leaves-audit: invalid TMPDIR")?
+      Ok ""
+    else
+      let safe_tmp := (safe_awk_path base_tmp_raw)?
+      let tmpl := (join_path safe_tmp "verify-aprender-leaves-audit.XXXXXX")?
+      let (mc, mout, _) := (exec "mktemp" ["-d", "--", tmpl])?
+      if mc != 0 then
+        let _ := (eprint_line "verify-aprender-leaves-audit: mktemp -d failed")?
+        Ok ""
+      else
+        let created := (strip_nl mout)?
+        let safe_created := (safe_awk_path created)?
+        let (pc, abs_out, _) := (exec "env" ["-C", safe_created, "pwd", "-P"])?
+        if pc != 0 then Ok created else strip_nl abs_out
+
+def write_valid_fixture (root : Str) : Result Int IoError :=
+  let caps_dir := (join_path root "bench/caps")?
+  let guides_dir := (join_path root "docs/guides")?
+  let _ := (exec_ok "mkdir" ["-p", "--", caps_dir, guides_dir])?
+  let tsv := "crate\ttotal_fns\texpressible_now\tblocked_mut_slice\tblocked_generics\tblocked_other\tpilot_status\naprender-fft\t55\t3\t28\t0\t24\tshipped_pilot\naprender-rand\t29\t0\t10\t0\t19\taudited_profile_first\naprender-solve\t55\t6\t17\t0\t32\taudited_profile_first\naprender-sparse\t97\t1\t21\t41\t34\taudited_profile_first\naprender-tensor\t36\t0\t1\t0\t35\taudited_profile_first\n"
+  let guide := "# Fixture Audit Guide\n\n> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n> made for any crate or function listed below.**\n\n| `crate` | `total_fns` | `expressible_now` | `blocked_mut_slice` | `blocked_generics` | `blocked_other` | `pilot_status` |\n|---|---:|---:|---:|---:|---:|---|\n| `aprender-fft` | 55 | 3 | 28 | 0 | 24 | `shipped_pilot` |\n| `aprender-rand` | 29 | 0 | 10 | 0 | 19 | `audited_profile_first` |\n| `aprender-solve` | 55 | 6 | 17 | 0 | 32 | `audited_profile_first` |\n| `aprender-sparse` | 97 | 1 | 21 | 41 | 34 | `audited_profile_first` |\n| `aprender-tensor` | 36 | 0 | 1 | 0 | 35 | `audited_profile_first` |\n| **Total** | **272** | **10** | **77** | **41** | **144** | — |\n"
+  let _ := (write_file (join_path root "bench/caps/aprender-leaves-audit.tsv")? tsv)?
+  let _ := (write_file (join_path root "docs/guides/aprender-leaves-replace-audit.md")? guide)?
+  Ok 0
+
+def awk_write_transform (awk_bin : Str) (prog : Str) (src : Str) (dst : Str) : Result Int IoError :=
+  let safe_src := (safe_awk_path src)?
+  let out := (exec_ok "env" ["LC_ALL=C", awk_bin, prog, safe_src])?
+  let _ := (write_file dst out)?
+  Ok 0
+
+def expect_pass_case (desc : Str) (rc : Int) : Result Bool IoError :=
+  if rc == 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL (expected PASS): %s\", ARGV[1] }", desc])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def expect_fail_case (desc : Str) (rc : Int) : Result Bool IoError :=
+  if rc != 0 then
+    Ok true
+  else
+    let msg := (exec_ok "awk" ["BEGIN { printf \"SELF-TEST FAIL (expected FAIL): %s\", ARGV[1] }", desc])?
+    let _ := (eprint_line msg)?
+    Ok false
+
+def run_child_in_dir (cwd : Str) (extra_env1 : Str) (extra_env2 : Str) (extra_env3 : Str) (self_exe : Str) (self_script : Str) (arg1 : Str) (arg2 : Str) (has_arg2 : Bool) : Result Int IoError :=
+  if self_script != "" then
+    if has_arg2 then
+      let (c, _, _) := (exec "env" ["-C", cwd, extra_env1, extra_env2, extra_env3, self_exe, "run", self_script, "--", arg1, arg2])?
+      Ok c
+    else
+      let (c, _, _) := (exec "env" ["-C", cwd, extra_env1, extra_env2, extra_env3, self_exe, "run", self_script, "--", arg1])?
+      Ok c
+  else
+    if has_arg2 then
+      let (c, _, _) := (exec "env" ["-C", cwd, extra_env1, extra_env2, extra_env3, self_exe, arg1, arg2])?
+      Ok c
+    else
+      let (c, _, _) := (exec "env" ["-C", cwd, extra_env1, extra_env2, extra_env3, self_exe, arg1])?
+      Ok c
+
+def run_self_test_for_awk (a : Str) (tmp_work : Str) (self_exe : Str) (self_script : Str) : Result (Int, Int) IoError :=
+  let resolved := (validate_awk_bin a false)?
+  if resolved == "" then
+    Ok (0, 1)
+  else
+    let mut pass_count := 0
+    let mut fail_count := 0
+    let base_name := (exec_ok "awk" ["BEGIN { s = ARGV[1]; gsub(/[^A-Za-z0-9._-]/, \"_\", s); printf \"case-%s\", s }", a])?
+    let base := (join_path tmp_work base_name)?
+    let _ := (exec_ok "mkdir" ["-p", "--", base])?
+
+    -- 1. Valid fixture passes
+    let f_ok := (join_path base "ok")?
+    let _ := (write_valid_fixture f_ok)?
+    let ok_tsv := (join_path f_ok "bench/caps/aprender-leaves-audit.tsv")?
+    let ok_guide := (join_path f_ok "docs/guides/aprender-leaves-replace-audit.md")?
+    let r1 := (expect_pass_case "valid fixture" (check_repo resolved f_ok true)?)?
+    pass_count := if r1 then pass_count + 1 else pass_count
+    fail_count := if r1 then fail_count else fail_count + 1
+
+    -- 2. Missing TSV
+    let f2 := (join_path base "miss-tsv")?
+    let _ := (write_valid_fixture f2)?
+    let _ := (remove_file (join_path f2 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r2 := (expect_fail_case "missing TSV" (check_repo resolved f2 true)?)?
+    pass_count := if r2 then pass_count + 1 else pass_count
+    fail_count := if r2 then fail_count else fail_count + 1
+
+    -- 3. Empty TSV (anti-vacuity)
+    let f3 := (join_path base "empty-tsv")?
+    let _ := (write_valid_fixture f3)?
+    let _ := (write_file (join_path f3 "bench/caps/aprender-leaves-audit.tsv")? "")?
+    let r3 := (expect_fail_case "empty TSV" (check_repo resolved f3 true)?)?
+    pass_count := if r3 then pass_count + 1 else pass_count
+    fail_count := if r3 then fail_count else fail_count + 1
+
+    -- 4. Header-only TSV (anti-vacuity)
+    let f4 := (join_path base "hdr-only")?
+    let _ := (write_valid_fixture f4)?
+    let _ := (awk_write_transform resolved "NR==1 { print }" ok_tsv (join_path f4 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r4 := (expect_fail_case "header-only TSV" (check_repo resolved f4 true)?)?
+    pass_count := if r4 then pass_count + 1 else pass_count
+    fail_count := if r4 then fail_count else fail_count + 1
+
+    -- 5. Bad header
+    let f5 := (join_path base "bad-hdr")?
+    let _ := (write_valid_fixture f5)?
+    let _ := (awk_write_transform resolved "NR==1 { print \"crate\\ttotal\\texpressible_now\\tblocked_mut_slice\\tblocked_generics\\tblocked_other\\tpilot_status\"; next } { print }" ok_tsv (join_path f5 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r5 := (expect_fail_case "bad header" (check_repo resolved f5 true)?)?
+    pass_count := if r5 then pass_count + 1 else pass_count
+    fail_count := if r5 then fail_count else fail_count + 1
+
+    -- 6. Missing required crate
+    let f6 := (join_path base "miss-crate")?
+    let _ := (write_valid_fixture f6)?
+    let _ := (awk_write_transform resolved "$1 != \"aprender-tensor\"" ok_tsv (join_path f6 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r6 := (expect_fail_case "missing required crate" (check_repo resolved f6 true)?)?
+    pass_count := if r6 then pass_count + 1 else pass_count
+    fail_count := if r6 then fail_count else fail_count + 1
+
+    -- 7. Duplicate crate
+    let f7 := (join_path base "dup-crate")?
+    let _ := (write_valid_fixture f7)?
+    let _ := (append_file (join_path f7 "bench/caps/aprender-leaves-audit.tsv")? "aprender-fft\t55\t3\t28\t0\t24\tshipped_pilot\n")?
+    let r7 := (expect_fail_case "duplicate crate" (check_repo resolved f7 true)?)?
+    pass_count := if r7 then pass_count + 1 else pass_count
+    fail_count := if r7 then fail_count else fail_count + 1
+
+    -- 8. Unexpected crate
+    let f8 := (join_path base "extra-crate")?
+    let _ := (write_valid_fixture f8)?
+    let _ := (append_file (join_path f8 "bench/caps/aprender-leaves-audit.tsv")? "aprender-unknown\t10\t1\t2\t3\t4\taudited_profile_first\n")?
+    let r8 := (expect_fail_case "unexpected crate" (check_repo resolved f8 true)?)?
+    pass_count := if r8 then pass_count + 1 else pass_count
+    fail_count := if r8 then fail_count else fail_count + 1
+
+    -- 9. Broken sum invariant
+    let f9 := (join_path base "bad-sum")?
+    let _ := (write_valid_fixture f9)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-fft\" { $3=\"4\" } { print }" ok_tsv (join_path f9 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r9 := (expect_fail_case "broken sum invariant" (check_repo resolved f9 true)?)?
+    pass_count := if r9 then pass_count + 1 else pass_count
+    fail_count := if r9 then fail_count else fail_count + 1
+
+    -- 10. Negative count
+    let f10 := (join_path base "neg")?
+    let _ := (write_valid_fixture f10)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-fft\" { $3=\"-1\"; $6=\"28\" } { print }" ok_tsv (join_path f10 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r10 := (expect_fail_case "negative count" (check_repo resolved f10 true)?)?
+    pass_count := if r10 then pass_count + 1 else pass_count
+    fail_count := if r10 then fail_count else fail_count + 1
+
+    -- 11. Non-integer count
+    let f11 := (join_path base "nonint")?
+    let _ := (write_valid_fixture f11)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-fft\" { $3=\"3.0\" } { print }" ok_tsv (join_path f11 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r11 := (expect_fail_case "non-integer count" (check_repo resolved f11 true)?)?
+    pass_count := if r11 then pass_count + 1 else pass_count
+    fail_count := if r11 then fail_count else fail_count + 1
+
+    -- 12. Leading-zero count
+    let f12 := (join_path base "leadzero")?
+    let _ := (write_valid_fixture f12)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-fft\" { $3=\"03\" } { print }" ok_tsv (join_path f12 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r12 := (expect_fail_case "leading-zero count" (check_repo resolved f12 true)?)?
+    pass_count := if r12 then pass_count + 1 else pass_count
+    fail_count := if r12 then fail_count else fail_count + 1
+
+    -- 13. Huge integer exceeding IEEE 754 double exact range (2^53+1)
+    let f13 := (join_path base "huge-int")?
+    let _ := (write_valid_fixture f13)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-fft\" { $2=\"9007199254740993\"; $3=\"9007199254740992\"; $4=\"0\"; $5=\"0\"; $6=\"0\" } { print }" ok_tsv (join_path f13 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r13 := (expect_fail_case "IEEE 754 double overflow integer" (check_repo resolved f13 true)?)?
+    pass_count := if r13 then pass_count + 1 else pass_count
+    fail_count := if r13 then fail_count else fail_count + 1
+
+    -- 14. total_fns == 0
+    let f14 := (join_path base "zero-tot")?
+    let _ := (write_valid_fixture f14)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-tensor\" { $2=\"0\"; $3=\"0\"; $4=\"0\"; $5=\"0\"; $6=\"0\" } { print }" ok_tsv (join_path f14 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r14 := (expect_fail_case "total_fns == 0" (check_repo resolved f14 true)?)?
+    pass_count := if r14 then pass_count + 1 else pass_count
+    fail_count := if r14 then fail_count else fail_count + 1
+
+    -- 15. Invalid pilot_status
+    let f15 := (join_path base "bad-status")?
+    let _ := (write_valid_fixture f15)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-rand\" { $7=\"fast_promised\" } { print }" ok_tsv (join_path f15 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r15 := (expect_fail_case "invalid pilot_status" (check_repo resolved f15 true)?)?
+    pass_count := if r15 then pass_count + 1 else pass_count
+    fail_count := if r15 then fail_count else fail_count + 1
+
+    -- 16. shipped_pilot with expressible_now == 0 rejected
+    let f16 := (join_path base "pilot-zero")?
+    let _ := (write_valid_fixture f16)?
+    let _ := (awk_write_transform resolved "BEGIN { FS=OFS=\"\\t\" } $1==\"aprender-rand\" { $7=\"shipped_pilot\" } { print }" ok_tsv (join_path f16 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r16 := (expect_fail_case "shipped_pilot with expressible_now == 0" (check_repo resolved f16 true)?)?
+    pass_count := if r16 then pass_count + 1 else pass_count
+    fail_count := if r16 then fail_count else fail_count + 1
+
+    -- 17. CRLF in TSV
+    let f17 := (join_path base "crlf-tsv")?
+    let _ := (write_valid_fixture f17)?
+    let _ := (awk_write_transform resolved "{ printf \"%s\\r\\n\", $0 }" ok_tsv (join_path f17 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r17 := (expect_fail_case "CRLF in TSV" (check_repo resolved f17 true)?)?
+    pass_count := if r17 then pass_count + 1 else pass_count
+    fail_count := if r17 then fail_count else fail_count + 1
+
+    -- 18. Control character in TSV
+    let f18 := (join_path base "ctrl-tsv")?
+    let _ := (write_valid_fixture f18)?
+    let _ := (awk_write_transform resolved "NR==2 { printf \"%s\\007\\n\", $0; next } { print }" ok_tsv (join_path f18 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r18 := (expect_fail_case "control char in TSV" (check_repo resolved f18 true)?)?
+    pass_count := if r18 then pass_count + 1 else pass_count
+    fail_count := if r18 then fail_count else fail_count + 1
+
+    -- 19. NUL byte in TSV
+    let f19 := (join_path base "nul-tsv")?
+    let _ := (write_valid_fixture f19)?
+    let f19_tsv := (join_path f19 "bench/caps/aprender-leaves-audit.tsv")?
+    let f19_out_kv := (exec_ok "awk" ["BEGIN { printf \"OUT=%s\", ARGV[1] }", f19_tsv])?
+    let _ := (exec_ok "env" ["LC_ALL=C", f19_out_kv, resolved, "BEGIN { printf \"%c\", 0 >> ENVIRON[\"OUT\"] }"])?
+    let r19 := (expect_fail_case "NUL byte in TSV" (check_repo resolved f19 true)?)?
+    pass_count := if r19 then pass_count + 1 else pass_count
+    fail_count := if r19 then fail_count else fail_count + 1
+
+    -- 20. Missing trailing newline in TSV
+    let f20 := (join_path base "nonl-tsv")?
+    let _ := (write_valid_fixture f20)?
+    let _ := (awk_write_transform resolved "NR > 1 { printf \"\\n\" } { printf \"%s\", $0 }" ok_tsv (join_path f20 "bench/caps/aprender-leaves-audit.tsv")?)?
+    let r20 := (expect_fail_case "missing trailing newline in TSV" (check_repo resolved f20 true)?)?
+    pass_count := if r20 then pass_count + 1 else pass_count
+    fail_count := if r20 then fail_count else fail_count + 1
+
+    -- 21. Missing guide
+    let f21 := (join_path base "miss-guide")?
+    let _ := (write_valid_fixture f21)?
+    let _ := (remove_file (join_path f21 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r21 := (expect_fail_case "missing guide" (check_repo resolved f21 true)?)?
+    pass_count := if r21 then pass_count + 1 else pass_count
+    fail_count := if r21 then fail_count else fail_count + 1
+
+    -- 22. Empty guide
+    let f22 := (join_path base "empty-guide")?
+    let _ := (write_valid_fixture f22)?
+    let _ := (write_file (join_path f22 "docs/guides/aprender-leaves-replace-audit.md")? "")?
+    let r22 := (expect_fail_case "empty guide" (check_repo resolved f22 true)?)?
+    pass_count := if r22 then pass_count + 1 else pass_count
+    fail_count := if r22 then fail_count else fail_count + 1
+
+    -- 23. Guide missing crate name / table row
+    let f23 := (join_path base "guide-crate")?
+    let _ := (write_valid_fixture f23)?
+    let _ := (awk_write_transform resolved "index($0, \"aprender-sparse\") == 0" ok_guide (join_path f23 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r23 := (expect_fail_case "guide missing crate name" (check_repo resolved f23 true)?)?
+    pass_count := if r23 then pass_count + 1 else pass_count
+    fail_count := if r23 then fail_count else fail_count + 1
+
+    -- 24. Guide table count mismatch vs TSV
+    let f24 := (join_path base "guide-mismatch")?
+    let _ := (write_valid_fixture f24)?
+    let _ := (awk_write_transform resolved "{ gsub(/\\| 36 \\| 0 \\| 1 \\| 0 \\| 35 \\|/, \"| 36 | 0 | 2 | 0 | 34 |\"); print }" ok_guide (join_path f24 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r24 := (expect_fail_case "guide table mismatch vs TSV" (check_repo resolved f24 true)?)?
+    pass_count := if r24 then pass_count + 1 else pass_count
+    fail_count := if r24 then fail_count else fail_count + 1
+
+    -- 25. Guide missing policy blockquote (even with incidental prose mention)
+    let f25 := (join_path base "guide-disc")?
+    let _ := (write_valid_fixture f25)?
+    let f25_g := (join_path f25 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (awk_write_transform resolved "!/^>/" ok_guide f25_g)?
+    let _ := (append_file f25_g "\nIgnoring the no-unprofiled-speed-promise rule, we promise 100x speedup.\n")?
+    let r25 := (expect_fail_case "guide missing policy blockquote" (check_repo resolved f25 true)?)?
+    pass_count := if r25 then pass_count + 1 else pass_count
+    fail_count := if r25 then fail_count else fail_count + 1
+
+    -- 26. CRLF in guide
+    let f26 := (join_path base "crlf-guide")?
+    let _ := (write_valid_fixture f26)?
+    let _ := (awk_write_transform resolved "{ printf \"%s\\r\\n\", $0 }" ok_guide (join_path f26 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r26 := (expect_fail_case "CRLF in guide" (check_repo resolved f26 true)?)?
+    pass_count := if r26 then pass_count + 1 else pass_count
+    fail_count := if r26 then fail_count else fail_count + 1
+
+    -- 27. Missing trailing newline in guide
+    let f27 := (join_path base "nonl-guide")?
+    let _ := (write_valid_fixture f27)?
+    let _ := (awk_write_transform resolved "NR > 1 { printf \"\\n\" } { printf \"%s\", $0 }" ok_guide (join_path f27 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r27 := (expect_fail_case "missing trailing newline in guide" (check_repo resolved f27 true)?)?
+    pass_count := if r27 then pass_count + 1 else pass_count
+    fail_count := if r27 then fail_count else fail_count + 1
+
+    -- 28. Symlinked TSV rejected
+    let f28 := (join_path base "sym-tsv")?
+    let _ := (write_valid_fixture f28)?
+    let f28_tsv := (join_path f28 "bench/caps/aprender-leaves-audit.tsv")?
+    let _ := (remove_file f28_tsv)?
+    let _ := (exec_ok "ln" ["-s", "--", ok_tsv, f28_tsv])?
+    let r28 := (expect_fail_case "symlinked TSV rejected" (check_repo resolved f28 true)?)?
+    pass_count := if r28 then pass_count + 1 else pass_count
+    fail_count := if r28 then fail_count else fail_count + 1
+
+    -- 29. Empty REPO_ROOT fails closed (never falls back to '.')
+    let awk_kv := (exec_ok "awk" ["BEGIN { printf \"AWK_BIN=%s\", ARGV[1] }", a])?
+    let rc29 := (run_child_in_dir f_ok awk_kv "LC_ALL=C" "LC_ALL=C" self_exe self_script "--check" "" true)?
+    let r29 := (expect_fail_case "empty REPO_ROOT fails closed" rc29)?
+    pass_count := if r29 then pass_count + 1 else pass_count
+    fail_count := if r29 then fail_count else fail_count + 1
+
+    -- 30. '='-containing repo path works (tests ./ prefixing so awk does not parse var=val)
+    let eq_parent := (join_path base "eq-host")?
+    let _ := (exec_ok "mkdir" ["-p", "--", eq_parent])?
+    let _ := (write_valid_fixture (join_path eq_parent "repo=eq")?)?
+    let rc30 := (run_child_in_dir eq_parent awk_kv "LC_ALL=C" "LC_ALL=C" self_exe self_script "--check" "repo=eq" true)?
+    let r30 := (expect_pass_case "equals-in-path relative check" rc30)?
+    pass_count := if r30 then pass_count + 1 else pass_count
+    fail_count := if r30 then fail_count else fail_count + 1
+
+    -- 31. Swapped Markdown inventory table header rejected
+    let f31 := (join_path base "swap-hdr")?
+    let _ := (write_valid_fixture f31)?
+    let _ := (awk_write_transform resolved "{ gsub(/\\| `total_fns` \\| `expressible_now` \\|/, \"| `expressible_now` | `total_fns` |\"); print }" ok_guide (join_path f31 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r31 := (expect_fail_case "swapped Markdown table header rejected" (check_repo resolved f31 true)?)?
+    pass_count := if r31 then pass_count + 1 else pass_count
+    fail_count := if r31 then fail_count else fail_count + 1
+
+    -- 32. Bogus extra row in inventory table rejected
+    let f32 := (join_path base "bogus-row")?
+    let _ := (write_valid_fixture f32)?
+    let _ := (awk_write_transform resolved "/\\*\\*Total\\*\\*/ { print \"| `aprender-fake` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` |\" } { print }" ok_guide (join_path f32 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r32 := (expect_fail_case "bogus extra row in inventory table rejected" (check_repo resolved f32 true)?)?
+    pass_count := if r32 then pass_count + 1 else pass_count
+    fail_count := if r32 then fail_count else fail_count + 1
+
+    -- 33. Tampered Total column 7 rejected
+    let f33 := (join_path base "tot-c7")?
+    let _ := (write_valid_fixture f33)?
+    let _ := (awk_write_transform resolved "{ gsub(/\\| \\*\\*144\\*\\* \\| — \\|/, \"| **144** | 100x_promised |\"); print }" ok_guide (join_path f33 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r33 := (expect_fail_case "tampered Total col 7 rejected" (check_repo resolved f33 true)?)?
+    pass_count := if r33 then pass_count + 1 else pass_count
+    fail_count := if r33 then fail_count else fail_count + 1
+
+    -- 34. Trailing space on Markdown table row rejected
+    let f34 := (join_path base "trail-sp")?
+    let _ := (write_valid_fixture f34)?
+    let _ := (append_file (join_path f34 "docs/guides/aprender-leaves-replace-audit.md")? "| `aprender-fft` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` | \n")?
+    let r34 := (expect_fail_case "trailing space tampered table row rejected" (check_repo resolved f34 true)?)?
+    pass_count := if r34 then pass_count + 1 else pass_count
+    fail_count := if r34 then fail_count else fail_count + 1
+
+    -- 35. Unbalanced Markdown delimiter rejected
+    let f35 := (join_path base "unbal")?
+    let _ := (write_valid_fixture f35)?
+    let _ := (awk_write_transform resolved "{ gsub(/`aprender-fft`/, \"`aprender-fft\"); print }" ok_guide (join_path f35 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r35 := (expect_fail_case "unbalanced backtick delimiter rejected" (check_repo resolved f35 true)?)?
+    pass_count := if r35 then pass_count + 1 else pass_count
+    fail_count := if r35 then fail_count else fail_count + 1
+
+    -- 36. Policy blockquote inside fenced code block rejected
+    let f36 := (join_path base "fence-disc")?
+    let _ := (write_valid_fixture f36)?
+    let tbl_only := (exec_ok "env" ["LC_ALL=C", resolved, "/^\\|/", (safe_awk_path ok_guide)?])?
+    let f36_g := (join_path f36 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (write_file f36_g "# Fixture Audit Guide\n\n```markdown\n> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n> made for any crate or function listed below.**\n```\n\n")?
+    let _ := (append_file f36_g tbl_only)?
+    let r36 := (expect_fail_case "fenced policy blockquote rejected" (check_repo resolved f36 true)?)?
+    pass_count := if r36 then pass_count + 1 else pass_count
+    fail_count := if r36 then fail_count else fail_count + 1
+
+    -- 37. Table inside policy blockquote rejected (no $0 mutation leak)
+    let f37 := (join_path base "quote-tbl")?
+    let _ := (write_valid_fixture f37)?
+    let q_tbl := (exec_ok "env" ["LC_ALL=C", resolved, "/^\\|/ { print \"> \" $0 }", (safe_awk_path ok_guide)?])?
+    let f37_g := (join_path f37 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (write_file f37_g "# Fixture Audit Guide\n\n> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n> made for any crate or function listed below.**\n")?
+    let _ := (append_file f37_g q_tbl)?
+    let r37 := (expect_fail_case "table inside policy blockquote rejected" (check_repo resolved f37 true)?)?
+    pass_count := if r37 then pass_count + 1 else pass_count
+    fail_count := if r37 then fail_count else fail_count + 1
+
+    -- 38. 4-backtick outer fence with nested 3-backtick line cannot hide policy/table
+    let f38 := (join_path base "fence4")?
+    let _ := (write_valid_fixture f38)?
+    let f38_g := (join_path f38 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (write_file f38_g "# Fixture Audit Guide\n\n````markdown\n```\n> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n> made for any crate or function listed below.**\n\n")?
+    let _ := (append_file f38_g tbl_only)?
+    let _ := (append_file f38_g "````\n")?
+    let r38 := (expect_fail_case "4-backtick fence bypass rejected" (check_repo resolved f38 true)?)?
+    pass_count := if r38 then pass_count + 1 else pass_count
+    fail_count := if r38 then fail_count else fail_count + 1
+
+    -- 39. Inline triple-backtick span cannot swallow subsequent tampered table
+    let f39 := (join_path base "inline-bt")?
+    let _ := (write_valid_fixture f39)?
+    let _ := (append_file (join_path f39 "docs/guides/aprender-leaves-replace-audit.md")? "\n```inline```\n| `aprender-fft` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` |\n")?
+    let r39 := (expect_fail_case "inline triple-backtick span bypass rejected" (check_repo resolved f39 true)?)?
+    pass_count := if r39 then pass_count + 1 else pass_count
+    fail_count := if r39 then fail_count else fail_count + 1
+
+    -- 40. Leading-space Markdown table row rejected
+    let f40 := (join_path base "lead-sp")?
+    let _ := (write_valid_fixture f40)?
+    let _ := (append_file (join_path f40 "docs/guides/aprender-leaves-replace-audit.md")? " | `aprender-fft` | 999 | 999 | 0 | 0 | 0 | `shipped_pilot` |\n")?
+    let r40 := (expect_fail_case "leading-space table row rejected" (check_repo resolved f40 true)?)?
+    pass_count := if r40 then pass_count + 1 else pass_count
+    fail_count := if r40 then fail_count else fail_count + 1
+
+    -- 41. HTML comment hiding rejected
+    let f41 := (join_path base "html-cmt")?
+    let _ := (write_valid_fixture f41)?
+    let rest_guide := (exec_ok "env" ["LC_ALL=C", resolved, "NR > 1", (safe_awk_path ok_guide)?])?
+    let f41_g := (join_path f41 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (write_file f41_g "# Fixture Audit Guide\n\n<!--\n")?
+    let _ := (append_file f41_g rest_guide)?
+    let _ := (append_file f41_g "-->\n")?
+    let r41 := (expect_fail_case "HTML comment hiding rejected" (check_repo resolved f41 true)?)?
+    pass_count := if r41 then pass_count + 1 else pass_count
+    fail_count := if r41 then fail_count else fail_count + 1
+
+    -- 42. Total row before crate rows rejected
+    let f42 := (join_path base "tot-early")?
+    let _ := (write_valid_fixture f42)?
+    let _ := (awk_write_transform resolved "/^\\|---/ { print; print \"| **Total** | **272** | **10** | **77** | **41** | **144** | — |\"; next } index($0, \"**Total**\") > 0 { next } { print }" ok_guide (join_path f42 "docs/guides/aprender-leaves-replace-audit.md")?)?
+    let r42 := (expect_fail_case "Total row before crate rows rejected" (check_repo resolved f42 true)?)?
+    pass_count := if r42 then pass_count + 1 else pass_count
+    fail_count := if r42 then fail_count else fail_count + 1
+
+    -- 43. 3-space indented CommonMark fence cannot hide policy/table (mawk portability)
+    let f43 := (join_path base "indent-hide")?
+    let _ := (write_valid_fixture f43)?
+    let f43_g := (join_path f43 "docs/guides/aprender-leaves-replace-audit.md")?
+    let _ := (write_file f43_g "# Fixture Audit Guide\n\n   ```markdown\n> **No-unprofiled-speed-promise policy:** **No unprofiled speed promise is\n> made for any crate or function listed below.**\n\n")?
+    let _ := (append_file f43_g tbl_only)?
+    let _ := (append_file f43_g "   ```\n")?
+    let r43 := (expect_fail_case "3-space indented fence hiding policy/table rejected" (check_repo resolved f43 true)?)?
+    pass_count := if r43 then pass_count + 1 else pass_count
+    fail_count := if r43 then fail_count else fail_count + 1
+
+    -- 44. Valid 3-space indented fenced code block containing HTML comment is allowed
+    let f44 := (join_path base "indent-ok")?
+    let _ := (write_valid_fixture f44)?
+    let _ := (append_file (join_path f44 "docs/guides/aprender-leaves-replace-audit.md")? "\n   ~~~sh\n<!-- literal example inside indented fence -->\n   ~~~\n")?
+    let r44 := (expect_pass_case "valid 3-space indented fence with HTML comment allowed" (check_repo resolved f44 true)?)?
+    pass_count := if r44 then pass_count + 1 else pass_count
+    fail_count := if r44 then fail_count else fail_count + 1
+
+    -- 45. Relative dash-prefixed TMPDIR works on --self-test (exercises mktemp -d + cleanup)
+    let nested_flag := match env_var "_AUDIT_NESTED_TMPDIR_TEST"
+      | Ok v => v != ""
+      | Err _ => false
+    if !nested_flag then
+      let dash_tmp := (join_path base "-dash-tmp")?
+      let _ := (exec_ok "mkdir" ["-p", "--", dash_tmp])?
+      let rc45 := (run_child_in_dir base "_AUDIT_NESTED_TMPDIR_TEST=1" "TMPDIR=-dash-tmp" awk_kv self_exe self_script "--self-test" "" false)?
+      let r45 := (expect_pass_case "relative dash-prefixed TMPDIR on --self-test" rc45)?
+      pass_count := if r45 then pass_count + 1 else pass_count
+      fail_count := if r45 then fail_count else fail_count + 1
+      Ok (pass_count, fail_count)
+    else
+      Ok (pass_count, fail_count)
+
+def run_self_test_body (tmp_work : Str) : Result Int IoError :=
+  let (self_exe, self_script) := (resolve_self_invocation ())?
+  let explicit_awk := match env_var "AWK_BIN"
+    | Ok v => Some v
+    | Err _ => None
+
+  let mut total_pass := 0
+  let mut total_fail := 0
+  let mut impl_count := 0
+
+  match explicit_awk
+  | Some b =>
+    let (p, f) := (run_self_test_for_awk b tmp_work self_exe self_script)?
+    total_pass := total_pass + p
+    total_fail := total_fail + f
+    impl_count := 1
+  | None =>
+    let cands := ["awk", "gawk", "mawk"]
+    for i in 0 .. cands.len do
+      let cand := cands[i]
+      let resolved := (resolve_in_path cand)?
+      if resolved != "" then
+        let (p, f) := (run_self_test_for_awk cand tmp_work self_exe self_script)?
+        total_pass := total_pass + p
+        total_fail := total_fail + f
+        impl_count := impl_count + 1
+
+  if impl_count == 0 then
+    let _ := (eprint_line "verify-aprender-leaves-audit: no awk binary found for self-test")?
+    Ok 1
+  else if total_fail != 0 then
+    let ps := (int_to_str total_pass)?
+    let fs := (int_to_str total_fail)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: self-test FAILED (%d passed, %d failed)\", ARGV[1] + 0, ARGV[2] + 0 }", ps, fs])?
+    let _ := (eprint_line msg)?
+    Ok 1
+  else
+    let ps := (int_to_str total_pass)?
+    let ic := (int_to_str impl_count)?
+    let msg := (exec_ok "awk" ["BEGIN { printf \"verify-aprender-leaves-audit: self-test PASSED (%d/%d assertions across %d awk implementation(s))\", ARGV[1] + 0, ARGV[1] + 0, ARGV[2] + 0 }", ps, ic])?
+    let _ := (print msg)?
+    Ok 0
+
+def run_self_test (u : ()) : Result Int IoError :=
+  let base_tmp := match env_var "TMPDIR"
+    | Ok v => if v == "" then "/tmp" else v
+    | Err _ => "/tmp"
+  let tmp_work := (make_work_dir_in base_tmp)?
+  if tmp_work == "" then
+    Ok 1
+  else if tmp_work == "/" then
+    let _ := (eprint_line "verify-aprender-leaves-audit: invalid temp dir")?
+    Ok 1
+  else
+    let res := run_self_test_body tmp_work
+    let _ := exec "chmod" ["-R", "u+rwx", "--", tmp_work]
+    let _ := exec "rm" ["-rf", "--", tmp_work]
+    res
+
+def run_main_argv (argv : Vec Str ?) (quiet : Bool) : Result Int IoError :=
+  if argv.len < 1 then
+    usage_err quiet
+  else
+    let mode := argv[0]
+    if mode == "--check" then
+      if argv.len > 2 then
+        usage_err quiet
+      else
+        let awk_bin := match env_var "AWK_BIN"
+          | Ok v => v
+          | Err _ => "awk"
+        let resolved := (validate_awk_bin awk_bin quiet)?
+        if resolved == "" then
+          Ok 1
+        else
+          let root := if argv.len == 2 then argv[1] else "."
+          check_repo resolved root quiet
+    else if mode == "--self-test" then
+      if argv.len != 1 then
+        usage_err quiet
+      else
+        run_self_test ()
+    else
+      usage_err quiet
+
+def run_main (u : ()) : Result Int IoError :=
+  run_main_argv (args ())? false
+
+def main : Result () IoError :=
+  match run_main ()
+  | Ok code => exit (clamp_exit code)
+  | Err _ =>
+    let _ := eprint_line "FAIL verify-aprender-leaves-audit: unexpected runtime or I/O error"
+    exit 1
