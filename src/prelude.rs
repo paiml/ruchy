@@ -524,6 +524,11 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
         "Str -> Vec Str ? -> Str -> Vec (Str, Str) ? -> Str -> Result (Int, Str, Str) IoError",
         false,
     ),
+    (
+        "exec_with_secrets",
+        "Str -> Vec Str ? -> Str -> Vec (Str, Str) ? -> Vec (Str, secret Str) ? -> Str -> Result (Int, Str, Str) IoError",
+        true,
+    ),
     ("json_get", "Str -> Str -> Result Str IoError", false),
     ("str_split", "Str -> Str -> Vec Str ?", false),
     ("str_lines", "Str -> Vec Str ?", false),
@@ -560,7 +565,15 @@ pub(crate) const PRIMS: &[(&str, &str, bool)] = &[
 /// is a given text. `declassify.authorization` makes one bit public,
 /// whether the secret could be the value of a header; the secret
 /// itself goes to the server the program then calls.
-pub(crate) const RELEASES: [&str; 2] = ["secret.matches", "declassify.authorization"];
+/// `exec_with_secrets` forwards explicit `(name, secret Str)` pairs
+/// into an authorized child process's environment (after scrubbing
+/// inherited secret-named variables) and returns the child's exit
+/// status and stdout/stderr.
+pub(crate) const RELEASES: [&str; 3] = [
+    "secret.matches",
+    "declassify.authorization",
+    "exec_with_secrets",
+];
 
 /// The effects of a built-in. Every one not named here is `pure`.
 pub(crate) fn effects(name: &str) -> Effects {
@@ -574,7 +587,9 @@ pub(crate) fn effects(name: &str) -> Effects {
         | "now_monotonic_ms" | "sleep_ms" | "sha256_file" | "exit" | "print" | "eprint" => {
             Effects::IO
         }
-        "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" => Effects::EXEC,
+        "exec" | "exec_ok" | "pipe" | "exec_timeout" | "exec_with" | "exec_with_secrets" => {
+            Effects::EXEC
+        }
         _ => Effects::PURE,
     }
 }

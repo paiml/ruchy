@@ -181,6 +181,7 @@ pub(crate) enum Prim {
     Pipe,
     ExecTimeout,
     ExecWith,
+    ExecWithSecrets,
     JsonGet,
     StrSplit,
     StrLines,
@@ -364,6 +365,7 @@ const NAMED_PRIMS: &[(&str, Prim)] = &[
     ("pipe", Prim::Pipe),
     ("exec_timeout", Prim::ExecTimeout),
     ("exec_with", Prim::ExecWith),
+    ("exec_with_secrets", Prim::ExecWithSecrets),
     ("json_get", Prim::JsonGet),
     ("str_split", Prim::StrSplit),
     ("str_lines", Prim::StrLines),
@@ -570,7 +572,7 @@ impl Prim {
             | Prim::SparseDense
             | Prim::SparseColumnMeans
             | Prim::ExecWith => 5,
-            Prim::Syrk | Prim::Trsm => 6,
+            Prim::Syrk | Prim::Trsm | Prim::ExecWithSecrets => 6,
             Prim::Syr2k
             | Prim::Symm
             | Prim::Spmm

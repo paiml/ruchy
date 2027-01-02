@@ -406,13 +406,28 @@ fn str_pair_vec(v: &Value) -> Result<Vec<(&str, &str)>, Fault> {
     Ok(out)
 }
 
-fn validate_exec_with_inputs(prog: &str, cwd: &str, env_pairs: &[(&str, &str)]) -> bool {
+fn validate_exec_with_inputs(
+    prog: &str,
+    cwd: &str,
+    env_pairs: &[(&str, &str)],
+    secret_env_pairs: &[(&str, &str)],
+) -> bool {
     if prog.is_empty() || prog.contains('\0') || (!cwd.is_empty() && cwd.contains('\0')) {
         return false;
     }
-    env_pairs
-        .iter()
-        .all(|(k, v)| !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0'))
+    let valid_pair =
+        |(k, v): &(&str, &str)| !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0');
+    if !env_pairs.iter().all(valid_pair) || !secret_env_pairs.iter().all(valid_pair) {
+        return false;
+    }
+    // Refuse overlapping keys between public env_pairs and secret_env_pairs so
+    // an explicit secret override can never be ambiguously shadowed or clobbered.
+    for (k, _) in env_pairs {
+        if secret_env_pairs.iter().any(|(sk, _)| sk == k) {
+            return false;
+        }
+    }
+    true
 }
 
 fn capture_child_with_stdin(
@@ -469,34 +484,27 @@ fn capture_child_with_stdin(
     Ok(Ok((status, stdout, stderr)))
 }
 
-/// `exec_with prog args cwd env_pairs stdin_data`: runs `prog` directly
-/// (no shell) with optional working directory (`""` = inherit), explicit
-/// public environment overrides (after scrubbing inherited secret-named
-/// variables), and deadlock-free `stdin_data` piping.
-pub(crate) fn exec_with(
-    prog: &Value,
-    args: &Value,
-    cwd: &Value,
-    env_pairs: &Value,
-    stdin_data: &Value,
+fn run_exec_with(
+    prog: &str,
+    args: &[&str],
+    cwd: &str,
+    env_pairs: &[(&str, &str)],
+    secret_env_pairs: &[(&str, &str)],
+    stdin_data: &str,
 ) -> Result<Value, Fault> {
-    let (prog, args, cwd, env_pairs, stdin_data) = (
-        text(prog)?,
-        str_vec(args)?,
-        text(cwd)?,
-        str_pair_vec(env_pairs)?,
-        text(stdin_data)?,
-    );
-    if !validate_exec_with_inputs(prog, cwd, &env_pairs) {
+    if !validate_exec_with_inputs(prog, cwd, env_pairs, secret_env_pairs) {
         return Ok(err(DENIED, Vec::new()));
     }
     let mut cmd = Command::new(prog);
     scrub_secret_env(&mut cmd);
-    cmd.args(&args);
+    cmd.args(args);
     if !cwd.is_empty() {
         cmd.current_dir(cwd);
     }
-    for (k, v) in &env_pairs {
+    for (k, v) in env_pairs {
+        cmd.env(k, v);
+    }
+    for (k, v) in secret_env_pairs {
         cmd.env(k, v);
     }
     let child = match cmd
@@ -527,6 +535,50 @@ pub(crate) fn exec_with(
         stdout,
         stderr,
     ))
+}
+
+/// `exec_with prog args cwd env_pairs stdin_data`: runs `prog` directly
+/// (no shell) with optional working directory (`""` = inherit), explicit
+/// public environment overrides (after scrubbing inherited secret-named
+/// variables), and deadlock-free `stdin_data` piping.
+pub(crate) fn exec_with(
+    prog: &Value,
+    args: &Value,
+    cwd: &Value,
+    env_pairs: &Value,
+    stdin_data: &Value,
+) -> Result<Value, Fault> {
+    let (prog, args, cwd, env_pairs, stdin_data) = (
+        text(prog)?,
+        str_vec(args)?,
+        text(cwd)?,
+        str_pair_vec(env_pairs)?,
+        text(stdin_data)?,
+    );
+    run_exec_with(prog, &args, cwd, &env_pairs, &[], stdin_data)
+}
+
+/// `exec_with_secrets prog args cwd env_pairs secret_env_pairs stdin_data`:
+/// runs `prog` directly (no shell) after scrubbing all inherited secret-named
+/// environment variables, then applies explicit public `env_pairs` and
+/// explicitly authorized `secret_env_pairs` (`Vec (Str, secret Str) ?`).
+pub(crate) fn exec_with_secrets(
+    prog: &Value,
+    args: &Value,
+    cwd: &Value,
+    env_pairs: &Value,
+    secret_env_pairs: &Value,
+    stdin_data: &Value,
+) -> Result<Value, Fault> {
+    let (prog, args, cwd, env_pairs, secret_env_pairs, stdin_data) = (
+        text(prog)?,
+        str_vec(args)?,
+        text(cwd)?,
+        str_pair_vec(env_pairs)?,
+        str_pair_vec(secret_env_pairs)?,
+        text(stdin_data)?,
+    );
+    run_exec_with(prog, &args, cwd, &env_pairs, &secret_env_pairs, stdin_data)
 }
 
 #[cfg(test)]
@@ -767,6 +819,87 @@ mod tests {
                 &[s("false"), vs(&[]), s(""), pairs(&[]), s("")],
             ),
             &ok_proc(1, String::new(), String::new()),
+        );
+    }
+
+    #[test]
+    fn exec_with_secrets_forwards_authorized_and_validates() {
+        let pair = |k: &str, v: &str| Value::agg(vec![s(k), s(v)]);
+        let pairs = |xs: &[(&str, &str)]| Value::agg(xs.iter().map(|(k, v)| pair(k, v)).collect());
+
+        // 1. Authorized secret env pair reaches child alongside public env pair.
+        let got = run(
+            Prim::ExecWithSecrets,
+            &[
+                s("printenv"),
+                vs(&["HF_TOKEN", "RUCHY_PUBLIC_TAG"]),
+                s(""),
+                pairs(&[("RUCHY_PUBLIC_TAG", "pub1")]),
+                pairs(&[("HF_TOKEN", "hf_test_secret_880")]),
+                s(""),
+            ],
+        );
+        is(
+            &got,
+            &ok_proc(0, "hf_test_secret_880\npub1\n".to_string(), String::new()),
+        );
+
+        // 2. Invalid secret env keys / NUL / overlap with public env refused with Err Denied.
+        is(
+            &run(
+                Prim::ExecWithSecrets,
+                &[
+                    s("true"),
+                    vs(&[]),
+                    s(""),
+                    pairs(&[]),
+                    pairs(&[("BAD=KEY", "v")]),
+                    s(""),
+                ],
+            ),
+            &no(DENIED),
+        );
+        is(
+            &run(
+                Prim::ExecWithSecrets,
+                &[
+                    s("true"),
+                    vs(&[]),
+                    s(""),
+                    pairs(&[]),
+                    pairs(&[("", "v")]),
+                    s(""),
+                ],
+            ),
+            &no(DENIED),
+        );
+        is(
+            &run(
+                Prim::ExecWithSecrets,
+                &[
+                    s("true"),
+                    vs(&[]),
+                    s(""),
+                    pairs(&[]),
+                    pairs(&[("HF_TOKEN", "bad\0val")]),
+                    s(""),
+                ],
+            ),
+            &no(DENIED),
+        );
+        is(
+            &run(
+                Prim::ExecWithSecrets,
+                &[
+                    s("true"),
+                    vs(&[]),
+                    s(""),
+                    pairs(&[("HF_TOKEN", "public")]),
+                    pairs(&[("HF_TOKEN", "secret")]),
+                    s(""),
+                ],
+            ),
+            &no(DENIED),
         );
     }
 }

@@ -391,6 +391,13 @@ impl<'m> Emit<'m> {
                 ),
                 ret,
             )?,
+            "exec_with_secrets" => self.io(
+                &format!(
+                    "{{ let prog = {}; let args = {}; let cwd = {}; let env_raw = {}; let env_pairs: Vec<(Rc<str>, Rc<str>)> = env_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); let sec_raw = {}; let sec_pairs: Vec<(Rc<str>, Rc<str>)> = sec_raw.iter().map(|p| (p.0.clone(), p.1.clone())).collect(); let stdin_data = {}; proc_exec_with_secrets(&prog, &args, &cwd, &env_pairs, &sec_pairs, &stdin_data) }}",
+                    arg(0)?, arg(1)?, arg(2)?, arg(3)?, arg(4)?, arg(5)?
+                ),
+                ret,
+            )?,
             "str_replace" => format!("{{ let s = {}; let from = {}; let to = {}; ruchy_str_replace(&s, &from, &to) }}", arg(0)?, arg(1)?, arg(2)?),
             "str_slice" => format!("{{ let s = {}; let start = {}; let end = {}; ruchy_str_slice(&s, start, end) }}", arg(0)?, arg(1)?, arg(2)?),
             "trsm" => {
