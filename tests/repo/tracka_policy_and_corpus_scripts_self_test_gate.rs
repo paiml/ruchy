@@ -4,19 +4,22 @@ use std::process::Command;
 
 #[test]
 fn tracka_policy_and_corpus_scripts_pass_syntax_and_self_test() {
-    let script = "scripts/examples.sh";
-    let marker = "SELF-TEST OK: examples.sh self-test passed";
-    let syn = Command::new("bash")
-        .args(["-n", script])
+    let bin = env!("CARGO_BIN_EXE_ruchy");
+    let script = "scripts/examples.ruchy";
+    let marker = "SELF-TEST OK: examples.ruchy self-test passed";
+    let chk = Command::new(bin)
+        .args(["check", script])
         .output()
-        .expect("bash -n");
+        .expect("ruchy check");
     assert!(
-        syn.status.success(),
-        "bash -n {script} failed: {}",
-        String::from_utf8_lossy(&syn.stderr)
+        chk.status.success(),
+        "ruchy check {script} failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&chk.stdout),
+        String::from_utf8_lossy(&chk.stderr)
     );
-    let st = Command::new("bash")
-        .args([script, "--self-test"])
+    let st = Command::new(bin)
+        .args(["run", script, "--", "--self-test"])
+        .env("RUCHY", bin)
         .output()
         .expect("script --self-test");
     let stdout = String::from_utf8_lossy(&st.stdout);
